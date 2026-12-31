@@ -283,6 +283,11 @@ export interface Customer {
   suspend_at_zero?: boolean
   /** DESIGN.md §9.7 — set while this product holds the Organization suspended at the platform. */
   platform_suspended_at?: string | null
+  /** DESIGN.md §4.2 — whose record this is: the closed record of an earlier Organization, or one waiting for the sovereign-admin's answer. */
+  org_closed_at?: string | null
+  org_former_slug?: string | null
+  org_candidate_uid?: string | null
+  org_candidate_since?: string | null
   suspension_reason?: string | null
   suspension_source?: 'collections' | 'wallet' | 'operator' | 'import' | string | null
   /** The balance the external billing system last reported (external mode). */

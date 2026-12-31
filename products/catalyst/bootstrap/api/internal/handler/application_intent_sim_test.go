@@ -68,26 +68,50 @@ func (f *fluxSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Resul
 			_ = apps.Delete(ctx, name, metav1.DeleteOptions{})
 			continue
 		}
-		// Decoded as the API server decodes it: integers stay int64.
-		j, err := yaml.YAMLToJSON(fc.Content)
-		if err != nil {
-			return res, err
-		}
-		u := &unstructured.Unstructured{}
-		if err := u.UnmarshalJSON(j); err != nil {
-			return res, err
-		}
-		if cur, gerr := apps.Get(ctx, name, metav1.GetOptions{}); gerr == nil {
-			u.SetResourceVersion(cur.GetResourceVersion())
-			_, err = apps.Update(ctx, u, metav1.UpdateOptions{})
-		} else {
-			_, err = apps.Create(ctx, u, metav1.CreateOptions{})
-		}
-		if err != nil {
+		if err := applyFile(ctx, apps, name, fc.Content); err != nil {
 			return res, err
 		}
 	}
 	return res, nil
+}
+
+// applyFile creates or updates Application name as its file's content says.
+func applyFile(ctx context.Context, apps dynamic.ResourceInterface, name string, content []byte) error {
+	// Decoded as the API server decodes it: integers stay int64.
+	j, err := yaml.YAMLToJSON(content)
+	if err != nil {
+		return err
+	}
+	u := &unstructured.Unstructured{}
+	if err := u.UnmarshalJSON(j); err != nil {
+		return err
+	}
+	if cur, gerr := apps.Get(ctx, name, metav1.GetOptions{}); gerr == nil {
+		u.SetResourceVersion(cur.GetResourceVersion())
+		_, err = apps.Update(ctx, u, metav1.UpdateOptions{})
+	} else {
+		_, err = apps.Create(ctx, u, metav1.CreateOptions{})
+	}
+	return err
+}
+
+// reconcile stands in for one later reconcile of Flux, without a commit: it
+// applies the file of Application name of Organization org as Git holds it
+// now, and does nothing when Git holds none. It reports whether the
+// Application is in the cluster afterwards.
+func (f *fluxSim) reconcile(t *testing.T, org, name string) bool {
+	t.Helper()
+	ctx := context.Background()
+	apps := f.cluster().Resource(ApplicationGVR()).Namespace(org)
+	content, _, err := f.Read(ctx, gitwrite.OrgIntent(org), intent.TenantRepo(org), intent.ApplicationPath(name))
+	if err == nil {
+		err = applyFile(ctx, apps, name, content)
+	}
+	if err != nil && !errors.Is(err, gitwrite.ErrNotFound) {
+		t.Fatalf("reconcile %s/%s: %v", org, name, err)
+	}
+	_, err = apps.Get(ctx, name, metav1.GetOptions{})
+	return err == nil
 }
 
 func (f *fluxSim) Get(_, kind, namespace, name string) *unstructured.Unstructured {
@@ -430,6 +454,31 @@ func TestApplicationDeleteDeletesTheFileAndFluxPrunesTheObject(t *testing.T) {
 	}
 	if _, err := client.Resource(ApplicationGVR()).Namespace("acme").Get(context.Background(), "wp-prod", metav1.GetOptions{}); err == nil {
 		t.Fatal("the Application is still in the cluster")
+	}
+}
+
+// A removal lasts only when it goes through Git (CTL-621): an Application
+// deleted by hand is back at the next reconcile, one removed with the route
+// the console's Uninstall calls stays gone over several.
+func TestApplicationRemovedThroughTheRouteStaysGoneAndOneDeletedByHandComesBack(t *testing.T) {
+	h, client, sim, base := intentFixture(t, false)
+	if _, err := sim.deps(context.Background(), "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Resource(ApplicationGVR()).Namespace("acme").Delete(context.Background(), "wp-prod", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !sim.reconcile(t, "acme", "wp-prod") {
+		t.Fatal("deleted by hand, its file still in Git: want it back after a reconcile")
+	}
+	rec := intentRequest(h, http.MethodDelete, base+"/wp-prod?namespace=acme", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"deleted"`) {
+		t.Fatalf("delete: %d %s; want 200 deleted", rec.Code, rec.Body.String())
+	}
+	for i := 1; i <= 3; i++ {
+		if sim.reconcile(t, "acme", "wp-prod") {
+			t.Fatalf("removed through the route, but back after reconcile %d", i)
+		}
 	}
 }
 

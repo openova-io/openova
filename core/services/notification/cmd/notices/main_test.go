@@ -240,7 +240,11 @@ func TestPathIsProbedOnlyWhileClosed(t *testing.T) {
 type testCallers struct{}
 
 func (testCallers) Authenticate(_ context.Context, bearer string) (caller.Caller, error) {
-	if bearer != "console" {
+	switch bearer {
+	case "console":
+	case "shop", "stall":
+		return caller.Caller{ID: "organization/acme/" + bearer, Kind: caller.Organization, DisplayName: bearer}, nil
+	default:
 		return caller.Caller{}, caller.ErrUnauthenticated
 	}
 	return caller.Caller{ID: "console", Kind: caller.Service, DisplayName: "Example"}, nil
@@ -250,6 +254,10 @@ type openQuota struct{}
 
 func (openQuota) Take(context.Context, quota.Ask) (quota.Decision, error) {
 	return quota.Decision{Allowed: true}, nil
+}
+
+func (openQuota) Use(context.Context, string, string, bool) (quota.Use, error) {
+	return quota.Use{Rate: quota.Rate{Burst: 1, Every: time.Second}, Remaining: 1}, nil
 }
 
 type testVault struct{}
@@ -415,7 +423,7 @@ func TestNoticeGoesThroughTheService(t *testing.T) {
 	if status, _ := call(t, http.MethodPost, base+"/v1/notices", "stranger", key, string(body)); status != http.StatusUnauthorized {
 		t.Errorf("a stranger gets %d", status)
 	}
-	if status, _ := call(t, http.MethodGet, base+"/v1/quota", "console", "", ""); status != http.StatusNotFound {
+	if status, _ := call(t, http.MethodGet, base+"/v1/deliveries", "console", "", ""); status != http.StatusNotFound {
 		t.Errorf("a route that is not built answers %d", status)
 	}
 	if status, _ := call(t, http.MethodGet, base+"/healthz", "", "", ""); status != http.StatusOK {

@@ -1062,6 +1062,10 @@ func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *test
 			"matchLabels":      obj{"k8s:io.kubernetes.pod.namespace": "catalyst-system", "k8s:app.kubernetes.io/name": "catalyst-api"},
 			"matchExpressions": list{obj{"key": "io.cilium.k8s.policy.cluster", "operator": "Exists"}},
 		}}, "toPorts": ports("8080", "TCP")},
+		obj{"toEndpoints": list{obj{ // SVC-612: the notification service.
+			"matchLabels":      obj{"k8s:io.kubernetes.pod.namespace": "notification", "k8s:app.kubernetes.io/name": "notification"},
+			"matchExpressions": list{obj{"key": "io.cilium.k8s.policy.cluster", "operator": "Exists"}},
+		}}, "toPorts": ports("8080", "TCP")},
 	}
 	for _, tier := range []string{"org", "corporate"} {
 		for _, plan := range []string{"s", "m"} {
@@ -1090,7 +1094,7 @@ func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *test
 				if !reflect.DeepEqual(doc.Spec.Egress, want) {
 					t.Errorf("tier %s plan %s %s/%s egress:\n got %v\nwant %v (DNS, the API server, the namespace itself, "+
 						"the store's server Pods on TCP 8202, and the model gateway's and the tool server's Pods on TCP 8080 "+
-						"(AIP-202), and the catalyst-api Pod on TCP 8080 (AIP-171), the last four in every region, nothing else)", tier, plan, tree, ciliumNetworkPolicyDoc, doc.Spec.Egress, want)
+						"(AIP-202), and the catalyst-api Pod on TCP 8080 (AIP-171), and the notification service on TCP 8080 (SVC-612), the last five in every region, nothing else)", tier, plan, tree, ciliumNetworkPolicyDoc, doc.Spec.Egress, want)
 				}
 			}
 		}

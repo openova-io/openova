@@ -242,6 +242,7 @@ func TestModeParentServesNoChild(t *testing.T) {
 func TestOrganizationFromNamespace(t *testing.T) {
 	review := &cluster{users: map[string]string{
 		inside("org"):     "system:serviceaccount:acme:web",
+		inside("other"):   "system:serviceaccount:acme:shop",
 		inside("service"): "system:serviceaccount:org-services:billing",
 		inside("admin"):   admin,
 		inside("person"):  "somebody@example.org",
@@ -249,7 +250,8 @@ func TestOrganizationFromNamespace(t *testing.T) {
 	}}
 	tokens := NewTokens(config(), review, memory{}, start())
 	for name, want := range map[string]Caller{
-		"org":     {ID: "organization/acme", Kind: Organization, DisplayName: "acme"},
+		"org":     {ID: "organization/acme/web", Kind: Organization, DisplayName: "acme"},
+		"other":   {ID: "organization/acme/shop", Kind: Organization, DisplayName: "acme"},
 		"service": {ID: "service/org-services/billing", Kind: Service, DisplayName: "billing"},
 		"admin":   {ID: "service/catalyst-system/console", Kind: Service, DisplayName: "console", Admin: true},
 	} {

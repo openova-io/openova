@@ -411,9 +411,16 @@ func (s *OrgSync) CheckDecisions(ctx context.Context) int {
 	return sent
 }
 
+// tenantIDLabel carries the Organization's own id. Whoever creates the
+// Organization stamps it, and a restored copy keeps it.
+const tenantIDLabel = "openova.io/tenant-id"
+
 // orgFields is the subset of an Organization CR the sync reads.
 type orgFields struct {
-	Slug        string
+	Slug string
+	// Identity tells this Organization from an earlier one of the same name
+	// (DESIGN.md §4.2).
+	Identity    store.OrganizationIdentity
 	DisplayName string
 	BillingMode string
 	AdminEmail  string
@@ -619,6 +626,7 @@ func readOrg(u *unstructured.Unstructured) (orgFields, error) {
 	if f.Slug == "" {
 		return f, errors.New("organization has neither spec.slug nor a name")
 	}
+	f.Identity = store.OrganizationIdentity{TenantID: u.GetLabels()[tenantIDLabel], UID: string(u.GetUID()), CreatedAt: u.GetCreationTimestamp().Time}
 	f.DisplayName, _, _ = unstructured.NestedString(u.Object, "spec", "displayName")
 	if f.DisplayName == "" {
 		f.DisplayName = f.Slug
@@ -698,6 +706,41 @@ func readOrg(u *unstructured.Unstructured) (orgFields, error) {
 	return f, nil
 }
 
+// organizationCustomer finds the billing record of THIS Organization. The
+// record of an earlier Organization of the same name is closed first, so the
+// name reads as never synced (ErrNotFound); one that cannot be decided is
+// reported on the record and left exactly as it is.
+func (s *OrgSync) organizationCustomer(ctx context.Context, f orgFields) (c store.Customer, undecided bool, err error) {
+	if c, err = s.Repo.GetCustomerBySlug(ctx, f.Slug); err != nil {
+		return c, false, err
+	}
+	switch c.CompareOrganization(f.Identity) {
+	case store.IdentityOther:
+		// ErrNotFound: another replica closed it between the two calls. Then
+		// the name is free; a record that still holds it was not closed.
+		if err := s.Repo.CloseOrganizationCustomer(ctx, c.ID); err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				return c, false, fmt.Errorf("close the customer of the earlier Organization: %w", err)
+			}
+			if held, gerr := s.Repo.GetCustomerBySlug(ctx, f.Slug); gerr == nil && held.ID == c.ID {
+				return c, false, fmt.Errorf("the customer of the earlier Organization still holds the name %s", f.Slug)
+			}
+		}
+		slog.Info("openova adapter: the name belongs to a new Organization; the earlier one's customer is closed and kept", "org", f.Slug, "customer", c.ID)
+		return store.Customer{}, false, store.ErrNotFound
+	case store.IdentityUndecided:
+		if err := s.Repo.MarkOrganizationUndecided(ctx, c, f.Identity); err != nil {
+			return c, false, fmt.Errorf("record the undecided Organization: %w", err)
+		}
+		slog.Warn("openova adapter: the customer of this name cannot be shown to be this Organization's; nothing is metered until a sovereign-admin decides on the customer's page", "org", f.Slug, "customer", c.ID)
+		return c, true, nil
+	}
+	if err := s.Repo.AdoptOrganizationIdentity(ctx, c, f.Identity); err != nil {
+		return c, false, fmt.Errorf("record the Organization's identity: %w", err)
+	}
+	return c, false, nil
+}
+
 // SyncOrganization upserts the customer + sources for one Organization CR.
 func (s *OrgSync) SyncOrganization(ctx context.Context, u *unstructured.Unstructured) error {
 	f, err := readOrg(u)
@@ -725,8 +768,10 @@ func (s *OrgSync) SyncOrganization(ctx context.Context, u *unstructured.Unstruct
 	// already had rather than blocking the customer itself.
 	books := s.ensurePlatformBooks(ctx, f.Slug)
 	resumed := false
-	c, err := s.Repo.GetCustomerBySlug(ctx, f.Slug)
+	c, undecided, err := s.organizationCustomer(ctx, f)
 	switch {
+	case undecided:
+		return nil
 	case errors.Is(err, store.ErrNotFound):
 		c, err = s.Repo.CreateCustomer(ctx, store.CustomerInput{
 			Slug:        f.Slug,
@@ -736,6 +781,8 @@ func (s *OrgSync) SyncOrganization(ctx context.Context, u *unstructured.Unstruct
 			OrgSlug:     f.Slug,
 			BillingMode: f.BillingMode,
 			PlanSlug:    f.PlanSlug,
+
+			Organization: f.Identity,
 		})
 		if err != nil {
 			return fmt.Errorf("create customer: %w", err)
@@ -781,6 +828,10 @@ func (s *OrgSync) SyncOrganization(ctx context.Context, u *unstructured.Unstruct
 			if c, err = s.Repo.UpdateCustomer(ctx, c.ID, p); err != nil {
 				return fmt.Errorf("update customer: %w", err)
 			}
+		}
+		// On every sync: a payment can make a closed customer active first.
+		if err := s.Repo.ReopenCustomer(ctx, c.ID); err != nil {
+			return fmt.Errorf("reopen customer: %w", err)
 		}
 		if c.Status != "active" {
 			// The CR exists (again) — a suspended or pending customer
@@ -1172,7 +1223,8 @@ func adapterKind(kind string) bool {
 }
 
 // SuspendOrganization marks the customer of a deleted Organization
-// suspended. Deletion never deletes — statements and the usage ledger are
+// closed and suspended, also when it was suspended before for an unpaid
+// invoice. Deletion never deletes — statements and the usage ledger are
 // billing history. The Sovereign's own Organization has no customer.
 func (s *OrgSync) SuspendOrganization(ctx context.Context, u *unstructured.Unstructured) error {
 	f, err := readOrg(u)
@@ -1189,10 +1241,17 @@ func (s *OrgSync) SuspendOrganization(ctx context.Context, u *unstructured.Unstr
 	if err != nil {
 		return err
 	}
-	if c.Status == "suspended" {
+	marked, err := s.Repo.MarkOrganizationDeleted(ctx, c, f.Identity)
+	if err != nil {
+		return err
+	}
+	if !marked {
+		slog.Info("openova adapter: the deleted Organization is not the one this customer belongs to; nothing changes", "org", f.Slug, "customer", c.ID)
 		return nil
 	}
-	if err := s.Repo.SetCustomerStatus(ctx, c.ID, "suspended"); err != nil {
+	// The closing date, kept from the first deletion seen: the erasure of the
+	// record's people counts from it (erasure.go).
+	if err := s.Repo.CloseCustomer(ctx, c.ID); err != nil {
 		return err
 	}
 	slog.Info("openova adapter: organization deleted; customer suspended (history kept)", "org", f.Slug, "customer", c.ID)

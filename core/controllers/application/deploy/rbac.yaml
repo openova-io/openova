@@ -91,6 +91,14 @@ rules:
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
     verbs: ["get", "list", "watch"]
+  # SVC-666: an Application on a shared bucket or database waits for its binding, which the writer
+  # reports on its Job (bp-object-bucket), ObjectBucket or PostgresInstance. Read only.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["list"]
+  - apiGroups: ["compose.openova.io"]
+    resources: ["objectbuckets", "postgresinstances"]
+    verbs: ["list"]
 
   # ADR-0015 D7 — the per-region Serving probe reads the app's HTTPRoutes
   # (hostname + parent Gateway) and the gateway's Service (in-cluster

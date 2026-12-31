@@ -85,11 +85,13 @@ func (f *swapFake) install(_ context.Context, _ *CheckContext, org, bp, name str
 		return fmt.Errorf("the backing %v", backing)
 	}
 	e1 := swapPathOf(f.cs, 1)
-	f.record = obj{"kind": "Application", "metadata": obj{"name": name, "namespace": org},
+	f.record = obj{"kind": "Application", "metadata": obj{"name": name, "namespace": org, "annotations": obj{svcSwapOrgID: "id-of-" + org}},
 		"spec": obj{"parameters": obj{"bindings": obj{f.cs.alias: obj{"capability": f.cs.capability, "contract": "v1",
 			"mountPath": "/bindings/" + f.cs.alias, "implementation": f.cs.shared, "path": e1, "context": swapContextOf(f.cs, e1)}}}}}
 	for _, r := range []string{"region-a", "region-b"} {
-		f.sections[r] = []obj{swapContextOf(f.cs, e1)}
+		placed := swapContextOf(f.cs, e1)
+		placed["consumer"].(obj)["organizationId"] = "id-of-" + org
+		f.sections[r] = []obj{placed}
 	}
 	f.apps = []obj{{"metadata": obj{"name": name}, "spec": obj{"blueprintRef": obj{"name": bp}}}}
 	f.hrs = []obj{proofsHR(org, name, bp, map[string]string{name + "-function-test": "Succeeded"})}
@@ -140,7 +142,7 @@ func (f *swapFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, a
 		}
 		values, _ := json.Marshal(obj{"organizationContexts": obj{f.cs.org: obj{f.nsKey: list}}})
 		if f.orgGone {
-			values, _ = json.Marshal(obj{"organizationContexts": obj{"acme": obj{"acme": []obj{}}}})
+			values, _ = json.Marshal(obj{"organizationContexts": obj{"acme": obj{"acme": []obj{}}, f.cs.org: obj{}}})
 		} else if f.yaml {
 			values = []byte("organizationContexts:\n  " + f.cs.org + ":\n    " + f.nsKey + ": []\n")
 		}
@@ -303,6 +305,10 @@ func TestSvcSwapFailures(t *testing.T) {
 			}},
 		{name: "the section holds another path", after: func(f *swapFake) { f.sections["region-a"][0]["binding"] = obj{"path": swapPathOf(f.cs, 2)} },
 			steps: sectioned, want: func(cs svcSwapCase) string { return "region region-a: timed out" }},
+		{name: "the section does not name the Organization's identity", after: func(f *swapFake) {
+			delete(f.sections["region-a"][0]["consumer"].(obj), "organizationId")
+		},
+			steps: sectioned, want: func(cs svcSwapCase) string { return "region region-a: timed out" }},
 		{name: "the section holds the Context twice", after: func(f *swapFake) {
 			f.sections["region-b"] = append(f.sections["region-b"], swapContextOf(f.cs, swapPathOf(f.cs, 1)))
 		},
@@ -392,6 +398,31 @@ func TestSvcSwapInstallFails(t *testing.T) {
 	r := runCheck(t, "svc-swap", c, &CheckContext{})
 	if got := pgSteps(r); !reflect.DeepEqual(got, []string{Fail, Pass}) || f.removed != 1 || !strings.Contains(strings.Join(failedSteps(r), ""), "not Ready") {
 		t.Errorf("install fails: steps %v, removed %d, failed %q", got, f.removed, failedSteps(r))
+	}
+	// The failure says how far the binding came: region-a's document holds the
+	// Context and its shared release has not deployed it, region-b has neither.
+	f = newSwapFake(svcSwapG02)
+	f.sections["region-a"] = []obj{swapContextOf(f.cs, swapPath(1))}
+	f.sections["region-b"] = []obj{}
+	c = swapCheck(f)
+	c.install = func(context.Context, *CheckContext, string, string, string, map[string]any, []map[string]any) error {
+		return errors.New("the Application svc-g02 is not Ready")
+	}
+	fake := c.kubectl
+	c.kubectl = func(region kube.Region, ctx context.Context, in io.Reader, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "-n flux-system get "+svcSwapReleases+" bp-object-bucket -o json" && region.ID == "region-a" {
+			return json.Marshal(obj{"status": obj{"conditions": []obj{{"type": "Ready", "status": "True", "reason": "UpgradeSucceeded"}},
+				"history": []obj{{"version": 3, "lastDeployed": "2026-01-02T03:04:05Z"}}}})
+		}
+		return fake(region, ctx, in, args...)
+	}
+	said := strings.Join(failedSteps(runCheck(t, "svc-swap", c, &CheckContext{})), "")
+	for _, want := range []string{"is not Ready; the way of its binding: region region-a: its Context is in bp-object-bucket-organization-contexts",
+		"the release bp-object-bucket is Ready=True UpgradeSucceeded, revision 3 deployed 2026-01-02T03:04:05Z",
+		"region region-b: its Context is not in bp-object-bucket-organization-contexts, the release bp-object-bucket is not read"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("the failure is %q; want %q in it", said, want)
+		}
 	}
 	f = newSwapFake(svcSwapG02)
 	c = swapCheck(f)

@@ -688,13 +688,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		admission.BlueprintMultiInstance{Enabled: mi.Enabled, MaxPerOrg: mi.MaxPerOrg},
 		existing,
 	)
-	chartVersion := func(ctx context.Context, bp string) (string, error) {
-		doc, err := h.resolveBlueprintMeta(ctx, bp, "")
-		if doc == nil {
-			return "", err
-		}
-		return doc.Version, err
-	}
+	chartVersion := binding.VersionOf(h.resolveBlueprintMeta, func(m *blueprintMeta) string { return m.Version })
 	// A name in use goes on to binding.Add: the same request again answers as the first call, other content 409.
 	rejection := instances.MapDecision(decision)
 	if rejection != nil && rejection.Code != admission.CodeNameCollision {

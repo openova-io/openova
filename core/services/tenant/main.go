@@ -201,6 +201,9 @@ func routes(h *handlers.Handler, jwtSecret []byte, corsOrigin string, ready *ato
 		// Everything else requires JWT authentication.
 		jwtMiddleware(tenantRoutes).ServeHTTP(w, r)
 	}))
+	// Service to service, no session; the gateway forwards no such path, and
+	// the route admits only billing (handlers/internal_caller.go).
+	mux.Handle("GET /internal/users/", tenantRoutes)
 
 	// Apply global middleware chain.
 	return middleware.Chain(

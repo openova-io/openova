@@ -20,7 +20,7 @@ func TestTenantCalls_CarryBillingsServiceAccountToken(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = append(got, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"subdomain":"acme"}`))
+		_, _ = w.Write([]byte(`{"subdomain":"acme","status":"active","organizations":[]}`))
 	}))
 	defer srv.Close()
 
@@ -36,10 +36,18 @@ func TestTenantCalls_CarryBillingsServiceAccountToken(t *testing.T) {
 		if s := h.lookupTenantSubdomain("t1"); s != "acme" {
 			t.Fatalf("subdomain = %q", s)
 		}
+		if owned, err := h.ownedOrganizations(context.Background(), "u1"); err != nil || len(owned) != 0 {
+			t.Fatalf("ownedOrganizations = %v, %v", owned, err)
+		}
+		if deleted, err := h.isDeleted(context.Background(), srv.URL+"/tenant/internal/tenants/t2/subdomain"); err != nil || deleted {
+			t.Fatalf("isDeleted = %v, %v", deleted, err)
+		}
 		paths := []string{
 			"POST /tenant/internal/tenants/t1/launch ",
 			"GET /tenant/internal/tenants/t1/app-configs ",
 			"GET /tenant/internal/tenants/t1/subdomain ",
+			"GET /internal/users/u1/organizations ",
+			"GET /tenant/internal/tenants/t2/subdomain ",
 		}
 		if len(got) != len(paths) {
 			t.Fatalf("calls = %q", got)

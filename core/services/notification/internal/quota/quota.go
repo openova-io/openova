@@ -26,7 +26,22 @@ type Decision struct {
 // Limiter takes one token from each bucket that applies, or from none.
 type Limiter interface {
 	Take(ctx context.Context, a Ask) (Decision, error)
+	// Use reads one bucket of a caller and takes nothing.
+	Use(ctx context.Context, callerID, channel string, credential bool) (Use, error)
 }
+
+// Use is the state of one bucket: Remaining notices may leave at once, and one
+// more becomes free every Rate.Every until it is Rate.Burst again.
+type Use struct {
+	Rate
+	Remaining int
+}
+
+// The two buckets that a caller has for each channel.
+const (
+	ClassNotice     = "notice"
+	ClassCredential = "credential"
+)
 
 // Rate is a bucket: Burst tokens, one more every Every.
 type Rate struct {

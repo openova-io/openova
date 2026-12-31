@@ -71,6 +71,8 @@ export function Customers() {
         <>
           <Badge status={c.status} />
           {c.status === 'active' && c.collecting === false ? <span className="sub warn">not collecting</span> : null}
+          {c.org_candidate_uid ? <span className="sub warn">needs a decision</span> : null}
+          {c.org_closed_at ? <span className="sub">closed record</span> : null}
         </>
       ),
     },

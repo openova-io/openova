@@ -21,7 +21,6 @@ package handler
 import (
 	"context"
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -30,6 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/owndomain"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/tenantpublic"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -158,23 +159,21 @@ func (h *Handler) createOrgOrganizationCR(ctx context.Context, rec store.Organiz
 		"slug", slug, "org_tenant_id", rec.OrganizationID, "err", err)
 }
 
-// deleteOrganizationFile deletes the file of the Organization of rec through
-// d (intent.DeleteOrganization). Flux prunes the Organization, which fires the
-// org-controller finalizer cascade (publishTenantDeleted → teardownPerOrgFlux
-// → teardownTenantNetworking → iac-bootstrap → per-org-realm), the only
-// complete teardown (#5426). A slug that fails orgSlugRE never had a file:
-// nothing to delete. A failure is returned for the caller to answer: the
-// Organization is still live.
-func deleteOrganizationFile(ctx context.Context, d intent.Deps, rec store.OrganizationProvisionRecord) (intent.Outcome, error) {
-	slug := strings.ToLower(strings.TrimSpace(rec.Subdomain))
-	if !orgSlugRE.MatchString(slug) {
-		return intent.Outcome{}, nil
+// removeOrganization removes the Organization of rec through the one removal of
+// every route (binding.RemoveOrganization). Flux prunes the Organization,
+// which fires the org-controller finalizer cascade, the only complete teardown
+// (#5426). A slug that fails orgSlugRE never had a file: nothing to remove. A
+// record already deleted is a removal that goes on: it never takes another
+// tenant's Organization of the same name.
+func removeOrganization(ctx context.Context, d intent.Deps, idx capability.Index, rec store.OrganizationProvisionRecord) (binding.Removed, error) {
+	m := binding.Removal{Org: strings.ToLower(strings.TrimSpace(rec.Subdomain)), Author: intentAuthor(ctx), Via: gitwrite.ViaAPI}
+	if !orgSlugRE.MatchString(m.Org) {
+		return binding.Removed{RecordGone: true}, nil
 	}
-	out, err := intent.DeleteOrganization(ctx, d, slug, intentAuthor(ctx), gitwrite.ViaAPI)
-	if err != nil {
-		return out, fmt.Errorf("delete Organization %s: %w", slug, err)
+	if rec.State == store.STSDeleted {
+		m.Tenant = rec.OrganizationID
 	}
-	return out, nil
+	return binding.RemoveOrganization(ctx, d, idx, m)
 }
 
 // parentDomainName is the name of a parent domain of the pool.

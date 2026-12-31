@@ -233,7 +233,7 @@ func (d *Dispatcher) deliver(parent context.Context, w store.Work) {
 		d.settle(ctx, log, w, store.Outcome{State: notice.Failed, Reason: notice.Expired})
 		return
 	}
-	typ, err := d.deps.Catalogue.Lookup(w.Notice.Request.Notice)
+	offers, texts, err := d.typeOf(w.Notice)
 	if err != nil {
 		// During an update a newer replica may have accepted it; that one, or
 		// this one after its own update, knows the notice.
@@ -241,7 +241,7 @@ func (d *Dispatcher) deliver(parent context.Context, w store.Work) {
 		d.retry(ctx, log, w, 0)
 		return
 	}
-	channels := typ.Offers(d.deps.Channels, w.Notice.Request.To)
+	channels := offers(d.deps.Channels, w.Notice.Request.To)
 	if len(channels) == 0 {
 		log.Warn("no channel of this Sovereign carries the notice")
 		d.settle(ctx, log, w, store.Outcome{State: notice.Failed, Reason: notice.ChannelUnavailable})
@@ -253,6 +253,7 @@ func (d *Dispatcher) deliver(parent context.Context, w store.Work) {
 		d.retry(ctx, log, w, 0)
 		return
 	}
+	m.Texts = texts
 
 	var refused store.Outcome
 	for i, c := range channels {
@@ -287,6 +288,20 @@ func (d *Dispatcher) deliver(parent context.Context, w store.Work) {
 		return
 	}
 	d.settle(ctx, log, w, refused)
+}
+
+// typeOf finds the type of a notice: the version of the product's own type that
+// it was accepted with, or the catalogue's, which has no texts of its own.
+func (d *Dispatcher) typeOf(n *store.New) (func([]channel.Channel, notice.Recipient) []channel.Channel, channel.Renderer, error) {
+	if n.TypeID == "" {
+		typ, err := d.deps.Catalogue.Lookup(n.Request.Notice)
+		return typ.Offers, nil, err
+	}
+	own, err := catalogue.NewProduct(n.Caller.Organization(), n.Request.Notice, n.Definition)
+	if err != nil {
+		return nil, nil, err
+	}
+	return own.Offers, own, nil
 }
 
 // message opens the sealed values; they live only as long as the attempt.

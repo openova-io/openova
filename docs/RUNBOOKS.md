@@ -1720,6 +1720,17 @@ Read its state in the ConfigMap `catalyst/self-sovereign-cutover-status`:
 
 **A key at the cloud that nobody recorded** (`unconfirmed-key`). A create call whose answer was lost leaves a key the Sovereign cannot prove to be its own, and it does not touch it. The notice shows its last four characters and when it was made. If nothing else uses it, delete it at the cloud and start one run as above.
 
+### 2.38 Removing an Application for good
+
+An Application is the file `intent/applications/<name>.yaml` in its Organization's repository; Flux creates the object in the cluster from it. So there is one way to remove one that lasts:
+
+1. In the console open the Application, tab **Settings**, section **Danger zone**, **Uninstall…**. Read what happens to its data, type the name and confirm. The console calls `DELETE /api/v1/sovereigns/{id}/applications/{name}`, which deletes the file; Flux then removes the object, and the application-controller removes the software from every region.
+2. The proof: the file is gone from the repository, and `kubectl -n <organization> get applications.apps.openova.io <name>` answers `NotFound`, also after the next reconciles of Flux.
+
+**Do not delete the object by hand** (`kubectl delete`). The intent lock answers such a delete with a sentence that names this way. While `intentLock.stages.applications` is `audit` the sentence is a warning and the delete goes through: the controller uninstalls the software, with what that does to its data, and Flux creates the Application again from its file, usually within a minute. At `deny` the delete is refused. If it has happened, and the Application should go, use the console once it is back.
+
+An Application the platform itself brings (label `apps.openova.io/bootstrap-owned`) has no file in the Organization's repository; the chart or bootstrap that brings it can create it again.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

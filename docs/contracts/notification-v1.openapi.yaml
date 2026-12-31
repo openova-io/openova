@@ -13,6 +13,13 @@ info:
     There is no free text, subject, sender or HTML in a request: a caller names
     a notice and gives exactly the values that notice declares.
 
+    A product of an Organization is a caller too: a workload that shows the
+    token of a service account of the Organization's own namespace. It registers
+    its notice types with their texts and the schema of their values, and sends
+    those types only. The service reads the Organization from the namespace of
+    the service account; no request names one. The mail leaves from the
+    Sovereign's own sender and carries the display name of the product.
+
     An operation with `x-status: planned` is part of the decision, but not
     built: it answers 404 today.
 servers:
@@ -151,6 +158,47 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
 
+  /v1/caller:
+    put:
+      tags: [caller]
+      operationId: nameOwnCaller
+      summary: Set the display name that the recipients read
+      description: |
+        For a product of an Organization. Without a name its recipients read
+        the name of its Organization's namespace.
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [displayName]
+              properties:
+                displayName:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: One line of at most 200 bytes
+                  pattern: '^[^@<>]+$'
+      responses:
+        '204':
+          description: The next mail carries this name
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '409':
+          $ref: '#/components/responses/TooManyRegistrations'
+        '422':
+          $ref: '#/components/responses/InvalidRegistration'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
   /v1/caller/keys:
     put:
       tags: [caller]
@@ -280,29 +328,116 @@ paths:
     get:
       tags: [notices]
       operationId: listNoticeTypes
-      x-status: planned
-      summary: "Planned: the catalogue with names, values, languages and channels"
+      summary: The notice types this caller may send
+      description: |
+        A product of an Organization reads the types it registered itself and no
+        other. Every other caller reads the platform's own catalogue.
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
       responses:
         '200':
-          description: "Planned: the catalogue"
+          description: Names, values, languages and channels, in the order of the names
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NoticeTypes'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/notice-types/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The product's own name for the type
+        schema:
+          $ref: '#/components/schemas/NoticeTypeName'
+    put:
+      tags: [notices]
+      operationId: putNoticeType
+      summary: Register a notice type, or its next version
+      description: |
+        For a product of an Organization. The same definition again changes
+        nothing, so a product can register at each start. Another definition
+        replaces the type for the next request; a notice that is already taken
+        keeps the text it was taken with. A name of the platform's own
+        catalogue is refused.
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NoticeTypeDefinition'
+      responses:
+        '204':
+          description: The type can be sent now
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '409':
+          $ref: '#/components/responses/TooManyRegistrations'
+        '422':
+          $ref: '#/components/responses/InvalidRegistration'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      tags: [notices]
+      operationId: deleteNoticeType
+      summary: Remove a notice type
+      description: Notices that are already taken are still sent.
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
+      responses:
+        '204':
+          description: The type can no longer be sent
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
         '404':
-          description: Not built yet
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /v1/quota:
     get:
       tags: [caller]
       operationId: getQuota
-      x-status: planned
-      summary: "Planned: limits and use of the caller"
+      summary: Read the caller's own limits and what is left of them
+      description: |
+        Each caller has its own buckets, one for each channel and class. Asking
+        costs nothing. Above a limit `POST /v1/notices` answers 429
+        `quota-exceeded` with `Retry-After`.
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
       responses:
         '200':
-          description: "Planned: limits and use"
+          description: The limits and what is left now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quota'
         '401':
           $ref: '#/components/responses/Unauthenticated'
-        '404':
-          description: Not built yet
+        '403':
+          $ref: '#/components/responses/Refused'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /v1/recipient-erasures:
     post:
@@ -418,6 +553,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    TooManyRegistrations:
+      description: "`too-many-registrations`: the product or its Organization holds as many as it may"
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Unavailable:
       description: "`unavailable`: the service cannot answer now, for example while its database fails over"
       headers:
@@ -457,6 +598,7 @@ components:
             - invalid-recipient
             - no-channel
             - invalid-registration
+            - too-many-registrations
             - quota-exceeded
             - unavailable
         message:
@@ -469,7 +611,9 @@ components:
       properties:
         notice:
           type: string
-          description: The name of a notice of the catalogue
+          description: |
+            The name of a notice of the catalogue; for a product of an
+            Organization the name of a type that it registered itself
           examples: [sign-in-code]
         to:
           $ref: '#/components/schemas/Recipient'
@@ -499,6 +643,140 @@ components:
           type: string
           description: E.164. No channel for it is built yet.
           pattern: '^\+[1-9][0-9]{1,14}$'
+
+    NoticeTypeName:
+      type: string
+      maxLength: 63
+      pattern: '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
+      examples: [order-shipped]
+
+    ValueRule:
+      type: object
+      additionalProperties: false
+      description: |
+        What one value of a notice may be. `string`: one line that fits
+        `pattern` as a whole and holds no `://`; keep the pattern narrow, a
+        mail program may show a bare host name as a link. `integer`: between
+        `minimum` and `maximum`. `link`: an https address on one of `hosts`,
+        without a user or a port.
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [string, integer, link]
+        pattern:
+          type: string
+          description: |
+            Repeats and character classes count as what they expand to; the
+            patterns of one definition together may take about 10,000 steps.
+            `[^\n]{1,200}` takes 400.
+          maxLength: 200
+        minimum:
+          type: integer
+          format: int64
+        maximum:
+          type: integer
+          format: int64
+        hosts:
+          type: array
+          items:
+            type: string
+
+    NoticeTypeDefinition:
+      type: object
+      additionalProperties: false
+      required: [defaultLanguage, texts]
+      properties:
+        credential:
+          type: boolean
+          default: false
+          description: |
+            The notice carries a credential: its requests need `expiresAt`, and
+            it has a bucket of its own.
+        defaultLanguage:
+          type: string
+          description: The language of a request that names none, or one without a text
+        values:
+          type: object
+          maxProperties: 20
+          propertyNames:
+            pattern: '^[a-z][A-Za-z0-9]{0,39}$'
+          additionalProperties:
+            $ref: '#/components/schemas/ValueRule'
+        texts:
+          type: object
+          description: The text for each language
+          minProperties: 1
+          maxProperties: 10
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            required: [subject, text]
+            properties:
+              subject:
+                type: string
+                maxLength: 150
+                description: One line. It may name `{{caller}}`, the display name, and no value.
+              text:
+                type: string
+                maxLength: 8000
+                description: Plain text. It names each value as `{{<value>}}`.
+
+    NoticeTypes:
+      type: object
+      required: [types]
+      properties:
+        types:
+          type: array
+          items:
+            type: object
+            required: [name, credential, channels, defaultLanguage, languages, values]
+            properties:
+              name:
+                $ref: '#/components/schemas/NoticeTypeName'
+              credential:
+                type: boolean
+              channels:
+                type: array
+                items:
+                  type: string
+              defaultLanguage:
+                type: string
+              languages:
+                type: array
+                items:
+                  type: string
+              values:
+                type: object
+                additionalProperties:
+                  $ref: '#/components/schemas/ValueRule'
+
+    Quota:
+      type: object
+      required: [caller, buckets]
+      properties:
+        caller:
+          type: string
+          description: The name this service gives the caller
+        buckets:
+          type: array
+          items:
+            type: object
+            required: [channel, class, limit, remaining, refillSeconds]
+            properties:
+              channel:
+                type: string
+              class:
+                type: string
+                enum: [notice, credential]
+              limit:
+                type: integer
+                description: The most that can be sent at once
+              remaining:
+                type: integer
+              refillSeconds:
+                type: number
+                description: One more can be sent after so many seconds
 
     NoticeStatus:
       type: object

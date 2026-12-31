@@ -13,16 +13,17 @@
 // the organization-controller (#4290). The CR's finalizers are what remove
 // the Organization's Flux objects in every region and, through them, its
 // namespace in every region; so every Organization the storefront created
-// stayed, with its namespaces, in both regions (gate check BSS-G01 on hw307,
+// stayed, with its namespaces, in both regions (gate check BSS-G01,
 // 26 and 27 November 2026: "DELETE /api/v1/organizations/<id> answered 404").
 //
-// Unrecorded finds the CRs that the id names and deletes each through the CR
-// delete of the recorded path (handler.deleteOrgOrganizationCR), so this
-// package makes no cluster write of its own.
+// Unrecorded finds the CRs that the id names and removes each Organization
+// through the removal of the recorded path (binding.RemoveOrganization), so
+// this package makes no cluster write of its own.
 package orgdelete
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
@@ -32,6 +33,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -104,16 +107,18 @@ func detail(err error) string {
 //   - the apiserver refuses the list of Organization CRs: 502
 //     organization-cr-read-failed; a list that could not be read is never
 //     answered as an Organization that does not exist.
-//   - no CR is named by id: 404 org-tenant-not-found.
-//   - del refuses the delete of a named CR: 502 with the body of Refused.
-//   - del deleted every named CR (or found it gone): 204. The CR's finalizers
-//     then remove the Organization in every region.
+//   - no CR is named by id: 404 org-tenant-not-found, but for the slug of an
+//     Organization whose removal is not finished (records, Unfinished): del
+//     goes on with it.
+//   - del refuses: its *binding.Refusal, or 502 with the body of Refused.
+//   - del ran for every named CR: Answer.
 //
-// del is the CR delete of the recorded path; it is given a record that
-// carries the id and the CR name as subdomain. write writes a JSON body.
+// del is the removal of the recorded path; it is given a record that carries
+// the CR's tenant id and its name as subdomain. write writes a JSON body.
 func Unrecorded(ctx context.Context, w http.ResponseWriter, id string,
 	client func() (dynamic.Interface, error),
-	del func(context.Context, store.OrganizationProvisionRecord) error,
+	records []store.OrganizationProvisionRecord,
+	del func(context.Context, store.OrganizationProvisionRecord) (binding.Removed, error),
 	write func(http.ResponseWriter, int, any)) {
 	notFound := map[string]string{"error": "org-tenant-not-found"}
 	dyn, err := client()
@@ -129,16 +134,72 @@ func Unrecorded(ctx context.Context, w http.ResponseWriter, id string,
 		})
 		return
 	}
-	names := Names(list.Items, id)
-	if len(names) == 0 {
+	var named []store.OrganizationProvisionRecord
+	for _, name := range Names(list.Items, id) {
+		for i := range list.Items {
+			if list.Items[i].GetName() == name {
+				named = append(named, store.OrganizationProvisionRecord{OrganizationID: strings.TrimSpace(list.Items[i].GetLabels()[TenantIDLabel]), Subdomain: name})
+			}
+		}
+	}
+	for _, rec := range records {
+		if len(named) == 0 && Unfinished(rec) && rec.Subdomain == strings.ToLower(strings.TrimSpace(id)) {
+			named = append(named, rec)
+		}
+	}
+	if len(named) == 0 {
 		write(w, http.StatusNotFound, notFound)
 		return
 	}
-	for _, name := range names {
-		if err := del(ctx, store.OrganizationProvisionRecord{OrganizationID: id, Subdomain: name}); err != nil {
+	var all binding.Removed
+	for _, rec := range named {
+		out, err := del(ctx, rec)
+		var ref *binding.Refusal
+		if errors.As(err, &ref) {
+			ref.Write(w)
+			return
+		}
+		if err != nil {
 			write(w, http.StatusBadGateway, Refused(err))
 			return
 		}
+		all.Outcome, all.Standing = out.Outcome, append(all.Standing, out.Standing...)
+	}
+	Answer(w, named[0].Subdomain, all)
+}
+
+// Answer writes the answer of the removal of Organization slug: 204 once nothing of it stands any more; before, 202
+// with status "removing" and, under "standing", what still stands. Both name the change in Catalyst-Change-Id. The
+// same delete sent again goes on and answers the state it finds.
+func Answer(w http.ResponseWriter, slug string, out binding.Removed) {
+	if len(out.Standing) > 0 {
+		intent.AnswerCommitted(w, out.Outcome, intent.OfferRepo, map[string]any{"status": "removing", "organization": slug, "standing": out.Standing})
+		return
+	}
+	if out.Outcome.ChangeID != "" {
+		w.Header().Set("Catalyst-Change-Id", out.Outcome.ChangeID)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Unfinished is whether rec is the record Keep holds for an Organization the store had none of: deleted, and without
+// the address every record of the console's own door carries.
+func Unfinished(rec store.OrganizationProvisionRecord) bool {
+	return rec.State == store.STSDeleted && rec.AdminEmail == ""
+}
+
+// Keep holds rec in st while the removal of an Organization the store had no record of is not finished, so the same
+// delete finds it although its CR is gone, and drops it once nothing stands: an Organization of the name that is
+// ordered later has no trace of it in the directory.
+func Keep(st *store.OrganizationProvisionStore, rec store.OrganizationProvisionRecord, out binding.Removed, err error) error {
+	switch {
+	case !out.RecordGone:
+		return nil
+	case err != nil || len(out.Standing) > 0:
+		rec.State = store.STSDeleted
+		return st.Put(rec)
+	case Unfinished(rec):
+		return st.Delete(rec.OrganizationID)
+	}
+	return nil
 }

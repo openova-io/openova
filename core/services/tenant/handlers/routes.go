@@ -82,7 +82,9 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /tenant/orgs/{id}/apps", deprecatedAlias("/api/organizations/{id}/apps", h.InstallApp))
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/apps/{slug}", deprecatedAlias("/api/organizations/{id}/apps/{slug}", h.UninstallApp))
 	mux.HandleFunc("GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview", deprecatedAlias("/api/organizations/{id}/apps/{slug}/uninstall-preview", h.UninstallPreview))
-	mux.HandleFunc("GET /tenant/orgs/{id}/backing-services", deprecatedAlias("/api/organizations/{id}/backing-services", h.ListBackingServices))
+	// The backing-services alias had no caller left; it is retired in exchange
+	// for the owned-organizations route below (BSS-623): the storefront back
+	// end keeps its number of routes.
 
 	// Internal — service-to-service routes. The gateway answers 404 to an
 	// internal path, and inside the cluster internalOnly admits only the
@@ -105,6 +107,9 @@ func (h *Handler) Routes() http.Handler {
 	// billing's token is admitted, so nobody else can launch an Org and skip
 	// its payment. Idempotent.
 	internal.HandleFunc("POST /tenant/internal/tenants/{id}/launch", h.InternalLaunchTenant)
+	// Billing asks this before it erases a customer (BSS-623). The path lies
+	// outside the prefixes the gateway forwards; the caller check is the same.
+	mux.Handle("GET /internal/users/{id}/organizations", h.internalOnly(http.HandlerFunc(h.InternalListOwnedOrganizations)))
 
 	// Admin — tenant management (superadmin only).
 	mux.HandleFunc("GET /tenant/admin/tenants", h.AdminListTenants)

@@ -523,12 +523,12 @@ func main() {
 	// via secretKeyRef on `org-services-secrets/JWT_SECRET`, mirrored from the
 	// `org-services` namespace into `catalyst-system` by emberstack/reflector
 	// (annotation block on chart/templates/org-services/org-services-secrets.yaml).
-	// proxyOrgVoucher uses these bytes to mint a short-lived HS256
+	// ProxyOrgBilling uses these bytes to mint a short-lived HS256
 	// token the Organization gateway will accept (the operator's RS256 session
 	// is rejected by the gateway's HMAC-only validator).
 	//
 	// Empty env on a Sovereign without marketplace
-	// (ingress.marketplace.enabled=false) — proxyOrgVoucher surfaces
+	// (ingress.marketplace.enabled=false) — ProxyOrgBilling surfaces
 	// 503 `org-jwt-bridge-unwired` so the FE renders an actionable
 	// message rather than the silent 401 the pre-bridge state produced.
 	if orgSecret := os.Getenv("CATALYST_ORG_JWT_SECRET"); orgSecret != "" {

@@ -10,7 +10,8 @@ import (
 	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
-// The caller check of the internal routes (/tenant/internal/...). The calling
+// The caller check of the internal routes (/tenant/internal/... and
+// /internal/users/...). The calling
 // service presents a projected service-account token as `Authorization:
 // Bearer`; the shared tokenreview package asks the Kubernetes API whose it is,
 // and the routes admit only InternalCaller. It is the check billing makes on
@@ -25,7 +26,8 @@ const InternalAudience = "organizations-internal"
 const InternalCaller = "system:serviceaccount:org-services:billing"
 
 // internalOnly wraps every route below /tenant/internal/ in the caller check,
-// so that a route added there cannot be served without it.
+// so that a route added there cannot be served without it, and the one route
+// below /internal/users/.
 func (h *Handler) internalOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if status, msg := h.internalCallerRefusal(r); status != 0 {

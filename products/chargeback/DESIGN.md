@@ -696,6 +696,9 @@ severity, type, id; ids are `type:customer:resource` / `type:customer:sku` /
 
 ### 3.8 CRUD gaps closed
 - `DELETE /customers/{id}` — 409 while issued statements exist.
+- `POST /customers/{id}/organization-identity {decision: continue|close, candidate}` —
+  the sovereign-admin's answer for a record the synchronisation could not
+  decide (§4.2); 409 when `candidate` is no longer the Organization shown.
 - `POST|PATCH /customers[/{id}]` accept `plan_slug` (`s|m|l|xl|flexi|""`,
   case-folded); every customer read carries it. A PATCH on an Organization
   customer is 400 — its plan is read from the Organization CR (§2.8).
@@ -902,6 +905,45 @@ Cost is computed at query time by joining `usage_records` to the customer's
 price book — no rollup table, no second source of truth, and a price change is
 visible immediately. Measured shape on hw307 (72 k rows, 42 MB) aggregates in
 tens of milliseconds; the two indexes above keep month-scale windows there.
+
+### 4.2 Whose record an Organization's customer is
+
+An Organization's name is free again once the Organization is deleted, so the
+name says nothing about whose billing record a customer is. The record carries
+the Organization's own identity: `org_tenant_id` (its `openova.io/tenant-id`
+label, which survives a restore and a failover) and `org_uid` (its object
+uid). `Customer.CompareOrganization` is the one rule, asked by the Organization
+sync, the hourly usage, the model usage and everything that acts on an
+Organization for money (spend limit, wallet, collections). The first row that
+applies answers:
+
+| What is known | Answer |
+|---|---|
+| the uid is equal | same, also after its tenant-id label was corrected |
+| both have a tenant id | equal: same; different: another Organization |
+| the uid differs and the record's Organization was seen deleted | another |
+| the uid differs, no tenant id to compare, no deletion seen | undecided |
+| the record is from before this rule | same; undecided when it already bills an Organization and the live one was created after it |
+
+- **Same**: the record continues; an identity it lacks is written once.
+- **Another**: in one transaction the old record is closed (slug
+  `<slug>-closed-<id>`, `org_former_slug`, `org_closed_at`, no Organization,
+  sources disabled, open spending stops and undelivered decisions ended) and
+  keeps its usage, prices, balance and invoices. The new Organization gets an
+  empty record, and nothing from before its creation (`org_since`) is billed.
+  A record made by an import that took an Organization's identity is closed
+  the same way.
+- **Undecided**: neither continued nor closed. Nothing is billed to it and
+  nothing acts on the Organization; Customers and the customer's page show
+  "needs a decision" with the two answers of §3.8. After "a new Organization"
+  the next sync (hourly at the latest) creates the empty record. The usage
+  collector reaches 31 days back, so an answer within that time loses nothing.
+  A suspension or resumption asked for meanwhile is recorded as refused, never
+  as done, and can be repeated after the answer; the automatic ones (overdue
+  invoices, an empty or refilled wallet) wait and are done after it.
+
+A closed record belongs to no Organization again: a PATCH of `org_slug` on it
+is refused.
 
 ## 5. Charts
 

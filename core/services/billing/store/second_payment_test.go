@@ -30,7 +30,7 @@ func TestCreditOnlyCheckout_TenantHasAPaidOrder(t *testing.T) {
 		WithArgs("cust").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust"))
 	expectTenantPaid(mock, true)
 	mock.ExpectRollback()
-	if _, err := New(db).CreditOnlyCheckout(context.Background(), voucherCheckout()); !errors.Is(err, ErrOrderAlreadyPaid) {
+	if _, err := New(db).CreditOnlyCheckout(context.Background(), voucherCheckout(), nil); !errors.Is(err, ErrOrderAlreadyPaid) {
 		t.Fatalf("want ErrOrderAlreadyPaid, got %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

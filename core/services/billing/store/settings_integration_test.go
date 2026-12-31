@@ -46,7 +46,7 @@ func TestSettingsMigrationDropsTheProviderKeyColumns(t *testing.T) {
 	s, db, cleanup := freshSchema(t)
 	defer cleanup()
 	ctx := context.Background()
-	const wantCols = "id,stripe_public_key,updated_at"
+	const wantCols = "id,stripe_public_key,updated_at,purchase_records_keep_months"
 
 	// A fresh database: the table is created without the two columns and
 	// holds its one row.

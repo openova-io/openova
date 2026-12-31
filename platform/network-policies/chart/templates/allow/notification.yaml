@@ -2,7 +2,8 @@
 notification: bp-notification (kit slot 13g), in the primary region only.
 
 In: the console API of either region on 8080 (a global Service carries the call
-of the other region); the shared Gateway, for the public route of a parent
+of the other region); the Pods of the Organizations on 8080, for the notices of
+a product (SVC-612); the shared Gateway, for the public route of a parent
 Sovereign; the kubelet's probes; the CNPG operator on the instance manager's
 port 8000.
 
@@ -18,6 +19,8 @@ run is its proof (platform/network-policies/audit/README.md).
 {{- define "allow.notification.rules" }}
 ingress:
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}, {key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
   - fromEntities: [ingress, host, remote-node]
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]

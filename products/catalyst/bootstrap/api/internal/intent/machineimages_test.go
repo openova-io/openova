@@ -130,8 +130,8 @@ func TestCreateOfAVirtualMachineCommitsTheImageResolvedFromTheCatalogue(t *testi
 	}
 }
 
-// failingGit is a Writer whose listing or reading of the fleet repository
-// fails as Git does: a missing repository, Gitea down, a robot with no token.
+// failingGit is a Writer whose listing of the fleet repository or reading of
+// its machine images fails as Git does: a missing repository, Gitea down, a robot with no token.
 type failingGit struct {
 	gitwrite.Writer
 	list, read error
@@ -145,7 +145,7 @@ func (g failingGit) List(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo,
 }
 
 func (g failingGit) Read(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, path string) ([]byte, string, error) {
-	if g.read != nil && r == MachineImagesRepo {
+	if g.read != nil && r == MachineImagesRepo && strings.HasSuffix(path, "/"+MachineImagesFile) {
 		return nil, "", g.read
 	}
 	return g.Writer.Read(ctx, s, r, path)

@@ -185,7 +185,7 @@ func TestCreditOnlyCheckout_VoucherCovers_WritesWalletCreditedAfterTheOrder(t *t
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}
-	after, err := s.CreditOnlyCheckout(context.Background(), order)
+	after, err := s.CreditOnlyCheckout(context.Background(), order, nil)
 	if err != nil || after != 1010000 {
 		t.Fatalf("want balance-after 1010000, got %d, %v", after, err)
 	}
@@ -363,7 +363,7 @@ func TestCreditOnlyCheckout_CreditAndEventCommitTogether(t *testing.T) {
 			mock.ExpectBegin()
 			c.program(mock)
 			mock.ExpectRollback()
-			after, err := s.CreditOnlyCheckout(context.Background(), voucherCheckout())
+			after, err := s.CreditOnlyCheckout(context.Background(), voucherCheckout(), nil)
 			if err == nil || after != 0 {
 				t.Fatalf("want an error and no balance, got %d, %v", after, err)
 			}
@@ -391,7 +391,7 @@ func TestCreditOnlyCheckout_NoVoucherWritesNoEvent(t *testing.T) {
 
 	order := voucherCheckout()
 	order.PromoCode = ""
-	after, err := s.CreditOnlyCheckout(context.Background(), order)
+	after, err := s.CreditOnlyCheckout(context.Background(), order, nil)
 	if err != nil || after != 1010000 {
 		t.Fatalf("want balance-after 1010000, got %d, %v", after, err)
 	}
@@ -420,7 +420,7 @@ func TestCreditOnlyCheckout_EventKeepsTheNewestFiftyInOrder(t *testing.T) {
 	})
 	mock.ExpectCommit()
 
-	if _, err := s.CreditOnlyCheckout(context.Background(), voucherCheckout()); err != nil {
+	if _, err := s.CreditOnlyCheckout(context.Background(), voucherCheckout(), nil); err != nil {
 		t.Fatal(err)
 	}
 	metOrFail(t, mock)

@@ -184,21 +184,29 @@ func CreateApplications(ctx context.Context, d Deps, org string, objs []*unstruc
 // Mark is the mark of an Organization (EpochsPath) as one read returned it:
 // the epochs a dry run gives the pending binding paths and the blob a commit
 // made on what that dry run checked is conditional on.
-type Mark struct{ ep *epochs }
+type Mark struct {
+	ep    *epochs
+	orgID string // the Organization's identity, put on every new Application file
+}
 
-// ReadMark reads the mark of org.
+// ReadMark reads the mark of org and the Organization's identity.
 func ReadMark(ctx context.Context, d Deps, org string) (*Mark, error) {
 	ep, err := readEpochs(ctx, d, org)
 	if err != nil {
 		return nil, err
 	}
-	return &Mark{ep}, nil
+	id, err := organizationIDOf(ctx, d, org)
+	if err != nil {
+		return nil, err
+	}
+	return &Mark{ep: ep, orgID: id}, nil
 }
 
 // AsCommitted is obj as a commit made on this mark writes it: each pending
-// binding path takes the epoch CreateApplicationsAt on the same mark gives it.
+// binding path takes the epoch CreateApplicationsAt on the same mark gives it, and
+// obj carries the Organization's identity.
 func (m *Mark) AsCommitted(obj *unstructured.Unstructured) *unstructured.Unstructured {
-	return &unstructured.Unstructured{Object: m.ep.assign(obj.Object).(map[string]interface{})}
+	return withOrganizationID(&unstructured.Unstructured{Object: m.ep.assign(obj.Object).(map[string]interface{})}, m.orgID)
 }
 
 // ErrMarkMoved is a commit on a Mark that found the mark, or a file of the
@@ -220,7 +228,7 @@ func CreateApplicationsAt(ctx context.Context, d Deps, m *Mark, objs []*unstruct
 			return Outcome{}, fmt.Errorf("%w: Application %s/%s", ErrExists, org, name)
 		}
 	}
-	files, mark, err := createFiles(ctx, d, m.ep, objs, edits)
+	files, mark, err := createFiles(ctx, d, m, objs, edits)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -256,7 +264,7 @@ func stamped(obj *unstructured.Unstructured, changeID string) *unstructured.Unst
 // SameRecord is whether stored, an Application file as Git holds it (Applications), is the record a create of obj
 // writes. The two values a write mints take what stored holds: each pending binding path the epoch the first commit
 // gave it, and the instance id the create mints (spec.instanceId, wherever obj carries it) the one of stored; the
-// caller sets neither. Both records are then stamped as one change stamps a file (stamped) and put in the canonical
+// caller sets neither, nor the Organization's identity, which is compared by AddConsumer. Both records are then stamped as one change stamps a file (stamped) and put in the canonical
 // form of a file (Serialize). The whole record is compared, every field, so a field the record gains later is
 // compared without a list that names it. A virtual machine (d's cache tells one) takes the resolved image stored holds,
 // as the writer keeps it.
@@ -280,7 +288,7 @@ func SameRecord(d Deps, stored, obj *unstructured.Unstructured) bool {
 	if err != nil {
 		return false
 	}
-	b, err := Serialize(stamped(&unstructured.Unstructured{Object: resolved}, ""))
+	b, err := Serialize(withOrganizationID(stamped(&unstructured.Unstructured{Object: resolved}, ""), OrganizationID(stored)))
 	return err == nil && bytes.Equal(a, b)
 }
 
@@ -338,10 +346,11 @@ func Present(d Deps, org string, obj *unstructured.Unstructured) Outcome {
 
 // createFiles reads and checks the files of a create: each new Application
 // that has no file yet, with AbsentSHA, and each edited file, with its blob.
-// Every pending binding path of them takes its epoch from the mark ep, read
-// by the caller; the raised mark, conditional on ep's blob, is returned to be
-// committed with them.
-func createFiles(ctx context.Context, d Deps, ep *epochs, objs []*unstructured.Unstructured, edits []ApplicationEdit) ([]appFile, *gitwrite.FileChange, error) {
+// Every pending binding path of them takes its epoch from the mark m, read
+// by the caller, and every new file its identity; the raised mark, conditional
+// on m's blob, is returned to be committed with them.
+func createFiles(ctx context.Context, d Deps, m *Mark, objs []*unstructured.Unstructured, edits []ApplicationEdit) ([]appFile, *gitwrite.FileChange, error) {
+	ep := m.ep
 	org := ep.org
 	var files []appFile
 	for i, o := range objs {
@@ -357,7 +366,7 @@ func createFiles(ctx context.Context, d Deps, ep *epochs, objs []*unstructured.U
 				return nil, nil, err
 			}
 		}
-		o = &unstructured.Unstructured{Object: ep.assign(o.Object).(map[string]interface{})}
+		o = m.AsCommitted(o)
 		if err := resolveMachine(ctx, d, o, nil); err != nil {
 			return nil, nil, err
 		}
@@ -626,7 +635,9 @@ func (c deleting) Get(clusterID, kind, namespace, name string) *unstructured.Uns
 // judges changes). A file holds apiVersion, kind, name, namespace, labels,
 // annotations and spec; never status, finalizers or deletionTimestamp. An
 // object marked for deletion had its file deleted and a finalizer holds it
-// while it uninstalls: a file would bring it back. It does not wait for Flux.
+// while it uninstalls: a file would bring it back. For the same reason an
+// Organization marked for deletion adopts nothing. An adopted file takes the
+// Organization's identity where it has none. It does not wait for Flux.
 // The file of a retired Application (RetiringApplications) is deleted in the
 // same commit, "Remove the retired Applications" when there is nothing to
 // adopt, and a live one is never adopted: this pass, run for every
@@ -661,6 +672,9 @@ func adopt(ctx context.Context, d Deps, org string, live []*unstructured.Unstruc
 			removals = append(removals, gitwrite.FileChange{Path: ApplicationPath(name), Op: gitwrite.OpDelete})
 		}
 	}
+	if o := d.Cache.Get(d.ClusterID, "organization", "", org); o != nil && o.GetDeletionTimestamp() != nil {
+		live = nil
+	}
 	for _, o := range live {
 		if o == nil || o.GetNamespace() != org || PlatformOwned(o) || o.GetDeletionTimestamp() != nil || have[ApplicationPath(o.GetName())] || IsRetiring(o.GetName()) {
 			continue
@@ -681,6 +695,17 @@ func adopt(ctx context.Context, d Deps, org string, live []*unstructured.Unstruc
 	msg := "Adopt existing Applications"
 	if len(files) == 0 {
 		msg = "Remove the retired Applications"
+	}
+	if len(files) > 0 {
+		id, err := organizationIDOf(ctx, d, org)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if OrganizationID(f.obj) == "" {
+				withOrganizationID(f.obj, id)
+			}
+		}
 	}
 	// Adopted files that name a Context are checked on the tree read after the mark, and the mark is committed
 	// with them: a path another Context names is ErrPathTaken and nothing is adopted; a conflict on the mark is
@@ -836,6 +861,11 @@ func Object(d Deps, o Outcome) *unstructured.Unstructured {
 // Catalyst-Change-Id and the ETag.
 func Answer(w http.ResponseWriter, o Outcome, repo gitwrite.Repo, status int, legacy any) {
 	answer(w, o, repo, status, legacy, nil)
+}
+
+// AnswerCommitted writes the 202 of a change that is not finished yet, with extra's fields beside those of Answer.
+func AnswerCommitted(w http.ResponseWriter, o Outcome, repo gitwrite.Repo, extra map[string]any) {
+	answer(w, o, repo, 0, nil, extra)
 }
 
 // AnswerUpdate writes the answer of an update of the file of an Application

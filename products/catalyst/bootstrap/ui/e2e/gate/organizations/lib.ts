@@ -310,12 +310,15 @@ export async function poolDomain(page: Page): Promise<string> {
   return ready[0].name
 }
 
-/** Deletes an Organization through the console API (DELETE /api/v1/organizations/{id}) for every live row of its slug. */
+/**
+ * Deletes an Organization through the console API (DELETE /api/v1/organizations/{id}) for every live row of its slug.
+ * The answer is 202 while something of the Organization still stands and 204 once nothing does; waitGone waits for that.
+ */
 export async function deleteOrg(page: Pick<Page, 'request'>, slug: string): Promise<number> {
   const live = (await orgItems(page)).filter((o) => o.subdomain === slug && o.state !== 'deleted')
   for (const o of live) {
     const r = await page.request.delete(consoleURL(`/api/v1/organizations/${encodeURIComponent(o.org_tenant_id)}`), { timeout: 120_000 })
-    expect(r.status(), `DELETE /api/v1/organizations/${o.org_tenant_id} (${slug})`).toBe(204)
+    expect([202, 204], `DELETE /api/v1/organizations/${o.org_tenant_id} (${slug})`).toContain(r.status())
   }
   return live.length
 }

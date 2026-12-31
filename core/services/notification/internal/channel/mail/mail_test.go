@@ -597,3 +597,33 @@ func TestRenderAsksForTheMailText(t *testing.T) {
 		t.Error("the channel carries mail addresses only")
 	}
 }
+
+type productText struct{}
+
+func (productText) Render(string, channel.Message) (channel.Rendered, error) {
+	return channel.Rendered{Subject: "of the product"}, nil
+}
+
+// The mail of a product names the product, also where the Sovereign has a name
+// for its own mail.
+func TestMailOfAProductCarriesItsName(t *testing.T) {
+	s := newServer(t)
+	c, _ := adapter(t, s)
+	c.cfg.From.Name = "Platform"
+	m := message()
+	m.CallerName, m.Texts = "Acme Shop", productText{}
+	if page, err := c.Render(context.Background(), m); err != nil || page.Subject != "of the product" {
+		t.Errorf("rendered %q, %v", page.Subject, err)
+	}
+	if _, err := c.Send(context.Background(), m, rendered()); err != nil {
+		t.Fatal(err)
+	}
+	_, raw, _ := s.seen()
+	got, err := netmail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := got.Header.AddressList("From"); err != nil || len(a) != 1 || a[0].Address != from || a[0].Name != "Acme Shop" {
+		t.Errorf("From is %v (%v)", a, err)
+	}
+}

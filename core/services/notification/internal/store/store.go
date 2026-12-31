@@ -30,6 +30,8 @@ type New struct {
 	RecipientHash  []byte
 	IdempotencyKey string
 	RequestMAC     credential.MAC
+	TypeID         string // the version of a product's own notice type; empty for the catalogue's
+	Definition     []byte // of TypeID: Claim reads it, Accept does not write it
 }
 
 // Accepted is a stored notice, with the fingerprint of the request that made

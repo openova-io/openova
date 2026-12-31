@@ -1,5 +1,5 @@
-// Package intake is the HTTP side: POST /v1/notices and GET /v1/notices/{id}
-// (ADR-0044 N4, N5 and the HTTP contract).
+// Package intake is the HTTP side of the notices, and of what a product
+// registers about its own (ADR-0044 N4, N5 and the HTTP contract).
 package intake
 
 import (
@@ -23,6 +23,7 @@ import (
 	"github.com/openova-io/openova/core/services/notification/internal/clock"
 	"github.com/openova-io/openova/core/services/notification/internal/credential"
 	"github.com/openova-io/openova/core/services/notification/internal/notice"
+	"github.com/openova-io/openova/core/services/notification/internal/product"
 	"github.com/openova-io/openova/core/services/notification/internal/quota"
 	"github.com/openova-io/openova/core/services/notification/internal/store"
 )
@@ -57,6 +58,7 @@ type Deps struct {
 	Callers   caller.Authenticator
 	Quota     quota.Limiter
 	Catalogue catalogue.Catalogue
+	Products  Products
 	Channels  []channel.Channel
 	Vault     credential.Vault
 	Store     store.Store
@@ -80,25 +82,34 @@ func invalid(code, text string) *failure {
 
 var errNotFound = &failure{status: http.StatusNotFound, code: "not-found", text: "There is no such notice."}
 
-// Routes registers the two routes on mux.
+// Routes registers the routes on mux.
 func Routes(mux *http.ServeMux, d Deps) {
 	h := handler{d}
-	mux.HandleFunc("POST /v1/notices", h.serve(http.StatusAccepted, h.post))
-	mux.HandleFunc("GET /v1/notices/{id}", h.serve(http.StatusOK, h.get))
+	mux.HandleFunc("POST /v1/notices", serve(h, http.StatusAccepted, h.post))
+	mux.HandleFunc("GET /v1/notices/{id}", serve(h, http.StatusOK, h.get))
+	mux.HandleFunc("GET /v1/notice-types", serve(h, http.StatusOK, h.types))
+	mux.HandleFunc("PUT /v1/notice-types/{name}", serve(h, http.StatusNoContent, h.putType))
+	mux.HandleFunc("DELETE /v1/notice-types/{name}", serve(h, http.StatusNoContent, h.removeType))
+	mux.HandleFunc("PUT /v1/caller", serve(h, http.StatusNoContent, h.rename))
+	mux.HandleFunc("GET /v1/quota", serve(h, http.StatusOK, h.quota))
 }
 
 type handler struct{ Deps }
 
 // serve authenticates, runs one route and writes its answer.
-func (h handler) serve(ok int, route func(http.ResponseWriter, *http.Request, caller.Caller) (notice.Status, error)) http.HandlerFunc {
+func serve[T any](h handler, ok int, route func(http.ResponseWriter, *http.Request, caller.Caller) (T, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		who, err := h.authenticate(r)
-		var status notice.Status
+		var body T
 		if err == nil {
-			status, err = route(w, r, who)
+			body, err = route(w, r, who)
+		}
+		if err == nil && ok == http.StatusNoContent {
+			w.WriteHeader(ok)
+			return
 		}
 		if err == nil {
-			answer(w, ok, status)
+			answer(w, ok, body)
 			return
 		}
 		var f *failure
@@ -106,7 +117,7 @@ func (h handler) serve(ok int, route func(http.ResponseWriter, *http.Request, ca
 			// The type only: the text may come from a library that quotes its input.
 			slog.Error("a request could not be served", "method", r.Method, "caller", who.ID, "class", fmt.Sprintf("%T", err))
 			f = &failure{status: http.StatusServiceUnavailable, after: unavailableAfter, code: "unavailable",
-				text: "The service cannot take the request now. Repeat it with the same Idempotency-Key."}
+				text: "The service cannot take the request now. Repeat a notice with the same Idempotency-Key."}
 		}
 		if f.after > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(f.after.Seconds()))))
@@ -209,7 +220,7 @@ func (h handler) take(ctx context.Context, who caller.Caller, key string, req no
 	}
 
 	now := h.Clock.Now()
-	typ, channels, err := h.check(&req, now)
+	typ, channels, err := h.check(ctx, who, &req, now)
 	if err != nil {
 		return notice.Status{}, err
 	}
@@ -228,7 +239,10 @@ func (h handler) take(ctx context.Context, who caller.Caller, key string, req no
 			code: "quota-exceeded", text: "Too many notices. Repeat the request after the time in Retry-After."}
 	}
 
-	n := store.New{Caller: who, Request: req, Credential: typ.Credential, RecipientHash: hash, IdempotencyKey: key}
+	if typ.id != "" {
+		who.DisplayName = typ.callerName
+	}
+	n := store.New{Caller: who, TypeID: typ.id, Request: req, Credential: typ.Credential, RecipientHash: hash, IdempotencyKey: key}
 	if n.ID, err = store.NewID(now); err != nil {
 		return notice.Status{}, err
 	}
@@ -269,14 +283,45 @@ func (h handler) repeat(who caller.Caller, first store.Accepted, canonical []byt
 	return first.Status, nil
 }
 
+// wanted is the type a request names, with the rules that come with it.
+type wanted struct {
+	catalogue.Type
+	id         string // of a product's type
+	callerName string // of a product
+	check      func(map[string]json.RawMessage) error
+	offers     func([]channel.Channel, notice.Recipient) []channel.Channel
+}
+
+// find looks for the type where this caller has its types. A product has only
+// the ones it registered: neither the image's nor another product's.
+func (h handler) find(ctx context.Context, who caller.Caller, name string) (wanted, error) {
+	unknown := invalid("unknown-notice", "The catalogue does not hold this notice.")
+	if who.Kind == caller.Organization {
+		own, err := h.Products.Get(ctx, who, name)
+		if errors.Is(err, product.ErrNotFound) {
+			return wanted{}, unknown
+		}
+		if err != nil {
+			return wanted{}, err
+		}
+		return wanted{Type: own.Type, id: own.ID, callerName: own.CallerName, check: own.Check, offers: own.Offers}, nil
+	}
+	typ, err := h.Catalogue.Lookup(name)
+	if err != nil {
+		return wanted{}, unknown
+	}
+	check := func(values map[string]json.RawMessage) error { return h.Catalogue.Check(name, values) }
+	return wanted{Type: typ, check: check, offers: typ.Offers}, nil
+}
+
 // check validates the request, completes its language and expiry, and returns
 // the channels that can carry it.
-func (h handler) check(req *notice.Request, now time.Time) (catalogue.Type, []channel.Channel, error) {
-	typ, err := h.Catalogue.Lookup(req.Notice)
+func (h handler) check(ctx context.Context, who caller.Caller, req *notice.Request, now time.Time) (wanted, []channel.Channel, error) {
+	typ, err := h.find(ctx, who, req.Notice)
 	if err != nil {
-		return typ, nil, invalid("unknown-notice", "The catalogue does not hold this notice.")
+		return typ, nil, err
 	}
-	if err := h.Catalogue.Check(req.Notice, req.Values); err != nil {
+	if err := typ.check(req.Values); err != nil {
 		return typ, nil, invalid("invalid-values", "The values do not match what the notice asks for.")
 	}
 	if req.Language == "" {
@@ -299,7 +344,7 @@ func (h handler) check(req *notice.Request, now time.Time) (catalogue.Type, []ch
 	if req.ExpiresAt == nil || !req.ExpiresAt.After(now) || req.ExpiresAt.After(now.Add(limit)) {
 		return typ, nil, invalid("invalid-values", fmt.Sprintf("expiresAt must be in the future and at most %d minutes away.", int(limit.Minutes())))
 	}
-	channels := typ.Offers(h.Channels, req.To)
+	channels := typ.offers(h.Channels, req.To)
 	if len(channels) == 0 {
 		return typ, nil, invalid("no-channel", "No channel of this service carries the notice to this recipient.")
 	}

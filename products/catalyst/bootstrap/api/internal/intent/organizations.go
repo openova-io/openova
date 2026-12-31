@@ -107,7 +107,8 @@ func organizationSummary(verb, slug string) string {
 // is ErrOrganizationExists. obj and the grants are checked against the schema
 // of their kinds before the commit: a refusal is a *SchemaError and commits
 // nothing. So is a slug that orgslug refuses to a new Organization; one that
-// has its file already is a conflict as before, whatever its slug.
+// has its file already is a conflict as before, whatever its slug. The file
+// takes a new identity (OrganizationIDAnnotation); obj is left as it is.
 func CreateOrganization(ctx context.Context, d Deps, obj *unstructured.Unstructured, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	if err := organizationDeps(d); err != nil {
 		return Outcome{}, err
@@ -127,6 +128,7 @@ func CreateOrganization(ctx context.Context, d Deps, obj *unstructured.Unstructu
 			return Outcome{}, &SchemaError{Kind: "Organization", Name: slug, Errors: field.ErrorList{field.Invalid(field.NewPath("spec", "slug"), slug, msg)}}
 		}
 	}
+	obj = withOrganizationID(obj.DeepCopy(), gitwrite.NewChangeID())
 	grants := OwnerGrants(obj)
 	if err := checkOwnerGrants(grants); err != nil {
 		return Outcome{}, err

@@ -23,6 +23,7 @@ import (
 	"github.com/openova-io/openova/core/services/notification/internal/credential"
 	"github.com/openova-io/openova/core/services/notification/internal/migrations"
 	"github.com/openova-io/openova/core/services/notification/internal/notice"
+	"github.com/openova-io/openova/core/services/notification/internal/product"
 	"github.com/openova-io/openova/core/services/notification/internal/store"
 )
 
@@ -515,5 +516,48 @@ func TestDefaultsKeepTheLeaseLongerThanAnAttempt(t *testing.T) {
 	d = New(Deps{}, Settings{})
 	if d.set.Workers == 0 || d.set.Sweep == 0 || d.set.BackoffBase == 0 || d.set.BackoffMax < d.set.BackoffBase {
 		t.Errorf("settings without a default: %+v", d.set)
+	}
+}
+
+// A notice of a product goes out in the version of the type that was accepted.
+func TestProductNoticeKeepsItsVersion(t *testing.T) {
+	f := newFixture(t)
+	ctx, products := context.Background(), product.NewPostgres(f.db, f.clock)
+	who := caller.Caller{ID: "organization/acme/web", Kind: caller.Organization, DisplayName: "acme"}
+	put := func(subject string) {
+		t.Helper()
+		if err := products.Put(ctx, who, "welcome", []byte(`{"defaultLanguage":"en","texts":{"en":{"subject":"`+subject+`","text":"Hello"}}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("first")
+	accepted, err := products.Get(ctx, who, "welcome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Accept(ctx, store.New{
+		ID: f.id(t), Caller: who, TypeID: accepted.ID, RecipientHash: []byte{9}, IdempotencyKey: f.id(t),
+		Request:    notice.Request{Notice: "welcome", To: notice.Recipient{Mail: "owner@example.org"}, Language: "en"},
+		RequestMAC: credential.MAC{KeyID: "k1", Sum: []byte{7}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	put("second")
+	if err := products.Remove(ctx, who, "welcome"); err != nil {
+		t.Fatal(err)
+	}
+	parent := &testChannel{name: catalogue.Parent, send: always(channel.Result{State: notice.Sent}, nil)}
+	mail := &testChannel{name: "mail", send: always(channel.Result{State: notice.Sent}, nil)}
+	run(t, f.dispatcher(t, fast(), parent, mail))
+	eventually(t, "the notice is sent", func() bool { return len(mail.sent()) == 1 })
+	m := mail.sent()[0]
+	if m.Texts == nil {
+		t.Fatal("the message has no texts of the product")
+	}
+	if page, err := m.Texts.Render("mail", m); err != nil || page.Subject != "first" {
+		t.Errorf("sent %q, %v", page.Subject, err)
+	}
+	if len(parent.sent()) != 0 {
+		t.Error("the text of a product went to the parent")
 	}
 }

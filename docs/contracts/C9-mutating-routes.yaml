@@ -23,6 +23,8 @@ routes:
   - {component: auth, method: POST, path: "/auth/send-pin", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: auth, method: POST, path: "/auth/verify", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: auth, method: POST, path: "/auth/verify-pin", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: billing, method: PUT, path: "/billing/admin/erasure-settings", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: billing, method: POST, path: "/billing/admin/erasures", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: POST, path: "/billing/admin/promos", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: DELETE, path: "/billing/admin/promos/{code}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: PUT, path: "/billing/admin/settings", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -101,6 +103,8 @@ routes:
   - {component: catalyst-api, method: PUT, path: "/api/v1/org/applications/{name}", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/applications/{name}/topology/preview", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/applications/{name}/upgrade/preview", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: catalyst-api, method: PUT, path: "/api/v1/org/billing/erasure-settings", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: catalyst-api, method: POST, path: "/api/v1/org/billing/erasures", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/billing/purchase", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/billing/vouchers/issue", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: DELETE, path: "/api/v1/org/billing/vouchers/revoke/{code}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -266,6 +270,7 @@ routes:
   - {component: chargeback, method: POST, path: "/api/v1/customers/{id}/invite", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: PUT, path: "/api/v1/customers/{id}/notifications/preferences", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: DELETE, path: "/api/v1/customers/{id}/notifications/preferences/{event}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: chargeback, method: POST, path: "/api/v1/customers/{id}/organization-identity", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/customers/{id}/payment-intents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/customers/{id}/payment-methods", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: DELETE, path: "/api/v1/customers/{id}/payment-methods/{mid}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -411,9 +416,12 @@ routes:
   - {component: k8s-ws-proxy, method: POST, path: "/proxy/exec/", today: N, writeClass: none, operation: exec, disposition: keep, batch: "-", package: "-", done: true}
   - {component: model-meter, method: POST, path: "/v1/", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: POST, path: "/notification/send", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: PUT, path: "/v1/caller", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: PUT, path: "/v1/caller/keys", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: DELETE, path: "/v1/callers/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: PUT, path: "/v1/callers/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: DELETE, path: "/v1/notice-types/{name}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: PUT, path: "/v1/notice-types/{name}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: POST, path: "/v1/notices", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: openova-mcp, method: TOOL, path: "create_application", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: openova-mcp, method: TOOL, path: "propose_change", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}

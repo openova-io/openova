@@ -24,7 +24,7 @@ func main() {
 	jwtSecret := []byte(getEnv("JWT_SECRET", ""))
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8085")
-	tenantURL := getEnv("TENANT_URL", "http://organization.org-services.svc.cluster.local:8083")
+	tenantURL := getEnv("TENANT_URL", handlers.DefaultTenantURL)
 	// NOTIFICATION_SERVICE_URL — org-notification's POST /notification/send
 	// endpoint, used by D28 (voucher-issued gifting email). Default points at
 	// the in-cluster ClusterIP DNS the chart wires per sovereign.
@@ -156,6 +156,24 @@ func main() {
 	go func() {
 		if err := billingTenantHandler.Start(context.Background(), billingTenantSub); err != nil {
 			slog.Error("billing tenant-events consumer stopped", "error", err)
+		}
+	}()
+
+	// The services' answers to a customer's erasure (BSS-623).
+	erasureSub, err := events.NewMultiSubscriber(events.MultiSubscriberConfig{
+		NATS:       natsConn,
+		Group:      "billing-erasure-answers",
+		EventTypes: []string{store.ErasureAnsweredSubject},
+	})
+	if err != nil {
+		slog.Error("failed to create erasure-answers subscriber", "error", err)
+		os.Exit(1)
+	}
+	defer erasureSub.Close()
+	erasureHandler := &handlers.ErasureConsumer{Store: billingStore}
+	go func() {
+		if err := erasureHandler.Start(context.Background(), erasureSub); err != nil {
+			slog.Error("billing erasure-answers consumer stopped", "error", err)
 		}
 	}()
 	slog.Info("billing tenant-events consumer started",
