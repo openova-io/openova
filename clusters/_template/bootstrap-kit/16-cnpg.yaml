@@ -143,3 +143,24 @@ spec:
     timeout: 15m
     remediation:
       retries: 3
+  # CTL-827: the helm-controller waits with kstatus, which wants every replica
+  # of a Deployment available. The operator's second replica waits for the
+  # region's second machine, and the databases of the first boot must not wait
+  # with it: one available replica serves the webhook and holds the lease.
+  # replicas - updatedReplicas Pods are of an older revision, so more available
+  # Pods than those means one of the new revision is available. Evaluated by
+  # tests/e2e/bootstrap-kit/cnpg_operator_replicas_ctl827_test.go.
+  healthCheckExprs:
+    - apiVersion: apps/v1
+      kind: Deployment
+      current: >-
+        has(status.observedGeneration) && status.observedGeneration == metadata.generation
+        && has(status.replicas) && has(status.updatedReplicas) && has(status.availableReplicas)
+        && status.availableReplicas + status.updatedReplicas > status.replicas
+  values:
+    cloudnative-pg:
+      # CTL-827: two replicas of the operator, one acting and one ready on
+      # another machine, where the region has two machines that take
+      # workloads: the provider module writes the key from the region's
+      # machine count. One without the key: a single machine.
+      replicaCount: ${CNPG_OPERATOR_REPLICAS:=1}
