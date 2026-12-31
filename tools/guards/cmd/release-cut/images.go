@@ -20,7 +20,8 @@ package main
 // A commit after that one that changes a push path is a change the image lacks, with two
 // exceptions. The release writer's own commits (a cut, a moved pin) write the release's lines, not
 // code, and start no build. The workflow's own file is on its push paths and not in the image: a
-// change of it alone is named and refuses nothing. For an image pinned by a version, code is what
+// change of it alone is named and refuses nothing. A Markdown file is documentation, unless the
+// image is told to hold it (documents). For an image pinned by a version, code is what
 // the merge gate scripts/check-appversion-bumped-with-source.sh asks a new version for (sourceFile).
 
 import (
@@ -131,7 +132,7 @@ func reportImages(w io.Writer, sha string, states []imageState) error {
 	}
 	say(w, "images of %s: %d fresh, %d older, %d not judged, %d not in the release\n", short(sha), n[stateFresh], n[stateOlder], n[stateNotJudged], n[stateOutside])
 	if n[stateOlder]+n[stateNotJudged] > 0 {
-		return refuse("%d image(s) are older than the code of %s and %d could not be judged, each named above. An image pinned by a commit or a digest needs a build of its workflow on main, whose pin is held until the cut; one pinned by a version needs a new version, because a published one is never built again. Then cut again", n[stateOlder], short(sha), n[stateNotJudged])
+		return refuse("%d image(s) are older than the code of %s and %d could not be judged, each named above: what to do stands below each older one (to do), the reason below each one not judged. Then cut again", n[stateOlder], short(sha), n[stateNotJudged])
 	}
 	return nil
 }
@@ -143,6 +144,8 @@ type imageJudge struct {
 	files   map[string][]string // the files that can name an image, without line ends
 	sources map[string]string   // digest -> the commit it was built from, as held
 	changes map[string][]change // since a commit
+
+	todoReads // what todo.go reads of the commit
 }
 
 func judgeImages(g gitRepo, commit, pending string, held bool) ([]imageState, string, error) {
@@ -253,7 +256,7 @@ var (
 
 // imageBuilds are the workflows of the commit that build an image and may write to the registry.
 func (j *imageJudge) imageBuilds() ([]imageBuild, error) {
-	files, err := j.readFiles("docker", ".github/workflows")
+	files, err := j.readFiles("docker|"+bumpAction, ".github/workflows")
 	if err != nil {
 		return nil, err
 	}
@@ -266,6 +269,8 @@ func (j *imageJudge) imageBuilds() ([]imageBuild, error) {
 	for _, f := range names {
 		if b, ok := readBuild(f, files[f]); ok {
 			out = append(out, b)
+		} else {
+			j.readPinWriter(b)
 		}
 	}
 	return out, nil
@@ -976,13 +981,17 @@ func (j *imageJudge) lacks(filter pathFilter, p imagePin, workflow, sha string) 
 	if err != nil {
 		return nil, nil, err
 	}
+	document, err := j.documents(list)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, c := range list {
 		if c.own {
 			continue
 		}
 		of, code := "", false
 		for _, f := range c.files {
-			if filter.match(f) && !code && (p.version == "" || f == workflow || sourceFile(f)) {
+			if filter.match(f) && !code && (p.version == "" && !document[f] || f == workflow || sourceFile(f)) {
 				of, code = f, f != workflow
 			}
 		}
@@ -1058,6 +1067,7 @@ func (j *imageJudge) judge(b imageBuild, image string) (imageState, error) {
 		}
 		s.why = append(s.why, fmt.Sprintf("built from %s, %d change(s) behind: %s", short(sha), len(lacks), where))
 		s.why = append(s.why, lacks...)
+		s.why = append(s.why, j.toDo(b, image, p, pins, strings.Fields(lacks[0])[1]))
 	}
 	return s, nil
 }

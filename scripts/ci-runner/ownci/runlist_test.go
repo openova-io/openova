@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,6 +62,59 @@ func viewBoth(t *testing.T, text string) listView {
 		}
 	}
 	return v
+}
+
+// The chain stops at the first workflow that fails, so the guide names each one a push starts
+// behind the last image build, in push-run.txt beside that build's line and in the README.
+func TestTheGuideNamesWhatAFailingLastBuildStops(t *testing.T) {
+	const last, dir = "build-projector.yaml", "../../../.github/workflows"
+	list, err := os.ReadFile("../push-run.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, order, err := readRunList("../push-run.txt", map[string]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.Index(order, last)
+	if at < 0 {
+		t.Fatalf("push-run.txt does not run %s", last)
+	}
+	comment, _, _ := strings.Cut(string(list), "\n"+last+"\n")
+	comment = comment[strings.LastIndex(comment, ".yaml\n")+1:]
+	_, about, _ := strings.Cut(string(readme), "`"+last+"` runs too")
+	about, _, _ = strings.Cut(about, "\n  Nineteen more")
+	stopped := 0
+	for _, w := range order[at+1:] {
+		raw, err := yqJSON(filepath.Join(dir, w))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wf workflow
+		if err := json.Unmarshal(raw, &wf); err != nil {
+			t.Fatal(err)
+		}
+		on, err := parseOn(wf.On)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, push := on["push"]; !push {
+			continue
+		}
+		stopped++
+		for name, text := range map[string]string{"push-run.txt": comment, "README.md": about} {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s does not say at %s that a failure of it stops %s", name, last, w)
+			}
+		}
+	}
+	if stopped == 0 && strings.Contains(comment, "stops") {
+		t.Errorf("no push starts a workflow behind %s, and push-run.txt says that one is stopped", last)
+	}
 }
 
 // Every line of the runner's own list, alone, and the whole list: both commands take each and

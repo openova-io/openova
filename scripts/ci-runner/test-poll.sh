@@ -72,6 +72,11 @@ cat > "$LAB/bin/systemd-run" << 'EOF'
 echo "$*" >> "$LAB/started"
 for a; do case "$a" in --unit=*) echo "start ${a#--unit=}" >> "$LAB/list"; echo "${a#--unit=}" >> "$LAB/units" ;; esac; done
 EOF
+# date: with $LAB/clock the seconds are what it holds, and only a mark moves them on.
+cat > "$LAB/bin/date" << EOF
+#!/bin/sh
+if [ "\$*" = +%s ] && [ -e "$LAB/clock" ]; then cat "$LAB/clock"; else exec "$(command -v date)" "\$@"; fi
+EOF
 # ownci supersede -repo <r> -sha <old> -by <new>; with $LAB/end the poll that asks is ended there.
 cat > "$LAB/bin/ownci" << 'EOF'
 #!/bin/sh
@@ -81,7 +86,7 @@ if [ -e "$LAB/end" ]; then
   kill -KILL "$PPID"
   exit 1
 fi
-[ ! -e "$LAB/slow" ] || sleep 2
+[ ! -e "$LAB/clock" ] || echo "$(($(cat "$LAB/clock") + 1))" > "$LAB/clock"
 echo "mark $5 by $7" >> "$LAB/list"
 EOF
 chmod +x "$LAB/bin/"*
@@ -112,7 +117,7 @@ old() {
   echo "ownci-run-$1-$2" >> "$LAB/units"
 }
 fresh() {
-  rm -rf "$LAB/ci" "$LAB/end" "$LAB/slow" "$LAB/refused"
+  rm -rf "$LAB/ci" "$LAB/end" "$LAB/clock" "$LAB/refused"
   mkdir -p "$LAB/ci/queue"
   : > "$LAB/units"
 }
@@ -161,7 +166,7 @@ poll
 verdict "3 ... also when no pull request is open any more" $?
 
 two
-: > "$LAB/slow"
+date +%s > "$LAB/clock"
 poll OWNCI_MARK_SECONDS=0
 [ "$(grep -c '^mark' "$LAB/list")" -eq 1 ] && marked 12/aaaaaaaaaaa2 && ! marked 11/aaaaaaaaaaa1
 verdict "4 a poll whose time to mark is over leaves the other head" $?
