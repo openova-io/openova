@@ -72,12 +72,16 @@ locals {
   # The object store: one outside the machine when its owner names it, else the
   # one the kit installs (slot 18). The login of the kit's store is made here:
   # its readers get it from the seed, and the store takes the same one.
-  object_storage_in_kit     = var.object_storage_endpoint == ""
-  object_storage_endpoint   = local.object_storage_in_kit ? "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333" : var.object_storage_endpoint
-  object_storage_region     = coalesce(var.object_storage_region, "us-east-1")
-  object_storage_bucket     = coalesce(var.object_storage_bucket, var.object_storage_bucket_name, local.name_prefix)
-  object_storage_access_key = local.object_storage_in_kit ? random_password.object_storage_access_key[0].result : var.object_storage_access_key
-  object_storage_secret_key = local.object_storage_in_kit ? random_password.object_storage_secret_key[0].result : var.object_storage_secret_key
+  object_storage_in_kit   = var.object_storage_endpoint == ""
+  object_storage_endpoint = local.object_storage_in_kit ? "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333" : var.object_storage_endpoint
+  object_storage_region   = coalesce(var.object_storage_region, "us-east-1")
+  object_storage_bucket   = coalesce(var.object_storage_bucket, var.object_storage_bucket_name, local.name_prefix)
+
+  # The login. sovereign-ops reads from the lines object_storage_(access|secret)_key
+  # of a pack which cloud key the store takes, and each stands once: below, at
+  # the template. This login is no cloud key, so these two have names of their own.
+  store_login_access_key = local.object_storage_in_kit ? random_password.object_storage_access_key[0].result : var.object_storage_access_key
+  store_login_secret_key = local.object_storage_in_kit ? random_password.object_storage_secret_key[0].result : var.object_storage_secret_key
 
   node_content_pinned = var.node_content_digest != ""
 
@@ -267,8 +271,8 @@ locals {
     object_storage_endpoint    = local.object_storage_endpoint
     object_storage_region      = local.object_storage_region
     object_storage_bucket_name = local.object_storage_bucket
-    object_storage_access_key  = local.object_storage_access_key
-    object_storage_secret_key  = local.object_storage_secret_key
+    object_storage_access_key  = local.store_login_access_key
+    object_storage_secret_key  = local.store_login_secret_key
     handover_jwt_public_key    = var.handover_jwt_public_key
     kubeconfig_bearer_token    = var.kubeconfig_bearer_token
     catalyst_api_url           = var.catalyst_api_url
