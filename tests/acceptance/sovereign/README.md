@@ -763,12 +763,19 @@ only these three, and only when it is given them.
     failed. With `--check` the exit code is 0 only if that check is green.
   - `validate-record <file>` checks a version 2 record against the schema.
   - `export` prints the manifest as JSON.
+  - `sovereign-acceptance record-complete --manifest <gates.json> <record.json>`
+    is the Go half of the judgement: a record with the result `PASS` names every
+    required check that its run owes. In `cloud` that is each required check that
+    lists `cloud`, whichever program proves it; in `local` and `self` it is what
+    the suite itself runs there. Exit code `0`: complete, or the result is not
+    `PASS`; `1`: one line for each missing check; `2`: it could not be judged. The
+    workflows of the gate and of the local pack run it after `validate-record`.
   - `--self-test` proves that each rule can fail.
 
 ## Layout
 
 ```
-cmd/sovereign-acceptance   run | discover | mint-session
+cmd/sovereign-acceptance   run | discover | mint-session | record-complete
 cmd/pack-restart           restart: drains, restarts and judges a worker of the conformance pack, then
                            restarts catalyst-api and reruns CMP-G01..G04 (scripts/local-pack.sh restart)
 internal/api               console HTTP client (cookie auth, read-only mode)
