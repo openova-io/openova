@@ -46,11 +46,11 @@ const (
 	// the pack's profile.yaml; a test holds the two equal.
 	defaultNaming = "plat"
 
-	iamRegion              = "us-east-1"
-	elbService, elbVersion = "elasticloadbalancing", "2015-12-01"
-	s3Service              = "s3"
-	quotaService           = "servicequotas"
-	quotaTarget            = "ServiceQuotasV20190624.GetServiceQuota"
+	iamService, iamVersion, iamRegion = "iam", "2010-05-08", "us-east-1"
+	elbService, elbVersion            = "elasticloadbalancing", "2015-12-01"
+	s3Service                         = "s3"
+	quotaService                      = "servicequotas"
+	quotaTarget                       = "ServiceQuotasV20190624.GetServiceQuota"
 
 	// tagsPerCall is the most load balancers one elasticloadbalancing:DescribeTags takes.
 	tagsPerCall = 20
