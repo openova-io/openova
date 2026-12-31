@@ -388,6 +388,17 @@ func rotate(ctx context.Context, cfg config, d deps, o rotateOpts) (evidence []s
 		return nil, err
 	}
 	defer cleanup()
+	if o.first {
+		// Of its own: a correction that fails stops no replacement of the key,
+		// and the run reports both.
+		said, failed := p.correctConsume(ctx)
+		defer func() {
+			if said != "" {
+				evidence = append([]string{said}, evidence...)
+			}
+			err = errors.Join(err, failed)
+		}()
+	}
 	if p.kit.mode == "supplied" {
 		return (&ckRun{rotationRun: &rotationRun{pivot: p, o: o}}).run(ctx)
 	}

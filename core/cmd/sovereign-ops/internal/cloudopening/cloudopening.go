@@ -22,8 +22,13 @@
 // Beside its cloud a region keeps what the probes of the hold use by design and
 // a Sovereign needs after its cutover (needs): the server of the certificate
 // authority its wildcard issuer names, the mail server its settings name, and,
-// for the region the step runs in, the API server of every other region. The
-// evidence names every host and range that stays open.
+// for the region the step runs in, the API server of every other region. And
+// every region keeps the Sovereign's own hosts, by which its regions call each
+// other: the front door, the sign-in, the registry and Git. They are opened by
+// name, so that each address a region's own resolver gives for one counts, also
+// one that another region was not given or that comes during the hold; and a
+// closing of egress-ways can except a name. The evidence names every host and
+// range that stays open.
 //
 // A region that names neither ranges nor endpoints, or no object storage, is an
 // error with the region's name, found before the hold begins: without them its
@@ -259,6 +264,32 @@ func server(raw string) ([]rule, error) {
 	return rules, err
 }
 
+// ownHosts opens the Sovereign's own hosts by name on 443: the labels of the
+// front door, the sign-in, the registry and Git. "" is a Sovereign without a
+// domain, which only a test has.
+func ownHosts(c config) ([]rule, error) {
+	if c.fqdn == "" {
+		return nil, nil
+	}
+	hosts := []string{"auth." + c.fqdn, "gitea." + c.fqdn}
+	for _, l := range strings.Fields(c.frontDoor) {
+		hosts = append(hosts, l+"."+c.fqdn)
+	}
+	if c.registry != "" {
+		hosts = append(hosts, c.registry)
+	}
+	slices.Sort(hosts)
+	var rules []rule
+	for _, h := range slices.Compact(hosts) {
+		x, err := server("https://" + h)
+		if err != nil {
+			return nil, fmt.Errorf("the Sovereign's own host %s: %w", h, err)
+		}
+		rules = append(rules, x...)
+	}
+	return rules, nil
+}
+
 // needs returns what region r keeps open beside its cloud. In MAIL_MODE parent
 // it has no mail server, and the parent stays closed.
 func needs(ctx context.Context, c config, r proof.Region, vars map[string]string, kubectl proof.Kubectl) ([]rule, error) {
@@ -371,11 +402,14 @@ func open(rules []rule) []string {
 	return out
 }
 
-const usage = "usage: cloud-opening --out <dir> [--variables-namespace <ns>] [--variables-name <configmap>] [--provider-variables-name <configmap>] [--secondary-kubeconfigs <dir>]"
+const usage = "usage: cloud-opening --out <dir> [--variables-namespace <ns>] [--variables-name <configmap>] [--provider-variables-name <configmap>] [--fqdn <fqdn>] [--registry <host>] [--front-door <labels>] [--secondary-kubeconfigs <dir>]"
 
 // config is what cloud-opening is run with.
 type config struct {
 	out, secondaries, namespace string
+	// fqdn, registry and frontDoor name the Sovereign's own hosts: its domain,
+	// its registry's host and the labels of its front door.
+	fqdn, registry, frontDoor string
 	// names are the variables ConfigMaps, the later one winning.
 	names []string
 }
@@ -391,8 +425,11 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	fs.StringVar(&c.namespace, "variables-namespace", "flux-system", "")
 	fs.StringVar(&own, "variables-name", "sovereign-variables", "")
 	fs.StringVar(&pack, "provider-variables-name", "provider-variables", "")
+	fs.StringVar(&c.fqdn, "fqdn", os.Getenv("SOVEREIGN_FQDN"), "")
+	fs.StringVar(&c.registry, "registry", os.Getenv("LOCAL_REGISTRY_HOST"), "")
+	fs.StringVar(&c.frontDoor, "front-door", os.Getenv("FRONT_DOOR_HOSTS"), "")
 	fs.StringVar(&c.secondaries, "secondary-kubeconfigs", "/secondary-kubeconfigs", "")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || c.out == "" || c.namespace == "" || own == "" || pack == "" {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || c.out == "" || c.namespace == "" || own == "" || pack == "" || c.fqdn == "" {
 		return nil, errors.New(usage)
 	}
 	c.names = []string{pack, own}
@@ -405,6 +442,10 @@ func run(ctx context.Context, c config, kubectl proof.Kubectl) ([]string, error)
 	var bad []error
 	var evidence []string
 	openings := map[string]string{}
+	hosts, err := ownHosts(c)
+	if err != nil {
+		return nil, err
+	}
 	for _, r := range proof.Regions(c.secondaries) {
 		vars, err := variables(ctx, c, r, kubectl)
 		name := r.Name
@@ -418,7 +459,7 @@ func run(ctx context.Context, c config, kubectl proof.Kubectl) ([]string, error)
 		if err == nil {
 			more, err = needs(ctx, c, r, vars, kubectl)
 		}
-		rules = append(rules, more...)
+		rules = slices.Concat(rules, more, hosts)
 		if err == nil {
 			openings[r.Name], err = render(rules)
 		}
@@ -426,7 +467,7 @@ func run(ctx context.Context, c config, kubectl proof.Kubectl) ([]string, error)
 			bad = append(bad, fmt.Errorf("region %s: %w", name, err))
 			continue
 		}
-		evidence = append(evidence, fmt.Sprintf("region %s: stays open for its own cloud, certificates, mail and regions: %s", name, cmp.Or(strings.Join(open(rules), " "), "nothing")))
+		evidence = append(evidence, fmt.Sprintf("region %s: stays open for its own cloud, certificates, mail, regions and the Sovereign's own hosts: %s", name, cmp.Or(strings.Join(open(rules), " "), "nothing")))
 	}
 	if len(bad) > 0 {
 		return nil, errors.Join(bad...)
