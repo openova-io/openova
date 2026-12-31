@@ -136,6 +136,11 @@ func TestDeleteEndedRecords_EachKindGoesOnTheDayTheReportNamed(t *testing.T) {
 	if after["customers"] != before["customers"] {
 		t.Error("a row of customers changed")
 	}
+	// The digest in the request is what a later write of the address is compared
+	// with, so the request outlives every record.
+	if n := count(t, db, `SELECT count(*) FROM event_outbox WHERE subject = $1`, ErasureRequestedSubject); n != 1 || after["event_outbox"] != before["event_outbox"] {
+		t.Errorf("%d requests of the erasure in the outbox, want 1, and no row of it changed", n)
+	}
 	report, err := s.GetErasure(ctx, rep.ID)
 	if err != nil {
 		t.Fatal(err)
