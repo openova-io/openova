@@ -62,6 +62,7 @@ SUITES=(
   "useraccess-boundary baseline/25-useraccess-boundary.yaml"
   "base-workspace-maintenance-window baseline/27-base-workspace-maintenance-window.yaml"
   "route-host-ownership baseline/28-route-host-ownership.yaml"
+  "dns-name-ownership baseline/29-dns-name-ownership.yaml"
 )
 
 # A suite whose copy holds more than one policy is kept current by its own

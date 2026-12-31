@@ -538,6 +538,14 @@ compliancePolicies:
       - powerdns
       - powerdns-admin
 
+  # SEC-659 — templates/baseline/29-dns-name-ownership.yaml admits a Service or
+  # an HTTPRoute that states names for the DNS publisher (platform/external-dns)
+  # only when its namespace owns each name. The owner is read as in
+  # routeHostOwnership above, with the same gatewayNamespace and
+  # platformNamespaces. The action is a fixed Deny (the template reads none).
+  dnsNameOwnership:
+    enabled: true
+
   # G98 (Refs #2644, 2026-06-01) — MUTATE policy that auto-stamps
   # `catalyst.openova.io/application` label on Pods cluster-wide.
   # Without this label, the Compliance scorecard's per-Application
