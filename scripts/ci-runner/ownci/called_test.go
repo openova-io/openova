@@ -227,7 +227,7 @@ func TestTheSecondAttemptFindsNoContainerOfTheFirst(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	want := "docker ps -aq --filter label=ownci.run=r-w\ndocker rm -f c1\n" +
+	want := "docker ps -aq --filter label=ownci.run=r-w\ndocker rm -f -v c1\n" +
 		"docker volume rm act-copy-called-build\ndocker volume rm act-copy-called-build-env\nplay\n"
 	if got := slurp(t, said); got != want {
 		t.Errorf("before the second attempt:\n%s\nwant\n%s", got, want)

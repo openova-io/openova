@@ -324,26 +324,57 @@ names the file by its name in the head folder, whole: a longer description is cu
 each workflow and its artifacts. act's artifact server gets a port the kernel assigns, which
 `ownci watch` holds until act ends (`ownci/port.go`).
 
-## Go's caches of a machine (`go-cache.sh`)
+## The folders of one run (`job-folder.sh`)
 
-The jobs of pull requests share Go's build cache and module cache of their machine, so a job compiles
-what its change touched and not the standard library and every dependency again. `run-workflow.sh`
-mounts `/var/lib/ci/gocache/current/{build,mod}` into each job container of a pull request's workflow and
-sets `GOCACHE` and `GOMODCACHE`; a job on the machine itself gets the variables with the machine's
-folders. Nothing is packed or uploaded at a job's end: `cache: false` stays on every `setup-go` step.
+Each run of a pull request's workflow gets `/var/lib/ci/jobs/<pull request>-<time>-<pid>/`: the home folder and
+the temporary folder of a job on the machine itself, act's cache server, that job's copies of the actions
+with its workspace and tools, and the run's own container service. No other run reads or writes it. The
+action copies of jobs in containers lie in `/var/lib/ci/actions-pr`, which no job sees; a push, a dispatch and a
+run on main keep `/var/lib/ci/actions` and `/var/lib/ci/cache`. No job container sees the tool volume act shares
+(`act-toolcache`): a setup action downloads its tool again in each job.
+
+- **When it goes.** With the run, also when the run is stopped. The run and every process it started hold
+  `<id>.lock` beside the folder; after a kill or a restart nobody does, and `ownci jobs` removes such folders
+  before each run and in `free-disk.sh`, with the containers labelled `ownci.job=<id>`. A held lock is a run
+  that lives: its folder stays. A folder with a mount beneath it stays and is named.
+- **Room.** Under `OWNCI_MIN_DISK_GB` (40) free, after one `free-disk.sh`, a light run goes to another machine
+  (exit 78); when none is left it starts and says so. A run whose folder holds more than `OWNCI_JOB_DISK_GB`
+  (60) is ended, and its status says `filled its folder on the runner`. The folder is measured every two
+  minutes; what a job writes inside its own container is not in it.
+- **The number.** `run-pr.sh` and `run-workflow.sh` end with exit 2 when the pull request's number is empty or
+  not a plain number.
+- **The container service** (`OWNCI_JOB_DOCKER=own` in `/etc/ownci/machine.env`; unset, a job container has the
+  machine's, as before). With it, a pull request's job container gets no container service, or, when the
+  workflow names docker, kind or podman or has the line `own` in `docker-jobs.txt`, one of the run's own:
+  a privileged container (`JOB_DOCKER_IMAGE`) that keeps its images in the run's folder and pulls them again in
+  each run (`OWNCI_JOB_DOCKER_MIRROR=<address>` names a registry mirror). A line `machine` keeps the machine's.
+  A job on the machine itself runs as root there and has the machine's service.
+- **The machine that signs** (`/etc/ownci/release-cosign.key`), with `OWNCI_JOB_DOCKER=own`, hands a pull
+  request's workflow that needs the machine or its container service to another machine (exit 78). When no
+  other takes it, it runs there and says so. The third word `light` of its line in `/etc/ownci/machines` keeps
+  the host workflows away from it.
+
+## Go's caches of a pull request (`go-cache.sh`)
+
+The workflows of one pull request share Go's build cache and module cache on a machine, so a job compiles what
+changed since the pull request's last round there and not the standard library and every dependency again.
+The first round of a pull request on a machine compiles everything. `run-workflow.sh` mounts
+`/var/lib/ci/gocache/pr-<number>/{build,mod}` into each job container and sets `GOCACHE` and `GOMODCACHE`; a job
+on the machine itself gets the variables with the machine's folders. Nothing is packed or uploaded at a job's
+end: `cache: false` stays on every `setup-go` step.
 
 - **Never for a push, a dispatch or a run on main**: what they build may be signed and released, so
-  they compile from nothing and read no file a pull request's job wrote.
+  they compile from nothing and read no file a pull request's job wrote. Nor for another pull request.
 - **Every test runs.** The jobs also get `GOFLAGS=-count=1`: Go keeps no test result.
-- **Room.** The build cache holds at most `OWNCI_GO_CACHE_BUILD_MB` (30720): the entries unused the longest
-  go first, none used in the last 5 hours. The module cache over `OWNCI_GO_CACHE_MOD_MB` (15360), or a
-  cache older than `OWNCI_GO_CACHE_DAYS` (14), gives way to an empty one. Applied after a workflow, at most
-  once an hour, and by `free-disk.sh`, which empties the cache when the disk stays short.
-- **Is a red round suspected of it?** `sh /opt/ownci/src/go-cache.sh empty` on that machine: the next
-  workflows start with an empty cache, those that run keep theirs to the end, then it is deleted. `size`
-  says what it holds.
+- **Room.** All folders together hold at most `OWNCI_GO_CACHE_MB` (46080): the longest unused go first, and any
+  unused for `OWNCI_GO_CACHE_DAYS` (14) days; never one a workflow uses. Applied after a workflow, at most once
+  an hour, and by `free-disk.sh`, which empties the caches when the disk stays short.
+- **Is a red round suspected of it?** `sh /opt/ownci/src/go-cache.sh empty` on that machine: a folder in use goes
+  when its last workflow ends, and until then the next workflows take a folder of their run. `size` says what
+  the caches hold.
 - **Off for one machine:** `OWNCI_GO_CACHE=0` in its `/etc/ownci/machine.env`, read at each workflow's
-  start; no deploy. The workflow's output in the run folder says `uses Go's caches of <machine>`, or why not.
+  start; no deploy. Each run then fills a folder of its own (`jobs/<id>/go`). The workflow's output in the run
+  folder says which folder it uses, and why.
 
 ## A bound on what one job takes (`OWNCI_JOB_CPUS`)
 
@@ -378,9 +409,12 @@ only), built from the lists of private names of the private workspace; a name th
 matches a file of main is left out of it and listed for a person in
 `/etc/ownci/partner-redact.main-matches`. No secret value is in this repository.
 
-Every job on this machine can reach every file on it (light jobs have the Docker socket, host
-jobs run as root), so a secret on the machine is as safe as the code of the pull requests that
-run: only heads of branches of this repository run (`run-pr.sh` refuses a fork).
+What a pull request's job reaches: a job on the machine itself runs as root and reaches every file on it; so does
+a job in a container that has the machine's container service. With `OWNCI_JOB_DOCKER=own` a job in a container
+has it only by a line `machine` in `docker-jobs.txt`. The run's own service is a privileged container: it
+keeps runs apart, it is no wall around the machine. So a secret on a machine is as safe as the code of the pull
+requests that run there: only heads of branches of this repository run (`run-pr.sh` refuses a fork), and the
+machine that signs hands such jobs on ("The folders of one run").
 
 ## Push mode: releasing main (`run-push.sh`)
 
@@ -706,6 +740,26 @@ For the release that makes `test-mesh-hermetic` and `registry-drain` install che
    (`conformance-local`, `mesh-hermetic`, `registry-drain`) in its results, on the main that is
    current at the deploy, and from then on on the exact commit of each release cut. A pass on an older
    main proves nothing for the newer commits; a red stops the cut.
+
+### Deploying the folders of a run
+
+For the release that gives each run its own folders. Nothing is deployed while a release chain runs.
+
+1. **Drain.** Stop `ownci-poll.timer` on ci-runner-1 and let every `ownci-run-*`, `ownci-install-*` and
+   `ownci-push-*` unit end on every machine: a run of the old release uses the old folders.
+2. **The machine that signs takes no host workflow:** the third word of its own line in `/etc/ownci/machines` on
+   ci-runner-1 is `light`.
+3. **Settings.** In each `/etc/ownci/machine.env`, `OWNCI_GO_CACHE_BUILD_MB` and `OWNCI_GO_CACHE_MOD_MB` are no
+   longer read: `OWNCI_GO_CACHE_MB` takes their place.
+4. **What earlier jobs wrote goes, on every machine:** `sh /opt/ownci/src/go-cache.sh empty`, then the contents of
+   `/var/lib/ci/cache` and `/var/lib/ci/actions`, and `docker volume rm act-toolcache`. A release reads the two
+   folders, so this step comes before the next release.
+5. **Deploy:** `sh /opt/ownci/src/deploy-runner.sh`; scripts and `ownci` change together. No `install.sh`: the job
+   image is the same.
+6. **Start the timer** and read one round: `ls /var/lib/ci/jobs` holds a folder only for each run in flight.
+7. **The container service, one machine first** (not the one that signs): `docker pull` the `JOB_DOCKER_IMAGE` of
+   `versions.env`, set `OWNCI_JOB_DOCKER=own`, and read a round of each workflow that names docker. Then the other
+   machines, the one that signs last. Taking the line away is the way back.
 
 ## What it does not cover
 

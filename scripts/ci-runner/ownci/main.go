@@ -34,7 +34,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs|jobs [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -81,6 +81,8 @@ func main() {
 		os.Exit(runTimeout(os.Args[2:], os.Stdout, os.Stderr))
 	case "flight":
 		os.Exit(runFlight(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	case "jobs":
+		err = runJobs(os.Args[2:])
 	case "chain-judge":
 		os.Exit(runChainJudge(os.Args[2:], os.Stdout, os.Stderr))
 	case "installs":
