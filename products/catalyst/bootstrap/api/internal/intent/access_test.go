@@ -590,7 +590,9 @@ func TestCommittedIsCalledAfterTheCommitAndBeforeTheWait(t *testing.T) {
 	f, c, d := newTest(t)
 	var steps []string
 	d.Cache = watchSpy{c, &steps}
-	d.SyncWait = 20 * time.Millisecond
+	// Each step needs the one before it applied, so the wait ends with the
+	// cache's event and never with its time limit, however slow the machine is.
+	f.delay, d.SyncWait = 0, time.Hour
 	d.Committed = func(out Outcome) {
 		if out.Commit == "" || out.Noop {
 			t.Errorf("called with %+v", out)
@@ -609,16 +611,23 @@ func TestCommittedIsCalledAfterTheCommitAndBeforeTheWait(t *testing.T) {
 		return unstructured.SetNestedField(o.Object, "openova:tier-admin", "spec", "tierRoleRef")
 	}
 
-	_, err := CreateAccess(ctx, d, grant("rbac-alice", "alice", "viewer"), testUser, gitwrite.ViaAPI)
+	out, err := CreateAccess(ctx, d, grant("rbac-alice", "alice", "viewer"), testUser, gitwrite.ViaAPI)
 	expect("create", err, false, "committed", "wait")
+	if !out.Applied {
+		t.Fatalf("create = %+v, want applied", out)
+	}
 	_, err = CreateAccess(ctx, d, grant("rbac-alice", "alice", "viewer"), testUser, gitwrite.ViaAPI)
 	expect("create of a name that exists", err, true)
-	_, err = UpdateAccess(ctx, d, "rbac-alice", admin, testUser, gitwrite.ViaAPI)
+	out, err = UpdateAccess(ctx, d, "rbac-alice", admin, testUser, gitwrite.ViaAPI)
 	expect("update", err, false, "committed", "wait")
+	if !out.Applied {
+		t.Fatalf("update = %+v, want applied", out)
+	}
 	_, err = UpdateAccess(ctx, d, "rbac-alice", admin, testUser, gitwrite.ViaAPI)
 	expect("update that changes nothing", err, false)
-	f.off = true
-	out, err := DeleteAccess(ctx, d, "rbac-alice", testUser, gitwrite.ViaAPI)
+	// Nothing applies the delete, so any time limit ends this wait the same way.
+	f.off, d.SyncWait = true, time.Millisecond
+	out, err = DeleteAccess(ctx, d, "rbac-alice", testUser, gitwrite.ViaAPI)
 	expect("delete that the cluster has not applied", err, false, "committed", "wait")
 	if out.Applied {
 		t.Errorf("delete = %+v, want not applied", out)

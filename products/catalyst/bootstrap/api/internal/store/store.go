@@ -660,10 +660,17 @@ func (s *Store) path(id string) (string, error) {
 // otherwise lose the data even though the rename had been issued — the
 // kernel buffers the page cache write, and the kill happens before
 // flush. fsync guarantees the bytes are on the volume.
+//
+// Save is for a record that arrives here. A later state of a deployment that
+// is already held goes through SaveHeld, which a removal ends.
 func (s *Store) Save(rec Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.save(rec)
+}
 
+// save is Save and SaveHeld with s.mu held.
+func (s *Store) save(rec Record) error {
 	final, err := s.path(rec.ID)
 	if err != nil {
 		return err

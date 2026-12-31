@@ -17,6 +17,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/egresshold"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
@@ -485,6 +486,7 @@ type Handler struct {
 
 	// ── Self-Sovereignty Cutover (issue #792) ───────────────────────────────
 	parentAccess parentaccess.Cache // the parent's access, as GET /status tells it
+	egressHold   egresshold.Keeper  // opens the network after the independence proof
 	// cutoverBus fans cutover state changes out to the SSE subscribers: lazy in
 	// cutoverBusFor(); tests inject one via SetCutoverBroadcaster.
 	cutoverBus     *cutoverBroadcaster
