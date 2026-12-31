@@ -94,7 +94,9 @@ RAN on 31 December 2026, once, on a Linux build machine, as separate processes: 
 
 The last row is why both programs must listen on `127.0.0.1` in the gate's own Pod, and why neither gets a Service of its own.
 
-Not tried: containers, a vCluster, the Organization fence, TLS, bindings, an image of the platform's registry. The run shows that the products and the sign-in fit together. It does not show the separation of Organizations; an installation must.
+A scripted HTTP client stood in for the people: "opens" means that the page was served after the sign-in, not that somebody looked at it.
+
+Not tried: a browser, containers, a vCluster, the Organization fence, TLS, bindings, an image of the platform's registry. The run shows that the products and the sign-in fit together. It does not show the separation of Organizations; an installation must.
 
 ## What the rows that build it must settle
 
