@@ -263,7 +263,7 @@ func (f *fakeDocStore) split(coll string, filter any) (hit, miss []map[string]an
 		ok := true
 		for path, want := range filter.(map[string]any) {
 			got, _ := at(d, path)
-			m, err := matches(got, want)
+			m, err := fieldMatches(got, want)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -278,7 +278,7 @@ func (f *fakeDocStore) split(coll string, filter any) (hit, miss []map[string]an
 	return hit, miss, nil
 }
 
-func matches(got, want any) (bool, error) {
+func fieldMatches(got, want any) (bool, error) {
 	ops, isOps := want.(map[string]any)
 	if !isOps {
 		return got == want, nil
@@ -302,7 +302,7 @@ func matches(got, want any) (bool, error) {
 		case "$in":
 			ok = slices.Contains(arg.([]any), got)
 		case "$not":
-			m, err := matches(got, arg)
+			m, err := fieldMatches(got, arg)
 			if err != nil {
 				return false, err
 			}

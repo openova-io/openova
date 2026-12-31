@@ -34,11 +34,9 @@ type Organizations interface {
 	// Any other error than a refusal of Edit, ErrTenantNotFound,
 	// ErrStillChanging and ErrNotAnnounced says "unknown", never "not written".
 	Change(ctx context.Context, id string, c Change) (*Tenant, error)
-	// CreateOwned stores a new Organization with the member row of its owner, then
-	// hands over its events. announce is nil while the Organization waits for
-	// its payment. When the events are not taken, the Organization stands and
-	// the failure is logged.
-	CreateOwned(ctx context.Context, t *Tenant, announce func(ctx context.Context, out Events, created *Tenant) error) error
+	// CreateOwned stores a new Organization with the member row of its owner. It
+	// sends no event: an Organization starts with its launch (launches.go).
+	CreateOwned(ctx context.Context, t *Tenant) error
 	// TakeUp puts the order t in the place of its owner's own unpaid one, which
 	// has the status unpaid. false: the order was paid in the meantime, or the
 	// caller has another role there by now. It waits a limited time for another
@@ -52,10 +50,11 @@ type Organizations interface {
 	// is not deleted, and nothing was written.
 	FailDeletion(ctx context.Context, id, sentence string) (bool, error)
 	// CorrectOwner puts address in the place of the owner's address on the
-	// unfinished order t, as it was read, and sends a launched order again. nil:
+	// unfinished order t, as it was read, and sends a launched order again with
+	// the purchase c. nil:
 	// the order has changed since, and nothing was written. ErrNotAnnounced: it
 	// could not be sent, and has its former address again.
-	CorrectOwner(ctx context.Context, t *Tenant, address string, is LaunchStatuses, send Announce) (*Tenant, error)
+	CorrectOwner(ctx context.Context, t *Tenant, address string, c Commerce, is LaunchStatuses, send Announce) (*Tenant, error)
 
 	// ApplyAppReady, ApplyAppRemoved and ApplyAppFailed write down what an event
 	// of the time at says about an application. false: an event of the same or a
@@ -187,13 +186,8 @@ func handOver(ctx context.Context, out Events, c Change, written *Tenant, undo f
 	return nil, fmt.Errorf("%w: %w", ErrNotAnnounced, notTaken)
 }
 
-func (o *documents) CreateOwned(ctx context.Context, t *Tenant,
-	announce func(ctx context.Context, out Events, created *Tenant) error) error {
-	if err := CreateOwned(ctx, o.store, t); err != nil {
-		return err
-	}
-	_, err := handOver(ctx, o.out, Change{Announce: announce}, t, nil)
-	return err
+func (o *documents) CreateOwned(ctx context.Context, t *Tenant) error {
+	return CreateOwned(ctx, o.store, t)
 }
 
 func (o *documents) TakeUp(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
@@ -215,8 +209,8 @@ func (o *documents) FailDeletion(ctx context.Context, id, sentence string) (bool
 	return o.store.FailDeletion(ctx, id, sentence)
 }
 
-func (o *documents) CorrectOwner(ctx context.Context, t *Tenant, address string, is LaunchStatuses, send Announce) (*Tenant, error) {
-	return CorrectOwner(ctx, o.store, t, address, is, send)
+func (o *documents) CorrectOwner(ctx context.Context, t *Tenant, address string, c Commerce, is LaunchStatuses, send Announce) (*Tenant, error) {
+	return CorrectOwner(ctx, o.store, t, address, c, is, send)
 }
 
 func (o *documents) ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {

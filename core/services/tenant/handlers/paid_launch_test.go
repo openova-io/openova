@@ -128,7 +128,7 @@ func (s *oneTenantStore) UpdateTenant(_ context.Context, _ string, edit func(*st
 	return &t, nil
 }
 
-func (s *oneTenantStore) CorrectOwner(ctx context.Context, id, from, refused, address, to, run string) (*store.Tenant, error) {
+func (s *oneTenantStore) CorrectOwner(ctx context.Context, id, from, refused, address, to, run string, c store.Commerce) (*store.Tenant, error) {
 	if s.t.OwnerEmail != refused {
 		return nil, nil
 	}
@@ -140,7 +140,7 @@ func (s *oneTenantStore) CorrectOwner(ctx context.Context, id, from, refused, ad
 		after := s.t
 		return &after, nil
 	}
-	launched, err := s.LaunchTenant(ctx, id, from, to, run, store.Commerce{})
+	launched, err := s.LaunchTenant(ctx, id, from, to, run, c)
 	if err != nil || launched == nil {
 		return nil, err
 	}
@@ -193,8 +193,12 @@ func TestLaunchFrom_ThePaidCartIsLaunched(t *testing.T) {
 	s := parkedOrder()
 	req := decodeLaunchRequest(strings.NewReader(
 		`{"order_id":"o-1","package_sku":"plan.s","overage_mode":"capped","addons":[],"cart":{"plan_id":"s","apps":["wordpress"],"addons":[],"topology":"single-region"}}`), "t-1")
+	order, err := settledBy(req)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	got, err := h.launchFrom(context.Background(), s, "t-1", statusPendingPayment, launchCommerce(req))
+	got, err := h.launchFrom(context.Background(), s, "t-1", statusPendingPayment, order)
 	if err != nil || got == nil {
 		t.Fatalf("launch = %v, %v", got, err)
 	}
@@ -209,7 +213,7 @@ func TestLaunchFrom_ThePaidCartIsLaunched(t *testing.T) {
 	}
 	// The second settlement of the same order launches nothing.
 	n := len(prod.published)
-	if again, err := h.launchFrom(context.Background(), s, "t-1", statusPendingPayment, launchCommerce(req)); again != nil || err != nil || len(prod.published) != n {
+	if again, err := h.launchFrom(context.Background(), s, "t-1", statusPendingPayment, order); again != nil || err != nil || len(prod.published) != n {
 		t.Errorf("a second launch = %v, %v, %d events more", again, err, len(prod.published)-n)
 	}
 }
@@ -233,7 +237,7 @@ func TestLaunchFrom_NotAnnouncedCanBeLaunchedAgain(t *testing.T) {
 	s := parkedOrder()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := h.launchFrom(ctx, s, "t-1", statusPendingPayment, store.Commerce{}); err == nil {
+	if _, err := h.launchFrom(ctx, s, "t-1", statusPendingPayment, anOrder); err == nil {
 		t.Fatal("the lost event is not reported")
 	}
 	if s.t.Status != statusPendingPayment {
@@ -241,7 +245,7 @@ func TestLaunchFrom_NotAnnouncedCanBeLaunchedAgain(t *testing.T) {
 	}
 	prod := &recordingProducer{}
 	h.Producer = prod
-	if got, err := h.launchFrom(context.Background(), s, "t-1", statusPendingPayment, store.Commerce{}); err != nil || got == nil {
+	if got, err := h.launchFrom(context.Background(), s, "t-1", statusPendingPayment, anOrder); err != nil || got == nil {
 		t.Fatalf("second launch = %v, %v", got, err)
 	}
 	if n := len(eventsByType(prod.published, "tenant.created")); n != 1 {
@@ -256,7 +260,7 @@ func TestRefusedByProvisioning_FailsAndIsLaunchedAgain(t *testing.T) {
 	h := &Handler{Producer: prod}
 	s := parkedOrder()
 	ctx := context.Background()
-	if _, err := h.launchFrom(ctx, s, "t-1", statusPendingPayment, store.Commerce{}); err != nil {
+	if _, err := h.launchFrom(ctx, s, "t-1", statusPendingPayment, anOrder); err != nil {
 		t.Fatal(err)
 	}
 	refused := &events.Event{ID: "e", Type: "provision.org_create_failed", TenantID: "t-1",
@@ -271,7 +275,7 @@ func TestRefusedByProvisioning_FailsAndIsLaunchedAgain(t *testing.T) {
 	prod.published = nil
 
 	rec := httptest.NewRecorder()
-	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, store.Commerce{})
+	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, anOrder)
 	if rec.Code != http.StatusOK || s.t.Status != statusProvisioning || s.reason != "" {
 		t.Fatalf("launch again = %d, status %q, reason %q", rec.Code, s.t.Status, s.reason)
 	}
@@ -287,7 +291,7 @@ func TestRefusedByProvisioning_FailsAndIsLaunchedAgain(t *testing.T) {
 	s.t.Status = statusFailed
 	time.Sleep(2 * time.Millisecond) // a mark of its own
 	rec = httptest.NewRecorder()
-	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, store.Commerce{})
+	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, anOrder)
 	if rec.Code != http.StatusServiceUnavailable || s.t.Status != statusFailed {
 		t.Errorf("not announced = %d, status %q, want 503 and failed", rec.Code, s.t.Status)
 	}

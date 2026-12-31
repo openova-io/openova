@@ -14,19 +14,20 @@ import (
 type CorrectionRecords interface {
 	LaunchWrites
 	UpdateTenant(ctx context.Context, id string, edit func(*Tenant) error) (*Tenant, error)
-	CorrectOwner(ctx context.Context, id, from, refused, address, to, run string) (*Tenant, error)
+	CorrectOwner(ctx context.Context, id, from, refused, address, to, run string, c Commerce) (*Tenant, error)
 }
 
-// CorrectOwner is Organizations.CorrectOwner. Of two corrections at once exactly
+// CorrectOwner is Organizations.CorrectOwner; c is what the settled order of a
+// launched one bought. Of two corrections at once exactly
 // one wins, and so exactly one sends the order again: as a launch again with a
 // mark of its own, so that what the launch with the former address still reports
 // does not end this one.
-func CorrectOwner(ctx context.Context, s CorrectionRecords, t *Tenant, address string, is LaunchStatuses, send Announce) (*Tenant, error) {
+func CorrectOwner(ctx context.Context, s CorrectionRecords, t *Tenant, address string, c Commerce, is LaunchStatuses, send Announce) (*Tenant, error) {
 	run := ""
 	if t.Status != is.Unpaid {
 		run = NewLaunchRun(time.Now())
 	}
-	corrected, err := s.CorrectOwner(ctx, t.ID, t.Status, t.OwnerEmail, address, is.Launched, run)
+	corrected, err := s.CorrectOwner(ctx, t.ID, t.Status, t.OwnerEmail, address, is.Launched, run, c)
 	if err != nil || corrected == nil || run == "" {
 		return corrected, err
 	}
@@ -66,28 +67,28 @@ func putAddressBack(ctx context.Context, s CorrectionRecords, corrected *Tenant,
 // address by now, or was launched again meanwhile, and nothing was written; of
 // two corrections at once therefore exactly one gets the record.
 //
-// An order that was launched already gets the status `to` and the mark run in
-// the same write, as every launch again (LaunchTenant), and its announcement is
+// An order that was launched already gets the status `to`, the mark run and the
+// purchase c in the same write, as every launch again (LaunchTenant), and its announcement is
 // due from here on, under a claim of its own (launch_announcement.go). run "" is
 // an order that is not launched yet: it keeps its status and is launched by its
 // payment.
-func (s *Store) CorrectOwner(ctx context.Context, id, from, refused, address, to, run string) (*Tenant, error) {
+func (s *Store) CorrectOwner(ctx context.Context, id, from, refused, address, to, run string, c Commerce) (*Tenant, error) {
 	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	defer o.Release()
-	return o.CorrectOwner(ctx, id, from, refused, address, to, run)
+	return o.CorrectOwner(ctx, id, from, refused, address, to, run, c)
 }
 
 // CorrectOwner is Store.CorrectOwner under the held lock.
-func (o *LockedOrganization) CorrectOwner(ctx context.Context, id, from, refused, address, to, run string) (*Tenant, error) {
+func (o *LockedOrganization) CorrectOwner(ctx context.Context, id, from, refused, address, to, run string, c Commerce) (*Tenant, error) {
 	if err := o.holds(id); err != nil {
 		return nil, err
 	}
 	filter := append(launchFilter(id, from, run), bson.E{Key: "owner_email", Value: refused})
 	t, err := o.updateAndRead(ctx, filter, func(cur *Tenant) bson.D {
-		return correctOwnerUpdate(cur, address, to, run, o.store.now().UTC())
+		return correctOwnerUpdate(cur, address, to, run, c, o.store.now().UTC())
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store: correct the owner's address of tenant %s: %w", id, err)
@@ -95,10 +96,10 @@ func (o *LockedOrganization) CorrectOwner(ctx context.Context, id, from, refused
 	return t, nil
 }
 
-func correctOwnerUpdate(cur *Tenant, address, to, run string, now time.Time) bson.D {
+func correctOwnerUpdate(cur *Tenant, address, to, run string, c Commerce, now time.Time) bson.D {
 	if run == "" {
 		return bson.D{{Key: "$set", Value: bson.D{{Key: "owner_email", Value: address}, {Key: "updated_at", Value: now}}}}
 	}
-	update := toAnnounce(withLaunchRun(launchUpdate(Commerce{}, to, now), run), cur, now)
+	update := toAnnounce(withLaunchRun(launchUpdate(c, to, now), run), cur, now)
 	return withField(update, "$set", "owner_email", address)
 }

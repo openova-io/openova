@@ -495,7 +495,8 @@ const deletionFailedSentence = "This Organization could not be deleted and is st
 // From the Organization controller it is a REPORT: the Organization is gone.
 // Nothing is left to order, so catalyst-api is not called and nothing is
 // reported removed; the in-flight day-2 waits of that Organization's own
-// record (the slug, and the id its label carried) are canceled.
+// record (the slug, and the id its label carried) are canceled. A report
+// without that id touches nothing: the name may be a newer Organization's.
 //
 // From the tenant service it is an ORDER: remove what the deleted tenant owns,
 // then report it removed:
@@ -520,6 +521,11 @@ const deletionFailedSentence = "This Organization could not be deleted and is st
 // tells the tenant service, so that the customer reads that the Organization
 // still runs. No tenant_removed is emitted for an Organization that is still
 // there.
+//
+// Only the tenant service's event orders a deletion: its id is the
+// Organization's record, which catalyst-api compares. The controller's report
+// carries the slug as id and comes again on every pass, so taken as an order,
+// late or repeated, it would delete a newer Organization of the same name.
 func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) error {
 	var data tenantDeletedData
 	if err := json.Unmarshal(event.Data, &data); err != nil {

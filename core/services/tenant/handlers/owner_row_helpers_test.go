@@ -17,8 +17,8 @@ func (h *Handler) announceDeleted(t *store.Tenant) {
 // corrections are the Organizations over the one record of a test.
 type corrections struct{ orders *oneTenantStore }
 
-func (c corrections) CorrectOwner(ctx context.Context, t *store.Tenant, address string, is store.LaunchStatuses, send store.Announce) (*store.Tenant, error) {
-	return store.CorrectOwner(ctx, c.orders, t, address, is, send)
+func (c corrections) CorrectOwner(ctx context.Context, t *store.Tenant, address string, bought store.Commerce, is store.LaunchStatuses, send store.Announce) (*store.Tenant, error) {
+	return store.CorrectOwner(ctx, c.orders, t, address, bought, is, send)
 }
 
 func createOwned(ctx context.Context, s store.OwnerRecords, t *store.Tenant) error {

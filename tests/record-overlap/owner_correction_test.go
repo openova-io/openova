@@ -14,6 +14,9 @@ const (
 	otherAddress   = "other@example.com"
 )
 
+// settledPurchase is what the settled order of a corrected one bought.
+var settledPurchase = store.Commerce{OrderID: "o-1"}
+
 func orderWithARefusedAddress(t *testing.T, s *store.Store, status string) *store.Tenant {
 	t.Helper()
 	o := &store.Tenant{Slug: "example", OwnerID: "owner", OwnerEmail: refusedAddress, Status: status, Apps: []string{unpaidApp}}
@@ -38,9 +41,11 @@ func TestTwoProcessesCorrectTheOwnerOnce(t *testing.T) {
 				won := map[string]*store.Tenant{oneAddress: nil, otherAddress: nil}
 				var a, b *store.Tenant
 				var errA, errB error
-				atOnce(
-					func() { a, errA = one.CorrectOwner(ctx, o.ID, status, refusedAddress, oneAddress, launched, run) },
-					func() { b, errB = other.CorrectOwner(ctx, o.ID, status, refusedAddress, otherAddress, launched, run) })
+				atOnce(func() {
+					a, errA = one.CorrectOwner(ctx, o.ID, status, refusedAddress, oneAddress, launched, run, settledPurchase)
+				}, func() {
+					b, errB = other.CorrectOwner(ctx, o.ID, status, refusedAddress, otherAddress, launched, run, settledPurchase)
+				})
 				must(t, errA)
 				must(t, errB)
 				won[oneAddress], won[otherAddress] = a, b
@@ -69,7 +74,7 @@ func TestACorrectionInAnotherProcessAndTheLaunchBothStay(t *testing.T) {
 		var corrected *store.Tenant
 		var err error
 		atOnce(launch(t, one, o.ID, unpaid, "", &won), func() {
-			corrected, err = other.CorrectOwner(ctx, o.ID, unpaid, refusedAddress, oneAddress, launched, "")
+			corrected, err = other.CorrectOwner(ctx, o.ID, unpaid, refusedAddress, oneAddress, launched, "", store.Commerce{})
 		})
 		must(t, err)
 		got := read(t, one, o.ID)
@@ -97,7 +102,7 @@ func TestACorrectionAnnouncesUnderItsOwnClaim(t *testing.T) {
 	if taken, err := other.TakeOverAnnouncement(ctx, o.ID, launched, store.Commerce{}); err != nil || taken != nil {
 		t.Fatalf("the first look took the announcement over: %v, %v", taken, err)
 	}
-	c, err := one.CorrectOwner(ctx, o.ID, launched, refusedAddress, oneAddress, launched, strconv.Itoa(1))
+	c, err := one.CorrectOwner(ctx, o.ID, launched, refusedAddress, oneAddress, launched, strconv.Itoa(1), settledPurchase)
 	must(t, err)
 	if c == nil || c.AnnounceClaim != l.AnnounceClaim+1 {
 		t.Fatalf("the correction left the record %+v, want the claim after %d", c, l.AnnounceClaim)

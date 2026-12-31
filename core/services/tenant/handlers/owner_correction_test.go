@@ -64,9 +64,100 @@ func correctWith(h *Handler, orders *oneTenantStore, role string, t *store.Tenan
 		panic(err)
 	}
 	h.JWTSecret, update.OwnerEmailProof = testSecret, proof
+	if h.BillingURL == "" {
+		billing := billingSays(http.StatusOK, `{"order_id":"o-1"}`)
+		defer billing.Close()
+		h.BillingURL = billing.URL
+		defer func() { h.BillingURL = "" }()
+	}
 	w := httptest.NewRecorder()
-	h.correctOwner(context.Background(), w, corrections{orders}, role, t, update)
+	h.correctOwner(w, httptest.NewRequest(http.MethodPut, "/organizations/t-1", nil), corrections{orders}, role, t, update)
 	return w
+}
+
+// billingSays is a billing service with one answer to the question for the
+// settled order.
+func billingSays(code int, answer string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(answer))
+	}))
+}
+
+// A corrected order starts again only with billing's word that it is settled,
+// whatever its record says. Without it nothing changes, the address neither.
+func TestCorrectOwner_ALaunchedOrderNeedsBillingsWord(t *testing.T) {
+	for _, status := range []string{statusProvisioning, statusFailed} {
+		for _, c := range []struct {
+			billing int
+			answer  string
+			want    int
+		}{
+			{http.StatusNotFound, `{"error":"no paid order"}`, http.StatusConflict},
+			{http.StatusOK, `{"order_id":" "}`, http.StatusConflict},
+			{http.StatusInternalServerError, `{}`, http.StatusServiceUnavailable},
+		} {
+			billing := billingSays(c.billing, c.answer)
+			p := &recordingProducer{}
+			order := storedOrder(status, refusedAddress)
+			orders := storeOf(order)
+			w := correct(&Handler{Producer: p, BillingURL: billing.URL}, orders, "owner", order, `{"owner_email":"owner@acme.example"}`)
+			billing.Close()
+			if w.Code != c.want || !untouched(orders, order) || len(p.published) != 0 {
+				t.Errorf("%s, billing says %d %s: %d %s, %d events, stored %+v; want %d and nothing changed", status, c.billing, c.answer, w.Code, w.Body, len(p.published), orders.t, c.want)
+			}
+		}
+	}
+}
+
+// What is sent again is what the settled order bought, not what its record says
+// by now; the applications have no price and stay the record's.
+func TestCorrectOwner_SendsWhatWasBought(t *testing.T) {
+	billing := billingSays(http.StatusOK, `{"order_id":"o-1","package_sku":"plan.s","cart":{"plan_id":"s","apps":["ghost"],"addons":[]}}`)
+	defer billing.Close()
+	order := storedOrder(statusFailed, refusedAddress)
+	order.PlanID, order.PackageSKU, order.AddOns = "xl", "plan.xl", []string{"addon.backup"}
+	p, orders := &recordingProducer{}, storeOf(order)
+	if w := correct(&Handler{Producer: p, BillingURL: billing.URL}, orders, "owner", order, `{"owner_email":"owner@acme.example"}`); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var sent events.TenantCreatedPayload
+	if err := json.Unmarshal(eventsByType(p.published, "tenant.created")[0].Data, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.PackageSKU != "plan.s" || len(sent.Addons) != 0 || !reflect.DeepEqual(sent.Apps, []string{"wordpress"}) || orders.t.PlanID != "s" {
+		t.Errorf("sent %+v with the stored plan %q, want the plan s that was bought, no add-on and wordpress", sent, orders.t.PlanID)
+	}
+}
+
+// The correction through the whole service, as TestEveryRouteStarts... asks it:
+// only a launched order that is settled starts.
+func TestCorrectOwner_TheRouteStartsOnlyASettledOrder(t *testing.T) {
+	body, err := json.Marshal(map[string]any{"owner_email": "new@one.example", "owner_email_proof": sessionOf(testSecret, "new@one.example", "session", time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"/organizations/t-1", "/tenant/orgs/t-1"} {
+		for _, status := range []string{statusPendingPayment, statusProvisioning, statusFailed} {
+			for _, settled := range []bool{false, true} {
+				db := &fakeDatabase{}
+				db.put(t, "tenants", storedOrder(status, refusedAddress))
+				db.put(t, "members", store.Member{ID: "m-1", TenantID: "t-1", UserID: "u-1", Email: "owner@one.example", Role: "owner"})
+				service, starts := serviceOver(t, db, settled)
+				code, answer := send(service, http.MethodPut, route, string(body))
+				want, wantCode := 0, http.StatusOK
+				if status != statusPendingPayment {
+					want, wantCode = 1, http.StatusOK
+					if !settled {
+						want, wantCode = 0, http.StatusConflict
+					}
+				}
+				if starts.count() != want || code != wantCode {
+					t.Errorf("PUT %s, %s, settled %v: %d %s and %d starts, want %d and %d", route, status, settled, code, answer, starts.count(), wantCode, want)
+				}
+			}
+		}
+	}
 }
 
 func TestStoredOrder_WithARefusedAddressIsAnsweredWithTheSentence(t *testing.T) {

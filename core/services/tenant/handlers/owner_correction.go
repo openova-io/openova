@@ -37,16 +37,17 @@ func unfinished(status string) bool {
 
 // ownerCorrector is the part of store.Organizations a correction needs.
 type ownerCorrector interface {
-	CorrectOwner(ctx context.Context, t *store.Tenant, address string, is store.LaunchStatuses, send store.Announce) (*store.Tenant, error)
+	CorrectOwner(ctx context.Context, t *store.Tenant, address string, c store.Commerce, is store.LaunchStatuses, send store.Announce) (*store.Tenant, error)
 }
 
 // correctOwner replaces the address of a stored order that the identity server
-// refuses, and sends a launched order again. The order stays the same one, so
-// nothing is paid twice; one that still waits for its payment is launched by
-// the payment. The new address becomes the owner of what may be paid already,
+// refuses, and sends a launched order again. That is a start as any other, so
+// billing is asked for the settled order first (settled_order.go). The order
+// stays the same one, so nothing is paid twice; one that still waits for its
+// settlement is launched by it. The new address becomes the owner of what may be paid already,
 // and the change is final: it is stored only with a session of that address,
 // which the auth service gives for the code it mailed there.
-func (h *Handler) correctOwner(ctx context.Context, w http.ResponseWriter, orders ownerCorrector, role string, t *store.Tenant, body orgUpdate) {
+func (h *Handler) correctOwner(w http.ResponseWriter, r *http.Request, orders ownerCorrector, role string, t *store.Tenant, body orgUpdate) {
 	if role != store.RoleOwner {
 		respond.Error(w, http.StatusForbidden, "owner role required")
 		return
@@ -73,9 +74,16 @@ func (h *Handler) correctOwner(ctx context.Context, w http.ResponseWriter, order
 		return
 	}
 
-	wait, cancel := context.WithTimeout(ctx, userWait)
+	var order settledOrder
+	if t.Status != statusPendingPayment {
+		var settled bool
+		if order, settled = h.askSettled(w, r, t.ID); !settled {
+			return
+		}
+	}
+	wait, cancel := personWait(r)
 	defer cancel()
-	corrected, err := orders.CorrectOwner(wait, t, address, launchStatuses, h.sendLaunch)
+	corrected, err := h.launchCorrected(wait, orders, t, address, order)
 	switch {
 	case errors.Is(err, store.ErrNotAnnounced):
 		slog.Error("correct owner address: the order was not sent again", "tenant_id", t.ID, "error", err)

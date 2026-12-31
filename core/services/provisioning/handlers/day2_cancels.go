@@ -68,15 +68,15 @@ func (r *day2CancelRegistry) Unregister(tenantSlug, jobID string) {
 
 // CancelAllFor cancels the registered day-2 contexts of tenantSlug that run
 // for the record tenantID, and drops their entries; the waits of another
-// record stay. An empty tenantID (the Organization carried no id) cancels all
-// of the slug. Returns the count canceled so handleTenantDeleted can log it.
+// record stay, and an empty tenantID (the Organization carried no id) cancels
+// none of them. Returns the count canceled so handleTenantDeleted can log it.
 // Safe to call when nothing is registered.
 func (r *day2CancelRegistry) CancelAllFor(tenantSlug, tenantID string) int {
 	r.mu.Lock()
 	jobs := r.byTenant[tenantSlug]
 	cancels := make([]context.CancelFunc, 0, len(jobs))
 	for jobID, wait := range jobs {
-		if tenantID != "" && wait.tenantID != tenantID {
+		if wait.tenantID != tenantID {
 			continue
 		}
 		cancels = append(cancels, wait.cancel)

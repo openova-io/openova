@@ -13,12 +13,12 @@ func TestCorrectOwnerUpdate(t *testing.T) {
 	const address = "owner@acme.example"
 
 	unpaid := bson.D{{Key: "$set", Value: bson.D{{Key: "owner_email", Value: address}, {Key: "updated_at", Value: now}}}}
-	if got := correctOwnerUpdate(&Tenant{AnnounceClaim: 4}, address, "provisioning", "", now); !reflect.DeepEqual(got, unpaid) {
+	if got := correctOwnerUpdate(&Tenant{AnnounceClaim: 4}, address, "provisioning", "", Commerce{}, now); !reflect.DeepEqual(got, unpaid) {
 		t.Errorf("an order before its payment: %v, want only the address: %v", got, unpaid)
 	}
 
 	set := map[string]any{}
-	for _, op := range correctOwnerUpdate(&Tenant{AnnounceClaim: 4}, address, "provisioning", "1760000000001", now) {
+	for _, op := range correctOwnerUpdate(&Tenant{AnnounceClaim: 4}, address, "provisioning", "1760000000001", Commerce{OrderID: "o-1"}, now) {
 		if op.Key != "$set" {
 			continue
 		}
@@ -27,7 +27,7 @@ func TestCorrectOwnerUpdate(t *testing.T) {
 		}
 	}
 	want := map[string]any{
-		"owner_email": address, "status": "provisioning", "launch_run": "1760000000001",
+		"owner_email": address, "status": "provisioning", "launch_run": "1760000000001", "order_id": "o-1",
 		"announce_by": now.Add(AnnounceLimit), "announce_claim": int64(5), "updated_at": now,
 	}
 	if !reflect.DeepEqual(set, want) {

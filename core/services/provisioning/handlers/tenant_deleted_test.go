@@ -72,7 +72,8 @@ func failedDeletions(t *testing.T, p *recordingPublisher) []failedDeletion {
 // TestTenantDeleted_TheControllersReportCancelsTheWaits — the event of a
 // deletion the control plane has done cancels the waits of that Organization's
 // own record at once, orders nothing and reports nothing; the waits of another
-// record under the same slug stay. Without an id every wait of the slug ends.
+// record under the same slug stay, and a report without an id ends none: it
+// cannot say whose they are.
 func TestTenantDeleted_TheControllersReportCancelsTheWaits(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -81,7 +82,7 @@ func TestTenantDeleted_TheControllersReportCancelsTheWaits(t *testing.T) {
 	}{
 		{"the record's own Organization", "org-a", true},
 		{"an Organization of another record", "org-b", false},
-		{"an Organization without the label", "", true},
+		{"an Organization without the label", "", false},
 	} {
 		a, api := sequenceClient(t, answer{http.StatusConflict, `{"error":"not-the-organization"}`})
 		pub := &recordingPublisher{}
@@ -237,5 +238,28 @@ func TestTenantDeleted_TheIDAndTheSlugAreOneOrganization(t *testing.T) {
 		if n := removedEvents(pub); n != c.removed || len(api.calls()) != c.removed {
 			t.Errorf("%s: %d tenant_removed and %d calls to catalyst-api, want %d of each", c.name, n, len(api.calls()), c.removed)
 		}
+	}
+}
+
+// The Organization controller announces the same deletion with the slug as the
+// id, on every pass of it. That event asks catalyst-api for nothing, leaves the
+// running day-2 waits of an Organization of the name alone and reports nothing.
+func TestTenantDeleted_TheControllersEventRemovesNothing(t *testing.T) {
+	a, api := sequenceClient(t, answer{http.StatusAccepted, `{}`})
+	pub := &recordingPublisher{}
+	h := &Handler{OrganizationAPI: a, Producer: pub, Provisions: &memProvisions{}}
+	wait, cancel := h.day2Cancels.Register(context.Background(), "acme", "org-a", "job-1")
+	defer cancel()
+	ev, err := events.NewEvent("tenant.deleted", "organization-controller", "acme", tenantDeletedData{ID: "acme", Slug: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := h.handleTenantDeleted(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(api.calls()); n != 0 || wait.Err() != nil || removedEvents(pub) != 0 {
+		t.Fatalf("%d calls to catalyst-api, day-2 wait %v, %d tenant_removed; want nothing touched", n, wait.Err(), removedEvents(pub))
 	}
 }

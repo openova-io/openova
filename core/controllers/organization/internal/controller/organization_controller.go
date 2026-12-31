@@ -145,10 +145,13 @@ type Reconciler struct {
 	// TenantEventPublisher publishes the `tenant.deleted` event with which this
 	// controller REPORTS that the control plane deletes an Organization. It is
 	// not an order: the provisioning service cancels the running install waits
-	// of the Organization's record and the tenant service drops the record's
-	// member rows; neither calls the control plane for it. Nil on an install
-	// without NATS (NATS_URL unset): the publish is then a logged no-op.
-	// Interface for testability + nil-safety.
+	// of the Organization's record, the tenant service drops the record's member
+	// rows and the notification service removes the rows it keeps by the
+	// Organization's name; none calls the control plane for it. The
+	// Organization's own files are not its business: catalyst-api removes them
+	// on the tenant service's event. Nil on an install without NATS (NATS_URL
+	// unset): the publish is then a logged no-op. Interface for testability +
+	// nil-safety.
 	TenantEventPublisher TenantEventPublisher
 
 	// PerOrgRealmEnabled gates the per-Org Keycloak realm auto-wiring
@@ -536,15 +539,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// artifacts we're about to delete.
 	if !org.DeletionTimestamp.IsZero() {
 		// Report the deletion as `tenant.deleted`, with the id of the
-		// Organization's record from its label: the provisioning service cancels
-		// that record's running install waits at once, so that they do not run
-		// into their time limit and end as "failed" (see publishTenantDeleted).
+		// Organization's record from its label: the services that keep something
+		// of the Organization end or remove it (see TenantEventPublisher).
 		//
 		// Published FIRST (before dropping any finalizer) + BEST-EFFORT: a nil
 		// publisher (no NATS) or a publish failure logs + continues, it NEVER
 		// blocks finalizer removal, so a NATS hiccup cannot wedge the CR in
-		// Terminating. A duplicate across finalizer-requeue passes is harmless:
-		// what is cancelled once is not there a second time.
+		// Terminating. A duplicate across the passes of the deletion is
+		// harmless: the consumers go by the record's id or by the event's time,
+		// and what is cancelled or removed once is not there a second time.
 		r.publishTenantDeleted(ctx, &org)
 
 		// Per-Org vCluster Flux teardown (PR #3700 §4.3). The Flux CR pair
@@ -1320,12 +1323,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 // publishTenantDeleted best-effort emits the canonical `tenant.deleted` domain
-// event, the REPORT that this Organization is deleted. The provisioning service
-// cancels the in-flight waits of the Organization's own record on it, and the
-// tenant service drops that record's member rows. Neither orders anything of
-// the control plane on it: the source "organization-controller" tells the
-// report from the tenant service's own event, which orders a deletion. See the
-// Reconcile deletion-branch comment + the TenantEventPublisher field doc
+// event, the REPORT that this Organization is deleted: the source
+// "organization-controller" tells it from the tenant service's own event, which
+// orders a deletion. See the TenantEventPublisher field doc for who acts on it
 // (#5364).
 //
 // Contract (all enforced here so callers stay a single line):
@@ -1336,8 +1336,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 //   - The publish is BOUNDED (5s ctx) and BEST-EFFORT: a marshal error, a nil
 //     typed publisher, a broker stall, or a Nak all log a warning and RETURN —
 //     the finalizer removal in the caller proceeds regardless, so a NATS hiccup
-//     can never strand the CR in Terminating. Without the event a running wait
-//     ends at its own bound.
+//     can never strand the CR in Terminating. The next pass of the deletion
+//     publishes again.
 func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organization) {
 	if r.TenantEventPublisher == nil {
 		return // no NATS wired (NATS_URL unset)
@@ -1361,7 +1361,7 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 	pubCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := r.TenantEventPublisher.Publish(pubCtx, natsbus.SubjectTenantDeleted, ev); err != nil {
-		r.Log.Error(err, "tenant.deleted: publish failed — the deletion is not reported (finalizer still proceeds; #5364)",
+		r.Log.Error(err, "tenant.deleted: publish failed — the next pass of the deletion publishes again (finalizer still proceeds; #5364)",
 			"slug", slug, "subject", natsbus.SubjectTenantDeleted)
 		return
 	}
