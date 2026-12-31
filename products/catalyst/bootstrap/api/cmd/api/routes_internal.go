@@ -194,6 +194,10 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// the routes above (TokenReview + an allow-list naming its
 	// ServiceAccount), and passes them to the console and the storefront.
 	r.Get("/api/v1/internal/organizations/{id}/stream", d.orgStream.HandleStream)
+	// The mail records of the Sovereign's own domain (SVC-623). The setup Job
+	// of the mail server reads here whether SPF, DKIM and DMARC are published;
+	// its ServiceAccount is the only caller.
+	r.Get("/api/v1/internal/mail-domain/records-status", ownMailStatus.HandleStatus)
 	// Agent tokens (docs/contracts/model-contract.md section 2.2). A
 	// workload named in CATALYST_AGENT_TOKEN_CALLERS presents its projected
 	// ServiceAccount token, judged by a TokenReview like the routes above,

@@ -486,6 +486,17 @@ handoverReaders:
 # not a list.
 transitKeys: []
 
+# SVC-638: the id and the secret of each Git client a product declares. true:
+# the producer organization-controller also writes +/sa/+/git-client-*, that is
+# git-client-<declaration>/e1 below the subtree of the declared service account,
+# in every region's OpenBao: with peers its policy mints the identity token of
+# the peers' role git-client, whose policy holds that one pattern, and the
+# ingress admits the peers' controller. false: none of it is rendered. Switch it
+# together with controllers.organization.gitClients.enabled of
+# bp-catalyst-platform, never before what docs/SECURITY.md section 5.5 asks for.
+gitClients:
+  enabled: false
+
 # ─── Producer identities (SEC-192, ADR-0018 S20) ──────────────────────────
 # A party that puts a value into another namespace's path of mounted/ gets one
 # policy and one auth role, both named producer-<name>: create and update on
@@ -519,7 +530,8 @@ transitKeys: []
 #                 subtree of catalyst-api, which reads it there with policy
 #                 workload (CTL-126). The Organization's slug comes first in
 #                 the robot's name, so gitea-robot-* is the narrowest pattern
-#                 of the grammar that holds both.
+#                 of the grammar that holds both. gitClients.enabled above
+#                 adds one more pattern.
 #   model-upstream-key
 #                 the Job model-meter-upstream-key of bp-model-gateway
 #                 (platform/model-gateway), on a Sovereign that uses its
@@ -588,7 +600,7 @@ producers:
     paths:
       - "flux-system/sa/release-sync/registry-login/e1"
   - name: notification-mail-login
-    serviceAccount: bp-stalwart-sovereign
+    serviceAccount: bp-stalwart-sovereign-setup
     namespace: platform
     paths:
       - "notification/sa/notification/mail-login/e1"

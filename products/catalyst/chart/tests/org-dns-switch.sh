@@ -3,8 +3,11 @@
 # names (global.orgDNS, kit key ORG_DNS), the pool set of the org services and
 # the pool-domain manager only on a parent. Cases:
 #   1. The default render gives both writers exactly CATALYST_ORG_DNS=central
-#      (a mode the controller refuses to write in since SOV-311), no key
-#      mount, no issuer, and catalyst-api no POOL_DOMAIN_MANAGER_URL.
+#      (a mode the controller refuses to write in since SOV-311), no
+#      issuer, the controller no key mount, and catalyst-api no
+#      POOL_DOMAIN_MANAGER_URL, but the optional mount of
+#      powerdns-org-dns-api-key: it writes the mail records with that key
+#      in every mode (SVC-623).
 #   2. orgDNS=local gives both CATALYST_ORG_DNS=local and the optional mount of
 #      powerdns-org-dns-api-key, and the controller the issuer of the own zone.
 #   3. orgDNS=local without global.wildcardCertIssuer fails the render.
@@ -80,9 +83,11 @@ for d in "$API" "$CTL"; do
   # shellcheck disable=SC2086
   got="$(envs $d | grep -E '^(CATALYST_ORG_DNS[A-Z_]*|CATALYST_CONSOLE_TLS_CLUSTER_ISSUER|POOL_DOMAIN_MANAGER_URL)=' || true)"
   [ "$got" = "CATALYST_ORG_DNS=central" ] || fail "default render of $d holds: '$got', want exactly CATALYST_ORG_DNS=central"
-  # shellcheck disable=SC2086
-  [ "$(mount $d)" = "|" ] || fail "default render of $d mounts org-dns: '$(mount $d)'"
 done
+# shellcheck disable=SC2086
+[ "$(mount $CTL)" = "|" ] || fail "default render of $CTL mounts org-dns: '$(mount $CTL)'"
+# shellcheck disable=SC2086
+[ "$(mount $API)" = "/var/run/secrets/org-dns|powerdns-org-dns-api-key true" ] || fail "default render of $API does not mount the key its mail records are written with: '$(mount $API)'"
 echo "  PASS"
 
 echo "[org-dns-switch] Case 2: orgDNS local switches both writers to the Sovereign's own PowerDNS"

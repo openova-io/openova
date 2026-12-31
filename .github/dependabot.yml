@@ -65,6 +65,7 @@ updates:
       - "/products/openova-mcp"
       - "/tests/acceptance/sovereign"
       - "/tests/dod"
+      - "/tests/domain-overlap"
       - "/tests/e2e/bootstrap-kit"
       - "/tools/guards"
     schedule:

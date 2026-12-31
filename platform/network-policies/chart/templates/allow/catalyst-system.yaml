@@ -37,8 +37,11 @@ org-services by its label app=org-provisioning: the Organization create, POST
 baseline-allow-provisioning-org-create); and the Organization gateway of
 namespace org-services by its label app=org-gateway: the state stream of an
 Organization, GET /api/v1/internal/organizations/{id}/stream (CTL-710; the
-chart's own carve-out baseline-allow-gateway-org-stream). The kubelet probes
-8080 and 8081.
+chart's own carve-out baseline-allow-gateway-org-stream); and the setup Job of
+the mail server of namespace platform by its label
+catalyst.openova.io/job=stalwart-sovereign-setup: whether the DNS records of
+the mail domain are published, GET /api/v1/internal/mail-domain/records-status
+(SVC-623). The kubelet probes 8080 and 8081.
 Out: Gitea of namespace gitea on 3000, of either region (CATALYST_GITEA_URL,
 CATALYST_GITOPS_REPO_URL, the controllers' giteaURL, the catalogue, the
 continuum controller and the Jobs); the event bus of namespace nats-system on
@@ -181,6 +184,8 @@ pods:
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-provisioning}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-gateway}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: platform, catalyst.openova.io/job: stalwart-sovereign-setup}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}]

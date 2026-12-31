@@ -33,6 +33,7 @@ type swapFake struct {
 	yaml     bool
 	apps     []obj
 	hrs      []obj
+	jobs     []obj // the function-test Jobs
 	bao      map[string]string
 	writes   []string
 	write    func(f *swapFake, path string) (string, error)
@@ -92,6 +93,7 @@ func (f *swapFake) install(_ context.Context, _ *CheckContext, org, bp, name str
 	}
 	f.apps = []obj{{"metadata": obj{"name": name}, "spec": obj{"blueprintRef": obj{"name": bp}}}}
 	f.hrs = []obj{proofsHR(org, name, bp, map[string]string{name + "-function-test": "Succeeded"})}
+	f.jobs = []obj{proofsJobOf(org, name+"-function-test", "Complete")}
 	f.bao[e1] = f.cs.shared
 	f.bindings = []svcSwapBinding{{Application: name, Alias: f.cs.alias, Implementation: f.cs.shared, Path: e1, SectionInPlace: true}}
 	if f.after != nil {
@@ -145,6 +147,8 @@ func (f *swapFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, a
 		return json.Marshal(obj{"data": obj{"values.yaml": string(values)}})
 	case "-n " + f.cs.org + " get " + svcSwapReleases + " -l " + secAppAppLabel + "=" + f.cs.app + " -o json":
 		return json.Marshal(obj{"items": f.hrs})
+	case "-A get jobs.batch -l " + functionTestLabel + "=true -o json":
+		return json.Marshal(obj{"items": f.jobs})
 	case "-n " + f.cs.org + " get " + svcSwapApps + " -o json":
 		return json.Marshal(obj{"items": f.apps})
 	default:
@@ -320,8 +324,12 @@ func TestSvcSwapFailures(t *testing.T) {
 			f.hrs[0] = proofsWith(f.hrs[0], func(o obj) { o["spec"].(obj)["dependsOn"] = []any{obj{"name": f.cs.instance}} })
 		}, steps: served, want: func(svcSwapCase) string { return "a consumer of a shared instance has no dependsOn" }},
 		{name: "the function test fails", after: func(f *swapFake) {
+			f.jobs = []obj{proofsJobOf(f.cs.org, f.cs.app+"-function-test", "Failed")}
+		}, steps: served, want: func(cs svcSwapCase) string { return "the function test of " + cs.app + " is fail" }},
+		{name: "the function test still fails after Flux gave up", after: func(f *swapFake) {
 			f.hrs = []obj{proofsHR(f.cs.org, f.cs.app, f.cs.consumer, map[string]string{f.cs.app + "-function-test": "Failed"})}
-		}, steps: served, want: func(cs svcSwapCase) string { return "the function test of " + cs.app }},
+			f.jobs = []obj{proofsJobOf(f.cs.org, f.cs.app+"-function-test", "")}
+		}, steps: served, want: func(cs svcSwapCase) string { return cs.app + "-function-test is not complete" }},
 		{name: "no HelmRelease of the consumer", after: func(f *swapFake) { f.hrs = nil },
 			steps: served, want: func(cs svcSwapCase) string { return "no HelmRelease labelled catalyst.openova.io/app=" + cs.app }},
 		{name: "an Application of the shared implementation", after: func(f *swapFake) {
@@ -352,6 +360,24 @@ func TestSvcSwapFailures(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestSvcSwapLatePass: a function test that Flux recorded as failed and whose Job passed since then
+// is green on both checks.
+func TestSvcSwapLatePass(t *testing.T) {
+	for _, cs := range swapCases {
+		t.Run(cs.id, func(t *testing.T) {
+			f := newSwapFake(cs)
+			f.after = func(f *swapFake) {
+				f.hrs = []obj{proofsHR(cs.org, cs.app, cs.consumer, map[string]string{cs.app + "-function-test": "Failed"})}
+				f.jobs = []obj{proofsJobOf(cs.org, cs.app+"-function-test", "Complete")}
+			}
+			r := runCheck(t, "svc-swap", swapCheck(f), &CheckContext{})
+			if steps, failed := pgSteps(r), failedSteps(r); len(steps) != 7 || len(failed) != 0 {
+				t.Errorf("steps %v, failed %q", steps, failed)
+			}
+		})
 	}
 }
 

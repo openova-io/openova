@@ -4,14 +4,12 @@ The Sovereign's own mail domain: signed, and known to a receiving server.
 This file renders no object of its own. It holds what the setup Job needs for
 the domain it sends from:
 
-  publishEnabled     "true" when the Job publishes the records itself
-  dmarcRecord        the DMARC record of the domain
-  registryRead       "true" when the SPF addresses come from the network registry
-  mailDomainEnv      the environment of steps 7 and 9; refuses values that cannot work
-  mailDomainMounts   the key of the name server's API
-  mailDomainVolumes  its volume
-  mailDomainSignStep     step 7 of the setup Job's script
-  mailDomainPublishStep  step 9 of the setup Job's script
+  publishEnabled      "true" when the control-plane API is asked to publish the
+                      records of the domain
+  dmarcRecord         the DMARC record of the domain
+  mailDomainEnv       the environment of step 7; refuses values that cannot work
+  mailDomainSignStep  step 7 of the setup Job's script
+  mailDomainPublishedStep  step 9 of it, only with publishEnabled
 
 Step 7 makes the two DKIM signatures rsa-<domain> and ed25519-<domain>. The
 server makes the key pairs itself, and its own rule signs the mail of a local
@@ -21,33 +19,32 @@ server refuses the second one, so no run rotates a key. No private key is asked
 for, read or printed. Then it gives the submission account the two role
 addresses of a mail domain, postmaster (RFC 5321) and abuse (RFC 2142).
 
-Step 9 publishes the three records a receiving server judges a mail by, in the
-zone of the Sovereign's own name server that holds the domain, and reads each of
-them back:
+The Job writes the public keys, as the server lists them, into the records
+ConfigMap (dns-records-configmap.yaml, key dkim.json). It holds no key of the
+name server and has no way to it. The control-plane API publishes the records
+(products/catalyst/bootstrap/api, internal/notifydomain): it follows that
+ConfigMap and the network registry, writes SPF, DKIM and DMARC into the
+Sovereign's own name server when they differ, and reads them back. After a
+lost mail volume the next run of the Job makes new keys and writes them into
+the ConfigMap, and the records follow.
 
-  <selector>._domainkey.<domain>  the public half of each key
-  _dmarc.<domain>                 the policy
-  <domain>                        SPF: the addresses mail leaves from; every
-                                  other TXT value of that name stays
+The API says how far it is at dns.publish.statusURL: state, reason, zone,
+observedResourceVersion and replaced (a value of another hand it took away). It
+answers the ServiceAccount of the setup Job alone. Step 9 asks it and ends the
+run with exit 1 until it says Published for the version of the records ConfigMap
+that is there now. It also prints the values of replaced: DNS records are
+public, and the API drops the list at the next replacement or restart.
 
-The SPF addresses are the egressAddresses of every region in the network
-registry. The registry can be written after this Job first runs, therefore the
-Job reads it itself and is retried until it is there. The step is the last one,
-so that a record that cannot be written yet holds up no other step.
-
-A failure of either step ends the run with exit 1: a green Job means a domain
-that is signed and published. MX is not published: with the mail Service as a
-ClusterIP the domain has no path for mail from outside.
+A failure of step 7 or 9 ends the run with exit 1: a green Job means a domain
+that is signed and whose records are published. MX is not published: with the mail
+Service as a ClusterIP the domain has no path for mail from outside.
 */ -}}
 
 {{- define "bp-stalwart-sovereign.publishEnabled" -}}
 {{- if and .Values.dns.publish.enabled (include "bp-stalwart-sovereign.active" .) (include "bp-stalwart-sovereign.sovereignFQDN" .) -}}
-true
+{{- if not .Values.dnsRecords.enabled -}}
+{{- fail "dns.publish.enabled needs dnsRecords.enabled: the control-plane API publishes the records from that ConfigMap" -}}
 {{- end -}}
-{{- end -}}
-
-{{- define "bp-stalwart-sovereign.registryRead" -}}
-{{- if and (include "bp-stalwart-sovereign.publishEnabled" .) (not .Values.dns.spf.sendingAddresses) -}}
 true
 {{- end -}}
 {{- end -}}
@@ -87,42 +84,6 @@ v=DMARC1; p={{ $d.policy }}{{ with $d.rua }}; rua=mailto:{{ . }}{{ end }}
   value: {{ index $sel 1 | quote }}
 - name: RECORDS_ENABLED
   value: {{ ternary "true" "false" (.Values.dnsRecords.enabled | default false) | quote }}
-{{- if include "bp-stalwart-sovereign.publishEnabled" . }}
-- name: NAME_SERVER_API
-  value: {{ required "dns.publish.nameServerAPI" .Values.dns.publish.nameServerAPI | trimSuffix "/" | quote }}
-- name: DMARC_RECORD
-  value: {{ include "bp-stalwart-sovereign.dmarcRecord" . | quote }}
-- name: SPF_POLICY
-  value: {{ .Values.dns.spf.policy | quote }}
-- name: SPF_ADDRESSES
-  value: {{ join " " .Values.dns.spf.sendingAddresses | quote }}
-- name: REGISTRY_NAMESPACE
-  value: {{ required "dns.publish.registry.namespace" .Values.dns.publish.registry.namespace | quote }}
-- name: REGISTRY_CONFIGMAP
-  value: {{ required "dns.publish.registry.configMapName" .Values.dns.publish.registry.configMapName | quote }}
-{{- end }}
-{{- end -}}
-
-{{- define "bp-stalwart-sovereign.mailDomainMounts" -}}
-{{- if include "bp-stalwart-sovereign.publishEnabled" . }}
-- name: name-server-api
-  mountPath: /var/run/secrets/name-server
-  readOnly: true
-{{- end }}
-{{- end -}}
-
-{{- define "bp-stalwart-sovereign.mailDomainVolumes" -}}
-{{- if include "bp-stalwart-sovereign.publishEnabled" . }}
-# Optional, so that the Job runs its other steps, and names this one, while the
-# key is not reflected into the namespace yet.
-- name: name-server-api
-  secret:
-    secretName: {{ required "dns.publish.credentialSecretName" .Values.dns.publish.credentialSecretName | quote }}
-    optional: true
-    items:
-      - key: api-key
-        path: api-key
-{{- end }}
 {{- end -}}
 
 {{- define "bp-stalwart-sovereign.mailDomainSignStep" -}}
@@ -217,112 +178,56 @@ done
 log "addresses postmaster and abuse of ${SOVEREIGN_FQDN} present"
 {{- end -}}
 
-{{- define "bp-stalwart-sovereign.mailDomainPublishStep" -}}
+{{- define "bp-stalwart-sovereign.mailDomainPublishedStep" -}}
 {{- if include "bp-stalwart-sovereign.publishEnabled" . }}
-# 9. The records of the domain in the Sovereign's own name server.
-if [ ! -s /var/run/secrets/name-server/api-key ]; then
-  log "the key of the name server's API is not in the namespace yet; the records of ${SOVEREIGN_FQDN} are not published; the Job retries"
-  exit 1
-fi
-dns_login() { printf 'header = "X-API-Key: %s"\n' "$(cat /var/run/secrets/name-server/api-key)"; }
-# dns <method> <path> [body file]: one call of the name server's API; sets code.
-dns() {
-  if [ -n "${3:-}" ]; then
-    code="$(dns_login | curl -sS -m 20 -K - -o /tmp/dns-answer.json -w '%{http_code}' -H "Content-Type: application/json" \
-      -X "$1" "${NAME_SERVER_API}$2" -d "@$3")" || code=000
+
+# 9. The control-plane API has published the records of the domain. Step 7
+# defines api_login and RECORDS. At most 20 looks of at most 15 s each: with the
+# 420 s of step 1 a run stays below the deadline of the CronJob's runs.
+look() { # <url>: its answer in /tmp/answer.json; sets code
+  code="$(api_login | curl -sS -m 5 -K - --cacert "${CACERT}" -o /tmp/answer.json -w '%{http_code}' "$1")" || code=000
+}
+value() { # <key>: its string value in /tmp/answer.json
+  grep -oE "\"$1\": *\"([^\"\\\\]|\\\\.)*\"" /tmp/answer.json | head -1 | sed 's/^"[^"]*": *"//; s/"$//'
+}
+published=0
+replaced=""
+why="the control-plane API has reported nothing yet"
+for i in $(seq 1 20); do
+  look "${RECORDS}"
+  wanted="$(value resourceVersion)"
+  if [ "${code}" != "200" ] || [ -z "${wanted}" ]; then
+    why="the records ConfigMap cannot be read (HTTP ${code})"
   else
-    code="$(dns_login | curl -sS -m 20 -K - -o /tmp/dns-answer.json -w '%{http_code}' -X "$1" "${NAME_SERVER_API}$2")" || code=000
+    look {{ .Values.dns.publish.statusURL | squote }}
+    state="$(value state)"
+    if [ "${code}" = "200" ]; then replaced="$(value replaced)"; fi
+    if [ "${code}" != "200" ]; then
+      why="the control-plane API does not say how far it is (HTTP ${code})"
+    elif [ -z "${state}" ]; then
+      why="the control-plane API has reported nothing yet"
+    elif [ "${state}" != "Published" ]; then
+      why="the control-plane API reports ${state}: $(value reason)"
+    elif [ "$(value observedResourceVersion)" != "${wanted}" ]; then
+      why="the control-plane API has not published the newest records yet"
+    else
+      published=1
+      break
+    fi
   fi
-}
-
-# The zones that can hold the domain, the closest first: the domain itself and
-# each parent of at least two labels.
-parent="${SOVEREIGN_FQDN}"
-candidates="${parent}"
-while [ "${parent#*.*.}" != "${parent}" ]; do
-  parent="${parent#*.}"
-  candidates="${candidates} ${parent}"
+  sleep 5
 done
-# The first of them that the name server holds; each is asked for once.
-zone=""
-for candidate in ${candidates}; do
-  dns GET "/zones/${candidate}.?rrsets=false"
-  case "${code}" in
-    200) zone="${candidate}"; break ;;
-    404|422) ;;
-    *) log "the name server answered HTTP ${code} for zone ${candidate}; the Job retries"; exit 1 ;;
-  esac
-done
-if [ -z "${zone}" ]; then log "the name server holds no zone for ${SOVEREIGN_FQDN}; the Job retries"; exit 1; fi
-
-# read_txt <name> <file>: its TXT values, one per line, as the API writes them:
-# strings in \"...\", a value over 255 characters in several of them.
-read_txt() {
-  dns GET "/zones/${zone}.?rrset_name=$1.&rrset_type=TXT"
-  if [ "${code}" != "200" ]; then log "TXT of $1 cannot be read (HTTP ${code}); the Job retries"; exit 1; fi
-  grep -oE '"content": *"(\\.|[^"\\])*"' /tmp/dns-answer.json | sed 's/^"content": *"//; s/"$//' > "$2" || true
-}
-# joined <file>: the values without the split into strings, in one order.
-joined() { sed 's/\\" *\\"//g' "$1" | sort; }
-# publish <name> <value> [prefix]: the TXT record holds the value; with a prefix
-# only a value that begins with it is replaced and every other one stays.
-publish() {
-  read_txt "$1" /tmp/dns-have
-  : > /tmp/dns-want
-  if [ -n "${3:-}" ]; then grep -iv "^\\\\\"$3" /tmp/dns-have > /tmp/dns-want || true; fi
-  printf '%s\n' "$2" | fold -w 255 | sed 's/.*/\\"&\\"/' | tr '\n' ' ' | sed 's/ $//' >> /tmp/dns-want
-  echo >> /tmp/dns-want
-  if [ "$(joined /tmp/dns-have)" = "$(joined /tmp/dns-want)" ]; then
-    log "TXT of $1 is published"
-    return 0
-  fi
-  records="$(sed 's/.*/{"content":"&","disabled":false}/' /tmp/dns-want | tr '\n' ',' | sed 's/,$//')"
-  printf '%s' "{\"rrsets\":[{\"name\":\"$1.\",\"type\":\"TXT\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[${records}]}]}" > /tmp/dns-body.json
-  dns PATCH "/zones/${zone}." /tmp/dns-body.json
-  if [ "${code}" != "204" ] && [ "${code}" != "200" ]; then log "TXT of $1 not written (HTTP ${code}); the Job retries"; exit 1; fi
-  read_txt "$1" /tmp/dns-have
-  if [ "$(joined /tmp/dns-have)" != "$(joined /tmp/dns-want)" ]; then
-    log "the name server does not hold the TXT value written for $1; the Job retries"
-    exit 1
-  fi
-  log "TXT of $1 published and read back"
-}
-
-# 9a. The public keys and the policy.
-printf '%s\n' "${DKIM_KEYS}" > /tmp/dns-keys
-while read -r selector value; do
-  publish "${selector}._domainkey.${SOVEREIGN_FQDN}" "${value}"
-done < /tmp/dns-keys
-publish "_dmarc.${SOVEREIGN_FQDN}" "${DMARC_RECORD}"
-
-# 9b. SPF: the addresses that mail leaves from.
-addresses="${SPF_ADDRESSES}"
-if [ -z "${addresses}" ]; then
-  code="$(api_login | curl -sS -m 10 -K - --cacert "${CACERT}" -o /tmp/dns-registry.json -w '%{http_code}' \
-    "${K8S_API}/api/v1/namespaces/${REGISTRY_NAMESPACE}/configmaps/${REGISTRY_CONFIGMAP}")" || code=000
-  if [ "${code}" != "200" ]; then
-    log "the network registry cannot be read (HTTP ${code}); the SPF record of ${SOVEREIGN_FQDN} waits for its addresses; the Job retries"
-    exit 1
-  fi
-  # The registry is JSON inside a JSON string: its line ends and quotes are escaped.
-  addresses="$(sed 's/\\[nrt]//g; s/[\\ ]//g' /tmp/dns-registry.json | grep -oE '"egressAddresses":\[[^]]*\]' \
-    | grep -oE '[0-9]+(\.[0-9]+){3}' | sort -u | tr '\n' ' ' || true)"
+rm -f /tmp/answer.json
+# One "<name>: <value>" per line; the JSON text separates them with \n.
+if [ -n "${replaced}" ]; then
+  printf '%s\n' "${replaced}" | sed 's/\\n/\n/g' | while IFS= read -r record; do
+    log "a DNS record of another hand was replaced since the last start of the control-plane API: ${record}"
+  done
 fi
-spf="v=spf1"
-for address in ${addresses}; do
-  case "${address}" in
-    *:*) spf="${spf} ip6:${address}" ;;
-    *) spf="${spf} ip4:${address}" ;;
-  esac
-done
-if [ "${spf}" = "v=spf1" ]; then
-  log "the network registry names no egress address; the SPF record of ${SOVEREIGN_FQDN} is not published; the Job retries"
+if [ "${published}" != "1" ]; then
+  log "the DNS records of ${SOVEREIGN_FQDN} are not published: ${why}; the Job retries"
   exit 1
 fi
-publish "${SOVEREIGN_FQDN}" "${spf} ${SPF_POLICY}" "v=spf1"
-log "SPF, DKIM and DMARC of ${SOVEREIGN_FQDN} are in zone ${zone}"
-{{- else }}
-# 9. The records are published by hand (dns.publish.enabled is false).
-log "the records of ${SOVEREIGN_FQDN} are not published by this Job; they are listed in ConfigMap ${DNS_RECORDS_CONFIGMAP}"
+log "the DNS records of ${SOVEREIGN_FQDN} are published"
 {{- end }}
 {{- end -}}

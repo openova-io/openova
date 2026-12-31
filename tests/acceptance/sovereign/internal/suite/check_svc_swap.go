@@ -558,40 +558,12 @@ func (c svcSwapCheck) held(ctx context.Context, region kube.Region, ev Evidence,
 // result and wants each to pass; a HelmRelease of the consumer with a
 // dependsOn fails it: a consumer of a shared instance waits on its mount.
 func (c svcSwapCheck) proof(ctx context.Context, region kube.Region, ev Evidence) error {
-	results := map[string]string{}
-	ev["function_tests"] = results
-	_, err := poll(ctx, c.waits.proof, c.waits.every, func() (bool, string, error) {
-		out, err := c.kubectl(region, ctx, nil, "-n", c.cs.org, "get", svcSwapReleases, "-l", secAppAppLabel+"="+c.cs.app, "-o", "json")
-		if err != nil {
-			return false, err.Error(), nil
+	return proofsAwait(ctx, c.kubectl, region, c.waits.proof, c.waits.every, ev, c.cs.org, c.cs.app, func(hr kube.Object) error {
+		if deps := hr.Objects("spec", "dependsOn"); len(deps) > 0 {
+			return fmt.Errorf("the HelmRelease %s of %s depends on %v; a consumer of a shared instance has no dependsOn", hr.Name(), c.cs.app, deps)
 		}
-		var list struct {
-			Items []kube.Object `json:"items"`
-		}
-		if err := json.Unmarshal(out, &list); err != nil {
-			return false, "", fmt.Errorf("the HelmReleases of %s are not JSON: %v", c.cs.app, err)
-		}
-		if len(list.Items) == 0 {
-			return false, fmt.Sprintf("no HelmRelease labelled %s=%s in namespace %s", secAppAppLabel, c.cs.app, c.cs.org), nil
-		}
-		pending := ""
-		for _, hr := range list.Items {
-			if deps := hr.Objects("spec", "dependsOn"); len(deps) > 0 {
-				return false, "", fmt.Errorf("the HelmRelease %s of %s depends on %v; a consumer of a shared instance has no dependsOn", hr.Name(), c.cs.app, deps)
-			}
-			result, why := proofOf(hr)
-			results[hr.Name()] = nonEmpty(why, result)
-			switch result {
-			case proofPass:
-			case proofPending:
-				pending = hr.Name() + ": " + why
-			default:
-				return false, "", fmt.Errorf("the function test of %s is %s: %s", hr.Name(), result, why)
-			}
-		}
-		return pending == "", pending, nil
+		return nil
 	})
-	return err
 }
 
 // alone wants the consumer the one Application of the case in the
