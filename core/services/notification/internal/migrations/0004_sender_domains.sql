@@ -2,7 +2,8 @@
 
 -- One row is one registration: another domain makes a new row with a new id
 -- and a new key, so what was proven for one never counts for another. The row
--- goes with its caller.
+-- goes with its caller, and with the deletion of its Organization when it is
+-- older than that: created_at is written once, by this service's clock.
 create table sender_domains (
     id            text        primary key,         -- ULID; the DKIM selector is made of it
     caller_id     text        not null unique references product_callers (id) on delete cascade,

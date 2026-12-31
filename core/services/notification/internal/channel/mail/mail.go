@@ -91,11 +91,7 @@ func (c Config) domain() string {
 
 // Domains are the domains this service itself sends as.
 func (c Config) Domains() []string {
-	domains := []string{c.domain()}
-	if c.BounceDomain != "" {
-		domains = append(domains, c.BounceDomain)
-	}
-	return domains
+	return []string{c.From.Address[strings.LastIndex(c.From.Address, "@")+1:], c.domain()}
 }
 
 // envelopeSender is the address a bounce of this message goes to.

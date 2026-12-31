@@ -48,11 +48,14 @@ limit for each child, and an open relay after one mistake).
 - The private key of a sender domain is sealed with the vault key and bound to its registration. It
   goes when the product names another domain or removes it, or when its caller goes. A caller with a
   sender domain keeps its place.
-- When an Organization is deleted (`catalyst.tenant.deleted`), the notices, types and names of its
-  callers and their counters go with it. Only the event of the organization-controller counts: the
-  tenant service sends the same type for an order, which can have the name of an Organization that
-  is not its own. Only what is older than the deletion goes, so an
-  Organization that takes the name later keeps what it sends and registers itself.
+- When an Organization is deleted (`catalyst.tenant.deleted`), the notices, types, names and sender
+  domains of its callers and their counters go with it. Only the event of the
+  organization-controller counts: the tenant service sends the same type for an order, which can
+  have the name of an Organization that is not its own. Only what is older than the deletion goes,
+  so an Organization that takes the name later keeps what it sends and registers itself. A sender domain
+  is as old as its key: naming the same domain again does not make it younger, so the later
+  Organization proves the domain itself, with a key of its own. The two times compared are this
+  service's (the row) and the organization-controller's (the deletion); no request carries either.
 - When a person is erased (`catalyst.erasure.requested.v1`), every notice to the address goes, with
   its hash, and the service answers what it removed. The request carries a digest, never the
   address: it finds a person to whom a notice of the last 7 days went. Older notices alone hold
@@ -70,7 +73,7 @@ limit for each child, and an open relay after one mistake).
 | A type takes the memory of the service with its patterns | The length of a pattern says little about its size, so a definition is limited by what its patterns compile to, before anything is compiled; a list of types holds no compiled pattern, a notice compiles one at a time |
 | A product sends as another one | Types and quota belong to the service account that the TokenReview names; the Organization is its namespace, and a request that names one is refused. A name of the platform's own catalogue cannot be registered. The visible name is free text and not unique: the last line of the mail names the Organization |
 | A product sends from the domain of another product | The domain is looked up by the caller that the TokenReview names. A second product gets a key and a record name of its own, so the records of the first prove nothing for it; one product at a time can hold a domain (unique index), also when both can publish there |
-| A product sends as the environment | The Sovereign's name, the mail domain and `senderDomains.reserved` are refused with every name above and below them, at the registration, at each check and at each mail. Names that only the cluster answers for are refused too. A notice of the platform's own catalogue never takes a product's domain |
+| A product sends as the environment | The Sovereign's name, the mail domain, every parent domain and `senderDomains.reserved` are refused with every name above and below them, at the registration, at each check and at each mail. Names that only the cluster answers for are refused too. A notice of the platform's own catalogue never takes a product's domain |
 | A domain changes hands | The records are read again each hour, an answer without them ends the use at once, silence of the DNS after a day |
 | A product keeps the service busy with keys and DNS questions | One new key in 10 seconds for each Organization and replica, one check in 30 seconds for each domain, one domain for each caller |
 | A product's value carries a link of an attacker | The text is the registered one; a value fits its schema, a string holds no `://`, and a link is https to a host that the type names. A mail program may turn a bare host name into a link, so a product keeps its patterns narrow |
@@ -104,8 +107,12 @@ limit for each child, and an open relay after one mistake).
 - A sender domain is trusted as far as the DNS answer is: the service asks the name servers of its
   cluster and does not check DNSSEC itself. After the owner took a record away the domain can stay in
   use for an hour and the life of the record in the DNS caches.
-- A name that the Sovereign serves for an Organization in its own DNS zone is protected only when
-  that zone stands in `senderDomains.reserved`.
+- A zone in which the Sovereign serves names for an Organization and that is no parent domain must
+  stand in `senderDomains.reserved`: the chart cannot know it.
+- The deletion of an Organization takes effect here when its event arrives; until then a sender
+  domain stays with its caller.
+- The database keeps a deleted row on disk until it is vacuumed, and its archive and backups for
+  their retention. What they hold of a sender domain is the sealed key, never the open one.
 - The mail server may add a signature of the envelope's domain; that of the product's domain is the
   one DMARC counts.
 - The parent sees the code of its child's user while it sends it. It is sealed at rest, and the

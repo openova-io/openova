@@ -89,10 +89,16 @@ adminSubjects:
 # A product may send its own notices from a domain of its own, once it has
 # published the records the service asks for.
 senderDomains:
-  # Names that no product gets, nor a name above or below them, besides the
-  # Sovereign's own name and offer.domain. Put here every domain below which the
-  # Sovereign gives names to Organizations.
+  # More names that no product gets, nor a name above or below them. The
+  # Sovereign's own name, offer.domain and every parent domain are always in.
   reserved: []
+
+# The parent domains of the Sovereign, a list of maps with the key name (kit key
+# PARENT_DOMAINS_YAML, `[{name: <apex>, role: <primary|org-pool>}]`, the list
+# the other charts of the kit read). The Sovereign gives Organizations their
+# names below them, so no product may send from one, nor from a name above or
+# below. Required with offer.domain.
+parentDomains: []
 
 valkey:
   address: valkey-primary.valkey.svc.cluster.local:6379

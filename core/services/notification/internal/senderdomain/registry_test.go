@@ -318,10 +318,24 @@ func TestTheEnvironmentsDomainsAreNobodys(t *testing.T) {
 			t.Errorf("%q: %v", domain, err)
 		}
 	}
-	if _, err := f.Put(context.Background(), caller.Caller{ID: "child-a", Kind: caller.Sovereign}, "mail.example.com"); !errors.Is(err, caller.ErrForbidden) {
-		t.Errorf("a Sovereign names a domain: %v", err)
+	// Another kind of caller is refused before its domain is read and before a
+	// key is made, so it learns nothing and the pause between two keys is not its.
+	for _, domain := range []string{"mail.example.com", "mail.example.com", "example", "cloud.example.org"} {
+		if _, err := f.Put(context.Background(), caller.Caller{ID: "child-a", Kind: caller.Sovereign}, domain); !errors.Is(err, caller.ErrForbidden) {
+			t.Errorf("a Sovereign names %s: %v", domain, err)
+		}
 	}
 	f.put(shop, "myexample.org") // ends alike, and is no name below
+
+	// The domains below which Organizations get their names, as the chart lists
+	// them, with the names of any depth below.
+	f.Registry = f.registry("cloud.example.org", "homes.example.net", "rest.example.com")
+	for _, domain := range []string{"homes.example.net", "rest.example.com", "acme.homes.example.net", "console.acme.homes.example.net", "other.rest.example.com"} {
+		if _, err := f.Put(context.Background(), stall, domain); !errors.Is(err, ErrReserved) {
+			t.Errorf("%s: %v", domain, err)
+		}
+	}
+	f.Registry = f.registry("cloud.example.org")
 
 	// The environment gets the domain of a product: the product loses it before
 	// any check, and the check says so.
@@ -439,6 +453,91 @@ func TestTheKeyFollowsTheVaultAndIsNeverShown(t *testing.T) {
 	f.sends(stall, "")
 	f.want(f.later(stall), "unusable found found")
 	f.sends(shop, "mail.example.com")
+}
+
+// A deleted Organization's domain never serves the next one of its name, also
+// when the deletion is told after that one has named itself or a type, or has
+// asked for the same domain.
+func TestADomainGoesWithItsOrganization(t *testing.T) {
+	ctx := context.Background()
+	kept := func(context.Context, []string) error { return nil }
+	for name, next := range map[string]func(*fixture, *product.Postgres) error{
+		"told at once":        func(*fixture, *product.Postgres) error { return nil },
+		"after the next name": func(_ *fixture, p *product.Postgres) error { return p.Rename(ctx, shop, "The Next Shop") },
+		"after the next type": func(_ *fixture, p *product.Postgres) error {
+			return p.Put(ctx, shop, "welcome", []byte(`{"defaultLanguage":"en","texts":{"en":{"subject":"Welcome","text":"Hello"}}}`))
+		},
+		"after the same domain": func(f *fixture, _ *product.Postgres) error {
+			_, err := f.Put(ctx, shop, "mail.example.com")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			products := product.NewPostgres(f.db, f.clock)
+			for _, c := range []caller.Caller{shop, stall} {
+				f.zone.publish(f.put(c, c.Organization()+".example.com"))
+				f.want(f.later(c), "verified found found")
+			}
+			f.clock.add(KeyPause)
+			older := f.put(shop, "mail.example.com")
+			f.zone.publish(older)
+			f.want(f.later(shop), "verified found found")
+			f.sends(shop, "mail.example.com")
+
+			f.clock.add(time.Minute)
+			deleted := f.clock.Now()
+			f.clock.add(time.Hour)
+			if err := next(f, products); err != nil {
+				t.Fatal(err)
+			}
+			if err := products.DeleteOrganization(ctx, "acme", deleted, kept); err != nil {
+				t.Fatal(err)
+			}
+			f.sends(shop, "")
+			if _, err := f.Get(ctx, shop); !errors.Is(err, ErrNotFound) {
+				t.Errorf("the domain is still there: %v", err)
+			}
+			var keys int
+			if err := f.db.QueryRow(`SELECT count(*) FROM sender_domains WHERE domain = 'mail.example.com'`).Scan(&keys); err != nil || keys != 0 {
+				t.Errorf("%d keys of the domain are kept, %v", keys, err)
+			}
+			f.sends(stall, "other.example.com")
+
+			// The records of the older key are still published: they prove
+			// nothing for the next registration.
+			f.clock.add(KeyPause)
+			newer := f.put(shop, "mail.example.com")
+			if newer.Records[0].Name == older.Records[0].Name || newer.Records[0].Value == older.Records[0].Value {
+				t.Error("the next registration has the older record")
+			}
+			f.want(f.later(shop), "pending missing found")
+			f.sends(shop, "")
+		})
+	}
+}
+
+// What the next Organization proved itself stays when the deletion is told
+// late, also below a caller that the older one left.
+func TestADomainNamedAfterTheDeletionStays(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.put(shop, "old.example.com")
+	f.clock.add(time.Minute)
+	deleted := f.clock.Now()
+	f.clock.add(time.Hour)
+	f.zone.publish(f.put(shop, "mail.example.com"))
+	f.want(f.later(shop), "verified found found")
+	products := product.NewPostgres(f.db, f.clock)
+	for range 2 {
+		if err := products.DeleteOrganization(ctx, "acme", deleted, func(_ context.Context, callers []string) error {
+			t.Errorf("the counters of %v are forgotten", callers)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f.sends(shop, "mail.example.com")
+	}
 }
 
 func TestADomainHoldsThePlaceOfItsCallerAndGoesWithIt(t *testing.T) {
