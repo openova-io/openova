@@ -1469,7 +1469,31 @@ The next run that finds every node recorded clears the warning.
 2. Restart k3s on the node and wait until the node is Ready.
 3. Take a snapshot with `k3s etcd-snapshot save` and see it arrive under `etcd/<region>/<node>/`. Only then go on to the next node.
 
-This removes no snapshot: the first scheduled one in the new folder is the only one its count sees. The snapshots directly under `etcd/<region>/` stay, and the restore drill FND-G16 reads both places. Nothing removes them, nor the last five of a server that is gone. Delete them by hand, with their notes under `.metadata/`, once every server of the region has five newer ones in its own folder.
+This removes no snapshot: the first scheduled one in the new folder is the only one its count sees. The snapshots directly under `etcd/<region>/` stay, and the restore drill FND-G16 reads both places. Nothing removes them, nor the last five of a server that is gone. They cost only room, so keep them when in doubt.
+
+*For a restore*, the snapshots of a lost server are read from that server's own folder: a replacement with another name looks into its own, empty one, so give `k3s etcd-snapshot ls` and `k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` the option `--etcd-s3-folder=etcd/<region>/<lost node>`, with `<snapshot>` the bare name from the listing.
+
+*When they may be deleted.* The sovereign-admin decides, and only when all three hold:
+
+- Nobody wants a restore from them any more.
+- The region was not rebuilt from empty after they were taken. `kubectl get namespace kube-system -o jsonpath='{.metadata.creationTimestamp}{"\n"}'` prints when the region's present state began. It must be earlier than the `Created` time of every snapshot to be deleted. If it is later, they are the only copy of the state before the rebuild, and no number of newer snapshots replaces them: keep them until that state is restored, or until the sovereign-admin has decided in writing to give it up.
+- The last run of FND-G16 passed for this region, and the `snapshot` in its evidence lies in the folder of a server that `kubectl get nodes` shows.
+
+*The snapshots of a server that is gone.* Run every command on a control-plane server of the same region. K3s takes the bucket and its key from the server's own file; the option changes only the folder.
+
+1. List that one folder: `k3s etcd-snapshot ls --etcd-s3-folder=etcd/<region>/<gone node>/`. Keep the slash at the end: without it, `cp-1` also lists `cp-10`. The lines whose location begins with `s3://` are the bucket's, and each must lie in `etcd/<region>/<gone node>/`. A line with `file://` is a copy on the disk of the server you are on: leave it out. If the newest `s3://` line is less than 24 hours old, a server still uploads there: stop.
+2. Run `kubectl get nodes` and compare the whole name. If `<gone node>` is in the list, also as `NotReady`, stop: the snapshots of a node are never deleted by hand.
+3. Delete by name, with the names of the `s3://` lines of step 1: `k3s etcd-snapshot delete --etcd-s3-folder=etcd/<region>/<gone node>/ <snapshot> <snapshot>`. The option stands before the names. K3s deletes each named snapshot and its note under `.metadata/`, and nothing else in the bucket.
+4. Run the command of step 1 again. No `s3://` line is left. If one is, read the log of k3s on the server, remove the cause and repeat step 3.
+
+*The snapshots directly under `etcd/<region>/`.*
+
+1. On every control-plane server of the region, run `grep etcd-s3-folder /etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`. If one still names `etcd/<region>` without a node, stop: that server uploads there.
+2. List only those that lie directly in the folder: `k3s etcd-snapshot ls --etcd-s3-folder=etcd/<region>/ | grep -E ' s3://[^/]+/etcd/<region>/[^/ ]+ '`. Without the `grep` the list also holds the snapshots of every server's own folder.
+3. Delete by name, with the names of step 2 only: `k3s etcd-snapshot delete --etcd-s3-folder=etcd/<region>/ <snapshot> <snapshot>`. A copy of the same name on the disk of the server you are on goes too.
+4. Run the command of step 2 again: it prints nothing. Then run `k3s etcd-snapshot ls --etcd-s3-folder=etcd/<region>/` and see the snapshots of every server that `kubectl get nodes` shows as a control-plane node.
+
+Never delete `etcd/<region>/` or a part of a name as a prefix with a tool of the object store: that folder holds the backups of every live server.
 
 **A refused own key (mode minted).** credential-revoke stops before it writes anything when the cloud rejects the own key. When a reader with a report (the cloud controller's `kube-system/cloud-controller-status`) answers the own key with one of its refusals after the roll, the step does four things:
 
