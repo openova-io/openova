@@ -44,7 +44,9 @@ package controller
 //     changes either enqueue every Organization. The Organization's own
 //     release carries openova.io/organization=<slug>, so AgentRuntimeReady
 //     follows it by the first watch, and the Organization's workers by the
-//     watch of agent_workers_watch.go.
+//     watch of agent_workers_watch.go. A change of what holds either in its
+//     deletion passes too: the Organization's deletion waits for both
+//     (agent_workers_teardown.go).
 //
 //   - HelmRelease <slug>/bp-keycloak: an Organization's own Keycloak release
 //     carries no Organization label; it enqueues the Organization whose slug is
@@ -239,7 +241,8 @@ func isKitKagent(obj client.Object) bool {
 // helmReleaseChanged passes what readinessChanged passes, and an update of the
 // kit's Keycloak HelmRelease that changes its chart version, the one source of
 // the version of every Organization's own Keycloak, or of the agent platform's
-// that changes its chart version or chart source.
+// that changes its chart version or chart source, or of an Organization's agent
+// runtime that changes what holds it in its deletion.
 func helmReleaseChanged() predicate.Funcs {
 	ready := readinessChanged()
 	ready.UpdateFunc = func(e event.UpdateEvent) bool {
@@ -251,6 +254,9 @@ func helmReleaseChanged() predicate.Funcs {
 		}
 		if isKitKagent(e.ObjectNew) {
 			return agentRuntimeSourceOf(e.ObjectOld) != agentRuntimeSourceOf(e.ObjectNew)
+		}
+		if e.ObjectNew.GetName() == gitops.AgentRuntimeChart && heldBy(e.ObjectOld) != heldBy(e.ObjectNew) {
+			return true
 		}
 		return readinessSignature(e.ObjectOld) != readinessSignature(e.ObjectNew)
 	}

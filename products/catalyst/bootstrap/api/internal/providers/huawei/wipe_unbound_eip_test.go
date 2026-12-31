@@ -40,7 +40,7 @@ func fakeHCSPublicIPs(t *testing.T, publicipsBody string) func() {
 			_, _ = w.Write([]byte(`{"total_number":0,"scaling_groups":[],"scaling_configurations":[]}`))
 		default:
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{}`))
+			_, _ = w.Write([]byte(emptyLists))
 		}
 	}))
 	host := strings.TrimPrefix(srv.URL, "https://")

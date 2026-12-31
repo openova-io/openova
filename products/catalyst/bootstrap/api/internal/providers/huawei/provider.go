@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -470,6 +471,8 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		}
 	}
 
+	out.NotEmpty = !out.VerifiedZeroOrphans
+
 	// Dedup ProviderPurge — across the retry passes a resource that took
 	// more than one pass to delete (listed-then-failed, then deleted on a
 	// later pass) gets appended more than once, so the success report would
@@ -592,6 +595,12 @@ func wipeRetryShouldBreak(out *providers.WipeResult) bool {
 	return out.VerifiedZeroOrphans
 }
 
+// unreadKinds are the kinds the module makes and no wipe reads afterwards.
+var unreadKinds = []string{"other volumes", "images", "managed clusters", "databases", "web application firewalls", "address groups", "buckets", "users"}
+
+// sweptKind is the kind reapDetachedVolumes reads.
+const sweptKind = "detached volumes of the storage driver"
+
 // verifyZeroOrphans walks every cleanup-bearing resource kind and records
 // in out.ResidualOrphans what still carries the wiped deployment's identity
 // (deployment_scope.go; the bastion never matches). Sets
@@ -617,12 +626,15 @@ func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, reg
 		out.ResidualOrphans = map[string][]string{}
 	}
 	unread := 0
+	out.KindsRead, out.KindsNotRead = nil, slices.Clone(unreadKinds) // of this pass alone
 	read := func(kind string, err error) bool {
 		if err != nil {
 			unread++
+			out.KindsNotRead = append(out.KindsNotRead, kind)
 			out.Errors = append(out.Errors, "the wipe is not verified, "+kind+" could not be listed: "+err.Error())
 		} else {
 			answered = true
+			out.KindsRead = append(out.KindsRead, kind)
 		}
 		return err == nil
 	}
@@ -700,7 +712,7 @@ func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, reg
 	}
 
 	// Keypair residuals.
-	kps, err := listKeypairs(client, hw, region, scope)
+	kps, err := listKeypairs(ctx, client, hw, region, scope)
 	if read("key pairs", err) && len(kps) > 0 {
 		out.ResidualOrphans["keypairs"] = append(out.ResidualOrphans["keypairs"], kps...)
 	}
@@ -719,7 +731,7 @@ func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, reg
 	}
 	if totalResiduals == 0 {
 		out.VerifiedZeroOrphans = true
-		progress("verified zero orphans — wipe contract honoured")
+		progress("verified zero orphans among the kinds read")
 		// Drop the empty map so consumers can compare against nil.
 		out.ResidualOrphans = nil
 		return answered
@@ -1291,30 +1303,17 @@ func sweepNeutronOrphans(ctx context.Context, client *http.Client, hw hwCreds, r
 
 // listKeypairs returns the names of the project's ECS keypairs that carry
 // the deployment's identity.
-func listKeypairs(client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]string, error) {
-	base := fmt.Sprintf("%s/v2/%s/os-keypairs", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, base, nil)
+func listKeypairs(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]string, error) {
+	keypairs, err := wholeList[struct {
+		Keypair struct {
+			Name string `json:"name"`
+		} `json:"keypair"`
+	}](ctx, client, hw, region, "keypairs")
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		if status == http.StatusNotFound {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("status %d: %s", status, snippet(resp, 240))
-	}
-	var keyList struct {
-		Keypairs []struct {
-			Keypair struct {
-				Name string `json:"name"`
-			} `json:"keypair"`
-		} `json:"keypairs"`
-	}
-	if err := json.Unmarshal(resp, &keyList); err != nil {
-		return nil, err
-	}
 	var names []string
-	for _, k := range keyList.Keypairs {
+	for _, k := range keypairs {
 		if scope.owns(k.Keypair.Name) {
 			names = append(names, k.Keypair.Name)
 		}
@@ -1325,7 +1324,7 @@ func listKeypairs(client *http.Client, hw hwCreds, region string, scope deployme
 // sweepKeypairs removes the ECS keypairs of the deployment. Wave 5.155.
 func sweepKeypairs(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope, progress func(msg string), out *providers.WipeResult) {
 	base := fmt.Sprintf("%s/v2/%s/os-keypairs", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
-	names, _ := listKeypairs(client, hw, region, scope) // a failed list is named by verifyZeroOrphans, which asks again
+	names, _ := listKeypairs(ctx, client, hw, region, scope) // a failed list is named by verifyZeroOrphans, which asks again
 	for _, name := range names {
 		_, _, _ = doSignedRequest(client, hw, http.MethodDelete, base+"/"+name, nil)
 		out.ProviderPurge["keypairs"] = append(out.ProviderPurge["keypairs"], name)
@@ -1336,38 +1335,22 @@ func sweepKeypairs(ctx context.Context, client *http.Client, hw hwCreds, region 
 // ── Wave 5.153 cascade helpers ─────────────────────────────────────────
 
 type hwELB struct {
-	ID   string
-	Name string
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // listELBsByName enumerates v3 ELB load balancers in the project and
 // keeps the ones whose name `owns` accepts: the wipe passes its
 // deploymentScope.owns.
 func listELBsByName(ctx context.Context, client *http.Client, hw hwCreds, region string, owns func(name string) bool) ([]hwELB, error) {
-	url := fmt.Sprintf("%s/v3/%s/elb/loadbalancers", endpointFor("elb", region, hw.Domain), hw.ProjectID)
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
+	listed, err := wholeList[hwELB](ctx, client, hw, region, "load_balancers")
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		if status == http.StatusNotFound {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("list ELB: status %d: %s", status, snippet(resp, 240))
-	}
-	var decoded struct {
-		LoadBalancers []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"loadbalancers"`
-	}
-	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return nil, fmt.Errorf("decode ELB list: %w", err)
-	}
 	out := []hwELB{}
-	for _, lb := range decoded.LoadBalancers {
-		if owns(lb.Name) {
-			out = append(out, hwELB{ID: lb.ID, Name: lb.Name})
+	for _, it := range listed {
+		if owns(it.Name) {
+			out = append(out, it)
 		}
 	}
 	return out, nil
@@ -1443,37 +1426,21 @@ func cascadeDeleteELB(ctx context.Context, client *http.Client, hw hwCreds, regi
 }
 
 type hwNAT struct {
-	ID   string
-	Name string
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // listNATsByName lists the NAT gateways whose name carries the deployment's
 // identity.
 func listNATsByName(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]hwNAT, error) {
-	url := fmt.Sprintf("%s/v2/%s/nat_gateways", endpointFor("nat", region, hw.Domain), hw.ProjectID)
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
+	listed, err := wholeList[hwNAT](ctx, client, hw, region, "nat_gateways")
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		if status == http.StatusNotFound {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("list NAT: status %d: %s", status, snippet(resp, 240))
-	}
-	var decoded struct {
-		NATGateways []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"nat_gateways"`
-	}
-	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return nil, fmt.Errorf("decode NAT list: %w", err)
-	}
 	out := []hwNAT{}
-	for _, n := range decoded.NATGateways {
-		if scope.owns(n.Name) {
-			out = append(out, hwNAT{ID: n.ID, Name: n.Name})
+	for _, it := range listed {
+		if scope.owns(it.Name) {
+			out = append(out, it)
 		}
 	}
 	return out, nil
@@ -1550,22 +1517,12 @@ func cascadeDeleteNAT(ctx context.Context, client *http.Client, hw hwCreds, regi
 // listEIPsByNamePrefix finds the deployment's EIPs by their bandwidth name
 // (Wave 5.138 pattern), which works while tags are disabled.
 func listEIPsByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]hwEIP, error) {
-	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
+	addresses, err := wholeList[rawPublicIP](ctx, client, hw, region, "addresses")
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		return nil, fmt.Errorf("list publicips: status %d: %s", status, snippet(resp, 240))
-	}
-	var decoded struct {
-		PublicIPs []rawPublicIP `json:"publicips"`
-	}
-	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return nil, err
-	}
 	out := []hwEIP{}
-	for _, e := range decoded.PublicIPs {
+	for _, e := range addresses {
 		if scope.ownsAddress(e) {
 			out = append(out, hwEIP{ID: e.ID, Address: e.Address})
 		}
@@ -1849,30 +1806,19 @@ func vpcServers(client *http.Client, hw hwCreds, region, vpcID string) ([]vpcSer
 // stem-only fallback for an empty deployment id matched every deployment
 // of the FQDN.
 func listECSByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]hwECSServer, error) {
-	// List all ECSs in project.
-	url := fmt.Sprintf("%s/v1/%s/cloudservers/detail", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
+	servers, err := wholeList[struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Status string `json:"status"`
+		Flavor struct {
+			ID string `json:"id"`
+		} `json:"flavor"`
+	}](ctx, client, hw, region, "servers")
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		return nil, fmt.Errorf("list ECS detail: status %d: %s", status, snippet(resp, 240))
-	}
-	var decoded struct {
-		Servers []struct {
-			ID     string `json:"id"`
-			Name   string `json:"name"`
-			Status string `json:"status"`
-			Flavor struct {
-				ID string `json:"id"`
-			} `json:"flavor"`
-		} `json:"servers"`
-	}
-	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return nil, fmt.Errorf("decode ECS detail: %w", err)
-	}
 	out := []hwECSServer{}
-	for _, s := range decoded.Servers {
+	for _, s := range servers {
 		if scope.owns(s.Name) {
 			out = append(out, hwECSServer{ID: s.ID, Name: s.Name, Status: s.Status, Flavor: s.Flavor.ID})
 		}
@@ -1909,34 +1855,19 @@ func listEIPsByTag(ctx context.Context, client *http.Client, hw hwCreds, region,
 	if deploymentID == "" {
 		return nil, errNoDeploymentIdentity
 	}
-	// EIP list-by-tag follows the standard TMS list-resources pattern.
-	// Endpoint: GET /v1/<project_id>/publicips
-	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
+	addresses, err := wholeList[struct {
+		ID      string `json:"id"`
+		Address string `json:"public_ip_address"`
+		Tags    []struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		} `json:"tags"`
+	}](ctx, client, hw, region, "addresses")
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		if status == http.StatusNotFound {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("EIP list: status %d: %s", status, snippet(resp, 240))
-	}
-	var decoded struct {
-		PublicIPs []struct {
-			ID      string `json:"id"`
-			Address string `json:"public_ip_address"`
-			Tags    []struct {
-				Key   string `json:"key"`
-				Value string `json:"value"`
-			} `json:"tags"`
-		} `json:"publicips"`
-	}
-	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return nil, fmt.Errorf("decode EIP list: %w", err)
-	}
 	out := []hwEIP{}
-	for _, e := range decoded.PublicIPs {
+	for _, e := range addresses {
 		match := false
 		for _, t := range e.Tags {
 			if t.Key == "catalyst.openova.io/deployment-id" && t.Value == deploymentID {
@@ -2461,23 +2392,11 @@ func sweepEVS(ctx context.Context, hw hwCreds, region string, sel reclaim, destr
 	projectID := hw.ProjectID
 	client := httpClientFor(hw)
 
-	// EVS detail list — /v2/{project}/cloudvolumes/detail returns name,
-	// status, attachments and metadata in one call.
-	listURL := fmt.Sprintf("%s/v2/%s/cloudvolumes/detail", endpointFor("evs", region, hw.Domain), projectID)
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, listURL, nil)
+	volumes, err := wholeList[hwEVSVolume](ctx, client, hw, region, "volumes")
 	if err != nil {
-		return 0, nil, fmt.Errorf("list volumes: %w", err)
+		return 0, nil, err
 	}
-	if status >= 400 {
-		return 0, nil, fmt.Errorf("list volumes: status %d: %s", status, snippet(resp, 240))
-	}
-	var decoded struct {
-		Volumes []hwEVSVolume `json:"volumes"`
-	}
-	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return 0, nil, fmt.Errorf("decode volumes: %w", err)
-	}
-	for _, v := range decoded.Volumes {
+	for _, v := range volumes {
 		if !sel.takesDisk(v) {
 			continue
 		}
@@ -2528,6 +2447,17 @@ func sweepEVS(ctx context.Context, hw hwCreds, region string, sel reclaim, destr
 	return deleted, left, nil
 }
 
+type hwPeering struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	RequestVPC struct {
+		VPCID string `json:"vpc_id"`
+	} `json:"request_vpc_info"`
+	AcceptVPC struct {
+		VPCID string `json:"vpc_id"`
+	} `json:"accept_vpc_info"`
+}
+
 // deleteVPCPeeringsTouching removes every VPC peering whose requester or
 // accepter endpoint is the given VPC, so the subsequent cascadeDeleteVPC
 // is not blocked by a peering pinning the VPC (HCS #3140). Best-effort —
@@ -2536,27 +2466,12 @@ func sweepEVS(ctx context.Context, hw hwCreds, region string, sel reclaim, destr
 // Sovereign FQDN); this variant is scoped to a single VPC ID for the
 // orphan reclaim path where the Sovereign record is already gone.
 func deleteVPCPeeringsTouching(ctx context.Context, client *http.Client, hw hwCreds, region, vpcID string, progress func(msg string)) {
-	url := fmt.Sprintf("%s/v2.0/vpc/peerings", endpointFor("vpc", region, hw.Domain))
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
-	if err != nil || status >= 400 {
+	peerings, err := wholeList[hwPeering](ctx, client, hw, region, "peerings")
+	if err != nil {
+		progress("sweep orphan VPC: " + err.Error())
 		return
 	}
-	var decoded struct {
-		Peerings []struct {
-			ID         string `json:"id"`
-			Name       string `json:"name"`
-			RequestVPC struct {
-				VPCID string `json:"vpc_id"`
-			} `json:"request_vpc_info"`
-			AcceptVPC struct {
-				VPCID string `json:"vpc_id"`
-			} `json:"accept_vpc_info"`
-		} `json:"peerings"`
-	}
-	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return
-	}
-	for _, pr := range decoded.Peerings {
+	for _, pr := range peerings {
 		if pr.RequestVPC.VPCID != vpcID && pr.AcceptVPC.VPCID != vpcID {
 			continue
 		}
@@ -2616,35 +2531,19 @@ func (p *Provider) VPCQuota(ctx context.Context, hw hwCreds, region string) (use
 }
 
 type hwSG struct {
-	ID   string
-	Name string
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 func listSGsByName(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]hwSG, error) {
-	url := fmt.Sprintf("%s/v1/%s/security-groups", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
+	listed, err := wholeList[hwSG](ctx, client, hw, region, "security_groups")
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		if status == http.StatusNotFound {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("SG list: status %d: %s", status, snippet(resp, 240))
-	}
-	var decoded struct {
-		SecurityGroups []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"security_groups"`
-	}
-	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return nil, fmt.Errorf("decode SG list: %w", err)
-	}
 	out := []hwSG{}
-	for _, sg := range decoded.SecurityGroups {
-		if scope.owns(sg.Name) {
-			out = append(out, hwSG{ID: sg.ID, Name: sg.Name})
+	for _, it := range listed {
+		if scope.owns(it.Name) {
+			out = append(out, it)
 		}
 	}
 	return out, nil
@@ -2663,35 +2562,19 @@ func deleteSG(ctx context.Context, client *http.Client, hw hwCreds, region, id s
 }
 
 type hwVPC struct {
-	ID   string
-	Name string
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 func listVPCsByName(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]hwVPC, error) {
-	url := fmt.Sprintf("%s/v1/%s/vpcs", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
+	listed, err := wholeList[hwVPC](ctx, client, hw, region, "networks")
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		if status == http.StatusNotFound {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("VPC list: status %d: %s", status, snippet(resp, 240))
-	}
-	var decoded struct {
-		VPCs []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"vpcs"`
-	}
-	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return nil, fmt.Errorf("decode VPC list: %w", err)
-	}
 	out := []hwVPC{}
-	for _, v := range decoded.VPCs {
-		if scope.owns(v.Name) {
-			out = append(out, hwVPC{ID: v.ID, Name: v.Name})
+	for _, it := range listed {
+		if scope.owns(it.Name) {
+			out = append(out, it)
 		}
 	}
 	return out, nil
@@ -2718,35 +2601,12 @@ func purgeVPCPeerings(ctx context.Context, client *http.Client, hw hwCreds, regi
 	for _, v := range vpcs {
 		vpcSet[v.ID] = struct{}{}
 	}
-	url := fmt.Sprintf("%s/v2.0/vpc/peerings", endpointFor("vpc", region, hw.Domain))
-	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
+	peerings, err := wholeList[hwPeering](ctx, client, hw, region, "peerings")
 	if err != nil {
-		out.Errors = append(out.Errors, "list VPC peerings: "+err.Error())
+		out.Errors = append(out.Errors, err.Error())
 		return
 	}
-	if status >= 400 {
-		if status != http.StatusNotFound {
-			out.Errors = append(out.Errors, fmt.Sprintf("list VPC peerings: status %d: %s", status, snippet(resp, 240)))
-		}
-		return
-	}
-	var decoded struct {
-		Peerings []struct {
-			ID         string `json:"id"`
-			Name       string `json:"name"`
-			RequestVPC struct {
-				VPCID string `json:"vpc_id"`
-			} `json:"request_vpc_info"`
-			AcceptVPC struct {
-				VPCID string `json:"vpc_id"`
-			} `json:"accept_vpc_info"`
-		} `json:"peerings"`
-	}
-	if err := json.Unmarshal(resp, &decoded); err != nil {
-		out.Errors = append(out.Errors, "decode VPC peering list: "+err.Error())
-		return
-	}
-	for _, pr := range decoded.Peerings {
+	for _, pr := range peerings {
 		_, reqMatch := vpcSet[pr.RequestVPC.VPCID]
 		_, accMatch := vpcSet[pr.AcceptVPC.VPCID]
 		if !reqMatch && !accMatch && !scope.owns(pr.Name) {

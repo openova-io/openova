@@ -45,6 +45,9 @@ func scalingWipe(t *testing.T, cloud *sgCloud, destroy func()) (out wipeJudgemen
 		beforeDestroyPoll, beforeDestroyScalingWait, purgeScalingWait, tofuDestroy = poll, before, pass, orig
 	})
 	res, _ := gateWipe(t)
+	if res.NotEmpty == res.VerifiedZeroOrphans {
+		t.Errorf("not empty %v and verified %v: what is left or unread keeps the record", res.NotEmpty, res.VerifiedZeroOrphans)
+	}
 	return wipeJudgement{res.VerifiedZeroOrphans, res.DisksLeft, res.ResidualOrphans, strings.Join(res.Errors, "\n"), res.ProviderPurge}
 }
 

@@ -222,8 +222,8 @@ func credentialsOf(creds providers.ProviderCreds) (credentials, error) {
 // have left (sweeper.go). VerifiedZeroOrphans is true only when that look ended
 // without an error and found nothing. Otherwise Errors says what is left or was
 // not read, the wipe handler keeps the workdir, and a retried wipe destroys and
-// sweeps again. A disk left, or disks that could not be read, set DisksLeft:
-// the handler then keeps the record too. An empty FQDN or a deployment id that
+// sweeps again. Anything left or not read sets NotEmpty, and a disk DisksLeft
+// too: the handler then keeps the record. An empty FQDN or a deployment id that
 // is not whole (providers.CheckDeploymentID) is refused before anything runs.
 func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress func(msg string)) (*providers.WipeResult, error) {
 	if progress == nil {
@@ -262,10 +262,12 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	<-done
 	if derr != nil {
 		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error(), "sweep and verification not run: the destroy did not end well")
+		out.KindsNotRead = append(p.SweepKinds(), sweptKind)
 	} else {
 		out.TofuDestroyed = true
 		disksGone := p.sweepVolumes(ctx, spec, out, progress)
 		out.DisksLeft = !p.verifyWipe(ctx, spec, out, progress) || !disksGone
+		out.NotEmpty = !out.VerifiedZeroOrphans
 	}
 	out.WipedAt = time.Now().UTC()
 	return out, nil

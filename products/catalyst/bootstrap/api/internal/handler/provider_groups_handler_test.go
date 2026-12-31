@@ -130,7 +130,7 @@ func (p s5Fake) Wipe(_ context.Context, spec providers.WipeSpec, _ func(msg stri
 	if s5Record("wipe", p.name, spec.DeploymentID, spec.Creds.Raw, spec.Recorded) {
 		return &providers.WipeResult{ProviderPurge: map[string][]string{}, Errors: []string{p.name + " destroy failed"}}, nil
 	}
-	return &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, ProviderPurge: map[string][]string{}}, nil
+	return &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, KindsRead: []string{"servers"}, ProviderPurge: map[string][]string{}}, nil
 }
 
 func (p s5Fake) ListServers(_ context.Context, depID, _ string, creds providers.ProviderCreds) ([]providers.ServerInfo, error) {

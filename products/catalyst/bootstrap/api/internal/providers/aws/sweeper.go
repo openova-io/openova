@@ -428,8 +428,13 @@ func (c clearing) reportOthers(region string, progress func(string)) {
 // out what it deleted and what is left. Only a wipe without any error, whose
 // last read of every region found nothing, is verified. It returns true when
 // the volumes of every region were read and none of the deployment's is left.
+// A kind counts as read when the last list of every region answered.
 func (p *Provider) verifyWipe(ctx context.Context, spec providers.WipeSpec, out *providers.WipeResult, progress func(string)) bool {
-	notRun := func(why string) { out.Errors = append(out.Errors, "verification not run: "+why) }
+	kinds, unread := p.SweepKinds(), map[string]bool{}
+	notRun := func(why string) {
+		out.Errors = append(out.Errors, "verification not run: "+why)
+		out.KindsNotRead = append(out.KindsNotRead, kinds...)
+	}
 	var regions []string
 	for _, r := range spec.Recorded.Regions {
 		if region := strings.TrimSpace(r.CloudRegion); region != "" {
@@ -479,8 +484,16 @@ func (p *Provider) verifyWipe(ctx context.Context, spec providers.WipeSpec, out 
 			disksGone = false
 		}
 		found.reportOthers(region, progress)
+		maps.Copy(unread, found.unread)
 		for _, e := range found.errs {
 			out.Errors = append(out.Errors, region+": verification not complete: "+e)
+		}
+	}
+	for _, kind := range kinds {
+		if unread[kind] {
+			out.KindsNotRead = append(out.KindsNotRead, kind)
+		} else {
+			out.KindsRead = append(out.KindsRead, kind)
 		}
 	}
 	out.VerifiedZeroOrphans = len(out.Errors) == 0 && len(out.ResidualOrphans) == 0

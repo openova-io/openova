@@ -175,9 +175,10 @@ func (p *Postgres) read(ctx context.Context, c caller.Caller, only *string) ([]T
 // registered runs do with the caller's row in place. The lock makes the
 // registrations of one Organization wait for each other, so the limits hold.
 //
-// A caller holds one of the places with a type in use, and for an hour after
-// its last type or its name: without the hour, ever new service accounts would
-// give more quota. A version that only a notice still needs holds no place.
+// A caller holds one of the places with a type in use or a sender domain, and
+// for an hour after its last type or its name: without the hour, ever new
+// service accounts would give more quota. A version that only a notice still
+// needs holds no place.
 func (p *Postgres) registered(ctx context.Context, c caller.Caller, do func(*sql.Tx, time.Time) error) error {
 	organization := c.Organization()
 	if organization == "" {
@@ -200,7 +201,8 @@ func (p *Postgres) registered(ctx context.Context, c caller.Caller, do func(*sql
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE id = $2) > 0, count(*) FILTER (WHERE id = $2 AND holds) > 0,
 				count(*) FILTER (WHERE id <> $2), count(*) FILTER (WHERE id <> $2 AND holds)
 			FROM (SELECT id, updated_at > $3 OR EXISTS (SELECT 1 FROM notice_types
-					WHERE caller_id = p.id AND (retired_at IS NULL OR retired_at > $3)) AS holds
+					WHERE caller_id = p.id AND (retired_at IS NULL OR retired_at > $3))
+				OR EXISTS (SELECT 1 FROM sender_domains WHERE caller_id = p.id) AS holds
 				FROM product_callers p WHERE organization = $1) callers`,
 			organization, c.ID, old).Scan(&known, &holds, &others, &holders); err != nil {
 			return err
@@ -210,7 +212,8 @@ func (p *Postgres) registered(ctx context.Context, c caller.Caller, do func(*sql
 		}
 		if !known && others >= maxCallers {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM product_callers p WHERE organization = $1 AND updated_at <= $2
-				AND NOT EXISTS (SELECT 1 FROM notice_types WHERE caller_id = p.id)`, organization, old); err != nil {
+				AND NOT EXISTS (SELECT 1 FROM notice_types WHERE caller_id = p.id)
+				AND NOT EXISTS (SELECT 1 FROM sender_domains WHERE caller_id = p.id)`, organization, old); err != nil {
 				return err
 			}
 		}

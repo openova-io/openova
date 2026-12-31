@@ -17,10 +17,10 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
-// sweptKind says how the cloud lists and deletes one kind.
-type sweptKind struct{ kind, service, list, items, id, remove, param string }
+// listedKind says how the cloud lists and deletes one kind.
+type listedKind struct{ kind, service, list, items, id, remove, param string }
 
-var sweptKinds = []sweptKind{
+var sweptKinds = []listedKind{
 	{"load_balancers", elbService, "DescribeLoadBalancers", "LoadBalancers", "LoadBalancer", "DeleteLoadBalancer", "LoadBalancerArn"},
 	{"target_groups", elbService, "DescribeTargetGroups", "TargetGroups", "TargetGroup", "DeleteTargetGroup", "TargetGroupArn"},
 	{"servers", ec2Service, "DescribeInstances", "reservationSet", "instanceId", "TerminateInstances", "InstanceId.1"},
@@ -47,7 +47,7 @@ var sweptKinds = []sweptKind{
 var keptKinds = []string{"images", "snapshots"}
 
 // listAnswer is the answer to one list with the items in it.
-func (k sweptKind) listAnswer(items string) string {
+func (k listedKind) listAnswer(items string) string {
 	switch k.service {
 	case ec2Service:
 		return ec2Answer(k.list, k.items, items)
@@ -500,7 +500,7 @@ func TestWipe_VerifiesThatNothingIsLeft(t *testing.T) {
 	})
 	f := &accountCloud{items: slices.Clone(before)}
 	res := wipeAccount(t, f)
-	if !res.VerifiedZeroOrphans || len(res.ResidualOrphans) != 0 || len(res.Errors) != 0 {
+	if !res.VerifiedZeroOrphans || res.NotEmpty || len(res.ResidualOrphans) != 0 || len(res.Errors) != 0 {
 		t.Errorf("verified %t, left %v, errors %v, want a verified wipe", res.VerifiedZeroOrphans, res.ResidualOrphans, res.Errors)
 	}
 	if got, want := ids(f.items), without(before, endedID); !slices.Equal(got, want) {
@@ -517,7 +517,7 @@ func TestWipe_IsNotVerifiedWhileSomethingIsLeftOrUnknown(t *testing.T) {
 	item := cloudItem{kind: "networks", region: "region-2", id: "vpc-1", name: "plat-t1-example-test-aaaa1111-net"}
 	f := &accountCloud{items: []cloudItem{item}}
 	res := wipeAccount(t, f)
-	if res.VerifiedZeroOrphans || len(res.ResidualOrphans["networks"]) != 1 || len(f.changes) != 0 {
+	if res.VerifiedZeroOrphans || !res.NotEmpty || len(res.ResidualOrphans["networks"]) != 1 || len(f.changes) != 0 {
 		t.Errorf("verified %t, left %v, changes %v, want the network named and kept", res.VerifiedZeroOrphans, res.ResidualOrphans, f.changes)
 	}
 	f = &accountCloud{items: []cloudItem{{kind: "images", region: "region-1", id: "image-1", deployment: endedID}}}
@@ -526,7 +526,7 @@ func TestWipe_IsNotVerifiedWhileSomethingIsLeftOrUnknown(t *testing.T) {
 		t.Errorf("verified %t, left %v, changes %v, want the image named and kept", res.VerifiedZeroOrphans, res.ResidualOrphans, f.changes)
 	}
 	res = wipeAccount(t, &accountCloud{refused: "DescribeNatGateways"})
-	if res.VerifiedZeroOrphans || !namesError(res, "region-2", "nat_gateways are not known", "UnauthorizedOperation") {
+	if res.VerifiedZeroOrphans || !res.NotEmpty || !slices.Equal(res.KindsNotRead, []string{"nat_gateways"}) || !namesError(res, "region-2", "nat_gateways are not known", "UnauthorizedOperation") {
 		t.Errorf("verified %t, errors %v, want the unread kind named", res.VerifiedZeroOrphans, res.Errors)
 	}
 }
