@@ -55,7 +55,7 @@
         {#if step.status === 'failed' && step.message && step.message !== 'ok'}
           <span class="mt-0.5 block break-words text-xs text-[var(--color-danger)]">{step.message}</span>
         {:else if step.status === 'running' && step.message}
-          <span class="mt-0.5 block break-words text-xs text-[var(--color-text-dim)]" role="status">{step.message}</span>
+          <span class="mt-0.5 block break-words text-xs text-[var(--color-text-dim)]" data-testid="stage-waits">{step.message}</span>
         {/if}
       </div>
     </li>

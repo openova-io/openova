@@ -223,6 +223,7 @@ spec:
     realm: "{{.OrgSlug}}"
     protocolMapper: oidc
     silentLogin: true
+    waitForRealm: true
   multiInstance:
     enabled: true
     maxPerOrg: 10

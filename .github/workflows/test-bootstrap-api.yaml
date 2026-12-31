@@ -82,6 +82,7 @@ name: Test — Bootstrap API (Go)
 # chart of the catalog for the ones that ask for the Organization's own sign-in,
 # and hold them against the shared rule (ACC-657):
 #   platform/*/chart/**  products/*/chart/**  products/*/charts/*/**
+#   platform/*/blueprint.yaml  products/*/blueprint.yaml
 #   core/controllers/pkg/orgsignin/**
 on:
   push:
@@ -101,6 +102,8 @@ on:
       - 'platform/*/chart/**'
       - 'products/*/chart/**'
       - 'products/*/charts/*/**'
+      - 'platform/*/blueprint.yaml'
+      - 'products/*/blueprint.yaml'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
       - 'products/continuum/chart/values.yaml'
@@ -140,6 +143,8 @@ on:
       - 'platform/*/chart/**'
       - 'products/*/chart/**'
       - 'products/*/charts/*/**'
+      - 'platform/*/blueprint.yaml'
+      - 'products/*/blueprint.yaml'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
       - 'products/continuum/chart/values.yaml'

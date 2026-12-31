@@ -922,6 +922,14 @@ spec:
                         type: string
                     silentLogin:
                       type: boolean
+                    waitForRealm:
+                      type: boolean
+                      description: |
+                        True when the chart signs its users in at the realm
+                        the platform passes as openova.identity and cannot
+                        start without it. The first install of such an
+                        Application waits until the Organization's realm is
+                        ready.
                     adminGroup:
                       type: string
                       description: |

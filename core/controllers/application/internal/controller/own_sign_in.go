@@ -5,8 +5,9 @@ package controller
 //
 // There are two such sign-ins, and an Application uses one of them:
 //   - the Organization's realm (ADR-0050), whose address this controller hands
-//     to the charts of orgsignin.RealmCharts as openova.identity. Without it such a chart
-//     refuses to render or registers at a placeholder;
+//     to the chart as openova.identity. A Blueprint whose chart cannot start
+//     without it says so (spec.sso.waitForRealm): without the address such a
+//     chart refuses to render or registers at a placeholder;
 //   - the Keycloak in the Organization's namespace (orgsignin), when the
 //     settings name its address. It writes the client secrets the Application
 //     reads.
@@ -41,10 +42,10 @@ var realmOnItsWay = map[string]string{
 }
 
 // signsInAtTheRealm reports whether the Application takes its sign-in from
-// openova.identity: its chart reads it, and no setting names another issuer
+// openova.identity: its Blueprint says so, and no setting names another issuer
 // or switches sign-in off (oidc.enabled: false).
-func signsInAtTheRealm(app, bp *unstructured.Unstructured, params map[string]interface{}) bool {
-	if name, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "name"); !orgsignin.RealmCharts[name] && !orgsignin.RealmCharts[blueprintChart(bp)] {
+func signsInAtTheRealm(bp *unstructured.Unstructured, params map[string]interface{}) bool {
+	if waits, _, _ := unstructured.NestedBool(bp.Object, "spec", "sso", "waitForRealm"); !waits {
 		return false
 	}
 	defaults, _, _ := unstructured.NestedMap(bp.Object, "spec", "manifests", "values")
@@ -110,7 +111,7 @@ func (r *Reconciler) signInHold(ctx context.Context, app, org, bp *unstructured.
 	if deliveredOnce(app) {
 		return "", "", nil
 	}
-	if state := realmOnItsWay[identity.Reason]; state != "" && signsInAtTheRealm(app, bp, params) {
+	if state := realmOnItsWay[identity.Reason]; state != "" && signsInAtTheRealm(bp, params) {
 		return ReasonPreparingSignIn, preparingSignIn(state), nil
 	}
 	issuer, own := orgSignInIssuer(org, r.Cfg.SovereignFQDN)

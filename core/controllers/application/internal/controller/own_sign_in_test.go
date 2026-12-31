@@ -46,6 +46,14 @@ func siteNaming(params map[string]interface{}) *unstructured.Unstructured {
 	return makeApp("acme", "site", "acme-prod", "bp-site", "1.2.3", "single-region", []string{"hetzner-fsn-rtz-prod"}, params)
 }
 
+// waitingForRealm is a Blueprint whose chart cannot start without the
+// Organization's realm.
+func waitingForRealm(name string) *unstructured.Unstructured {
+	bp := makeBlueprint(name, "1.2.3", nil, []string{"single-region"})
+	bp.Object["spec"].(map[string]interface{})["sso"] = map[string]interface{}{"realm": "{{.OrgSlug}}", "waitForRealm": true}
+	return bp
+}
+
 func namesOwn() map[string]interface{} {
 	return map[string]interface{}{"oidc": map[string]interface{}{"enabled": true, "issuerURL": ownIssuer}}
 }
@@ -150,7 +158,7 @@ func TestAnApplicationWaitsVisiblyForTheOrganizationsRealm(t *testing.T) {
 			fg.orgsExist["acme"] = true
 			app := makeApp("acme", "site", "acme-prod", "bp-wordpress-tenant", "1.2.3", "single-region", []string{testRegionA}, nil)
 			r := identityReconciler(t, fg, app, makeEnv("acme-prod", "acme", "prod"), orgBornBy(source, "t-1"),
-				makeBlueprint("bp-wordpress-tenant", "1.2.3", nil, []string{"single-region"}))
+				waitingForRealm("bp-wordpress-tenant"))
 			file := "regions/" + testRegionA + "/apps/site.yaml"
 			report := func(status map[string]interface{}) {
 				t.Helper()
@@ -208,34 +216,34 @@ func TestSignInHoldOnTheRealm(t *testing.T) {
 		return map[string]interface{}{name: v}
 	}
 	named := map[string]interface{}{"issuerURL": "https://id.example.com/realms/x"}
+	waits := waitingForRealm("bp-site")
+	elsewhere := waitingForRealm("bp-site")
+	unstructured.RemoveNestedField(elsewhere.Object, "spec", "sso", "waitForRealm")
 	cases := []struct {
-		name, blueprint, chart, reason string
-		params                         map[string]interface{}
-		held                           bool
+		name   string
+		bp     *unstructured.Unstructured
+		reason string
+		params map[string]interface{}
+		held   bool
 	}{
-		{"its chart reads the realm", "bp-wordpress-tenant", "", ReasonIdentityRealmNotReported, nil, true},
-		{"a Blueprint of another name with that chart", "bp-wordpress", "bp-wordpress-tenant", ReasonIdentityRealmFailed, nil, true},
-		{"a realm that cannot be read", "bp-librechat", "./chart", ReasonIdentityRealmMalformed, nil, true},
-		{"sign-in switched on without an address", "bp-wordpress-tenant", "", ReasonIdentityRealmNotReported, block("oidc", map[string]interface{}{"enabled": true}), true},
-		{"the realm is there", "bp-wordpress-tenant", "", ReasonIdentityOrganizationRealm, nil, false},
-		{"the Sovereign's realm", "bp-wordpress-tenant", "", ReasonIdentitySovereignRealm, nil, false},
-		{"realms are switched off", "bp-wordpress-tenant", "", ReasonIdentityRealmDisabled, nil, false},
-		{"no Sovereign name", "bp-wordpress-tenant", "", ReasonIdentityNoSovereignFQDN, nil, false},
-		{"sign-in switched off", "bp-wordpress-tenant", "", ReasonIdentityRealmNotReported, block("oidc", map[string]interface{}{"enabled": false}), false},
-		{"another issuer is named", "bp-wordpress-tenant", "", ReasonIdentityRealmNotReported, block("oidc", named), false},
-		{"another issuer is named to the hub", "bp-cortex", "bp-cortex", ReasonIdentityRealmNotReported, block("identity", named), false},
-		{"signs in at the Sovereign's realm", "bp-agenity", "bp-agenity", ReasonIdentityRealmNotReported, block("oidcGate", map[string]interface{}{"enabled": true}), false},
-		{"has no sign-in", "bp-postgres", "", ReasonIdentityRealmNotReported, nil, false},
+		{"its chart needs the realm", waits, ReasonIdentityRealmNotReported, nil, true},
+		{"a realm that failed and is tried again", waits, ReasonIdentityRealmFailed, nil, true},
+		{"a realm that cannot be read", waits, ReasonIdentityRealmMalformed, nil, true},
+		{"sign-in switched on without an address", waits, ReasonIdentityRealmNotReported, block("oidc", map[string]interface{}{"enabled": true}), true},
+		{"the realm is there", waits, ReasonIdentityOrganizationRealm, nil, false},
+		{"the Sovereign's realm", waits, ReasonIdentitySovereignRealm, nil, false},
+		{"realms are switched off", waits, ReasonIdentityRealmDisabled, nil, false},
+		{"no Sovereign name", waits, ReasonIdentityNoSovereignFQDN, nil, false},
+		{"sign-in switched off", waits, ReasonIdentityRealmNotReported, block("oidc", map[string]interface{}{"enabled": false}), false},
+		{"another issuer is named", waits, ReasonIdentityRealmNotReported, block("oidc", named), false},
+		{"another issuer is named to the hub", waits, ReasonIdentityRealmNotReported, block("identity", named), false},
+		{"names the realm and its chart does not need it", elsewhere, ReasonIdentityRealmNotReported, nil, false},
+		{"has no sign-in", makeBlueprint("bp-site", "1.2.3", nil, nil), ReasonIdentityRealmNotReported, nil, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			r := newReconciler(t, newFakeGitea())
-			bp := makeBlueprint(c.blueprint, "1.2.3", nil, nil)
-			if c.chart != "" {
-				_ = unstructured.SetNestedField(bp.Object, c.chart, "spec", "manifests", "chart")
-			}
-			app := makeApp("acme", "site", "acme-prod", c.blueprint, "1.2.3", "single-region", []string{testRegionA}, c.params)
-			reason, message, err := r.signInHold(context.Background(), app, orgBornBy("tenant-created-event", "t-1"), bp, c.params, condValue{Reason: c.reason})
+			reason, message, err := r.signInHold(context.Background(), siteNaming(c.params), orgBornBy("tenant-created-event", "t-1"), c.bp, c.params, condValue{Reason: c.reason})
 			if err != nil || (reason == ReasonPreparingSignIn) != c.held || (reason == "") != (message == "") {
 				t.Fatalf("reason %q message %q err %v; want held %v", reason, message, err, c.held)
 			}

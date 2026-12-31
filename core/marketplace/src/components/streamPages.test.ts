@@ -131,6 +131,8 @@ describe('LaunchingStep', () => {
     await settle();
     Source.all[0].send(READY);
     await settle();
+    expect(document.querySelector('[data-testid="stage-waits"]')?.textContent).toBe(SIGN_IN);
+    // and a screen reader is told it, in the region that stands from the start
     expect(document.querySelector('[role="status"]')?.textContent).toBe(SIGN_IN);
     answers[PROV] = { status: 'provisioning', steps: [{ name: 'Deploying WordPress', status: 'running' }] };
     Source.all[0].send(PROVISION);

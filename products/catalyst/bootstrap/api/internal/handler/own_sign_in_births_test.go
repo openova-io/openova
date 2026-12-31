@@ -23,6 +23,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
@@ -168,7 +169,7 @@ func TestBothBirthsHaveOneSignInAndEveryBlueprintThatAsksIsToldIt(t *testing.T) 
 // signInCatalog is where the charts of the catalog lie.
 var signInCatalog = []string{"platform/*/chart", "products/*/chart", "products/*/charts/*"}
 
-// A pull request that changes only a chart, or only the shared rule, starts
+// A pull request that changes only a chart, its Blueprint or the shared rule starts
 // the workflow that runs these tests: otherwise a new Blueprint that asks for
 // the sign-in merges green and the next change of this module turns red.
 func TestTheCatalogAndTheSignInRuleStartTheseTests(t *testing.T) {
@@ -181,10 +182,10 @@ func TestTheCatalogAndTheSignInRuleStartTheseTests(t *testing.T) {
 	if !ok {
 		t.Fatal("vacuity: the workflow has no pull_request trigger")
 	}
-	for _, dir := range append([]string{"core/controllers/pkg/orgsignin"}, signInCatalog...) {
+	for _, path := range []string{"core/controllers/pkg/orgsignin/**", "platform/*/chart/**", "products/*/chart/**", "products/*/charts/*/**", "platform/*/blueprint.yaml", "products/*/blueprint.yaml"} {
 		for event, paths := range map[string]string{"push": push, "pull_request": pull} {
-			if !strings.Contains(paths, "\n      - '"+dir+"/**'\n") {
-				t.Errorf("a change under %s does not start these tests on %s", dir, event)
+			if !strings.Contains(paths, "\n      - '"+path+"'\n") {
+				t.Errorf("a change of %s does not start these tests on %s", path, event)
 			}
 		}
 	}
@@ -197,11 +198,43 @@ var (
 )
 
 // The application controller holds an Application back for the realm only where
-// the chart reads it. A chart that starts to read it, and is not in the list,
-// is installed before its sign-in again.
-func TestRealmChartsAreTheChartsThatReadTheRealm(t *testing.T) {
-	if _, realm := signInsOfTheCatalog(t); !reflect.DeepEqual(realm, orgsignin.RealmCharts) {
-		t.Fatalf("these charts read the realm: %v; the controller waits for it for %v", realm, orgsignin.RealmCharts)
+// its Blueprint says so (spec.sso.waitForRealm). A chart that starts to read the
+// realm, and whose Blueprint does not say so, is installed before its sign-in
+// again; one that says so and does not read it waits for nothing.
+func TestEveryChartThatReadsTheRealmSaysThatItWaitsForIt(t *testing.T) {
+	_, realm := signInsOfTheCatalog(t)
+	if len(realm) < 4 {
+		t.Fatalf("vacuity: only %v read the realm", realm)
+	}
+	declared := map[string]bool{}
+	for _, dir := range []string{"platform/*", "products/*"} {
+		files, err := filepath.Glob(filepath.Join(filepath.FromSlash("../../../../../../"), dir, "blueprint.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			b, err := os.ReadFile(f) // #nosec G304 -- a Blueprint file of this repository
+			if err != nil {
+				t.Fatal(err)
+			}
+			var bp struct {
+				Metadata struct{ Name string }
+				Spec     struct {
+					SSO struct {
+						WaitForRealm bool `json:"waitForRealm"`
+					}
+				}
+			}
+			if err := yaml.Unmarshal(b, &bp); err != nil {
+				t.Fatalf("%s: %v", f, err)
+			}
+			if bp.Spec.SSO.WaitForRealm {
+				declared[bp.Metadata.Name] = true
+			}
+		}
+	}
+	if !reflect.DeepEqual(realm, declared) {
+		t.Fatalf("these charts read the realm: %v; these Blueprints say that they wait for it: %v", realm, declared)
 	}
 }
 

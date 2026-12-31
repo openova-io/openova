@@ -53,17 +53,3 @@ func Issuer(slug, pool string) string {
 	}
 	return "https://keycloak." + slug + "." + pool + "/realms/org-" + slug
 }
-
-// RealmCharts are the charts of the catalog that sign their users in at the
-// Organization's realm, which the application controller hands them as
-// openova.identity. A Blueprint's own word, spec.sso.realm, does not decide:
-// Blueprints name the Organization's realm there whose charts sign in
-// elsewhere. catalyst-api's test
-// TestRealmChartsAreTheChartsThatReadTheRealm holds the list equal to the
-// catalog.
-var RealmCharts = map[string]bool{
-	"bp-wordpress-tenant": true,
-	"bp-librechat":        true,
-	"bp-cortex":           true,
-	"bp-fingate":          true,
-}

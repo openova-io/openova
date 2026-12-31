@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"time"
 )
 
@@ -47,46 +46,6 @@ type appWait struct {
 func (h *Handler) waitForVclusterApp(ctx context.Context, namespace, product string, timeout time.Duration, say func(string)) error {
 	return appWait{get: h.k8sGet, say: say, ready: timeout, signIn: signInTimeout, pollEvery: appPollEvery}.
 		run(ctx, namespace, product)
-}
-
-// run polls. The time a product waits for the Organization's sign-in is no
-// time of its own install: the install's limit starts again when it ends.
-func (w appWait) run(ctx context.Context, namespace, product string) error {
-	start := time.Now()
-	deadline := start.Add(w.ready)
-	preparing := false
-	var said time.Time
-	for time.Now().Before(deadline) {
-		if body, err := w.get(fmt.Sprintf("/api/v1/namespaces/%s/pods", namespace)); err == nil {
-			if pod := readyWorkloadPod(body, product); pod != "" {
-				slog.Info("vcluster app pod ready", "namespace", namespace, "pod", pod)
-				return nil
-			}
-		}
-		if waits, known := w.preparesSignIn(namespace, product); known && waits != preparing {
-			preparing = waits
-			said = time.Time{}
-			deadline = time.Now().Add(w.ready)
-			if waits {
-				deadline = start.Add(w.signIn)
-			} else if w.say != nil {
-				w.say("")
-			}
-		}
-		if preparing && w.say != nil && time.Since(said) >= w.ready/2 {
-			said = time.Now()
-			w.say(preparingSignInSentence)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(w.pollEvery):
-		}
-	}
-	if preparing {
-		return fmt.Errorf("the sign-in of your Organization was not ready after %s, so %s is not installed yet; it installs by itself when the sign-in is ready", w.signIn, product)
-	}
-	return fmt.Errorf("app %s not ready in %s after %s", product, namespace, w.ready)
 }
 
 // preparesSignIn reads whether the application controller holds the product's

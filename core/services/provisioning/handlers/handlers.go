@@ -571,6 +571,46 @@ func applicationWorkloadPod(labels map[string]string, product string) bool {
 // internal/gitops platform_scope.go and manifests.go).
 const vclusterManagedByLabel = "vcluster.loft.sh/managed-by"
 
+// run polls. The time a product waits for the Organization's sign-in is no
+// time of its own install: the install's limit starts again when it ends.
+func (w appWait) run(ctx context.Context, namespace, product string) error {
+	start := time.Now()
+	deadline := start.Add(w.ready)
+	preparing := false
+	var said time.Time
+	for time.Now().Before(deadline) {
+		if body, err := w.get(fmt.Sprintf("/api/v1/namespaces/%s/pods", namespace)); err == nil {
+			if pod := readyWorkloadPod(body, product); pod != "" {
+				slog.Info("vcluster app pod ready", "namespace", namespace, "pod", pod)
+				return nil
+			}
+		}
+		if waits, known := w.preparesSignIn(namespace, product); known && waits != preparing {
+			preparing = waits
+			said = time.Time{}
+			deadline = time.Now().Add(w.ready)
+			if waits {
+				deadline = start.Add(w.signIn)
+			} else if w.say != nil {
+				w.say("")
+			}
+		}
+		if preparing && w.say != nil && time.Since(said) >= w.ready/2 {
+			said = time.Now()
+			w.say(preparingSignInSentence)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(w.pollEvery):
+		}
+	}
+	if preparing {
+		return fmt.Errorf("the sign-in of your Organization was not ready after %s, so %s is not installed yet; it installs by itself when the sign-in is ready", w.signIn, product)
+	}
+	return fmt.Errorf("app %s not ready in %s after %s", product, namespace, w.ready)
+}
+
 // k8sGet makes a GET request to the in-cluster Kubernetes API. It is the only
 // request this service makes to that API: it reads and never writes (CTL-205).
 // The Organization is created through catalyst-api (organization_api.go).
