@@ -207,3 +207,27 @@ func TestAWaitingSubscriberReadsOnceTheBusIsThereAndStartsWithNewEvents(t *testi
 		t.Fatal("the subscriber outlives its context")
 	}
 }
+
+// The bus is there and its stream is not yet: the reading starts once it is.
+func TestAWaitingSubscriberTriesAgainUntilTheStreamIsThere(t *testing.T) {
+	s := Start(t, t.TempDir())
+	sub, err := natsbus.NewWaitingSubscriber(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sub.Close)
+	go sub.Run(t.Context(), natsbus.Subscription{Subject: natsbus.SubjectTenantCreated, Durable: "created",
+		Handler: func(context.Context, *natsbus.Event) error { return nil }})
+	time.Sleep(500 * time.Millisecond) // the first try ends without the stream
+	js := s.JetStream(t)
+	if _, err := js.CreateStream(t.Context(), CatalystOrg); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if _, err := js.Consumer(t.Context(), CatalystOrg.Name, "created"); err == nil {
+			return
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the stream is there and nobody reads it: %v", err)
+		}
+	}
+}

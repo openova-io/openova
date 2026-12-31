@@ -112,15 +112,13 @@ func addErasureDetailsTx(ctx context.Context, tx *sql.Tx, req *ErasureRequested,
 			return fmt.Errorf("store: erasure: ask again: %w", err)
 		}
 	}
-	owing := slices.DeleteFunc(slices.Clone(ErasureServices), func(service string) bool {
-		return slices.Contains(details.NotInstalled, service)
-	})
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO customer_erasure_results (erasure_id, service) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING`,
-		req.ErasureID, pq.Array(owing)); err != nil {
+		req.ErasureID, pq.Array(ErasureServices)); err != nil {
 		return fmt.Errorf("store: erasure: record the services: %w", err)
 	}
-	// A service that was removed since the last request can answer no more.
+	// Nobody waits for a service that is not installed, also not for one that
+	// was removed since the last request. What it answered before stays.
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM customer_erasure_results WHERE erasure_id = $1 AND answered_at IS NULL AND service = ANY($2)`,
 		req.ErasureID, pq.Array(details.NotInstalled)); err != nil {
