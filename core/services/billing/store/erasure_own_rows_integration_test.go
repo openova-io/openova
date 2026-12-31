@@ -31,7 +31,11 @@ var erasureColumns = map[string]map[string]string{
 		"amount_omr": noPerson, "amount_baisa": noPerson, "status": noPerson, "stripe_session_id": erased, "created_at": noPerson,
 		"promo_code": noPerson, "topology": noPerson, "price_source": noPerson, "package_sku": noPerson, "addon_lines": noPerson,
 		"offer_version": noPerson, "overage_mode": noPerson, "grow_ceiling": noPerson, "spend_limit_month": noPerson,
-		"prepaid_baisa": noPerson, "same_purchase_judged": noPerson},
+		"prepaid_baisa": noPerson, "same_purchase_judged": noPerson,
+		// One of billing's own words and two times of billing's clock
+		// (awaiting_launch.go): nothing a person typed. They stay as long as their
+		// order: launch_started_at decides whether a payment may go back.
+		"launch_state": noPerson, "launch_tried_at": noPerson, "launch_started_at": noPerson},
 	"settings": {"id": noPerson, "stripe_public_key": noPerson, "updated_at": noPerson, "purchase_records_keep_months": noPerson},
 	"promo_codes": {"code": noPerson, "credit_omr": noPerson, "description": pseudonym, "active": noPerson, "max_redemptions": noPerson,
 		"times_redeemed": noPerson, "created_at": noPerson, "deleted_at": noPerson, "revoked_by": pseudonym, "plan_tier": noPerson},
@@ -527,4 +531,94 @@ func TestEraseCustomer_MoneyStaysAndALateDebitFindsItsOrder(t *testing.T) {
 	if c, err := s.GetCustomerByUserID(ctx, "user-c1"); err != nil || c == nil || c.Email != "" {
 		t.Fatalf("the open session brought the address back: %+v, %v", c, err)
 	}
+}
+
+// What billing knows of a launch names no person and stays with its order, so an
+// Organization that is deleted after the erasure is judged as before it: paid
+// back when no launch was taken, and never when one was. An order that was paid
+// back is the record of a purchase and is kept until the same day.
+func TestEraseCustomer_WhatIsKnownOfALaunchStaysWithItsOrder(t *testing.T) {
+	s, db, cleanup := freshSchema(t)
+	defer cleanup()
+	ctx := context.Background()
+	c := mkCustomer(t, s, "c1")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason) VALUES ($1, 100, 'grant')`, c.ID)
+	paid := func(org string) (id string) {
+		t.Helper()
+		must(db.QueryRow(`INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, amount_baisa, status, launch_state, created_at)
+			VALUES ($1, $2, 'm', 7, 7000, 'completed', 'waits', '2026-01-31T10:00:00Z') RETURNING id`, c.ID, org).Scan(&id))
+		mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)
+			VALUES ($1, 0, -7000000, 'order-payment', $2)`, c.ID, id)
+		return id
+	}
+	taken, waiting, back := paid("org-taken"), paid("org-waiting"), paid("org-back")
+	must(s.NoteLaunch(ctx, "org-taken", LaunchStarts, true))
+	must(s.NoteLaunch(ctx, "org-waiting", LaunchWaits, false))
+	if ok, err := s.CloseDeletedOrder(ctx, back, false); err != nil || !ok {
+		t.Fatalf("before the erasure: paid back %v, %v", ok, err)
+	}
+	balance := func(when string, want int64) {
+		t.Helper()
+		if got, err := s.GetCreditBalanceMicroOMR(ctx, c.ID); err != nil || got != want*MicroPerOMR {
+			t.Errorf("%s: credit %d (%v), want %d", when, got, err, want*MicroPerOMR)
+		}
+	}
+	balance("before the erasure", 86)
+
+	columns := []string{"launch_state", "launch_tried_at", "launch_started_at"}
+	read := func(column string) (value string) {
+		t.Helper()
+		must(db.QueryRow(`SELECT string_agg(COALESCE(` + column + `::text, 'none'), ',' ORDER BY tenant_id) FROM orders`).Scan(&value))
+		return value
+	}
+	before := map[string]string{}
+	for _, column := range columns {
+		if before[column] = read(column); before[column] == "none,none,none" || before[column] == ",," {
+			t.Fatalf("%s is not filled", column)
+		}
+	}
+	must(s.SetPurchaseRecordsKeepMonths(ctx, 84))
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	must(err)
+	must(s.EraseCustomer(ctx, rep.ID))
+	for _, column := range columns {
+		t.Run(column, func(t *testing.T) {
+			if after := read(column); after != before[column] {
+				t.Errorf("after the erasure %q, before %q", after, before[column])
+			}
+		})
+	}
+
+	sent := answersSent(t, db)
+	if len(sent) != 1 {
+		t.Fatalf("%d answers in the outbox, want 1", len(sent))
+	}
+	var a ErasureAnswer
+	must(json.Unmarshal([]byte(sent[0]), &a))
+	orders := map[string]string{}
+	for _, k := range a.Kept {
+		if strings.Contains(k.What, "orders") && k.Until != nil {
+			orders[k.What] = fmt.Sprintf("%d until %s", k.Count, *k.Until)
+		} else if strings.Contains(k.What, "orders") {
+			orders[k.What] = fmt.Sprintf("%d without an end", k.Count)
+		}
+	}
+	if want := map[string]string{"paid orders": "3 until 2033-01-31"}; !maps.Equal(orders, want) {
+		t.Errorf("the report says %v of the orders, want %v", orders, want)
+	}
+
+	if ok, err := s.CloseDeletedOrder(ctx, taken, false); err != nil || ok {
+		t.Errorf("deleted after its launch was taken: paid back %v, %v", ok, err)
+	}
+	balance("deleted after its launch was taken", 86)
+	if ok, err := s.CloseDeletedOrder(ctx, waiting, false); err != nil || !ok {
+		t.Errorf("deleted before any launch: paid back %v, %v", ok, err)
+	}
+	balance("deleted before any launch", 93)
 }
