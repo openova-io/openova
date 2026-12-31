@@ -696,6 +696,9 @@ func TestSnapshot_HydrateStaleThenRelist(t *testing.T) {
 	if err := writeSnapshotAtomic(path, env); err != nil {
 		t.Fatalf("write: %v", err)
 	}
+	if err := os.Chtimes(path, env.Wrote, env.Wrote); err != nil {
+		t.Fatalf("age the file: %v", err)
+	}
 
 	freshPod := newPod("default", "fresh")
 	dyn, core := fakeClients(freshPod)
