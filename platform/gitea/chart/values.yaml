@@ -123,6 +123,13 @@ gitea:
       service:
         REQUIRE_SIGNIN_VIEW: true
         ALLOW_ONLY_EXTERNAL_REGISTRATION: true
+      # The organizations of this Git server are the platform's: its own
+      # account gitea_admin makes them. This key is read at each request, so it
+      # holds for every account; service.DEFAULT_ALLOW_CREATE_ORGANIZATION is
+      # written into an account when it is made. An administrator of the Git
+      # server (sso.adminGroup) is above it.
+      admin:
+        DISABLE_REGULAR_ORG_CREATION: true
       # LANDING_PAGE=login: gitea EXEMPTS its home page from
       # REQUIRE_SIGNIN_VIEW (verified in-pod: anon / = 200), so anonymous
       # visitors must be steered to /user/login (-> the gateway OIDC

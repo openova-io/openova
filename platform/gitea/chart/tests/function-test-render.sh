@@ -31,6 +31,15 @@ python3 "$CHECK" --chart bp-gitea --release forge < "$TMP/other.yaml"
 grep -q -F 'value: "http://forge-gitea-http.git.svc.cluster.local:3080/api/healthz"' "$TMP/other.yaml" || fail "the test does not follow the release name and the port"
 grep -q -E '^  name: forge-gitea-http$' "$TMP/other.yaml" || fail "the subchart renders no Service forge-gitea-http"
 
+echo "[function-test] Case 3: the ordinary person is the user the Job platform-repos makes, and only where it makes one"
+person() { yq -N '.spec.template.spec | [(.containers[0].env[] | select(.name == "GITEA_URL" or .name == "PERSON*") | .value), (.volumes[] | select(.secret) | .secret.secretName)] | join("|")' "$1"; }
+got="$(person "$TMP/default-test.yaml")"
+[ "$got" = "http://gitea-http.gitea.svc.cluster.local:3000|provider-pack-reader|openova/provider-pack|provider-pack-reader" ] || fail "the test signs in with: $got"
+helm template gitea . --namespace gitea --set platformRepos.follower=true > "$TMP/follower.yaml"
+python3 "$CHECK" --chart bp-gitea --release gitea < "$TMP/follower.yaml"
+helm template gitea . --namespace gitea --set platformRepos.follower=true --show-only "$TEST" > "$TMP/follower-test.yaml"
+got="$(person "$TMP/follower-test.yaml")"
+[ -z "$got" ] || fail "in a follower region, which has no such user, the test signs in with: $got"
 
 echo "[function-test] Against stand-ins: the rendered script waits for a service that comes up late and fails one that never does"
 # pod_script <render>: the script of the test Pod as Kubernetes hands it to the shell. It is the block under args, with
@@ -62,18 +71,46 @@ pod_script "$TMP/run.yaml" > "$TMP/run.sh"
 stub curl <<'EOF'
 #!/bin/bash
 # Gitea with service.REQUIRE_SIGNIN_VIEW: it refuses the first $REFUSE connections; then every /api/v1 request without a
-# sign-in is answered 403, and /api/healthz answers 200 with its checks.
+# sign-in is answered 403, and /api/healthz answers 200 with its checks. The person exists from call $BORN on; $ADMIN says
+# whether he is an administrator, $READS is the answer to his clone, $ORGS the answer to his new organization. $ASKED gets
+# one line for each request that changes something and for each argument that holds the password.
 n=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$COUNT"
 if [ "$n" -le "$REFUSE" ]; then echo "curl: (7) Failed to connect" >&2; printf 000; exit 7; fi
-out=/dev/null url=""
-while [ "$#" -gt 0 ]; do case "$1" in -o) out=$2; shift ;; http*) url=$1 ;; esac; shift; done
-case "$url" in
+out=/dev/null url="" login="" method=GET
+case "$*" in *personpassword*) echo "password as an argument" >> "$ASKED" ;; esac
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) out=$2; shift ;; -K) login=$(cat "$2"); shift ;; -X) method=$2; shift ;; --data) method=POST; shift ;; http*) url=$1 ;; esac
+  shift
+done
+[ "$method" = GET ] || echo "$method $url" >> "$ASKED"
+if [ -n "$login" ] && { [ "$n" -lt "$BORN" ] || [ "$login" != 'user = "provider-pack-reader:personpassword"' ]; }; then printf 401; exit 0; fi
+case "$method $url" in
+  "GET "*/api/v1/user) if [ -n "$login" ]; then printf '{"login":"provider-pack-reader","is_admin":%s}' "$ADMIN" > "$out"; printf 200; else printf 403; fi ;;
+  "GET "*/openova/provider-pack.git/info/refs*) [ "$READS" != 200 ] || printf '003f0000 refs/heads/main\n' > "$out"; printf '%s' "$READS" ;;
+  "POST "*/api/v1/orgs) printf '%s' "$ORGS" ;;
+  "DELETE "*/api/v1/orgs/function-test-organization) printf 204 ;;
   */api/v1/*) printf '{"message":"Only signed in user is allowed to call APIs."}' > "$out"; printf 403 ;;
   */api/healthz) printf '{\n  "status": "pass",\n  "checks": {\n    "cache:ping": [{"status": "pass"}],\n    "database:ping": [{"status": "pass"}]\n  }\n}\n' > "$out"; printf 200 ;;
   *) printf 404 ;;
 esac
 EOF
-runs pass "the test does not pass against a Gitea that requires a sign-in, up after 20 refused connections" REFUSE=20 SECONDS=0 HEALTH_URL=http://gitea-http:3000/api/healthz
-runs fail "the test passes against a Gitea that never answers" REFUSE=1000000 SECONDS=239 HEALTH_URL=http://gitea-http:3000/api/healthz
+mkdir -p "$TMP/etc"
+printf personpassword > "$TMP/etc/password"
+sut=(ASKED="$TMP/run/asked" BORN=0 ADMIN=false READS=200 ORGS=403 HEALTH_URL=http://gitea-http:3000/api/healthz GITEA_URL=http://gitea-http:3000
+  PERSON=provider-pack-reader PERSON_REPOS=openova/provider-pack)
+asked() { [ "$(cat "$TMP/run/asked")" = "$1" ] || fail "$2, the test asked: $(cat "$TMP/run/asked")"; }
+runs pass "the test does not pass against a Gitea that requires a sign-in, up after 20 refused connections" "${sut[@]}" REFUSE=20 SECONDS=0
+asked "POST http://gitea-http:3000/api/v1/orgs" "against a Gitea that refuses the organization"
+runs pass "the test does not wait for the person" "${sut[@]}" REFUSE=0 BORN=12 SECONDS=0
+runs fail "the test passes against a Gitea that never answers" "${sut[@]}" REFUSE=1000000 SECONDS=239
+runs fail "the test passes where the person cannot sign in" "${sut[@]}" REFUSE=0 BORN=1000000 SECONDS=238
+runs fail "the test passes with an administrator" "${sut[@]}" REFUSE=0 ADMIN=true SECONDS=0
+runs fail "the test passes where the person cannot read his repository" "${sut[@]}" REFUSE=0 READS=404 SECONDS=238
+runs fail "the test passes where the new organization is not answered with a refusal" "${sut[@]}" REFUSE=0 ORGS=500 SECONDS=0
+runs fail "the test passes where an ordinary person makes an organization" "${sut[@]}" REFUSE=0 ORGS=201 SECONDS=0
+asked "POST http://gitea-http:3000/api/v1/orgs
+DELETE http://gitea-http:3000/api/v1/orgs/function-test-organization" "the test leaves the organization behind"
+pod_script "$TMP/follower-test.yaml" > "$TMP/run.sh"
+runs pass "the test of a follower region does not end with the health answer" "${sut[@]}" REFUSE=0 BORN=1000000 SECONDS=0
 
 echo "function-test-render: all cases passed"
