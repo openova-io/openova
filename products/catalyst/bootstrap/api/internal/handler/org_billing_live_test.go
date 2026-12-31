@@ -45,7 +45,7 @@ func TestHandleListOrgOrders_MapsLiveUpstream(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[
 			{"id":"ord_1","tenant_id":"acme","plan_id":"growth","apps":["wp"],"addons":[],
-			 "amount_baisa":9000,"amount_omr":9,"status":"paid","created_at":"2026-06-20T10:00:00Z"},
+			 "amount_baisa":9000,"amount_omr":9,"status":"paid","launch_waits":true,"deleted_after_launch":true,"created_at":"2026-06-20T10:00:00Z"},
 			{"id":"ord_2","tenant_id":"globex","plan_id":"starter","apps":[],"addons":[],
 			 "amount_baisa":0,"amount_omr":5,"status":"pending","created_at":"2026-06-21T10:00:00Z"}
 		]`))
@@ -70,6 +70,12 @@ func TestHandleListOrgOrders_MapsLiveUpstream(t *testing.T) {
 	}
 
 	o1 := resp.Orders[0]
+	if !o1.LaunchWaits || resp.Orders[1].LaunchWaits {
+		t.Errorf("launchWaits = %v, %v, want only the first order", o1.LaunchWaits, resp.Orders[1].LaunchWaits)
+	}
+	if !o1.DeletedAfterLaunch || resp.Orders[1].DeletedAfterLaunch {
+		t.Errorf("deletedAfterLaunch = %v, %v, want only the first order", o1.DeletedAfterLaunch, resp.Orders[1].DeletedAfterLaunch)
+	}
 	if o1.ID != "ord_1" || o1.TenantOrg != "acme" {
 		t.Errorf("order[0] id/org = %q/%q, want ord_1/acme", o1.ID, o1.TenantOrg)
 	}
@@ -143,7 +149,9 @@ func TestComposeRevenue_BucketsAndBreakdown(t *testing.T) {
 		mk("o2", "globex", "growth", 5000, 3),  // 3 days ago
 		mk("o3", "acme", "starter", 3000, 10),  // 10 days ago
 		mk("o4", "initech", "growth", 2000, 40), // OUTSIDE 30d window
+		mk("o5", "hooli", "growth", 7000, 0),   // paid back: no revenue
 	}
+	orders[4].Status = "refunded" // billing's store.OrderPaidBack
 
 	resp := composeRevenue(orders, now)
 

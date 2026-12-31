@@ -99,6 +99,13 @@ type Order struct {
 	// Organization as
 	// spec.commerce.prepaidAmount; BSS credits it on the first statement.
 	PrepaidBaisa int64 `json:"prepaid_baisa,omitempty"`
+
+	// LaunchWaits: the order is paid, its launch was offered, and its
+	// Organization is not launched. Set by ListRecentOrders only.
+	LaunchWaits bool `json:"launch_waits,omitempty"`
+	// DeletedAfterLaunch: the order is paid and its Organization was deleted
+	// after its launch. No money moves by itself; a person decides.
+	DeletedAfterLaunch bool `json:"deleted_after_launch,omitempty"`
 }
 
 // Overage modes an order carries.
@@ -401,6 +408,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		refuseUnjudgedRepeat,
 	}
 	queries = append(queries, erasureMigrations...)
+	queries = append(queries, awaitingLaunchMigrations...)
 
 	for _, q := range queries {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
@@ -527,7 +535,8 @@ func (s *Store) GetOrder(ctx context.Context, id string) (*Order, error) {
 	return &o, nil
 }
 
-// ListRecentOrders returns the most recent orders (limit 50).
+// ListRecentOrders returns the 50 most recent orders and, however old, every
+// paid one whose Organization still waits for its launch or was deleted after it.
 //
 // #91 — LEFT JOINs promo_codes so callers see both the promo code used and
 // whether it has been soft-deleted, without a per-row extra query.
@@ -536,10 +545,13 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		`SELECT o.id, o.customer_id, o.tenant_id, o.plan_id, o.apps, o.addons, o.topology,
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
-		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version
+		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version,
+		        `+seenWaiting+`, `+seenEnded+`
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
-		  ORDER BY o.created_at DESC LIMIT 50`,
+		  WHERE o.id IN (SELECT id FROM orders ORDER BY created_at DESC LIMIT 50)
+		     OR `+seenWaiting+` OR `+seenEnded+`
+		  ORDER BY o.created_at DESC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: list recent orders: %w", err)
@@ -557,7 +569,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 			&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 			&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion); err != nil {
+			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &o.LaunchWaits, &o.DeletedAfterLaunch); err != nil {
 			return nil, fmt.Errorf("store: scan order: %w", err)
 		}
 		o.StripeSessionID = sessionID.String
@@ -574,31 +586,24 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 	return orders, rows.Err()
 }
 
-// ListOrdersAwaitingLaunch returns SETTLED orders that carry a tenant, newest
-// first, created within `lookback` of now.
+// ListOrdersAwaitingLaunch returns the open orders (awaiting_launch.go): paid,
+// with an Organization, and neither running nor paid back. No age closes one.
 //
 // #6242. This is the durable record the settlement-launch reconciler sweeps.
 // The `orders` row is written inside the same transaction that spends the
 // customer's credit (CreditOnlyCheckout), so a row in `completed` is proof
-// the customer PAID. The launch that turns
-// that payment into a running Organization is a single fire-and-forget HTTP
-// call (handlers.go launchTenant), and losing it stranded the paid Org at
-// `pending_payment` with nothing to retry it.
+// the customer PAID.
 //
-// Deliberately NOT joined against tenant status: billing owns no tenant table,
-// and asking the tenant service per row would trade one lost call for N. The
-// launch endpoint is itself the authority — it CAS-transitions only from
-// `pending_payment` and answers `launched:false` for everything else — so
-// re-offering an already-launched order is a cheap no-op, and a row that
-// SHOULD launch can never be filtered out here by a stale second opinion.
+// Deliberately NOT joined against tenant status: billing owns no tenant table.
+// The launch endpoint is itself the authority: it launches only from
+// `pending_payment` and says for everything else what the Organization is.
 //
-// The lookback bounds the sweep: an order old enough that the customer has
-// given up is a support case, not something to silently provision weeks later.
-func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, lookback time.Duration, limit int) ([]Order, error) {
+// The orders not offered for the longest time come first, so that ones that
+// cannot be launched never keep the others out of a full batch.
+func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, limit int) ([]Order, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	cutoff := time.Now().Add(-lookback)
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT o.id, o.customer_id, o.tenant_id, o.plan_id, o.apps, o.addons, o.topology,
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
@@ -606,11 +611,8 @@ func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, lookback time.Dura
 		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
-		  WHERE o.status = 'completed'
-		    AND o.tenant_id IS NOT NULL
-		    AND o.tenant_id <> ''
-		    AND o.created_at >= $1
-		  ORDER BY o.created_at DESC LIMIT $2`, cutoff, limit,
+		  WHERE `+awaitingLaunch+`
+		  ORDER BY o.launch_tried_at ASC NULLS FIRST, o.created_at DESC LIMIT $1`, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: list orders awaiting launch: %w", err)
@@ -1388,8 +1390,8 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	// 1. Persist the order.
 	order.OverageMode = orderOverageMode(order.OverageMode)
 	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, same_purchase_judged)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, true)
+		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, same_purchase_judged, launch_state)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, true, 'waits')
 		 RETURNING id, created_at`,
 		order.CustomerID, order.TenantID, order.PlanID, order.Apps, order.Addons,
 		orderTopology(order.Topology), order.AmountOMR, order.AmountBaisa, order.Status,

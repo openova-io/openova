@@ -375,7 +375,11 @@ bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
   vouchers and the invoices of the former card checkout (amount, period, date),
   each with the day on which the keeping time of this Sovereign ends; the user
   id, also where it is itself a mail address; the address of another account
-  that has the same one. No job removes the records on the named day yet.
+  that has the same one. An order keeps what billing knows of its launch
+  (`launch_state`, `launch_tried_at`, `launch_started_at`: a word and two times,
+  nothing of a person), because it decides whether a payment goes back. An order
+  that was paid back counts as a paid one. No job removes the records on the
+  named day yet.
 - **Repeated or cut:** the rows, the answer and its event are one transaction. A
   repeated request sends the first answer again and changes nothing.
 - **How the address is found:** in upper and lower case, with a plus part of its

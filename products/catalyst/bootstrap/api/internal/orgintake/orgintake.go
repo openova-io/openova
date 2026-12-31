@@ -22,8 +22,9 @@
 // openova.io/tenant-id. Git holds that file, so a restart forgets nothing. A
 // repeat of the same order commits nothing new and answers "already-accepted"
 // with the first answer's result; another order for a taken name is told so
-// with 409. A repeat also commits the initial Applications the first call
-// could not commit yet.
+// with 409. A repeat is also a new launch of the same Organization, by its
+// openova.io/tenant-id, when one of the two names no order. A repeat also
+// commits the initial Applications the first call could not commit yet.
 package orgintake
 
 import (
@@ -377,6 +378,19 @@ func orderOf(obj *unstructured.Unstructured) string {
 	return "tenant " + obj.GetLabels()[tenantIDLabel]
 }
 
+// sameOrder: obj asks for the Organization that file holds. Every launch of an
+// Organization is an event of its own, so of two launches of one Organization
+// the event ids differ and say nothing; two different orders do.
+func sameOrder(file, obj *unstructured.Unstructured) bool {
+	if orderOf(file) == orderOf(obj) {
+		return true
+	}
+	held, _, _ := unstructured.NestedString(file.Object, "spec", "commerce", "orderID")
+	asked, _, _ := unstructured.NestedString(obj.Object, "spec", "commerce", "orderID")
+	tenant := obj.GetLabels()[tenantIDLabel]
+	return (held == "" || asked == "") && tenant != "" && file.GetLabels()[tenantIDLabel] == tenant
+}
+
 // accept commits the file of obj once per order. It returns the file as Git
 // holds it and the answer's Organization part; a refusal is written here.
 func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Deps, obj *unstructured.Unstructured) (*unstructured.Unstructured, Answer, bool) {
@@ -387,10 +401,11 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 	for try := 0; try < 2; try++ {
 		file, _, err := intent.ReadOrganization(ctx, d, slug)
 		switch {
-		case err == nil && orderOf(file) != order:
+		case err == nil && !sameOrder(file, obj):
 			refuse(w, http.StatusConflict, "organization-taken", fmt.Sprintf("Organization %s exists, accepted for %s; %s is not accepted and nothing was committed", slug, orderOf(file), order))
 			return nil, ans, false
 		case err == nil:
+			ans.Order = orderOf(file)
 			ans.Status, ans.ChangeID = "already-accepted", file.GetAnnotations()[intent.ChangeIDAnnotation]
 			return file, ans, true
 		case !errors.Is(err, gitwrite.ErrNotFound):

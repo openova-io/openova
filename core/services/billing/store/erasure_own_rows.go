@@ -54,6 +54,10 @@ var erasureMentions = []erasureMention{
 	{"event_outbox", "last_error", false},
 }
 
+// erasurePaidOrder selects the orders d that were paid, also one whose payment
+// went back to the wallet since: both are the record of a purchase.
+const erasurePaidOrder = `d.status IN ('completed', '` + OrderPaidBack + `')`
+
 // erasureRecords are the records of a purchase, which stay for the keeping
 // time of the Sovereign. d is the record and at the date the keeping time
 // counts from. The optional tables are those of the former card checkout:
@@ -62,7 +66,7 @@ var erasureRecords = []struct {
 	what, table, at, only string
 	optional              bool
 }{
-	{"paid orders", "orders", "d.created_at", " AND d.status = 'completed'", false},
+	{"paid orders", "orders", "d.created_at", " AND " + erasurePaidOrder, false},
 	{"entries of the credit account", "credit_ledger", "d.created_at", "", false},
 	{"redeemed vouchers", "promo_redemptions", "d.created_at", "", false},
 	{"invoices of the former card checkout", "invoices", "d.created_at", "", true},
@@ -251,7 +255,7 @@ func (e *ownErasure) records(ctx context.Context) error {
 	}
 	var unpaid int64
 	if err := e.tx.QueryRowContext(ctx,
-		`SELECT count(*) FROM orders WHERE customer_id = $1 AND status <> 'completed'`, e.customerID).Scan(&unpaid); err != nil {
+		`SELECT count(*) FROM orders d WHERE d.customer_id = $1 AND NOT `+erasurePaidOrder, e.customerID).Scan(&unpaid); err != nil {
 		return fmt.Errorf("store: erase: unpaid orders: %w", err)
 	}
 	e.keep("orders without a payment", unpaid, erasureUnpaidReason, nil)
