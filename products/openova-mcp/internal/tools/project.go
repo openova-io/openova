@@ -60,7 +60,7 @@ func describedFor(t Tool, id *identity.Identity) Tool {
 		t.Description += fmt.Sprintf(" LIMIT OF THIS AGENT: it works for the project %q alone. What it creates belongs to that project, and it can change no Application that does not; such a request is refused and changes nothing."+
 			" Of the parameters it may set, change or remove the number of instances (an integer that the Blueprint's configSchema calls replicas or instances) and those that the configSchema marks x-catalyst-agent-settable, and never one called enabled. Every other parameter, also a number, a switch or a choice, is a person's to set: leave it out. A parameter that only a newer version marks is set after the Application has that version, in a change of its own. A refusal names the parameter and lists those the agent may set.", id.Project)
 		if t.Name == "create_application" {
-			t.Description += " It installs only a listed Blueprint that says an agent may install it (spec.agentInstallable), at the one version the catalog of the cluster has; a refusal names those, and a person installs any other. The name it gives is 1 to 40 small letters, digits and hyphens, a letter first. Neither it nor a name in use outside the project may begin with the other and a hyphen: beside \"wiki\" the names \"wiki-db\" and \"wiki-rtz-a\" are refused. A Blueprint that does not declare multiInstance runs once in an Organization: a second Application of it is refused under any name."
+			t.Description += " It installs only a listed Blueprint that says an agent may install it (spec.agentInstallable), at the one version the catalog of the cluster has; a refusal names those, and a person installs any other. The name it gives is 1 to 40 small letters, digits and hyphens, a letter first. Neither it nor a name in use outside the project may begin with the other and a hyphen: beside \"wiki\" the names \"wiki-db\" and \"wiki-rtz-a\" are refused. A Blueprint that does not declare multiInstance runs once in an Organization: a second Application of it is refused under any name. The image of a staging, a Blueprint with spec.agentRemovable, is one of the Organization in the registry of this installation: <registry>/<Organization>/<path>@sha256:<digest>; a refusal names the registry."
 		}
 	}
 	return t
@@ -157,7 +157,7 @@ const removeStagedApplication = "remove_staged_application"
 func removeStagedApplicationTool() Tool {
 	return Tool{
 		Name: removeStagedApplication,
-		Description: "Remove a staging: an Application of Blueprint bp-project-stage that this same agent installed in its own project with create_application. Its host stops answering and its objects are deleted; the image stays where it is, so create_application brings the staging back. " +
+		Description: "Remove a staging: an Application of a Blueprint with spec.agentRemovable that this same agent installed in its own project with create_application. Its host stops answering and its objects are deleted; the image stays where it is, so create_application brings the staging back. " +
 			"Any other Application is refused and stays as it is: one that a person or another agent installed, one of another project or Organization, and one of any other Blueprint. A person uninstalls those in the console. " +
 			"The catalyst-api commits the removal to the Organization's Git repository and Flux applies it; until it is applied the result says so, and the same call again is harmless. Requires an agent that acts for a person of tier admin and is limited to a project.",
 		InputSchema: map[string]any{

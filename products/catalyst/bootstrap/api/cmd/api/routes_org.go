@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgerasure"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgsettings"
@@ -44,7 +46,24 @@ func agentProjectGate(d routeDeps) *agentproject.Gate {
 		}
 		return bp.Raw, nil
 	}
-	return agentproject.New(orgIntakeApps.deps, ownOrgApplication(d.h), catalog, d.h.AuditBus(), d.h.SelfDeploymentID, d.log)
+	return agentproject.New(orgIntakeApps.deps, ownOrgApplication(d.h), catalog, ownRegistry, d.h.AuditBus(), d.h.SelfDeploymentID, d.log)
+}
+
+// ownRegistry is the host of the Sovereign's own registry as the variables
+// document of its cluster names it: "" when there is none, or when it is the
+// parent's, whose paths are not those of the Organizations here.
+func ownRegistry() (string, error) { return ownRegistryOf(sovvars.Value) }
+
+func ownRegistryOf(value func(string) (string, bool, error)) (string, error) {
+	own, _, err := value("LOCAL_REGISTRY_HOST")
+	if err != nil {
+		return "", err
+	}
+	parent, _, err := value("ORIGIN_REGISTRY_HOST")
+	if err != nil || strings.EqualFold(own, parent) {
+		return "", err
+	}
+	return strings.ToLower(own), nil
 }
 
 // orgApplicationRoutes are the Sovereign Application handlers the

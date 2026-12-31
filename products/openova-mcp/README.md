@@ -81,7 +81,8 @@ ships:
 
    - `remove_staged_application` — removes a staging through
      `DELETE /api/v1/org/applications/{name}`: an Application of
-     `bp-project-stage` that this same agent installed in its own project.
+     a Blueprint with `spec.agentRemovable: true` that this same agent installed
+     in its own project.
      Offered as `update_application` is. The catalyst-api refuses every other
      Application; nothing else uninstalls one.
 
@@ -136,7 +137,8 @@ and neither `propose_change` nor `request_machine_test`. A claim that names no
 project leaves the read tools. The catalyst-api holds the limit whatever this
 server offers: it installs only a listed Blueprint with
 `spec.agentInstallable: true`, at the version the Blueprint in the cluster has,
-and a refusal names those.
+and a refusal names those. A staging runs only an image of the Organization in
+the Sovereign's own registry, `<registry>/<Organization>/<path>@sha256:<digest>`.
 
 ## Tool answers are fitted and inert
 

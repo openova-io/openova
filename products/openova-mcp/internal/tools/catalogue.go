@@ -56,7 +56,7 @@
 // Application of the agent's own project and is offered only to an agent whose
 // token is limited to one. The FIFTH — remove_staged_application (project.go) —
 // is offered to the same agent and removes only what it staged there itself
-// with the Blueprint bp-project-stage. Such an agent sees neither propose_change nor
+// of a Blueprint with spec.agentRemovable. Such an agent sees neither propose_change nor
 // request_machine_test: neither is confined to a project.
 //
 // The remaining write/mutating + Sovereign-only tools (deployments.*,

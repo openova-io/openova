@@ -64,8 +64,8 @@ func newProjectRig(t *testing.T) *projectRig {
 		t.Fatal(err)
 	}
 	// The one an agent may remove what it installed of.
-	stage := refTestBlueprint("bp-" + agentproject.StageBlueprint)
-	for field, v := range map[string]any{agentproject.InstallableField: true, "visibility": "listed", "version": "1.2.3", "multiInstance": map[string]any{"enabled": true}, "configSchema": stageSchema()} {
+	stage := refTestBlueprint(stageBlueprint)
+	for field, v := range map[string]any{agentproject.InstallableField: true, agentproject.RemovableField: true, "visibility": "listed", "version": "1.2.3", "multiInstance": map[string]any{"enabled": true}, "configSchema": stageSchema()} {
 		_ = unstructured.SetNestedField(stage.Object, v, "spec", field)
 	}
 	if _, err := bps.Create(context.Background(), stage, metav1.CreateOptions{}); err != nil {
@@ -83,7 +83,7 @@ func newProjectRig(t *testing.T) *projectRig {
 	}
 	h.SetTenantIndex(reg)
 	servedStage := sampleWordpressBlueprint()
-	servedStage.Name = "bp-" + agentproject.StageBlueprint
+	servedStage.Name = stageBlueprint
 	servedStage.Raw["spec"].(map[string]interface{})["configSchema"] = stageSchema()
 	served := newFakeCatalog(sampleWordpressBlueprint(), servedStage)
 	h.SetCatalogClient(served)
@@ -102,7 +102,7 @@ func newProjectRig(t *testing.T) *projectRig {
 			return nil, err
 		}
 		return bp.Raw, nil
-	}, rig.bus, h.SelfDeploymentID, nil)
+	}, func() (string, error) { return "registry.example.test", nil }, rig.bus, h.SelfDeploymentID, nil)
 	r := chi.NewRouter()
 	r.Use(agenttoken.Restrict)
 	r.Post("/api/v1/org/applications", gate.Create(func(w http.ResponseWriter, r *http.Request) {

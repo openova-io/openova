@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,6 +37,40 @@ func TestAgentProjectGateIsWired(t *testing.T) {
 		c.h.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims)))
 		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"error":"outside-project"`) {
 			t.Errorf("%s: %d %s, want the gate's 403 outside-project", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// TestOwnRegistry: the registry of the images that an agent stages is the
+// Sovereign's own by its variables document. The parent's is not, and what
+// cannot be read is an error, never none.
+func TestOwnRegistry(t *testing.T) {
+	broken := errors.New("no answer")
+	for name, c := range map[string]struct {
+		own, parent       string
+		ownErr, parentErr error
+		want              string
+		fails             bool
+	}{
+		"its own":                 {own: "registry.example.test", parent: "registry.parent.example.test", want: "registry.example.test"},
+		"its own, no parent":      {own: "Registry.example.test:8443", want: "registry.example.test:8443"},
+		"none":                    {parent: "registry.parent.example.test"},
+		"the parent's":            {own: "registry.example.test", parent: "Registry.example.test"},
+		"not read":                {ownErr: broken, fails: true},
+		"the parent's is unknown": {own: "registry.example.test", parentErr: broken, fails: true},
+	} {
+		got, err := ownRegistryOf(func(key string) (string, bool, error) {
+			switch key {
+			case "LOCAL_REGISTRY_HOST":
+				return c.own, c.own != "", c.ownErr
+			case "ORIGIN_REGISTRY_HOST":
+				return c.parent, c.parent != "", c.parentErr
+			}
+			t.Errorf("%s: %s was read", name, key)
+			return "", false, nil
+		})
+		if got != c.want || (err != nil) != c.fails {
+			t.Errorf("%s: %q, %v; want %q", name, got, err, c.want)
 		}
 	}
 }

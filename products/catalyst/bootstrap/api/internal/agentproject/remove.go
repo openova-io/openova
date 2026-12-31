@@ -18,16 +18,17 @@ import (
 )
 
 const (
-	// StageBlueprint is the one Blueprint whose Applications a limited agent may
-	// remove (platform/project-stage). Its chart stores nothing: no volume, no
-	// database and no secret, so a removal loses nothing that an install does
-	// not bring back. It is a constant and no field of a Blueprint, so no
-	// catalog entry opens another one. The name is written without the prefix
-	// of every Blueprint, as siblings.BlueprintOf gives it.
-	StageBlueprint = "project-stage"
+	// RemovableField is the field of a Blueprint's spec that makes its
+	// Applications stagings: `agentRemovable: true`. A limited agent may remove
+	// one that it installed itself, and what one runs is an image of the
+	// Organization's own (imageRefusal). It belongs only on a Blueprint whose
+	// chart stores nothing, no volume, no database and no secret, so that a
+	// removal loses nothing that an install does not bring back
+	// (docs/RUNBOOKS.md 3.4). TestRemovableBlueprints names the published ones.
+	RemovableField = "agentRemovable"
 
 	// StagedBy is the annotation that says which agent, for which project, made
-	// an Application of StageBlueprint. Stamp alone writes it, on the create of
+	// a staging. Stamp alone writes it, on the create of
 	// that agent, and a proposal of an agent that sets it is refused (Forged).
 	// It is an annotation because no label value takes the form of a token's
 	// subject.
@@ -41,12 +42,17 @@ func stager(claims *auth.Claims) string {
 	return claims.Sub + "/" + claims.Project.Name
 }
 
+// stagingKey is the key of the context value under which Gate.Create passes on
+// the name of the Blueprint it found to be one of stagings.
+type stagingKey struct{}
+
 // stampStaged sets StagedBy on obj, a new Application of a limited agent, when
-// it is one of StageBlueprint, and takes it off any other.
-func stampStaged(claims *auth.Claims, obj *unstructured.Unstructured) {
+// it is a staging, and takes it off any other. Whether it is one was read from
+// the Blueprint by Gate.Create: without its word there is no annotation.
+func stampStaged(ctx context.Context, claims *auth.Claims, obj *unstructured.Unstructured) {
 	annotations := obj.GetAnnotations()
 	delete(annotations, StagedBy)
-	if isStaging(obj) {
+	if of, ok := ctx.Value(stagingKey{}).(string); ok && of != "" && of == blueprintOf(obj) {
 		if annotations == nil {
 			annotations = map[string]string{}
 		}
@@ -55,18 +61,27 @@ func stampStaged(claims *auth.Claims, obj *unstructured.Unstructured) {
 	obj.SetAnnotations(annotations)
 }
 
-// staged reports whether obj is an Application of StageBlueprint that the agent
-// of claims made for its project.
-func staged(obj *unstructured.Unstructured, claims *auth.Claims) bool {
-	return claims.Sub != "" && isStaging(obj) && obj.GetAnnotations()[StagedBy] == stager(claims)
+// staged reports whether obj is a staging that the agent of claims made for
+// its project.
+func staged(d intent.Deps, obj *unstructured.Unstructured, claims *auth.Claims) bool {
+	return claims.Sub != "" && markedRemovable(d, blueprintOf(obj)) && obj.GetAnnotations()[StagedBy] == stager(claims)
 }
 
-// isStaging reports whether app names StageBlueprint, with its prefix: a
-// Blueprint that is called so without one is another one.
-func isStaging(app *unstructured.Unstructured) bool {
+// markedRemovable reports whether the Blueprint in the cluster says that an
+// agent may remove what it installed of it. One that is not there says nothing.
+func markedRemovable(d intent.Deps, blueprint string) bool {
+	bp := d.Cache.Get(d.ClusterID, "blueprint", "", blueprint)
+	if bp == nil {
+		return false
+	}
+	marked, _, err := unstructured.NestedBool(bp.Object, "spec", RemovableField)
+	return marked && err == nil
+}
+
+// blueprintOf is the name of the Blueprint that app names, as it stands there.
+func blueprintOf(app *unstructured.Unstructured) string {
 	name, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "name")
-	bare, prefixed := strings.CutPrefix(name, "bp-")
-	return prefixed && bare == StageBlueprint
+	return name
 }
 
 // Remove wraps the uninstall route behind appmanage.Confine, which has forced
@@ -111,7 +126,7 @@ func (g *Gate) Remove(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		project := claims.Project.Name
-		if gone && live.GetDeletionTimestamp() != nil && belongs(live, project) && staged(live, claims) {
+		if gone && live.GetDeletionTimestamp() != nil && belongs(live, project) && staged(d, live, claims) {
 			// Its removal runs already: the same call again changes nothing.
 			intent.Answer(w, intent.Outcome{}, intent.TenantRepo(org), http.StatusAccepted, uninstalling(name, org, live))
 			return
@@ -120,8 +135,8 @@ func (g *Gate) Remove(next http.HandlerFunc) http.HandlerFunc {
 			g.refuse(w, claims, name, "outside-project", fmt.Sprintf("Application %q does not belong to project %q; this agent removes only what it staged in that project, and nothing was removed", name, project))
 			return
 		}
-		if !staged(live, claims) || !staged(file, claims) {
-			g.refuse(w, claims, name, "not-staged", fmt.Sprintf("Application %q is not one of Blueprint bp-%s that this agent staged for project %q itself, so it does not remove it, and nothing was removed; a person uninstalls it in the console", name, StageBlueprint, project))
+		if !staged(d, live, claims) || !staged(d, file, claims) {
+			g.refuse(w, claims, name, "not-staged", fmt.Sprintf("Application %q is not a staging that this agent made for project %q itself, of a Blueprint that says an agent may remove it (spec.%s), so it does not remove it, and nothing was removed; a person uninstalls it in the console", name, project, RemovableField))
 			return
 		}
 		// An object that a sibling took over from this release would go with it.

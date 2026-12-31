@@ -20,13 +20,14 @@ import (
 
 const byShop = "agent:acme/agenity/shop"
 
-// stageBlueprint is StageBlueprint as an Application names it.
-const stageBlueprint = "bp-" + StageBlueprint
+// stageBlueprint is the published Blueprint of stagings. Only tests name it: the
+// gate knows it by RemovableField.
+const stageBlueprint = "bp-project-stage"
 
-// staging is an Application of StageBlueprint with the labels, staged by by,
+// staging is an Application of stageBlueprint with the labels, staged by by,
 // "" for one that a person installed.
 func staging(name, by string, labels map[string]string) *unstructured.Unstructured {
-	obj := app(name, stageBlueprint, labels, map[string]any{"image": "registry.example.test/shop/web@sha256:" + strings.Repeat("a", 64)})
+	obj := app(name, stageBlueprint, labels, map[string]any{"image": "registry.example.test/acme/web@sha256:" + strings.Repeat("a", 64)})
 	if by != "" {
 		obj.SetAnnotations(map[string]string{StagedBy: by})
 	}
@@ -87,10 +88,10 @@ func TestRemoveRefusals(t *testing.T) {
 		}), "not-staged"},
 		{"a Blueprint of that name without the prefix", nil,
 			changed(mine, func(o *unstructured.Unstructured) {
-				_ = unstructured.SetNestedField(o.Object, StageBlueprint, "spec", "blueprintRef", "name")
+				_ = unstructured.SetNestedField(o.Object, strings.TrimPrefix(stageBlueprint, "bp-"), "spec", "blueprintRef", "name")
 			}),
 			changed(mine, func(o *unstructured.Unstructured) {
-				_ = unstructured.SetNestedField(o.Object, StageBlueprint, "spec", "blueprintRef", "name")
+				_ = unstructured.SetNestedField(o.Object, strings.TrimPrefix(stageBlueprint, "bp-"), "spec", "blueprintRef", "name")
 			}), "not-staged"},
 		{"no person", noPerson, mine, mine, "outside-project"},
 		{"no subject", noSubject, staging("web", "/shop", shopMark), staging("web", "/shop", shopMark), "not-staged"},
@@ -98,6 +99,8 @@ func TestRemoveRefusals(t *testing.T) {
 		{"an empty limit and an empty mark", agentFor(""), staging("web", "agent:acme/agenity/", map[string]string{Label: ""}), staging("web", "agent:acme/agenity/", map[string]string{Label: ""}), "outside-project"},
 	} {
 		r := newRig(t)
+		r.offer(published(t, stagePath))
+		r.offer(published(t, platformFile("postgres")))
 		r.put(t, c.live, c.file)
 		if c.claims == nil {
 			c.claims = agentFor("shop")
@@ -175,6 +178,7 @@ func TestRemoveOfWhatIsGoneOrGoes(t *testing.T) {
 		{"a person's", staging("web", "", shopMark), http.StatusForbidden},
 	} {
 		r := newRig(t)
+		r.offer(published(t, stagePath))
 		r.put(t, going(c.live), nil)
 		if code, out := r.call(agentFor("shop"), http.MethodDelete, webPath, ""); code != c.want || r.calls != 0 {
 			t.Errorf("%s: %d %v, %d runs; want %d and none", c.name, code, out, r.calls, c.want)
@@ -186,6 +190,7 @@ func TestRemoveOfWhatIsGoneOrGoes(t *testing.T) {
 // under a sibling's name is not removed by an agent, for the object would go too.
 func TestRemoveOfASiblingsObject(t *testing.T) {
 	r := newRig(t)
+	r.offer(published(t, stagePath))
 	mine, wiki := staging("web", byShop, shopMark), app("crm", "bp-wordpress", map[string]string{Label: "wiki"}, nil)
 	r.put(t, mine, mine)
 	r.put(t, wiki, wiki)

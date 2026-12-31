@@ -9,8 +9,9 @@
 // Application's file.
 //
 // A second mark, the annotation StagedBy, says which agent made an Application
-// of the one Blueprint StageBlueprint, and for which project. It is written and
-// kept from a proposal in the same way, and it alone opens a removal.
+// of a Blueprint of stagings (RemovableField), and for which project. It is
+// written and kept from a proposal in the same way, and it alone opens a removal.
+// What such an Application runs is an image of its Organization (image.go).
 //
 // The application-controller reads the same mark: the releases of a marked
 // Application take over no live object that they did not make
@@ -32,8 +33,8 @@
 //	                          no mark or another one, has no file, or is the
 //	                          platform's
 //	403 not-staged            a removal of an Application that this agent did not
-//	                          make for its project, or that is not of
-//	                          StageBlueprint
+//	                          make for its project, or whose Blueprint does
+//	                          not open one (RemovableField)
 //	403 workspace-refused     the Application is an agent workspace, whose
 //	                          settings say what its agents may do
 //	403 blueprint-refused     the Blueprint of a new Application is not an
@@ -47,6 +48,9 @@
 //	                          instances and what the Blueprint opens to it, in
 //	                          the version that the Application runs and in the
 //	                          one of the cluster alike (Gate.runningRefusal)
+//	403 image-refused         the image of a staging is not on the path of the
+//	                          Organization in the registry of this installation
+//	                          (imageRefusal)
 //	403 name-refused          an object of the Application, new or changed, can
 //	                          have the name of a sibling's (nameRefusal)
 //	403 multi-instance-disabled, max-per-org-exceeded
@@ -58,6 +62,7 @@
 //	                          that stands, in Git or live
 //	409 conflict              the file moved since the caller read it
 //	503 intent-not-ready      the cache cannot say what runs beside it
+//	503 registry-unknown      the registry of this installation cannot be read
 //	503 audit-unavailable     the change could not be recorded
 //
 // Update is a check at the enforcement point and no time-of-check gap: it
@@ -122,7 +127,7 @@ func Of(obj *unstructured.Unstructured) string {
 }
 
 // Stamp sets the mark of the project of the agent of ctx on obj, a new
-// Application, and StagedBy when it is one of StageBlueprint, and returns obj.
+// Application, and StagedBy when it is a staging, and returns obj.
 // Without a limited agent obj stays as it is.
 func Stamp(ctx context.Context, obj *unstructured.Unstructured) *unstructured.Unstructured {
 	claims, limited := limitedAgent(ctx)
@@ -135,7 +140,7 @@ func Stamp(ctx context.Context, obj *unstructured.Unstructured) *unstructured.Un
 	}
 	labels[Label] = claims.Project.Name
 	obj.SetLabels(labels)
-	stampStaged(claims, obj)
+	stampStaged(ctx, claims, obj)
 	return obj
 }
 
@@ -163,26 +168,32 @@ func limitedAgent(ctx context.Context) (*auth.Claims, bool) {
 // serves it to the caller of r.
 type Catalog func(r *http.Request, blueprint, version string) (map[string]any, error)
 
+// Registry returns the host of the Sovereign's own registry as the installation
+// is configured, "" when it has none.
+type Registry func() (string, error)
+
 // Gate wraps the routes. See the package comment.
 type Gate struct {
-	deps    intent.DepsFunc
-	own     appmanage.OwnOrg
-	catalog Catalog
-	bus     *audit.Bus
-	cluster func(*http.Request) string
-	log     *slog.Logger
+	deps     intent.DepsFunc
+	own      appmanage.OwnOrg
+	catalog  Catalog
+	registry Registry
+	bus      *audit.Bus
+	cluster  func(*http.Request) string
+	log      *slog.Logger
 }
 
 // New returns the Gate. deps gives the Organization's intent dependencies (nil
 // answers 503 intent-not-configured), own the Organization a new Application
 // goes to, as the install route resolves it, catalog the versions of a Blueprint
-// that the cluster does not carry (nil: there are none), bus records each change
-// before it is made, cluster names the deployment of the audit event.
-func New(deps intent.DepsFunc, own appmanage.OwnOrg, catalog Catalog, bus *audit.Bus, cluster func(*http.Request) string, log *slog.Logger) *Gate {
+// that the cluster does not carry (nil: there are none), registry the registry
+// that a staging's image has to come from (nil: there is none), bus records each
+// change before it is made, cluster names the deployment of the audit event.
+func New(deps intent.DepsFunc, own appmanage.OwnOrg, catalog Catalog, registry Registry, bus *audit.Bus, cluster func(*http.Request) string, log *slog.Logger) *Gate {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Gate{deps: deps, own: own, catalog: catalog, bus: bus, cluster: cluster, log: log}
+	return &Gate{deps: deps, own: own, catalog: catalog, registry: registry, bus: bus, cluster: cluster, log: log}
 }
 
 // createBody is what a limited agent may ask of the install route: the body
@@ -240,6 +251,13 @@ func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 			if refused := parameterRefusal(configSchema(d, body.BlueprintRef.Name), body.Parameters, nil); refused != "" {
 				g.refuse(w, claims, body.Name, "parameter-refused", refused)
 				return
+			}
+			staging := markedRemovable(d, body.BlueprintRef.Name)
+			if !g.imageAllowed(w, func(code, detail string) { g.refuse(w, claims, body.Name, code, detail) }, staging, org, body.Parameters, nil) {
+				return
+			}
+			if staging {
+				r = r.WithContext(context.WithValue(r.Context(), stagingKey{}, body.BlueprintRef.Name))
 			}
 			ctx, release, err := intent.Exclusive(r.Context(), org, body.Name)
 			if err != nil {
@@ -319,8 +337,10 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
+		stands, _, _ := unstructured.NestedMap(file.Object, "spec", "parameters")
+		becomes := stands
 		if body.Parameters != nil {
-			stands, _, _ := unstructured.NestedMap(file.Object, "spec", "parameters")
+			becomes = body.Parameters
 			refused := parameterRefusal(configSchema(d, blueprint), body.Parameters, stands)
 			if refused == "" {
 				refused = g.runningRefusal(r, d, blueprint, has, body.Parameters, stands)
@@ -329,6 +349,9 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 				g.refuse(w, claims, name, "parameter-refused", refused)
 				return
 			}
+		}
+		if !g.imageAllowed(w, func(code, detail string) { g.refuse(w, claims, name, code, detail) }, markedRemovable(d, blueprint), org, becomes, stands) {
+			return
 		}
 		code, refused, err := nameRefusal(ctx, d, org, project, "", name)
 		if err != nil {

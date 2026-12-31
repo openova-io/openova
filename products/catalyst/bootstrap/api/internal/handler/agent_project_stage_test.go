@@ -16,15 +16,18 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
+// stageBlueprint is a Blueprint that says an agent may remove its Applications.
+const stageBlueprint = "bp-project-stage"
+
 // stageImage is the image of a staging: registry, path and digest.
 func stageImage(digit string) string {
-	return "registry.example.test/shop/web@sha256:" + strings.Repeat(digit, 64)
+	return "registry.example.test/acme/web@sha256:" + strings.Repeat(digit, 64)
 }
 
 // stageBody is the install of a staging, with extra members before the closing
 // brace.
 func stageBody(name, extra string) string {
-	return `{"blueprintRef":{"name":"bp-` + agentproject.StageBlueprint + `","version":"1.2.3"},"name":"` + name + `","environmentRef":"acme-prod",` +
+	return `{"blueprintRef":{"name":"` + stageBlueprint + `","version":"1.2.3"},"name":"` + name + `","environmentRef":"acme-prod",` +
 		`"placement":{"mode":"singleton","regions":["hz-fsn-rtz-prod"]},"parameters":{"image":"` + stageImage("a") + `","port":8080}` + extra + `}`
 }
 
@@ -177,7 +180,7 @@ func TestAgentCannotForgeAStaging(t *testing.T) {
 			t.Errorf("create with %s: %d %v, want 400 invalid-body", extra, code, out)
 		}
 	}
-	for _, body := range []string{`{"version":"1.2.3",` + mark + `}`, `{"version":"1.2.3","metadata":{` + mark + `}}`, `{"version":"1.2.3","blueprintRef":{"name":"bp-` + agentproject.StageBlueprint + `"}}`} {
+	for _, body := range []string{`{"version":"1.2.3",` + mark + `}`, `{"version":"1.2.3","metadata":{` + mark + `}}`, `{"version":"1.2.3","blueprintRef":{"name":"` + stageBlueprint + `"}}`} {
 		if code, out := rig.call(shop, http.MethodPut, orgApps+"/web", body); code != http.StatusBadRequest || out["error"] != "invalid-body" {
 			t.Errorf("update with %s: %d %v, want 400 invalid-body", body, code, out)
 		}
@@ -197,7 +200,7 @@ func TestARemovalLandsOnTheFileThatWasChecked(t *testing.T) {
 			return strings.Replace(file, agentproject.Label+": shop", agentproject.Label+": wiki", 1)
 		},
 		"another Application": func(file string) string {
-			return strings.Replace(file, "name: bp-"+agentproject.StageBlueprint, "name: bp-postgres", 1)
+			return strings.Replace(file, "name: "+stageBlueprint, "name: bp-postgres", 1)
 		},
 	} {
 		rig := newProjectRig(t)

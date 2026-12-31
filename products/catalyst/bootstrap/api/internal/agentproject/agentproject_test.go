@@ -64,14 +64,15 @@ func app(name, blueprint string, labels map[string]string, parameters map[string
 }
 
 type rig struct {
-	git     *fake.Writer
-	live    cache
-	as      func(cache) intent.ObjectCache // when set, what the gate gets of live
-	depsErr error
-	catalog Catalog
-	bus     *audit.Bus
-	status  int               // the answer of the route behind the gate
-	ask     map[string]string // headers of the request
+	git      *fake.Writer
+	live     cache
+	as       func(cache) intent.ObjectCache // when set, what the gate gets of live
+	depsErr  error
+	catalog  Catalog
+	registry Registry
+	bus      *audit.Bus
+	status   int               // the answer of the route behind the gate
+	ask      map[string]string // headers of the request
 	// What reached the route behind the gate.
 	calls  int
 	body   string
@@ -88,7 +89,8 @@ func newRig(t *testing.T) *rig {
 	wordpress := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "bp-wordpress"}, "spec": map[string]any{
 		"version": "1.0.0", "visibility": "listed", InstallableField: true, "multiInstance": map[string]any{"enabled": true}, "configSchema": map[string]any{
 			"type": "object", "properties": map[string]any{"replicas": map[string]any{"type": "integer"}}}}}}
-	return &rig{git: w, live: cache{"blueprint//bp-wordpress": wordpress}, bus: audit.NewBus(audit.BusConfig{Publisher: stream{}}), status: http.StatusOK}
+	return &rig{git: w, live: cache{"blueprint//bp-wordpress": wordpress}, bus: audit.NewBus(audit.BusConfig{Publisher: stream{}}),
+		registry: func() (string, error) { return "registry.example.test", nil }, status: http.StatusOK}
 }
 
 // offer puts bp into the cluster at the version app gives, as if its chart were
@@ -123,7 +125,7 @@ func (r *rig) call(claims *auth.Claims, method, path, body string) (int, map[str
 	}
 	gate := New(func(context.Context, string) (intent.Deps, error) {
 		return intent.Deps{Git: r.git, Cache: live, ClusterID: "c"}, r.depsErr
-	}, func(http.ResponseWriter, *http.Request) (string, string, bool) { return "acme", "dep", true }, r.catalog, r.bus, func(*http.Request) string { return "dep" }, nil)
+	}, func(http.ResponseWriter, *http.Request) (string, string, bool) { return "acme", "dep", true }, r.catalog, r.registry, r.bus, func(*http.Request) string { return "dep" }, nil)
 	next := func(w http.ResponseWriter, q *http.Request) {
 		b, _ := io.ReadAll(q.Body)
 		r.calls++
@@ -304,17 +306,24 @@ func TestStampAndForged(t *testing.T) {
 	if got := Of(Stamp(with(agentFor("shop")), app("web", "bp-wordpress", map[string]string{Label: "wiki"}, nil))); got != "shop" {
 		t.Errorf("a mark that was there stays: %q", got)
 	}
-	stamped := Stamp(with(agentFor("shop")), staging("web", "agent:acme/agenity/wiki", nil))
+	// Gate.Create read from the Blueprint of this name that it is one of stagings.
+	stages := func(c *auth.Claims) context.Context {
+		return context.WithValue(with(c), stagingKey{}, stageBlueprint)
+	}
+	stamped := Stamp(stages(agentFor("shop")), staging("web", "agent:acme/agenity/wiki", nil))
 	if got := stamped.GetAnnotations()[StagedBy]; got != byShop {
 		t.Errorf("a staging is stamped %q, want %q", got, byShop)
 	}
 	other := app("web", "bp-wordpress", nil, nil)
 	other.SetAnnotations(map[string]string{StagedBy: byShop, "note": "kept"})
-	if got := Stamp(with(agentFor("shop")), other).GetAnnotations(); len(got) != 1 || got["note"] != "kept" {
+	if _, set := Stamp(with(agentFor("shop")), staging("web", byShop, nil)).GetAnnotations()[StagedBy]; set {
+		t.Error("an Application is stamped as a staging though nobody read its Blueprint")
+	}
+	if got := Stamp(stages(agentFor("shop")), other).GetAnnotations(); len(got) != 1 || got["note"] != "kept" {
 		t.Errorf("another Blueprint's Application keeps %v, want the note alone", got)
 	}
 	for name, c := range map[string]*auth.Claims{"a person": person, "an unlimited agent": free} {
-		if _, set := Stamp(with(c), staging("web", "", nil)).GetAnnotations()[StagedBy]; set {
+		if _, set := Stamp(stages(c), staging("web", "", nil)).GetAnnotations()[StagedBy]; set {
 			t.Errorf("%s stages an Application", name)
 		}
 	}
