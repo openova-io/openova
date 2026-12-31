@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,15 +16,31 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 )
 
-// No write waits for a peer region whose loss would take the release with it,
-// unless the commits move by themselves: only automatic promotion does that.
-func TestTheControllerKnowsWhetherTheCommitsMove(t *testing.T) {
-	for _, auto := range []bool{true, false} {
-		c := &controller.Controller{}
-		wire(c, &writerlease.Promoter{Auto: auto})
-		if c.GitWriterMoves != auto {
-			t.Errorf("automatic promotion %t: GitWriterMoves is %t", auto, c.GitWriterMoves)
-		}
+// The controller asks the lease itself which region is the writer, at the
+// moment it wants to know: a lease that moves is another answer.
+func TestTheControllerAsksTheLeaseWhoTheWriterIs(t *testing.T) {
+	slot := `{"holder":"fsn","expiresAt":"2999-01-01T00:00:00Z","generation":1}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(slot)) }))
+	t.Cleanup(srv.Close)
+	h := &writerlease.Holder{Region: "hel", Slot: "s/writer", TTL: time.Minute,
+		Client: writerlease.Client{BaseURL: srv.URL, Auth: func() (string, error) { return "", nil }, HTTP: srv.Client()}}
+	c := &controller.Controller{GitRegion: "fsn"}
+	wire(c, &writerlease.Promoter{Holder: h})
+	if got := c.GitWriter(); got.Region != "" {
+		t.Errorf("before the lease was read the writer is %+v", got)
+	}
+	if _, _, err := h.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.GitWriter(); got.Region != "fsn" {
+		t.Errorf("the writer is %+v, want fsn", got)
+	}
+	slot = `{"holder":"nbg","expiresAt":"2999-01-01T00:00:00Z","generation":2}`
+	if _, _, err := h.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.GitWriter(); got.Region != "nbg" {
+		t.Errorf("after the lease moved the writer is %+v, want nbg", got)
 	}
 }
 

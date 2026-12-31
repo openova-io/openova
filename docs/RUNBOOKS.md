@@ -2962,11 +2962,12 @@ Required pattern: lease-based failover with cloud-witness. DMZ data plane over p
 
 **A failed version upgrade of such an Application does not return to the old version by itself.** This holds for an `active-hot-standby` or `active-passive` Application that a `Continuum` governs. Which region is the Primary is a value of its release, so a rollback would also undo a move of the Primary. Flux tries the failed upgrade again one minute after each failure, on the state it reached. The way back is a change of the desired state: set `spec.blueprintRef.version` of the `Application` to the old version; Flux then upgrades to that one. While a try runs, up to 15 minutes, the Application reads `Provisioning`; the cause of the failure before stands in the condition `Released` of the `HelmRelease`, in the region where it fails. An Application of another placement keeps Flux's rollback.
 
-**Writes wait and nothing ends it.** The Continuum of a shared database says `StandbyWaiting` for longer than `regionLossSeconds`. Three causes have no bound of their own:
+**Writes wait and nothing ends it.** The Continuum of a shared database says `StandbyWaiting` for longer than `regionLossSeconds`. Four causes have no bound of their own:
 
 - The message says "does not say whether its standbys follow": the writer's metrics cannot be read. A sovereign-admin takes `peerStandby` out of the region file of the WRITER's region, by one commit in the writer's Gitea. The step, what it costs and when the value returns are in `platform/postgres/README.md`.
 - The message says "runs as a primary too": two regions run a primary. Do not take the value out before a person has decided which of the two stays: the writer would confirm alone beside the other.
 - The Git server does not answer. No step of the product ends the wait then: bring Git back first.
+- The message says "which region holds the writer lease is not known now": the witness does not answer this region, and no region commits without it. Bring the way to the witness back; the release follows at the next evaluation.
 
 ### 6.3 cnpg-pair Blueprint (PR #2071)
 

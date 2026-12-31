@@ -83,10 +83,14 @@ rules stand at `databases` in `chart/values.yaml` (SEC-622).
   suspended or failed upgrade). That is so:
   - on a first install, until the peer has its copy;
   - while the peer's region is the one that holds the Git server Continuum
-    commits to (the writer was moved away from it), or where that server lies in
-    a region the Sovereign's registry does not know: with the region lost
-    nobody could commit the release, and writes would stop with no end. Only a
-    writer lease with a witness AND automatic promotion lifts this;
+    commits to now (with a writer lease: the region that holds the lease), or
+    where that server lies in a region the Sovereign's registry does not know:
+    with the region lost, or only the link to it cut, nobody here could commit
+    the release, and writes would stop. Automatic promotion does not lift this.
+    Place the Primary in the region that holds the lease, or move the Git writer
+    to the Primary's region;
+  - while the region cannot tell who holds the writer lease (the witness does not
+    answer). A value that stands stays then;
   - for `topology.haInstances: 2`, whose only local standby would stop every
     write each time it restarts, and for a `sync.numSync` other than 1. The
     chart then does not declare the rule (annotation

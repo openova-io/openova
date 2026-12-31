@@ -213,7 +213,7 @@ func withStandbys(res Result, g Group, v View, p Policy) Result {
 			res.Message += "; committed: " + res.Commit.Reason
 		}
 	}
-	res.StandbyReleased, res.StandbyWaiting = standbyReleased(g, v, p), standbyWaiting(g, v)
+	res.StandbyReleased, res.StandbyWaiting = standbyReleased(g, v, p), standbyWaiting(g, v, p)
 	return res
 }
 

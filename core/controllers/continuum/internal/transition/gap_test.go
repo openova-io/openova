@@ -122,7 +122,7 @@ func TestGap_APromotionOutOfItStaysOnTheRecord(t *testing.T) {
 func TestGap_APlannedMoveIsNone(t *testing.T) {
 	w, g, _ := standbyWorld(t, "a", "a", "b")
 	p := policy
-	p.GitWriterMoves, p.GitRegion = false, "a"
+	p.GitRegion = "a"
 	s := &gapRun{}
 	w.setDesired("b")
 	s.ticks(w, g, p, 40)

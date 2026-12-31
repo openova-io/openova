@@ -224,8 +224,6 @@ func notCovered(m Member, r string, v View) bool {
 // gone nobody could take the request back ("" = somebody could).
 func (p Policy) notReleasable(sr string) string {
 	switch {
-	case p.GitWriterMoves:
-		return ""
 	case p.GitRegion == "":
 		return "Continuum was not told in which region its Git server lies, so it cannot promise to stop waiting for the standby in " + sr + " once that region is gone"
 	case len(p.SovereignRegions) > 0 && !slices.Contains(p.SovereignRegions, p.GitRegion):
@@ -240,6 +238,9 @@ func (p Policy) notReleasable(sr string) string {
 // sr, and why. A region that does not answer Continuum while its database
 // still streams has lost nothing.
 func standbyGone(m Member, writer, sr string, v View, p Policy) (string, bool) {
+	if p.GitUnknown != "" {
+		return "", false
+	}
 	if why := p.notReleasable(sr); why != "" {
 		return why, true
 	}
@@ -351,6 +352,8 @@ func waitsFor(m Member, writer, sr string, v View, p Policy) string {
 	ms := rv.Members[m.Key()]
 	s := stream(m, writer, v)
 	switch {
+	case p.GitUnknown != "":
+		return p.GitUnknown
 	case p.notReleasable(sr) != "":
 		return p.notReleasable(sr)
 	case s != nil && s.AheadBytes > 0:
@@ -407,7 +410,7 @@ func standbyReleased(g Group, v View, p Policy) string {
 // standbyWaiting names every writer whose writes may have waited for longer
 // than StandbyHold, with what for, and every writer whose peer keeps its WAL
 // without applying it.
-func standbyWaiting(g Group, v View) string {
+func standbyWaiting(g Group, v View, p Policy) string {
 	var out []string
 	for _, m := range g.Members {
 		for _, r := range m.Regions {
@@ -419,6 +422,8 @@ func standbyWaiting(g Group, v View) string {
 			if why := s.writesWait(); why != "" && lasted(c.WaitingSince, v.Now) {
 				if second := otherPrimary(m, r, v); second != "" {
 					why += fmt.Sprintf("; this wait is not ended, because the database in %s runs as a primary too: a sovereign-admin decides which one stays", second)
+				} else if p.GitUnknown != "" {
+					why += "; this wait is not ended now, because " + p.GitUnknown
 				}
 				out = append(out, fmt.Sprintf("%s: writes in %s may be waiting: %s", m.App, r, why))
 			}

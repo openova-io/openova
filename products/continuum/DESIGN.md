@@ -76,16 +76,44 @@ annotation, which includes every pair of another chart, is planned without any
 reading of its standbys and gets none of the conditions below.
 
 *No requirement that nobody could release.* The release is a commit to the writer
-Git server. If that server lies in the peer region (the writer was moved away from
-it) and does not move by itself, the loss of that region would take the
-release with it and writes would stop for good. So the value is set only while
-the Git server lies outside the peer region (`git.writerRegionID`) or moves by
-itself. It does so only with a witness (`writer.witnessURL`) AND automatic
-promotion: a witness alone waits for a person. No region, or one that is not in the
-Sovereign's region registry, counts as "not possible", and a value that
-stands is removed as soon as this no longer holds. Until then the condition
+Git server. If that server lies in the peer region, the loss of that region
+takes the release with it and writes would stop. So the value is set only while
+the Git server lies outside the peer region, and a value that stands is removed as
+soon as this no longer holds. No region, or one that is not in the Sovereign's
+region registry, counts as "not possible". Until then the condition
 `RegionLossUnprotected` says that the loss of the region could lose the newest
 writes, and why.
+
+*Which region that is, is asked now.* With the writer lease (`writer.witnessURL`)
+it is the region that holds the lease at the moment of the decision, as this
+region's own holder of the lease knows it, and not the region of the start
+(`git.writerRegionID`, which counts only without the lease). After the Git writer
+was moved, the rule therefore looks at the region it was moved to. Automatic
+promotion is no way out of the rule: when only the link between the regions is
+cut, the holder in the peer region lives, keeps the lease at the witness, and no
+promotion comes; the region with the database then gets neither the lease nor a
+release. A database whose standby lies beside the lease holder is therefore not
+protected against the loss of its own region, and the condition says so; the
+sovereign-admin ends that by placing the Primary in the holder's region or by
+moving the Git writer to the Primary's.
+
+*Not known is no region.* A holder is named only for as long as it may still act:
+this region by its own last successful write to the witness, another one from the
+moment its last new generation was read here, both by this region's own clock and
+less the safety margin. An answer that says nothing new does not extend it. When
+the witness does not answer for that long, no region is named, this one least of
+all: nothing is asked for, a value that stands is not taken back, nothing is
+committed, and the condition says that the holder is not known.
+
+*A decision is committed in the hold it was made in.* Every hold has a term of its
+own; one that ended and began again is another term. The holder and its term are
+read once, before the evaluation, and compared again at every commit. If they
+differ the commit is dropped and the next evaluation decides anew. This is the
+fencing of a decision in flight; between two regions no compare-and-swap in Git
+can do it, since each commits to its own Git server. What remains: when the Git
+writer is handed over to the peer region and the link is cut in the seconds before
+the new holder's first evaluation, the value stands until the link or the lease is
+back.
 
 *Released in every evaluation.* The release does not depend on the health of the
 group. It is judged for every member's own writer also while the members or the
@@ -147,6 +175,18 @@ while the entry stands, it moves to `promotions`, which Continuum never removes:
 condition `PromotedWhileBehind` is written from it, and one event at the
 promotion. A planned move begins only at a peer that follows, so it makes no such
 entry.
+
+*A gap goes along with its member.* The lease file belongs to a group, and a group
+is named by its members: when an Application joins or leaves, another file begins.
+The records of a member (a gap that is open, a promotion out of one) are carried
+into it from the file of the group the Continuum's status names last, in the same
+commit as the first one of the new group. So the time a copy was behind is counted
+from its true beginning. `moves` in the file counts how often the records of a
+member were carried; the file with the higher count is the later one, so an older
+file that is met again brings back no gap that was closed in between. A former file
+that cannot be read is named in the status until it was. The status is the only
+pointer to the former file: with a Continuum that was deleted and made again, or
+with an Application whose repository changed, the count begins anew.
 
 *What a person sees.* `RegionLossUnprotected`, `StandbyWaiting` and
 `PromotedWhileBehind` are conditions of the Continuum resource, and one event is

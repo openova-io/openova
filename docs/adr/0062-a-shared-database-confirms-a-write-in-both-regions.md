@@ -34,6 +34,8 @@ With the mark `synchronous_commit` is `on`: both standbys have flushed the write
 - At a planned move, in the commit that promotes the new writer. The former writer has handed over every write by then, and no write is to be confirmed in one region only. This commit does not wait for the minute of proof: see the consequences.
 - Never where Continuum could not take it back: the Git server it commits to lies in the peer's region or in no known region, and the commits do not move by themselves (a writer lease with a witness and automatic promotion).
 
+  *Note (CTL-834).* Which region that is, is the region that holds the writer lease now, not the one of the start. The exception for commits that move by themselves is gone: when only the link between the regions is cut, the holder in the peer's region lives and keeps the lease, so nothing moves and the mark could not be taken back. While no region can be named as the holder the mark is neither set nor taken back. `products/continuum/DESIGN.md` has the details.
+
 ### 5. Without the peer: availability again
 
 When the peer's region is lost, or the writer says that the peer does not follow, for longer than `regionLossSeconds` (default 300), Continuum removes the mark and writes go on with the standby inside the region. This is desired state in Git; nobody runs a command on the database. A reading that says neither yes nor no counts for neither side: it sets nothing and releases nothing.
