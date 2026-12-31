@@ -1365,9 +1365,8 @@ func TestModelUpstreamKeyConcurrent(t *testing.T) {
 
 // AIP-321: RevokeModelKey asks the revoker for the child's FQDN and
 // deployment id and forgets the key the runs took, so the next run issues a
-// new key; it does nothing without a published gateway; no revoker and a
-// failing revoker are errors. Destroy revokes before it destroys anything,
-// and a failed revoke fails the Destroy.
+// new key; it asks also while the gateway is not published (AIP-623); no
+// revoker and a failing revoker are errors.
 func TestRevokeModelKey(t *testing.T) {
 	keepModelKeys(t)
 	req := Request{SovereignFQDN: "t31.omani.works", DeploymentID: "0123456789abcdef"}
@@ -1378,9 +1377,10 @@ func TestRevokeModelKey(t *testing.T) {
 		return revokeErr
 	})
 	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "")
-	if err := RevokeModelKey(context.Background(), req); err != nil || len(revoked) != 0 {
-		t.Fatalf("without a published gateway: %v, revoker called %d times; want nil and none", err, len(revoked))
+	if err := RevokeModelKey(context.Background(), req); err != nil || len(revoked) != 1 {
+		t.Fatalf("without a published gateway: %v, revoker called %d times; want nil and once", err, len(revoked))
 	}
+	revoked = nil
 	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "https://models.openova.io")
 	modelKeyMemo.Store(modelKeyID(req), "ovk_old")
 	if err := RevokeModelKey(context.Background(), req); err != nil {
@@ -1396,18 +1396,101 @@ func TestRevokeModelKey(t *testing.T) {
 	}
 
 	revokeErr = errors.New("registry moved")
-	work := t.TempDir()
-	err := (&Provisioner{WorkDir: work}).Destroy(context.Background(), req, make(chan Event, 256))
-	if err == nil || !strings.Contains(err.Error(), "revoke the virtual key of the model gateway at https://models.openova.io for t31.omani.works: registry moved") {
-		t.Fatalf("Destroy with a failing revoker = %v, want the revoke error", err)
-	}
-	revokeErr = nil
-	if err := (&Provisioner{WorkDir: work}).Destroy(context.Background(), req, make(chan Event, 256)); err != nil || len(revoked) != 3 {
-		t.Fatalf("Destroy = %v with %d revokes, want nil and a revoke per Destroy", err, len(revoked))
+	if err := RevokeModelKey(context.Background(), req); err == nil || !strings.Contains(err.Error(), "revoke the virtual key of the model gateway at https://models.openova.io for t31.omani.works: registry moved") {
+		t.Fatalf("a failing revoker = %v, want the revoke error", err)
 	}
 
 	modelKeyRevoker.Store(nil)
-	if err := RevokeModelKey(context.Background(), req); err == nil || !strings.Contains(err.Error(), "no revoker of its virtual keys is registered, so the key of t31.omani.works cannot be revoked") {
+	if err := RevokeModelKey(context.Background(), req); err == nil || !strings.Contains(err.Error(), "no revoker of the virtual keys of the model gateway at https://models.openova.io is registered, so the key of t31.omani.works cannot be revoked") {
 		t.Fatalf("no revoker = %v, want the error sentence", err)
+	}
+}
+
+// AIP-623: the kit key MODEL_PLANE_OFFER can be switched off between the issue
+// of a child's key and the wipe of the child. The wipe revokes the key all the
+// same, so it is not valid again when the offer is switched on later.
+func TestWipeRevokesAKeyGivenBeforeTheOfferWentOff(t *testing.T) {
+	const address = "https://models.t1.example.org"
+	for name, wipe := range map[string]func(req *Request) string{
+		"RevokeModelKey": func(req *Request) string {
+			if err := RevokeModelKey(context.Background(), *req); err != nil {
+				return err.Error()
+			}
+			return ""
+		},
+		"EndModelKey": func(req *Request) string {
+			return EndModelKey(&sync.Mutex{}, req, req.DeploymentID, func(string, string, string) {}, func() {})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keepModelKeys(t)
+			req := Request{SovereignFQDN: "child.t1.example.org", DeploymentID: "0123456789abcdef"}
+			registered := map[string]bool{}
+			SetModelKeyIssuer(func(_ context.Context, fqdn, id string) (string, error) {
+				registered[fqdn+" "+id] = true
+				return "ovk_child", nil
+			})
+			SetModelKeyRevoker(func(_ context.Context, fqdn, id string) error {
+				delete(registered, fqdn+" "+id)
+				return nil
+			})
+			t.Setenv("CATALYST_MODEL_GATEWAY_URL", address)
+			if _, err := modelUpstreamKey(context.Background(), t.TempDir(), req); err != nil || len(registered) != 1 {
+				t.Fatalf("offer on: %v, registered %v; want the child's key", err, registered)
+			}
+			t.Setenv("CATALYST_MODEL_GATEWAY_URL", "")
+			if note := wipe(&req); note != "" {
+				t.Fatalf("offer off, child wiped: %s", note)
+			}
+			t.Setenv("CATALYST_MODEL_GATEWAY_URL", address)
+			if len(registered) != 0 {
+				t.Fatalf("offer on again: the wiped child's key is still registered: %v", registered)
+			}
+		})
+	}
+}
+
+// AIP-623: while the gateway is not published, only the revoker's answer says
+// that no key stands: whatever the variables file holds, a failure and a
+// missing revoker are returned.
+func TestRevokeModelKeyWhileNotPublished(t *testing.T) {
+	req := Request{SovereignFQDN: "child.t1.example.org", DeploymentID: "0123456789abcdef"}
+	revokes := func(err error) ModelKeyRevoker {
+		return func(context.Context, string, string) error { return err }
+	}
+	const empty, held = `{"model_upstream_key":""}`, `{"model_upstream_key":"ovk_child"}`
+	for _, tc := range []struct {
+		name    string
+		revoker ModelKeyRevoker
+		file    string
+		want    string
+	}{
+		{"revoked, no file", revokes(nil), "", ""},
+		{"revoked, an unreadable file", revokes(nil), "{", ""},
+		{"no revoker, no file", nil, "", "no revoker of the virtual keys of the model gateway that is not published now is registered, so the key of child.t1.example.org cannot be revoked"},
+		{"a failure, no file", revokes(errors.New("registry moved")), "", "for child.t1.example.org: registry moved"},
+		{"a failure, the file holds an empty key", revokes(errors.New("registry moved")), empty, "for child.t1.example.org: registry moved"},
+		{"a failure, the file holds a key", revokes(errors.New("registry moved")), held, "for child.t1.example.org: registry moved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keepModelKeys(t)
+			work := t.TempDir()
+			t.Setenv("CATALYST_TOFU_WORKDIR", work)
+			t.Setenv("CATALYST_MODEL_GATEWAY_URL", "")
+			SetModelKeyRevoker(tc.revoker)
+			if tc.file != "" {
+				dir := filepath.Join(work, req.workdirKey())
+				if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, "tofu.auto.tfvars.json"), []byte(tc.file), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := RevokeModelKey(context.Background(), req)
+			if tc.want == "" && err != nil {
+				t.Fatalf("= %v, want nil", err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "ovk_child")) {
+				t.Fatalf("= %v, want %q and no key in it", err, tc.want)
+			}
+		})
 	}
 }

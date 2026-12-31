@@ -24,7 +24,7 @@ ACCEPT_MINT=1 scripts/acceptance-sovereign.sh hw307 --record
 | `ACCEPT_MINT=1` | off | Use this when `CATALYST_SESSION` is unset. The script mints a session with the same claims as PIN login. It reads the signer from region A's `catalyst-api` with `kubectl exec` and pipes it straight into the minter, so the key never touches disk. |
 | `ACCEPT_KUBECONFIG_A` / `_B` | `~/.kube/sovereigns/<env>-a.yaml` / `-b.yaml` | A starts as Primary, B as Standby. |
 | `ACCEPT_CONSOLE` | `https://console.<env>.omani.works` | |
-| `ACCEPT_REGION_IPS` | each region's bootstrap-kit `CILIUM_LB_IPAM_CIDRS` (TEMPORARY) | `regionA=ip,ip;regionB=ip`. Used by the DNS assertion. |
+| `ACCEPT_REGION_IPS` | each region's `edgeAddress` and `consoleAddress` in the network registry; without them `CILIUM_LB_IPAM_CIDRS` of the bootstrap kit (TEMPORARY) | `regionA=ip,ip;regionB=ip`. Used by the DNS assertion. |
 | `ACCEPT_ORG` / `ACCEPT_ENVIRONMENT` | discovered | Discovery picks the Sovereign's own (`kind=internal`) Org and that Org's only multi-region Environment, or its only one-region Environment with the capability `single-region`. |
 | `ACCEPT_JOURNEYS` | `J1,J2,J3,J4,J5` | `J1,J2,J5` with the capability `single-region` or a workload region. |
 | `ACCEPT_WORKLOAD_KUBECONFIG` / `_REGION` / `_CLASS` | empty | `--workload-kubeconfig`, `--workload-region`, `--workload-class`: a region that runs Applications and no control plane. All three or none; see "A workload region of another cluster class". |
@@ -298,7 +298,8 @@ declares only `[active-passive, singleton]`.
 comes from the bootstrap-kit `SOVEREIGN_REGION_KEY` until
 `GET /sovereigns/{id}/regions` exists. Environments come from
 `kubectl get environments` (region A) until the console has a list endpoint.
-Region IPs come from `CILIUM_LB_IPAM_CIDRS` unless `ACCEPT_REGION_IPS` is set.
+Region IPs come from `CILIUM_LB_IPAM_CIDRS` when a region's network registry
+publishes none and `ACCEPT_REGION_IPS` is not set.
 
 ## What the suite writes, and what it never does
 

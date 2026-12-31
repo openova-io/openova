@@ -92,6 +92,17 @@ type Holder struct {
 // Released reports whether h no longer counts: wiped, with no pool zone still delegated.
 func (h Holder) Released() bool { return h.Wiped && len(h.Request.OrgNames.Delegated) == 0 }
 
+// NameHolder is the id of the deployment of holders that runs under fqdn now, "" when none does: a wiped record of that name
+// destroys nothing under it any more.
+func NameHolder(holders []Holder, fqdn string) string {
+	for _, h := range holders {
+		if !h.Wiped && strings.EqualFold(strings.TrimSpace(h.Request.SovereignFQDN), strings.TrimSpace(fqdn)) {
+			return h.ID
+		}
+	}
+	return ""
+}
+
 // localZones is the zones h holds locally.
 func (h Holder) localZones() []string {
 	if !h.Request.OrgNames.Local || h.Released() {

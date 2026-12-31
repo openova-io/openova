@@ -130,6 +130,7 @@ The network registry is the record of every address, cluster name and cluster id
 | `regions[].podCIDR`, `regions[].serviceCIDR` | IPv4 CIDR, prefix length 16 | Pod range `10.(42+index).0.0/16`, service range `10.(96+index).0.0/16`. `index` is the position of the region in the whole Sovereign: `regions[].index`, or its place in `regions` when that is -1 |
 | `regions[].meshEndpoint` | object `{ips, port}` | Present when there is more than one region: the addresses peers dial and the dial port |
 | `regions[].edgeAddress` | IPv4 address | The public address clients reach in the region |
+| `regions[].consoleAddress` | IPv4 address | The public address of the region's console gateway, which serves the console and the applications of every Organization (listeners with the Organization's own certificate). The address of the console balancer of THIS region when `console_isolation_enabled` is `"true"`, else the region's `edgeAddress`. The name of an application placed in more than one region resolves to it (ADR-0027, R9), so every pack of a cloud publishes it for every region. The pack `local` does not: its console gateway is on port 8443 of the machine. A region without the field, there or from a pack release before it, gets no such name |
 | `regions[].egressAddresses` | list of IPv4 address, at least one | Source addresses of traffic that leaves the region's nodes and pods |
 | `regions[].siteTunnel` | object of the five fields of section 2.3 | Present only when the Sovereign has regions in another module (`region_count_total` greater than the module's own regions): how a peer reaches the region through the site tunnel (section 2.3) |
 
@@ -137,7 +138,7 @@ The rules. A violation prints one line that starts with the rule name.
 
 | Rule | A document passes when |
 |---|---|
-| `document-shape` | every field above is present with its type and range, `meshEndpoint` and `siteTunnel` are the only optional fields, and no other field exists |
+| `document-shape` | every field above is present with its type and range, `consoleAddress`, `meshEndpoint` and `siteTunnel` are the only optional fields, and no other field exists |
 | `unique-cluster-id` | no two regions share `clusterID` |
 | `unique-cluster-name` | no two regions share `clusterName` |
 | `unique-ranges` | no two of all `nodeCIDR`, `podCIDR` and `serviceCIDR` values overlap |

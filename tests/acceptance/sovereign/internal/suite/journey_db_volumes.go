@@ -12,7 +12,8 @@ import (
 // the run creates itself; journey J5 deletes it before the checks run, so
 // check CLD-G09 can judge it only from what J1.4 recorded while it existed.
 // A volume list that cannot be read is recorded under dbVolumesKey+"_unread"
-// and does not fail J1.4, which judges the database, not its volumes.
+// and does not fail J1.4, which judges the database, not its volumes; it fails
+// CLD-G09.
 const dbVolumesKey = "db_volumes"
 
 // recordDBVolumes writes dbVolumesKey into ev: every PVC that carries the
@@ -44,35 +45,47 @@ func (r *runner) recordDBVolumes(ctx context.Context, ev Evidence) {
 	}
 }
 
-// runDBVolumes returns what a passed step J1.4 of the run recorded under
-// dbVolumesKey, per region id, regions without a volume left out. It reads the
-// in-memory form (map[string][]string) and the form of a record read back from
-// JSON (map[string]any of []any).
-func runDBVolumes(prior []*Step) map[string][]string {
-	out := map[string][]string{}
+// runDBVolumes returns what a passed step J1.4 of the run recorded: the volumes
+// under dbVolumesKey per region id, regions without a volume left out, and the
+// lists it could not read. It reads the in-memory form (map[string][]string,
+// []string) and the form of a record read back from JSON (map[string]any of
+// []any, []any).
+func runDBVolumes(prior []*Step) (volumes map[string][]string, unread []string) {
+	volumes = map[string][]string{}
 	for _, s := range prior {
 		if s == nil || s.Journey != "J1" || s.ID != "J1.4" || s.Status != Pass {
 			continue
 		}
+		unread = append(unread, recordedLines(s.Evidence[dbVolumesKey+"_unread"])...)
 		switch v := s.Evidence[dbVolumesKey].(type) {
 		case map[string][]string:
 			for region, lines := range v {
-				out[region] = append(out[region], lines...)
+				volumes[region] = append(volumes[region], lines...)
 			}
 		case map[string]any:
 			for region, list := range v {
-				items, _ := list.([]any)
-				for _, item := range items {
-					if line, ok := item.(string); ok {
-						out[region] = append(out[region], line)
-					}
-				}
+				volumes[region] = append(volumes[region], recordedLines(list)...)
 			}
 		}
 	}
-	for region, lines := range out {
+	for region, lines := range volumes {
 		if len(lines) == 0 {
-			delete(out, region)
+			delete(volumes, region)
+		}
+	}
+	return volumes, unread
+}
+
+// recordedLines reads a list of strings of the evidence in either form.
+func recordedLines(list any) []string {
+	if lines, ok := list.([]string); ok {
+		return lines
+	}
+	out := []string{}
+	items, _ := list.([]any)
+	for _, item := range items {
+		if line, ok := item.(string); ok {
+			out = append(out, line)
 		}
 	}
 	return out

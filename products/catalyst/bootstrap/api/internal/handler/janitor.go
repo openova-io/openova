@@ -388,6 +388,12 @@ type janitorStats struct {
 // delete does, and nothing is reaped when that fails. A failed-too-long record
 // comes here only once its cloud was read and holds nothing (gateFailedReap).
 func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
+	v, _ := h.deployments.Load(id)
+	if dep, ok := v.(*Deployment); ok && dep != nil && modelKeyEnds(dep) {
+		if note := endModelKey(h, dep); note != "" {
+			return errors.New("nothing was reaped, the record keeps the note: " + note)
+		}
+	}
 	if v, ok := h.deployments.Load(id); ok && h.store != nil && reason != "failed-too-long" {
 		if dep, ok := v.(*Deployment); ok && dep != nil {
 			dep.mu.Lock()
@@ -579,10 +585,24 @@ func (h *Handler) failedDeploymentInfraAlive(ctx context.Context, dep *Deploymen
 // body-less credential resolution. Any error, including a Wipe that reports
 // per-resource errors, is surfaced so the caller preserves record + state.
 // Provider groups go in the reverse order of the apply; the first error stops there.
+// The model key is ended first; one that stands holds the reap, not the destroy.
 func (h *Handler) destroyFailedDeploymentInfra(ctx context.Context, dep *Deployment, tofuWorkDir string) error {
+	endModelKey(h, dep)
 	return providergroup.Destroy(ctx, dep.ID, dep.Request.SovereignFQDN, janitorCalls(h.log, dep, tofuWorkDir), h.buildActivePrefixes(), func(msg string) {
 		h.log.Info("[JANITOR] failed-reap destroy: " + msg)
 	})
+}
+
+// modelKeyEnds: only a wiped or failed deployment ends its key; a Sovereign that stands (ready, handed over, adopted) keeps it, also in a ghost reap.
+func modelKeyEnds(dep *Deployment) bool {
+	dep.mu.Lock()
+	defer dep.mu.Unlock()
+	return destroyedTerminalStatus(dep.Status)
+}
+
+// endModelKey is provisioner.EndModelKey for the janitor.
+func endModelKey(h *Handler, dep *Deployment) string {
+	return provisioner.EndModelKey(&dep.mu, &dep.Request, dep.ID, func(_, _, msg string) { h.log.Error("[JANITOR] "+msg, "id", dep.ID) }, func() { h.persistDeployment(dep) })
 }
 
 // janitorWipeCredsRaw is the wipe handler's body-less credential resolution

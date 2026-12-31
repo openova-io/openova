@@ -597,6 +597,15 @@ spec:
               value: {{ .Values.catalystApi.notification.offerDomain | quote }}
             - name: NOTIFY_RECORDS_CONFIGMAP
               value: {{ .Values.catalystApi.notification.recordsConfigMap | quote }}
+            # ADR-0055: the model gateway this Sovereign offers to the ones it
+            # creates. With an address each of them gets its own virtual key at
+            # its creation; "" issues none.
+            {{- $modelOffer := (.Values.catalystApi.modelGateway | default dict).offer }}
+            {{- if not (kindIs "bool" $modelOffer) }}
+            {{- fail (printf "catalystApi.modelGateway.offer must be true or false, not %v" $modelOffer) }}
+            {{- end }}
+            - name: CATALYST_MODEL_GATEWAY_URL
+              value: '{{ if $modelOffer }}{{ printf "https://models.%s" (required "catalystApi.modelGateway.offer needs global.sovereignFQDN" .Values.global.sovereignFQDN) }}{{ end }}'
             # CATALYST_API_PUBLIC_URL — the public origin the new
             # Sovereign's cloud-init PUTs its kubeconfig back to. The
             # OpenTofu module templates this into the Sovereign's

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -22,8 +23,9 @@ func TestReconcileTenantDNS_WritesTheSharedNames(t *testing.T) {
 		t.Fatalf("orgdns.RecordSetNames = %q, want six names", want)
 	}
 
+	written := ""
 	for _, step := range []string{"write", "teardown"} {
-		var cap capturedPatch
+		cap := capturedPatch{zone: written}
 		srv := newPDNSStub(t, &cap)
 		localSwitch(t, srv.URL, "local-key")
 		r := &Reconciler{
@@ -40,6 +42,8 @@ func TestReconcileTenantDNS_WritesTheSharedNames(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
+		raw, _ := json.Marshal(cap.body)
+		written = string(raw)
 		rrsets, _ := cap.body["rrsets"].([]any)
 		got := make([]string, 0, len(rrsets))
 		for _, rs := range rrsets {

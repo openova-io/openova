@@ -209,6 +209,10 @@ spec:
               value: ""
             - name: NOTIFY_RECORDS_CONFIGMAP
               value: ""
+            # ADR-0055: empty, so this API offers no model gateway to the
+            # Sovereigns it creates.
+            - name: CATALYST_MODEL_GATEWAY_URL
+              value: ""
             # CATALYST_BUILD_SHA / CATALYST_CHART_VERSION — qa-loop iter-3
             # Fix #18 (TC-261). The /api/v1/version handler resolves these
             # env vars first (envOrTrim) before falling back to the ldflag

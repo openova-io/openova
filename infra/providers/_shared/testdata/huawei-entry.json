@@ -4,6 +4,7 @@
   "clusterID": 1,
   "clusterName": "sov-region-a",
   "code": "region-a",
+  "consoleAddress": "198.51.100.20",
   "edgeAddress": "198.51.100.20",
   "egressAddresses": ["198.51.100.20", "198.51.100.20"],
   "meshEndpoint": {

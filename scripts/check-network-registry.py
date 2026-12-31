@@ -5,7 +5,7 @@ The network registry is the output `network_registry` of every provider module
 under infra/providers/: a JSON object with the pod supernet, the MTU, the
 region separation, the control-plane access lists, and per region the cluster
 name and identifier, the node, pod and service ranges, the mesh endpoint, the
-edge address, the egress addresses and the site tunnel. Its form is described in
+edge and console address, the egress addresses and the site tunnel. Its form is in
 infra/providers/PROVIDER-INTERFACE.md, section 2.
 
 Usage:
@@ -172,7 +172,7 @@ def check_region_shape(i, r):
     where = f"regions[{i}]"
     if not isinstance(r, dict):
         return [f"document-shape: {where} is not an object"]
-    check_keys(where, r, REGION_KEYS, NESTED_KEYS.keys(), out)
+    check_keys(where, r, REGION_KEYS, NESTED_KEYS.keys() | {"consoleAddress"}, out)
     for name in ("code", "cloudRegion", "az"):
         if name in r and not is_text(r[name]):
             out.append(f"document-shape: {where}.{name} is not a non-empty string")
@@ -189,8 +189,8 @@ def check_region_shape(i, r):
             n = ipv4_net(r[name])
             if n is None or n.prefixlen != 16:
                 out.append(f"document-shape: {where}.{name} {r[name]!r} is not an IPv4 CIDR of prefix length 16")
-    if "edgeAddress" in r and not ipv4_addr(r["edgeAddress"]):
-        out.append(f"document-shape: {where}.edgeAddress {r['edgeAddress']!r} is not an IPv4 address")
+    for name in (n for n in ("edgeAddress", "consoleAddress") if n in r and not ipv4_addr(r[n])):
+        out.append(f"document-shape: {where}.{name} {r[name]!r} is not an IPv4 address")
     if "egressAddresses" in r:
         v = r["egressAddresses"]
         if not (isinstance(v, list) and v and all(ipv4_addr(a) for a in v)):

@@ -1893,6 +1893,81 @@ resource "hcloud_load_balancer_service" "secondary_dns" {
   }
 }
 
+# ── The console load balancer of every further region ──────────────────────
+# The console gateway serves the host names of the Organizations in every
+# region; the primary region's balancer is hcloud_load_balancer.console. An
+# application placed in two regions is opened at the region that is its
+# Primary, so each region needs its own address for that gateway.
+resource "hcloud_load_balancer" "secondary_console" {
+  for_each = local.console_isolation_on ? local.secondary_regions : {}
+
+  name               = "catalyst-${replace(var.sovereign_fqdn, ".", "-")}-${each.key}-console-lb"
+  load_balancer_type = "lb11"
+  location           = each.value.cloud_region
+  algorithm {
+    type = "round_robin"
+  }
+  labels = {
+    "catalyst.openova.io/sovereign" = var.sovereign_fqdn
+    "catalyst.openova.io/region"    = each.value.cloud_region
+    "catalyst.openova.io/region-id" = each.key
+    "catalyst.openova.io/role"      = "console"
+  }
+}
+
+resource "hcloud_load_balancer_network" "secondary_console" {
+  for_each = hcloud_load_balancer.secondary_console
+
+  load_balancer_id = each.value.id
+  network_id       = hcloud_network.region[each.key].id
+  # One below the region's gateway balancer (.254), as in the primary region.
+  ip         = "10.0.1.253"
+  depends_on = [hcloud_network_subnet.region]
+}
+
+resource "hcloud_load_balancer_target" "secondary_console_control_plane" {
+  for_each = hcloud_load_balancer.secondary_console
+
+  type             = "server"
+  load_balancer_id = each.value.id
+  server_id        = hcloud_server.secondary_control_plane[each.key].id
+  use_private_ip   = true
+
+  depends_on = [hcloud_load_balancer_network.secondary_console]
+}
+
+resource "hcloud_load_balancer_target" "secondary_console_workers" {
+  for_each = local.console_isolation_on ? local.secondary_workers : {}
+
+  type             = "server"
+  load_balancer_id = hcloud_load_balancer.secondary_console[each.value.region_key].id
+  server_id        = hcloud_server.secondary_worker[each.key].id
+  use_private_ip   = true
+
+  depends_on = [
+    hcloud_load_balancer_network.secondary_console,
+    hcloud_server.secondary_worker,
+  ]
+}
+
+resource "hcloud_load_balancer_service" "secondary_console_http" {
+  for_each = hcloud_load_balancer.secondary_console
+
+  load_balancer_id = each.value.id
+  protocol         = "tcp"
+  listen_port      = 80
+  destination_port = 80
+}
+
+resource "hcloud_load_balancer_service" "secondary_console_https" {
+  for_each = hcloud_load_balancer.secondary_console
+
+  load_balancer_id = each.value.id
+  protocol         = "tcp"
+  listen_port      = 443
+  destination_port = 443
+}
+
 # ── Network registry (NET-100) ────────────────────────────────────────────
 # The record of every address, cluster name and cluster identifier of this
 # Sovereign: the region "primary", then every region of local.secondary_regions
@@ -1909,6 +1984,9 @@ resource "hcloud_load_balancer_service" "secondary_dns" {
 #     own network;
 #   - meshEndpoint: absent; this module publishes no mesh endpoint;
 #   - edgeAddress: the region's load balancer;
+#   - consoleAddress: the region's console load balancer, the door of the
+#     host names of an Organization; without console isolation the region's
+#     load balancer, which then serves them;
 #   - egressAddresses: the public IPv4 of every node of the region;
 #   - controlPlaneAccess: adminCIDRs is var.admin_cidrs and
 #     provisionerCIDRs is var.provisioner_cidrs, the sources of port 6443;
@@ -1947,6 +2025,11 @@ locals {
     { for k, _ in local.secondary_regions : k => hcloud_load_balancer.secondary[k].ipv4 },
   )
 
+  network_registry_console = local.console_isolation_on ? merge(
+    { primary = hcloud_load_balancer.console[0].ipv4 },
+    { for k, _ in local.secondary_regions : k => hcloud_load_balancer.secondary_console[k].ipv4 },
+  ) : local.network_registry_edge
+
   network_registry_egress = merge(
     { primary = concat(hcloud_server.control_plane[*].ipv4_address, hcloud_server.worker[*].ipv4_address) },
     {
@@ -1980,6 +2063,7 @@ locals {
         podCIDR         = local.region_cluster_cidr[k]
         serviceCIDR     = local.region_service_cidr[k]
         edgeAddress     = local.network_registry_edge[k]
+        consoleAddress  = local.network_registry_console[k]
         egressAddresses = local.network_registry_egress[k]
       }
     ]

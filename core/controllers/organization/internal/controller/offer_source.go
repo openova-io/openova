@@ -121,12 +121,17 @@ func (c *committedOffer) Current() (*offer.Document, error) {
 // metadata.name, the form the Role's resourceNames allow
 // (organization-controller-offer-role.yaml).
 func newOfferInformer(cfg *rest.Config) (toolscache.SharedIndexInformer, error) {
+	return newConfigMapInformer(cfg, offer.ConfigMapNamespace, offer.ConfigMapName)
+}
+
+// newConfigMapInformer is an informer of one ConfigMap by its name.
+func newConfigMapInformer(cfg *rest.Config, namespace, name string) (toolscache.SharedIndexInformer, error) {
 	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("client for the committed offer: %w", err)
+		return nil, fmt.Errorf("client for the ConfigMap %s/%s: %w", namespace, name, err)
 	}
-	byName := fields.OneTermEqualSelector("metadata.name", offer.ConfigMapName).String()
-	lw := toolscache.NewFilteredListWatchFromClient(cs.CoreV1().RESTClient(), "configmaps", offer.ConfigMapNamespace,
+	byName := fields.OneTermEqualSelector("metadata.name", name).String()
+	lw := toolscache.NewFilteredListWatchFromClient(cs.CoreV1().RESTClient(), "configmaps", namespace,
 		func(o *metav1.ListOptions) { o.FieldSelector = byName })
 	return toolscache.NewSharedIndexInformer(lw, &corev1.ConfigMap{}, 0, toolscache.Indexers{}), nil
 }
@@ -205,7 +210,7 @@ func (r *Reconciler) organizationsForOffer(retry func()) handler.MapFunc {
 	return func(ctx context.Context, _ client.Object) []reconcile.Request {
 		var orgs orgapi.OrganizationList
 		if err := r.List(ctx, &orgs); err != nil {
-			r.Log.Error(err, "list organizations for a change of the committed offer; retrying")
+			r.Log.Error(err, "list organizations for a change each of them reads (the committed offer or the DNS items); retrying")
 			retry()
 			return nil
 		}

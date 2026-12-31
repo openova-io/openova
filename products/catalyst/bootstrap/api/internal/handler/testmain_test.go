@@ -22,6 +22,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/hetzner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // pvcDirEnvs are the folders New() reads from the environment and, unset, puts under
@@ -125,6 +126,7 @@ func TestMain(m *testing.M) {
 	imageRegistryOf = noDocument.ImageRegistry
 	parentIssuer = func() string { return handoverjwt.ParentIssuerOf(noDocument.Value) }
 	hetzner.Transport = seamRoundTrip(hetznerRefusesTheTestToken)
+	provisioner.SetModelKeyRevoker(noModelKey)
 	code := m.Run()
 	if trips := takeSeamTrips(nil); len(trips) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: %d calls reached a network seam of TestMain that their test did not ask for (askSeam):\n", len(trips))
@@ -259,3 +261,7 @@ func TestSeamsOfTestMainNameATestThatDidNotAsk(t *testing.T) {
 		t.Fatalf("a test that asked was written down:\n%s", strings.Join(got, "\n"))
 	}
 }
+
+// noModelKey is the registry of the model keys in the tests, as main registers
+// one: it holds no key, so every end of a deployment has its answer (AIP-623).
+func noModelKey(context.Context, string, string) error { return nil }

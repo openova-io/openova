@@ -243,9 +243,9 @@ write_files:
   # client secrets, is rendered into no Secret: the HelmReleases of kit slots 09
   # and 13 read that key of the seed with valuesFrom (optional: a Sovereign
   # installed before it has no such key and keeps its secrets).
-  # MODEL_UPSTREAM_KEY: the virtual key the parent issued for this Sovereign on
-  # its model gateway, empty when it uses none; the model gateway copies it
-  # into OpenBao for the meter.
+  # MODEL_UPSTREAM_KEY: the virtual key for the parent's model gateway, by which
+  # the agent models here answer (ADR-0055); empty when the parent offers none.
+  # The model gateway copies it into OpenBao for the meter.
   - path: /var/lib/catalyst/bootstrap-seed.env
     permissions: '0600'
 %{ else ~}

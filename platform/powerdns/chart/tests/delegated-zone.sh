@@ -641,7 +641,7 @@ pass "D15 the writer value names another region: this region is a Slave of the w
 cat > "$tmp/items.yaml" <<'VALUES'
 geoFailover:
   records:
-    - {hostname: wp.t1.sov.test, regions: [b, a]}
+    - {hostname: wp.t1.sov.test, regions: [b, a], organization: acme}
     - {hostname: x.other.test., regions: [a, b], ttl: 30, probePort: 8443}
     - {hostname: one.t1.sov.test, regions: [a, c]}
 VALUES
@@ -651,13 +651,40 @@ geo="$(envof "$tmp/items-writer.yaml" GEO_RECORDS)"
 [ "$(printf '%s\n' "$geo" | wc -l)" = 2 ] && ! grep -q one.t1 <<<"$geo" || fail "D16 the items rendered: $geo"
 grep -qF "\"content\":\"A \\\"ifportup(8443, {{'192.0.2.21'}, {'192.0.2.22'}})\\\"\"" <<<"$geo" && grep -qF '"ttl":30' <<<"$geo" \
   || fail "D16 an item's own TTL and port are not kept: $geo"
+other="$(grep -F x.other.test <<<"$geo")"
+[[ $other != *comments* ]] || fail "D16 an item without an Organization carries a mark: $other"
 NOZONE="wp.t1.sov.test x.other.test other.test" run "$tmp/items-writer.yaml" || fail "D16 the writer's script failed: $(tail -5 "$tmp/out")"
-has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"changetype\":\"DELETE\",\"name\":\"wp.t1.sov.test.\",\"type\":\"A\"},{\"changetype\":\"REPLACE\",\"name\":\"wp.t1.sov.test.\",\"records\":[{\"content\":\"A \\\"ifportup(443, {{'192.0.2.22'}, {'192.0.2.21'}})\\\"\",\"disabled\":false}],\"ttl\":60,\"type\":\"LUA\"}]}" D16
+has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"changetype\":\"DELETE\",\"name\":\"wp.t1.sov.test.\",\"type\":\"A\"},{\"changetype\":\"REPLACE\",\"comments\":[{\"account\":\"acme\",\"content\":\"written by the platform for the Organization named in account\"}],\"name\":\"wp.t1.sov.test.\",\"records\":[{\"content\":\"A \\\"ifportup(443, {{'192.0.2.22'}, {'192.0.2.21'}})\\\"\",\"disabled\":false}],\"ttl\":60,\"type\":\"LUA\"}]}" D16
 grep -q "zones/other.test. " "$tmp/calls" && ! grep -q -e "zones/test. " -e one.t1 "$tmp/calls" || fail "D16 the zones tried: $(grep -e other -e one.t1 "$tmp/calls")"
 grep -qF '[OK]  wp.t1.sov.test follows its Primary (zone t1.sov.test)' "$tmp/out" && grep -qF '[SKIP] no zone here holds x.other.test' "$tmp/out" \
   && ! grep -qF 'x.other.test follows' "$tmp/out" || fail "D16 the output: $(grep -e follows -e 'no zone' "$tmp/out")"
 [ -z "$(envof "$tmp/items-secondary.yaml" GEO_RECORDS)" ] || fail "D16 a secondary renders items"
-pass "D16 the writer writes each item into the zone that holds it, its Primary first; one known edge or no zone: not written"
+pass "D16 the writer writes each item into the zone that holds it, its Primary first, with the mark of its Organization; one known edge or no zone: not written"
+
+# D16b: the item's door chooses the address of each region; a region without that
+# address, or a door this chart does not know, leaves the whole item unwritten.
+yq -o=json '.regions[0].consoleAddress = "192.0.2.31" | .regions[1].consoleAddress = "192.0.2.32"' "$tmp/registry.json" > "$tmp/doors.json"
+yq -o=json 'del(.regions[1].consoleAddress)' "$tmp/doors.json" > "$tmp/nodoor.json"
+cat > "$tmp/door-items.yaml" <<'VALUES'
+geoFailover:
+  records:
+    - {hostname: wp.t1.sov.test, regions: [b, a], door: console}
+    - {hostname: edge.t1.sov.test, regions: [a, b], door: edge}
+    - {hostname: old.t1.sov.test, regions: [a, b]}
+    - {hostname: three.t1.sov.test, regions: [a, b, c], door: console}
+    - {hostname: other.t1.sov.test, regions: [a, b], door: window}
+VALUES
+doors() { # doors <registry>: "<host> <address,address>" of each item the writer writes
+  multi --set-file "regions.registry=$1" -f "$tmp/door-items.yaml" --set regions.self=a > "$tmp/doors.yaml"
+  envof "$tmp/doors.yaml" GEO_RECORDS | sed -E "s/^([^ ]+) .*ifportup\(443, \{\{'([0-9.]+)'\}, \{'([0-9.]+)'\}\}\).*/\1 \2,\3/" | tr '\n' ';'
+}
+got="$(doors "$tmp/doors.json")"
+want="wp.t1.sov.test 192.0.2.32,192.0.2.31;edge.t1.sov.test 192.0.2.21,192.0.2.22;old.t1.sov.test 192.0.2.21,192.0.2.22;"
+[ "${got%;}" = "${want%;}" ] || fail "D16b the doors: $got"
+got="$(doors "$tmp/nodoor.json")"
+want="edge.t1.sov.test 192.0.2.21,192.0.2.22;old.t1.sov.test 192.0.2.21,192.0.2.22;"
+[ "${got%;}" = "${want%;}" ] || fail "D16b a region without a console address: $got"
+pass "D16b each item answers the addresses of its own door; a missing address or an unknown door: not written"
 
 # D17: the registry is no value and no ConfigMap where the chart renders.
 multi --set regions.self=a > "$tmp/early.yaml"

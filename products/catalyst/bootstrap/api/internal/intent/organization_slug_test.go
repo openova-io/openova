@@ -25,3 +25,20 @@ func TestOrganizationSampleReservedSlug(t *testing.T) {
 		t.Fatalf("the sample with the slug acme-co: %v", errs)
 	}
 }
+
+// CTL-824: the label of an Organization's public names is one DNS label.
+func TestOrganizationLabelIsOneDNSLabel(t *testing.T) {
+	obj := readSample(t, "organization-sample-reserved-slug.yaml")
+	for label, want := range map[string]bool{"acme": true, "": true, "acme-dev": true, "dev.acme": false, "acme.": false} {
+		o := obj.DeepCopy()
+		if err := unstructured.SetNestedField(o.Object, "acme-co", "spec", "slug"); err != nil {
+			t.Fatal(err)
+		}
+		if err := unstructured.SetNestedField(o.Object, label, "spec", "tenantPublic", "subdomain"); err != nil {
+			t.Fatal(err)
+		}
+		if errs := Validate(o); (len(errs) == 0) != want {
+			t.Errorf("subdomain %q: accepted %v, want %v (%v)", label, len(errs) == 0, want, errs)
+		}
+	}
+}

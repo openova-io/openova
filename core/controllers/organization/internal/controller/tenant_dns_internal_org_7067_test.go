@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -37,9 +38,10 @@ func TestTenantDNSParent(t *testing.T) {
 }
 
 // zoneServer is a PowerDNS stub that holds the zones in held and records every
-// request: a GET of a zone answers 200 when held and 404 otherwise (the answer
-// of PowerDNS, measured 2026-11-15 on 5.0.3), a PATCH answers 204. The
-// controller asks for no zone, so every test expects gets to stay empty.
+// request: a GET of a zone answers 200 with the record sets of its last PATCH
+// when held and 404 otherwise (the answer of PowerDNS, measured 2026-11-15 on
+// 5.0.3), a PATCH answers 204. The controller looks for no zone: it
+// reads the one it writes to or deletes from.
 type zoneServer struct {
 	held map[string]bool
 
@@ -47,11 +49,12 @@ type zoneServer struct {
 	gets     []string
 	patches  []string
 	patchSet map[string][]string // zone -> rrset names of the PATCH
+	last     map[string]string   // zone -> body of its last PATCH
 }
 
 func (s *zoneServer) start(t *testing.T) *httptest.Server {
 	t.Helper()
-	s.patchSet = map[string][]string{}
+	s.patchSet, s.last = map[string][]string{}, map[string]string{}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		zone := strings.TrimPrefix(r.URL.Path, "/api/v1/servers/localhost/zones/")
 		s.mu.Lock()
@@ -61,7 +64,7 @@ func (s *zoneServer) start(t *testing.T) *httptest.Server {
 			s.gets = append(s.gets, zone)
 			if s.held[zone] {
 				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte(`{"name":"` + zone + `"}`))
+				_, _ = io.WriteString(w, cmp.Or(s.last[zone], `{"name":"`+zone+`","rrsets":[]}`))
 				return
 			}
 			w.WriteHeader(http.StatusNotFound)
@@ -69,6 +72,7 @@ func (s *zoneServer) start(t *testing.T) *httptest.Server {
 		case http.MethodPatch:
 			s.patches = append(s.patches, zone)
 			raw, _ := io.ReadAll(r.Body)
+			s.last[zone] = string(raw)
 			var body struct {
 				RRSets []struct {
 					Name string `json:"name"`
@@ -97,7 +101,7 @@ func internalOrg() *orgapi.Organization {
 // A Sovereign has a zone of its own, which its own PowerDNS serves. The
 // Organization's records must go into it: written into the parent, below the
 // delegation, they are never served (live hw307 2026-11-15, J1.6). The zone is
-// known, so none is asked for, even where the parent zone is held as well.
+// known, so no other is asked for, even where the parent zone is held as well.
 func TestReconcileTenantDNS_InternalOrgWritesIntoTheSovereignZone(t *testing.T) {
 	s := &zoneServer{held: map[string]bool{"hw307.omani.works.": true, "omani.works.": true}}
 	srv := s.start(t)
@@ -123,13 +127,13 @@ func TestReconcileTenantDNS_InternalOrgWritesIntoTheSovereignZone(t *testing.T) 
 	if want := []string{"hw307.omani.works.", "hw307.omani.works."}; !reflect.DeepEqual(s.patches, want) {
 		t.Fatalf("teardown PATCHed zones %v, want %v", s.patches, want)
 	}
-	if len(s.gets) != 0 {
-		t.Fatalf("GET zones %v, want none", s.gets)
+	if want := s.patches; !reflect.DeepEqual(s.gets, want) {
+		t.Fatalf("GET zones %v, want the zone written to and no other %v", s.gets, want)
 	}
 }
 
-// A customer Organization has one zone, its pool parent: no GET is made.
-func TestReconcileTenantDNS_CustomerOrgAsksNoZone(t *testing.T) {
+// A customer Organization has one zone, its pool parent: no other is read.
+func TestReconcileTenantDNS_CustomerOrgAsksNoOtherZone(t *testing.T) {
 	s := &zoneServer{held: map[string]bool{"omani.rest.": true}}
 	srv := s.start(t)
 	defer srv.Close()
@@ -139,8 +143,8 @@ func TestReconcileTenantDNS_CustomerOrgAsksNoZone(t *testing.T) {
 	if _, err := r.reconcileTenantDNS(context.Background(), orgWithTenantPublic("omani.rest", "acme")); err != nil {
 		t.Fatalf("reconcileTenantDNS: %v", err)
 	}
-	if len(s.gets) != 0 {
-		t.Fatalf("GET zones %v, want none", s.gets)
+	if want := []string{"omani.rest."}; !reflect.DeepEqual(s.gets, want) {
+		t.Fatalf("GET zones %v, want %v", s.gets, want)
 	}
 	if want := []string{"omani.rest."}; !reflect.DeepEqual(s.patches, want) {
 		t.Fatalf("PATCHed zones %v, want %v", s.patches, want)
