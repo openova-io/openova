@@ -4,7 +4,8 @@
 //
 // A leftover is a resource that carries the deployment's identity in its name
 // (deployment_scope.go), or a detached CSI volume (pvc-*, available, no
-// attachment) whose metadata does not name another deployment. An address
+// attachment) whose metadata does not name another deployment: the wipe takes
+// every such volume. One whose metadata names no deployment says so. An address
 // that is DOWN with no port and carries no name of the deployment belongs to
 // somebody else: the wipe never releases it, so it is named apart
 // (LeftoverKind.NotCounted) and never counted. The bastion's is not named.
@@ -119,7 +120,9 @@ func leftoverByName(item map[string]any, of sweepScope) (string, verdict) {
 }
 
 // leftoverVolume counts a detached CSI volume unless its metadata names only
-// other deployments: a volume that names none may be this deployment's.
+// other deployments. The storage driver writes no deployment on a volume, so
+// one that names none may be this deployment's: it counts, and its label says
+// that it names none.
 func leftoverVolume(it map[string]any, of sweepScope) (string, verdict) {
 	name := itemString(it, "name")
 	if of.own(name) {
@@ -130,17 +133,17 @@ func leftoverVolume(it map[string]any, of sweepScope) (string, verdict) {
 		return name, otherUse
 	}
 	meta, _ := it["metadata"].(map[string]any)
-	v := leftover
+	label, v := name+" (names no deployment)", leftover
 	for key := range meta {
 		value := itemString(meta, key)
 		if strings.Contains(value, of.dep8) {
 			return name, leftover
 		}
 		if strings.HasPrefix(value, "catalyst-") {
-			v = notCountedAs
+			label, v = name, notCountedAs
 		}
 	}
-	return name, v
+	return label, v
 }
 
 func leftoverAddress(it map[string]any, of sweepScope) (string, verdict) {

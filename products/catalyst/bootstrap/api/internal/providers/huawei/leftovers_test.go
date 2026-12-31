@@ -127,7 +127,7 @@ func TestListLeftoversNamesEveryKind(t *testing.T) {
 		got[k.Kind] = k.Leftovers
 	}
 	want := map[string][]string{
-		"servers": {lp + "-a-cp1-abc"}, "volumes": {lp + "-disk", "pvc-left"}, "addresses": {"10.0.0.1"},
+		"servers": {lp + "-a-cp1-abc"}, "volumes": {lp + "-disk", "pvc-left (names no deployment)"}, "addresses": {"10.0.0.1"},
 		"load_balancers": {lp + "-elb-primary"}, "nat_gateways": {lp + "-a-nat"}, "networks": {lp + "-a-vpc"},
 		"security_groups": {lp + "-a-sg"}, "keypairs": {lp + "-key"}, "peerings": {lp + "-peer-1"}, "buckets": {lp},
 		"iam_users": {"catalyst-0123abcd-ob-54ac6b0bf93"},

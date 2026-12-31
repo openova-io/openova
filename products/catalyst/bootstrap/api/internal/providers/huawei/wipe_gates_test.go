@@ -173,7 +173,7 @@ func TestSweep_CountsOnlyTheDeploymentsOwn(t *testing.T) {
 }
 
 // A detached volume whose metadata names another deployment is not counted;
-// one that names this deployment, or none, is.
+// one that names this deployment is, and one that names none is with that label.
 func TestSweep_DetachedVolumesOfOthersAreNotCounted(t *testing.T) {
 	a := cleanAnswers()
 	a["/cloudvolumes/detail"] = `{"volumes":[
@@ -186,7 +186,7 @@ func TestSweep_DetachedVolumesOfOthersAreNotCounted(t *testing.T) {
 		t.Fatalf("ListLeftovers: %v", err)
 	}
 	v := r.Kinds[1]
-	if v.Kind != "volumes" || !reflect.DeepEqual(v.Leftovers, []string{"pvc-own", "pvc-unnamed"}) || !reflect.DeepEqual(v.NotCounted, []string{"pvc-other"}) {
+	if v.Kind != "volumes" || !reflect.DeepEqual(v.Leftovers, []string{"pvc-own", "pvc-unnamed (names no deployment)"}) || !reflect.DeepEqual(v.NotCounted, []string{"pvc-other"}) {
 		t.Fatalf("%+v; want pvc-own and pvc-unnamed counted and pvc-other not", v)
 	}
 }
