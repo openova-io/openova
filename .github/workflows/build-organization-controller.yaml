@@ -93,6 +93,8 @@ on:
       - 'platform/keycloak/chart/values.yaml'
       - 'platform/keycloak/chart/templates/fapi-realm-profile.yaml'
       - 'platform/keycloak/extensions/fapi-consent/**'
+      # The bundled PostgreSQL chart, whose volume size plan_storage_test.go pins.
+      - 'platform/keycloak/chart/charts/**'
       - 'platform/openbao/chart/values.yaml'
   workflow_dispatch:
 

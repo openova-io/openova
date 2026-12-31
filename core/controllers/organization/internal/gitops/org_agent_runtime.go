@@ -218,7 +218,8 @@ var agentRuntimeRelease = retiringRelease{
 		},
 		{
 			Name: agentRuntimeDatabase + "-1", Release: AgentRuntimeChart,
-			Source:     "platform/kagent/chart/values.yaml database.cluster.resources × database.cluster.instances (1); the CNPG bootstrap-controller init container inherits the same block",
+			Source:     "platform/kagent/chart/values.yaml database.cluster.resources × database.cluster.instances (1); the CNPG bootstrap-controller init container inherits the same block; volume: database.cluster.storage",
+			Volumes:    []string{"5Gi"},
 			Containers: []containerShape{{RequestsCPU: "100m", RequestsMemory: "256Mi", LimitsCPU: "1", LimitsMemory: "512Mi"}},
 			Inits:      []containerShape{{RequestsCPU: "100m", RequestsMemory: "256Mi", LimitsCPU: "1", LimitsMemory: "512Mi"}},
 		},

@@ -386,8 +386,8 @@ func TestPlanQuota_CatalogSlugMapping(t *testing.T) {
 // quota, which equals the capped one. Every other file is the same for every
 // plan and mode. TestRender_PlanQuotaGolden checks all three.
 var planQuotaGoldenFiles = map[string][]string{
-	OverageModeCapped: {"vcluster/resourcequota.yaml", "vcluster/limitrange.yaml", "vcluster/platformquota.yaml", "vcluster/apps/" + appStorageQuotaDoc},
-	OverageModeGrow:   {"vcluster/resourcequota.yaml", "vcluster/limitrange.yaml", "vcluster/apps/" + appStorageQuotaDoc},
+	OverageModeCapped: {"vcluster/resourcequota.yaml", "vcluster/limitrange.yaml", "vcluster/platformquota.yaml", "vcluster/" + planStorageQuotaDoc, "vcluster/apps/" + appStorageQuotaDoc},
+	OverageModeGrow:   {"vcluster/resourcequota.yaml", "vcluster/limitrange.yaml", "vcluster/" + planStorageQuotaDoc, "vcluster/apps/" + appStorageQuotaDoc},
 }
 
 // planQuotaGolden is the text of the golden file of one render: each of files
@@ -412,7 +412,8 @@ func planQuotaGolden(t *testing.T, out map[string][]byte, files []string) []byte
 // capped and in grow mode byte for byte against testdata/plan-quota, written
 // from the render before the quota table was built from the default offer
 // (BSS-101); only the platform-quota figures were written again, when
-// bp-newapi and bp-openclaw left the platform stack (AIP-181). A missing
+// bp-newapi and bp-openclaw left the platform stack (AIP-181), and the storage
+// quotas when the namespace's storage was counted (SVC-672). A missing
 // golden file fails.
 func TestRender_PlanQuotaGolden(t *testing.T) {
 	t.Parallel()

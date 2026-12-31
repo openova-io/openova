@@ -451,7 +451,7 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 			"status":     "400",
 			"httpStatus": "400",
 			"applied":    false,
-			"detail":     "parameters do not satisfy Blueprint.spec.configSchema",
+			"detail":     rep.Refusal,
 			"errors":     rep.Errors,
 			"blueprint": map[string]string{
 				"name":    body.BlueprintRef.Name,

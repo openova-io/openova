@@ -89,12 +89,14 @@ on:
     paths:
       - 'core/marketplace/**'
       - 'products/catalyst/bootstrap/ui/**'
+      - 'platform/wordpress-tenant/blueprint.yaml'  # read by e2e/website-order-limits.spec.ts
       - 'docs/api/catalyst-api-openapi.yaml'
       - '.github/workflows/playwright-e2e.yml'
   pull_request:
     paths:
       - 'core/marketplace/**'
       - 'products/catalyst/bootstrap/ui/**'
+      - 'platform/wordpress-tenant/blueprint.yaml'  # read by e2e/website-order-limits.spec.ts
       - 'docs/api/catalyst-api-openapi.yaml'
       - '.github/workflows/playwright-e2e.yml'
   workflow_dispatch:
@@ -232,6 +234,7 @@ jobs:
           - resource-detail
           - sign-in-page
           - sovereignty
+          - website-order-limits
     defaults:
       run:
         working-directory: products/catalyst/bootstrap/ui

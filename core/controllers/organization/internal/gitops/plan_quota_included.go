@@ -93,20 +93,23 @@ var includedStack = []platformStackWorkload{
 	{
 		Name: "wordpress-tenant-db-<id>-1", Release: "wordpress-tenant",
 		Source: "organization_gitops.go orgTenantBPWordPress values.database.cluster.resources = purchasedWorkloads \"wordpress-db\" × database.cluster.instances (1, platform/wordpress-tenant/chart/values.yaml); " +
-			"the CNPG bootstrap-controller init and the initdb Job inherit the same block",
+			"the CNPG bootstrap-controller init and the initdb Job inherit the same block; volume: database.cluster.storageSize",
+		Volumes:    []string{"10Gi"},
 		Containers: []containerShape{{RequestsCPU: "84m", RequestsMemory: "171Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 		Inits:      []containerShape{{RequestsCPU: "84m", RequestsMemory: "171Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 	},
 	{
 		Name: "<release>-bp-stalwart-tenant-0", Release: "stalwart-tenant",
-		Source:     "organization_gitops.go orgTenantBPStalwart values.stalwart.resources = purchasedWorkloads \"stalwart\"; a StatefulSet (platform/stalwart-tenant/chart/templates/deployment.yaml)",
+		Source:     "organization_gitops.go orgTenantBPStalwart values.stalwart.resources = purchasedWorkloads \"stalwart\"; a StatefulSet (platform/stalwart-tenant/chart/templates/deployment.yaml); volume: platform/stalwart-tenant/chart/values.yaml persistence.spool.size",
+		Volumes:    []string{"20Gi"},
 		Containers: []containerShape{{RequestsCPU: "84m", RequestsMemory: "342Mi", LimitsCPU: "500m", LimitsMemory: "1Gi"}},
 	},
 	{
 		Name: "<release>-bp-stalwart-tenant-webmail-<hash>", Release: "stalwart-tenant",
 		Source: "webmail: organization_gitops.go orgTenantBPStalwart values.webmail.resources = purchasedWorkloads \"webmail\"; " +
-			"seed-domain: unsized in platform/stalwart-tenant/chart/templates/webmail-deployment.yaml (webmail.domainSeed.enabled), the LimitRange defaults of the plan; no strategy, so RollingUpdate",
+			"seed-domain: unsized in platform/stalwart-tenant/chart/templates/webmail-deployment.yaml (webmail.domainSeed.enabled), the LimitRange defaults of the plan; no strategy, so RollingUpdate; volume: webmail.persistence.size",
 		Surge:      true,
+		Volumes:    []string{"1Gi"},
 		Containers: []containerShape{{RequestsCPU: "17m", RequestsMemory: "43Mi", LimitsCPU: "100m", LimitsMemory: "128Mi"}}, // webmail
 		Inits:      []containerShape{{}},                                                                                     // seed-domain
 	},
@@ -196,20 +199,8 @@ const websiteDatabasePod = "wordpress-tenant-db-<id>-1"
 // helm operations and the initdb Job are the same in both.
 func includedCreditIn(q PlanQuota, paired bool) IncludedCredit {
 	def := limitRangeDefaults(q)
-	stack := includedStack
-	if paired {
-		stack = append([]platformStackWorkload{}, includedStack...)
-		for _, p := range includedStack {
-			if p.Name != websiteDatabasePod {
-				continue
-			}
-			for range pairedStandbys {
-				stack = append(stack, p)
-			}
-		}
-	}
 	return IncludedCredit{
-		Pods:      platformStackOverheadOf(stack, def),
+		Pods:      platformStackOverheadOf(includedStackIn(paired), def),
 		Transient: transientHeadroomOf(includedStack, includedTransients, def),
 	}
 }

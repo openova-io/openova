@@ -285,7 +285,8 @@ var retiring = []retiringRelease{
 			},
 			{
 				Name: newapiRelease + "-newapi-pg-1", Release: newapiRelease,
-				Source:     "platform/newapi/chart/values.yaml cnpg.cluster.resources × cnpg.cluster.instances (1); the CNPG bootstrap-controller init container inherits the same block",
+				Source:     "platform/newapi/chart/values.yaml cnpg.cluster.resources × cnpg.cluster.instances (1); the CNPG bootstrap-controller init container inherits the same block; volume: cnpg.cluster.storage",
+				Volumes:    []string{"5Gi"},
 				Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 				Inits:      []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 			},
