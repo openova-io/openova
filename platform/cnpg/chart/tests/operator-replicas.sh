@@ -23,13 +23,8 @@ fail() { echo "FAIL: $1"; exit 1; }
 render() {
   local out="$1"; shift
   helm template bp-cnpg "$CHART_DIR" --namespace cnpg-system "$@" > "$TMP/all.yaml"
-  python3 - "$TMP/all.yaml" > "$out" <<'EOF'
-import json, sys, yaml
-found = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"] == "Deployment"
-         and d["spec"]["template"]["metadata"]["labels"].get("app.kubernetes.io/name") == "cloudnative-pg"]
-assert len(found) == 1, "operator Deployments: %d, want 1" % len(found)
-json.dump(found[0], sys.stdout)
-EOF
+  yq -o=json 'select(.kind == "Deployment" and .spec.template.metadata.labels."app.kubernetes.io/name" == "cloudnative-pg")' "$TMP/all.yaml" \
+    | jq -se 'if length == 1 then .[0] else error("operator Deployments: \(length), want 1") end' > "$out"
 }
 
 render "$TMP/one.json"
