@@ -154,7 +154,7 @@ func TestWipe_TheKeptAccessIsComparedAfterARestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			dep.mu.Lock()
-			dep.Status = c.status
+			dep.Status, dep.FinishedAt = c.status, time.Now() // the keys of a failed one stay for a day from here
 			dep.mu.Unlock()
 			h.persistDeployment(dep)
 
