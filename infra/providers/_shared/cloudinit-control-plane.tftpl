@@ -1064,7 +1064,7 @@ runcmd:
   - |
     n=0
     until kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml get --raw /healthz >/dev/null 2>&1; do
-     n=$((n+1)); [ $n = 120 ] && { echo apiserver never healthy >&2; ${fail_mark_cmd}apiserver-healthz-FAILED||true;exit 89;}
+     n=$((n+1)); [ $n = 120 ] && { echo "[healthz] apiserver never healthy" >&2; ${fail_mark_cmd}apiserver-healthz-FAILED||true;exit 89;}
      sleep 5
     done
 
@@ -1150,6 +1150,9 @@ runcmd:
   # (`helm install` would die "cannot re-use a name"). set -e exits on any
   # exhausted retry; a rollout-status failure writes the sentinel + exit 91
   # so "no CNI" is its own loud fault, never a masqueraded Flux wedge.
+  # The values file is named without its folder: the K3s item left the shell in
+  # /var/lib/catalyst. (The Crossplane apply further down keeps its full path:
+  # guard G13 knows that input by it.)
   #
   # #4752 — the cilium rollout-status wait MUST go through `rt` (the 5×/10s
   # retry helper), like every helm step above it. A single-shot
@@ -1164,7 +1167,7 @@ runcmd:
     rt(){ for i in 1 2 3 4 5;do "$@"&&return;sleep 10;done;return 1;}
     rt sh -c 'curl -sSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3|bash'
     rt helm repo add cilium https://helm.cilium.io/
-    rt helm upgrade --install cilium cilium/cilium --version 1.20.4 -n kube-system -f /var/lib/catalyst/cilium-values.yaml
+    rt helm upgrade --install cilium cilium/cilium --version 1.20.4 -n kube-system -f cilium-values.yaml
     rt kubectl -n kube-system rollout status ds/cilium --timeout=240s || { ${fail_mark_cmd}cilium-bootstrap-FAILED||true;exit 91;}
   # #4503 root cause: on
   # the IPv4-only kom4dc path a single transient failure of get-helm-3 /
@@ -1280,12 +1283,12 @@ runcmd:
   # variables.env, decoded. The key travels once, in that file.
   - |
 %{ if crossplane_provider_yaml != "" ~}
-    kubectl apply -f crossplane-provider.yaml || true
+    kubectl apply -f /var/lib/catalyst/crossplane-provider.yaml || true
 %{ endif ~}
     kubectl -n flux-system create cm sovereign-variables --from-env-file=variables.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign.pub="$(sed -n s/^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables.env|base64 -d)" && kubectl apply -f flux-bootstrap.yaml || { ${fail_mark_cmd}flux-bootstrap-FAILED||true; exit 92; }
     shred -u flux-bootstrap.yaml
 %{ if crossplane_provider_yaml != "" ~}
-    nohup bash -c "deadline=\$((SECONDS+1800)); while [ \$SECONDS -lt \$deadline ]; do kubectl apply -f crossplane-provider.yaml >/dev/null 2>&1 && break; sleep 30; done" >/dev/null 2>&1 &
+    nohup bash -c "deadline=\$((SECONDS+1800)); while [ \$SECONDS -lt \$deadline ]; do kubectl apply -f /var/lib/catalyst/crossplane-provider.yaml >/dev/null 2>&1 && break; sleep 30; done" >/dev/null 2>&1 &
 %{ endif ~}
 
   # SEC-164: the last step of the boot's work. Cloud-init keeps the user data,
