@@ -393,7 +393,7 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
-	if err := checkNodeContent(w, judged); err != nil {
+	if err := checkNodeContent(w, judged, head); err != nil {
 		return "", false, err
 	}
 	if err := pins.readPins(o, w); err != nil {

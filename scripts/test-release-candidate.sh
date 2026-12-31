@@ -353,13 +353,27 @@ content() { # content <digest> <version>: the pair on main
 mkdir -p "$W/seed/products/catalyst/chart" "$W/seed/infra/node-content"
 printf 'spec:\n  bootstrap: {controlPlaneNeedsNodeContent: true}\n' > "$W/seed/infra/providers/alpha/profile.yaml"
 echo 'contentVersion: v1' > "$W/seed/infra/node-content/manifest.yaml"
+mkdir -p "$W/seed/core/cmd/sovereign-ops"
+echo 'package main' > "$W/seed/core/cmd/sovereign-ops/program.go"
+echo 'COPY core/cmd/sovereign-ops/ ./' > "$W/seed/infra/node-content/Containerfile"
+built() { # built <digest>: the pin says that the content was built from main's head
+  printf 'builtFrom: "%s@%s"\n' "$(head_of HEAD)" "$1" > "$W/seed/infra/node-content/pin.yaml"; commit "node content: built from main"
+}
 content "" ""
 RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 1 "node content: a dry cut without the pin a provider needs is refused" cut --dry-run
 says "node content: the refusal names the profile" "infra/providers/alpha/profile.yaml declares controlPlaneNeedsNodeContent"
 says "node content: the refusal names the build that fills the pin" "Run .github/workflows/build-node-content.yaml"
 RC_COHERENCE_CMD=true run 1 "node content: a commit given with --commit is refused too" cut --dry-run --commit "$(ref main)"
 says "node content: names the build for a commit given" "Run .github/workflows/build-node-content.yaml"
-content "sha256:$(printf 'a%.0s' {1..64})" v1
+CONTENT="sha256:$(printf 'a%.0s' {1..64})"
+content "$CONTENT" v1
+built "$CONTENT"
+echo '// a newer program' >> "$W/seed/core/cmd/sovereign-ops/program.go"; commit "a newer first-boot program"
+RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 1 "node content: content older than its program is refused" cut --dry-run
+says "node content: the refusal names the changed file" "core/cmd/sovereign-ops/program.go"
+says "node content: the refusal names the commit that changed it" "a newer first-boot program"
+RC_COHERENCE_CMD=true RC_CUT_TIME=29990402T000001Z run 1 "node content: older content is refused for a commit given" cut --dry-run --commit "$(ref main)"
+built "$CONTENT"
 RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair set, the dry cut passes" cut --dry-run
 RC_COHERENCE_CMD=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair set, a commit given passes" cut --dry-run --commit "$(ref main)"
 

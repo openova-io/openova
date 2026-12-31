@@ -247,7 +247,8 @@ batch() {
   return "$rc"
 }
 
-# node_content <commit>: the node content of a commit given with --commit (batch judges its own).
+# node_content <commit>: the node content of a commit given with --commit (batch judges its own):
+# its pin is whole, and no file it is built from changed after the commit it was built from.
 node_content() {
   local bin rc=0
   bin="$(mktemp -d)"
