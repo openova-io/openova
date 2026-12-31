@@ -7,6 +7,11 @@ bp-postgres common helpers (ADR-0010, #3188).
 {{- default "postgres" .Values.instance.name -}}
 {{- end -}}
 
+{{/* The ConfigMap with the outbox query of the metrics exporter (event-outbox-queries.yaml). */}}
+{{- define "bp-postgres.eventOutboxQueries" -}}
+{{- printf "%s-event-outbox" (include "bp-postgres.instanceName" .) -}}
+{{- end -}}
+
 {{/* The namespace the Cluster + CNPG Secrets live in. */}}
 {{- define "bp-postgres.namespace" -}}
 {{- default .Release.Namespace .Values.instance.namespace -}}
