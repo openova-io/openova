@@ -195,7 +195,7 @@ func TestGitMembers_ASecondPassOverTheSameBlockedPeopleWritesNothing(t *testing.
 	}
 	passes(t, r, 3)
 	settled := liveAcme(t, r)
-	last := conditionOf(&settled, GitMembersReadyCondition)
+	last := conditionOf(settled, GitMembersReadyCondition)
 	if last == nil || last.Reason != "GitMembersIncomplete" || strings.Count(last.Message, "@x.test") != len(people) {
 		t.Fatalf("condition = %+v, want all five named", last)
 	}
