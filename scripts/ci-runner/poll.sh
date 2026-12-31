@@ -347,18 +347,7 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     [ ! -f "$f" ] || sel="$f" # the newest run: the folders carry the time
   done
   [ -n "$sel" ] || continue
-  # The install checks run-pr.sh judged on this head (its install-own.txt) are judged here too. A
-  # list that is missing, empty or cut short (no "# end") leaves no check out: nobody can tell then
-  # which were judged, and a skipped one is a success anyway.
-  excl=""
-  if grep -q -x "# end" "${sel%/*}/install-own.txt" 2> /dev/null; then
-    excl="$(awk -v own="${sel%/*}/install-own.txt" 'BEGIN {while ((getline w < own) > 0) mine[w] = 1}
-      NR == FNR { if ($1 !~ /^#/ && $3 == "install" && !($1 in mine)) inst[$1 " " $2] = 1; next }
-      ($2 " " $3) in inst {print $5; only[$2] = 1; next}
-      $1 == "run" {judged[$2] = 1}
-      END {for (w in only) if (!(w in judged)) print "ownci ledger (" w ")"}' "$here/host-jobs.txt" FS='\t' "$sel" | sort -u | paste -s -d, -)"
-  fi
-  ownci settle -repo "$REPO" -sha "$sha" -select "$sel" -exclude "$excl" -limit "${OWNCI_WAIT_LIMIT:-12h}" < /dev/null \
+  ownci settle -repo "$REPO" -sha "$sha" -select "$sel" -limit "${OWNCI_WAIT_LIMIT:-12h}" < /dev/null \
     || log "pull request $pr: a wait of $sha that ended without a result could not be settled"
 done < "$tmp/prs.tsv"
 

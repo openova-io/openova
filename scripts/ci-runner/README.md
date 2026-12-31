@@ -70,8 +70,8 @@ machine without an install, at most 6 beside one. A heavy workflow (`heavy-workf
 workflow does not wait behind the ticket of a heavy workflow that cannot start because another
 heavy one runs (that ticket is first again as soon as the running one ends). `test-queue.sh`
 checks the gap between starts, both of these rules and the limits that follow the cores, `test-host-place.sh` the place of a host
-workflow. `ci-gate` judges every job but the install checks and names their state in its
-description (`ownci gate -exclude`); it is posted when the light workflows have ended, and again
+workflow. `ci-gate` judges every job but those of the skipped install checks and names their state in its
+description; it is posted when the light workflows have ended, and again
 when the host workflows have.
 
 **The install-after-merge rule.** A line of `host-jobs.txt` whose third word is `install` is an
@@ -85,11 +85,25 @@ after merges" and do not run (`run-pr.sh`; `stop-installs.sh` ends one that runs
 exceptions:
 
 - the pull request changes the check's own inputs: its workflow file and the GitHub path filters
-  after the word `install` (`ownci installs -changed`, written to the run's `install-own.txt`).
-  The check runs on the head and `ci-gate` judges it like every other job, as nothing else proves
-  that change before it merges;
+  after the word `install` (`ownci installs -changed`, written to the run's `install-own.txt`),
+  as nothing else proves that change before it merges;
 - `/var/lib/ci/queue/install-prs` on the machine lists the pull request (one number per line,
-  written by hand): the check runs and `ci-gate` still leaves it out.
+  written by hand).
+
+In both the check runs on the head and `ci-gate` judges it like every other job.
+
+**One record says what a round does not run.** `ownci skip -run <run folder> -workflow <file>` moves the workflow, with
+every job it has, from the run's `selection.tsv` to `skipped.tsv` beside it. `run-pr.sh` and `stop-installs.sh` skip with
+it and in no other way, and `ownci gate` and `ownci settle` read that file and no list of their own. So a skipped job is
+never waited for, a workflow taken out in any other way keeps `ci-gate` at `pending`, and a job that still runs is judged
+even when the file names it. `TestARoundOfThisRepositoryIsGreenWhenAllThatRanIs` plays `run-pr.sh` on this repository's
+own workflows and fails when the two part.
+
+Which workflows are skipped is said by the lines of `host-jobs.txt` with the word `install`, read from the deployed
+runner, never from the pull request's checkout: a pull request cannot take its own check out of its round, only a merged
+change and a deploy can. **A wrong line there costs a check**: every job of that workflow stops running on pull requests,
+`ci-gate` is green without it and names it as "not judged, install", and a fault it would have
+found is seen on main at the earliest.
 
 Every run plays its own copy of a
 workflow, named `<name> #<pr> <head> <pid>` (act names its containers after that name), so one
@@ -241,6 +255,7 @@ folder of their own). It reads files and the statuses it reads anyway, so it cos
 | A selected job without a status: GitHub refused its `pending`, or it was never posted | `pending` |
 | A selected job without a result: it waits or runs, whatever an older round's status says | `pending` |
 | A selected job whose workflow no run on this machine took on (a run by name on another machine) | `pending`: run it on the machine that has the head's run |
+| A selected job whose workflow the newest run that names it skipped (`skipped.tsv`) | Not judged; its status is in the description |
 | A status of no selected job | Not judged; its name is in the description when it is no success |
 | A status the runner writes about the head itself, `ownci secret-leak` or `ownci ledger (...)` | Judged like a check |
 | No selection, or one that cannot be read: a round started by an older `run-pr.sh`, `end-run.sh` | A red is `failure`, all else `pending`, never `success`: run the head again |
@@ -667,13 +682,26 @@ Give a new ability of `image/gh-dispatch.sh` a word there when a program needs i
 
 The release holds `scripts/ci-runner` of the commit and nothing else of the repository, and the
 tool's tests run there (`<release>.stage/src/ownci`): a test of `ownci` reads only its module,
-`scripts/ci-runner` and what it writes, never the repository around it or the machine's state.
+`scripts/ci-runner` and what it writes, never the machine's state, and skips when it needs the repository
+around it and there is none (`playRound`).
 `deploy-runner.sh --build <git dir> <ref> <folder>` is that build alone; the job
 `runner-tool-as-deployed` of `test-ungated-trees.yaml` runs it on every pull request that changes
 `scripts/ci-runner/`, so such a test fails there and not at the deploy (pull request 11196's two
 tests read `../../../.github/workflows` and refused the release of its merge).
 
 ### Deploying this change
+
+For the release in which `ci-gate` judges the jobs selected for the head and reads `skipped.tsv`:
+
+A head whose round is in flight at the deploy, or whose run folder is older, has no `skipped.tsv`: its `ci-gate` ends
+`pending` (or `failure` when a check is red) and **nothing starts it again by itself**, as the poll counts it as run.
+
+1. Before the deploy, stop `ownci-poll.timer` and let the units `ownci-run-*` and `ownci-install-*` end on every machine;
+   then deploy and start the timer. No head is in flight then.
+2. When that was not done, note those units before the deploy (`systemctl list-units 'ownci-run-*' 'ownci-install-*'` on
+   every machine; the number after the word is the pull request). When a unit has ended and its head is still the pull request's, run
+   `sh /opt/ownci/src/run-pr.sh <pull request>` on that machine: the whole run, without workflow names. A run by name
+   does not record what the whole run skipped.
 
 For the release that makes `test-mesh-hermetic` and `registry-drain` install checks:
 

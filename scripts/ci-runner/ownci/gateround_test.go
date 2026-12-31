@@ -42,14 +42,13 @@ func takesOn(t *testing.T, run string, all, own []selJob) string {
 }
 
 // judgedBy is what ownci gate posts for this selection.
-func judgedBy(t *testing.T, p *poster, selection string, exclude ...string) (state, desc string) {
+func judgedBy(t *testing.T, p *poster, selection string) (state, desc string) {
 	t.Helper()
-	ex := contextSet(strings.Join(exclude, ","))
 	all, err := p.latest()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return judgeOf(selection, "ci-gate", ex, time.Now().Add(-waitLimit).UnixMilli())(all)
+	return judgeOf(selection, "ci-gate", time.Now().Add(-waitLimit).UnixMilli())(all)
 }
 
 // refused answers every status of one context with an error, for good.
@@ -244,9 +243,10 @@ func TestAStatusOfNoSelectedJobDecidesNothing(t *testing.T) {
 			}
 			sel := ranIn(t, t.TempDir(), time.Now(), all, map[string]string{"a.yaml": "success", "in.yaml": ""})
 			run := filepath.Dir(sel)
-			write(t, filepath.Join(run, "selection.tsv"), selectionOf(all), 0)
+			write(t, filepath.Join(run, "selection.tsv"), selectionOf([]selJob{all[0], all[2]}), 0)
+			write(t, filepath.Join(run, skippedFile), selectionOf(all[1:2]), 0)
 			write(t, filepath.Join(run, "results.tsv"), slurp(t, filepath.Join(run, "results.tsv"))+"m.yaml\t"+leg+"\tsuccess\t1\tx.log\t1\tleg\t1\n", 0)
-			if s, d := judgedBy(t, page.posterOf(t, nil), sel, "install"); s != c.want || !strings.Contains(d, c.says) {
+			if s, d := judgedBy(t, page.posterOf(t, nil), sel); s != c.want || !strings.Contains(d, c.says) {
 				t.Errorf("%s: %s; want %s with %q", s, d, c.want, c.says)
 			}
 		})

@@ -211,7 +211,7 @@ func TestARoundOf47ChecksCostsAtMost100Calls(t *testing.T) {
 		if err := restate(process(), all, filepath.Join(run, "results.tsv")); err != nil {
 			t.Fatal(err)
 		}
-		if err := postVerdict(process(), "ci-gate", judgeOf(sel, "ci-gate", nil, 0)); err != nil {
+		if err := postVerdict(process(), "ci-gate", judgeOf(sel, "ci-gate", 0)); err != nil {
 			t.Fatal(err)
 		}
 	}

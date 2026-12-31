@@ -6,6 +6,7 @@
 //	ownci unrun   gives every job an ended workflow has not judged the final state error, with the reason (run-pr.sh; unrun.go)
 //	ownci ledger  the newest result of each job of a commit, kept on the home machine (ledger.go)
 //	ownci settle  ends the wait of a try that died before it had a result (poll.sh; settle.go)
+//	ownci skip    takes a selected workflow out of a run and records it: the only jobs ci-gate does not wait for (skip.go)
 //	ownci status  posts one commit status
 //	ownci gate    posts ci-gate: success only when every job selected for the head has ended green
 //	ownci supersede  marks an old head as superseded: its ci-gate becomes error
@@ -34,7 +35,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|skip|status|gate|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -51,6 +52,8 @@ func main() {
 		err = runLedger(os.Args[2:])
 	case "settle":
 		err = runSettle(os.Args[2:])
+	case "skip":
+		err = runSkip(os.Args[2:], os.Stdout)
 	case "status":
 		err = runStatus(os.Args[2:])
 	case "gate":
