@@ -510,8 +510,8 @@ gitClients:
 # each pattern of `paths` below mounted/data/, read and delete on the matching
 # metadata, never a read of a value. The role binds serviceAccount in
 # namespace, audience openbao, 15 minutes, at most 1h. A pattern is
-# <ns>/sa/<sa>/<name>... or <ns>/shared/<name>..., "+" standing for one
-# segment, and ends in <name>*, <name>/* or <name>/e<epoch>; any other
+# <ns>/sa/<sa>/<name>..., <ns>/shared/<name>... or <ns>/backup/<name>...
+# (docs/adr/0053), "+" standing for one segment, and ends in <name>*, <name>/* or <name>/e<epoch>; any other
 # pattern, a name outside [a-z0-9-]+ or a name listed twice fails the render.
 # An area that needs a producer adds its entry in its own package.
 #   catalyst-api  the service account of the catalyst-api Deployment
@@ -586,6 +586,7 @@ producers:
     namespace: seaweedfs
     paths:
       - "+/shared/binding-*"
+      - "+/backup/binding-*"
   - name: organization-controller
     serviceAccount: catalyst-organization-controller
     namespace: catalyst-system
@@ -601,6 +602,7 @@ producers:
     namespace: crossplane-system
     paths:
       - "+/shared/binding-*"
+      - "+/backup/binding-*"
   - name: release-sync-login
     serviceAccount: harbor-release-sync-login
     namespace: harbor
