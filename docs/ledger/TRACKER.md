@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T16:30:06Z` |
+| Last refreshed | `2026-12-31T16:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -320,6 +320,7 @@ flowchart LR
 | 2026-12-31T16:17 | [#11902](https://github.com/openova-io/openova/pull/11902) | #7087 | fix(release): a release is cut by itself for each batch of m |
 | 2026-12-31T15:01 | [#11895](https://github.com/openova-io/openova/pull/11895) | #7087 | fix(tenant): one launch of an order wins, whatever the clock |
 | 2026-12-31T14:55 | [#11891](https://github.com/openova-io/openova/pull/11891) | #7087 | test(acceptance): a check judges a Sovereign of one region o |
+| 2026-12-31T16:42 | [#11887](https://github.com/openova-io/openova/pull/11887) | #7087 | fix(bss): an order meets no wrong address and no wrong sente |
 | 2026-12-31T13:46 | [#11884](https://github.com/openova-io/openova/pull/11884) | #7087 | fix(release): every cut passes the same release guards on th |
 | 2026-12-31T13:01 | [#11880](https://github.com/openova-io/openova/pull/11880) | #7087 | fix(postgres): an upgrade alone brings a database without an |
 | 2026-12-31T13:01 | [#11879](https://github.com/openova-io/openova/pull/11879) | #7087 | fix(observability): a login that a database keeps refusing r |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T21:42 | [#11862](https://github.com/openova-io/openova/pull/11862) | #7087 | docs(plan): workers that grow by themselves and a project's  |
 | 2026-12-30T21:12 | [#11861](https://github.com/openova-io/openova/pull/11861) | #7087 | docs(plan): the runner's lock repair is a task (FND-696) |
 | 2026-12-31T03:50 | [#11860](https://github.com/openova-io/openova/pull/11860) | #7087 | docs(plan): the Git server change is a task (SEC-652) |
-| 2026-12-30T20:34 | [#11859](https://github.com/openova-io/openova/pull/11859) | #7087 | fix(gitea): the Git server moves to 1.27.3 and an account is |
 
 ---
 
