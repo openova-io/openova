@@ -28,7 +28,8 @@ The console uses this service only in the mode `parent`. With `relay` it keeps i
 | `parent.tokenExpirationSeconds` | life of the token shown to the parent, 600 |
 | `mail.*` | host, port, namespace and Pod labels of the mail server. An empty `mail.namespace` = a relay outside the cluster, admitted by its host name |
 | `mail.envelopeSender` | `notice` (default): each mail leaves as `<notice id>@<offer.domain>`, so that a bounce names its notice; the mail server must let the login send as every address of that domain. `sender`: each mail leaves as the sender address itself, for a mail server that lets a login send only as its own address; a later bounce then goes to that mailbox and is not attributed to its notice, which stays `sent` |
-| `adminSubjects` | the identities that may register callers |
+| `api.namespace` | the namespace of this Sovereign's catalyst-api, `catalyst-system`: the network policy admits the API from there |
+| `adminSubjects` | the identities that may register callers; the default is the account of catalyst-api in `api.namespace` |
 | `vaultKeys.current`, `vaultKeys.ids` | the key that seals now, and every key that may still open a value |
 | `cnpg.*` | the chart's own CloudNativePG cluster |
 | `networkPolicy.enabled` | must stay `true`: the service carries sign-in codes |
@@ -52,6 +53,8 @@ Each step is proven before the next one starts. The parent comes before the chil
 | 9 | child | The owner asks for a sign-in code | the code is in the inbox; the notice is `sent` at the child and at the parent; the sealed values are gone in both databases | as step 8 |
 
 `MAIL_MODE=parent` takes the child's own mail server away in step 8. **Its volume claim must stay until step 9 is proven**, or the way back in step 8 starts with an empty mail store.
+
+**A parent whose catalyst-api is applied from the literal manifest** (`products/catalyst/chart/templates/api-deployment-kustomize.yaml`, namespace `catalyst`) has no kit variables. It installs this chart with `api.namespace: catalyst` and keeps in its Git desired state the ConfigMap `notification-offer` in the namespace of the API, with both keys: `url`, the service's address inside the cluster, for example `http://notification.notification.svc.cluster.local:8080`, and `publicURL`, `https://<host>` without port or path, the address its children call. The token of the API is part of the manifest. Without the ConfigMap nothing is offered; with `publicURL` alone the children would be sent to a service that does not know them.
 
 ## A product's own notices
 
