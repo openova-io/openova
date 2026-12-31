@@ -25,6 +25,9 @@
 #   - starts run-pr.sh for each head that has no run yet, in its own systemd unit, at most
 #     OWNCI_MAX_ACTIVE (12) runs at once on each machine, in this order: the priority file,
 #     branches fix/, then the oldest pull request first.
+# It also judges the long tests of main-tests.txt on main, once per batch of merges (ownci main-judge):
+# when main moved, or a run of one ended, it starts the next run (unit ownci-main-<test>-<commit>,
+# run-main.sh; the test itself runs on the machine where it starts soonest).
 # Before all of that it shreds the logins of a flight that nobody judged for 72 hours (ownci flight
 # expire): a flight and its gate run on this machine, and no workflow may start here for days.
 #
@@ -500,6 +503,30 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
         log "main moved $last_main -> $main_head: the release chain of $target starts ($u, the paths since $last_main)"
       fi
     fi
+  fi
+fi
+
+# FND-663: the long tests on main. What is known of main, and the run to start next, is ownci
+# main-judge's; here main is fetched and the unit started. Main's commits are read from repo.git,
+# whose lock a run may hold for a while: then the next poll looks again.
+if [ -n "$main_head" ] && [ "$DRY" != 1 ]; then
+  systemctl list-units 'ownci-main-*' --state=active,activating,deactivating --no-legend --plain 2> /dev/null | awk '{print $1}' > "$tmp/main-units"
+  if ! (flock -w 60 7 && git -C "$CI/repo.git" fetch -q --prune origin '+refs/heads/*:refs/heads/*') 7> "$CI/repo.lock"; then
+    log "long tests on main: main could not be fetched: the next poll looks again"
+  else
+    ownci main-judge -ci "$CI" -tests "$here/main-tests.txt" -active "$tmp/main-units" > "$tmp/main-judge" 2>&1 || log "long tests on main: a test could not be judged, see below"
+    while read -r what wf c u; do
+      if [ "$what" != start ]; then
+        log "long tests on main: $what $wf $c $u"
+        continue
+      fi
+      systemctl reset-failed "$u" > /dev/null 2>&1 || true
+      systemd-run --quiet --unit="$u" --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
+        --property=StandardOutput="append:$CI/main/judge/runs.log" --property=StandardError="append:$CI/main/judge/runs.log" \
+        --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
+        --setenv=OWNCI_MAIN_PLACE=1 --setenv=OWNCI_MAIN_RECORD="$CI/main/judge/${wf%.y*ml}.run" \
+        /bin/sh "$here/run-main.sh" -commit "$c" "$wf" < /dev/null || log "long tests on main: $u could not be started: a later poll tries again"
+    done < "$tmp/main-judge"
   fi
 fi
 

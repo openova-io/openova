@@ -79,8 +79,8 @@ install check: `conformance-local` (the whole local install), `test-mesh-hermeti
 minutes on a machine) and `registry-drain` (about 21). Every chart change selected the mesh test,
 and a machine runs one host workflow at a time, so the host lane carried about five mesh runs in 50
 minutes for the whole repository. An install check gates no single pull request and is judged on
-main after merges (`run-main.sh -install` runs each on main's head and exits 1 when one did not
-pass or selected no job). On a pull request its jobs are written as success "skipped: the install is judged on main
+main after merges (the next section; `run-main.sh -install` runs each on main's head by hand and
+exits 1 when one did not pass or selected no job). On a pull request its jobs are written as success "skipped: the install is judged on main
 after merges" and do not run (`run-pr.sh`; `stop-installs.sh` ends one that runs), with two
 exceptions:
 
@@ -90,6 +90,32 @@ exceptions:
   that change before it merges;
 - `/var/lib/ci/queue/install-prs` on the machine lists the pull request (one number per line,
   written by hand): the check runs and `ci-gate` still leaves it out.
+
+**The long tests on main (`main-tests.txt`, `ownci main-judge`).** `test-mesh-hermetic` and
+`registry-drain` run by themselves, once per batch of merges. At every poll `poll.sh` asks
+`ownci main-judge`, which keeps what it knows in `/var/lib/ci/main/judge/<test>.json`:
+
+- **The batch.** All commits since the last judged one get one run, on main's newest commit, when
+  one of them changes a path of the test's own `pull_request` filter; else they are as good as the
+  commit before them. Merges during a run are the next batch. Each test has one run at a time (unit
+  `ownci-main-<test>-<commit>`, output in `main/judge/runs.log`), as a host workflow on the machine
+  where it starts soonest, behind the pull requests' host workflows.
+- **Red, green, no verdict.** Red is a job that failed. A run that was stopped or lost, ran out of
+  time, or failed twice in a setup step (docker.io's rate limit) has no verdict: it is not red and
+  runs again after 30 minutes, then after 60, up to 6 hours.
+- **The change that caused it.** After a red the runs halve the range between the last green commit
+  and the red one until one change is left. That change runs once more: a second red names it, a
+  green clears it. While main moves on, a run of the search and one of the new head take turns.
+- **The hold.** `run-push.sh -dispatch cut-release-candidate.yaml` stops with "HELD" and the change's
+  name from the first red on until a newer main is green, and also when the state cannot be read. A
+  cut with `dry_run=true` is not held. A main that is not judged yet does not hold a cut; the cut's
+  log says up to which commit main is green.
+
+`ownci main-judge -tests /opt/ownci/src/main-tests.txt -hold` prints the state at any time (exit 1:
+held). What it does not do: it reverts nothing; a second change that breaks main while it is red
+is searched for only after main was green in between; and a red at the very first run has no green
+commit before it, so it names no change. `conformance-local` has no path filter and still runs
+on main by hand.
 
 Every run plays its own copy of a
 workflow, named `<name> #<pr> <head> <pid>` (act names its containers after that name), so one
@@ -639,10 +665,12 @@ For the release that makes `test-mesh-hermetic` and `registry-drain` install che
    `ownci-install-*` unit end on every machine; then deploy and start the timer again. An old
    `run-pr.sh` in flight reads the new `host-jobs.txt` at its end and would leave a red mesh test or
    drain out of `ci-gate`.
+   The long tests of main (`ownci-main-*`) are runs too: let them end, or stop them; they run again.
 2. **Main must be proven.** `run-main.sh -install` must have ended 0, with all three jobs
    (`conformance-local`, `mesh-hermetic`, `registry-drain`) in its results, on the main that is
-   current at the deploy, and from then on on the exact commit of each release cut. A pass on an older
-   main proves nothing for the newer commits; a red stops the cut.
+   current at the deploy. From then on `ownci main-judge` runs the mesh and the drain after each batch
+   of merges and a red one holds the cut by itself; `conformance-local` is still run by hand on the
+   exact commit of each release cut.
 
 ## What it does not cover
 

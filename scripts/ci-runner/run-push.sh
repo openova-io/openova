@@ -32,6 +32,10 @@
 # (FND-143: a hand push cannot hide from the check with [skip ci]). With -dispatch the chain starts with that workflow as a
 # workflow_dispatch on main's head (what `gh workflow run <workflow> --ref main -f ...` started):
 # the way the pipeline releases a chart of main again (blueprint=<name> tree=<platform|products>).
+# FND-663: a cut of a release candidate does not start while main is red by a long test of
+# main-tests.txt (ownci main-judge -hold names the change that broke it), or while that cannot be
+# read; a cut with dry_run=true, which publishes nothing, does. poll.sh judges main and lifts the
+# hold when a newer main is green.
 # One release chain at a time on this machine (/var/lib/ci/push.lock). Logs go to
 # /var/lib/ci/push/<commit>/ (one log per job, results.tsv) and the run folders below it.
 # Commit statuses are not written for main's commits.
@@ -60,6 +64,8 @@ HOME="${HOME:-/root}"
 export HOME
 log() { printf '%s run-push: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
+# FND-663: the workflow that cuts a release candidate.
+CUT=cut-release-candidate.yaml
 # FND-143: the check of release-owned lines, judged per commit by `ownci push-judge`.
 OWNED_CHECK=check-release-owned-lines.yaml
 
@@ -86,7 +92,7 @@ fetch_main() {
 fetch_main
 api "repos/$REPO" > "$CI/push/repo.json"
 chain="$(mktemp)"
-trap 'rm -f "$chain"' EXIT
+trap 'rm -f "$chain" "$chain.hold"' EXIT
 if [ "$first" = -dispatch ]; then
   echo "dispatch $*" > "$chain"
 else
@@ -224,6 +230,20 @@ while [ -s "$chain" ]; do
     wf="$1"
     shift
     sha="$main_before"
+    if [ "$wf" = "$CUT" ] && [ "$DRY" != 1 ]; then
+      case " $* " in
+        *" dry_run=true "*) ;;
+        *)
+          held=0
+          ownci main-judge -ci "$CI" -tests "$here/main-tests.txt" -hold > "$chain.hold" 2>&1 || held=$?
+          while read -r l; do log "long tests on main: $l"; done < "$chain.hold"
+          if [ "$held" != 0 ]; then
+            failed="$wf: HELD, no release is cut while main is red by a long test: $(grep -v -E ': (main is green|not judged)' "$chain.hold" | tr '\n' ' ')"
+            break
+          fi
+          ;;
+      esac
+    fi
     new_run "$sha" "$n"
     inputs="{}"
     for kv in "$@"; do

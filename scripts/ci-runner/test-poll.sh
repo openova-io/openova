@@ -12,6 +12,8 @@
 #   7. OWNCI_POLL_DRY=1 stops, starts, marks and writes nothing.
 #   8. GitHub's budget of the login is spent at the first read: the poll ends 0 with one line that names the
 #      reset, and stops, starts and marks nothing; any other 403 is a fault.
+#   9. main moved: the run ownci main-judge names is started, with its commit, once; the next poll tells
+#      main-judge that it goes on; what main-judge says else is a line of the log; the dry mode starts none.
 # Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -48,14 +50,18 @@ fi
 if [ -n "$out" ]; then cat "$body" > "$out"; else cat "$body"; fi
 [ -z "$write" ] || printf '%s' "$code"
 EOF
-printf '#!/bin/sh\n' > "$LAB/bin/git"
+# git: main's head on GitHub is $LAB/main; without that file GitHub does not answer.
+cat > "$LAB/bin/git" << 'EOF'
+#!/bin/sh
+if [ "$1" = ls-remote ] && [ -e "$LAB/main" ]; then printf '%s\trefs/heads/main\n' "$(cat "$LAB/main")"; fi
+EOF
 printf '#!/bin/sh\necho m1\n' > "$LAB/bin/hostname"
 printf '#!/bin/sh\necho 100\n' > "$LAB/bin/df"
 # systemctl: the active units are the lines of $LAB/units.
 cat > "$LAB/bin/systemctl" << 'EOF'
 #!/bin/sh
 case "$1" in
-  list-units) case "$2" in ownci-run-*) sed 's/$/.service loaded active running x/' "$LAB/units" ;; esac ;;
+  list-units) grep "^${2%\*}" "$LAB/units" | sed 's/$/.service loaded active running x/' ;;
   is-active) grep -q -x -F "$3" "$LAB/units" ;;
   stop)
     echo "stop $2" >> "$LAB/list"
@@ -66,11 +72,18 @@ esac
 EOF
 cat > "$LAB/bin/systemd-run" << 'EOF'
 #!/bin/sh
+echo "$*" >> "$LAB/args"
 for a; do case "$a" in --unit=*) echo "start ${a#--unit=}" >> "$LAB/list"; echo "${a#--unit=}" >> "$LAB/units" ;; esac; done
 EOF
 # ownci supersede -repo <r> -sha <old> -by <new>; with $LAB/end the poll that asks is ended there.
 cat > "$LAB/bin/ownci" << 'EOF'
 #!/bin/sh
+if [ "$1" = main-judge ]; then
+  while [ "$1" != -active ]; do shift; done
+  cp "$2" "$LAB/active"
+  [ ! -s "$2" ] || exit 0
+  cat "$LAB/judge"
+fi
 [ "$1" = supersede ] || exit 0
 if [ -e "$LAB/end" ]; then
   rm "$LAB/end"
@@ -108,7 +121,7 @@ old() {
   echo "ownci-run-$1-$2" >> "$LAB/units"
 }
 fresh() {
-  rm -rf "$LAB/ci" "$LAB/end" "$LAB/slow" "$LAB/refused"
+  rm -rf "$LAB/ci" "$LAB/end" "$LAB/slow" "$LAB/refused" "$LAB/main" "$LAB/args"
   mkdir -p "$LAB/ci/queue"
   : > "$LAB/units"
 }
@@ -220,6 +233,21 @@ poll
 verdict "8 the poll after the reset starts both" $?
 refused 22 1 "HTTP 403" "HTTP/2 403 " "x-ratelimit-remaining: 4100" "x-ratelimit-reset: $at"
 verdict "8 any other 403 stays a fault" $?
+
+fresh
+echo '[]' > "$LAB/pulls.json"
+echo ccccccccccc1 > "$LAB/main"
+printf '%s\n' "w.yaml: main is red at aaa: releases are held" "start w.yaml ccccccccccc1 ownci-main-w-ccccccccccc1" > "$LAB/judge"
+poll OWNCI_POLL_DRY=1
+list ""
+verdict "9 the dry mode starts no long test on main" $?
+poll
+list "start ownci-main-w-ccccccccccc1;" && [ ! -s "$LAB/active" ] && grep -q -F "run-main.sh -commit ccccccccccc1 w.yaml" "$LAB/args" &&
+  grep -q -F "OWNCI_MAIN_RECORD=$LAB/ci/main/judge/w.run " "$LAB/args" && grep -q -F "long tests on main: w.yaml: main is red at aaa: releases are held" "$LAB/out"
+verdict "9 the long test that main-judge names starts on its commit, and its words are in the log" $?
+poll
+list "" && [ "$(cat "$LAB/active")" = ownci-main-w-ccccccccccc1.service ]
+verdict "9 the next poll says that it goes on, and starts nothing" $?
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

@@ -19,6 +19,9 @@
 #   (f) a merge starts two workflows push-run.txt has no line for: the one whose SECOND job pushes
 #       an image (the shape of access-controller-build.yaml) is named as publishing, never "a
 #       check"; a check is still "a check".
+#   (g) a cut of a release candidate (FND-663): held, with the change that broke main, while main is
+#       red by a long test, and while that cannot be read; not for a dry_run=true, nor before the
+#       first run or on a green main.
 # Needs git, jq, yq, flock and a POSIX shell; reaches no network and runs no workflow.
 # Usage: OWNCI_BIN=<ownci> sh scripts/ci-runner/test-run-push.sh
 set -u
@@ -48,7 +51,7 @@ ran() { tr '\n' ',' < "$t/ran.txt"; }
 # The runner: run-push.sh as it is, its lists empty, stand-ins for run-workflow.sh, curl and
 # `ownci results` (the stand-in's exit is the run's result).
 mkdir -p "$t/runner" "$t/bin" "$t/gh/.github/workflows" "$t/ci/push"
-cp "$here/run-push.sh" "$here/versions.env" "$here/push-run.txt" "$t/runner/"
+cp "$here/run-push.sh" "$here/versions.env" "$here/push-run.txt" "$here/main-tests.txt" "$t/runner/"
 : > "$t/runner/host-jobs.txt"
 : > "$t/runner/not-run.txt"
 echo "# no job is dropped" > "$t/runner/job-drop-push.txt"
@@ -282,6 +285,35 @@ has "(f) dry push" "it publishes (job build asks to write packages) and push-run
 ! grep -F "not run here: pub-second-job.yaml" "$t/log" | grep -q -F "a check" || fail "(f) the workflow that pushes is called a check"
 grep -F "not run here: lint.yaml" "$t/log" | grep -q -F ": a check: it publishes and commits nothing" || fail "(f) the check is not called a check"
 want "(f) dry push ran" "" "$(ran)"
+shown
+
+# (g) cut <what> <exit> <runs of the cut> [input]: a dispatch of the cut that is not dry.
+cut() {
+  : > "$t/ran.txt"
+  got=0
+  # shellcheck disable=SC2086 # one input or none
+  OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 sh "$t/runner/run-push.sh" -dispatch cut-release-candidate.yaml ${4:-} > "$t/log" 2>&1 || got=$?
+  want "(g) $1: exit" "$2" "$got"
+  want "(g) $1: runs of the cut" "$3" "$(grep -c '^cut-release-candidate.yaml ' "$t/ran.txt")"
+}
+state="$ci/main/judge/test-mesh-hermetic.json"
+mkdir -p "$ci/main/judge"
+cut "before the first run" 0 1
+has "(g) before the first run" "test-mesh-hermetic.yaml: not judged on main yet"
+shown
+echo '{"Green": "aaa", "Red": "bbb", "Good": "aaa", "Bad": "bbb", "Named": "bbb (change x (#7))", "Settled": true}' > "$state"
+cut "a red main" 1 0
+has "(g) a red main" "HELD, no release is cut while main is red by a long test: test-mesh-hermetic.yaml: main is red at bbb, broken by bbb (change x (#7))"
+shown
+cut "a red main, dry_run=true" 0 1 dry_run=true
+shown
+echo '{' > "$state"
+cut "a state that cannot be read" 1 0
+has "(g) a state that cannot be read" "HELD"
+shown
+echo '{"Green": "ccc"}' > "$state"
+cut "a green main" 0 1
+has "(g) a green main" "main is green up to ccc"
 shown
 
 rm -rf "$t"
