@@ -119,6 +119,56 @@ key: the cloud lets a user hold two. Without the rights, with the account's root
 or with a role's session nothing is changed, and the console asks the owner for a
 new key.
 
+### The keys of the object storage
+
+The object storage has a user of its own (`aws_iam_user.obj`), and the pack
+keeps that user's keys by generation. Two inputs say which:
+
+| Input | Default | Meaning |
+|---|---|---|
+| `object_storage_key_generations` | `[1]` | the generations that exist, one or two |
+| `object_storage_key_in_use` | `1` | the one a control plane made from now on starts with |
+
+A key is replaced by three applies of the pack, never by one:
+
+1. `[1, 2]`, in use `1`: the second key is made, and nothing else changes in the
+   cloud. The plan says "2 to add": the key, and a record in the module's state
+   that it was made beside the first. Both keys are valid and read the same
+   content, because the right hangs on the user.
+2. `[1, 2]`, in use `2`: no change in the cloud. The readers that run are moved
+   by whoever replaces the key, not by this module: it writes a key into an
+   installation only at the first boot of a control plane.
+3. `[2]`, in use `2`: the first key is ended for good, and nothing else changes.
+   Do this only after every reader has been seen on the second key. The module
+   cannot know that; it only refuses to end the key that is named as in use.
+
+From `[1]` straight to `[2]` would end the first key before anything has the
+second. The plan is refused, with a sentence that says which step comes first: a
+generation after the first can only be made beside an older one
+(`terraform_data.object_storage_key_made_beside`). An installation starts at
+`[1]`, and each replacement takes a higher number.
+
+The module does not refuse the way back from `[2]` to `[1]`, which are the
+defaults: it makes a new first key and ends the second. Whoever replaces a key
+stores the two inputs with the installation before step 1, so that no later
+apply runs without them.
+
+A new key is in the module's state, as `aws_iam_access_key.obj["2"]`. The module
+has no output for it, so no plan, log or status shows it.
+
+The first-boot document is written once (above), so it goes on holding the key of
+the creation. After step 3 a control plane that is replaced needs its document
+replaced with it, or it starts with a key that has ended.
+
+An installation whose state is older than the generations has its key taken over
+as generation 1. Its first plan says "has moved to" for that one address, with 0
+to add, 0 to change and 0 to destroy; the next apply records it, and no plan
+after that names it.
+
+The identity that applies the pack needs `iam:CreateAccessKey`,
+`iam:ListAccessKeys` and `iam:DeleteAccessKey` on the user of the object storage
+(`*-obj`). It already uses them to make and to destroy an installation.
+
 The pinned node content reaches the pack as two inputs of the
 provider contract, `node_content_digest` and `node_content_version`, which the
 parent writes into every deployment from its own settings (the chart values
@@ -170,6 +220,8 @@ enforce it.
 | `clustermesh_proxy_port` | 30000 or above, 2379 or 2380 |
 | `image_id` | not empty and not an `ami-` id |
 | `admin_cidrs`, `provisioner_cidrs` | `0.0.0.0/0` or not in canonical CIDR form |
+| `object_storage_key_generations` | none or more than two, one named twice, not whole numbers from 1 on, or a new one after the first without an older one beside it (`tests/object-storage-keys.tftest.hcl`) |
+| `object_storage_key_in_use` | not one of `object_storage_key_generations` (same file) |
 | worker user data | larger than the 16384 bytes this cloud takes (comment lines removed, as the size guard measures it) |
 | control-plane user data | larger than the 16384 bytes this cloud takes |
 
