@@ -166,6 +166,35 @@ func TestTheRightsOfTheOrganizationControllersTemplatesAreRead(t *testing.T) {
 	}
 }
 
+// The whole guard: a role and its binding that Flux applies from
+// clusters/_template beside the releases need their line, at every value set.
+func TestARoleBesideTheReleasesNeedsItsLine(t *testing.T) {
+	needTools(t)
+	root, reg := tree(t, baseKit(), noGaps)
+	const rbac = `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: beside}
+rules:
+  - {apiGroups: [""], resources: [secrets], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: beside}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: beside}
+subjects: [{kind: ServiceAccount, name: beside, namespace: a}]
+`
+	if err := os.WriteFile(filepath.Join(root, templateDir, "beside-rbac.yaml"), []byte(rbac), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const finding = "SECRET READER a/beside may get every Secret"
+	for _, args := range [][]string{nil, {"-vars", "tests/fixtures/variables/today.env"}} {
+		var out bytes.Buffer
+		if code := run(append([]string{"-root", root, "-gaps", reg}, args...), &out, &out); code != 1 || !strings.Contains(out.String(), finding) {
+			t.Errorf("%v: exit %d, want 1 and %q:\n%s", args, code, finding, out.String())
+		}
+	}
+}
+
 // The whole guard: a chart that the kit does not install is an Application's,
 // and a Role in it that reads Secrets is refused until its line is written.
 func TestAChartOfAnApplicationNeedsItsLine(t *testing.T) {
