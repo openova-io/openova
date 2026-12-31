@@ -81,6 +81,8 @@ var rewatchPhases = map[string]bool{
 //	400 — unknown phase id
 //	403 — a Phase-0 retry whose request lacks a credential that only a
 //	      sovereign-admin may have filled from the parent's own
+//	503 — a Phase-0 retry after a restart, while the secret store does not give
+//	      the kept keys; with the keys still in memory it goes on with a warning
 //	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; can't retry while running
 //	409 — a wipe was asked for it (only the wipe can be run again), or it was removed meanwhile
