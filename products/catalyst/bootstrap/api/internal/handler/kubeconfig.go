@@ -491,7 +491,7 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	region := strings.TrimSpace(r.URL.Query().Get("region"))
 	val, ok := h.deployments.Load(id)
-	if !ok {
+	if !ok || notifyRegistrar(h).RemovingRecord(id) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
@@ -756,7 +756,11 @@ var notifyJWKS = func(ctx context.Context, h *Handler, path string) ([]byte, err
 }
 
 func notifyRegistrar(h *Handler) notifycallers.Registrar {
-	return notifycallers.Registrar{Log: h.log, Keys: func(ctx context.Context, path string) ([]byte, error) { return notifyJWKS(ctx, h, path) }}
+	r := notifycallers.Registrar{Log: h.log, Keys: func(ctx context.Context, path string) ([]byte, error) { return notifyJWKS(ctx, h, path) }}
+	if h.store != nil {
+		r.Records = h.store.Dir()
+	}
+	return r
 }
 
 // notifyChild shows dep to the registrar: whether it is gone, and the stored
@@ -772,7 +776,7 @@ func notifyChild(h *Handler, dep *Deployment) notifycallers.Child {
 			now := val.(*Deployment)
 			now.mu.Lock()
 			defer now.mu.Unlock()
-			return now.wipeInFlight || notifycallers.Ended(now.Status)
+			return now.wipeInFlight || now.wipeAskedAt != nil || notifycallers.Ended(now.Status)
 		},
 		Kubeconfigs: func() map[string]string {
 			paths := map[string]string{}
@@ -797,10 +801,24 @@ func registerNotifyCaller(h *Handler, dep *Deployment) {
 	}
 }
 
-// StartNotificationCallers registers every child whose kubeconfig is stored here.
+// StartNotificationCallers finishes each removal of a child that was interrupted, takes the right of a child whose
+// wipe began (again: it may have stopped before that), and registers every other child whose kubeconfig is stored here.
 func StartNotificationCallers(h *Handler) {
+	callers := notifyRegistrar(h)
+	for _, id := range callers.Resume() {
+		go resumeRemoval(h, id)
+	}
 	h.deployments.Range(func(_, val any) bool {
-		if dep, ok := val.(*Deployment); ok {
+		dep, ok := val.(*Deployment)
+		if !ok || callers.Removing(dep.ID) {
+			return true
+		}
+		dep.mu.Lock()
+		wiped := dep.wipeAskedAt != nil || dep.Status == "wiping" || dep.Status == "wiped"
+		dep.mu.Unlock()
+		if wiped && !h.chrootServesDeployment(dep) {
+			callers.Remove(dep.ID)
+		} else {
 			registerNotifyCaller(h, dep)
 		}
 		return true

@@ -12,21 +12,14 @@
 //   - Cloud-provider resources (ECS, ELB, EIP, NAT, VPC, SG) when tofu
 //     destroy partially failed
 //
-// The CRITICAL failure mode is the kubeconfig — see hw29 fix-forward
-// session 2026-05-27 for the full RCA. On Huawei the public-EIP pool
-// is small, so a wiped Sovereign's old CP EIP gets reassigned to a new
-// Sovereign's CP within hours. The mothership's helmwatch.Bridge keeps
-// trying every stale kubeconfig on every reconcile, presenting OLD CA-
-// signed client certs to the NEW Sovereign's apiserver. That floods the
-// new Sovereign's k3s with x509 cert-auth errors (2619 in 10 min was
-// observed), starves apiserver request budget, kine watch event
-// delivery lags, controller-runtime cached clients on the Sovereign
-// see stale Get results, CNPG operator (and cert-manager, harbor,
-// etc.) hit "AlreadyExists" on Create-after-Get, the cluster wedges
-// forever. Same shape across every PG-backed bootstrap component.
-//
-// Hetzner doesn't show this — IPs aren't aggressively recycled, so
-// stale kubeconfigs hit dead IPs (connection refused, no auth-flood).
+// The CRITICAL failure mode is the kubeconfig (hw29, 2026-05-27). On Huawei
+// the public-EIP pool is small, so a wiped Sovereign's CP EIP goes to a new
+// Sovereign's CP within hours. helmwatch.Bridge keeps trying every stale
+// kubeconfig, presents OLD client certs to the NEW apiserver and floods it
+// with x509 errors (2619 in 10 min): kine watch events lag, cached clients
+// read stale state, operators hit "AlreadyExists" on Create-after-Get and the
+// cluster wedges forever. Hetzner does not recycle IPs that fast: a stale
+// kubeconfig hits a dead IP there.
 //
 // What this janitor does
 // =======================
@@ -103,7 +96,6 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudkeyuse"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -379,6 +371,7 @@ type janitorStats struct {
 // may still run is kept first (cloudkeyuse.DeletedRecord), as the record-only
 // delete does, and nothing is reaped when that fails. A failed-too-long record
 // comes here only once its cloud was read and holds nothing (gateFailedReap).
+// A removal that begins here ends, also after a restart (notifycallers.Begin).
 func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 	v, _ := h.deployments.Load(id)
 	if dep, ok := v.(*Deployment); ok && dep != nil && modelKeyEnds(dep) {
@@ -398,6 +391,10 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 			}
 		}
 	}
+	callers := notifyRegistrar(h)
+	if err := callers.Begin(id); err != nil {
+		return fmt.Errorf("nothing was reaped: the removal could not be noted: %w", err)
+	}
 	var firstErr error
 	addErr := func(label string, err error) {
 		if err != nil && !os.IsNotExist(err) {
@@ -413,9 +410,6 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 		}
 	}
 
-	// Kubeconfigs (primary + multi-region secondaries).
-	addErr("remove kubeconfigs", lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()))
-
 	// Tofu workdir, then the directories of any further provider groups.
 	addErr("remove tofu workdir", os.RemoveAll(filepath.Join(tofuWorkDir, id)))
 	if v, ok := h.deployments.Load(id); ok {
@@ -428,23 +422,13 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 		}
 	}
 
-	// On-disk record.
-	if h.store != nil {
-		addErr("store delete", h.store.Delete(id))
+	// The kubeconfigs, the clients of every region (helmwatch.Bridge stops connecting) and, last, the record.
+	var again func() error
+	if err := removeDeployment(h, id); err != nil {
+		addErr("remove kubeconfigs and record", err)
+		again = func() error { return removeDeployment(h, id) }
 	}
-
-	// In-memory cache. Evict only after the on-disk pieces are gone so
-	// a crash mid-reap leaves the deployment recoverable via restoreFromStore.
-	h.deployments.Delete(id)
-	h.loops.Wake(id) // its standing loops end now
-	notifyRegistrar(h).Remove(id)
-
-	// Eject the clients of every region from k8scache.Factory so
-	// helmwatch.Bridge stops connecting to a kubeconfig that no longer exists.
-	if h.k8sCache != nil {
-		h.k8sCache.RemoveDeployment(id)
-	}
-
+	callers.End(id, again)
 	return firstErr
 }
 

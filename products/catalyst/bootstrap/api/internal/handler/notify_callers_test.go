@@ -74,17 +74,19 @@ func TestRegisterAnExistingChild(t *testing.T) {
 }
 
 func TestWipeRemovesTheCaller(t *testing.T) {
-	for name, status := range map[string]int{"taken": http.StatusNoContent, "the service fails": http.StatusInternalServerError} {
+	for name, fails := range map[string]int{"taken": 0, "the service fails for long": 12} {
 		t.Run(name, func(t *testing.T) {
-			stub := startNoticeStub(t, noticeAnswer(status, ""))
+			stub := startNoticeStub(t, func(n int, w http.ResponseWriter, _ *http.Request) {
+				if n <= fails {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
 			withNotifySeams(t, nil)
 			// The helper waits until the wipe is done, whatever the service says.
 			runStub5193Wipe(t, "notifywipe", &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, ProviderPurge: map[string][]string{}})
-			want := 1
-			if status != http.StatusNoContent {
-				want = notifycallers.RemoveTries
-			}
-			waitForNotify(t, "the caller is removed or given up", func() bool { return len(stub.requests()) == want })
+			waitForNotify(t, "the caller is removed", func() bool { return len(stub.requests()) == fails+1 })
 			if r := stub.requests()[0]; r.method != http.MethodDelete || r.path != "/v1/callers/notifywipe" {
 				t.Errorf("called %s %s", r.method, r.path)
 			}

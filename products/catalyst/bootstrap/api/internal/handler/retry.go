@@ -91,7 +91,7 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 	phase := chi.URLParam(r, "phase")
 
 	val, ok := h.deployments.Load(id)
-	if !ok {
+	if !ok || notifyRegistrar(h).RemovingRecord(id) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}

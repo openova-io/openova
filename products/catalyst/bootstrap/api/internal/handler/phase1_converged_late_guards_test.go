@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,11 +129,19 @@ func TestDeleteDeployment_LeavesTheMapBeforeTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen, held := false, false
-	h.log = slog.New(onLog{slog.NewTextHandler(io.Discard, nil), "delete-deployment: store delete failed", func() { seen, held = true, holdsRecord(h, dep) }})
+	var first sync.Once // the line comes again while the removal goes on by itself
+	h.log = slog.New(onLog{slog.NewTextHandler(io.Discard, nil), "delete-deployment: store delete failed", func() {
+		first.Do(func() { seen, held = true, holdsRecord(h, dep) })
+	}})
 	routerForDelete(h).ServeHTTP(httptest.NewRecorder(), adminRequest(http.MethodDelete, "/api/v1/deployments/"+dep.ID, nil))
 	if !seen || held {
 		t.Fatalf("file removal seen %v, record still held at that time %v", seen, held)
 	}
+	// The removal goes on until the file is gone: let it end with the test.
+	if err := os.RemoveAll(filepath.Join(dir, dep.ID+".json")); err != nil {
+		t.Fatal(err)
+	}
+	waitForRegistrations(t)
 }
 
 func TestConvergedLate_ATimeoutHandedOverLateHasNoError(t *testing.T) {

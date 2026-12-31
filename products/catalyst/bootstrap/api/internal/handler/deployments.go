@@ -810,8 +810,8 @@ func (h *Handler) restoreFromStore() {
 	for _, rec := range records {
 		dep := fromRecord(rec)
 		h.deployments.Store(dep.ID, dep)
-		if dep.Status == lifecycle.StatusReleased {
-			continue // SOV-430: the parent runs nothing for a released child; its tombstone stays as it is
+		if dep.Status == lifecycle.StatusReleased || notifyRegistrar(h).RemovingRecord(dep.ID) {
+			continue // SOV-430: the parent runs nothing for a released child, whose tombstone stays as it is, or a removed one
 		}
 		h.restored.Go(func() { deliverRetryCalls(h, dep) }) // FND-G02: send the retry calls the Sovereign never confirmed
 		if dep.Status != "wiping" && dep.Status != "wiped" {
