@@ -115,9 +115,7 @@ func main() {
 		"provision.completed",
 		"provision.failed",
 		"provision.org_create_failed",
-		"provision.app_ready",
-		"provision.app_removed",
-		"provision.app_failed",
+		"tenant.app_result.v1",
 		// domain
 		"domain.registered",
 		"domain.verified",

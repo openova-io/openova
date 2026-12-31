@@ -2,7 +2,10 @@ package store
 
 import (
 	"slices"
+	"strings"
 	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 // What an Organization runs is told by messages that are delivered at least
@@ -12,6 +15,11 @@ import (
 // app: an outcome with a lower number is about a request that somebody has
 // replaced since, and changes nothing. The number comes from the version of the
 // record, which every change raises; no clock takes part.
+//
+// The first outcome of a request is its last: the record keeps the number that
+// has ended (AppEnded), and a second outcome of it, the same one again or
+// another one, changes nothing. All of this is decided on the record at the
+// moment of the write (UpdateTenant), so of two outcomes at once one counts.
 //
 // A request is on the record before anybody carries it. Until its events are
 // taken, the record also holds what it was before (AppUndo). When the worker
@@ -32,6 +40,18 @@ type AppEntry struct {
 	Listed  bool   `bson:"listed"`  // it is in Apps
 	State   string `bson:"state"`   // its AppStates entry
 	Request int64  `bson:"request"` // its AppRequests entry
+	Ended   int64  `bson:"ended"`   // its AppEnded entry
+}
+
+// end writes the outcome of request n, unless something newer was asked or the
+// request has ended before. false: e is what it was.
+func (e *AppEntry) end(n int64, became AppOutcome) bool {
+	if n != 0 && (n < e.Request || n <= e.Ended) {
+		return false
+	}
+	became(e)
+	e.Request, e.Ended = max(e.Request, n), max(e.Ended, n)
+	return true
 }
 
 // AppUndo is what an app was before a request whose events are not taken yet.
@@ -52,7 +72,7 @@ var (
 )
 
 func (t *Tenant) app(id string) AppEntry {
-	return AppEntry{Listed: slices.Contains(t.Apps, id), State: t.AppStates[id], Request: t.AppRequests[id]}
+	return AppEntry{Listed: slices.Contains(t.Apps, id), State: t.AppStates[id], Request: t.AppRequests[id], Ended: t.AppEnded[id]}
 }
 
 func (t *Tenant) setApp(id string, e AppEntry) {
@@ -64,6 +84,7 @@ func (t *Tenant) setApp(id string, e AppEntry) {
 	}
 	setOrDelete(&t.AppStates, id, e.State, e.State == "")
 	setOrDelete(&t.AppRequests, id, e.Request, e.Request == 0)
+	setOrDelete(&t.AppEnded, id, e.Ended, e.Ended == 0)
 }
 
 func (t *Tenant) setUndos(id string, undos []AppUndo) {
@@ -84,12 +105,21 @@ func setOrDelete[V any](m *map[string]V, id string, v V, empty bool) {
 
 // LaunchAppRequest is the number of the installs that a launch of the record
 // asks for: higher than every request before it and lower than every one after.
-func (t *Tenant) LaunchAppRequest() int64 { return t.Version + 1 }
+// The launch itself wrote it (LaunchTenant); a record that was launched before
+// that field gets it from its version.
+func (t *Tenant) LaunchAppRequest() int64 {
+	if t.LaunchRequest != 0 {
+		return t.LaunchRequest
+	}
+	return t.nextAppRequest()
+}
+
+func (t *Tenant) nextAppRequest() int64 { return t.Version + 1 }
 
 // BeginAppRequest marks the apps with state, puts them into Apps and returns
 // the number of the request.
 func (t *Tenant) BeginAppRequest(state string, ids ...string) int64 {
-	n := t.LaunchAppRequest() + 1
+	n := t.nextAppRequest() + 1
 	until := time.Now().UTC().Add(appRequestLife)
 	for _, id := range ids {
 		if t.AppRequests[id] == n {
@@ -147,32 +177,82 @@ func (t *Tenant) undoAppRequests(which func(AppUndo) bool) {
 }
 
 // AppRequestEnded writes the outcome of request n for the apps ids and returns
-// those it changed nothing for: somebody has asked something newer for them.
+// those it was written for. The others keep what they are: somebody has asked
+// something newer for them, or this request has ended before.
 // While the events of the newer request are not taken, the outcome is kept as
 // what the app goes back to without them. An outcome without a number (0) comes
 // from a provisioning service that does not send it yet, and counts for all.
-func (t *Tenant) AppRequestEnded(n int64, became AppOutcome, ids ...string) (replaced []string) {
+func (t *Tenant) AppRequestEnded(n int64, became AppOutcome, ids ...string) (written []string) {
 	for _, id := range ids {
-		if id == "" {
+		if id == "" || slices.Contains(written, id) {
 			continue
 		}
-		if e := t.app(id); n == 0 || n >= e.Request {
-			became(&e)
-			e.Request = max(e.Request, n)
+		e := t.app(id)
+		if e.end(n, became) {
 			t.setApp(id, e)
 			t.setUndos(id, nil)
+			written = append(written, id)
 			continue
 		}
-		replaced = append(replaced, id)
 		undos := slices.Clone(t.AppUndos[id])
 		for i := len(undos) - 1; i >= 0; i-- {
-			if before := &undos[i].Before; n >= before.Request {
-				became(before)
-				before.Request = n
-				t.setUndos(id, undos[i:])
-				break
+			if n < undos[i].Before.Request {
+				continue
 			}
+			if undos[i].Before.end(n, became) {
+				t.setUndos(id, undos[i:])
+				written = append(written, id)
+			}
+			break
 		}
 	}
-	return replaced
+	return written
+}
+
+// AppResult is a result that the record holds and nobody was told yet. It is
+// written together with the state it tells about, so neither is there without
+// the other, and it stays until its event is taken (AppResultsTold).
+type AppResult struct {
+	// ID is the ID of its event: one per app and request, whatever the outcome.
+	// Sent again, it is the same event, and its reader acts on it once.
+	ID      string `bson:"id"`
+	Outcome string `bson:"outcome"` // ready, removed, failed
+	AppSlug string `bson:"app_slug,omitempty"`
+	AppID   string `bson:"app_id,omitempty"`
+	Action  string `bson:"action,omitempty"` // of a failed one: install, uninstall
+	Error   string `bson:"error,omitempty"`
+}
+
+// TellAppResult notes a result that is to be told.
+func (t *Tenant) TellAppResult(r AppResult) {
+	if !slices.ContainsFunc(t.AppResults, func(have AppResult) bool { return have.ID == r.ID }) {
+		t.AppResults = append(slices.Clone(t.AppResults), r)
+	}
+}
+
+// AppResultsTold removes the results whose events were taken.
+func (t *Tenant) AppResultsTold(ids ...string) {
+	t.AppResults = slices.DeleteFunc(slices.Clone(t.AppResults), func(r AppResult) bool { return slices.Contains(ids, r.ID) })
+}
+
+// withLaunchRequest makes a launch update write the number of the installs it
+// asks for, on the record and for each app the launch starts: an outcome from
+// before this launch is about an earlier try from now on. A name the database
+// would read as a path is left out.
+func withLaunchRequest(update bson.D, c Commerce, cur *Tenant) bson.D {
+	n, apps := cur.nextAppRequest()+1, cur.Apps
+	if c.Cart != nil && c.Cart.Apps != nil {
+		apps = c.Cart.Apps
+	}
+	update = withField(update, "$set", "launch_request", n)
+	var seen []string
+	for _, id := range apps {
+		if id == "" || strings.ContainsAny(id, ".$") || slices.Contains(seen, id) {
+			continue
+		}
+		seen = append(seen, id)
+		update = withField(update, "$set", "app_requests."+id, n)
+		update = withField(update, "$unset", "app_undos."+id, "")
+	}
+	return update
 }

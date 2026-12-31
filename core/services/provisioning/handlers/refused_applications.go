@@ -10,6 +10,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -115,9 +116,10 @@ func (h *Handler) recordRefusedApplications(ctx context.Context, data tenantCrea
 			"deploy_ids": deployIDs,
 			"action":     "install",
 			"error":      sentence,
-			// Lower than the number of every request made on the record: an
-			// Organization is refused an app only when it is created.
-			"app_request": 1,
+			// The number of this launch, which the app's own install has too: the
+			// two failures are one result, told once. 1 is lower than every number
+			// made on the record.
+			"app_request": cmp.Or(data.AppRequest, 1),
 		})
 	}
 	return nil

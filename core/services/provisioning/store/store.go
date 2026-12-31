@@ -525,27 +525,21 @@ func (s *Store) GetJob(ctx context.Context, id string) (*Job, error) {
 	return &j, nil
 }
 
-// UpdateJob replaces the Job document by ID.
+// UpdateJob replaces the Job document by ID. A Job that has ended stays as it
+// ended: a later write changes nothing, and that is no error (job_claims.go).
 func (s *Store) UpdateJob(ctx context.Context, id string, j *Job) error {
-	j.UpdatedAt = time.Now().UTC()
-	res, err := s.jobs().UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: id}},
-		bson.D{{Key: "$set", Value: j}},
-	)
-	if err != nil {
-		return fmt.Errorf("store: update job %s: %w", id, err)
+	if ended(j) {
+		return s.endJob(ctx, id, j)
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: job %s not found", id)
-	}
-	return nil
+	return s.writeOpenJob(ctx, id, j)
 }
 
-// UpdateJobStep updates a single step within a Job record by index.
+// UpdateJobStep updates a single step within an open Job by index; a Job that
+// has ended keeps its steps.
 func (s *Store) UpdateJobStep(ctx context.Context, jobID string, stepIndex int, step JobStep) error {
 	stepKey := fmt.Sprintf("steps.%d", stepIndex)
 	res, err := s.jobs().UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: jobID}},
+		openJobFilter(jobID),
 		bson.D{{Key: "$set", Value: bson.D{
 			{Key: stepKey, Value: step},
 			{Key: "updated_at", Value: time.Now().UTC()},
@@ -555,59 +549,9 @@ func (s *Store) UpdateJobStep(ctx context.Context, jobID string, stepIndex int, 
 		return fmt.Errorf("store: update job step %d for %s: %w", stepIndex, jobID, err)
 	}
 	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: job %s not found", jobID)
+		return s.jobIsThere(ctx, jobID)
 	}
 	return nil
-}
-
-// ClaimJob takes an open Job for one attempt: it moves updated_at to now and
-// sets its first step running, in one write, only when updated_at is still
-// seen, the value the caller read. true: this caller holds the attempt;
-// false: another delivery moved the Job first.
-func (s *Store) ClaimJob(ctx context.Context, id string, seen time.Time) (bool, error) {
-	now := time.Now().UTC()
-	res, err := s.jobs().UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: id}, {Key: "updated_at", Value: seen}},
-		bson.D{{Key: "$set", Value: bson.D{
-			{Key: "updated_at", Value: now},
-			{Key: "status", Value: "running"},
-			{Key: "steps.0.status", Value: "running"},
-			{Key: "steps.0.started_at", Value: now},
-		}}},
-	)
-	if err != nil {
-		return false, fmt.Errorf("store: claim job %s: %w", id, err)
-	}
-	return res.ModifiedCount == 1, nil
-}
-
-// TakeAbandonedJob gives one Job whose change is committed and whose wait did
-// not move since before to the caller, and moves its updated_at to now, so the
-// next caller does not get it. nil: there is none. Callers in the same moment
-// can get the same Job: the document database checks the condition and writes
-// in two steps. That is harmless only while a caller does nothing but wait and
-// announce: a take-over that also carried out the change (step 0) could let two
-// workers run one install, and would first need a claim that one write decides
-// and a number that catalyst-api checks. A Job without a request number is left
-// out: its outcome could undo a later change.
-func (s *Store) TakeAbandonedJob(ctx context.Context, before time.Time) (*Job, error) {
-	var j Job
-	err := s.jobs().FindOneAndUpdate(ctx,
-		bson.D{
-			{Key: "status", Value: "running"},
-			{Key: "steps.0.status", Value: "completed"},
-			{Key: "app_request", Value: bson.D{{Key: "$gt", Value: 0}}},
-			{Key: "updated_at", Value: bson.D{{Key: "$lt", Value: before}}},
-		},
-		bson.D{{Key: "$set", Value: bson.D{{Key: "updated_at", Value: time.Now().UTC()}}}},
-	).Decode(&j)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("store: take an abandoned job: %w", err)
-	}
-	return &j, nil
 }
 
 // JobsBesideAppRequest returns the Jobs of the Organization that the request
