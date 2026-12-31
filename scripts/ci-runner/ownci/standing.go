@@ -482,7 +482,11 @@ func (s *standing) shredRunLogins() error {
 		if err != nil || !d.Type().IsRegular() {
 			return err
 		}
-		return shredFact(dir, name)
+		// One that ownci flight expire shreds in the same moment is gone too.
+		if err := shredFact(dir, name); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
 	})
 	if err != nil {
 		return fail(err)

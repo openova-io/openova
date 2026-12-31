@@ -1,12 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // The record cannot be written, at every write of a round and for each of its three files (a folder
@@ -139,6 +143,73 @@ func TestTheStandingWorkflowIsPlayedOnce(t *testing.T) {
 		}
 		if c.wf == standingWorkflow && c.plays == 1 && c.code > 1 && !strings.Contains(string(out), "STOP: "+standingWorkflow) {
 			t.Errorf("exit %d: no line says that it stops:\n%s", c.code, out)
+		}
+	}
+}
+
+// Eight programs begin the same update in the same moment: one does its three steps, the others
+// find the lock taken or nothing left to do. The dispatch of the lab is not safe for two at once, so
+// the race detector sees a second one too.
+func TestEightFollowersStartEachStepOnce(t *testing.T) {
+	l := newStandLab(t)
+	l.cut(rc1, "one")
+	l.begin()
+	l.cut(rc2, "two")
+	l.during = func(int) { time.Sleep(50 * time.Millisecond) }
+	begin, codes, errs := make(chan struct{}), make([]int, 8), make([]error, 8)
+	var wg sync.WaitGroup
+	for i := range codes {
+		one := *l.s
+		one.out, one.now = io.Discard, time.Now
+		wg.Go(func() {
+			<-begin
+			codes[i], errs[i] = one.verb("follow", "", "", "", nil)
+		})
+	}
+	close(begin)
+	wg.Wait()
+	l.is(stFollowing, rc2, 3)
+	did := 0
+	for i, err := range errs {
+		switch {
+		case err == nil && codes[i] == standingOK:
+			did++
+		case !errors.Is(err, errLocked) && (err != nil || codes[i] != standingIdle):
+			t.Errorf("follower %d: exit %d, %v", i, codes[i], err)
+		}
+	}
+	if did != 1 {
+		t.Errorf("%d followers did the update, want 1", did)
+	}
+}
+
+// ownci standing and ownci flight expire may shred the folder in the same moment: neither fails on
+// a file the other has already taken.
+func TestTwoMayShredTheRunsLoginsAtOnce(t *testing.T) {
+	s := &standing{memory: t.TempDir()}
+	dir := filepath.Join(s.memory, standingRunLogins)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		for i := range 40 {
+			put(t, filepath.Join(dir, fmt.Sprint(i)), "x", 0o600)
+		}
+		begin, errs := make(chan struct{}), make([]error, 4)
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Go(func() {
+				<-begin
+				errs[i] = s.shredRunLogins()
+			})
+		}
+		close(begin)
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			t.Fatal(err)
+		}
+		if left := filesBelow(t, dir); len(left) != 0 {
+			t.Fatalf("%d logins stay", len(left))
 		}
 	}
 }
