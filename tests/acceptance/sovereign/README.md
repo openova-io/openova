@@ -72,11 +72,12 @@ The run stops with exit code `3` before any step when it also has
 `--kubeconfig-b`, `--region-b`, the capability `multi-region`, or the journey J3
 or J4.
 
-Such a run is judged by CLD-G14 on Hetzner and by CLD-G16 on AWS. They are the
-same seven steps with another provider: the deployment is named and has one
-region, the provider is the expected one, the nodes asked for are Ready, the
-bootstrap kit is Ready, J1 passed, J5 passed, and the wipe of the previous
-deployment left no orphan.
+Such a run is judged by CLD-G14 on Hetzner, by CLD-G16 on AWS and by CLD-G20 on
+Huawei. They are the same seven steps with another provider: the deployment is
+named and has one region, the provider is the expected one, the nodes asked for
+are Ready, the bootstrap kit is Ready, J1 passed, J5 passed, and the wipe of the
+previous deployment left no orphan. CLD-G20 runs only with the capability
+`single-region`, because a normal run on Huawei is on a pair of regions.
 
 ## A workload region of another cluster class
 

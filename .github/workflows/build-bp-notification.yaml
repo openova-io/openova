@@ -119,6 +119,7 @@ jobs:
         if: steps.write.outputs.changed == 'true'
         uses: ./.github/actions/deploy-bump
         with:
+          source: ${{ env.BUILT_SHA }}
           paths: platform/notification/chart/values.yaml
           commit-message: "deploy: bump notification image of bp-notification to ${{ steps.digest.outputs.tag }}"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}

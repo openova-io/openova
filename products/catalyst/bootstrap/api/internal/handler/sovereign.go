@@ -466,10 +466,10 @@ type sovereignAppItem struct {
 	// CR's spec.environmentRef when present (apps.openova.io/v1alpha1);
 	// falls back to "dev" otherwise so single-environment Sovereigns
 	// (the common case) always display a usable chip on the AppsPage
-	// card. The FE renders this verbatim as the environment chip
-	// alongside FREE/BOOTSTRAP. Closes qa-loop iter-7 TC-090 (Apps
-	// page lost the environment chip during the Organization-publish redesign).
+	// card. The FE renders this verbatim as the environment chip.
 	Environment string `json:"environment,omitempty"`
+	// Project — the project the Application belongs to (agentproject.Label); absent when none.
+	Project string `json:"project,omitempty"`
 
 	// MarketplacePublished — null when the slug isn't in the Organization
 	// catalog (bootstrap components, or marketplace not deployed on

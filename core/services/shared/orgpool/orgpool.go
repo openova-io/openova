@@ -89,9 +89,13 @@ func (p Pool) Serves(domain string) bool {
 
 // Resolve returns the domain an Organization's address is made in: the chosen
 // one, or the default when none was chosen. A chosen domain outside the pool is
-// an error (ErrNotServed) that names the domains to choose from.
+// an error (ErrNotServed) that names the domains to choose from, and so is no
+// choice in an empty pool: a domain that is returned is never empty.
 func (p Pool) Resolve(chosen string) (string, error) {
 	domain := Normalize(chosen)
+	if domain == "" && len(p) == 0 {
+		return "", notServedError{"An address cannot be made here: this installation offers no domains."}
+	}
 	if domain == "" {
 		return p.Default(), nil
 	}

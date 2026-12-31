@@ -117,7 +117,7 @@ expect_said SELF-G12 "FAIL: $not_run: it has none"
 echo "  PASS  a test that names no check fails the run and the check beside it; a check without a test is not run, never PASS"
 
 run_local SELF-G13 SELF-G14 SELF-G15 SELF-G16
-[ "$rc" = 137 ] || fail "the harness that was to be killed exited $rc, not 137"
+[ "$rc" = 137 ] || { sed 's/^/    | /' "$work/log"; fail "the harness that was to be killed exited $rc, not 137"; }
 expect_said SELF-G13 PASS
 expect_said SELF-G14 "FAIL: only 1 of 2 tests of the check ran"
 expect_said SELF-G15 "FAIL: $not_run: 1 of 2"

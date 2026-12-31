@@ -770,7 +770,7 @@ objectStorage:
     # Container image for the `weed` CLI. Pulled through the Harbor
     # proxy-cache per CLAUDE.md inviolable rule (bare upstream refs are
     # denied by kyverno harbor-proxy-pull on a converged env).
-    image: harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.22
+    image: harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.59
     resources:
       requests:
         cpu: 50m

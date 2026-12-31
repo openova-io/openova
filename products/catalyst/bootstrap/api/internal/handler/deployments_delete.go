@@ -28,8 +28,8 @@
 //	404     — unknown deployment id (also returned on ownership mismatch
 //	          per the issue #689 anti-enumeration posture)
 //	409     — deployment is still in-flight (runProvisioning may still
-//	          Commit the row), its wipe is running (not one that a restart
-//	          cut), or its record keeps the note of a model key that may
+//	          Commit the row), a wipe of it runs (not one that a restart cut),
+//	          a retry has just begun, or its record names a model key that may
 //	          still be valid (AIP-623)
 //	422     — deployment has been adopted by a customer; refuse so the
 //	          handover breadcrumb stays intact; or the id is the Sovereign's
@@ -92,6 +92,10 @@ func destroyedTerminalStatus(s string) bool {
 func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
+	// A release that runs would save its tombstone after the removal: wait for it. Only a known id takes the lock (Finalise).
+	if _, known := h.deployments.Load(id); known {
+		defer lifecycle.LockRelease(id)()
+	}
 	val, _ := h.deployments.Load(id)
 	dep, _ := val.(*Deployment)
 	// A region has no record: who may ask about it is read from the Sovereign's.
@@ -126,66 +130,51 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	subdomain := dep.pdmSubdomain
 	domainMode := dep.Request.SovereignDomainMode
 	owner, req := dep.OwnerEmail, dep.Request
-	wiping := dep.wipeInFlight
-	var keepErr error
-	if !adopted && !wiping && !isInFlightStatus(status) && req.ModelKeyStanding == "" {
-		// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
-		if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {
-			keepErr = h.store.KeepDeleted(kept)
-		}
-		// The in-memory row goes first: background work that still holds it
-		// reads that it is gone and writes no file again after Step 1. It
-		// goes under this lock, so no wipe starts between check and removal.
-		if keepErr == nil {
-			h.deployments.Delete(id)
-		}
-	}
+	wiping, seen := dep.wipeInFlight, reapTarget{ID: id, Status: status, FinishedAt: dep.FinishedAt}
 	dep.mu.Unlock()
+	out := deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only"}
 
 	// Adopted deployments are customer-owned Sovereigns: the handover
 	// breadcrumb stays, the customer Sovereign's own admin surface removes it.
 	if adopted {
-		writeJSON(w, http.StatusUnprocessableEntity, deleteDeploymentResponse{
-			DeploymentID:  id,
-			SovereignFQDN: fqdn,
-			Mode:          "record-only",
-			Note:          "deployment has been adopted by a customer; the breadcrumb record is protected and cannot be deleted here",
-		})
+		out.Note = "deployment has been adopted by a customer; the breadcrumb record is protected and cannot be deleted here"
+		writeJSON(w, http.StatusUnprocessableEntity, out)
 		return
 	}
 
 	// The record is the one place that names a key that may still be valid; the janitor asks again and then removes it.
 	if req.ModelKeyStanding != "" {
-		writeJSON(w, http.StatusConflict, deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only",
-			Note: "nothing was deleted, the record goes by itself once the key is ended: " + req.ModelKeyStanding})
+		out.Note = "nothing was deleted, the record goes by itself once the key is ended: " + req.ModelKeyStanding
+		writeJSON(w, http.StatusConflict, out)
 		return
 	}
-	// runProvisioning may still Commit the row of a deployment in flight. A
-	// running wipe needs the work folders: without them it finds nothing to destroy.
-	if wiping || isInFlightStatus(status) {
-		note := "deployment is still in-flight (status=" + status + "); wait for terminal state or use POST /wipe to destroy + delete in one shot"
-		if wiping {
-			note = "a wipe of this deployment is running and needs its files; nothing was removed, wait until the wipe has ended"
+	// runProvisioning may still Commit the row of a deployment in flight.
+	if isInFlightStatus(status) {
+		out.Note = "deployment is still in-flight (status=" + status + "); wait for terminal state or use POST /wipe to destroy + delete in one shot"
+		writeJSON(w, http.StatusConflict, out)
+		return
+	}
+	// The record is where a wipe writes what it could not destroy, and it destroys from the work folders.
+	if wiping {
+		out.Note = "nothing was deleted: a wipe of this deployment is running and needs its files; wait for its end"
+		writeJSON(w, http.StatusConflict, out)
+		return
+	}
+
+	// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
+	if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {
+		if err := h.store.KeepDeleted(kept); err != nil {
+			h.log.Error("delete-deployment: the fingerprint of the cloud key was not kept; nothing was deleted", "id", id, "err", err)
+			out.Note = "nothing was deleted: the fingerprint of the cloud key could not be kept: " + err.Error()
+			writeJSON(w, http.StatusInternalServerError, out)
+			return
 		}
-		writeJSON(w, http.StatusConflict, deleteDeploymentResponse{
-			DeploymentID:  id,
-			SovereignFQDN: fqdn,
-			Mode:          "record-only",
-			Note:          note,
-		})
-		return
 	}
 
-	out := deleteDeploymentResponse{
-		DeploymentID:  id,
-		SovereignFQDN: fqdn,
-		Mode:          "record-only",
-	}
-
-	if keepErr != nil {
-		h.log.Error("delete-deployment: the fingerprint of the cloud key was not kept; nothing was deleted", "id", id, "err", keepErr)
-		out.Note = "nothing was deleted: the fingerprint of the cloud key could not be kept: " + keepErr.Error()
-		writeJSON(w, http.StatusInternalServerError, out)
+	// First the in-memory row: background work that still has the deployment saves no record after Step 2 (saveHeld).
+	if !seen.endHold(h, dep) {
+		out.Note = "nothing was deleted: a wipe or a retry of this deployment has just begun, or its state changed; read it again"
+		writeJSON(w, http.StatusConflict, out)
 		return
 	}
 	h.loops.Wake(id) // its standing loops end now
