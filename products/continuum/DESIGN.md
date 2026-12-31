@@ -230,7 +230,10 @@ member were carried; the file with the higher count is the later one, so an olde
 file that is met again brings back no gap that was closed in between. A former file
 that cannot be read is named in the status until it was. The status is the only
 pointer to the former file: with a Continuum that was deleted and made again, or
-with an Application whose repository changed, the count begins anew.
+with an Application whose repository changed, the count begins anew. When such a
+Continuum later comes back to an older group whose file has the higher `moves`,
+the gap that is open now and the promotions out of one are lost as well. The
+record at the witness of who may confirm a write alone is not touched by this.
 
 *What a person sees.* `RegionLossUnprotected`, `StandbyWaiting` and
 `PromotedWhileBehind` are conditions of the Continuum resource, and one event is
