@@ -160,6 +160,20 @@ want="$(printf '%s' "[{\"pods\":$ctm,\"rule\":{\"toEndpoints\":[{\"matchLabels\"
 [ "$got" = "$want" ] && pass "F7 the continuum controller alone may dial the instance pods, on 9187" \
   || fail "F7 catalyst-system may dial $got in shared-data, want $want"
 
+# F8 — the same read of the paired databases: namespace cnpg, and the
+# Organizations' own namespaces (their NetworkPolicy admits it in the chart).
+render "cnpg,catalyst-system" "$TMP/ctm2.yaml"
+cnpg='{"cnpg.io/podRole":"instance","io.kubernetes.pod.namespace":"cnpg"}'
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-cnpg") | (.specs // [.spec])[] | {"pods": .endpointSelector.matchLabels, "rule": .ingress[]} | select(.rule.fromEndpoints[].matchLabels."io.kubernetes.pod.namespace" == "catalyst-system")] | sort_keys(..)' "$TMP/ctm2.yaml")"
+want="$(printf '%s' "[{\"pods\":$cnpg,\"rule\":{\"fromEndpoints\":[{\"matchLabels\":$ctm}],\"toPorts\":$m9187}}]" | yq -o=json -I=0 'sort_keys(..)')"
+[ "$got" = "$want" ] && pass "F8 the instance pods of cnpg admit exactly the continuum controller of catalyst-system, on 9187" \
+  || fail "F8 the instance pods of cnpg admit $got from catalyst-system, want $want"
+orgs='{"matchLabels":{"cnpg.io/podRole":"instance"},"matchExpressions":[{"key":"io.cilium.k8s.namespace.labels.openova.io/tier","operator":"In","values":["org","corporate"]}]}'
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-catalyst-system") | .specs[] | {"pods": .endpointSelector.matchLabels, "rule": .egress[]} | select(.rule.toEndpoints[].matchLabels."cnpg.io/podRole" == "instance") | select(.rule.toEndpoints[].matchLabels."io.kubernetes.pod.namespace" != "shared-data")] | sort_keys(..)' "$TMP/ctm2.yaml")"
+want="$(printf '%s' "[{\"pods\":$ctm,\"rule\":{\"toEndpoints\":[{\"matchLabels\":$cnpg}],\"toPorts\":$m9187}},{\"pods\":$ctm,\"rule\":{\"toEndpoints\":[$orgs],\"toPorts\":$m9187}}]" | yq -o=json -I=0 'sort_keys(..)')"
+[ "$got" = "$want" ] && pass "F8 the continuum controller alone may dial the instance pods of cnpg and of the Organizations, on 9187" \
+  || fail "F8 catalyst-system may dial $got, want $want"
+
 if [ "$fails" -ne 0 ]; then
   printf '%d check(s) failed: a flow to or from the shared databases is missing or wider than stated\n' "$fails"
   exit 1
