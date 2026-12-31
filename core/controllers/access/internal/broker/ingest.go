@@ -2,8 +2,8 @@ package broker
 
 // This file is the ingest of a recording on port 8081 (ACC-111): a session
 // pod's agent puts each chunk of each stream, in order, and the controller,
-// the only holder of the bucket's key, stores it locked and chained to the
-// one before it. The pod never holds a storage credential.
+// the only holder of the key that writes a recording, stores it locked and
+// chained to the one before it. The pod never holds a storage credential.
 
 import (
 	"context"

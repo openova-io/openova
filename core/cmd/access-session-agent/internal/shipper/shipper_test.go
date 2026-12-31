@@ -231,6 +231,46 @@ func TestRecorded(t *testing.T) {
 	}
 }
 
+// TestRecordedOfAFileThatStillGrows: a file that never comes to rest is read as
+// far as it is there, and nothing is stated about its end. The changes are
+// reported to the streams directly, so a slow disk is never taken for rest.
+func TestRecordedOfAFileThatStillGrows(t *testing.T) {
+	c, in := client(t, 204)
+	dir := t.TempDir()
+	r := recorder(c, dir, 0.1)
+	r.Settle = 300 * time.Millisecond
+	conn, err := r.Follow(context.Background(), 1, func(Failure) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, filepath.Join(dir, "screen-1"), "0123456789abc")
+	stop := make(chan struct{})
+	var changes sync.WaitGroup
+	for _, s := range conn.streams {
+		changes.Add(1)
+		go func() {
+			defer changes.Done()
+			for {
+				select {
+				case s.wake <- struct{}{}:
+				case <-stop:
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+	}
+	conn.Stop()
+	close(stop)
+	changes.Wait()
+	if got, want := chunks(t, in.seen(), "screen-1"), []string{"0123456789", "abc"}; !slices.Equal(got, want) {
+		t.Fatalf("shipped %q, want %q", got, want)
+	}
+	if got := r.Recorded(); got != nil {
+		t.Fatalf("stated %+v, want nothing said about an end that was not seen", got)
+	}
+}
+
 func TestRecorderFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

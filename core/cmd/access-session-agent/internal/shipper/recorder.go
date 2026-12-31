@@ -162,13 +162,14 @@ func (s *stream) run(ctx context.Context) {
 	var first time.Time
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
+	quiet := false
 	for stopping := false; ; {
 		select {
 		case <-s.wake:
 		case <-timer.C:
 		case <-s.stop:
 			stopping = true
-			s.settle()
+			quiet = s.settle()
 		}
 		b, err := s.read()
 		if err != nil {
@@ -193,14 +194,15 @@ func (s *stream) run(ctx context.Context) {
 			}
 		}
 		if stopping {
-			s.whole = true
+			s.whole = quiet
 			return
 		}
 	}
 }
 
-// settle waits until the file did not change for Settle, at most 8 times as long.
-func (s *stream) settle() {
+// settle waits until the file did not change for Settle, at most 8 times as
+// long, and says whether it stopped changing: only then is its end known.
+func (s *stream) settle() bool {
 	limit := time.NewTimer(8 * s.r.Settle)
 	defer limit.Stop()
 	for {
@@ -209,10 +211,10 @@ func (s *stream) settle() {
 		case <-s.wake:
 			quiet.Stop()
 		case <-quiet.C:
-			return
+			return true
 		case <-limit.C:
 			quiet.Stop()
-			return
+			return false
 		}
 	}
 }
