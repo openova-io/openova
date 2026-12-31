@@ -48,13 +48,14 @@ func agentProjectGate(d routeDeps) *agentproject.Gate {
 }
 
 // orgApplicationRoutes are the Sovereign Application handlers the
-// Organization routes run; the update runs behind the project gate.
+// Organization routes run; the update and the delete run behind the project
+// gate.
 func orgApplicationRoutes(h *handler.Handler, projects *agentproject.Gate) appmanage.Routes {
 	return appmanage.Routes{
 		Get:             h.HandleApplicationGet,
 		Status:          h.HandleApplicationStatus,
 		Update:          projects.Update(h.HandleApplicationUpdate),
-		Delete:          h.HandleApplicationDelete,
+		Delete:          projects.Remove(h.HandleApplicationDelete),
 		UpgradePreview:  h.HandleApplicationUpgradePreview,
 		TopologyPreview: h.HandleApplicationTopologyPreview,
 	}

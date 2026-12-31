@@ -8,24 +8,32 @@
 // Application that already runs to a project by setting the label in the
 // Application's file.
 //
+// A second mark, the annotation StagedBy, says which agent made an Application
+// of the one Blueprint StageBlueprint, and for which project. It is written and
+// kept from a proposal in the same way, and it alone opens a removal.
+//
 // The application-controller reads the same mark: the releases of a marked
 // Application take over no live object that they did not make
 // (spec.install and spec.upgrade disableTakeOwnership). So a name that no
 // Application and no release here tells of, that of an object from a plain
 // manifest, ends in a release that Helm refuses, and the object stays as it is.
 //
-// Gate wraps the two routes a limited agent may change state on
+// Gate wraps the three routes a limited agent may change state on
 // (agenttoken.MutationsAllowed):
 //
-//	POST /api/v1/org/applications         Gate.Create
-//	PUT  /api/v1/org/applications/{name}  Gate.Update
+//	POST   /api/v1/org/applications         Gate.Create
+//	PUT    /api/v1/org/applications/{name}  Gate.Update
+//	DELETE /api/v1/org/applications/{name}  Gate.Remove
 //
-// Any other session passes through both unchanged. For a limited agent every
-// check runs before the route, and a refusal writes nothing:
+// Any other session passes through all three unchanged. For a limited agent
+// every check runs before the route, and a refusal writes nothing:
 //
 //	403 outside-project       the claim names no project; the Application has
 //	                          no mark or another one, has no file, or is the
 //	                          platform's
+//	403 not-staged            a removal of an Application that this agent did not
+//	                          make for its project, or that is not of
+//	                          StageBlueprint
 //	403 workspace-refused     the Application is an agent workspace, whose
 //	                          settings say what its agents may do
 //	403 blueprint-refused     the Blueprint of a new Application is not an
@@ -55,8 +63,9 @@
 // Update is a check at the enforcement point and no time-of-check gap: it
 // reads the mark from the file in Git and hands that file's blob to the route
 // as If-Match, so the commit lands only on the very file that carried the
-// mark. An uninstall has no route here: it is not an agent's, and neither is
-// the parameter enabled, which uninstalls what it switches off.
+// mark. Remove does the same with HoldFile, because the uninstall route takes
+// no If-Match. An agent uninstalls nothing else: the parameter enabled, which
+// uninstalls what it switches off, is not its to set.
 //
 // From its checks to its commit a change has the Application files of its
 // Organization alone (intent.Exclusive), so what was checked still stands when
@@ -113,7 +122,8 @@ func Of(obj *unstructured.Unstructured) string {
 }
 
 // Stamp sets the mark of the project of the agent of ctx on obj, a new
-// Application, and returns obj. Without a limited agent obj stays as it is.
+// Application, and StagedBy when it is one of StageBlueprint, and returns obj.
+// Without a limited agent obj stays as it is.
 func Stamp(ctx context.Context, obj *unstructured.Unstructured) *unstructured.Unstructured {
 	claims, limited := limitedAgent(ctx)
 	if !limited {
@@ -125,15 +135,21 @@ func Stamp(ctx context.Context, obj *unstructured.Unstructured) *unstructured.Un
 	}
 	labels[Label] = claims.Project.Name
 	obj.SetLabels(labels)
+	stampStaged(claims, obj)
 	return obj
 }
 
 // Forged reports whether proposed, the content an agent proposes for a file,
 // puts its Application into a project that the file in main, nil when there is
-// none, does not name.
+// none, does not name, or says that an agent staged it when main does not
+// (StagedBy).
 func Forged(proposed, main *unstructured.Unstructured) bool {
+	if main == nil {
+		main = &unstructured.Unstructured{Object: map[string]any{}}
+	}
 	_, set := proposed.GetLabels()[Label]
-	return set && Of(proposed) != Of(main)
+	by, setBy := proposed.GetAnnotations()[StagedBy]
+	return set && Of(proposed) != Of(main) || setBy && by != main.GetAnnotations()[StagedBy]
 }
 
 // limitedAgent returns the claims of ctx and whether they are those of an
@@ -388,14 +404,18 @@ func (g *Gate) admitted(w http.ResponseWriter, claims *auth.Claims) bool {
 	return false
 }
 
-// run records the change, then runs next with body as the whole request body
-// and, when blob is not "", with the file it may land on. An event that the
-// audit stream does not take refuses the change (503 audit-unavailable).
+// run records the change, then runs next with body, nil for none, as the whole
+// request body and, when blob is not "", with the file it may land on. An event
+// that the audit stream does not take refuses the change (503
+// audit-unavailable).
 func (g *Gate) run(w http.ResponseWriter, r *http.Request, claims *auth.Claims, verb, name string, body any, blob string, next http.HandlerFunc) {
-	raw, err := json.Marshal(body)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid-body", err.Error())
-		return
+	var raw []byte
+	if body != nil {
+		var err error
+		if raw, err = json.Marshal(body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid-body", err.Error())
+			return
+		}
 	}
 	finish, recorded := clusterwrite.Operation(w, r, g.bus, clusterwrite.Op{Cluster: g.cluster(r), Name: Operation,
 		Target: fmt.Sprintf("%s organization=%s application=%q project=%s agent=%s acting_person=%s", verb, claims.Org, name, claims.Project.Name, claims.Agent, claims.ActingPerson.Email)})
@@ -414,7 +434,7 @@ func (g *Gate) run(w http.ResponseWriter, r *http.Request, claims *auth.Claims, 
 	}
 	ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 	next(ww, req)
-	err = nil
+	var err error
 	if status := ww.Status(); status >= http.StatusMultipleChoices {
 		err = fmt.Errorf("answered %d", status)
 	}

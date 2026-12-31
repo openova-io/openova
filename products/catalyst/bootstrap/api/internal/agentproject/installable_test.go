@@ -45,11 +45,11 @@ func installAt(blueprint, version, name, extra string) string {
 }
 
 // TestAnAgentInstallsOnlyWhatSaysSo: of the published Blueprints a limited
-// agent installs bp-postgres alone. A chart that renders the Organization's
-// namespace (bp-axon, bp-model-gateway), roles and definitions of the whole
-// installation (bp-crossplane-claims), a store of all Organizations
-// (bp-external-secrets-stores) or a name of its own is refused before anything
-// is written, with no parameter given.
+// agent installs bp-postgres and bp-project-stage alone. A chart that renders
+// the Organization's namespace (bp-axon, bp-model-gateway), roles and
+// definitions of the whole installation (bp-crossplane-claims), a store of all
+// Organizations (bp-external-secrets-stores) or a name of its own is refused
+// before anything is written, with no parameter given.
 func TestAnAgentInstallsOnlyWhatSaysSo(t *testing.T) {
 	seen := map[string]bool{}
 	for _, bp := range publishedAll(t) {
@@ -58,7 +58,7 @@ func TestAnAgentInstallsOnlyWhatSaysSo(t *testing.T) {
 		r.live["blueprint//"+bp.GetName()] = bp
 		code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installAt(bp.GetName(), versionOf(bp), "tool", ""))
 		switch {
-		case bp.GetName() == "bp-postgres":
+		case bp.GetName() == "bp-postgres", bp.GetName() == stageBlueprint:
 			if code != http.StatusOK || r.calls != 1 {
 				t.Errorf("%s: %d %v, want it to reach the route", bp.GetName(), code, out)
 			}
@@ -70,7 +70,7 @@ func TestAnAgentInstallsOnlyWhatSaysSo(t *testing.T) {
 			t.Errorf("%s: %d %v, the route ran %d times; want 403 blueprint-refused", bp.GetName(), code, out, r.calls)
 		}
 	}
-	for _, name := range []string{"bp-postgres", "bp-axon", "bp-model-gateway", "bp-crossplane-claims", "bp-external-secrets-stores", "bp-wordpress-tenant"} {
+	for _, name := range []string{"bp-postgres", "bp-axon", "bp-model-gateway", "bp-crossplane-claims", "bp-external-secrets-stores", "bp-wordpress-tenant", stageBlueprint} {
 		if !seen[name] {
 			t.Errorf("%s was not read", name)
 		}
@@ -193,7 +193,12 @@ func TestInstallableBlueprints(t *testing.T) {
 		endpoints, _, _ := unstructured.NestedSlice(bp.Object, "spec", "endpoints")
 		for _, e := range endpoints {
 			endpoint, _ := e.(map[string]any)
-			if host, _ := endpoint["hostnameTemplate"].(string); !strings.HasPrefix(host, "{{.AppName}}.") {
+			host, _ := endpoint["hostnameTemplate"].(string)
+			// A staging may be called chat or mail: its address says that it is one.
+			if bp.GetName() == stageBlueprint && host == "{{.AppName}}-stage.{{.OrgDomain}}" {
+				continue
+			}
+			if bp.GetName() == stageBlueprint || !strings.HasPrefix(host, "{{.AppName}}.") {
 				t.Errorf("%s: the address %q is not the Application's own", bp.GetName(), host)
 			}
 		}
@@ -202,19 +207,24 @@ func TestInstallableBlueprints(t *testing.T) {
 			t.Errorf("%s: no test of its chart runs scripts/check-agent-installable.sh: %v", bp.GetName(), err)
 		}
 	}
-	if want := []string{"bp-postgres"}; !slices.Equal(marks, want) {
+	slices.Sort(marks)
+	if want := []string{"bp-postgres", stageBlueprint}; !slices.Equal(marks, want) {
 		t.Errorf("marked are %v, want %v", marks, want)
 	}
 }
 
 // TestNoPublishedParameterIsAnAddress: an agent takes no public address, such
 // as mail or console, by a parameter: of no published Blueprint can it set a
-// text, nor anything called after a host.
+// text, nor anything called after a host. The image and the port of a staging are
+// the exception (TestAStagingTakesAnImageByItsDigest).
 func TestNoPublishedParameterIsAnAddress(t *testing.T) {
 	address := regexp.MustCompile(`(?i)host|domain|url|fqdn|address|gateway|route`)
 	for _, bp := range publishedAll(t) {
 		schema, _, _ := unstructured.NestedMap(bp.Object, "spec", "configSchema")
 		for _, at := range settable(schema, nil) {
+			if bp.GetName() == stageBlueprint && (strings.HasPrefix(at, "image (") || strings.HasPrefix(at, "port (")) {
+				continue
+			}
 			if strings.Contains(at, "any value") || address.MatchString(at) {
 				t.Errorf("%s: an agent may set %s", bp.GetName(), at)
 			}

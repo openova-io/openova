@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -97,7 +98,7 @@ func setK8sCache(srv *http.Server, log *slog.Logger, h *handler.Handler, ended *
 	h.SetK8sCache(f, sar, userHeader)
 	go newNetworkRegistry(log, h).ReconcileReady(context.Background())
 	apps := newApplicationIntent(log, f, os.Getenv)
-	h.SetApplicationIntent(apps.get)
+	h.SetApplicationIntent(agentproject.HoldFile(apps.get))
 	orgIntakeApps.set(apps.get)
 	sched := newScheduleIntent(log, f, apps.deps)
 	h.SetScheduleIntent(sched.get)

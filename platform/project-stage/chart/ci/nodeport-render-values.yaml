@@ -1,0 +1,9 @@
+# Read by scripts/check-no-nodeports.sh and chart/tests/render.sh. At its
+# defaults this chart renders nothing (there is no image), so the guard renders
+# it a second time with these values: one staged application behind its address.
+image: registry.example.test/shop/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+port: 8080
+openova:
+  application: {name: web, namespace: acme}
+  endpoints:
+    - {name: web, hostname: web-stage.acme.example.test, port: 443, tls: true, launchDefault: true}

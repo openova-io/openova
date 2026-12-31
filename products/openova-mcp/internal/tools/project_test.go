@@ -56,9 +56,9 @@ func resolveProject(t *testing.T, acting bool, project any) (*identity.Identity,
 const readTools = "get_application list_applications list_blueprints list_environments list_organizations whoami"
 
 // TestToolsOfAProject: a limited agent that acts for an admin sees the read
-// tools, create_application and update_application; without an acting person,
+// tools, create_application, update_application and remove_staged_application; without an acting person,
 // or with a claim that names no project, only the read tools; without the
-// claim everything is as it was, and update_application is not offered. What
+// claim everything is as it was, and the last two are not offered. What
 // is not offered cannot be called either.
 func TestToolsOfAProject(t *testing.T) {
 	reg := NewRegistry(nil)
@@ -68,7 +68,7 @@ func TestToolsOfAProject(t *testing.T) {
 		project any
 		writes  string
 	}{
-		{"limited, acting for an admin", true, "shop", "create_application update_application"},
+		{"limited, acting for an admin", true, "shop", "create_application update_application remove_staged_application"},
 		{"limited, no acting person", false, "shop", ""},
 		{"an empty project", true, "", ""},
 		{"project null", true, nil, ""},
@@ -95,7 +95,7 @@ func TestToolsOfAProject(t *testing.T) {
 		if len(offered) != len(want) {
 			t.Errorf("%s: offered %v, want %v", c.name, offered, want)
 		}
-		for _, name := range []string{"create_application", "update_application", "propose_change", "request_machine_test"} {
+		for _, name := range []string{"create_application", "update_application", "remove_staged_application", "propose_change", "request_machine_test"} {
 			if _, err := reg.Call(context.Background(), id, name, []byte(`{}`)); errors.Is(err, ErrForbidden) == offered[name] {
 				t.Errorf("%s: call of %s (offered=%v): %v", c.name, name, offered[name], err)
 			}
@@ -114,7 +114,7 @@ func TestDescriptionsNameTheProject(t *testing.T) {
 	}
 	for _, tl := range reg.List(id) {
 		changes := tl.Name == "create_application" || tl.Name == "update_application"
-		for part, want := range map[string]bool{`the project "shop" alone`: changes, "x-catalyst-agent-settable": changes, "calls replicas or instances": changes, "1 to 40 small letters": tl.Name == "create_application"} {
+		for part, want := range map[string]bool{`the project "shop" alone`: changes || tl.Name == "remove_staged_application", "x-catalyst-agent-settable": changes, "calls replicas or instances": changes, "1 to 40 small letters": tl.Name == "create_application"} {
 			if strings.Contains(tl.Description, part) != want {
 				t.Errorf("%s: %q in the description is %v, want %v: %s", tl.Name, part, !want, want, tl.Description)
 			}
@@ -168,11 +168,16 @@ func (b *backend) client() *catalystapi.Client {
 
 func (b *backend) update(t *testing.T, args string) (any, error) {
 	t.Helper()
+	return b.call(t, "update_application", args)
+}
+
+func (b *backend) call(t *testing.T, tool, args string) (any, error) {
+	t.Helper()
 	id, err := resolveProject(t, true, "shop")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewRegistry(b.client()).Call(context.Background(), id, "update_application", []byte(args))
+	return NewRegistry(b.client()).Call(context.Background(), id, tool, []byte(args))
 }
 
 // TestUpdateApplicationSends: the parameters given are merged into those in
@@ -259,6 +264,38 @@ func TestUpdateApplicationRefusesTheRequest(t *testing.T) {
 	b := &backend{parameters: `{"replicas":1}`, status: http.StatusOK, answer: `{}`}
 	if _, err := b.update(t, `{"name":"web","parameters":{"replicas":2}}`); err == nil || len(b.sent) != 1 {
 		t.Errorf("without a revision: %v, sent %v; want an error after the read", err, b.sent)
+	}
+}
+
+// TestRemoveStagedApplication: the tool sends one DELETE of the name and
+// nothing else, says when the removal is not applied yet, and passes a refusal
+// on in the catalyst-api's words; a name that is a path, and any other
+// argument, is refused before anything is sent.
+func TestRemoveStagedApplication(t *testing.T) {
+	const tool = "remove_staged_application"
+	b := &backend{status: http.StatusAccepted, answer: `{"changeId":"c1","commit":"abc","state":"committed","targets":[]}`}
+	out, err := b.call(t, tool, `{"name":"web"}`)
+	if m, _ := out.(map[string]any); err != nil || m["result"] != "committed; not yet applied" {
+		t.Errorf("a pending removal: %v, %v", out, err)
+	}
+	if want := "DELETE /api/v1/org/applications/web []"; strings.Join(b.sent, "\n") != want || b.host != "console.acme.example.test" {
+		t.Errorf("sent %q to %s, want %q", b.sent, b.host, want)
+	}
+	b = &backend{status: http.StatusForbidden, answer: `{"error":"not-staged","detail":"Application \"wiki\" is not one that this agent staged"}`}
+	var refused *catalystapi.APIError
+	if _, err := b.call(t, tool, `{"name":"wiki"}`); !errors.As(err, &refused) || refused.Status != http.StatusForbidden || !strings.Contains(err.Error(), "is not one that this agent staged") {
+		t.Errorf("an Application of another: %v", err)
+	}
+	for name, args := range map[string]string{
+		"nothing": ``, "no name": `{}`, "an empty name": `{"name":""}`, "a path": `{"name":"web/../wiki"}`, "an encoded path": `{"name":"web%2F..%2Fwiki"}`,
+		"another case": `{"name":"Web"}`, "a query": `{"name":"web?namespace=globex"}`, "a line break": `{"name":"web\n"}`, "a wildcard": `{"name":"*"}`,
+		"two names": `{"name":["web","wiki"]}`, "another Organization": `{"name":"web","organization":"globex"}`, "another project": `{"name":"web","project":"wiki"}`,
+		"force": `{"name":"web","force":true}`, "two values": `{"name":"web"}{"name":"wiki"}`,
+	} {
+		b := &backend{status: http.StatusOK, answer: `{}`}
+		if out, err := b.call(t, tool, args); err == nil || len(b.sent) != 0 {
+			t.Errorf("%s: %v, %v, sent %v; want an error and nothing sent", name, out, err, b.sent)
+		}
 	}
 }
 

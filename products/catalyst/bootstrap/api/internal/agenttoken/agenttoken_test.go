@@ -347,8 +347,8 @@ func restricted(claims *auth.Claims, method, path string) (int, bool) {
 // nothing; a token without the audience is refused; sessions and requests
 // without claims pass.
 func TestRestrict(t *testing.T) {
-	if m := MutationsAllowed; len(m) != 3 || !m[0].Acting || !m[1].Acting || m[1].Project != OnlyLimited || m[2].Acting || m[2].MinTier != "developer" {
-		t.Fatalf("MutationsAllowed = %+v; it has three entries: the install of a token that acts for a person, the change of an Application by such a token that is limited to a project, and the change proposal of a developer token", MutationsAllowed)
+	if m := MutationsAllowed; len(m) != 4 || !m[0].Acting || !m[1].Acting || m[1].Project != OnlyLimited || !m[2].Acting || m[2].Project != OnlyLimited || m[2].Method != http.MethodDelete || m[3].Acting || m[3].MinTier != "developer" {
+		t.Fatalf("MutationsAllowed = %+v; it has four entries: the install of a token that acts for a person, the change and the removal of an Application by such a token that is limited to a project, and the change proposal of a developer token", MutationsAllowed)
 	}
 	agent := &auth.Claims{Typ: "agent", Tier: "viewer", Org: "acme", Audience: []string{AudienceGateway, AudienceTools, AudienceAPI}}
 	for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodOptions} {
