@@ -102,10 +102,17 @@ func copyTree(src, dst, skip string) error {
 // makes the checkout read-only, and returns the checkout and the commit.
 func fixtureRepo(t *testing.T) (string, string) {
 	t.Helper()
+	return fixtureRepoWith(t, func(string) {})
+}
+
+// fixtureRepoWith is fixtureRepo of the fixture as edit left it.
+func fixtureRepoWith(t *testing.T, edit func(dir string)) (string, string) {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "src")
 	if err := copyTree(fixture, dir, "charts"); err != nil {
 		t.Fatal(err)
 	}
+	edit(dir)
 	git := func(args ...string) string {
 		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...) // #nosec G204 -- git with the arguments of the test
 		cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE=2026-11-30T12:00:00Z", "GIT_COMMITTER_DATE=2026-11-30T12:00:00Z",
@@ -430,7 +437,7 @@ func TestKitOnlyBuildIsTheKitOfTheRelease(t *testing.T) {
 			t.Error("--kit-only fetched a chart")
 			return "", errors.New("no")
 		},
-		render: func(context.Context, string, string, string, string) ([]byte, error) {
+		render: func(context.Context, string, string, string, string, string) ([]byte, error) {
 			t.Error("--kit-only rendered")
 			return nil, errors.New("no")
 		},

@@ -45,7 +45,9 @@
 // asked for at the origin the cutover copies it from, by its listed digest
 // (tofuorigin.go); --tofu-providers asks that alone, before a candidate
 // exists. The value sets are KEY=VALUE
-// files of the commit; the first gives the registry keys and K3S_VERSION.
+// files of the commit; the first gives the registry keys. K3S_VERSION is in each
+// the k3s of infra/node-content/manifest.yaml, which a node gets, and the charts
+// are rendered for its Kubernetes version.
 // Two runs on one commit write the same bytes.
 package releasebuild
 
@@ -79,13 +81,16 @@ var defaultValueSets = []string{"tests/fixtures/variables/today.env",
 
 // registryKeys are the keys of the first value set a build needs.
 var registryKeys = []string{"REGISTRY_PROXY_PROJECTS_JSON", "REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE",
-	"REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "REGISTRY_PATH_NODE_ARTIFACTS", "K3S_VERSION"}
+	"REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "REGISTRY_PATH_NODE_ARTIFACTS"}
 
 // deps are the outside world of a build.
 type deps struct {
 	resolve func(ctx context.Context, r ref) (string, error)
 	fetch   func(ctx context.Context, r ref, dst string) (string, error)
-	render  func(ctx context.Context, dir, release, namespace, values string) ([]byte, error)
+	render  func(ctx context.Context, kube, dir, release, namespace, values string) ([]byte, error)
+	// kube is the Kubernetes version the charts are rendered for: build and
+	// chartCheck set it to that of their tree (setK3s).
+	kube string
 	// download reads an upstream file (nodeArtifacts).
 	download func(ctx context.Context, url string) ([]byte, error)
 }
@@ -224,11 +229,6 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		return nil, err
 	}
 	v := sets[0]
-	k8sMin := strings.SplitN(v["K3S_VERSION"], "+", 2)[0]
-	k8sMax := k8sMin
-	if p := strings.Split(k8sMin, "."); len(p) == 3 {
-		k8sMax = p[0] + "." + p[1] + ".99"
-	}
 	m, err := newMapper(v["REGISTRY_PROXY_PROJECTS_JSON"])
 	if err != nil {
 		return nil, err
@@ -239,6 +239,10 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if in.kitOnly {
 		return kitOnlyBuild(in, v)
 	}
+	if d.kube, err = setK3s(in.tree, sets); err != nil {
+		return nil, err
+	}
+	k8sMin, k8sMax := d.kube, d.kube[:strings.LastIndex(d.kube, ".")]+".99"
 	work, err := os.MkdirTemp("", "release-build-work-")
 	if err != nil {
 		return nil, err
@@ -424,7 +428,7 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 				return nil, err
 			}
 		}
-		text, err := d.render(ctx, dir, t.release, t.namespace, file)
+		text, err := d.render(ctx, d.kube, dir, t.release, t.namespace, file)
 		var ims []string
 		if err == nil {
 			ims, err = imagesIn(text)

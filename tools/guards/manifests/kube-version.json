@@ -1,0 +1,11 @@
+{
+  "holds": "Every render of a chart reads the Kubernetes version of a Sovereign from k3sVersion of infra/node-content/manifest.yaml, no version is written after --kube-version by hand, and the K3s default of every provider pack is that version",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "kube-version"
+      ]
+    }
+  ]
+}

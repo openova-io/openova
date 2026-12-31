@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/tools/guards/internal/kitunits"
+	"github.com/openova-io/openova/tools/guards/internal/kubeversion"
 )
 
 // ---------------------------------------------------------------- the verdict, without tools
@@ -399,6 +400,7 @@ const toDriver = "  dependsOn:\n    - name: bp-secrets-store-csi\n      namespac
 // bp-store renders it only as a test hook, which its release does not enable.
 func fixture() map[string]string {
 	t := map[string]string{
+		kubeversion.Manifest:                                       "k3sVersion: v1.35.10+k3s1\n",
 		kitunits.BaseVars:                                          "APP_SSO=false\nSECONDARY_HR_SUSPEND=false\n",
 		kitunits.SecondaryVars:                                     "SECONDARY_HR_SUSPEND=true\n",
 		"infra/providers/alpha/pack.yaml":                          "{}\n",
