@@ -873,11 +873,10 @@ spec:
             - name: CATALYST_ORG_DNS
               value: {{ .Values.global.orgDNS | default "central" | quote }}
             # CATALYST_ORG_POOL_DOMAINS: the parent domains the console's Create Organization
-            # form offers and the create handler accepts: the pool zones the parent recorded
-            # (global.orgPoolDomains), else the Sovereign's own domain when it writes its
-            # Organization names itself, else the seeded set of the org services.
+            # form offers and the create handler accepts: the list of the org services
+            # (org-services/_org-pool-helpers.tpl).
             - name: CATALYST_ORG_POOL_DOMAINS
-              value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary .Values.global.sovereignFQDN .Values.orgServices.provisioning.seededPoolDomains) | quote }}
+              value: {{ include "catalyst.orgPoolDomains" . | fromJsonArray | join "," | quote }}
             # The console's own Gateway, which the organization-controller gives
             # an Organization's listener pair: an Organization's application
             # routes (bp-agenity, bp-openova-mcp, the initial Applications)

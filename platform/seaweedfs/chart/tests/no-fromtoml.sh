@@ -1,17 +1,12 @@
 #!/usr/bin/env bash
-# bp-seaweedfs fromToml-removal integration test (issue #340).
+# bp-seaweedfs parse guard of the vendored subchart (issue #340).
 #
-# Verifies the vendored upstream subchart at charts/seaweedfs/ does NOT
-# contain templates/shared/security-configmap.yaml — that file uses the
-# `fromToml` Sprig function which is only available in Helm 3.13+. Flux
-# helm-controller bundles an older Helm SDK and PARSES every template
-# before any `{{- if .Values.global.seaweedfs.enableSecurity }}` gate
-# fires, so the file's mere presence breaks install on every Sovereign
-# even with enableSecurity=false (the chart's own default).
-#
-# This test is the regression guard: re-vendoring SeaweedFS at a future
-# version MUST re-delete the file (or, if upstream has stopped using
-# fromToml, this test can be removed in the same PR that re-vendors).
+# Flux helm-controller PARSES every template before any gate in it is read, so
+# one call of a function its Helm does not know breaks the install on every
+# Sovereign, also for a feature that is off. Upstream 4.22.0 called `fromToml`
+# (Helm 3.13+) in templates/shared/security-configmap.yaml; upstream 4.59.0,
+# the vendored version, does not. This guard keeps it so at the next move to
+# another version. A comment in a template may name the function.
 #
 # Usage: bash tests/no-fromtoml.sh [CHART_DIR]
 #   CHART_DIR defaults to the parent directory of this script.
@@ -30,23 +25,28 @@ if [ ! -f charts/seaweedfs/Chart.yaml ]; then
 fi
 echo "  PASS"
 
-# ── Case 2: offending fromToml-using template MUST be deleted ───────────
-echo "[no-fromtoml] Case 2: charts/seaweedfs/templates/shared/security-configmap.yaml is absent"
-if [ -f charts/seaweedfs/templates/shared/security-configmap.yaml ]; then
-  echo "FAIL: charts/seaweedfs/templates/shared/security-configmap.yaml still present." >&2
-  echo "      That file uses fromToml (Helm 3.13+) and breaks Flux install — see issue #340." >&2
-  echo "      Delete it after every re-vendor of the upstream chart." >&2
-  exit 1
-fi
+# ── Case 2: no template calls fromToml ──────────────────────────────────
+echo "[no-fromtoml] Case 2: no fromToml call anywhere under charts/seaweedfs/templates/"
+# <file>: exits 1 when an action of the file calls fromToml. Template comments
+# ({{/* ... */}}, over several lines too) are taken out first.
+calls_fromtoml() {
+  perl -0777 -ne 's!\{\{-?\s*/\*.*?\*/\s*-?\}\}!!gs; exit 1 if /\{\{(?:(?!\}\}).)*fromToml/s' "$1"
+}
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+bad=0
+while IFS= read -r f; do
+  calls_fromtoml "$f" || { echo "FAIL: $f calls fromToml, which Flux helm-controller cannot parse (issue #340)." >&2; bad=1; }
+done < <(grep -rl 'fromToml' charts/seaweedfs/templates/ || true)
+[ "$bad" = 0 ] || exit 1
 echo "  PASS"
 
-# ── Case 3: NO fromToml call site survives anywhere in the vendored sub ─
-echo "[no-fromtoml] Case 3: no fromToml usage anywhere under charts/seaweedfs/templates/"
-if grep -rn 'fromToml' charts/seaweedfs/templates/ 2>/dev/null; then
-  echo "FAIL: at least one fromToml call site remains in the vendored subchart." >&2
-  echo "      Helm 3.12 / Flux helm-controller cannot parse it. Remove the call site." >&2
-  exit 1
-fi
+# ── Case 3: the check itself refuses a call and lets a comment pass ─────
+echo "[no-fromtoml] Case 3: a call is refused, a comment is not"
+printf '{{- if .Values.off }}\n{{- $x := fromToml "a" }}\n{{- end }}\n' > "$TMP/call.yaml"
+printf '{{/* once with\n fromToml */}}\nkind: x\n' > "$TMP/comment.yaml"
+if calls_fromtoml "$TMP/call.yaml"; then echo "FAIL: a call was not seen" >&2; exit 1; fi
+calls_fromtoml "$TMP/comment.yaml" || { echo "FAIL: a comment was refused" >&2; exit 1; }
 echo "  PASS"
 
 # ── Case 4: default render with helm 3.12-compatible binary equivalent ──
@@ -55,8 +55,6 @@ echo "  PASS"
 # closest proxy. The render fails on parse errors regardless of helm
 # version, so a clean render here is necessary (not sufficient).
 echo "[no-fromtoml] Case 4: default helm template render succeeds"
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
 if ! helm template smoke-seaweedfs . > "$TMP/default.yaml" 2> "$TMP/err"; then
   echo "FAIL: default helm template render of bp-seaweedfs failed:" >&2
   cat "$TMP/err" >&2
@@ -64,4 +62,4 @@ if ! helm template smoke-seaweedfs . > "$TMP/default.yaml" 2> "$TMP/err"; then
 fi
 echo "  PASS ($(wc -l < "$TMP/default.yaml") lines rendered)"
 
-echo "[no-fromtoml] All bp-seaweedfs fromToml-removal gates green."
+echo "[no-fromtoml] All bp-seaweedfs parse guards green."
