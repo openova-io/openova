@@ -1791,6 +1791,20 @@ kubectl -n <namespace> exec <cluster>-1 -c postgres -- env PGPASSWORD=wrong psql
 
 Within a minute or two the query above shows the role `login-check`, with 1 or 2: a client that prefers TLS tries once more without it. No alert follows.
 
+### 2.40 An event does not leave the outbox
+
+Alert `EventOutboxStandsStill`. An event that a service wrote with its own change has not reached the event bus for more than five minutes. Events leave in their order, so every later event of that database waits behind the one the alert names. None is lost: they stay in the table `event_outbox`.
+
+1. Read the head of the queue and what the last attempt said. `attempts` is 0 when no relay has tried it:
+   ```
+   P=$(kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}')
+   kubectl -n <namespace> exec $P -c postgres -- psql -d <database> -c "select id, subject, created_at, attempts, last_error from event_outbox where published_at is null order by created_at, id limit 5"
+   ```
+2. `attempts` stays 0: the relay does not run. Look at the pods of the service that owns the database (billing for `org_billing`) and at their log.
+3. `attempts` grows: `last_error` is the event bus's own answer. No responders or a timeout: repair the bus or the path to it. A refusal of the subject: the stream does not carry it, or the service may not publish it.
+4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
+5. The proof: the query of step 1 returns no row, and the alert ends by itself.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

@@ -58,7 +58,7 @@ type Handler struct {
 	Provisions provisionStore
 
 	// TenantURL is the tenant service, which says who may change an
-	// Organization (caller.go). Empty: DefaultTenantURL.
+	// Organization (caller.go). Empty: orgroutes.DefaultURL.
 	TenantURL string
 
 	// BillingURL is the billing service, which says which order of an

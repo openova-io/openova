@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
 // Billing's own part in the erasure of a customer (BSS-622). Billing answers
@@ -120,13 +122,7 @@ func (s *Store) EraseCustomer(ctx context.Context, erasureID string) error {
 			return fmt.Errorf("store: erase: keep answer: %w", err)
 		}
 	}
-	eventID, err := newOutboxID(time.Now())
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO event_outbox (id, subject, payload) VALUES ($1, $2, $3)`,
-		eventID, ErasureAnsweredSubject, answer); err != nil {
+	if _, err := outbox.InsertTx(ctx, tx, ErasureAnsweredSubject, answer); err != nil {
 		return fmt.Errorf("store: erase: write outbox: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
