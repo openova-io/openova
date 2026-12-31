@@ -66,7 +66,8 @@ func (c *Controller) readLease(ctx context.Context, repo Repo, path string) (gro
 		lease.unwritten = lease.Transition == nil
 		return lease, nil
 	}
-	lease.LeaseFile = transition.LeaseFile{Group: mark.Group, HandedOver: mark.RenewedAt, Gaps: mark.Gaps, Promotions: mark.Promotions}
+	lease.LeaseFile = transition.LeaseFile{Group: mark.Group, HandedOver: mark.RenewedAt, Gaps: mark.Gaps, Promotions: mark.Promotions,
+		Commits: mark.Commits, Settings: mark.Settings}
 	lease.unwritten = true
 	return lease, nil
 }
@@ -77,6 +78,9 @@ func (c *Controller) handOver(ctx context.Context, members []member, st groupSta
 	// What the peer of a writer may lack, and what a promotion may have lost, is
 	// no record of a move: it goes with the lease. An earlier version ignores it.
 	mark.Gaps, mark.Promotions = held.Gaps, held.Promotions
+	// So do the commits of the day, this one among them, and the times a writer
+	// was made to wait for its standby: the hand-over begins no new day.
+	mark.Commits, mark.Settings = held.CommitsOn(c.now()).With(nil, false), held.Settings
 	body, err := mark.Marshal()
 	if err != nil {
 		return err

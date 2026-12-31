@@ -376,8 +376,14 @@ func TestHandOver_AStuckMoveOnMainEndsWhenThePrimaryIsSetBack(t *testing.T) {
 		}
 		w.clock = w.clock.Add(10 * time.Second)
 	}
-	if c := conditionOf(t, w.order[0], "Ready"); c["reason"] != "TransitionFailed" || w.commitsOn(mainLease) < 100 {
-		t.Fatalf("want a Failed move that renews on main, got %d commits and %v", w.commitsOn(mainLease), c)
+	// The renewals of a day are bounded, so their number does not say that the
+	// lease was kept: the file does.
+	l, err := transition.ParseLease(w.store.files[mainLease])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := conditionOf(t, w.order[0], "Ready"); c["reason"] != "TransitionFailed" || w.commitsOn(mainLease) < 40 || l.IsHandOverMark() || l.Holder != regionA || l.Expired(w.clock) {
+		t.Fatalf("want a Failed move that renews on main, got %d commits, the lease %+v and %v", w.commitsOn(mainLease), l, c)
 	}
 	want := func(desired string) {
 		for _, r := range []string{regionA, regionB} {

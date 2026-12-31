@@ -31,9 +31,10 @@ import (
 //
 // The request is taken back after more than RegionLoss of a lost region, or of
 // readings in which the peer never followed for StandbyHold: with the bound
-// above this keeps the field from flapping. A reading that says nothing
-// (StandbyStream.Streams Unknown) counts for neither. Whatever makes the writer
-// wait and is not released is said on the record (writesWait).
+// above this keeps the field from flapping, and settingWaits does where two
+// regions judge the standby differently or it comes and goes all day. A reading
+// that says nothing (StandbyStream.Streams Unknown) counts for neither. Whatever
+// makes the writer wait and is not released is said on the record (writesWait).
 //
 // It is not taken back while the database of another region runs as a primary
 // too (otherPrimary): the writer would then confirm alone beside a second one.
@@ -371,7 +372,7 @@ func waitsFor(m Member, writer, sr string, v View, p Policy) string {
 	if !lasted(v.Standbys[m.Key()][writer].CaughtUpSince, v.Now) {
 		return fmt.Sprintf("the standby in %s has caught up for less than %s", sr, StandbyHold)
 	}
-	return ""
+	return settingWaits(m, writer, v)
 }
 
 // aheadIn says that the peer in sr is ahead and what must not be done to it.

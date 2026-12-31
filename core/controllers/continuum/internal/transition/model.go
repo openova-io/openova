@@ -395,6 +395,8 @@ type View struct {
 	Regions map[string]RegionView
 	// Standbys: member key → writer region → clock of its standby readings.
 	Standbys map[string]map[string]StandbyClock
+	// Settings: LeaseFile.Settings.
+	Settings map[string][]string
 }
 
 // Activity is one status.activity[] entry — the exact ADR-0015 D7 shape.

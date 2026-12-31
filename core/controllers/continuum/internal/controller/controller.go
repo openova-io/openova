@@ -536,6 +536,10 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 	}
 	lease := held.LeaseFile
 
+	commits := lease.CommitsOn(now)
+	reportCommits(g, lease, now)
+	view.Settings = lease.Settings
+
 	res := transition.Plan(g, lease.Transition, view, policy)
 	if blocked != "" {
 		res = transition.PlanBlocked(g, lease.Transition, view, policy, blocked)
@@ -550,14 +554,14 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		regionLoss: res.RegionLoss}
 
 	changed := res.Record != nil && !reflect.DeepEqual(normalize(res.Record), normalize(lease.Transition))
-	gaps, promotions, gapped := c.nextGaps(g, lease, res, view)
-	changed = changed || gapped
+	gaps, promotions, gapped, due := c.nextGaps(g, lease, res, view)
+	changed = changed || gapped || due
 	transitioning := res.Outcome == transition.OutcomeTransitioning || res.Outcome == transition.OutcomeFailed
 	ttl := c.LeaseTTL
 	if ttl <= 0 {
 		ttl = DefaultLeaseTTL
 	}
-	renewDue := lease.Holder == c.Region && transitioning && leaseAge(lease, now) > ttl/3
+	renewDue := transitioning && lease.RenewDue(c.Region, ttl, now)
 	if res.Commit == nil && !changed && !renewDue {
 		return c.statusAll(ctx, members, st)
 	}
@@ -573,12 +577,23 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return c.statusAll(ctx, members, st)
 	}
 
+	// Each write is a commit: one that is no step is a renewal, and it is made
+	// only when the lease or a position is due. A move that stands still for
+	// long gets a longer lease, so that its holder can keep it with few commits.
+	renewal := res.Commit == nil && !gapped && transition.SameStep(res.Record, lease.Transition)
+	if renewal && !renewDue && !due {
+		st.record = res.Record
+		return c.statusAll(ctx, members, st)
+	}
 	if held.repo == repo && lease.Expired(now) && !lease.Transition.InFlight() {
 		return c.handOver(ctx, members, st, held, leasePath)
 	}
+	if transitioning {
+		ttl = commits.TTL(ttl)
+	}
 
 	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record, HandedOver: held.HandedOver,
-		Gaps: gaps, Promotions: promotions}
+		Gaps: gaps, Promotions: promotions, Commits: commits.With(res.Commit, renewal), Settings: transition.NextSettings(lease.Settings, res.Commit, view, commits)}
 	if !transitioning && res.Commit == nil {
 		next.Holder, next.RenewedAt = "", "" // release: the transition is over (or nothing is moving)
 	}
@@ -603,6 +618,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return err
 	}
 	st.lease, st.record = next, res.Record
+	reportCommits(g, next, now)
 	for _, p := range promotions[len(lease.Promotions):] {
 		c.promotedEvent(members, p)
 	}
@@ -615,14 +631,6 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		}
 	}
 	return c.statusAll(ctx, members, st)
-}
-
-func leaseAge(l transition.LeaseFile, now time.Time) time.Duration {
-	t, err := time.Parse(time.RFC3339, l.RenewedAt)
-	if err != nil {
-		return time.Duration(1<<62 - 1)
-	}
-	return now.Sub(t)
 }
 
 // fileView is what a region file says of the member name. A file that does not
@@ -686,8 +694,9 @@ func (c *Controller) observeRegion(ctx context.Context, region string, targets [
 }
 
 // nextGaps carries the gaps of the lease file on by this tick
-// (transition.NextGaps). changed = the lease file must be written.
-func (c *Controller) nextGaps(g transition.Group, lease transition.LeaseFile, res transition.Result, v transition.View) (map[string]transition.StandbyGap, []transition.StandbyGap, bool) {
+// (transition.NextGaps). The first bool: a gap opened or ended, which must be
+// written; the second: a position is worth a write.
+func (c *Controller) nextGaps(g transition.Group, lease transition.LeaseFile, res transition.Result, v transition.View) (map[string]transition.StandbyGap, []transition.StandbyGap, bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gaps == nil {
@@ -695,7 +704,7 @@ func (c *Controller) nextGaps(g transition.Group, lease transition.LeaseFile, re
 	}
 	gaps, promotions, changed := transition.NextGaps(transition.RememberGaps(lease.Gaps, c.gaps[g.ID]), lease.Promotions, g, res.Record, v, res.Commit)
 	c.gaps[g.ID] = gaps
-	return gaps, promotions, changed || transition.GapsDue(lease.Gaps, gaps, v.Now)
+	return gaps, promotions, changed, transition.GapsDue(lease.Gaps, gaps, v.Now)
 }
 
 // promotedEvent records the one event of a promotion out of a gap, on the
