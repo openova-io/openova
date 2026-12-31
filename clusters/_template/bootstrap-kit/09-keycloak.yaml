@@ -126,12 +126,6 @@ spec:
       # realm-import via the new `bp-keycloak.tier2ClientSecret` helper.
       # Pattern mirrors Tier-1 1.4.10 fan-out; same realm + same
       # catalyst-pin IDR. Refs #2744.
-      # 1.4.14 (G117.5b #2789, 2026-06-02): adds optional
-      # .Values.sso.tier1ClientSecretSalt knob. When non-empty, the
-      # Tier-1/Tier-2/Tier-3 client-secret derivation helpers append
-      # it to the SHA-256 seed, atomically rotating every derived SSO
-      # client secret on next helm upgrade. Empty default preserves
-      # render-stability + back-compat. Refs #2789.
       # 1.4.15 (G117.E2E-A1 #2816, 2026-06-03): trim Tier-2 sovereign-realm
       # client descriptions (powerdns-admin, hubble-ui) below varchar(255)
       # so keycloak-config-cli stops crashing on every upgrade. Refs #2816.
@@ -442,10 +436,6 @@ spec:
       selfRegion: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       regions: '${SOVEREIGN_REGIONS_JSON:-}'
       regionRole: ${SOVEREIGN_REGION_ROLE:=primary}
-    # SEC-060: no client secret of the chart is derived from the salt of
-    # valuesFrom below any more (SEC-221, SEC-224, ACC-641).
-    sso:
-      requireSalt: true
     # parentZones (#3374 #3988): the Sovereign's parent-domain pool, the SAME
     # ${PARENT_DOMAINS_YAML} substitute powerdns (slot 11) / external-dns
     # (slot 12) / sovereign-tls-vars (slot 12a) already consume. The sovereign
@@ -546,19 +536,7 @@ spec:
         database: keycloak
         existingSecret: keycloak-database-secret
         existingSecretPasswordKey: password
-  # SEC-060: the salt that derived Keycloak client secrets took. First boot
-  # writes one random salt per Sovereign into the seed Secret
-  # flux-system/bootstrap-seed (key KEYCLOAK_CLIENT_SECRET_SALT,
-  # infra/providers/_shared/cloudinit-control-plane.tftpl). No secret is derived
-  # from it any more (SEC-221, SEC-224, ACC-641). Optional: the seed of a
-  # Sovereign installed before SEC-060 has no such key. The salt is in a Secret
-  # object, never in values or a postBuild substitute.
   valuesFrom:
-    - kind: Secret
-      name: bootstrap-seed
-      valuesKey: KEYCLOAK_CLIENT_SECRET_SALT
-      targetPath: sso.tier1ClientSecretSalt
-      optional: true
     # CTL-174: the placement of the Application this chart seeds, from Git
     # (platform-placement; optional: a follower region has no such ConfigMap).
     - kind: ConfigMap

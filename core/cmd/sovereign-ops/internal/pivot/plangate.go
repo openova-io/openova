@@ -25,8 +25,9 @@ type planVerdict struct {
 
 // classify reads a plan: exit is the code of tofu plan -detailed-exitcode, and
 // show the output of tofu show -json of the plan, or showErr when it failed.
-// Only no changes, changes in place and changes of outputs pass. A plan that
-// could not be made or read is not known, and refused: never no changes.
+// Only no changes, changes in place, changes of outputs and droppedPassword
+// pass. A plan that could not be made or read is not known, and refused: never
+// no changes.
 func classify(exit int, show []byte, showErr error) planVerdict {
 	switch {
 	case exit == 0:
@@ -39,8 +40,9 @@ func classify(exit int, show []byte, showErr error) planVerdict {
 	var plan struct {
 		Errored         *bool `json:"errored"`
 		ResourceChanges []struct {
-			Address string
-			Change  struct{ Actions []string }
+			Address, Type string
+			ActionReason  string `json:"action_reason"`
+			Change        struct{ Actions []string }
 		} `json:"resource_changes"`
 	}
 	if err := json.NewDecoder(bytes.NewReader(show)).Decode(&plan); err != nil {
@@ -62,7 +64,9 @@ func classify(exit int, show []byte, showErr error) planVerdict {
 			refused = append(refused, rc.Address+" would be created")
 		case "delete":
 			v.destroy++
-			refused = append(refused, rc.Address+" would be destroyed")
+			if !droppedPassword(rc.Type, rc.ActionReason) {
+				refused = append(refused, rc.Address+" would be destroyed")
+			}
 		case "delete,create", "create,delete":
 			v.add, v.destroy = v.add+1, v.destroy+1
 			refused = append(refused, rc.Address+" would be replaced")
@@ -79,6 +83,15 @@ func classify(exit int, show []byte, showErr error) planVerdict {
 	}
 	v.pass = true
 	return v
+}
+
+// droppedPassword tells whether a resource to destroy is a random_password
+// that the module of the running revision no longer declares, as after an
+// upgrade that ends the use of a first-boot value (ACC-632). It exists only in
+// the state, so destroying it changes nothing in a cloud; a resource that used
+// it stands in the same plan with an action of its own.
+func droppedPassword(typ, reason string) bool {
+	return typ == "random_password" && reason == "delete_because_no_resource_config"
 }
 
 func (p *pivot) planHolds(ctx context.Context) (bool, string, error) {

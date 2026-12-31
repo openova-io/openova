@@ -22,7 +22,9 @@ import (
 // TestPlanGateCases is the plan gate's table: no changes and changes in
 // place pass; a destroy or a replace is refused with each resource named; a
 // plan that could not be made or read is not known, and refused. A plan that
-// only creates is not decided by the design, and the gate refuses it.
+// only creates is not decided by the design, and the gate refuses it. The one
+// destroy that passes is a random_password the module no longer declares: its
+// value is only in the state, so no cloud is changed.
 func TestPlanGateCases(t *testing.T) {
 	plan := func(actions ...string) []byte {
 		var rc []map[string]interface{}
@@ -30,6 +32,12 @@ func TestPlanGateCases(t *testing.T) {
 			rc = append(rc, map[string]interface{}{"address": "terraform_data.r" + string(rune('0'+i)), "change": map[string]interface{}{"actions": strings.Split(a, ",")}})
 		}
 		b, _ := json.Marshal(map[string]interface{}{"errored": false, "resource_changes": rc})
+		return b
+	}
+	drop := func(typ, reason, actions string) []byte {
+		b, _ := json.Marshal(map[string]interface{}{"errored": false, "resource_changes": []interface{}{
+			map[string]interface{}{"address": typ + ".gone", "mode": "managed", "type": typ, "action_reason": reason, "change": map[string]interface{}{"actions": strings.Split(actions, ",")}},
+			map[string]interface{}{"address": "huaweicloud_vpc.main", "mode": "managed", "type": "huaweicloud_vpc", "change": map[string]interface{}{"actions": []string{"update"}}}}})
 		return b
 	}
 	cases := []struct {
@@ -55,6 +63,11 @@ func TestPlanGateCases(t *testing.T) {
 		{"not known: errored missing", 2, []byte(`{"resource_changes":[]}`), nil, false, []string{"made without an error"}},
 		{"undecided, refused: create only", 2, plan("create"), nil, false, []string{"terraform_data.r0 would be created"}},
 		{"refused: forget", 2, plan("forget"), nil, false, []string{"terraform_data.r0 would leave the state"}},
+		{"a password the module no longer declares", 2, drop("random_password", "delete_because_no_resource_config", "delete"), nil, true, nil},
+		{"refused: a machine the module no longer declares", 2, drop("huaweicloud_compute_instance", "delete_because_no_resource_config", "delete"), nil, false, []string{"huaweicloud_compute_instance.gone would be destroyed"}},
+		{"refused: a password gone for another reason", 2, drop("random_password", "delete_because_count_index", "delete"), nil, false, []string{"random_password.gone would be destroyed"}},
+		{"refused: a password without a reason", 2, drop("random_password", "", "delete"), nil, false, []string{"random_password.gone would be destroyed"}},
+		{"refused: a password replaced", 2, drop("random_password", "delete_because_no_resource_config", "delete,create"), nil, false, []string{"random_password.gone would be replaced"}},
 		{"refused: an action the gate does not know", 2, plan("update", "move"), nil, false, []string{`terraform_data.r1 has the action "move"`}},
 	}
 	for _, c := range cases {

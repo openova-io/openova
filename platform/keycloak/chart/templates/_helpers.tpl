@@ -10,31 +10,6 @@ copies.
 */}}
 
 {{/*
-bp-keycloak.clientSecretSalt (SEC-060) — the salt that derived client secrets
-took: .Values.sso.tier1ClientSecretSalt, the empty text when unset. NOTHING in
-this chart derives a client secret any more, so no template includes this. The
-seven pre-declared sign-on clients (SEC-221), the pin broker and the
-catalyst-api-server service account (SEC-224) have generated store values
-(templates/generated-secrets.yaml); the broker client of each Organization
-(ACC-641) has a random one that bp-sso-bridge draws once and keeps in OpenBao.
-
-Bootstrap-kit slot 09 sets it from key KEYCLOAK_CLIENT_SECRET_SALT of the
-Secret flux-system/bootstrap-seed (first boot writes a random salt per
-Sovereign there) and sets sso.requireSalt true. No other chart reads the salt
-since SEC-224. Where a template includes it with sso.requireSalt true, an
-INSTALL of the release by Flux (a cluster serving helm.toolkit.fluxcd.io/v2)
-without a salt fails; a render without a cluster and an UPGRADE do not. Expects
-the chart root context.
-*/}}
-{{- define "bp-keycloak.clientSecretSalt" -}}
-{{- $salt := default "" (((.Values).sso).tier1ClientSecretSalt) -}}
-{{- if and (eq $salt "") (((.Values).sso).requireSalt) .Release.IsInstall (.Capabilities.APIVersions.Has "helm.toolkit.fluxcd.io/v2") -}}
-{{- fail "bp-keycloak: sso.requireSalt is true and sso.tier1ClientSecretSalt is empty: an install would derive every Keycloak client secret from the release name and namespace alone (SEC-060). Bootstrap-kit slot 09 reads the salt from key KEYCLOAK_CLIENT_SECRET_SALT of Secret flux-system/bootstrap-seed." -}}
-{{- end -}}
-{{- $salt -}}
-{{- end -}}
-
-{{/*
 bp-keycloak.catalystBackchannel (#6172) — parse `catalystAPIInternalURL`
 into its parts ONCE, for every consumer.
 

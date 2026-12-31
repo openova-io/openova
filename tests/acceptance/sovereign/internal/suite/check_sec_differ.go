@@ -16,9 +16,9 @@ import (
 
 // Check SEC-G06, no Keycloak client secret is computable. Earlier versions of
 // bp-keycloak (bootstrap-kit slot 09, release keycloak in namespace keycloak)
-// derived each client secret of its realms as the SHA-256 of a seed. Without a
-// salt the seed was the release name, the namespace and a constant, so it was
-// the same on every Sovereign and anyone who read the chart computed it. The
+// derived each client secret of its realms as the SHA-256 of a seed: the
+// release name, the namespace and a constant, the same on every Sovereign, so
+// anyone who read the chart computed it. The
 // chart derives none any more: SEC-221 and SEC-224 generate the secrets of the
 // realm sovereign, and since ACC-641 bp-sso-bridge generates the broker secret
 // of each Organization, which no realm import holds. The check finds a realm
@@ -28,7 +28,7 @@ import (
 // reads each realm import of bp-keycloak in them (a data value that is a JSON
 // realm): the secret of every client and the clientSecret of every identity
 // provider. A region with realm imports gets one step, and it fails when the
-// imports hold no secret, or when a secret equals a seed without the salt:
+// imports hold no secret, or when a secret equals a seed's hash:
 // the SHA-256 of <release>|keycloak|<form> for the forms tier1-sso|<client>,
 // tier2-sso|<client>, catalyst-api-server-sa, catalyst-pin-broker and
 // tenant-broker|<org>, over every client identifier and every Organization
@@ -186,8 +186,8 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// unsaltedSeeds maps the SHA-256 of every seed without a salt to the seed.
-func unsaltedSeeds(release string, ids, orgs []string) map[string]string {
+// computableSeeds maps the SHA-256 of every seed the chart once used to the seed.
+func computableSeeds(release string, ids, orgs []string) map[string]string {
 	base := release + "|" + secDifferNS + "|"
 	seeds := []string{base + "catalyst-api-server-sa", base + "catalyst-pin-broker"}
 	for _, id := range ids {
@@ -203,8 +203,8 @@ func unsaltedSeeds(release string, ids, orgs []string) map[string]string {
 	return out
 }
 
-// judgeRealmSecrets passes when the imports hold a secret, none is a seed
-// without the salt, and at least one was judged or all are generated files.
+// judgeRealmSecrets passes when the imports hold a secret, none is computable
+// from a seed, and at least one was judged or all are generated files.
 func judgeRealmSecrets(imp realmImports, ev Evidence) error {
 	ev["realm_imports"] = imp.maps
 	if imp.release == "" {
@@ -214,7 +214,7 @@ func judgeRealmSecrets(imp realmImports, ev Evidence) error {
 	if len(imp.secrets) == 0 {
 		return fmt.Errorf("the realm imports %s hold no client secret", strings.Join(imp.maps, ", "))
 	}
-	known := unsaltedSeeds(imp.release, imp.ids, imp.orgs)
+	known := computableSeeds(imp.release, imp.ids, imp.orgs)
 	hashes := map[string]string{}
 	derived, placeholders, files := []string{}, 0, 0
 	for _, s := range imp.secrets {
@@ -238,7 +238,7 @@ func judgeRealmSecrets(imp realmImports, ev Evidence) error {
 	}
 	if len(derived) > 0 {
 		sort.Strings(derived)
-		return errors.New("client secrets are derived from constants, without the salt of the Sovereign: " + strings.Join(derived, "; "))
+		return errors.New("client secrets are derived from constants, so anyone who reads the chart computes them: " + strings.Join(derived, "; "))
 	}
 	return nil
 }

@@ -239,10 +239,6 @@ write_files:
   # under one name; the five OBJECT_STORAGE_* values fill the ten keys of
   # object-storage. cloud-credentials is not in the seed: its manifest is the
   # file below, as before.
-  # SEC-060: KEYCLOAK_CLIENT_SECRET_SALT, the salt of the derived Keycloak
-  # client secrets, is rendered into no Secret: the HelmReleases of kit slots 09
-  # and 13 read that key of the seed with valuesFrom (optional: a Sovereign
-  # installed before it has no such key and keeps its secrets).
   # MODEL_UPSTREAM_KEY: the virtual key for the parent's model gateway, by which
   # the agent models here answer (ADR-0055); empty when the parent offers none.
   # The model gateway copies it into OpenBao for the meter.
@@ -269,7 +265,6 @@ write_files:
       OBJECT_STORAGE_BUCKET=${base64encode(object_storage_bucket_name)}
       OBJECT_STORAGE_ACCESS_KEY=${base64encode(object_storage_access_key)}
       OBJECT_STORAGE_SECRET_KEY=${base64encode(object_storage_secret_key)}
-      KEYCLOAK_CLIENT_SECRET_SALT=${base64encode(keycloak_client_secret_salt)}
       MODEL_UPSTREAM_KEY=${base64encode(model_upstream_key)}
 %{ if node_content_version == "" ~}
 

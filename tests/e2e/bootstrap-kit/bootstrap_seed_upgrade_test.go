@@ -132,8 +132,8 @@ case "$1 $2" in
       echo "kubectl stub: unexpected patch $*" >&2
       exit 9
     fi
-    if grep -q '^{"data":{"POWERDNS_API_KEY":null},' "$pfile"; then rm -f "$s/POWERDNS_API_KEY"; fi
-    body=$(sed 's/^{"data":{"POWERDNS_API_KEY":null},/{/; s/^{"stringData":{//; s/}}$//' "$pfile")
+    for k in $(sed -n 's/^{"data":{\([^}]*\)},.*/\1/p' "$pfile" | tr ',' '\n' | sed -n 's/^"\([A-Z_]*\)":null$/\1/p'); do rm -f "$s/$k"; done
+    body=$(sed 's/^{"data":{[^}]*},/{/; s/^{"stringData":{//; s/}}$//' "$pfile")
     printf '%s\n' "$body" | tr ',' '\n' | while IFS= read -r kv; do
       [ -n "$kv" ] || continue
       k=$(printf '%s' "$kv" | sed 's/^"\([^"]*\)":".*$/\1/')
@@ -949,7 +949,7 @@ func TestBootstrapSeedUpgradeNeverWritesAnEmptyOrUnresolvedValue(t *testing.T) {
 	seed := builtSeed(t, root)
 	built := sortedKeys(seed)
 	if fb := withoutFirstBootOnly(firstBootSeedKeys(t, root)); !reflect.DeepEqual(built, fb) {
-		t.Errorf("the builder writes the keys %v, first boot writes %v (without the first-boot-only keys %v and %v)", built, fb, firstBootOnlySeedKeys, sortedKeys(firstBootRenderedSeedKeys))
+		t.Errorf("the builder writes the keys %v, first boot writes %v (without the first-boot-only keys %v)", built, fb, sortedKeys(firstBootRenderedSeedKeys))
 	}
 	if refs := withoutFirstBootOnly(manifestReferences(t, root)); !reflect.DeepEqual(built, refs) {
 		t.Errorf("the builder writes the keys %v, the manifests read %v (without the first-boot keys they render %v)", built, refs, sortedKeys(firstBootRenderedSeedKeys))
@@ -1635,33 +1635,17 @@ func TestBootstrapSeedUpgradeDropsTheParentsDNSKey(t *testing.T) {
 	}
 }
 
-// firstBootOnlySeedKeys are the keys of bootstrap-seed.env that the seed holds
-// only on a Sovereign whose first boot wrote them (SEC-060): no bootstrap
-// Secret holds their value, so the builder cannot add them to the seed of a
-// Sovereign installed before them, and no manifest under
-// clusters/_template/bootstrap-secrets renders them. KEYCLOAK_CLIENT_SECRET_SALT
-// is the salt of the derived Keycloak client secrets; the HelmRelease of kit
-// slot 09 reads it from the seed with an optional valuesFrom, so on a
-// Sovereign whose seed lacks it the chart keeps the unsalted secrets Keycloak
-// already holds, and the kit keeps reconciling.
-var firstBootOnlySeedKeys = []string{"KEYCLOAK_CLIENT_SECRET_SALT"}
-
-// seedSaltReaders are the kit slots that read the salt: bp-keycloak derives the
-// per-Organization broker client secrets with it.
-var seedSaltReaders = []string{"clusters/_template/bootstrap-kit/09-keycloak.yaml"}
-
-// seedSaltNonReaders are the kit slots that must not read the salt (SEC-224):
-// bp-catalyst-platform derives no Keycloak client secret, it reads the
-// catalyst-api-server and pin broker client secrets as files of values
-// bp-keycloak generates in the secret store.
-var seedSaltNonReaders = []string{"clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml"}
+// formerSaltKey is the seed key of the salt that Keycloak client secrets were
+// once derived with. First boot wrote it into the seed of a Sovereign until
+// ACC-632; nothing reads it since ACC-641.
+const formerSaltKey = "KEYCLOAK_CLIENT_SECRET_SALT"
 
 // withoutFirstBootOnly drops the keys only first boot writes into the seed:
-// those of firstBootOnlySeedKeys and of firstBootRenderedSeedKeys.
+// those of firstBootRenderedSeedKeys.
 func withoutFirstBootOnly(keys []string) []string {
 	var out []string
 	for _, k := range keys {
-		if _, rendered := firstBootRenderedSeedKeys[k]; !rendered && !slicesContain(firstBootOnlySeedKeys, k) {
+		if _, rendered := firstBootRenderedSeedKeys[k]; !rendered {
 			out = append(out, k)
 		}
 	}
@@ -1677,102 +1661,91 @@ func slicesContain(l []string, s string) bool {
 	return false
 }
 
-// seedValuesFrom are the valuesFrom entries of the HelmReleases in file that
-// read the seed Secret, by key.
-func seedValuesFrom(t *testing.T, file string) map[string]map[string]any {
-	t.Helper()
-	out := map[string]map[string]any{}
-	for _, d := range readYAMLDocs(t, file) {
-		if d["kind"] != "HelmRelease" {
-			continue
-		}
-		for _, v := range list(dig(d, "spec", "valuesFrom")) {
-			e, _ := v.(map[string]any)
-			if e["kind"] == "Secret" && e["name"] == seedSecret {
-				out[fmt.Sprint(e["valuesKey"])] = e
-			}
-		}
-	}
-	return out
-}
-
-// TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling (SEC-060): a key that
-// only first boot writes into the seed is in the first-boot seed file, is
-// written by no builder entry and rendered by no manifest, and every
-// HelmRelease of the kit that reads it does so with an optional valuesFrom of
-// the seed Secret, into sso.tier1ClientSecretSalt; slot 09 reads it and slot 13
-// does not (SEC-224). A Sovereign installed before the key existed has a seed
-// without it: a required valuesFrom would stop the release there.
-func TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling(t *testing.T) {
+// TestBootstrapSeedUpgradeDropsTheFormerSalt (ACC-632): every key first boot
+// writes into the seed is read by a manifest, and no HelmRelease of the kit
+// reads the seed itself. On a Sovereign whose seed holds the former salt, the
+// builder takes that one key out, alone or together with the parent's DNS key
+// and with a value the seed lacks; every other value stays, no log line holds
+// a value, and the next run writes nothing.
+func TestBootstrapSeedUpgradeDropsTheFormerSalt(t *testing.T) {
 	root := repoRoot(t)
-	firstBoot := firstBootSeedKeys(t, root)
-	built := sortedKeys(builtSeed(t, root))
+	seed := builtSeed(t, root)
 	refs := manifestReferences(t, root)
-	for _, k := range firstBootOnlySeedKeys {
-		if !slicesContain(firstBoot, k) {
-			t.Errorf("%s: first boot does not write %s into bootstrap-seed.env", seedTemplate, k)
-		}
-		if slicesContain(built, k) {
-			t.Errorf("%s: the builder writes %s, which no bootstrap Secret of an older Sovereign holds", seedJobFile, k)
-		}
-		if slicesContain(refs, k) {
-			t.Errorf("%s: a manifest renders ${%s}; on a Sovereign whose seed lacks it, it would render an empty value", seedSecretsDir, k)
-		}
-	}
-	problems := func(readers map[string]map[string]map[string]any) []string {
+	unread := func(keys []string) []string {
 		var out []string
-		for _, f := range seedSaltReaders {
-			e, ok := readers[f]["KEYCLOAK_CLIENT_SECRET_SALT"]
-			switch {
-			case !ok:
-				out = append(out, f+": no valuesFrom of the seed key KEYCLOAK_CLIENT_SECRET_SALT")
-			case e["optional"] != true:
-				out = append(out, f+": the valuesFrom of KEYCLOAK_CLIENT_SECRET_SALT is not optional")
-			case e["targetPath"] != "sso.tier1ClientSecretSalt":
-				out = append(out, f+": the valuesFrom of KEYCLOAK_CLIENT_SECRET_SALT does not set sso.tier1ClientSecretSalt")
+		for _, k := range keys {
+			if !slicesContain(refs, k) {
+				out = append(out, k)
 			}
 		}
 		return out
 	}
-	readers := map[string]map[string]map[string]any{}
-	for _, f := range seedSaltReaders {
-		readers[f] = seedValuesFrom(t, filepath.Join(root, f))
+	firstBoot := firstBootSeedKeys(t, root)
+	if u := unread(firstBoot); len(u) != 0 {
+		t.Errorf("%s: first boot writes %v into the seed, which no manifest under %s reads", seedTemplate, u, seedSecretsDir)
 	}
-	for _, p := range problems(readers) {
-		t.Error(p)
+	if len(unread(append(append([]string(nil), firstBoot...), formerSaltKey))) != 1 {
+		t.Error("a seed key without a reader is not found: the check cannot fail")
 	}
-	for _, f := range seedSaltNonReaders {
-		if _, ok := seedValuesFrom(t, filepath.Join(root, f))["KEYCLOAK_CLIENT_SECRET_SALT"]; ok {
-			t.Errorf("%s: reads KEYCLOAK_CLIENT_SECRET_SALT, but it derives no Keycloak client secret (SEC-224)", f)
+	slots, err := filepath.Glob(filepath.Join(root, "clusters/_template/bootstrap-kit/*.yaml"))
+	if err != nil || len(slots) == 0 {
+		t.Fatalf("no kit slot found: %v", err)
+	}
+	for _, f := range slots {
+		for _, d := range readYAMLDocs(t, f) {
+			if d["kind"] != "HelmRelease" {
+				continue
+			}
+			for _, v := range list(dig(d, "spec", "valuesFrom")) {
+				if e, _ := v.(map[string]any); e["kind"] == "Secret" && e["name"] == seedSecret {
+					t.Errorf("%s: the HelmRelease reads the key %v of the seed", filepath.Base(f), e["valuesKey"])
+				}
+			}
 		}
 	}
 
-	// The check can fail: a required valuesFrom, a missing one, a wrong target.
+	const made = "bWFkZS11cC1mb3ItdGVzdHM="
 	for _, c := range []struct {
-		what string
-		edit func(e map[string]any) map[string]any
+		what   string
+		extra  map[string]string
+		lacks  string
+		writes bool
 	}{
-		{"a required valuesFrom", func(e map[string]any) map[string]any { e["optional"] = false; return e }},
-		{"no valuesFrom", func(map[string]any) map[string]any { return nil }},
-		{"another target", func(e map[string]any) map[string]any { e["targetPath"] = "sso.salt"; return e }},
+		{"the salt", map[string]string{formerSaltKey: made}, "", true},
+		{"the salt and the parent's DNS key", map[string]string{formerSaltKey: made, "POWERDNS_API_KEY": made}, "", true},
+		{"the salt, without a value that joined later", map[string]string{formerSaltKey: made}, "OBJECT_STORAGE_REGION", true},
+		{"every value and no more", nil, "", false},
 	} {
-		broken := map[string]map[string]map[string]any{}
-		for f, m := range readers {
-			broken[f] = map[string]map[string]any{}
-			for k, e := range m {
-				c := map[string]any{}
-				for kk, vv := range e {
-					c[kk] = vv
-				}
-				broken[f][k] = c
+		held := map[string]string{"MODEL_UPSTREAM_KEY": made}
+		want := map[string]string{"MODEL_UPSTREAM_KEY": made}
+		for k, v := range seed {
+			want[k] = v
+			if k != c.lacks {
+				held[k] = v
 			}
 		}
-		f := seedSaltReaders[0]
-		if e := c.edit(broken[f]["KEYCLOAK_CLIENT_SECRET_SALT"]); e == nil {
-			delete(broken[f], "KEYCLOAK_CLIENT_SECRET_SALT")
+		for k, v := range c.extra {
+			held[k] = v
 		}
-		if len(problems(broken)) == 0 {
-			t.Errorf("the check passes %s in %s", c.what, f)
+		f := newSeedFixture(t, root)
+		f.putAll(t, upgradedBootstrapSecrets())
+		f.put(t, seedNamespace, seedSecret, held)
+		rc, out := f.build(t)
+		if rc != 0 {
+			t.Errorf("a seed with %s: build-seed.sh exits %d: %s", c.what, rc, out)
+		}
+		if got, _ := f.get(t, seedNamespace, seedSecret); !reflect.DeepEqual(got, want) {
+			t.Errorf("a seed with %s: after the run it holds the keys %v, want %v with their values", c.what, sortedKeys(got), sortedKeys(want))
+		}
+		if strings.Contains(out, made) {
+			t.Errorf("a seed with %s: the log holds a value", c.what)
+		}
+		if n := strings.Count(f.calls(t), " patch "); (n == 1) != c.writes || n > 1 {
+			t.Errorf("a seed with %s: the first run writes the seed %d times", c.what, n)
+		}
+		first := strings.Count(f.calls(t), " patch ")
+		if rc, out := f.build(t); rc != 0 || !strings.Contains(out, "nothing to add") || strings.Count(f.calls(t), " patch ") != first {
+			t.Errorf("a seed with %s: the second run exits %d, says %q or writes the seed again", c.what, rc, out)
 		}
 	}
 }

@@ -9,8 +9,9 @@
 # Then it creates the seed (a Sovereign installed before SEC-153) or adds the
 # lacking keys to it (a Sovereign installed before a Secret joined it, as
 # ghcr-pull and object-storage did with SEC-154). It never changes a key the
-# seed holds, so a value first boot wrote stays; the one key it removes is the
-# parent's DNS key (SOV-311, below).
+# seed holds, so a value first boot wrote stays; it removes two keys that have
+# no reader: the parent's DNS key (SOV-311, below) and the salt that Keycloak
+# client secrets were once derived with (ACC-632, below).
 # It exits 0 when the seed holds every value or when it has written them; it
 # exits 1, naming the Secret and the key, when a Secret, a key or a value of
 # SEED_ENTRIES is missing or empty, or a value is not base64 text, and then
@@ -45,6 +46,10 @@
 # sovereign-tls-secrets) has no line: a Sovereign holds no key to the parent's
 # PowerDNS. On a seed that holds it, the merge patch sets it to null, which
 # removes it; the parent rotates that key once its Sovereigns have taken this.
+#
+# ACC-632: KEYCLOAK_CLIENT_SECRET_SALT, which first boot wrote until then, is
+# removed the same way. Every Keycloak client secret is generated (SEC-221,
+# SEC-224, ACC-641), so removing the salt changes none of them.
 #
 # MODEL_UPSTREAM_KEY (the Secret model-upstream-key) has no line in
 # SEED_ENTRIES: its value is empty on every Sovereign that does not use its
@@ -103,7 +108,7 @@ data:
       clean
       exit 1
     fi
-    if [ ! -s "$env_file" ] && ! grep -qx POWERDNS_API_KEY "$have"; then
+    if [ ! -s "$env_file" ] && ! grep -qxE 'POWERDNS_API_KEY|KEYCLOAK_CLIENT_SECRET_SALT' "$have"; then
       clean
       echo "bootstrap-seed: flux-system/bootstrap-seed holds every value, nothing to add"
       exit 0
@@ -115,7 +120,7 @@ data:
     else
       sep=""
       {
-        printf '{"data":{"POWERDNS_API_KEY":null},"stringData":{'
+        printf '{"data":{"POWERDNS_API_KEY":null,"KEYCLOAK_CLIENT_SECRET_SALT":null},"stringData":{'
         while IFS= read -r line; do
           printf '%s"%s":"%s"' "$sep" "$(printf '%s' "$line" | cut -d= -f1)" "$(printf '%s' "$line" | cut -d= -f2-)"
           sep=","
@@ -123,7 +128,7 @@ data:
         printf '}}\n'
       } >"$patch"
       kubectl -n flux-system patch secret bootstrap-seed --type=merge --patch-file="$patch" --field-manager=catalyst-bootstrap-seed
-      echo "bootstrap-seed: added to flux-system/bootstrap-seed from the bootstrap Secrets: $added; the parent's DNS key POWERDNS_API_KEY is not held"
+      echo "bootstrap-seed: added to flux-system/bootstrap-seed from the bootstrap Secrets: $added; the parent's DNS key POWERDNS_API_KEY is not held, the former salt KEYCLOAK_CLIENT_SECRET_SALT is not held"
     fi
     clean
 ---

@@ -34,7 +34,6 @@
  "k3s_server_token": "8JP3bqQ1R0mXbUOI5ImQJyLzOBu2wOqeOIdIFLmR3iNL6eZhDVKoEe2jOaTgZ8xr",
  "k3s_small_watch_cache": false,
  "k3s_version": "v1.35.10+k3s1",
- "keycloak_client_secret_salt": "x6F4iFJ1QSmsJarYoW3rhIjdy34YMYeixu9JRagNSBVhVg7K",
  "kubeconfig_bearer_token": "a5936414e8f1193d572074048696a49118ca3947da6121e8aec6beae72acd741",
  "kubeconfig_channel": "",
  "kubeconfig_channel_node_ip": false,

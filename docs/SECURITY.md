@@ -317,7 +317,6 @@ A workload reads the file in one of three ways: the program reads the path; the 
 Target, not built. These are true today and are removed by the packages of ADR-0018:
 
 - The provisioning service writes each Organization's database password, as a literal value, into the manifests it commits to the Organization's Git repository (`core/services/provisioning/gitops/gitops.go`).
-- Three Keycloak client secrets, of the pin broker, the `catalyst-api-server` service account and the per-Organization broker, are still derived from the release name, the namespace and a salt (`platform/keycloak/chart/templates/_helpers.tpl`); the pre-declared sign-on clients get values generated in the store. The first boot of a new Sovereign writes a random salt into Secret `flux-system/bootstrap-seed`; a release first installed before the salt existed keeps values that anyone who reads the chart can compute.
 - Many platform charts still sync their values into Secret objects or render them with a Helm random function. The guards `scripts/check-no-plain-secret-manifests.sh` and `scripts/check-no-chart-random-secrets.sh` hold those sites to allow-lists that may only shrink, and each Secret is a register entry or one of the unmatched objects that SEC-G11 counts.
 - The cluster-wide store `vault-region1` still serves the platform's own namespaces, each fenced by the admission rule to its own prefix and its legacy keys. It serves no namespace of an Organization.
 
