@@ -95,13 +95,14 @@ func (in *baseVars) holdsSecret(b []byte) bool {
 }
 
 var (
+	variableName  = regexp.MustCompile(`(?m)^variable\s+"([^"]+)"`)
 	variableBlock = regexp.MustCompile(`(?ms)^variable\s+"([^"]+)"\s*\{(.*?)^\}`)
 	sensitiveTrue = regexp.MustCompile(`(?m)^\s*sensitive\s*=\s*true\b`)
 )
 
-// sensitiveVars returns the variables of the module in dir that are marked
-// sensitive.
-func sensitiveVars(dir string) (map[string]bool, error) {
+// moduleVars returns the variables the module in dir declares, by name, each
+// with whether it is marked sensitive.
+func moduleVars(dir string) (map[string]bool, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.tf"))
 	if err != nil {
 		return nil, err
@@ -111,6 +112,9 @@ func sensitiveVars(dir string) (map[string]bool, error) {
 		b, err := os.ReadFile(f) // #nosec G304 -- a file of the fetched tree
 		if err != nil {
 			return nil, fmt.Errorf("read the pack's %s: %w", filepath.Base(f), err)
+		}
+		for _, m := range variableName.FindAllSubmatch(b, -1) {
+			out[string(m[1])] = false
 		}
 		for _, m := range variableBlock.FindAllSubmatch(b, -1) {
 			if sensitiveTrue.Match(m[2]) {
@@ -134,14 +138,14 @@ func (p *pivot) inputs(ctx context.Context) (*baseVars, error) {
 		return nil, err
 	}
 	p.red.add(secretLeaves(raw)...)
-	if raw, err = substitute(raw, p.boot, p.own); err != nil {
-		return nil, err
-	}
 	dir, err := p.fetchTree(ctx)
 	if err != nil {
 		return nil, err
 	}
-	sensitive, err := sensitiveVars(dir)
+	if raw, err = placeKey(ctx, p.firstPlace(dir, dir), raw, p.boot, p.own); err != nil {
+		return nil, err
+	}
+	sensitive, err := moduleVars(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -497,19 +501,21 @@ func (p *pivot) baseCommit(ctx context.Context) (string, map[string]string, erro
 }
 
 // unitInputs are the plain inputs of the bootstrap unit u: the variables the
-// parent ran it with, of the custody bundle, with the own key in place of the
-// bootstrap key. The unit reads its secret variables from the base's secret
-// inputs, so each must there hold the value the parent ran the unit with.
+// parent ran it with, of the custody bundle, with the own key in the variables
+// that carry the cloud's key (placeKey). The unit reads its secret variables
+// from the base's secret inputs, so each must there hold the value the parent
+// ran the unit with.
 func (p *pivot) unitInputs(ctx context.Context, in *baseVars, u string) ([]byte, error) {
 	raw, err := p.custodyFile(ctx, "tofu-state/"+u+"/tofu.auto.tfvars.json")
 	if err != nil {
 		return nil, fmt.Errorf("the variables of the bootstrap unit %s: %w", u, err)
 	}
 	p.red.add(secretLeaves(raw)...)
-	if raw, err = substitute(raw, p.boot, p.own); err != nil {
+	module := filepath.Join(in.dir, "day2", u)
+	if raw, err = placeKey(ctx, p.firstPlace(in.dir, module), raw, p.boot, p.own); err != nil {
 		return nil, err
 	}
-	sensitive, err := sensitiveVars(filepath.Join(in.dir, "day2", u))
+	sensitive, err := moduleVars(module)
 	if err != nil {
 		return nil, err
 	}

@@ -136,6 +136,14 @@ type world struct {
 	packs    map[string]map[string]string // other providers' pack folders of the fetched tree: provider, then file, then body
 }
 
+// packFile is a file of the repository's pack of the provider.
+func packFile(t *testing.T, provider, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot, "infra", "providers", provider, name)) // #nosec G304 -- a file of the repository
+	must(t, err)
+	return string(b)
+}
+
 // planned is one tofu plan: its folder, its variables and how often it ran.
 type planned struct {
 	dir  string
@@ -239,11 +247,15 @@ func newWorld(t *testing.T, provider, mode string) *world {
 	files, _ := json.Marshal(map[string]string{"terraform.tfstate": base64.StdEncoding.EncodeToString(stateDoc(lineageFix, 9, 3)),
 		"tofu.auto.tfvars.json": base64.StdEncoding.EncodeToString(custodyTfvars())})
 	w.kv[custodyPath] = map[string]interface{}{"deploymentId": deployment, "sovereignFqdn": "t42.omani.works", "files": string(files)}
-	if provider != "huawei" { // no other pack declares the settings of a call
+	if provider != "huawei" { // no other pack declares the settings of a call, or a variable with that name
 		var vars map[string]interface{}
 		must(t, json.Unmarshal(custodyTfvars(), &vars))
 		delete(vars, settingAPIDomain)
 		delete(vars, settingInsecureTLS)
+		for field := range bootKey {
+			vars[field] = vars["huawei_"+field]
+			delete(vars, "huawei_"+field)
+		}
 		b, _ := json.Marshal(vars)
 		w.addCustody(map[string][]byte{varsName: b})
 	}
@@ -499,8 +511,9 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 		pack := filepath.Join(dir, "infra", "providers", provider)
 		must(w.t, os.MkdirAll(filepath.Join(pack, "workspaces"), 0o700))
 		// The pack's own main.tf and profile.yaml: a run in Secret mode reads
-		// the keys of the bootstrap cloud key from them.
-		files := map[string]string{"variables.tf": variablesFix}
+		// the keys of the bootstrap cloud key from them. The pack's own
+		// variables say which of them carry the cloud's key.
+		files := map[string]string{"variables.tf": variablesFix, "pack-variables.tf": packFile(w.t, provider, "variables.tf")}
 		for _, name := range []string{"main.tf", "profile.yaml"} {
 			if w.packs[provider][name] != "" {
 				continue // written below

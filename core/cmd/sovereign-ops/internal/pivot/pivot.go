@@ -26,6 +26,12 @@
 //	base-commit         the facts, the plain inputs and the pack's base Workspace
 //	                    (Observe only), committed to the region's root in Git
 //
+// The variables of the custody bundle may hold the cloud key or none. No
+// sub-step looks for a key there by its value: it puts the own key into the
+// variables that carry one, by their names (placeKey), and takes the key a
+// further cloud was created with, when its variables hold none, from the
+// Secret flux-system/cloud-credentials of that cloud's first region.
+//
 // Each sub-step writes pivot.<sub-step>: done and its facts into the cutover's
 // status ConfigMap in one patch, and a later run skips it while its check
 // holds. A failed run is run again as it is: every sub-step starts from what
