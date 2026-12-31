@@ -40,3 +40,6 @@ release-gate.yaml store bind
 # parent kubeconfig and the flight store the gate reads in /dev/shm of the machine, and its last job
 # shreds the keys: the whole workflow runs on the machine, for the same reason.
 release-flight.yaml rules bind
+# The end of a night reads the mothership key in /dev/shm and the record of the night on the machine,
+# and shreds the key.
+release-night-end.yaml end bind

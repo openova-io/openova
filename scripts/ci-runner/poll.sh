@@ -508,6 +508,10 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
   fi
 fi
 
+# The night (ownci night, docs/RUNBOOKS.md 0.10): one installation from zero, judged, counted and removed. A poll
+# starts its next step and waits for none; without /etc/ownci/night there are no nights.
+[ "$DRY" = 1 ] || ownci night poll -ci "$CI" -dir "$CI/night" -runner "$here" < /dev/null || log "the night could not go on (above); the next poll tries again"
+
 log "started $started run(s); per machine: $(awk '{printf "%s %d runs, %d installs; ", $1, $3, $2}' "$tmp/load")$waiting head(s) wait for a free run"
 
 # Installs held while the hold stood: once it is lifted, each current head whose run left its
