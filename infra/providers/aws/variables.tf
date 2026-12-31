@@ -493,7 +493,8 @@ variable "seal_key_generation" {
 }
 
 # The keys of the object storage (main.tf, Object storage). A replacement is
-# three values, one after another: [1], [1, 2], [2].
+# three values, one after another: [1], [1, 2], [2]. The plan of [2] straight
+# after [1] is refused (main.tf, object_storage_key_made_beside).
 variable "object_storage_key_generations" {
   type        = list(number)
   description = "Generations of the object-storage key the installation keeps, each a key of its own. One more generation adds a key; a generation left out ends its key for good. The cloud lets a user hold two keys."

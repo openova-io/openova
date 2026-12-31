@@ -144,8 +144,30 @@ variables {
   node_content_version  = "v9.99.0-k3s1-1"
 }
 
+# Each key has an id and a secret of its own, so that a run can tell whose it
+# reads. The mock gives every key that an apply touches the same values, and an
+# override names all keys of a resource, never one: so each apply run that
+# touches a key touches that key alone, and gives it its values.
 run "the_first_key_alone" {
   command = apply
+
+  override_resource {
+    target = aws_iam_access_key.obj
+    values = { id = "id-of-generation-1", secret = "filler-of-generation-1" }
+  }
+
+  # `tofu test` cannot hold a state from before the generations, so this run
+  # holds the statement and the Go test of tools/guards/cmd/zero-change-judge
+  # (key_generations_test.go) plans it on such a state.
+  assert {
+    condition     = contains(keys(aws_iam_access_key.obj), "1") && length(regexall("(?m)^moved \\{\\n  from = aws_iam_access_key\\.obj\\n  to   = aws_iam_access_key\\.obj\\[\"1\"\\]\\n\\}$", file("main.tf"))) == 1
+    error_message = "The key of a state from before the generations must be taken over as generation 1: without that move the next apply ends the key in use."
+  }
+
+  assert {
+    condition     = length(terraform_data.object_storage_key_made_beside) == 0
+    error_message = "An installation with one key, generation 1, must hold no record: it would be a change of every installation that exists."
+  }
 
   assert {
     condition     = join(",", keys(aws_iam_access_key.obj)) == "1" && aws_iam_access_key.obj["1"].user == aws_iam_user.obj.name
@@ -156,6 +178,26 @@ run "the_first_key_alone" {
     condition     = length(aws_s3_object.boot) == 1 && alltrue([for o in aws_s3_object.boot : strcontains(nonsensitive(o.content), aws_iam_access_key.obj["1"].id) && strcontains(nonsensitive(o.content), nonsensitive(aws_iam_access_key.obj["1"].secret))])
     error_message = "The first-boot document must hold the first key: without it the next runs prove nothing."
   }
+}
+
+# Generation 2 made without generation 1 beside it would end the key in use.
+run "refuse_the_second_key_alone_after_the_first_alone" {
+  command = plan
+
+  providers = {
+    aws = aws.plan
+  }
+
+  plan_options {
+    refresh = false
+  }
+
+  variables {
+    object_storage_key_generations = [2]
+    object_storage_key_in_use      = 2
+  }
+
+  expect_failures = [terraform_data.object_storage_key_made_beside]
 }
 
 run "no_change_of_the_inputs_plans_no_other_key" {
@@ -196,8 +238,8 @@ run "one_more_generation_plans_one_more_key" {
   }
 
   assert {
-    condition     = length(local.control_plane_render) == 1 && alltrue([for doc in local.control_plane_render : strcontains(nonsensitive(doc), aws_iam_access_key.obj["1"].id)])
-    error_message = "A second key must not come into use by being there."
+    condition     = length(local.control_plane_render) == 1 && alltrue([for doc in local.control_plane_render : strcontains(nonsensitive(doc), "id-of-generation-1") && strcontains(nonsensitive(doc), "filler-of-generation-1")])
+    error_message = "A second key must not come into use by being there: a first boot must still get the id and the secret of the first."
   }
 
   assert {
@@ -219,14 +261,97 @@ run "one_more_generation_plans_one_more_key" {
 run "both_keys_side_by_side" {
   command = apply
 
+  plan_options {
+    target = [aws_iam_access_key.obj["2"], terraform_data.object_storage_key_made_beside]
+  }
+
   variables {
     object_storage_key_generations = [1, 2]
+  }
+
+  override_resource {
+    target = aws_iam_access_key.obj
+    values = { id = "id-of-generation-2", secret = "filler-of-generation-2" }
   }
 
   assert {
     condition     = join(",", keys(aws_iam_access_key.obj)) == "1,2" && alltrue([for k in aws_iam_access_key.obj : k.user == aws_iam_user.obj.name])
     error_message = "The two generations must be two keys of one user, so that both read the same content."
   }
+
+  assert {
+    condition     = alltrue([for g, k in aws_iam_access_key.obj : k.id == "id-of-generation-${g}" && nonsensitive(k.secret) == "filler-of-generation-${g}"])
+    error_message = "The two keys of the state must differ: without it the next runs cannot tell whose secret they read."
+  }
+
+  assert {
+    condition     = terraform_data.object_storage_key_made_beside["2"].input == 1
+    error_message = "The second key must be recorded as made beside the first."
+  }
+}
+
+# The only reader of a key in this module is the render of a first boot.
+run "both_keys_and_the_first_in_use" {
+  command = plan
+
+  providers = {
+    aws = aws.plan
+  }
+
+  plan_options {
+    refresh = false
+  }
+
+  variables {
+    object_storage_key_generations = [1, 2]
+  }
+
+  assert {
+    condition     = join(",", keys(aws_iam_access_key.obj)) == "1,2" && alltrue([for k in aws_iam_access_key.obj : k.id != ""])
+    error_message = "The same two generations must make no key and end none."
+  }
+
+  assert {
+    condition     = length(local.control_plane_render) == 1 && alltrue([for doc in local.control_plane_render : strcontains(nonsensitive(doc), "id-of-generation-1") && strcontains(nonsensitive(doc), "filler-of-generation-1") && !strcontains(nonsensitive(doc), "of-generation-2")])
+    error_message = "While the first key is in use a first boot must get its id and its secret, and nothing of the second."
+  }
+}
+
+run "the_second_key_can_be_given_up" {
+  command = plan
+
+  providers = {
+    aws = aws.plan
+  }
+
+  plan_options {
+    refresh = false
+  }
+
+  assert {
+    condition     = join(",", keys(aws_iam_access_key.obj)) == "1" && aws_iam_access_key.obj["1"].id == "id-of-generation-1" && length(terraform_data.object_storage_key_made_beside) == 0
+    error_message = "A second key that is given up before it is used must leave the first one as it is."
+  }
+}
+
+# Generation 3 made alone would end both keys that exist.
+run "refuse_the_third_key_alone_after_both" {
+  command = plan
+
+  providers = {
+    aws = aws.plan
+  }
+
+  plan_options {
+    refresh = false
+  }
+
+  variables {
+    object_storage_key_generations = [3]
+    object_storage_key_in_use      = 3
+  }
+
+  expect_failures = [terraform_data.object_storage_key_made_beside]
 }
 
 run "the_second_key_in_use" {
@@ -248,6 +373,16 @@ run "the_second_key_in_use" {
   assert {
     condition     = join(",", keys(aws_iam_access_key.obj)) == "1,2" && alltrue([for k in aws_iam_access_key.obj : k.id != ""])
     error_message = "Another key in use must make no key and end none."
+  }
+
+  assert {
+    condition     = length(local.control_plane_render) == 1 && alltrue([for doc in local.control_plane_render : strcontains(nonsensitive(doc), "id-of-generation-2") && strcontains(nonsensitive(doc), "filler-of-generation-2") && !strcontains(nonsensitive(doc), "of-generation-1")])
+    error_message = "With the second key in use a first boot must get its id and its secret, and nothing of the first."
+  }
+
+  assert {
+    condition     = length(aws_s3_object.boot) == 1 && alltrue([for o in aws_s3_object.boot : strcontains(nonsensitive(o.content), "id-of-generation-1") && strcontains(nonsensitive(o.content), "filler-of-generation-1") && !strcontains(nonsensitive(o.content), "of-generation-2")])
+    error_message = "The stored first-boot document must go on holding the id and the secret it was written with."
   }
 
   assert {
@@ -278,6 +413,11 @@ run "one_generation_less_plans_the_second_key_alone" {
   }
 
   assert {
+    condition     = join(",", keys(terraform_data.object_storage_key_made_beside)) == "2" && terraform_data.object_storage_key_made_beside["2"].input == 1 && terraform_data.object_storage_key_made_beside["2"].id != ""
+    error_message = "The record of the second key must go on saying that it was made beside the first."
+  }
+
+  assert {
     condition     = alltrue([for id in concat([aws_iam_user.obj.id, aws_iam_user_policy.obj.id, aws_s3_bucket.obj.id, aws_s3_bucket.boot.id], [for o in aws_s3_object.boot : o.id]) : id != ""])
     error_message = "The end of the first key must make no user, right, bucket or document again."
   }
@@ -291,6 +431,11 @@ run "one_generation_less_plans_the_second_key_alone" {
 run "the_second_key_alone" {
   command = apply
 
+  override_resource {
+    target = aws_iam_access_key.obj
+    values = { id = "id-of-generation-2", secret = "filler-of-generation-2" }
+  }
+
   variables {
     object_storage_key_generations = [2]
     object_storage_key_in_use      = 2
@@ -299,6 +444,48 @@ run "the_second_key_alone" {
   assert {
     condition     = join(",", keys(aws_iam_access_key.obj)) == "2" && alltrue([for doc in local.control_plane_render : strcontains(nonsensitive(doc), aws_iam_access_key.obj["2"].id) && strcontains(nonsensitive(doc), nonsensitive(aws_iam_access_key.obj["2"].secret))])
     error_message = "One key must be left, the second, and a control plane made from now on must start with it."
+  }
+}
+
+# The next replacement goes the same way, from the second key to the third.
+run "refuse_the_third_key_alone_after_the_second_alone" {
+  command = plan
+
+  providers = {
+    aws = aws.plan
+  }
+
+  plan_options {
+    refresh = false
+  }
+
+  variables {
+    object_storage_key_generations = [3]
+    object_storage_key_in_use      = 3
+  }
+
+  expect_failures = [terraform_data.object_storage_key_made_beside]
+}
+
+run "a_third_key_beside_the_second" {
+  command = plan
+
+  providers = {
+    aws = aws.plan
+  }
+
+  plan_options {
+    refresh = false
+  }
+
+  variables {
+    object_storage_key_generations = [2, 3]
+    object_storage_key_in_use      = 2
+  }
+
+  assert {
+    condition     = join(",", keys(aws_iam_access_key.obj)) == "2,3" && aws_iam_access_key.obj["2"].id == "id-of-generation-2" && terraform_data.object_storage_key_made_beside["3"].input == 2
+    error_message = "A third key must be made beside the second, which stays as it is."
   }
 }
 

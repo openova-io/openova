@@ -972,7 +972,7 @@ resource "aws_iam_user" "obj" {
 
 # The keys of that user, one per generation the installation keeps. A new
 # generation is one more key and a generation that is no longer kept is one key
-# less, each in an apply of its own: the pack never replaces a key in one step.
+# less, each in an apply of its own (object_storage_key_made_beside, below).
 # Only a first boot reads the generation in use (local.control_plane_render).
 resource "aws_iam_access_key" "obj" {
   for_each = toset([for g in var.object_storage_key_generations : tostring(g)])
@@ -983,6 +983,24 @@ resource "aws_iam_access_key" "obj" {
 moved {
   from = aws_iam_access_key.obj
   to   = aws_iam_access_key.obj["1"]
+}
+
+# Each later generation records, once, the lowest generation that was kept when
+# it was made. Made without an older one beside it, it would take the place of
+# the key in use in one step, and the plan is refused. Generation 1 has no
+# record, so an installation that never replaced its key holds none.
+resource "terraform_data" "object_storage_key_made_beside" {
+  for_each   = toset([for g in var.object_storage_key_generations : tostring(g) if g != 1])
+  input      = min(var.object_storage_key_generations...)
+  depends_on = [aws_iam_access_key.obj]
+
+  lifecycle {
+    ignore_changes = [input]
+    postcondition {
+      condition     = self.input < tonumber(each.key)
+      error_message = "Generation ${each.key} of the object-storage key must first be made beside the one in use, in an apply of its own. From generation ${tonumber(each.key) - 1}, apply object_storage_key_generations = [${tonumber(each.key) - 1}, ${each.key}] first, move every reader to generation ${each.key}, and only then apply [${each.key}]."
+    }
+  }
 }
 
 resource "aws_iam_user_policy" "obj" {
