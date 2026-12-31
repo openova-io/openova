@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T14:00:04Z` |
+| Last refreshed | `2026-12-31T05:15:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10699](https://github.com/openova-io/openova/issues/10699) | SEC-274 Delete the second image verifier: kit slot 32 and platform/sigstore | Other |
 | [#10715](https://github.com/openova-io/openova/issues/10715) | SEC-224 Roll-out: products/catalyst | Other |
 | [#10721](https://github.com/openova-io/openova/issues/10721) | SOV-530 Offline bundle load | Other |
 | [#10725](https://github.com/openova-io/openova/issues/10725) | ACC-205 Frame tool for the review agents | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11301](https://github.com/openova-io/openova/issues/11301) | bp-agenity: a restart of the workspace Pod loses the daemon's data | Other |
 | [#11310](https://github.com/openova-io/openova/issues/11310) | bp-agenity: the sign-in screen reports a failure after a sign-in that worked, an | Other |
 | [#11499](https://github.com/openova-io/openova/issues/11499) | SOV-651 Ask Flux for the retry of a stuck release instead of changing its spec | Other |
+| [#11840](https://github.com/openova-io/openova/issues/11840) | INF-638: the Sovereign's registry runs on arm64 | Other |
 
 ---
 
@@ -307,36 +307,36 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-31T04:08 | [#11866](https://github.com/openova-io/openova/pull/11866) | #7087 | docs(plan): the object store's move to its newest version is |
+| 2026-12-30T21:31 | [#11865](https://github.com/openova-io/openova/pull/11865) | #11768 | fix(node-content): a new content version for the first-boot  |
+| 2026-12-30T21:59 | [#11864](https://github.com/openova-io/openova/pull/11864) | #7087 | fix(ci-runner): a check that waits for a lock of its machine |
+| 2026-12-30T22:15 | [#11863](https://github.com/openova-io/openova/pull/11863) | #7087 | fix(ci-runner): the poller's own status calls do not wait fo |
+| 2026-12-30T21:42 | [#11862](https://github.com/openova-io/openova/pull/11862) | #7087 | docs(plan): workers that grow by themselves and a project's  |
+| 2026-12-30T21:12 | [#11861](https://github.com/openova-io/openova/pull/11861) | #7087 | docs(plan): the runner's lock repair is a task (FND-696) |
+| 2026-12-31T03:50 | [#11860](https://github.com/openova-io/openova/pull/11860) | #7087 | docs(plan): the Git server change is a task (SEC-652) |
+| 2026-12-30T20:34 | [#11859](https://github.com/openova-io/openova/pull/11859) | #7087 | fix(gitea): the Git server moves to 1.27.3 and an account is |
+| 2026-12-30T20:38 | [#11858](https://github.com/openova-io/openova/pull/11858) | #7087 | fix(ci-runner): new rounds start before old ones are marked, |
+| 2026-12-30T20:57 | [#11857](https://github.com/openova-io/openova/pull/11857) | #7087 | fix(ci-runner): a status write refused for GitHub's spent ho |
+| 2026-12-30T20:12 | [#11855](https://github.com/openova-io/openova/pull/11855) | #7087 | feat(cutover): the owner sees whether the parent is out of t |
+| 2026-12-30T20:46 | [#11854](https://github.com/openova-io/openova/pull/11854) | #7087 | fix(release): the release train starts on a runner that hold |
+| 2026-12-30T18:12 | [#11853](https://github.com/openova-io/openova/pull/11853) | #7087 | fix(ci): the race parts of the acceptance suite hold on a bu |
+| 2026-12-31T03:35 | [#11852](https://github.com/openova-io/openova/pull/11852) | #7087 | docs(plan): the delivery pipeline on Kubernetes, rows FND-67 |
+| 2026-12-30T20:22 | [#11851](https://github.com/openova-io/openova/pull/11851) | #7087 | docs(adr): the delivery pipeline runs as Gitea Actions jobs, |
+| 2026-12-31T01:52 | [#11850](https://github.com/openova-io/openova/pull/11850) | fix(organization): an Organization's listeners and applicati |  |
+| 2026-12-30T16:30 | [#11845](https://github.com/openova-io/openova/pull/11845) | #7087 | docs(plan): the self-cut release stays open after the repair |
+| 2026-12-30T16:00 | [#11839](https://github.com/openova-io/openova/pull/11839) | #7087 | fix(network): one Kustomization owns the shared Gateway, so  |
+| 2026-12-30T14:23 | [#11838](https://github.com/openova-io/openova/pull/11838) | #7087 | docs(plan): a row for the Gateway that two Kustomizations re |
+| 2026-12-30T15:58 | [#11836](https://github.com/openova-io/openova/pull/11836) | #7087 | feat(ci-runner): any check machine with room takes the next  |
+| 2026-12-30T18:13 | [#11835](https://github.com/openova-io/openova/pull/11835) | #7087 | feat(gate): the gate judges an installation in two parts and |
+| 2026-12-30T18:43 | [#11834](https://github.com/openova-io/openova/pull/11834) | #7087 | fix(ci): three test limits hold on a busy check machine |
 | 2026-12-30T13:41 | [#11833](https://github.com/openova-io/openova/pull/11833) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
+| 2026-12-30T15:21 | [#11832](https://github.com/openova-io/openova/pull/11832) | #7087 | feat(plan): a repair is booked by its merge (FND-665) |
 | 2026-12-30T13:22 | [#11831](https://github.com/openova-io/openova/pull/11831) | #7087 | docs(plan): the tickets of FND-656, FND-665 and FND-668 |
+| 2026-12-30T14:40 | [#11829](https://github.com/openova-io/openova/pull/11829) | #7087 | fix(ci-runner): a job that calls a reusable workflow is judg |
 | 2026-12-30T13:02 | [#11826](https://github.com/openova-io/openova/pull/11826) | #7087 | docs(plan): CTL-639 also covers a planned move that replaces |
 | 2026-12-30T12:51 | [#11825](https://github.com/openova-io/openova/pull/11825) | #7087 | docs(protocol): the summary of the delivery process is its o |
 | 2026-12-30T12:20 | [#11821](https://github.com/openova-io/openova/pull/11821) | #7087 | docs(protocol): the delivery process in one page, at the hea |
-| 2026-12-30T12:01 | [#11813](https://github.com/openova-io/openova/pull/11813) | #7087 | docs(protocol): how a task is delivered, from an issue to a  |
-| 2026-12-30T11:49 | [#11811](https://github.com/openova-io/openova/pull/11811) | #7087 | docs(plan): rows for the repair of the check and delivery pi |
-| 2026-12-30T13:14 | [#11810](https://github.com/openova-io/openova/pull/11810) | #7087 | fix(ci-runner): the mesh test and the registry drain are ins |
-| 2026-12-30T11:27 | [#11807](https://github.com/openova-io/openova/pull/11807) | #7087 | docs(plan): drop 17 not-started rows that no user would noti |
-| 2026-12-30T10:39 | [#11806](https://github.com/openova-io/openova/pull/11806) | #7087 | fix(guards): the wait of an Organization's change for the ch |
-| 2026-12-30T11:26 | [#11805](https://github.com/openova-io/openova/pull/11805) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
-| 2026-12-30T10:54 | [#11802](https://github.com/openova-io/openova/pull/11802) | #7087 | fix(release): a new installation finds its images checked an |
-| 2026-12-30T09:41 | [#11801](https://github.com/openova-io/openova/pull/11801) | #7087 | docs(plan): rows for an agent's changing tools and for a pip |
-| 2026-12-30T11:40 | [#11800](https://github.com/openova-io/openova/pull/11800) | #7087 | fix(organization): a new Organization's failed certificate i |
-| 2026-12-30T10:17 | [#11799](https://github.com/openova-io/openova/pull/11799) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
-| 2026-12-30T09:11 | [#11798](https://github.com/openova-io/openova/pull/11798) | #7087 | feat(cutover): a Sovereign fills its registry from the image |
-| 2026-12-30T10:56 | [#11796](https://github.com/openova-io/openova/pull/11796) | #7087 | test(acceptance): the check of a lost region judges the seco |
-| 2026-12-30T08:54 | [#11795](https://github.com/openova-io/openova/pull/11795) | #7087 | fix(platform): plain http goes to https on every host, a fai |
-| 2026-12-30T07:59 | [#11793](https://github.com/openova-io/openova/pull/11793) | #7087 | fix(sign-in): the way to the agent workspace counts regions  |
-| 2026-12-30T08:29 | [#11792](https://github.com/openova-io/openova/pull/11792) | #7087 | fix(powerdns): the name server is the last workload to leave |
-| 2026-12-30T10:10 | [#11790](https://github.com/openova-io/openova/pull/11790) | #7087 | fix(ci): a release whose second attempt is green goes on, an |
-| 2026-12-30T07:59 | [#11789](https://github.com/openova-io/openova/pull/11789) | #7087 | fix(access): a session pod names the pull secret of its name |
-| 2026-12-30T06:18 | [#11787](https://github.com/openova-io/openova/pull/11787) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
-| 2026-12-30T05:13 | [#11786](https://github.com/openova-io/openova/pull/11786) | #7087 | docs(plan): rows from the first whole run of the acceptance  |
-| 2026-12-30T05:13 | [#11785](https://github.com/openova-io/openova/pull/11785) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
-| 2026-12-30T05:13 | [#11784](https://github.com/openova-io/openova/pull/11784) | #7087 | fix(gate): the browser tests run once, stay signed in and ju |
-| 2026-12-30T05:18 | [#11783](https://github.com/openova-io/openova/pull/11783) | #7087 | fix(acceptance): the check of the secret store's seal accept |
-| 2026-12-30T04:01 | [#11782](https://github.com/openova-io/openova/pull/11782) | #7087 | docs(plan): rows for an Organization's address that is set o |
-| 2026-12-30T05:17 | [#11781](https://github.com/openova-io/openova/pull/11781) | #7087 | fix(continuum,sso): a move of the Primary starts at once, an |
-| 2026-12-30T09:40 | [#11780](https://github.com/openova-io/openova/pull/11780) | #7087 | fix(services): a customer who pays is charged once and gets  |
+| 2026-12-30T20:41 | [#11820](https://github.com/openova-io/openova/pull/11820) | #7087 | fix(ci): the guards of the tree are found from the tree and  |
 
 ---
 

@@ -8,7 +8,7 @@
 // REST surface (registered by main.go inside the RequireSession group,
 // mirroring org_billing_revenue.go):
 //
-//	GET    /api/v1/org/billing/vouchers/list           — list live vouchers
+//	GET    /api/v1/org/billing/vouchers/list           — list vouchers, revoked ones included
 //	POST   /api/v1/org/billing/vouchers/issue          — upsert (resurrects soft-deleted)
 //	POST   /api/v1/org/billing/vouchers/revoke/{code}  — soft-delete via POST (task spec)
 //	DELETE /api/v1/org/billing/vouchers/revoke/{code}  — soft-delete via DELETE (FE wire — see bss.api.ts revokeVoucher)
@@ -49,20 +49,20 @@
 // the RS256 header verbatim therefore 401s upstream.
 //
 // Bridge (this file, follow-up to PR #1625):
-//   1. RequireSession installs *auth.Claims on the request context.
-//   2. proxyOrgVoucher pulls the operator's identity (sub / email)
-//      + Keycloak realm-roles + tier from those claims.
-//   3. authpkg.OrgRoleFor maps the Keycloak shape onto the Organization
-//      role vocabulary (superadmin / sovereign-admin / member) the
-//      billing service's requireVoucherIssuer expects.
-//   4. authpkg.MintOrgAccessToken signs a fresh 5-minute HS256
-//      token with h.orgJWTSecret (mirrored from `org-services-secrets`
-//      into catalyst-system by emberstack/reflector — see the
-//      annotation block on products/catalyst/chart/templates/
-//      org-services/org-services-secrets.yaml).
-//   5. The bridged token is forwarded as `Authorization: Bearer …`
-//      on the upstream hop. Per docs/INVIOLABLE-PRINCIPLES.md #10
-//      the token is NEVER logged.
+//  1. RequireSession installs *auth.Claims on the request context.
+//  2. proxyOrgVoucher pulls the operator's identity (sub / email)
+//     + Keycloak realm-roles + tier from those claims.
+//  3. authpkg.OrgRoleFor maps the Keycloak shape onto the Organization
+//     role vocabulary (superadmin / sovereign-admin / member) the
+//     billing service's requireVoucherIssuer expects.
+//  4. authpkg.MintOrgAccessToken signs a fresh 5-minute HS256
+//     token with h.orgJWTSecret (mirrored from `org-services-secrets`
+//     into catalyst-system by emberstack/reflector — see the
+//     annotation block on products/catalyst/chart/templates/
+//     org-services/org-services-secrets.yaml).
+//  5. The bridged token is forwarded as `Authorization: Bearer …`
+//     on the upstream hop. Per docs/INVIOLABLE-PRINCIPLES.md #10
+//     the token is NEVER logged.
 //
 // When the bridge is unwired (Sovereign without marketplace, or
 // stale chart that predates the reflector annotation), the proxy
@@ -208,7 +208,7 @@ func (h *Handler) proxyOrgVoucher(
 // Forwards to `GET /api/billing/vouchers/list` on the Organization gateway,
 // which strips `/api` and proxies to the billing service's
 // `GET /billing/vouchers/list` (core/services/billing/handlers/vouchers.go
-// `ListVouchers`). Returns the array of live vouchers verbatim.
+// `ListVouchers`). Returns every voucher, revoked ones included, verbatim.
 func (h *Handler) HandleListOrgBillingVouchers(w http.ResponseWriter, r *http.Request) {
 	h.proxyOrgVoucher(w, r, http.MethodGet, "/api/billing/vouchers/list")
 }

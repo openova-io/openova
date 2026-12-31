@@ -156,7 +156,7 @@ func classOf(k string) varClass {
 var variableClasses = map[string]varClass{
 	// Contract C5: one map var.variables for every region (huawei/main.tf:1385).
 	"SOVEREIGN_MODE": classCopied, "HANDOVER_AUTO": classCopied, "HANDOVER_HOLD_SECONDS": classCopied,
-	"LOCAL_REGISTRY_HOST": classCopied, "REGISTRY_PULL_SECRET": classCopied,
+	"PARENT_RELEASE_AFTER_HOURS": classCopied, "LOCAL_REGISTRY_HOST": classCopied, "REGISTRY_PULL_SECRET": classCopied,
 	"REGISTRY_PATH_CHARTS": classCopied, "REGISTRY_PATH_RELEASE": classCopied,
 	"REGISTRY_PATH_PROVIDER_PACKS": classCopied, "REGISTRY_PATH_XPKG": classCopied,
 	"REGISTRY_PATH_TOFU_PROVIDERS": classCopied, "REGISTRY_PATH_NODE_ARTIFACTS": classCopied,
@@ -193,7 +193,7 @@ var variableClasses = map[string]varClass{
 	"FIRE_CUTOVER_ON_HANDOVER":     classCopied,
 	"HARBOR_PROXY_MIRROR_ENDPOINT": classCopied,
 	"KEYCLOAK_OPEN_BANKING":        classCopied, "MARKETPLACE_ENABLED": classCopied,
-	"MODEL_PLANE_EMBEDDINGS": classCopied, "MODEL_PLANE_TRANSCRIPTION": classCopied,
+	"MODEL_PLANE_EMBEDDINGS": classCopied, "MODEL_PLANE_OFFER": classCopied, "MODEL_PLANE_TRANSCRIPTION": classCopied,
 	"NOTIFY_OFFER_DOMAIN":   classCopied,
 	"OBJECT_STORAGE_BUCKET": classCopied, "ORG_DNS": classCopied, "ORG_EMAIL": classCopied,
 	"ORG_NAME": classCopied, "ORG_POOL_DOMAINS": classCopied, "PARENT_DOMAINS_FILTER": classCopied,

@@ -191,10 +191,9 @@ func TestWorkflowWiring(t *testing.T) {
 	same(t, "tree-guards runs on a pull request", onPR, true)
 	job := tg["jobs"].(yamlMap)["tree-guards"].(yamlMap)
 	same(t, "if of the tree-guards job", job["if"], nil)
-	_, tests := step(t, job, "run", "cd tools/guards && go test -count=1 ./cmd/release-key-resign")
-	same(t, "the step of tree-guards that runs these tests", tests, yamlMap{
-		"name": "release-key-resign | Tests of release-key-resign.yaml, a workflow started by hand that runs on no pull request: its refusals, its matrix, its last check and its wiring (every rule can fail)",
-		"if":   "${{ !cancelled() && github.event_name != 'workflow_dispatch' }}", "run": "cd tools/guards && go test -count=1 ./cmd/release-key-resign"})
+	// run-all runs the tests of every folder of cmd/.
+	_, tests := step(t, job, "run", "cd tools/guards && go run ./cmd/run-all")
+	same(t, "if of the step that runs these tests", tests["if"], nil)
 }
 
 // TestTheRepositorysRunnerRunsIt holds that the repository's own runner can run this workflow,

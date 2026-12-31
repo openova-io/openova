@@ -1,6 +1,6 @@
 # The baseline of the installation-literal check (tools/guards/cmd/installation-literals):
 # for each document and test, the number of its lines that hold a literal of one installation.
-# The number only falls: lower it when a change removes a literal; no file is added.
+# The number is a ceiling that only falls (cmd/ratchet-slack lowers it); no file is added.
 # Paths are written as in register.yaml (the first letter or digit of every word escaped).
 ".\u0063laude/\u0074emplates/\u0047117-\u0061gent-\u0062rief.\u006dd": 2
 "\u0052EADME.\u006dd": 1
@@ -8,7 +8,6 @@
 "\u0063ore/\u0063md/\u0073overeign-\u006fps/\u0069nternal/\u0070ivot/\u0077ire_\u0074est.\u0067o": 1
 "\u0063ore/\u0063md/\u0073overeign-\u006fps/\u0069nternal/\u0070ivot/\u0077orld_\u0074est.\u0067o": 3
 "\u0063ore/\u0063md/\u0073overeign-\u006fps/\u0069nternal/\u0072elease/\u0072elease_\u0074est.\u0067o": 2
-"\u0063ore/\u0063md/\u0073overeign-\u006fps/\u0069nternal/\u0072eleasebuild/\u0062uild_\u0074est.\u0067o": 1
 "\u0063ore/\u0063md/\u0073overeign-\u006fps/\u0069nternal/\u0072eleasebuild/\u0072efs_\u0074est.\u0067o": 1
 "\u0063ore/\u0063md/\u0073overeign-\u006fps/\u0069nternal/\u0072estore/\u0064ecommission_\u0074est.\u0067o": 1
 "\u0063ore/\u0063ontrollers/\u0061pplication/\u0069nternal/\u0063ontroller/\u0061pplication_\u0063ontroller_\u0035513_\u0074est.\u0067o": 1

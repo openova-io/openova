@@ -597,6 +597,15 @@ spec:
               value: {{ .Values.catalystApi.notification.offerDomain | quote }}
             - name: NOTIFY_RECORDS_CONFIGMAP
               value: {{ .Values.catalystApi.notification.recordsConfigMap | quote }}
+            # ADR-0055: the model gateway this Sovereign offers to the ones it
+            # creates. With an address each of them gets its own virtual key at
+            # its creation; "" issues none.
+            {{- $modelOffer := (.Values.catalystApi.modelGateway | default dict).offer }}
+            {{- if not (kindIs "bool" $modelOffer) }}
+            {{- fail (printf "catalystApi.modelGateway.offer must be true or false, not %v" $modelOffer) }}
+            {{- end }}
+            - name: CATALYST_MODEL_GATEWAY_URL
+              value: '{{ if $modelOffer }}{{ printf "https://models.%s" (required "catalystApi.modelGateway.offer needs global.sovereignFQDN" .Values.global.sovereignFQDN) }}{{ end }}'
             # CATALYST_API_PUBLIC_URL — the public origin the new
             # Sovereign's cloud-init PUTs its kubeconfig back to. The
             # OpenTofu module templates this into the Sovereign's
@@ -654,7 +663,7 @@ spec:
             # network-policies/baseline-catalyst-system.yaml, and the
             # catalyst-api pods rule of bp-network-policies'
             # allow/catalyst-system.yaml once that namespace is enforced.
-            # The Kustomize twin sets it by the same expression.
+            # The Kustomize twin sets this default as a literal.
             - name: CATALYST_ACCESS_BROKER_URL
               value: '{{ .Values.catalystApi.accessBrokerURL | default "http://access-controller.guacamole.svc.cluster.local:8081" }}'
             # CLOUD_PROVIDER / CLOUD_INSTALLATION — the provider pack and the
@@ -868,6 +877,15 @@ spec:
             # Organization names itself, else the seeded set of the org services.
             - name: CATALYST_ORG_POOL_DOMAINS
               value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary .Values.global.sovereignFQDN .Values.orgServices.provisioning.seededPoolDomains) | quote }}
+            # The console's own Gateway, which the organization-controller gives
+            # an Organization's listener pair: an Organization's application
+            # routes (bp-agenity, bp-openova-mcp, the initial Applications)
+            # parent the same one. Without console isolation it is the shared
+            # cilium-gateway.
+            - name: CATALYST_CONSOLE_GATEWAY_NAME
+              value: {{ .Values.ingress.gateway.parentRef.name | default "cilium-gateway-console" | quote }}
+            - name: CATALYST_CONSOLE_GATEWAY_NAMESPACE
+              value: {{ .Values.ingress.gateway.parentRef.namespace | default "kube-system" | quote }}
             # ── /auth/handover Keycloak service-account (issue #606) ──────────
             # The address, realm and client id are plain coordinates of the
             # Sovereign's own Keycloak. The client secret is no env var: the
@@ -1062,6 +1080,10 @@ spec:
             # value agentTokens.callers.
             - name: CATALYST_AGENT_TOKEN_CALLERS
               value: {{ .Values.agentTokens.callers | quote }}
+            # CATALYST_PRODUCT_RIGHTS — the two rights of each product at the
+            # products' door (SEC-635), as JSON. The value productDoor.
+            - name: CATALYST_PRODUCT_RIGHTS
+              value: {{ .Values.productDoor | toJson | quote }}
             # CATALYST_OPENBAO_ADDR (#3374) — in-cluster OpenBao address for
             # the bare-URL SSO shim (HandleOpenBaoSSOInit). The shim calls
             # ONLY the unauthenticated /v1/auth/oidc/oidc/auth_url login-flow
@@ -1141,6 +1163,11 @@ spec:
             # Sovereign-only; empty on the mothership (never a cutover subject).
             - name: CATALYST_CUTOVER_ACK_TOLERANCE
               value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.cutoverAckTolerance }}{{ end }}'
+            # How many hours this Sovereign stands complete before its parent lets
+            # go (ADR-0061). Sovereign-only; empty on the parent. Read by
+            # package releasehold.
+            - name: CATALYST_CUTOVER_RELEASE_AFTER_HOURS
+              value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.cutoverReleaseAfterHours }}{{ end }}'
             # CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES (orgintake.CallersEnv) —
             # the ServiceAccounts, besides the provisioning service, that the
             # internal Organization routes admit (create, delete, applications;

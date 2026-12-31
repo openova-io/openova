@@ -1,0 +1,11 @@
+{
+  "holds": "No total of Python above its baseline: Python files, their lines, Python inside other files, places on a Sovereign",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "python-shrinks --base HEAD^1"
+      ]
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Render test of the push mirror to the follower regions (CTL-801, decision
 # record 0027 R2): templates/mirror-config.yaml, templates/mirror-backfill-job.yaml
-# and the GITEA__migrations__ALLOWED_DOMAINS entry of values.yaml. CI runs every
+# and the two GITEA__migrations__ entries of values.yaml. CI runs every
 # chart/tests/*.sh as `bash <script> <chart dir>`. It needs helm and yq; yq
 # expressions use plain index access only (chart tests run under yq v4.44.3,
 # .github/workflows/chart-tests-pr.yaml lines 5-34).
@@ -25,7 +25,8 @@
 #   3. three regions: one host per follower, comma separated
 #   4. a follower (platformRepos.follower true): empty, no CronJob
 #   5. a region that is not the writer (writerRegionId names another): no CronJob
-#   6. the Gitea container reads ALLOWED_DOMAINS from the ConfigMap, optional
+#   6. the Gitea container reads ALLOWED_DOMAINS and ALLOW_LOCALNETWORKS from the
+#      ConfigMap, optional; the second is "true" only where there is a follower
 #   7. the admin credential (the Secret that ExternalSecret gitea-admin-secret
 #      writes, SEC-233) is not reflected into catalyst-system: the
 #      controllers and the API read the copy bp-catalyst-platform writes there
@@ -282,6 +283,12 @@ render "$TMP/other.yaml" --set mirror.followers=hw-b-rtz-prod --set platformRepo
 echo "[mirror] Case 6: Gitea reads ALLOWED_DOMAINS from the ConfigMap"
 yq 'select(.kind == "Deployment" or .kind == "StatefulSet") | (.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | (.env // [])[] | select(.name == "GITEA__migrations__ALLOWED_DOMAINS") | .valueFrom.configMapKeyRef | .name + "/" + .key + "/" + (.optional | tostring)' "$TMP/two.yaml" | sort -u > "$TMP/ref.txt"
 [ "$(cat "$TMP/ref.txt")" = "gitea-mirror/allowedDomains/true" ] || fail "the Gitea pod does not read GITEA__migrations__ALLOWED_DOMAINS from gitea-mirror/allowedDomains (optional): $(cat "$TMP/ref.txt")"
+yq 'select(.kind == "Deployment" or .kind == "StatefulSet") | (.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | (.env // [])[] | select(.name == "GITEA__migrations__ALLOW_LOCALNETWORKS") | .valueFrom.configMapKeyRef | .name + "/" + .key + "/" + (.optional | tostring)' "$TMP/two.yaml" | sort -u > "$TMP/ref.txt"
+[ "$(cat "$TMP/ref.txt")" = "gitea-mirror/allowLocalNetworks/true" ] || fail "the Gitea pod does not read GITEA__migrations__ALLOW_LOCALNETWORKS from gitea-mirror/allowLocalNetworks (optional): $(cat "$TMP/ref.txt")"
+for want in one=false null=false two=true three=true follower=false; do
+  got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "gitea-mirror") | .data.allowLocalNetworks' "$TMP/${want%=*}.yaml")
+  [ "$got" = "${want#*=}" ] || fail "render ${want%=*}: allowLocalNetworks is '$got', want ${want#*=}"
+done
 
 echo "[mirror] Case 7: no reflection of the admin credential into catalyst-system"
 render "$TMP/admin.yaml" --show-only templates/generated-secrets.yaml

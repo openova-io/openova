@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,7 +26,6 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -44,7 +44,9 @@ import (
 	// init() time. The wipe handler resolves the adapter of a
 	// deployment with providers.Get().
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/all"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sessionkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -231,30 +233,14 @@ func main() {
 	// CATALYST_KC_ADDR is set; Sovereign clusters and CI leave it unset
 	// and the RequireSession middleware becomes a transparent passthrough.
 	if kcAddr := os.Getenv("CATALYST_KC_ADDR"); kcAddr != "" {
-		realm := env("CATALYST_KC_REALM", "openova")
-		jwksURL := kcAddr + "/realms/" + realm + "/protocol/openid-connect/certs"
-		authCfg := &auth.Config{
-			KeycloakAddr: kcAddr,
-			Realm:        realm,
-			ClientID:     auth.ConsoleClientID(),
-			RealmIssuers: auth.RealmIssuers(realm),
-			LocalIssuer:  handler.SessionIssuer(),
-			RedirectURI:  os.Getenv("CATALYST_KC_REDIRECT_URI"),
-			CookieSecret: os.Getenv("CATALYST_SESSION_COOKIE_SECRET"),
-			JWKSCache:    auth.NewJWKSCache(jwksURL, 10*time.Minute),
-		}
-		// Wire the handover signer's public key as a fallback for self-signed
-		// session JWTs (KC 24.7+ removed legacy token-exchange).
-		if signer := h.GetHandoverSigner(); signer != nil {
-			if pub, err := signer.PublicRSAKey(); err == nil {
-				authCfg.LocalPublicKey, authCfg.LocalKeyID = pub, signer.KeyID()
-				log.Info("auth: local public key wired into session validator")
-			}
+		authCfg, ownSigned := sessionCheck(kcAddr, h.GetHandoverSigner())
+		if ownSigned {
+			log.Info("auth: the API's own signer wired into the session check")
 		}
 		h.SetAuthConfig(authCfg)
 		log.Info("auth: Keycloak session gate enabled",
 			"addr", kcAddr,
-			"realm", realm,
+			"realm", authCfg.Realm,
 			"client", authCfg.ClientID,
 		)
 	}
@@ -868,9 +854,10 @@ const (
 //	genuine Org-scoped bearers 3/3 with that same error while catalyst-api
 //	answered 200 for the byte-identical string.
 //
-// This key is ADDITIVE and APPEND-ONLY-ish: it never touches `public.jwk`, and
-// each catalyst-api Pod adds its own key if absent. Nothing that reads
-// `public.jwk` changes behaviour.
+// This key is ADDITIVE: it never touches `public.jwk`, and each catalyst-api
+// Pod adds its own key if absent. What leaves it again: a key that the renewal
+// replaced (internal/sessionkey), and the parent's once the installation is
+// released (signerSet).
 const handoverSignersJWKSKey = "signers.jwks"
 
 // maxPublishedSigners bounds the JWKS so repeated key regeneration (a wiped
@@ -934,6 +921,57 @@ func decidePubkeyPublish(pubJWK, current []byte, isSovereign bool) pubkeyPublish
 	return pubkeyPublishWrite
 }
 
+// patchHandoverSecret is the one write of the published keys: at the start of
+// the process (publishHandoverPubkey) and when the session key is renewed
+// (internal/sessionkey). It names the Secret itself, so it writes no other.
+func patchHandoverSecret(ctx context.Context, cs kubernetes.Interface, patch []byte) error {
+	ns, name, _ := sessionkey.Target()
+	_, err := cs.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+	return err
+}
+
+// signerSet is the document signers.jwks this process publishes when it
+// starts: stored with own added, and changed says whether it differs from
+// stored. published is the key in public.jwk, on a Sovereign its parent's. It
+// belongs to the set until the release (gate nil), leaves it afterwards, and is
+// neither added nor taken out while the release state cannot be read.
+func signerSet(stored, published, own []byte, gate error) (set []byte, changed bool, err error) {
+	set = stored
+	if len(published) > 0 && gate == nil {
+		if seeded, _, sErr := mergeSignerJWKS(set, published); sErr == nil {
+			set = seeded
+		}
+	}
+	if errors.Is(gate, released.ErrReleased) {
+		set = withoutSignerJWK(set, published)
+	}
+	if set, _, err = mergeSignerJWKS(set, own); err != nil {
+		return nil, false, err
+	}
+	return set, !bytes.Equal(set, stored), nil
+}
+
+// withoutSignerJWK returns the key set without the key of one.
+func withoutSignerJWK(set, one []byte) []byte {
+	var key struct{ N, E string }
+	var doc struct {
+		Keys []map[string]any `json:"keys"`
+	}
+	if json.Unmarshal(one, &key) != nil || key.N == "" || json.Unmarshal(set, &doc) != nil {
+		return set
+	}
+	kept := slices.DeleteFunc(slices.Clone(doc.Keys), func(k map[string]any) bool { return k["n"] == key.N && k["e"] == key.E })
+	if len(kept) == len(doc.Keys) {
+		return set
+	}
+	doc.Keys = kept
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return set
+	}
+	return out
+}
+
 // publishHandoverPubkey PATCHes the catalyst-handover-jwt-public Secret's
 // public.jwk with the runtime signer's ACTUAL public JWK so off-pod
 // consumers verify session bearers against the same key catalyst-api signs
@@ -957,17 +995,7 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 		log.Warn("handoverjwt: clientset build failed; skipping pubkey publish (#4114)", "err", err)
 		return
 	}
-	ns := env("CATALYST_HANDOVER_PUBKEY_SECRET_NAMESPACE", "")
-	if ns == "" {
-		if b, rErr := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); rErr == nil {
-			ns = strings.TrimSpace(string(b))
-		}
-	}
-	if ns == "" {
-		ns = "catalyst-system"
-	}
-	name := env("CATALYST_HANDOVER_PUBKEY_SECRET_NAME", "catalyst-handover-jwt-public")
-	key := env("CATALYST_HANDOVER_PUBKEY_SECRET_KEY", "public.jwk")
+	ns, name, key := sessionkey.Target()
 
 	// A Sovereign always carries SOVEREIGN_FQDN; the mothership / Catalyst-Zero
 	// leaves it empty (see api-deployment.yaml line ~798).
@@ -984,26 +1012,17 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 		}
 	}
 
-	// Publish the SIGNER SET first, and unconditionally — it is additive and
-	// its correctness does not depend on which way the `public.jwk` decision
-	// below goes. See handoverSignersJWKSKey for why one key is not enough.
-	//
-	// The set is seeded with whatever `public.jwk` currently holds (on a
-	// Sovereign that is the preserved mothership-injected key, #4450) so the
-	// document is COMPLETE from the first boot rather than describing only the
-	// Pods that have restarted since this shipped.
-	base := currentJWKS
-	if len(current) > 0 {
-		if seeded, seededChanged, sErr := mergeSignerJWKS(base, current); sErr == nil && seededChanged {
-			base = seeded
-		}
-	}
-	if merged, changed, mErr := mergeSignerJWKS(base, pubJWK); mErr != nil {
+	// Publish the SIGNER SET first, and unconditionally: its correctness does
+	// not depend on which way the `public.jwk` decision below goes. See
+	// handoverSignersJWKSKey for why one key is not enough, and signerSet for
+	// the place of the key in `public.jwk` (#4450) in it.
+	set, changed, mErr := signerSet(currentJWKS, current, pubJWK, released.From(func() (kubernetes.Interface, error) { return cs, nil })(ctx))
+	if mErr != nil {
 		log.Warn("handoverjwt: could not build the published signer set; off-pod verifiers keep the single-key view (#5175)",
 			"secret", ns+"/"+name, "err", mErr)
-	} else if changed || !bytes.Equal(base, currentJWKS) {
-		patch := fmt.Sprintf(`{"stringData":{%q:%q}}`, handoverSignersJWKSKey, string(merged))
-		if _, pErr := cs.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); pErr != nil {
+	} else if changed {
+		patch := fmt.Sprintf(`{"stringData":{%q:%q}}`, handoverSignersJWKSKey, string(set))
+		if pErr := patchHandoverSecret(ctx, cs, []byte(patch)); pErr != nil {
 			log.Warn("handoverjwt: publish signer-set PATCH failed; off-pod verifiers may refuse bearers this Pod signs (#5175)",
 				"secret", ns+"/"+name+"#"+handoverSignersJWKSKey, "err", pErr)
 		} else {
@@ -1029,7 +1048,7 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 
 	// strategic-merge patch on the stringData field — server base64-encodes it.
 	patch := fmt.Sprintf(`{"stringData":{%q:%q}}`, key, string(pubJWK))
-	if _, pErr := cs.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); pErr != nil {
+	if pErr := patchHandoverSecret(ctx, cs, []byte(patch)); pErr != nil {
 		log.Warn("handoverjwt: publish pubkey PATCH failed; consumers may verify against a stale key (#4114)",
 			"secret", ns+"/"+name, "err", pErr)
 		return

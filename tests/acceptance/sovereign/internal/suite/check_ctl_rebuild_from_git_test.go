@@ -353,7 +353,7 @@ done
 func (f *rebuildFake) runPod(p kube.Object, body []byte) {
 	inits, containers := p.Objects("spec", "initContainers"), p.Objects("spec", "containers")
 	if p.Str("kind") != "Pod" || p.Name() != rebuildPod || len(inits) != 1 || inits[0].Str("name") != "restore" ||
-		inits[0].Str("image") != "harbor.openova.io/proxy-dockerhub/gitea/gitea:1.22.3-rootless" || inits[0].Int("securityContext", "runAsUser") != 1000 {
+		inits[0].Str("image") != "harbor.openova.io/proxy-dockerhub/gitea/gitea:1.27.3-rootless" || inits[0].Int("securityContext", "runAsUser") != 1000 {
 		f.t.Fatalf("the drill Pod %s does not run the init container restore with the CronJob's image as user 1000: %s", rebuildPod, body)
 	}
 	if len(containers) != 1 || containers[0].Str("name") != "build" || containers[0].Str("image") != rebuildBuildImage ||

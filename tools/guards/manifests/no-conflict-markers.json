@@ -1,0 +1,29 @@
+{
+  "holds": "No tracked file holds a merge conflict marker",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "bash scripts/check-no-conflict-markers.sh --self-test-only"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group",
+        "push",
+        "workflow_dispatch"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "bash scripts/check-no-conflict-markers.sh"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group",
+        "push",
+        "workflow_dispatch"
+      ]
+    }
+  ]
+}

@@ -25,6 +25,7 @@ import { authedFetch } from '@/shared/lib/authedFetch'
 import type { K8sObject } from '@/widgets/architecture-graph/useK8sCacheStream'
 import { loadTokens } from '@/shared/lib/oidc'
 import { reduceSelection } from './appDetailLive'
+import { checkSession } from '@/shared/lib/sessionEnded'
 
 export interface LogsTabProps {
   /** Application name (matches app.kubernetes.io/instance). */
@@ -249,7 +250,9 @@ export function LogsTab({
         if (!aborted) setStreamState('error')
       }
       ws.onclose = () => {
-        if (!aborted) setStreamState('closed')
+        if (aborted) return
+        setStreamState('closed')
+        void checkSession() // the close may be the end of the session
       }
     })()
 

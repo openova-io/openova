@@ -92,6 +92,7 @@ func handlerWithMocks(t *testing.T) (*Handler, *captureMailer, *httptest.Server,
 	h := &Handler{
 		Mailer:   cap,
 		Enricher: enricher,
+		Ledger:   newMemoryLedger(),
 	}
 	return h, cap, tenantSvc, authSvc
 }
@@ -263,7 +264,7 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 // (which would push the record into the DLQ) when enrichment is
 // disabled by configuration.
 func TestHandler_AppReadyWithoutEnricher(t *testing.T) {
-	h := &Handler{Mailer: &captureMailer{}, Enricher: nil}
+	h := &Handler{Mailer: &captureMailer{}, Enricher: nil, Ledger: newMemoryLedger()}
 	evt := mkEventTenant(t, "provision.app_ready", "tenant-xyz", map[string]any{"app_slug": "ghost"})
 	sub := &scriptedSubscriber{events: []*events.Event{evt}}
 	if err := h.StartConsumer(context.Background(), sub); err != nil && err != errStopIteration {

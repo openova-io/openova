@@ -176,6 +176,7 @@ func run(mode string, args []string) int {
 	fs.StringVar(&cfg.Capabilities, "capabilities", env("ACCEPT_CAPABILITIES", ""), "comma list of capability flags this run declares, e.g. multi-region; single-region runs the suite on one region")
 	fs.StringVar(&cfg.NodesRequested, "nodes-requested", env("ACCEPT_NODES_REQUESTED", ""), "nodes the deployment request asked for, per region id: '<regionA>=6,<regionB>=6' (empty: checks FND-G03, CLD-G14 and CLD-G16 fail)")
 	fs.StringVar(&cfg.ProvidersRequested, "providers-requested", env("ACCEPT_PROVIDERS_REQUESTED", ""), "provider the deployment request names, per region id: '<regionA>=huawei,<regionB>=aws' (empty: every region must report the provider of the first; an installation in two clouds must state it)")
+	fs.StringVar(&cfg.HoldHours, "hold-hours", env("ACCEPT_HOLD_HOURS", ""), "hours of the pause before the parent's release the deployment request asked for (releaseAfterHours), 1 to 24 (empty: none; check SOV-G02 then fails on a recorded pause)")
 	fs.StringVar(&cfg.PreviousDeploymentID, "previous-deployment-id", env("ACCEPT_PREVIOUS_DEPLOYMENT_ID", ""), "the deployment whose wipe this fire follows; give it with --previous-wipe-orphans (checks FND-G13, CLD-G14 and CLD-G16)")
 	fs.StringVar(&cfg.PreviousWipeOrphans, "previous-wipe-orphans", env("ACCEPT_PREVIOUS_WIPE_ORPHANS", ""), "resources of that deployment that a listing of the cloud account still found after the wipe (checks FND-G13, CLD-G14 and CLD-G16 pass on 0)")
 	fs.StringVar(&cfg.Preflight, "preflight", env("ACCEPT_PREFLIGHT", ""), "what the flight checklist counted before the fire: '<UTC time>;<kind>=<used>/<allowed>/<left>,...', a number or - (check FND-G13)")
@@ -186,6 +187,13 @@ func run(mode string, args []string) int {
 	fs.StringVar(&cfg.APIPortOutside, "api-port-outside", env("ACCEPT_API_PORT_OUTSIDE", ""), "what a dial of port 6443 of every control-plane address gave from a machine in no list of the firewall: '<address>=<outcome>,...', an outcome of open, timeout, refused or error (check NET-G02)")
 	fs.StringVar(&cfg.PeerPortsOutside, "peer-ports-outside", env("ACCEPT_PEER_PORTS_OUTSIDE", ""), "what a dial of ports 2379 and 12379 of every control-plane address gave from a machine in no list of the firewall: '<address>:<port>=<outcome>,...' ([<address>]:<port> for IPv6), an outcome of open, timeout, refused or error (check NET-G01)")
 	fs.StringVar(&cfg.ParentCustody, "parent-custody", env("ACCEPT_PARENT_CUSTODY", ""), "a file with the parent's answer of GET /api/v1/deployments/{id}/custody, read after the hand-over (check SOV-G08)")
+	fs.StringVar(&cfg.Part, "part", env("ACCEPT_PART", ""), "one: the run before the parent release, which writes a partial record; two: the run after it, without a login to a cluster; empty: the whole run")
+	fs.StringVar(&cfg.Partial, "partial", env("ACCEPT_PARTIAL", ""), "part two: the partial record of part one")
+	fs.StringVar(&cfg.PartialSHA256, "partial-sha256", env("ACCEPT_PARTIAL_SHA256", ""), "part two: the seal of the partial record, the SHA-256 of its finished bytes (64 hexadecimal digits)")
+	fs.StringVar(&cfg.OwnerMailbox, "owner-mailbox", env("ACCEPT_OWNER_MAILBOX_FILE", ""), "part two: the file of the gate's own mailbox, one JSON object (README: The two parts)")
+	fs.StringVar(&cfg.OldLogins, "old-logins", env("ACCEPT_OLD_LOGINS", ""), "part two: the folder with the logins the parent had, one *.kubeconfig per region: each is tried, must be refused, and is deleted at the end")
+	fs.StringVar(&cfg.ParentConsole, "parent-console", env("ACCEPT_PARENT_CONSOLE", ""), "part two: the parent's console with its path prefix; the owner signs in there to read the custody report")
+	fs.DurationVar(&cfg.ChainWait, "chain-wait", envDur("ACCEPT_CHAIN_WAIT", 2*time.Hour), "part two: how long to wait for the end of the hand-over chain")
 	fs.BoolVar(&cfg.Record, "record", false, "write docs/ledger/acceptance/<env>-<runid>.json")
 	fs.StringVar(&cfg.RecordDir, "record-dir", env("ACCEPT_RECORD_DIR", "docs/ledger/acceptance"), "where --record writes")
 	fs.BoolVar(&cfg.KeepOnFail, "keep-on-fail", envBool("ACCEPT_KEEP_ON_FAIL"), "skip J5 cleanup when an earlier journey failed (leave the app for debugging)")
@@ -202,7 +210,13 @@ func run(mode string, args []string) int {
 		return 2
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ends := []os.Signal{os.Interrupt}
+	if cfg.Part == "two" {
+		// A cancelled job ends with SIGTERM: part two still removes its
+		// Application and deletes the old logins.
+		ends = append(ends, syscall.SIGTERM)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), ends...)
 	defer stop()
 	res, err := suite.Execute(ctx, cfg, os.Stdout)
 	if err != nil {
@@ -212,7 +226,8 @@ func run(mode string, args []string) int {
 }
 
 // exitCode is the exit code of a run: 0 PASS, 1 FAIL, 2 a gate manifest that
-// cannot be used, 3 a harness error, 4 NOT-MEASURED (the discovery could not
+// cannot be used, 3 a harness error (also a part two that does not join, or whose
+// chain did not complete: it writes no record), 4 NOT-MEASURED (the discovery could not
 // reach the Sovereign; the run wrote no record).
 func exitCode(res *suite.Run, err error) int {
 	switch {

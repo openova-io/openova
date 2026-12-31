@@ -506,9 +506,10 @@ spec:
                         validate at admission via the bootstrap-api.
                     subdomain:
                       type: string
+                      pattern: '^[A-Za-z0-9-]{0,63}$'
                       description: |
-                        Leftmost label of the per-tenant hostname.
-                        Defaults to spec.slug when empty.
+                        Leftmost label of the per-tenant hostname, one DNS
+                        label without a dot. Defaults to spec.slug when empty.
                     backendService:
                       type: string
                       description: |

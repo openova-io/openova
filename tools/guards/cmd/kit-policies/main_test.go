@@ -671,14 +671,14 @@ func TestPostRendererTargetSelectsNoObject(t *testing.T) {
 // regions of a pair, and with the capabilities a creation may switch on: a
 // slot that renders its workload only with its key is judged nowhere else.
 func TestTheCheckRoundJudgesEveryValueSet(t *testing.T) {
-	b, err := os.ReadFile("../../../../.github/workflows/tree-guards.yaml")
+	b, err := os.ReadFile("../../manifests/kit-policies.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, overlay := range []string{"two-region-primary.env", "two-region-secondary.env", "model-plane.env"} {
-		run := regexp.MustCompile(`(?m)^[^#\n]*go run \./cmd/kit-policies [^\n]*-vars tests/fixtures/variables/today\.env -vars tests/fixtures/variables/` + regexp.QuoteMeta(overlay) + `$`)
+		run := regexp.MustCompile(`(?m)^ +"kit-policies [^\n]*-vars tests/fixtures/variables/today\.env -vars tests/fixtures/variables/` + regexp.QuoteMeta(overlay) + `"$`)
 		if !run.Match(b) {
-			t.Errorf("tree-guards.yaml runs kit-policies nowhere with today.env and %s", overlay)
+			t.Errorf("the manifest runs kit-policies nowhere with today.env and %s", overlay)
 		}
 	}
 }

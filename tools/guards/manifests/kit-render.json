@@ -1,0 +1,19 @@
+{
+  "holds": "Every release the kit applies renders at the three value sets of a fresh install; the guards of the rendered kit read this render in $RUNNER_TEMP/kit-render, and its chart dependencies stay in the tree charts",
+  "steps": [
+    {
+      "name": "the kit at its value sets",
+      "run": [
+        "mkdir \"$RUNNER_TEMP/kit-render\"",
+        "IMAGE_PATH_BIN=\"$(command -v image-path)\" KIT_RENDER_DIR=\"$RUNNER_TEMP/kit-render\" bash scripts/check-freshprov-image-registry.sh --list-images > /dev/null"
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      },
+      "after": [
+        "chart-strict-yaml | check"
+      ],
+      "tree": "charts"
+    }
+  ]
+}

@@ -493,7 +493,7 @@ func readRunList(path string, known map[string]bool) (map[string]bool, map[strin
 }
 
 // readSecretLines reads push-secrets.txt with the parser of `ownci secrets` (secrets.go), so the
-// check and the runner read every line, its unless-dry-run mark included, the same way.
+// check and the runner read every line, its mark included, the same way.
 func readSecretLines(path string) ([]secretLine, error) {
 	b, err := os.ReadFile(path) //nolint:gosec // G304: a file the caller names
 	if err != nil {

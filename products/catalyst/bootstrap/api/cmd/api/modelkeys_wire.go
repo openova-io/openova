@@ -8,6 +8,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 )
 
 // intentOnce builds the dependencies of package intent for the model-key
@@ -15,7 +16,11 @@ import (
 // informer cache started, and keeps them: the cache adapter holds one
 // subscription per kind for the life of the process (intent_wire.go), so it
 // is made once. A call before the cache has started, or one whose cache holds
-// no cluster of this Sovereign, returns an error and keeps nothing.
+// no cluster of this Sovereign, returns an error and keeps nothing. On a control
+// plane that is no Sovereign the error is modelkeys.ErrNoRegistry: the chart
+// renders CATALYST_OPENBAO_ADDR empty exactly there (global.sovereignFQDN is
+// not set), and SOVEREIGN_FQDN is empty too. One of the two alone is a fault of
+// the settings of a Sovereign and stays the error of intentGitConfig.
 type intentOnce struct {
 	mu      sync.Mutex
 	deps    *intent.Deps
@@ -28,6 +33,9 @@ func (o *intentOnce) get() (intent.Deps, error) {
 	defer o.mu.Unlock()
 	if o.deps != nil {
 		return *o.deps, nil
+	}
+	if strings.TrimSpace(o.getenv("CATALYST_OPENBAO_ADDR")) == "" && strings.TrimSpace(o.getenv("SOVEREIGN_FQDN")) == "" {
+		return intent.Deps{}, modelkeys.ErrNoRegistry
 	}
 	f := o.factory()
 	if f == nil {

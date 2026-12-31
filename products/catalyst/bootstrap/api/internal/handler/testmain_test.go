@@ -22,6 +22,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/hetzner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // pvcDirEnvs are the folders New() reads from the environment and, unset, puts under
@@ -97,6 +98,10 @@ const (
 // The wipe tests of a Hetzner deployment purge with a token that is not a real one: the
 // Cloud API and Object Storage reached over the internet refused it, after a round trip
 // of seconds per call. hetznerRefusesTheTestToken gives the same refusal inside the process.
+//
+// The ClusterMesh loops: one that outlives its test reads the package's seams while a
+// later test writes them. The race detector sees that only when the two meet, so the run
+// fails for every such loop that still stands after the tests.
 func TestMain(m *testing.M) {
 	for _, name := range pvcDirEnvs {
 		if err := os.Setenv(name, "/dev/null/handler-tests/"+name); err != nil {
@@ -121,6 +126,7 @@ func TestMain(m *testing.M) {
 	imageRegistryOf = noDocument.ImageRegistry
 	parentIssuer = func() string { return handoverjwt.ParentIssuerOf(noDocument.Value) }
 	hetzner.Transport = seamRoundTrip(hetznerRefusesTheTestToken)
+	provisioner.SetModelKeyRevoker(noModelKey)
 	code := m.Run()
 	if trips := takeSeamTrips(nil); len(trips) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: %d calls reached a network seam of TestMain that their test did not ask for (askSeam):\n", len(trips))
@@ -131,7 +137,37 @@ func TestMain(m *testing.M) {
 			code = 1
 		}
 	}
+	if left := clusterMeshLoopsLeft(5 * time.Second); len(left) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: %d ClusterMesh loops outlived the test that started them (end them with sov340Release):\n\n%s\n",
+			len(left), strings.Join(left, "\n\n"))
+		if code == 0 {
+			code = 1
+		}
+	}
 	os.Exit(code)
+}
+
+// clusterMeshLoopsLeft returns the stack of every goroutine that runs a
+// ClusterMesh loop. One that is ending has until grace to be gone.
+func clusterMeshLoopsLeft(grace time.Duration) []string {
+	for deadline := time.Now().Add(grace); ; time.Sleep(10 * time.Millisecond) {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		for n == len(buf) {
+			buf = make([]byte, 2*len(buf))
+			n = runtime.Stack(buf, true)
+		}
+		var left []string
+		for _, stack := range strings.Split(string(buf[:n]), "\n\n") {
+			if strings.Contains(stack, ".(*Handler).runAutoEstablishClusterMesh(") ||
+				strings.Contains(stack, ".(*Handler).retryStartupClusterMeshReconcile(") {
+				left = append(left, stack)
+			}
+		}
+		if len(left) == 0 || time.Now().After(deadline) {
+			return left
+		}
+	}
 }
 
 type seamRoundTrip func(*http.Request) (*http.Response, error)
@@ -225,3 +261,7 @@ func TestSeamsOfTestMainNameATestThatDidNotAsk(t *testing.T) {
 		t.Fatalf("a test that asked was written down:\n%s", strings.Join(got, "\n"))
 	}
 }
+
+// noModelKey is the registry of the model keys in the tests, as main registers
+// one: it holds no key, so every end of a deployment has its answer (AIP-623).
+func noModelKey(context.Context, string, string) error { return nil }

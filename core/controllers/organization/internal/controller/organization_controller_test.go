@@ -1844,8 +1844,9 @@ func TestTeardownTenantNetworking_CascadesAndIsSelective(t *testing.T) {
 		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
 	}
 
-	// Stub the Sovereign's own PowerDNS so the DNS-DELETE is captured.
-	var cap capturedPatch
+	// Stub the Sovereign's own PowerDNS so the DNS-DELETE is captured; it holds
+	// the Organization's six records.
+	cap := capturedPatch{zone: `{"rrsets":[` + sixSets(org.Name) + `]}`}
 	pdns := newPDNSStub(t, &cap)
 	defer pdns.Close()
 	localSwitch(t, pdns.URL, "local-key")

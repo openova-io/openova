@@ -43,6 +43,19 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: NATS_URL
+            # VALKEY_ADDR: the record of the events whose mail has gone out, so
+            # that an event the bus delivers twice gives one mail. Only when
+            # Valkey wants a password, the service reads the one auth.yaml reads,
+            # as a mounted file (the volume valkey-password below).
+            - name: VALKEY_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: VALKEY_ADDR
+            {{- if .Values.orgServices.valkey.auth.enabled }}
+            - name: VALKEY_PASSWORD_FILE
+              value: /var/run/secrets/org-valkey/password
+            {{- end }}
             # TENANT_URL — the Organization service host the notification
             # enricher (handlers/enrich.go) calls to resolve an org before
             # it renders an email. notification was the ONLY consumer of
@@ -139,17 +152,35 @@ spec:
               port: 8087
             initialDelaySeconds: 3
             periodSeconds: 5
-          {{- if include "catalyst.orgMailLoginMounted" . }}
+          {{- if or (include "catalyst.orgMailLoginMounted" .) .Values.orgServices.valkey.auth.enabled }}
           volumeMounts:
+            {{- if include "catalyst.orgMailLoginMounted" . }}
             {{- include "catalyst.orgMailLoginMount" . | nindent 12 }}
+            {{- end }}
+            {{- if .Values.orgServices.valkey.auth.enabled }}
+            - name: valkey-password
+              mountPath: /var/run/secrets/org-valkey
+              readOnly: true
+            {{- end }}
           {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
             runAsUser: 65534
-      {{- if include "catalyst.orgMailLoginMounted" . }}
+      {{- if or (include "catalyst.orgMailLoginMounted" .) .Values.orgServices.valkey.auth.enabled }}
       volumes:
+        {{- if include "catalyst.orgMailLoginMounted" . }}
         {{- include "catalyst.orgMailLoginVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.orgServices.valkey.auth.enabled }}
+        - name: valkey-password
+          secret:
+            secretName: {{ .Values.orgServices.valkey.destSecretName | default "org-valkey-auth" }}
+            defaultMode: 0444
+            items:
+              - key: {{ .Values.orgServices.valkey.sourcePasswordKey | default "valkey-password" }}
+                path: password
+        {{- end }}
       {{- end }}
 ---
 apiVersion: v1

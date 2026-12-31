@@ -33,7 +33,8 @@ import (
 //  3. a dynamic user works: a token of sec-g13-reader (audience openbao, role
 //     workload) reads db/creds/<namespace>.sec-g13-reader.<database>.ro, and
 //     that user opens a session whose current role is <database>_ro and reads
-//     a table of the Application;
+//     a table of the Application. The token that read it is not revoked: the
+//     store ends the lease of a user, and drops the user, with its token;
 //  4. a token of sec-g13-other gets 403 on that path, and the 403 is a
 //     refusal of that path: the same login and read with sec-g13-reader's
 //     token passed in step 3;
@@ -45,7 +46,9 @@ import (
 //     Secret value of at most 128 printable characters opens a session as any
 //     role that pg_roles lists with rolcanlogin;
 //  7. the dynamic user is gone from pg_roles after its lifetime: at most its
-//     ttl and three minutes after it was read;
+//     ttl and three minutes after it was read. The token of step 3 lives for
+//     15 minutes (role workload, platform/openbao/chart), so what ends the
+//     user in that time is its own lease;
 //  8. the static-role password changes at rotation: the check rotates the
 //     static role as the binder's identity (the service account of Job
 //     openbao-db-bind-<hash>, role db-binder), the mounted file changes
@@ -82,6 +85,10 @@ var secDBDefaultWaits = secDBWaits{rotation: 65 * time.Minute, gone: secDBTTL + 
 // assignments jwt, role, op and path. op read prints the user and password of
 // a read of path (a db/creds/ lease) for the check to use, never for the
 // evidence; op rotate writes path. It prints name=value words.
+//
+// The token of a read that gave a user is left to end by its own time: OpenBao
+// revokes the leases of a token with the token, which drops the user before
+// the check could log in as it. Every other token is revoked at once.
 const secDBBaoScript = `token=$(bao write -field=token auth/kubernetes/login role="$role" jwt="$jwt" 2>/dev/null) || token=""
 if [ -z "$token" ]; then
 	echo login=failed
@@ -94,6 +101,7 @@ read)
 	if out=$(bao read -format=json "$path" 2>&1); then
 		echo result=ok
 		printf '%s\n' "$out" | sed -n -e 's/^ *"username": *"\([^"]*\)".*/username=\1/p' -e 's/^ *"password": *"\([^"]*\)".*/password=\1/p'
+		exit 0
 	else
 		case "$out" in *"Code: 403"*) echo result=denied ;; *) echo result=error ;; esac
 	fi ;;

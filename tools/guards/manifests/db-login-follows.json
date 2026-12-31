@@ -1,0 +1,11 @@
+{
+  "holds": "Every workload with a login of a static database role follows a new password by itself",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "db-login-follows"
+      ]
+    }
+  ]
+}

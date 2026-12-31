@@ -53,12 +53,22 @@ type Report struct {
 	// deployment's record stays (status "failed") and the wipe can be asked again; NextStep says so.
 	RecordRetained bool   `json:"recordRetained,omitempty"`
 	NextStep       string `json:"nextStep,omitempty"`
+	// ModelKeyStanding: the Sovereign's virtual key at the model gateway may still be valid. The key's id and
+	// what a person does; the record stays while it is set, and nothing of the destroy waited for it.
+	ModelKeyStanding string `json:"modelKeyStanding,omitempty"`
 }
 
 // RetainRecord notes in the report that the record stays because the destroy did not end well.
 func (r *Report) RetainRecord(id string) {
 	r.RecordRetained = true
 	r.NextStep = "the tofu destroy did not complete and cloud objects may still stand: the deployment record is kept, ask for the wipe again with POST /api/v1/deployments/" + id + "/wipe"
+}
+
+// StandingKey notes that the model gateway's key stands after its end was asked for ("": none does).
+func (r *Report) StandingKey(note string) {
+	if r.ModelKeyStanding = note; note != "" {
+		r.Errors = append(r.Errors, "model key revoke: "+note)
+	}
 }
 
 // PurgeTotal sums every per-resource-kind slice in a

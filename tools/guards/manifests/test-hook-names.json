@@ -1,0 +1,11 @@
+{
+  "holds": "Within one chart no two hook objects of the test phase share a name",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "test-hook-names"
+      ]
+    }
+  ]
+}

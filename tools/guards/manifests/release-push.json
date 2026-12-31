@@ -1,0 +1,11 @@
+{
+  "holds": "A release run that publishes six charts lands every one on main, or fails naming the one it lost",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "release-push"
+      ]
+    }
+  ]
+}

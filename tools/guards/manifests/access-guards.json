@@ -1,0 +1,25 @@
+{
+  "holds": "The eight counts of the access area (gateway, exec proxy, exec handlers) only fall",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "bash scripts/check-access-guards.sh --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "bash scripts/check-access-guards.sh"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

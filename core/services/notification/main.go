@@ -2,13 +2,20 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 
+	"github.com/valkey-io/valkey-go"
+
 	"github.com/openova-io/openova/core/services/notification/handlers"
+	"github.com/openova-io/openova/core/services/notification/internal/quota"
+	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/mailsettings"
@@ -20,6 +27,19 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// valkeyPassword is the Valkey password in the mounted file named by file, or
+// none when no file is named (Valkey without a password).
+func valkeyPassword(file string) (string, error) {
+	if file == "" {
+		return "", nil
+	}
+	raw, err := os.ReadFile(filepath.Clean(file))
+	if err != nil {
+		return "", fmt.Errorf("read VALKEY_PASSWORD_FILE: %w", err)
+	}
+	return strings.TrimSpace(string(raw)), nil
 }
 
 func main() {
@@ -61,9 +81,24 @@ func main() {
 	}
 	enricher := handlers.NewEnricher(tenantURL, authURL, parentZone, []byte(jwtSecret))
 
+	// The ledger that makes one mail of an event that is delivered twice. It
+	// connects in the background: the service starts without Valkey, and the
+	// events wait on the bus until Valkey answers. The password is read from
+	// its mounted file at each connect, so a changed password needs no restart.
+	valkeyAddr := getEnv("VALKEY_ADDR", "localhost:6379")
+	ledger := quota.NewValkey(func() (valkey.Client, error) {
+		password, err := valkeyPassword(os.Getenv("VALKEY_PASSWORD_FILE"))
+		if err != nil {
+			return nil, err
+		}
+		return db.ConnectValkeyWithAuth(valkeyAddr, os.Getenv("VALKEY_USERNAME"), password)
+	})
+	defer ledger.Close()
+
 	h := &handlers.Handler{
 		Mailer:   mailer,
 		Enricher: enricher,
+		Ledger:   handlers.ValkeyLedger{Script: ledger},
 	}
 
 	// Fan in every event type the service reacts to. The MultiSubscriber

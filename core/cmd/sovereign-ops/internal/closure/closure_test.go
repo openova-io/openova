@@ -22,7 +22,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
@@ -493,10 +492,12 @@ func TestResumesInterruptedCopy(t *testing.T) {
 // check: it is transient (exit code 75) only when every artifact failed for want of an answer; a
 // tampered, absent, untrusted or refused artifact makes it 1 and is named first; the same holds for
 // the bill's own copy and a tag read at the check. The fakes count the tries: a 503 at the copy is
-// tried until the bound of the copy, the rest once. A failed copy writes no bill.
+// tried until the bound of the copy, the rest once. A failed copy writes no bill. The bound is
+// counted in pauses: the bill is copied after every other artifact, which on a loaded machine
+// took all of a bound in wall time.
 func TestExitCodeOfFailedArtifacts(t *testing.T) {
 	const again = -1 // more than once
-	bound(t, 300*time.Millisecond)
+	boundPauses(t, 30)
 	downs := func(rs ...string) func(string, string) bool { // a repository, or repo:tag
 		return func(r, ref string) bool { return slices.Contains(rs, r) || slices.Contains(rs, r+":"+ref) }
 	}

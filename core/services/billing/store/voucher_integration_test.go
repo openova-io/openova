@@ -325,7 +325,7 @@ func TestVoucherLifecycle_SoftDeletedCodeRejected(t *testing.T) {
 	cust := mkCustomer(t, s, "gamma")
 	mkPromo(t, s, "RETIRED", 30, 0)
 
-	if err := s.DeletePromoCode(ctx, "RETIRED"); err != nil {
+	if err := s.DeletePromoCode(ctx, "RETIRED", "first@example.test"); err != nil {
 		t.Fatalf("delete promo: %v", err)
 	}
 
@@ -343,6 +343,58 @@ func TestVoucherLifecycle_SoftDeletedCodeRejected(t *testing.T) {
 		if p.Code == "RETIRED" {
 			t.Error("soft-deleted promo should not be in ListPromoCodes")
 		}
+	}
+}
+
+// TestVoucherLifecycle_RevokedStaysInVoucherList — the operator's voucher
+// list keeps a revoked voucher with the person and the time (BSS-608). A
+// second revoke changes neither, and issuing the code again clears both.
+func TestVoucherLifecycle_RevokedStaysInVoucherList(t *testing.T) {
+	// integration: real Postgres via BILLING_TEST_PG_URL
+
+	s, _, cleanup := freshSchema(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	mkPromo(t, s, "RETIRED", 30, 0)
+	mkPromo(t, s, "LIVE", 30, 0)
+	read := func() map[string]PromoCode {
+		t.Helper()
+		list, err := s.ListPromoCodesWithRevoked(ctx)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		out := map[string]PromoCode{}
+		for _, p := range list {
+			out[p.Code] = p
+		}
+		if len(out) != 2 {
+			t.Fatalf("list: got %d vouchers, want RETIRED and LIVE: %+v", len(out), list)
+		}
+		return out
+	}
+
+	if err := s.DeletePromoCode(ctx, "RETIRED", "first@example.test"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	first := read()["RETIRED"]
+	if first.DeletedAt == nil || first.RevokedBy != "first@example.test" {
+		t.Fatalf("revoked voucher: got time %v, person %q", first.DeletedAt, first.RevokedBy)
+	}
+	if live := read()["LIVE"]; live.DeletedAt != nil || live.RevokedBy != "" {
+		t.Fatalf("live voucher: got time %v, person %q, want neither", live.DeletedAt, live.RevokedBy)
+	}
+
+	if err := s.DeletePromoCode(ctx, "RETIRED", "second@example.test"); err != sql.ErrNoRows {
+		t.Fatalf("second revoke: got %v, want sql.ErrNoRows", err)
+	}
+	if again := read()["RETIRED"]; again.RevokedBy != first.RevokedBy || !again.DeletedAt.Equal(*first.DeletedAt) {
+		t.Fatalf("second revoke changed the record: %+v", again)
+	}
+
+	mkPromo(t, s, "RETIRED", 30, 0)
+	if back := read()["RETIRED"]; back.DeletedAt != nil || back.RevokedBy != "" {
+		t.Fatalf("issued again: got time %v, person %q, want neither", back.DeletedAt, back.RevokedBy)
 	}
 }
 

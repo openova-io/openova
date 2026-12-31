@@ -24,13 +24,34 @@ API="https://console.openova.io/sovereign/api/v1/deployments"
 export KEY="${CATALYST_MOTHERSHIP_KEY:-/tmp/hw-priv.pem}"
 # The issuer of the owner session: the console that serves the API.
 export ISS="${API%%/sovereign/*}"
+# SOVEREIGN_OWNER_EMAIL: the owner whose session every call here signs and whom the create request names (the API refuses a
+# request whose owner is not its session's). Not set, it is the address below. release-flight.yaml sets it to the
+# address of the gate's own mailbox (owner-env). Set and no address (empty too), it stops every command: a caller that
+# means the gate's owner never goes on as the one below.
+export SOVEREIGN_OWNER_EMAIL="${SOVEREIGN_OWNER_EMAIL-emrah.baysal@openova.io}"
+OWNER_FORM='^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+$'
+[[ "$SOVEREIGN_OWNER_EMAIL" =~ $OWNER_FORM ]] || { echo "SOVEREIGN_OWNER_EMAIL is set and is not one e-mail address: nothing is done" >&2; exit 2; }
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EVID_DIR="${REPO_ROOT}/docs/sessions/$(date +%F)/prov-diagnostics"
 # Kept variables documents (they hold cloud credentials): outside the repository.
 FLIGHT_DIR="${FLIGHT_DIR:-/tmp/flight}"
 
 _tok() {
-  python3 -c 'import jwt,time,os;k=open(os.environ["KEY"]).read();n=int(time.time());print(jwt.encode({"iss":os.environ["ISS"],"typ":"session","email":"emrah.baysal@openova.io","sub":"emrah.baysal@openova.io","realm_access":{"roles":["catalyst-owner"]},"tier":"owner","iat":n,"exp":n+900},k,algorithm="RS256"))'
+  python3 -c 'import jwt,time,os;k=open(os.environ["KEY"]).read();n=int(time.time());print(jwt.encode({"iss":os.environ["ISS"],"typ":"session","email":os.environ["SOVEREIGN_OWNER_EMAIL"],"sub":os.environ["SOVEREIGN_OWNER_EMAIL"],"realm_access":{"roles":["catalyst-owner"]},"tier":"owner","iat":n,"exp":n+900},k,algorithm="RS256"))'
+}
+
+# owner-env — reads the address of the gate's own mailbox from the standard input (the check machine takes it from the
+# mailbox file and hands the flight nothing else of it) and makes it the owner for the steps after it: a line
+# SOVEREIGN_OWNER_EMAIL=<address> in the file GITHUB_ENV, after the runner is told to blank the address in the log.
+# A refusal says what is wrong and never prints what it read. Exit 2: no address, nothing written.
+owner_env() {
+  local a
+  [ -n "${GITHUB_ENV:-}" ] || { echo "usage: GITHUB_ENV=<file> $0 owner-env < <the address>"; return 2; }
+  a="$(tr -d '\0')"
+  [[ "$a" =~ $OWNER_FORM ]] || { echo "OWNER REFUSED: no address of the gate's mailbox, or not one e-mail address; the gate's installation is owned by it. Nothing was wiped or created."; return 2; }
+  echo "::add-mask::$a"
+  echo "SOVEREIGN_OWNER_EMAIL=$a" >> "$GITHUB_ENV"
+  echo "The owner of this flight is the address of the gate's mailbox."
 }
 
 # http <curl arguments...> — curl -sk with them; prints the HTTP code once (curl writes 000 when nothing answered).
@@ -263,7 +284,8 @@ target() {
 # the owner's list as `standing` prints it; the weekly run names none) in the records docs/ledger/acceptance/*.json;
 # prints "<candidate id> <commit> <created> <installs>", where
 # <installs> counts the deployments in a row, ordered by their first fresh record and ending with <id>, whose fresh
-# record names that commit: the flights of one candidate in a row. "- - - 0" when no fresh record names <id>.
+# record names that commit: the flights of one candidate in a row. A partial record (it has a part) is no record.
+# "- - - 0" when no fresh record names <id>.
 # Exit 3 when the records cannot be read, or, without an id, the list cannot be read or names not one live deployment.
 record() {
   local dep="${1:-}" dir="${REPO_ROOT}/docs/ledger/acceptance" s n
@@ -276,7 +298,7 @@ record() {
   fi
   set -- "$dir"/*.json; [ -e "$1" ] || { echo "RECORDS NOT MEASURED: no record in ${dir}" >&2; return 3; }
   jq -ers --arg dep "$dep" '
-    ([.[] | select((.deployment_id | strings) and (.started_at | strings))] | sort_by(.started_at)) as $all
+    ([.[] | select(has("part") | not) | select((.deployment_id | strings) and (.started_at | strings))] | sort_by(.started_at)) as $all
     | [$all[] | select(.provision.fresh == true)] as $fresh
     | ([$fresh[] | select(.deployment_id == $dep)] | first) as $b
     | if $b == null then "- - - 0"
@@ -468,7 +490,7 @@ request_body() {
   # any other flavor via direct HCS API (sub_jobs[0].error_code) BEFORE firing.
   base=$(SUB="$sub" POOL="$pool" PUB="$pub" SHARED_PG="${SHARED_PG:-true}" QATEST="${QATEST:-false}" FIRECUT="${FIRECUT:-true}" \
     CP_SIZE="${CP_SIZE:-m7n.large.8}" WORKER_SIZE="${WORKER_SIZE:-m7n.xlarge.8}" WORKER_COUNT="${WORKER_COUNT:-3}" \
-    python3 -c 'import json,os;s=os.environ["SUB"];p=os.environ["POOL"];c=os.environ["CP_SIZE"];w=os.environ["WORKER_SIZE"];wc=int(os.environ["WORKER_COUNT"]);print(json.dumps({"orgName":"Omantel","orgEmail":"emrah.baysal@openova.io","provider":"huawei","sovereignDomainMode":"pool","sovereignPoolDomain":p,"sovereignSubdomain":s,"sovereignFQDN":s+"."+p,"sshPublicKey":os.environ["PUB"],"enableSharedPostgres":os.environ.get("SHARED_PG")=="true","qaTestEnabled":os.environ.get("QATEST")=="true","fireCutoverOnHandover":os.environ.get("FIRECUT")=="true","cloudCredentialShared":True,"regions":[{"provider":"huawei","cloudRegion":"me-east-215-a","controlPlaneSize":c,"workerSize":w,"workerCount":wc},{"provider":"huawei","cloudRegion":"me-east-215-b","controlPlaneSize":c,"workerSize":w,"workerCount":wc}],**({"gitopsBranch":os.environ["GITOPS_BRANCH"]} if os.environ.get("GITOPS_BRANCH") else {})}))')
+    python3 -c 'import json,os;s=os.environ["SUB"];p=os.environ["POOL"];c=os.environ["CP_SIZE"];w=os.environ["WORKER_SIZE"];wc=int(os.environ["WORKER_COUNT"]);print(json.dumps({"orgName":"Omantel","orgEmail":os.environ["SOVEREIGN_OWNER_EMAIL"],"provider":"huawei","sovereignDomainMode":"pool","sovereignPoolDomain":p,"sovereignSubdomain":s,"sovereignFQDN":s+"."+p,"sshPublicKey":os.environ["PUB"],"enableSharedPostgres":os.environ.get("SHARED_PG")=="true","qaTestEnabled":os.environ.get("QATEST")=="true","fireCutoverOnHandover":os.environ.get("FIRECUT")=="true","cloudCredentialShared":True,"regions":[{"provider":"huawei","cloudRegion":"me-east-215-a","controlPlaneSize":c,"workerSize":w,"workerCount":wc},{"provider":"huawei","cloudRegion":"me-east-215-b","controlPlaneSize":c,"workerSize":w,"workerCount":wc}],**({"gitopsBranch":os.environ["GITOPS_BRANCH"]} if os.environ.get("GITOPS_BRANCH") else {})}))')
   [ -n "$extra" ] || extra='{}'
   # The regions of FIRE_REQUEST, when it names them, are the list of the body, and each replaces or adds keys of the region
   # of the same place in the body built here: {"regions":[{"workerCount":5},{"workerCount":5}]} sets the workers only.
@@ -850,6 +872,43 @@ self_test() {
     'put) [ -n "$r" ] && [ "$(cat "$s/.run" 2>/dev/null)" = "$r" ] || exit 2; cp "$f" "$s/$n" ;;' \
     'get) [ -d "$s" ] || exit 3; [ "$(cat "$s/.run")" = "$r" ] || exit 2; [ -f "$s/$n" ] || exit 3; cp "$s/$n" "$f" ;; *) exit 2 ;; esac' > "$d/bin/ownci"
   chmod +x "$d/bin/curl" "$d/bin/kubectl" "$d/bin/gh" "$d/bin/go" "$d/bin/sovereign-ops" "$d/bin/ownci"
+  # The owner, before the stand-in for _tok: the whole script in a process of its own, its token made by a stand-in jwt (the
+  # claims as JSON, their times left out) and read from the header curl was given. The two digests are those of the claims
+  # and of the request body before the variable existed: without it neither may change by a byte.
+  local own="$d/own" me="${BASH_SOURCE[0]}" k0='ssh-ed25519 AAAAstand-in t' m
+  mkdir -p "$own/bin" "$own/py"; printf 'stand-in' > "$own/key"
+  printf '%s\n' 'import json' 'def encode(c, k, algorithm): return json.dumps([{x: c[x] for x in c if x not in ("iat", "exp")}, c["exp"] - c["iat"], k, algorithm])' > "$own/py/jwt.py"
+  printf '%s\n' '#!/bin/sh' 'o=""; while [ $# -gt 0 ]; do case "$1" in -o) o="$2"; shift ;; "Authorization: Bearer "*) printf "%s\n" "${1#Authorization: Bearer }" > "$OWN/token" ;; esac; shift; done' \
+    'echo "[]" > "$o"; printf 200' > "$own/bin/curl"; chmod +x "$own/bin/curl"
+  owner_run() { # owner_run <NAME=value or -u NAME...> -- <command...>: the script, with a clean request environment
+    local v=(); while [ "$1" != -- ]; do v+=("$1"); shift; done; shift; rm -f "$own/token"
+    env -u FIRE_REQUEST -u FIRE_BODY -u GITOPS_BRANCH -u SHARED_PG -u QATEST -u FIRECUT -u CP_SIZE -u WORKER_SIZE -u WORKER_COUNT "${v[@]}" OWN="$own" PATH="$own/bin:$PATH" \
+      PYTHONPATH="$own/py" PYTHONDONTWRITEBYTECODE=1 CATALYST_MOTHERSHIP_KEY="$own/key" TRAIN_SSH_PUBLIC_KEY="$k0" bash "$me" "$@"
+  }
+  is() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2, want $3"; failed=1; fi; }
+  owner_run -u SOVEREIGN_OWNER_EMAIL -- standing > /dev/null 2>&1
+  is "owner: without the variable the claims of the session are today's, byte for byte" "$(sha256sum < "$own/token" 2>/dev/null)" "565c4ce13a645a51202d6949d77f2f77656e1c0f294470697cd7cb4d901e1768  -"
+  is "owner: without the variable the request body is today's, byte for byte" "$(owner_run -u SOVEREIGN_OWNER_EMAIL -- request-body t1 omani.works | sha256sum)" "55e52b431e209071e80418f4e0c5eb863f5dd2e7d6a0544915defa05ba94b343  -"
+  owner_run SOVEREIGN_OWNER_EMAIL=gate@mail.test -- standing > /dev/null 2>&1
+  is "owner: with the variable the session is that owner's, and only its address changes" \
+    "$(jq -c '[.[0].email, .[0].sub, (.[0] | del(.email, .sub))]' "$own/token" 2>/dev/null)" '["gate@mail.test","gate@mail.test",{"iss":"'"$ISS"'","typ":"session","realm_access":{"roles":["catalyst-owner"]},"tier":"owner"}]'
+  is "owner: with the variable the request names that owner, and nothing else in it changes" \
+    "$(owner_run SOVEREIGN_OWNER_EMAIL=gate@mail.test -- request-body t1 omani.works)" "$(owner_run -u SOVEREIGN_OWNER_EMAIL -- request-body t1 omani.works | jq -c '.orgEmail = "gate@mail.test"')"
+  for m in '' gate 'gate@mail.test other@mail.test' 'gate@mail.test"' $'gate@mail.test\nx'; do
+    owner_run SOVEREIGN_OWNER_EMAIL="$m" -- standing > "$own/out" 2>&1; got=$?
+    is "owner: the variable set to ${m@Q} stops the command before any call, as no other owner" "$got $([ -e "$own/token" ] && echo called) $(cat "$own/out")" "2  SOVEREIGN_OWNER_EMAIL is set and is not one e-mail address: nothing is done"
+  done
+  mailbox_case() { # mailbox_case <name> <wanted exit> <text>: owner-env, and that a refusal prints nothing of the text
+    : > "$own/env"; printf '%s' "$3" | owner_run -u SOVEREIGN_OWNER_EMAIL GITHUB_ENV="$own/env" -- owner-env > "$own/out" 2>&1; got=$?
+    if [ "$got" = "$2" ] && { [ "$2" = 0 ] || { [ ! -s "$own/env" ] && grep -q '^OWNER REFUSED: ' "$own/out" && ! grep -q -e s3cret -e mail.test "$own/out"; }; }; then echo "ok   $1"
+    else echo "FAIL $1: exit $got: $(tr '\n' ' ' < "$own/out")"; failed=1; fi
+  }
+  mailbox_case "owner-env: the address is the owner of the steps after it" 0 gate@mail.test
+  is "owner-env: the address goes into the environment file, and the log blanks it first" "$(cat "$own/env") $(head -n 1 "$own/out") $(sed 1d "$own/out" | grep -c mail.test)" "SOVEREIGN_OWNER_EMAIL=gate@mail.test ::add-mask::gate@mail.test 0"
+  mailbox_case "owner-env: no address is refused" 2 ""
+  mailbox_case "owner-env: an address of two lines is refused" 2 $'gate@mail.test\nX=1'
+  mailbox_case "owner-env: a whole mailbox document is refused" 2 '{"address":"gate@mail.test","password":"s3cret"}'
+  mailbox_case "owner-env: something else is refused" 2 s3cret
   _tok() { echo stand-in; }
   for s in wiping wiped ready provisioning failed; do printf '{"status":"%s","lastWipeReport":{"tofuDestroyed":true}}\n' "$s" > "$d/$s"; done
   printf '{"deployments":[{"id":"aa11","status":"ready","sovereignFQDN":"t1.omani.works","startedAt":"2026-11-20T10:00:00Z"},{"id":"bb22","status":"wiped"},{"id":"cc33","status":"failed"}]}\n' > "$d/list"
@@ -1043,7 +1102,10 @@ self_test() {
   rec D3 2026-11-15T10:00:00Z true 2026-11-15T08:00:00Z c1 "$x1" > "$d/rec/docs/ledger/acceptance/4.json"
   rec D4 2026-11-22T10:00:00Z true 2026-11-22T08:00:00Z c1 "$x1" > "$d/rec/docs/ledger/acceptance/5.json"
   rec D4 2026-11-23T10:00:00Z false 2026-11-22T08:00:00Z c9 "$x2" > "$d/rec/docs/ledger/acceptance/6.json"
+  rec D4 2026-11-22T09:00:00Z true 2026-11-22T08:00:00Z c2 "$x2" | jq -c '.part = "one"' > "$d/rec/docs/ledger/acceptance/7.partial.json"
+  rec D5 2026-11-24T09:00:00Z true 2026-11-24T08:00:00Z c1 "$x1" | jq -c '.part = "one"' > "$d/rec/docs/ledger/acceptance/8.partial.json"
   rq() { [ "$(REPO_ROOT="$d/rec" record "$1")" = "$2" ]; }
+  case_ "record: a partial record of the gate names no installation" 0 "" rq D5 "- - - 0"
   case_ "record: the second flight in a row of a candidate counts 2" 0 "" rq D4 "c1 $x1 2026-11-22T08:00:00Z 2"
   case_ "record: a flight of the candidate after another candidate counts 1, not every install of it" 0 "" rq D3 "c1 $x1 2026-11-15T08:00:00Z 1"
   # Without an id (the weekly run): the standing deployment of the owner's list, D3, not D4 of the newest record.
@@ -1127,7 +1189,11 @@ self_test() {
       && KEY="$d/key1" unseal_file "$d/cs/ff66-cloudinit.log.sealed" "$d/cs.out" > /dev/null && cmp -s "$d/cs.out" "$d/cilog"; then
     echo "ok   cloudinit-log: the stored file is sealed, not the clear text, no clear copy is left, and the key opens it"
   else echo "FAIL cloudinit-log sealed: $(ls "$d/cs" "$d/ev3" 2>&1 | tr '\n' ' ')"; failed=1; fi
-  KEY="$d/key2" case_ "unseal: the sealed cloud-init log does not open with another key" 1 "" unseal_file "$d/cs/ff66-cloudinit.log.sealed" "$d/cs.other"
+  # Another key: about one in 256 wrong keys decrypts to a last block that looks padded, so openssl then ends 0 over noise.
+  # What must hold with every key is that the log does not come out.
+  rm -f "$d/cs.other"; KEY="$d/key2" unseal_file "$d/cs/ff66-cloudinit.log.sealed" "$d/cs.other" > /dev/null || [ ! -e "$d/cs.other" ] || { echo "FAIL unseal: a refusal left a file"; failed=1; }
+  if [ -s "$d/cilog" ] && ! cmp -s "$d/cs.other" "$d/cilog" && ! grep -q -a -F s3cret-of-the-boot "$d/cs.other" 2>/dev/null; then echo "ok   unseal: the sealed cloud-init log does not open with another key"
+  else echo "FAIL unseal: the sealed cloud-init log opens with another key"; failed=1; fi
   EVID_DIR="$d/ev4" KEY="$d/absent" case_ "cloudinit-log: a log that cannot be sealed is not measured" 3 "200 @cilog" cloudinit_log ff66 "$d/cs4"
   EVID_DIR="$d/ev4" case_ "cloudinit-log: the answer that the deployment holds none passes" 0 "404 @nolog" cloudinit_log ff66
   [ ! -e "$d/ev4" ] && grep -q -x -F "NO CLOUD-INIT LOG ff66: the API answers that it holds none (HTTP 404 no-cloudinit-log; an install before #3132, or one that never uploaded)" "$d/out" \
@@ -1337,11 +1403,13 @@ case "${1:-}" in
   stored)       shift; stored "$@" ;;
   resume-check) shift; resume_check "$@" ;;
   unseal)       shift; unseal_file "$@" ;;
+  owner-env)    owner_env ;;
   --self-test) self_test ;;
   *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | capture <id> | sweep <id>"
      echo "          | standing | wipe-result <id> | wait-ready <id> | kubeconfig <id> a|b | kubeconfig-match <id> <a> <b> | --self-test"
      echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file> | requested <id>"
      echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"
-     echo "          | resume-check <dir> <candidate id> | unseal <sealed file> <out file>}"
+     echo "          | resume-check <dir> <candidate id> | unseal <sealed file> <out file>
+          | owner-env < <address>}"
      echo "  fire needs PREV_ID=<last wiped id> with a clean sweep; wipe ALWAYS captures first."; exit 2 ;;
 esac

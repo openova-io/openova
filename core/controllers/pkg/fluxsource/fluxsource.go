@@ -98,11 +98,16 @@ func IsLocalSovereignSource(rawURL string) bool {
 	return false
 }
 
-// isMothershipHarbor matches the mothership proxy-cache Harbor
-// (harbor.openova.io), which is anonymously pullable and must NOT be forced
-// through the secretRef guard.
+// ParentRegistry is the mothership proxy-cache Harbor. What must never ask it
+// about an image reads its name here: the callers hand it to package
+// imageorigin; scripts/lib/image-origin.sh and tools/guards/cmd/registry-asks
+// read this line of the file.
+const ParentRegistry = "harbor.openova.io"
+
+// isMothershipHarbor matches the mothership proxy-cache Harbor, which is
+// anonymously pullable and must NOT be forced through the secretRef guard.
 func isMothershipHarbor(host string) bool {
-	return host == "harbor.openova.io"
+	return host == ParentRegistry
 }
 
 // hostOf extracts the lower-cased host (no port) from a URL that may or may not

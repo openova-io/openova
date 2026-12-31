@@ -1,0 +1,11 @@
+{
+  "holds": "The compliance code of catalyst-api reads the cluster directly no more often",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "compliance-live-reads"
+      ]
+    }
+  ]
+}

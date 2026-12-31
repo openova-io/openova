@@ -240,6 +240,7 @@ The **same upstream technology** can serve in multiple categories. For example: 
 | AI observability | **Langfuse** | CNPG-backed; OIDC via Keycloak |
 | Observability (general) | **OpenTelemetry Collector** + **Loki** + **Mimir** + **Tempo** + **Grafana** | OTel-native, multi-tenant, cost-efficient at scale. SeaweedFS-backed |
 | Container registry | **Harbor** | Per-host registry, proxy-cache for upstream, signature verification |
+| Delivery pipeline | **Gitea Actions** + **Gitea Runner** (Kubernetes mode) + **BuildKit** (rootless) | Target, being built ([ADR-0064](adr/0064-the-delivery-pipeline-runs-as-gitea-actions-jobs-each-a-pod-on-kubernetes.md)): the workflow files in Git are the pipeline, every job is a Pod of its own, and waiting jobs make the cluster-autoscaler add nodes. Images are built without a Docker daemon |
 | Sovereignty pivot | **bp-self-sovereign-cutover** | 9-tether pivot from mothership to local Gitea + local Harbor. ADR-0002. Principle #11 |
 | Failover | **Continuum** (custom CRD + controller) | Lease-based (Cloudflare KV witness or 3-DNS-quorum), low-TTL lua-record flip. Replaced README-only `failover-controller` per Phase 0 #11 |
 | Browser access | **Guacamole** (single per Sovereign) | Bastion, pod consoles, RDP/VNC over Keycloak SSO; session recording is target, not built ([ADR-0033](adr/0033-access-plane.md)) |
@@ -286,6 +287,8 @@ Every Catalyst control-plane component carries an open-source license that allow
 | Flux | Apache 2.0 |
 | Crossplane | Apache 2.0 |
 | Gitea | MIT |
+| Gitea Runner | MIT |
+| BuildKit | Apache 2.0 |
 | Keycloak | Apache 2.0 |
 | cert-manager | Apache 2.0 |
 | ESO | Apache 2.0 |

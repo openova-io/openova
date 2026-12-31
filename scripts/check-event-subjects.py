@@ -15,7 +15,7 @@ Rule 3: every subject that a .go file names is listed. The files are those git l
   after the "(" of a call of NewEvent or publishEvent, on the same line, when its text is
   <token>.<token>[.<token>...]; or a string literal of a list that opens with "EventTypes: []string{"
   or "eventTypes := []string{", up to the first "}". A line that starts with // is not read for (b).
-Rule 4: two counts per .go file, each less its allow entries, equal the file's entry under their
+Rule 4: two counts per .go file, each less its allow entries, are at most the file's entry under their
   metric in scripts/baselines/streams.json (form openova.io/guard-baseline/v1; an entry is 1 or more,
   an absent file is allowed 0; an allow entry has metric, path, count, owner and a reason of ten
   characters or more). stream_create_calls: the lines (not starting with //) that call AddStream,
@@ -23,7 +23,7 @@ Rule 4: two counts per .go file, each less its allow entries, equal the file's e
   or publishEvent with no event type as their first string literal (their func lines excepted), the
   lines "EventTypes:" that open no list, and the lines that build events.Event{ or natsbus.Event{.
   An indirection hides event types from rule 3: its entry is raised only when this guard reads the
-  new name too. Above its entry fails; below it fails until it is lowered.
+  new name too. Above its entry fails; below it passes, and one line "slack ..." says by how much.
 Prints one "FAIL rule <n>: ..." line per failure, then subjects=, code_subjects= and one line per
 metric. Exit 0 pass, 1 a rule failed, 2 a file could not be read (no judgement).
 --self-test proves every rule can fail, with the Python standard library alone.
@@ -117,7 +117,7 @@ def check_registry(reg, read):
     return f, seen
 
 def check_baseline(base, have):
-    """Rule 4; have maps each metric to {a .go file: its count}."""
+    """Rule 4; have maps each metric to {a .go file: its count}. A line that starts with "slack " is no failure."""
     if not isinstance(base, dict) or sorted(base) != ["allow", "counts", "schema"] or base["schema"] != "openova.io/guard-baseline/v1":
         return ["rule 4: the baseline must have exactly the keys schema, counts and allow, schema openova.io/guard-baseline/v1"]
     c, allow, allowed = base["counts"], base["allow"], {}
@@ -136,7 +136,7 @@ def check_baseline(base, have):
             n, w = have[m].get(path, 0) - allowed.get((m, path), 0), c[m].get(path, 0)
             if n < 0: f.append("rule 4: %s: its allow entries are above its %d %s" % (path, have[m].get(path, 0), m))
             elif n > w: f.append("rule 4: %s has %d %s; the baseline allows %d" % (path, n, m, w))
-            elif n < w: f.append("rule 4: %s has %d %s; lower its baseline entry from %d" % (path, n, m, w))
+            elif n < w: f.append("slack %s: %s: %s: at %d, baseline %d, room %d" % (BASELINE, m, path, n, w, w - n))
     return f
 
 def judge(reg, read, go_files, base):
@@ -152,7 +152,7 @@ def judge(reg, read, go_files, base):
             if v: have[m][path] = v
     f += ["rule 3: %s (in %s) is not listed in %s" % (s, found[s], REGISTRY) for s in sorted(found) if s not in registered]
     f += check_baseline(base, have)
-    return f, ["subjects=%d" % len(registered), "code_subjects=%d" % len(found)] + ["%s=%d" % (m, sum(have[m].values())) for m in METRICS]
+    return [x for x in f if not x.startswith("slack ")], ["subjects=%d" % len(registered), "code_subjects=%d" % len(found)] + ["%s=%d" % (m, sum(have[m].values())) for m in METRICS] + [x for x in f if x.startswith("slack ")]
 
 def self_test():
     def e(subject="catalyst.x.made", envelope="legacy", delivery="at-least-once", **kw):
@@ -169,7 +169,7 @@ def self_test():
     quiet = ("// \"catalyst.y.made\" js.AddStream(c)\n/* `catalyst.y.made` */ var r = '\"'\nvar w, g, t = \"catalyst.y.>\", \"catalyst.openova.io\", \"catalyst.y\"\n"
              '// h.publishEvent(ctx, "y.made", id)\nvar d = NewEvent("event.dead_letter", g)\nvar l = C{EventTypes: []string{"x.made"}, Topics: []string{"y.made"}}\n'
              'eventTypes := []string{\n\t// "y.made"\n\t"x.made",\n}\nh.publishEvent(ctx, "x.made", "y.made")\n')
-    cases = [  # name, registry, Go files, baseline, text of a failure that must appear (None: must pass)
+    cases = [  # name, registry, Go files, baseline, text of a failure that must appear (None: must pass; slack ...: must pass and print it)
         ("the repository's shape passes", reg(), go, base(), None),
         ("comments, filters, the API group, short names and runes are no subjects", reg(), dict(go, c=quiet), base(), None),
         ("an allow entry and a foreign at-most-once JSON payload pass",
@@ -202,7 +202,7 @@ def self_test():
         ("rule 4: a missing metric can fail", reg(), go, {"schema": "openova.io/guard-baseline/v1", "counts": {METRICS[1]: {"s.go": 1}}, "allow": []}, "rule 4: counts"),
         ("rule 4: a call in a new file can fail", reg(), dict(go, b="js.AddStream(cfg)\n"), base(), "rule 4: b has 1 stream_create_calls"),
         ("rule 4: a second call in a counted file can fail", reg(), dict(go, **{"s.go": go["s.go"] * 2}), base(), "s.go has 2"),
-        ("rule 4: an entry above the calls can fail", reg(), go, base({"s.go": 2}), "lower its baseline entry"),
+        ("rule 4: an entry above the calls passes, and the slack is printed", reg(), go, base({"s.go": 2}), "slack %s: stream_create_calls: s.go: at 1, baseline 2, room 1" % BASELINE),
         ("rule 4: an entry of zero can fail", reg(), go, base({"s.go": 1, "x.go": 0}), "rule 4: counts"),
         ("rule 4: an allow entry without a reason can fail", reg(), go, base({}, [dict(ok, reason="short")]), "rule 4: an allow entry"),
         ("rule 4: an allow entry with an unknown metric can fail", reg(), go, base({}, [dict(ok, metric="other")]), "rule 4: an allow entry"),
@@ -211,8 +211,8 @@ def self_test():
     ]
     files, bad = {"t.go": "package t\n", "p.json": "{}", "bad.json": "{"}, 0
     for name, r, g, b, want in cases:
-        fails = judge(r, files.get, g, b)[0]
-        good = not fails if want is None else any(want in x for x in fails)
+        fails, notes = judge(r, files.get, g, b)
+        good = not fails and (want or "") in "\n".join(notes) if not want or want.startswith("slack ") else any(want in x for x in fails)
         bad += not good
         print("%s %s%s" % ("ok  " if good else "FAIL", name, "" if good else " -- got: %s" % (fails or "no failure")))
     print("check-event-subjects: self-test %s: %d of %d cases as expected" % ("FAILED" if bad else "passed", len(cases) - bad, len(cases)))

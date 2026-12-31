@@ -72,7 +72,7 @@ func TestParentSignsItsHandoverCalls(t *testing.T) {
 
 			var name string
 			answers := make(chan int, 16)
-			verifier := parentcall.Verifier{OwnFQDN: func() string { return name }, ParentKey: signer.PublicRSAKey}
+			verifier := parentcall.Verifier{OwnFQDN: func() string { return name }, ParentKey: signer.PublicRSAKey, Gate: func(context.Context) error { return nil }}
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				purpose, known := purposes[r.URL.Path]
 				if !known {

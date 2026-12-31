@@ -13,7 +13,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 )
 
 func keysIn(t *testing.T, doc []byte) []string {
@@ -215,5 +219,38 @@ func TestPublishedSecret_OffPodVerifierCanObtainEverySigner(t *testing.T) {
 		if !found {
 			t.Errorf("off-pod verifier cannot obtain the %q signer key; published set = %v", want, got)
 		}
+	}
+}
+
+// TestSignerSetFollowsTheRelease: the parent's key, which public.jwk goes on
+// holding, is in the published set until the release and leaves it afterwards;
+// while the release state cannot be read the set keeps what it holds.
+func TestSignerSetFollowsTheRelease(t *testing.T) {
+	stored := []byte(`{"keys":[` + string(jwk("parent")) + `,` + string(jwk("region-b")) + `]}`)
+	unknown := errors.New("the cluster does not answer")
+	for _, c := range []struct {
+		name   string
+		stored []byte
+		gate   error
+		want   []string
+	}{
+		{"before the release", nil, nil, []string{"parent", "own"}},
+		{"after the release", stored, released.ErrReleased, []string{"region-b", "own"}},
+		{"after the release, first start", nil, released.ErrReleased, []string{"own"}},
+		{"not known, key held", stored, unknown, []string{"parent", "region-b", "own"}},
+		{"not known, key not held", nil, unknown, []string{"own"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			set, changed, err := signerSet(c.stored, jwk("parent"), jwk("own"), c.gate)
+			if err != nil || !changed {
+				t.Fatalf("changed=%v err=%v", changed, err)
+			}
+			if got := keysIn(t, set); !slices.Equal(got, c.want) {
+				t.Errorf("the set holds %v, want %v", got, c.want)
+			}
+			if _, again, err := signerSet(set, jwk("parent"), jwk("own"), c.gate); err != nil || again {
+				t.Errorf("a second start writes again: changed=%v err=%v", again, err)
+			}
+		})
 	}
 }

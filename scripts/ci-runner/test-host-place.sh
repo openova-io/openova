@@ -156,6 +156,9 @@ running a
 want "a host workflow runs here: another machine" "b c" 7 "$now"
 queued b
 want "... and one waits on b" c 7 "$now"
+: > "$LAB/c/ci/queue/light.waits"
+want "... and one of the common line found no room on c just now" none -free 7 "$now"
+rm "$LAB/c/ci/queue/light.waits"
 light c
 want "... and light ones wait on c, the head is young" c 7 "$now"
 want "... for one that waits here: none would start it now" none -free 7 "$now"
@@ -446,7 +449,7 @@ EOF
 printf '#!/bin/sh\necho here >> "$1/here"\n' > "$LAB/units/run-workflow.sh"
 # remote <run>: light-remote.sh with a workflow on b, in the background; started: it runs there.
 remote() {
-  mkdir -p "$LAB/$1"
+  mkdir -p "$LAB/$1/src"
   printf 'PR=9\nHEAD_SHA=0123456789abcdef\n' > "$LAB/$1/head.env"
   env PATH="$LAB/units:$PATH" OWNCI_LIGHT_LOST=30 sh "$LAB/units/light-remote.sh" "$LAB/$1" x.yaml 1 b > "$LAB/$1/out" 2>&1 &
   caller=$!

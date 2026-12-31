@@ -1414,6 +1414,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "ORIGIN_REGISTRY_CA_B64"             = ""
       "ORIGIN_REGISTRY_HOST"               = "registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_REGISTRY_SCHEME"             = "https"
+      "PARENT_RELEASE_AFTER_HOURS"         = "0"
       "REGISTRY_HOST"                      = "registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "REGISTRY_PATH_CHARTS"               = "openova-io"
       "REGISTRY_PATH_NODE_ARTIFACTS"       = "node-artifacts"
@@ -2045,5 +2046,73 @@ run "seal_volume_bytes_paid_without_a_change_of_behaviour" {
       strcontains(ud, "\n      EXTRA=$(ip -br link | awk '$1 != \"lo\" && $1 != \"eth0\" && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')\n")
     ])
     error_message = "CLD-183: the private-network wait must look for the extra NIC among the links other than lo, eth0 (the public NIC) and the virtual ones, in each region."
+  }
+}
+
+# Every region has a front door of its own for the applications of the
+# Organizations, published as consoleAddress in the network registry.
+run "every_region_publishes_its_console_address" {
+  command = plan
+
+  override_resource {
+    target = hcloud_load_balancer.main
+    values = {
+      id   = "1"
+      ipv4 = "198.51.100.10"
+    }
+  }
+  override_resource {
+    target = hcloud_load_balancer.console
+    values = {
+      id   = "2"
+      ipv4 = "198.51.100.11"
+    }
+  }
+  override_resource {
+    target = hcloud_load_balancer.secondary
+    values = {
+      id   = "3"
+      ipv4 = "198.51.100.12"
+    }
+  }
+  override_resource {
+    target = hcloud_load_balancer.secondary_console
+    values = {
+      id   = "4"
+      ipv4 = "198.51.100.13"
+    }
+  }
+
+  variables {
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = jsonencode([for r in jsondecode(output.network_registry).regions : [r.code, r.edgeAddress, r.consoleAddress]]) == jsonencode([["nbg1", "198.51.100.10", "198.51.100.11"], ["hel1", "198.51.100.12", "198.51.100.13"]])
+    error_message = "network_registry must publish the gateway's and the console gateway's address of each region."
+  }
+  assert {
+    condition     = join(",", [for s in hcloud_load_balancer_service.secondary_console_https : "${s.load_balancer_id}/${s.listen_port}/${s.destination_port}"]) == "4/443/443" && join(",", [for s in hcloud_load_balancer_service.secondary_console_http : "${s.load_balancer_id}/${s.listen_port}/${s.destination_port}"]) == "4/80/80"
+    error_message = "The console balancer of a further region must send 443 and 80 to the same ports of its nodes, as the primary's does."
+  }
+}
+
+run "without_console_isolation_the_gateway_serves_the_applications" {
+  command = plan
+
+  variables {
+    console_isolation_enabled = "false"
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = length(hcloud_load_balancer.secondary_console) == 0 && alltrue([for r in jsondecode(output.network_registry).regions : r.consoleAddress == r.edgeAddress])
+    error_message = "Without console isolation no console balancer exists and consoleAddress is the gateway's own address."
   }
 }

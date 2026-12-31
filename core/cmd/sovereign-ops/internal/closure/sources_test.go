@@ -14,9 +14,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
@@ -258,12 +260,24 @@ func TestRefusesAnArtifactWithoutASource(t *testing.T) {
 	w.whole(t, args)
 }
 
+// lockedLog takes the lines of workers that write at one time.
+type lockedLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
 // Without the rule, as a release's own copy ran before it, the origin has none
 // of the others: the first line counts the failures by project and cause and
 // the log names each one.
 func TestCountsTheFailuresByKind(t *testing.T) {
 	w := newWorld(t)
-	var log bytes.Buffer
+	var log lockedLog
 	ev, err := Main(context.Background(), w.args(t, w.origin), &log)
 	if err == nil {
 		t.Fatal("the copy passed")
@@ -280,7 +294,7 @@ func TestCountsTheFailuresByKind(t *testing.T) {
 		t.Errorf("the error names %d digests", n)
 	}
 	for _, a := range w.third {
-		if !regexp.MustCompile(`(?m)^closure-copy: not copied: ` + regexp.QuoteMeta(a.Path+"@"+a.Digest) + `: `).MatchString(log.String()) {
+		if !regexp.MustCompile(`(?m)^closure-copy: not copied: ` + regexp.QuoteMeta(a.Path+"@"+a.Digest) + `: `).MatchString(log.b.String()) {
 			t.Errorf("the log does not name %s", a.Path)
 		}
 	}
@@ -313,6 +327,58 @@ func TestNamesTheMissingProject(t *testing.T) {
 	}
 }
 
+// direct is an image the release says to fetch at its origin.
+func direct(path, source string) release.Artifact {
+	return release.Artifact{Kind: "image", Path: path, Source: source, Fetch: release.FetchOrigin, SizeMiB: 900}
+}
+
+// An image the release says to fetch at its origin is not read at the parent
+// registry: without the rule it is refused there, and a public place of a
+// registry at the parent gives way to its source alone. A registry of an
+// installation gives it as every other.
+func TestAnImageAtItsOriginIsNeverReadAtTheParent(t *testing.T) {
+	big := direct("proxy-dockerhub/team/big", "registry-1.docker.io")
+	for _, c := range []struct {
+		name, from, origins string
+		want                string // the places in their order, empty: refused
+	}{
+		{"no rule, the parent", fluxsource.ParentRegistry, "", ""},
+		{"no rule, an installation's", "other.example.org", "", "https://other.example.org/proxy-dockerhub/team/big"},
+		{"a public place at the parent", "ghcr.io", `{"docker.io":["https://` + fluxsource.ParentRegistry + `"]}`, "https://registry-1.docker.io/team/big"},
+		{"a public place at the parent and another", "ghcr.io", `{"docker.io":["https://` + fluxsource.ParentRegistry + `","https://mirror.gcr.io"]}`, "https://mirror.gcr.io/team/big"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			from, err := newRegistry(c.from, "https", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var s *sources // no rule
+			if c.origins != "" {
+				if s, err = (config{proxyProjects: `{"docker.io":"proxy-dockerhub","ghcr.io":"proxy-ghcr"}`, publicOrigins: c.origins}).sourceRule(from, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ps, public, err := s.of(big, from, relPath)
+			got := []string{}
+			for _, p := range ps {
+				got = append(got, p.reg.scheme+"://"+p.String())
+			}
+			if c.want == "" {
+				if !errors.Is(err, errNoSource) || len(ps) != 0 {
+					t.Fatalf("read at %q, %v", got, err)
+				}
+				return
+			}
+			if err != nil || strings.Join(got, " ") != c.want {
+				t.Fatalf("read at %q, %v; want %s", got, err, c.want)
+			}
+			if public != (c.origins != "") {
+				t.Errorf("of another registry: %v", public)
+			}
+		})
+	}
+}
+
 // The rule itself, for the names a stand-in cannot carry.
 func TestSourceOfAnArtifact(t *testing.T) {
 	child := map[string]string{"docker.io": "proxy-dockerhub", "quay.io": "proxy-quay", "ghcr.io": "proxy-ghcr", "parent.example.org": "", xpkgName: ""}
@@ -342,6 +408,14 @@ func TestSourceOfAnArtifact(t *testing.T) {
 		"parent, ours, no login":      {"parent.example.org", "", art("image", "proxy-ghcr/openova-io/x", ""), "https://parent.example.org/proxy-ghcr/openova-io/x"},
 		"parent, ours, with a login":  {"parent.example.org", "x", art("image", "proxy-ghcr/openova-io/x", ""), "https://ghcr.io/openova-io/x https://parent.example.org/proxy-ghcr/openova-io/x"},
 		"no project is its neighbour": {"ghcr.io", "", art("image", "proxy-dockerhub2/x", "third.example.org"), "https://third.example.org/proxy-dockerhub2/x"},
+		// An image the release says to fetch at its origin: never at the parent.
+		"at its origin":                          {"ghcr.io", "", direct("proxy-dockerhub/team/big", "registry-1.docker.io"), "https://registry-1.docker.io/team/big https://mirror.gcr.io/team/big"},
+		"at its origin, no project":              {"ghcr.io", "", direct("nvidia/big", "nvcr.io"), "https://nvcr.io/nvidia/big"},
+		"at its origin, from the parent":         {fluxsource.ParentRegistry, "", direct("proxy-ghcr/team/big", "ghcr.io"), "https://ghcr.io/team/big"},
+		"at its origin, ours, from the parent":   {fluxsource.ParentRegistry, "", direct("proxy-ghcr/openova-io/big", "ghcr.io"), "https://ghcr.io/openova-io/big"},
+		"at its origin, ours, with a login":      {fluxsource.ParentRegistry, "x", direct("proxy-ghcr/openova-io/big", "ghcr.io"), "https://ghcr.io/openova-io/big"},
+		"at its origin, an installation's":       {"other.example.org", "", direct("proxy-ghcr/team/big", "ghcr.io"), "https://ghcr.io/team/big"},
+		"at its origin, ours, an installation's": {"other.example.org", "", direct("proxy-ghcr/openova-io/big", "ghcr.io"), "https://other.example.org/proxy-ghcr/openova-io/big"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			from, err := newRegistry(c.from, "https", "", "")

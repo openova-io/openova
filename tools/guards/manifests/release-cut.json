@@ -1,0 +1,8 @@
+{
+  "elsewhere": "the release writer runs it at the cut",
+  "test": {
+    "env": {
+      "RELEASE_CUT_TOOLS": "required"
+    }
+  }
+}
