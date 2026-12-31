@@ -49,16 +49,18 @@ func (p *Provider) ReadStorageKeys(ctx context.Context, in providers.StorageKeyI
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// The first answer is enough. The client may leave out its error when the
+	// time is up, so the context is asked too.
+	o := <-client.ListObjects(ctx, get(fieldBucket), minio.ListObjectsOptions{MaxKeys: 1})
+	if o.Err == nil {
+		o.Err = ctx.Err()
+	}
 	active := true
-	for o := range client.ListObjects(ctx, get(fieldBucket), minio.ListObjectsOptions{MaxKeys: 1}) {
-		var said minio.ErrorResponse
-		if errors.As(o.Err, &said) && (said.Code == "InvalidAccessKeyId" || said.Code == "SignatureDoesNotMatch") {
-			active = false
-		} else if o.Err != nil {
-			return providers.OwnKeys{}, fmt.Errorf("the object store: %w", o.Err)
-		}
-		cancel() // the first answer is enough
-		break
+	var said minio.ErrorResponse
+	if errors.As(o.Err, &said) && (said.Code == "InvalidAccessKeyId" || said.Code == "SignatureDoesNotMatch") {
+		active = false
+	} else if o.Err != nil {
+		return providers.OwnKeys{}, fmt.Errorf("the object store: %w", o.Err)
 	}
 	return providers.OwnKeys{Keys: []providers.OwnKey{{ID: id, Active: active, LastUsedUnread: "this object store does not report the use of a key"}}}, nil
 }

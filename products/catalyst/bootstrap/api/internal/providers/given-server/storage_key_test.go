@@ -50,6 +50,11 @@ func TestReadStorageKeys(t *testing.T) {
 		roots.AddCert(store.Certificate())
 		p := &Provider{storeTLS: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 		got, err := p.ReadStorageKeys(context.Background(), storeKey(store.URL, "fixture-id"))
+		over, cancel := context.WithCancel(context.Background())
+		cancel()
+		if late, err := p.ReadStorageKeys(over, storeKey(store.URL, "fixture-id")); err == nil {
+			t.Errorf("%s: a run whose time is up says %+v", name, late)
+		}
 		store.Close()
 		if (err == nil) != tc.known || tc.known && (len(got.Keys) != 1 || got.Keys[0].Active != tc.active || got.Keys[0].LastUsedUnread == "" || got.Keys[0].LastUsedUnread == providers.NoUseReported) {
 			t.Errorf("%s: %+v, %v", name, got, err)
