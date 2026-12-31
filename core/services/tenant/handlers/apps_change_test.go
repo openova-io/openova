@@ -58,30 +58,77 @@ func TestChangeApps_OnlyAWaitInVainIsToldAsStillChanging(t *testing.T) {
 	}
 }
 
-// alwaysOvertaken are Organizations whose record is another one at every write
-// than at the read before it.
-type alwaysOvertaken struct{ allOrganizations }
+// overtaken are Organizations whose record is another one at the write than at
+// the read before it. The first `reads` reads are answered, the next one only
+// ends with its caller's time.
+type overtaken struct {
+	allOrganizations
+	reads *int
+}
 
-func (o alwaysOvertaken) Organizations(store.Events) store.Organizations { return o }
+func (o overtaken) Organizations(store.Events) store.Organizations { return o }
 
-func (alwaysOvertaken) GetTenant(ctx context.Context, _ string) (*store.Tenant, error) {
+func (o overtaken) GetTenant(ctx context.Context, _ string) (*store.Tenant, error) {
+	if *o.reads--; *o.reads < 0 {
+		<-ctx.Done()
+	}
 	return &store.Tenant{ID: "t-1", Status: statusActive}, ctx.Err()
 }
 
-func (alwaysOvertaken) Change(_ context.Context, _ string, c store.Change) (*store.Tenant, error) {
+func (overtaken) Change(_ context.Context, _ string, c store.Change) (*store.Tenant, error) {
 	time.Sleep(10 * time.Millisecond)
 	return nil, c.Edit(&store.Tenant{ID: "t-1", Status: statusActive, Apps: []string{"app-other"}})
 }
 
 // Whoever is overtaken again and again is told so when the time of his request
-// is over, and that is no database that does not answer.
+// is over, also when it ends while the record is read once more: that is no
+// database that does not answer.
 func TestChangeApps_OvertakenUntilTheTimeIsOver(t *testing.T) {
 	t.Parallel()
-	r, done := oneWait(httptest.NewRequest(http.MethodPost, "/", nil))
-	defer done()
-	answer := httptest.NewRecorder()
-	begun := time.Now()
-	(&Handler{Store: alwaysOvertaken{}}).changeApps(answer, r, "t-1", "install",
-		func(*store.Tenant) *appsChange { return &appsChange{} })
-	toldInTime(t, answer.Code, answer.Body.String(), time.Since(begun))
+	for name, reads := range map[string]int{"at a write": 1 << 30, "at a read": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, done := oneWait(httptest.NewRequest(http.MethodPost, "/", nil))
+			defer done()
+			answer := httptest.NewRecorder()
+			begun := time.Now()
+			(&Handler{Store: overtaken{reads: &reads}}).changeApps(answer, r, "t-1", "install",
+				func(*store.Tenant) *appsChange { return &appsChange{} })
+			toldInTime(t, answer.Code, answer.Body.String(), time.Since(begun))
+		})
+	}
+}
+
+// slowly answers two seconds late.
+type slowly struct{}
+
+func (slowly) RoundTrip(r *http.Request) (*http.Response, error) {
+	time.Sleep(2 * time.Second)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// The time the catalog takes is part of the one limit of an install and of an
+// uninstall.
+func TestInstallAndUninstall_TheCatalogsTimeIsPartOfTheLimit(t *testing.T) {
+	t.Parallel()
+	for _, change := range changesOfAnOrganization {
+		if !strings.HasSuffix(change.name, "install") {
+			continue
+		}
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			db := &fakeDatabase{}
+			putWithMembers(t, db, acme(change.status))
+			h, _ := handlerOver(t, db, true)
+			h.Catalog.HTTP.Transport = slowly{}
+			other, err := h.Store.(*store.Store).LockOrganization(context.Background(), "t-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Release()
+			begun := time.Now()
+			code, answer := send(h.Routes(), change.method, change.path, change.body)
+			toldInTime(t, code, answer, time.Since(begun))
+		})
+	}
 }
