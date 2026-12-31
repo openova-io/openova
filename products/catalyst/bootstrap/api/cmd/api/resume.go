@@ -16,17 +16,20 @@ import (
 //     orphaned PDM releases, ...). New holds that work: it reads fields main sets after
 //     New returns (the console gate, the k8s cache, the hand-over signer, ...), and
 //     started inside New it raced those writes.
-//  2. ResumeInterruptedCutover re-fires a Self-Sovereignty Cutover a restart interrupted.
-//  3. handler.StartNotificationCallers registers every child whose kubeconfig is stored
+//  2. Custody.Resume finishes what a release of a child left to remove, from the note
+//     on the child's tombstone. It holds up no start.
+//  3. ResumeInterruptedCutover re-fires a Self-Sovereignty Cutover a restart interrupted.
+//  4. handler.StartNotificationCallers registers every child whose kubeconfig is stored
 //     here with this Sovereign's notification service, and publishNotifyDomain publishes
 //     the sender domain it offers (ADR-0044).
-//  4. publishOwnMailDomain keeps the mail records of this Sovereign's own domain
+//  5. publishOwnMailDomain keeps the mail records of this Sovereign's own domain
 //     equal to what its mail server signs with (SVC-623).
 //
 // Before that work starts it receives the Git writer of the wiring between regions (SOV-650).
 func resumeAfterRestart(ctx context.Context, h *handler.Handler) {
 	h.WiringGit = newWiringGit(slog.Default(), os.Getenv)
 	handler.StartRestored(h)
+	go newCustody(slog.Default(), h).Resume()
 	h.ResumeInterruptedCutover(ctx)
 	handler.StartNotificationCallers(h)
 	go publishNotifyDomain(ctx, mailZones{})

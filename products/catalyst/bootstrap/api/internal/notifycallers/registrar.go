@@ -328,7 +328,10 @@ func lockCaller(id string) func() {
 // is gone (Child.Gone) before the call, so no registration writes after it. A
 // failure is logged with the call that removes the caller by hand; it never
 // stops what ended the child.
-func (r Registrar) Remove(id string) {
+func (r Registrar) Remove(id string) { r.remove(id, func() {}) }
+
+// remove is Remove that calls ended once the service holds no caller of the child.
+func (r Registrar) remove(id string, ended func()) {
 	client := OwnService()
 	if client == nil {
 		return
@@ -341,6 +344,7 @@ func (r Registrar) Remove(id string) {
 			unlock()
 			if err == nil {
 				r.Log.Info("notification caller removed", "id", id)
+				ended()
 				return
 			}
 			if try+1 >= RemoveTries {
@@ -356,11 +360,12 @@ func (r Registrar) Remove(id string) {
 // Released ends the registration of a released child that chose its own mail
 // service and keeps it for one that stays with the parent (ADR-0044 N9). A
 // child that did not say keeps it too: its sign-in codes may still go through
-// this parent (ADR-0045).
-func (r Registrar) Released(id, mailService string) {
+// this parent (ADR-0045). It returns at once and calls ended when the caller is
+// removed: not after RemoveTries failures, nor without a notification service.
+func (r Registrar) Released(id, mailService string, ended func()) {
 	switch mailService {
 	case lifecycle.MailServiceOwn:
-		r.Remove(id)
+		r.remove(id, ended)
 	case "":
 		r.Log.Warn("the released child did not say which mail service it uses: its notification caller stays; remove it with DELETE /v1/callers/{id} of the notification service when it has its own", "id", id)
 	}
