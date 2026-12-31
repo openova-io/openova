@@ -1713,7 +1713,7 @@ The proof after the upgrade: the check `route-host-ownership` on the compliance 
 A `WebApplicationFirewall` object puts the front listener of the Composition `waf-coraza` on the public ports of its Gateway on the edge nodes. For the shared Gateway these are 443 and 80, and it listens behind the front on 8444 (TLS) and 8081. For the console Gateway they are 8443 and 8080, and it listens on 8445 and 8082 (§16): read the points below with those ports for it. Without an object nothing of this exists.
 
 - **Nothing answers on 443 and 80.** The front did not start. `failureMode` does not help here: it says what happens to a request when the running filter fails on it. When the filter file is missing on the node or its rules do not load, the proxy refuses the whole listener, with `open` as with `closed`. The reason stands in the proxy's log: `kubectl -n kube-system logs -l k8s-app=cilium-envoy --prefix --tail=-1 --since=15m | grep -iE "wasm|coraza|listener"`.
-- **The serving probe is green on 8444 or 8081.** That proves that the Gateway behind the front listens and routes. It does not prove the front: not that 443 and 80 are bound, not that the filter loaded, not that the front has the certificates. Only a request to 443 and 80 of an edge node proves that.
+- **The serving probe is green on 8444 or 8081.** That proves that the Gateway behind the front listens and routes. It does not prove the front: not that 443 and 80 are bound, not that the filter loaded, not that the front has the certificates. Only a request to 443 and 80 of an edge node proves that. The hourly proof sends one on many connections to each edge node and writes the answer into `status.nodes` (§16, [each edge node by itself](#each-edge-node-by-itself)).
 - **A second object** of `waf-coraza` for the same Gateway is refused when it is made: each of the two Gateways has one name for its object. Where one stands all the same, its listener cannot take the ports the first one holds, and the hourly proof reports it with `ready: false` and reason `PortsInUse`. Delete it: one object carries all hosts of its Gateway, with `hostOverrides`. The objects of the two Gateways hold different ports and do not hinder each other.
 - **Uploads get 413**, also in mode `detect`: the body is as large as `requestBodyLimitKb` or larger. For a container registry, git or an object store set `requestBody: pass` in the `hostOverrides` entry of that host. An attack inside a body is then not seen on that host.
 - **A request that streams hangs.** The filter holds a body back until it ends. gRPC (content type `application/grpc`) is never held back; any other client that sends and reads at the same time needs `requestBody: pass` for its host.
@@ -4271,7 +4271,7 @@ What the firewall does not judge, on purpose:
 2. For each region, commit two keys to `platform/root/sovereign-variables.yaml` in the region's fleet folder: `SOVEREIGN_GATEWAY_HTTPS_PORT: "8444"` and `SOVEREIGN_GATEWAY_HTTP_PORT: "8081"`. Both together: the chart refuses one without the other. It also refuses the console Gateway's ports and every port from 30000 on. One region after the other.
 3. Follow it: `kubectl -n flux-system get kustomization | grep sovereign-firewall`. The order is `sovereign-firewall-gate` (edge nodes labelled), `sovereign-firewall` (the object), `sovereign-firewall-intent` (what the console has changed, if anything).
 4. `kubectl -n kube-system get webapplicationfirewall cilium-gateway` shows `Ready`.
-5. Run the gate check NET-G15. It sends attacks and ordinary requests to the public hosts of the shared Gateway of every region, by their names. A name leads to any edge node behind it, so read `kubectl get nodes -L catalyst.openova.io/coraza-filter` too: every edge node must have the label.
+5. Run the gate check NET-G15. It sends attacks and ordinary requests to the public hosts of the shared Gateway of every region, by their names. Its step WAF-6 then sends an attack to each edge node by itself and names the node with its state: every one must be `Running` ([below](#each-edge-node-by-itself)).
 
 **On a running installation the hosts of the shared Gateway of that region do not answer between the moment the Gateway leaves 443 and the moment the firewall takes it.** About five minutes is an estimate from the kit's intervals, not a limit and not measured: if no edge node holds the filter file, the hosts stay dark until one does, which is why step 1 comes first. Nobody can sign in to that region then; the console, whose Gateway stays, goes on for those already signed in. A new installation has no users in that time.
 
@@ -4287,10 +4287,10 @@ The console refuses to delete this firewall (409) while the Gateway is on its in
 
 | What happens | `closed` | `open` | What a sovereign-admin sees |
 |---|---|---|---|
-| The filter crashes at a request | 503 for every request on that worker of the proxy | one 503, then requests pass unjudged | the log of `cilium-envoy` on that node names a Wasm `RuntimeError`; the object still says Ready |
-| The filter file is missing | the listener is refused | **the same** | the port does not answer on that node. `cilium-envoy` there logs `Invalid path` |
+| The filter crashes at a request | 503 for every request on that worker of the proxy | one 503, then requests pass unjudged | the log of `cilium-envoy` on that node names a Wasm `RuntimeError`; the next hourly proof shows the node as `NotRunning` |
+| The filter file is missing | the listener is refused | **the same** | the port does not answer on that node, the proof shows it as `NoAnswer`. `cilium-envoy` there logs `Invalid path` |
 | The filter file is damaged | the listener is refused | **the same** | as above, with `Failed to parse corrupted Wasm module` |
-| The filter does not start in one worker of the proxy | requests on that worker are refused, or pass unjudged | the same | `cilium-envoy` on that node logs `proxy_on_configure failed`; NET-G15 and the hourly proof fail when a request of theirs meets that worker. Find the cause, then start the `cilium-envoy` Pod of that node again: a worker does not try twice, and the line stays in the log until then |
+| The filter does not start in one worker of the proxy | requests on that worker are refused, or pass unjudged | the same | the hourly proof and NET-G15 show the node as `NotRunning`, with `Passed` or `Refused` for its traffic; `cilium-envoy` there logs `proxy_on_configure failed`. Find the cause, then start the `cilium-envoy` Pod of that node again: a worker does not try twice |
 | A rule the filter cannot read | the listener is refused | **the same** | as above; the log names the rule |
 | The file goes away under a running listener | the listener goes on | the same | nothing, until the proxy restarts or the listener changes |
 
@@ -4334,6 +4334,26 @@ What to know when it is on:
 
 - **A new Organization ends the open connections of the others.** The proxy takes the changed list of names as a new listener for the Organizations' hosts and lets the old connections run out. A page with a live feed connects again by itself; a long upload or download can break. The console and the storefront are not touched.
 - **A page that holds a connection open** (a live feed, a WebSocket) keeps it through the firewall in both modes; without any byte for an hour it is closed.
+
+### Each edge node by itself
+
+Every worker of the proxy on every edge node starts its own copy of the filter, once. So the filter can be missing on one node, or in one worker, while the public name still answers well. The hourly proof therefore measures each edge node of the first region, and NET-G15 (step WAF-6) each edge node of every region: it sends one attack on so many new connections that every worker gets one in all but one of a thousand runs, and each must be refused with 403.
+
+The console (Cloud, Network, Firewalls) and `kubectl -n kube-system get webapplicationfirewall <name> -o jsonpath='{.status.nodes}'` name each node:
+
+| `state` | `traffic` | What it means |
+|---|---|---|
+| `Running` | `Judged` | every connection was refused by the filter |
+| `NotRunning` | `Passed` | a worker let the attack through: requests that enter there are not judged |
+| `NotRunning` | `Refused` | a worker answers 5xx: users who enter there get an error |
+| `NoAnswer` | `Refused` | the port does not answer on the node: it starts, or has no filter file, or its proxy refused the listener. `detail` says what the node itself shows |
+
+- One node that is not `Running` makes the object not ready: reason `ProofFailed` for `NotRunning`, `Unreachable` for `NoAnswer`. The Job of the proof writes one line of JSON for each node, with level `ERROR` for such a one.
+- **It is the state of that run.** `lastProofAt` says when. The proof reads no log: a line of an earlier start changes nothing, and a changed or lost log hides nothing. NET-G15 reads the log only of a node it found without its filter, to name the cause.
+- **A node that scaling adds, and one that started again,** is measured at the next run, at most an hour later. A removed node leaves the list then.
+- The attack needs a public host in mode `block`. A firewall with none has no `status.nodes` and is not ready.
+- The number of workers is read from the node's processors, because `cilium-envoy` is given no number of its own. If one is ever set, a larger one than the processors would be measured too thinly.
+- To measure at once: `kubectl -n catalyst-system create job --from=cronjob/conformance-waf-proof waf-proof-now`.
 
 ### Edge nodes
 

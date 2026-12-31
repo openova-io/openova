@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,9 +22,12 @@ import (
 // bp-conformance is installed in (the primary region, slot 99 of the bootstrap
 // kit): for each WebApplicationFirewall of that region's cluster it runs WAF-1
 // and WAF-2 of journey WAF (point WF7, the same requests as gate check NET-G15)
-// against the public hosts of the firewall's Gateway, and writes the result
-// through the object's status subresource. It alone writes status.ready,
-// status.reason and status.lastProofAt; the Composition writes status.composed.
+// against the public hosts of the firewall's Gateway, measures for implementation
+// coraza whether the filter runs on each edge node (waf_nodes.go), and writes the
+// result through the object's status subresource. It alone writes status.ready,
+// status.reason, status.lastProofAt and status.nodes; the Composition writes
+// status.composed. status.nodes is removed when no node was measured, so no state
+// of an earlier run stands as today's.
 //
 //   - status.composed is not true: ready false, reason NotComposed; the proof
 //     does not run and lastProofAt keeps the time of the last proof.
@@ -36,8 +41,11 @@ import (
 //     no host is in mode block, so WAF-2 measured nothing (also when the
 //     Gateway's routes hold no exact host name: a wildcard is not measured):
 //     ready false, reason ProofFailed.
-//   - else a host could not be reached: ready false, reason Unreachable.
-//   - else WAF-1 and WAF-2 both passed: ready true, and reason is removed.
+//     So is an edge node that let an attack through, or answered it with a
+//     server error.
+//   - else a host, or an edge node, could not be reached: ready false, reason
+//     Unreachable.
+//   - else WAF-1 and WAF-2 both passed, and the filter runs on every edge node: ready true, and reason is removed.
 //
 // Every firewall the list returns is written, whatever its proof gave; a
 // firewall is never left as it was.
@@ -84,7 +92,7 @@ func embeddedWAFCorpus() ([]wafEntry, error) {
 
 // ProveWAFs runs the proof once in the cluster of the Pod's own account (a
 // Region without kubeconfig), named region in its log, and prints one line a
-// firewall to out. It fails when the firewalls cannot be listed or a status
+// firewall to out, after one line of JSON a measured edge node. It fails when the firewalls cannot be listed or a status
 // could not be written; a cluster that does not serve the kind has no
 // firewall to prove.
 func ProveWAFs(ctx context.Context, region string, out io.Writer) error {
@@ -114,12 +122,15 @@ func (c wafCheck) prove(ctx context.Context, region kube.Region, corpus []wafEnt
 		var status map[string]any
 		var detail error
 		if holder := portsHeldBy(list, o); holder != nil {
-			status = map[string]any{"ready": false, "reason": wafPortsInUse}
+			status = map[string]any{"ready": false, "reason": wafPortsInUse, "nodes": nil}
 			detail = fmt.Errorf("the older firewall %s/%s holds the ports %s of the same nodes: the proof did not run", holder.Namespace(), holder.Name(), frontPorts(holder))
 		} else {
 			status, detail = c.proveOne(ctx, region, client, o, corpus, func(i, j int) string {
 				return fmt.Sprintf("waf-proof=%s-%d-%d-%d-", run, k+1, i+1, j+1)
 			})
+		}
+		if nodes, ok := status["nodes"].([]wafNode); ok {
+			logNodes(ctx, slog.New(slog.NewJSONHandler(out, nil)), region.ID, o, nodes)
 		}
 		body, err := json.Marshal(map[string]any{"status": status})
 		if err == nil {
@@ -177,18 +188,19 @@ func frontPorts(f kube.Object) string {
 	return "443 and 80"
 }
 
-// proveOne runs WAF-1 and WAF-2 for the firewall o and returns the status to
+// proveOne runs WAF-1 and WAF-2 for the firewall o, measures its edge nodes, and returns the status to
 // write, and what failed. The request j to host i carries the marker mark(i, j).
 func (c wafCheck) proveOne(ctx context.Context, region kube.Region, client *http.Client, o kube.Object, corpus []wafEntry, mark func(i, j int) string) (map[string]any, error) {
 	if composed, _ := o.Get("status", "composed").(bool); !composed {
-		return map[string]any{"ready": false, "reason": wafNotComposed}, fmt.Errorf("status.composed is %v, not true: the proof did not run", o.Get("status", "composed"))
+		return map[string]any{"ready": false, "reason": wafNotComposed, "nodes": nil}, fmt.Errorf("status.composed is %v, not true: the proof did not run", o.Get("status", "composed"))
 	}
 	at := c.now().UTC().Format(time.RFC3339)
+	var nodes any // nil: none was measured, and what an earlier run wrote is removed
 	written := func(reason string, err error) (map[string]any, error) {
 		if reason == "" {
-			return map[string]any{"ready": true, "reason": nil, "lastProofAt": at}, nil
+			return map[string]any{"ready": true, "reason": nil, "lastProofAt": at, "nodes": nodes}, nil
 		}
-		return map[string]any{"ready": false, "reason": reason, "lastProofAt": at}, err
+		return map[string]any{"ready": false, "reason": reason, "lastProofAt": at, "nodes": nodes}, err
 	}
 	hosts, modes, ports, err := c.gatewayHosts(ctx, region, o)
 	if err != nil { // the Gateways or HTTPRoutes cannot be read
@@ -202,12 +214,24 @@ func (c wafCheck) proveOne(ctx context.Context, region kube.Region, client *http
 	}
 	bad, unreached := c.benign(ctx, client, hosts)
 	markers, denied, deniedUnreached := c.corpusRound(ctx, client, hosts, modes, "block", corpus, mark)
-	switch failures := joinFailures(append(bad, denied...)); {
-	case len(bad) > unreached || len(denied) > deniedUnreached: // a host answered, and not as WAF-1 or WAF-2 allows
+	blocks := len(markers)+len(denied) > 0
+	var without []string
+	wrong := false
+	if blocks && o.Str("status", "implementation") == "coraza" {
+		found, err := c.frontNodes(ctx, region, o, hosts, modes, wafByAddress)
+		if err != nil {
+			without = []string{err.Error()}
+		} else {
+			nodes = found
+			without, wrong = notRunning(found)
+		}
+	}
+	switch failures := joinFailures(slices.Concat(without, bad, denied)); {
+	case len(bad) > unreached || len(denied) > deniedUnreached || wrong: // a host or a node answered, and not as WAF-1 or WAF-2 allows
 		return written(wafProofFailed, failures)
-	case unreached+deniedUnreached > 0:
+	case unreached+deniedUnreached+len(without) > 0:
 		return written(wafUnreachable, failures)
-	case len(markers) == 0:
+	case !blocks:
 		return written(wafProofFailed, fmt.Errorf("no public host of the Gateway is in mode block, so WAF-2 measured nothing"))
 	}
 	return written("", nil)

@@ -31,6 +31,7 @@ type wafFake struct {
 	nodes, maps                []obj  // nil: one node with an ExternalIP, and no ConfigMap
 	silent                     string // the control that does not answer
 	old                        bool   // the recorded address serves another region's certificate
+	worker                     int    // the answer of one worker of four of the edge node; 0: 403, as every other
 }
 
 func (f *wafFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
@@ -55,6 +56,12 @@ func (f *wafFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, arg
 			obj{"metadata": obj{"namespace": "web"}, "spec": obj{"parentRefs": []any{obj{"name": "gw"}}, "hostnames": []any{"a.example", "*.wild.example"}}},
 			obj{"metadata": obj{"namespace": "apps"}, "spec": obj{"parentRefs": []any{obj{"name": "gw", "namespace": "web"}}, "hostnames": []any{"b.example"}}},
 			obj{"metadata": obj{"namespace": "apps"}, "spec": obj{"parentRefs": []any{obj{"name": "gw"}}, "hostnames": []any{"c.example"}}})), nil
+	case q == "get nodes -l catalyst.openova.io/node-role=edge -o json":
+		return []byte(kubeList(wafEdgeNode("edge-1", "10.0.0.1", 4))), nil
+	case q == "get pods -n kube-system -l k8s-app=cilium-envoy -o json":
+		return []byte(kubeList(obj{"metadata": obj{"name": "cilium-envoy-1", "namespace": "kube-system"}, "spec": obj{"nodeName": "edge-1"}})), nil
+	case q == "logs -n kube-system cilium-envoy-1 -c cilium-envoy":
+		return []byte(wafStartLine), nil
 	case q == "get nodes -o json" && f.nodes != nil:
 		return []byte(kubeList(f.nodes...)), nil
 	case strings.HasPrefix(q, "get configmaps -n ") && f.maps != nil:
@@ -104,7 +111,13 @@ func wafRun(t *testing.T, f *wafFake, root string) (failed []string, reason stri
 			return map[bool]error{true: nil, false: errors.New("connection refused")}[addr == f.connects || control && addr != f.silent]
 		},
 		lookup: func(context.Context, string) ([]string, error) { return []string{"198.51.100.7"}, nil },
-		now:    func() time.Time { return time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC) }}
+		now:    func() time.Time { return time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC) },
+		via: func(string) http.RoundTripper {
+			return &edgeFront{t: t, answer: oneIn(4, max(f.worker, http.StatusForbidden))}
+		},
+		forward: func(context.Context, kube.Region, string, string, int) (string, func(), error) {
+			return "127.0.0.1:1", func() {}, nil
+		}}
 	r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
 	r.runChecks(context.Background(), &Manifest{Checks: []ManifestCheck{entry(wafID, StateExpectedFail)}}, []Check{c},
 		&CheckContext{Regions: []kube.Region{{ID: "region-a"}, {ID: "region-b"}}, RepoRoot: root}, true)
@@ -119,7 +132,7 @@ func wafRun(t *testing.T, f *wafFake, root string) (failed []string, reason stri
 	return failed, reason
 }
 
-// TestWAFCheck: the check passes on a firewall that meets WAF-1 to WAF-5 with
+// TestWAFCheck: the check passes on a firewall that meets WAF-1 to WAF-6 with
 // the corpus of the repository, and each fault fails exactly its step.
 func TestWAFCheck(t *testing.T) {
 	repo, bad := filepath.Join("..", "..", "..", "..", ".."), t.TempDir()
@@ -157,6 +170,7 @@ func TestWAFCheck(t *testing.T) {
 		"address recorded nowhere":    {&wafFake{impl: "coraza", nodes: inside, maps: []obj{outsideCA}}, repo, "WAF-4|" + strings.ReplaceAll(outsideNowhere, "region-b", "region-a")},
 		"past expiry accepted":        {&wafFake{impl: "coraza", pastOK: true}, repo, "WAF-5|expired yesterday was accepted"},
 		"every expiry refused":        {&wafFake{impl: "coraza", futureNo: true}, repo, "WAF-5|not shown to be about the date"},
+		"a worker without its filter": {&wafFake{impl: "coraza", worker: 503}, repo, "WAF-6|edge node edge-1: the filter is NotRunning, traffic through the node is Refused"},
 		"empty corpus":                {&wafFake{impl: "coraza"}, t.TempDir(), "the check could run|the corpus tests/waf/corpus holds no request"},
 		"corpus line without a slash": {&wafFake{impl: "coraza"}, bad, "the check could run|x.txt line 2 is not a corpus entry"},
 	} {
