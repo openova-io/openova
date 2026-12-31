@@ -207,10 +207,10 @@ func TestDeleteDeployment_KeepsTheWorkFoldersOfARecordThatStays(t *testing.T) {
 	}
 }
 
-// readerFunc is a request body whose reading runs a step of the test.
-type readerFunc func([]byte) (int, error)
+// bodyFunc is a request body whose reading runs a step of the test.
+type bodyFunc func([]byte) (int, error)
 
-func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+func (f bodyFunc) Read(p []byte) (int, error) { return f(p) }
 
 // The record is deleted while the wipe reads its request: the wipe must not
 // start on a record whose work folders went with it.
@@ -221,7 +221,7 @@ func TestWipeDeployment_RefusesARecordDeletedMeanwhile(t *testing.T) {
 	}}
 	h.deployments.Store(dep.ID, dep)
 	body := strings.NewReader(hetznerWipeBody)
-	req := adminRequest(http.MethodPost, "/api/v1/deployments/"+dep.ID+"/wipe", io.NopCloser(readerFunc(func(p []byte) (int, error) {
+	req := adminRequest(http.MethodPost, "/api/v1/deployments/"+dep.ID+"/wipe", io.NopCloser(bodyFunc(func(p []byte) (int, error) {
 		h.deployments.Delete(dep.ID)
 		return body.Read(p)
 	})))
