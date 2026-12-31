@@ -43,6 +43,11 @@
 #      by the controller's account is admitted, and a role change by it is
 #      refused. The controller writes no grant since the owner grants moved
 #      to Git; this is the refusal it would meet if it did.
+#   9. With stage organizations at deny (values.yaml), an Organization that
+#      Flux created without spec.identity: the lock refuses the organization
+#      controller's account a whole-object update that adds spec.identity and
+#      spec.tenantPublic, as the value structs of a typed client add them, and
+#      admits it a merge patch of metadata.finalizers alone, add and remove.
 #
 # Usage: bash tests/intent-lock.sh [CHART_DIR] [--apiserver]
 set -euo pipefail
@@ -231,5 +236,28 @@ out="$(printf '%s\n' "$GRANT" | k apply --server-side --field-manager=kustomize-
 k label useraccesses.access.openova.io acme-ceo-at-acme-com intent-lock-test=label-only "${ORG_CTL[@]}" \
   || fail "the lock refused the controller a label change, which leaves spec unchanged"
 refused_patch useraccesses.access.openova.io acme-ceo-at-acme-com '{"spec":{"applications":[{"app":"acme","role":"viewer","namespaces":["acme"]}]}}' "$GRANT_MSG" "${ORG_CTL[@]}"
+echo "  PASS"
+
+echo "[intent-lock] case 9: at deny, the organization controller writes finalizers of an Organization Flux created, and no spec"
+case " $DENY " in *" organizations "*) ;; *) fail "values.yaml no longer sets organizations to deny; case 9 needs it" ;; esac
+ORG='{"apiVersion":"orgs.openova.io/v1","kind":"Organization","metadata":{"name":"NAME"},"spec":{"slug":"NAME","displayName":"Lock test","kind":"customer","tier":"org","billingMode":"real","sovereignRef":"t00.omani.works","owners":[{"email":"owner@omani.homes","role":"owner"}]}}'
+org() { printf '%s\n' "${ORG//NAME/$1}"; }
+ORG_MSG="desired state of Organization is owned by Git"
+k apply --server-side -f - < crds/organization.yaml
+k wait --for=condition=Established crd/organizations.orgs.openova.io --timeout=60s
+until_dry_run "denied request" "$(org probe)"
+org lock-org | k create -f - "${FLUX[@]}" || fail "the lock refused Flux the create of an Organization"
+[ -z "$(k get organizations.orgs.openova.io lock-org -o jsonpath='{.spec.identity}')" ] || fail "the Organization Flux created holds spec.identity"
+if out="$(k get organizations.orgs.openova.io lock-org -o json | yq -p json -o json '.spec.identity = {} | .spec.tenantPublic = {}' | k replace -f - "${ORG_CTL[@]}" 2>&1)"; then
+  fail "a whole-object update that adds spec.identity was admitted: $out"
+fi
+grep -qF "$ORG_MSG" <<<"$out" || fail "the whole-object update was refused, but not by the lock: $out"
+rv="$(k get organizations.orgs.openova.io lock-org -o jsonpath='{.metadata.resourceVersion}')"
+k patch organizations.orgs.openova.io lock-org --type merge -p '{"metadata":{"finalizers":["orgs.openova.io/iac-bootstrap"],"resourceVersion":"'"$rv"'"}}' "${ORG_CTL[@]}" \
+  || fail "the lock refused the organization controller a patch of metadata.finalizers"
+[ "$(k get organizations.orgs.openova.io lock-org -o jsonpath='{.metadata.finalizers[*]}')" = orgs.openova.io/iac-bootstrap ] || fail "the finalizer was not written"
+k patch organizations.orgs.openova.io lock-org --type merge -p '{"metadata":{"finalizers":null}}' "${ORG_CTL[@]}" \
+  || fail "the lock refused the organization controller the removal of its finalizer"
+[ -z "$(k get organizations.orgs.openova.io lock-org -o jsonpath='{.metadata.finalizers}')" ] || fail "the finalizer was not removed"
 echo "  PASS"
 echo "[intent-lock] all cases passed"

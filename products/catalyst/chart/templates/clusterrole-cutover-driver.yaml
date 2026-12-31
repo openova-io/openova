@@ -543,8 +543,10 @@ rules:
   - apiGroups: ["catalyst.openova.io"]
     resources: ["environmentpolicies"]
     verbs: ["get", "list", "watch"]
-  # Organization CRD — top-level tenancy resource surfaced on the
-  # /organizations page.
+  # Read only (CTL-209): stage organizations of the intent lock is deny and
+  # Git owns every Organization. Create, suspend, resume and delete are commits
+  # to the fleet repository (internal/intent, deleteOrganizationFile); the test
+  # tests/cutover-driver-organization-delete-rbac.sh holds it.
   - apiGroups: ["orgs.openova.io"]
     resources: ["organizations"]
     verbs: ["get", "list", "watch"]
@@ -743,13 +745,6 @@ rules:
     verbs: ["get", "list", "watch"]
 
   # ───────────────────────────────────────────────────────────────
-  # Issue #4921 — Organization CR mint. The STSTenantRegistered → STSDone
-  # finalisation (org_tenant_org_cr.go createOrgOrganizationCR) CREATEs the
-  # canonical cluster-scoped Organization CR (orgs.openova.io/v1, #3687) via
-  # THIS SA (catalyst-api runs permanently as catalyst-api-cutover-driver —
-  # api-deployment.yaml). Per feedback_rbac_create_no_resourcenames.md every
-  # `create` is in its own Rule WITHOUT resourceNames.
-  #
   # CTL-204: the per-Org console certificate, listeners and route are written
   # by the organization-controller's TLS step only. catalyst-api's writers
   # (org_console_tls.go, its five-minute loop and its orphan reaper) are
@@ -757,66 +752,6 @@ rules:
   # delete, gateways patch and update, httproutes create and delete, namespaces
   # delete. tests/org-console-tls-rbac.sh asserts this role holds none of them.
   # ───────────────────────────────────────────────────────────────
-  - apiGroups: ["orgs.openova.io"]
-    resources: ["organizations"]
-    verbs: ["create"]
-
-  # ───────────────────────────────────────────────────────────────
-  # Issue #6867 — ORGANIZATION SUSPEND / RESUME on an explicit billing
-  # command (PR #6905). The sovereign-admin API merge-patches
-  # spec.suspended + spec.suspendReason on the cluster-scoped Organization
-  # CR; the org-controller then parks the per-Org Flux Kustomizations.
-  # Measured on one Sovereign 2026-09-10 14:30Z: the first live suspend answered
-  # 502 `organization-cr-patch-failed` because this ClusterRole had
-  # get/list/watch/create/delete on organizations but never PATCH.
-  # ───────────────────────────────────────────────────────────────
-  - apiGroups: ["orgs.openova.io"]
-    resources: ["organizations"]
-    verbs: ["patch", "update"]
-
-  # ───────────────────────────────────────────────────────────────
-  # Issue #5426 — ORGANIZATION DELETE. The create verb above landed with
-  # #4921; the matching DELETE never did, so the teardown half of the
-  # same lifecycle was 403'd on every call. Measured on one Sovereign
-  # 2026-08-10:
-  #
-  #   kubectl auth can-i delete organizations.orgs.openova.io \
-  #     --as=system:serviceaccount:catalyst:catalyst-api-cutover-driver
-  #   -> no          (create -> yes)
-  #
-  #   DELETE /api/v1/organizations/{id} -> 204 No Content
-  #   catalyst-api log: organizations.orgs.openova.io is forbidden:
-  #     ... cannot delete resource "organizations" at the cluster scope
-  #   Organization CR: deletionTimestamp null, finalizer still attached,
-  #     resourceVersion frozen
-  #   T+138s: namespace + vcluster StatefulSet BACK under a new uid —
-  #     the surviving CR's per-Org Flux sources rebuilt them
-  #
-  # org_tenant_org_cr.go deleteOrgOrganizationCR issues exactly ONE
-  # apiserver call, and it is the ONLY trigger for the org-controller's
-  # `orgs.openova.io/tenant-networking` finalizer cascade
-  # (publishTenantDeleted -> teardownPerOrgFlux -> teardownTenantNetworking
-  # -> iac-bootstrap -> per-org-realm) — the only complete teardown of an
-  # Organization's namespace / vCluster / Keycloak realm / per-Org Flux
-  # sources / gateway listeners.
-  #
-  # SCOPE — `delete` on organizations and NOTHING else. The cascade's own
-  # Flux teardown (per_org_flux.go teardownPerOrgFlux) deletes the per-Org
-  # Kustomizations + GitRepository under the ORGANIZATION-CONTROLLER's SA,
-  # which already carries delete on both kinds
-  # (templates/controllers/organization-controller-clusterrole.yaml
-  # rules for kustomize.toolkit.fluxcd.io/kustomizations +
-  # source.toolkit.fluxcd.io/gitrepositories). catalyst-api never deletes
-  # a Flux object, so widening it to those kinds would be an unearned
-  # grant. tests/cutover-driver-organization-delete-rbac.sh asserts BOTH
-  # halves — the verb that must be present and the ones that must not.
-  #
-  # `delete` needs no resourceNames (the DELETE addresses one named CR,
-  # and pinning names here would break every future Org slug).
-  # ───────────────────────────────────────────────────────────────
-  - apiGroups: ["orgs.openova.io"]
-    resources: ["organizations"]
-    verbs: ["delete"]
 
   # ───────────────────────────────────────────────────────────────
   # Secrets DELETE, cluster-wide. Granted by #5364/#5649 for the console
