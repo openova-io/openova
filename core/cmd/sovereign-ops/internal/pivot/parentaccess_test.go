@@ -67,6 +67,7 @@ func TestAPlanOfTheFirstCloudDoesNotOpenItForTheParentOnceClosed(t *testing.T) {
 	for closed, want := range map[string]string{"": `["192.0.2.10/32"]`, "true": `[]`} {
 		w := newWorld(t, "huawei", "supplied")
 		w.setOwnKey(ownKeyFix)
+		w.addCustody(map[string][]byte{varsName: openedTfvars(t, custodyTfvars())})
 		w.status()[AccessClosedKey(nil)] = closed
 		_, err := w.run()
 		must(t, err)
