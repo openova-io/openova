@@ -951,6 +951,8 @@ data:
       case "${cid}" in
         account|account-console|admin-cli|broker|realm-management|security-admin-console)
           APP_REG_DENY="client id ${cid} is built into Keycloak"; return 1 ;;
+        application-registrar)
+          APP_REG_DENY="client id ${cid} is the platform's own in the realm of every Organization (ADR-0050)"; return 1 ;;
       esac
       printf '%s' "${client}" | jq -se --arg cid "${cid}" \
         'length == 1 and (.[0] | type == "object" and .clientId == $cid and ((.attributes // {}) | type == "object"))' >/dev/null 2>&1 || {

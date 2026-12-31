@@ -380,6 +380,9 @@ new_case; jq -c '.metadata.name = "oidc-gate"' "${T_DIR}/cluster/ns-acme.json" >
 refused "a listed namespace that carries an Organization's label" oidc-gate
 new_case; add acme realm-management acme; tick
 refused "a client id that Keycloak builds in" acme
+new_case; have acme application-registrar ""; add acme application-registrar acme; tick
+refused "the platform's own client in the Organization's realm" acme
+[ "$(owner acme application-registrar)" = none ] && pass "and it stays as it was" || fail "the platform's own client was changed"
 
 echo "(3) names"
 for bad in 'acme/x' '../sovereign' 'acme..x' 'acme.x' 'acme?x=1' 'acme#x' 'acme%2fx' 'ACME' '-acme' $'acme\nx'; do
