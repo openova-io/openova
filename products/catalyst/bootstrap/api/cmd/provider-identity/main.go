@@ -2,7 +2,7 @@
 // identity of one Sovereign, and works on the keys of the identity a supplied
 // key belongs to, through the adapter of its provider pack.
 //
-// Usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name> [--candidate]
+// Usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete|storage-key-inspect|storage-key-disable|storage-key-delete> --provider <name> [--candidate] [--pack <folder>]
 //
 // It reads one JSON object on standard input and writes one on standard
 // output. A credential comes in and goes out only there: never in an
@@ -31,25 +31,33 @@
 // verbs run on the calls that such a pack has from the vendor's documentation;
 // only the measurement of a cloud (sovereign-ops measure-cloud-key) uses that.
 //
+// The storage-key verbs read, switch off and end the separate key of the pack's
+// object store. --pack names the folder of the pack, whose profile.yaml says
+// which key that is and what was measured of the cloud. storage_key.go has their
+// input and output.
+//
 // Exit codes, the contract:
 //
 //	0  done (probe: the cloud accepts the credentials)
 //	3  probe only: the cloud answered that it does not accept them
 //	4  the pack cannot do the verb (mint, rotate and revoke on a pack that
-//	   cannot mint identities, the own-key verbs on one that has none)
+//	   cannot mint identities, the own-key verbs on one that has none, the
+//	   storage-key verbs on one whose object store has no such key)
 //	5  own-key verbs: the identity lacks the right for the call
 //	6  own-key-make: the identity holds as many keys as the cloud allows
 //	7  own-key verbs: the caller is no user with keys of its own
 //	8  own-key verbs: the cloud does not accept the key that signs the call
 //	9  own-key-disable, -enable, -delete: the identity holds no such key
 //	10 own-key verbs: any other answer of the cloud that it changed nothing
+//	11 storage-key verbs: refused by the platform's own rules
 //	1  every other failure: wrong usage, an input refused, a pack that is
 //	   not known, the cloud refused the call or did not answer; for probe,
 //	   the state of the key is not known and is neither live nor dead; for
 //	   own-key-make, a key may have been made, and the call is not repeated;
 //	   for the other own-key verbs, the state is read with own-key-inspect
 //
-// Exit codes 5 to 10 say that the call changed nothing.
+// Exit codes 5 to 11 say that the call changed nothing. The storage-key verbs
+// answer with 5, 7, 8 and 10 as the own-key verbs do.
 //
 // On every exit but 0 and 3 standard output is empty: no part of a key is
 // printed. mint and rotate are idempotent by requestId: a repeat of the same
@@ -106,7 +114,7 @@ const maxInput = 1 << 20
 // redacted replaces a credential value in a line of standard error.
 const redacted = "[redacted]"
 
-const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name> [--candidate]"
+const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete|storage-key-inspect|storage-key-disable|storage-key-delete> --provider <name> [--candidate] [--pack <folder>]"
 
 // request is the input of every verb. fields names which keys each verb
 // takes; a key a verb does not take is refused.
@@ -132,6 +140,11 @@ var fields = map[string][]string{
 	"own-key-disable": {"keyId"},
 	"own-key-enable":  {"keyId"},
 	"own-key-delete":  {"keyId"},
+
+	// storage_key.go reads the input of these.
+	"storage-key-inspect": nil,
+	"storage-key-disable": nil,
+	"storage-key-delete":  nil,
 }
 
 // The value rules of the input keys. A value that breaks one is refused with
@@ -176,12 +189,19 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs.SetOutput(io.Discard)
 	name := fs.String("provider", "", "the provider pack")
 	candidate := fs.Bool("candidate", false, "use the own-key calls that nobody ran on this cloud yet")
+	pack := fs.String("pack", "", "the folder of the pack, for the storage-key verbs")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || strings.TrimSpace(*name) == "" {
 		return fail(exitFailed, "%s", usage)
 	}
 	cp, err := get(*name)
 	if err != nil {
 		return fail(exitFailed, "%s: the provider pack %q is not known", verb, *name)
+	}
+	if storage := strings.HasPrefix(verb, "storage-key-"); storage || *pack != "" {
+		if !storage || *pack == "" || *candidate {
+			return fail(exitFailed, "%s", usage)
+		}
+		return storageKey(ctx, cp, verb, *pack, stdin, stdout, &secrets, fail)
 	}
 	prober, canProbe := cp.(providers.KeyProber)
 	manager, canMint := cp.(providers.IdentityManager)

@@ -59,6 +59,8 @@ spec:
     mode: supplied
     # The key of this cloud is a token of one project; no call makes or ends one.
     ownKey: {api: none, keysPerIdentity: 0, keyIdField: "", keySecretField: hcloud_token}
+    # The owner makes this key in the cloud's console; no call ends it.
+    objectStorageKey: {source: owner, keyIdField: object_storage_access_key, keySecretField: object_storage_secret_key}
     console:
       accessKeysURL: https://console.hetzner.cloud/projects
       signIn: none

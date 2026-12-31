@@ -52,6 +52,8 @@ spec:
     # `measured` is missing: nobody measured this cloud yet, so a Sovereign makes
     # its new key and leaves the first one valid (docs/RUNBOOKS.md 2.37).
     ownKey: {api: caller, keysPerIdentity: 2, keyIdField: aws_access_key, keySecretField: aws_secret_key}
+    # The module makes a user for the object store alone (aws_iam_user.obj).
+    objectStorageKey: {source: installation}
     console:
       accessKeysURL: https://console.aws.amazon.com/iam/home#/security_credentials
       signIn: none

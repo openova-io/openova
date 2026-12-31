@@ -67,13 +67,29 @@ func (p *Provider) InspectOwnKeys(ctx context.Context, creds providers.ProviderC
 	if err != nil {
 		return providers.OwnKeys{}, err
 	}
-	got := providers.OwnKeys{User: user}
+	keys, err := p.listKeys(ctx, creds, nil)
+	if err != nil {
+		return providers.OwnKeys{}, err
+	}
+	if len(keys) == 0 {
+		return providers.OwnKeys{}, errors.New("aws: ListAccessKeys answered no key, though a key of the user signed the call")
+	}
+	return providers.OwnKeys{User: user, Keys: keys}, nil
+}
+
+// listKeys lists the keys of the user that args names, or of the user that
+// signs, each with its last use.
+func (p *Provider) listKeys(ctx context.Context, creds providers.ProviderCreds, args url.Values) ([]providers.OwnKey, error) {
+	var got []providers.OwnKey
 	marker := ""
 	for page := 0; ; page++ {
 		if page == maxPages {
-			return providers.OwnKeys{}, fmt.Errorf("aws: the list of access keys has more than %d pages", maxPages)
+			return nil, fmt.Errorf("aws: the list of access keys has more than %d pages", maxPages)
 		}
 		q := url.Values{}
+		for k, v := range args {
+			q[k] = v
+		}
 		if marker != "" {
 			q.Set("Marker", marker)
 		}
@@ -88,27 +104,24 @@ func (p *Provider) InspectOwnKeys(ctx context.Context, creds providers.ProviderC
 			Marker    string `xml:"ListAccessKeysResult>Marker"`
 		}
 		if err := p.iamCall(ctx, creds, "ListAccessKeys", q, &list); err != nil {
-			return providers.OwnKeys{}, err
+			return nil, err
 		}
 		for _, k := range list.Keys {
 			if k.ID == "" || (k.Status != keyActive && k.Status != keyInactive) {
-				return providers.OwnKeys{}, fmt.Errorf("aws: ListAccessKeys answered a key with the state %q, which is not known", k.Status)
+				return nil, fmt.Errorf("aws: ListAccessKeys answered a key with the state %q, which is not known", k.Status)
 			}
 			created, _ := time.Parse(time.RFC3339, k.Created)
 			own := providers.OwnKey{ID: k.ID, Active: k.Status == keyActive, CreatedAt: created}
 			own.LastUsedAt, own.LastUsedUnread = p.lastUse(ctx, creds, k.ID)
-			got.Keys = append(got.Keys, own)
+			got = append(got, own)
 		}
 		if !list.Truncated {
 			break
 		}
 		if list.Marker == "" || list.Marker == marker {
-			return providers.OwnKeys{}, errors.New("aws: ListAccessKeys answered a list that is cut off without the place where it goes on")
+			return nil, errors.New("aws: ListAccessKeys answered a list that is cut off without the place where it goes on")
 		}
 		marker = list.Marker
-	}
-	if len(got.Keys) == 0 {
-		return providers.OwnKeys{}, errors.New("aws: ListAccessKeys answered no key, though a key of the user signed the call")
 	}
 	return got, nil
 }
