@@ -15,7 +15,8 @@ tooling is written here, in Go, never as a new Python file (docs/PRINCIPLES.md I
 - A guard has one file, `manifests/<name>.json`: what it holds, and the steps that run it.
   `cmd/run-all`, the one step of `.github/workflows/tree-guards.yaml` that judges, finds the
   guards from the tree, builds the commands once and runs all steps at the same time, with the
-  tests of every folder that has some; a command without its file stops it. The head of
+  tests of every folder that has some; a command without its file stops it. A test that hangs
+  is ended after fifteen minutes (`-limit`) and named. The head of
   `cmd/run-all/main.go` tells the fields. A command that does not run there says why in
   `elsewhere`. A guard that is a script has its file there too.
 - A new guard changes no file that another one changes: not the workflow, and it adds no row
