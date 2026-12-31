@@ -8,8 +8,8 @@ import (
 )
 
 // StandingPath is the route at which a service that accepts agent tokens (the
-// knowledge service, the operations records, the model gateway) asks, at every
-// call, whether the token still stands: it presents the agent's own token as the
+// knowledge service, the operations records, the catalog service, the model
+// gateway) asks, at every call, whether the token still stands: it presents the agent's own token as the
 // bearer, so it needs no credential of its own and learns nothing about any
 // other token. The rule is Restrict's, read from the Organization's record at
 // that moment, and no service holds a copy of it or of its answer.

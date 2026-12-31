@@ -383,7 +383,13 @@ func TestARefusedPersonWritesNoNote(t *testing.T) {
 		{"the role cannot be read", says(503, `{"error":"organization-read-failed"}`), 401},
 		{"no such route", says(404, ""), 401},
 		{"a page in place of the answer", says(200, "<html></html>"), 401},
-		{"a redirect", func(rw http.ResponseWriter, r *http.Request) { http.Redirect(rw, r, StandingPath, http.StatusFound) }, 401},
+		{"another place that says yes", func(rw http.ResponseWriter, r *http.Request) {
+			if r.URL.RawQuery != "" {
+				_, _ = rw.Write([]byte(`{"stands":true}`))
+				return
+			}
+			http.Redirect(rw, r, StandingPath+"?elsewhere", http.StatusFound)
+		}, 401},
 		{"the connection breaks", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, 401},
 	} {
 		answer = step.answer
