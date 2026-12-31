@@ -840,6 +840,9 @@ type report struct {
 	// name. They are no part of what the parent must have erased.
 	OperatorCredentialSame   map[string]bool `json:"operatorCredentialSame"`
 	CredentialKnownElsewhere map[string]bool `json:"credentialKnownElsewhere"`
+	// What the parent removes by itself after the release. It gives it to an
+	// owner session, not in the answer to the release, and it holds nothing up.
+	ToRemove []string `json:"toRemove"`
 }
 
 // usedElsewhere tells whether something beside the Sovereign may use the key

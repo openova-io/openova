@@ -1327,6 +1327,17 @@ func TestReportMatchesTheParentsType(t *testing.T) {
 	}
 }
 
+// What the parent still removes by itself is no hold: the release is done.
+func TestARemovalOfTheParentsOwnHoldsNothingUp(t *testing.T) {
+	var rep report
+	if err := json.Unmarshal([]byte(strings.TrimSuffix(released, "}")+`,"toRemove":["notify-caller"]}`), &rep); err != nil || len(rep.ToRemove) != 1 {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	if left := rep.left(); len(left) != 0 {
+		t.Fatalf("the report still holds %v", left)
+	}
+}
+
 func TestReleaseCallRefusesAReportThatHolds(t *testing.T) {
 	// The parent used the token with 200 or 500 held-after-release: the report
 	// is stored, the step fails for good, and a rerun judges the stored report
