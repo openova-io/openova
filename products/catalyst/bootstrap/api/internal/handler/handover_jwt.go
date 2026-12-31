@@ -13,7 +13,7 @@
 // # JWT contract (Agent C must accept exactly this shape)
 //
 //	{
-//	  "iss":            "https://console.openova.io",
+//	  "iss":            "<the signer's issuer, handoverjwt.DefaultIssuer>",
 //	  "aud":            ["https://console.<sovereignFqdn>"],
 //	  "sub":            "<openova-user-sub>",
 //	  "email":          "<verified-email>",
@@ -186,7 +186,7 @@ func (h *Handler) MintHandoverToken(w http.ResponseWriter, r *http.Request) {
 
 	// #3263 #3277 — re-fire the handover jobs export for the same
 	// recovery reason: an env whose handover predates the jobs wire
-	// (hw130) or whose handover-time export was lost to a catalyst-api
+	// or whose handover-time export was lost to a catalyst-api
 	// roll receives its region-b job rows on the next operator re-mint.
 	// The chroot's import is idempotent (ImportSnapshot never regresses
 	// a terminal row), so unconditional re-fire is safe.
