@@ -49,6 +49,8 @@ func continuumListKinds() map[schema.GroupVersionResource]string {
 		// dynamic client must know the list-kind for every resource the
 		// handlers LIST, else it panics.
 		cnpgClusterGVR: "ClusterList",
+		// The quorum handler LISTs the witness objects.
+		{Group: "dr.openova.io", Version: "v1", Resource: "pdms"}: "PDMList",
 	}
 }
 

@@ -374,10 +374,13 @@ var n164Edges = []n164Edge{
 // billing engine admits the billing service of org-services by the L7 rule of
 // its chart; catalyst-api admits the billing service's pods, for the committed
 // offer (BSS-104), by baseline-allow-billing-offer of its own chart
-// (products/catalyst/chart/templates/org-services/billing-offer-ingress.yaml).
+// (products/catalyst/chart/templates/org-services/billing-offer-ingress.yaml),
+// and auth's, for the storefront's sign-in code (SVC-621), by
+// baseline-allow-gateway-org-stream.
 var n164EgressOnly = []n164Edge{
 	{from: "org-services", to: "chargeback", port: 8080, peer: true},
 	{from: "org-services/app=org-billing", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	{from: "org-services/app=org-auth", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 }
 
 // n164Unconfigured are flows no allow object of the ring may admit, judged on

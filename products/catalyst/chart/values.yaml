@@ -1289,7 +1289,8 @@ catalystApi:
     # local and no offerDomain, catalyst-api sends the sign-in codes for
     # mailboxes outside its own mail server there, with a projected token of the
     # audience <parentURL>/callers/<global.sovereignSelfDeploymentId>
-    # (ADR-0045). "" keeps every code on the own mail server.
+    # (ADR-0045), and auth hands it the storefront's codes (ADR-0056). ""
+    # keeps every code on the own mail server.
     parentURL: ""
     mailMode: local
   # The model gateway this Sovereign offers to the ones it creates (ADR-0055;

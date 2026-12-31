@@ -196,7 +196,7 @@ export async function ownerContext(browser: Browser): Promise<{ ctx: BrowserCont
 
 /* ── The gate mailbox and the customer ─────────────────────────────── */
 
-const CODE_SUBJECT = 'Your login code' // core/services/auth/handlers/handlers.go, sendCodeEmail
+const CODE_SUBJECT = 'sign-in code' // in the subject of catalyst-api's own mail and of the notice sign-in-code
 
 export interface Mailbox { region: Region; service: string; port: number; host: string; user: string; password: string; address: string }
 
@@ -278,7 +278,7 @@ export async function codeMails(m: Mailbox, floor: number): Promise<{ newest: nu
       const newest = Math.max(0, ...uids)
       if (newest <= floor) return { newest, code: '' }
       const body = (await s.cmd(`UID FETCH ${newest} BODY.PEEK[TEXT]`)).replace(/=\r\n/g, '')
-      const code = /login code:\s*(\d{6})\b/i.exec(body)?.[1] ?? />\s*(\d{6})\s*</.exec(body)?.[1] ?? ''
+      const code = /sign-in code(?: is)?:\s*(\d{6})\b/i.exec(body)?.[1] ?? />\s*(\d{6})\s*</.exec(body)?.[1] ?? ''
       if (!code) throw new Error(`the sign-in mail ${newest} holds no 6-digit code`)
       return { newest, code }
     } finally {

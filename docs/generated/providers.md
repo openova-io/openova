@@ -69,7 +69,7 @@ One row for each pack, in the order of the folder names.
 | profile.yaml | spec.storage.defaultClass | `hcloud-volumes` |
 | profile.yaml | spec.storage.driver | `csi.hetzner.cloud` |
 | profile.yaml | spec.objectStorage.checksumAlgorithm | `CRC32` |
-| profile.yaml | spec.network.loadBalancer.mode | `controller` |
+| profile.yaml | spec.network.loadBalancer.mode | `external-hostport` |
 | profile.yaml | spec.seal.kind | `static-node-file` |
 | profile.yaml | spec.bootstrap.userDataLimitBytes | `32768` |
 | profile.yaml | spec.capabilities.multiRegion | `false` |

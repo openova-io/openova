@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # bp-catalyst-platform — only the Organization gateway reaches catalyst-api,
-# only on 8080, for the state stream of an Organization (CTL-710), and the
+# only on 8080, for the state stream of an Organization (CTL-710; the second
+# rule, for the sign-in service, is judged by auth-sign-in-code.sh), and the
 # gateway holds the token it presents there. baseline-default-deny selects
 # every pod of catalyst-system and its ingress list does not name
 # org-services, so baseline-allow-gateway-org-stream carries the flow. Each
@@ -29,8 +30,8 @@ is "namespace" '.metadata.namespace' "catalyst-system" cnp.yaml
 is "endpointSelector" '.spec.endpointSelector | to_json(0)' '{"matchLabels":{"app.kubernetes.io/name":"catalyst-api"}}' cnp.yaml
 is "egress rules" '.spec.egress | length' "0" cnp.yaml
 
-echo "[gateway-org-stream] Case 2: one peer, the gateway pods of org-services"
-is "ingress rules" '.spec.ingress | length' "1" cnp.yaml
+echo "[gateway-org-stream] Case 2: one peer of the stream's rule, the gateway pods of org-services"
+is "ingress rules" '.spec.ingress | length' "2" cnp.yaml
 is "peers" '.spec.ingress[0].fromEndpoints | length' "1" cnp.yaml
 is "peer labels" '.spec.ingress[0].fromEndpoints[0].matchLabels | to_json(0)' '{"k8s:io.kubernetes.pod.namespace":"org-services","k8s:app":"org-gateway"}' cnp.yaml
 is "peer cluster key" '.spec.ingress[0].fromEndpoints[0].matchExpressions | to_json(0)' '[{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}]' cnp.yaml
@@ -55,4 +56,12 @@ is "mounts" "$ctr.volumeMounts | to_json(0)" '[{"name":"catalyst-api-token","mou
 is "token file" "$ctr.env[] | select(.name == \"CATALYST_API_TOKEN_FILE\") | .value" "/var/run/secrets/catalyst-api/token" gw.yaml
 is "catalyst-api" "$ctr.env[] | select(.name == \"CATALYST_API_URL\") | .value" "http://catalyst-api.catalyst-system.svc.cluster.local:8080" gw.yaml
 
-echo "PASS: only the gateway pods of org-services reach catalyst-api, on TCP 8080 only, with the token they read"
+echo "[gateway-org-stream] Case 6: the proxy of every region is believed about the client's address"
+# A proxy outside the list counts as the client itself: all customers behind it
+# would share one limit.
+helm template smoke "$chart_dir" --show-only templates/org-services/gateway.yaml --set ingress.marketplace.enabled=true \
+  --set 'orgServices.gateway.trustedProxies={192.0.2.0/25,192.0.2.128/25}' > "$tmp/all.yaml"
+yq 'select(.kind == "Deployment" and .metadata.name == "gateway")' "$tmp/all.yaml" > "$tmp/regions.yaml"
+is "trusted proxies" "$ctr.env[] | select(.name == \"GATEWAY_TRUSTED_PROXIES\") | .value" "192.0.2.0/25,192.0.2.128/25" regions.yaml
+
+echo "PASS: the stream's rule admits only the gateway pods of org-services to catalyst-api, on TCP 8080 only, with the token they read"

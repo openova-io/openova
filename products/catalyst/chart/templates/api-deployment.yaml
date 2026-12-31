@@ -31,13 +31,7 @@ notification service sends the sign-in codes for other mailboxes there. One that
 offers a service itself keeps only the address of its own, to register the
 Sovereigns it creates. */}}
 {{- $notification := .Values.catalystApi.notification }}
-{{- $parentNotify := "" }}
-{{- if and $notification.parentURL (eq ($notification.mailMode | default "local") "local") (not $notification.offerDomain) }}
-{{- if not (regexMatch `^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$` $notification.parentURL) }}
-{{- fail (printf "catalystApi.notification.parentURL %q is not https://<host>, without port, path or closing slash" $notification.parentURL) }}
-{{- end }}
-{{- $parentNotify = $notification.parentURL }}
-{{- end }}
+{{- $parentNotify := include "catalyst.parentNotify" . }}
 {{- if $janitor.destructive }}
 {{- if not (trim (toString ($janitor.activeDeploymentIds | default ""))) }}
 {{- fail "catalystApi.janitor.destructive=true requires a non-empty catalystApi.janitor.activeDeploymentIds — arming the janitor's cloud-resource deletes with no explicit protect-list leaves the live Sovereign's survival dependent on status inference alone (#4466). Set activeDeploymentIds to the deployment id(s) that must never be reaped, or leave destructive unset for log-only mode." }}

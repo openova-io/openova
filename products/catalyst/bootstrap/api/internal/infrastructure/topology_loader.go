@@ -885,8 +885,9 @@ func frontDoorLBs(in LoaderInput, region string) []LoadBalancer {
 // frontDoorKind is spec.network.loadBalancer.mode of the cloud profile of
 // the pack named provider, the value the console reads as it stands:
 // external-hostport (a public address whose balancer targets the gateway's
-// host ports node:443/:80, never a NodePort) or controller (a cloud load
-// balancer). Empty when the provider names no readable pack.
+// host ports node:443/:80, never a NodePort). It is the only mode the schema
+// admits since CLD-184 retired controller (ADR-0026). Empty when the provider
+// names no readable pack.
 func frontDoorKind(provider string) string {
 	profiles, err := cloudprofile.Load(providersDir)
 	if p, ok := profiles[provider]; err == nil && ok {
