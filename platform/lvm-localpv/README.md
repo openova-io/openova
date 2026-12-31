@@ -32,8 +32,8 @@ Default off.
    other upstream image of the kit. The driver sends no statistics
    (`analytics` off in both places the upstream chart reads).
 5. **The volume group.** The group `kube-data` must be on the machine before
-   its first boot; the first-boot program of the pack makes it from the disks
-   its owner names. A volume is a logical volume of its own with its own file
+   its first boot. The first-boot program does not make it yet: the owner of the
+   machine does (`docs/RUNBOOKS.md`, section 16.1). A volume is a logical volume of its own with its own file
    system: it cannot fill the disk of the operating system or another volume,
    and it grows in use. The volumes are thin: a claim takes from the group
    what it has written. The group, and every volume in it, is lost with its

@@ -185,6 +185,19 @@ func TestLoadBothPacks(t *testing.T) {
 		g.Storage.DefaultClass != "lvm-data" || g.Storage.Driver != "local.csi.openebs.io" || g.Credentials.Source != "user" {
 		t.Errorf("given-server profile: %+v", g)
 	}
+	// The store outside the machine is asked for, never offered.
+	store := 0
+	for _, f := range g.Credentials.Fields {
+		if strings.HasPrefix(f.Key, "object_storage_") {
+			store++
+			if !f.Required {
+				t.Errorf("given-server profile: %s is not required", f.Key)
+			}
+		}
+	}
+	if store != 5 {
+		t.Errorf("given-server profile: %d fields of the object store, want 5", store)
+	}
 	h := profiles["hetzner"].Spec
 	if h.Lifecycle != "unproven" || h.RequiresInstallation || len(h.Regions) == 0 || h.Compute.Image == "" ||
 		h.Network.LoadBalancer.Mode != "controller" || h.Bootstrap.UserDataLimitBytes != 32768 ||

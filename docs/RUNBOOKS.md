@@ -4172,11 +4172,10 @@ change on it (`core/cmd/sovereign-ops/internal/firstboot/machine.go`, contract
 `core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
 
 **What works today:** the actions on the machine (16.3) and the pack with tests
-against a stand-in machine. No real server has been installed with it. Two things
-are missing before the console can: the engine does not yet hand the planned
+against a stand-in machine. No real server has been installed with it. One thing
+is missing before the console can: the engine does not yet hand the planned
 document to the adapter, so an installation ends before anything on the server is
-changed; and it asks every request for an object store, so leave the store out
-only when that is changed. On an arm64 server the installation ends at the first
+changed. On an arm64 server the installation ends at the first
 look until the node content is built for arm64.
 
 ### 16.1 What one machine means
@@ -4184,10 +4183,11 @@ look until the node content is built for arm64.
 - **When the machine is lost, the installation is lost up to its last backup.**
   The same is true when a data disk without a mirror is lost. There is no second
   machine that takes over. Keep the backups outside the machine.
-- **Without an object store outside the machine there is no backup, and a lost
-  machine is a lost installation.** The kit then keeps its files in its own
-  store, which lies on the same disks, and leaves the backup release out
-  (`BACKUP_HR_SUSPEND`). A store can be given later (16.6).
+- **An object store outside the machine is required.** The backups, the archives
+  of every database, the snapshots of the cluster's state and the images of the
+  registry lie there. The console and the API refuse an installation without one.
+  The kit's own store lies on the same disks and has no key per purpose yet, so
+  it serves none of them. Make a bucket and a key that reaches only this bucket.
 - Two named disks are not a mirror: the first holds the control plane's store
   and the images, the second the Pods' files and the volumes. Losing either one
   is a loss. For a mirror let the disk controller make one and name its disk.
@@ -4438,7 +4438,7 @@ anything is. Run it again after a run that broke off.
 | Host key | On the server's own console: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, the part `SHA256:...`. Another key ends the run: nothing is accepted at first sight |
 | User, key | `root`, or a user with `sudo` without a password. A key made for this only, without a passphrase. Take it off the server after the installation |
 | Disks | One or two empty ones, `ls -l /dev/disk/by-id` |
-| Object store | Address, region, bucket and keys of a store **outside** the server, for the backups. Without one there is no backup (16.1) |
+| Object store | Required: address, region, bucket and keys of a store **outside** the server, for the backups, the database archives and the images (16.1) |
 
 - **The key is written nowhere.** It stays in the memory of the parent's API until
   the installation is handed over or the API restarts, because a retry needs it.
@@ -4464,33 +4464,6 @@ anything is. Run it again after a run that broke off.
 - **Encryption between nodes** is off only when the machine's kernel has no
   WireGuard: the first boot writes that one word for the one node. Every other
   installation keeps it on.
-
-### 16.6 An object store given later
-
-An installation without a store outside the machine can be given one without a
-new installation. **Not tried on a machine yet.** The store is one for the whole
-installation: with it move the registry's images, the archives of every database,
-the snapshots of the secret store and of the cluster's state, and the backup.
-
-1. Make the bucket and a key that reaches only this bucket. Copy what the kit's
-   own bucket holds into it first: the registry finds none of its images in an
-   empty one.
-2. In the ConfigMap `flux-system/sovereign-variables` set `SEAWEEDFS_LOGIN_SECRET`
-   to `"seaweedfs-login"`, a Secret that does not exist, and wait until the
-   HelmRelease `bp-seaweedfs` is Ready again. The kit's own store then keeps the
-   login it has. Without this step it would take the key of the new store as its
-   administrator's key.
-3. In the Secret `flux-system/bootstrap-seed` set `OBJECT_STORAGE_ENDPOINT`,
-   `OBJECT_STORAGE_REGION`, `OBJECT_STORAGE_BUCKET`, `OBJECT_STORAGE_ACCESS_KEY`
-   and `OBJECT_STORAGE_SECRET_KEY`. The text of each is the base64 form of the
-   value. Flux writes the Secret `flux-system/object-storage` from them, and every
-   reader has that one or a copy of it.
-4. In the ConfigMap `flux-system/sovereign-variables` set the same endpoint,
-   region and bucket as plain text, and `BACKUP_HR_SUSPEND` to `"false"`.
-5. On the machine write the same store into
-   `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml` and restart k3s.
-6. Read back: the HelmRelease `bp-velero` is Ready, its BackupStorageLocation is
-   `Available`, and each database's condition `ContinuousArchiving` is `True`.
 
 ## See also
 

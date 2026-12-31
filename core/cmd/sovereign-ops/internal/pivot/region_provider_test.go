@@ -197,7 +197,7 @@ func TestObjectStorageFields(t *testing.T) {
 	for prov, want := range map[string]map[string]string{
 		"huawei":  {bringup.StorageAccessKey: "access_key", bringup.StorageSecretKey: "secret_key"},
 		"hetzner": {bringup.StorageAccessKey: "object_storage_access_key", bringup.StorageSecretKey: "object_storage_secret_key"},
-		"aws":     {}, "local": {},
+		"aws":     {}, "local": {}, "given-server": {},
 	} {
 		got, err := packObjectStorageFields(filepath.Join(repoRoot, "infra", "providers", prov), prov)
 		if err != nil || !reflect.DeepEqual(got, want) {

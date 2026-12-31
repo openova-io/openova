@@ -67,11 +67,26 @@ func TestStoreLogin_TheStoreTakesTheLoginOfItsReaders(t *testing.T) {
 		}
 	}
 
-	// It is the installation's word, by whether its owner names a store: no
-	// overlay may fix it.
+	// No pack names the Secret as long as the store has no key per purpose
+	// (slot 18).
 	for _, name := range stPacks(tree) {
 		if v, set := porRead(t, name).data[storeLoginKey]; set {
 			t.Errorf("%s: the overlay sets %s to %q", name, storeLoginKey, v)
+		}
+		module, err := filepath.Glob(filepath.Join(repoRoot(t), "infra", "providers", name, "*.tf"))
+		if err != nil || len(module) == 0 {
+			t.Fatalf("%s: module files %v, %v", name, module, err)
+		}
+		for _, file := range module {
+			b, err := os.ReadFile(file) //nolint:gosec // a file of this repository
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range strings.Split(string(b), "\n") {
+				if code, _, _ := strings.Cut(line, "#"); strings.Contains(code, storeLoginKey) {
+					t.Errorf("%s writes %s: %s", file, storeLoginKey, strings.TrimSpace(line))
+				}
+			}
 		}
 	}
 }

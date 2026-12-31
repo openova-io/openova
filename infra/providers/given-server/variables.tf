@@ -395,7 +395,7 @@ variable "servers" {
 
 variable "object_storage_endpoint" {
   type        = string
-  description = "Address of an object store outside the machine, where the backups go. Empty: the store of the kit, which lies on the same disks and is lost with them, and no backup is made."
+  description = "Address of an object store outside the machine, where the backups, the database archives and the images go. The adapter refuses an installation without it; empty is for a plan of the shared contract alone."
   default     = ""
   validation {
     condition     = var.object_storage_endpoint == "" || can(regex("^https://[A-Za-z0-9.-]+(:[0-9]+)?$", var.object_storage_endpoint))

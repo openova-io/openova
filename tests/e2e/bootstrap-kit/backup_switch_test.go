@@ -2,9 +2,9 @@ package bootstrapkit
 
 // The backup of slot 34 writes to an object store outside the cluster and
 // cannot be installed without one. Every cloud brings that store. The owner of
-// one given server may have none: the pack leaves the release out then, instead
-// of a release that fails for ever, and its module switches it on for an owner
-// who names a store (infra/providers/given-server/tests).
+// one given server names his: the pack's constant leaves the release out, and
+// its module switches it on for the store he names, which the adapter asks for
+// (infra/providers/given-server/tests).
 
 import (
 	"testing"

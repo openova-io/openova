@@ -197,17 +197,16 @@ func parseKey(key string) (ssh.Signer, error) {
 	return signer, nil
 }
 
-// checkBackup holds the object store outside the machine whole or absent.
+// checkBackup asks for the object store outside the machine, whole. The store
+// inside the kit is no answer: it knows one key for every purpose, so the
+// backups, the database archives and the images would share it with whatever
+// else is stored there. Until it gives a key per purpose, limited to its own
+// buckets, an installation without a store of its owner is refused.
 func checkBackup(creds providers.ProviderCreds) error {
 	get := func(k string) string { return strings.TrimSpace(creds.Get(k)) }
 	endpoint := get(fieldEndpoint)
 	if endpoint == "" {
-		for _, k := range []string{fieldRegion, fieldBucket, fieldAccessKey, fieldSecretKey} {
-			if get(k) != "" {
-				return bad(fieldEndpoint, "is missing and %s is given: the object store for the backups needs both", k)
-			}
-		}
-		return nil
+		return bad(fieldEndpoint, "is missing: give the https address of an S3 object store outside this server, with its region, bucket and keys, because the backups, the database archives and the images of the installation are kept there")
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Host == "" || endpoint != "https://"+u.Host {

@@ -166,27 +166,20 @@ run "the_document_is_one_call_of_the_program" {
   }
 }
 
-run "the_store_of_the_kit_without_one_outside" {
+# The adapter refuses an installation without a store outside the machine. The
+# module plans one, as the shared contract asks, and even then hands the key of
+# the backups to no store as its administrator's key.
+run "a_plan_without_a_store_outside_gives_no_store_its_login" {
   command = plan
 
   assert {
-    condition     = strcontains(one([for f in yamldecode(nonsensitive(output.first_boot_document["region-a"])).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml"]), "seaweedfs-s3.seaweedfs.svc.cluster.local:8333") && strcontains(one([for f in yamldecode(nonsensitive(output.first_boot_document["region-a"])).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml"]), "catalyst-sov-example-test-01234567")
-    error_message = "Without an object store outside the machine the document names the store of the kit."
+    condition     = !strcontains(nonsensitive(output.first_boot_document["region-a"]), "SEAWEEDFS_LOGIN_SECRET")
+    error_message = "The key of the backups must not become the administrator's key of the kit's own store."
   }
 
   assert {
     condition     = !strcontains(nonsensitive(output.first_boot_document["region-a"]), "BACKUP_HR_SUSPEND")
     error_message = "Without an object store outside the machine the pack's own constant leaves the backup out."
-  }
-
-  assert {
-    condition     = alltrue([for w in ["contract-test-store-key", "contract-test-store-secret"] : strcontains(one([for f in yamldecode(nonsensitive(output.first_boot_document["region-a"])).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml"]), w) && strcontains(nonsensitive(output.first_boot_document["region-a"]), base64encode(w))])
-    error_message = "The login of the kit's own store is made here: the cluster's snapshots and the seed must hold the same one, and it must not be empty."
-  }
-
-  assert {
-    condition     = can(regex("SEAWEEDFS_LOGIN_SECRET[^0-9A-Za-z]+object-storage", nonsensitive(output.first_boot_document["region-a"])))
-    error_message = "The kit's own store must take its login from the Secret its readers use."
   }
 }
 

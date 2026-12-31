@@ -106,13 +106,12 @@ spec:
   # object-storage at this store. The store then takes its administrator's key
   # from that Secret and makes the bucket it names; with a key of its own it
   # refuses every reader. The module of such a pack writes
-  # SEAWEEDFS_LOGIN_SECRET. The default names no Secret: beside the store of a
-  # cloud this one makes its own key, and never holds the cloud's.
-  # Where the key names a Secret, one more thing changes. The administrator's key of
-  # seaweedfs-s3-secret, which an Application may copy into its namespace
-  # (bp-wordpress-tenant's media store does), is then also the key of the
-  # backups and database archives in this store: settle that before a pack sets
-  # it.
+  # SEAWEEDFS_LOGIN_SECRET; no pack does today. The default names no Secret:
+  # beside a store outside this one makes its own key, and never holds the other's.
+  # Before a pack sets it, this store must give a key per purpose: the backups,
+  # the database archives and the registry each one of their own, limited to its
+  # own buckets. Until then the pack given-server requires a store outside its
+  # machine.
   valuesFrom:
     - kind: Secret
       name: ${SEAWEEDFS_LOGIN_SECRET:=seaweedfs-login}

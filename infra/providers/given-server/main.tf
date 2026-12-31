@@ -69,9 +69,11 @@ locals {
     format("[{name: \"%s\", role: \"primary\"}]", var.sovereign_fqdn),
   )
 
-  # The object store: one outside the machine when its owner names it, else the
-  # one the kit installs (slot 18). The login of the kit's store is made here:
-  # its readers get it from the seed, and the store takes the same one.
+  # The object store: the one outside the machine that its owner names. The
+  # adapter refuses an installation without one (checkBackup in its server.go).
+  # The module still plans without one, as the shared contract asks of every
+  # pack: the document then names the kit's store with a login of its own that
+  # this store does not take, because SEAWEEDFS_LOGIN_SECRET is never written.
   object_storage_in_kit   = var.object_storage_endpoint == ""
   object_storage_endpoint = local.object_storage_in_kit ? "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333" : var.object_storage_endpoint
   object_storage_region   = coalesce(var.object_storage_region, "us-east-1")
@@ -91,16 +93,16 @@ locals {
   # the class SOVEREIGN_CNPG_STORAGE_CLASS: a logical volume on the machine's own
   # disks, by the driver the overlay installs. The backup is switched on only by
   # a store outside the machine; without one the overlay's constant leaves it out.
-  # SEAWEEDFS_LOGIN_SECRET names the Secret the kit's store takes its login and
-  # its bucket from. With a store outside it is not written, so that the owner's
-  # key never becomes the administrator's key of the kit's store.
+  # SEAWEEDFS_LOGIN_SECRET is written in no case: the key of the backups, the
+  # database archives and the images is never the administrator's key of the
+  # kit's store. It may be written once that store has a limited key per purpose.
   pack_substitutes = merge({
     CLOUD_STORAGE_DRIVER            = var.storage_driver
     CLOUD_OBJECT_CHECKSUM_ALGORITHM = ""
     SOVEREIGN_CNPG_STORAGE_CLASS    = var.default_storage_class
     CILIUM_CLUSTERMESH_PROXY_PORT   = tostring(var.clustermesh_proxy_port)
     CILIUM_AGENT_MEMORY_LIMIT       = var.cilium_agent_memory_limit
-  }, local.object_storage_in_kit ? { SEAWEEDFS_LOGIN_SECRET = "object-storage" } : { BACKUP_HR_SUSPEND = "false" })
+  }, local.object_storage_in_kit ? {} : { BACKUP_HR_SUSPEND = "false" })
 
   # The kubeconfig post-back of every region, by its position in the whole
   # Sovereign.
@@ -195,7 +197,7 @@ resource "random_password" "keycloak_client_secret_salt" {
   special = false
 }
 
-# The login of the kit's own object store. None is made for a store outside.
+# The login a plan without a store outside carries. None is made for a store outside.
 resource "random_password" "object_storage_access_key" {
   count   = local.object_storage_in_kit ? 1 : 0
   length  = 20
