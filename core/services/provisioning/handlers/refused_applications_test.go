@@ -117,3 +117,27 @@ func TestWaitForOrderedApp_ARefusedProductIsNotWaitedFor(t *testing.T) {
 		t.Errorf("other product = %q, %v; want the failed wait", refused, err)
 	}
 }
+
+// A refusal whose event the outbox did not take is not acked: the order comes
+// again, finds the Job of the refusal and keeps the event then.
+func TestRecordRefused_AnEventThatIsNotKeptComesAgain(t *testing.T) {
+	h, _, pub := apiHarness(t, http.StatusCreated, refusedAnswer)
+	h.Jobs = newMemJobs()
+	away := &awayStore{outboxStore: h.Outbox}
+	away.away.Store(true)
+	h.Outbox = away
+	var answer map[string]any
+	if err := json.Unmarshal([]byte(refusedAnswer), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.recordRefusedApplications(context.Background(), orderPayload, answer); err == nil {
+		t.Fatal("acked although the event of the refusal is not kept")
+	}
+	away.away.Store(false)
+	if err := h.recordRefusedApplications(context.Background(), orderPayload, answer); err != nil {
+		t.Fatal(err)
+	}
+	if e := pub.byType("provision.app_failed"); e == nil {
+		t.Error("the refusal was not sent by the next delivery")
+	}
+}

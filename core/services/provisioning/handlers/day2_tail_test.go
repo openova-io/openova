@@ -309,8 +309,8 @@ func TestDay2Tail_AnEndTheStoreRefusedIsKeptAtALaterLook(t *testing.T) {
 		after: func(_ time.Duration, f func()) { looks <- f }}
 	job, data := committed(jobs, "install")
 	h.launchDay2Tail(data, job) // ends at once, by the panic
-	waitFor(t, "the wait sets its look", func() bool { return len(looks) == 1 })
-	<-h.Wake // the notice of the end itself; nobody answers it here
+	waitFor(t, "the wait gives its notice and sets its look", func() bool { return len(looks) == 1 && len(h.Wake) == 1 })
+	<-h.Wake // nobody answers the notice of the end itself here
 
 	(<-looks)()
 	if len(looks) != 1 || len(h.Wake) != 1 {
