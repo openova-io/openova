@@ -340,8 +340,8 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The order is saved with the mark, for a start that has to go on with it.
-	prevStatus, end, err := beginRemoval(h, dep, removal.ByWipe, wiperesume.OrderOf(admin, calls), func() bool { return false })
+	// The order is saved with the mark, for a start that has to go on with it. The record may have been deleted meanwhile.
+	prevStatus, end, err := beginRemoval(h, dep, removal.ByWipe, wiperesume.OrderOf(admin, calls), func() bool { return !holdsRecord(h, dep) })
 	if err != nil {
 		h.log.Warn("wipe refused", "id", dep.ID, "err", err)
 		removal.Refuse(w, err)

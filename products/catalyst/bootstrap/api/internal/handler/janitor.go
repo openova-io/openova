@@ -440,7 +440,7 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 
 	// The kubeconfigs, the clients of every region (helmwatch.Bridge stops connecting) and, last, the record.
 	var again func() error
-	if err := removeDeployment(h, id); err != nil {
+	if _, _, err := removeDeployment(h, id); err != nil {
 		addErr("remove kubeconfigs and record", err)
 		again = finishRemoval(h, id)
 	}

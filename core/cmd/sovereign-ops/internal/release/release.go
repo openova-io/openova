@@ -126,7 +126,7 @@ type config struct {
 // deps is what the step reaches outside itself; tests replace each.
 type deps struct {
 	cluster cluster
-	saToken string // the ServiceAccount token of the step, for the console API
+	saToken string // the token of the step for the console API (apiToken)
 	peers   func(k kit) ([]region, error)
 	// parsePeers reads the documents of the Secret the installation's services
 	// and Jobs reach the peer regions with.
@@ -179,10 +179,14 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return nil, err
 	}
 	cfg.statusNS = ns
+	forAPI, err := apiToken(c.token)
+	if err != nil {
+		return nil, err
+	}
 	hc := storetls.New(30*time.Second, *caFile)
 	d := deps{
 		cluster:    c,
-		saToken:    c.token,
+		saToken:    forAPI,
 		peers:      func(k kit) ([]region, error) { return loadPeers(cfg.kubeconfigDir, k) },
 		parsePeers: parsePeers,
 		login: func(ctx context.Context) (store, string, error) {

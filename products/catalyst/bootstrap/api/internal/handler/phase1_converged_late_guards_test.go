@@ -276,6 +276,10 @@ func TestJanitorDestroy_MarksTheRecordFirst(t *testing.T) {
 			if destroyed != tc.destroy || markedForWipe(dep) != tc.marked || !f.recordPresent() {
 				t.Errorf("destroyed %v, marked %v, record present %v", destroyed, markedForWipe(dep), f.recordPresent())
 			}
+			// The janitor takes its own mark back on every path, and never that of a wipe a person started.
+			if want := tc.name == "wiped meanwhile"; dep.wipeInFlight != want {
+				t.Errorf("a wipe in flight after the pass: %v, want %v", dep.wipeInFlight, want)
+			}
 		})
 	}
 }

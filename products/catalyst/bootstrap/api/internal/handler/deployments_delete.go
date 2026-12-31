@@ -4,10 +4,11 @@
 //
 //   - "Delete record only" — DELETE /api/v1/deployments/{id} (this file).
 //     Removes the right of the Sovereign to send notices through this one, the
-//     kubeconfig of every region, its clusters in the informer cache and its
-//     record. Does NOT touch the cloud: the Sovereign KEEPS RUNNING and is
-//     orphaned by choice, e.g. once the customer Sovereign is handed over, or
-//     when a stuck record persists after a manual cleanup.
+//     access files of every region, its clusters in the informer cache, its
+//     record and the work folder of every provider. Does NOT touch the cloud:
+//     a Sovereign that still stands KEEPS RUNNING, and the answer names its
+//     machines and every file that stays. Useful once the customer Sovereign is
+//     handed over, or when a stuck record persists after a manual cleanup.
 //
 //   - "Delete record AND wipe Sovereign" — the UI calls POST
 //     /api/v1/deployments/{id}/wipe instead (wipe.go), which destroys the
@@ -18,7 +19,8 @@
 //	200/204 — record deleted (or already absent)
 //	404     — unknown deployment id, or another owner's (issue #689)
 //	409     — deployment is still in-flight (runProvisioning may still
-//	          Commit the row), a wipe or the clean-up removes it, a retry has just begun, or
+//	          Commit the row), a wipe or the clean-up removes it (not one that a restart
+//	          cut), a retry has just begun, or
 //	          its record names a model key that may still be valid (AIP-623)
 //	500     — not everything could be removed: the record stays and this
 //	          Sovereign finishes the removal by itself, or a second DELETE
@@ -61,10 +63,10 @@ type deleteDeploymentResponse struct {
 	DeploymentID  string `json:"deploymentId"`
 	SovereignFQDN string `json:"sovereignFQDN,omitempty"`
 	StoreDeleted  bool   `json:"storeDeleted"`
-	LocalCleaned  bool   `json:"localCleaned"`
 	PDMReleased   bool   `json:"pdmReleased,omitempty"`
 	Mode          string `json:"mode"`
 	Note          string `json:"note,omitempty"`
+	lifecycle.RecordFiles
 }
 
 // destroyedTerminalStatus reports whether a deployment's infra is already
@@ -141,9 +143,9 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, out)
 		return
 	}
-	// The record is where a wipe writes what it could not destroy.
+	// The record is where a wipe writes what it could not destroy, and it destroys from the work folders.
 	if wiping {
-		out.Note = "nothing was deleted: " + removal.Running(run) + "; wait for its end"
+		out.Note = "nothing was deleted: " + removal.Running(run) + ", and it needs the files; wait for its end"
 		writeJSON(w, http.StatusConflict, out)
 		return
 	}
@@ -178,15 +180,17 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.PDMReleased, out.Note = releasePool(h, dep) // while the record stands, so an interrupted one is asked again
-	if err := removeDeployment(h, id); err != nil {
+	files, note, err := removeDeployment(h, id)
+	out.RecordFiles, out.Note = files, noteAppend(out.Note, note)
+	if err != nil {
 		callers.End(id, finishRemoval(h, id))
-		out.Note = noteAppend(out.Note, "the record stays until all is removed, which goes on by itself: "+err.Error())
 		writeJSON(w, http.StatusInternalServerError, out)
 		return
 	}
 	callers.End(id, nil)
-	out.StoreDeleted, out.LocalCleaned = true, true
-	h.log.Info("delete-deployment: record-only delete complete", "id", id, "sovereignFQDN", fqdn, "priorStatus", status)
+	out.StoreDeleted = true
+	h.log.Info("delete-deployment: record-only delete complete", "id", id, "sovereignFQDN", fqdn, "priorStatus", status,
+		"localCleaned", out.LocalCleaned, "remains", out.Remains, "machines", out.Machines)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -212,43 +216,48 @@ func standing(h *Handler, w http.ResponseWriter, id string) bool {
 // clusters and, last, its record: without one its clusters count as this Sovereign's own (childDeployments). While
 // something is left the record stays, in memory too. First-boot logs stay. It may be repeated. The status says nothing
 // here: it was read before the note, nothing starts after it (RemovingRecord), and a restart may leave it in flight.
-func removeDeployment(h *Handler, id string) error {
+//
+// The files, the record and the work folders of every provider group go in the order of lifecycle.RemoveRecordFiles; out
+// and note say what stays and what stood in the cloud.
+func removeDeployment(h *Handler, id string) (out lifecycle.RecordFiles, note string, err error) {
 	removing.Lock()
 	defer removing.Unlock()
+	wiped := false
 	if v, ok := h.deployments.Load(id); ok {
 		dep := v.(*Deployment)
 		dep.mu.Lock()
 		busy, rec := dep.wipeInFlight, dep.toRecord()
 		dep.mu.Unlock()
 		if busy {
-			return errors.New("a wipe of this deployment runs")
+			return out, "", errors.New("a wipe of this deployment runs")
 		}
+		wiped = rec.Status == "wiped"
 		// Another row takes its place: background work that holds the old one reads that it is gone (holdsRecord).
 		h.deployments.Store(id, fromRecord(rec))
 	}
 	h.Loops.Wake(id) // its standing loops end now
-	kubeconfigs := func() error { return lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()) }
-	err := kubeconfigs()
-	if h.k8sCache != nil {
-		h.k8sCache.RemoveDeployment(id)
-		h.k8sCache.UnquarantineDeployment(id)
-	}
-	if err != nil {
-		h.log.Warn("delete-deployment: kubeconfig delete failed", "id", id, "err", err)
-		return fmt.Errorf("kubeconfig delete: %w", err)
-	}
-	row, held := h.deployments.LoadAndDelete(id)
-	if err = kubeconfigs(); err == nil && h.store != nil { // again: a region may have called until the row went
-		err = h.store.Delete(id)
-	}
-	if err != nil {
-		h.log.Warn("delete-deployment: store delete failed", "id", id, "err", err)
-		if held {
-			h.deployments.Store(id, row)
+	return lifecycle.RemoveRecordFiles(custodyChildren{h: h}.Places(), id, wiped, func(left []lifecycle.RemainingFile) error {
+		if h.k8sCache != nil {
+			h.k8sCache.RemoveDeployment(id)
+			h.k8sCache.UnquarantineDeployment(id)
 		}
-		return fmt.Errorf("store delete: %w", err)
-	}
-	return nil
+		if len(left) > 0 {
+			h.log.Warn("delete-deployment: kubeconfig delete failed", "id", id, "remains", left)
+			return errors.New("an access file of it stays")
+		}
+		row, held := h.deployments.LoadAndDelete(id)
+		err := lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()) // again: a region may have called until the row went
+		if err == nil && h.store != nil {
+			err = h.store.Delete(id)
+		}
+		if err != nil {
+			h.log.Warn("delete-deployment: store delete failed", "id", id, "err", err)
+			if held {
+				h.deployments.Store(id, row)
+			}
+		}
+		return err
+	})
 }
 
 // finishRemoval is removeDeployment for the repeats, which hold neither lock yet: a release that runs would save its
@@ -261,7 +270,8 @@ func finishRemoval(h *Handler, id string) func() error {
 			return err
 		}
 		defer release()
-		return removeDeployment(h, id)
+		_, _, err = removeDeployment(h, id)
+		return err
 	}
 }
 

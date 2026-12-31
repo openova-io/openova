@@ -393,12 +393,12 @@ export async function poolDomains(page: Page): Promise<string[]> {
 /* ── The cutover ───────────────────────────────────────────────────── */
 
 /**
- * The 11 steps of the shipped cutover chain, in order, as the clauses of rows G11 and 162 and the
- * repository's CLAUDE.md name them (platform/self-sovereign-cutover/chart).
+ * The steps of the shipped cutover chain, in the order of the label bp.openova.io/cutover-order on the
+ * step ConfigMaps of platform/self-sovereign-cutover/chart. tests/e2e/bootstrap-kit compares this list
+ * with the chart (FND-620).
  */
 export const CUTOVER_STEPS = [
-  'gitea-mirror', 'harbor-projects', 'harbor-prewarm', 'registry-pivot', 'flux-gitrepository-patch', 'helmrepository-patches',
-  'catalyst-api-env-patch', 'egress-block-test', 'gitea-token-mint', 'vcluster-registry-pivot', 'crossplane-provider-pivot',
+  'harbor-prewarm', 'registry-pivot', 'upstream-flip', 'ownership-pivot', 'parent-release', 'egress-block-test',
 ]
 
 /** The cutover's status ConfigMap catalyst/self-sovereign-cutover-status; its absence fails the test. */

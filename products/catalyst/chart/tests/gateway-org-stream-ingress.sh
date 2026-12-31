@@ -50,7 +50,7 @@ pod='.spec.template.spec'
 ctr='.spec.template.spec.containers[0]'
 is "ServiceAccount" "$pod.serviceAccountName" "gateway" gw.yaml
 is "automount" "$pod.automountServiceAccountToken" "false" gw.yaml
-is "volumes" "$pod.volumes | to_json(0)" '[{"name":"catalyst-api-token","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600}}]}}]' gw.yaml
+is "volumes" "$pod.volumes | to_json(0)" '[{"name":"catalyst-api-token","projected":{"sources":[{"serviceAccountToken":{"audience":"catalyst-organization-stream","path":"token","expirationSeconds":3600}}]}}]' gw.yaml
 is "container" "$ctr.name" "gateway" gw.yaml
 is "mounts" "$ctr.volumeMounts | to_json(0)" '[{"name":"catalyst-api-token","mountPath":"/var/run/secrets/catalyst-api","readOnly":true}]' gw.yaml
 is "token file" "$ctr.env[] | select(.name == \"CATALYST_API_TOKEN_FILE\") | .value" "/var/run/secrets/catalyst-api/token" gw.yaml
