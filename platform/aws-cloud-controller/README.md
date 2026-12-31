@@ -78,7 +78,7 @@
    node without a provider ID would be looked up by its node name, and a miss
    would remove a live node. It runs from the commit that adds the region's
    first node pool with bounds
-   ([ADR-0066](../../docs/adr/0066-node-pool-bounds-autoscaler-writes-the-count.md)):
+   ([ADR-0068](../../docs/adr/0068-node-pool-bounds-autoscaler-writes-the-count.md)):
    the node autoscaler ends machines all the time, and the Node of each must
    go with it. Before that commit every node of the region must have a
    provider ID (`kubectl get nodes -o custom-columns=NAME:.metadata.name,ID:.spec.providerID`);

@@ -1,4 +1,4 @@
-# A pool with bounds (ADR-0066): a scaling group of the cloud holds the
+# A pool with bounds (ADR-0068): a scaling group of the cloud holds the
 # machines, this module writes its smallest and largest size, and the node
 # autoscaler of the region (bootstrap-kit slot 55f) alone writes the number
 # between them. A pool without bounds plans nothing of this file.

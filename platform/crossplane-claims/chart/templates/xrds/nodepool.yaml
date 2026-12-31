@@ -16,7 +16,7 @@
 #
 # A pool has a fixed number of nodes, replicas, unless it gives bounds: with
 # minReplicas and maxReplicas the region's node autoscaler alone writes the
-# number between them, and replicas is the size the pool starts with (ADR-0066).
+# number between them, and replicas is the size the pool starts with (ADR-0068).
 # Only the AWS pack's Composition reads the bounds, so a pool takes them only
 # with a flavor of that cloud's form (family.size); on another pack they would be
 # ignored in silence. No pool has a rollout strategy or a replacement

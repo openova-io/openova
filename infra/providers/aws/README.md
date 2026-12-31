@@ -107,7 +107,7 @@ resources and what the provider calls to create, read back and delete them:
   `iam:AddRoleToInstanceProfile`, `iam:RemoveRoleFromInstanceProfile`,
   `iam:DeleteInstanceProfile`.
 
-A node pool with bounds (`day2/nodepool/scaling.tf`, ADR-0066) needs these
+A node pool with bounds (`day2/nodepool/scaling.tf`, ADR-0068) needs these
 beside them; a Sovereign without such a pool never calls one:
 
 - the scaling group: `autoscaling:CreateAutoScalingGroup`,

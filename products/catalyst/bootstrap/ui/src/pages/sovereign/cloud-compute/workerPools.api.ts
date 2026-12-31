@@ -4,7 +4,7 @@
  * size is the only thing that changes after it is added, and a change is a
  * commit to that file through catalyst-api. A size is a fixed count or, on a
  * pack that offers them, bounds: a smallest and a largest size between which
- * the region's autoscaler writes the count (ADR-0066). A pool keeps the kind
+ * the region's autoscaler writes the count (ADR-0068). A pool keeps the kind
  * of size it was added with.
  *
  *   GET    /api/v1/sovereign/pools                   the pools the files hold, the pack's limits, the primary region

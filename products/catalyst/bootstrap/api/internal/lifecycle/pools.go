@@ -8,7 +8,7 @@
 // applies the file and the pack's Composition makes it one unit Workspace of
 // the module day2/nodepool. Nothing is written to the cluster.
 //
-// A pool has a fixed count, or bounds (ADR-0066, CLD-205): a smallest and a
+// A pool has a fixed count, or bounds (ADR-0068, CLD-205): a smallest and a
 // largest size between which the region's autoscaler writes the count. A pool
 // is one or the other from its creation, and only a pack that implements
 // poolScaler offers bounds. The commit that writes a pool with bounds also

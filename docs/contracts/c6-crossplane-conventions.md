@@ -274,7 +274,7 @@ impossible.
 - A cloud attribute has one writer.
 - The bootstrap worker pool belongs to the base Workspace. A `NodePool`
   resource is an additional pool and never touches the bootstrap pool.
-- The number of nodes of a `NodePool` has one writer (ADR-0066). Without
+- The number of nodes of a `NodePool` has one writer (ADR-0068). Without
   bounds it is the commit: `spec.replicas`. With `spec.minReplicas` and
   `spec.maxReplicas` the commit writes the bounds, the region's node
   autoscaler alone writes the number between them, `spec.replicas` is the

@@ -5,7 +5,7 @@
 # the kit lists neither, so another cloud never renders them.
 #
 # It writes the number of machines of the node pools with bounds, between
-# those bounds, and of no other pool (docs/adr/0066). It finds them by the
+# those bounds, and of no other pool (docs/adr/0068). It finds them by the
 # tags the pool's module writes, by the installation's id.
 #
 # REGION_NODE_AUTOSCALER is the region's switch. The commit that adds a pool

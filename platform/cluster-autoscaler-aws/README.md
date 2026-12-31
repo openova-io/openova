@@ -13,7 +13,7 @@ region that has a node pool with bounds.
    `kube-system`, on the control-plane node). It is the AWS counterpart of
    `bp-cluster-autoscaler-hcloud`. It writes one thing: the number of machines
    of a pool with bounds, between the bounds the pool's file sets
-   ([ADR-0066](../../docs/adr/0066-node-pool-bounds-autoscaler-writes-the-count.md)).
+   ([ADR-0068](../../docs/adr/0068-node-pool-bounds-autoscaler-writes-the-count.md)).
 3. **Canonical docs.** [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md)
    (provider packs) and
    [`docs/contracts/c6-crossplane-conventions.md`](../../docs/contracts/c6-crossplane-conventions.md)

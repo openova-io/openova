@@ -1,4 +1,4 @@
-# ADR-0066 — A node pool may carry bounds: a commit writes them, the node autoscaler writes the count
+# ADR-0068 — A node pool may carry bounds: a commit writes them, the node autoscaler writes the count
 
 Status: Accepted
 Date: 2026-12-31

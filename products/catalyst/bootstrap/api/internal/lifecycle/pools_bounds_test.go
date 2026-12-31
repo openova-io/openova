@@ -1,6 +1,6 @@
 package lifecycle
 
-// Node pools with bounds (CLD-205, ADR-0066): the commit writes the bounds and
+// Node pools with bounds (CLD-205, ADR-0068): the commit writes the bounds and
 // the keys that run the region's autoscaler, together and in one commit.
 
 import (

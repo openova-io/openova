@@ -1,4 +1,4 @@
-# Plan runs of a pool with bounds (scaling.tf, ADR-0066), against a mock of the
+# Plan runs of a pool with bounds (scaling.tf, ADR-0068), against a mock of the
 # cloud: no machine is made and no endpoint is called. Run from the module
 # directory:
 #   tofu init -backend=false && tofu test
