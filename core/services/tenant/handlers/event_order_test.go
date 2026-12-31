@@ -163,12 +163,14 @@ func TestRedeliveryAfterAStoreErrorFinishesTheRest(t *testing.T) {
 	f, s := newFakeDocStore(t)
 	seedOrg(f, "active")
 	refuse := true
-	f.refuse = func(command string, cmd map[string]any) bool {
-		if command != "insert" || !refuse { // the claim of the second change
-			return false
+	f.set(func() {
+		f.refuse = func(command string, cmd map[string]any) bool {
+			if command != "insert" || !refuse { // the claim of the second change
+				return false
+			}
+			return cmd["documents"].([]any)[0].(map[string]any)["_id"] == lateOrg+"|2"
 		}
-		return cmd["documents"].([]any)[0].(map[string]any)["_id"] == lateOrg+"|2"
-	}
+	})
 	e := appEvent("provision.app_ready", newerTime, lateApp, "db-1")
 	if err := (&ConsumerHandler{Store: s}).Start(t.Context(), feed{e}); err == nil {
 		t.Fatal("a store error must be returned, so that the event is redelivered")
@@ -176,7 +178,7 @@ func TestRedeliveryAfterAStoreErrorFinishesTheRest(t *testing.T) {
 	if got := getOrg(t, s).Apps; !reflect.DeepEqual(got, []string{lateApp}) {
 		t.Fatalf("apps = %v before the redelivery, want the first alone", got)
 	}
-	refuse = false
+	f.set(func() { refuse = false })
 	consume(t, s, e)
 	if got := getOrg(t, s).Apps; !reflect.DeepEqual(got, []string{lateApp, "db-1"}) {
 		t.Fatalf("apps = %v, want both", got)

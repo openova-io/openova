@@ -111,7 +111,9 @@ func TestMembersHandleTenantDeleted_StoreErrorPropagates(t *testing.T) {
 func TestMembersHandleTenantDeleted_UnreadStatusPurgesNothing(t *testing.T) {
 	f, s := newFakeDocStore(t)
 	seedOrg(f, statusDeleted)
-	f.refuse = func(command string, _ map[string]any) bool { return command == "find" }
+	f.set(func() {
+		f.refuse = func(command string, _ map[string]any) bool { return command == "find" }
+	})
 	c := &MembersCleanupConsumer{Store: s}
 	if err := c.handleTenantDeleted(t.Context(), mkMembersTenantDeletedEvent(lateOrg, "acme")); err == nil {
 		t.Error("the read error is not returned, so the event is lost")

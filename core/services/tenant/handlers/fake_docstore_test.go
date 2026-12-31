@@ -33,6 +33,13 @@ type fakeDocStore struct {
 	afterMatch func(command string)
 }
 
+// set changes the hooks, or what they read, while the driver may be asking.
+func (f *fakeDocStore) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
 // matched leaves the gap described at afterMatch. The caller holds f.mu.
 func (f *fakeDocStore) matched(command string) {
 	if hook := f.afterMatch; hook != nil {
