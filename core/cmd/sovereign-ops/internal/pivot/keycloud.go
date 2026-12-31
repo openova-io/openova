@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
 )
 
 // ckPack is what the pack's profile says about a key its own user replaces
@@ -20,6 +21,8 @@ type ckPack struct {
 	API             string `json:"api"`
 	KeysPerIdentity int    `json:"keysPerIdentity"`
 	KeyIDField      string `json:"keyIdField"`
+	// Measured is what was measured of the cloud, nil until that was done.
+	Measured *rotation.Measured `json:"measured"`
 }
 
 // ckAPICaller is a cloud where the user of a key makes and ends its own keys.
@@ -54,16 +57,10 @@ type ckKey struct {
 	LastUsedUnread string `json:"lastUsedUnread"`
 }
 
-// ckIdentity is the user of a key with its keys, and how exact the cloud's
-// answer about a last use is. Measured is false until that was measured.
+// ckIdentity is the user of a key with its keys.
 type ckIdentity struct {
-	User    string  `json:"user"`
-	Keys    []ckKey `json:"keys"`
-	LastUse struct {
-		Measured        bool  `json:"measured"`
-		DelaySeconds    int64 `json:"delaySeconds"`
-		RoundingSeconds int64 `json:"roundingSeconds"`
-	} `json:"lastUse"`
+	User string  `json:"user"`
+	Keys []ckKey `json:"keys"`
 }
 
 func (i ckIdentity) key(id string) (ckKey, bool) {
@@ -107,6 +104,12 @@ func ckCode(err error) int {
 }
 
 func (c *ckRun) call(ctx context.Context, verb string, signer map[string]string, id string, out interface{}) error {
+	return identityCall(ctx, c.d.identity, c.work, c.env(), c.kit.provider, verb, signer, id, out)
+}
+
+// identityCall runs one verb of provider-identity. The credentials go to its
+// standard input only.
+func identityCall(ctx context.Context, identity runner, dir string, env []string, provider, verb string, signer map[string]string, id string, out interface{}, more ...string) error {
 	if len(signer) == 0 {
 		return fmt.Errorf("provider-identity %s: no key to sign with", verb)
 	}
@@ -118,7 +121,7 @@ func (c *ckRun) call(ctx context.Context, verb string, signer map[string]string,
 	if err != nil {
 		return err
 	}
-	raw, errOut, code, err := c.d.identity.run(ctx, c.work, c.env(), in, verb, "--provider", c.kit.provider)
+	raw, errOut, code, err := identity.run(ctx, dir, env, in, append([]string{verb, "--provider", provider}, more...)...)
 	if err != nil {
 		return ops.Transient(fmt.Errorf("provider-identity %s: %w", verb, err))
 	}
@@ -180,6 +183,9 @@ func (c *ckRun) change(ctx context.Context, verb string, signer map[string]strin
 		if id == s.FirstKeyID && verb == "own-key-delete" && (s.Step != 9 || s.DeleteIntentAt == "") {
 			return fmt.Errorf("%s: the old key was not read as switched off", verb)
 		}
+		if why := c.pack.Measured.Why(c.now()); id == s.FirstKeyID && why != "" {
+			return fmt.Errorf("%s: the old key is not ended: %s", verb, why)
+		}
 	}
 	return c.call(ctx, verb, signer, id, nil)
 }
@@ -211,12 +217,26 @@ func (c *ckRun) accepts(ctx context.Context, creds map[string]string) (bool, err
 	return *v.Accepted, nil
 }
 
+// acceptsOld is accepts for a key that was ended. Where the cloud was measured,
+// only an answer it gave to an ended key then is a refusal: any other one says
+// nothing about the key.
+func (c *ckRun) acceptsOld(ctx context.Context, creds map[string]string) (bool, error) {
+	if c.pack.API != ckAPICaller || c.pack.Measured.Why(c.now()) != "" {
+		return c.accepts(ctx, creds)
+	}
+	ok, answer, err := keyAnswer(func(out interface{}) error { return c.call(ctx, "own-key-answer", creds, "", out) })
+	if err != nil || ok || c.pack.Measured.Refuses(answer) {
+		return ok, err
+	}
+	return false, ops.Transient(fmt.Errorf("the cloud answers the old key with %s, which is not what it answered to an ended key when that was measured", answer))
+}
+
 // proveEnded asks until the cloud has refused a key three times over five
 // minutes. One acceptance starts the count again.
 func (c *ckRun) proveEnded(ctx context.Context, creds map[string]string) error {
 	end := c.now().Add(20 * time.Minute)
 	for refused := 0; ; {
-		ok, err := c.accepts(ctx, creds)
+		ok, err := c.acceptsOld(ctx, creds)
 		if err != nil {
 			return err
 		}

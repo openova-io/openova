@@ -242,6 +242,39 @@ func TestOwnKeyFields(t *testing.T) {
 	}
 }
 
+// TestOwnKeyMeasured: a measurement stands whole in a profile or not at all, and
+// an answer without the cloud's own code is none.
+func TestOwnKeyMeasured(t *testing.T) {
+	const whole = `day: "2026-12-01", caller: true, offAnswer: 403 Off, deletedAnswer: 401 Gone, lastUseDelaySeconds: 14400, lastUseRoundingSeconds: 60`
+	profile := func(measured string) string {
+		return strings.Replace(demoProfile, "identity: {mode: supplied}",
+			"identity: {mode: supplied, ownKey: {api: caller, keysPerIdentity: 2, keyIdField: \"\", keySecretField: token, measured: {"+measured+"}}}", 1)
+	}
+	m := loadDemo(t, profile(whole)).Spec.Identity.OwnKey.Measured
+	if m == nil || *m != (KeyMeasured{"2026-12-01", true, "403 Off", "401 Gone", 14400, 60}) {
+		t.Fatalf("read as %+v", m)
+	}
+	if m := loadDemo(t, profile(`day: "2026-12-01", caller: false`)).Spec.Identity.OwnKey.Measured; m == nil || m.Caller {
+		t.Fatalf("a cloud without the calls: read as %+v", m)
+	}
+	for name, change := range map[string][2]string{
+		"no day":              {`day: "2026-12-01", `, ""},
+		"no day of the year":  {"2026-12-01", "December"},
+		"no verdict":          {"caller: true, ", ""},
+		"no answer when off":  {"offAnswer: 403 Off, ", ""},
+		"a status alone":      {"403 Off", `"403"`},
+		"an accepting answer": {"401 Gone", "200 OK"},
+		"no delay":            {"lastUseDelaySeconds: 14400, ", ""},
+		"a delay of nothing":  {"14400", "0"},
+		"no rounding":         {", lastUseRoundingSeconds: 60", ""},
+		"another field":       {"caller: true", "caller: true, guessed: true"},
+	} {
+		if _, err := Load(fixtureDir(t, profile(strings.Replace(whole, change[0], change[1], 1)))); err == nil || !strings.Contains(err.Error(), "ownKey.measured") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // fixtureDir copies the two schemas into a new providers directory and
 // writes one pack "demo" with the given profile; pack.yaml is valid.
 func fixtureDir(t *testing.T, profile string) string {

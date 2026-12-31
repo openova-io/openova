@@ -100,9 +100,6 @@ func TestInspectOwnKeys(t *testing.T) {
 		!got.Keys[0].LastUsedAt.Equal(time.Date(2025, 11, 30, 10, 1, 0, 0, time.UTC)) {
 		t.Fatalf("%+v, %v", got, err)
 	}
-	if got.LastUse.Measured {
-		t.Fatal("the delay of the last use is given as measured; no measurement of it is recorded")
-	}
 
 	// A last use that is not there is unread, never a time and never "unused".
 	for name, a := range map[string][2]string{
@@ -142,6 +139,34 @@ func TestInspectOwnKeys(t *testing.T) {
 			"GetAccessKeyLastUsed": {"200", lastUsed("")}}}
 		if got, err := f.serve(t).InspectOwnKeys(context.Background(), fixtureCreds()); err == nil {
 			t.Errorf("%s: read as %+v", name, got)
+		}
+	}
+}
+
+// TestAnswerToKey: the answer is told as the cloud gave it, status and code.
+func TestAnswerToKey(t *testing.T) {
+	for want, body := range map[string]string{
+		"200":                      "<GetCallerIdentityResponse/>",
+		"403 InvalidClientTokenId": fault("InvalidClientTokenId"),
+		"403 AccessDenied":         fault("AccessDenied"),
+		"403":                      "<html>a proxy</html>",
+		"500":                      fault("a code with spaces"),
+	} {
+		var status int
+		_, _ = fmt.Sscan(want, &status)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		p := New()
+		p.sts = func() string { return srv.URL }
+		ok, said, err := p.AnswerToKey(context.Background(), fixtureCreds())
+		srv.Close()
+		if err != nil || said != want || ok != (status == 200) {
+			t.Errorf("%s: %v, %q, %v", want, ok, said, err)
+		}
+		if _, said, err := p.AnswerToKey(context.Background(), fixtureCreds()); err == nil || said != "" {
+			t.Errorf("no answer: %q, %v", said, err)
 		}
 	}
 }

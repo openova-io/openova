@@ -114,8 +114,11 @@ itself alone (the resource `arn:aws:iam::<account>:user/${aws:username}`):
 them, and with a key that is said to serve this Sovereign alone, the Sovereign
 replaces the key it was created with after its cutover: it makes a second key of
 the same user, moves every reader to it, waits until the first one is no longer
-used, switches it off, and deletes it after seven days. It needs a user with one
-key: the cloud lets a user hold two. Without the rights, with the account's root
+used, switches it off, and deletes it after seven days. The last two come only
+when `spec.identity.ownKey.measured` of `profile.yaml` records how this cloud
+behaves with a key that is ended (`docs/RUNBOOKS.md` 2.37); until then the first
+key stays valid and the console says why. It needs a user with one key: the
+cloud lets a user hold two. Without the rights, with the account's root
 or with a role's session nothing is changed, and the console asks the owner for a
 new key.
 

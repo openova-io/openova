@@ -1438,6 +1438,7 @@ Then run the hand-over again: the step goes on from where it stopped and sets `r
 - the link to the access key page of the cloud, the numbered steps and the form for the new key, where a new key settles it;
 - "You can delete the old key now", with the last four characters of its id, only after every reader runs on the new key (`cloudKey.replacedAt`) and never for a key that is marked as shared, at the moment the page is read. It comes only where the cloud did not let the Sovereign end the key. Delete nothing at the cloud before this line is there;
 - "Nothing else uses the old key: end it for me", for the reason `use-unreadable`: the cloud does not tell when the old key was last used, so the Sovereign asks. After the click it goes on by itself: it switches the key off once its other checks are met and deletes it after at least seven days. Nobody goes to the cloud for it;
+- for the reason `cloud-not-measured` only the sentence that the old key stays valid for now and that nothing is asked (section 2.37, "A cloud that was not measured");
 - "Check now", which starts one run of the CronJob `catalyst/cloud-key-replacement`. It also runs by itself every ten minutes.
 
 *The question.* The create form and the form for a new key ask "Is this key used by anything else?". Only "No" lets the Sovereign replace that key by itself and end it. With "Yes" or "I do not know" it never ends the key. If a key turns out to be used elsewhere, the owner says so under Settings; for that key this cannot be taken back.
@@ -1725,7 +1726,24 @@ Read its state in the ConfigMap `catalyst/self-sovereign-cutover-status`:
 | `cloudKey.nextAttemptAt`, `cloudKey.attempts` | When it tries again; the pause doubles from ten minutes to six hours |
 | `cloudKey.replacedAt`, `.firstKeyDisabledAt`, `.firstKeyEndedAt` | When every reader was on the new key, and when the old one was switched off and deleted |
 
-**The two waits.** The old key is switched off after `CLOUD_KEY_QUIET_HOURS` (24 or more) without a use that the cloud reports, and after every region has a whole backup made with the new key. It is deleted after `CLOUD_KEY_DISABLED_DAYS` (7 or more) in which it was switched off and every reader ran. Both are settings of the variables document; a lower value is refused. On a pack whose delay in reporting the last use was not measured yet, the old key is not switched off at all, and the notice says `use-unreadable` when that has lasted long.
+**The two waits.** The old key is switched off after `CLOUD_KEY_QUIET_HOURS` (24 or more) without a use that the cloud reports, and after every region has a whole backup made with the new key. It is deleted after `CLOUD_KEY_DISABLED_DAYS` (7 or more) in which it was switched off and every reader ran. Both are settings of the variables document; a lower value is refused. The delay with which the cloud reports a use is added to the first; it stands in the pack's profile.
+
+**A cloud that was not measured.** The old key is switched off only on a pack whose `infra/providers/<pack>/profile.yaml` holds `spec.identity.ownKey.measured`. Without it every reader still moves to the new key, the old key stays valid, and `cloudKey.notice` says `cloud-not-measured` with what is missing. The owner has nothing to do and cannot lift it. An upgrade to a release with the record lets the replacement go on by itself. A key that was already switched off is switched on again.
+
+**Measure a cloud.** This is done once for each cloud, outside any installation. It takes about a day, because it uses a key for 40 minutes and then leaves it alone for at least six hours, three times.
+
+1. In an account of the gate make a user that nothing else uses, with one key and the rights for its own keys (for `aws` the six in `infra/providers/aws/README.md`). Never take the key of an installation or one that is shared: the command refuses a user with a second key, but it cannot see who else uses the first.
+2. Put the credentials into a file that only you can read, as one JSON object with the pack's credential fields: for `aws` `aws_access_key` and `aws_secret_key`; for `huawei` `access_key`, `secret_key`, `project_id`, `region`, where the installation needs it `cloud_api_domain`, and `cloud_auth_url`, the identity address of the cloud.
+3. At the root of the repository build the two programs, `(cd core/cmd/sovereign-ops && go build -o "$OUT/sovereign-ops" .)` and `(cd products/catalyst/bootstrap/api && go build -o "$OUT/provider-identity" ./cmd/provider-identity)`, and run
+
+   ```bash
+   "$OUT/sovereign-ops" measure-cloud-key --provider <pack> --pack infra/providers/<pack> \
+     --provider-identity "$OUT/provider-identity" --key-is-the-gates-own < "$KEY_FILE"
+   ```
+
+4. Exit 0: the last line begins with `measured:`. Put it as it is into `spec.identity.ownKey` of the pack's profile, in a pull request of its own. `caller: false` means that the cloud's identity address does not publish the calls. For a pack with `ownKey.api: none` whose address does publish them, the first line of the output names the two changes that belong into the same pull request.
+5. Any other exit: nothing is recorded. The key the command was given is never changed. Stop the command with an interrupt, never harder: it then deletes the key it made. If an error names a key that is left, its last four characters are there; delete that key at the cloud before the next run.
+6. Delete the user and the file.
 
 **When something stops while the old key is switched off**, start one run with `kubectl -n catalyst create job cloud-key-replacement-manual-$(date -u +%s) --from=cronjob/cloud-key-replacement`. It looks at every reader and switches the old key on again when one misses it. The runs that follow do the same without a hand.
 
