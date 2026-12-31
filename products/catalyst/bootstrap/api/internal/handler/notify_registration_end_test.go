@@ -35,7 +35,7 @@ var endOfRecord = map[string]func(t *testing.T, h *Handler, id string){
 		}
 	},
 	"reap": func(t *testing.T, h *Handler, id string) {
-		if err := h.reapDeployment(id, "test", t.TempDir()); err != nil {
+		if err := reapNow(h, id, "test", t.TempDir()); err != nil {
 			t.Fatal(err)
 		}
 	},

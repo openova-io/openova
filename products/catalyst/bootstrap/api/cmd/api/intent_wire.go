@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
@@ -50,7 +51,10 @@ type intentSub struct {
 	ch      chan intent.CacheEvent
 }
 
-var _ intent.ObjectCache = (*intentCache)(nil)
+var (
+	_ intent.ObjectCache  = (*intentCache)(nil)
+	_ agentproject.Lister = (*intentCache)(nil)
+)
 
 func newIntentCache(f *k8scache.Factory) *intentCache {
 	return &intentCache{f: f, hubs: map[string]*intentHub{}}
@@ -69,6 +73,24 @@ func (c *intentCache) Get(clusterID, kind, namespace, name string) *unstructured
 		}
 	}
 	return nil
+}
+
+// List returns the cached objects of one kind in namespace, or in every
+// namespace for ""; an error before the kind has synced.
+func (c *intentCache) List(clusterID, kind, namespace string) ([]*unstructured.Unstructured, error) {
+	if !c.f.Synced()[clusterID][kind] {
+		return nil, fmt.Errorf("the informer cache of kind %s has not synced", kind)
+	}
+	items, _, err := c.f.List(clusterID, kind, nil)
+	return slices.DeleteFunc(items, func(o *unstructured.Unstructured) bool {
+		return namespace != "" && o.GetNamespace() != namespace
+	}), err
+}
+
+// Regions returns the clusters of the other regions of clusterID's
+// installation: the cache reads them under <clusterID>-<region>.
+func (c *intentCache) Regions(clusterID string) []string {
+	return slices.DeleteFunc(c.f.Clusters(), func(id string) bool { return !strings.HasPrefix(id, clusterID+"-") })
 }
 
 // Watch delivers the later events of one kind in one cluster until cancel

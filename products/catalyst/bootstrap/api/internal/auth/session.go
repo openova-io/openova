@@ -140,6 +140,12 @@ type Claims struct {
 	// and InitiatedBy is the address of the sovereign-admin who opened it.
 	SupportSession bool   `json:"support_session,omitempty"`
 	InitiatedBy    string `json:"initiated_by,omitempty"`
+
+	// Project is the claim project of an agent token: the one project whose
+	// Applications the agent may create and change. The zero value is a
+	// token without the claim. agenttoken.Restrict and package agentproject
+	// read it.
+	Project ProjectLimit `json:"project,omitzero"`
 }
 
 // Initiator is the address of the person who acts in the session: the

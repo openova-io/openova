@@ -35,6 +35,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -119,6 +120,31 @@ func makeReadyDaemonSet(name string) *appsv1.DaemonSet {
 	}
 }
 
+// pivotNodes are the first n nodes of a fake cluster: cp-1, worker-1, ...
+func pivotNodes(n int) []k8sruntime.Object {
+	var out []k8sruntime.Object
+	for i := range n {
+		name := "cp-1"
+		if i > 0 {
+			name = fmt.Sprintf("worker-%d", i)
+		}
+		out = append(out, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	}
+	return out
+}
+
+// pivotCluster is a fake cluster of the given objects. Where they hold the
+// registry-pivot DaemonSet, the cluster has as many nodes as it schedules.
+func pivotCluster(objs ...k8sruntime.Object) *fakek8s.Clientset {
+	for _, o := range objs {
+		if ds, ok := o.(*appsv1.DaemonSet); ok && ds.Name == registrypivot.DaemonSetName {
+			objs = append(slices.Clone(objs), pivotNodes(int(ds.Status.DesiredNumberScheduled))...)
+			break
+		}
+	}
+	return fakek8s.NewSimpleClientset(objs...)
+}
+
 // installJobReactor wires a reactor that auto-completes any Created
 // Job by stamping a JobComplete=True condition. Without this the
 // fake clientset would return the freshly-created Job indefinitely
@@ -200,7 +226,7 @@ func fakeHandlerWithCutover(t *testing.T, objs ...k8sruntime.Object) (*Handler, 
 		t.Setenv("CATALYST_CONFIGURED_REGIONS", "hw-me-east-215-a-rtz-prod")
 	}
 	fastPivotClock(t)
-	client := fakek8s.NewSimpleClientset(objs...)
+	client := pivotCluster(objs...)
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	h.SetCutoverDepsFactory(func() (*cutoverDeps, error) {
 		return &cutoverDeps{core: client, ns: cutoverTestNS}, nil
@@ -319,9 +345,9 @@ func TestHandleCutoverStart_RunsAllStepsAndPersistsCompleted(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: cutoverStatusConfigMapName(), Namespace: cutoverTestNS},
 			Data: map[string]string{
 				"cutoverComplete":              "false",
-				"node.cp-1.registriesYaml":     "v2",
-				"node.worker-1.registriesYaml": "v2",
-				"node.worker-2.registriesYaml": "v2",
+				"node.cp-1.registriesYaml":     "local-only",
+				"node.worker-1.registriesYaml": "local-only",
+				"node.worker-2.registriesYaml": "local-only",
 			},
 		},
 	}

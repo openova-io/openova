@@ -117,13 +117,19 @@ jobs:
 
       # ── #4118 post-build smoke gate — fail before push if stale/incomplete ─
       # Asserts, against the freshly-BUILT image bytes (not a re-pull):
-      #   (a) the agent runtime is present (node + /usr/bin/claude) — the
-      #       original #4118 cache-miss shipped an agent-less image GREEN;
+      #   (0) the image runs as its own user and not as root, all probes run as
+      #       that user, and what it runs and serves is root's and not writable for it;
+      #   (a) the agent runtime is present (node + /usr/bin/claude + opencode) — the
+      #       original #4118 cache-miss shipped an agent-less image GREEN. OpenCode
+      #       starts, is the version we chose, and is the program for every
+      #       processor, not the one for the processor of the build machine;
       #   (b) the dashboard bundle is the NEW build — the /app/ SPA entry must
       #       reference a hashed Dashboard.*.js AND the dist must carry the
       #       #745-era dashboard route (v0.9.4), which the
       #       OLD (pre-#745) dashboard did NOT have. A cache-served archaic
       #       /app bundle fails here instead of reaching a live Sovereign.
+      #   (c) all layers together stay under a limit, because a new node loads each of
+      #       them before a workspace starts there.
       - name: Smoke-gate the built image (#4118)
         run: |
           set -euo pipefail
@@ -133,8 +139,50 @@ jobs:
           # ("unknown shorthand flag: 'c'") and the gate crashes on its own
           # invocation before testing anything. Every probe MUST override the
           # entrypoint with `--entrypoint`.
+          # Each probe runs as the image's own user and with the rights that the
+          # chart leaves it: none.
+          run=(docker run --rm --cap-drop ALL --security-opt no-new-privileges)
+          echo "::group::the size of the image"
+          # Unpacked and layer by layer: a file that a later layer removes still counts.
+          # The parts of the image come to about 1450 MB: the programs of the agents 600,
+          # the Python tool 330, the system packages with their base 290, Node 185, our own
+          # programs 30. npm's cache adds 295 or more. Raise the limit only for a part that
+          # the agents need.
+          limit=1650
+          size="$(docker history --human=false --format '{{.Size}}' "$IMG" | awk '{ sum += $1 } END { printf "%d", sum / 1000000 }')" \
+            || { echo "FAIL: cannot read the size of the image"; exit 1; }
+          [ "$size" -gt 0 ] || { echo "FAIL: the layers of the image have no size"; exit 1; }
+          echo "${size} MB, the limit is ${limit} MB"
+          [ "$size" -le "$limit" ] || { echo "FAIL: the image has ${size} MB, the limit is ${limit} MB"; exit 1; }
+          echo "::endgroup::"
+          echo "::group::the user of the image"
+          who="$("${run[@]}" --entrypoint sh "$IMG" -c 'echo "$(id -u):$(id -g)"')"
+          [ "$who" = 1000:1000 ] || { echo "FAIL: the image runs as ${who}, not as its user 1000:1000"; exit 1; }
+          "${run[@]}" --entrypoint sh "$IMG" -c 'touch "$HOME/.local/state/chepherd/try" "$HOME/try"' \
+            || { echo "FAIL: the user of the image cannot write in its home"; exit 1; }
+          # The agents' programs and the Node runtime under them (all of /opt), the page
+          # that the daemon serves, and the daemon itself.
+          # An owner can make a read-only file writable again, so the owner counts too.
+          loose="$("${run[@]}" --entrypoint find "$IMG" /opt /app /usr/local/bin \
+            \( ! -user 0 -o ! -type l -writable \) -print -quit)" \
+            || { echo "FAIL: cannot look through the programs and the page of the image"; exit 1; }
+          [ -z "$loose" ] || { echo "FAIL: an agent could change ${loose}"; exit 1; }
+          echo "::endgroup::"
           echo "::group::agent runtime (node + claude-code)"
-          docker run --rm --entrypoint sh "$IMG" -c 'node --version && /usr/bin/claude --version'
+          "${run[@]}" --entrypoint sh "$IMG" -c 'node --version && /usr/bin/claude --version'
+          echo "::endgroup::"
+          echo "::group::agent runtime (opencode)"
+          want="$(sed -nE 's|^.*"@opencode/cli-linux-x64-baseline": "([^"]+)".*$|\1|p' products/agenity/agent-tools/package.json)"
+          got="$("${run[@]}" --entrypoint sh "$IMG" -c 'HOME=/tmp/try opencode --version')" \
+            || { echo "FAIL: opencode does not start in the image"; exit 1; }
+          echo "opencode ${got}"
+          grep -qxF -e "$want" -e "opencode v$want" <<<"$got" \
+            || { echo "FAIL: the image has opencode '${got}', chosen is ${want}"; exit 1; }
+          program="$("${run[@]}" --entrypoint sh "$IMG" -c 'readlink -f "$(command -v opencode)"')"
+          case "$program" in
+            */cli-linux-x64-baseline/bin/opencode) ;;
+            *) echo "FAIL: opencode is ${program}, not the program for every processor"; exit 1 ;;
+          esac
           echo "::endgroup::"
           echo "::group::/app serves the WORKSPACES (v0.9.4) dashboard (#4180/#752)"
           # The decisive archaic-vs-new check for THE ROUTE THE USER LOADS:
@@ -144,12 +192,12 @@ jobs:
           # Dashboard.*.js ALSO matched — so a build that built the new
           # dashboard at /v0.9.4 but left /app wired to the old one passed
           # GREEN (the exact #4180 bug). Require the `ws` suffix explicitly.
-          docker run --rm --entrypoint grep "$IMG" \
+          "${run[@]}" --entrypoint grep "$IMG" \
             -qE '_astro/Dashboardws\.[A-Za-z0-9_-]+\.js' /app/web/dist/app/index.html \
             || { echo "FAIL: /app/index.html does NOT mount the workspaces Dashboardws bundle — /app is still wired to the ARCHAIC single-column dashboard (#4180)"; exit 1; }
           # And the archaic single-column Dashboard.*.js must NOT be what /app
           # loads (belt-and-suspenders against a regression that re-wires it).
-          docker run --rm --entrypoint sh "$IMG" \
+          "${run[@]}" --entrypoint sh "$IMG" \
             -c '! grep -qE "_astro/Dashboard\.[A-Za-z0-9_-]+\.js" /app/web/dist/app/index.html' \
             || { echo "FAIL: /app/index.html references the archaic Dashboard.*.js single-column bundle (#4180)"; exit 1; }
           echo "::endgroup::"
@@ -157,7 +205,7 @@ jobs:
           # The dist MUST also carry the #745-era routes the OLD (pre-#745,
           # archaic) dashboard did NOT have. A cache-served old web layer fails
           # HERE, before push.
-          docker run --rm --entrypoint sh "$IMG" \
+          "${run[@]}" --entrypoint sh "$IMG" \
             -c 'test -d /app/web/dist/v0.9.4' \
             || { echo "FAIL: built /app dist is missing the #745 dashboard route (v0.9.4) — a cache-served ARCHAIC dashboard layer shipped"; exit 1; }
           echo "::endgroup::"
