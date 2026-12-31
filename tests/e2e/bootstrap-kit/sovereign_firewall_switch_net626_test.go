@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -84,6 +85,7 @@ type fsRegion struct {
 	intent    map[string]string // files of the fleet intent folder
 	vars      map[string]any    // data of the ConfigMap sovereign-tls-vars
 	noFile    bool              // no edge node holds the filter file yet
+	bare      int64             // edge nodes of the two on which the front does not listen
 	side      fsSide            // the Gateway that release, gateway and want speak of
 	ports     map[string][2]int64
 }
@@ -169,9 +171,10 @@ func (r *fsRegion) release(ports [2]int64) {
 	if err := os.WriteFile(kubeconfig, []byte(text), 0o600); err != nil {
 		r.t.Fatal(err)
 	}
-	cmd := exec.Command(sdHelm(r.t), "template", "sovereign-tls-vars", r.chart, "--namespace", "flux-system", "--dry-run=server", //nolint:gosec // G204: the helm of the job, the chart of the tree
-		"--kube-version", "v1.35.10", "--api-versions", fsAPI, "--set", "global.sovereignFQDN="+fsFQDN,
-		"--set", strings.Join(set, ","))
+	args := []string{"template", "sovereign-tls-vars", r.chart, "--namespace", "flux-system", "--dry-run=server",
+		"--kube-version", "v1.35.10", "--api-versions", fsAPI, "--set", "global.sovereignFQDN=" + fsFQDN,
+		"--set", strings.Join(set, ",")}
+	cmd := exec.Command(sdHelm(r.t), append(args, r.words(dir)...)...) //nolint:gosec // G204: the helm of the job, the chart of the tree
 	cmd.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig, "HELM_CACHE_HOME="+dir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -184,6 +187,8 @@ func (r *fsRegion) release(ports [2]int64) {
 		name, _ := ftbDig(d, "metadata", "name").(string)
 		switch d["kind"] {
 		case "Kustomization":
+			// Flux takes a dependency whose spec changed as not ready.
+			r.ready[name] = r.ready[name] && reflect.DeepEqual(ftbDig(r.ks[name], "spec"), d["spec"])
 			r.ks[name] = d
 			now = append(now, name)
 		case "ConfigMap":
@@ -243,7 +248,9 @@ func (r *fsRegion) apply(name string) {
 		}
 		if d["kind"] == "DaemonSet" {
 			ready := int64(2)
-			if r.noFile {
+			if n, _ := ftbDig(d, "metadata", "name").(string); strings.HasSuffix(n, "-front") {
+				ready = r.fsFronts(n)
+			} else if r.noFile {
 				ready = 0
 			}
 			fsDaemonSetStatus(d, ready)

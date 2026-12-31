@@ -227,7 +227,7 @@ helm template smoke-sovereign-tls-vars . \
   --set 'parentZones[1].name=omani.homes' \
   --set 'parentZones[1].role=org-pool' \
   --set sharedGateway.httpsPort=8444 \
-  --set sharedGateway.httpPort=8081 \
+  --set sharedGateway.httpPort=8081 --set sharedGateway.frontReady=true \
   > "$TMP/sharedport.yaml" 2> "$TMP/sharedport.err" || {
   echo "FAIL: sharedGateway port-override render errored:" >&2
   cat "$TMP/sharedport.err" >&2
@@ -238,6 +238,16 @@ got=$(shared_ports "$TMP/sharedport.yaml")
 [ "$got" = "$want_moved" ] || {
   echo "FAIL: moved shared listener ports: want 4 x 8444 and 3 x 8081 and no other port, got:" >&2
   echo "$got" >&2
+  exit 1
+}
+# NET-629: the inner ports alone move nothing. Until the front was seen on the
+# public ports the listeners and the redirect keep 443 / 80.
+helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works \
+  --set 'parentZones[0].name=omani.works' --set 'parentZones[1].name=omani.homes' --set 'parentZones[1].role=org-pool' \
+  --set sharedGateway.httpsPort=8444 --set sharedGateway.httpPort=8081 > "$TMP/sharedwaits.yaml"
+got="$(shared_ports "$TMP/sharedwaits.yaml") $(grep -c 'SHARED_GATEWAY_HTTP_PORT: "80"' "$TMP/sharedwaits.yaml")"
+[ "$got" = "$(printf '4 \\"port\\":443\n3 \\"port\\":80') 1" ] || {
+  echo "FAIL: the front was not seen yet: want the shared listeners on 443 / 80, got: $got" >&2
   exit 1
 }
 # NET-623: a plain-HTTP listener admits only the Gateway's own namespace, an
@@ -406,7 +416,7 @@ done
 # name. The listeners follow the ports.
 for ports in '443 80' '8443 8080' '8445 8082'; do
   helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works \
-    --set "consoleGateway.httpsPort=${ports% *},consoleGateway.httpPort=${ports#* }" > "$TMP/consolefront.yaml"
+    --set "consoleGateway.httpsPort=${ports% *},consoleGateway.httpPort=${ports#* },consoleGateway.frontReady=true" > "$TMP/consolefront.yaml"
   got="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "sovereign-tls-vars") | .data | (.CONSOLE_FRONT_SERVER_NAMES, .CONSOLE_FRONT_CERTIFICATES)' "$TMP/consolefront.yaml")"
   want="$(printf '%s\n' '["console.t99.omani.works","api.t99.omani.works","marketplace.t99.omani.works"]' "[$own]")"
   [ "$got" = "$want" ] || {
@@ -422,6 +432,14 @@ for ports in '443 80' '8443 8080' '8445 8082'; do
     exit 1
   }
 done
+# NET-629: without the word of its front they stay on 8443 / 8080.
+got="$(helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works \
+  --set consoleGateway.httpsPort=8445,consoleGateway.httpPort=8082,sharedGateway.frontReady=true \
+  | yq 'select(.kind == "ConfigMap" and .metadata.name == "sovereign-tls-vars") | .data.CONSOLE_LISTENERS_YAML | from_json | [.[].port] | unique | sort | join(" ")')"
+[ "$got" = "8080 8443" ] || {
+  echo "FAIL: the console's front was not seen yet: want its listeners on 8443 / 8080, got: $got" >&2
+  exit 1
+}
 echo "  PASS"
 
 # ── Case 8: the Kustomizations that bring the firewall (ADR-0050) ──
@@ -444,9 +462,11 @@ shared_on=(--set sharedGateway.httpsPort=8444 --set sharedGateway.httpPort=8081)
 console_public=(--set consoleGateway.httpsPort=8443 --set consoleGateway.httpPort=8080)
 console_on=(--set consoleGateway.httpsPort=8445 --set consoleGateway.httpPort=8082)
 expect_firewall "" "${console_public[@]}"
-expect_firewall "sovereign-firewall-gate sovereign-firewall sovereign-firewall-intent" "${shared_on[@]}" "${console_public[@]}"
-expect_firewall "sovereign-firewall-gate sovereign-console-firewall sovereign-console-firewall-intent" "${console_on[@]}"
-expect_firewall "sovereign-firewall-gate sovereign-firewall sovereign-firewall-intent sovereign-console-firewall sovereign-console-firewall-intent" \
+shared_all="sovereign-firewall sovereign-firewall-intent sovereign-firewall-front sovereign-firewall-ports"
+console_all="sovereign-console-firewall sovereign-console-firewall-intent sovereign-console-firewall-front sovereign-console-firewall-ports"
+expect_firewall "sovereign-firewall-gate $shared_all" "${shared_on[@]}" "${console_public[@]}"
+expect_firewall "sovereign-firewall-gate $console_all" "${console_on[@]}"
+expect_firewall "sovereign-firewall-gate $shared_all $console_all" \
   "${shared_on[@]}" "${console_on[@]}"
 if grep -q 'deletionPolicy' "$TMP/fw.yaml"; then
   echo "FAIL: a firewall Kustomization that leaves its objects behind cannot be switched off" >&2
@@ -458,8 +478,12 @@ want_object="$(printf '%s\n' \
   'sovereign-firewall-gate ./clusters/_template/sovereign-firewall/gate ' \
   'sovereign-firewall ./clusters/_template/sovereign-firewall ' \
   'sovereign-firewall-intent ./clusters/t99.omani.works/intent catalyst.openova.io/gateway-front!=true' \
+  'sovereign-firewall-front ./clusters/_template/sovereign-firewall/front ' \
+  'sovereign-firewall-ports ./clusters/_template/sovereign-firewall/ports ' \
   'sovereign-console-firewall ./clusters/_template/sovereign-firewall/console ' \
-  'sovereign-console-firewall-intent ./clusters/t99.omani.works/intent catalyst.openova.io/gateway-front!=cilium-gateway-console')"
+  'sovereign-console-firewall-intent ./clusters/t99.omani.works/intent catalyst.openova.io/gateway-front!=cilium-gateway-console' \
+  'sovereign-console-firewall-front ./clusters/_template/sovereign-firewall/front ' \
+  'sovereign-console-firewall-ports ./clusters/_template/sovereign-firewall/ports ')"
 [ "$own_object" = "$want_object" ] || {
   echo "FAIL: the paths and selectors of the firewall Kustomizations read:" >&2
   printf '%s\n' "$own_object" >&2

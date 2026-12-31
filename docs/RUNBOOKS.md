@@ -4269,15 +4269,15 @@ What the firewall does not judge, on purpose:
 
 1. Read that each edge node holds the filter file: `kubectl -n kube-system get ds coraza-filter`. Desired and ready must be equal.
 2. For each region, commit two keys to `platform/root/sovereign-variables.yaml` in the region's fleet folder: `SOVEREIGN_GATEWAY_HTTPS_PORT: "8444"` and `SOVEREIGN_GATEWAY_HTTP_PORT: "8081"`. Both together: the chart refuses one without the other. It also refuses the console Gateway's ports and every port from 30000 on. One region after the other.
-3. Follow it: `kubectl -n flux-system get kustomization | grep sovereign-firewall`. The order is `sovereign-firewall-gate` (edge nodes labelled), `sovereign-firewall` (the object), `sovereign-firewall-intent` (what the console has changed, if anything).
+3. Follow it: `kubectl -n flux-system get kustomization | grep sovereign-firewall`. The order is `sovereign-firewall-gate` (edge nodes labelled), `sovereign-firewall` (the object), `sovereign-firewall-intent` (what the console has changed, if anything), `sovereign-firewall-front` (the front listens on both public ports of **every** edge node) and `sovereign-firewall-ports` (the Gateway may leave them).
 4. `kubectl -n kube-system get webapplicationfirewall cilium-gateway` shows `Ready`.
 5. Run the gate check NET-G15. It sends attacks and ordinary requests to the public hosts of the shared Gateway of every region, by their names. A name leads to any edge node behind it, so read `kubectl get nodes -L catalyst.openova.io/coraza-filter` too: every edge node must have the label.
 
-**On a running installation the hosts of the shared Gateway of that region do not answer between the moment the Gateway leaves 443 and the moment the firewall takes it.** About five minutes is an estimate from the kit's intervals, not a limit and not measured: if no edge node holds the filter file, the hosts stay dark until one does, which is why step 1 comes first. Nobody can sign in to that region then; the console, whose Gateway stays, goes on for those already signed in. A new installation has no users in that time.
+**The hosts of the shared Gateway go on answering during the switch.** The Gateway keeps 443 and 80 until the front was seen beside it on every edge node, and leaves them only then. So an edge node without a front holds the switch back for the whole region: `sovereign-firewall-front` is not Ready, the Gateway stays, and the firewall judges nothing yet. `kubectl -n kube-system get pods -l k8s-app=sovereign-firewall-front -o wide` names the node: its Pod is not ready. Find the reason in the log of `cilium-envoy` there (the table below). Built and tested in a model of the kit; no installation has measured it yet. Measure it with a client that asks the hosts several times a second through both changes.
 
 ### Switching it off
 
-Set both keys back to `"443"` and `"80"` (or remove them) in the same file. The kit waits until the Gateway carries the public ports again and only then removes the firewall, so the ports always have an owner. This also holds when the console has changed the firewall: its file `kube-system.cilium-gateway` in the fleet intent folder stays in Git, is not applied, and holds again when the firewall is switched on again.
+Set both keys back to `"443"` and `"80"` (or remove them) in the same file. The Gateway takes the public ports back at once, beside the front. The kit waits until it carries them again and only then removes the firewall, so the ports always have an owner. This also holds when the console has changed the firewall: its file `kube-system.cilium-gateway` in the fleet intent folder stays in Git, is not applied, and holds again when the firewall is switched on again.
 
 The console refuses to delete this firewall (409) while the Gateway is on its inner ports. That is not the way to switch it off; the two keys are. A file deleted from Git by hand while the firewall is on leaves the region's shared hosts dark until the kit has created the firewall again, about a minute.
 
@@ -4310,10 +4310,12 @@ The console Gateway carries the first pages a customer sees: the storefront, the
 **Switching it on.** As above, with these differences:
 
 1. The two keys are `CONSOLE_GATEWAY_HTTPS_PORT: "8445"` and `CONSOLE_GATEWAY_HTTP_PORT: "8082"`, both together, one region after the other. The chart refuses the shared Gateway's ports and every port from 30000 on.
-2. The Kustomizations are `sovereign-firewall-gate` (one for both firewalls), `sovereign-console-firewall` and `sovereign-console-firewall-intent`.
+2. The Kustomizations are `sovereign-firewall-gate` (one for both firewalls), `sovereign-console-firewall`, `sovereign-console-firewall-intent`, `sovereign-console-firewall-front` and `sovereign-console-firewall-ports`.
 3. `kubectl -n kube-system get webapplicationfirewall cilium-gate-bee0b646` shows `Ready`. Compare the names in its `spec.organizationHosts` with the listeners `console-https-*` of the Gateway: each Organization must be there.
 
-**On a running installation the console, the storefront and every host of an Organization in that region do not answer between the moment the Gateway leaves its ports and the moment the firewall takes them.** Not measured; the estimate is the one above. A customer cannot buy and an Organization's applications cannot be reached in that time. The creation of an Organization waits for its certificate and its name on the front, and repeats the step until both are there.
+4. The Gateway moves in two steps. First its own listeners (`console-https`, `console-http`), as above. Then the organization controller moves the listeners of all Organizations together, in one write, about half a minute after the front was given their names and certificates. **The firewall judges the console Gateway's hosts only from that second step on**: Cilium answers for all listeners of a Gateway on all their ports, so one listener left on a public port leaves the way past the front open. Read `kubectl -n kube-system get gateway cilium-gateway-console -o jsonpath='{.spec.listeners[*].port}'`: only 8445 and 8082 may be there.
+
+The console, the storefront and the hosts of the Organizations go on answering during the switch, for the same reason and with the same limits as above.
 
 **Switching it off.** Set both keys back to `"8443"` and `"8080"`, or remove them. The Gateway takes the ports first, the firewall leaves after it. The file `kube-system.cilium-gateway-console` in the fleet intent folder stays, as above.
 

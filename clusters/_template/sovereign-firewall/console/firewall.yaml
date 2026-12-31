@@ -1,7 +1,7 @@
 # The web application firewall in front of the console's own Gateway of this
 # region (ADR-0050, point 12): the console, its API, the storefront with the
 # sign-up, and the hosts of the Organizations. Applied only where that Gateway
-# gave up its public ports (CONSOLE_GATEWAY_HTTPS_PORT); no installation does so
+# is to give up its public ports (CONSOLE_GATEWAY_HTTPS_PORT); no installation does so
 # by default. The file beside this folder is the same for the shared Gateway.
 #
 # IfNotPresent: the kit creates the object and never changes one that exists. The

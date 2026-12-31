@@ -1,5 +1,5 @@
 # The web application firewall in front of the shared Gateway of this region
-# (ADR-0050). Applied only where the shared Gateway gave up port 443
+# (ADR-0050). Applied only where the shared Gateway is to give up port 443
 # (SOVEREIGN_GATEWAY_HTTPS_PORT); no installation does so by default.
 #
 # IfNotPresent: the kit creates the object and never changes one that exists.

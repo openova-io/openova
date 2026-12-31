@@ -739,6 +739,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// until it is due bounds the requeue of this pass. It comes before the
 	// withdrawal below, which writes this TLSReady.
 	tlsCond, tlsRepeatIn := r.repeatFailedIssuance(ctx, &org, tlsCond)
+	// The console Gateway may be on its way behind its firewall or back
+	// (NET-629): the listeners follow it, and a pending move is looked at soon.
+	tlsRepeatIn = requeueWithin(ctrl.Result{RequeueAfter: tlsRepeatIn}, r.moveConsoleListeners(ctx, &org)).RequeueAfter
 	// The console route. An Organization with a pool host says whether the route
 	// is in place, ConsoleRouteReady, in the status of a pass that succeeds or
 	// fails. A hold and a pass that ends in an error keep the live status: a True
@@ -1326,9 +1329,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// requeue exactly at it (plus a second, so the clock is past it) and the
 	// next render returns the quota to the grow ceiling.
 	if stopLifts > 0 {
-		return ctrl.Result{RequeueAfter: stopLifts + time.Second}, nil
+		return requeueWithin(ctrl.Result{RequeueAfter: stopLifts + time.Second}, tlsRepeatIn), nil
 	}
-	return ctrl.Result{}, nil
+	return requeueWithin(ctrl.Result{}, tlsRepeatIn), nil
 }
 
 // publishTenantDeleted best-effort emits the canonical `tenant.deleted` domain

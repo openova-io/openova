@@ -162,8 +162,8 @@ What it promises, a setting for each host or path, the contract already gives: `
      pass unread, so no upload is refused for its size and no application of an Organization for what is in a body.
    - *Long connections.* A server-sent event stream and a WebSocket stay open through the front in both modes (`tests/waf/front/console_test.go`, measured in the proxy alone).
    - *Limits.* When an Organization is added or removed, Envoy drains the Organizations' chain: their open connections end within its drain time and the pages connect again. The console's chain is another one
-     and is not touched. The second chain costs the 27 to 53 MiB of step 1 on each edge node. On a standing installation the console, the storefront and the Organizations' hosts do not answer
-     between the moment the Gateway leaves its ports and the moment the front takes them. On Hetzner there is no front (point 11).
+     and is not touched. The second chain costs the 27 to 53 MiB of step 1 on each edge node. On a standing installation the Gateway leaves its ports only
+     after the front stands beside it on every edge node, and the listeners of all Organizations follow in one write once the front carries their hosts (NET-629). On Hetzner there is no front (point 11).
 
 **Condition of the acceptance.** The default for new installations comes on only in the last step of the build plan (step 10), and only
 after the step that measures on an installation (step 9) is green. Until then nothing changes on any installation, new or standing.
@@ -190,11 +190,11 @@ console Gateway stays a separate path, with a front of its own. Fail closed at t
 - **For the same reason this front does not cover them.** That Gateway has its own address and ports, exact host names, and one listener and
   certificate for each Organization that come while the installation runs. It has a front of its own (point 12). Where that one is broken, the console, its API, the storefront and
   every host of an Organization in that region are dark, and the shared hosts stay up.
-- **Port 443 is dark until the front stands.** The Gateway is on its inner ports from slot 01, the front follows slot 14. That nothing needs a shared
+- **On a new installation port 443 can be dark until the kit's slot 12a.** The Gateway of slot 01 is created on its inner ports; slot 12a puts it on the public ones until the front stands. That nothing needs a shared
   host in between is inferred: certificates are issued by DNS and the console has its own path. Step 9 proves it, before the default is on.
-  On a standing installation that switches on, the same gap opens between the Gateway leaving the ports and the front taking them. How long is an estimate, about five minutes, until
-  step 9 has measured it. Switching off has no gap: both
-  bind the ports for a moment, and the front leaves last.
+  On a standing installation the switch is make-before-break in both directions (NET-629): both bind the ports, and the old one leaves only after the new one was seen there on
+  every edge node. An edge node whose front does not come keeps the Gateway on the public ports of the whole region, so the firewall is not on and nobody is cut off. Step 9 measures it
+  with a client that asks every host through both changes.
 - **Each edge node needs about 330 to 390 MiB more**, with two and with four worker threads (NET-626, on a build host).
   Whether the smallest edge flavor has that room is measured in step 9.
 - **The text of the documents changes.** `docs/ARCHITECTURE.md` said "Target, not built" and `docs/SECURITY.md` that no object exists. Step 8 corrects both.

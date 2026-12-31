@@ -593,8 +593,9 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 	}
 
 	// #5511 — the per-Org ports come from the LIVE apex pair, never from a
-	// constant. See consoleApexListenerPorts.
-	httpsPort, httpPort := consoleApexListenerPorts(listeners)
+	// constant. While the Gateway moves behind its firewall they stay on the
+	// public pair (NET-629). See organizationListenerPorts.
+	httpsPort, httpPort, _ := organizationListenerPorts(listeners)
 
 	desired := map[string]map[string]any{
 		httpsName: {

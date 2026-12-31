@@ -77,6 +77,11 @@ spec:
   interval: 15m
   releaseName: sovereign-tls-vars
   targetNamespace: flux-system
+  # NET-629: the word that a firewall's front stands on the public ports. There
+  # only while a firewall is switched on (clusters/_template/sovereign-firewall/ports).
+  valuesFrom:
+    - {kind: ConfigMap, name: sovereign-firewall-ports, optional: true}
+    - {kind: ConfigMap, name: sovereign-console-firewall-ports, optional: true}
   # NO suspend / region-role gate — this HR MUST install identically on
   # every region (primary AND secondary). That is the entire fix for
   # #5187: re-adding a suspend gate here reopens the exact gap this slot
