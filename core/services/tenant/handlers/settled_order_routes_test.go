@@ -254,7 +254,7 @@ func serviceOver(t *testing.T, db *fakeDatabase, settled bool) (http.Handler, *s
 	h := &Handler{
 		Pool: testPool, Store: storeOver(t, db), Producer: starts, InternalReviewer: billingCalls{},
 		Catalog: catalog.New(platform.URL), Offer: catalog.NewOffer(platform.URL),
-		ProvisioningURL: platform.URL, BillingURL: platform.URL,
+		ProvisioningURL: platform.URL, BillingURL: platform.URL, JWTSecret: testSecret,
 	}
 	return h.Routes(), starts
 }

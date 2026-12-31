@@ -120,7 +120,10 @@ type Tenant struct {
 	// Topology is the topology of the paid order ("single-region" or
 	// "active-hot-standby"), written by LaunchTenant.
 	Topology string `bson:"topology,omitempty" json:"topology,omitempty"`
-	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted
+	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted, deletion_failed
+	// StatusMessage says why, in the words the customer reads. It belongs to
+	// the status deletion_failed and has no meaning beside another one.
+	StatusMessage string `bson:"status_message,omitempty" json:"status_message,omitempty"`
 	// FailureReason says why an Organization could not be made. Set with the
 	// status failed (EndLaunch) or with LaunchGivenUp, removed by the next
 	// launch.
@@ -148,6 +151,10 @@ type Tenant struct {
 	VersionKey string    `bson:"version_key,omitempty" json:"-"`
 	CreatedAt  time.Time `bson:"created_at" json:"created_at"`
 	UpdatedAt  time.Time `bson:"updated_at" json:"updated_at"`
+
+	// lostRequest: the stored record still holds a request that was read as
+	// taken back (UnmarshalBSON); the next change stores it so (changedFields).
+	lostRequest bool `bson:"-"`
 }
 
 // UnmarshalBSON reads a stored record. An Organization's address is set once, at
@@ -161,7 +168,7 @@ func (t *Tenant) UnmarshalBSON(data []byte) error {
 		return err
 	}
 	t.Subdomain = t.Slug
-	t.endLostAppRequests(time.Now())
+	t.lostRequest = t.endLostAppRequests(time.Now())
 	return nil
 }
 
@@ -297,28 +304,52 @@ func (t *Tenant) fillEmptyLists() {
 
 // GetTenant returns a single tenant by ID.
 func (s *Store) GetTenant(ctx context.Context, id string) (*Tenant, error) {
-	var t Tenant
-	err := s.tenants().FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&t)
+	t, err := findOne[Tenant](ctx, s.tenants(), bson.D{{Key: "_id", Value: id}})
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("store: get tenant %s: %w", id, err)
 	}
-	return &t, nil
+	return t, nil
 }
 
 // GetTenantBySlug returns a single tenant by slug.
 func (s *Store) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, error) {
-	var t Tenant
-	err := s.tenants().FindOne(ctx, bson.D{{Key: "slug", Value: slug}}).Decode(&t)
+	t, err := findOne[Tenant](ctx, s.tenants(), bson.D{{Key: "slug", Value: slug}})
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("store: get tenant by slug %s: %w", slug, err)
 	}
-	return &t, nil
+	return t, nil
+}
+
+// FailDeletion records that an ordered deletion was not carried out: the record
+// leaves the status "deleted" for "deletion_failed", so its owner sees the
+// Organization again, with the sentence that says why. Any other status is left
+// alone (the event is delivered at least once and may come late); the result
+// says whether the record changed.
+func (s *Store) FailDeletion(ctx context.Context, id, sentence string) (bool, error) {
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	defer o.Release()
+	return o.FailDeletion(ctx, id, sentence)
+}
+
+// FailDeletion is Store.FailDeletion under the held lock.
+func (o *LockedOrganization) FailDeletion(ctx context.Context, id, sentence string) (bool, error) {
+	if err := o.holds(id); err != nil {
+		return false, err
+	}
+	failed, err := o.update(ctx, statusFilter(id, "deleted"), func(*Tenant) bson.D {
+		return bson.D{{Key: "$set", Value: bson.D{
+			{Key: "status", Value: "deletion_failed"},
+			{Key: "status_message", Value: sentence},
+			{Key: "updated_at", Value: time.Now().UTC()},
+		}}}
+	})
+	if err != nil {
+		return false, fmt.Errorf("store: fail deletion of tenant %s: %w", id, err)
+	}
+	return failed, nil
 }
 
 // Commerce is the purchase billing hands this service at settlement
@@ -649,20 +680,18 @@ func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit f
 	var refused error
 	_, err := o.change(ctx, bson.D{{Key: "_id", Value: id}}, func(ctx context.Context, c fencedChange) (bool, error) {
 		t := c.current
+		before, err := copyOf(t)
+		if err != nil {
+			return false, err
+		}
 		if refused = edit(t); refused != nil {
 			return false, errNothingToWrite
 		}
 		t.UpdatedAt, t.Version, t.VersionKey = time.Now().UTC(), c.version, c.key()
-		update := bson.D{{Key: "$set", Value: t}}
-		gone := emptiedAppFields(t)
 		if t.Status == "deleted" { // waits for no launch any more
 			t.LaunchGivenUp = false
-			gone = append(gone, bson.E{Key: "launch_given_up", Value: ""})
 		}
-		if len(gone) > 0 {
-			update = append(update, bson.E{Key: "$unset", Value: gone})
-		}
-		res, err := o.store.tenants().UpdateOne(ctx, c.filter, update)
+		res, err := o.store.tenants().UpdateOne(ctx, c.filter, changedFields(before, t))
 		if err != nil || res.MatchedCount == 0 {
 			return false, err
 		}
@@ -678,25 +707,6 @@ func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit f
 		return nil, fmt.Errorf("%w: %s", ErrTenantNotFound, id)
 	}
 	return written, nil
-}
-
-// emptiedAppFields names the maps of t without an entry. $set leaves them out
-// (omitempty), so the last mark of a record would stay on it.
-func emptiedAppFields(t *Tenant) bson.D {
-	var gone bson.D
-	for _, f := range []struct {
-		name    string
-		entries int
-	}{
-		{"app_states", len(t.AppStates)},
-		{"app_requests", len(t.AppRequests)},
-		{"app_undos", len(t.AppUndos)},
-	} {
-		if f.entries == 0 {
-			gone = append(gone, bson.E{Key: f.name, Value: ""})
-		}
-	}
-	return gone
 }
 
 // AtomicAppendApps adds newAppIDs to tenant.apps and merges their app_states
@@ -786,13 +796,9 @@ func ownedOrganizationsFilter(userID string) bson.D {
 // ListOwnedOrganizations returns the Organizations whose owner is the user.
 // ListTenantsByOwner lists by membership instead.
 func (s *Store) ListOwnedOrganizations(ctx context.Context, userID string) ([]Tenant, error) {
-	cursor, err := s.tenants().Find(ctx, ownedOrganizationsFilter(userID))
+	owned, err := findAll[Tenant](ctx, s.tenants(), ownedOrganizationsFilter(userID))
 	if err != nil {
 		return nil, fmt.Errorf("store: list Organizations owned by %s: %w", userID, err)
-	}
-	var owned []Tenant
-	if err := cursor.All(ctx, &owned); err != nil {
-		return nil, fmt.Errorf("store: decode Organizations owned by %s: %w", userID, err)
 	}
 	return owned, nil
 }
@@ -800,13 +806,9 @@ func (s *Store) ListOwnedOrganizations(ctx context.Context, userID string) ([]Te
 // ListTenantsByOwner returns all tenants where the given user is a member.
 func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenant, error) {
 	// First, find all tenant IDs where this user is a member.
-	cursor, err := s.members().Find(ctx, bson.D{{Key: "user_id", Value: ownerID}})
+	memberships, err := findAll[Member](ctx, s.members(), bson.D{{Key: "user_id", Value: ownerID}})
 	if err != nil {
 		return nil, fmt.Errorf("store: list memberships for %s: %w", ownerID, err)
-	}
-	var memberships []Member
-	if err := cursor.All(ctx, &memberships); err != nil {
-		return nil, fmt.Errorf("store: decode memberships: %w", err)
 	}
 
 	if len(memberships) == 0 {
@@ -824,16 +826,9 @@ func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenan
 		{Key: "status", Value: bson.D{{Key: "$ne", Value: "deleted"}}},
 	}
 	opts := options.Find().SetSort(bson.D{{Key: "name", Value: 1}})
-	tCursor, err := s.tenants().Find(ctx, filter, opts)
+	tenants, err := findAll[Tenant](ctx, s.tenants(), filter, opts)
 	if err != nil {
 		return nil, fmt.Errorf("store: list tenants by owner: %w", err)
-	}
-	var tenants []Tenant
-	if err := tCursor.All(ctx, &tenants); err != nil {
-		return nil, fmt.Errorf("store: decode tenants: %w", err)
-	}
-	if tenants == nil {
-		tenants = []Tenant{}
 	}
 	return tenants, nil
 }
@@ -853,27 +848,35 @@ func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenan
 //     prior successful run: tenant absent → we now treat that as success so
 //     the consumer commits the offset. DeleteMany on an empty set is a
 //     no-op, which is the entire cascade — idempotent by construction.
-func (s *Store) DeleteTenant(ctx context.Context, id string) error {
+//
+// Only a record with the status deleted is removed: whoever deletes an
+// Organization writes that status before the removal starts, so any other one
+// says that an administrator restored it. It then keeps its record and members,
+// and the answer is false. The status is read and acted on in one change, and
+// the record is read again under the claim before the first member goes, so a
+// restore in the same moment, also one through another process, comes before it
+// or finds no record.
+func (s *Store) DeleteTenant(ctx context.Context, id string) (bool, error) {
 	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer o.Release()
 	return o.DeleteTenant(ctx, id)
 }
 
 // DeleteTenant is Store.DeleteTenant under the held lock.
-func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) error {
+func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) (bool, error) {
 	if err := o.holds(id); err != nil {
-		return err
+		return false, err
 	}
-	if _, err := o.DeleteMembersByTenant(ctx, id); err != nil {
-		return err
-	}
-	// Idempotent: a redelivered provision.tenant_removed event finds no record
-	// and no members any more. That is success, so that the consumer commits
-	// the offset instead of queuing the event for ever.
-	_, err := o.change(ctx, bson.D{{Key: "_id", Value: id}}, func(ctx context.Context, c fencedChange) (bool, error) {
+	removed, err := o.change(ctx, statusFilter(id, "deleted"), func(ctx context.Context, c fencedChange) (bool, error) {
+		if same, err := o.asRead(ctx, c); err != nil || !same {
+			return false, err
+		}
+		if _, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: id}}); err != nil {
+			return false, err
+		}
 		res, err := o.store.tenants().DeleteOne(ctx, c.filter)
 		if err != nil {
 			return false, err
@@ -881,27 +884,36 @@ func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) error 
 		return res.DeletedCount > 0, nil
 	})
 	if err != nil {
-		return fmt.Errorf("store: delete tenant %s: %w", id, err)
+		return false, fmt.Errorf("store: delete tenant %s: %w", id, err)
+	}
+	if !removed {
+		// Idempotent: a redelivered provision.tenant_removed event finds no record
+		// and no members any more. That is success, so that the consumer commits
+		// the offset instead of queuing the event for ever.
+		if _, gone, err := o.deleteMembersWithoutTenant(ctx, id); err != nil || !gone {
+			return false, err
+		}
 	}
 	// A late write finds no record any more, so its version need not stay closed.
+	// An Organization that keeps its record keeps its closed versions too.
 	if _, err := o.store.tenants().DeleteMany(ctx, bson.D{{Key: "closed_for", Value: id}}); err != nil {
-		return fmt.Errorf("store: delete the closed versions of tenant %s: %w", id, err)
+		return false, fmt.Errorf("store: delete the closed versions of tenant %s: %w", id, err)
 	}
-	return nil
+	return true, nil
 }
 
 // CheckSlugAvailable returns true if no tenant uses the given slug.
 func (s *Store) CheckSlugAvailable(ctx context.Context, slug string) (bool, error) {
-	count, err := s.tenants().CountDocuments(ctx, bson.D{{Key: "slug", Value: slug}})
+	holders, err := count(ctx, s.tenants(), bson.D{{Key: "slug", Value: slug}})
 	if err != nil {
 		return false, fmt.Errorf("store: check slug %s: %w", slug, err)
 	}
-	return count == 0, nil
+	return holders == 0, nil
 }
 
 // ListAllTenants returns a paginated list of all tenants and the total count (admin).
 func (s *Store) ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant, int64, error) {
-	total, err := s.tenants().CountDocuments(ctx, organizationsOnly)
+	total, err := count(ctx, s.tenants(), organizationsOnly)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: count tenants: %w", err)
 	}
@@ -910,16 +922,9 @@ func (s *Store) ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant
 		SetSort(bson.D{{Key: "created_at", Value: -1}}).
 		SetSkip(int64(offset)).
 		SetLimit(int64(limit))
-	cursor, err := s.tenants().Find(ctx, organizationsOnly, opts)
+	tenants, err := findAll[Tenant](ctx, s.tenants(), organizationsOnly, opts)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list all tenants: %w", err)
-	}
-	var tenants []Tenant
-	if err := cursor.All(ctx, &tenants); err != nil {
-		return nil, 0, fmt.Errorf("store: decode all tenants: %w", err)
-	}
-	if tenants == nil {
-		tenants = []Tenant{}
 	}
 	return tenants, total, nil
 }
@@ -933,16 +938,9 @@ func (s *Store) SearchTenants(ctx context.Context, query string) ([]Tenant, erro
 		bson.D{{Key: "slug", Value: bson.D{{Key: "$regex", Value: q}, {Key: "$options", Value: "i"}}}},
 	}}}
 	opts := options.Find().SetSort(bson.D{{Key: "name", Value: 1}})
-	cursor, err := s.tenants().Find(ctx, filter, opts)
+	tenants, err := findAll[Tenant](ctx, s.tenants(), filter, opts)
 	if err != nil {
 		return nil, fmt.Errorf("store: search tenants: %w", err)
-	}
-	var tenants []Tenant
-	if err := cursor.All(ctx, &tenants); err != nil {
-		return nil, fmt.Errorf("store: decode search results: %w", err)
-	}
-	if tenants == nil {
-		tenants = []Tenant{}
 	}
 	return tenants, nil
 }
@@ -983,16 +981,9 @@ func (o *LockedOrganization) AddMember(ctx context.Context, m *Member) error {
 
 // ListMembers returns all members for a tenant.
 func (s *Store) ListMembers(ctx context.Context, tenantID string) ([]Member, error) {
-	cursor, err := s.members().Find(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
+	members, err := findAll[Member](ctx, s.members(), bson.D{{Key: "tenant_id", Value: tenantID}})
 	if err != nil {
 		return nil, fmt.Errorf("store: list members for %s: %w", tenantID, err)
-	}
-	var members []Member
-	if err := cursor.All(ctx, &members); err != nil {
-		return nil, fmt.Errorf("store: decode members: %w", err)
-	}
-	if members == nil {
-		members = []Member{}
 	}
 	return members, nil
 }
@@ -1033,31 +1024,69 @@ func (o *LockedOrganization) RemoveMember(ctx context.Context, tenantID, userID 
 // state as soon as a tenant is soft-deleted, so authz checks run against a
 // pre-cleaned members collection for the rest of the teardown window.
 //
-// Idempotent: an already-empty match set returns (0, nil).
-func (s *Store) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error) {
+// Idempotent: an already-empty match set returns (0, true, nil).
+//
+// Like DeleteTenant it returns false, and deletes nothing, when the
+// Organization was restored.
+func (s *Store) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, bool, error) {
 	o, err := s.LockOrganization(ctx, tenantID)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer o.Release()
 	return o.DeleteMembersByTenant(ctx, tenantID)
 }
 
 // DeleteMembersByTenant is Store.DeleteMembersByTenant under the held lock.
-func (o *LockedOrganization) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error) {
+func (o *LockedOrganization) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, bool, error) {
 	if err := o.holds(tenantID); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if tenantID == "" {
-		return 0, nil
+		return 0, false, nil
+	}
+	var n int64
+	// The record itself stays as it is: the change only keeps others off it
+	// until the members are gone.
+	applied, err := o.change(ctx, statusFilter(tenantID, "deleted"), func(ctx context.Context, c fencedChange) (bool, error) {
+		if same, err := o.asRead(ctx, c); err != nil || !same {
+			return false, err
+		}
+		res, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
+		if err != nil {
+			return false, err
+		}
+		n = res.DeletedCount
+		// The record keeps its version. A claim that was passed over therefore
+		// stays: without it the next change would claim a closed version.
+		return false, errNothingToWrite
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)
+	}
+	if applied {
+		return n, true, nil
+	}
+	return o.deleteMembersWithoutTenant(ctx, tenantID)
+}
+
+// deleteMembersWithoutTenant deletes the member rows of an Organization that
+// has no record any more. false: it has one, and nothing was deleted.
+func (o *LockedOrganization) deleteMembersWithoutTenant(ctx context.Context, tenantID string) (int64, bool, error) {
+	if err := o.holds(tenantID); err != nil {
+		return 0, false, err
+	}
+	t, err := o.read(ctx, bson.D{{Key: "_id", Value: tenantID}})
+	if err != nil || t != nil {
+		return 0, false, err
 	}
 	ctx, cancel := detached(ctx)
 	defer cancel()
 	res, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
 	if err != nil {
-		return 0, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)
+		return 0, false, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)
 	}
-	return res.DeletedCount, nil
+	return res.DeletedCount, true, nil
 }
 
 // GetMemberRole returns the role for a user in a tenant, or empty string if not a member.
@@ -1066,13 +1095,12 @@ func (s *Store) GetMemberRole(ctx context.Context, tenantID, userID string) (str
 		{Key: "tenant_id", Value: tenantID},
 		{Key: "user_id", Value: userID},
 	}
-	var m Member
-	err := s.members().FindOne(ctx, filter).Decode(&m)
+	m, err := findOne[Member](ctx, s.members(), filter)
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			return "", nil
-		}
 		return "", fmt.Errorf("store: get member role: %w", err)
+	}
+	if m == nil {
+		return "", nil
 	}
 	return m.Role, nil
 }

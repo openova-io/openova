@@ -240,7 +240,7 @@ func TestDay2Tail_TheDeletionOfTheOrganizationIsSilent(t *testing.T) {
 			job, data := committed(jobs, kind)
 			h.launchDay2Tail(data, job)
 			waitFor(t, "the wait starts", func() bool { return jobs.get("k").Steps[1].Status == "running" })
-			h.day2Cancels.CancelAllFor("acme")
+			h.day2Cancels.CancelAllFor("acme", data.TenantID)
 			waitFor(t, "the Job ends", func() bool { return jobs.get("k").Status == "failed" })
 			if n := len(pub.events()); n != 0 {
 				t.Fatalf("%d events, want none", n)

@@ -116,9 +116,15 @@ func (t *Tenant) TakeBackAppRequest(n int64) {
 	t.undoAppRequests(func(u AppUndo) bool { return u.Request == n })
 }
 
-// endLostAppRequests takes the requests back whose worker is gone.
-func (t *Tenant) endLostAppRequests(now time.Time) {
-	t.undoAppRequests(func(u AppUndo) bool { return now.After(u.Until) })
+// endLostAppRequests takes the requests back whose worker is gone and says
+// whether there was one.
+func (t *Tenant) endLostAppRequests(now time.Time) (lost bool) {
+	t.undoAppRequests(func(u AppUndo) bool {
+		over := now.After(u.Until)
+		lost = lost || over
+		return over
+	})
+	return lost
 }
 
 // undoAppRequests takes requests back. When a later request stands on one of

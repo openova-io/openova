@@ -28,7 +28,9 @@ import (
 // one of the name that belongs to another tenant than the query's, is 200
 // "absent" and nothing of it is removed. A delete without the tenant is 422
 // "tenant-required": it could remove a later Organization of the name. A
-// commit path that is not ready answers 503.
+// commit path that is not ready answers 503. The platform's own Organization,
+// one that carries no tenant, and one whose file and live object name two
+// tenants are 409 and nothing of them is removed (judge, owner.go).
 func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE")
@@ -43,7 +45,7 @@ func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusUnprocessableEntity, "invalid-slug", fmt.Sprintf("%q is not the name of an Organization; nothing was committed", slug))
 		return
 	}
-	tenant := strings.TrimSpace(r.URL.Query().Get("tenant"))
+	tenant := strings.TrimSpace(r.URL.Query().Get(tenantParam))
 	if tenant == "" {
 		refuse(w, http.StatusUnprocessableEntity, "tenant-required",
 			fmt.Sprintf("the delete of Organization %s names no tenant (?tenant=), so it could remove a later Organization of the name; nothing was committed", slug))
@@ -52,6 +54,17 @@ func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	d, err := intent.OrganizationsReady(r.Context(), rt.orgs)
 	if err != nil {
 		intent.WriteRefusal(w, err)
+		return
+	}
+	refusal, err := rt.judge(r.Context(), d, slug, tenant)
+	if err != nil {
+		intent.WriteRefusal(w, err)
+		return
+	}
+	// Another tenant's Organization is not refused here: the caller's own is gone,
+	// and RemoveOrganization answers that without touching this one.
+	if refusal != nil && !refusal.foreign {
+		refuse(w, refusal.status, refusal.code, refusal.detail)
 		return
 	}
 	out, err := binding.RemoveOrganization(r.Context(), d, nil, binding.Removal{Org: slug, Tenant: tenant, Via: gitwrite.ViaEvent})

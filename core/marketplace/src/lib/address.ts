@@ -6,7 +6,7 @@
 // not serve sold addresses that could not be made. What the customer chose is
 // never replaced behind his back: a change carries the sentence that says so,
 // and an order whose address cannot be made is refused before the payment.
-import { checkSlug, getMyOrgs, getPoolDomains, RequestError } from './api';
+import { checkSlug, getMe, getMyOrgs, getPoolDomains, RequestError } from './api';
 
 export const ADDRESS_STRINGS = {
   loading: 'Reading the domains offered here…',
@@ -78,14 +78,16 @@ export function normalizeSlug(s: string): string {
 
 export type AddressCheck =
   | { status: 'idle' | 'checking' | 'available' | 'yours' | 'invalid' | 'error' }
-  | { status: 'taken'; reason: string };
+  // colleagues: an Organization he is a member of and somebody else started.
+  | { status: 'taken'; reason: string; colleagues?: true };
 
 /**
  * Is `<slug>.<tld>` free for this customer? A name held by his own order that
  * is not paid yet is his (the tenant service takes that order up again), but
- * only under the domain it was ordered with. He is told to take that domain again
- * only when it is still one of `domains`, the installation's; an old order may
- * name none. The tenant service refuses with the same sentences
+ * only under the domain it was ordered with. A colleague's is not: the tenant
+ * service gives a name again only to the one who started it. He is told to take
+ * that domain again only when it is still one of `domains`, the installation's;
+ * an old order may name none. The tenant service refuses with the same sentences
  * (takenSlugRefusal).
  */
 export async function checkAddress(slug: string, tld: string, domains: string[]): Promise<AddressCheck> {
@@ -97,8 +99,11 @@ export async function checkAddress(slug: string, tld: string, domains: string[])
   const taken: AddressCheck = { status: 'taken', reason: ADDRESS_STRINGS.taken(`${slug}.${tld}`) };
   if (!localStorage.getItem('org-token')) return taken;
   try {
-    const mine = ((await getMyOrgs()) ?? []).find(o => o.slug === slug && o.status === 'pending_payment');
-    if (!mine) return taken;
+    const [me, orgs] = await Promise.all([getMe(), getMyOrgs()]);
+    const mine = (orgs ?? []).find(o => o.slug === slug && o.status !== 'deleted');
+    if (!mine || !me.id || !mine.owner_id) return taken;
+    if (mine.owner_id !== me.id) return { ...taken, colleagues: true };
+    if (mine.status !== 'pending_payment') return taken;
     if (mine.parent_domain === tld) return { status: 'yours' };
     if (!mine.parent_domain) return { status: 'taken', reason: ADDRESS_STRINGS.heldWithoutDomain(slug) };
     if (!domains.includes(mine.parent_domain)) return { status: 'taken', reason: ADDRESS_STRINGS.heldUnderGone(slug) };
