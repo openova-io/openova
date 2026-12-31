@@ -569,6 +569,24 @@ the rights of decision record 0060, creates the Sovereign with
 with the Sovereign. After the cutover it never signs the list with the first
 key: each such call is a use, and the quiet time starts again.
 
+The gate run hands the list over by itself, in part one, in part two and in a
+whole run. It takes the list from one of two places:
+
+| Installation | Where the list lies |
+|---|---|
+| Fresh, in a flight | The fact `cloud_key_list` of the flight store: `ownci flight put -store <store> -run <flight run> -name cloud_key_list -from <file>`, written again with one reading more before each part |
+| Standing, or a fresh one without a flight | The secret `ACCEPTANCE_CLOUD_KEY_LIST` of the environment `gate`: the file in base64 |
+
+The gate holds no cloud key, so it takes no reading itself. Whoever holds the
+new key takes it, for example with the verb `own-key-inspect` of
+`provider-identity`, and keeps only the fields above. `gate-parent-job.sh
+cloud-key-list` refuses a list with any other field, with an id that is not 8 to
+32 capital letters and digits (no secret half of a key has that form) or with no
+reading. The run then ends before it judges anything, and nothing of the list is
+printed. In a Job on the parent only the container that runs the suite can read
+the list. Where a cloud gives no such list, the run says so and goes on, and both
+checks fail by name.
+
 **The pre-flight numbers.** The value of `--preflight` is one line:
 
 ```

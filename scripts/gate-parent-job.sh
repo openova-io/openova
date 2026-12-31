@@ -103,6 +103,11 @@
 #   gate-parent-job.sh blank <mailbox file>
 #        Standard input to standard output with the password of the gate's mailbox blanked, as it is and as JSON
 #        writes it: the log of part two is uploaded and shown in the summary. Refused when the file names no password.
+#   gate-parent-job.sh cloud-key-list --out <file> [--store <flight store> --run <flight run>]
+#        The list of the cloud's keys that SOV-G20 and SOV-G21 compare (tests/acceptance/sovereign/README.md): the fact
+#        cloud_key_list of the flight, else GATE_CLOUD_KEY_LIST_BASE64 (secret ACCEPTANCE_CLOUD_KEY_LIST, the one of a
+#        standing installation). Writes it to <file> and prints file=<file>. No list: a warning that names both checks,
+#        file= and exit 0. A list that holds anything but key ids, times and states: refused (exit 1), never printed.
 #   A discovery run (GATE_DISCOVERY=true: the input discovery of foundation-gate.yaml) does not wait:
 #        live_wait reads the chain's state once, the suite runs at once in every state but unreachable,
 #        and plan prints commit=false, result=NOT-MEASURED (FAIL for unreachable) and the line
@@ -135,7 +140,8 @@
 #                            A value that is not valid ends the run with exit code 2 before anything is created.
 #   The run's inputs, copied into the Job's environment: ENV_LABEL, GATE_RUN, CANDIDATE_COMMIT, CANDIDATE_ID,
 #   GITHUB_ACTIONS, GITHUB_WORKFLOW_REF, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GATE_DISCOVERY, GATE_BROWSER_CHECKS and every ACCEPT_*
-#   except the paths ACCEPT_KUBECONFIG_A, _B, ACCEPT_MANIFEST, ACCEPT_REPO_ROOT, ACCEPT_RECORD_DIR.
+#   except the paths ACCEPT_KUBECONFIG_A, _B, ACCEPT_MANIFEST, ACCEPT_REPO_ROOT, ACCEPT_RECORD_DIR, ACCEPT_CLOUD_KEY_LIST.
+#   ACCEPT_CLOUD_KEY_LIST    optional, live only: the file of cloud-key-list; the container gate alone gets it (live_manifests)
 # Every call to the parent retries a failure that looks like a lost connection, at most
 # GATE_PARENT_TRIES times (default 6, waiting GATE_PARENT_BACKOFF x attempt seconds, default 5).
 # The Pod's containers are read on every pass: every container must start within GATE_START_MINUTES
@@ -577,6 +583,21 @@ browser_manifests() {
         "GITHUB_RUN_ID", "HOME", "TMPDIR"))))' "$job" > "$job.new" && mv "$job.new" "$job" && printf '%s\n' "$life" > "$1/deadline"
 }
 
+# live_manifests OUTDIR LIST: hands the list of the cloud keys to the container gate of a live Job, where the suite reads it,
+# and to no other. The list is one key of the Secret of the run. The volume that every container mounts names all the other
+# keys, and a second volume, mounted by the container gate alone, names that one. Without a list the files stay as they are.
+live_manifests() {
+  local job="$1/job.json" secret="${GATE_LOGIN_DIR:-$1}/secret.json"
+  [ -n "$2" ] || return 0
+  [ -s "$2" ] || { echo "gate-parent-job: ACCEPT_CLOUD_KEY_LIST names no file with a list" >&2; return 1; }
+  jq --rawfile l "$2" --arg k "$CLOUD_KEYS_FILE" '.data[$k] = ($l | @base64)' "$secret" > "$secret.new" && mv "$secret.new" "$secret" \
+    && jq --slurpfile s "$secret" --arg k "$CLOUD_KEYS_FILE" --arg d "$CLOUD_KEYS_MOUNT" '.spec.template.spec |= (
+        (.volumes[] | select(.name == "run").secret).items = [$s[0].data | keys[] | select(. != $k) | {key: ., path: .}]
+        | .volumes += [{name: "cloud-keys", secret: {secretName: $s[0].metadata.name, defaultMode: 288, items: [{key: $k, path: $k}]}}]
+        | (.containers[] | select(.name == "gate").volumeMounts) += [{name: "cloud-keys", mountPath: $d, readOnly: true}])' \
+      "$job" > "$job.new" && mv "$job.new" "$job"
+}
+
 # manifests MODE NAME JOB_IMAGE PROBE_IMAGE OUTDIR: writes secret.json, pull.json (when a pull
 # credential is set), job.json and resources (one line: what the Pod requests and its limits). Only
 # secret.json and pull.json hold a credential; they are written to GATE_LOGIN_DIR (default OUTDIR)
@@ -584,9 +605,10 @@ browser_manifests() {
 # deadline of a live Job is 320 minutes as before plus 750 for the worst case of the child walk
 # (SOV-G15), 10 minutes under the timeout of the job live of foundation-gate.yaml.
 manifests() {
-  local res
+  local res keys="${ACCEPT_CLOUD_KEY_LIST:-}"
   res="$(resources_json)" || return 2
   ( umask 077
+    unset ACCEPT_CLOUD_KEY_LIST # a path of this machine: no container gets it by its name
     python3 - "$@" "$SELF" "$TOOLS" "$res" <<'PY'
 import base64, json, os, re, sys
 mode, name, job_image, probe_image, out, self_path, tools, res = sys.argv[1:9]
@@ -663,7 +685,7 @@ json.dump(job, open(os.path.join(out, "job.json"), "w"), indent=1)
 open(os.path.join(out, "secrets"), "w").write(name + ("\n" + pull_name if pull_name else "") + "\n")
 open(os.path.join(out, "deadline"), "w").write("%d\n" % deadline)
 PY
-    [ "$?" = 0 ] && { [ "$1" != browser ] || browser_manifests "$5"; }
+    [ "$?" = 0 ] && case "$1" in browser) browser_manifests "$5" ;; live) live_manifests "$5" "$keys" ;; esac
   )
 }
 
@@ -1468,9 +1490,10 @@ inner_live() {
   [ "$(chain_plan "$CHAIN" | sed -n 's/^suite=//p')" = true ] || return 0
   # The suite, as scripts/acceptance-sovereign.sh runs it, from the files of the commit under test, with
   # the same inputs in every state: the suite is built from the candidate's tree, which may be older than
-  # this script, so the run gives it nothing new.
+  # this script, so the run gives it nothing new. The list of the cloud keys is there when the run was given one.
   export ACCEPT_KUBECONFIG_A="$KA" ACCEPT_KUBECONFIG_B="$KB" ACCEPT_MANIFEST=/opt/conformance/gates.json \
     ACCEPT_RUN_IN=cloud ACCEPT_REPO_ROOT="$CANDIDATE_ROOT" ACCEPT_CONSOLE="${ACCEPT_CONSOLE:-https://console.$ENV_LABEL.omani.works}"
+  if [ -s "$CLOUD_KEYS_MOUNT/$CLOUD_KEYS_FILE" ]; then export ACCEPT_CLOUD_KEY_LIST="$CLOUD_KEYS_MOUNT/$CLOUD_KEYS_FILE"; fi
   mkdir -p "$SCRATCH/record"
   CATALYST_SESSION="$(cat "$SECRET_DIR/session" 2>/dev/null || true)"
   if [ -z "$CATALYST_SESSION" ] && [ "${ACCEPT_MINT:-0}" = 1 ]; then CATALYST_SESSION="$(mint "")"; fi
@@ -1738,6 +1761,52 @@ cmd_wait() {
 cmd_plan() {
   if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then usage; fi
   chain_plan "$@"
+}
+
+# ---------------------------------------------------------------- the list of the cloud keys (SOV-G20, SOV-G21)
+CLOUD_KEYS_FILE=cloud-keys.json
+CLOUD_KEYS_MOUNT=/run/gate-cloud-keys
+# One document that is the list of tests/acceptance/sovereign/README.md and nothing more. A key id is 8 to 32 capital letters
+# and digits, as the clouds with an own key write it: no secret half (40 characters, mixed letters) has that form. \A and \z,
+# because $ also stands before a line break at the end.
+CLOUD_KEYS_SHAPE='def id: type == "string" and test("\\A[A-Z0-9]{8,32}\\z");
+  def only($names): type == "object" and (keys - $names) == [];
+  length == 1 and (.[0] | only(["firstKeyId", "readings"]) and (.firstKeyId | . == null or . == "" or id)
+    and (.readings | type == "array" and length > 0 and all(.[]; only(["at", "signedWith", "keys"])
+      and (.at | type == "string" and test("\\A[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})\\z"))
+      and (.signedWith | id)
+      and (.keys | type == "array" and length > 0 and all(.[]; only(["keyId", "active"]) and (.keyId | id) and (.active | type == "boolean"))))))'
+
+# cmd_cloud_key_list: see the head of this file. Nothing of the list is ever printed, not even when it is refused.
+cmd_cloud_key_list() {
+  local out="" store="" run="" rc=3 msg
+  while [ $# -gt 1 ]; do
+    case "$1" in --out) out="$2" ;; --store) store="$2" ;; --run) run="$2" ;; *) usage ;; esac
+    shift 2
+  done
+  [ $# = 0 ] && [ -n "$out" ] || usage
+  umask 077
+  mkdir -p "$(dirname "$out")" && rm -f "$out" "$out.raw" || die "the list of the cloud keys cannot be written"
+  if [ -n "$run" ]; then
+    rc=0; ownci flight get -store "$store" -run "$run" -name cloud_key_list -to "$out.raw" || rc=$?
+    case "$rc" in 0 | 3) ;; *) rm -f "$out.raw"; die "the flight store does not give cloud_key_list (exit $rc)" ;; esac
+  fi
+  if [ "$rc" = 3 ] && [ -n "${GATE_CLOUD_KEY_LIST_BASE64:-}" ]; then
+    rc=0; base64 -d <<< "$GATE_CLOUD_KEY_LIST_BASE64" > "$out.raw" 2> /dev/null || : > "$out.raw" # an empty file is refused below
+  fi
+  if [ "$rc" = 3 ]; then
+    msg="This run got no list of the cloud keys: SOV-G20 and SOV-G21 have nothing to compare and are not counted as passed."
+    echo "::warning::$msg" >&2
+    [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+    echo "file="
+    return 0
+  fi
+  if [ "$(stat -c %s "$out.raw")" -gt 262144 ] || ! jq -se "$CLOUD_KEYS_SHAPE" "$out.raw" > /dev/null 2>&1 || ! jq -c . "$out.raw" > "$out"; then
+    rm -f "$out.raw" "$out"
+    die "the list of the cloud keys is refused: it must hold firstKeyId and readings with at, signedWith and keys (keyId, active) and nothing else, each id 8 to 32 capital letters and digits, in at most 256 KiB (tests/acceptance/sovereign/README.md). Its content is not printed"
+  fi
+  rm -f "$out.raw"
+  echo "file=$out"
 }
 
 # ---------------------------------------------------------------- the record of part one, between the parts
@@ -3045,6 +3114,87 @@ STUB
   jq -e '[.spec.template.spec.containers[1].env[].name] - ["ENV_LABEL", "GATE_BROWSER_CHECKS", "GITHUB_ACTIONS", "GITHUB_RUN_ID", "HOME", "TMPDIR"] == []' "$T/mb/job.json" > /dev/null \
     && [ "$(jq -r '.data | keys | join(" ")' "$T/mb/secret.json")" = "gate-parent-job.sh ka kb" ]
   ok $? "browser: the container browser gets what its harness reads and nothing else: no tool, no owner session, no other input of the run"
+
+  # the list of the cloud keys (SOV-G20, SOV-G21): handed to the suite's container and to no other
+  local run bad ck="$T/ck" CK='{"firstKeyId":"AKIAFIRSTKEY0001","readings":[{"at":"2025-11-20T01:00:00Z","signedWith":"AKIAFIRSTKEY0001","keys":[{"keyId":"AKIAFIRSTKEY0001","active":true}]}]}'
+  mkdir -p "$ck/store" "$ck/m" "$ck/none"; echo flight-1 > "$ck/store/.run"
+  listed() { # listed BASE64 RUN: the command, as the two jobs call it; its output, messages and summary
+    rm -f "$ck/summary"
+    ( export GATE_CLOUD_KEY_LIST_BASE64="$1" GITHUB_STEP_SUMMARY="$ck/summary"; cmd_cloud_key_list --out "$ck/list.json" --store "$ck/store" --run "$2" ) > "$ck/out" 2> "$ck/err"
+  }
+  u=''
+  listed "$(base64 -w0 <<< "$CK")" '' && [ "$(cat "$ck/out")" = "file=$ck/list.json" ] && [ "$(cat "$ck/list.json")" = "$CK" ] && [ "$(stat -c %a "$ck/list.json")" = 600 ] || u="$u standing"
+  printf '%s' "${CK/FIRSTKEY0001\",\"readings/FLIGHTKEY001\",\"readings}" > "$ck/store/cloud_key_list"
+  listed "$(base64 -w0 <<< "$CK")" flight-1 && [ "$(jq -r .firstKeyId "$ck/list.json")" = AKIAFLIGHTKEY001 ] || u="$u flight"
+  listed '' flight-2 && u="$u another-flight"
+  [ ! -e "$ck/list.json" ] || u="$u the-list-of-before-stays"
+  rm "$ck/store/cloud_key_list"
+  listed "$(base64 -w0 <<< "$CK")" flight-1 && [ "$(cat "$ck/list.json")" = "$CK" ] || u="$u flight-without-the-fact"
+  [ -z "$u" ]; ok $? "cloud keys: the list comes from the flight's store, else from the secret of the environment, and a list of another flight is refused$u"
+  u=''
+  for run in '' flight-1; do
+    listed '' "$run" && [ "$(cat "$ck/out")" = 'file=' ] && [ ! -e "$ck/list.json" ] && grep -q 'SOV-G20 and SOV-G21 .* not counted as passed' "$ck/err" \
+      && grep -q 'SOV-G20 and SOV-G21' "$ck/summary" || u="$u [$run]"
+  done
+  [ -z "$u" ]; ok $? "cloud keys: a run without a list goes on, names both checks and hands no file over$u"
+  u=''
+  local half; half="$(printf 'aB3x%.0s' {1..10})" # the form of a secret half: 40 characters, mixed letters
+  for bad in "$(jq -c --arg s "$half" '.firstKeyId = $s' <<< "$CK")" "$(jq -c --arg s "$half" '.readings[0].keys[0].keyId = $s' <<< "$CK")" \
+    "$(jq -c --arg s "$half" '.readings[0].signedWith = $s' <<< "$CK")" "$(jq -c --arg s "$half" '.readings[0].at = $s' <<< "$CK")" \
+    "$(jq -c --arg s "$half" '.readings[0].keys[0].secret_key = $s' <<< "$CK")" "$(jq -c --arg s "$half" '.readings[0].note = $s' <<< "$CK")" \
+    "$(jq -c --arg s "$half" '.credentials = $s' <<< "$CK")" "$(jq -c '.firstKeyId += "\n"' <<< "$CK")" "$(jq -c 'del(.readings[0].keys[0].active)' <<< "$CK")" \
+    "$(jq -c '.readings = []' <<< "$CK")" "$CK $CK" "\"$half\"" "$half" '{}' ' '; do
+    listed "$(base64 -w0 <<< "$bad")" '' && u="$u [$bad]"
+    [ ! -s "$ck/out" ] && [ ! -e "$ck/list.json" ] && [ ! -e "$ck/list.json.raw" ] && grep -q 'list of the cloud keys is refused' "$ck/err" \
+      && ! grep -q -e "$half" -e AKIA "$ck/err" || u="$u kept-or-printed [$bad]"
+  done
+  listed 'no base64 !' '' && u="$u no-base64"
+  [ -z "$u" ]; ok $? "cloud keys: a list with anything but ids, times and states is refused, and nothing of it is kept or printed$u"
+  printf '%s' "$CK" > "$ck/list.json"
+  mans() { # mans OUT MODE IMAGE [LIST]
+    ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" ENV_LABEL=envone GATE_RUN=70 GATE_BROWSER_CHECKS=ACC-G04
+      [ $# -lt 4 ] || export ACCEPT_CLOUD_KEY_LIST="$4"
+      mkdir -p "$1"; TOOLS="$T/tools" manifests "$2" gate-70-1-x "$JI" "$3" "$1" )
+  }
+  # What a container of the Job can read of the Secret: the keys of the volumes it mounts.
+  local sees='. as $j | [$j.spec.template.spec.containers[] | {key: .name, value: [.volumeMounts[] as $m | $j.spec.template.spec.volumes[] | select(.name == $m.name and .secret) | (.secret.items // ["all"])[] | .key? // .]}] | from_entries'
+  mans "$ck/m" live "$PI" "$ck/list.json" && jq -e "$sees"' | (.gate | index("cloud-keys.json") and index("ka")) and (.probe | index("cloud-keys.json") == null and index("all") == null and index("sso-zero-click-probe.mjs") and index("gate-parent-job.sh") and index("session"))' "$ck/m/job.json" > /dev/null \
+    && [ "$(jq -r '.data["cloud-keys.json"]' "$ck/m/secret.json" | base64 -d)" = "$CK" ] \
+    && [ "$(jq -c '[.data | keys[] | select(. != "cloud-keys.json")]' "$ck/m/secret.json")" = "$(jq -c '[.spec.template.spec.volumes[] | select(.name == "run").secret.items[].key]' "$ck/m/job.json")" ] \
+    && ! grep -q -e AKIA -e ACCEPT_CLOUD_KEY_LIST "$ck/m/job.json"
+  ok $? "cloud keys: in the Job the container gate can read the list and the container probe cannot; the Job object holds neither the list nor its name"
+  mans "$ck/none" live "$PI" '' && ! grep -q -e cloud-keys -e ACCEPT_CLOUD_KEY_LIST "$ck/none/job.json" "$ck/none/secret.json" && jq -e "$sees"' == {gate: ["all"], probe: ["all"]}' "$ck/none/job.json" > /dev/null \
+    && mans "$ck/b" browser "$BI" "$ck/list.json" && ! grep -q -e cloud-keys -e ACCEPT_CLOUD_KEY_LIST -e "$(base64 -w0 < "$ck/list.json")" "$ck/b/job.json" "$ck/b/secret.json" \
+    && ! mans "$ck/gone" live "$PI" "$ck/not-there" 2> /dev/null
+  ok $? "cloud keys: a live Job without a list is as before, a browser Job never gets one, and a list that is not there stops the run"
+  # The suite in the container gate: its inputs with the list, and the ones of today without it.
+  echo 'true||gitea-token-mint|||||' > "$T/chain.seq"
+  u=''
+  CLOUD_KEYS_MOUNT="$ck/none"; state nokeys '' 30; ran nokeys yes complete true PASS complete || u="$u without"
+  CLOUD_KEYS_MOUNT="$ck/mount"; mkdir -p "$ck/mount"; cp "$ck/list.json" "$ck/mount/cloud-keys.json"; state keys '' 30
+  ( inputs="ACCEPT_CAPABILITIES ACCEPT_CLOUD_KEY_LIST ${inputs#ACCEPT_CAPABILITIES }"; ran keys yes complete true PASS complete ) || u="$u with"
+  ! grep -q AKIA "$T/st-keys.out" || u="$u printed"
+  CLOUD_KEYS_MOUNT=/run/gate-cloud-keys
+  [ -z "$u" ]; ok $? "cloud keys: the suite's inputs name the list when the run holds one, nothing of it is printed, and without one the inputs are those of today$u"
+  # The two workflows: both parts and both kinds of installation.
+  u=''
+  local gw="$TOOLS/.github/workflows/foundation-gate.yaml" sw="$TOOLS/.github/workflows/foundation-gate-standing.yaml" step
+  for j in live part_two; do
+    awk -v j="  $j:" '$0 == j {f = 1; next} f && /^  [a-z_]+:$/ {exit} f' "$gw" > "$ck/job"
+    step="$(awk '/^      - name: The list of the cloud keys/ {f = 1; print; next} f && /^      - / {exit} f' "$ck/job")"
+    grep -q -F 'GATE_CLOUD_KEY_LIST_BASE64: ${{ secrets.ACCEPTANCE_CLOUD_KEY_LIST }}' <<< "$step" && grep -q -F 'gate-parent-job.sh cloud-key-list --out ' <<< "$step" \
+      && grep -q -F -- '--store "$STORE" --run "$FLIGHT_RUN"' <<< "$step" || u="$u $j-step"
+    [ "$(grep -c -F 'ACCEPTANCE_CLOUD_KEY_LIST' "$ck/job")" = 1 ] && [ "$(grep -c -F 'ACCEPT_CLOUD_KEY_LIST: ${{ steps.cloud_keys.outputs.file }}' "$ck/job")" = 1 ] || u="$u $j-suite"
+    # Before anything that says "it began to judge": a list that is refused then costs no installation.
+    [ "$(grep -n -m 1 'gate-parent-job.sh cloud-key-list' "$ck/job" | cut -d: -f1)" -lt "$(grep -n -m 1 -e 'name part_one_began' -e 'gate-parent-job.sh unseal' "$ck/job" | cut -d: -f1)" ] || u="$u $j-late"
+  done
+  grep -q '^      ACCEPTANCE_CLOUD_KEY_LIST:' "$gw" || u="$u not-declared"
+  [ "$(grep -c '^    uses: ./.github/workflows/foundation-gate.yaml$' "$sw")" = 2 ] && [ "$(grep -c '^    secrets: inherit$' "$sw")" = 2 ] || u="$u standing"
+  mkdir -p "$T/part/two/key"; touch "$T/part/two/key/cloud-keys.json" "$T/part/two/key/left"
+  ( export PART_KEYS="$T/part/two/key" KA=a KB=b MAILBOX=c PARTIAL=/dev/null; bash --noprofile --norc -eo pipefail -c "$logins" ) > /dev/null 2>&1
+  [ -e "$T/part/two/key/cloud-keys.json" ] && [ ! -e "$T/part/two/key/left" ] || u="$u shredded"
+  [ -z "$u" ]; ok $? "cloud keys: part one, a whole run and part two get the list before they begin to judge, and a standing installation hands its own over$u"
+
   reset_stub
   o=0
   for cid in "|$CHECKS|71" "$BI||71" "$BI|ACC-G04;x|71" "$BI|$CHECKS|"; do
@@ -3254,6 +3404,7 @@ case "${1:-}" in
   unseal) shift; cmd_unseal "$@" ;;
   joined) shift; cmd_joined "$@" ;;
   blank) shift; cmd_blank "$@" ;;
+  cloud-key-list) shift; cmd_cloud_key_list "$@" ;;
   recipe) shift; cmd_recipe "$@" ;;
   inner) shift; cmd_inner "$@" ;;
   probe) shift; cmd_probe ;;

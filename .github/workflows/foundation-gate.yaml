@@ -236,6 +236,8 @@ on:
         required: false
       ACCEPTANCE_OWNER_MAILBOX: # part two alone: the gate's own mailbox, which gets the owner's sign-in code (base64 of its file)
         required: false
+      ACCEPTANCE_CLOUD_KEY_LIST: # a standing installation's list of its cloud's keys for SOV-G20 and SOV-G21: ids and times, no key (base64)
+        required: false
       RELEASE_WRITER_KEY:
         required: false
       BASTION_HARBOR_ROBOT_TOKEN: # the job candidate's verify reads the origin's hosted project as the warmup's robot (read only)
@@ -780,6 +782,16 @@ jobs:
           umask 077
           printf '%s' "$KA" | base64 -d > "$GATE_LOGIN_DIR/a.yaml"
           printf '%s' "$KB" | base64 -d > "$GATE_LOGIN_DIR/b.yaml"
+      # Checks SOV-G20 and SOV-G21 compare it. A flight keeps it in its store, a standing installation in the environment gate.
+      - name: The list of the cloud keys (never echoed)
+        id: cloud_keys
+        env:
+          GATE_CLOUD_KEY_LIST_BASE64: ${{ secrets.ACCEPTANCE_CLOUD_KEY_LIST }}
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          STORE: /dev/shm/ownci-train/flight
+        run: |
+          set -euo pipefail
+          bash scripts/gate-parent-job.sh cloud-key-list --out "$GATE_LOGIN_DIR/cloud-keys.json" --store "$STORE" --run "$FLIGHT_RUN" >> "$GITHUB_OUTPUT"
       - name: "Parent execution: the parent kubeconfig (never echoed)"
         if: steps.mode.outputs.execution == 'parent'
         env:
@@ -859,6 +871,7 @@ jobs:
           ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested || steps.requested.outputs.providers }}
           ACCEPT_API_PORT_OUTSIDE: ${{ needs.outside.outputs.outcome }}
           ACCEPT_PEER_PORTS_OUTSIDE: ${{ needs.outside.outputs.peer }}
+          ACCEPT_CLOUD_KEY_LIST: ${{ steps.cloud_keys.outputs.file }} # empty: no list, SOV-G20 and SOV-G21 fail by name
           # The body of the request for the child of gate check SOV-G15. The path is relative to the
           # checkout of the commit under test, where the suite runs in both executions; the Job on the
           # parent gets every ACCEPT_* but the listed paths (scripts/gate-parent-job.sh). Only a run that
@@ -1576,6 +1589,16 @@ jobs:
           python-version: '3.11'
       - name: Install PyYAML
         run: pip install --quiet pyyaml
+      # Before the sealed record is opened: a list that is refused here costs no installation, part two can come again.
+      - name: The list of the cloud keys (never echoed)
+        id: cloud_keys
+        env:
+          GATE_CLOUD_KEY_LIST_BASE64: ${{ secrets.ACCEPTANCE_CLOUD_KEY_LIST }}
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          STORE: /dev/shm/ownci-train/flight
+        run: |
+          set -euo pipefail
+          bash scripts/gate-parent-job.sh cloud-key-list --out /dev/shm/ownci-train/part-two/cloud-keys.json --store "$STORE" --run "$FLIGHT_RUN" >> "$GITHUB_OUTPUT"
       - name: "Part two: open the sealed record of part one"
         id: sealed
         env:
@@ -1603,7 +1626,7 @@ jobs:
             if [ -z "${!v}" ]; then echo "::error::A secret of part two is not set: $v (ACCEPTANCE_KUBECONFIG_A, _B, ACCEPTANCE_OWNER_MAILBOX)"; exit 2; fi
           done
           umask 077; mkdir -p "$PART_KEYS/old"
-          find "$PART_KEYS" -type f -exec shred -fu -- {} + # of a part two that was killed
+          find "$PART_KEYS" -type f ! -path "$PART_KEYS/cloud-keys.json" -exec shred -fu -- {} + # of a part two that was killed; the list is this run's
           # Each old login gets the name of the region that part one read with it: the partial record holds its digest.
           for v in KA KB; do
             printf '%s' "${!v}" | base64 -d > "$PART_KEYS/login"
@@ -1629,6 +1652,7 @@ jobs:
           ACCEPT_PREVIOUS_DEPLOYMENT_ID: ${{ inputs.previous_deployment_id }}
           ACCEPT_PREVIOUS_WIPE_ORPHANS: ${{ inputs.previous_wipe_orphans }}
           ACCEPT_CHAIN_WAIT: 7h
+          ACCEPT_CLOUD_KEY_LIST: ${{ steps.cloud_keys.outputs.file }}
           ACCEPT_PARTIAL: ${{ steps.sealed.outputs.partial }}
           ACCEPT_PARTIAL_SHA256: ${{ steps.sealed.outputs.sha256 }}
           MORE_CAPABILITIES: ${{ inputs.capabilities }}
