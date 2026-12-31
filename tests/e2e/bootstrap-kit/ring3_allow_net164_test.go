@@ -270,6 +270,7 @@ var n164Edges = []n164Edge{
 	{from: "entity:remote-node", to: "catalyst-system", port: 8080},
 	{from: "chargeback", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 	{from: "opentelemetry", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	{from: "opentelemetry", to: "catalyst-system/app.kubernetes.io/name=continuum-controller", port: 9090},
 	{from: "model-gateway", to: "catalyst-system", port: 8080},
 	{from: "org", to: "catalyst-system", port: 8080, peer: true},
 	{from: "catalyst-system", to: "catalyst-system", port: 8082, peer: true},
@@ -405,7 +406,9 @@ var n164EgressOnly = []n164Edge{
 // cluster port of a server (SOV-420: the step alone, on the API port alone);
 // and another node, to a PowerDNS pod that is not a name server, and any peer
 // but cert-manager's controller of this cluster, to the server's port 5353;
-// and a pod of platform but the mail server's setup Job, to catalyst-api.
+// and a pod of platform but the mail server's setup Job, to catalyst-api;
+// and the collector, to the metrics port of a pod of catalyst-system that is
+// not the continuum controller.
 var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
@@ -420,6 +423,7 @@ var n164Unconfigured = []n164Edge{
 	{from: "kube-system", to: "keycloak", port: 8080},
 	{from: "catalyst-system", to: "opentelemetry", port: 4317},
 	{from: "catalyst-system", to: "opentelemetry", port: 4318},
+	{from: "opentelemetry", to: "catalyst-system", port: 9090},
 	{from: "catalyst-system", to: "cnpg", port: 5432},
 	{from: "org-services", to: "shared-data", port: 5432},
 	// Of openbao the server pods alone, and of the databases org-pg alone.
