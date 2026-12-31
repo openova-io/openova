@@ -111,6 +111,10 @@ type Record struct {
 	// answered by the lock beside the record (package removal), never by this field.
 	Removal *Removal `json:"removal,omitempty"`
 
+	// WipeOrder is what the last wipe request leaves for a start of the API
+	// that finds the wipe unfinished (internal/wiperesume).
+	WipeOrder *WipeOrder `json:"wipeOrder,omitempty"`
+
 	// DisksLeft: the last destroy left a disk, or could not look for one. The
 	// record is what still names it, so the janitor keeps the record until a
 	// wipe leaves none.
@@ -191,6 +195,16 @@ func (d *ArchiveDelivery) Settled() bool {
 type Removal struct {
 	By    string    `json:"by"`
 	Since time.Time `json:"since"`
+}
+
+// WipeOrder is one wipe request as its record keeps it. It holds no value of a
+// credential. It is not changed after it was written.
+type WipeOrder struct {
+	// Access says, per cloud provider, whose access the wipe uses: "parent" or
+	// "own" (sent with the request, or the installation's own).
+	Access map[string]string `json:"access,omitempty"`
+	// TakenUp is how many starts of the API took this request up again.
+	TakenUp int `json:"takenUp,omitempty"`
 }
 
 // InstallationDelivery is one look at the installation document in every
@@ -624,6 +638,8 @@ type Store struct {
 	// record for that id, so neither a late save of the full record nor a
 	// save that adds to the tombstone (an event, a field) changes it.
 	released map[string][]byte
+	// seen is, by id, the file of the record as this Store last wrote or read it.
+	seen map[string]os.FileInfo
 }
 
 // noteReleased keeps the tombstone of a released record. Called with s.mu
@@ -757,6 +773,7 @@ func (s *Store) save(rec Record) error {
 		return fmt.Errorf("store: rename %q to %q: %w", tmpName, final, err)
 	}
 	s.noteReleased(rec)
+	s.see(rec.ID, final)
 	return nil
 }
 
@@ -792,6 +809,7 @@ func (s *Store) LoadAll(onErr func(path string, err error)) ([]Record, error) {
 			continue
 		}
 		full := filepath.Join(s.dir, name)
+		s.see(strings.TrimSuffix(name, ".json"), full) // before the read: a later change counts as one
 		raw, err := os.ReadFile(full)
 		if err != nil {
 			if onErr != nil {
@@ -857,5 +875,6 @@ func (s *Store) Delete(id string) error {
 		return fmt.Errorf("store: remove %q: %w", final, err)
 	}
 	delete(s.released, id)
+	delete(s.seen, id)
 	return nil
 }

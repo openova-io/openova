@@ -485,8 +485,7 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 		// ownership) — this pass must not touch it; next pass re-evaluates.
 		return false
 	}
-	ids, _ := ownDeployment(h)
-	if own := removal.OwnInstallation(ids...); own.ID(id) || own.Request(req) {
+	if ownRecord(h, id, req) {
 		h.log.Warn("[JANITOR] the failed record is that of this installation: nothing of it is removed", "id", id)
 		return false
 	}
@@ -518,7 +517,7 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 		destroy = h.destroyFailedDeploymentInfra
 	}
 	// The probe took its time: a hand-over or a retry may have taken the record.
-	_, end, err := beginRemoval(h, dep, removal.ByCleanUp, func() bool { return dep.Status != "failed" || !holdsRecord(h, dep) })
+	_, end, err := beginRemoval(h, dep, removal.ByCleanUp, nil, func() bool { return dep.Status != "failed" || !holdsRecord(h, dep) })
 	if err != nil {
 		h.log.Warn("[JANITOR] failed record not destroyed: its removal could not begin", "id", id, "err", err)
 		return false

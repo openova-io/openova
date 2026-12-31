@@ -71,6 +71,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/removal"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wipereport"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume"
 
 	// Side-effect import — registers every cloud-provider adapter so
 	// providers.Get(dep.Request.Provider) returns a usable instance.
@@ -209,8 +210,8 @@ type wipeResponse = wipereport.Report
 //     wizard can render a "wait N minutes" countdown. Operator
 //     override: `?force=true` query param.
 //
-// The endpoint is idempotent. A record left at "wiping" by a process that ended
-// is wiped again by the same request (#5193): nobody holds its removal lock.
+// The endpoint is idempotent. A wipe that a restart of the API broke off needs
+// no new request: the start takes it up again (takeUpWipe).
 func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
@@ -339,7 +340,8 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prevStatus, end, err := beginRemoval(h, dep, removal.ByWipe, func() bool { return false })
+	// The order is saved with the mark, for a start that has to go on with it.
+	prevStatus, end, err := beginRemoval(h, dep, removal.ByWipe, wiperesume.OrderOf(admin, calls), func() bool { return false })
 	if err != nil {
 		h.log.Warn("wipe refused", "id", dep.ID, "err", err)
 		removal.Refuse(w, err)
@@ -366,18 +368,24 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 
 // beginRemoval takes the removal of dep for by: no other one runs, here or in
 // another process (package removal), and the record says so before anything is
-// destroyed. refuse is asked as in markWipeAsked. On an error dep is as it was and
-// nothing may be destroyed. end gives the removal back and saves the record;
-// a second call does nothing.
-func beginRemoval(h *Handler, dep *Deployment, by string, refuse func() bool) (prevStatus string, end func(), err error) {
+// destroyed. order, when there is one, is saved with that. refuse is asked as in
+// markWipeAsked. On an error dep is as it was and nothing may be destroyed. end
+// gives the removal back and saves the record; a second call does nothing.
+func beginRemoval(h *Handler, dep *Deployment, by string, order *store.WipeOrder, refuse func() bool) (prevStatus string, end func(), err error) {
 	release, err := removal.Lock(h.store, dep.ID)
 	if err != nil {
 		return "", nil, err
 	}
+	return markRemoval(h, dep, release, by, order, refuse)
+}
+
+// markRemoval is beginRemoval for a caller that holds the lock; release gives it back.
+func markRemoval(h *Handler, dep *Deployment, release func(), by string, order *store.WipeOrder, refuse func() bool) (prevStatus string, end func(), err error) {
 	dep.mu.Lock()
 	prevStatus = dep.Status
 	dep.mu.Unlock()
 	var runs error
+	var before *store.WipeOrder
 	taken := false
 	if err = removal.Over(h.store, dep.ID, prevStatus); err == nil {
 		err = markWipeAsked(h, dep, func() bool {
@@ -387,10 +395,11 @@ func beginRemoval(h *Handler, dep *Deployment, by string, refuse func() bool) (p
 			if runs != nil || refuse() {
 				return true
 			}
-			taken, prevStatus = true, dep.Status
+			taken, prevStatus, before = true, dep.Status, dep.wipeOrder
 			dep.wipeInFlight, dep.removal = true, &store.Removal{By: by, Since: time.Now().UTC()}
 			if by == removal.ByWipe {
 				dep.Status = "wiping"
+				dep.wipeOrder = cmp.Or(order, before)
 			}
 			return false
 		})
@@ -398,7 +407,7 @@ func beginRemoval(h *Handler, dep *Deployment, by string, refuse func() bool) (p
 	if err != nil {
 		if taken {
 			dep.mu.Lock()
-			dep.Status, dep.wipeInFlight, dep.removal = prevStatus, false, nil
+			dep.Status, dep.wipeOrder, dep.wipeInFlight, dep.removal = prevStatus, before, false, nil
 			dep.mu.Unlock()
 		}
 		release()
@@ -421,13 +430,11 @@ func beginRemoval(h *Handler, dep *Deployment, by string, refuse func() bool) (p
 // runWipePurge runs the full destructive purge sequence for a wipe —
 // tofu destroy, provider orphan sweep, DNS teardown, PDM release, and
 // local-state cleanup — detached from the HTTP request that triggered
-// it (#5193). WipeDeployment launches this in its own goroutine and
-// responds 202 immediately; every context created in here is rooted in
-// context.Background(), never r.Context(), so a client disconnect (the
-// nginx 60s proxy-timeout, a dropped wizard tab, a catalyst-api Pod
-// roll of some OTHER request) can never cancel this purge.
+// it (#5193): every context created in here is rooted in
+// context.Background(), so a client that disconnects never cancels it.
 //
-// It calls end (beginRemoval) when it returns, however the wipe ended.
+// It calls end (beginRemoval) when it returns, however the wipe ended. takeUpWipe
+// runs it again for a wipe that ended with an earlier process.
 func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup.Call, prevStatus string, end func()) {
 	defer end()
 
@@ -767,13 +774,8 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		}()
 	}
 
-	// #5193 — persist the final report so a poller (GET
-	// /deployments/{id}, or a re-fired wipe checking whether the prior
-	// attempt actually finished) sees the same detail the old
-	// synchronous 200 response used to return directly in its HTTP
-	// body. dep.Error carries a joined summary for the plain-text
-	// surfaces (wizard FailureCard, `error` field) that don't unwrap
-	// lastWipeReport; empty on a clean wipe.
+	// #5193: GET /deployments/{id} answers with the report; dep.Error is its
+	// summary in plain text, empty on a clean wipe.
 	dep.mu.Lock()
 	dep.lastWipeReport = &report
 	if report.RecordRetained {

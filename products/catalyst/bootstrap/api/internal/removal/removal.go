@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -56,6 +57,41 @@ func Running(run *store.Removal) string {
 // means that nobody can tell whether a removal runs: the caller removes nothing.
 // Without a store there is no other process to meet.
 func Lock(st *store.Store, id string) (release func(), err error) {
+	return lock(st, id, syscall.LOCK_NB)
+}
+
+// Wait is Lock for a start that goes on with a removal: while another process
+// still holds it, Wait returns once that one gave it back or ended.
+func Wait(st *store.Store, id string) (release func(), err error) {
+	return lock(st, id, 0)
+}
+
+// here are the locks this process holds, by holding.
+var here sync.Map
+
+type holding struct {
+	st *store.Store
+	id string
+}
+
+// Elsewhere reports whether another process (another store on the same folder)
+// removes record id now: the record is that one's, no copy of it is saved here.
+func Elsewhere(st *store.Store, id string) bool {
+	if st == nil {
+		return false
+	}
+	// The file is there only while a removal runs, or after one was cut off.
+	f, err := os.Open(filepath.Join(st.Dir(), "."+filepath.Base(id)+".removal"))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	held := errors.Is(flock(f, syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+	_, own := here.Load(holding{st, id})
+	return held && !own
+}
+
+func lock(st *store.Store, id string, how int) (release func(), err error) {
 	if st == nil {
 		return func() {}, nil
 	}
@@ -68,7 +104,7 @@ func Lock(st *store.Store, id string) (release func(), err error) {
 		if err != nil {
 			return nil, fmt.Errorf("the removal lock: %w", err)
 		}
-		switch err := flock(f); {
+		switch err := flock(f, syscall.LOCK_EX|how); {
 		case errors.Is(err, syscall.EWOULDBLOCK):
 			_ = f.Close()
 			rec, _ := st.Load(id) // unreadable: the answer names no one
@@ -80,16 +116,17 @@ func Lock(st *store.Store, id string) (release func(), err error) {
 		// The holder before took the file away: a lock on that one is nobody's.
 		if held, err := f.Stat(); err == nil {
 			if now, err := os.Stat(path); err == nil && os.SameFile(held, now) {
-				return func() { _ = os.Remove(path); _ = f.Close() }, nil
+				here.Store(holding{st, id}, true)
+				return func() { _ = os.Remove(path); _ = f.Close(); here.Delete(holding{st, id}) }, nil
 			}
 		}
 		_ = f.Close()
 	}
 }
 
-func flock(f *os.File) error {
+func flock(f *os.File, how int) error {
 	for {
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EINTR) {
+		if err := syscall.Flock(int(f.Fd()), how); !errors.Is(err, syscall.EINTR) {
 			return err
 		}
 	}

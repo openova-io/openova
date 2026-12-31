@@ -251,11 +251,16 @@ func removeDeployment(h *Handler, id string) error {
 	return nil
 }
 
-// finishRemoval is removeDeployment for the repeats, which hold no release lock yet: a release that runs would save its
-// tombstone after the record went.
+// finishRemoval is removeDeployment for the repeats, which hold neither lock yet: a release that runs would save its
+// tombstone after the record went, and another process may destroy what the record names. Then it is asked again later.
 func finishRemoval(h *Handler, id string) func() error {
 	return func() error {
 		defer lifecycle.LockRelease(id)()
+		release, err := removal.Lock(h.store, id)
+		if err != nil {
+			return err
+		}
+		defer release()
 		return removeDeployment(h, id)
 	}
 }
