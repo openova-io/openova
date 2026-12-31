@@ -390,7 +390,7 @@ type Handler struct {
 	// the deployment is still in `phase1-watching` (i.e. mid-converge).
 	// The operator can override with `?force=true` query param. Zero
 	// falls back to env var (CATALYST_WIPE_MIN_LIFE_PROTECTION) →
-	// DefaultWipeMinLifeProtection (30m). Tests inject a tiny value
+	// lifecycle.DefaultWipeMinLife (30m). Tests inject a tiny value
 	// (e.g. 100ms) to exercise the protection path in milliseconds.
 	//
 	// The threshold is sized vs the Phase-1 watcher's overall budget

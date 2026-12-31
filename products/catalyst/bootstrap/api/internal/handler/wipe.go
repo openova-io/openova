@@ -85,91 +85,6 @@ import (
 // importing the pdm package at every call site.
 func pdmErrNotFound() error { return pdm.ErrNotFound }
 
-// wipeMinLifeProtectionEnv — issue #914. Env var override for the
-// minimum-age threshold below which an externally-triggered wipe is
-// REFUSED when the deployment is still in `phase1-watching`. Operator
-// override is the `?force=true` query param on the wipe URL.
-//
-// Per docs/INVIOLABLE-PRINCIPLES.md #4, every threshold is a runtime
-// knob. The default (DefaultWipeMinLifeProtection, 30m) is sized
-// against the Phase-1 watcher's DefaultWatchTimeout (60m) so a
-// converging Sovereign gets at least half the watch budget before any
-// external wipe can destroy it. otech106 incident, 2026-05-05.
-const wipeMinLifeProtectionEnv = "CATALYST_WIPE_MIN_LIFE_PROTECTION"
-
-// DefaultWipeMinLifeProtection — production default for the
-// minimum-life guard. Issue #914.
-//
-// 30 minutes covers the worst-observed bp-catalyst-platform install
-// window (15m install timer × multiple retries) plus headroom for the
-// 4-component install cascade (keycloak/openbao/powerdns/crossplane all
-// in their 15m windows simultaneously, which is exactly the otech106
-// snapshot). Below this age a still-converging deployment must be
-// protected from accidental external wipes — operator can override via
-// `?force=true` when they really mean it.
-const DefaultWipeMinLifeProtection = 30 * time.Minute
-
-// compileWipeMinLifeProtection — small parse helper. Returns
-// DefaultWipeMinLifeProtection for empty / unparseable / non-positive
-// input.
-func compileWipeMinLifeProtection(raw string) time.Duration {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return DefaultWipeMinLifeProtection
-	}
-	d, err := time.ParseDuration(raw)
-	if err != nil || d <= 0 {
-		return DefaultWipeMinLifeProtection
-	}
-	return d
-}
-
-// wipeMinLifeProtectionFor returns the effective protection threshold
-// for this Handler. Test override (h.wipeMinLifeProtection) wins;
-// production reads env → default.
-func (h *Handler) wipeMinLifeProtectionFor() time.Duration {
-	if h.wipeMinLifeProtection > 0 {
-		return h.wipeMinLifeProtection
-	}
-	return compileWipeMinLifeProtection(envOrEmpty(wipeMinLifeProtectionEnv))
-}
-
-// shouldRefuseWipe — pure decision function for issue #914's
-// minimum-life guard. Returns true when the wipe MUST be refused with
-// 409 because the deployment is still mid-converge.
-//
-// The four-input contract is intentional so tests can exercise each
-// branch deterministically without standing up a Handler:
-//
-//   - status            — current dep.Status snapshot
-//   - startedAt         — dep.StartedAt snapshot (zero = unknown)
-//   - now               — wall-clock at decision time
-//   - threshold         — minimum-life protection threshold
-//   - force             — operator override flag (?force=true)
-//
-// Refuse iff status is `phase1-watching` AND startedAt is non-zero AND
-// (now - startedAt) < threshold AND force is false. Every other shape
-// falls through to allow the wipe — including a finished deployment, a
-// failed deployment, a missing startedAt (legacy record from before the
-// field was stamped — can't enforce a threshold we have no anchor for),
-// or an explicit force override.
-func shouldRefuseWipe(status string, startedAt, now time.Time, threshold time.Duration, force bool) bool {
-	if force {
-		return false
-	}
-	if status != "phase1-watching" {
-		return false
-	}
-	if startedAt.IsZero() {
-		// Legacy record — without an anchor we can't compute age.
-		// Allow the wipe; the operator's intent is clearer than the
-		// guard's heuristic.
-		return false
-	}
-	age := now.Sub(startedAt)
-	return age < threshold
-}
-
 // wipeRequest is the body of POST /api/v1/deployments/{id}/wipe. Its
 // credentials are re-prompted because secrets leave the in-memory Request after
 // writeTfvars; providergroup.Credentials says where a key it leaves out is read.
@@ -297,8 +212,8 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now()
 	age := now.Sub(depStartedAt)
-	threshold := h.wipeMinLifeProtectionFor()
-	refuse := shouldRefuseWipe(depStatus, depStartedAt, now, threshold, force)
+	threshold := cmp.Or(h.wipeMinLifeProtection, lifecycle.WipeMinLife(os.Getenv(lifecycle.WipeMinLifeEnv)))
+	refuse := lifecycle.WipeTooEarly(depStatus, depStartedAt, now, threshold, force)
 
 	h.log.Info("[WIPE-AUDIT] wipe request received",
 		"id", id,
