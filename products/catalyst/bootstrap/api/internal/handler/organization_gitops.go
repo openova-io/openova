@@ -109,9 +109,7 @@ type orgTenantTemplateData struct {
 	// The Gateway the routes parent to: consolegateway.Get.
 	Gateway          string
 	GatewayNamespace string
-	// SignInIssuer is the address of the Organization's own sign-in, from the
-	// rule the two controllers read (orgsignin): the one that installs it and
-	// the one that holds an Application back until it is there.
+	// SignInIssuer: the address of the Organization's own sign-in (orgsignin).
 	SignInIssuer string
 }
 

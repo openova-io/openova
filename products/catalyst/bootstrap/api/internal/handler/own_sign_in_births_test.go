@@ -178,7 +178,7 @@ func blueprintsAskingForTheSignIn(t *testing.T) map[string]bool {
 	t.Helper()
 	root := filepath.FromSlash("../../../../../../")
 	read := func(p string) string {
-		b, err := os.ReadFile(p)
+		b, err := os.ReadFile(p) // #nosec G304 -- a chart file of this repository
 		if err != nil {
 			t.Fatal(err)
 		}

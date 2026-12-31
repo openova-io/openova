@@ -103,7 +103,7 @@ func TestTheReasonAndTheRightToReadIt(t *testing.T) {
 		"../../../controllers/application/internal/controller/application_controller.go": `ReasonPreparingSignIn = "` + reasonPreparingSignIn + `"`,
 		"../../../../products/catalyst/chart/templates/org-services/provisioning.yaml":   "  - apiGroups: [\"apps.openova.io\"]\n    resources: [\"applications\"]\n    verbs: [\"get\"]\n",
 	} {
-		b, err := os.ReadFile(file)
+		b, err := os.ReadFile(file) // #nosec G304 -- the two files named above
 		if err != nil {
 			t.Fatal(err)
 		}
