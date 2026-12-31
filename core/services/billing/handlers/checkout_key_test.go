@@ -497,6 +497,46 @@ func TestCheckoutKey_QuestionOfANewCustomer(t *testing.T) {
 	s.paid(0)
 }
 
+// Nobody checked that the caller of a question owns the Organization it names,
+// so that Organization does not get onto the caller's customer row: its deletion
+// would mark the caller's ledger. The caller's first order names one.
+func TestCheckoutKey_QuestionNamesNoOrganizationOnTheCustomer(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	send := func(key string, req checkoutRequest) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.h.Checkout(rec, s.request(key, s.stranger, req))
+		return rec
+	}
+	organization := func() (org string) {
+		s.scan(&org, `SELECT tenant_id FROM customers WHERE user_id = $1`, s.stranger)
+		return org
+	}
+	ofAnother := question()
+	ofAnother.TenantID = "org-b"
+	s.saysNotPlaced(send("attempt-1", ofAnother))
+	if org := organization(); org != "" {
+		t.Errorf("after a question about another customer's Organization the row names %q, want none", org)
+	}
+
+	s.exec(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason)
+		SELECT id, 100, 100000000, 'grant' FROM customers WHERE user_id = $1`, s.stranger)
+	if n, err := s.h.Store.MarkCreditLedgerTenantDeleted(context.Background(), "org-b"); err != nil || n != 0 {
+		t.Errorf("the deletion of that Organization marked %d of the caller's ledger entries (%v), want 0", n, err)
+	}
+
+	if rec := send("attempt-2", xlFor("org-a")); rec.Code != http.StatusOK {
+		t.Fatalf("the caller's own order: %d (%s), want 200", rec.Code, rec.Body)
+	}
+	if org := organization(); org != "org-a" {
+		t.Errorf("after the caller's order the row names %q, want org-a", org)
+	}
+	s.saysNotPlaced(send("attempt-3", ofAnother))
+	if org := organization(); org != "org-a" {
+		t.Errorf("after a later question the row names %q, want org-a", org)
+	}
+}
+
 // A question asks nothing of the offer: it is answered when that is gone.
 func TestCheckoutKey_QuestionNeedsNoOffer(t *testing.T) {
 	s := newKeyShop(t)
