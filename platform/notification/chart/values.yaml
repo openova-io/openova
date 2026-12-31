@@ -81,10 +81,17 @@ parent:
   callerId: ""
   tokenExpirationSeconds: 600
 
+# Where the API of this Sovereign (catalyst-api) runs: the network policy admits
+# it from this namespace, and its account there may register callers. A parent
+# whose Flux object applies the literal manifest of the API names the namespace
+# of that object here.
+api:
+  namespace: catalyst-system
+
 # Who may register callers (PUT and DELETE /v1/callers/<id>), as the user name
-# that a token review returns.
+# that a token review returns. An entry may refer to a value of this chart.
 adminSubjects:
-  - system:serviceaccount:catalyst-system:catalyst-api-cutover-driver
+  - system:serviceaccount:{{ .Values.api.namespace }}:catalyst-api-cutover-driver
 
 valkey:
   address: valkey-primary.valkey.svc.cluster.local:6379
