@@ -18,6 +18,10 @@
 //     claim acting_person, written only when the person holds tier admin
 //     in the Organization at the time of issue, a tier read from the
 //     Organization object and never from the request.
+//     An entry or a request may name a project: the token then carries the
+//     claim project and changes only the Applications of that project
+//     (package agentproject). The entry's project holds whatever the request
+//     says; the request can only add a limit, never lift one.
 //   - GET /api/v1/auth/signers.jwks (HandleJWKS). The public key of the
 //     signer of this pod, with its key identifier. No authentication.
 //   - Restrict, the middleware of the session route group after the
@@ -112,7 +116,7 @@ var (
 	orgSlug = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	// tierRank orders the two tiers an agent token may carry.
 	tierRank = map[string]int{"viewer": 1, "developer": 2}
-	// callerKeys are the keys of an entry of CallersEnv, all required.
+	// callerKeys are the required keys of an entry of CallersEnv.
 	callerKeys = []string{"agents", "caller", "maxTier", "organizations"}
 	// personEmail is the form of the email address of an acting person.
 	personEmail = regexp.MustCompile(`^[^@\s]{1,64}@[^@\s]{1,189}$`)
@@ -134,15 +138,19 @@ type Caller struct {
 	MaxTier string `json:"maxTier"`
 	// Agents it may ask for: names, or ["*"].
 	Agents []string `json:"agents"`
+	// Project, optional, limits every token of this caller to the
+	// Applications of one project, whatever the request says.
+	Project string `json:"project"`
 	// account is the ServiceAccount name of an entry of the
 	// own-Organization form, and "" for an entry that names its caller.
 	account string
 }
 
 // ParseCallers reads the value of CallersEnv. Every entry has exactly the
-// four keys of Caller, a caller that no other entry names, at least one
-// Organization and one agent, each "*" or of the right form, and a maxTier
-// of viewer or developer. OwnOrganization appears only in an entry of the
+// four required keys of Caller and, optionally, project; a caller that no
+// other entry names, at least one Organization and one agent, each "*" or of
+// the right form, and a maxTier of viewer or developer. A project that is
+// there names a project. OwnOrganization appears only in an entry of the
 // own-Organization form (ownAccount). Anything else is an error, and the
 // issue route then refuses every request.
 func ParseCallers(value string) ([]Caller, error) {
@@ -157,11 +165,14 @@ func ParseCallers(value string) ([]Caller, error) {
 	seen := map[string]bool{}
 	for i, fields := range raw {
 		keys := make([]string, 0, len(fields))
+		_, limited := fields["project"]
 		for k := range fields {
-			keys = append(keys, k)
+			if k != "project" {
+				keys = append(keys, k)
+			}
 		}
 		if !sameKeys(keys, callerKeys) {
-			return nil, fmt.Errorf("%s entry %d: the keys must be exactly %s", CallersEnv, i, strings.Join(callerKeys, ", "))
+			return nil, fmt.Errorf("%s entry %d: the keys must be exactly %s, and optionally project", CallersEnv, i, strings.Join(callerKeys, ", "))
 		}
 		var c Caller
 		data, _ := json.Marshal(fields)
@@ -182,6 +193,8 @@ func ParseCallers(value string) ([]Caller, error) {
 			return nil, fmt.Errorf("%s entry %d: organizations must be [\"*\"] or a list of slugs", CallersEnv, i)
 		case !validList(c.Agents, agentName):
 			return nil, fmt.Errorf("%s entry %d: agents must be [\"*\"] or a list of agent names", CallersEnv, i)
+		case limited && !auth.IsProjectName(c.Project):
+			return nil, fmt.Errorf("%s entry %d: project %q is not the name of a project; leave the key out for no limit", CallersEnv, i, c.Project)
 		}
 		seen[c.Caller] = true
 		c.account = account
@@ -267,6 +280,20 @@ func (c Caller) permits(own, org, agent, tier string) error {
 	return nil
 }
 
+// limit returns the project the token is limited to, or "" for none. The
+// entry's own project always holds: a request that names none is limited to
+// it, and one that names another project is refused. For an entry without a
+// project the limit is the one the request names.
+func (c Caller) limit(asked string) (string, error) {
+	if c.Project == "" || c.Project == asked {
+		return asked, nil
+	}
+	if asked != "" {
+		return "", fmt.Errorf("the entry of %s is limited to project %s, not %s", c.Caller, c.Project, asked)
+	}
+	return c.Project, nil
+}
+
 // RealmAccess is the claim realm_access of a token.
 type RealmAccess struct {
 	Roles []string `json:"roles"`
@@ -274,8 +301,9 @@ type RealmAccess struct {
 
 // Claims is the claim set of an agent token, exactly section 2.1 of
 // docs/contracts/model-contract.md: iss, sub, aud, exp, iat and jti from
-// RegisteredClaims (NotBefore stays unset), the ten below, and
-// acting_person only on a token issued for an acting person.
+// RegisteredClaims (NotBefore stays unset), the ten below,
+// acting_person only on a token issued for an acting person, and project
+// only on a token limited to a project.
 type Claims struct {
 	jwt.RegisteredClaims
 	Typ           string             `json:"typ"`
@@ -289,6 +317,7 @@ type Claims struct {
 	EmailVerified bool               `json:"email_verified"`
 	Caller        string             `json:"caller"`
 	ActingPerson  *auth.ActingPerson `json:"acting_person,omitempty"`
+	Project       string             `json:"project,omitempty"`
 }
 
 // Clients returns the cluster client that the TokenReview runs with.
@@ -343,6 +372,9 @@ type issueRequest struct {
 	// ActingPerson is the email address of the person the agent acts for;
 	// optional. It names the person and never the person's tier.
 	ActingPerson string `json:"actingPerson"`
+	// Project is the one project whose Applications the agent may create
+	// and change; optional. A field that is there names a project.
+	Project auth.ProjectLimit `json:"project"`
 }
 
 // HandleIssue serves POST /api/v1/internal/agent-tokens.
@@ -355,10 +387,12 @@ type issueRequest struct {
 //   - 403 unauthorized-sa: the caller is in no entry, or its entry is of
 //     the own-Organization form and its namespace is not a namespace of an
 //     Organization.
-//   - 422 invalid-request: the body is not the request of the contract.
+//   - 422 invalid-request: the body is not the request of the contract; a
+//     project that is there and names none (empty, null, malformed) too.
 //   - 403 caller-not-allowed: the Organization, the agent or the tier is
 //     outside the caller's entry; for the own-Organization form, any
-//     Organization but that of the caller's namespace.
+//     Organization but that of the caller's namespace; for an entry with a
+//     project, any other project.
 //   - 403 acting-person-not-admin: the request names an acting person who
 //     holds neither admin nor owner in spec.owners of the Organization,
 //     or the Organization does not exist.
@@ -410,7 +444,11 @@ func (t *Tokens) HandleIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid-request", err.Error())
 		return
 	}
-	if err := entry.permits(own, req.Organization, req.Agent, req.Tier); err != nil {
+	project, err := entry.limit(req.Project.Name)
+	if err == nil {
+		err = entry.permits(own, req.Organization, req.Agent, req.Tier)
+	}
+	if err != nil {
 		t.log.Info("agent token: refused a request", "caller", user, "why", err.Error())
 		writeError(w, http.StatusForbidden, "caller-not-allowed", err.Error())
 		return
@@ -429,7 +467,7 @@ func (t *Tokens) HandleIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		acting = &auth.ActingPerson{Email: req.ActingPerson, Tier: ActingTier}
 	}
-	token, claims, err := t.mint(iss, user, req.Organization, req.Agent, req.Tier, ttl, acting)
+	token, claims, err := t.mint(iss, user, req.Organization, req.Agent, req.Tier, ttl, acting, project)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "signer-unavailable", err.Error())
 		return
@@ -438,6 +476,9 @@ func (t *Tokens) HandleIssue(w http.ResponseWriter, r *http.Request) {
 		detail := fmt.Sprintf("caller=%s organization=%s agent=%s tier=%s jti=%s", user, req.Organization, req.Agent, req.Tier, claims.ID)
 		if acting != nil {
 			detail += " acting_person=" + acting.Email
+		}
+		if project != "" {
+			detail += " project=" + project
 		}
 		t.audit.Publish(r.Context(), audit.Event{
 			AuditType:  AuditType,
@@ -547,6 +588,8 @@ func readRequest(w http.ResponseWriter, r *http.Request) (issueRequest, time.Dur
 		return req, 0, errors.New("agent must match ^[a-z][a-z0-9-]{1,62}$")
 	case tierRank[req.Tier] == 0:
 		return req, 0, errors.New("tier must be viewer or developer")
+	case req.Project.Set && !req.Project.Valid():
+		return req, 0, errors.New("project must be a name of 1 to 63 small letters, digits and dashes; leave it out for no limit")
 	case ttl < MinTTL || ttl > MaxTTL:
 		return req, 0, errors.New("ttlSeconds must be an integer from 60 to 3600")
 	}
@@ -554,8 +597,9 @@ func readRequest(w http.ResponseWriter, r *http.Request) (issueRequest, time.Dur
 }
 
 // mint signs the token of section 2.1 of the contract. acting is the claim
-// acting_person, nil for a token that acts for no person.
-func (t *Tokens) mint(iss, caller, org, agent, tier string, ttl time.Duration, acting *auth.ActingPerson) (string, Claims, error) {
+// acting_person, nil for a token that acts for no person; project is the
+// claim project, "" for a token limited to none.
+func (t *Tokens) mint(iss, caller, org, agent, tier string, ttl time.Duration, acting *auth.ActingPerson, project string) (string, Claims, error) {
 	jti, err := uuid.NewRandom()
 	if err != nil {
 		return "", Claims{}, fmt.Errorf("generate jti: %w", err)
@@ -581,6 +625,7 @@ func (t *Tokens) mint(iss, caller, org, agent, tier string, ttl time.Duration, a
 		EmailVerified: false,
 		Caller:        caller,
 		ActingPerson:  acting,
+		Project:       project,
 	}
 	token, err := t.signer.SignCustomClaimsWithKeyID(claims)
 	if err != nil {
