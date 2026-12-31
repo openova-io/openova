@@ -56,7 +56,7 @@ func (h *Handler) ListAppStatuses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	org, err := h.Store.GetTenant(r.Context(), orgID)
+	org, err := h.organizations().GetTenant(r.Context(), orgID)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to load organization")
 		return

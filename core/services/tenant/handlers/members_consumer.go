@@ -41,7 +41,7 @@ type membersDeleter interface {
 // run without coordination.
 type MembersCleanupConsumer struct {
 	// Store is wired from main. members() is the only collection touched.
-	Store *store.Store
+	Store records
 	// deleter is the test seam. Defaults to Store when nil.
 	deleter membersDeleter
 }
@@ -50,7 +50,7 @@ func (c *MembersCleanupConsumer) membersDeleter() membersDeleter {
 	if c.deleter != nil {
 		return c.deleter
 	}
-	return c.Store
+	return c.Store.Organizations(nil)
 }
 
 // Start subscribes to tenant.deleted (on the canonical NATS subject
