@@ -262,7 +262,9 @@ jobs:
 
       - name: Test
         working-directory: core/controllers
-        run: go test -count=1 -race ./organization/... ./internal/...
+        # The integration tests make some 300 realms: eight and a half minutes on
+        # sixteen cores, which is close to the ten minutes Go gives a package.
+        run: go test -count=1 -race -timeout 25m ./organization/... ./internal/...
 
       - name: Remove the Keycloak
         if: always()
