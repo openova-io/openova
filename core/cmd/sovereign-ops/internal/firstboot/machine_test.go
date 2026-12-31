@@ -729,6 +729,41 @@ func TestMissingWireguardIsStatedNotRefused(t *testing.T) {
 	}
 }
 
+// NetworkManager reads the files of its folder one after another: "=" sets the
+// list, "+=" adds to it. The owner's cards stay his.
+func TestTheOwnersUnmanagedCardsStayUnmanaged(t *testing.T) {
+	s := newStandIn(t)
+	const owners, his = "/etc/NetworkManager/conf.d/10-owner.conf", "[keyfile]\nunmanaged-devices=interface-name:eth0;mac:02:00:00:00:00:01\n"
+	s.put(owners, his)
+	told := func(state string) bool {
+		return slices.ContainsFunc(s.m.check(context.Background(), testPlan(diskA), nil), func(x finding) bool {
+			return x.Check == "network-cards" && x.State == state
+		})
+	}
+	if !told(findingChange) {
+		t.Error("the owner is not told")
+	}
+	s.ready(testPlan(diskA))
+	files, err := filepath.Glob(filepath.Join(s.root, "/etc/NetworkManager/conf.d/*.conf"))
+	s.must(err)
+	list := ""
+	for _, file := range files { // by name, as NetworkManager reads them
+		for _, l := range strings.Split(s.read(strings.TrimPrefix(file, s.root)), "\n") {
+			if v, ok := strings.CutPrefix(l, "unmanaged-devices+="); ok {
+				list += ";" + v
+			} else if v, ok := strings.CutPrefix(l, "unmanaged-devices="); ok {
+				list = v
+			}
+		}
+	}
+	if want := "interface-name:eth0;mac:02:00:00:00:00:01;interface-name:cilium*;interface-name:lxc*"; list != want {
+		t.Errorf("NetworkManager leaves alone %q, want %q", list, want)
+	}
+	if s.read(owners) != his {
+		t.Error("the owner's file was changed")
+	}
+}
+
 func TestDataThatCameAfterTheCheckIsNotOverwritten(t *testing.T) {
 	s := newStandIn(t)
 	p := testPlan(diskA)

@@ -25,8 +25,11 @@ fs.inotify.max_user_watches = 1048576
 fs.inotify.max_queued_events = 16384
 net.ipv4.ip_forward = 1
 `
+	// += adds to the list of cards NetworkManager leaves alone. With = this file,
+	// which is read late, would replace the owner's list, and NetworkManager
+	// would take over a card he took away from it, perhaps his way in.
 	interfacesText = `[keyfile]
-unmanaged-devices=interface-name:cilium*;interface-name:lxc*
+unmanaged-devices+=interface-name:cilium*;interface-name:lxc*
 `
 	resolversText = `[main]
 dns=none

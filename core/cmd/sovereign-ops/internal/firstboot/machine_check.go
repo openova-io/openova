@@ -54,6 +54,7 @@ func (m *machine) check(ctx context.Context, p machinePlan, rec *record) finding
 	m.checkPrograms(ctx, f)
 	m.checkAddress(f, p)
 	m.checkNetworks(ctx, f, p, rec)
+	m.checkCards(ctx, f)
 	m.checkNameServers(ctx, f, p)
 	m.checkSwap(f)
 	m.checkRoom(f, p, rec)
@@ -504,6 +505,19 @@ func (m *machine) checkNetworks(ctx context.Context, f *findings, p machinePlan,
 		return
 	}
 	f.add(c, findingOK, "", "", "")
+}
+
+// checkCards says what NetworkManager is told, where it runs.
+func (m *machine) checkCards(ctx context.Context, f *findings) {
+	const c = "network-cards"
+	if !m.program("systemctl") || !m.active(ctx, "NetworkManager") {
+		return // the programs' check refuses it; or there is nobody to tell
+	}
+	if m.text(interfacesFile) == interfacesText {
+		f.add(c, findingOK, "NetworkManager", "", "")
+		return
+	}
+	f.add(c, findingChange, "NetworkManager", "it is told to leave alone every card whose name begins with cilium or lxc, also one of the owner, as lxcbr0; the cards it leaves alone already stay so", "")
 }
 
 // ownServers are the usable name servers the machine has now, behind the
