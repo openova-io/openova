@@ -249,13 +249,10 @@ helm template smoke-rbac . \
   --set controllers.organization.federationSecretNamespace=org-federation \
   --show-only templates/controllers/organization-controller-secrets-role.yaml > "$TMP/secrets-role-federation.yaml"
 
-python3 - "$TMP/clusterrole.yaml" "$TMP/secrets-role.yaml" "$TMP/secrets-role-federation.yaml" <<'PY'
+python3 - "$TMP/clusterrole.yaml" <<'PY'
 import sys, yaml
 
-def load(path):
-    return [d for d in yaml.safe_load_all(open(path)) if d]
-
-cr = next((d for d in load(sys.argv[1]) if d.get("kind") == "ClusterRole"), None)
+cr = next((d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind") == "ClusterRole"), None)
 if cr is None:
     sys.exit("FAIL: expected a ClusterRole (#6092)")
 rules = cr.get("rules") or []
@@ -266,45 +263,34 @@ if len(rules) < 10:
 
 # The effective UNION on core/secrets, across ALL rules and honouring wildcards:
 # a second rule for apiGroups ["*"]/resources ["*"] widens the account as much.
-def secret_rules(rules):
-    for r in rules:
-        groups, resources = r.get("apiGroups") or [], r.get("resources") or []
-        if ("" in groups or "*" in groups) and ("secrets" in resources or "*" in resources):
-            yield r
-
-for r in secret_rules(rules):
-    sys.exit(f"FAIL: the ClusterRole gives {sorted(r.get('verbs') or [])} on Secrets of every namespace. "
-             "The controller gets each Secret by name: give the right in "
-             "organization-controller-secrets-role.yaml or in "
-             "organization-controller-console-tls-secret-role.yaml (#6092)")
-
-# namespace -> (names, verbs) of each Role that is bound to the controller.
-def reads(docs):
-    roles = {(d["metadata"]["namespace"], d["metadata"]["name"]): d for d in docs if d["kind"] == "Role"}
-    out = {}
-    for b in (d for d in docs if d["kind"] == "RoleBinding"):
-        subjects = [(s["kind"], s["name"], s.get("namespace")) for s in b["subjects"]]
-        if subjects != [("ServiceAccount", "catalyst-organization-controller", "default")]:
-            sys.exit(f"FAIL: RoleBinding {b['metadata']['name']} is for {subjects}")
-        role = roles.pop((b["metadata"]["namespace"], b["roleRef"]["name"]))
-        for r in secret_rules(role["rules"]):
-            out.setdefault(b["metadata"]["namespace"], []).append((r.get("resourceNames"), r["verbs"]))
-    if roles:
-        sys.exit(f"FAIL: Roles without a binding: {sorted(roles)}")
-    return out
-
-want = {
-    "catalyst": [(["cutover-secondary-kubeconfigs"], ["get"])],
-    "flux-system": [(["gitea-webhook-token"], ["get"])],
-}
-got = reads(load(sys.argv[2]))
-if got != want:
-    sys.exit(f"FAIL: the Roles give {got}, want {want}")
-want["org-federation"] = [(None, ["get"])]
-got = reads(load(sys.argv[3]))
-if got != want:
-    sys.exit(f"FAIL: with a federation namespace the Roles give {got}, want {want}")
+for r in rules:
+    groups, resources = r.get("apiGroups") or [], r.get("resources") or []
+    if ("" in groups or "*" in groups) and ("secrets" in resources or "*" in resources):
+        sys.exit(f"FAIL: the ClusterRole gives {sorted(r.get('verbs') or [])} on Secrets of every namespace. "
+                 "The controller gets each Secret by name: give the right in "
+                 "organization-controller-secrets-role.yaml or in "
+                 "organization-controller-console-tls-secret-role.yaml (#6092)")
 PY
+# Every Role and binding of the file, whole: one line each.
+secret_reads() {
+  yq -N 'select(.kind == "Role") | .metadata.namespace + "/" + .metadata.name + " " + (.rules | to_json(0))' "$1"
+  yq -N 'select(.kind == "RoleBinding") | .metadata.namespace + "/" + .roleRef.name + " " + .roleRef.kind + " " + (.subjects | to_json(0))' "$1"
+}
+one='[{"apiGroups":[""],"resources":["secrets"],"resourceNames":["%s"],"verbs":["get"]}]'
+sa='Role [{"kind":"ServiceAccount","name":"catalyst-organization-controller","namespace":"default"}]'
+c=catalyst-organization-controller
+want_roles="catalyst/$c-region-kubeconfigs ${one/\%s/cutover-secondary-kubeconfigs}
+flux-system/$c-webhook-token ${one/\%s/gitea-webhook-token}"
+want_bindings="catalyst/$c-region-kubeconfigs $sa
+flux-system/$c-webhook-token $sa"
+got="$(secret_reads "$TMP/secrets-role.yaml")"
+[ "$got" = "$want_roles
+$want_bindings" ] || { echo "FAIL: the Roles for Secrets are" >&2; echo "$got" >&2; exit 1; }
+got="$(secret_reads "$TMP/secrets-role-federation.yaml")"
+[ "$got" = "$want_roles
+org-federation/$c-federation [{\"apiGroups\":[\"\"],\"resources\":[\"secrets\"],\"verbs\":[\"get\"]}]
+$want_bindings
+org-federation/$c-federation $sa" ] || { echo "FAIL: with a federation namespace the Roles for Secrets are" >&2; echo "$got" >&2; exit 1; }
 grep -q "CATALYST_FEDERATION_SECRET_NAMESPACE" "$TMP/org.yaml" && {
   echo "FAIL: the Deployment names a federation namespace while the value is empty" >&2; exit 1; }
 helm template smoke-rbac . \
