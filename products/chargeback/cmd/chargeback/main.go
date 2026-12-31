@@ -269,6 +269,7 @@ func main() {
 		slog.Info("cost rollup disabled by COST_ROLLUP_ENABLED=false: every window is rated over the hourly ledger")
 	}
 	go housekeeping(ctx, st, cfg.NotificationRetention)
+	go endedRecords(ctx, st, endedRecordsInterval)
 	// DESIGN.md §8.10 — drain the commercial outbox: at-least-once delivery of
 	// every rated bill queued for the operator's billing system, with backoff.
 	// A no-op when the Sovereign invoices internally.
@@ -486,6 +487,38 @@ func housekeeping(ctx context.Context, st *store.Store, notificationRetention ti
 			if _, err := st.BackfillMeterClass(ctx, meterClass); err != nil {
 				slog.Warn("housekeeping: meter class backfill", "error", err)
 			}
+		}
+	}
+}
+
+// endedRecordsInterval is the time between two runs of endedRecords: a keeping
+// time ends on a day, not at an hour.
+const endedRecordsInterval = 24 * time.Hour
+
+// endedRecords deletes, at the start and then once a day, the records an
+// erasure kept and whose keeping time is over (BSS-639). Every replica may run
+// it: the store changes nothing a second time.
+func endedRecords(ctx context.Context, st interface {
+	DeleteEndedRecords(ctx context.Context, now time.Time) ([]store.EndedRecords, error)
+}, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		deleted, err := st.DeleteEndedRecords(ctx, time.Now())
+		var total int64
+		for _, d := range deleted {
+			total += d.Count
+			slog.Info("records deleted after their keeping time", "erasure_id", d.ErasureID, "what", d.What, "count", d.Count)
+		}
+		if err != nil {
+			slog.Error("some records past their keeping time could not be deleted; the next run tries again", "deleted", total, "error", err)
+		} else {
+			slog.Info("daily run over the records past their keeping time", "deleted", total)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
 	}
 }

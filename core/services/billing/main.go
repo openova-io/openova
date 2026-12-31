@@ -218,6 +218,12 @@ func main() {
 	defer stopSettlementLaunch()
 	go settlementLaunch.Run(settlementCtx)
 
+	// What an erasure kept goes on the day its report names.
+	endedRecords := &handlers.EndedRecords{Store: billingStore}
+	endedCtx, stopEndedRecords := context.WithCancel(context.Background())
+	defer stopEndedRecords()
+	go endedRecords.Run(endedCtx)
+
 	// The event outbox relay sends on the bus the events billing writes in the
 	// same transaction as their change (the wallet-credited event of a
 	// redeemed voucher), each row until the bus acknowledges it.

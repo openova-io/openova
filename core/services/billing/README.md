@@ -354,11 +354,21 @@ bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
   invoice links at the former card processor. A mention of the address in a
   voucher, the credit ledger, the outbox or as the one who requested an earlier
   erasure becomes `erased:<erasure id>`.
-- **Stays, and the report says so:** orders, ledger entries, redeemed
-  vouchers and the invoices of the former card checkout (amount, period, date),
-  each with the day on which the keeping time of this Sovereign ends; the user
-  id, also where it is itself a mail address; the address of another account
-  that has the same one. No job removes the records on the named day yet.
+- **Stays, and the report says so:** orders, paid or not, ledger entries,
+  redeemed vouchers and the invoices of the former card checkout (amount,
+  period, date), each with the day on which the keeping time of this Sovereign
+  ends; the user id, also where it is itself a mail address; the address of
+  another account that has the same one.
+- **Goes on its end day:** `store/erasure_ended.go`, run by every replica at its
+  start and once a day (`handlers/erasure_ended.go`), deletes the records whose
+  keeping time is over. An order counts from the last ledger entry that names it,
+  and the ledger goes as a whole with its newest entry, so a later debit moves
+  the day. Each customer is one transaction under the lock of its row: a second
+  run changes nothing. The report counts what went under `ended`, and the log
+  names the erasure, the kind and the count, never the person.
+- **Accounts:** the report lists under `accounts` every account that held the
+  person's address, and says for each whether it is erased. A request erases the
+  one account it names.
 - **Repeated or cut:** the rows, the answer and its event are one transaction. A
   repeated request sends the first answer again and changes nothing.
 

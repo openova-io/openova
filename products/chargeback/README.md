@@ -1031,6 +1031,32 @@ address still emits two lines an hour, the traffic meter in place of the
 reservation); the seam at the new measured day is held by the unit test above
 and has not yet been re-measured end to end on hw307.
 
+## What an erasure keeps, and until when
+
+The erasure of a person (`internal/store/erasure.go`) keeps the records of a
+purchase and names in its answer the day on which their keeping ends.
+`internal/store/erasure_ended.go`, run by every replica at its start and once a
+day, ends it:
+
+- **A closed customer of the person:** its invoices, credit notes, payments,
+  payment requests, account entries and the records handed to the finance system
+  are deleted together, on the day the last of them ends, with the name and tax
+  data on the customer's row. The booking and reconciliation lines lose the name
+  and the references; their amounts stay, so a closed period stays balanced. A
+  draft counts from the end of its period.
+- **A customer that is still served:** no end day; its records go once it is
+  closed and their keeping time is over. Once somebody else is its contact, the
+  records are no longer the person's and stay.
+- **A document of another customer that names the person:** stays; on its own end
+  day the address in it becomes `erased:<erasure id>`. The signature of such an
+  electronic invoice does not match its text from then on.
+
+The run finds the address through the salted digest of the request, which goes
+with its last use. Each erasure is one transaction: a second run, also one at the
+same time on another replica, changes nothing. The table `erasure_ended` and the
+log name the erasure, the kind and the count, never the person. An erasure
+answered before the migration that adds this has no end day here.
+
 ## Operational notes
 
 - The binary is static, runs as uid 65532 with a read-only root filesystem, and

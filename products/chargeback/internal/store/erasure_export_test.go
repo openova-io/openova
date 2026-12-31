@@ -10,3 +10,6 @@ func ErasureColumns() map[string]string {
 	}
 	return out
 }
+
+// ErasureEndDay is the SQL of an end day, for the comparison with the calendar.
+func ErasureEndDay(at, months string) string { return erasureEndDay(at, months) }
