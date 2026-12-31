@@ -2,6 +2,7 @@ package crossregion
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 )
@@ -93,6 +95,14 @@ func overlayObject(ready string, observed int64) *unstructured.Unstructured {
 
 // appliedOverlay is a region's provider-pack that has applied its overlay.
 func appliedOverlay() *unstructured.Unstructured { return overlayObject("True", 2) }
+
+// compositionsObject is a region's provider-compositions; ready as in
+// overlayObject.
+func compositionsObject(ready string) *unstructured.Unstructured {
+	ks := overlayObject(ready, 2)
+	ks.SetName(compositionsKustomization)
+	return ks
+}
 
 func primaryReleases() []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{appliedOverlay(), readyRelease("bp-cilium"), readyRelease("bp-catalyst-platform")}
@@ -175,6 +185,86 @@ func TestGate_WaitsForEveryStepThenConverges(t *testing.T) {
 	defer rig.mu.Unlock()
 	if rig.census[""] == 0 || rig.census[testRegion] == 0 {
 		t.Errorf("census callbacks = %v, want both regions (the caller writes its job rows from them)", rig.census)
+	}
+}
+
+// TestGate_WaitsForTheCompositionsOfEveryRegion: every release of both
+// regions is installed, and the Compositions of the follower's cloud are held
+// back. The gate stays closed with the region's name and what is missing, and
+// opens when they are applied.
+func TestGate_WaitsForTheCompositionsOfEveryRegion(t *testing.T) {
+	rig := newGateRig(t,
+		append(primaryReleases(), compositionsObject("True")),
+		[]*unstructured.Unstructured{appliedOverlay(), compositionsObject("False"), readyRelease("bp-cilium")})
+	budget := rig.gate.Budget
+	rig.gate.Budget = 400 * time.Millisecond
+	rig.landed.Set()
+
+	v := rig.gate.Await(context.Background())
+	if v.Converged {
+		t.Fatalf("converged although the Compositions of region %s are not applied", testRegion)
+	}
+	want := "region " + testRegion + " has 1 not installed: kustomization/provider-compositions (not applied: Ready=False"
+	if !strings.Contains(v.Summary(), want) {
+		t.Errorf("summary = %q, want it to contain %q", v.Summary(), want)
+	}
+	if len(v.Pending["fsn1"]) != 0 {
+		t.Errorf("the primary region is reported short: %v", v.Pending["fsn1"])
+	}
+
+	rig.gate.Budget = budget
+	done := make(chan *Verdict, 1)
+	go func() { done <- rig.gate.Await(context.Background()) }()
+	select {
+	case v := <-done:
+		t.Fatalf("the gate ended (%+v) while the Compositions were held back", v)
+	case <-time.After(300 * time.Millisecond):
+	}
+	ks := rig.follower.Resource(kustomizationGVR).Namespace(helmwatch.FluxNamespace)
+	if _, err := ks.Update(context.Background(), compositionsObject("True"), metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("apply the Compositions: %v", err)
+	}
+	select {
+	case v := <-done:
+		if !v.Converged {
+			t.Errorf("verdict = %+v, want converged once the Compositions are applied", v)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("the gate did not end although the Compositions are applied")
+	}
+}
+
+// TestGate_OpensForARegionOfAnOlderRelease: the follower's release has no
+// Kustomization for the Compositions. The gate goes on without it.
+func TestGate_OpensForARegionOfAnOlderRelease(t *testing.T) {
+	rig := newGateRig(t,
+		append(primaryReleases(), compositionsObject("True")),
+		[]*unstructured.Unstructured{appliedOverlay(), readyRelease("bp-cilium")})
+	rig.landed.Set()
+
+	if v := rig.gate.Await(context.Background()); !v.Converged {
+		t.Fatalf("verdict = %+v (%s), want converged", v, v.Summary())
+	}
+}
+
+// TestRegionKustomizationsAreTheKitsOwn: every name the gate reads is the name
+// of a Kustomization of first boot. An absent one can count as an older
+// release, so a name that drifted from the kit's would open the gate unseen.
+func TestRegionKustomizationsAreTheKitsOwn(t *testing.T) {
+	root := os.DirFS(filepath.Join("..", "..", "..", "..", "..", "..", "clusters", "_template", "root", "base-primary"))
+	for _, name := range regionKustomizations {
+		raw, err := fs.ReadFile(root, name+".yaml")
+		if err != nil {
+			t.Errorf("the Kustomization %s of first boot: %v", name, err)
+			continue
+		}
+		var obj map[string]any
+		if err := yaml.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("parse %s.yaml: %v", name, err)
+		}
+		if u := (&unstructured.Unstructured{Object: obj}); u.GetKind() != "Kustomization" || u.GetName() != name || u.GetNamespace() != helmwatch.FluxNamespace {
+			t.Errorf("%s.yaml holds %s %s/%s, want Kustomization %s/%s", name, u.GetKind(), u.GetNamespace(), u.GetName(), helmwatch.FluxNamespace, name)
+		}
 	}
 }
 
@@ -329,11 +419,12 @@ func TestReadCensus(t *testing.T) {
 	})
 }
 
-// TestKustomizationPending: every combination of the Kustomization (the kit
-// or the overlay) and its state. The kit is pending only while its current
-// desired state is not applied; the overlay also while it is absent or not
-// Ready. A suspended Kustomization is settled by the kit's rule, so the
-// overlay's then rests on its Ready condition.
+// TestKustomizationPending: every combination of the Kustomization (the kit,
+// the overlay or the Compositions) and its state. The kit is pending only
+// while its current desired state is not applied; the overlay also while it is
+// absent or not Ready; the Compositions as the overlay, but not while they are
+// absent. A suspended Kustomization is settled by the kit's rule, so the
+// overlay's and the Compositions' then rest on their Ready condition.
 func TestKustomizationPending(t *testing.T) {
 	notFound := apierrors.NewNotFound(kustomizationGVR.GroupResource(), "x")
 	states := map[string]func() (*unstructured.Unstructured, error){
@@ -351,8 +442,9 @@ func TestKustomizationPending(t *testing.T) {
 		},
 	}
 	want := map[string]map[string]bool{ // name → state → pending
-		kitKustomization:     {"absent": false, "Ready": false, "not Ready": false, "Ready unknown": false, "no Ready condition": false, "Ready, behind": true, "not Ready, behind": true, "Ready, request open": true},
-		overlayKustomization: {"absent": true, "Ready": false, "not Ready": true, "Ready unknown": true, "no Ready condition": true, "Ready, behind": true, "not Ready, behind": true, "Ready, request open": true},
+		kitKustomization:          {"absent": false, "Ready": false, "not Ready": false, "Ready unknown": false, "no Ready condition": false, "Ready, behind": true, "not Ready, behind": true, "Ready, request open": true},
+		overlayKustomization:      {"absent": true, "Ready": false, "not Ready": true, "Ready unknown": true, "no Ready condition": true, "Ready, behind": true, "not Ready, behind": true, "Ready, request open": true},
+		compositionsKustomization: {"absent": false, "Ready": false, "not Ready": true, "Ready unknown": true, "no Ready condition": true, "Ready, behind": true, "not Ready, behind": true, "Ready, request open": true},
 	}
 	for name, byState := range want {
 		if len(byState) != len(states) {

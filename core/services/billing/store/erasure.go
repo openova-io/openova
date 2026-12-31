@@ -135,6 +135,7 @@ var erasureMigrations = []string{
 		answered_at TIMESTAMPTZ,
 		PRIMARY KEY (erasure_id, service)
 	)`,
+	erasureOwnAnswer,
 }
 
 // ErasureAddressDigest is how a request names an address without carrying it:

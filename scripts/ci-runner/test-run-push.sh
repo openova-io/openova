@@ -19,12 +19,18 @@
 #   (f) a merge starts two workflows push-run.txt has no line for: the one whose SECOND job pushes
 #       an image (the shape of access-controller-build.yaml) is named as publishing, never "a
 #       check"; a check is still "a check".
+#   (g) with OWNCI_PUSH_CUT=1 a green chain cuts one release of its batch, from the commit whose
+#       images it built and not from what main merged since, and starts the release train of the
+#       candidate; a failed or refused chain, a batch that ships nothing and a chain by hand cut
+#       none; what a chain left unbuilt that failed, was refused or died (GitHub did not answer one
+#       fetch) is judged and built before the next cut. A refused commit holds the cuts until the
+#       newest to-rerun ran green.
 # Needs git, jq, yq, flock and a POSIX shell; reaches no network and runs no workflow.
 # Usage: OWNCI_BIN=<ownci> sh scripts/ci-runner/test-run-push.sh
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 : "${OWNCI_BIN:?an ownci built from scripts/ci-runner/ownci}"
-unset OWNCI_PUSH_RETRIES OWNCI_PUSH_BEFORE OWNCI_PUSH_DRY
+unset OWNCI_PUSH_RETRIES OWNCI_PUSH_BEFORE OWNCI_PUSH_DRY OWNCI_PUSH_CUT
 t="$(mktemp -d)"
 TEST_DIR="$t"
 export TEST_DIR OWNCI_BIN
@@ -56,9 +62,19 @@ cat > "$t/runner/run-workflow.sh" << 'EOF'
 run="$1"
 wf="$2"
 echo "$wf $(git -C "$run/src" rev-parse HEAD)" >> "$TEST_DIR/ran.txt"
-[ "$wf" = check-release-owned-lines.yaml ] || exit 0
 mkdir -p "$run/dispatch"
-cp "$TEST_DIR/verdicts.tsv" "$run/dispatch/push-check.tsv"
+if [ "$wf" = "$(cat "$TEST_DIR/breaks" 2> /dev/null)" ]; then exit 1; fi
+if [ -e "$TEST_DIR/merges-$wf" ]; then sh "$TEST_DIR/merges-$wf"; fi
+if [ "$wf" = cut-release-candidate.yaml ]; then
+  jq -r '.inputs | to_entries | map(.key + "=" + .value) | join(" ")' "$run/event.json" >> "$TEST_DIR/cuts.txt"
+  # What `gh workflow run` in the cut's step leaves (image/gh-dispatch.sh).
+  printf '%s\n' workflow run release-train.yaml --ref main -f candidate_id=20270101T000000Z-1234567 > "$run/dispatch/1.args"
+fi
+[ "$wf" = check-release-owned-lines.yaml ] || exit 0
+# Of the verdicts, those of the commits of this push, as the check gives them.
+sed -n 's/^commit //p' "$run/range.log" > "$run/commits"
+grep -F -f "$run/commits" "$TEST_DIR/verdicts.tsv" > "$run/dispatch/push-check.tsv"
+grep -q -E "$(printf '\t')(refused|unanswered)$(printf '\t')" "$run/dispatch/push-check.tsv" || exit 0
 exit "$(cat "$TEST_DIR/check-rc")"
 EOF
 cat > "$t/bin/curl" << 'EOF'
@@ -282,6 +298,162 @@ has "(f) dry push" "it publishes (job build asks to write packages) and push-run
 ! grep -F "not run here: pub-second-job.yaml" "$t/log" | grep -q -F "a check" || fail "(f) the workflow that pushes is called a check"
 grep -F "not run here: lint.yaml" "$t/log" | grep -q -F ": a check: it publishes and commits nothing" || fail "(f) the check is not called a check"
 want "(f) dry push ran" "" "$(ran)"
+shown
+
+# (g) The release of a batch, without a hand. auto <before> <head>: a chain of the poller.
+cp "$here/../../.github/workflows/release-train.yaml" "$gh/.github/workflows/"
+g -C "$gh" add -A
+g -C "$gh" commit -q -m "the workflow of the release train"
+g0="$(git -C "$gh" rev-parse HEAD)"
+g -C "$gh" branch rc/20260101T000000Z-aaaaaaa "$g0"
+echo "$g0" > "$ci/push/built-to" # poll.sh writes it before the first chain
+built() { want "$1 built-to" "$2" "$(cat "$ci/push/built-to")"; }
+auto() {
+  : > "$t/cuts.txt"
+  OWNCI_PUSH_CUT=1
+  export OWNCI_PUSH_CUT
+  poll "$1" "$2"
+  unset OWNCI_PUSH_CUT
+}
+# released <name> <base>: the chain ended with one cut from the base and the train of its candidate.
+released() {
+  want "$1 exit" 0 "$got"
+  want "$1 cuts" "base=$2 release=true" "$(cat "$t/cuts.txt")"
+  want "$1 last" "cut-release-candidate.yaml release-train.yaml" "$(tail -n 2 "$t/ran.txt" | cut -d ' ' -f 1 | tr '\n' ' ' | sed 's/ $//')"
+}
+merge products/catalyst/bootstrap/api/g.go
+g1="$last"
+hand docs/ledger/TRACKER.md
+g -C "$gh" commit -q --amend -m "docs(tracker): refresh [skip ci]"
+g1t="$(git -C "$gh" rev-parse HEAD)"
+# Main merges on while the images of the batch are built: that merge is not in the release.
+cat > "$t/merges-catalyst-build.yaml" << EOF
+rm "$t/merges-catalyst-build.yaml"
+echo late >> "$gh/core/services/catalog/late.go"
+git -C "$gh" add -A
+git -C "$gh" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q -m "merged while the chain ran"
+EOF
+verdicts "$g1" pass "$g1t" pass
+check 0
+auto "$g0" "$g1"
+released "(g) green" "$g1t"
+built "(g) green" "$g1"
+g -C "$gh" branch rc/20260102T000000Z-bbbbbbb "$g1t"
+shown
+
+# A failed image build cuts nothing, and the next green chain builds what it left, then cuts.
+g2="$(git -C "$gh" rev-parse HEAD)"
+echo services-build.yaml > "$t/breaks"
+auto "$g1t" "$g2"
+want "(g) failed exit" 1 "$got"
+want "(g) failed cuts" "" "$(cat "$t/cuts.txt")"
+built "(g) failed" "$g1"
+shown
+rm "$t/breaks"
+merge products/catalyst/bootstrap/api/g3.go
+g3="$last"
+auto "$g2" "$g3"
+released "(g) after a failure" "$g3"
+want "(g) after a failure ran" "$(runs "$g3" check-release-owned-lines.yaml catalyst-build.yaml check-release-owned-lines.yaml catalyst-build.yaml services-build.yaml cut-release-candidate.yaml release-train.yaml)" "$(ran)"
+built "(g) after a failure" "$g3"
+g -C "$gh" branch rc/20260103T000000Z-ccccccc "$g3"
+shown
+
+# Nothing a Sovereign runs changed; a chain by hand; a refused commit.
+merge docs/g.md
+g4="$last"
+auto "$g3" "$g4"
+want "(g) documents exit and cuts" "0 " "$got $(cat "$t/cuts.txt")"
+has "(g) documents" "nothing a Sovereign runs changed since rc/20260103T000000Z-ccccccc"
+shown
+merge products/catalyst/bootstrap/api/g5.go
+g5="$last"
+: > "$t/cuts.txt"
+poll "$g4" "$g5"
+want "(g) by hand exit and cuts" "0 " "$got $(cat "$t/cuts.txt")"
+shown
+hand products/catalyst/chart/g6.yaml
+g6="$last"
+verdicts "$g6" refused
+check 1
+auto "$g5" "$g6"
+want "(g) refused exit and cuts" "1 " "$got $(cat "$t/cuts.txt")"
+has "(g) refused" "no release is cut"
+built "(g) refused" "$g5"
+shown
+
+# The next batch is green, but nobody has judged the refused commit under it: no release.
+merge core/services/catalog/g7.go
+g7="$last"
+auto "$g6" "$g7"
+want "(g) refused, then a green batch: exit and cuts" "1 " "$got $(cat "$t/cuts.txt")"
+want "(g) refused, then a green batch ran" "$(runs "$g7" check-release-owned-lines.yaml services-build.yaml check-release-owned-lines.yaml services-build.yaml)" "$(ran)"
+built "(g) refused, then a green batch" "$g5"
+shown
+# A person has judged it and runs the to-rerun of the newest chain.
+rerun() {
+  : > "$t/ran.txt"
+  got=0
+  env OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 sh -c "$(cat "$ci/push/$1/to-rerun")" > "$t/log" 2>&1 || got=$?
+}
+check 0
+rerun "$g7"
+want "(g) to-rerun exit and ran" "0 $(runs "$g7" catalyst-build.yaml)" "$got $(ran)"
+built "(g) to-rerun" "$g7"
+shown
+merge core/services/catalog/g8.go
+g8="$last"
+verdicts "$g8" pass
+auto "$g7" "$g8"
+released "(g) after the to-rerun" "$g8"
+g -C "$gh" branch rc/20260104T000000Z-ddddddd "$g8"
+shown
+
+# A to-rerun closes no gap when the chain that wrote it also failed to build something else.
+hand products/catalyst/chart/g9.yaml
+change core/services/catalog/g9.go
+g9="$(git -C "$gh" rev-parse HEAD)"
+verdicts "$g9" pass "$last" refused
+check 1
+echo services-build.yaml > "$t/breaks"
+auto "$g8" "$g9"
+rm "$t/breaks"
+check 0
+rerun "$g9"
+want "(g) to-rerun of a failed chain exit and ran" "0 $(runs "$g9" catalyst-build.yaml)" "$got $(ran)"
+built "(g) to-rerun of a failed chain" "$g8"
+shown
+
+merge core/services/catalog/h0.go
+h0="$last"
+verdicts "$h0" pass
+auto "$g9" "$h0"
+released "(g) after the failed chain" "$h0"
+built "(g) after the failed chain" "$h0"
+g -C "$gh" branch rc/20260105T000000Z-eeeeeee "$h0"
+shown
+
+# GitHub does not answer one fetch: the chain dies with no word and its image is not built. The
+# next batch builds it before it cuts.
+merge products/catalyst/bootstrap/api/h1.go
+h1="$last"
+cat > "$t/merges-check-release-owned-lines.yaml" << EOF
+rm "$t/merges-check-release-owned-lines.yaml"
+mv "$gh" "$gh.away"
+EOF
+verdicts "$h1" pass
+auto "$h0" "$h1"
+mv "$gh.away" "$gh"
+[ "$got" != 0 ] || fail "(g) dead: the chain ended green"
+want "(g) dead ran and cuts" "$(runs "$h1" check-release-owned-lines.yaml) " "$(ran) $(cat "$t/cuts.txt")"
+shown
+merge core/services/catalog/h2.go
+h2="$last"
+verdicts "$h2" pass
+auto "$h1" "$h2"
+released "(g) after a dead chain" "$h2"
+want "(g) after a dead chain ran" "$(runs "$h2" check-release-owned-lines.yaml services-build.yaml check-release-owned-lines.yaml catalyst-build.yaml services-build.yaml cut-release-candidate.yaml release-train.yaml)" "$(ran)"
+built "(g) after a dead chain" "$h2"
 shown
 
 rm -rf "$t"
