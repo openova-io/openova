@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -58,8 +57,9 @@ func (o *LockedOrganization) closeVersion(ctx context.Context, n int64) (bool, e
 	_, err := o.store.tenants().InsertOne(ctx, closedVersion{ID: key, VersionKey: key, ClosedFor: o.id})
 	if mongo.IsDuplicateKeyError(err) {
 		// Closed by an earlier change, or written.
-		err = o.store.tenants().FindOne(ctx, bson.D{{Key: "_id", Value: key}}).Err()
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		var closed *closedVersion
+		closed, err = findOne[closedVersion](ctx, o.store.tenants(), bson.D{{Key: "_id", Value: key}})
+		if err == nil && closed == nil {
 			return false, nil
 		}
 	}

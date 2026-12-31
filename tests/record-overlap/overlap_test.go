@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/FerretDB/FerretDB/ferretdb"
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -42,6 +43,11 @@ type (
 	onInsert struct{}
 )
 
+// onRead is the key of a func(context.Context, bson.Raw) in a caller's context:
+// it is called with the context and the command of each read of that caller that
+// starts on its way to the database.
+type onRead struct{}
+
 func tellTheCaller(ctx context.Context, e *event.CommandStartedEvent) {
 	var key any
 	switch e.CommandName {
@@ -49,6 +55,11 @@ func tellTheCaller(ctx context.Context, e *event.CommandStartedEvent) {
 		key = onUpdate{}
 	case "insert":
 		key = onInsert{}
+	case "find", "aggregate":
+		if f, ok := ctx.Value(onRead{}).(func(context.Context, bson.Raw)); ok {
+			f(ctx, e.Command)
+		}
+		return
 	default:
 		return
 	}

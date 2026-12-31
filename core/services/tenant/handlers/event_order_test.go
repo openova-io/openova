@@ -46,9 +46,15 @@ func (f feed) Subscribe(_ context.Context, handler func(*events.Event) error) er
 
 func (feed) Close() {}
 
+// orgEvent is an event about the Organization. A tenant.deleted is the report of
+// the Organization controller, the only one the members cleanup acts on.
 func orgEvent(typ string, at time.Time) *events.Event {
-	data, _ := json.Marshal(map[string]string{"id": lateOrg, "error": "quota"})
-	return &events.Event{ID: typ + at.String(), Type: typ, TenantID: lateOrg, Timestamp: at, Data: data}
+	data, _ := json.Marshal(map[string]string{"id": lateOrg, "tenant_id": lateOrg, "error": "quota"})
+	e := &events.Event{ID: typ + at.String(), Type: typ, TenantID: lateOrg, Timestamp: at, Data: data}
+	if typ == "tenant.deleted" {
+		e.Source = organizationController
+	}
+	return e
 }
 
 func appEvent(typ string, at time.Time, ids ...string) *events.Event {

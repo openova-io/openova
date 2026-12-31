@@ -15,12 +15,26 @@ import (
 // in sync — e.g., marking a tenant "active" once provisioning completes.
 type ConsumerHandler struct {
 	Store *store.Store
+	// failer is the test seam of onTenantFailed. Defaults to Store when nil.
+	failer deletionFailer
 
 	// unmarshalErrors is a process-local counter of malformed event payloads.
 	// Exposed via MalformedPayloadCount for tests + future /metrics scraping.
 	// It is a simple integer so there is no external dependency (counter-only
 	// semantics line up with a Prometheus counter when #72 DLQ metric lands).
 	unmarshalErrors atomic.Uint64
+}
+
+// deletionFailer is the narrow slice of the store onTenantFailed needs.
+type deletionFailer interface {
+	FailDeletion(ctx context.Context, id, sentence string) (bool, error)
+}
+
+func (c *ConsumerHandler) deletionFailer() deletionFailer {
+	if c.failer != nil {
+		return c.failer
+	}
+	return c.Store
 }
 
 // MalformedPayloadCount returns the number of events whose data payload
@@ -83,6 +97,8 @@ func (c *ConsumerHandler) Start(ctx context.Context, consumer events.BrokerSubsc
 			return c.onAppFailed(ctx, event)
 		case "provision.tenant_removed":
 			return c.onTenantRemoved(ctx, event)
+		case "provision.tenant_failed":
+			return c.onTenantFailed(ctx, event)
 		default:
 			return nil
 		}
@@ -346,6 +362,31 @@ func (c *ConsumerHandler) onTenantRemoved(ctx context.Context, event *events.Eve
 		return nil
 	}
 	slog.Info("tenant record removed", "tenant_id", event.TenantID)
+	return nil
+}
+
+// onTenantFailed fires when provisioning could not delete the Organization, for
+// example because the control plane refused it: the Organization still runs. The
+// record stays and says so to its owner, instead of standing as "deleted".
+// provision.tenant_failed also reports other failures; only a deletion is read
+// here.
+func (c *ConsumerHandler) onTenantFailed(ctx context.Context, event *events.Event) error {
+	if event.TenantID == "" {
+		return nil
+	}
+	var p struct {
+		Action string `json:"action"`
+		Error  string `json:"error"`
+	}
+	if !c.unmarshalPayload(event, "provision.tenant_failed", &p) || p.Action != "delete" {
+		return nil
+	}
+	changed, err := c.deletionFailer().FailDeletion(ctx, event.TenantID, p.Error)
+	if err != nil {
+		slog.Error("failed to mark the deletion as failed", "tenant_id", event.TenantID, "error", err)
+		return err
+	}
+	slog.Warn("tenant deletion failed", "tenant_id", event.TenantID, "record_changed", changed, "reason", p.Error)
 	return nil
 }
 

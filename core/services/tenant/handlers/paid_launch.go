@@ -270,7 +270,7 @@ func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore
 
 	t, err = s.GetTenant(r.Context(), id)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to fetch tenant")
+		storeFailed(w, err, "failed to fetch tenant")
 		return
 	}
 	if t == nil {

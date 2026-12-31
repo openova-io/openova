@@ -61,7 +61,12 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	defer org.Release()
 
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
-	if err != nil || tenant == nil {
+	if err != nil {
+		slog.Error("application change: read the record", "tenant_id", tenantID, "error", err)
+		storeFailed(w, err, "failed to load organization")
+		return
+	}
+	if tenant == nil {
 		respond.Error(w, http.StatusNotFound, "organization not found")
 		return
 	}
@@ -144,7 +149,7 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		slog.Error("install: atomic append failed", "tenant_id", tenantID, "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
+		storeFailed(w, err, "failed to update organization")
 		return
 	}
 	// Read the record again: the payload, the event and the answer carry the
@@ -231,7 +236,12 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	defer org.Release()
 
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
-	if err != nil || tenant == nil {
+	if err != nil {
+		slog.Error("application change: read the record", "tenant_id", tenantID, "error", err)
+		storeFailed(w, err, "failed to load organization")
+		return
+	}
+	if tenant == nil {
 		respond.Error(w, http.StatusNotFound, "organization not found")
 		return
 	}
@@ -297,7 +307,7 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		slog.Error("uninstall: set app state failed", "tenant_id", tenantID, "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
+		storeFailed(w, err, "failed to update organization")
 		return
 	}
 
@@ -407,7 +417,12 @@ func (h *Handler) UninstallPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
-	if err != nil || tenant == nil {
+	if err != nil {
+		slog.Error("application change: read the record", "tenant_id", tenantID, "error", err)
+		storeFailed(w, err, "failed to load organization")
+		return
+	}
+	if tenant == nil {
 		respond.Error(w, http.StatusNotFound, "organization not found")
 		return
 	}

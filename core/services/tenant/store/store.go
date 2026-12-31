@@ -115,7 +115,10 @@ type Tenant struct {
 	// Topology is the topology of the paid order ("single-region" or
 	// "active-hot-standby"), written by LaunchTenant.
 	Topology string `bson:"topology,omitempty" json:"topology,omitempty"`
-	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted
+	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted, deletion_failed
+	// StatusMessage says why, in the words the customer reads. It belongs to
+	// the status deletion_failed and has no meaning beside another one.
+	StatusMessage string `bson:"status_message,omitempty" json:"status_message,omitempty"`
 	// FailureReason says why an Organization could not be made. Set with the
 	// status failed (EndLaunch) or with LaunchGivenUp, removed by the next
 	// launch.
@@ -289,28 +292,52 @@ func (t *Tenant) fillEmptyLists() {
 
 // GetTenant returns a single tenant by ID.
 func (s *Store) GetTenant(ctx context.Context, id string) (*Tenant, error) {
-	var t Tenant
-	err := s.tenants().FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&t)
+	t, err := findOne[Tenant](ctx, s.tenants(), bson.D{{Key: "_id", Value: id}})
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("store: get tenant %s: %w", id, err)
 	}
-	return &t, nil
+	return t, nil
 }
 
 // GetTenantBySlug returns a single tenant by slug.
 func (s *Store) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, error) {
-	var t Tenant
-	err := s.tenants().FindOne(ctx, bson.D{{Key: "slug", Value: slug}}).Decode(&t)
+	t, err := findOne[Tenant](ctx, s.tenants(), bson.D{{Key: "slug", Value: slug}})
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("store: get tenant by slug %s: %w", slug, err)
 	}
-	return &t, nil
+	return t, nil
+}
+
+// FailDeletion records that an ordered deletion was not carried out: the record
+// leaves the status "deleted" for "deletion_failed", so its owner sees the
+// Organization again, with the sentence that says why. Any other status is left
+// alone (the event is delivered at least once and may come late); the result
+// says whether the record changed.
+func (s *Store) FailDeletion(ctx context.Context, id, sentence string) (bool, error) {
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	defer o.Release()
+	return o.FailDeletion(ctx, id, sentence)
+}
+
+// FailDeletion is Store.FailDeletion under the held lock.
+func (o *LockedOrganization) FailDeletion(ctx context.Context, id, sentence string) (bool, error) {
+	if err := o.holds(id); err != nil {
+		return false, err
+	}
+	failed, err := o.update(ctx, statusFilter(id, "deleted"), func(*Tenant) bson.D {
+		return bson.D{{Key: "$set", Value: bson.D{
+			{Key: "status", Value: "deletion_failed"},
+			{Key: "status_message", Value: sentence},
+			{Key: "updated_at", Value: time.Now().UTC()},
+		}}}
+	})
+	if err != nil {
+		return false, fmt.Errorf("store: fail deletion of tenant %s: %w", id, err)
+	}
+	return failed, nil
 }
 
 // Commerce is the purchase billing hands this service at settlement
@@ -755,13 +782,9 @@ func ownedOrganizationsFilter(userID string) bson.D {
 // ListOwnedOrganizations returns the Organizations whose owner is the user.
 // ListTenantsByOwner lists by membership instead.
 func (s *Store) ListOwnedOrganizations(ctx context.Context, userID string) ([]Tenant, error) {
-	cursor, err := s.tenants().Find(ctx, ownedOrganizationsFilter(userID))
+	owned, err := findAll[Tenant](ctx, s.tenants(), ownedOrganizationsFilter(userID))
 	if err != nil {
 		return nil, fmt.Errorf("store: list Organizations owned by %s: %w", userID, err)
-	}
-	var owned []Tenant
-	if err := cursor.All(ctx, &owned); err != nil {
-		return nil, fmt.Errorf("store: decode Organizations owned by %s: %w", userID, err)
 	}
 	return owned, nil
 }
@@ -769,13 +792,9 @@ func (s *Store) ListOwnedOrganizations(ctx context.Context, userID string) ([]Te
 // ListTenantsByOwner returns all tenants where the given user is a member.
 func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenant, error) {
 	// First, find all tenant IDs where this user is a member.
-	cursor, err := s.members().Find(ctx, bson.D{{Key: "user_id", Value: ownerID}})
+	memberships, err := findAll[Member](ctx, s.members(), bson.D{{Key: "user_id", Value: ownerID}})
 	if err != nil {
 		return nil, fmt.Errorf("store: list memberships for %s: %w", ownerID, err)
-	}
-	var memberships []Member
-	if err := cursor.All(ctx, &memberships); err != nil {
-		return nil, fmt.Errorf("store: decode memberships: %w", err)
 	}
 
 	if len(memberships) == 0 {
@@ -793,16 +812,9 @@ func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenan
 		{Key: "status", Value: bson.D{{Key: "$ne", Value: "deleted"}}},
 	}
 	opts := options.Find().SetSort(bson.D{{Key: "name", Value: 1}})
-	tCursor, err := s.tenants().Find(ctx, filter, opts)
+	tenants, err := findAll[Tenant](ctx, s.tenants(), filter, opts)
 	if err != nil {
 		return nil, fmt.Errorf("store: list tenants by owner: %w", err)
-	}
-	var tenants []Tenant
-	if err := tCursor.All(ctx, &tenants); err != nil {
-		return nil, fmt.Errorf("store: decode tenants: %w", err)
-	}
-	if tenants == nil {
-		tenants = []Tenant{}
 	}
 	return tenants, nil
 }
@@ -878,16 +890,16 @@ func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) (bool,
 
 // CheckSlugAvailable returns true if no tenant uses the given slug.
 func (s *Store) CheckSlugAvailable(ctx context.Context, slug string) (bool, error) {
-	count, err := s.tenants().CountDocuments(ctx, bson.D{{Key: "slug", Value: slug}})
+	holders, err := count(ctx, s.tenants(), bson.D{{Key: "slug", Value: slug}})
 	if err != nil {
 		return false, fmt.Errorf("store: check slug %s: %w", slug, err)
 	}
-	return count == 0, nil
+	return holders == 0, nil
 }
 
 // ListAllTenants returns a paginated list of all tenants and the total count (admin).
 func (s *Store) ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant, int64, error) {
-	total, err := s.tenants().CountDocuments(ctx, organizationsOnly)
+	total, err := count(ctx, s.tenants(), organizationsOnly)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: count tenants: %w", err)
 	}
@@ -896,16 +908,9 @@ func (s *Store) ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant
 		SetSort(bson.D{{Key: "created_at", Value: -1}}).
 		SetSkip(int64(offset)).
 		SetLimit(int64(limit))
-	cursor, err := s.tenants().Find(ctx, organizationsOnly, opts)
+	tenants, err := findAll[Tenant](ctx, s.tenants(), organizationsOnly, opts)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list all tenants: %w", err)
-	}
-	var tenants []Tenant
-	if err := cursor.All(ctx, &tenants); err != nil {
-		return nil, 0, fmt.Errorf("store: decode all tenants: %w", err)
-	}
-	if tenants == nil {
-		tenants = []Tenant{}
 	}
 	return tenants, total, nil
 }
@@ -919,16 +924,9 @@ func (s *Store) SearchTenants(ctx context.Context, query string) ([]Tenant, erro
 		bson.D{{Key: "slug", Value: bson.D{{Key: "$regex", Value: q}, {Key: "$options", Value: "i"}}}},
 	}}}
 	opts := options.Find().SetSort(bson.D{{Key: "name", Value: 1}})
-	cursor, err := s.tenants().Find(ctx, filter, opts)
+	tenants, err := findAll[Tenant](ctx, s.tenants(), filter, opts)
 	if err != nil {
 		return nil, fmt.Errorf("store: search tenants: %w", err)
-	}
-	var tenants []Tenant
-	if err := cursor.All(ctx, &tenants); err != nil {
-		return nil, fmt.Errorf("store: decode search results: %w", err)
-	}
-	if tenants == nil {
-		tenants = []Tenant{}
 	}
 	return tenants, nil
 }
@@ -969,16 +967,9 @@ func (o *LockedOrganization) AddMember(ctx context.Context, m *Member) error {
 
 // ListMembers returns all members for a tenant.
 func (s *Store) ListMembers(ctx context.Context, tenantID string) ([]Member, error) {
-	cursor, err := s.members().Find(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
+	members, err := findAll[Member](ctx, s.members(), bson.D{{Key: "tenant_id", Value: tenantID}})
 	if err != nil {
 		return nil, fmt.Errorf("store: list members for %s: %w", tenantID, err)
-	}
-	var members []Member
-	if err := cursor.All(ctx, &members); err != nil {
-		return nil, fmt.Errorf("store: decode members: %w", err)
-	}
-	if members == nil {
-		members = []Member{}
 	}
 	return members, nil
 }
@@ -1090,13 +1081,12 @@ func (s *Store) GetMemberRole(ctx context.Context, tenantID, userID string) (str
 		{Key: "tenant_id", Value: tenantID},
 		{Key: "user_id", Value: userID},
 	}
-	var m Member
-	err := s.members().FindOne(ctx, filter).Decode(&m)
+	m, err := findOne[Member](ctx, s.members(), filter)
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			return "", nil
-		}
 		return "", fmt.Errorf("store: get member role: %w", err)
+	}
+	if m == nil {
+		return "", nil
 	}
 	return m.Role, nil
 }

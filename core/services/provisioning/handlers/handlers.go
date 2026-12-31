@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
@@ -68,6 +69,10 @@ type Handler struct {
 	// workflow did not start because the database failed (launch.go). Zero
 	// value is ready to use.
 	unstarted sync.Map
+
+	// failedDeletions counts the ordered deletions that were not done
+	// (failDeletion); FailedDeletionCount reads it.
+	failedDeletions atomic.Uint64
 }
 
 // startRequest is the JSON body of a start: the order the caller has paid.

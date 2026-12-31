@@ -1,26 +1,22 @@
-// tenant_deleted_emit_5364_test.go — pins the #5364 emit-on-finalizer fix.
+// tenant_deleted_emit_5364_test.go pins the event with which the finalizer
+// reports the deletion of an Organization (#5364).
 //
-// Root cause (#5364): Org teardown is SPLIT across two producers.
-//   1. The org-controller finalizer prunes the per-Org vCluster Flux +
-//      tenant-networking (this file's Reconciler).
-//   2. The provisioning service's `tenant.deleted` consumer prunes the
-//      `org-tenants` gitops dir (the <slug> Namespace manifest + tenant
-//      HelmReleases from the org-tenants Flux Kustomization inventory).
+// An Organization can be deleted without the tenant service having ordered it:
+// by a sovereign-admin in the console, or directly on the resource. The
+// controller is then the only one that knows, so it reports every deletion as
+// tenant.deleted. The report is not an order: its consumers cancel the running
+// install waits and drop the member rows of the record it names, and never act
+// on the control plane.
 //
-// The tenant-service's DELETE /api/organizations/{id} route publishes
-// tenant.deleted → half #2 runs. But a raw `kubectl delete organization`
-// runs ONLY the org-controller (half #1) and never publishes tenant.deleted,
-// so the org-tenants dir survives and the Kustomization perpetually recreates
-// the ns + HRs. The fix makes the org-controller finalizer ALSO publish
-// tenant.deleted so BOTH halves fire on ANY Org-CR delete.
+// These tests pin three behaviors:
 //
-// These tests pin the three behaviors the fix must guarantee:
-//   1. The delete branch publishes a tenant.deleted{slug} event via the
-//      injected publisher.
-//   2. With a nil publisher (no NATS), the teardown still completes without
-//      error (degrade to pre-#5364 behavior).
-//   3. A publish error does NOT block finalizer removal (the CR still
-//      tombstones — a NATS hiccup must never wedge the delete).
+//  1. The delete branch publishes tenant.deleted{slug, tenant_id} via the
+//     injected publisher; tenant_id is absent for an Organization without the
+//     label.
+//  2. With a nil publisher (no NATS), the teardown still completes without
+//     error.
+//  3. A publish error does NOT block finalizer removal (the CR still
+//     tombstones: a NATS hiccup must never wedge the delete).
 package controller
 
 import (
@@ -92,10 +88,12 @@ func driveToDeletion(t *testing.T, r *Reconciler) {
 
 // TestReconcile_Delete_PublishesTenantDeleted pins behavior #1: the deletion
 // branch publishes a tenant.deleted event on the canonical subject with the
-// Org slug in both the tenant_id and the {id, slug} payload.
+// Org slug in the envelope and the {id, slug} payload, and the id of the
+// Organization's record (its label openova.io/tenant-id) in payload.tenant_id.
 func TestReconcile_Delete_PublishesTenantDeleted(t *testing.T) {
 	t.Parallel()
 	org := sampleOrg()
+	org.Labels = map[string]string{"openova.io/tenant-id": "org-a"}
 	r, _, _ := makeReconciler(t, org)
 	fp := &fakeTenantEventPublisher{}
 	r.TenantEventPublisher = fp
@@ -126,17 +124,47 @@ func TestReconcile_Delete_PublishesTenantDeleted(t *testing.T) {
 		t.Errorf("event tenant_id = %q, want acme", ev.TenantID)
 	}
 	var payload struct {
-		ID   string `json:"id"`
-		Slug string `json:"slug"`
+		ID       string `json:"id"`
+		Slug     string `json:"slug"`
+		TenantID string `json:"tenant_id"`
 	}
 	if err := json.Unmarshal(ev.Data, &payload); err != nil {
 		t.Fatalf("unmarshal event data: %v", err)
 	}
 	if payload.Slug != "acme" {
-		t.Errorf("payload.slug = %q, want acme (the provisioning consumer keys teardown off slug)", payload.Slug)
+		t.Errorf("payload.slug = %q, want acme (the provisioning consumer finds the waits by slug)", payload.Slug)
 	}
 	if payload.ID == "" {
 		t.Errorf("payload.id must be non-empty (envelope shape parity with tenant-service)")
+	}
+	if payload.TenantID != "org-a" {
+		t.Errorf("payload.tenant_id = %q, want org-a, the Organization's label (the consumers touch that record only)", payload.TenantID)
+	}
+}
+
+// TestReconcile_Delete_WithoutTheLabelNamesNoRecord: an Organization without the
+// label has no record the controller knows of, and the report says so by leaving
+// tenant_id out; the slug is never passed off as the id.
+func TestReconcile_Delete_WithoutTheLabelNamesNoRecord(t *testing.T) {
+	t.Parallel()
+	org := sampleOrg()
+	delete(org.Labels, "openova.io/tenant-id")
+	r, _, _ := makeReconciler(t, org)
+	pub := &fakeTenantEventPublisher{}
+	r.TenantEventPublisher = pub
+	driveToDeletion(t, r)
+	if _, err := r.Reconcile(context.Background(), deleteReq); err != nil {
+		t.Fatal(err)
+	}
+	if len(pub.events) == 0 {
+		t.Fatal("no event published")
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(pub.events[0].Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := payload["tenant_id"]; ok {
+		t.Errorf("payload.tenant_id = %v, want it left out", id)
 	}
 }
 

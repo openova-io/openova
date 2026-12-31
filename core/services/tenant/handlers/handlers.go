@@ -187,9 +187,33 @@ func changeOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 		stillChanging(w, id, err)
 	default:
 		slog.Error("the Organization could not be changed", "tenant_id", id, "error", err)
-		respond.Error(w, http.StatusInternalServerError, failed)
+		storeFailed(w, err, failed)
 	}
 	return written, refused
+}
+
+// membershipReader is the narrow slice of the store memberRole needs.
+type membershipReader interface {
+	GetMemberRole(ctx context.Context, tenantID, userID string) (string, error)
+	GetTenant(ctx context.Context, id string) (*store.Tenant, error)
+}
+
+// memberRole returns the user's role in the tenant, or "" where there is none. A
+// record whose deletion is ordered gives no role: its member rows stay until the
+// deletion is reported, so that a refused deletion leaves the owner his access.
+func memberRole(ctx context.Context, s membershipReader, tenantID, userID string) (string, error) {
+	role, err := s.GetMemberRole(ctx, tenantID, userID)
+	if err != nil || role == "" {
+		return "", err
+	}
+	tenant, err := s.GetTenant(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	if tenant != nil && tenant.Status == "deleted" {
+		return "", nil
+	}
+	return role, nil
 }
 
 // requireMembership checks that the calling user is a member of the tenant
@@ -201,9 +225,9 @@ func (h *Handler) requireMembership(w http.ResponseWriter, r *http.Request, tena
 		respond.Error(w, http.StatusUnauthorized, "missing user identity")
 		return "", false
 	}
-	role, err := h.Store.GetMemberRole(r.Context(), tenantID, userID)
+	role, err := memberRole(r.Context(), h.Store, tenantID, userID)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to check membership")
+		storeFailed(w, err, "failed to check membership")
 		return "", false
 	}
 	if role == "" {
@@ -226,17 +250,29 @@ func (h *Handler) requireOwnerOrAdmin(w http.ResponseWriter, r *http.Request, te
 	return role, true
 }
 
-// requireOwner checks that the calling user has the owner role in the tenant.
-func (h *Handler) requireOwner(w http.ResponseWriter, r *http.Request, tenantID string) bool {
-	role, ok := h.requireMembership(w, r, tenantID)
-	if !ok {
+// requireOwnerToDelete checks that the calling user is the owner by the stored
+// member row, also of a record that already says "deleted", where memberRole
+// gives no role: the deletion is written before it is ordered, and an order that
+// was lost is sent only by the owner's repeated deletion. The row goes once the
+// deletion is reported. For DeleteOrg alone; every other route asks memberRole.
+func (h *Handler) requireOwnerToDelete(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+	userID := middleware.UserIDFromContext(r.Context())
+	if userID == "" {
+		respond.Error(w, http.StatusUnauthorized, "missing user identity")
 		return false
 	}
-	if role != "owner" {
+	role, err := h.Store.GetMemberRole(r.Context(), tenantID, userID)
+	switch {
+	case err != nil:
+		storeFailed(w, err, "failed to check membership")
+	case role == "":
+		respond.Error(w, http.StatusForbidden, "not a member of this organization")
+	case role != "owner":
 		respond.Error(w, http.StatusForbidden, "owner role required")
-		return false
+	default:
+		return true
 	}
-	return true
+	return false
 }
 
 // requireSuperadmin checks that the request was made by a superadmin.
@@ -415,7 +451,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	// Check slug uniqueness.
 	available, err := h.Store.CheckSlugAvailable(r.Context(), body.Slug)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to check slug availability")
+		storeFailed(w, err, "failed to check slug availability")
 		return
 	}
 	// The name may be taken by the caller himself: his order that was never
@@ -424,7 +460,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	if !available {
 		holder, err := h.Store.GetTenantBySlug(r.Context(), body.Slug)
 		if err != nil {
-			respond.Error(w, http.StatusInternalServerError, "failed to check slug availability")
+			storeFailed(w, err, "failed to check slug availability")
 			return
 		}
 		if refusal := takenSlugRefusal(holder, userID, parentDomain, body.DeferLaunch, h.domainOffered); refusal != "" {
@@ -706,7 +742,7 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 
 	tenants, err := h.Store.ListTenantsByOwner(r.Context(), userID)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to list organizations")
+		storeFailed(w, err, "failed to list organizations")
 		return
 	}
 	// #4176/#4179: enrich each Org with its server-derived console_host so
@@ -744,7 +780,7 @@ func (h *Handler) GetOrg(w http.ResponseWriter, r *http.Request) {
 
 	tenant, err := h.Store.GetTenant(r.Context(), id)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get organization")
+		storeFailed(w, err, "failed to get organization")
 		return
 	}
 	if tenant == nil {
@@ -768,10 +804,23 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A refused plan answers here and the store is never written.
-	planID, ok := h.checkOrgPlan(r.Context(), w, body)
-	if !ok {
-		return
+	var planID *string
+	if body.PlanID != nil {
+		t, err := h.Store.GetTenant(r.Context(), id)
+		if err != nil {
+			slog.Error("update organization: read the record", "tenant_id", id, "error", err)
+			storeFailed(w, err, "failed to update organization")
+			return
+		}
+		// A bought plan is not looked up: updateOrganization lets it pass when it
+		// is the stored one and refuses any other.
+		if t == nil || !boughtPlan(t) {
+			// A refused plan answers here and the store is never written.
+			var ok bool
+			if planID, ok = h.checkOrgPlan(r.Context(), w, body); !ok {
+				return
+			}
+		}
 	}
 	updateOrganization(w, r, h.Store, id, body, planID)
 }
@@ -790,16 +839,19 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 			if body.Subdomain != nil && *body.Subdomain != t.Slug {
 				return errAddressIsSet
 			}
-			before := *t
-			body.applyTo(t, planID)
-			if paidContentsChanged(&before, t) {
+			if paidContentsChanged(t, body, planID) {
 				return errPaidContents
 			}
+			if msg := fixedOrgField(t, body); msg != "" {
+				return fixedField(msg)
+			}
+			body.applyTo(t, planID)
 			return nil
 		})
 	var name nameRefused
+	var fixed fixedField
 	switch {
-	case errors.Is(refused, errAddressIsSet), errors.As(refused, &name):
+	case errors.Is(refused, errAddressIsSet), errors.As(refused, &name), errors.As(refused, &fixed):
 		respond.Error(w, http.StatusBadRequest, refused.Error())
 	case refused != nil:
 		respond.Error(w, http.StatusConflict, refused.Error())
@@ -814,26 +866,38 @@ type nameRefused string
 
 func (e nameRefused) Error() string { return string(e) }
 
+// fixedField is the sentence of fixedOrgField.
+type fixedField string
+
+func (e fixedField) Error() string { return string(e) }
+
 // errAddressIsSet refuses a change of the address. An Organization's address is
 // set once, at its creation; an update that names the address it has is no
 // change.
 var errAddressIsSet = errors.New("the address of an Organization is set when it is created and cannot be changed. Nothing was changed")
 
 // errPaidContents refuses a change of what was paid for and does not run yet.
-var errPaidContents = errors.New("this Organization is paid for and does not run yet; its plan and its add-ons can be changed once it runs. Nothing was changed")
+var errPaidContents = errors.New("this Organization is paid for and does not run yet; its plan and its add-ons can be changed by an order once it runs. Nothing was changed")
 
-// paidContentsChanged: the plan or the add-ons differ, of an Organization whose
+// paidContentsChanged: the body changes the plan or the add-ons of an Organization whose
 // paid order is launched and does not run yet. Such an order can be launched
 // again, and it is launched with what was paid; a change accepted here would be
-// lost without a word.
-func paidContentsChanged(before, after *store.Tenant) bool {
-	return namesAnOrder(before) && relaunchable(before) &&
-		(before.PlanID != after.PlanID || !slices.Equal(before.AddOns, after.AddOns))
+// lost without a word. planID is the checked plan of the body, nil when it was
+// not looked up because the plan was a bought one when the request came.
+func paidContentsChanged(t *store.Tenant, body orgUpdate, planID *string) bool {
+	if planID == nil && body.PlanID != nil {
+		slug := planSlug(*body.PlanID)
+		planID = &slug
+	}
+	return namesAnOrder(t) && relaunchable(t) &&
+		(planID != nil && *planID != t.PlanID || body.AddOns != nil && !slices.Equal(body.AddOns, t.AddOns))
 }
 
 // orgUpdate is the partial body of PUT /organizations/{id}: a nil or absent
-// field is left as stored. The subdomain is read only to refuse another one than
-// the Organization has (errAddressIsSet).
+// field is left as stored. The caller may set name, org_type, industry and
+// custom_domains, and the plan of an Organization that did not buy one.
+// Subdomain, apps, addons and the plan of a bought package are decoded only so
+// that a changed value is refused aloud (errAddressIsSet, fixedOrgField).
 type orgUpdate struct {
 	Name          *string  `json:"name"`
 	OrgType       *string  `json:"org_type"`
@@ -843,6 +907,29 @@ type orgUpdate struct {
 	AddOns        []string `json:"addons"`
 	Subdomain     *string  `json:"subdomain"`
 	CustomDomains []string `json:"custom_domains"`
+}
+
+// fixedOrgField returns the sentence that refuses body when it changes a field
+// an update may not change, and "" when it changes none. A value equal to the
+// stored one passes, so a client may send the whole object back. The address has
+// its own refusal (errAddressIsSet).
+func fixedOrgField(t *store.Tenant, body orgUpdate) string {
+	switch {
+	case body.Apps != nil && !slices.Equal(body.Apps, t.Apps):
+		return "The apps of an organization are changed by installing or uninstalling an app, not by this request."
+	case body.AddOns != nil && !slices.Equal(body.AddOns, t.AddOns):
+		return "The add-ons of an organization are changed by an order, not by this request."
+	case body.PlanID != nil && boughtPlan(t) && planSlug(*body.PlanID) != planSlug(t.PlanID):
+		return "The plan of this organization was bought with an order and is changed by an order, not by this request."
+	}
+	return ""
+}
+
+// boughtPlan: the plan of the record came with a package that was launched. An
+// order that still waits for its launch is launched with what billing holds as
+// paid, whatever plan the record names meanwhile.
+func boughtPlan(t *store.Tenant) bool {
+	return t.PackageSKU != "" && t.Status != statusPendingPayment && !relaunchable(t)
 }
 
 // checkOrgPlan checks a non-empty plan_id against the committed offer BEFORE any
@@ -898,21 +985,16 @@ func (body orgUpdate) applyTo(t *store.Tenant, planID *string) {
 	if planID != nil {
 		t.PlanID = *planID
 	}
-	if body.Apps != nil {
-		t.Apps = body.Apps
-	}
-	if body.AddOns != nil {
-		t.AddOns = body.AddOns
-	}
 	if body.CustomDomains != nil {
 		t.CustomDomains = body.CustomDomains
 	}
 }
 
-// DeleteOrg soft-deletes an organization (owner only).
+// DeleteOrg soft-deletes an organization (owner only). Asked again, it orders
+// the deletion again.
 func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !h.requireOwner(w, r, id) {
+	if !h.requireOwnerToDelete(w, r, id) {
 		return
 	}
 
@@ -962,7 +1044,7 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 
 	members, err := h.Store.ListMembers(r.Context(), id)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to list members")
+		storeFailed(w, err, "failed to list members")
 		return
 	}
 	respond.OK(w, members)
@@ -1016,7 +1098,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 			stillChanging(w, id, err)
 			return
 		}
-		respond.Error(w, http.StatusInternalServerError, "failed to add member")
+		storeFailed(w, err, "failed to add member")
 		return
 	}
 	respond.JSON(w, http.StatusCreated, member)
@@ -1040,7 +1122,7 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	// Check the target's role — cannot remove the owner.
 	targetRole, err := org.GetMemberRole(r.Context(), id, targetUserID)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to check member role")
+		storeFailed(w, err, "failed to check member role")
 		return
 	}
 	if targetRole == "" {
@@ -1059,7 +1141,7 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 			stillChanging(w, id, err)
 			return
 		}
-		respond.Error(w, http.StatusInternalServerError, "failed to remove member")
+		storeFailed(w, err, "failed to remove member")
 		return
 	}
 	respond.JSON(w, http.StatusOK, map[string]string{"status": "removed"})
@@ -1084,7 +1166,7 @@ func (h *Handler) CheckSlug(w http.ResponseWriter, r *http.Request) {
 	}
 	available, err := h.Store.CheckSlugAvailable(r.Context(), slug)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to check slug")
+		storeFailed(w, err, "failed to check slug")
 		return
 	}
 	respond.OK(w, map[string]bool{"available": available})
@@ -1114,7 +1196,7 @@ func (h *Handler) AdminListTenants(w http.ResponseWriter, r *http.Request) {
 	if q != "" {
 		tenants, err := h.Store.SearchTenants(r.Context(), q)
 		if err != nil {
-			respond.Error(w, http.StatusInternalServerError, "failed to search tenants")
+			storeFailed(w, err, "failed to search tenants")
 			return
 		}
 		respond.OK(w, map[string]any{"tenants": tenants, "total": len(tenants)})
@@ -1123,7 +1205,7 @@ func (h *Handler) AdminListTenants(w http.ResponseWriter, r *http.Request) {
 
 	tenants, total, err := h.Store.ListAllTenants(r.Context(), offset, limit)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to list tenants")
+		storeFailed(w, err, "failed to list tenants")
 		return
 	}
 	respond.OK(w, map[string]any{"tenants": tenants, "total": total, "offset": offset, "limit": limit})
@@ -1139,7 +1221,7 @@ func (h *Handler) AdminGetTenant(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	tenant, err := h.Store.GetTenant(r.Context(), id)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get tenant")
+		storeFailed(w, err, "failed to get tenant")
 		return
 	}
 	if tenant == nil {
@@ -1228,7 +1310,7 @@ func (h *Handler) InternalListOwnedOrganizations(w http.ResponseWriter, r *http.
 	owned, err := h.Store.ListOwnedOrganizations(r.Context(), id)
 	if err != nil {
 		slog.Error("list owned Organizations", "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to list the Organizations")
+		storeFailed(w, err, "failed to list the Organizations")
 		return
 	}
 	respond.JSON(w, http.StatusOK, ownedOrganizationsBody(owned))
@@ -1262,7 +1344,7 @@ func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := h.Store.GetTenant(r.Context(), id)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to fetch tenant")
+		storeFailed(w, err, "failed to fetch tenant")
 		return
 	}
 	if t == nil {
@@ -1300,7 +1382,7 @@ func (h *Handler) InternalGetAppConfigs(w http.ResponseWriter, r *http.Request) 
 	}
 	t, err := h.Store.GetTenant(r.Context(), id)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to fetch tenant")
+		storeFailed(w, err, "failed to fetch tenant")
 		return
 	}
 	if t == nil {
