@@ -20,6 +20,10 @@
 #      into CONSOLE_LISTENERS_YAML (#4706).
 #   5. sharedGateway port overrides move every shared listener and no
 #      console listener; bad ports fail the render (NET-257).
+#   6. Every listener names a host and admits routes from exactly the
+#      namespaces of routeNamespaces, or a plain-HTTP one of the shared
+#      Gateway from the Gateway's own namespace alone; an empty list fails
+#      the render (SEC-648).
 #
 # Usage: bash tests/sovereign-tls-vars-render.sh [CHART_DIR]
 #
@@ -278,6 +282,37 @@ helm template smoke-sovereign-tls-vars . \
   cat "$TMP/sharedhuawei.err" >&2
   exit 1
 }
+echo "  PASS"
+
+# ── Case 6: a host belongs to one owner (SEC-648) ───────────────────
+# The admission policy route-host-ownership reads the owner of a host from the
+# listener that carries it, so a listener without a host, or one that admits
+# more than the platform's namespaces, would give a platform host away.
+# A plain-HTTP listener of the shared Gateway may admit the Gateway's own
+# namespace alone, where the redirect to https lives; never more.
+echo "[render] Case 6: every listener names a host and admits only the platform's namespaces"
+want=$(yq -o=json -I=0 '.routeNamespaces' values.yaml)
+for render in single sharedport; do
+  for key in PARENT_DOMAINS_LISTENERS_YAML CONSOLE_LISTENERS_YAML; do
+    KEY="$key" yq 'select(.kind == "ConfigMap") | .data[strenv(KEY)]' "$TMP/$render.yaml" > "$TMP/listeners.yaml"
+    count=$(yq 'length' "$TMP/listeners.yaml")
+    [ "$count" -ge 2 ] || { echo "FAIL: $render $key holds $count listener(s); expected at least 2." >&2; exit 1; }
+    hostless=$(yq '[.[] | select((.hostname // "") == "") | .name] | join(" ")' "$TMP/listeners.yaml")
+    [ -z "$hostless" ] || { echo "FAIL: $render $key: listener(s) without a host: $hostless" >&2; exit 1; }
+    own='.protocol == "HTTP" and .allowedRoutes.namespaces.from == "Same"'
+    [ "$key" = PARENT_DOMAINS_LISTENERS_YAML ] || own=false
+    got=$(yq -o=json -I=0 "[.[] | select(($own) | not) | .allowedRoutes.namespaces] | unique" "$TMP/listeners.yaml")
+    [ "$got" = '[{"from":"Selector","selector":{"matchExpressions":[{"key":"kubernetes.io/metadata.name","operator":"In","values":'"$want"'}]}}]' ] || {
+      echo "FAIL: $render $key: want every listener to admit exactly the namespaces $want, got: $got" >&2
+      exit 1
+    }
+  done
+done
+if helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works \
+    --set 'routeNamespaces=null' > /dev/null 2> "$TMP/nons.err"; then
+  echo "FAIL: a render without routeNamespaces must fail." >&2
+  exit 1
+fi
 echo "  PASS"
 
 echo "[render] All bp-sovereign-tls-vars render gates green."

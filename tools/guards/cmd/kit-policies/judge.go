@@ -186,10 +186,23 @@ func (e *env) judge(objects []obj) (*verdict, error) {
 		}
 		layers[n] = append(layers[n], o)
 	}
+	plain, readers, looked, err := splitLookups(ps.docs, objects)
+	if err != nil {
+		return nil, err
+	}
 	for i, layer := range layers {
-		results, err := e.apply(i, ps.docs, layer, exceptions)
-		if err != nil {
-			return nil, err
+		var results []result
+		if len(plain) > 0 {
+			if results, err = e.apply(fmt.Sprintf("judge-%d", i), plain, layer, exceptions, nil); err != nil {
+				return nil, err
+			}
+		}
+		if len(readers) > 0 {
+			more, err := e.apply(fmt.Sprintf("judge-%d-lookups", i), readers, layer, exceptions, looked)
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, more...)
 		}
 		if i == 0 && len(results) == 0 {
 			return nil, fmt.Errorf("the Kyverno CLI judged nothing: no policy of the render matched an object of it")
@@ -204,6 +217,60 @@ func (e *env) judge(objects []obj) (*verdict, error) {
 		}
 	}
 	return v, nil
+}
+
+// lookups is what the CLI needs to answer a lookup of a custom kind: the
+// definition of the kind, and the objects of it. It answers a lookup of a
+// built-in kind from the objects it is given.
+type lookups struct{ definitions, objects []obj }
+
+// splitLookups parts the policies that look up a custom kind the render defines
+// from the rest: they get a run of their own, because the CLI of v1.20 crashes
+// on a run with a definition and a MutatingPolicy. That run judges the objects
+// as they are rendered. A policy that looks up a custom kind the render does not
+// define stays with the rest, where its lookup is an error, thus a refusal.
+func splitLookups(policies, objects []obj) (plain, readers []obj, looked *lookups, err error) {
+	defined := map[string]obj{}
+	for _, o := range objects {
+		if name := str(dig(o, "metadata", "name")); str(o["kind"]) == "CustomResourceDefinition" && defined[name] == nil {
+			defined[name] = o
+		}
+	}
+	looked = &lookups{}
+	kinds := map[string]bool{}
+	for _, p := range policies {
+		b, err := json.Marshal(p)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		reads := false
+		for _, m := range lookup.FindAllStringSubmatch(strings.ReplaceAll(string(b), `\"`, `"`), -1) {
+			d := defined[m[3]+"."+group(m[2])]
+			if d == nil || str(p["kind"]) != "ValidatingPolicy" {
+				continue
+			}
+			reads = true
+			if kind := group(m[2]) + "/" + str(dig(d, "spec", "names", "kind")); !kinds[kind] {
+				kinds[kind] = true
+				looked.definitions = append(looked.definitions, d)
+			}
+		}
+		if reads {
+			readers = append(readers, p)
+		} else {
+			plain = append(plain, p)
+		}
+	}
+	seen := map[string]bool{}
+	for _, o := range objects {
+		kind := group(str(o["apiVersion"])) + "/" + str(o["kind"])
+		id := key(kind, str(dig(o, "metadata", "namespace")), str(dig(o, "metadata", "name")))
+		if kinds[kind] && !seen[id] {
+			seen[id] = true
+			looked.objects = append(looked.objects, o)
+		}
+	}
+	return plain, readers, looked, nil
 }
 
 // result is one result of the CLI's report.
@@ -255,12 +322,23 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 // apply runs the CLI once and returns the results of its report. The CLI
 // applies the mutating policies first and validates what they return, as the
 // admission chain does; --output keeps the mutated objects off the report.
-func (e *env) apply(layer int, policies, objects, exceptions []obj) ([]result, error) {
-	dir := filepath.Join(e.work, fmt.Sprintf("judge-%d", layer))
+func (e *env) apply(name string, policies, objects, exceptions []obj, looked *lookups) ([]result, error) {
+	dir := filepath.Join(e.work, name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	files := map[string][]obj{"policies.yaml": policies, "resources.yaml": objects, "exceptions.yaml": exceptions}
+	var more []string
+	if looked != nil {
+		files["context.yaml"] = []obj{{"apiVersion": "cli.kyverno.io/v1alpha1", "kind": "Context",
+			"metadata": obj{"name": "lookups"}, "spec": obj{"resources": looked.objects}}}
+		more = append(more, "--context-file", filepath.Join(dir, "context.yaml"))
+		for i, d := range looked.definitions { // the CLI reads one definition per file
+			file := fmt.Sprintf("definition-%d.yaml", i)
+			files[file] = []obj{d}
+			more = append(more, "--crd-paths", filepath.Join(dir, file))
+		}
+	}
 	for name, docs := range files {
 		var b bytes.Buffer
 		for _, d := range docs {
@@ -279,6 +357,7 @@ func (e *env) apply(layer int, policies, objects, exceptions []obj) ([]result, e
 	args := []string{"apply", filepath.Join(dir, "policies.yaml"), "--resource", filepath.Join(dir, "resources.yaml"),
 		"--policy-report", "--output-format", "json", "--output", filepath.Join(dir, "mutated.yaml"),
 		"--remove-color", "--continue-on-fail"}
+	args = append(args, more...)
 	if len(exceptions) > 0 {
 		args = append(args, "--exception", filepath.Join(dir, "exceptions.yaml"))
 	}
@@ -291,7 +370,7 @@ func (e *env) apply(layer int, policies, objects, exceptions []obj) ([]result, e
 		return nil, nil
 	}
 	if i < 0 {
-		return nil, fmt.Errorf("the Kyverno CLI wrote no report (run %d of %d objects): %v; its output: %s", layer, len(objects), runErr, firstLine(strings.ReplaceAll(string(stdout), "Warning:", "WARNING")))
+		return nil, fmt.Errorf("the Kyverno CLI wrote no report (run %s of %d objects): %v; its output: %s", name, len(objects), runErr, firstLine(strings.ReplaceAll(string(stdout), "Warning:", "WARNING")))
 	}
 	var report struct {
 		Results []result `json:"results"`

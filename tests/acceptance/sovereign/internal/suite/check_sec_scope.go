@@ -23,9 +23,11 @@ import (
 //     refused by the rule;
 //  3. one in namespace gitea with the key sso/sec-g07-probe is admitted, so
 //     the rule reads its legacy map and does not refuse everything;
-//  4. every ExternalSecret and PushSecret outside the namespaces of an
-//     Organization (label openova.io/organization) passes the rule again on a
-//     server-side dry-run update; with none to replay, nothing was measured;
+//  4. the spec of every ExternalSecret and PushSecret, those in the
+//     namespaces of an Organization included, passes the rule on a server-side
+//     dry-run create in its own namespace under the name of the probe: the
+//     rule passes an update that leaves the spec alone, so an update would
+//     measure nothing; with none to replay, nothing was measured either;
 //  5. inside an OpenBao server pod, a token of the identity of the store
 //     vault-region1 gets HTTP 403 on <kv>/data/catalyst/tofu-phase0-archive and
 //     on a path below it, where its parts lie, and no 403 on <kv>/data/sso/sec-g07-probe.
@@ -41,11 +43,9 @@ const (
 	secScopeStore     = "vault-region1"                    // the cluster-wide store of the region
 	secScopeProbe     = "sec-g07-probe"                    // name of the dry-run objects, last segment of the probe keys
 	secScopeArchive   = "catalyst/tofu-phase0-archive"     // the hand-over archive
-	secScopeOrgLabel  = "openova.io/organization"          // namespaces the rule does not judge
 	secScopeBaoNS     = "openbao"                          // namespace of bp-openbao (bootstrap-kit slot 08)
 	secScopeBaoPods   = "app.kubernetes.io/name=openbao,component=server"
 	secScopeBaoTarget = "openbao" // the server container
-	secScopeManager   = "sec-g07" // field manager of the dry-run updates
 )
 
 // secScopeScript runs in an OpenBao server pod as `sh -s`, after four
@@ -99,7 +99,7 @@ func (c secScopeCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 			_, err := c.dryRunCreate(ctx, region, "gitea", "sso/"+secScopeProbe)
 			return err
 		})
-		step("every ExternalSecret and PushSecret outside the Organizations passes the rule on update in region "+region.ID, func(ev Evidence) error {
+		step("every ExternalSecret and PushSecret passes the rule in region "+region.ID, func(ev Evidence) error {
 			return c.replay(ctx, region, ev)
 		})
 		step("a token of the store "+secScopeStore+" gets 403 on the hand-over archive in region "+region.ID, func(ev Evidence) error {
@@ -135,18 +135,10 @@ func (c secScopeCheck) refused(ctx context.Context, region kube.Region, ev Evide
 	return nil
 }
 
-// replay sends every ExternalSecret and PushSecret outside the Organization
-// namespaces back to the API server as a server-side dry-run update.
+// replay sends the spec of every ExternalSecret and PushSecret back to the API
+// server as a server-side dry-run create in the same namespace.
 func (c secScopeCheck) replay(ctx context.Context, region kube.Region, ev Evidence) error {
-	out, err := c.kubectl(region, ctx, nil, "get", "namespaces", "-l", secScopeOrgLabel, "-o", "jsonpath={.items[*].metadata.name}")
-	if err != nil {
-		return err
-	}
-	orgs := map[string]bool{}
-	for _, name := range strings.Fields(string(out)) {
-		orgs[name] = true
-	}
-	out, err = c.kubectl(region, ctx, nil, "get", "externalsecrets.external-secrets.io,pushsecrets.external-secrets.io", "--all-namespaces", "-o", "json")
+	out, err := c.kubectl(region, ctx, nil, "get", "externalsecrets.external-secrets.io,pushsecrets.external-secrets.io", "--all-namespaces", "-o", "json")
 	if err != nil {
 		return err
 	}
@@ -154,30 +146,28 @@ func (c secScopeCheck) replay(ctx context.Context, region kube.Region, ev Eviden
 	if err := json.Unmarshal(out, &list); err != nil {
 		return fmt.Errorf("the list of ExternalSecrets and PushSecrets is not JSON: %v", err)
 	}
-	replayed, skipped, refused := 0, 0, []string{}
+	replayed, refused := 0, []string{}
 	for _, o := range list.Items {
-		if orgs[o.Namespace()] || o.Get("metadata", "deletionTimestamp") != nil {
-			skipped++
+		if o.Get("metadata", "deletionTimestamp") != nil {
 			continue
 		}
 		replayed++
 		body, err := json.Marshal(map[string]any{"apiVersion": o.Str("apiVersion"), "kind": o.Str("kind"),
-			"metadata": map[string]any{"name": o.Name(), "namespace": o.Namespace()}, "spec": o.Get("spec")})
+			"metadata": map[string]any{"name": secScopeProbe, "namespace": o.Namespace()}, "spec": o.Get("spec")})
 		if err != nil {
 			return err
 		}
-		if _, err := c.kubectl(region, ctx, strings.NewReader(string(body)), "apply", "--server-side", "--dry-run=server",
-			"--force-conflicts", "--field-manager="+secScopeManager, "-f", "-"); err != nil {
+		if _, err := c.kubectl(region, ctx, strings.NewReader(string(body)), "create", "--dry-run=server", "-f", "-"); err != nil {
 			refused = append(refused, fmt.Sprintf("%s %s/%s: %v", o.Str("kind"), o.Namespace(), o.Name(), err))
 		}
 	}
 	sort.Strings(refused)
-	ev["replayed"], ev["skipped_organization"], ev["refused"] = replayed, skipped, refused
+	ev["replayed"], ev["refused"] = replayed, refused
 	switch {
 	case replayed == 0:
-		return fmt.Errorf("no ExternalSecret or PushSecret outside the Organizations in region %s: nothing was measured", region.ID)
+		return fmt.Errorf("no ExternalSecret or PushSecret in region %s: nothing was measured", region.ID)
 	case len(refused) > 0:
-		return fmt.Errorf("%d of %d objects would be refused on their next update: %s", len(refused), replayed, strings.Join(refused, "; "))
+		return fmt.Errorf("%d of %d objects would be refused on the next change of their spec: %s", len(refused), replayed, strings.Join(refused, "; "))
 	}
 	return nil
 }

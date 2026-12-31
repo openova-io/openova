@@ -128,6 +128,14 @@ spec:
       maintenance_work_mem: "64MB"
       log_statement: "ddl"
       log_min_duration_statement: "1000"
+    {{- with include "catalyst.organizationsDatabase" . }}
+    # The Organizations' own role logs in to its own database only. PostgreSQL
+    # lets every role connect to every database, and the first line that fits
+    # decides; CNPG puts these before its own "host all all all".
+    pg_hba:
+      - host {{ . }} {{ include "catalyst.organizationsRole" $ }} all scram-sha-256
+      - host all {{ include "catalyst.organizationsRole" $ }} all reject
+    {{- end }}
 
   resources:
     {{- toYaml .Values.orgPostgres.cluster.resources | nindent 4 }}
@@ -143,6 +151,17 @@ spec:
   # connects as superuser to CREATE DATABASE / GRANT. Disabling this
   # would force every operator to script a backdoor; keep it on.
   enableSuperuserAccess: true
+  {{- if include "catalyst.organizationsDatabase" . }}
+
+  # The owner of the Organizations' own database (organizations-database.yaml),
+  # made on a new and on a running Cluster alike. It names no Secret: OpenBao
+  # sets the password.
+  managed:
+    roles:
+      - name: {{ include "catalyst.organizationsRole" . | quote }}
+        ensure: present
+        login: true
+  {{- end }}
 
   monitoring:
     enablePodMonitor: false

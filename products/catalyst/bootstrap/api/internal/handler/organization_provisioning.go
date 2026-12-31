@@ -65,6 +65,7 @@ import (
 	"github.com/google/uuid"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/core/services/shared/orgslug"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/tenantpublic"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -701,10 +702,6 @@ func deriveConsoleHost(rec store.OrganizationProvisionRecord) string {
 	}
 }
 
-// validSubdomain matches RFC 1123 label rules: 1-63 chars, lowercase
-// alphanumerics + hyphens, can't start/end with hyphen.
-var validSubdomain = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-
 // validBYODomain is intentionally lax — the orchestrator accepts any
 // shape that smells like a hostname so the operator can experiment.
 // CNAME validation runs at the DNS step and reports structured errors.
@@ -747,17 +744,8 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 	byo := strings.ToLower(strings.TrimSpace(body.BYODomain))
 	parent := strings.ToLower(strings.TrimSpace(body.ParentDomain))
 
-	if subdomain == "" {
-		writeBadRequest(w, "subdomain-required", "subdomain is required")
-		return
-	}
-	if !validSubdomain.MatchString(subdomain) {
-		writeBadRequest(w, "subdomain-invalid",
-			"subdomain must match RFC 1123 label rules (lowercase, alphanumerics + hyphens, 1-63 chars)")
-		return
-	}
-	if email == "" || !strings.Contains(email, "@") {
-		writeBadRequest(w, "admin-email-invalid", "admin_email must be a valid email")
+	if status, refusal := orgintake.CheckCreateFields(subdomain, email, body.CompanyName); refusal != nil {
+		writeJSON(w, status, refusal)
 		return
 	}
 
@@ -861,6 +849,10 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 		// BYO domain is the canonical key), but we still validate the
 		// CNAME against any parent in the pool below at the DNS step.
 		parent = ""
+	}
+	if msg := orgslug.Refusal(subdomain, parent, otech, h.routeOwners(subdomain).Parents...); msg != "" { // SEC-648
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "subdomain-reserved", "detail": msg})
+		return
 	}
 	// CTL-180 — the Organization is a commit; until the live Organizations
 	// are adopted the route answers 503 intent-not-ready and keeps nothing.

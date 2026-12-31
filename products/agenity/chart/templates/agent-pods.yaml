@@ -33,7 +33,7 @@ program and the workspace never do.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ $name }}
+  name: {{ include "agenity.podsAccount" . }}
   labels:
     {{- include "agenity.labels" . | nindent 4 }}
 automountServiceAccountToken: false
@@ -61,7 +61,7 @@ roleRef:
   name: {{ $name }}
 subjects:
   - kind: ServiceAccount
-    name: {{ $name }}
+    name: {{ include "agenity.podsAccount" . }}
     namespace: {{ .Release.Namespace }}
 ---
 apiVersion: v1
@@ -99,7 +99,7 @@ spec:
         # Counted as a Pod of the platform, not of the Organization's plan.
         catalyst.openova.io/blueprint: bp-agenity
     spec:
-      serviceAccountName: {{ $name }}
+      serviceAccountName: {{ include "agenity.podsAccount" . }}
       # The one Pod of this chart that talks to the Kubernetes API.
       automountServiceAccountToken: true
       securityContext:

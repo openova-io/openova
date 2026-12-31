@@ -123,13 +123,22 @@ func TestCreateOrganizationCommitsAGrantPerOwnerInTheSameCommit(t *testing.T) {
 		t.Fatalf("the pass after the create: %v, %v, %d commits; want nothing committed", names, err, len(f.Commits()))
 	}
 	bad := organization("gamma")
-	bad.Object["spec"].(map[string]interface{})["owners"] = []interface{}{map[string]interface{}{"email": "o'brien@gamma.test", "role": "owner"}}
+	bad.Object["spec"].(map[string]interface{})["owners"] = []interface{}{map[string]interface{}{"email": ".", "role": "owner"}}
 	var schema *SchemaError
 	if _, err := CreateOrganization(context.Background(), d, bad, testUser, gitwrite.ViaEvent); !errors.As(err, &schema) {
 		t.Fatalf("an owner whose e-mail makes no object name: %v; want a SchemaError", err)
 	}
 	if n := len(f.Commits()); n != 1 {
 		t.Fatalf("%d commits; want the first create alone", n)
+	}
+	// An address with an apostrophe has its grant.
+	bad.Object["spec"].(map[string]interface{})["owners"] = []interface{}{map[string]interface{}{"email": "o'brien@gamma.test", "role": "owner"}}
+	if _, err := CreateOrganization(context.Background(), d, bad, testUser, gitwrite.ViaEvent); err != nil {
+		t.Fatal(err)
+	}
+	want = []string{orgDir + "/gamma.yaml", access + OwnerGrants(bad)[0].GetName() + ".yaml"}
+	if commits := f.Commits(); len(commits) != 2 || !reflect.DeepEqual(commits[1].Paths, want) {
+		t.Fatalf("commits %+v; want a second one of %v", commits, want)
 	}
 }
 
@@ -163,6 +172,24 @@ func TestCreateOrganizationRefusesASpecItsSchemaRefuses(t *testing.T) {
 	var schema *SchemaError
 	if !errors.As(err, &schema) || !strings.Contains(err.Error(), "spec.slug") {
 		t.Fatalf("err %v; want a schema refusal of spec.slug", err)
+	}
+	if n := len(f.Commits()); n != 0 {
+		t.Fatalf("%d commits; want none", n)
+	}
+}
+
+// A name whose zone is another domain of the Sovereign is refused before the commit.
+func TestCreateOrganizationRefusesTheNameOfAnotherParentDomain(t *testing.T) {
+	f, _, d := newTest(t)
+	d.ParentDomains = []string{"orgs.example", "west.orgs.example"}
+	obj := organization("west")
+	if err := unstructured.SetNestedField(obj.Object, "orgs.example", "spec", "tenantPublic", "parentDomain"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := CreateOrganization(context.Background(), d, obj, testUser, gitwrite.ViaAPI)
+	var schema *SchemaError
+	if !errors.As(err, &schema) || !strings.Contains(err.Error(), "west.orgs.example") {
+		t.Fatalf("err %v; want a refusal that names the domain", err)
 	}
 	if n := len(f.Commits()); n != 0 {
 		t.Fatalf("%d commits; want none", n)
@@ -256,7 +283,7 @@ func TestDeleteOrganizationKeepsTheGrantsOfOthers(t *testing.T) {
 	if last := commits[len(commits)-1]; !reflect.DeepEqual(last.Paths, []string{orgDir + "/acme.yaml", acmeOwnerGrant}) {
 		t.Fatalf("the delete changes %v; want acme and its owner's grant alone", last.Paths)
 	}
-	for _, kept := range []string{"acme-labs-owner-at-acme-labs-test", "acme-reader"} {
+	for _, kept := range []string{OwnerGrants(organization("acme-labs"))[0].GetName(), "acme-reader"} {
 		if scheduleFileAt(t, f, AccessPath(d.FQDN, kept)) == nil {
 			t.Errorf("the file of %s is gone; want it kept", kept)
 		}
@@ -374,5 +401,33 @@ func TestOrganizationsReadyAnswersTheStateOfTheRoutes(t *testing.T) {
 	got, err := OrganizationsReady(context.Background(), func(context.Context) (Deps, error) { return d, nil })
 	if err != nil || got.Git != d.Git || got.FQDN != d.FQDN {
 		t.Fatalf("adopted: %+v, %v; want the dependencies", got, err)
+	}
+}
+
+// A slug that names the Sovereign, or a host of the platform, commits nothing;
+// one whose Organization has its file already is a conflict as every other.
+func TestCreateOrganizationRefusesANameOfThePlatform(t *testing.T) {
+	for slug, parent := range map[string]string{"example": "other.invalid", "registry": "other.invalid", "east": "invalid"} {
+		f, _, d := newTest(t)
+		if slug == "east" {
+			d.FQDN = "north.east.invalid"
+		}
+		obj := organization(slug)
+		_ = unstructured.SetNestedField(obj.Object, parent, "spec", "tenantPublic", "parentDomain")
+		_, err := CreateOrganization(context.Background(), d, obj, testUser, gitwrite.ViaAPI)
+		var schema *SchemaError
+		if !errors.As(err, &schema) || !strings.Contains(err.Error(), "spec.slug") {
+			t.Fatalf("%s: err %v; want a refusal of spec.slug", slug, err)
+		}
+		if n := len(f.Commits()); n != 0 {
+			t.Fatalf("%s: %d commits; want none", slug, n)
+		}
+	}
+	f, _, d := newTest(t)
+	putOrgFile(t, f, organization("registry"))
+	_, err := CreateOrganization(context.Background(), d, organization("registry"), testUser, gitwrite.ViaAPI)
+	var conflict *gitwrite.ConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("an Organization that has its file: err %v; want a conflict", err)
 	}
 }

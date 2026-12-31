@@ -92,7 +92,8 @@ func accountScopeTemplate(t *testing.T, ns string, args ...string) ([]byte, erro
 }
 
 func scopedObject(kind, ns, name string, body map[string]any) *unstructured.Unstructured {
-	api := schema.GroupVersion{Group: scopedKinds[kind].Group, Version: "v1"}.String()
+	gvr, _ := scopedResource(kind)
+	api := schema.GroupVersion{Group: gvr.Group, Version: "v1"}.String()
 	if kind == "TokenRequest" {
 		api = "authentication.k8s.io/v1"
 	}
@@ -157,7 +158,7 @@ func labelled(obj *unstructured.Unstructured) *unstructured.Unstructured {
 func evaluate(t *testing.T, c compiled, r accountRequest) validating.PolicyDecision {
 	t.Helper()
 	kind := r.obj.GetKind()
-	gvr, ok := scopedKinds[kind]
+	gvr, ok := scopedResource(kind)
 	if !ok {
 		t.Fatalf("no resource of kind %q", kind)
 	}

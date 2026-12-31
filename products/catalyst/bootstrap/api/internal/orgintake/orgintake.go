@@ -315,6 +315,8 @@ func checkFields(req *request) (string, string) {
 	switch {
 	case !slugRE.MatchString(req.Slug):
 		return "invalid-slug", fmt.Sprintf("slug %q must match %s", req.Slug, slugRE)
+	case intent.ReservedOrganizationSlug(req.Slug):
+		return "slug-taken", intent.OrganizationNameTaken
 	case !strings.Contains(req.OwnerEmail, "@") || strings.TrimSpace(req.OwnerEmail) != req.OwnerEmail:
 		return "invalid-owner-email", fmt.Sprintf("ownerEmail %q is not an address", req.OwnerEmail)
 	case !labelRE.MatchString(req.TenantID):

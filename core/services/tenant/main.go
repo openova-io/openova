@@ -18,6 +18,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/handlers"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -87,6 +88,7 @@ func main() {
 	// Initialize store and handler.
 	tenantStore := store.New(client, mongoDBName)
 	catalogClient := catalog.New(catalogURL)
+
 	h := &handlers.Handler{
 		Store:           tenantStore,
 		Producer:        producer,
@@ -95,6 +97,17 @@ func main() {
 		ProvisioningURL: provisioningURL,
 		BillingURL:      billingURL,
 		Pool:            pool,
+		SignInRealm:     os.Getenv("CATALYST_KC_REALM"),
+		// SEC-648: the Sovereign's own name is no Organization's zone.
+		SovereignFQDN: getEnv("SOVEREIGN_FQDN", ""),
+	}
+	// The internal routes judge their caller with the pod's projected token and
+	// the cluster CA (chart: organization.yaml volume kube-api-access). Without
+	// the CA the reviewer is nil and the routes answer 401 to every call.
+	if api, err := tokenreview.NewInClusterTokenReviewer(handlers.InternalAudience); err != nil {
+		slog.Error("no in-cluster token review: every call of /tenant/internal/ answers 401", "error", err)
+	} else {
+		h.CheckInternalCallersWith(api)
 	}
 	slog.Info("catalog client configured", "url", catalogURL)
 	slog.Info("provisioning URL configured", "url", provisioningURL)
@@ -175,10 +188,11 @@ func routes(h *handlers.Handler, jwtSecret []byte, corsOrigin string, ready *ato
 		// JWT bypass here was never wired, so billing's
 		// dispatchOrderPlaced lookupTenantSubdomain got a 401 and
 		// shipped an empty subdomain into order.placed, which
-		// provisioning then rejected as "invalid subdomain". Both
-		// gateways already 401 /tenant/internal/* externally, so the
-		// bypass only opens the path to in-cluster callers (the
-		// documented threat model — subdomain values are public DNS).
+		// provisioning then rejected as "invalid subdomain". The
+		// gateway answers 404 to /api/<service>/internal/* (gateway
+		// notServed), so a caller from outside does not reach these
+		// paths. Inside the cluster the routes admit only billing's
+		// service-account token (handlers/internal_caller.go).
 		if strings.HasPrefix(r.URL.Path, "/tenant/check-slug/") ||
 			strings.HasPrefix(r.URL.Path, "/tenant/internal/") {
 			tenantRoutes.ServeHTTP(w, r)

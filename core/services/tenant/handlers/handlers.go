@@ -17,8 +17,11 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
+	"github.com/openova-io/openova/core/services/shared/orgslug"
 	"github.com/openova-io/openova/core/services/shared/respond"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
@@ -30,39 +33,6 @@ import (
 // anything but [a-z0-9-] opens a path-traversal vector. Issue #105 (extended).
 var tenantSlugRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)
 
-// reservedSlugs are the slugs no Organization may take: platform names,
-// provider codes, retired zone codes, environment types, and every namespace
-// of the bootstrap kit, and the groups and roles of the Sovereign's realm (the
-// slug also names the Organization's group there). An Organization's slug names its namespace on the
-// host cluster, so a slug equal to a platform namespace would take that
-// namespace over. The words are those of the not.enum list of spec.slug in
-// products/catalyst/chart/crds/organization.yaml without the words that name
-// a cloud provider: the Organization kind refuses those on its own, and
-// shared code names no provider. scripts/check-reserved-slugs.py keeps both
-// lists in step with clusters/_template/bootstrap-kit/placement.yaml.
-var reservedSlugs = func() map[string]bool {
-	m := map[string]bool{}
-	for _, s := range strings.Fields(`
-		system flux crossplane catalyst gitea
-		oci aws gcp azure contabo
-		rtz dmz mgt mgmt prod stg uat dev poc
-		monitoring ingress default edge platform org-services
-		alloy ate-system axon catalyst-infra catalyst-system cert-manager chargeback cluster-autoscaler
-		cnpg cnpg-system coraza crossplane-system dragonfly external-dns
-		external-secrets-system falco flux-system grafana guacamole harbor
-		keycloak kube-system kyverno loki machine-ops mimir model-gateway model-serving nats-system newapi notification
-		oidc-gate openbao opentelemetry ops-records powerdns powerdns-admin reflector
-		reloader seaweedfs shared-data sigstore-system sso-bridge
-		tempo trivy-system valkey velero vllm vpa
-		admin catalyst-admin catalyst-developer catalyst-operator catalyst-owner catalyst-viewer
-		developer openova-users operator org-admin owner sovereign-admin sovereign-admins sovereign-ops
-		sovereign-viewers viewer
-	`) {
-		m[s] = true
-	}
-	return m
-}()
-
 // planSlug is the form an Organization's plan field is stored in: the slug
 // of a plan package of the committed offer, trimmed and lower-cased. A
 // caller that sends the package sku ("plan.m") is stored as its slug ("m").
@@ -73,14 +43,68 @@ func planSlug(planID string) string {
 }
 
 // validTenantSlug returns true iff s is a safe tenant slug that is not
-// reserved.
+// reserved for the platform.
 func validTenantSlug(s string) bool {
-	return tenantSlugRE.MatchString(s) && !reservedSlugs[s]
+	return tenantSlugRE.MatchString(s) && !orgslug.Reserved(s)
+}
+
+// slugTakenMessage answers a slug the platform keeps for itself. It is not the
+// text of the 409 of a slug another Organization holds: the storefront answers
+// that one by trying the next free suffix by itself, and a refusal here is for
+// the customer to read.
+const slugTakenMessage = "this name is taken: the platform keeps it for itself, please choose another one"
+
+// reservedSlug returns true iff s, whatever its letter case, is a slug the
+// platform keeps for itself: a word of orgslug, or the name of this
+// Sovereign's own sign-in realm.
+func (h *Handler) reservedSlug(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return s != "" && (orgslug.Reserved(s) || s == strings.ToLower(h.SignInRealm))
+}
+
+// refuseSlug answers a slug no Organization may take when one is made (an
+// update never changes it: errAddressIsSet), and returns true when it answered:
+// 422 for a slug the platform keeps for itself or whose zone under
+// parentDomain is the Sovereign's or another pool domain's, 400 for a malformed
+// one.
+func (h *Handler) refuseSlug(w http.ResponseWriter, slug, parentDomain string) bool {
+	// A reserved slug names a platform namespace, a role, a realm or a host (orgslug).
+	if h.reservedSlug(slug) {
+		respond.Error(w, http.StatusUnprocessableEntity, slugTakenMessage)
+		return true
+	}
+	// A domain outside the pool gives "" here and is refused by CreateOrg's own
+	// Pool.Resolve.
+	chosen, _ := h.Pool.Resolve(parentDomain)
+	if msg := orgslug.Refusal(slug, chosen, h.SovereignFQDN, h.Pool...); msg != "" {
+		respond.Error(w, http.StatusUnprocessableEntity, "slug is reserved: "+msg)
+		return true
+	}
+	// Slug becomes a DNS subdomain AND a filesystem path component in
+	// clusters/.../tenants/<slug>/ — it MUST match a tight regex or we
+	// open a path-traversal vector (slug="../etc/passwd" would have the
+	// provisioning consumer write outside the tenants directory). Same
+	// regex the provisioning-side guard in #105 enforces. Security fix
+	// caught by dod-chaos scenario1_apiBoundaries test 1b.
+	if !validTenantSlug(slug) {
+		respond.Error(w, http.StatusBadRequest,
+			"slug must be 3-31 chars, lowercase alphanumeric with hyphens, starting with a letter (e.g. 'acme-co')")
+		return true
+	}
+	return false
 }
 
 // Handler holds dependencies for tenant HTTP handlers.
 type Handler struct {
 	Store *store.Store
+	// InternalReviewer judges the bearer of the internal routes with a
+	// TokenReview (internal_caller.go). A nil reviewer refuses every token.
+	InternalReviewer tokenreview.TokenReviewer
+	// OlderBillingRuns tells whether a billing Pod of a release without the
+	// internal routes' token still exists (older_billing.go). While it does, an
+	// internal call that carries no Authorization header at all is admitted.
+	// Nil: a token is demanded.
+	OlderBillingRuns func(context.Context) (bool, error)
 	// Producer is the broker publisher used to emit tenant lifecycle
 	// events (tenant.created, tenant.deleted, tenant.app_install_requested,
 	// tenant.app_uninstall_requested). Type is the BrokerPublisher
@@ -110,6 +134,16 @@ type Handler struct {
 	// can be made in. The storefront offers exactly these (the
 	// chart renders both from the same values) and CreateOrg refuses any other.
 	Pool orgpool.Pool
+
+	// SignInRealm is the name of this Sovereign's own sign-in realm (env
+	// CATALYST_KC_REALM), which no Organization may take. Empty adds nothing to
+	// the words of orgslug, which hold the default name.
+	SignInRealm string
+
+	// SovereignFQDN is the Sovereign's own name (env SOVEREIGN_FQDN). No new
+	// Organization takes a slug whose zone is or holds it (orgslug.Refusal);
+	// empty refuses the words of the platform alone.
+	SovereignFQDN string
 }
 
 // lockOrganization holds the Organization id for a request that reads its
@@ -349,20 +383,21 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "slug and name are required")
 		return
 	}
-	// A reserved slug names a platform namespace (reservedSlugs).
-	if reservedSlugs[body.Slug] {
-		respond.Error(w, http.StatusUnprocessableEntity, "slug is reserved")
+	if h.refuseSlug(w, body.Slug, body.ParentDomain) {
 		return
 	}
-	// Slug becomes a DNS subdomain AND a filesystem path component in
-	// clusters/.../tenants/<slug>/ — it MUST match a tight regex or we
-	// open a path-traversal vector (slug="../etc/passwd" would have the
-	// provisioning consumer write outside the tenants directory). Same
-	// regex the provisioning-side guard in #105 enforces. Security fix
-	// caught by dod-chaos scenario1_apiBoundaries test 1b.
-	if !validTenantSlug(body.Slug) {
-		respond.Error(w, http.StatusBadRequest,
-			"slug must be 3-31 chars, lowercase alphanumeric with hyphens, starting with a letter (e.g. 'acme-co')")
+	if msg := orgname.Check(body.Name); msg != "" {
+		respond.Error(w, http.StatusBadRequest, msg)
+		return
+	}
+	// Owner email is derived from the caller's JWT claim and persisted on the
+	// tenant so the DEFERRED-launch path (#4956) can emit tenant.created with a
+	// non-empty owner_email once billing settles — the launch is triggered
+	// server-to-server by billing, long after these request claims are gone.
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	ownerEmail, _ := claims["email"].(string)
+	if msg := orgname.CheckAddress(ownerEmail); ownerEmail != "" && msg != "" {
+		respond.Error(w, http.StatusBadRequest, msg)
 		return
 	}
 
@@ -398,13 +433,6 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		}
 		parked = holder
 	}
-
-	// Owner email is derived from the caller's JWT claim and persisted on the
-	// tenant so the DEFERRED-launch path (#4956) can emit tenant.created with a
-	// non-empty owner_email once billing settles — the launch is triggered
-	// server-to-server by billing, long after these request claims are gone.
-	claims, _ := middleware.ClaimsFromContext(r.Context())
-	ownerEmail, _ := claims["email"].(string)
 
 	// #4956 — a deferred (funnel) Org is parked at `pending_payment`; the
 	// provisioning triggers only fire once billing settlement calls the internal
@@ -740,6 +768,13 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger, id string, body orgUpdate, planID *string) {
 	updated, refused := changeOrganization(w, r, s, id, "organization not found", "failed to update organization",
 		func(t *store.Tenant) error {
+			// Only a new name is judged: an Organization that has carried its name
+			// since before the check keeps it, and its other fields stay editable.
+			if body.Name != nil && *body.Name != t.Name {
+				if msg := orgname.Check(*body.Name); msg != "" {
+					return nameRefused(msg)
+				}
+			}
 			if body.Subdomain != nil && *body.Subdomain != t.Slug {
 				return errAddressIsSet
 			}
@@ -750,8 +785,9 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 			}
 			return nil
 		})
+	var name nameRefused
 	switch {
-	case errors.Is(refused, errAddressIsSet):
+	case errors.Is(refused, errAddressIsSet), errors.As(refused, &name):
 		respond.Error(w, http.StatusBadRequest, refused.Error())
 	case refused != nil:
 		respond.Error(w, http.StatusConflict, refused.Error())
@@ -759,6 +795,12 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 		respond.OK(w, updated)
 	}
 }
+
+// nameRefused is the sentence of the shared check (orgname.Check) for a new
+// name the platform cannot store.
+type nameRefused string
+
+func (e nameRefused) Error() string { return string(e) }
 
 // errAddressIsSet refuses a change of the address. An Organization's address is
 // set once, at its creation; an update that names the address it has is no
@@ -1015,11 +1057,17 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 // Slug check (public)
 // ---------------------------------------------------------------------------
 
-// CheckSlug returns whether a slug is available.
+// CheckSlug returns whether a slug is available: not taken, not one the platform
+// keeps for itself, and not refused by orgslug on the pool's default domain. So
+// the storefront says so while the customer types it.
 func (h *Handler) CheckSlug(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	if slug == "" {
 		respond.Error(w, http.StatusBadRequest, "slug is required")
+		return
+	}
+	if h.reservedSlug(slug) || orgslug.Refusal(slug, h.Pool.Default(), h.SovereignFQDN, h.Pool...) != "" {
+		respond.OK(w, map[string]bool{"available": false})
 		return
 	}
 	available, err := h.Store.CheckSlugAvailable(r.Context(), slug)

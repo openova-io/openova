@@ -76,22 +76,25 @@ func TestCreateOrg_GoesOnWithAServedDomain(t *testing.T) {
 	t.Logf("answer %d: %s", rec.Code, rec.Body.String())
 }
 
-// TestAddressRefusal_OnlyBeforeThePayment: the pool may shrink between the
-// order and its payment; an Organization that has its address keeps it.
+// TestAddressRefusal_OnlyBeforeThePayment: the pool may shrink, and a name may
+// become the platform's, between the order and its payment; an Organization that has its address keeps it.
 func TestAddressRefusal_OnlyBeforeThePayment(t *testing.T) {
-	h := &Handler{Pool: testPool}
+	h := &Handler{Pool: testPool, SovereignFQDN: "north.rest.example"}
 	for _, tc := range []struct {
-		status, domain string
-		refused        bool
+		status, slug, domain string
+		refused              bool
 	}{
-		{statusPendingPayment, "works.example", true},
-		{statusPendingPayment, "rest.example", false},
-		{statusPendingPayment, "", false},
-		{"active", "works.example", false},
+		{statusPendingPayment, "acme", "works.example", true},
+		{statusPendingPayment, "acme", "rest.example", false},
+		{statusPendingPayment, "acme", "", false},
+		{statusPendingPayment, "docs", "rest.example", true},
+		{statusPendingPayment, "north", "rest.example", true},
+		{"active", "acme", "works.example", false},
+		{"active", "docs", "rest.example", false},
 	} {
-		got := h.addressRefusal(&store.Tenant{Status: tc.status, ParentDomain: tc.domain})
+		got := h.addressRefusal(&store.Tenant{Status: tc.status, Slug: tc.slug, ParentDomain: tc.domain})
 		if (got != "") != tc.refused {
-			t.Errorf("status %q under %q: refusal %q, want refused=%v", tc.status, tc.domain, got, tc.refused)
+			t.Errorf("status %q, %q under %q: refusal %q, want refused=%v", tc.status, tc.slug, tc.domain, got, tc.refused)
 		}
 	}
 }

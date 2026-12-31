@@ -7,6 +7,12 @@ package main
 //	capability-probe remove --context <c> --binding-path <p> --cluster <cnpg cluster> --namespace <ns>
 //	                        --database <db> --role <role>
 //
+// Both take --owner <role> when the login is not the owner of the database: a Context whose
+// requirement names a service account is read through a login of its own, a member of the owner that
+// acts as the owner from its first statement on. So two logins of one Context reach the same
+// objects, and each has its own password and its own binding path
+// (mounted/data/<ns>/sa/<service account>/binding-<alias>/e<n>).
+//
 // bind writes the contract keys of one capability Context to its binding path in OpenBao and sets
 // the password of the Context's login role to match; remove takes the password off the role, ends
 // its sessions and deletes the binding path (the database stays). Both log in to OpenBao with the
@@ -71,11 +77,11 @@ var (
 )
 
 type bindConfig struct {
-	verb, context, path, cluster, namespace, database, role string
-	host, port, sslmode, provider                           string
-	baoAddr, baoCAFile, baoAuthPath, baoRole, baoJWTFile    string
-	kubeAPI, kubeTokenFile, kubeCAFile                      string
-	wait                                                    time.Duration
+	verb, context, path, cluster, namespace, database, role, owner string
+	host, port, sslmode, provider                                  string
+	baoAddr, baoCAFile, baoAuthPath, baoRole, baoJWTFile           string
+	kubeAPI, kubeTokenFile, kubeCAFile                             string
+	wait                                                           time.Duration
 }
 
 // errNotReady is a state the cluster leaves by itself (the primary is starting, CloudNativePG
@@ -89,11 +95,12 @@ func runBinding(ctx context.Context, verb string, args []string, out io.Writer) 
 	fs := flag.NewFlagSet("capability-probe "+verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&c.context, "context", "", "the capability Context, <namespace>/<name>/<alias>")
-	fs.StringVar(&c.path, "binding-path", "", "the binding path in OpenBao, mounted/data/<namespace>/shared/binding-<alias>/e<n>")
+	fs.StringVar(&c.path, "binding-path", "", "the binding path in OpenBao, mounted/data/<namespace>/shared/binding-<alias>/e<n> or mounted/data/<namespace>/sa/<service account>/binding-<alias>/e<n>")
 	fs.StringVar(&c.cluster, "cluster", "", "the CloudNativePG Cluster")
 	fs.StringVar(&c.namespace, "namespace", "", "the namespace of the Cluster and of the consumer")
 	fs.StringVar(&c.database, "database", "", "the Context's database")
-	fs.StringVar(&c.role, "role", "", "the Context's login role, owner of the database")
+	fs.StringVar(&c.role, "role", "", "the Context's login role")
+	fs.StringVar(&c.owner, "owner", "", "the role that owns the database; empty: the login role itself")
 	fs.StringVar(&c.host, "host", "", "key host")
 	fs.StringVar(&c.port, "port", "5432", "key port")
 	fs.StringVar(&c.sslmode, "sslmode", "require", "key sslmode")
@@ -112,6 +119,9 @@ func runBinding(ctx context.Context, verb string, args []string, out io.Writer) 
 	}
 	if fs.NArg() > 0 {
 		return bindFail(out, "-", "usage: unexpected argument "+fs.Arg(0))
+	}
+	if c.owner == "" {
+		c.owner = c.role
 	}
 	label := c.context
 	if !contextID.MatchString(label) {
@@ -158,10 +168,12 @@ func (c bindConfig) check() (map[string]string, error) {
 		return nil, fmt.Errorf("--namespace %q is not a namespace", c.namespace)
 	case !dnsLabel.MatchString(c.cluster):
 		return nil, fmt.Errorf("--cluster %q is not a cluster name", c.cluster)
-	case !regexp.MustCompile(`^mounted/data/` + regexp.QuoteMeta(c.namespace) + `/shared/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]{0,8}$`).MatchString(c.path):
-		return nil, fmt.Errorf("--binding-path %q is not mounted/data/%s/shared/binding-<alias>/e<n>", c.path, c.namespace)
+	case !regexp.MustCompile(`^mounted/data/` + regexp.QuoteMeta(c.namespace) + `/(shared|sa/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]{0,8}$`).MatchString(c.path):
+		return nil, fmt.Errorf("--binding-path %q is not mounted/data/%s/shared/binding-<alias>/e<n> or mounted/data/%s/sa/<service account>/binding-<alias>/e<n>", c.path, c.namespace, c.namespace)
 	case !sqlIdent.MatchString(c.role) || strings.HasPrefix(c.role, "pg_") || c.role == "postgres":
 		return nil, fmt.Errorf("--role %q is not a role name a Context may own", c.role)
+	case !sqlIdent.MatchString(c.owner) || strings.HasPrefix(c.owner, "pg_") || c.owner == "postgres":
+		return nil, fmt.Errorf("--owner %q is not a role name a Context may own", c.owner)
 	case !sqlIdent.MatchString(c.database) || reservedDBs[c.database]:
 		return nil, fmt.Errorf("--database %q is not a database name a Context may own", c.database)
 	case !vaultSegs.MatchString(c.baoAuthPath):
@@ -273,7 +285,7 @@ func bind(ctx context.Context, c bindConfig, keys map[string]string) (string, er
 		return "", err
 	}
 	marker := fmt.Sprintf("%d-%s", version, fp)
-	got, err := k.psql(ctx, c.namespace, pod, applySQL(c.role, version, marker, verifier))
+	got, err := k.psql(ctx, c.namespace, pod, applySQL(c.role, c.owner, version, marker, verifier))
 	if err != nil {
 		return "", fmt.Errorf("wrote binding version %d; setting the password of role %s failed (the next run rewrites it): %v", version, c.role, err)
 	}
@@ -348,17 +360,30 @@ func markerSelect(role string) string {
 		"unnest(s.setconfig) AS c WHERE o.rolname = '%s' AND s.setdatabase = 0 AND c LIKE '%s=%%'", len(markerGUC)+2, role, markerGUC)
 }
 
-func stateSQL(role, database string) string {
+// stateSQL reads five fields: in recovery, the login role is there (as a member of the owner when it
+// is not the owner itself), the owner owns the database, the login has a password, its marker.
+func stateSQL(role, owner, database string) string {
+	exists := fmt.Sprintf("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '%s'", role)
+	if owner != role {
+		exists = fmt.Sprintf("SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid = m.member "+
+			"JOIN pg_catalog.pg_roles g ON g.oid = m.roleid WHERE r.rolname = '%s' AND g.rolname = '%s'", role, owner)
+	}
 	return logOff + fmt.Sprintf("SELECT pg_catalog.pg_is_in_recovery(), "+
-		"EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '%[1]s'), "+
-		"EXISTS (SELECT 1 FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles o ON o.oid = d.datdba WHERE d.datname = '%[2]s' AND o.rolname = '%[1]s'), "+
+		"EXISTS (%[4]s), "+
+		"EXISTS (SELECT 1 FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles o ON o.oid = d.datdba WHERE d.datname = '%[2]s' AND o.rolname = '%[5]s'), "+
 		"EXISTS (SELECT 1 FROM pg_catalog.pg_authid WHERE rolname = '%[1]s' AND rolpassword IS NOT NULL), "+
-		"COALESCE((%[3]s), '');\n\\q\n", role, database, markerSelect(role))
+		"COALESCE((%[3]s), '');\n\\q\n", role, database, markerSelect(role), exists, owner)
 }
 
 // applySQL sets the password and the marker in one transaction, under a lock per role, and refuses
-// when the role already carries a newer binding version (a second writer got there first).
-func applySQL(role string, version int, marker, verifier string) string {
+// when the role already carries a newer binding version (a second writer got there first). A login
+// that is not the owner starts every session as the owner, so what it creates is the owner's and the
+// Context's other login, before and after a move, keeps its access to it.
+func applySQL(role, owner string, version int, marker, verifier string) string {
+	actAs := ""
+	if owner != role {
+		actAs = fmt.Sprintf("  ALTER ROLE \"%s\" SET role = '%s';\n", role, owner)
+	}
 	return logOff + fmt.Sprintf("BEGIN;\nSELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('%[6]s:%[1]s'));\n"+
 		"DO $catalyst$\nDECLARE cur text;\nBEGIN\n"+
 		"  %[5]s INTO cur;\n"+
@@ -366,7 +391,7 @@ func applySQL(role string, version int, marker, verifier string) string {
 		"    RAISE EXCEPTION 'role %[1]s carries binding version %%, newer than %[2]d', cur;\n"+
 		"  END IF;\n"+
 		"  ALTER ROLE \"%[1]s\" WITH LOGIN PASSWORD '%[4]s';\n"+
-		"  ALTER ROLE \"%[1]s\" SET %[6]s = '%[3]s';\n"+
+		"  ALTER ROLE \"%[1]s\" SET %[6]s = '%[3]s';\n"+actAs+
 		"END\n$catalyst$;\nCOMMIT;\n"+
 		"SELECT encode(sha256(convert_to(rolpassword, 'UTF8')), 'hex') FROM pg_catalog.pg_authid WHERE rolname = '%[1]s';\n\\q\n",
 		role, version, marker, verifier, markerSelect(role), markerGUC)
@@ -476,7 +501,7 @@ func dnsSubdomain(s string) bool {
 
 // state reads the Context's role and database on the primary.
 func (k *kube) state(ctx context.Context, c bindConfig, pod string) (roleState, error) {
-	line, err := k.psql(ctx, c.namespace, pod, stateSQL(c.role, c.database))
+	line, err := k.psql(ctx, c.namespace, pod, stateSQL(c.role, c.owner, c.database))
 	var ee execError
 	if errors.As(err, &ee) && ee.code == 2 {
 		return roleState{}, errNotReady{fmt.Sprintf("the server in pod %s does not accept connections yet", pod)}
@@ -491,10 +516,12 @@ func (k *kube) state(ctx context.Context, c bindConfig, pod string) (roleState, 
 	switch {
 	case f[0] != "f":
 		return roleState{}, errNotReady{fmt.Sprintf("pod %s is in recovery, not a primary", pod)}
+	case f[1] != "t" && c.owner != c.role:
+		return roleState{}, errNotReady{fmt.Sprintf("role %s, a member of role %s, does not exist yet", c.role, c.owner)}
 	case f[1] != "t":
 		return roleState{}, errNotReady{fmt.Sprintf("role %s does not exist yet", c.role)}
 	case f[2] != "t":
-		return roleState{}, errNotReady{fmt.Sprintf("database %s owned by role %s does not exist yet", c.database, c.role)}
+		return roleState{}, errNotReady{fmt.Sprintf("database %s owned by role %s does not exist yet", c.database, c.owner)}
 	}
 	return roleState{hasPassword: f[3] == "t", marker: f[4]}, nil
 }

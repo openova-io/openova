@@ -299,10 +299,11 @@ func (b *Broker) events(w http.ResponseWriter, r *http.Request, _ Identity, s *a
 		case <-wake:
 		}
 		stopTick()
-		if isClosed(over) {
+		last := isClosed(over) // read once: an end during the flush is the next round's, with its retry line
+		if last {
 			_, _ = fmt.Fprint(w, "retry: 1000\n\n")
 		}
-		if fl.Flush(); r.Context().Err() != nil || isClosed(over) {
+		if fl.Flush(); r.Context().Err() != nil || last {
 			return
 		}
 	}

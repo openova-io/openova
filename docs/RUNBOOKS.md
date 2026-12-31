@@ -855,7 +855,7 @@ JWKS_B=$(curl -sf "https://auth.${SOV}/realms/beta-org/.well-known/openid-config
 | Symptom | Likely root cause | Fix |
 |---|---|---|
 | Hop 2 returns 200 with HTML login form | Org realm IDR has no `defaultProvider` config bound | Apply runtime fix above OR re-deploy bp-keycloak 1.4.12+ |
-| Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | sovereign-broker IdP `clientSecret` mismatch with sovereign-realm `<org>-broker` Client `secret` | bp-sso-bridge re-tick will re-sync (deterministic helper guarantees same value); or manual PUT both ends with the value from OpenBao `kv/org/<slug>/keycloak/sovereign-broker-secret` |
+| Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | sovereign-broker IdP `clientSecret` mismatch with sovereign-realm `<org>-broker` Client `secret` | The two ends hold one random secret, drawn once and kept in OpenBao `kv/org/<slug>/keycloak/sovereign-broker-secret`. A bp-sso-bridge tick (≤60s) that could not finish is finished by the next one; a WARN line `per-org-realm[<slug>]: ...` in its log names the step that fails. No such line and still a mismatch (the identity provider was changed by hand): delete the client `<org>-broker` in the sovereign realm; the next tick makes it again and gives both ends the stored secret |
 | Hop 4 returns HTTP 200 with `Verify Existing Account by Email` | `firstBrokerLoginFlowAlias` not switched to `first broker login auto link` (KC SMTP failure) | Verify Org realm imports the auto-link flow (bp-keycloak 1.4.12 ships it); else POST update via Admin API |
 | id_token has no `groups` claim → app authz fails | `groups` clientScope missing from the per-Org realm | Verify chart 1.4.12 render emits `clientScopes[].name=='groups'`; re-import realm if missing |
 | Org-A token accepted by Org-B app | OIDC issuer-check disabled at the app, OR both Orgs accidentally federated into the same realm | Re-check `kc_oidc_issuer_url` per-app; verify chart `tenantRealms[].slug` are distinct |
@@ -1605,6 +1605,48 @@ The cutover step *parent-release* renews the key that signs the console's sessio
   On a released installation this run judges the access alone: it does not call the parent, renews no session key and touches no cloud key. It ends with "nothing is left to release" when all holds. Else it runs *access-revoke* again and fails when that did not help. Delete the Job afterwards.
 - When a further region refuses the login in OpenBao and `handover-peer` is gone, no program of the installation can enter that region, and the step fails with "refuses". With the region's own administrator access make a short-lived token of an administrator there (`kubectl create token`), put it into the document of that region in the Secret `catalyst/cutover-secondary-kubeconfigs`, and run the step at once: it makes the logins of `region-peer` anew with it and writes them over that token.
 - `region-peer` has the rights of `cluster-admin`, as its users install and remove whole releases in the region. Its login has no end date and is the one way of the installation into that region: never delete the account or its Secret `kube-system/region-peer-token`.
+
+### 2.34 An audit record waits
+
+The alert `AuditRecordWaiting` says that the control-plane API holds at least one audit record that the message system has not confirmed for 15 minutes. The change that the record stands for was made and stands. The record is not lost: it lies as one file in the folder `audit-outbox` of the API's volume, also over a restart, and the API sends it by itself as soon as the message system confirms it. Until then an auditor who reads the stream does not see it.
+
+1. Read the lines of the API's log that begin with `audit:`. `records wait for the stream` names the error of the last attempt and how many records wait. `a waiting record cannot be read` names a file that holds no whole record. `a record cannot be stored` says that the volume takes no file: the record is then held in memory alone and a restart loses it, so repair the volume first and do not restart the API.
+2. For a stream that does not confirm: read whether the NATS pods run, and whether the stream `CATALYST_ORG` exists and has a leader. Repair the message system. The API needs no restart; it tries again at least once a minute.
+3. For a file that cannot be read: keep a copy with the incident, find the change it stands for from its text and the time of the file, and note it there. Take the file out of the folder only then; the count follows at the next start of the API.
+
+Never remove a waiting file to end the alert: it is the only record of its change. The proof of the repair is `catalyst_audit_records_waiting` at 0, the log line `waiting records reached the stream`, and the records in the audit listing, each once.
+### 2.35 Before an upgrade that brings route-host-ownership
+
+The admission policy `route-host-ownership` (`platform/kyverno-policies`) admits a route of the platform's Gateways only when its namespace owns every host the route names (`docs/SECURITY.md`). A route that stands already keeps serving and nothing deletes it, but every further create or update of it is refused, also one that changes nothing.
+
+**What an owner sees when such a route is still there after the upgrade.** Flux sends every object of a Kustomization as a dry run on each pass. So the Kustomization that holds the route is not `Ready` within one interval, its condition carries the line of the refusal, and none of its other objects is updated until the route is corrected or deleted in Git. A HelmRelease that renders such a route fails at its next upgrade, that release alone. The Kustomizations of an Organization that the platform writes hold no route on the host cluster: an Application's route inside a vCluster is accepted there, only its copy on the host is refused, and the Organization's other Applications go on.
+
+**The upgrade waits for these reads**: it starts when each route and object they find is corrected. All four change nothing; the first, the second and the fourth run in each region.
+
+1. The routes and their hosts:
+   ```
+   kubectl get httproutes.gateway.networking.k8s.io,grpcroutes.gateway.networking.k8s.io,tlsroutes.gateway.networking.k8s.io -A -o custom-columns=KIND:.kind,NS:.metadata.namespace,NAME:.metadata.name,HOSTS:.spec.hostnames,'KUSTOMIZATION:.metadata.labels.kustomize\.toolkit\.fluxcd\.io/name','HELMRELEASE:.metadata.labels.helm\.toolkit\.fluxcd\.io/name'
+   ```
+   The last two columns name what applies the route, and so what stops when it is refused.
+2. The owner of each zone: a listener `console-https-<label>` carries the zone of one Organization and names its namespace; every other listener carries hosts of the platform.
+   ```
+   kubectl -n kube-system get gateways.gateway.networking.k8s.io -o jsonpath='{range .items[*].spec.listeners[*]}{.name}{"\t"}{.hostname}{"\t"}{.allowedRoutes.namespaces.selector.matchExpressions[*].values}{"\n"}{end}'
+   ```
+3. The Organizations, beside the Sovereign's own name:
+   ```
+   kubectl get organizations.orgs.openova.io -A -o custom-columns=NAME:.metadata.name,PARENT:.spec.tenantPublic.parentDomain
+   ```
+4. The objects with the label that the policy engine leaves out. The admission rule `webhook-exemption-label` (`platform/kyverno`) keeps it for the network agent's installation:
+   ```
+   kubectl get $(kubectl api-resources --verbs=list -o name | paste -sd,) -A -l app.kubernetes.io/part-of=cilium -o custom-columns=KIND:.kind,NS:.metadata.namespace,NAME:.metadata.name,'RELEASE:.metadata.annotations.meta\.helm\.sh/release-name'
+   ```
+   Outside `kube-system` and `kyverno` each one is of the release `cilium` or was made by the agent's operator in `cilium-secrets`. Take the label off any other object: from then on the policies judge it.
+
+A route of a namespace outside `compliancePolicies.routeHostOwnership.platformNamespaces` needs a change before the upgrade when it names no host, a wildcard, a host that begins with `console.`, or a host that read 2 gives to another owner. Set the host in the Application's parameters to `<name>.<zone>` of its Organization, or delete the route when nothing uses it.
+
+An Organization of read 3 whose `NAME.PARENT` is the Sovereign's own name has no zone of its own: every host there is the platform's. The Organization keeps running and can be changed, a new one of that name is refused, and the routes of its Applications under that zone are refused as above. Give those Applications hosts of a domain of its own before the upgrade.
+
+The proof after the upgrade: the check `route-host-ownership` on the compliance page of the console lists no route. Each line it lists names the route, the host and the owner of the host.
 
 ## §3 — Blueprint authoring
 
@@ -2745,6 +2787,8 @@ Inter-region = DMZ WireGuard over **PUBLIC IPs** ALWAYS. Cilium ClusterMesh apis
 There is no in-place recovery for a cluster whose Flux controllers have been deleted (see §2.7). For zero-tx-loss claims to hold, validate on the topology you claim: never report multi-region pass against a single-region prov.
 
 **The parent's DNS key (SOV-311).** A Sovereign holds no key to the parent's PowerDNS since SOV-311: on upgrade the seed builder removes `POWERDNS_API_KEY` from `flux-system/bootstrap-seed`. The parent rotates its DNS key once its Sovereigns have taken this change; until then the key a Sovereign held stays valid. A Sovereign provisioned before the delegation story (SOV-310) cannot take this change by upgrade: its wildcard certificate names an issuer the upgrade removes, and it has no delegation. It is installed fresh.
+
+**An older billing Pod (SEC-629).** After the upgrade that gives billing its token for the organizations service, check in every region that no billing Pod without the volume `organizations-token` is left, also one stuck in `Terminating` or `Unknown` on a dead node: `kubectl -n org-services get pods -l app=org-billing -o custom-columns='NAME:.metadata.name,STATUS:.status.phase,VOLUMES:.spec.volumes[*].name'`; as long as one exists, the organizations service admits internal calls without a token, so remove it (on a dead node: once the machine is off, delete its Node object).
 
 ### 6.6 OpenBao secrets-layer auto-unseal after region-kill (#5142/#5157)
 

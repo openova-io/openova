@@ -33,7 +33,7 @@ func TestBreakGlassUsesAreCountedFromTheStream(t *testing.T) {
 	if adapters.BreakGlassSubject != AuditSubject {
 		t.Fatalf("the uses are read from %q, the audit events are published on %q", adapters.BreakGlassSubject, AuditSubject)
 	}
-	srv := startNATS(t, true)
+	srv := startNATS(t)
 	bus := audit.NewBus(audit.BusConfig{Publisher: newTestAuditPublisher(t, srv.URL)})
 	write := func(cluster string) {
 		t.Helper()

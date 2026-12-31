@@ -1,0 +1,849 @@
+# The routes, Gateways and ListenerSets of the suite; kyverno-test.yaml says which
+# of them the policy admits.
+---
+# An Organization on its own hosts.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: own-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: own-host-two-labels
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "a.shop.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: wildcard-below-own-zone
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "*.preview.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: grpc-own-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "rpc.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: tls-own-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "bank.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: label-is-not-the-namespace
+  namespace: gamma
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "web.shop.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# A host that no listener carries is served by nothing.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: own-domain
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "www.acme.test"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# The listener of the zone fresh.orgs.example does not stand yet.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: before-its-listener
+  namespace: fresh
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.fresh.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# The platform on its own hosts and on the console host of an Organization.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sovereign-console
+  namespace: catalyst-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.cloud.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: acme-console
+  namespace: catalyst-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: acme-redirect
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "*.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sign-in
+  namespace: keycloak
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "auth.cloud.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# The console host is the platform's, whatever the kind and the zone.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: console-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: console-beside-own-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.acme.orgs.example"
+    - "console.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: grpc-console-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: tls-console-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: below-console-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "*.console.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: console-of-own-domain
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.acme.test"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: console-before-its-listener
+  namespace: fresh
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.fresh.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: console-label-is-not-the-namespace
+  namespace: gamma
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.shop.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# No host answers for every host.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: grpc-no-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: TCPRoute
+metadata:
+  name: tcp
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: UDPRoute
+metadata:
+  name: udp
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: platform-no-host
+  namespace: catalyst-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# A wildcard that is not strictly below the zone.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: wildcard-own-zone
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "*.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: wildcard-one-up
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "*.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: wildcard-two-up
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "*.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: wildcard-before-its-listener
+  namespace: fresh
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "*.fresh.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# A host of another owner.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: host-of-beta
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.beta.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: console-of-beta
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.beta.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: host-of-the-platform
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "auth.cloud.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: console-of-the-sovereign
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.cloud.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: the-zone-of-another-label
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "notacme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: host-of-beta
+  namespace: fresh
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.beta.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: namespace-named-like-the-sovereign
+  namespace: cloud
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "auth.cloud.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# The platform under the zone of an Organization: only what it serves there.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: app-host-of-acme
+  namespace: catalyst-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: console-of-acme
+  namespace: keycloak
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: wildcard-of-acme
+  namespace: keycloak
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "*.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# Listeners are the platform's to write.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: platform-gateway
+  namespace: kube-system
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - {name: web, hostname: "*.orgs.example", port: 80, protocol: HTTP}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: own-gateway
+  namespace: acme
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - {name: web, port: 80, protocol: HTTP}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: ListenerSet
+metadata:
+  name: own-listeners
+  namespace: acme
+spec:
+  parentRef: {name: cilium-gateway-console, namespace: kube-system}
+  listeners:
+    - {name: web, port: 443, protocol: HTTPS}
+---
+# A route between Services is no route of a Gateway.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: service-parent
+  namespace: acme
+spec:
+  parentRefs:
+    - {group: "", kind: Service, name: web}
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-parent
+  namespace: acme
+spec:
+  hostnames:
+    - "console.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# A host that is not written as the Gateway API asks.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: host-upper-case
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "Shop.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: host-trailing-dot
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.acme.orgs.example."
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: host-of-beta-trailing-dot
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.beta.orgs.example."
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: host-empty
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - ""
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: host-star
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "*"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: platform-host-upper-case
+  namespace: catalyst-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "Console.cloud.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+# The one route that may name no host: it only redirects, on the plain port.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect-without-a-host
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system, port: 80}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect-before-its-gateway
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: gateway-of-tomorrow, namespace: kube-system, port: 80}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect-before-its-listener
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system, port: 8088}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+---
+# The same without one of its conditions.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-host-and-a-backend
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system, port: 80}
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-host-and-a-second-rule
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system, port: 80}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-host-and-another-filter
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system, port: 80}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+        - type: RequestHeaderModifier
+          requestHeaderModifier: {set: [{name: x-case, value: "1"}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-host-and-another-scheme
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system, port: 80}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {hostname: shop.example.org}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-host-on-the-tls-port
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system, port: 443}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-host-and-no-port
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-host-redirect-elsewhere
+  namespace: catalyst-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system, port: 80}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-host-redirect-of-an-organization
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system, port: 80}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: being-deleted
+  namespace: acme
+  deletionTimestamp: "2026-12-01T00:00:00Z"
+  finalizers: [acme.example/hold]
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames: [console.acme.example]

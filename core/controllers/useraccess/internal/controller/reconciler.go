@@ -258,7 +258,7 @@ func (r *UserAccessReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // client serves it from the informer cache.
 func (r *UserAccessReconciler) listLiveRoleBindings(ctx context.Context, uaName string) ([]rbacv1.RoleBinding, error) {
 	var list rbacv1.RoleBindingList
-	sel := client.MatchingLabels{LabelUserAccessName: uaName}
+	sel := client.MatchingLabels{LabelUserAccessName: userAccessLabelValue(uaName)}
 	if err := r.Client.List(ctx, &list, sel); err != nil {
 		return nil, err
 	}
@@ -267,7 +267,7 @@ func (r *UserAccessReconciler) listLiveRoleBindings(ctx context.Context, uaName 
 
 func (r *UserAccessReconciler) listLiveClusterRoleBindings(ctx context.Context, uaName string) ([]rbacv1.ClusterRoleBinding, error) {
 	var list rbacv1.ClusterRoleBindingList
-	sel := client.MatchingLabels{LabelUserAccessName: uaName}
+	sel := client.MatchingLabels{LabelUserAccessName: userAccessLabelValue(uaName)}
 	if err := r.Client.List(ctx, &list, sel); err != nil {
 		return nil, err
 	}

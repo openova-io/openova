@@ -104,7 +104,7 @@ compliancePolicies:
       # excluded. Its Deployments legitimately MIX a proxied util init
       # (alpine/k8s) with native openova-io main images; harbor-proxy-pull's
       # anyPattern requires per-pod homogeneity, so the mix is denied on
-      # reinstall under Enforce (hw130 umbrella install blocked live). It is
+      # reinstall under Enforce. It is
       # NOT tenant workload — it provisions tenants. catalyst-system carries
       # the same shape (catalyst-api + util inits).
       - kyverno
@@ -122,7 +122,7 @@ compliancePolicies:
       # per-workload annotation. Code-reviewer agent surfaced this gap
       # 2026-06-01T13:35Z (G109 review verdict PASS-with-caveats).
       - sso-bridge
-      # falco (#5063, hw250 2026-07-14): host-eBPF runtime-security DaemonSet.
+      # falco (#5063, 2026-07-14): host-eBPF runtime-security DaemonSet.
       # Its falcoctl sidecars carry no resources.requests and the main container
       # legitimately needs host root + a writable rootfs (kernel/eBPF access), so
       # it CANNOT satisfy resource-requests / runAsNonRoot / readOnlyRootFilesystem.
@@ -186,7 +186,7 @@ compliancePolicies:
     # the audit trail. Enforce by default.
     action: Enforce
     excludeNamespaces: *complianceDefaultExcludes
-    # #3248 follow-up (Refs #2737 #3236, first proven hw126): operator-managed
+    # #3248 follow-up (Refs #2737 #3236): operator-managed
     # data-plane namespaces. The CNPG operator creates Services
     # (`<cluster>-r`/`-ro`/`-rw`) and utility Jobs with NO flux labels or
     # ownerReferences — operator-owned objects definitionally cannot be
@@ -194,7 +194,7 @@ compliancePolicies:
     # include Service) denies "Unable to create required cluster objects" the
     # moment a gated CNPG Cluster first reaches admission. These namespaces
     # predate the data plane and were never in complianceDefaultExcludes
-    # because no workload ran there until the hw126 gate-flips.
+    # because no workload ran there until those gates were switched on.
     #
     # Scoped to THIS policy only (not the shared anchor): powerdns-admin also
     # hosts a real `powerdns-admin` Deployment that MUST stay subject to every
@@ -206,7 +206,7 @@ compliancePolicies:
       - cnpg            # bp-cnpg-pair primary/replica Clusters → operator Services + Jobs
       - shared-data     # bp-postgres-shared (shared-pg) Cluster → operator Services + Jobs
       - powerdns-admin  # bp-powerdns-admin CNPG Cluster → operator Services + Jobs
-      # 2026-06-19 (#3825, hw165): trivy-operator-spawned scan Jobs carry no
+      # 2026-06-19 (#3825): trivy-operator-spawned scan Jobs carry no
       # HelmRelease owner / flux label (operator-generated ephemera,
       # definitionally not Flux-managed — same class as the CNPG operator
       # Services/Jobs above). flux-managed (Enforce) denied every scan-job
@@ -247,14 +247,14 @@ compliancePolicies:
     # legacy single-string `allowedImagePattern` is retained for backward
     # compatibility (used as fallback when list is empty).
     allowedImagePattern: "*/proxy-*/*"
-    # #5017 (hw242, 2026-07-12): a THIRD entry with Kyverno `|` alternation.
+    # #5017 (2026-07-12): a THIRD entry with Kyverno `|` alternation.
     # Each anyPattern entry requires EVERY container in the pod to match
     # that ONE glob — a pod that legitimately MIXES proxy-cache sidecars
     # with a native-push openova-io image (e.g. huawei-evs-csi: 4x
     # proxy-k8s sig-storage sidecars + 1x openova-io evs-csi-plugin,
     # #4973 family) could NEVER be admitted: the all-proxy pattern fails
     # on the plugin, the all-openova-io pattern fails on the sidecars.
-    # This wedged the CSI controller RS + node DS on hw242 and, through
+    # This wedged the CSI controller RS + node DS and, through
     # bp-huawei-evs-csi, a 24-HelmRelease dependency cascade. The OR entry
     # admits mixed-source pods while still requiring every image to come
     # from the local Harbor.
@@ -265,12 +265,12 @@ compliancePolicies:
     # 2026-06-13: EXCLUDE the `powerdns` namespace from harbor-proxy-pull.
     # bp-powerdns's pdns-auth-50 + dnsdist-19 images pull from raw
     # `docker.io/powerdns/...` (see platform/powerdns/chart/values.yaml).
-    # They CANNOT route through `harbor.openova.io/proxy-docker/...` because
+    # They CANNOT route through the parent registry's `proxy-docker/...` because
     # that Harbor project is not reliably pullable by a fresh-prov node at
     # bootstrap — #3380-D's proxy-docker reroute wedged every fresh prov
-    # (hw131 + hw132: powerdns pods never started → no DNS → no wildcard TLS
+    # (powerdns pods never started → no DNS → no wildcard TLS
     # → console down). powerdns is a trusted first-party bootstrap component,
-    # so exempt it from the image-source glob here (matches hw130's effective
+    # so exempt it from the image-source glob here (matches the effective
     # state, where docker.io powerdns ran under kyverno without denial). This
     # is scoped to THIS policy only (per-policy extraExcludeNamespaces, NOT
     # the shared complianceDefaultExcludes anchor) — powerdns stays subject
@@ -279,7 +279,7 @@ compliancePolicies:
     # Follow-up: making proxy-docker bootstrap-pullable (cred-free like
     # proxy-ghcr) would let us drop this exclude and re-do #3380-D correctly.
     #
-    # 2026-06-19 (#3825, hw165): the trivy-operator dynamically SPAWNS
+    # 2026-06-19 (#3825): the trivy-operator dynamically SPAWNS
     # vulnerability scan Jobs into `trivy-system`, imaged from
     # `mirror.gcr.io/aquasec/trivy` plus an operator-injected initContainer —
     # neither matches `*/proxy-*/*` or `*/openova-io/*`, so harbor-proxy-pull
@@ -298,16 +298,16 @@ compliancePolicies:
       # renamed from `sme` → `org-services` (#3383 commit 7f6dfca23) but this
       # carve-out was NOT propagated. The `provisioning` Deployment (the
       # Organization-CR minter) legitimately MIXES a proxy-* util init
-      # (harbor.openova.io/proxy-dockerhub/alpine/k8s — the wait-for-gitea-
+      # (<registry>/proxy-dockerhub/alpine/k8s — the wait-for-gitea-
       # token gate) with a native ghcr.io/openova-io main image; harbor-proxy-
       # pull's anyPattern requires per-Pod image HOMOGENEITY, so the mix is
       # denied under Enforce → provisioning ReplicaFailure (FailedCreate) →
       # tenant.created events are never consumed → NO Organization CR is
       # minted → the #3376 funnel can never reach an ACTIVE Org. This is the
       # exact mixed-source shape the stale `sme` exempt (line 89) was added
-      # for on hw130. org-services stays subject to every OTHER policy.
+      # for. org-services stays subject to every OTHER policy.
       - org-services
-      # crossplane-system (#4349, 2026-06-25, kom4dc dep 4635277cae4ffed9): the
+      # crossplane-system (#4349, 2026-06-25): the
       # bp-crossplane Deployment + crossplane-rbac-manager pull the upstream
       # control-plane image `xpkg.upbound.io/crossplane/crossplane:v1.18.0`
       # (Upbound's registry — Crossplane core is NOT mirrored into Harbor and
@@ -450,7 +450,7 @@ compliancePolicies:
   # — they are auto-created type=NodePort by cert-manager's default solver and GC
   # on challenge completion (a known-accepted transient class).
   # #5491 — FLIPPED TO ENFORCE. All three preconditions this block and the
-  # template both name are now satisfied, verified on live hw291 2026-07-29:
+  # template both name are now satisfied, verified on 2026-07-29:
   #   (a) the 4 live #5088 violations are cleared — nine independent runtime
   #       enumerations across BOTH regions (176 + 159 Services) return
   #       type=NodePort=0 AND zero LoadBalancers carrying auto-allocated
@@ -510,6 +510,34 @@ compliancePolicies:
   baseWorkspaceMaintenanceWindow:
     enabled: true
 
+  # SEC-648 — templates/baseline/28-route-host-ownership.yaml admits a route of
+  # the platform's Gateways only when its namespace owns every host it names.
+  # The action is a fixed Deny (the template reads no action). The three values
+  # below are the only exceptions. platformNamespaces: the namespaces of the
+  # kit that own a route; keep it equal to routeNamespaces of
+  # platform/sovereign-tls-vars (tests/route-host-ownership-namespaces.sh fails
+  # when they differ). consoleRouteNamespace: the one that writes console.<zone>
+  # of an Organization. gatewayNamespace: the one of the Gateways, whose
+  # listeners name the owner of a host, and of the redirects to https.
+  routeHostOwnership:
+    enabled: true
+    gatewayNamespace: kube-system
+    consoleRouteNamespace: catalyst-system
+    platformNamespaces:
+      - catalyst-system
+      - chargeback
+      - gitea
+      - grafana
+      - harbor
+      - keycloak
+      - kube-system
+      - model-gateway
+      - notification
+      - oidc-gate
+      - openbao
+      - powerdns
+      - powerdns-admin
+
   # G98 (Refs #2644, 2026-06-01) — MUTATE policy that auto-stamps
   # `catalyst.openova.io/application` label on Pods cluster-wide.
   # Without this label, the Compliance scorecard's per-Application
@@ -531,7 +559,7 @@ compliancePolicies:
   #
   # 30 of the 34 always-on bootstrap-kit charts inventoried in #3268 do NOT set
   # this label — each one DENIES at admission on its next roll once the baseline
-  # enforces post-handover (proven live on keycloak hw126). The kube-apiserver
+  # enforces post-handover (proven on keycloak). The kube-apiserver
   # runs MUTATING webhooks BEFORE VALIDATING webhooks in the SAME admission
   # request, so this mutate stamps the missing label and the 09 validate then
   # admits the (already-mutated) object. ONE policy fixes the whole cohort —
@@ -641,6 +669,31 @@ imageVerification:
   localRegistryHost: ""
   registryPullSecret: ""
   excludeNamespaces: *complianceDefaultExcludes
+
+# ─── Agent Pods (native admission policy agent-pods, ADR-0051) ────────────
+#
+# What templates/agent-pod-admission.yaml holds an agent Pod to.
+#
+#   spawnerServiceAccount  the account that starts agent Pods, its whole name:
+#                          the chart of the agent workspace gives it this one
+#                          in every release (agenity.podsAccount of
+#                          products/agenity/chart). It may create and delete
+#                          agent Pods, and nothing else.
+#   images                 the repositories an agent Pod may run, at ghcr.io
+#                          and without a tag. With imageVerification.
+#                          localRegistryHost set, the copy in that registry
+#                          (proxy-ghcr) is allowed too.
+#   namespaceLabel         where an agent Pod may stand: a namespace whose
+#                          label <key> holds one of <values>, which is the
+#                          Organization's own. The Organization controller
+#                          writes the label. To move the agents, change it here.
+agentPods:
+  spawnerServiceAccount: bp-agenity-pods
+  images:
+    - ghcr.io/agenity-org/agenity-agent
+  namespaceLabel:
+    key: openova.io/tier
+    values: ["org", "corporate"]
 
 # ─── Cleanup (Kyverno DeletingPolicy, run by the cleanup controller) ──────
 #

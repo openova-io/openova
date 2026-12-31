@@ -29,15 +29,15 @@ func main() {
 	// RATE_LIMIT_RPM is too lenient). Default 5 requests per 10s, per IP.
 	redeemRateLimit := getEnvInt("REDEEM_RATE_LIMIT", 5)
 	redeemRateWindow := getEnvInt("REDEEM_RATE_WINDOW_SEC", 10)
-	// Trusted proxy CIDRs are consulted when deciding whether to honour
-	// X-Forwarded-For / X-Real-IP headers. Defaults to the k3s pod CIDR so
-	// Traefik (which sits in that subnet) is trusted but direct callers
-	// from outside the cluster are not.
-	trustedProxies := parseTrustedProxies(getEnv("GATEWAY_TRUSTED_PROXIES", "10.42.0.0/16"))
+	// The ranges the platform's Gateway calls this service from, of every region
+	// of the installation: only from there is the last entry of X-Forwarded-For
+	// the caller's address (clientIP). No default: the ranges are the
+	// installation's own.
+	trustedProxies := parseTrustedProxies(getEnv("GATEWAY_TRUSTED_PROXIES", ""))
 	if len(trustedProxies) == 0 {
-		log.Printf("warning: GATEWAY_TRUSTED_PROXIES empty — forwarded-IP headers will be ignored for all callers")
+		log.Printf("warning: GATEWAY_TRUSTED_PROXIES empty — X-Forwarded-For is ignored and all callers behind one proxy share one limit")
 	} else {
-		log.Printf("gateway: trusting X-Forwarded-For / X-Real-IP from %d CIDR(s)", len(trustedProxies))
+		log.Printf("gateway: reading X-Forwarded-For from %d CIDR(s)", len(trustedProxies))
 	}
 
 	// Service URLs (all in same K8s namespace).
@@ -153,8 +153,9 @@ func apiRoutes(u upstreams) []Route {
 	}
 }
 
-// newMux is the route table of the gateway.
-func newMux(proxy, stream http.Handler, rl *RateLimiter, corsOrigin string) *http.ServeMux {
+// newMux is the gateway's handler: its routes behind the one reading of a
+// request's path (canonical.go).
+func newMux(proxy, stream http.Handler, rl *RateLimiter, corsOrigin string) http.Handler {
 	// Build handler chain: outermost listed first.
 	handler := middleware.Chain(
 		proxy,
@@ -181,7 +182,7 @@ func newMux(proxy, stream http.Handler, rl *RateLimiter, corsOrigin string) *htt
 	mux.Handle("/healthz", health.Handler())
 	mux.Handle(streamPrefix, streamed)
 	mux.Handle("/", handler)
-	return mux
+	return withCanonicalPath(mux)
 }
 
 func getEnv(key, fallback string) string {

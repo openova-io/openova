@@ -50,6 +50,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -118,7 +119,7 @@ func (h *Handler) resolveOrgScope(r *http.Request) (orgScope, bool) {
 	// The Org slug is the first label of the console host
 	// (console.<slug>.<zone>). Fall back to the tenant id when the host
 	// shape is unusual so the claim is never empty.
-	slug := orgSlugFromHost(host)
+	slug := routehosts.OrgSlug(host)
 	if slug == "" {
 		slug = t.TenantID
 	}
@@ -128,23 +129,6 @@ func (h *Handler) resolveOrgScope(r *http.Request) (orgScope, bool) {
 		Namespace: strings.TrimSpace(t.OrganizationNamespace),
 		Host:      host,
 	}, true
-}
-
-// orgSlugFromHost extracts the Org slug from a console host. For
-// "console.demo.omani.homes" it returns "demo" (the label after the
-// leading service label). Returns "" when the host has no recognisable
-// service label or too few labels to carry a slug.
-func orgSlugFromHost(host string) string {
-	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	labels := strings.Split(host, ".")
-	if len(labels) < 3 {
-		return ""
-	}
-	switch labels[0] {
-	case "console", "api", "marketplace", "auth":
-		return labels[1]
-	}
-	return ""
 }
 
 // claimsAreOrgScoped reports whether a session is confined to a single
@@ -230,7 +214,7 @@ func (h *Handler) orgNamespaceForRequest(r *http.Request) string {
 // orgAccess is internal/orgaccess over the records this handler holds.
 func orgAccess(h *Handler) orgaccess.Records {
 	return orgaccess.Records{
-		Log: h.log, Users: h.orgDeps.UserProvisionStore, Provisioning: h.orgTenantDeps.Store, SlugOfHost: orgSlugFromHost,
+		Log: h.log, Users: h.orgDeps.UserProvisionStore, Provisioning: h.orgTenantDeps.Store, SlugOfHost: routehosts.OrgSlug,
 		Registrations: func() []store.TenantRegistration {
 			if h.tenants == nil {
 				return nil

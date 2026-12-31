@@ -65,6 +65,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/passthrough"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
 )
 
@@ -639,6 +640,10 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		return nil, "", &refError{Status: rej.Status, Code: rej.Code, Field: "blueprint", Message: rej.Message}
 	}
 
+	if msg := routehosts.Refusal(body.Values, h.routeOwners(body.Org)); msg != "" { // SEC-648
+		return nil, "", &refError{Status: http.StatusBadRequest, Code: routehosts.RefusalCode, Field: "values", Message: msg}
+	}
+
 	// Topology gating per locked decision #1+#7.
 	// G117.3d #2780: multi-region detection MUST consult
 	// Sovereign.spec.regions, not the SOVEREIGN_REGIONS env var.
@@ -708,7 +713,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	// #4624 — stamp the ORG's public console host (from the tenant
 	// registry) so a bp-agenity instance gets
 	// spec.parameters.openovaMCP.tenantHost. Empty ⇒ no stamp, fail-closed.
-	seed.OrgConsoleHost = h.orgConsoleHostFor(seed.Namespace)
+	seed.OrgConsoleHost = h.routeOwners(seed.Namespace).ConsoleHost
 
 	// #3370 — backing-service journey. BEFORE creating the consumer:
 	// for each selection, either auto-create the backing service as its

@@ -118,6 +118,8 @@ renders nothing.
      while the sovereign host 302'd straight back to /login. The sovereign-
      admin host stays covered because it is the first redirectUri below. */ -}}
 {{- $postLogout := "+" -}}
+{{- /* The domain as it stands inside the realm file's quoted URLs. */ -}}
+{{- $fqdnText := include "bp-keycloak.sovereignDomain" . -}}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -133,9 +135,9 @@ metadata:
 data:
   sovereign-realm.json: |
     {
-      "realm": {{ $realmName | quote }},
+      "realm": {{ include "bp-keycloak.importLiteral" $realmName }},
       "enabled": true,
-      "displayName": {{ default "Sovereign" .Values.sovereignRealm.displayName | quote }},
+      "displayName": {{ include "bp-keycloak.importLiteral" (default "Sovereign" .Values.sovereignRealm.displayName) }},
       "sslRequired": "external",
       "registrationAllowed": false,
       "loginWithEmailAllowed": true,
@@ -155,15 +157,15 @@ data:
       },
       {{- if and .Values.smtp .Values.smtp.host }}
       "smtpServer": {
-        "host": {{ .Values.smtp.host | quote }},
-        "port": {{ .Values.smtp.port | default "587" | quote }},
-        "from": {{ .Values.smtp.from | default "noreply@openova.io" | quote }},
+        "host": {{ include "bp-keycloak.importLiteral" .Values.smtp.host }},
+        "port": {{ include "bp-keycloak.importLiteral" (.Values.smtp.port | default "587") }},
+        "from": {{ include "bp-keycloak.importLiteral" (.Values.smtp.from | default "noreply@openova.io") }},
         "fromDisplayName": "Sovereign Cloud",
-        "ssl": {{ .Values.smtp.ssl | default "false" | quote }},
-        "starttls": {{ .Values.smtp.starttls | default "true" | quote }},
-        "auth": {{ .Values.smtp.auth | default "true" | quote }}
+        "ssl": {{ include "bp-keycloak.importLiteral" (.Values.smtp.ssl | default "false") }},
+        "starttls": {{ include "bp-keycloak.importLiteral" (.Values.smtp.starttls | default "true") }},
+        "auth": {{ include "bp-keycloak.importLiteral" (.Values.smtp.auth | default "true") }}
         {{- if and .Values.smtp.user .Values.smtp.user }},
-        "user": {{ .Values.smtp.user | quote }}
+        "user": {{ include "bp-keycloak.importLiteral" .Values.smtp.user }}
         {{- end }}
       },
       {{- end }}
@@ -469,10 +471,10 @@ data:
              here — a static import cannot list the unbounded, dynamic set of
              Orgs, and the former mid-host wildcard was inert. */}}
           "redirectUris": [
-            "https://console.{{ .Values.sovereignFQDN }}/*"
+            "https://console.{{ $fqdnText }}/*"
           ],
           "webOrigins": [
-            "https://console.{{ .Values.sovereignFQDN }}"
+            "https://console.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -493,7 +495,7 @@ data:
           "attributes": {
             "pkce.code.challenge.method": "S256",
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": {{ $postLogout | quote }}
+            "post.logout.redirect.uris": {{ include "bp-keycloak.importLiteral" $postLogout }}
           }
         },
         {{- /*
@@ -601,10 +603,10 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-grafana)",
           "redirectUris": [
-            "https://grafana.{{ .Values.sovereignFQDN }}/*"
+            "https://grafana.{{ $fqdnText }}/*"
           ],
           "webOrigins": [
-            "https://grafana.{{ .Values.sovereignFQDN }}"
+            "https://grafana.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -622,7 +624,7 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://grafana.{{ .Values.sovereignFQDN }}/*"
+            "post.logout.redirect.uris": "https://grafana.{{ $fqdnText }}/*"
           }
         },
         {
@@ -638,10 +640,10 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-gitea)",
           "redirectUris": [
-            "https://gitea.{{ .Values.sovereignFQDN }}/*"
+            "https://gitea.{{ $fqdnText }}/*"
           ],
           "webOrigins": [
-            "https://gitea.{{ .Values.sovereignFQDN }}"
+            "https://gitea.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -659,7 +661,7 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://gitea.{{ .Values.sovereignFQDN }}/*"
+            "post.logout.redirect.uris": "https://gitea.{{ $fqdnText }}/*"
           }
         },
         {
@@ -675,10 +677,10 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-harbor)",
           "redirectUris": [
-            "https://registry.{{ .Values.sovereignFQDN }}/*"
+            "https://registry.{{ $fqdnText }}/*"
           ],
           "webOrigins": [
-            "https://registry.{{ .Values.sovereignFQDN }}"
+            "https://registry.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -696,7 +698,7 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://registry.{{ .Values.sovereignFQDN }}/*"
+            "post.logout.redirect.uris": "https://registry.{{ $fqdnText }}/*"
           }
         },
         {
@@ -712,12 +714,12 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-openbao)",
           "redirectUris": [
-            "https://bao.{{ .Values.sovereignFQDN }}/ui/vault/auth/oidc/oidc/callback",
-            "https://bao.{{ .Values.sovereignFQDN }}/sso/landing",
+            "https://bao.{{ $fqdnText }}/ui/vault/auth/oidc/oidc/callback",
+            "https://bao.{{ $fqdnText }}/sso/landing",
             "http://localhost:8250/oidc/callback"
           ],
           "webOrigins": [
-            "https://bao.{{ .Values.sovereignFQDN }}"
+            "https://bao.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -790,10 +792,10 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-guacamole)",
           "redirectUris": [
-            "https://guacamole.{{ .Values.sovereignFQDN }}/*"
+            "https://guacamole.{{ $fqdnText }}/*"
           ],
           "webOrigins": [
-            "https://guacamole.{{ .Values.sovereignFQDN }}"
+            "https://guacamole.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -811,7 +813,7 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://guacamole.{{ .Values.sovereignFQDN }}/*"
+            "post.logout.redirect.uris": "https://guacamole.{{ $fqdnText }}/*"
           }
         },
         {
@@ -827,11 +829,11 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-powerdns-admin)",
           "redirectUris": [
-            "https://pdns-admin.{{ .Values.sovereignFQDN }}/oauth2/callback",
-            "https://pdns-admin.{{ .Values.sovereignFQDN }}/oidc/authorized"
+            "https://pdns-admin.{{ $fqdnText }}/oauth2/callback",
+            "https://pdns-admin.{{ $fqdnText }}/oidc/authorized"
           ],
           "webOrigins": [
-            "https://pdns-admin.{{ .Values.sovereignFQDN }}"
+            "https://pdns-admin.{{ $fqdnText }}"
           ],
           {{- /*
             #5334 — `roles` DROPPED from defaultClientScopes (gate-only): the
@@ -867,7 +869,7 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://pdns-admin.{{ .Values.sovereignFQDN }}/*"
+            "post.logout.redirect.uris": "https://pdns-admin.{{ $fqdnText }}/*"
           }
         },
         {
@@ -883,10 +885,10 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-hubble-ui)",
           "redirectUris": [
-            "https://hubble.{{ .Values.sovereignFQDN }}/oauth2/callback"
+            "https://hubble.{{ $fqdnText }}/oauth2/callback"
           ],
           "webOrigins": [
-            "https://hubble.{{ .Values.sovereignFQDN }}"
+            "https://hubble.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -1156,7 +1158,7 @@ data:
             catalyst-api mints from its own SOVEREIGN_FQDN — pointing it inward
             would trade a connectivity failure for a validation failure.
             */ -}}
-            {{- $apiPublic := printf "https://api.%s" .Values.sovereignFQDN }}
+            {{- $apiPublic := printf "https://api.%s" $fqdnText }}
             {{- $apiBackchannel := $apiPublic }}
             {{- with trim (.Values.catalystAPIInternalURL | default "") }}
             {{- $apiBackchannel = trimSuffix "/" . }}
@@ -1233,8 +1235,8 @@ data:
       "users": [
         {{- if and $ownerEmail (contains "@" $ownerEmail) }}
         {
-          "username": {{ $ownerEmail | quote }},
-          "email": {{ $ownerEmail | quote }},
+          "username": {{ include "bp-keycloak.importLiteral" $ownerEmail }},
+          "email": {{ include "bp-keycloak.importLiteral" $ownerEmail }},
           "enabled": true,
           "emailVerified": true,
           "groups": [

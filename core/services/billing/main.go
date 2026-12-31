@@ -12,11 +12,11 @@ import (
 	"github.com/openova-io/openova/core/services/billing/handlers"
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
-	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 func main() {
@@ -110,10 +110,13 @@ func main() {
 	}
 	defer producer.Close()
 
+	// TENANT_TOKEN_FILE — billing's projected token for the organizations
+	// service's internal routes. The chart mounts it at the default.
 	h := &handlers.Handler{
 		Store:           billingStore,
 		Producer:        producer,
 		TenantURL:       tenantURL,
+		TenantTokenFile: getEnv("TENANT_TOKEN_FILE", "/var/run/secrets/openova.io/organizations/token"),
 		NotificationURL: notificationURL,
 		SovereignFQDN:   sovereignFQDN,
 		NotificationClient: &http.Client{

@@ -32,6 +32,7 @@ routes:
   - {component: billing, method: POST, path: "/billing/quote", today: N, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: POST, path: "/billing/vouchers/issue", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: POST, path: "/billing/vouchers/redeem-preview", today: N, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: billing, method: POST, path: "/billing/vouchers/revoke", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: DELETE, path: "/billing/vouchers/revoke/{code}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalog, method: POST, path: "/catalog/admin/apps", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalog, method: DELETE, path: "/catalog/admin/apps/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}

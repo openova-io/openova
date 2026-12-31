@@ -118,9 +118,9 @@ func runOriginCopy(ctx context.Context, args []string, in io.Reader, stdout, std
 		return 2
 	}
 
-	c.src = newClient(ctx, *timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN")).patient(*pause)
-	c.dst = newClient(ctx, *timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
-	c.whole = newClient(ctx, *copyLimit, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
+	c.src = newClient(ctx, *timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN"), c.ghcr.String()).patient(*pause)
+	c.dst = newClient(ctx, *timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN"), c.origin.String()).patient(*pause)
+	c.whole = newClient(ctx, *copyLimit, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN"), c.origin.String()).patient(*pause)
 	results := make([]copied, len(refs))
 	each(len(refs), *parallel, func(i int) { results[i] = c.one(refs[i]) })
 

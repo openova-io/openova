@@ -1,0 +1,15 @@
+# The program that creates the Pods of agents (ADR-0051), switched on. Read by
+# the guards that render each value set of this folder: product-reads-only
+# judges here the one Role this chart grants, and chart-strict-yaml reads the
+# render. No installation is made from this file.
+networkPolicy:
+  enabled: true
+sovereignFqdn: acme.example.com
+oidcGate:
+  enabled: true
+  allowedGroups:
+    - acme
+agentPods:
+  enabled: true
+  image:
+    tag: v0.18.1

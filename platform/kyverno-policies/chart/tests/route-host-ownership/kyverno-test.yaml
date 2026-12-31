@@ -1,0 +1,143 @@
+# Suite of the policy route-host-ownership
+# (templates/baseline/28-route-host-ownership.yaml), SEC-648: a route is
+# admitted only when its namespace owns every host it names, read from the
+# listeners of the two Gateways in cluster-resources.yaml.
+#
+# policy.yaml is the render of the template with the chart defaults;
+# tests/suites-current.sh fails when it is not the current render.
+# Run: kyverno test platform/kyverno-policies/chart/tests/route-host-ownership
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: route-host-ownership-test
+clusterResources:
+  - cluster-resources.yaml
+policies:
+  - policy.yaml
+resources:
+  - resources.yaml
+results:
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: GRPCRoute
+    resources:
+      - acme/grpc-console-host
+      - acme/grpc-no-host
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: Gateway
+    resources:
+      - acme/own-gateway
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - acme/console-host
+      - acme/console-beside-own-host
+      - acme/below-console-host
+      - acme/console-of-own-domain
+      - fresh/console-before-its-listener
+      - gamma/console-label-is-not-the-namespace
+      - acme/no-host
+      - catalyst-system/platform-no-host
+      - acme/wildcard-below-own-zone
+      - acme/host-upper-case
+      - acme/host-trailing-dot
+      - acme/host-of-beta-trailing-dot
+      - acme/host-empty
+      - acme/host-star
+      - catalyst-system/platform-host-upper-case
+      - kube-system/no-host-and-a-backend
+      - kube-system/no-host-and-a-second-rule
+      - kube-system/no-host-and-another-filter
+      - kube-system/no-host-and-another-scheme
+      - kube-system/no-host-on-the-tls-port
+      - kube-system/no-host-and-no-port
+      - catalyst-system/no-host-redirect-elsewhere
+      - acme/no-host-redirect-of-an-organization
+      - acme/wildcard-own-zone
+      - acme/wildcard-one-up
+      - acme/wildcard-two-up
+      - fresh/wildcard-before-its-listener
+      - acme/host-of-beta
+      - acme/console-of-beta
+      - acme/host-of-the-platform
+      - acme/console-of-the-sovereign
+      - acme/the-zone-of-another-label
+      - fresh/host-of-beta
+      - cloud/namespace-named-like-the-sovereign
+      - catalyst-system/app-host-of-acme
+      - keycloak/console-of-acme
+      - keycloak/wildcard-of-acme
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: ListenerSet
+    resources:
+      - acme/own-listeners
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: TCPRoute
+    resources:
+      - acme/tcp
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: TLSRoute
+    resources:
+      - acme/tls-console-host
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: UDPRoute
+    resources:
+      - acme/udp
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: GRPCRoute
+    resources:
+      - acme/grpc-own-host
+    result: pass
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: Gateway
+    resources:
+      - kube-system/platform-gateway
+    result: pass
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - acme/own-host
+      - acme/own-host-two-labels
+      - gamma/label-is-not-the-namespace
+      - acme/own-domain
+      - fresh/before-its-listener
+      - catalyst-system/sovereign-console
+      - catalyst-system/acme-console
+      - kube-system/acme-redirect
+      - kube-system/redirect-without-a-host
+      - kube-system/redirect-before-its-gateway
+      - kube-system/redirect-before-its-listener
+      - keycloak/sign-in
+    result: pass
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: TLSRoute
+    resources:
+      - acme/tls-own-host
+    result: pass
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - acme/service-parent
+      - acme/no-parent
+      # no old object, as in the background scan; an update is judged in
+      # core/cmd/cert-manager-dynadot-webhook/remotekeyscope/route_being_deleted_test.go
+      - acme/being-deleted
+    result: skip

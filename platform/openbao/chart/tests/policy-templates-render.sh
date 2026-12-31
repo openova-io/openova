@@ -81,7 +81,8 @@
 #       names the fault.
 #   T11 the binding Jobs of bp-postgres (SVC-320): policy postgres-binding,
 #       exactly create and update on mounted/data/<caller's namespace>/
-#       shared/binding-* and read and delete on its metadata, nothing else
+#       shared/binding-* and sa/<any account>/binding-* (SEC-622), and read
+#       and delete on their metadata, nothing else
 #       (no read of a value); role postgres-binding (service accounts
 #       postgres-binding and *-postgres-binding of any namespace, audience
 #       openbao, 15m / 1h); both also with engines.db null.
@@ -151,7 +152,7 @@ want_policy() {  # $1 name $2 key name -> the exact text the chart must render
     workload-nodb) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS"; want_policy transit-lines "${2-}" ;;
     workload-nodb-pki) want_policy workload-nodb "${2-}"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
     db-binder) printf 'path "db/config/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/roles/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/static-roles/%s.*" {\n  capabilities = ["create", "update", "read", "delete"]\n}\npath "db/rotate-role/%s.*" {\n  capabilities = ["update"]\n}\npath "secret/data/openova/apps/%s/db.regions/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$NS" "$NS" "$NS" "$NS" ;;
-    postgres-binding) printf 'path "mounted/data/%s/shared/binding-*" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s/shared/binding-*" {\n  capabilities = ["read", "delete"]\n}\n' "$NS" "$NS" ;;
+    postgres-binding) printf 'path "mounted/data/%s/shared/binding-*" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s/shared/binding-*" {\n  capabilities = ["read", "delete"]\n}\npath "mounted/data/%s/sa/+/binding-*" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s/sa/+/binding-*" {\n  capabilities = ["read", "delete"]\n}\n' "$NS" "$NS" "$NS" "$NS" ;;
     eso-ns) printf 'path "mounted/data/%s/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/%s/*" {\n  capabilities = ["read", "delete"]\n}\npath "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\npath "secret/metadata/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read", "list", "delete"]\n}\n' "$NS" "$NS" "$NS" "$NS" ;;
     tofu-state) printf 'path "transit/datakey/plaintext/%s" {\n  capabilities = ["update"]\n}\npath "transit/decrypt/%s" {\n  capabilities = ["update"]\n}\n' "$2" "$2" ;;
     tofu-state-backup) printf 'path "transit/backup/%s" {\n  capabilities = ["read"]\n}\n' "$2" ;;

@@ -1,5 +1,5 @@
 {{- /*
-The reports controller's READ of the kinds two ValidatingPolicies MATCH.
+The reports controller's READ of the kinds three ValidatingPolicies MATCH.
 
 Kyverno v1.19 marks a ValidatingPolicy ready only when the reports controller,
 which scans the existing objects in the background, can get, list and watch
@@ -19,10 +19,11 @@ The engine's chart binds the Kubernetes role `view` to the reports controller,
 and `view` does not grant persistentvolumes. HelmReleases
 reach `view` only through Flux's own `flux-view` role (Flux's install manifest
 aggregates it), which neither Kyverno chart renders, so substrate-stays-on-host
-gets its read here too instead of from another Blueprint's RBAC.
+gets its read here too instead of from another Blueprint's RBAC, and so does
+route-host-ownership for the kinds of the Gateway API.
 
 A lookup's read is another class with its own roles (rbac-storageclass-read,
-rbac-cilium-read). tests/apicall-rbac-correspondence.sh (C5) fails when a kind
+rbac-cilium-read, rbac-gateway-read). tests/apicall-rbac-correspondence.sh (C5) fails when a kind
 a policy matches is not readable by the controller that needs it. Aggregated to
 the reports controller only, through the label Kyverno's chart selects, so it
 survives a Kyverno upgrade. Rendered only with the policies that need it.
@@ -34,7 +35,8 @@ policy changes, so on a running Sovereign a new grant must change the policy.
 */ -}}
 {{- $localPath := .Values.compliancePolicies.forbidLocalPath.enabled }}
 {{- $substrate := .Values.compliancePolicies.substrateOnHost.enabled }}
-{{- if or $localPath $substrate }}
+{{- $routeHosts := .Values.compliancePolicies.routeHostOwnership.enabled }}
+{{- if or $localPath $substrate $routeHosts }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -55,6 +57,12 @@ rules:
   # substrate-stays-on-host (baseline/22-substrate-on-host.yaml)
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if $routeHosts }}
+  # route-host-ownership (baseline/28-route-host-ownership.yaml)
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes", "grpcroutes", "tlsroutes", "tcproutes", "udproutes", "gateways", "listenersets"]
     verbs: ["get", "list", "watch"]
   {{- end }}
 {{- end }}

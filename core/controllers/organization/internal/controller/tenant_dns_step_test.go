@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
@@ -216,6 +217,7 @@ func TestDNSStep_TheManagerRunsTheStepForAnAnnouncedOrganization(t *testing.T) {
 		certificateGVK:     &controllertest.FakeInformer{},
 		sourcehandover.GVK: &controllertest.FakeInformer{},
 		userAccessGVK:      &controllertest.FakeInformer{},
+		rbacv1.SchemeGroupVersion.WithKind("RoleBinding"): &controllertest.FakeInformer{},
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{

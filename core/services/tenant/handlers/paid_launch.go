@@ -214,10 +214,10 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 // (credit-only OR Stripe webhook), so an Org launches iff its order was
 // actually placed.
 //
-// Security: this lives under `/tenant/internal/*`, which both edge gateways 401
-// externally (see main.go's JWT-bypass note) — it is reachable only by
-// in-cluster callers, never the browser. So the customer CANNOT self-launch to
-// skip payment; only billing (post-settlement) can.
+// Security: this lives under `/tenant/internal/*`, to which the gateway
+// answers 404 (see main.go's JWT-bypass note), and which admits only billing's
+// service-account token (internal_caller.go). So the customer CANNOT
+// self-launch to skip payment; only billing (post-settlement) can.
 //
 // Idempotent: the pending_payment→provisioning transition is a conditional
 // store call, so settlement dispatches launch once, also two in the same moment

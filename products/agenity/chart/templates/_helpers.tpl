@@ -88,7 +88,10 @@ guard so both agree on the host.
 */ -}}
 {{- define "agenity.gateHostname" -}}
 {{- if .Values.httpRoute.hostnames -}}
-{{- index .Values.httpRoute.hostnames 0 -}}
+{{- /* One empty entry is no host. */ -}}
+{{- with index .Values.httpRoute.hostnames 0 -}}
+{{- include "agenity.ownHost" (dict "host" . "value" "httpRoute.hostnames") -}}
+{{- end -}}
 {{- else if .Values.sovereignFqdn -}}
 {{- printf "agenity.%s" .Values.sovereignFqdn -}}
 {{- end -}}
@@ -172,6 +175,16 @@ of it. A Service's name has at most 63 characters.
 */ -}}
 {{- define "agenity.podsName" -}}
 {{- printf "%s-pods" (include "agenity.fullname" . | trunc 58 | trimSuffix "-") -}}
+{{- end -}}
+
+{{- /*
+agenity.podsAccount — the account that program runs as, the same for every
+release: the platform's admission policy agent-pods knows it by this whole name
+(agentPods.spawnerServiceAccount of platform/kyverno-policies/chart). A second
+release in one namespace is refused by Helm, which finds the account taken.
+*/ -}}
+{{- define "agenity.podsAccount" -}}
+bp-agenity-pods
 {{- end -}}
 
 {{- /*
@@ -386,4 +399,26 @@ credential are written here.
 {{- if $tenantHost -}}{{- $_ := set $env "OPENOVA_MCP_TENANT_HOST" $tenantHost -}}{{- end -}}
 {{- $launch := printf "f=%s/signers.jwks; if [ -s \"$f\" ]; then OPENOVA_MCP_RS256_PUBKEY_SET=$(cat \"$f\"); export OPENOVA_MCP_RS256_PUBKEY_SET; fi; exec %s" (include "agenity.toolsDir" .) .Values.openovaMCP.binaryPath -}}
 {{- dict "command" "/bin/sh" "args" (list "-c" $launch) "env" $env | toJson -}}
+{{- end -}}
+
+{{- /*
+agenity.ownHost: the host of a route of this chart, checked: a host under
+`console.` belongs to the console, a wildcard covers hosts that are not this
+Application's alone, and a host is written as the Gateway API asks. The API and the
+policy route-host-ownership say the same; who owns a host is theirs alone, a chart
+does not know the zones.
+Argument: dict host <host> value <the value that names it>.
+*/ -}}
+{{- define "agenity.ownHost" -}}
+{{- $h := toString .host | trim | lower -}}
+{{- if eq (first (splitList "." (trimPrefix "*." $h))) "console" -}}
+{{- fail (printf "%s names %q: a host that begins with \"console.\" belongs to the console and only the platform serves pages there. Choose another first name." .value .host) -}}
+{{- end -}}
+{{- if hasPrefix "*" $h -}}
+{{- fail (printf "%s names %q: a wildcard covers hosts that are not this Application's alone. Name the exact host." .value .host) -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" (toString .host)) -}}
+{{- fail (printf "%s names %q: a host is written in lower case with letters, digits, dashes and dots, and without a dot at the end." .value .host) -}}
+{{- end -}}
+{{- .host -}}
 {{- end -}}

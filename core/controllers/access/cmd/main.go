@@ -8,7 +8,8 @@
 // Port 8081 takes the reports of the session agents and the chunks of their
 // recordings (internal/broker). The subcommand verify checks one recording
 // (internal/recording, ACC-111), through OpenBao or with a file of the transit
-// key's public keys; probe-locks tries to delete its versions.
+// key's public keys; probe-locks tries to delete its versions; probe-lock-end shows
+// with objects of its own that a version can be deleted once its lock has ended.
 package main
 
 import (
@@ -33,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
@@ -90,6 +92,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "probe-locks" {
 		os.Exit(probeLocks(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "probe-lock-end" {
+		os.Exit(probeLockEnd(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
 	}
 	var (
 		httpAddr, fqdn, region, natsURL, sessionNS, denied string
@@ -416,6 +421,125 @@ func tryDeletes(ctx context.Context, st versionStore, prefix string, out, errOut
 		code = 1
 	}
 	return code
+}
+
+// The times of probe-lock-end: how long its objects are locked, how far the
+// store's clock may be from the pod's, how long after the end a refusal is
+// waited out, and the pause between two rounds of deletes.
+const (
+	probeLock  = time.Minute
+	probeSkew  = 5 * time.Second
+	probeGrace = time.Minute
+	probePause = 10 * time.Second
+)
+
+// probeLockEnd is `access-controller probe-lock-end`, run like probe-locks by
+// the gate ACC-G06 (ACC-648): it shows what the removal of a recording rests
+// on, that the store refuses to delete a version before its lock ends and
+// deletes it after. It takes no prefix: it stores its own objects and touches
+// no other.
+func probeLockEnd(ctx context.Context, args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("probe-lock-end", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	rec := &recordingFlags{}
+	rec.bind(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	store, _, err := rec.open()
+	if err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeLock+probeGrace+time.Minute)
+	defer cancel()
+	return tryLockEnd(ctx, store, "probes/"+string(uuid.NewUUID())+"/", time.Now, time.Sleep, out, errOut)
+}
+
+// lockStore is what probe-lock-end needs of the store; recording.S3 has it.
+type lockStore interface {
+	versionStore
+	Put(ctx context.Context, key string, body []byte, meta map[string]string, retainUntil time.Time) error
+}
+
+// tryLockEnd stores two objects under prefix, which nothing else uses, each
+// under a short lock: plain, and marked, which gets a delete marker beside its
+// version, as anyone who may write can add one. It then tries to delete both
+// versions, round after round, until the store has let both go, and deletes
+// the marker. It prints `stored`, `refused` and `deleted` lines with the key
+// after the prefix, then `gone`. It ends 0 when each version was refused before
+// the end and is gone after it, 1 when the store did otherwise, and 2 when it
+// could not be checked.
+func tryLockEnd(ctx context.Context, st lockStore, prefix string, now func() time.Time, sleep func(time.Duration), out, errOut io.Writer) int {
+	end := now().Add(probeLock).UTC().Truncate(time.Second)
+	say := func(verb string, o recording.Object, rest string) {
+		_, _ = fmt.Fprintf(out, "%s %s %s%s\n", verb, strings.TrimPrefix(o.Key, prefix), o.VersionID, rest)
+	}
+	stop := func(code int, format string, a ...any) int {
+		_, _ = fmt.Fprintf(errOut, format+"\n", a...)
+		return code
+	}
+	for _, name := range []string{"plain", "marked"} {
+		if err := st.Put(ctx, prefix+name, []byte("probe-lock-end"), nil, end); err != nil {
+			return stop(2, "%s was not stored: %v", name, err)
+		}
+	}
+	locked, err := st.ListVersions(ctx, prefix)
+	if err != nil || len(locked) != 2 {
+		return stop(2, "the versions stored: %d, want 2, %v", len(locked), err)
+	}
+	for _, o := range locked {
+		say("stored", o, " locked until "+end.Format(time.RFC3339))
+	}
+	if err := st.Delete(ctx, prefix+"marked", ""); err != nil {
+		return stop(2, "no delete marker was added: %v", err)
+	}
+	if !now().Before(end.Add(-probeSkew)) {
+		return stop(2, "the store took so long that no delete could be tried before %s", end.Format(time.RFC3339))
+	}
+	for {
+		var held []recording.Object
+		for _, o := range locked {
+			at := now()
+			err := st.Delete(ctx, o.Key, o.VersionID)
+			switch {
+			case err == nil && at.Before(end.Add(-probeSkew)):
+				return stop(1, "%s was deleted at %s, before its lock ended", o.Key, at.UTC().Format(time.RFC3339))
+			case err == nil:
+				say("deleted", o, "")
+			case !recording.Refused(err):
+				return stop(2, "the delete of %s was not answered: %v", o.Key, err)
+			case at.After(end.Add(probeGrace)):
+				return stop(1, "%s is still refused at %s, after its lock ended: %v", o.Key, at.UTC().Format(time.RFC3339), err)
+			default:
+				say("refused", o, ": "+err.Error())
+				held = append(held, o)
+			}
+		}
+		// The two versions refused or let go, and the marker beside them.
+		left, err := st.ListVersions(ctx, prefix)
+		if err != nil {
+			return stop(2, "the versions were not listed: %v", err)
+		}
+		if len(left) != len(held)+1 {
+			return stop(1, "the store lists %d versions, want the %d it refused to delete and the delete marker", len(left), len(held))
+		}
+		if locked = held; len(locked) > 0 {
+			sleep(probePause)
+			continue
+		}
+		if err := st.Delete(ctx, left[0].Key, left[0].VersionID); err != nil {
+			return stop(1, "the delete marker was not deleted: %v", err)
+		}
+		if left, err = st.ListVersions(ctx, prefix); err != nil {
+			return stop(2, "the versions were not listed: %v", err)
+		}
+		if len(left) != 0 {
+			return stop(1, "the store still lists %d versions", len(left))
+		}
+		_, _ = fmt.Fprintln(out, "gone")
+		return 0
+	}
 }
 
 // ready runs on the leader: it hands the broker every session of the informer

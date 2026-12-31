@@ -18,10 +18,10 @@ The active-hot-standby networkpolicy.yaml carries this exact operator carve-out
 mode renders NOTHING here" because singleton was assumed to live in a namespace
 with no default-deny (the host `shared-data`). Once #4398 lands a SINGLETON
 Cluster in a per-Org default-deny namespace, that assumption breaks. This
-template opens ONLY the operator status + metrics probe for the singleton path,
-and with several instances their status port to each other (no broad consumer
-5432 rule — singleton per-Org consumers are same-Org and the `allow-same-org`
-policy already covers them).
+template opens the operator status + metrics probe for the singleton path, the
+bound consumers' 5432 (SEC-621), and with several instances their ports to each
+other. The `allow-same-org` policy admits every Pod of the Organization's
+namespace beside it: `-bound-consumers-only` in networkpolicy.yaml takes the unbound ones out.
 
 Renders only when NOT active-hot-standby (the AHS path's own netpol already
 carries the carve-out) AND the netpol is enabled AND a Cluster is actually
@@ -66,41 +66,34 @@ spec:
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
     {{- if gt (int (.Values.topology.instances | default 1)) 1 }}
-    # OWN-cluster pods: a primary that loses the API server asks its peers'
-    # instance managers (/failsafe) whether it is cut off, and its liveness
-    # probe fails when they do not answer. A single instance has no peer.
+    # OWN-cluster pods: a second instance joins and streams on 5432; a primary
+    # that loses the API server asks its peers' instance managers (/failsafe)
+    # whether it is cut off, and its liveness probe fails when they do not
+    # answer. A single instance has no peer.
     - from:
         - podSelector:
             matchLabels:
               cnpg.io/cluster: {{ include "bp-postgres.instanceName" . }}
       ports:
+        - port: 5432
+          protocol: TCP
         - port: {{ .Values.topology.networkPolicy.operatorStatusPort }}
           protocol: TCP
     {{- end }}
-    {{- if .Values.topology.networkPolicy.sharedConsumers }}
-    # SHARED-PG CONSUMERS (#4442): this is a HOST shared-data instance, whose
-    # consumers (keycloak, gitea, harbor, grafana, powerdns, newapi,
-    # catalyst-api …) live in MANY OTHER namespaces and dial `<instance>-rw`
-    # on 5432. Because the operator-probe rule above selects ALL Cluster Pods
-    # with policyTypes:[Ingress], it default-denies every unlisted ingress —
-    # including those cross-namespace consumer connections (keycloak-0 →
-    # shared-pg-rw JDBC timeout, the whole SSO chain down). Open 5432 to every
-    # in-cluster Pod to restore the reach the pre-#4282 no-NetworkPolicy
-    # singleton had. `namespaceSelector:{}` matches Pods in EVERY namespace
-    # (the established repo idiom — the active-hot-standby networkpolicy.yaml
-    # uses the same shape for the identical shared-consumer need). Data-tier
-    # engine: consumers only WRITE app SQL on 5432, so the broad allow is
-    # scoped to that single port; the operator carve-out above is intact.
+    # THE BOUND CONSUMERS (SEC-621): the operator rule above selects ALL Cluster
+    # Pods with policyTypes:[Ingress], so an unlisted consumer is denied (#4442:
+    # the whole sign-in chain was down). The list comes from the bindings
+    # (bp-postgres.consumerPeers): a namespace elsewhere for a host shared-data
+    # instance, the bound releases of this namespace for one of an Organization.
     - from:
-        - namespaceSelector: {}
+        {{- include "bp-postgres.consumerPeers" . | nindent 8 }}
       ports:
         - port: 5432
           protocol: TCP
-    {{- end }}
 {{- if and .Values.topology.networkPolicy.sharedConsumers (.Capabilities.APIVersions.Has "cilium.io/v2") }}
 ---
 # CROSS-REGION SHARED-PG CONSUMERS (#6627): the k8s-NetworkPolicy `:5432`
-# carve-out above uses `namespaceSelector:{}`, which a k8s-NetworkPolicy resolves
+# carve-out above uses label selectors, which a k8s-NetworkPolicy resolves
 # to LOCAL-cluster identities ONLY — Cilium implicitly ANDs
 # `io.cilium.k8s.policy.cluster=<local>`. On a 2-region Sovereign a HOST
 # shared-data instance is a SINGLETON primary in region A while its consumers
@@ -124,18 +117,17 @@ spec:
 # known endpoints — proven inert on a live pair), and a k8s-netpol label selector is
 # implicitly local-scoped. `io.cilium.k8s.policy.cluster: Exists` matches the
 # LOCAL cluster AND every peer, so this ONE rule covers a region-A consumer and
-# the region-B one alike — the cross-cluster mirror of `namespaceSelector:{}`.
-# `k8s:io.kubernetes.pod.namespace: Exists` suppresses the implicit same-namespace
-# AND a namespaced CNP would otherwise apply (#4854), so consumers in EVERY
-# namespace (keycloak, gitea, harbor, grafana, powerdns, newapi …) are admitted —
-# the exact breadth the local rule already grants. Scoped to the single data-tier
+# the region-B one alike. The consumers are the bound ones only (SEC-621,
+# bp-postgres.consumerEndpoints), the exact set the local rule names; another
+# namespace is always named, because a namespaced CNP is otherwise implicitly
+# held to its own (#4854). Scoped to the single data-tier
 # port 5432. Purely additive: Cilium evaluates the UNION of every policy selecting
 # the endpoint, so the operator-probe default-deny is unchanged. Uses
 # `cluster: Exists` (not the #4846 `In [crossRegionPeerClusters]`) because a
 # singleton shared-pg is never a cnpg-pair and so is never stamped with a peer
 # ClusterMesh name — the #6106 catalyst-api-backchannel idiom. Gated on
-# `sharedConsumers` (host shared-data instances only — a per-Org singleton keeps
-# NO broad rule, its consumers are same-Org) and the cilium.io/v2 capability (so a
+# `sharedConsumers` (host shared-data instances only: a per-Org singleton's
+# consumers are in its own region) and the cilium.io/v2 capability (so a
 # CRD-less kind CI still installs — #2988/#3102).
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -150,11 +142,7 @@ spec:
       cnpg.io/cluster: {{ include "bp-postgres.instanceName" . }}
   ingress:
     - fromEndpoints:
-        - matchExpressions:
-            - key: io.cilium.k8s.policy.cluster
-              operator: Exists
-            - key: k8s:io.kubernetes.pod.namespace
-              operator: Exists
+        {{- include "bp-postgres.consumerEndpoints" (dict "root" . "clusters" (dict "operator" "Exists")) | nindent 8 }}
       toPorts:
         - ports:
             - port: "5432"

@@ -130,28 +130,17 @@ catalystAPIInternalURL: "http://catalyst-api-backchannel.catalyst-system.svc.clu
 catalystAPIWorkloadName: catalyst-api
 catalystAPIWorkloadPort: 8080
 
-# G117.5b #2789 — the salt of the derived per-Organization broker secrets.
-#
-# The per-Organization broker (Tier-3) secrets are derived via the
-# `bp-keycloak.tenantBrokerClientSecret` helper in _helpers.tpl, which sha256s
-# a seed built from `Release.Name|Release.Namespace|<label>|<id>`. The seven
-# pre-declared sign-on clients (Tier-1 and Tier-2) are not derived since
-# SEC-221, nor the pin broker and the catalyst-api-server service account
-# since SEC-224: their secrets are generatedSecrets below, and raising a
-# value's epoch rotates it.
-#
-# `sso.tier1ClientSecretSalt` is appended to the seed iff non-empty;
-# a fresh string rotates them on the next `helm upgrade`.
-#
-# Empty default = NO salt appended (preserves render-stability for
-# existing Sovereigns). NEVER commit a real salt value here — operators
-# set it via per-Sovereign valuesFrom or SealedSecret-backed overlay.
+# G117.5b #2789 — the salt that derived client secrets took. Nothing in this
+# chart derives a client secret any more: the pre-declared clients take
+# generatedSecrets below (SEC-221, SEC-224; raising a value's epoch rotates it),
+# and the broker client of each Organization takes a random secret that
+# bp-sso-bridge draws once and keeps in OpenBao (ACC-641). Both values are read
+# by no template; bootstrap-kit slot 09 still sets them. NEVER commit a real
+# salt value here.
 sso:
   tier1ClientSecretSalt: ""
-  # SEC-060: when true, an install of this release by Flux without a salt fails
-  # (templates/_helpers.tpl, bp-keycloak.clientSecretSalt); a render without a
-  # cluster does not. Bootstrap-kit slot 09 sets it true and takes the salt from
-  # the seed Secret of first boot; an upgrade without the salt is not refused.
+  # SEC-060: refused an install by Flux without a salt while a secret was still
+  # derived from it.
   requireSalt: false
 
 # generatedSecrets (SEC-221, SEC-341) — the values of this chart in the store,
@@ -434,9 +423,8 @@ smtp:
 # label `catalyst.openova.io/per-org-realm=true`. bp-sso-bridge's
 # `provision_org_realm` reconciler picks those up, imports the realm
 # via KC Admin API, and registers the matching `<slug>-broker` Client
-# in the sovereign realm with the same secret baked into the IdP
-# config (derived via the `bp-keycloak.tenantBrokerClientSecret`
-# helper — deterministic on Release.Name|Namespace|slug).
+# in the sovereign realm. It draws the secret the two share once, at
+# random, keeps it in OpenBao and gives it to both ends (ACC-641).
 #
 # Empty (default) = no per-Org realms emitted; chart stays in Sovereign
 # mode only. Populated entries can be added incrementally via per-cluster

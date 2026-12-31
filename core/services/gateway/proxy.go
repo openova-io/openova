@@ -1,10 +1,12 @@
 package main
 
 import (
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -46,16 +48,24 @@ func NewProxyHandler(routes []Route, jwtSecret []byte, trustedProxies []*net.IPN
 		if err != nil {
 			panic("invalid upstream URL: " + route.Upstream + ": " + err.Error())
 		}
-		proxy := httputil.NewSingleHostReverseProxy(target)
-
-		// Override the Director to handle path stripping and header propagation.
-		defaultDirector := proxy.Director
-		proxy.Director = func(r *http.Request) {
-			defaultDirector(r)
-			// Host is already set by the default director to the target.
-		}
-
-		proxies[route.Upstream] = proxy
+		// Rewrite, and not a Director: it runs after the headers that the caller
+		// named in Connection were taken out, so what the gateway states about
+		// the caller arrives whatever the caller sent.
+		proxies[route.Upstream] = &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = pr.In.Host
+			for name, values := range pr.In.Header {
+				if isIdentityHeader(name) {
+					pr.Out.Header[name] = values
+				}
+			}
+			// The caller's address, then the peer that brought the request.
+			chain := pr.In.Header.Values("X-Forwarded-For")
+			if peer, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
+				chain = append(slices.Clone(chain), peer)
+			}
+			pr.Out.Header.Set("X-Forwarded-For", strings.Join(chain, ", "))
+		}}
 	}
 
 	return &ProxyHandler{
@@ -66,8 +76,31 @@ func NewProxyHandler(routes []Route, jwtSecret []byte, trustedProxies []*net.IPN
 	}
 }
 
-// ServeHTTP matches the request path to a route and proxies the request.
+// isIdentityHeader: name, in canonical form, says who the caller is. Only the
+// gateway writes such a header.
+func isIdentityHeader(name string) bool {
+	return strings.HasPrefix(name, "X-User-")
+}
+
+// isAddressHeader: name, in canonical form, is one that a service may read the
+// caller's address from and that nothing in front of the gateway writes.
+func isAddressHeader(name string) bool {
+	return name == "X-Real-Ip" || name == "True-Client-Ip"
+}
+
+// ServeHTTP matches the request path, which is the canonical one
+// (withCanonicalPath), to a route and proxies the request. A path that is not
+// served answers as an unknown one, with or without a token.
 func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if notServed(r.URL.Path) {
+		respond.Error(w, http.StatusNotFound, "no route matched")
+		return
+	}
+	// The caller's own word about who it is and where it calls from goes no
+	// further, on any route. A service that finds no identity header knows that
+	// the caller is unknown; the address it reads is in X-Forwarded-For, which is
+	// written below.
+	maps.DeleteFunc(r.Header, func(name string, _ []string) bool { return isIdentityHeader(name) || isAddressHeader(name) })
 	for _, route := range ph.routes {
 		if !strings.HasPrefix(r.URL.Path, route.PathPrefix) {
 			continue
@@ -90,24 +123,16 @@ func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Forward the Authorization header so upstream services can validate if needed.
 		}
 
-		// Strip prefix from path before forwarding.
-		if route.StripPrefix != "" {
-			r.URL.Path = strings.TrimPrefix(r.URL.Path, route.StripPrefix)
-			if r.URL.RawPath != "" {
-				r.URL.RawPath = strings.TrimPrefix(r.URL.RawPath, route.StripPrefix)
-			}
-		}
-
-		// Propagate client IP to upstreams via X-Forwarded-For, but only
-		// after stripping any forged value (clientIP consults the header
-		// only when the direct peer is a trusted proxy).
+		// The caller's address as this gateway counts it (clientIP) replaces
+		// the chain the request came with.
 		if xff := clientIP(r, ph.trustedProxies); xff != "" {
 			r.Header.Set("X-Forwarded-For", xff)
 		}
 		// X-Request-ID is already set by the RequestID middleware.
 
+		// The service gets the path that was judged, without the prefix.
 		proxy := ph.proxies[route.Upstream]
-		proxy.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, requestAt(r, strings.TrimPrefix(r.URL.Path, route.StripPrefix)))
 		return
 	}
 

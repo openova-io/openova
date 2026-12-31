@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -119,6 +120,62 @@ func TestReconcile_HappyPath_SingleAppSingleNS(t *testing.T) {
 	// ownerRef present and pinned to the UA's UID.
 	if len(rb.OwnerReferences) != 1 || rb.OwnerReferences[0].UID != ua.GetUID() {
 		t.Fatalf("ownerRef: %+v", rb.OwnerReferences)
+	}
+}
+
+// A UserAccess whose name is longer than a label value may be still gets its
+// binding, with labels the API server accepts, and two such names that begin
+// alike never take each other's binding for an orphan of their own.
+func TestReconcile_ALongNameIsBoundAndNeverTouchesItsNeighbour(t *testing.T) {
+	shared := "acme-" + strings.Repeat("a", 120)
+	grant := func(name, subject string) *unstructured.Unstructured {
+		return newUA(name, 1, map[string]any{
+			"user":         map[string]any{"keycloakSubject": subject},
+			"sovereignRef": "acme",
+			"applications": []any{map[string]any{"app": "acme", "role": "admin", "namespaces": []any{"acme"}}},
+		})
+	}
+	names := []string{shared + "-one", shared + "-two"}
+	r, c := newReconciler(t, grant(names[0], "one@acme.test"), grant(names[1], "two@acme.test"))
+	for range 2 {
+		for _, name := range names {
+			runReconcile(t, r, name)
+		}
+	}
+	var rbs rbacv1.RoleBindingList
+	if err := c.List(context.Background(), &rbs); err != nil {
+		t.Fatalf("list rbs: %v", err)
+	}
+	if len(rbs.Items) != 2 {
+		t.Fatalf("%d RoleBindings for two owners, want 2", len(rbs.Items))
+	}
+	seen := map[string]bool{}
+	for _, rb := range rbs.Items {
+		for key, value := range rb.Labels {
+			if faults := validation.IsValidLabelValue(value); len(faults) > 0 {
+				t.Errorf("%s: the API server refuses the label %s=%q: %v", rb.Name, key, value, faults)
+			}
+		}
+		seen[rb.Labels[LabelUserAccessName]] = true
+	}
+	if len(seen) != 2 {
+		t.Errorf("two UserAccess share one value of the label %s", LabelUserAccessName)
+	}
+}
+
+// The cut of a long name never leaves a value that ends in a sign a label
+// value may not hold before its digest, and a name that fits stays as it is.
+func TestUserAccessLabelValue(t *testing.T) {
+	for _, name := range []string{"alice", strings.Repeat("a", 63)} {
+		if got := userAccessLabelValue(name); got != name {
+			t.Errorf("userAccessLabelValue(%q) = %q, want the name itself", name, got)
+		}
+	}
+	for _, name := range []string{strings.Repeat("a", 64), strings.Repeat("a", 41) + "-." + strings.Repeat("b", 200)} {
+		got := userAccessLabelValue(name)
+		if faults := validation.IsValidLabelValue(got); len(faults) > 0 || got == name {
+			t.Errorf("userAccessLabelValue(%q) = %q: %v", name, got, faults)
+		}
 	}
 }
 

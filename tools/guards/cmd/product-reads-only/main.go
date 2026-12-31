@@ -7,8 +7,9 @@
 // value or a named template can only hide a grant from a reader of the text.
 // Each product chart it holds (charts below) is rendered by
 // `helm template` once with the chart's default values and once with each test
-// value set of its ci folder (ci/*.yaml), as release g-p6 in namespace default;
-// yq reads every document of the output. Every Role, ClusterRole, RoleBinding
+// value set of its ci folder (ci/*.yaml), as release g-p6 in namespace default,
+// on a cluster with Cilium as a Sovereign is one (some charts refuse to render
+// a grant without its rules); yq reads every document of the output. Every Role, ClusterRole, RoleBinding
 // and ClusterRoleBinding, also an item of a List, is judged, and these fail,
 // hard zero:
 //
@@ -27,6 +28,18 @@
 //	unread-rule      a rule, or its verbs, resources or API groups, that is not
 //	                 a list of words, and a rule with no verb: it is not judged
 //	                 read-only unread
+//	unseen-grant     a grant that no value set renders, whole or in part: its
+//	                 kind, a kind the template computes, the verbs of a rule, or
+//	                 a branch inside its document, in a template or a named
+//	                 template (reach.go). What stands behind a switch that is
+//	                 off is read only when a value set of the ci folder turns it
+//	                 on. A value that is itself a rule, and a rule that a named
+//	                 template writes without the word verbs, are judged as the
+//	                 value sets render them and not looked for
+//	exact-role       in a chart of exactRoles below, a Role that is not the one
+//	                 Role of its record, or a second Role or RoleBinding
+//	separate-holder  in such a chart, a binding that gives the Role to anything
+//	                 but the account of the one workload made for it
 //
 // There is no baseline: a finding fails until the chart is changed.
 //
@@ -37,6 +50,15 @@
 // rendered exactly so; the chart's render test compares the whole Role with
 // RoleRules. Any other write, the same verbs in another role or chart, or a
 // rule that differs in one word, is a write-verb finding.
+//
+// One chart has a whole Role instead (exactRoles below): the agent workspace
+// may start the pods of its agents through a separate spawner (ADR-0051,
+// condition 2). A Role of products/agenity/chart holds that one rule and
+// nothing beside it, a read included. The workload that talks to a person never
+// holds it: the binding names the one service account the admission policy
+// agent-pods knows (bp-agenity-pods), which runs one workload of the chart, no
+// StatefulSet, and is none of the accounts of the workspace, of its sign-in
+// gate or of the namespace's default.
 //
 // A product whose chart this rule holds adds its folder to charts below in the
 // change that publishes the chart.
@@ -59,12 +81,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
 
 // charts are the folders of the product charts rule G-P6 holds.
-var charts = []string{"products/cortex/chart", "products/fingate/chart", "products/fingate-sandbox/chart"}
+var charts = []string{"products/cortex/chart", "products/fingate/chart", "products/fingate-sandbox/chart", "products/agenity/chart"}
 
 // admitted are the write rules G-P6 admits: by chart folder and Role name, each
 // rule as its rendered JSON with sorted keys, compared whole.
@@ -72,6 +95,24 @@ var admitted = map[string]map[string][]string{
 	"products/fingate/chart": {"fingate-registrar": {
 		`{"apiGroups":["orgs.openova.io"],"resources":["partnerclients"],"verbs":["create","get","list","watch","update","delete"]}`,
 	}},
+}
+
+// exactRole is the one Role a chart may hold: its only rule, as its rendered
+// JSON with sorted keys and sorted verbs, the service accounts that never hold
+// it, and the one that does.
+type exactRole struct {
+	rule   string
+	never  []string
+	holder string
+}
+
+// exactRoles are the charts held to one whole Role, by chart folder.
+var exactRoles = map[string]*exactRole{
+	"products/agenity/chart": {
+		rule:   `{"apiGroups":[""],"resources":["pods"],"verbs":["create","delete","get","list","watch"]}`,
+		never:  []string{"agenity", release + "-gate", "default"},
+		holder: "bp-agenity-pods",
+	},
 }
 
 // The release and namespace of every render: the namespace is helm's default,
@@ -150,14 +191,29 @@ func run(args []string, out, errw io.Writer) int {
 				continue
 			}
 			renders++
+			objects += len(docs)
+			var found []finding
 			for _, o := range docs {
-				found, n := judge(o, admitted[c])
-				objects++
-				judged += n
-				for _, f := range found {
-					bad++
-					say(out, "FAIL %s %s with %s: %s: %s\n", f.Rule, c, with, f.Where, f.Text)
-				}
+				f, n := judge(o, admitted[c], exactRoles[c])
+				found, judged = append(found, f...), judged+n
+			}
+			if e := exactRoles[c]; e != nil {
+				found = append(found, judgeHolder(docs, e)...)
+			}
+			for _, f := range found {
+				bad++
+				say(out, "FAIL %s %s with %s: %s: %s\n", f.Rule, c, with, f.Where, f.Text)
+			}
+		}
+		if failed == 0 {
+			unseen, err := unreached(dir, sets)
+			if err != nil {
+				say(errw, "product-reads-only: %v\n", err)
+				return 2
+			}
+			for _, u := range unseen {
+				bad++
+				say(out, "FAIL unseen-grant %s: %s: no value set renders it; add one to the chart's ci folder that does\n", c, u)
 			}
 		}
 		if objects == 0 && failed == 0 {
@@ -169,7 +225,7 @@ func run(args []string, out, errw io.Writer) int {
 		say(out, "product-reads-only: %d findings in %d renders. A pod of a product writes no cluster object: grant get, list and watch on named resources in a Role of the release's namespace, bound by a RoleBinding; a change to the product goes through the Application route (ADR-0034, row X15).\n", bad, renders)
 		return 1
 	}
-	say(out, "product-reads-only: OK, %d renders of %d product charts, %d Role, ClusterRole, RoleBinding and ClusterRoleBinding objects judged: none cluster-wide, no binding to a ClusterRole, no wildcard, no verb but get, list and watch, beside create and delete on batch jobs alone\n", renders, len(charts), judged)
+	say(out, "product-reads-only: OK, %d renders of %d product charts, %d Role, ClusterRole, RoleBinding and ClusterRoleBinding objects judged: none cluster-wide, no binding to a ClusterRole, no wildcard, no verb but get, list and watch, beside create and delete on batch jobs alone and the writes admitted by name\n", renders, len(charts), judged)
 	return 0
 }
 
@@ -194,19 +250,24 @@ func valueSets(dir string) ([]string, error) {
 	return append(sets, names...), nil
 }
 
+// helmTemplate renders the chart in dir with one value set, "" for its defaults.
+func helmTemplate(dir, set string) ([]byte, error) {
+	args := []string{"template", release, ".", "--namespace", namespace, "--api-versions", "cilium.io/v2"}
+	if set != "" {
+		args = append(args, "-f", set)
+	}
+	return tool(nil, dir, "helm", args...)
+}
+
 // render runs helm template on the chart with one value set and reads every
 // document of the output through yq; an empty document is skipped, any other
 // that is not an object fails the render.
 func render(dir, set string) ([]obj, error) {
-	args := []string{"template", release, ".", "--namespace", namespace}
-	if set != "" {
-		args = append(args, "-f", set)
-	}
-	text, err := tool(nil, dir, "helm", args...)
+	rendered, err := helmTemplate(dir, set)
 	if err != nil {
 		return nil, err
 	}
-	b, err := tool(text, "", "yq", "-o=json", "-I=0", ".", "-")
+	b, err := tool(rendered, "", "yq", "-o=json", "-I=0", ".", "-")
 	if err != nil {
 		return nil, err
 	}
@@ -229,8 +290,9 @@ func render(dir, set string) ([]obj, error) {
 
 // judge returns the findings of one rendered object and how many grant
 // objects it holds; the items of a List are judged each. admit holds the write
-// rules admitted in the chart, by Role name.
-func judge(o obj, admit map[string][]string) ([]finding, int) {
+// rules admitted in the chart, by Role name; exact, when set, is the one whole
+// Role the chart may hold.
+func judge(o obj, admit map[string][]string, exact *exactRole) ([]finding, int) {
 	kind, _ := o["kind"].(string)
 	if kind == "List" {
 		var found []finding
@@ -238,7 +300,7 @@ func judge(o obj, admit map[string][]string) ([]finding, int) {
 		items, _ := o["items"].([]any)
 		for _, it := range items {
 			if item, ok := it.(obj); ok {
-				f, n := judge(item, admit)
+				f, n := judge(item, admit, exact)
 				found, judged = append(found, f...), judged+n
 			}
 		}
@@ -267,6 +329,12 @@ func judge(o obj, admit map[string][]string) ([]finding, int) {
 		}
 	case "Role", "ClusterRole":
 		rules, ok := o["rules"].([]any)
+		if kind == "Role" && exact != nil {
+			if len(rules) != 1 || !exact.is(rules[0]) {
+				found = append(found, finding{"exact-role", where, "its rules are not the one rule " + exact.rule})
+			}
+			break
+		}
 		if !ok && o["rules"] != nil {
 			found = append(found, finding{"unread-rule", where, "rules is not a list"})
 		}
@@ -278,6 +346,119 @@ func judge(o obj, admit map[string][]string) ([]finding, int) {
 		}
 	}
 	return found, 1
+}
+
+// is reports whether a rendered rule is, whole, the rule of the Role. The
+// order of its verbs grants nothing and is not compared.
+func (e *exactRole) is(r any) bool {
+	rule, ok := r.(obj)
+	if !ok {
+		return false
+	}
+	verbs, ok := words(rule["verbs"])
+	if !ok {
+		return false
+	}
+	slices.Sort(verbs)
+	same := obj{}
+	for k, v := range rule {
+		same[k] = v
+	}
+	same["verbs"] = verbs
+	return isAdmitted(same, []string{e.rule})
+}
+
+// judgeHolder returns the findings of who holds the exact Role in one render:
+// one Role, bound once, to the account of the one workload made for it.
+func judgeHolder(docs []obj, e *exactRole) []finding {
+	var roles, bindings []obj
+	runs := map[string][]string{} // the workloads that run as an account
+	var read func(o obj)
+	read = func(o obj) {
+		if items, ok := o["items"].([]any); ok && o["kind"] == "List" {
+			for _, it := range items {
+				if item, ok := it.(obj); ok {
+					read(item)
+				}
+			}
+			return
+		}
+		switch o["kind"] {
+		case "Role":
+			roles = append(roles, o)
+		case "RoleBinding":
+			bindings = append(bindings, o)
+		default:
+			if account, ok := runsAs(o); ok {
+				runs[account] = append(runs[account], fmt.Sprintf("%v %s", o["kind"], text(o, "metadata", "name")))
+			}
+		}
+	}
+	for _, o := range docs {
+		read(o)
+	}
+	var found []finding
+	if len(roles) > 1 || len(bindings) > 1 {
+		found = append(found, finding{"exact-role", "the chart", fmt.Sprintf("%d Roles and %d RoleBindings, not one of each", len(roles), len(bindings))})
+	}
+	for _, b := range bindings {
+		where := "RoleBinding " + text(b, "metadata", "name")
+		add := func(format string, args ...any) {
+			found = append(found, finding{"separate-holder", where, fmt.Sprintf(format, args...)})
+		}
+		ref := text(b, "roleRef", "name")
+		if !slices.ContainsFunc(roles, func(r obj) bool { return text(r, "metadata", "name") == ref }) {
+			add("the Role %q is not in the chart: it was not judged", ref)
+		}
+		subjects, _ := b["subjects"].([]any)
+		if len(subjects) != 1 {
+			add("%d subjects, not the one account of the workload made for the Role", len(subjects))
+		}
+		for _, s := range subjects {
+			subject, _ := s.(obj)
+			account, ns := text(subject, "name"), text(subject, "namespace")
+			switch by := runs[account]; {
+			case text(subject, "kind") != "ServiceAccount" || (ns != "" && ns != namespace):
+				add("the subject %s %q is no service account of the release's namespace", text(subject, "kind"), account)
+			case slices.Contains(e.never, account):
+				add("the account %q never holds the Role", account)
+			case account != e.holder:
+				add("the account %q is not %q: the admission policy would not know it", account, e.holder)
+			case len(by) != 1 || strings.HasPrefix(by[0], "StatefulSet "):
+				add("the account %q runs %q, not one separate workload", account, by)
+			}
+		}
+	}
+	return found
+}
+
+// runsAs returns the service account the pods of a workload run as.
+func runsAs(o obj) (string, bool) {
+	spec, _ := o["spec"].(obj)
+	if job, ok := spec["jobTemplate"].(obj); ok {
+		spec, _ = job["spec"].(obj)
+	}
+	if t, ok := spec["template"].(obj); ok {
+		spec, _ = t["spec"].(obj)
+	}
+	if _, ok := spec["containers"]; !ok {
+		return "", false
+	}
+	for _, field := range []string{"serviceAccountName", "serviceAccount"} {
+		if a := text(spec, field); a != "" {
+			return a, true
+		}
+	}
+	return "default", true
+}
+
+// text reads the word at a path of an object; "" when there is none.
+func text(o obj, path ...string) string {
+	for _, p := range path[:len(path)-1] {
+		o, _ = o[p].(obj)
+	}
+	s, _ := o[path[len(path)-1]].(string)
+	return s
 }
 
 // isAdmitted reports whether a rendered rule is, whole, one of the admitted
