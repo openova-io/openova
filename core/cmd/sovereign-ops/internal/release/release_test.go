@@ -458,7 +458,9 @@ type fixture struct {
 	identity  *fakeIdentity
 	api       *fakeAPI
 	calls     int
-	query     string // the query of the last call to the parent
+	query     string                 // the query of the last call to the parent
+	body      map[string]interface{} // the body of that call
+	stored    []pivot.StoredState    // the states of the Sovereign's bucket; nil: as the bundle has them
 	answer    int
 	reply     string
 	cfg       config
@@ -516,6 +518,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 		f.query = r.URL.RawQuery
 		var body map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.body = body
 		if r.URL.Path != "/api/v1/handover/finalise/dep-1" || r.Header.Get("Authorization") != "Bearer rel-tok" ||
 			body["bootstrapAccessRevoked"] != true || body["cloudCredentialRevoked"] != true || body["stateLineage"] != "lin-1" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -580,6 +583,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 			return nil
 		},
 	}
+	f.d.states = f.bucketStates
 	f.withPeer("r2.yaml")
 	newAPI(t, f)
 	return f

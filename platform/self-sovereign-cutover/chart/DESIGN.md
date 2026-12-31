@@ -172,7 +172,12 @@ cloud, `state-push` and `plan-gate` do for every further cloud what they do for
 the first one: its states go to `sovereign-base-r<n>` in the same bucket, its
 base is planned with its own key by the same gate, and its key and variables
 are then kept in the store. A cloud that is not taken over stops the step with
-the name of its group, and `parent-release` does not call the parent. The last
+the name of its group, and `parent-release` does not call the parent. A custody
+bundle the parent sends after the take-over is taken over by the next run of the
+step: `state-push` compares the bucket with the bundle as well as with its own
+record, pushes a newer state and has it planned again. When the parent and the
+Sovereign both wrote a state since, the run stops and names it, and pushes over
+neither. The last
 two sub-steps hand the base over: `base-inputs` writes the hand-over inputs once to the store, at
 `openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1`, and copies
 each cloud value named by the provider pack's `workspaces/cloud-values.yaml`
@@ -198,6 +203,13 @@ large apart from the secret:
 |---|---|---|---|
 | `tree` (`--tree-dir`) | disk | the pack's tree and the unpacked providers, no credential | 2Gi: 814 MiB of providers for the packs huawei and aws together, 945 MiB for every package of the release's list (aws alone 676), and a tree of 4 MiB, measured with `tofu init` |
 | `work` (`--workdir`) | memory | the states in clear, the logins, the variables, the plan file, OpenTofu's temporary files | 512Mi: the provider archives peak at 178 MiB while `init` unpacks them; the unpacked providers of the states of two clouds, 935 MiB when each state had its own, do not fit here |
+
+`parent-release` (`07-parent-release-job.yaml`) has the same volumes, sizes and
+CLI configuration for one read: right before it asks the parent to erase its
+copy, it pulls every state from the Sovereign's own bucket, which nothing else
+proves to be there still. A state that is missing, of another lineage or older
+than the one of the bundle is named, the parent is not called, and `pivotOwed`
+has the engine run `ownership-pivot` again, which puts it there.
 
 The memory limit of 2Gi holds the full `work` volume and the processes of a
 plan: OpenTofu 270 MiB and four providers of at most 307 MiB each, measured

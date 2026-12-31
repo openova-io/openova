@@ -27,32 +27,46 @@ const noClear = "nothing is pushed in clear: OpenTofu writes no state it cannot 
 // custodyPath is the bootstrap run's folder, stored at the hand-over; read only.
 const custodyPath = custodybundle.Path
 
+// readCustody reads the custody bundle once for the run; held is false when
+// the store has none.
+func (p *pivot) readCustody(ctx context.Context) (held bool, err error) {
+	if p.custody != nil {
+		return true, nil
+	}
+	rec, err := p.kv.get(ctx, custodyPath)
+	if err != nil {
+		return false, fmt.Errorf("read the custody bundle %s/%s: %w", kvMount, custodyPath, err)
+	}
+	if rec == nil {
+		return false, nil
+	}
+	if id, _ := rec["deploymentId"].(string); id != p.kit.deploymentID {
+		return false, fmt.Errorf("the custody bundle is of deployment %q and this Sovereign of deployment %q", id, p.kit.deploymentID)
+	}
+	enc, err := custodybundle.Files(ctx, rec, p.kv.get)
+	if err != nil {
+		return false, err
+	}
+	custody := make(map[string][]byte, len(enc))
+	for rel, v := range enc {
+		b, err := base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			return false, fmt.Errorf("the file %s of the custody bundle is not base64: %w", rel, err)
+		}
+		custody[rel] = b
+	}
+	p.custody = custody
+	return true, nil
+}
+
 // custodyFile returns one file of the custody bundle.
 func (p *pivot) custodyFile(ctx context.Context, name string) ([]byte, error) {
-	if p.custody == nil {
-		rec, err := p.kv.get(ctx, custodyPath)
-		if err != nil {
-			return nil, fmt.Errorf("read the custody bundle %s/%s: %w", kvMount, custodyPath, err)
-		}
-		if rec == nil {
-			return nil, fmt.Errorf("the custody bundle %s/%s holds no value: the parent stores it at the hand-over, before this step", kvMount, custodyPath)
-		}
-		if id, _ := rec["deploymentId"].(string); id != p.kit.deploymentID {
-			return nil, fmt.Errorf("the custody bundle is of deployment %q and this Sovereign of deployment %q", id, p.kit.deploymentID)
-		}
-		enc, err := custodybundle.Files(ctx, rec, p.kv.get)
-		if err != nil {
-			return nil, err
-		}
-		custody := make(map[string][]byte, len(enc))
-		for rel, v := range enc {
-			b, err := base64.StdEncoding.DecodeString(v)
-			if err != nil {
-				return nil, fmt.Errorf("the file %s of the custody bundle is not base64: %w", rel, err)
-			}
-			custody[rel] = b
-		}
-		p.custody = custody
+	held, err := p.readCustody(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
+		return nil, fmt.Errorf("the custody bundle %s/%s holds no value: the parent stores it at the hand-over, before this step", kvMount, custodyPath)
 	}
 	b, ok := p.custody[name]
 	if !ok || len(bytes.TrimSpace(b)) == 0 {
@@ -191,7 +205,9 @@ func (p *pivot) pull(ctx context.Context, t target) (*tfstate, error) {
 
 // pushHolds holds when the bucket holds, for the base state, for each unit
 // state-push recorded and for each state of each further cloud, the lineage it
-// pushed at its serial or higher, and at the same serial the same resources.
+// pushed at its serial or higher, and at the same serial the same resources,
+// and when the custody bundle holds nothing newer: a bundle the parent sent
+// after the take-over is taken over by the run that finds it.
 func (p *pivot) pushHolds(ctx context.Context) (bool, string, error) {
 	units, err := BootstrapUnits(p.status)
 	if err != nil {
@@ -206,12 +222,16 @@ func (p *pivot) pushHolds(ctx context.Context) (bool, string, error) {
 		return false, err.Error(), nil
 	}
 	var proofs []string
-	for _, t := range p.allTargets(units, groups) {
+	ts := p.allTargets(units, groups)
+	for _, t := range ts {
 		ok, ev, err := p.targetHolds(ctx, t)
 		if err != nil || !ok {
 			return false, ev, err
 		}
 		proofs = append(proofs, ev)
+	}
+	if stray := p.strayState(ts); stray != "" {
+		return false, "the custody bundle holds the state " + stray + ", which was not pushed", nil
 	}
 	return true, strings.Join(proofs, "; "), nil
 }
@@ -247,6 +267,9 @@ func (p *pivot) targetHolds(ctx context.Context, t target) (bool, string, error)
 		return false, "", err
 	} else if other {
 		return false, fmt.Sprintf("%s holds other resources than the pushed ones at the same serial %d", t.key, serial), nil
+	}
+	if why, err := p.handedNewer(ctx, t, remote); err != nil || why != "" {
+		return false, why, err
 	}
 	return true, fmt.Sprintf("%s holds lineage %s at serial %d", t.key, remote.Lineage, remote.Serial), nil
 }
@@ -286,6 +309,10 @@ func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error
 			}
 		}
 	}
+	ts := p.allTargets(units, groups)
+	if stray := p.strayState(ts); stray != "" {
+		return "", nil, fmt.Errorf("the custody bundle holds the state %s, and the pack at the running revision lists no such bootstrap unit: nobody would take it over", stray)
+	}
 	rec, err := json.Marshal(units)
 	if err != nil {
 		return "", nil, fmt.Errorf("record the bootstrap units: %w", err)
@@ -295,7 +322,7 @@ func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error
 		return "", nil, err
 	}
 	var proofs []string
-	for _, t := range p.allTargets(units, groups) {
+	for _, t := range ts {
 		ev, err := p.pushTarget(ctx, t, raws[t.key], facts)
 		if err != nil {
 			return "", nil, err
@@ -309,10 +336,24 @@ func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error
 // and no resource.
 const firstState = `{"version":4,"serial":1,"lineage":"sovereign-ops-first-state","outputs":{},"resources":[]}`
 
+// wroteOn says whether the Sovereign changed remote since it was recorded as
+// was, so that a bundle at serial next may not go over it. A later serial below
+// next with the recorded resources is no change; one above next cannot be
+// written over without force. At next itself the sums decide, in pushTarget.
+func wroteOn(remote *tfstate, was State, next uint64) bool {
+	if remote.Serial > next {
+		return true
+	}
+	now, err := remote.state()
+	return remote.Serial > was.Serial && remote.Serial < next && (err != nil || now.Sum != was.Sum)
+}
+
 // pushTarget moves raw, whole, to t's key over no state, a lower serial of
 // its lineage, or another lineage without a resource; another lineage with
 // resources stops the step, and so do other resources at the bootstrap state's
-// own serial. It adds what the bucket then holds to facts.
+// own serial. A bundle newer than the one taken over stops it too when the
+// Sovereign has written the state since: each copy then holds a change the
+// other lacks. It adds what the bucket then holds to facts.
 //
 // A key without a state gets firstState before raw: to an s3 key without an
 // object OpenTofu writes a state under a new lineage, also with -force, and
@@ -338,6 +379,10 @@ func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[
 		if remote == nil {
 			return "", fmt.Errorf("%s holds no state after a push", t.key)
 		}
+	}
+	if was := p.recorded(t); was.Lineage == local.Lineage && remote.Lineage == local.Lineage && was.Serial < local.Serial && wroteOn(remote, was, local.Serial) {
+		return "", fmt.Errorf("the state %s was taken over at serial %d; since then the parent wrote serial %d of it and the Sovereign serial %d: each may hold a change the other lacks, and nothing is pushed over either",
+			t.key, was.Serial, local.Serial, remote.Serial)
 	}
 	var ev string
 	push, force := true, false
