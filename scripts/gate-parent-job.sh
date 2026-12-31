@@ -2720,7 +2720,7 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   reset_stub; mkdir -p "$T/ld"
   ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GATE_TOOLS="$T/tools" GITHUB_RUN_ID=42 ENV_LABEL=envone GATE_LOGIN_DIR="$T/ld" GATE_PULL_USER=bot GATE_PULL_TOKEN=pull-token-jkl
     TOOLS="$T/tools" cmd_run --mode live --out "$T/r0" --targets "$TG" --job-image "$JI" --probe-image "$PI" ) > "$T/r0.out" 2>&1 \
-    && [ "$(grep -o 'create -f [^ ]*' "$T/calls" | paste -sd' ' -)" = "create -f $T/r0/job.json create -f $T/r0/policy.json create -f $T/ld/pull.json create -f $T/ld/secret.json" ] \
+    && [ "$(grep -o 'create -f [^ ]*' "$T/calls" | paste -sd' ' -)" = "create -f $T/r0/policy.json create -f $T/ld/secret.json create -f $T/ld/pull.json create -f $T/r0/job.json" ] \
     && [ -z "$(find "$T/ld" -type f)" ]
   ok $? "run: the Secrets are written to the folder of the logins, not beside the output, and are gone after it"
 
