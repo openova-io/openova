@@ -140,7 +140,12 @@ Consistency first for a new realm: it is Ready only after it was read back.
   at the next pass, and the owner has no access until `spec.owners` follows.
 - Without the lightweight token Keycloak would put the administration roles of every realm the client made into its token, about
   half a kilobyte per Organization. At 136 Organizations that token was 65,581 bytes and Keycloak refused every call of the
-  controller with HTTP 431, for all Organizations at once. With it the token was 807 bytes at 140 realms.
+  controller with HTTP 431, for all Organizations at once. With it the token was 807 bytes with
+  no realm made and 807 bytes at 300 realms.
+- What stays the same with every Organization is the right that is given, `create-realm`, and the token. What Keycloak holds
+  beside it grows: the client administers each realm it made until that realm is removed, so its secret still opens every
+  Organization's realm. Keycloak adds that at every creation of a realm, and only an account that manages the users of the
+  realm `master` could take it away again: such an account would hold more than this client does.
 - Nobody changes the own e-mail address. A sovereign-admin changes it, and answers for the address belonging to that person.
 - The first sign-in through a broker has no step in Keycloak that refuses an address that is not verified. What holds that way
   closed is that the address cannot be edited by its holder and that the controller checks it before it opens an Organization.
