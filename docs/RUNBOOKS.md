@@ -444,6 +444,15 @@ For partial-state recovery, see §2.2 and the `operator-recover-sovereign.sh` sc
 
 **Burned once on t124 (2026-05-16):** `DELETE /api/v1/deployments/{id}` is **record-only** — it does NOT destroy Hetzner resources. Use `POST /api/v1/deployments/{id}/wipe` with hcloud + S3 creds in the body — this is the canonical destructive operation (`tofu destroy` + `hetzner.Purge` + S3 delete).
 
+**While a wipe or a create runs, the parent's API is slow, not dead.** The engine runs inside the API's own container and shares its limits (4 processors, 6Gi). The liveness check allows 5 s for an answer and restarts the container only after 12 misses in a row, about two minutes without one answer. Do not restart the API by hand during that time: a restart breaks the wipe off. To see whether the container restarted, compare its restart count before and after:
+
+```bash
+kubectl -n <namespace> get pod -l app.kubernetes.io/name=catalyst-api \
+  -o custom-columns='POD:.metadata.name,RESTARTS:.status.containerStatuses[*].restartCount,LAST:.status.containerStatuses[*].lastState.terminated.reason'
+```
+
+`OOMKilled` under `LAST` means that the engine and the API together needed more memory than the limit: raise `catalystApi.resources.limits.memory` (in the literal manifest of a parent without Helm: `api-deployment-kustomize.yaml`), never the times of the check.
+
 ---
 
 ## §2 — Day-2 operations
