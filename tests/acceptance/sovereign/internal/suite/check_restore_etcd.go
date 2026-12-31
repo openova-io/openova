@@ -17,22 +17,26 @@ import (
 
 // Check FND-G16, the etcd restore drill of decision record 0036 (B1 etcd row,
 // B3 and B4). Every control-plane server of a region uploads its own etcd
-// snapshot every 12 hours to etcd/<region>/ of the bucket (FND-182). The
-// endpoint, the bucket, the folder and the key pair are in the k3s file
-// /etc/rancher/k3s/config.yaml.d/etcd-s3.yaml, which only root reads and which
-// is never a Secret (B3). In every region the check records:
+// snapshot every 12 hours to its own folder etcd/<region>/<node>/ of the
+// bucket; a server from before decision record 0067 uploads to etcd/<region>/
+// itself. The drill reads both places. The endpoint, the bucket, the folder and
+// the key pair are in the k3s file /etc/rancher/k3s/config.yaml.d/etcd-s3.yaml,
+// which only root reads and which is never a Secret (B3). In every region the
+// check records:
 //
 //  1. a namespace fnd-g16-<run> with one Pod on the first control-plane node
 //     by name. Its init container fetch (curl) reads that file through a
-//     read-only mount of /etc/rancher/k3s, lists the folder of the file in the
-//     bucket, prints every object it listed and fetches the newest scheduled
-//     snapshot, etcd-snapshot-<node>-<unix seconds>. Its init container
+//     read-only mount of /etc/rancher/k3s, lists the region's folder in the
+//     bucket with every server's folder below it, prints every object it listed
+//     and fetches the newest scheduled snapshot of the region,
+//     etcd-snapshot-<node>-<unix seconds>. Its init container
 //     restore runs etcdutl snapshot restore into a single-member store, and
 //     its container etcd serves that store on 127.0.0.1 only. The step fails
-//     when the Pod is not Ready, when the folder is not etcd/<region>, when
-//     the object fetched is not the newest scheduled snapshot of the listing
-//     (the check picks it again from the printed listing), or when the time
-//     in its name is 24 hours ago or more, twice the interval of B1;
+//     when the Pod is not Ready, when the folder is neither etcd/<region> nor
+//     etcd/<region>/<node>, when the object fetched is not the newest
+//     scheduled snapshot of the listing (the check picks it again from the
+//     printed listing), or when the time in its name is 24 hours ago or more,
+//     twice the interval of B1;
 //  2. the keys under /registry/namespaces/ of the restored store, listed with
 //     etcdctl in that container. The step fails when a namespace that the
 //     region lists and that was created more than a minute before the
@@ -59,10 +63,11 @@ const (
 
 // restoreEtcdName is the name k3s gives a scheduled snapshot; the group is the
 // time of the snapshot in Unix seconds.
-var restoreEtcdName = regexp.MustCompile(`^etcd-snapshot-.+-([0-9]+)$`)
+var restoreEtcdName = regexp.MustCompile(`^etcd-snapshot-[^/]+-([0-9]+)$`)
 
-// restoreEtcdFolder is the folder of B1, etcd/<region>.
-var restoreEtcdFolder = regexp.MustCompile(`^etcd/[^/]+$`)
+// restoreEtcdFolder is the folder of B1: etcd/<region>/<node>, or etcd/<region>
+// of a server from before decision record 0067. The group is the region's.
+var restoreEtcdFolder = regexp.MustCompile(`^(etcd/[^/]+)(/[^/]+)?$`)
 
 // restoreS3Lib is the shell of the drills that read the bucket (FND-G16 and
 // FND-G18). The script that includes it sets endpoint (a URL), bucket, region
@@ -115,14 +120,18 @@ scheme=https
 endpoint="$scheme://$(val etcd-s3-endpoint)"
 echo "folder=$folder" "bucket=$bucket" "endpoint=$endpoint"
 [ -n "$folder" ] && [ -n "$bucket" ] || { echo error=incomplete-etcd-s3-file; exit 1; }
-list "$folder/" > "$work/objects" || { echo error=list-failed; exit 1; }
+# The region's folder: the first two parts of the server's own.
+top=$(printf '%s' "$folder" | cut -d/ -f1,2)
+list "$top/" > "$work/objects" || { echo error=list-failed; exit 1; }
 cat "$work/objects"
-# The newest scheduled snapshot: the largest time in its name, the first in
-# the listing among equals.
-chosen=$(sed 's/^object=[^,]*,//' "$work/objects" | awk -v p="$folder/" '
+# The newest scheduled snapshot of the region, in a server's folder or directly
+# in the region's: the largest time in its name, the first in the listing among
+# equals. The folder .metadata holds what K3s notes about a snapshot.
+chosen=$(sed 's/^object=[^,]*,//' "$work/objects" | awk -v p="$top/" '
 	index($0, p) == 1 {
 		b = substr($0, length(p) + 1)
-		if (b ~ /^etcd-snapshot-.+-[0-9]+$/) { n = b; sub(/.*-/, "", n); if (n + 0 > best) { best = n + 0; key = $0 } }
+		if (b !~ /^\.metadata\//) sub(/^[^\/]+\//, "", b)
+		if (b ~ /^etcd-snapshot-[^\/]+-[0-9]+$/) { n = b; sub(/.*-/, "", n); if (n + 0 > best) { best = n + 0; key = $0 } }
 	}
 	END { print key }')
 [ -n "$chosen" ] || { echo error=no-scheduled-snapshot; exit 1; }
@@ -220,9 +229,11 @@ func (c restoreEtcdCheck) restore(ctx context.Context, region kube.Region, ns st
 	folder, chosen := v.one("folder"), v.one("chosen")
 	keys := restoreObjectKeys(v["object"])
 	ev["folder"], ev["bucket"], ev["objects"], ev["snapshot"], ev["bytes"] = folder, v.one("bucket"), len(keys), chosen, v.one("bytes")
-	if !restoreEtcdFolder.MatchString(folder) {
-		return restoreEtcdSnapshot{}, fmt.Errorf("the k3s file names the folder %q, not etcd/<region> of decision record 0036 (B1)", folder)
+	place := restoreEtcdFolder.FindStringSubmatch(folder)
+	if place == nil {
+		return restoreEtcdSnapshot{}, fmt.Errorf("the k3s file names the folder %q, not etcd/<region>/<node> of decision record 0067 nor etcd/<region> from before it", folder)
 	}
+	folder = place[1]
 	snap, ok := restoreNewestEtcd(folder, keys)
 	if !ok {
 		return restoreEtcdSnapshot{}, fmt.Errorf("the folder %s/ of the bucket holds no scheduled snapshot etcd-snapshot-<node>-<unix seconds>: nothing was measured", folder)
@@ -298,14 +309,18 @@ func restoreObjectKeys(objects []string) []string {
 	return keys
 }
 
-// restoreNewestEtcd returns the scheduled snapshot directly in folder with the
-// largest time in its name, the first in keys among equals, as the fetch does.
+// restoreNewestEtcd returns the scheduled snapshot of the region's folder with
+// the largest time in its name, the first in keys among equals, as the fetch
+// does. It lies in the folder of a server or directly in the region's.
 func restoreNewestEtcd(folder string, keys []string) (restoreEtcdSnapshot, bool) {
 	best, found := restoreEtcdSnapshot{}, false
 	for _, key := range keys {
 		base, ok := strings.CutPrefix(key, folder+"/")
 		if !ok {
 			continue
+		}
+		if server, name, below := strings.Cut(base, "/"); below && server != ".metadata" {
+			base = name
 		}
 		m := restoreEtcdName.FindStringSubmatch(base)
 		if m == nil {

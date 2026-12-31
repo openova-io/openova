@@ -1458,10 +1458,18 @@ Look at the Plan first: `kubectl -n kube-system get plans.upgrade.cattle.io etcd
 
 1. Put the key pair of `secret/catalyst/cloud/<provider>/sovereign` into `etcd-s3-access-key` and `etcd-s3-secret-key` of the file.
 2. Restart k3s on the node.
-3. Prove the upload: take a snapshot by hand on the node with `k3s etcd-snapshot save`, and see it arrive under `etcd/<region>/` in the bucket. If it does not arrive, correct the file and start again at step 2. Do not go on to step 4: the annotation clears the warning, and in mode minted it lets the old key be revoked.
+3. Prove the upload: take a snapshot by hand on the node with `k3s etcd-snapshot save`, and see it arrive in the bucket, in the folder that `etcd-s3-folder` of the file names. If it does not arrive, correct the file and start again at step 2. Do not go on to step 4: the annotation clears the warning, and in mode minted it lets the old key be revoked.
 4. Only then record the node with the `kubectl annotate node` command that the warning prints. The annotation `catalyst.openova.io/etcd-snapshot-key` holds a fingerprint of the key pair, never the key.
 
 The next run that finds every node recorded clears the warning.
+
+**Where the etcd snapshots lie.** A control-plane server uploads its snapshots to its own folder `etcd/<region>/<node>/` of the bucket and keeps its newest five there ([ADR-0067](adr/0067-each-server-keeps-its-etcd-snapshots-in-its-own-folder.md)). First boot writes that folder, so an upgrade does not change it on a server that already stands. A server whose file names `etcd/<region>` shares that folder with the others, and together they keep five. To give the servers of a standing region their own folders, on one control-plane node after the other:
+
+1. In `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml` change `etcd-s3-folder: "etcd/<region>"` to `etcd-s3-folder: "etcd/<region>/<node>"`, with the node's name as `kubectl get nodes` prints it. The file stays readable by root only (mode `0600`).
+2. Restart k3s on the node and wait until the node is Ready.
+3. Take a snapshot with `k3s etcd-snapshot save` and see it arrive under `etcd/<region>/<node>/`. Only then go on to the next node.
+
+This removes no snapshot: the first scheduled one in the new folder is the only one its count sees. The snapshots directly under `etcd/<region>/` stay, and the restore drill FND-G16 reads both places. Nothing removes them, nor the last five of a server that is gone. Delete them by hand, with their notes under `.metadata/`, once every server of the region has five newer ones in its own folder.
 
 **A refused own key (mode minted).** credential-revoke stops before it writes anything when the cloud rejects the own key. When a reader with a report (the cloud controller's `kube-system/cloud-controller-status`) answers the own key with one of its refusals after the roll, the step does four things:
 

@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,7 +45,8 @@ type boot struct {
 	sleep  func(context.Context, time.Duration) error
 	self   string // this program, started again for the work that outlives the boot
 	before func(step string) error
-	// hostname names this node; the post-back compares it with the
+	// hostname names this node; its etcd snapshots go to a folder of that
+	// name, and the post-back compares it with the
 	// region's primary node.
 	hostname func() (string, error)
 	// stageOwner is the user the staging folder and its entries must
@@ -334,7 +337,39 @@ func k3sMinor(version string) int {
 	return n
 }
 
+// etcdFolder is the line of the object-storage file that names the folder.
+var etcdFolder = regexp.MustCompile(`(?m)^etcd-s3-folder: "(.+)"$`)
+
+// snapshotFolder gives this server its own folder in the object store,
+// etcd/<region>/<node> (ADR-0067). User data is the same on every server of a
+// region and names etcd/<region>. K3s keeps the newest snapshots of its folder,
+// whichever server took them: in one shared folder the servers would remove
+// each other's. A second run finds the folder in place and changes nothing.
+func (b *boot) snapshotFolder() error {
+	p := b.path(etcdBackup)
+	data, err := os.ReadFile(p) // #nosec G304 -- the object-storage file user data wrote
+	if err != nil {
+		return err
+	}
+	m := etcdFolder.FindSubmatchIndex(data)
+	if m == nil {
+		return fmt.Errorf("%s names no etcd-s3-folder", etcdBackup)
+	}
+	node, err := b.hostname()
+	if err != nil {
+		return err
+	}
+	own := "/" + strings.ToLower(node) // the node name K3s gives a server
+	if bytes.HasSuffix(data[m[2]:m[3]], []byte(own)) {
+		return nil
+	}
+	return writeFile(p, slices.Insert(data, m[3], []byte(own)...), 0o600)
+}
+
 func (b *boot) k3s(ctx context.Context) error {
+	if err := b.snapshotFolder(); err != nil {
+		return err
+	}
 	if err := b.nodeIPs(ctx); err != nil {
 		return err
 	}
