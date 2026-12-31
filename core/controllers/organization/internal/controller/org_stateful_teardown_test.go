@@ -71,7 +71,7 @@ func statefulReconciler() *Reconciler {
 func statefulClient(t *testing.T, r *Reconciler, refuse string, extra ...client.Object) (c, flux client.Client, deletes *[]string) {
 	t.Helper()
 	s := fluxScheme(t)
-	for _, gvk := range []schema.GroupVersionKind{helmReleaseGVK, certificateGVK, gatewayGVK} {
+	for _, gvk := range []schema.GroupVersionKind{helmReleaseGVK, certificateGVK, gatewayGVK, workerPoolGVK} {
 		s.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
 		s.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
 	}

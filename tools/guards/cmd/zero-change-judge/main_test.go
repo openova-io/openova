@@ -28,6 +28,7 @@ func ran(id, code string, lines ...string) string {
 const (
 	noChange = "No changes. Your infrastructure matches the configuration."
 	pair     = "CLD-G12 group r1 cloud-b\n"
+	move     = `  # a.key has moved to a.key["1"]`
 )
 
 func upToInit() string {
@@ -63,6 +64,28 @@ func TestJudge(t *testing.T) {
 		{"a failed copy ends every group", pair + ran("copy", "1", "holds no file"), fail, "copy=FAIL", "exit code 1: holds no file"},
 		{"ends after a passing step", ran("copy", "0"), fail, "copy=PASS regenerate=FAIL", "the step did not start"},
 		{"first step missing", ran("plan", "0", noChange), fail, "copy=FAIL", "the step did not start"},
+		{"one move and nothing else", upToInit() + ran("plan", "2", move, nothing), pass,
+			"copy=PASS regenerate=PASS init=PASS plan=PASS", ""},
+		{"a move in the second group", pair + first + ran("init-r1", "0") + ran("plan-r1", "2", move, nothing), pass,
+			"copy=PASS regenerate=PASS init=PASS plan=PASS init-r1=PASS plan-r1=PASS", ""},
+		{"a move beside a change", upToInit() + ran("plan", "2", "  # a.nat will be created", move, "Plan: 1 to add, 0 to change, 0 to destroy."), fail,
+			"copy=PASS regenerate=PASS init=PASS plan=FAIL", "the plan shows changes: Plan: 1 to add, 0 to change, 0 to destroy."},
+		{"a move beside a change that is not in the list", upToInit() + ran("plan", "2", move, "Plan: 0 to add, 0 to change, 1 to destroy."), fail,
+			"copy=PASS regenerate=PASS init=PASS plan=FAIL", "1 to destroy."},
+		{"a move beside an object that is let go", upToInit() + ran("plan", "2", move, "Plan: 0 to add, 0 to change, 0 to destroy, 1 to forget."), fail,
+			"copy=PASS regenerate=PASS init=PASS plan=FAIL", "1 to forget."},
+		{"a move beside a read, which the Plan line does not count", upToInit() + ran("plan", "2", "  # data.a.b will be read during apply", move, nothing), fail,
+			"copy=PASS regenerate=PASS init=PASS plan=FAIL", "the plan shows changes: " + nothing},
+		{"a move beside a changed output", upToInit() + ran("plan", "2", move, nothing, "Changes to Outputs:"), fail,
+			"copy=PASS regenerate=PASS init=PASS plan=FAIL", "And changes to outputs."},
+		{"a move without a Plan line", upToInit() + ran("plan", "2", move), fail,
+			"copy=PASS regenerate=PASS init=PASS plan=FAIL", "no Plan line was printed"},
+		{"an address that holds the words of a move", upToInit() + ran("plan", "2", `  # a["b has moved to c"] must be replaced`, nothing), fail,
+			"copy=PASS regenerate=PASS init=PASS plan=FAIL", "the plan shows changes: " + nothing},
+		{"exit code 2 without a move and without a count", upToInit() + ran("plan", "2", nothing), fail,
+			"copy=PASS regenerate=PASS init=PASS plan=FAIL", "the plan shows changes: " + nothing},
+		{"a move in a plan that failed", upToInit() + ran("plan", "1", move, nothing), fail,
+			"copy=PASS regenerate=PASS init=PASS plan=FAIL", "tofu plan exit code 1"},
 		{"a plan that did not finish", upToInit() + "CLD-G12 begin plan " + t0 + "\nCLD-G12 line plan   # a will be created\n", fail,
 			"copy=PASS regenerate=PASS init=PASS plan=FAIL", "the step did not finish:   # a will be created"},
 		{"exit 0 without the line", upToInit() + ran("plan", "0", "nothing"), fail,
@@ -112,6 +135,22 @@ func TestStepFields(t *testing.T) {
 	if s := res.Steps[5]; s.Evidence["provider"] != "cloud-b" || s.Evidence["plan"] != "No changes." ||
 		s.Name != "tofu plan -detailed-exitcode shows no change, provider group r1 (cloud-b)" {
 		t.Errorf("the second group's plan: %+v", s)
+	}
+	const change = "  # a.nat will be created"
+	res = judge(read(pair+upToInit()+ran("plan", "2", change, move, "Plan: 1 to add")+ran("init-r1", "0")+ran("plan-r1", "2", move, nothing)), now)
+	actions, _ = res.Steps[3].Evidence["actions"].([]string)
+	moved, _ := res.Steps[3].Evidence["moved"].([]string)
+	if len(actions) != 1 || actions[0] != strings.TrimSpace(change) || len(moved) != 1 || moved[0] != strings.TrimSpace(move) {
+		t.Errorf("a change and a move are not told apart: actions %v, moved %v", actions, moved)
+	}
+	moved, _ = res.Steps[5].Evidence["moved"].([]string)
+	if s := res.Steps[5]; s.Status != pass || len(moved) != 1 || moved[0] != strings.TrimSpace(move) || s.Evidence["plan"] != nothing || s.Evidence["provider"] != "cloud-b" {
+		t.Errorf("a plan of one move: %+v", s)
+	}
+	var log bytes.Buffer
+	show(&log, res)
+	if want := "CLD-G12 plan-r1    PASS\n    " + strings.TrimSpace(move) + "\n"; !strings.Contains(log.String(), want) {
+		t.Errorf("the log does not name the address that moved:\n%s", log.String())
 	}
 	if s := res.Steps[0]; s.StartedAt != t0 || s.FinishedAt != t1 || s.DurationMS != 1000 {
 		t.Errorf("times of copy: %+v", s)
