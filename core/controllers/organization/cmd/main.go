@@ -58,6 +58,29 @@ func init() {
 	utilruntime.Must(pcapi.AddToScheme(scheme))
 }
 
+// managerOptions are the manager's scheme and what it caches.
+//
+// The only ConfigMaps this program watches are the declarations of Git clients
+// (SVC-638); every other one is read directly, never cached.
+//
+// Secrets are never cached: the program gets the few it needs by name, each
+// under a Role of one namespace. A cached read would list and watch every
+// Secret of the cluster, for which the program has no right, and would then
+// wait for that list without an end.
+func managerOptions() (ctrl.Options, error) {
+	gitClientDeclared, err := labels.NewRequirement(controller.GitClientLabel, selection.Exists, nil)
+	if err != nil {
+		return ctrl.Options{}, err
+	}
+	return ctrl.Options{
+		Scheme: scheme,
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.ConfigMap{}: {Label: labels.NewSelector().Add(*gitClientDeclared)},
+		}},
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
+	}, nil
+}
+
 func main() {
 	// CTL-208 — the chart's pre-upgrade hook runs this image with the
 	// subcommand to hand the per-Organization objects over from the retired
@@ -178,8 +201,9 @@ func main() {
 	sovereignRegionRepoOwner := envOr("SOVEREIGN_REGION_REPO_OWNER", "openova")
 	sovereignRegionRepo := envOr("SOVEREIGN_REGION_REPO", "sovereign-regions")
 	// Slice F2 (#1098): namespace where federation client-secret K8s
-	// Secrets live. Defaults to the controller's own namespace so the
-	// ClusterRole `secrets:get` rule + cache scope stay minimal.
+	// Secrets live. The chart's value federationSecretNamespace sets it and
+	// gives the controller its right to get Secrets there; without the value
+	// the controller has no such right.
 	fedSecretNs := envOr("CATALYST_FEDERATION_SECRET_NAMESPACE", "catalyst-controllers")
 	// Namespace where per-Org UserAccess Claim CRs are written. Defaults
 	// to `catalyst-system` per the qa-fixtures convention. Per Inviolable
@@ -249,23 +273,16 @@ func main() {
 	tenantConsoleLBIPv4 := strings.TrimSpace(os.Getenv("CATALYST_TENANT_CONSOLE_LB_IPV4"))
 	tenantPrimaryLBIPv4 := strings.TrimSpace(os.Getenv("CATALYST_OTECH_INGRESS_IPV4"))
 
-	// The only ConfigMaps this program watches are the declarations of Git
-	// clients (SVC-638); every other one is read directly, never cached.
-	gitClientDeclared, err := labels.NewRequirement(controller.GitClientLabel, selection.Exists, nil)
+	options, err := managerOptions()
 	if err != nil {
 		log.Error(err, "git client label")
 		os.Exit(1)
 	}
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme: scheme,
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&corev1.ConfigMap{}: {Label: labels.NewSelector().Add(*gitClientDeclared)},
-		}},
-		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
-		HealthProbeBindAddress: probeAddr,
-		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "organization-controller.orgs.openova.io",
-	})
+	options.Metrics = metricsserver.Options{BindAddress: metricsAddr}
+	options.HealthProbeBindAddress = probeAddr
+	options.LeaderElection = enableLeaderElection
+	options.LeaderElectionID = "organization-controller.orgs.openova.io"
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
 	if err != nil {
 		log.Error(err, "manager init")
 		os.Exit(1)

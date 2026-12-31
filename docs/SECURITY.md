@@ -661,7 +661,7 @@ What each kind of attacker obtains from a Sovereign today, and what the target d
 | Actor | Obtains today | Obtains in the target |
 |---|---|---|
 | Reads etcd, an etcd snapshot or a backup | Ciphertext, because every k3s server is started with secrets encryption (`secretbox`). With the k3s server token as well, which unwraps the etcd key: every Kubernetes Secret, including `openbao-unseal-keys`, and with it a root token and every OpenBao value. From a cluster installed before the encryption flags: every Secret in the clear. | Ciphertext. With the k3s server token as well: the Secret objects that the platform lists as exceptions, and no Application credential. No path into OpenBao. |
-| Reads the Secret objects of one namespace | The secrets of that namespace. In a namespace of an Organization with a database backup: the login of that one bucket, in `<release>-backup-store`. The agent runtime's controller, the members of tier `admin` and `owner`, and every Pod that mounts the Secret by name can read it there. After its order is removed the login of a bucket at the cloud stays valid until the bucket is emptied. Both are accepted and open in [ADR-0053](adr/0053-the-backup-key-of-a-products-database-reaches-the-database-operator-alone.md). In `openbao`: the unseal key, so root on OpenBao. In `flux-system`: the pull secret and the object-storage credential that cloud-init writes there, the seed Secret `bootstrap-seed` that it writes with the Harbor robot token, the domain-manager credential and the DNS-01 key, and the Secrets that Flux renders from that seed. In every namespace: the pull secret `ghcr-pull`, which the reflector copies into every namespace. In `catalyst-system`: the Harbor robot token as well, the one namespace the reflector copies it into. | The listed exceptions of that namespace. No Application credential and no OpenBao key material exists as a Secret. |
+| Reads the Secret objects of one namespace | The secrets of that namespace. In a namespace of an Organization with a database backup: the login of that one bucket, in `<release>-backup-store`. The members of tier `admin` and `owner`, and every Pod that mounts the Secret by name can read it there. After its order is removed the login of a bucket at the cloud stays valid until the bucket is emptied. Both are accepted and open in [ADR-0053](adr/0053-the-backup-key-of-a-products-database-reaches-the-database-operator-alone.md). In `openbao`: the unseal key, so root on OpenBao. In `flux-system`: the pull secret and the object-storage credential that cloud-init writes there, the seed Secret `bootstrap-seed` that it writes with the Harbor robot token, the domain-manager credential and the DNS-01 key, and the Secrets that Flux renders from that seed. In every namespace: the pull secret `ghcr-pull`, which the reflector copies into every namespace. In `catalyst-system`: the Harbor robot token as well, the one namespace the reflector copies it into. | The listed exceptions of that namespace. No Application credential and no OpenBao key material exists as a Secret. |
 | Creates an ExternalSecret in one namespace | In a namespace of an Organization: the keys under that namespace's own prefix `openova/apps/<namespace>/`, through its own SecretStore `openbao`; the keys of its databases' backups at `<namespace>/backup/*` of `mounted/`, through its SecretStore `openbao-backup`; and with several regions its own prefix `openova/apps/<namespace>/` of a peer region, through its store `vault-<peer>`, where the admission rule alone sets the limit (it also reads `dataTo` and refuses a key with a `.` or `..` segment). The ClusterSecretStore `vault-region1` does not serve such a namespace, and the admission rule `external-secret-remote-key-scope` refuses every other key there. In a platform namespace, through `vault-region1`: the keys under its own prefix and under the prefixes that the value `legacyKeyMap` of bp-external-secrets-stores lists for it, because the same rule refuses every other key. The OpenBao policy of the store refuses the hand-over archive at `secret/catalyst/tofu-phase0-archive`. | The keys under that namespace's own prefix. |
 | Compromises one pod | The pod's own secrets. The cloud-init user data of its node, with every bootstrap secret, from the metadata address. Any Service of the cluster, because the cluster-wide default-deny policy is installed switched off. | The pod's own mounted credentials, the dynamic ones expiring. Network policy closes the metadata address and the other namespaces. |
 | Compromises one worker node | The Secrets of the pods on it, the k3s agent token and the user data of the node. | The credentials of the pods on it and the agent token. No server token, no seal key, no etcd key. |
@@ -671,6 +671,72 @@ What each kind of attacker obtains from a Sovereign today, and what the target d
 | Reaches the public routes | The OpenBao API, apart from 15 system path prefixes such as root generation, unseal, seal, init and rekey, which the route answers with a redirect to the user interface. The Keycloak clients whose secrets can be computed. The Kubernetes API on port 6443, open to every address. | Sign-in pages only. The OpenBao system paths are not routed, and the control ports are closed. |
 | Reads the infrastructure state or the user data of a node | Every bootstrap secret and the cloud key. | The bootstrap secrets of that Sovereign only. The state is encrypted, and pods cannot reach the user data. |
 <!-- sec-threat-model:end -->
+
+### 10.2 Who reads the Secrets of an Organization
+
+> State: built. Evidence: tools/guards/cmd/kit-policies/secretlist.go
+
+Every account and role that may get, list or watch a Secret in an Organization's namespace through the Kubernetes API. The guard `kit-policies` compares the list with the rendered charts, with the Roles under `clusters/_template` and with the objects that the organization controller writes for each Organization. A right without its line fails the check, and so does a line that names other Secrets or verbs than the right, or a line that no right stands behind.
+
+Two readers have a right for one Organization alone. The service that installs applications, `provisioning`, reads the kubeconfig of the Organization by name; the organization controller writes that Role with the Organization, and it goes with it. The controller of the agent workspace, `kagent-controller`, reads no Secret: a sidecar of its Pod answers its requests for Secrets with an empty list.
+
+How to read a line: `<slug>` is the Organization and `<application>` the name an Application is installed under. A chart that the shared kit does not install is shown in the namespace `<slug>`, also when a provider pack installs it for the whole Sovereign. "All" with an account outside `<slug>` means the Secrets of every namespace. `role` is a role without a binding in the charts: people get it, or a controller binds it in one namespace. An account that may create a Pod in the namespace can also mount a Secret by its name; the list does not show that, nor the rights that only a value of an Application switches on.
+
+Three accounts are not in the list because the first boot of a control-plane node makes them and no chart does. They hold `cluster-admin`: `kube-system/parent-bootstrap`, `kube-system/handover-peer` and the account of `core/cmd/sovereign-ops/internal/firstboot/account.yaml`.
+
+<!-- secret-readers:begin -->
+| Reader | Secrets | Verbs | What for |
+|---|---|---|---|
+| `<slug>/<application>-secrets-birth` | `stalwart-admin` | get | The Job that makes the first password of a mail server |
+| `<slug>/<application>-secrets-birth` | `wordpress-db-app` | get | The Job that makes the first password of a website's database |
+| `<slug>/<application>-signingkey-job` | `<application>-signingkey` | get | The Job that makes the signing key of a chat server |
+| `<slug>/hcloud-cloud-controller-manager` | all | get list watch | The cloud's controller, as cluster-admin; installed by a provider pack |
+| `<slug>/knative-operator` | all | get list watch | The Knative operator, in every namespace |
+| `<slug>/kserve-controller-manager` | all | get | The KServe controller: the logins of the stores that a model names, in every namespace |
+| `<slug>/operator-webhook` | all | get list watch | The webhook of the Knative operator: its certificate, in its own namespace |
+| `<slug>/stunner-gateway-operator-controller-manager` | all | get list watch | The STUNner operator: the logins that its Gateways name, in every namespace |
+| `<slug>/vc-<application>` | all | get list watch | The virtual cluster of the Organization: the Secrets that it copies for its Pods |
+| `catalyst-system/catalyst-api-cutover-driver` | all | get list watch | The control-plane API: the console's view of the resources, and the logins it reads in namespaces that are made at run time |
+| `catalyst-system/catalyst-api-cutover-driver` | `catalyst-handover-jwt-public` | get | The same account: the public key of the hand-over |
+| `catalyst-system/catalyst-api-cutover-driver` | `cutover-secondary-kubeconfigs` | get | The same account: the logins of the other regions |
+| `catalyst/bp-self-sovereign-cutover-runner` | all | get list watch | The cutover: finds the registry logins that it moves to the Sovereign's own registry |
+| `catalyst/sovereign-ops` | all | list | The release from the parent: looks for copies of the parent's key |
+| `cert-manager/cert-manager` | all | get list watch | Certificates and their keys, in the namespace of each Certificate |
+| `cert-manager/cert-manager-cainjector` | all | get list watch | The authorities that it writes into webhooks |
+| `cert-manager/cert-manager-powerdns-webhook-bp-cert-manager-powerdns-webhook` | all | get | The key of the DNS server that an Issuer names |
+| `cnpg-system/cnpg-cloudnative-pg` | all | get list watch | The logins, certificates and backup stores of each database |
+| `crossplane-system/crossplane` | all | get list watch | The logins of its providers and the connection Secrets of its resources |
+| `external-secrets-system/external-secrets` | all | get list watch | The Secrets that it writes from the secret store |
+| `external-secrets-system/external-secrets-cert-controller` | all | get list watch | The certificate of its webhook |
+| `flux-system/bp-flux-stuck-hr-recovery` | all | get list | Helm's release records beside each HelmRelease |
+| `flux-system/helm-controller` | all | get list watch | Applies every release, as cluster-admin |
+| `flux-system/image-automation-controller` | all | get list watch | The login that its source names |
+| `flux-system/image-reflector-controller` | all | get list watch | The login that its source names |
+| `flux-system/kustomize-controller` | all | get list watch | Applies every manifest, as cluster-admin |
+| `flux-system/notification-controller` | all | get list watch | The login or token that a provider or receiver names |
+| `flux-system/source-controller` | all | get list watch | The login that a source names |
+| `flux-system/source-watcher-controller` | all | get list watch | The login that a source names |
+| `grafana/grafana` | all | get list watch | The sidecar that collects dashboards and data sources by label |
+| `group crossplane:masters` | all | get list watch | The group of the upstream chart; no account of the charts is in it |
+| `kube-system/cilium-operator` | all | get list watch | The certificates that a Gateway names |
+| `kyverno/kyverno-cleanup-controller` | all | list | The seed Secrets that one cleanup policy removes |
+| `model-gateway/agentgateway` | all | get list watch | The certificates and logins that its Gateways and backends name |
+| `nats-system/jetstream-controller` | all | get list watch | The logins that its Accounts name |
+| `org-services/provisioning` | `tenant-<slug>-kubeconfig` | get | The service that installs applications: the login of the Organization's own cluster |
+| `reflector/reflector` | all | get list watch | The annotated Secrets that it copies |
+| `reloader/reloader-reloader` | all | get list watch | The changes of the Secrets that a workload names |
+| `role bp-kyverno-policies-cleanup-replication-ca-seed` | all | list | Part of the role of Kyverno's cleanup controller |
+| `role crossplane:aggregate-to-admin` | all | get list watch | Part of the built-in role `admin` |
+| `role crossplane:aggregate-to-edit` | all | get list watch | Part of the built-in role `edit` |
+| `role crossplane:system:aggregate-to-crossplane` | all | get list watch | Part of the role of `crossplane` |
+| `role crossplane-edit` | all | get list watch | An editor's role of the upstream chart; nothing in the tree binds it |
+| `role k8s-credential-provider-secret-reader` | all | get | The organization controller binds it to `ate-system/k8s-credential-provider` in the namespace of each Organization with an agent workspace: the logins that its agents use |
+| `role openova:application-admin` | all | get list watch | An admin of an Application, in its namespace |
+| `role openova:tier-admin` | all | get list watch | A member of tier `admin`, in the Organization's namespace |
+| `role openova:tier-owner` | all | get list watch | A member of tier `owner`, in the Organization's namespace |
+| `trivy-system/trivy-trivy-operator` | all | get | The registry logins of the images that it scans |
+| `velero/velero` | all | get list watch | Backs up and restores every object, as cluster-admin |
+<!-- secret-readers:end -->
 
 ---
 

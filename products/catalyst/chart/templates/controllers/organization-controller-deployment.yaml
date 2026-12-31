@@ -204,6 +204,13 @@ spec:
             # anonymous (parity with application-controller FLUX_GITEA_SECRET_REF).
             - name: CATALYST_FLUX_GITEA_SECRET_REF
               value: {{ .Values.controllers.organization.fluxGiteaSecretRef | default "" | quote }}
+            {{- with .Values.controllers.organization.federationSecretNamespace }}
+            # The namespace of the client secrets that an Organization's
+            # federationConfig.clientSecretRef names; the controller may get
+            # Secrets there (organization-controller-secrets-role.yaml).
+            - name: CATALYST_FEDERATION_SECRET_NAMESPACE
+              value: {{ . | quote }}
+            {{- end }}
             # Per-Org UserAccess Claim CRs are namespace-scoped on the
             # live API server (qa-loop iter-8 Fix #42 root cause: the
             # controller previously called Get/Create with an empty

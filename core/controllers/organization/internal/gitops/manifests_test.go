@@ -242,9 +242,9 @@ func TestRender_ProvisioningRBACAndVclusterTargetNS_4991(t *testing.T) {
 		"kind: Role", "kind: RoleBinding", "name: provisioning-tenant",
 		"namespace: acme", "name: provisioning", "namespace: org-services",
 		"delete",
-		// The secrets rule is read only: the funnel writes no Secret through
-		// the API; tenant-<slug>-kubeconfig has one producer (region_local.go).
-		"    resources: [\"secrets\"]\n    verbs: [\"get\", \"list\", \"watch\"]\n",
+		// The secrets rule is one get of one name; secret_readers_test.go
+		// judges what the whole tree gives this account.
+		"    resources: [\"secrets\"]\n    resourceNames: [\"tenant-acme-kubeconfig\"]\n    verbs: [\"get\"]\n",
 	} {
 		if !strings.Contains(string(rbac), want) {
 			t.Errorf("provisioning-rbac.yaml missing %q\n%s", want, string(rbac))

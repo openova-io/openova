@@ -8,12 +8,13 @@
 #      delete), asks for a failed issuance again (certificates/status update,
 #      NET-632), ends the request of a hung order (certificaterequests get,
 #      certificaterequests/status update, orders and challenges list), reads it and watches it (get, list, watch), reads the
-#      ClusterIssuer it names (clusterissuers get, new with CTL-204), reads the
-#      issued Secret it copies into the other regions (secrets get), appends and
+#      ClusterIssuer it names (clusterissuers get, new with CTL-204), appends and
 #      removes the Organization's listeners on the console Gateway (gateways get,
 #      update) and writes and deletes the console route (httproutes create,
 #      update, delete). A verb missing here passes every unit test (the fake
-#      client grants everything) and fails on a cluster.
+#      client grants everything) and fails on a cluster. The issued Secret it
+#      copies into the other regions it reads under its Role in that Secret's
+#      namespace; the ClusterRole reads no Secret (case 2b).
 #   2. catalyst-api's ClusterRole (cutover-driver) grants none of the write verbs
 #      its deleted console writers used: certificates create and delete,
 #      gateways patch and update, httproutes create and delete, namespaces
@@ -32,10 +33,12 @@ trap 'rm -rf "$TMP"' EXIT
 cd "$CHART_DIR"
 
 ORG_ROLE="templates/controllers/organization-controller-clusterrole.yaml"
+ORG_TLS_ROLE="templates/controllers/organization-controller-console-tls-secret-role.yaml"
 API_ROLE="templates/clusterrole-cutover-driver.yaml"
 
 helm template ctl204 . --show-only "$ORG_ROLE" > "$TMP/org.yaml"
 helm template ctl204 . --show-only "$API_ROLE" > "$TMP/api.yaml"
+helm template ctl204 . --show-only "$ORG_TLS_ROLE" | yq 'select(.kind == "Role")' > "$TMP/org-tls.yaml"
 
 for f in org api; do
   if [ "$(yq -r '.kind' "$TMP/$f.yaml")" != "ClusterRole" ]; then
@@ -85,7 +88,8 @@ granted "$TMP/org.yaml" cert-manager.io certificaterequests/status update
 granted "$TMP/org.yaml" acme.cert-manager.io orders list
 granted "$TMP/org.yaml" acme.cert-manager.io challenges list
 granted "$TMP/org.yaml" cert-manager.io clusterissuers get
-granted "$TMP/org.yaml" "" secrets get
+# The issued Secret, copied into the other regions: get in its namespace alone.
+granted "$TMP/org-tls.yaml" "" secrets get
 granted "$TMP/org.yaml" gateway.networking.k8s.io gateways get update
 granted "$TMP/org.yaml" gateway.networking.k8s.io httproutes get create update delete
 
@@ -94,6 +98,12 @@ withheld "$TMP/api.yaml" cert-manager.io certificates create update patch delete
 withheld "$TMP/api.yaml" gateway.networking.k8s.io gateways patch update
 withheld "$TMP/api.yaml" gateway.networking.k8s.io httproutes create update patch delete
 withheld "$TMP/api.yaml" "" namespaces delete
+
+echo "[org-console-tls-rbac] Case 2b: the organization-controller's ClusterRole reads no Secret"
+if [ -n "$(verbs_of "$TMP/org.yaml" "" secrets)" ]; then
+  echo "FAIL: the ClusterRole grants '$(verbs_of "$TMP/org.yaml" "" secrets | tr '\n' ' ')' on Secrets of every namespace"
+  fail=1
+fi
 # Control: the read the console's Organization page uses stays.
 granted "$TMP/api.yaml" cert-manager.io certificates get list watch
 

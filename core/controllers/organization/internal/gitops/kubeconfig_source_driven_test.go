@@ -106,6 +106,9 @@ func kcStubs(t *testing.T, raw string) []kcStub {
 		if s.Metadata.Name == "" {
 			continue
 		}
+		if s.Kind == "Role" || s.Kind == "RoleBinding" {
+			continue // the reader of the flux-system copy: secret_readers_test.go
+		}
 		if s.Kind != "Secret" {
 			t.Fatalf("%s is a %s, want Secret", s.key(), s.Kind)
 		}

@@ -29,21 +29,28 @@ name: Test — Provisioning Service (Go)
 # and the org-controller's quota table are gone, and with them the paths they
 # needed and the Blueprint Release trigger that re-ran the pin-parity guard.
 #
-# The one file outside the module a test reads now:
+# The files outside the module a test reads now:
 #   products/catalyst/bootstrap/api/internal/orgintake/**  the cart product
 #     table (cartProducts) that handlers/product_table_parity_test.go holds
 #     equal to this module's applicationOfProduct
+#   core/controllers/organization/internal/gitops/{manifests,region_local}.go
+#     this service's right to Secrets, which handlers/secret_reads_test.go runs
+#     the service's reads against
 on:
   push:
     paths:
       - 'core/services/provisioning/**'
       - 'products/catalyst/bootstrap/api/internal/orgintake/**'
+      - 'core/controllers/organization/internal/gitops/manifests.go'
+      - 'core/controllers/organization/internal/gitops/region_local.go'
       - '.github/workflows/test-provisioning-service.yaml'
     branches: [main]
   pull_request:
     paths:
       - 'core/services/provisioning/**'
       - 'products/catalyst/bootstrap/api/internal/orgintake/**'
+      - 'core/controllers/organization/internal/gitops/manifests.go'
+      - 'core/controllers/organization/internal/gitops/region_local.go'
       - '.github/workflows/test-provisioning-service.yaml'
   workflow_dispatch:
 

@@ -226,6 +226,9 @@ func TestAgentRuntime_QuotaRowsAreTheCharts(t *testing.T) {
 		Controller struct {
 			Resources res `json:"resources"`
 		} `json:"controller"`
+		APIWithoutSecrets struct {
+			Resources res `json:"resources"`
+		} `json:"apiWithoutSecrets"`
 		Database struct {
 			Cluster struct {
 				Instances int `json:"instances"`
@@ -247,8 +250,8 @@ func TestAgentRuntime_QuotaRowsAreTheCharts(t *testing.T) {
 	if len(rows) != 2 || len(agentRuntimeRelease.Transients) != 1 {
 		t.Fatalf("%d stack rows and %d transients", len(rows), len(agentRuntimeRelease.Transients))
 	}
-	if got := rows[0].Containers; !reflect.DeepEqual(got, []containerShape{shape(v.Controller.Resources)}) {
-		t.Errorf("controller row %v, chart %v", got, v.Controller.Resources)
+	if got := rows[0].Containers; !reflect.DeepEqual(got, []containerShape{shape(v.Controller.Resources), shape(v.APIWithoutSecrets.Resources)}) {
+		t.Errorf("controller row %v, chart %v and %v", got, v.Controller.Resources, v.APIWithoutSecrets.Resources)
 	}
 	for _, got := range [][]containerShape{rows[1].Containers, rows[1].Inits, agentRuntimeRelease.Transients[0].Containers, agentRuntimeRelease.Transients[0].Inits} {
 		if !reflect.DeepEqual(got, []containerShape{db}) {
@@ -262,7 +265,7 @@ func TestAgentRuntime_QuotaRowsAreTheCharts(t *testing.T) {
 // the platform's; a synced pod that claims its label is not.
 func TestAgentRuntime_PlatformQuota(t *testing.T) {
 	t.Parallel()
-	want := map[string]string{"requests.cpu": "3560m", "requests.memory": "6432Mi", "limits.cpu": "7110m", "limits.memory": "7328Mi"}
+	want := map[string]string{"requests.cpu": "3570m", "requests.memory": "6464Mi", "limits.cpu": "7610m", "limits.memory": "7456Mi"}
 	q := planQuota("m")
 	for name, in := range map[string]Inputs{
 		"rendered":      {AgentRuntime: sampleAgentRuntime()},

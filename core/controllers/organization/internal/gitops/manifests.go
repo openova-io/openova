@@ -2625,12 +2625,12 @@ rules:
     resources: ["kustomizations"]
     verbs: ["get", "list", "watch", "patch", "delete"]
   - apiGroups: [""]
-    # Read only. The funnel writes no Secret through the API: it only waits
-    # for tenant-<slug>-kubeconfig (written by the vCluster, region_local.go,
-    # its only producer). The funnel's own copy of this Role (provisioning
-    # gitops.go) grants the same verbs.
+    # The one Secret the funnel reads here: it waits, by get, until the
+    # vCluster has written its kubeconfig (region_local.go, its only
+    # producer). It writes no Secret through the API.
     resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
+    resourceNames: ["tenant-{{ .Slug }}-kubeconfig"]
+    verbs: ["get"]
   - apiGroups: [""]
     # delete: waitForVclusterDNSOrKick bounces vcluster-0 when the syncer's
     # initial DNS reconciliation doesn't publish kube-dns-x-kube-system-x-vcluster.

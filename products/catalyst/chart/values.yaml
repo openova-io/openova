@@ -727,6 +727,13 @@ controllers:
     # this is switched on. bp-openbao has the matching value gitClients.enabled.
     gitClients:
       enabled: false
+    # The namespace of the client secrets that an Organization's
+    # spec.identity.federationConfig.clientSecretRef names. Set, the controller
+    # reads them there and may get the Secrets of that namespace, so it is to
+    # hold nothing else, and it must exist before the release is installed.
+    # Empty: the controller has no right to such a Secret, and an Organization
+    # with a federationConfig says in its status that the Secret is refused.
+    federationSecretNamespace: ""
     # PR #3700 §4.3 (deferred half of #3687) — per-Org vCluster Flux loop.
     # On Organization-CR creation the org-controller now find-or-creates a
     # host-cluster Flux GitRepository + Kustomization that reconcile the

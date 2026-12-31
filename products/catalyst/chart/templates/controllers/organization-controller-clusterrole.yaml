@@ -152,18 +152,11 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
-  # Slice F2 (#1098): per-Org Azure-SSO / Okta / generic-OIDC
-  # federation requires the controller to read the OIDC client secret
-  # from a K8s Secret referenced via spec.identity.federationConfig.clientSecretRef.
-  # The controller is configured to read these from a single namespace
-  # (default: catalyst-controllers — its own namespace) so this rule is
-  # cluster-wide-get-only by necessity (controller-runtime's Secret
-  # client cache is cluster-scoped). Plaintext secret values stay in
-  # memory only long enough to be PUT/POSTed onto Keycloak — never
-  # logged, never written to disk (Inviolable Principle #5).
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
+  # No rule for Secrets: the controller gets the few it reads by name, under
+  # the Roles of organization-controller-secrets-role.yaml and
+  # organization-controller-console-tls-secret-role.yaml, and its client keeps
+  # no cache of Secrets (organization/cmd/main.go managerOptions), so it never
+  # lists or watches them.
   # #3687 (fold #3669): the controller reads back the vCluster
   # HelmRelease it wrote into the per-Org Gitea repo + the per-Org
   # Namespace so status.vcluster.phase and the Ready condition derive
@@ -222,8 +215,9 @@ rules:
   # CTL-130: the gitea-system-hook reconciler watches the Flux Receiver
   # flux-system/sovereign-gitea and keeps the Gitea system webhook at its
   # status.webhookPath (core/controllers/organization/internal/hooks). It
-  # reads the token from the Secret the Receiver names, under the secrets
-  # rule above. Read-only: the Receiver is applied by Flux from
+  # reads the token from the Secret the Receiver names, under the Role in
+  # flux-system of organization-controller-secrets-role.yaml. Read-only: the
+  # Receiver is applied by Flux from
   # clusters/_template/sovereign-region/base/receiver.yaml.
   - apiGroups: ["notification.toolkit.fluxcd.io"]
     resources: ["receivers"]
