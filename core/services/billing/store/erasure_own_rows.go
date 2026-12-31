@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -27,7 +28,11 @@ const (
 
 	erasureUnpaidReason = "An Organization may have been set up from it, and its bill is settled by the order's id. It names the customer only by the row's number."
 
-	erasureUserIDReason = "It names no person by itself. By it a repeated request finds this report, and a session that is still open cannot write the address again."
+	erasureUserIDReason = "By the user id a repeated request finds this report, and a session that is still open cannot write the address again. It names no person by itself." + erasureDigestReason
+
+	erasureUserIDAddressReason = "The user id of this account is a mail address, so it names the person. It stays because by it a repeated request finds this report, and a session that is still open finds the erased account." + erasureDigestReason
+
+	erasureDigestReason = " The digest does not show the address, but an address somebody already knows can be compared with it."
 
 	erasureOtherAccountReason = "The same mail address belongs to another account, which this request does not name; erase that account too to remove it."
 )
@@ -44,6 +49,7 @@ var erasureMentions = []erasureMention{
 	{"promo_codes", "revoked_by", false},
 	{"credit_ledger", "reason", false},
 	{"credit_ledger", "metadata", true},
+	{"customer_erasures", "requested_by", false},
 	{"event_outbox", "ce_subject", false},
 	{"event_outbox", "payload", true},
 	{"event_outbox", "last_error", false},
@@ -152,20 +158,27 @@ func (e *ownErasure) run(ctx context.Context) error {
 // personalFields blanks the address and the card processor's identifiers and
 // deletes the stored keys of the customer's checkouts.
 func (e *ownErasure) personalFields(ctx context.Context) error {
-	hasSubscriptions, err := e.hasTable(ctx, "subscriptions")
-	if err != nil {
-		return err
-	}
-	const card = "identifiers at the former card processor"
+	const card = "identifiers and invoice links at the former card processor"
 	changes := []struct{ what, query string }{
 		{"mail address", `UPDATE customers SET email = '' WHERE id = $1 AND email <> ''`},
 		{"stored keys of purchases", `DELETE FROM checkout_keys WHERE customer_id = $1`},
 		{card, `UPDATE customers SET stripe_customer_id = NULL WHERE id = $1 AND stripe_customer_id IS NOT NULL`},
 		{card, `UPDATE orders SET stripe_session_id = NULL WHERE customer_id = $1 AND stripe_session_id IS NOT NULL`},
 	}
-	if hasSubscriptions {
-		changes = append(changes, struct{ what, query string }{card,
-			`UPDATE subscriptions SET stripe_subscription_id = NULL WHERE customer_id = $1 AND stripe_subscription_id IS NOT NULL`})
+	// The invoice's amount, period and date stay as the record of the purchase;
+	// its number at the processor and the link to its document lead to the person.
+	for _, old := range []struct{ table, query string }{
+		{"subscriptions", `UPDATE subscriptions SET stripe_subscription_id = NULL WHERE customer_id = $1 AND stripe_subscription_id IS NOT NULL`},
+		{"invoices", `UPDATE invoices SET stripe_invoice_id = NULL, pdf_url = NULL
+			WHERE customer_id = $1 AND (stripe_invoice_id IS NOT NULL OR pdf_url IS NOT NULL)`},
+	} {
+		has, err := e.hasTable(ctx, old.table)
+		if err != nil {
+			return err
+		}
+		if has {
+			changes = append(changes, struct{ what, query string }{card, old.query})
+		}
 	}
 	for _, q := range changes {
 		if err := e.remove(ctx, q.what, q.query, e.customerID); err != nil {
@@ -176,13 +189,18 @@ func (e *ownErasure) personalFields(ctx context.Context) error {
 }
 
 // mentions replaces the address in the records that stay by the pseudonym of
-// the erasure: what was done stays readable, not who did it. A voucher names
-// who retired it by the user id when that person's session held no address.
+// the erasure: what was done stays readable, not who did it. Who retired a
+// voucher or requested an erasure may be written as the user id instead.
 func (e *ownErasure) mentions(ctx context.Context) error {
 	alias := "erased:" + e.id
 	const what = "mentions in the history, now a pseudonym"
-	if err := e.remove(ctx, what, `UPDATE promo_codes SET revoked_by = $2 WHERE revoked_by = $1`, e.userID, alias); err != nil {
-		return err
+	for _, query := range []string{
+		`UPDATE promo_codes SET revoked_by = $2 WHERE revoked_by = $1`,
+		`UPDATE customer_erasures SET requested_by = $2 WHERE requested_by = $1`,
+	} {
+		if err := e.remove(ctx, what, query, e.userID, alias); err != nil {
+			return err
+		}
 	}
 	if e.address == "" {
 		return nil
@@ -236,7 +254,11 @@ func (e *ownErasure) records(ctx context.Context) error {
 // identifiers reports what still points to the person: the user id, and the
 // address where another account has it too.
 func (e *ownErasure) identifiers(ctx context.Context) error {
-	e.keep("user id on the customer's row, with the digest of the address in the request of this erasure", 1, erasureUserIDReason, nil)
+	reason := erasureUserIDReason
+	if strings.Contains(e.userID, "@") {
+		reason = erasureUserIDAddressReason
+	}
+	e.keep("user id on the customer's row, with the digest of the address in the request of this erasure", 1, reason, nil)
 	if e.address == "" {
 		return nil
 	}
