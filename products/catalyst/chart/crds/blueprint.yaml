@@ -241,6 +241,20 @@ spec:
                           kind refuses it.
                         maxLength: 63
                         pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
+                      backupOf:
+                        type: string
+                        description: |
+                          The database of the Application (the name of the
+                          CNPG Cluster its chart brings) whose backup this
+                          bucket holds. The key of the bucket then lies under
+                          a path no service account of a Pod reads, and one
+                          Secret carries it to the database operator. The
+                          chart takes its backup block at .Values.backup, in
+                          the shape of bp-postgres. Offered for the capability
+                          object-storage; every other kind refuses it, and a
+                          Blueprint names one.
+                        maxLength: 50
+                        pattern: '^[a-z]([-a-z0-9]{0,48}[a-z0-9])?$'
                 owner:
                   type: object
                   properties:

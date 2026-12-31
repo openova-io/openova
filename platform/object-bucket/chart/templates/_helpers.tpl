@@ -62,11 +62,16 @@ without it (an Organization older than the id, and .Values.buckets) keeps the na
 {{- $ns := toString ($consumer.namespace | default "") }}
 {{- if not (regexMatch $dns $ns) }}{{ fail (printf "%s: consumer.namespace %q is not a namespace" $at $ns) }}{{ end }}
 {{- if and (index $p 2) (ne (index $p 2) $ns) }}{{ fail (printf "%s: consumer.namespace %q is not the section's namespace %s" $at $ns (index $p 2)) }}{{ end }}
+{{- $database := toString ($consumer.database | default "") }}
+{{- if and $database (not (regexMatch $dns $database)) }}{{ fail (printf "%s: consumer.database %q is not the name of a database" $at $database) }}{{ end }}
 {{- $binding := $e.binding | default dict }}
 {{- if not (kindIs "map" $binding) }}{{ fail (printf "%s: binding is not a map" $at) }}{{ end }}
 {{- $path := toString ($binding.path | default "") }}
-{{- if not (regexMatch (printf "^mounted/data/%s/shared/binding-%s/e[1-9][0-9]*$" $ns $alias) $path) }}
-{{- fail (printf "%s: binding.path %q is not mounted/data/%s/shared/binding-%s/e<N>" $at $path $ns $alias) }}
+{{- /* The backup of a database (consumer.database) has its key in the backup tier, which no Pod's role reads; an
+Application's own bucket never lies there, and a backup never in the tier every service account reads. */}}
+{{- $tier := ternary "backup" "shared" (ne $database "") }}
+{{- if not (regexMatch (printf "^mounted/data/%s/%s/binding-%s/e[1-9][0-9]*$" $ns $tier $alias) $path) }}
+{{- fail (printf "%s: binding.path %q is not mounted/data/%s/%s/binding-%s/e<N>" $at $path $ns $tier $alias) }}
 {{- end }}
 {{- $versioning := false }}
 {{- if hasKey $e "versioning" }}

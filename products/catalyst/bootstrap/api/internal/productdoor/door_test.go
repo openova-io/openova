@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,9 +20,11 @@ import (
 	"k8s.io/client-go/kubernetes"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/usercredential"
 )
 
@@ -321,13 +326,21 @@ const fullOrder = `{"blueprint":"bp-postgres","name":"shop-db","values":{
 	    "reflect":{"secretName":"shop-copy","namespaces":["acme"]}}],
 	  "databaseCredentials":{"static":[{"serviceAccount":"shop","namespace":"acme","database":"shop","role":"shop_app"}],
 	    "dynamic":[{"serviceAccount":"shop","database":"shop","mode":"ro","ttl":"24h"}],"functionTest":true},
-	  "backup":{"region":"region-a","objectStore":{"bucket":"b","endpoint":"https://s3.example","secretName":"shop-backup"}}}}`
+	  "backup":{"schedule":"0 0 3 * * *","retentionPolicy":"14d"}}}`
 
 func TestOrderBody(t *testing.T) {
 	shop := products(t)[0]
 	full := fullOrder
 	f := newFixture(rightsFile)
 	want(t, f.order(tokenFor("shop"), shop, full), http.StatusCreated, "")
+	// An order with a backup orders its bucket, one without orders none.
+	if got, want := f.orders[0]["backing"], []any{map[string]any{"capability": "object-storage", "alias": "backup"}}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("backing = %v, want %v", got, want)
+	}
+	want(t, f.order(tokenFor("shop"), shop, itemBody("shop-db", "acme")), http.StatusCreated, "")
+	if got, ok := f.orders[1]["backing"]; ok {
+		t.Errorf("an order without a backup orders %v", got)
+	}
 
 	swap := func(old, new string) string {
 		if !strings.Contains(full, old) {
@@ -365,11 +378,8 @@ func TestOrderBody(t *testing.T) {
 		"a copy everywhere":          {swap(`"namespaces":["acme"]`, `"namespaces":[]`), 403},
 		"another login":              {swap(`"serviceAccount":"shop"`, `"serviceAccount":"maps"`), 403},
 		"a login elsewhere":          {swap(`"namespace":"acme","database"`, `"namespace":"globex","database"`), 403},
-		"another backup":             {swap(`"shop-backup"`, `"maps-backup"`), 403},
-		"a region that climbs":       {swap(`"region-a"`, `"../other"`), 403},
-		"a region in capitals":       {swap(`"region-a"`, `"Region-A"`), 403},
-		"a region of 64":             {swap(`"region-a"`, `"`+strings.Repeat("a", 64)+`"`), 403},
-		"a backup without bucket":    {swap(`"bucket":"b"`, `"bucket":""`), 403},
+		"a backup's own login":       {swap(`"backup":{`, `"backup":{"objectStore":{"bucket":"b","endpoint":"https://s3.example","secretName":"shop-backup"},`), 400},
+		"a backup's region":          {swap(`"backup":{`, `"backup":{"region":"region-a",`), 400},
 		"too large":                  {`{"blueprint":"` + strings.Repeat("x", maxItemBody) + `"}`, 413},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -404,6 +414,27 @@ func TestParseRights(t *testing.T) {
 	}
 	if r, err := ParseRights(`{"products":[` + line("shop") + `,` + line("shopping") + `]}`); err != nil || len(r.Products) != 2 {
 		t.Errorf("two names without a common dash: %v, %v", r, err)
+	}
+}
+
+// TestBackupBucketIsAnEntryOfTheItemsBlueprint: the bucket an order asks for is
+// the one entry of the Blueprint that holds the backup of the item's database.
+func TestBackupBucketIsAnEntryOfTheItemsBlueprint(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot, "platform/postgres/blueprint.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bp struct {
+		Spec struct {
+			Requires []capability.Requirement `json:"requires"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &bp); err != nil {
+		t.Fatal(err)
+	}
+	want := []capability.Requirement{{Capability: backupBucket.Capability, Contract: "v1", Alias: backupBucket.Alias, BackupOf: "postgres", Optional: true}}
+	if fmt.Sprintf("%+v", bp.Spec.Requires) != fmt.Sprintf("%+v", want) {
+		t.Fatalf("spec.requires of the item's Blueprint = %+v, want %+v", bp.Spec.Requires, want)
 	}
 }
 

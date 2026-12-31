@@ -80,8 +80,8 @@ spec:
                   properties:
                     path:
                       type: string
-                      pattern: '^mounted/data/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/shared/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]*$'
-                      description: The OpenBao path of the binding, mounted/data/<consumer namespace>/shared/binding-<alias>/e<epoch>.
+                      pattern: '^mounted/data/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/(shared|backup)/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]*$'
+                      description: The OpenBao path of the binding, mounted/data/<consumer namespace>/shared/binding-<alias>/e<epoch>, or /backup/ in place of /shared/ for the bucket of a database's backup.
                 versioning:
                   type: boolean
                   default: false
