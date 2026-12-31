@@ -9,8 +9,9 @@
 //
 // Every folder of cmd/ has a manifest. One whose command does not run here says
 // why in "elsewhere" instead of steps. The tests need no entry: every folder of cmd/
-// and internal/ with a _test.go file gets one `go test -count=1`. Go ends a test that hangs
-// at -limit and names it; the step has five minutes more, for the compile. The fields:
+// and internal/ with a _test.go file gets one `go test -count=1 -json`. Go ends a test that
+// hangs at -limit, and run-all names it from the events (testLog); the step has five minutes
+// more, for the compile. The fields:
 //
 //	holds   what the guard holds, one sentence
 //	steps   name   what the step shows, unique within the guard
@@ -71,7 +72,7 @@ const (
 	// buildName is the guard a command that does not compile is reported under.
 	buildName = "go-build"
 	// compileTime is what the step of a test has beyond the limit of the test, so that Go,
-	// which names the test, ends it and not the round.
+	// which ends the test alone, ends it and not the round, which ends all of the step.
 	compileTime = 5 * time.Minute
 )
 
@@ -91,6 +92,8 @@ var (
 	requiredRe = regexp.MustCompile(`Getenv\("([A-Z0-9_]+)"\) [!=]= "required"`)
 	versionRe  = regexp.MustCompile(`\b[0-9a-f]{40}([0-9a-f]{24})?\b|\bv?[0-9]+\.[0-9]+(\.[0-9]+)?\b`)
 	commentRe  = regexp.MustCompile(`(^|\s+)#.*$`)
+	// frameRe is a line `go test -json` prints about a test that is not red.
+	frameRe = regexp.MustCompile(`^=== (RUN|PAUSE|CONT|NAME) |^\s*--- (PASS|SKIP): `)
 )
 
 // place is what a step and the tests of a folder share.
@@ -123,6 +126,7 @@ type step struct {
 	limit       time.Duration // the step is ended after it
 	events      []string
 	order       int
+	tests       bool // its output is events, see testLog
 
 	started bool
 	ended   chan struct{}
@@ -283,7 +287,8 @@ func load(root string, limit time.Duration) ([]*step, map[string]string, error) 
 				}
 			}
 			if hasTests(filepath.Join(root, folder)) {
-				add(name, module, test, "tests", "go test -count=1 -timeout "+limit.String()+" ./"+group+"/"+d.Name()+"/...\n", normalEvents, limit+compileTime)
+				add(name, module, test, "tests", "go test -count=1 -json -timeout "+limit.String()+" ./"+group+"/"+d.Name()+"/...\n", normalEvents, limit+compileTime)
+				steps[len(steps)-1].tests = true
 			} else if manifests[name].Test != nil {
 				errs = append(errs, fmt.Errorf("%s/%s.json: test is given and %s has no _test.go file", manifestDir, name, folder))
 			}
@@ -726,10 +731,13 @@ func (r *round) exec(ctx context.Context, s *step) {
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	c.WaitDelay = 10 * time.Second
-	var log bytes.Buffer
+	var log, stdout bytes.Buffer
 	c.Stdout, c.Stderr = &log, &log
+	if s.tests {
+		c.Stdout = &stdout
+	}
 	err := c.Run()
-	s.log = log.String()
+	s.log = log.String() + testLog(stdout.String())
 	if s.log != "" && !strings.HasSuffix(s.log, "\n") {
 		s.log += "\n"
 	}
@@ -739,6 +747,67 @@ func (r *round) exec(ctx context.Context, s *step) {
 	case err != nil:
 		fail(err.Error())
 	}
+}
+
+// testEvent is a line of `go test -json` (go doc test2json).
+type testEvent struct{ Action, Package, Test, Output string }
+
+// testLog makes the log of a tests step from the events of `go test -json`: the last line of
+// a package that passed, and all a red one printed, below the names of the tests that were
+// running when it ended. The names come from the events, not from the panic of Go's limit,
+// whose text differs between versions of Go. What is no event stays as it is.
+func testLog(events string) string {
+	type result struct {
+		lines   []string
+		running map[string]bool
+		passed  bool
+	}
+	var log strings.Builder
+	packages := map[string]*result{}
+	for _, line := range strings.SplitAfter(events, "\n") {
+		var e testEvent
+		if json.Unmarshal([]byte(line), &e) != nil || e.Action == "" {
+			log.WriteString(line)
+			continue
+		}
+		if e.Package == "" { // the compiler, from Go 1.24 on
+			log.WriteString(e.Output)
+			continue
+		}
+		p := packages[e.Package]
+		if p == nil {
+			p = &result{running: map[string]bool{}}
+			packages[e.Package] = p
+		}
+		switch e.Action {
+		case "run", "cont":
+			p.running[e.Test] = true
+		case "pause", "pass", "fail", "skip":
+			delete(p.running, e.Test)
+			if e.Test == "" {
+				p.passed = e.Action != "fail"
+			}
+		case "output":
+			if !frameRe.MatchString(e.Output) {
+				p.lines = append(p.lines, e.Output)
+			}
+		}
+	}
+	for _, name := range sortedKeys(packages) {
+		p := packages[name]
+		if p.passed {
+			p.lines = p.lines[max(0, len(p.lines)-1):]
+		}
+		running := sortedKeys(p.running)
+		for _, test := range running {
+			// A test that waits for its subtest is part of the name of that one.
+			if !slices.ContainsFunc(running, func(other string) bool { return strings.HasPrefix(other, test+"/") }) {
+				say(&log, "run-all: %s was still running when the tests of %s ended\n", test, name)
+			}
+		}
+		log.WriteString(strings.Join(p.lines, ""))
+	}
+	return log.String()
 }
 
 // removeAll also removes what a step left without the right to write (a module cache).

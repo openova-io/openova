@@ -114,7 +114,7 @@ func TestARedGuardIsNamedWithItsOutputAndHidesNoOther(t *testing.T) {
 	}
 }
 
-// A test that hangs is ended by the limit of the round and named by Go; its step is not
+// A test that hangs is ended by the limit of the round and named by run-all; its step is not
 // ended first, which would name the step alone.
 func TestATestThatHangsIsEndedAndNamed(t *testing.T) {
 	root := tree(t, map[string]string{
@@ -122,9 +122,44 @@ func TestATestThatHangsIsEndedAndNamed(t *testing.T) {
 			"func TestHangs(t *testing.T) { <-make(chan int, 1) }\n",
 	})
 	code, out := start(t, root, "-limit", "5s")
-	want(t, code, 1, out, "==== RED hello | tests", "panic: test timed out after 5s\n\trunning tests:\n\t\tTestHangs (", "hello | check", "\nRED: hello\n")
+	want(t, code, 1, out, "==== RED hello | tests", "\nrun-all: TestHangs was still running when the tests of example.test/guards/cmd/hello ended\n", "panic: test timed out after 5s\n", "hello | check", "\nRED: hello\n")
 	if strings.Contains(out, "did not end within") {
 		t.Errorf("the step was ended, not the test:\n%s", out)
+	}
+}
+
+// The names come from the events alone: no output here says which test was running, and the
+// second package has no end, as when the step itself is ended.
+func TestTheLogNamesTheTestsThatWereRunning(t *testing.T) {
+	got := testLog(`{"Action":"start","Package":"a"}
+{"Action":"run","Package":"a","Test":"TestQuiet"}
+{"Action":"output","Package":"a","Test":"TestQuiet","Output":"warning: of a green test\n"}
+{"Action":"pass","Package":"a","Test":"TestQuiet"}
+{"Action":"output","Package":"a","Output":"PASS\n"}
+{"Action":"output","Package":"a","Output":"ok  \ta\t0.1s\n"}
+{"Action":"pass","Package":"a"}
+{"Action":"run","Package":"b","Test":"TestEnded"}
+{"Action":"output","Package":"b","Test":"TestEnded","Output":"=== RUN   TestEnded\n"}
+{"Action":"output","Package":"b","Test":"TestEnded","Output":"--- PASS: TestEnded (0.00s)\n"}
+{"Action":"pass","Package":"b","Test":"TestEnded"}
+{"Action":"run","Package":"b","Test":"TestWaits"}
+{"Action":"pause","Package":"b","Test":"TestWaits"}
+{"Action":"run","Package":"b","Test":"TestParallel"}
+{"Action":"pause","Package":"b","Test":"TestParallel"}
+{"Action":"run","Package":"b","Test":"TestParent"}
+{"Action":"run","Package":"b","Test":"TestParent/sub"}
+{"Action":"cont","Package":"b","Test":"TestParallel"}
+{"Action":"output","Package":"b","Test":"TestParallel","Output":"the end\n"}
+no event
+`)
+	want := `no event
+ok  	a	0.1s
+run-all: TestParallel was still running when the tests of b ended
+run-all: TestParent/sub was still running when the tests of b ended
+the end
+`
+	if got != want {
+		t.Errorf("the log is\n%s\nwant\n%s", got, want)
 	}
 }
 
