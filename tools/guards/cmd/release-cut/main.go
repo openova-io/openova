@@ -50,8 +50,9 @@
 //	(c) one commit, signed with that key, with the trailers `Candidate-Cut: <time>` and
 //	    `Pending-Applied: <commit of release/pending, or none>` and `[skip ci]` in its subject.
 //	    Each -guard runs as `bash -c <cmd>` in a checkout of that commit (CUT_COMMIT and CUT_BASE
-//	    in its environment) BEFORE the first chart is published; one that fails refuses the cut:
-//	    nothing is published and nothing reaches main. Then the charts are published and signed
+//	    in its environment, and CUT_PUBLISHES: the charts this cut publishes after the guards,
+//	    `<name> <version> <chart dir> <commit>` a line) BEFORE the first chart is published; one
+//	    that fails refuses the cut: nothing is published and nothing reaches main. Then the charts are published and signed
 //	    (publish.go) in their order, each packaged from that commit, and the commit is pushed. The
 //	    push is fast-forward. If main moved only in files the cut neither reads nor writes
 //	    (carry.go lists them), the one commit is made again on the new head and the cut goes on;
@@ -61,7 +62,8 @@
 //	    entries held since stay for the next cut, and one not dropped is applied again and moves
 //	    nothing.
 //
-// Nothing to apply and nothing to release: no commit, H is printed. A head of main that carries
+// Nothing to apply and nothing to release: no commit, H is printed, once the guards passed on it
+// (a head that is itself a cut has passed them before its push). A head of main that carries
 // `Candidate-Cut:` is a cut that may have stopped after its push: each version its `Released:`
 // lines name that the registry does not hold is published from that commit's tree first, so a
 // second run completes the release and never takes an incomplete one as done.

@@ -99,14 +99,17 @@ jobs:
     #   set-up                                                              5 min  assumed
     #   the release set, the versions, the pins (a dry cut)                12 min  7 measured
     #   the guards, all before the first publish                           26 min  measured
+    #   and of them the whole release builder (31 December 2026)           15 min  14 min 11 s
+    #     measured with all 101 charts of the release built from their files; the cut builds only
+    #     the charts it publishes and pulls the others
     #   65 charts published and signed, 45 s each                          49 min  3 to 18 s each
     #     measured against a local registry with the release key; the rest is the network
     #   the whole coherence check after the push                           10 min  assumed
     #   the images its check 5 copies to the origin, when some are absent  10 min  assumed
-    # is 112 minutes. A main that moves once in between repeats the two middle lines (38 min) and
-    # signs the charts again (15 s each, 16 min): 166. A run ended by this limit leaves charts
+    # is 127 minutes. A main that moves once in between repeats the pins and the guards (53 min) and
+    # signs the charts again (15 s each, 16 min): 196. A run ended by this limit leaves charts
     # published and main not moved; the next cut uses them again.
-    timeout-minutes: 180
+    timeout-minutes: 210
     # The cut is the release writer: it publishes and signs the charts of its commit
     # (packages: write, and id-token: write for the keyless signature), as
     # blueprint-release.yaml did at each merge.

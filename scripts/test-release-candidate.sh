@@ -23,7 +23,8 @@ export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 printf '[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n' > "$GIT_CONFIG_GLOBAL"
 # OWNCI_DISPATCH_DIR: the runner's push mode, in which the cut first asks the job image's gh what it
 # can do; here gh is a stub (tools/guards/cmd/release-cut tests that question).
-unset RC_COHERENCE_CMD RC_CUT_TIME RC_CUT_GUARDS RC_REGISTRY RC_SIGN_KEY OWNCI_DISPATCH_DIR
+unset RC_COHERENCE_CMD RC_CUT_TIME RC_REGISTRY RC_SIGN_KEY OWNCI_DISPATCH_DIR
+export RC_CUT_GUARDS=true # the scratch commits hold no release; no guard of the real list judges them
 
 FAILED=0
 PASSED=0
@@ -124,6 +125,11 @@ git -C "$W/seed" push -q origin side
 git -C "$W/seed" switch -q main
 RC_COHERENCE_CMD=true run 4 "cut: --commit not on main" cut --commit "$SIDE"
 if grep -c -F "is not on origin/main" "$W/err" >/dev/null; then ok "cut: says the commit is not on main"; else bad "cut: no reason given"; fi
+# FND-652: of the guards, the one that builds the whole release judges a commit given too.
+RC_COHERENCE_CMD=true RC_CUT_TIME=20000101T000001Z RC_CUT_GUARDS='false
+[ "$CUT_COMMIT$CUT_PUBLISHES" = '"$C1"' ] && ! echo "no such image" --before-publish ' \
+  run 1 "cut: --commit whose release cannot be built" cut --commit "$C1"
+if grep -c -F "no such image" "$W/err" >/dev/null; then ok "cut: says why the release cannot be built"; else bad "cut: the builder's words are lost"; fi
 RC_COHERENCE_CMD=true RC_CUT_TIME=yesterday run 4 "cut: a malformed RC_CUT_TIME" cut
 run 4 "cut: an unknown argument" cut --force
 run 4 "an unknown command" move

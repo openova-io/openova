@@ -417,6 +417,12 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	}
 	if !changed {
 		say(o.stderr, "batch: nothing to apply and nothing to release; the cut is at main %s\n", short(head))
+		// The guards judged a cut on main before its push. Any other head is judged now.
+		if !judgedCut(g, head) {
+			if err := runGuards(o, w, head, head, p); err != nil {
+				return "", false, err
+			}
+		}
 		if err := p.publish(o, w, head); err != nil {
 			return "", false, err
 		}
@@ -467,14 +473,8 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	if err := o.step("guards"); err != nil {
 		return "", false, err
 	}
-	if _, err := w.run("checkout", "--quiet", "--detach", commit); err != nil {
+	if err := runGuards(o, w, commit, head, p); err != nil {
 		return "", false, err
-	}
-	for _, guard := range o.guards {
-		say(o.stderr, "batch: guard on %s: %s\n", short(commit), guard)
-		if _, err := shell(wt, o.stderr, []string{"CUT_COMMIT=" + commit, "CUT_BASE=" + head}, guard); err != nil {
-			return "", false, refuse("the guard %q fails on the cut's commit %s (%v); nothing is published and nothing is pushed", guard, short(commit), err)
-		}
 	}
 	if !o.dry && len(p.jobs) > 0 {
 		// A main that moved while the guards ran refuses the push below: the cut looks now, before
@@ -515,6 +515,38 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	}
 	dropPins(o, g, read)
 	return commit, false, nil
+}
+
+// runGuards runs each guard in the checkout w at commit. CUT_PUBLISHES tells it the charts that no
+// registry holds yet because this cut publishes them after the guards.
+func runGuards(o cutOptions, w gitRepo, commit, base string, p *plan) error {
+	if _, err := w.run("checkout", "--quiet", "--detach", commit); err != nil {
+		return err
+	}
+	env := []string{"CUT_COMMIT=" + commit, "CUT_BASE=" + base, "CUT_PUBLISHES=" + p.publishes(commit)}
+	for _, guard := range o.guards {
+		say(o.stderr, "batch: guard on %s: %s\n", short(commit), guard)
+		if _, err := shell(w.dir, o.stderr, env, guard); err != nil {
+			return refuse("the guard %q fails on the cut's commit %s (%v); nothing is published and nothing is pushed", guard, short(commit), err)
+		}
+	}
+	return nil
+}
+
+// judgedCut is whether the head of main is itself a cut of the release writer. What cannot be read
+// is no such cut: the guards then run.
+func judgedCut(g gitRepo, head string) bool {
+	msg, err := g.run("log", "-1", "--format=%B", head)
+	if err != nil || trailer(msg, "Candidate-Cut") == "" {
+		return false
+	}
+	signers, err := readSigners(g, head)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = os.Remove(signers) }()
+	good, err := signedByWriter(g, head, signers)
+	return err == nil && good
 }
 
 // releasedLines are the `<chart dir> <version>` lines under "Released:" of a cut's message.

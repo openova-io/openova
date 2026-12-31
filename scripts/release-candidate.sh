@@ -19,7 +19,9 @@
 #     the cut takes origin/main. The commit carries "Candidate-Cut: <time>", and a rerun
 #     takes that time again, so it names the same rc/<id>. A refusal of that step is exit 1;
 #     the batch command names the line or the guard on stderr and nothing reaches main.
-#     With --commit no commit is made: the commit given is cut.
+#     One guard builds the whole release of the commit and keeps nothing of it: a chart, an
+#     image or a package that a release could not take refuses the cut, named.
+#     With --commit no commit is made: the commit given is cut, once that one guard passed on it.
 #     Either way a commit whose node content is not pinned (or half pinned) while a provider's
 #     profile needs it is refused (exit 1), named with the build that fills the pin.
 #     Then it runs scripts/check-train-coherent.sh in a checkout of the
@@ -259,18 +261,32 @@ node_content() {
 
 # The release guards the cut's commit passes in a checkout of it BEFORE its first chart is
 # published, one a line, the quick ones first: a failing one refuses the cut, nothing is published
-# and nothing reaches main. None may need a chart this cut publishes: what reads the registry for
-# them is the whole coherence check after the push. The one with --tofu-providers asks the origin
-# for each listed OpenTofu provider package, which no cut publishes: one that is absent and one that
-# could not be read both refuse the cut, each named in the builder's words. GOTOOLCHAIN=auto: the
-# callers set up the Go of tools/guards, and sovereign-ops names a newer one.
+# and nothing reaches main. None may ask the registry for a chart this cut publishes.
+# The one with --before-publish is the whole release builder (FND-652), the program the stage job of
+# the release train runs after the cut: every chart, image and package of the release is resolved,
+# and one that is absent or could not be read refuses the cut, named in the builder's words with the
+# chart that names it. CUT_PUBLISHES names the charts of this cut: their files are taken from the
+# commit, and only their digest, which exists after the publish, is said to be not judged. It adds
+# at most 15 minutes to a cut: 14 min 11 s measured on a build host with all 101 charts built from
+# their files (6.7 s a chart; 223 images asked in 172 s), and a cut builds only those it publishes.
+# GOTOOLCHAIN=auto: the callers set up the Go of tools/guards, and sovereign-ops names a newer one.
 # shellcheck disable=SC2016
 CUT_GUARDS='cd tools/guards && go run ./cmd/sovereign-ops-pin
 cd tools/guards && go run ./cmd/release-push
 bash scripts/check-train-coherent.sh --no-ghcr --no-fetch >&2
-cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit HEAD --version 0.0.0 --tofu-providers >&2
+cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit "$CUT_COMMIT" --version 0.0.0 --before-publish "$CUT_PUBLISHES" >&2
 KIT_RENDER_DIR="$(mktemp -d)" bash scripts/check-freshprov-image-registry.sh --list-images >/dev/null
 python3 scripts/check-release-lockstep-writer.py --scratch-dir "$(mktemp -d)"'
+
+# whole_release <commit>: the guard with --before-publish on a commit given with --commit (batch runs
+# it on its own). The builder is the one beside this tool and reads the commit from the object store.
+# A commit given is on main and the cut publishes nothing for it, so no chart is excepted.
+whole_release() {
+  local g
+  g="$(printf '%s\n' "${RC_CUT_GUARDS-$CUT_GUARDS}" | grep -F -e ' --before-publish ' || true)"
+  [ -n "$g" ] || return 0
+  (cd "$HERE/.." && CUT_COMMIT="$1" CUT_PUBLISHES="" bash -c "$g") >&2
+}
 
 cmd_cut() {
   local commit="" dry=0 sha t id prev rc moved n old new cut pushed=1 bin why
@@ -298,6 +314,10 @@ cmd_cut() {
   if ! git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
     if [ -n "$commit" ] || [ "$dry" -eq 0 ]; then die "commit $sha is not on origin/main"; fi
     pushed=0
+  fi
+  if [ -n "$commit" ] && ! whole_release "$sha"; then
+    say "refused: the release of $sha cannot be built (named above); nothing was cut"
+    exit 1
   fi
   # A commit of the cut carries its time; a rerun after a lost step gets the same id.
   cut="$(git log -1 --format='%(trailers:key=Candidate-Cut,valueonly)' "$sha")"
@@ -428,6 +448,6 @@ case "${1:-}" in
   cut) shift; cmd_cut "$@" ;;
   verify) shift; cmd_verify "$@" ;;
   prune) shift; cmd_prune "$@" ;;
-  -h|--help) sed -n '2,52p' "$0" ;;
+  -h|--help) sed -n '2,54p' "$0" ;;
   *) say "usage: release-candidate.sh cut [--commit <sha>] [--dry-run] | verify <id> | prune [--dry-run]"; exit 4 ;;
 esac
