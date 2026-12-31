@@ -76,10 +76,11 @@ annotation, which includes every pair of another chart, is planned without any
 reading of its standbys and gets none of the conditions below.
 
 *No requirement that nobody could release.* The release is a commit to the writer
-Git server. If that server lies in the peer region, the loss of that region
-takes the release with it and writes would stop. So the value is set only while
-the Git server lies outside the peer region, and a value that stands is removed as
-soon as this no longer holds. No region, or one that is not in the Sovereign's
+Git server. Without a writer lease that server stays where it is: if it lies in
+the peer region, the loss of that region takes the release with it. So the value is
+then set only while the Git server lies outside the peer region, and a value that
+stands is removed as soon as this no longer holds. With a writer lease the value is
+set wherever the lease is (below). No region, or one that is not in the Sovereign's
 region registry, counts as "not possible". Until then the condition
 `RegionLossUnprotected` says that the loss of the region could lose the newest
 writes, and why.
@@ -88,14 +89,60 @@ writes, and why.
 it is the region that holds the lease at the moment of the decision, as this
 region's own holder of the lease knows it, and not the region of the start
 (`git.writerRegionID`, which counts only without the lease). After the Git writer
-was moved, the rule therefore looks at the region it was moved to. Automatic
-promotion is no way out of the rule: when only the link between the regions is
-cut, the holder in the peer region lives, keeps the lease at the witness, and no
-promotion comes; the region with the database then gets neither the lease nor a
-release. A database whose standby lies beside the lease holder is therefore not
-protected against the loss of its own region, and the condition says so; the
-sovereign-admin ends that by placing the Primary in the holder's region or by
-moving the Git writer to the Primary's.
+was moved, the rule therefore looks at the region it was moved to.
+
+*Who may confirm alone.* When only the link between the regions is cut, both live.
+The holder of the lease can then promote its own copy while the database in the
+other region still runs, so a writer that did not wait would confirm writes the new
+one never sees. This is a choice of consistency before availability under a
+partition: a writer waits for its standby also while the holder lies beside that
+standby, and one record per database at the witness (slot
+`<sovereign>/alone/<namespace>/<app>`) says who has every confirmed write:
+
+| Record | Meaning | Who may take it |
+|---|---|---|
+| `<writer>+<standby>` | the writer waits, both have every write | either region, the first one wins |
+| `<region>` | that region may confirm alone | no other one, except with a demotion token |
+| none | never recorded | the writer, to go on alone; nobody is promoted without a token |
+
+It is a register changed by compare-and-swap on its generation, and only by the
+holder of the writer lease. It is taken before the commit that needs it is written:
+the end of a writer's wait, its demotion, a promotion. A loss move takes it for
+every database of the group before anything moves. It goes back to both regions when
+nothing moves and the writer was seen to wait for a caught-up standby for a minute,
+not earlier than `regionLossSeconds` after it was taken.
+
+The right does not run out with the lease, because the database would not notice: the
+Continuum could no longer write its file. It needs no such clock either. A writer
+that waits stops by itself, in the moment the link is cut and with no word from
+anybody; a writer that may go on alone keeps every other region from being promoted
+for as long as it holds the right. What follows:
+
+- *Lease and database apart, the standby's region lost or cut off:* writes wait
+  until the database's region holds the lease (by itself with automatic promotion,
+  else by a person who promotes the Git writer), and go on then.
+- *A region that went on alone and is then lost:* nothing is promoted by itself; the
+  other region may lack confirmed writes. The condition says so. It ends when the
+  region is back. If it is gone for good, a sovereign-admin names the other region
+  as `primary` in every region file in Git and gives those writes up.
+- *The Primary is changed while the writer's region is lost:* the new region takes
+  the right and is promoted without a token. If it cannot have the right, the move
+  waits and says why.
+- *A region lost in the middle of a planned move, before its demotion token was
+  read:* the move waits for that region.
+- *The witness does not answer:* no wait is ended and nothing is promoted.
+
+*The files follow the record.* Each region commits to its own Git server, so a
+region promoted while the link was cut is the writer by its own files only. When the
+lease then goes to the other region, the files there still name the old writer, and
+the mirror would carry them back over the promotion. So the holder first brings its
+files in line with the record: where the record names another region alone and that
+region runs as the primary, or cannot be asked, it is written as the primary. A file
+in which a region names itself and asks for no wait stands: a person wrote it.
+
+The register has the consistency of the lease itself: the Worker compares and writes
+in two steps of its store. A database whose chart does not know the value, or in a
+Sovereign without a writer lease, is planned without a record.
 
 *Not known is no region.* A holder is named only for as long as it may still act:
 this region by its own last successful write to the witness, another one from the
@@ -110,10 +157,7 @@ own; one that ended and began again is another term. The holder and its term are
 read once, before the evaluation, and compared again at every commit. If they
 differ the commit is dropped and the next evaluation decides anew. This is the
 fencing of a decision in flight; between two regions no compare-and-swap in Git
-can do it, since each commits to its own Git server. What remains: when the Git
-writer is handed over to the peer region and the link is cut in the seconds before
-the new holder's first evaluation, the value stands until the link or the lease is
-back.
+can do it, since each commits to its own Git server.
 
 *Released in every evaluation.* The release does not depend on the health of the
 group. It is judged for every member's own writer also while the members or the
