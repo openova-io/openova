@@ -346,6 +346,20 @@ Every job on this machine can reach every file on it (light jobs have the Docker
 jobs run as root), so a secret on the machine is as safe as the code of the pull requests that
 run: only heads of branches of this repository run (`run-pr.sh` refuses a fork).
 
+## The guard round in a share of the machine (`tree-guards`)
+
+`tools/guards/cmd/run-all` runs as many steps at the same time as `GOMAXPROCS` of its job says, and
+without one as many as the machine has cores. A setting that bounds the processors of a job must
+therefore state the same number in `GOMAXPROCS` of that job: a limit of the container alone is not seen,
+and each step then gets a part of a processor and comes nearer to its time limit.
+
+The limits do not change with the bound: 15 minutes for a check and for the tests of a guard, 20 for the
+step of those tests, so that Go ends a test that hangs and names it, and 60 for the job. Measured with 4
+processors on a build host: a whole round took 470 s and its longest step 103 s; with 16 steps at once on
+the same 4 processors the round took 438 s and the longest step 263 s.
+With 2 processors and 2 steps at once: 944 s and 152 s.
+This is about `tree-guards` alone. The time limits of the other workflows are their own.
+
 ## Push mode: releasing main (`run-push.sh`)
 
 GitHub Actions is disabled for the organization, so the workflows that GitHub started on a push
