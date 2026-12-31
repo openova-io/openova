@@ -72,7 +72,6 @@ func TestANamedCommitIsJudgedByItsOwnContent(t *testing.T) {
 			map[string]string{workflow: buildWorkflow("app", withLib)}, "image(s) are older than the code"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			setGitEnv(t)
 			_, work := scratchRemote(t)
 			guard := cutGuard(t, c.check)
 			onMain := func(msg string, files map[string]string) string {
