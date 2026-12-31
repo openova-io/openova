@@ -194,7 +194,7 @@ func (f *fixture) ref(t *testing.T, name string) string {
 func holdPins(t *testing.T, dir, at, message string, paths ...string) string {
 	t.Helper()
 	var out, errb bytes.Buffer
-	if got := run(append([]string{"hold", "-repo", dir, "-message", message, "-time", at, "--"}, paths...), &out, &errb); got != 0 {
+	if got := run(append([]string{"hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", dir, "-message", message, "-time", at, "--"}, paths...), &out, &errb); got != 0 {
 		t.Fatalf("hold %v = %d\n%s", paths, got, errb.String())
 	}
 	mustGit(t, dir, "reset", "--hard", "--quiet")

@@ -136,7 +136,7 @@ func TestHoldTwoWritersBothLand(t *testing.T) {
 		go func(i int, site string) {
 			defer wg.Done()
 			var out bytes.Buffer
-			codes[i] = run([]string{"hold", "-repo", dirs[i], "-message", "deploy: " + site, "-time", "2026-12-18T01:00:00Z", "--", site}, &out, &logs[i])
+			codes[i] = run([]string{"hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", dirs[i], "-message", "deploy: " + site, "-time", "2026-12-18T01:00:00Z", "--", site}, &out, &logs[i])
 		}(i, site)
 	}
 	wg.Wait()
@@ -176,7 +176,7 @@ func TestHoldRerunLeavesPendingUnmoved(t *testing.T) {
 	writeFile(t, work, site, "tag: 1.0.1\n")
 	hold := func(at string) string {
 		var out, log bytes.Buffer
-		if code := run([]string{"hold", "-repo", work, "-message", "deploy: a", "-time", at, "--", site}, &out, &log); code != 0 {
+		if code := run([]string{"hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", work, "-message", "deploy: a", "-time", at, "--", site}, &out, &log); code != 0 {
 			t.Fatalf("hold = %d\n%s", code, log.String())
 		}
 		return mustGit(t, work, "ls-remote", origin, pendingRef)
@@ -242,7 +242,7 @@ func TestHoldRefusesMoreThanAValue(t *testing.T) {
 			mustGit(t, work, "push", "--quiet", "origin", "main")
 			c.change(t, work)
 			var out, log bytes.Buffer
-			code := run([]string{"hold", "-repo", work, "-message", "deploy: a", "-time", "2026-12-18T00:00:00Z", "--", c.path}, &out, &log)
+			code := run([]string{"hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", work, "-message", "deploy: a", "-time", "2026-12-18T00:00:00Z", "--", c.path}, &out, &log)
 			if code != 1 {
 				t.Errorf("hold = %d, want the refusal 1\n%s", code, log.String())
 			}

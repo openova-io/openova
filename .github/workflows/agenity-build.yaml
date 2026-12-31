@@ -20,6 +20,9 @@ on:
       - '!products/agenity/**/*.md'
       - '!products/openova-mcp/**/*.md'
       - 'core/services/shared/auth/**'
+      # The module file of the shared package, which the build copies.
+      - 'core/services/shared/go.mod'
+      - 'core/services/shared/go.sum'
     branches: [main]
   workflow_dispatch:
     inputs:

@@ -418,9 +418,21 @@ func listAt(lines []string, i int) ([]string, error) {
 	return out, nil
 }
 
-// pushPaths are the items of on.push.paths; nil when every push starts the workflow. A form it
-// does not read is an error, never an empty list.
+// errNotStarted: the event does not start the workflow.
+var errNotStarted = errors.New("the event does not start it")
+
+// pushPaths are the items of on.push.paths; nil when every push starts the workflow.
 func pushPaths(lines []string) ([]string, error) {
+	paths, err := eventPaths(lines, "push")
+	if errors.Is(err, errNotStarted) {
+		err = errors.New("no push starts it, so nothing says which code its image holds")
+	}
+	return paths, err
+}
+
+// eventPaths are the items of on.<event>.paths; nil when every such event starts the workflow. A
+// form it does not read is an error, never an empty list.
+func eventPaths(lines []string, event string) ([]string, error) {
 	on, push := -1, -1
 	for i, l := range lines {
 		if blankOrComment(l) {
@@ -441,12 +453,12 @@ func pushPaths(lines []string) ([]string, error) {
 			on = i
 		case in == 0:
 			if push < 0 {
-				return nil, errors.New("no push starts it, so nothing says which code its image holds")
+				return nil, errNotStarted
 			}
 			return nil, nil
 		case push < 0:
-			if strings.HasPrefix(t, "push:") && in == firstIndent(lines, on) {
-				if t != "push:" {
+			if strings.HasPrefix(t, event+":") && in == firstIndent(lines, on) {
+				if t != event+":" {
 					return nil, fmt.Errorf("line %d: the paths that start it cannot be read from %q", i+1, t)
 				}
 				push = i
@@ -454,14 +466,14 @@ func pushPaths(lines []string) ([]string, error) {
 		case in <= indent(lines[push]):
 			return nil, nil
 		case strings.HasPrefix(t, "paths-ignore:"):
-			return nil, fmt.Errorf("line %d: on.push.paths-ignore is not read, only on.push.paths", i+1)
+			return nil, fmt.Errorf("line %d: on.%s.paths-ignore is not read, only on.%s.paths", i+1, event, event)
 		case strings.HasPrefix(t, "paths:") && in == firstIndent(lines, push):
 			v, err := listAt(lines, i)
 			if err == nil && len(v) == 0 {
 				err = errors.New("it is empty")
 			}
 			if err != nil {
-				return nil, fmt.Errorf("on.push.paths cannot be read: %w", err)
+				return nil, fmt.Errorf("on.%s.paths cannot be read: %w", event, err)
 			}
 			return v, nil
 		}
