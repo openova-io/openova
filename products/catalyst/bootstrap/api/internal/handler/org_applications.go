@@ -58,6 +58,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
@@ -364,14 +365,12 @@ func (h *Handler) HandleOrgApplications(w http.ResponseWriter, r *http.Request) 
 	// Org-scoped estate — the surface this row's clause names — was never
 	// enrolled.
 	//
-	// The ACTION deliberately differs from the Sovereign path's. There the
-	// remedy was to SKIP the HelmRelease fallback once the Application estate
-	// is authoritative; here that would be wrong, because an Org legitimately
-	// owns HR-only apps with no Application CR (agenity-demo, per the pass
-	// below) and funnel purchases that deploy neither. Suppressing them would
-	// blank a correct estate. So the failure is REPORTED, not compensated:
-	// every pass still runs, and the response says plainly that the
-	// Application-keyed half is missing.
+	// The Sovereign path SKIPS the HelmRelease fallback once the Application
+	// estate is authoritative; here that would be wrong, because an Org
+	// legitimately owns HR-only apps with no Application CR (agenity-demo, per
+	// the pass below) and funnel purchases that deploy neither. So the failure
+	// is REPORTED, not compensated: every pass still runs, and the response says
+	// plainly that the Application-keyed half is missing.
 	appList, appListErr := deps.dyn.Resource(applicationGVR).Namespace(orgNS).List(ctx, metav1.ListOptions{})
 	if appListErr != nil {
 		resp.ApplicationEstateUnreadable = true
@@ -421,6 +420,7 @@ func (h *Handler) HandleOrgApplications(w http.ResponseWriter, r *http.Request) 
 				Title:        app.GetName(),
 				Status:       status,
 				Environment:  env,
+				Project:      agentproject.Of(app),
 				ExternalURL:  externalURL,
 				Instance:     true,
 				Blueprint:    bpFull,

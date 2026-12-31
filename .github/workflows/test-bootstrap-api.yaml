@@ -89,6 +89,8 @@ on:
       - 'infra/providers/_shared/**'
       # TestZeroChangePlanPack packs the providers directory with the zero-change plan check.
       - 'scripts/check-zero-change-plan.sh'
+      # TestInstallableBlueprints asks for the chart test that runs this proof.
+      - 'scripts/check-agent-installable.sh'
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
       - 'core/controllers/organization/internal/gitops/**'
@@ -129,6 +131,8 @@ on:
       - 'infra/providers/_shared/**'
       # TestZeroChangePlanPack packs the providers directory with the zero-change plan check.
       - 'scripts/check-zero-change-plan.sh'
+      # TestInstallableBlueprints asks for the chart test that runs this proof.
+      - 'scripts/check-agent-installable.sh'
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
       - 'core/controllers/organization/internal/gitops/**'
