@@ -11,14 +11,15 @@
 #   second-start   the cloud's drive is gone at the second start: same address, same host keys
 #   no-disk        no disk is found: the report is on the serial line, then the machine restarts
 #   storage-driver the drivers are in the start-up image
+#   card-firmware  the drivers that write a card's firmware by themselves are not in it
 #
 # Exit code 0: every trial passed. Each line of the result begins with PASS or FAIL.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-[ $# -ge 1 ] || { sed -n '2,17s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n '2,18s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 need qemu-system-aarch64 qemu-img ssh ssh-keygen ssh-keyscan mformat mcopy mmd debugfs cpio gzip
 IMAGE=$(cd "$(dirname "$1")" && pwd)/${1##*/}; shift
-[ $# -gt 0 ] || set -- login password network second-start no-disk storage-driver
+[ $# -gt 0 ] || set -- login password network second-start no-disk storage-driver card-firmware
 WORK=$(mktemp -d "${IMAGE%/*}/trial.XXXXXX"); trap 'end_machine; rm -rf "$WORK"' EXIT
 SUM=$(sum_of "$IMAGE")
 FAILED=0
@@ -96,6 +97,10 @@ login() {
   ask "control groups version 2" 'test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs && grep -q "^GRUB_CMDLINE_LINUX=.*systemd.unified_cgroup_hierarchy=1" /etc/default/grub'
   ask "pages of 4096 bytes" 'test "$(getconf PAGESIZE)" = 4096'
   ask "the kernel modules of the cluster's network" 'sudo modprobe -a -n overlay br_netfilter cls_bpf sch_ingress sch_fq xt_socket xt_TPROXY xt_CT xt_mark xt_comment ip_tables iptable_nat iptable_mangle iptable_filter iptable_raw veth dummy'
+  # Asked for as the kernel asks for the driver of each card, and by a driver that needs cxgb4.
+  ask "no driver is loaded that writes the firmware of a card by itself" 'for a in $(grep -E "^alias pci:.* (cxgb4|csiostor)$" "/lib/modules/$(uname -r)/modules.alias" | cut -d" " -f2 | tr "*" 0) iw_cxgb4; do sudo modprobe "$a" 2> /dev/null; done; ! lsmod | grep -E "^(cxgb4|csiostor) "'
+  # The driver rnpgbe writes this one file to a card that is empty; the image does not have it.
+  ask "no firmware file for a card that is empty" 'f=$(ls -d /usr/lib/firmware/n210_driver_update.bin* 2> /dev/null); echo "$f"; test -z "$f"'
   ask "the programs an installation calls" 'for p in systemctl modprobe sysctl mount umount swapoff swapon ip iptables curl jq tar gzip sfdisk mkfs.ext4 blockdev blkdiscard blkid udevadm timedatectl; do sudo sh -c "command -v $p" > /dev/null || { echo "no $p"; exit 1; }; done'
   ask "only root can change the folders of the system" 'w=$(sudo find / /etc /usr -xdev -maxdepth 6 -type d -perm /022 ! -perm -1000 ! -path "/var/*" ! -path "/run/*" ! -path "/proc/*" | sort -u); echo "$w"; test -z "$w"'
   ask "a time service runs and no firewall does" 'systemctl is-active chronyd && ! systemctl is-enabled firewalld nftables ufw iptables 2> /dev/null | grep -q enabled'
@@ -193,17 +198,32 @@ no-disk() {
   if wait_off 900; then pass "no-disk: the machine starts itself again after $(grep -c 'END OF REPORT' "$WORK/no-disk.console") reports"; else fail "no-disk: the machine stands still after the report"; fi
 }
 
-storage-driver() {
-  local d
+start_up_list() {
   unpack
   gzip -dc "$WORK/initramfs" 2> /dev/null | cpio -t --quiet 2> /dev/null > "$WORK/start-up.list" || true
+}
+
+storage-driver() {
+  local d
+  start_up_list
   for d in hiraid megaraid_sas mpt3sas nvme ahci; do
     if grep -qE "/$d\.ko(\.[a-z]+)?$" "$WORK/start-up.list"; then pass "storage-driver: $d is in the start-up image"; else fail "storage-driver: $d is not in the start-up image"; fi
   done
 }
 
+card-firmware() {
+  local d
+  start_up_list
+  # A list that could not be read would lack the drivers too.
+  grep -qE '/nvme\.ko(\.[a-z]+)?$' "$WORK/start-up.list" || { fail "card-firmware: the start-up image was not read"; return; }
+  for d in cxgb4 csiostor; do
+    if grep -qE "/$d\.ko(\.[a-z]+)?$" "$WORK/start-up.list"; then fail "card-firmware: $d is in the start-up image"; else pass "card-firmware: $d is not in the start-up image"; fi
+  done
+  if grep -qx 'usr/lib/modprobe.d/30-no-firmware-writes.conf' "$WORK/start-up.list"; then pass "card-firmware: the start-up image refuses them too"; else fail "card-firmware: the start-up image does not have the file that refuses them"; fi
+}
+
 for NAME in "$@"; do
-  case $NAME in login | password | network | second-start | no-disk | storage-driver) say "trial: $NAME"; "$NAME" ;; *) die "no trial is called $NAME" ;; esac
+  case $NAME in login | password | network | second-start | no-disk | storage-driver | card-firmware) say "trial: $NAME"; "$NAME" ;; *) die "no trial is called $NAME" ;; esac
 done
 
 # Every machine makes its own host keys: no key of one trial server is another's, none is in the image.

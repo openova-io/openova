@@ -15,6 +15,7 @@ declare -A TRIAL=(
   [second-start]='second-start|the server does not come back|other host keys'
   [no-disk-report]='no-disk|nothing is said on the serial line'
   [storage-driver]='storage-driver|hiraid is not in the start-up image'
+  [no-firmware-writes]='card-firmware|cxgb4 is in the start-up image'
 )
 [ $# -gt 0 ] || set -- "${!TRIAL[@]}"
 RED=0

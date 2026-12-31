@@ -37,6 +37,7 @@ without a key pair is reached by nobody.
 | `base` | file systems, the consoles, a restart after a kernel panic | |
 | `host-requirements` | the start line an installation asks for | `login` |
 | `storage-driver` | the drivers of every storage card are in the start-up image; the distribution's default takes those of the building machine alone | `storage-driver` |
+| `no-firmware-writes` | the drivers that write the firmware of a card by themselves are not loaded | `card-firmware` |
 | `cloud-login` | the account `openeuler` takes the key that the cloud gives; `sudo` | `login` |
 | `keys-only` | the server takes a key and nothing else, also when start-up data sets a password | `password` |
 | `cloud-network` | the network as the cloud describes it, and nothing guessed | `network` |
@@ -54,6 +55,14 @@ does not name is left alone. cloud-init of this distribution cannot do this: it 
 whole description when one entry has no network card in the server. The description is kept under
 `/var/lib/machine-start`, readable by root alone, for a start without the drive; it is used only on
 a server that has one of its cards.
+
+**No card's firmware is written.** Two drivers of this kernel, `cxgb4` and `csiostor` for the cards of
+Chelsio, write the flash of a card that has older firmware than `linux-firmware`, as they start and
+without being asked. They are not in the start-up image, and the system does not load them for a
+card, nor a driver that needs `cxgb4`: such a card has no driver in this image. An owner who wants
+it, and the write with it, lays an empty file `/etc/modprobe.d/30-no-firmware-writes.conf`. The driver
+`rnpgbe` writes only to a card that is empty, and only a file that the image does not have; the
+trial `login` checks that. When the lock brings a newer kernel, look for further drivers of this kind.
 
 **When no disk is found.** After 180 seconds the start-up writes a report to every console the
 kernel has: the disk it waits for, the disks it sees, each storage and network card with its
