@@ -21,7 +21,6 @@ const onAppPaths = "  push:\n    branches: [main]\n    paths:\n      - 'app/**'\
 // pinLine (%s: the short commit).
 func imageRepo(t *testing.T, pinLine string) (work, first string) {
 	t.Helper()
-	setGitEnv(t)
 	_, work = scratchRemote(t)
 	writeFile(t, work, ".github/workflows/build-app.yaml", buildWorkflow("app", onAppPaths))
 	writeFile(t, work, "app/main.go", "package main\n")
