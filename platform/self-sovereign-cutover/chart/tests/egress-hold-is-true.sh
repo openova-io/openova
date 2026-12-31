@@ -43,10 +43,13 @@ done
 # answer of that apply is lost, the object is there. TERM_APPLY=<region>: the
 # Pod is ended in that apply. FAIL_DELETE=<region>: its API refuses every delete.
 # SLOW_APPLY=<region>: the object is there and the call takes 40 s.
+# The Flux objects of a region: one that is Ready and one that never was.
+# FLUX_BAD=<region>.<hr|ks>: a third is not Ready from the second read on.
+# FLUX_UNREAD=<region>.<hr|ks>.<n>: the list is not answered from read n on.
 # An object over 262144 bytes does not fit the annotation of a client-side apply.
 cat >"${TMP}/kubectl" <<'EOF'
 #!/usr/bin/env bash
-region=primary; verb=""; file=""; hold=""; side=client
+region=primary; verb=""; file=""; hold=""; side=client; flux=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --kubeconfig) region=$(basename "$2" .yaml); shift ;;
@@ -55,6 +58,8 @@ while [ $# -gt 0 ]; do
     -f) file=$2; shift ;;
     --server-side) side=server ;;
     cutover-egress-block) hold=yes ;;
+    helmreleases.*) flux=hr ;;
+    kustomizations.*) flux=ks ;;
   esac
   shift
 done
@@ -62,7 +67,15 @@ case "${verb}" in
   delete)
     [ "${FAIL_DELETE:-}" != "${region}" ] || { echo "Forbidden" >&2; exit 1; }
     rm -f "${D}/live/${region}"; echo "delete ${region}" >>"${D}/order" ;;
-  get) [ -z "${hold}" ] || [ ! -f "${D}/live/${region}" ] || echo "the hold" ;;
+  get)
+    if [ -n "${flux}" ]; then
+      echo read >>"${D}/flux.${region}.${flux}"; n=$(wc -l <"${D}/flux.${region}.${flux}")
+      case "${FLUX_UNREAD:-}" in "${region}.${flux}."*) [ "${n}" -lt "${FLUX_UNREAD##*.}" ] || { echo "the server is not reachable" >&2; exit 1; } ;; esac
+      echo a/fine=True; echo a/old=False
+      [ "${FLUX_BAD:-}" != "${region}.${flux}" ] || [ "${n}" -lt 2 ] || echo a/new=False
+      exit 0
+    fi
+    [ -z "${hold}" ] || [ ! -f "${D}/live/${region}" ] || echo "the hold" ;;
   apply)
     echo "apply ${region}" >>"${D}/order"
     [ "${side}" = server ] || [ "$(wc -c <"${file}")" -le 262144 ] || { echo "metadata.annotations: Too long: may not be more than 262144 bytes" >&2; exit 1; }
@@ -294,6 +307,31 @@ for r in primary second; do
   start "unserved-lost-${r}"; export FAIL_APPLY=${r}; go; unset FAIL_APPLY
   says "RECORD step.egress-block-test.holdLeft=7:region ${r}: the hold cannot be read back" "region ${r}, after an apply whose answer is lost: no release"
   unset UNSERVED
+done
+
+echo "12. the Flux objects of each region, in the window (SOV-733)"
+# verdict <region> <kind> <words>: the window counted this region and no other.
+verdict() {
+  if [ "$1" = primary ]; then own=helmreleases-kustomizations; other=""; else own=""; other=$1; fi
+  if [ "${rc}" = 0 ] && ! grep -qx 'new_failures=0' "${D}/out" &&
+    [ "$(sort -u "${D}/work/own_region_failed.txt")" = "${own}" ] && [ "$(sort -u "${D}/work/secondary_failed_regions.txt")" = "${other}" ]; then
+    pass "region $1, $2, $3: its verdict is failed, and no other region's"
+  else
+    fail "region $1, $2, $3: rc=${rc}, own: $(sort -u "${D}/work/own_region_failed.txt" | tr '\n' ' '), other: $(sort -u "${D}/work/secondary_failed_regions.txt" | tr '\n' ' ')"
+  fi
+}
+for r in primary second; do
+  for k in hr ks; do
+    start "flux-${r}-${k}"; export FLUX_BAD=${r}.${k}; go; unset FLUX_BAD
+    verdict "${r}" "${k}" "an object that is not Ready any more"
+    if grep -q 'NEW.*a/new=False' "${D}/out" && ! grep -q 'NEW.*a/old' "${D}/out"; then pass "region ${r}, ${k}: the log names it, and not the one from before"; else fail "region ${r}, ${k}: $(grep NEW "${D}/out")"; fi
+    start "unread-${r}-${k}"; export FLUX_UNREAD=${r}.${k}.2; go
+    verdict "${r}" "${k}" "a list that is not answered in the window"
+    says "the server is not reachable" "region ${r}, ${k}: the log says why"
+    start "unread-before-${r}-${k}"; export FLUX_UNREAD=${r}.${k}.1; go; unset FLUX_UNREAD
+    if [ "${rc}" = 1 ] && grep -q "STEP_FAIL: SOV-733: .*NOT MEASURED" "${D}/out"; then pass "region ${r}, ${k}: no window without a list from before it"; else fail "region ${r}, ${k}, before the window: rc=${rc}: $(tail -2 "${D}/out")"; fi
+    released "region ${r}, ${k}"
+  done
 done
 
 if [ "${FAILURES}" -gt 0 ]; then echo "RESULT: FAIL (${FAILURES})"; exit 1; fi

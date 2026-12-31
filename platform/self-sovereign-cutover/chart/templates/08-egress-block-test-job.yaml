@@ -27,9 +27,9 @@ or the proof FAILS — a region-A-only hold certified hw288 sovereign
 while region-B still pulled github/ghcr/quay (false-positive cc=true).
 Per-region verdicts land as step.egress-block-test.region.<key>.* on
 the status ConfigMap. Teardown covers every region on pass, fail, and
-trap paths, and is read back; after a SIGKILL or a lost watch the
-catalyst-api opens every region, until each is read back as open (SOV-694,
-internal/egresshold).
+trap paths, and is read back; after a SIGKILL, a lost watch or a next Pod that
+cannot start the catalyst-api opens every region, until each is read back as
+open (SOV-694, SOV-733, internal/egresshold).
 The region-A fresh-pull/call-home proofs stay region-A-scoped; the
 region-B node-image pivot (step-04 leg) is the remaining #5359
 increment and is NOT silently faked here.
@@ -468,7 +468,8 @@ data:
             }
             not_ready() {
               nr_kind="$1"; shift
-              kubectl "$@" get "${nr_kind}" -A --request-timeout=30s -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -E '=False$' | sort -u || true
+              nr_got=$(kubectl "$@" get "${nr_kind}" -A --request-timeout=30s -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}') || nr_got="NOT MEASURED: the ${nr_kind} could not be read"
+              printf '%s\n' "${nr_got}" | grep -E '=False$|^NOT MEASURED' | sort -u || true
             }
             # step-record END
             status_record step.egress-block-test.lastError ""
@@ -2128,8 +2129,8 @@ data:
             for sb_kc in /secondary-kubeconfigs/*.yaml; do
               [ -e "${sb_kc}" ] || continue
               sb_region=$(basename "${sb_kc}" .yaml)
-              not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sb_kc}" 2>/dev/null > "/work/baseline_hr_${sb_region}.txt"
-              not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sb_kc}" 2>/dev/null > "/work/baseline_ks_${sb_region}.txt"
+              not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sb_kc}" > "/work/baseline_hr_${sb_region}.txt"
+              not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sb_kc}" > "/work/baseline_ks_${sb_region}.txt"
               if [ -s "/work/baseline_hr_${sb_region}.txt" ] || [ -s "/work/baseline_ks_${sb_region}.txt" ]; then
                 echo "[egress-block-test] #5359 baseline (secondary ${sb_region}) pre-existing NotReady items (excluded from regression check):"
                 sed "s/^/  baseline[${sb_region}] HR /" "/work/baseline_hr_${sb_region}.txt" || true
@@ -2143,6 +2144,7 @@ data:
               [ -s "/work/baseline_hr_${sb_region}.txt" ] || printf '\n' > "/work/baseline_hr_${sb_region}.txt"
               [ -s "/work/baseline_ks_${sb_region}.txt" ] || printf '\n' > "/work/baseline_ks_${sb_region}.txt"
             done
+            if unread=$(grep -H '^NOT MEASURED' /work/baseline_hr*.txt /work/baseline_ks*.txt); then step_fail "SOV-733: what was not Ready before the window is not known (a file without a region's name is the primary's): ${unread}"; fi
 
             {{- /* SOV-270: each region's hold is read back from its own apiserver before the window opens. */}}
             if [ -n "${PROOF_ARGS}" ] && [ "${POLICY_APPLIED}" = "yes" ]; then
@@ -2194,8 +2196,8 @@ data:
               for sp_kc in /secondary-kubeconfigs/*.yaml; do
                 [ -e "${sp_kc}" ] || continue
                 sp_region=$(basename "${sp_kc}" .yaml)
-                not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sp_kc}" 2>/dev/null > "/work/hr_not_ready_${sp_region}.txt"
-                not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sp_kc}" 2>/dev/null > "/work/ks_not_ready_${sp_region}.txt"
+                not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sp_kc}" > "/work/hr_not_ready_${sp_region}.txt"
+                not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sp_kc}" > "/work/ks_not_ready_${sp_region}.txt"
                 sp_new_hr=$(grep -vxF -f "/work/baseline_hr_${sp_region}.txt" "/work/hr_not_ready_${sp_region}.txt" || true)
                 sp_new_ks=$(grep -vxF -f "/work/baseline_ks_${sp_region}.txt" "/work/ks_not_ready_${sp_region}.txt" || true)
                 if [ -n "${sp_new_hr}${sp_new_ks}" ]; then
