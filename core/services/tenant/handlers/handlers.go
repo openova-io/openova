@@ -412,6 +412,11 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if refused := h.readCatalogNames(r.Context(), body.Apps).refuse(body.Apps, nil); refused != nil {
+		respond.Error(w, refused.status, refused.message)
+		return
+	}
+
 	// Check slug uniqueness.
 	available, err := h.Store.CheckSlugAvailable(r.Context(), body.Slug)
 	if err != nil {
@@ -776,6 +781,7 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	body.catalog = h.readCatalogNames(r.Context(), body.Apps)
 	updateOrganization(w, r, h.Store, id, body, planID)
 }
 
@@ -793,6 +799,9 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 			if body.Subdomain != nil && *body.Subdomain != t.Slug {
 				return errAddressIsSet
 			}
+			if refused := body.catalog.refuse(body.Apps, t.Apps); refused != nil {
+				return refused
+			}
 			before := *t
 			body.applyTo(t, planID)
 			if paidContentsChanged(&before, t) {
@@ -801,7 +810,10 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 			return nil
 		})
 	var name nameRefused
+	var apps *appsRefused
 	switch {
+	case errors.As(refused, &apps):
+		respond.Error(w, apps.status, apps.message)
 	case errors.Is(refused, errAddressIsSet), errors.As(refused, &name):
 		respond.Error(w, http.StatusBadRequest, refused.Error())
 	case refused != nil:
@@ -846,6 +858,8 @@ type orgUpdate struct {
 	AddOns        []string `json:"addons"`
 	Subdomain     *string  `json:"subdomain"`
 	CustomDomains []string `json:"custom_domains"`
+	// catalog judges Apps; UpdateOrg reads it before the record is changed.
+	catalog catalogNames
 }
 
 // checkOrgPlan checks a non-empty plan_id against the committed offer BEFORE any
@@ -1252,7 +1266,9 @@ func ownedOrganizationsBody(owned []store.Tenant) map[string][]map[string]string
 // by billing: it enriches order.placed events with the subdomain that
 // store.Order doesn't carry (#105), and it asks before a checkout whether the
 // address can be made as sold (address_refusal, see addressRefusal) and whether
-// anything is to be paid at all (payment_refusal, see paymentRefusal). Its
+// anything is to be paid at all (payment_refusal, see paymentRefusal), and
+// whether the applications of the order (?app=, once for each) can be sold
+// (apps_refusal). Its
 // status tells billing whether an Organization it heard was deleted still is,
 // before a customer pays the same purchase again. Only these fields are
 // returned, which keeps the blast radius small even if the path were ever
@@ -1272,12 +1288,26 @@ func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusNotFound, "tenant not found")
 		return
 	}
+	h.answerAddress(w, r, t)
+}
+
+// answerAddress is InternalGetSubdomain for the record it read.
+func (h *Handler) answerAddress(w http.ResponseWriter, r *http.Request, t *store.Tenant) {
+	apps, appsRefusal := r.URL.Query()["app"], ""
+	if refused := h.readCatalogNames(r.Context(), apps).refuse(apps, t.Apps); refused != nil {
+		if refused.status == http.StatusBadGateway {
+			respond.Error(w, refused.status, refused.message)
+			return
+		}
+		appsRefusal = refused.message
+	}
 	respond.JSON(w, http.StatusOK, map[string]string{
 		"id":              t.ID,
 		"subdomain":       t.Slug,
 		"status":          t.Status,
 		"address_refusal": h.addressRefusal(t),
 		"payment_refusal": paymentRefusal(t),
+		"apps_refusal":    appsRefusal,
 	})
 }
 

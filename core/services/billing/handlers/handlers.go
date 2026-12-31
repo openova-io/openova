@@ -21,6 +21,7 @@ import (
 	"github.com/openova-io/openova/core/services/billing/store"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgapps"
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
@@ -274,6 +275,10 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "plan_id and tenant_id are required")
 		return
 	}
+	if msg := orgapps.Check(req.Apps); msg != "" {
+		respond.Error(w, http.StatusUnprocessableEntity, msg+nothingChargedNow)
+		return
+	}
 
 	sentKey, err := sentCheckoutKey(r)
 	if err != nil {
@@ -374,10 +379,10 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	}
 	quote := priced.response(req.PlanID)
 
-	// The order still waits for a payment and its address is made as it is
-	// sold, or nothing is charged: asked before the customer row is written,
+	// The order still waits for a payment, its address is made as it is sold and
+	// the catalog holds its applications, or nothing is charged: asked before the customer row is written,
 	// and again directly before the debit.
-	if !h.mayBePaid(w, r, req.TenantID) {
+	if !h.mayBePaid(w, r, req.TenantID, req.Apps) {
 		return
 	}
 
@@ -431,7 +436,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	// this answer and the debit, the open order covers: it is paid back
 	// (store.CloseDeletedOrder). A refusal because this very request was paid
 	// meanwhile, by its repeat, gets the answer of that payment.
-	if status, reason := h.paymentRefusal(ctx, req.TenantID); reason != "" {
+	if status, reason := h.paymentRefusal(ctx, req.TenantID, nil); reason != "" {
 		if sentKey != "" && answerRepeatedCheckout(w, h.Store.FindCheckout(ctx, userID, req.TenantID, key)) {
 			return
 		}
@@ -1631,6 +1636,9 @@ type tenantAddress struct {
 	// paid for this Organization: its order is paid, it is set up, or it was
 	// deleted. "" when its order waits for a payment.
 	PaymentRefusal string `json:"payment_refusal"`
+	// AppsRefusal is the sentence for the customer when the applications that
+	// were asked about cannot be sold; "" when they can.
+	AppsRefusal string `json:"apps_refusal"`
 }
 
 // The words of a second payment. orderAlreadyPaid is also what the tenant
@@ -1648,13 +1656,14 @@ const organizationGone = "This Organization does not exist any more. Nothing was
 var errTenantUnknown = errors.New("the tenant service does not know this Organization")
 
 // fetchTenantAddress asks the tenant service for the address, with billing's
-// token (callTenant). Short timeout so we don't block the checkout's answer.
-func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string) (tenantAddress, error) {
+// token (callTenant), and whether apps can be sold with it. Short timeout so we
+// don't block the checkout's answer.
+func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string, apps []string) (tenantAddress, error) {
 	var address tenantAddress
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		h.TenantURL+"/tenant/internal/tenants/"+url.PathEscape(tenantID)+"/subdomain", nil)
+		h.TenantURL+"/tenant/internal/tenants/"+url.PathEscape(tenantID)+"/subdomain?"+url.Values{"app": apps}.Encode(), nil)
 	if err != nil {
 		return address, err
 	}
@@ -1681,7 +1690,7 @@ func (h *Handler) lookupTenantSubdomain(tenantID string) string {
 	if h.TenantURL == "" || tenantID == "" {
 		return ""
 	}
-	address, err := h.fetchTenantAddress(context.Background(), tenantID)
+	address, err := h.fetchTenantAddress(context.Background(), tenantID, nil)
 	if err != nil {
 		slog.Warn("lookupTenantSubdomain: tenant fetch", "tenant_id", tenantID, "error", err)
 		return ""
@@ -1690,14 +1699,15 @@ func (h *Handler) lookupTenantSubdomain(tenantID string) string {
 }
 
 // mayBePaid answers the checkout's question before money moves: does the order
-// wait for a payment, and can the installation make the address it sells? It
+// wait for a payment, can the installation make the address it sells, and does
+// the catalog hold its applications? It
 // writes the refusal itself and returns false when the checkout must stop: also
 // when the tenant service holds no such Organization (it was deleted in another
 // tab meanwhile, and nothing could launch it), and when that service does not
 // answer. Two payments at the same moment both pass here; CreditOnlyCheckout
 // lets one of them through.
-func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID string) bool {
-	status, reason := h.paymentRefusal(r.Context(), tenantID)
+func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID string, apps []string) bool {
+	status, reason := h.paymentRefusal(r.Context(), tenantID, apps)
 	if reason != "" {
 		respond.Error(w, status, reason)
 	}
@@ -1705,11 +1715,11 @@ func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID str
 }
 
 // paymentRefusal is the refusal of mayBePaid, "" when there is none.
-func (h *Handler) paymentRefusal(ctx context.Context, tenantID string) (status int, reason string) {
+func (h *Handler) paymentRefusal(ctx context.Context, tenantID string, apps []string) (status int, reason string) {
 	if h.TenantURL == "" {
 		return 0, ""
 	}
-	address, err := h.fetchTenantAddress(ctx, tenantID)
+	address, err := h.fetchTenantAddress(ctx, tenantID, apps)
 	switch {
 	case errors.Is(err, errTenantUnknown):
 		slog.Warn("checkout: refused, there is no such Organization — nothing charged", "tenant_id", tenantID)
@@ -1725,6 +1735,9 @@ func (h *Handler) paymentRefusal(ctx context.Context, tenantID string) (status i
 	case address.Refusal != "":
 		slog.Warn("checkout: refused, the address cannot be made as sold — nothing charged", "tenant_id", tenantID, "reason", address.Refusal)
 		return http.StatusUnprocessableEntity, address.Refusal + " Nothing was charged."
+	case address.AppsRefusal != "":
+		slog.Warn("checkout: refused, the applications cannot be sold — nothing charged", "tenant_id", tenantID, "reason", address.AppsRefusal)
+		return http.StatusUnprocessableEntity, address.AppsRefusal + nothingChargedNow
 	}
 	return 0, ""
 }

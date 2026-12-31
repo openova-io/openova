@@ -311,7 +311,7 @@ function OrderRow({ order }: { order: Order }) {
           <span
             className="orders-pill orders-pill-failed ml-2"
             data-testid={`bss-orders-deleted-after-launch-${order.id}`}
-            title="This order is paid. Its launch was taken, and its Organization was deleted before it was reported active. The customer may have used it, so nothing was paid back: a person decides about the payment."
+            title="This order is paid, and its Organization was deleted before it was reported active. A launch of it was taken, or the order is older than the record of launches. The customer may have used it, so nothing was paid back: a person decides about the payment."
           >
             Paid, Organization deleted
           </span>

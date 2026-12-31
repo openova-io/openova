@@ -206,6 +206,18 @@ func TestPaidOrder_OfADeletedOrganizationIsPaidBackOnce(t *testing.T) {
 		s.sweep()
 		s.is("deleted", "completed", false, afterXL)
 	})
+	t.Run("such an order, deleted while it waited: no money moves, and a person is told", func(t *testing.T) {
+		s := newLaunchShop(t, noBroker)
+		s.exec(`UPDATE orders SET launch_state = '', launch_tried_at = NULL`)
+		s.launch = answers(http.StatusOK, `{"launched":false,"status":"pending_payment"}`)
+		s.sweep()
+		s.is("waiting", "completed", true, afterXL)
+		s.launch, s.ended = answers(http.StatusOK, `{"launched":false,"status":"deleted"}`), true
+		s.sweep()
+		s.is("deleted", "completed", false, afterXL)
+		s.sweep()
+		s.is("the next sweep", "completed", false, afterXL)
+	})
 }
 
 // Once a launch was taken the customer may have used the Organization, also when
@@ -237,6 +249,35 @@ func TestPaidOrder_DeletedAfterItsLaunchWasTaken_NoMoneyMoves(t *testing.T) {
 			        SELECT customer_id, 'later-' || n, plan_id, apps, addons, 0, 0, 'pending' FROM orders, generate_series(1, 60) n`)
 			s.reportedDeleted("org-a")
 			s.launch, s.ended = tc.last, true
+			s.sweep()
+			s.is("deleted", "completed", false, afterXL)
+			calls := s.calls
+			s.sweep()
+			s.is("the next sweep", "completed", false, afterXL)
+			if s.calls != calls {
+				t.Errorf("the order of a deleted Organization is offered again")
+			}
+		})
+	}
+}
+
+// The launch is announced and no offer of it is ever answered with 200: the
+// Organization is being used all the same, so deleting it moves no money.
+func TestPaidOrder_AnnouncedAndNeverAnswered_NoMoneyMoves(t *testing.T) {
+	announced := answers(http.StatusServiceUnavailable, `{"error":"the Organization could not be launched, try again","announced":true}`)
+	for name, later := range map[string]http.HandlerFunc{
+		"announced by every offer":      announced,
+		"later the broker is not there": noBroker,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newLaunchShop(t, announced)
+			s.launch = later
+			for _, days := range []string{"30 days", "60 days"} {
+				s.exec(`UPDATE orders SET created_at = now() - interval '` + days + `'`)
+				s.sweep()
+				s.is("after "+days, "completed", true, afterXL)
+			}
+			s.launch, s.ended = answers(http.StatusOK, `{"launched":false,"status":"deleted"}`), true
 			s.sweep()
 			s.is("deleted", "completed", false, afterXL)
 			calls := s.calls

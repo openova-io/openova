@@ -126,7 +126,7 @@ func TestMayBePaid_Passes(t *testing.T) {
 	defer tenant.Close()
 	rec := httptest.NewRecorder()
 	h := &Handler{TenantURL: tenant.URL}
-	if !h.mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil), "org-a") {
+	if !h.mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil), "org-a", nil) {
 		t.Fatalf("the checkout was stopped: %d %s", rec.Code, rec.Body.String())
 	}
 }

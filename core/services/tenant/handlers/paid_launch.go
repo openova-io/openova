@@ -142,7 +142,8 @@ func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, c 
 // tenant.created.
 //
 // An error means that not everything went out. The launch is announced again as a
-// whole then; what did go out is known by its order and its keys.
+// whole then; what did go out is known by its order and its keys. The error is an
+// *announcedError when tenant.created went out: the Organization is being made.
 func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) error {
 	return h.launchTenantRun(ctx, t, "")
 }
@@ -205,8 +206,16 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 	// Funnel cart-placement (#4360): render each deployable cart app into the
 	// per-Org gitops tree. Absent here, the customer's purchased apps never land
 	// (the vcluster/apps tree carried only networkpolicy.yaml).
-	return h.dispatchFunnelCartInstall(ctx, t, run)
+	if err := h.dispatchFunnelCartInstall(ctx, t, run); err != nil {
+		return &announcedError{err}
+	}
+	return nil
 }
+
+// announcedError: the launch failed after its tenant.created went out.
+type announcedError struct{ error }
+
+func (e *announcedError) Unwrap() error { return e.error }
 
 // InternalLaunchTenant transitions a DEFERRED (pending_payment) Org to
 // provisioning and fires its launch — the settlement gate for #4956. It is
@@ -253,7 +262,13 @@ func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore
 	if err != nil {
 		slog.Error("internal launch: not launched, billing tries again",
 			"tenant_id", id, "order_id", launch.OrderID, "error", err)
-		respond.Error(w, http.StatusServiceUnavailable, "the Organization could not be launched, try again")
+		// Billing keeps `announced`: from then on the customer may have used the
+		// Organization, and no money goes back by itself.
+		var announced *announcedError
+		respond.JSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":     "the Organization could not be launched, try again",
+			"announced": errors.As(err, &announced),
+		})
 		return
 	}
 	if t != nil {

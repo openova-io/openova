@@ -19,9 +19,11 @@ const OrderPaidBack = "refunded"
 //	          waits again when that fails
 //	launched  the tenant service said that the Organization is active
 //	ended     its Organization was deleted after a launch of it was taken and
-//	          before it was seen active; a person decides about the payment
-//	gone      from before this column, and its Organization is deleted: nobody
-//	          knows whether it was ever launched, so nothing is paid back
+//	          before it was seen active, or the order is from before this column
+//	          and was offered before the deletion was seen: nobody knows whether
+//	          it was launched earlier; a person decides about the payment
+//	gone      from before this column, and its Organization was deleted when it
+//	          was first asked for: most ran for a while, nothing is paid back
 //	''        from before this column, or paid by an instance of the release
 //	          before it during a rolling update; offered like a waiting one
 //
@@ -73,7 +75,9 @@ func (s *Store) NoteLaunch(ctx context.Context, tenantID, state string, taken bo
 // calls deleted. When no launch of it was ever taken, the payment goes back to
 // the wallet, exactly what was debited, in the transaction that ends the order,
 // so it goes back once however often this is called. When one was taken, no
-// money moves and the order stays marked for the sovereign-admin.
+// money moves and the order stays marked for the sovereign-admin. So does an
+// order from before the column that was offered since: its Organization was
+// deleted while the order waited for its launch.
 //
 // noRecord: the tenant service has no record of the Organization. That alone
 // does not say that it was deleted; the deletion billing was told of does.
@@ -94,7 +98,8 @@ func (s *Store) CloseDeletedOrder(ctx context.Context, orderID string, noRecord 
 	err = tx.QueryRowContext(ctx,
 		`UPDATE orders o SET launch_tried_at = now(),
 		        status = CASE WHEN o.launch_state = '' OR o.launch_started_at IS NOT NULL THEN o.status ELSE $3 END,
-		        launch_state = CASE WHEN o.launch_started_at IS NOT NULL THEN 'ended'
+		        launch_state = CASE WHEN o.launch_started_at IS NOT NULL
+		                              OR o.launch_state = '' AND o.launch_tried_at IS NOT NULL THEN 'ended'
 		                            WHEN o.launch_state = '' THEN 'gone' ELSE o.launch_state END
 		  WHERE o.id = $1 AND `+awaitingLaunch+`
 		    AND (NOT $2 OR EXISTS (SELECT 1 FROM deleted_organizations d WHERE d.tenant_id = o.tenant_id))

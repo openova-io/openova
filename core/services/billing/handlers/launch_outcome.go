@@ -24,7 +24,8 @@ const (
 	// being set up. That can still fail.
 	launchStarts
 	// launchStopped: a launch was taken and it is not active: its setup was
-	// called failed, or it is suspended. The customer may use it all the same.
+	// called failed, it is suspended, or the launch was announced and did not
+	// go out as a whole. The customer may use it all the same.
 	launchStopped
 	// launchDone: it is active.
 	launchDone
@@ -38,15 +39,20 @@ const (
 // words count: a 404 without its JSON error comes from something else on the
 // way (as in isDeleted), and money may go back on the word "deleted".
 func readLaunchAnswer(resp *http.Response) (launchOutcome, error) {
+	var answer struct {
+		Launched  bool   `json:"launched"`
+		Announced bool   `json:"announced"`
+		Status    string `json:"status"`
+		Error     string `json:"error"`
+	}
+	err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
+		if err == nil && answer.Announced {
+			return launchStopped, fmt.Errorf("the tenant service answered %d after the launch was announced", resp.StatusCode)
+		}
 		return launchWaits, fmt.Errorf("the tenant service answered %d", resp.StatusCode)
 	}
-	var answer struct {
-		Launched bool   `json:"launched"`
-		Status   string `json:"status"`
-		Error    string `json:"error"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer); err != nil {
+	if err != nil {
 		return launchWaits, fmt.Errorf("the tenant service answered %d and it is not read: %w", resp.StatusCode, err)
 	}
 	switch {
