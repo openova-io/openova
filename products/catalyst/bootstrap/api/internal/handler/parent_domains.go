@@ -8,17 +8,18 @@
 //   - the primary domain serving console.<primary>, api.<primary>, etc.
 //   - zero-or-more "org-pool" domains offered to Organization tenants for free
 //     subdomain allocation
+//
 // A post-handover surface in the Sovereign Console lets the operator add
 // MORE parent domains over time (e.g. acquired a new portfolio domain).
 //
 // This file owns the four endpoints for that admin surface:
 //
-//   GET    /api/v1/sovereign/parent-domains              — list current pool
-//   POST   /api/v1/sovereign/parent-domains              — add a new domain
-//   DELETE /api/v1/sovereign/parent-domains/{name}       — remove a domain
-//   GET    /api/v1/sovereign/parent-domains/{name}/propagation
-//                                                        — per-resolver
-//                                                          NS-flip propagation
+//	GET    /api/v1/sovereign/parent-domains              — list current pool
+//	POST   /api/v1/sovereign/parent-domains              — add a new domain
+//	DELETE /api/v1/sovereign/parent-domains/{name}       — remove a domain
+//	GET    /api/v1/sovereign/parent-domains/{name}/propagation
+//	                                                     — per-resolver
+//	                                                       NS-flip propagation
 //
 // Persistence (issue #837)
 // ------------------------
@@ -58,19 +59,20 @@
 // stateless — every request fans out fresh.
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md:
-//   #1 (waterfall, target-state shape): the wire shape this file emits is
-//       the final shape — `parentDomains[]` with role + flipStatus +
-//       perResolverPropagation. Persistence shape is the canonical
-//       provisioner.ParentDomain on the deployment record.
-//   #4 (never hardcode): the resolver list lives in `defaultResolvers`,
-//       overridable via `CATALYST_DNS_PROPAGATION_RESOLVERS` env. The
-//       per-query timeout + poll-rate are also env-tunable.
-//   #10 (credential hygiene): registrar API credentials submitted in the
-//       AddParentDomain POST are forwarded byte-for-byte to PDM via the
-//       existing /set-ns proxy seam in registrar.go — they never enter a
-//       struct that gets logged AND never get persisted onto the
-//       deployment record (only the non-secret RegistrarKind +
-//       RegistrarCredsRef fields are durable).
+//
+//	#1 (waterfall, target-state shape): the wire shape this file emits is
+//	    the final shape — `parentDomains[]` with role + flipStatus +
+//	    perResolverPropagation. Persistence shape is the canonical
+//	    provisioner.ParentDomain on the deployment record.
+//	#4 (never hardcode): the resolver list lives in `defaultResolvers`,
+//	    overridable via `CATALYST_DNS_PROPAGATION_RESOLVERS` env. The
+//	    per-query timeout + poll-rate are also env-tunable.
+//	#10 (credential hygiene): registrar API credentials submitted in the
+//	    AddParentDomain POST are forwarded byte-for-byte to PDM via the
+//	    existing /set-ns proxy seam in registrar.go — they never enter a
+//	    struct that gets logged AND never get persisted onto the
+//	    deployment record (only the non-secret RegistrarKind +
+//	    RegistrarCredsRef fields are durable).
 package handler
 
 import (
@@ -433,18 +435,18 @@ func (h *Handler) lookupPrimaryDomain() string {
 // AddParentDomain handles POST /api/v1/sovereign/parent-domains.
 //
 // Pipeline (sequential, so the UI can render a per-step progress bar):
-//   1. Validate the request body (name shape, role enum, creds present).
-//   2. Reject duplicates against the adopted Deployment's persistent
-//      Request.ParentDomains[] (idempotency at the durable boundary,
-//      not just in-memory — issue #837).
-//   3. Run the per-domain step pipeline through
-//      provisioner.ProvisionParentDomain (#826's reusable contract).
-//      Today three steps are wired: registrar-flip → powerdns-zone-create
-//      → cert-manager-cert. Day-1 wizard signup runs the same step list
-//      from inside cloud-init; Day-2 add-domain runs it in-process.
-//   4. Append the canonical provisioner.ParentDomain to the active
-//      deployment's persistent record + persist the deployment so a
-//      Pod restart re-reads the pool intact.
+//  1. Validate the request body (name shape, role enum, creds present).
+//  2. Reject duplicates against the adopted Deployment's persistent
+//     Request.ParentDomains[] (idempotency at the durable boundary,
+//     not just in-memory — issue #837).
+//  3. Run the per-domain step pipeline through
+//     provisioner.ProvisionParentDomain (#826's reusable contract).
+//     Today three steps are wired: registrar-flip → powerdns-zone-create
+//     → cert-manager-cert. Day-1 wizard signup runs the same step list
+//     from inside cloud-init; Day-2 add-domain runs it in-process.
+//  4. Append the canonical provisioner.ParentDomain to the active
+//     deployment's persistent record + persist the deployment so a
+//     Pod restart re-reads the pool intact.
 //
 // All external calls are bounded by a per-call context with the
 // request context as parent so a client cancel propagates.
