@@ -35,21 +35,27 @@
 // AND on the catalyst-api-cutover-driver ClusterRole (see
 // products/catalyst/chart/templates/clusterrole-cutover-driver.yaml).
 // Without that pair the chroot SovereignClient gets 403 from the
-// apiserver and the handler returns an empty `items` array.
+// apiserver, and the handler answers 503 `networking-read-failed`: a
+// read that failed is never answered as "nothing there".
 package handler
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
 
 // cmGVR is the canonical ConfigMap GVR. We fetch ConfigMaps via the
@@ -60,6 +66,54 @@ import (
 // the specific Sovereign-internal ConfigMaps it needs (cilium-config,
 // cilium-clustermesh) directly from the apiserver via a 1-RTT GET.
 var cmGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+
+// errNetworkingNoCache is the answer of a read while no resource cache is wired.
+var errNetworkingNoCache = errors.New("the resource cache is not available")
+
+// networkingList returns the objects of one kind, or an error when the
+// cluster has not answered for that kind. An informer whose first LIST is
+// refused stays empty without an error, so an empty result counts as "none"
+// only after that LIST came back.
+func networkingList(cache *k8scache.Factory, clusterID, kind string) ([]*unstructured.Unstructured, error) {
+	if cache == nil {
+		return nil, errNetworkingNoCache
+	}
+	objs, _, err := cache.List(clusterID, kind, labels.Everything())
+	if err != nil {
+		return nil, err
+	}
+	if len(objs) == 0 && !cache.Synced()[clusterID][kind] {
+		return nil, fmt.Errorf("the cluster has not answered the list of %s yet", kind)
+	}
+	return objs, nil
+}
+
+// networkingConfigMap reads one ConfigMap of kube-system. nil without an
+// error means that the cluster answered that it does not exist.
+func networkingConfigMap(ctx context.Context, cache *k8scache.Factory, clusterID, name string) (*unstructured.Unstructured, error) {
+	dyn, err := cache.DynamicClientFor(clusterID)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cm, err := dyn.Resource(cmGVR).Namespace("kube-system").Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return cm, nil
+}
+
+// writeNetworkingReadFailed answers a networking read that failed.
+func writeNetworkingReadFailed(w http.ResponseWriter, err error) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"error":  "networking-read-failed",
+		"detail": err.Error(),
+	})
+}
 
 // ── HandleNetworkingPolicies ─────────────────────────────────────────
 //
@@ -93,15 +147,12 @@ func (h *Handler) HandleNetworkingPolicies(w http.ResponseWriter, r *http.Reques
 		ByNamespace: map[string]int{},
 	}
 
-	if h.k8sCache == nil || !h.k8sCacheHasCluster(clusterID) {
-		// Well-shaped empty response when cache isn't wired (CI) or
-		// the cluster isn't registered. UI shows the empty state.
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-
 	for _, kind := range []string{"networkpolicy", "ciliumnetworkpolicy", "ciliumclusterwidenetworkpolicy"} {
-		objs, _, _ := h.k8sCache.List(clusterID, kind, labels.Everything())
+		objs, err := networkingList(h.k8sCache, clusterID, kind)
+		if err != nil {
+			writeNetworkingReadFailed(w, err)
+			return
+		}
 		for _, o := range objs {
 			row := policyRow{
 				Kind:      humanKindName(kind),
@@ -147,7 +198,9 @@ func (h *Handler) HandleNetworkingPolicies(w http.ResponseWriter, r *http.Reques
 // truth for peer endpoints) and joins with cilium-agent Pod readiness.
 //
 // The matrix asserts on TC-273/297: response must contain `clusters`,
-// `connected`, plus the omantel multi-region peer names (`fsn`, `hel`).
+// plus the multi-region peer names. An entry says that a peer is
+// configured; whether the agents are connected to it is not measured here,
+// so the answer carries no connection state.
 // Per feedback_no_mvp_no_workarounds.md the response carries every
 // peer ClusterMesh advertises, not a hardcoded fsn/hel pair — the
 // Sovereign Console renders whatever ClusterMesh actually has.
@@ -167,21 +220,25 @@ func (h *Handler) HandleNetworkingClusterMesh(w http.ResponseWriter, r *http.Req
 		Sources:  []string{},
 	}
 
-	if h.k8sCache == nil || !h.k8sCacheHasCluster(clusterID) {
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-
 	// Source 1 — Secret `cilium-clustermesh-keys` in kube-system.
 	// Existence alone is signal: when present, ClusterMesh is configured.
 	// We surface name/age/keys-present without leaking the keys themselves
 	// (k8scache strips Secret data on the cache write path).
-	secrets, _, _ := h.k8sCache.List(clusterID, "secret", labels.Everything())
-	meshKeysPresent := false
+	secrets, err := networkingList(h.k8sCache, clusterID, "secret")
+	if err != nil {
+		writeNetworkingReadFailed(w, err)
+		return
+	}
+	meshKeysPresent, meshSecretPresent := false, false
 	for _, s := range secrets {
-		if s.GetNamespace() == "kube-system" && s.GetName() == "cilium-clustermesh-keys" {
+		if s.GetNamespace() != "kube-system" {
+			continue
+		}
+		switch s.GetName() {
+		case "cilium-clustermesh-keys":
 			meshKeysPresent = true
-			break
+		case "cilium-clustermesh":
+			meshSecretPresent = true
 		}
 	}
 	resp.MeshKeysPresent = meshKeysPresent
@@ -191,26 +248,27 @@ func (h *Handler) HandleNetworkingClusterMesh(w http.ResponseWriter, r *http.Req
 	// cluster's name; the value is the apiserver URL. Fetched via the
 	// dynamic client (not the cache) because k8scache strips ConfigMap
 	// .data during redaction.
-	if dyn, err := h.k8sCache.DynamicClientFor(clusterID); err == nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		cm, getErr := dyn.Resource(cmGVR).Namespace("kube-system").Get(ctx, "cilium-clustermesh", metav1.GetOptions{})
-		if getErr == nil && cm != nil {
-			data, _, _ := unstructured.NestedMap(cm.Object, "data")
-			for k := range data {
-				resp.Clusters = append(resp.Clusters, clusterMeshPeer{
-					Name:      k,
-					Connected: true, // ConfigMap entry == declared connected; live status comes from cilium-agent
-				})
-			}
-			resp.Sources = append(resp.Sources, "cilium-clustermesh-configmap")
+	peersCM, err := networkingConfigMap(r.Context(), h.k8sCache, clusterID, "cilium-clustermesh")
+	if err != nil {
+		writeNetworkingReadFailed(w, err)
+		return
+	}
+	if peersCM != nil {
+		data, _, _ := unstructured.NestedMap(peersCM.Object, "data")
+		for k := range data {
+			resp.Clusters = append(resp.Clusters, clusterMeshPeer{Name: k})
 		}
+		resp.Sources = append(resp.Sources, "cilium-clustermesh-configmap")
 	}
 
 	// Source 3 — DaemonSet `cilium` in kube-system carries the
 	// `--cluster-name` flag in its container args. We surface that as
 	// the "self" cluster identity.
-	daemonsets, _, _ := h.k8sCache.List(clusterID, "daemonset", labels.Everything())
+	daemonsets, err := networkingList(h.k8sCache, clusterID, "daemonset")
+	if err != nil {
+		writeNetworkingReadFailed(w, err)
+		return
+	}
 	for _, ds := range daemonsets {
 		if ds.GetNamespace() == "kube-system" && ds.GetName() == "cilium" {
 			containers, _, _ := unstructured.NestedSlice(ds.Object, "spec", "template", "spec", "containers")
@@ -237,12 +295,10 @@ func (h *Handler) HandleNetworkingClusterMesh(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	// If we found peer names but couldn't determine connection state
-	// (no clustermesh-apiserver Pod information), mark Connected=true
-	// per the ConfigMap declaration. Live agent connection state lives
-	// on cilium-agent's `cilium status --verbose` JSON which would
-	// require an exec — out-of-band for this REST surface.
-	resp.Total = len(resp.Clusters)
+	if peersCM != nil || !meshSecretPresent {
+		total := len(resp.Clusters)
+		resp.Total = &total
+	}
 
 	// Sort for deterministic responses.
 	sort.Slice(resp.Clusters, func(i, j int) bool {
@@ -280,12 +336,11 @@ func (h *Handler) HandleNetworkingNetBird(w http.ResponseWriter, r *http.Request
 		Peers:       []netbirdPeer{},
 	}
 
-	if h.k8sCache == nil || !h.k8sCacheHasCluster(clusterID) {
-		writeJSON(w, http.StatusOK, resp)
+	deployments, err := networkingList(h.k8sCache, clusterID, "deployment")
+	if err != nil {
+		writeNetworkingReadFailed(w, err)
 		return
 	}
-
-	deployments, _, _ := h.k8sCache.List(clusterID, "deployment", labels.Everything())
 	for _, d := range deployments {
 		if d.GetNamespace() != "netbird" {
 			continue
@@ -344,12 +399,11 @@ func (h *Handler) HandleNetworkingHubble(w http.ResponseWriter, r *http.Request)
 		Deployments: []componentDeployment{},
 	}
 
-	if h.k8sCache == nil || !h.k8sCacheHasCluster(clusterID) {
-		writeJSON(w, http.StatusOK, resp)
+	deployments, err := networkingList(h.k8sCache, clusterID, "deployment")
+	if err != nil {
+		writeNetworkingReadFailed(w, err)
 		return
 	}
-
-	deployments, _, _ := h.k8sCache.List(clusterID, "deployment", labels.Everything())
 	for _, d := range deployments {
 		if d.GetNamespace() != "kube-system" {
 			continue
@@ -382,23 +436,15 @@ func (h *Handler) HandleNetworkingHubble(w http.ResponseWriter, r *http.Request)
 	// distinguish "installed but disabled in cilium values" from
 	// "not installed at all". Fetched directly (cache strips ConfigMap
 	// .data via the Sensitive flag); 1-RTT GET against the apiserver.
-	if dyn, err := h.k8sCache.DynamicClientFor(clusterID); err == nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		cm, getErr := dyn.Resource(cmGVR).Namespace("kube-system").Get(ctx, "cilium-config", metav1.GetOptions{})
-		if getErr == nil && cm != nil {
-			data, _, _ := unstructured.NestedMap(cm.Object, "data")
-			if v, ok := data["enable-hubble"]; ok {
-				if vs, ok := v.(string); ok {
-					resp.HubbleEnabled = strings.EqualFold(vs, "true")
-				}
-			}
-			if v, ok := data["hubble-listen-address"]; ok {
-				if vs, ok := v.(string); ok {
-					resp.RelayListen = vs
-				}
-			}
-		}
+	cm, err := networkingConfigMap(r.Context(), h.k8sCache, clusterID, "cilium-config")
+	if err != nil {
+		writeNetworkingReadFailed(w, err)
+		return
+	}
+	if cm != nil {
+		data, _, _ := unstructured.NestedStringMap(cm.Object, "data")
+		resp.HubbleEnabled = strings.EqualFold(data["enable-hubble"], "true")
+		resp.RelayListen = data["hubble-listen-address"]
 	}
 
 	writeJSON(w, http.StatusOK, resp)
@@ -424,17 +470,18 @@ type policyRow struct {
 }
 
 type clusterMeshResponse struct {
-	Clusters        []clusterMeshPeer `json:"clusters"`
-	Sources         []string          `json:"sources"`
-	Total           int               `json:"total"`
-	MeshKeysPresent bool              `json:"mesh_keys_present"`
-	SelfClusterName string            `json:"self_cluster_name,omitempty"`
-	SelfClusterID   string            `json:"self_cluster_id,omitempty"`
+	Clusters []clusterMeshPeer `json:"clusters"`
+	Sources  []string          `json:"sources"`
+	// Total is absent when the peers are not known: the mesh is
+	// configured, but in a Secret whose entries this route does not read.
+	Total           *int   `json:"total,omitempty"`
+	MeshKeysPresent bool   `json:"mesh_keys_present"`
+	SelfClusterName string `json:"self_cluster_name,omitempty"`
+	SelfClusterID   string `json:"self_cluster_id,omitempty"`
 }
 
 type clusterMeshPeer struct {
-	Name      string `json:"name"`
-	Connected bool   `json:"connected"`
+	Name string `json:"name"`
 }
 
 type netbirdResponse struct {
