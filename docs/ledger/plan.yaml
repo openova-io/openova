@@ -72629,6 +72629,32 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "An installation whose object store is the kit's own can give that store the login its readers already hold, and the store's own Job makes the bucket, so databases archive, the registry stores images and the secret store keeps its snapshots there; the store's servers keep the rule that no two of them share a node, whichever Helm renders the slot."
+- id: FND-705
+  title: "A check round of the repository's own runner costs fewer GitHub calls"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A round of 47 checks costs at most 100 of the 5,000 calls an hour that all check machines share at GitHub; it cost 137. A check that is pending is not written pending a second time, and a read of statuses that have not changed costs nothing. The gate judges as before, and more rounds an hour end without a wait for GitHub."
 - id: CTL-844
   title: "The test of a committed change's order does not depend on the speed of the machine"
   area: CTL
