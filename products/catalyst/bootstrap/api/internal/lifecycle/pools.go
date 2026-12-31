@@ -6,23 +6,30 @@
 // namespace catalyst-infra filled from the template of its provider pack,
 // infra/providers/<pack>/workspaces/nodepool.yaml (CLD-174, CLD-175). Flux
 // applies the file and the pack's Composition makes it one unit Workspace of
-// the module day2/nodepool with a fixed count; there is no scaling object and
-// no mode. Nothing is written to the cluster.
+// the module day2/nodepool. Nothing is written to the cluster.
+//
+// A pool has a fixed count, or bounds (ADR-0065, CLD-205): a smallest and a
+// largest size between which the region's autoscaler writes the count. A pool
+// is one or the other from its creation, and only a pack that implements
+// poolScaler offers bounds. The commit that writes a pool with bounds also
+// writes the pack's kit keys into the region's variables document, so the
+// autoscaler runs exactly while such a pool is there.
 //
 //	GET    /api/v1/sovereign/pools                  the committed pools of every region and the pack's limits
-//	PUT    /api/v1/sovereign/pools/{region}/{name}  {"replicas": n, "flavor": "...", "zone": "..."} adds a pool or sets its count
-//	DELETE /api/v1/sovereign/pools/{region}/{name}  removes a pool whose count is 0
+//	PUT    /api/v1/sovereign/pools/{region}/{name}  {"replicas": n, "flavor": "...", "zone": "...", "minReplicas": a, "maxReplicas": b} adds a pool or sets its count and bounds
+//	DELETE /api/v1/sovereign/pools/{region}/{name}  removes a pool whose count, or largest size, is 0
 //
-// Only the count of a pool changes: its flavor and zone are fixed at creation
+// Only the count and the bounds of a pool change: its flavor and zone are fixed at creation
 // (a new pool replaces it). PUT and DELETE need a session of tier owner (see
 // SovereignOwner) and answer 202 {"commit","paths"}; 400 {"error","field"}
-// for a refused name, count, flavor, zone or region; 409 when the pool cannot
+// for a refused name, count, bound, flavor, zone or region; 409 when the pool cannot
 // take the change or a file changed since it was read; 404 when DELETE finds
 // no pool; 503 when the repository cannot be reached or the commit library is
 // not configured.
 package lifecycle
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +83,18 @@ func (k *PoolsRoute) poolLimits() (providers.NodePoolLimits, bool) {
 	return t.NodePoolLimits(), true
 }
 
+// poolScaler is an optional capability of a provider pack: its pools may have
+// bounds, and these are the kit keys that turn the region's autoscaler on with
+// the first such pool and off with the last.
+type poolScaler interface {
+	NodePoolScaling() (on, off map[string]string)
+}
+
+func (k *PoolsRoute) scaler() (poolScaler, bool) {
+	s, ok, err := providers.As[poolScaler](k.Pack)
+	return s, ok && err == nil
+}
+
 // PoolsRoute serves the routes of node pools. With Git nil (the commit
 // library is not configured) or no FQDN (the name of this Sovereign is not
 // set) a request that passes its own checks is answered 503.
@@ -97,8 +116,16 @@ type Pool struct {
 	Path     string `json:"path"`
 	Flavor   string `json:"flavor,omitempty"`
 	Zone     string `json:"zone"`
-	Replicas int    `json:"replicas"`
-	Error    string `json:"error,omitempty"` // the file is not a NodePool this route reads
+	Replicas int    `json:"replicas"` // with bounds: the size the pool started with
+	*PoolBounds
+	Error string `json:"error,omitempty"` // the file is not a NodePool this route reads
+}
+
+// PoolBounds are the smallest and the largest size of a pool that the region's
+// autoscaler sizes; a pool without them has a fixed count.
+type PoolBounds struct {
+	Min int `json:"minReplicas"`
+	Max int `json:"maxReplicas"`
 }
 
 func (k *PoolsRoute) primary() (string, bool) {
@@ -115,6 +142,11 @@ func (k *PoolsRoute) poolPath(region, name string) string {
 
 func (k *PoolsRoute) scope(region string) gitwrite.Scope {
 	return gitwrite.RegionPlatform(k.FQDN, []string{"infrastructure"}, []string{region})
+}
+
+// scalingScope also reaches the region's variables document.
+func (k *PoolsRoute) scalingScope(region string) gitwrite.Scope {
+	return gitwrite.RegionPlatform(k.FQDN, []string{"infrastructure", "root"}, []string{region})
 }
 
 // List handles GET /api/v1/sovereign/pools.
@@ -153,7 +185,7 @@ func (k *PoolsRoute) List(w http.ResponseWriter, r *http.Request) {
 			if spec, err := readNodePool(content, p.Name); err != nil {
 				p.Error = err.Error()
 			} else {
-				p.Flavor, p.Zone, p.Replicas = spec.flavor, spec.zone, spec.replicas
+				p.Flavor, p.Zone, p.Replicas, p.PoolBounds = spec.flavor, spec.zone, spec.replicas, spec.bounds
 			}
 			pools = append(pools, p)
 		}
@@ -168,6 +200,7 @@ func (k *PoolsRoute) List(w http.ResponseWriter, r *http.Request) {
 		if len(limits.Flavors) > 0 {
 			body["flavors"] = limits.Flavors
 		}
+		_, body["bounds"] = k.scaler()
 	}
 	writeJSON(w, http.StatusOK, body)
 }
@@ -182,6 +215,8 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 		Replicas *int    `json:"replicas"`
 		Flavor   *string `json:"flavor"`
 		Zone     *string `json:"zone"`
+		Min      *int    `json:"minReplicas"`
+		Max      *int    `json:"maxReplicas"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPoolBody))
 	dec.DisallowUnknownFields()
@@ -197,6 +232,22 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 	if req.Replicas == nil || *req.Replicas < 0 || *req.Replicas > pack.MaxReplicas {
 		kitKeyRefuse(w, http.StatusBadRequest, "bad-replicas", "replicas", fmt.Sprintf("replicas is a whole number from 0 to %d on the pack %s", pack.MaxReplicas, k.Pack))
 		return
+	}
+	var bounds *PoolBounds
+	if req.Min != nil || req.Max != nil {
+		if _, ok := k.scaler(); !ok {
+			kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", fmt.Sprintf("a pool on the pack %s has a fixed count: the pack has no autoscaler for pools set by commit", k.Pack))
+			return
+		}
+		if req.Min == nil || req.Max == nil || *req.Min < 0 || *req.Min > *req.Max || *req.Max > pack.MaxReplicas {
+			kitKeyRefuse(w, http.StatusBadRequest, "bad-bounds", "maxReplicas", fmt.Sprintf("minReplicas and maxReplicas are given together, whole numbers from 0 to %d, the smallest not above the largest", pack.MaxReplicas))
+			return
+		}
+		bounds = &PoolBounds{Min: *req.Min, Max: *req.Max}
+		if *req.Replicas < bounds.Min || *req.Replicas > bounds.Max {
+			kitKeyRefuse(w, http.StatusBadRequest, "bad-replicas", "replicas", fmt.Sprintf("replicas is the size the pool starts with, from minReplicas %d to maxReplicas %d", bounds.Min, bounds.Max))
+			return
+		}
 	}
 	if req.Flavor != nil && !pack.AcceptsFlavor(*req.Flavor) {
 		kitKeyRefuse(w, http.StatusBadRequest, "bad-flavor", "flavor", fmt.Sprintf("the flavor of a pool on the pack %s is %s", k.Pack, pack.FlavorRule))
@@ -250,11 +301,11 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 		if req.Zone != nil {
 			zone = *req.Zone
 		}
-		if out, err = renderNodePool(name, *req.Flavor, zone, *req.Replicas, change.ChangeID); err != nil {
+		if out, err = renderNodePool(name, *req.Flavor, zone, *req.Replicas, bounds, change.ChangeID); err != nil {
 			kitKeyRefuse(w, http.StatusInternalServerError, "render-failed", "", err.Error())
 			return
 		}
-		change.Summary = fmt.Sprintf("pools: add %s/%s with %d", region, name, *req.Replicas)
+		change.Summary = fmt.Sprintf("pools: add %s/%s with %s", region, name, poolSize(*req.Replicas, bounds))
 	case err != nil:
 		gitRefuse(w, "read "+file, err)
 		return
@@ -272,19 +323,31 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 			kitKeyRefuse(w, http.StatusConflict, "fixed-at-creation", "zone", fmt.Sprintf("the zone of pool %s is %q and is fixed at creation; add a new pool and remove this one", name, spec.zone))
 			return
 		}
-		if out, err = setPoolReplicas(content, spec.replicas, *req.Replicas, change.ChangeID); err != nil {
+		if (bounds != nil) != (spec.bounds != nil) {
+			kitKeyRefuse(w, http.StatusConflict, "fixed-at-creation", "maxReplicas", fmt.Sprintf("pool %s was created with %s, and whether a pool has bounds is fixed at creation; add a new pool and remove this one", name, poolSize(spec.replicas, spec.bounds)))
+			return
+		}
+		if out, err = setPoolSize(content, spec, *req.Replicas, bounds, change.ChangeID); err != nil {
 			kitKeyRefuse(w, http.StatusConflict, "bad-document", "", file+": "+err.Error())
 			return
 		}
-		change.Summary = fmt.Sprintf("pools: set %s/%s to %d", region, name, *req.Replicas)
+		change.Summary = fmt.Sprintf("pools: set %s/%s to %s", region, name, poolSize(*req.Replicas, bounds))
 	}
 	change.Files = []gitwrite.FileChange{{Path: file, Op: gitwrite.OpUpsert, Content: out, IfMatch: sha}}
+	if bounds != nil {
+		if s, ok := k.scaler(); ok {
+			on, _ := s.NodePoolScaling()
+			if !k.switchScaling(w, r, &change, region, on) {
+				return
+			}
+		}
+	}
 	k.commit(w, r, change, region, name)
 }
 
 // Delete handles DELETE /api/v1/sovereign/pools/{region}/{name}. A pool of
-// the primary region is removed only at count 0, so that a removal never
-// takes running nodes at once; a pool of a secondary region never composed
+// the primary region is removed only at count 0 (with bounds: a largest size of
+// 0), so that a removal never takes running nodes at once; a pool of a secondary region never composed
 // and is removed as it is.
 func (k *PoolsRoute) Delete(w http.ResponseWriter, r *http.Request) {
 	claims, region, name, ok := k.ownerAndName(w, r, "a pool is removed by a session of tier owner")
@@ -312,7 +375,12 @@ func (k *PoolsRoute) Delete(w http.ResponseWriter, r *http.Request) {
 		kitKeyRefuse(w, http.StatusConflict, "bad-document", "", file+": "+err.Error())
 		return
 	}
-	if primary, ok := k.primary(); spec.replicas != 0 && (!ok || region == primary) {
+	primary, known := k.primary()
+	if spec.bounds != nil && spec.bounds.Max != 0 && (!known || region == primary) {
+		kitKeyRefuse(w, http.StatusConflict, "pool-not-empty", "maxReplicas", fmt.Sprintf("pool %s may hold up to %d nodes; set its bounds and its count to 0, wait for its nodes to leave, then remove it", name, spec.bounds.Max))
+		return
+	}
+	if spec.replicas != 0 && (!known || region == primary) {
 		kitKeyRefuse(w, http.StatusConflict, "pool-not-empty", "replicas", fmt.Sprintf("pool %s has %d nodes; set its count to 0, wait for its nodes to leave, then remove it", name, spec.replicas))
 		return
 	}
@@ -321,7 +389,69 @@ func (k *PoolsRoute) Delete(w http.ResponseWriter, r *http.Request) {
 	if claims.Email != "" {
 		change.Author = gitwrite.Identity{Name: claims.Email, Email: claims.Email}
 	}
+	if s, ok := k.scaler(); ok && spec.bounds != nil && known && region == primary {
+		more, err := k.otherBounded(r, region, name)
+		if err != nil {
+			gitRefuse(w, "list the pools of "+region, err)
+			return
+		}
+		if _, off := s.NodePoolScaling(); !more && !k.switchScaling(w, r, &change, region, off) {
+			return
+		}
+	}
 	k.commit(w, r, change, region, name)
+}
+
+// switchScaling adds the kit keys to the change when the region's variables
+// document does not hold them yet, so that the pool and the autoscaler that
+// sizes it land in one commit. It answers the request itself when it cannot.
+func (k *PoolsRoute) switchScaling(w http.ResponseWriter, r *http.Request, change *gitwrite.Change, region string, keys map[string]string) bool {
+	scope := k.scalingScope(region)
+	file := "clusters/" + k.FQDN + "/regions/" + region + "/" + VariablesFile
+	content, sha, err := k.Git.Read(r.Context(), scope, FleetRepo, file)
+	if errors.Is(err, gitwrite.ErrNotFound) {
+		kitKeyRefuse(w, http.StatusConflict, "region-not-seeded", "region", "region "+region+" holds no "+VariablesFile+": its root is not seeded yet, so its autoscaler cannot be switched")
+		return false
+	} else if err != nil {
+		gitRefuse(w, "read "+file, err)
+		return false
+	}
+	out := content
+	for key, value := range keys {
+		if out, err = setKitKey(out, key, value, change.ChangeID); err != nil {
+			kitKeyRefuse(w, http.StatusConflict, "bad-document", "", file+": "+err.Error())
+			return false
+		}
+	}
+	if !bytes.Equal(out, content) {
+		change.Scope = scope
+		change.Files = append(change.Files, gitwrite.FileChange{Path: file, Op: gitwrite.OpUpsert, Content: out, IfMatch: sha})
+	}
+	return true
+}
+
+// otherBounded reports whether the region holds a pool with bounds beside
+// name. A file that is no readable pool counts as one: the autoscaler is
+// switched off only when nothing can need it.
+func (k *PoolsRoute) otherBounded(r *http.Request, region, name string) (bool, error) {
+	entries, err := k.Git.List(r.Context(), k.scope(region), FleetRepo, "clusters/"+k.FQDN+"/regions/"+region+"/"+NodePoolsDir)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		other := strings.TrimSuffix(path.Base(e.Path), ".yaml")
+		if e.IsDir || !strings.HasSuffix(e.Path, ".yaml") || other == name {
+			continue
+		}
+		content, _, err := k.Git.Read(r.Context(), k.scope(region), FleetRepo, e.Path)
+		if err != nil {
+			return false, err
+		}
+		if spec, err := readNodePool(content, other); err != nil || spec.bounds != nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // configured answers 503 when the route cannot reach the fleet repository:
@@ -409,16 +539,39 @@ func (k *PoolsRoute) commit(w http.ResponseWriter, r *http.Request, change gitwr
 	if k.Log != nil {
 		k.Log.Info("node pool set by commit", "region", region, "pool", name, "summary", change.Summary, "commit", res.Commit, "committed", res.Committed)
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"commit": res.Commit, "paths": []string{change.Files[0].Path}})
+	paths := []string{}
+	for _, f := range change.Files {
+		paths = append(paths, f.Path)
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"commit": res.Commit, "paths": paths})
 }
 
 type nodePoolSpec struct {
 	flavor, zone string
 	replicas     int
+	bounds       *PoolBounds // nil: a fixed count
+}
+
+// poolSize says a pool's size in a commit summary or a refusal.
+func poolSize(replicas int, b *PoolBounds) string {
+	if b == nil {
+		return fmt.Sprint(replicas)
+	}
+	return fmt.Sprintf("%d, bounds %d to %d", replicas, b.Min, b.Max)
+}
+
+// wholeCount reads a count of a pool file; false when it is no whole number
+// from 0.
+func wholeCount(v interface{}) (int, bool) {
+	n, ok := v.(float64)
+	if !ok || n < 0 || n != math.Trunc(n) || n > math.MaxInt32 {
+		return 0, false
+	}
+	return int(n), true
 }
 
 // readNodePool reads a committed pool: a NodePool named name with a whole
-// count.
+// count and, when it has bounds, both of them.
 func readNodePool(content []byte, name string) (nodePoolSpec, error) {
 	var doc map[string]interface{}
 	if err := yaml.Unmarshal(content, &doc); err != nil {
@@ -429,19 +582,38 @@ func readNodePool(content []byte, name string) (nodePoolSpec, error) {
 		return nodePoolSpec{}, fmt.Errorf("not the NodePool %s of %s", name, nodePoolAPIVersion)
 	}
 	spec, _ := doc["spec"].(map[string]interface{})
-	n, ok := spec["replicas"].(float64)
-	if !ok || n < 0 || n != math.Trunc(n) || n > math.MaxInt32 {
+	n, ok := wholeCount(spec["replicas"])
+	if !ok {
 		return nodePoolSpec{}, errors.New("spec.replicas is not a whole number")
+	}
+	var bounds *PoolBounds
+	if spec["minReplicas"] != nil || spec["maxReplicas"] != nil {
+		smallest, okMin := wholeCount(spec["minReplicas"])
+		largest, okMax := wholeCount(spec["maxReplicas"])
+		if !okMin || !okMax {
+			return nodePoolSpec{}, errors.New("spec.minReplicas and spec.maxReplicas are not two whole numbers")
+		}
+		bounds = &PoolBounds{Min: smallest, Max: largest}
 	}
 	flavor, _ := spec["flavor"].(string)
 	zone, _ := spec["zone"].(string)
-	return nodePoolSpec{flavor: flavor, zone: zone, replicas: int(n)}, nil
+	return nodePoolSpec{flavor: flavor, zone: zone, replicas: n, bounds: bounds}, nil
 }
 
 // renderNodePool fills the template of the pack (both packs hold the same
-// document) and adds the label app.kubernetes.io/managed-by: flux and the
+// document), adds the bounds when the pool has them, and adds the label app.kubernetes.io/managed-by: flux and the
 // annotation catalyst.openova.io/change-id.
-func renderNodePool(name, flavor, zone string, replicas int, changeID string) ([]byte, error) {
+func renderNodePool(name, flavor, zone string, replicas int, bounds *PoolBounds, changeID string) ([]byte, error) {
+	spec := map[string]interface{}{
+		"zone":     zone,
+		"flavor":   flavor,
+		"replicas": replicas,
+		"labels":   map[string]interface{}{},
+		"taints":   []interface{}{},
+	}
+	if bounds != nil {
+		spec["minReplicas"], spec["maxReplicas"] = bounds.Min, bounds.Max
+	}
 	return yaml.Marshal(map[string]interface{}{
 		"apiVersion": nodePoolAPIVersion,
 		"kind":       "NodePool",
@@ -451,22 +623,16 @@ func renderNodePool(name, flavor, zone string, replicas int, changeID string) ([
 			"labels":      map[string]interface{}{"app.kubernetes.io/managed-by": "flux"},
 			"annotations": map[string]interface{}{"catalyst.openova.io/change-id": changeID},
 		},
-		"spec": map[string]interface{}{
-			"zone":     zone,
-			"flavor":   flavor,
-			"replicas": replicas,
-			"labels":   map[string]interface{}{},
-			"taints":   []interface{}{},
-		},
+		"spec": spec,
 	})
 }
 
-// setPoolReplicas returns the document with spec.replicas set and the
-// annotation catalyst.openova.io/change-id set to changeID. When the count is
-// already current it returns the document unchanged, so the commit library
-// makes no commit.
-func setPoolReplicas(content []byte, current, replicas int, changeID string) ([]byte, error) {
-	if current == replicas {
+// setPoolSize returns the document with spec.replicas and the bounds of a pool
+// that has them set, and the annotation catalyst.openova.io/change-id set to
+// changeID. When all are already current it returns the document unchanged, so
+// the commit library makes no commit.
+func setPoolSize(content []byte, current nodePoolSpec, replicas int, bounds *PoolBounds, changeID string) ([]byte, error) {
+	if current.replicas == replicas && (bounds == nil || *current.bounds == *bounds) {
 		return content, nil
 	}
 	var doc map[string]interface{}
@@ -476,6 +642,9 @@ func setPoolReplicas(content []byte, current, replicas int, changeID string) ([]
 	meta, _ := doc["metadata"].(map[string]interface{})
 	spec, _ := doc["spec"].(map[string]interface{})
 	spec["replicas"] = replicas
+	if bounds != nil {
+		spec["minReplicas"], spec["maxReplicas"] = bounds.Min, bounds.Max
+	}
 	labels, _ := meta["labels"].(map[string]interface{})
 	if labels == nil {
 		labels = map[string]interface{}{}

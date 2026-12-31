@@ -10,7 +10,7 @@ import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { WorkerPoolsPanel } from './WorkerPoolsPanel'
-import { countProblem, poolNameProblem, readPools, refusalSentence } from './workerPools.api'
+import { boundsProblem, countProblem, poolNameProblem, readPools, refusalSentence } from './workerPools.api'
 
 interface Sent {
   url: string
@@ -168,6 +168,65 @@ describe('WorkerPoolsPanel', () => {
   })
 })
 
+describe('WorkerPoolsPanel, pools with bounds', () => {
+  const row = 'cloud-node-pools-added-row-eu-a-burst'
+  const SCALED = {
+    ...LIST,
+    pack: 'aws',
+    primary: 'eu-a',
+    regions: ['eu-a'],
+    bounds: true,
+    pools: [
+      { region: 'eu-a', name: 'burst', path: 'p/burst.yaml', flavor: 'm7i.xlarge', zone: '', replicas: 1, minReplicas: 1, maxReplicas: 4 },
+      { region: 'eu-a', name: 'gone', path: 'p/gone.yaml', flavor: 'm7i.xlarge', zone: '', replicas: 0, minReplicas: 0, maxReplicas: 0 },
+      { region: 'eu-a', name: 'resting', path: 'p/resting.yaml', flavor: 'm7i.xlarge', zone: '', replicas: 0, minReplicas: 0, maxReplicas: 4 },
+    ],
+  }
+  const type = (id: string, value: string) => fireEvent.change(screen.getByTestId(`cloud-node-pools-added-${id}`), { target: { value } })
+
+  it('adds a pool with two bounds, starting at the smallest', async () => {
+    listAnswer = { status: 200, body: SCALED }
+    renderPanel()
+    fireEvent.click(await screen.findByTestId('cloud-node-pools-added-add'))
+    type('name', 'more')
+    type('flavor', 'm7i.xlarge')
+    fireEvent.click(screen.getByTestId('cloud-node-pools-added-scaled'))
+    expect(screen.queryByTestId('cloud-node-pools-added-count')).toBeNull()
+    type('min', '3')
+    expect(screen.getByTestId('infrastructure-modal-pool-add-primary')).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('cloud-node-pools-added-problem').textContent).toBe('The smallest size is not above the largest.')
+    type('max', '5')
+    fireEvent.click(screen.getByTestId('infrastructure-modal-pool-add-primary'))
+    await screen.findByTestId('cloud-node-pools-added-done')
+    expect(writes()[0].body).toEqual({ flavor: 'm7i.xlarge', replicas: 3, minReplicas: 3, maxReplicas: 5 })
+  })
+
+  it('shows the bounds in the row and changes them with one PUT, the count inside them', async () => {
+    listAnswer = { status: 200, body: SCALED }
+    renderPanel()
+    expect((await screen.findByTestId(`${row}-count`)).textContent).toBe('1 to 4, set by the autoscaler')
+    fireEvent.click(screen.getByTestId(`${row}-scale`))
+    type('min', '2')
+    type('max', '6')
+    fireEvent.click(screen.getByTestId('infrastructure-modal-pool-count-primary'))
+    await screen.findByTestId('cloud-node-pools-added-done')
+    expect(writes()).toEqual([{ url: expect.stringMatching(/\/pools\/eu-a\/burst$/), method: 'PUT', body: { replicas: 2, minReplicas: 2, maxReplicas: 6 } }])
+  })
+
+  it('holds Remove until the largest size is 0', async () => {
+    listAnswer = { status: 200, body: SCALED }
+    renderPanel()
+    expect(await screen.findByTestId('cloud-node-pools-added-row-eu-a-resting-remove')).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('cloud-node-pools-added-row-eu-a-gone-remove')).toHaveProperty('disabled', false)
+  })
+
+  it('offers no bounds on a pack without them', async () => {
+    renderPanel()
+    fireEvent.click(await screen.findByTestId('cloud-node-pools-added-add'))
+    expect(screen.queryByTestId('cloud-node-pools-added-scaled')).toBeNull()
+  })
+})
+
 describe('workerPools.api', () => {
   it('words a refusal: not allowed, the route sentence of a caller mistake, else the status', () => {
     expect(refusalSentence(403, 'forbidden', 'x')).toBe('You are not allowed to change the pools of this Sovereign.')
@@ -181,7 +240,7 @@ describe('workerPools.api', () => {
   })
 
   it('reads a list with absent fields at their empty values', () => {
-    expect(readPools({})).toEqual({ pack: '', primary: '', regions: [], flavorRule: '', maxReplicas: 0, flavors: [], pools: [] })
+    expect(readPools({})).toEqual({ pack: '', primary: '', regions: [], flavorRule: '', maxReplicas: 0, flavors: [], bounds: false, pools: [] })
   })
 
   it('checks a name and a count as the route does', () => {
@@ -194,5 +253,10 @@ describe('workerPools.api', () => {
     expect(countProblem('17', 16)).not.toBe('')
     expect(countProblem('-1', 16)).not.toBe('')
     expect(countProblem('1.5', 16)).not.toBe('')
+    expect(boundsProblem('0', '16', 16)).toBe('')
+    expect(boundsProblem('2', '2', 16)).toBe('')
+    expect(boundsProblem('3', '2', 16)).not.toBe('')
+    expect(boundsProblem('1', '17', 16)).not.toBe('')
+    expect(boundsProblem('', '2', 16)).not.toBe('')
   })
 })

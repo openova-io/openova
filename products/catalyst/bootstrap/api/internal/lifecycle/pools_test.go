@@ -114,7 +114,7 @@ func TestPoolRenderIsThePackTemplate(t *testing.T) {
 		meta := want["metadata"].(map[string]interface{})
 		meta["labels"] = map[string]interface{}{"app.kubernetes.io/managed-by": "flux"}
 		meta["annotations"] = map[string]interface{}{"catalyst.openova.io/change-id": "c1"}
-		out, err := renderNodePool("gpu", "small", "az1", 3, "c1")
+		out, err := renderNodePool("gpu", "small", "az1", 3, nil, "c1")
 		if err != nil {
 			t.Fatal(err)
 		}

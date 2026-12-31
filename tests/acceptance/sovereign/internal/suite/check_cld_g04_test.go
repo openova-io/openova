@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -799,13 +800,15 @@ func TestCLDG04Templates(t *testing.T) {
 	// The field of the pool each module variable takes, its value before
 	// the patch, and the transform of the patch.
 	toJSON := []any{map[string]any{"type": "string", "string": map[string]any{"type": "Convert", "convert": "ToJson"}}}
-	fields := map[string]struct {
+	type field struct {
 		from, initial string
 		transforms    []any
-	}{
+	}
+	toString := []any{map[string]any{"type": "convert", "convert": map[string]any{"toType": "string"}}}
+	every := map[string]field{
 		"pool_name":   {from: "metadata.name"},
 		"flavor":      {from: "spec.flavor"},
-		"replicas":    {from: "spec.replicas", transforms: []any{map[string]any{"type": "convert", "convert": map[string]any{"toType": "string"}}}},
+		"replicas":    {from: "spec.replicas", transforms: toString},
 		"zone":        {from: "spec.zone"},
 		"node_labels": {from: "spec.labels", initial: "{}", transforms: toJSON},
 		"node_taints": {from: "spec.taints", initial: "[]", transforms: toJSON},
@@ -815,6 +818,12 @@ func TestCLDG04Templates(t *testing.T) {
 	declared := regexp.MustCompile(`(?m)^(variable|output) "([a-z0-9_]+)"`)
 	for pack, files := range map[string][]any{"local": {facts, inputs}, "huawei": {facts, secret, inputs}, "aws": {facts, secret, inputs}} {
 		t.Run(pack, func(t *testing.T) {
+			// Only AWS has bounds (ADR-0065); -1 is a pool without them.
+			fields := maps.Clone(every)
+			if pack == "aws" {
+				fields["min_replicas"] = field{from: "spec.minReplicas", initial: "-1", transforms: toString}
+				fields["max_replicas"] = field{from: "spec.maxReplicas", initial: "-1", transforms: toString}
+			}
 			file := filepath.Join(cldG04Repo, "clusters", "_template", "providers", pack, "compositions", "nodepool-native.yaml")
 			b, err := os.ReadFile(filepath.Clean(file))
 			if err != nil {
@@ -931,7 +940,7 @@ func TestCLDG04Templates(t *testing.T) {
 					t.Errorf("patch %d is none the Composition wants: %s", i, g04JSON(t, p))
 				}
 			}
-			for _, k := range []string{"pool_name", "flavor", "replicas", "zone", "node_labels", "node_taints", "name", "external-name", "status.atProvider.outputs.node_names", "status.atProvider.outputs.cloud_ids"} {
+			for _, k := range append(slices.Sorted(maps.Keys(fields)), "name", "external-name", "status.atProvider.outputs.node_names", "status.atProvider.outputs.cloud_ids") {
 				if seen[k] != 1 {
 					t.Errorf("%d patches of %s; want 1", seen[k], k)
 				}

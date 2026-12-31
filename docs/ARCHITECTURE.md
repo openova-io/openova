@@ -271,9 +271,9 @@ Catalyst layers four orthogonal autoscalers, each addressing a different dimensi
 | Workload (vertical) — right-size pod requests/limits | VPA | `bp-vpa` | 29 | "Pod X uses N MB / M mC, change its requests" |
 | Workload (horizontal, metric-driven) — replicas from CPU/mem | Kubernetes built-in | (HPA is a kube primitive) | n/a | "Service Y is hot, run 5 replicas instead of 2" |
 | Workload (horizontal, event-driven) — replicas from queue depth, NATS lag, cron | KEDA | `bp-keda` | (W3) | "JetStream subject Z has 50k pending msgs, scale consumer to 8" |
-| Node (cluster-wide) — add/remove cloud machines | cluster-autoscaler | `bp-cluster-autoscaler` (per-provider variant) | day-2 | "5 pods are FailedScheduling, add a worker" |
+| Node (cluster-wide) — add/remove cloud machines | cluster-autoscaler | `bp-cluster-autoscaler-aws`, `bp-cluster-autoscaler-hcloud` (one per provider) | 55f, 50 | "5 pods are FailedScheduling, add a worker" |
 
-Bounds: cluster-autoscaler is bounded by per-Sovereign `min` / `max` in the HelmRelease overlay; `min` ≤ Tofu Phase-0 worker_count ≤ `max`. Scale-down idle: 10 minutes default. The autoscaler runs on the control-plane node only — it is never scheduled onto a worker it could itself terminate. The operative provider's project quota (Huawei kom4dc today) is the ultimate cap.
+Bounds: on AWS each node pool that is to size itself carries `minReplicas` and `maxReplicas` in its own file of the fleet repository, and `bp-cluster-autoscaler-aws` (slot 55f, on while such a pool exists) is the one writer of the count between them; a pool without bounds keeps the number its commit sets ([ADR-0065](adr/0065-node-pool-bounds-autoscaler-writes-the-count.md)). The Hetzner variant (slot 50) takes per-Sovereign `min` / `max` in the HelmRelease overlay; `min` ≤ Tofu Phase-0 worker_count ≤ `max`. The other packs have no node autoscaler. Scale-down idle: 10 minutes default. The autoscaler runs on the control-plane node only — it is never scheduled onto a worker it could itself terminate. The operative provider's project quota (Huawei kom4dc today) is the ultimate cap.
 
 ### §3.4 License posture
 
@@ -927,7 +927,7 @@ cert-manager · external-secrets · Kyverno (single admission/audit engine; same
 
 ### §6.4 Scaling and operations
 
-VPA · KEDA · Reloader. (HPA is a Kubernetes built-in; cluster-autoscaler at slot 40 — see §3.3.)
+VPA · KEDA · Reloader. (HPA is a Kubernetes built-in; cluster-autoscaler at slot 55f on AWS and 50 on Hetzner — see §3.3.)
 
 ### §6.5 Storage and registry
 

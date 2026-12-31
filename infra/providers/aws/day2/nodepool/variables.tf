@@ -36,10 +36,34 @@ variable "flavor" {
 
 variable "replicas" {
   type        = number
-  description = "Number of instances of the pool."
+  description = "Number of instances of the pool. With min_replicas and max_replicas it is the size the pool starts with, and it writes nothing after that."
   validation {
     condition     = var.replicas >= 0 && var.replicas <= 100 && floor(var.replicas) == var.replicas
     error_message = "replicas must be a whole number from 0 to 100."
+  }
+}
+
+# The Composition gives every variable of the pool, so "no bounds" is a value
+# here: -1 for both, which is no size of a pool.
+variable "min_replicas" {
+  type        = number
+  description = "Smallest number of instances of a pool that scales by itself, from 0 to 100; -1 with max_replicas -1 for a pool of a fixed number."
+  default     = -1
+  nullable    = false
+  validation {
+    condition     = var.min_replicas >= -1 && var.min_replicas <= 100 && floor(var.min_replicas) == var.min_replicas
+    error_message = "min_replicas must be a whole number from 0 to 100, or -1 for a pool without bounds."
+  }
+}
+
+variable "max_replicas" {
+  type        = number
+  description = "Largest number of instances of a pool that scales by itself, from 0 to 100; -1 with min_replicas -1 for a pool of exactly replicas instances."
+  default     = -1
+  nullable    = false
+  validation {
+    condition     = var.max_replicas >= -1 && var.max_replicas <= 100 && floor(var.max_replicas) == var.max_replicas
+    error_message = "max_replicas must be a whole number from 0 to 100, or -1 for a pool without bounds."
   }
 }
 

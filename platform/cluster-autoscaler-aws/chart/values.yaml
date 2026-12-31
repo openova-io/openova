@@ -1,0 +1,75 @@
+# bp-cluster-autoscaler-aws: the node autoscaler of the AWS provider pack's
+# overlay (bootstrap-kit slot 55f). Off by default: the slot turns it on in a
+# region that has a node pool with bounds, and only the AWS overlay lists it.
+enabled: false
+
+# The upstream chart this Blueprint wraps, by pinned version and digest. The
+# digest is the sha256 of the chart archive the repository serves; the test
+# tests/e2e/bootstrap-kit/aws_storage_cloud_controller_test.go builds the
+# dependency and fails when the archive's digest differs.
+catalystBlueprint:
+  upstream:
+    chart: cluster-autoscaler
+    version: "9.59.0"
+    repo: https://kubernetes.github.io/autoscaler
+    digest: "sha256:90276dafe65cf5d4328ef8313baf6cfb9d130683e0c9f3c28a03b4d8a9ed8f6e"
+
+cluster-autoscaler:
+  fullnameOverride: cluster-autoscaler
+  cloudProvider: aws
+  # By digest, through the node's registry mirror like every other
+  # registry.k8s.io image of the kit; the line of the cluster's Kubernetes
+  # (1.35), as the autoscaler simulates that version's scheduler.
+  image:
+    repository: registry.k8s.io/autoscaling/cluster-autoscaler
+    tag: "v1.35.3@sha256:d45370bcadf7ae5e7a52281ccd79f7c0a72d0cf983b036bdc4f1afb2c34eebe3"
+  # The pools of this installation: the scaling groups with the tags
+  # k8s.io/cluster-autoscaler/enabled and k8s.io/cluster-autoscaler/<name>. The
+  # name is the installation's id, which the pool's module writes
+  # (infra/providers/aws/day2/nodepool/scaling.tf). Two installations of one
+  # cloud account never see each other's pools.
+  autoDiscovery:
+    clusterName: ""
+  # Empty: the autoscaler reads the cloud region from the machine it runs on.
+  awsRegion: ""
+  # On the host network of the control plane it reaches the machine's metadata
+  # service (IMDSv2) and with it the control plane's role, which each pool
+  # allows to change its own group (scaling.tf). A worker's role may not.
+  hostNetwork: true
+  dnsPolicy: ClusterFirstWithHostNet
+  # k3s labels a server node node-role.kubernetes.io/control-plane=true.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: "true"
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  # It must be placed when nothing else can be: that is when it is needed.
+  priorityClassName: system-cluster-critical
+  # On the host network a second copy cannot stand beside the first (one port).
+  updateStrategy:
+    type: Recreate
+  # Its metrics port is reached at the Pod; nothing needs a Service.
+  service:
+    create: false
+  extraArgs:
+    # A machine is removed when its Pods fit elsewhere for ten minutes, and not
+    # within ten minutes of an addition, as on the first cloud (slot 50). Pods
+    # of the platform hold emptyDir volumes and stand in kube-system: with the
+    # upstream defaults either would keep a machine forever. A Pod that must not
+    # move says so with its disruption budget or the annotation
+    # cluster-autoscaler.kubernetes.io/safe-to-evict: "false".
+    scale-down-unneeded-time: 10m
+    scale-down-delay-after-add: 10m
+    scale-down-delay-after-failure: 3m
+    skip-nodes-with-local-storage: false
+    skip-nodes-with-system-pods: false
+    expander: least-waste
+    # The types' sizes come from the cloud, not from the list in the image.
+    aws-use-static-instance-list: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
