@@ -5,14 +5,13 @@
 // page:
 //
 //   - "Delete record only" — calls DELETE /api/v1/deployments/{id} (this
-//     file). Removes the deployment from the in-memory map + on-disk
-//     store + the kubeconfig of every region on the catalyst-api Pod, and
-//     its clusters from the informer cache. Does NOT
-//     touch Hetzner. The Sovereign that was provisioned by this
-//     deployment KEEPS RUNNING in Hetzner — the operator has chosen to
-//     orphan it. Useful when the customer Sovereign has been handed
-//     over but the breadcrumb row is no longer wanted in the admin UI,
-//     or when a stuck record persists after a manual cleanup.
+//     file). Removes the in-memory row, the on-disk record, the access
+//     files of every region and the work folder of every provider. Does
+//     NOT touch the cloud: a Sovereign that still stands KEEPS RUNNING,
+//     and the answer names its machines and every file that stays.
+//     Useful when the customer Sovereign has been handed over but the
+//     breadcrumb row is no longer wanted in the admin UI, or when a
+//     stuck record persists after a manual cleanup.
 //
 //   - "Delete record AND wipe Sovereign" — the UI calls POST
 //     /api/v1/deployments/{id}/wipe FIRST (existing wipe.go handler,
@@ -29,8 +28,9 @@
 //	404     — unknown deployment id (also returned on ownership mismatch
 //	          per the issue #689 anti-enumeration posture)
 //	409     — deployment is still in-flight (runProvisioning may still
-//	          Commit the row), or its record keeps the note of a model
-//	          key that may still be valid (AIP-623)
+//	          Commit the row), its wipe is running (not one that a restart
+//	          cut), or its record keeps the note of a model key that may
+//	          still be valid (AIP-623)
 //	422     — deployment has been adopted by a customer; refuse so the
 //	          handover breadcrumb stays intact
 
@@ -40,7 +40,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -66,10 +65,10 @@ type deleteDeploymentResponse struct {
 	DeploymentID  string `json:"deploymentId"`
 	SovereignFQDN string `json:"sovereignFQDN,omitempty"`
 	StoreDeleted  bool   `json:"storeDeleted"`
-	LocalCleaned  bool   `json:"localCleaned"`
 	PDMReleased   bool   `json:"pdmReleased,omitempty"`
 	Mode          string `json:"mode"`
 	Note          string `json:"note,omitempty"`
+	lifecycle.RecordFiles
 }
 
 // destroyedTerminalStatus reports whether a deployment's infra is already
@@ -112,6 +111,20 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	subdomain := dep.pdmSubdomain
 	domainMode := dep.Request.SovereignDomainMode
 	owner, req := dep.OwnerEmail, dep.Request
+	wiping := dep.wipeInFlight
+	var keepErr error
+	if !adopted && !wiping && !isInFlightStatus(status) && req.ModelKeyStanding == "" {
+		// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
+		if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {
+			keepErr = h.store.KeepDeleted(kept)
+		}
+		// The in-memory row goes first: background work that still holds it
+		// reads that it is gone and writes no file again after Step 1. It
+		// goes under this lock, so no wipe starts between check and removal.
+		if keepErr == nil {
+			h.deployments.Delete(id)
+		}
+	}
 	dep.mu.Unlock()
 
 	// Adopted deployments are customer-owned Sovereigns: the handover
@@ -132,13 +145,18 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 			Note: "nothing was deleted, the record goes by itself once the key is ended: " + req.ModelKeyStanding})
 		return
 	}
-	// runProvisioning may still Commit the row of a deployment in flight.
-	if isInFlightStatus(status) {
+	// runProvisioning may still Commit the row of a deployment in flight. A
+	// running wipe needs the work folders: without them it finds nothing to destroy.
+	if wiping || isInFlightStatus(status) {
+		note := "deployment is still in-flight (status=" + status + "); wait for terminal state or use POST /wipe to destroy + delete in one shot"
+		if wiping {
+			note = "a wipe of this deployment is running and needs its files; nothing was removed, wait until the wipe has ended"
+		}
 		writeJSON(w, http.StatusConflict, deleteDeploymentResponse{
 			DeploymentID:  id,
 			SovereignFQDN: fqdn,
 			Mode:          "record-only",
-			Note:          "deployment is still in-flight (status=" + status + "); wait for terminal state or use POST /wipe to destroy + delete in one shot",
+			Note:          note,
 		})
 		return
 	}
@@ -149,53 +167,35 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		Mode:          "record-only",
 	}
 
-	// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
-	if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {
-		if err := h.store.KeepDeleted(kept); err != nil {
-			h.log.Error("delete-deployment: the fingerprint of the cloud key was not kept; nothing was deleted", "id", id, "err", err)
-			out.Note = "nothing was deleted: the fingerprint of the cloud key could not be kept: " + err.Error()
-			writeJSON(w, http.StatusInternalServerError, out)
-			return
-		}
+	if keepErr != nil {
+		h.log.Error("delete-deployment: the fingerprint of the cloud key was not kept; nothing was deleted", "id", id, "err", keepErr)
+		out.Note = "nothing was deleted: the fingerprint of the cloud key could not be kept: " + keepErr.Error()
+		writeJSON(w, http.StatusInternalServerError, out)
+		return
 	}
-
-	// First the in-memory row: background work that still holds it reads
-	// that it is gone and writes no file again after Step 2.
-	h.deployments.Delete(id)
 	h.loops.Wake(id) // its standing loops end now
 	notifyRegistrar(h).Remove(id)
 
-	// Step 1 — the kubeconfigs of ALL its regions, then its cached clusters (the
-	// cache reads the folder again). They go BEFORE the record: without one they
-	// count as this Sovereign's own (childDeployments). First-boot logs stay.
-	if err := lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()); err != nil {
-		h.log.Warn("delete-deployment: kubeconfig delete failed", "id", id, "err", err)
-		out.Note = noteAppend(out.Note, "kubeconfig delete: "+err.Error())
-	} else {
-		out.LocalCleaned = true
-	}
-	if h.k8sCache != nil {
-		h.k8sCache.RemoveDeployment(id)
-		h.k8sCache.UnquarantineDeployment(id)
-	}
-
-	// Step 2 — on-disk record delete. Best-effort; surface a "note" but
-	// don't fail the response if the underlying file is already missing.
-	if h.store != nil {
-		if err := h.store.Delete(id); err != nil {
-			// A missing file is success; another error is a note.
-			if !os.IsNotExist(err) {
-				h.log.Warn("delete-deployment: store delete failed",
-					"id", id, "err", err)
-				out.Note = noteAppend(out.Note, "store delete: "+err.Error())
-			} else {
-				out.StoreDeleted = true
-			}
-		} else {
-			out.StoreDeleted = true
+	// Steps 1 and 2 — the access files of ALL its regions, then its cached
+	// clusters (the cache reads the folder again), then the record, then the
+	// work folders of every provider group (lifecycle/record_files.go tells why
+	// in this order). First-boot logs stay.
+	var storeErr error
+	out.RecordFiles, out.Note, storeErr = lifecycle.RemoveRecordFiles(custodyChildren{h: h}.Places(), id, status == "wiped", func(left []lifecycle.RemainingFile) error {
+		if len(left) > 0 {
+			h.log.Warn("delete-deployment: kubeconfig delete failed", "id", id, "remains", left)
 		}
-	} else {
-		out.StoreDeleted = true
+		if h.k8sCache != nil {
+			h.k8sCache.RemoveDeployment(id)
+			h.k8sCache.UnquarantineDeployment(id)
+		}
+		if h.store == nil {
+			return nil
+		}
+		return h.store.Delete(id) // a missing file is no error
+	})
+	if out.StoreDeleted = storeErr == nil; !out.StoreDeleted {
+		h.log.Warn("delete-deployment: store delete failed", "id", id, "err", storeErr)
 	}
 
 	// Step 2b (Refs #3728) — release the pool subdomain ONLY when the
@@ -234,7 +234,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		"sovereignFQDN", fqdn,
 		"priorStatus", status,
 		"storeDeleted", out.StoreDeleted,
-		"localCleaned", out.LocalCleaned,
+		"localCleaned", out.LocalCleaned, "remains", out.Remains, "machines", out.Machines,
 	)
 
 	writeJSON(w, http.StatusOK, out)
