@@ -3,7 +3,8 @@
 `org-billing` is the Organization service behind `POST /billing/checkout`
 (and its `/billing/purchase` alias): it prices the cart, redeems a voucher,
 settles the order from credit or opens a Stripe Checkout Session, records
-the order row and the subscription, and emits `order.placed`. It also owns
+the order row and the subscription, and emits `order.placed`, written to the
+event outbox in the order's own transaction. It also owns
 vouchers (`/billing/vouchers/*`), the credit balance, Stripe webhooks, the
 billing engine's debit port and the settlement-launch reconciler (#6242).
 

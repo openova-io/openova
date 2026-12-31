@@ -280,6 +280,7 @@ func TestCreditOnlyCheckout_CommitsOrderAndDebit(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)`)).
 		WithArgs("cust", int64(-9000000), "order-payment", "order-id").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOrderPlaced(mock, "tenant", sqlmock.AnyArg())
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 9, Status: "completed", PriceSource: "offer:0"}
@@ -342,6 +343,7 @@ func TestCreditOnlyCheckout_ZeroTotalSkipsLedger(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO orders`)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-id", time.Now()))
 	// No ledger insert expected for a zero total (AmountBaisa = 0).
+	expectOrderPlaced(mock, "tenant", sqlmock.AnyArg())
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 0, Status: "completed", PriceSource: "offer:0"}
@@ -370,6 +372,7 @@ func TestCreditOnlyCheckout_DebitsExactTotal(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO credit_ledger \(customer_id, amount_omr, amount_micro_omr, reason, order_id\)\s+VALUES \(\$1, 0, \$2, \$3, \$4\)`).
 		WithArgs("cust", int64(-10500000), "order-payment", "order-m").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOrderPlaced(mock, "tenant", sqlmock.AnyArg())
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "m", AmountOMR: 11, AmountBaisa: 10500, Status: "completed", PriceSource: "offer:0"}
@@ -456,6 +459,7 @@ func TestCreditOnlyCheckout_VoucherCovers_ReturnsBalanceAfter(t *testing.T) {
 	expectWalletCredited(mock, "cust", []string{"order-v"}, WalletCredited{
 		OrderIDs: []string{"order-v"}, AmountMicro: 10000000, BalanceAfterMicro: 1010000, Cause: "voucher",
 	})
+	expectOrderPlaced(mock, "tenant", sqlmock.AnyArg())
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}

@@ -12,6 +12,7 @@ import (
 
 	_ "github.com/lib/pq"
 
+	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
@@ -99,6 +100,10 @@ type Order struct {
 	// Organization as
 	// spec.commerce.prepaidAmount; BSS credits it on the first statement.
 	PrepaidBaisa int64 `json:"prepaid_baisa,omitempty"`
+
+	// Setup is what the order.placed event carries beside the order. It is no
+	// column and no answer: only CreditOnlyCheckout reads it.
+	Setup OrderSetup `json:"-"`
 }
 
 // Overage modes an order carries.
@@ -1294,11 +1299,18 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // ErrCheckoutKeyReused with nothing written. nil: every call is an order of its
 // own.
 //
-// Lock order is customer row, then the tenant's id, then promo_codes row; no
-// other path takes them the other way round.
+// The order.placed event is written in the same transaction: an order is
+// paid and announced, or neither. The relay sends the event when the bus is
+// there, so a bus that is away neither fails a checkout nor loses its event.
+// order.Setup is what the event carries beside the order; the caller reads it
+// before the call, so nothing is asked of another service under the customer
+// lock.
 //
-// `order` is populated with the returned ID + timestamp, so the caller can
-// emit the order.placed event with the real ID after Commit.
+// Lock order is customer row, then the tenant's id, then promo_codes row, then
+// the outbox's lock of the Organization; no other path takes them the other way
+// round.
+//
+// `order` is populated with the returned ID + timestamp.
 //
 // Amounts follow the same convention as CreateOrder: AmountBaisa is
 // authoritative, AmountOMR derived. The ledger debit is exact, as in
@@ -1406,7 +1418,12 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 		return 0, err
 	}
 
-	// 4. The key and the answer, in the same transaction.
+	// 4. The paid order is announced.
+	if err := insertOrderPlacedTx(ctx, tx, order); err != nil {
+		return 0, err
+	}
+
+	// 5. The key and the answer, in the same transaction.
 	if key != nil {
 		if err := keepCheckoutTx(ctx, tx, order, balance-total, key); err != nil {
 			return 0, err
@@ -1443,6 +1460,20 @@ type WalletCredited struct {
 	AmountMicro       int64    `json:"amountMicro"`
 	BalanceAfterMicro int64    `json:"balanceAfterMicro"`
 	Cause             string   `json:"cause"`
+}
+
+// OrderPlacedSubject is the event of a paid order
+// (docs/contracts/C3-event-subjects.yaml).
+const OrderPlacedSubject = "catalyst.billing.order.placed"
+
+// OrderSetup is what the order.placed event carries beside the order: the
+// Organization's subdomain, without which provisioning cannot name the
+// Organization's folder (#105), and the values its customer chose per app
+// (#2042). Both are the tenant service's; the values are empty when it did not
+// give them.
+type OrderSetup struct {
+	Subdomain  string
+	AppConfigs map[string]map[string]any
 }
 
 // OutboxEvent is one unpublished row of event_outbox.
@@ -1487,6 +1518,46 @@ func insertWalletCreditedTx(ctx context.Context, tx *sql.Tx, customerID string, 
 	}
 	if _, err := outbox.InsertTx(ctx, tx, WalletCreditedSubject, payload); err != nil {
 		return fmt.Errorf("store: wallet credited: write outbox: %w", err)
+	}
+	return nil
+}
+
+// insertOrderPlacedTx writes the order.placed event of order inside tx, behind
+// every earlier event of the same Organization.
+func insertOrderPlacedTx(ctx context.Context, tx *sql.Tx, order *Order) error {
+	payload, err := json.Marshal(map[string]any{
+		"id":           order.ID,
+		"customer_id":  order.CustomerID,
+		"tenant_id":    order.TenantID,
+		"plan_id":      order.PlanID,
+		"apps":         order.Apps,
+		"addons":       order.Addons,
+		"topology":     order.Topology,
+		"amount_omr":   order.AmountOMR,
+		"amount_baisa": order.AmountBaisa,
+		"status":       order.Status,
+		"subdomain":    order.Setup.Subdomain,
+		"app_configs":  order.Setup.AppConfigs,
+		// Price provenance (#6971), so a downstream BSS hand-over can match
+		// the order's lines against the offer version it was priced from.
+		"price_source":  order.PriceSource,
+		"offer_version": order.OfferVersion,
+		"package_sku":   order.PackageSKU,
+		"addon_lines":   order.AddonLines,
+		// Overage: the mode, the resolved grow ceiling (null when capped) and
+		// the spend limit ("" when unset).
+		"overage_mode":      order.OverageMode,
+		"grow_ceiling":      order.GrowCeiling,
+		"spend_limit_month": order.SpendLimitMonth,
+		// What the checkout collected for the package and its BSS add-ons,
+		// "" when nothing (#6971); credited on the first BSS statement.
+		"prepaid_amount": events.FormatBaisa(order.PrepaidBaisa),
+	})
+	if err != nil {
+		return fmt.Errorf("store: order placed: encode: %w", err)
+	}
+	if _, err := outbox.InsertForOrganizationTx(ctx, tx, OrderPlacedSubject, order.TenantID, payload); err != nil {
+		return fmt.Errorf("store: order placed: write outbox: %w", err)
 	}
 	return nil
 }

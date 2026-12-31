@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,8 +97,7 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 			defer tenant.Close()
 			bss := growBSS(t)
 			defer bss.Close()
-			prod := &capturingProducer{}
-			h := &Handler{Store: store.New(db), Producer: prod, TenantURL: tenant.URL, Packages: packages.NewClient(bss.URL, nil)}
+			h := &Handler{Store: store.New(db), TenantURL: tenant.URL, Packages: packages.NewClient(bss.URL, nil)}
 
 			// No expectation is set: any statement to the store fails the request
 			// with another status than the one wanted.
@@ -128,5 +128,38 @@ func TestMayBePaid_Passes(t *testing.T) {
 	h := &Handler{TenantURL: tenant.URL}
 	if !h.mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil), "org-a") {
 		t.Fatalf("the checkout was stopped: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestCheckout_NothingPaidWhenTheEventsAddressCannotBeRead: the tenant service
+// answers whether the order may be paid and is gone when its address is read
+// for the event. The event would be kept for good without the address, so
+// nothing is charged and no transaction begins.
+func TestCheckout_NothingPaidWhenTheEventsAddressCannotBeRead(t *testing.T) {
+	const user = "user-address-lost"
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var asked atomic.Int32
+	tenant := httptest.NewServer(ownedBy(user, func(w http.ResponseWriter, _ *http.Request) {
+		if asked.Add(1) > 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"subdomain":"acme"}`))
+	}))
+	defer tenant.Close()
+	h := &Handler{Store: store.New(db), TenantURL: tenant.URL, Packages: offerClient(t, readOfferTree(t))}
+	expectCustomer(mock, user, "cust-a", "org-a")
+	expectNoOrders(mock)
+
+	rec := postCheckout(t, h, checkoutRequest{PlanID: "xl", TenantID: "org-a"}, user)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "Nothing was charged.") {
+		t.Fatalf("status %d, want 503 and nothing charged; body %s", rec.Code, rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
 	}
 }

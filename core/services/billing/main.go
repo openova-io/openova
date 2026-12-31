@@ -78,7 +78,7 @@ func main() {
 	}
 	slog.Info("database migration complete")
 
-	// Wire the broker connection up front so the publisher and the
+	// Wire the broker connection up front so the outbox relay and the
 	// tenant-events consumer (below) share a single NATS connection.
 	// ADR-0001 §6 requires NATS for the canonical
 	// `catalyst.billing.order.placed` subject. NATS is the only transport.
@@ -104,18 +104,16 @@ func main() {
 		slog.Info("connected to NATS JetStream", "url", natsURL,
 			"stream", events.StreamCatalystOrg)
 	}
-	producer, err := events.NewMultiPublisher(natsConn)
-	if err != nil {
-		slog.Error("event bus misconfigured — NATS_URL is not set", "error", err)
+	if natsConn == nil {
+		slog.Error("event bus misconfigured — NATS_URL is not set")
 		os.Exit(1)
 	}
-	defer producer.Close()
+	defer natsConn.Close()
 
 	// TENANT_TOKEN_FILE — billing's projected token for the organizations
 	// service's internal routes. The chart mounts it at the default.
 	h := &handlers.Handler{
 		Store:           billingStore,
-		Producer:        producer,
 		TenantURL:       tenantURL,
 		TenantTokenFile: getEnv("TENANT_TOKEN_FILE", "/var/run/secrets/openova.io/organizations/token"),
 		NotificationURL: notificationURL,
@@ -182,7 +180,7 @@ func main() {
 		"nats_enabled", natsConn != nil,
 		"group", "billing-tenant-events")
 
-	// #6242 — settlement-launch reconciler. dispatchOrderPlaced's launch call
+	// #6242 — settlement-launch reconciler. launchPaidOrg's launch call
 	// is the last, non-durable leg of a transaction whose earlier legs (the
 	// order row, the spent credit, the burned voucher) are already committed.
 	// Losing it left a PAID Organization parked at `pending_payment` with
@@ -201,8 +199,9 @@ func main() {
 	go settlementLaunch.Run(settlementCtx)
 
 	// The event outbox relay sends on the bus the events billing writes in the
-	// same transaction as their change (the wallet-credited event of a
-	// redeemed voucher), each row until the bus acknowledges it.
+	// same transaction as their change (the event of a paid order, the
+	// wallet-credited event of a redeemed voucher), each row until the bus
+	// acknowledges it.
 	outboxRelay, err := newOutboxRelay(billingStore, natsConn, sovereignFQDN)
 	if err != nil {
 		slog.Error("outbox relay misconfigured", "error", err)

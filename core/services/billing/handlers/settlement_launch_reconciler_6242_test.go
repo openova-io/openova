@@ -1,7 +1,7 @@
 // settlement_launch_reconciler_6242_test.go — #6242.
 //
 // The guard here is deliberately driven through the REAL settlement call site
-// (dispatchOrderPlaced) and the REAL sweep (SettlementLaunchReconciler.Sweep)
+// (launchPaidOrg) and the REAL sweep (SettlementLaunchReconciler.Sweep)
 // wired to the REAL launch leg (*Handler.launchTenant). Testing a stand-in
 // launcher would pin a helper while leaving the call site — the thing that
 // actually strands paid Organizations — unpinned, which is how #4956's happy
@@ -93,7 +93,7 @@ func TestSettlementLaunch_RecoversAnOrgStrandedByALostLaunchCall(t *testing.T) {
 	order := &store.Order{ID: "ord-1", TenantID: "tnt-stranded", Status: "completed"}
 
 	// 1. Settlement happens with the tenant service down. The real call site.
-	h.dispatchOrderPlaced(order.TenantID, order)
+	h.launchPaidOrg(order)
 	if got := tenantSvc.launches(); len(got) != 0 {
 		t.Fatalf("precondition broken: launch was delivered while the tenant service was down: %v", got)
 	}

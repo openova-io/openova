@@ -78,11 +78,11 @@ func TestSettlementLaunchBody_LegacyOrderHandsOverOnlyWhatItHas(t *testing.T) {
 	}
 }
 
-// TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase drives the REAL
-// settlement call site (dispatchOrderPlaced → launchTenant) against a stand-in
+// TestLaunchPaidOrg_LaunchPOSTCarriesTheOrdersPurchase drives the REAL
+// settlement call site (launchPaidOrg → launchTenant) against a stand-in
 // core/services/tenant and asserts the launch body that service decodes
-// (launchRequest) — AND that order.placed now carries the same provenance.
-func TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
+// (launchRequest).
+func TestLaunchPaidOrg_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
 	const tenantID = "tid-6971"
 	var (
 		mu          sync.Mutex
@@ -91,10 +91,6 @@ func TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/subdomain"):
-			_, _ = w.Write([]byte(`{"id":"` + tenantID + `","subdomain":"acme"}`))
-		case strings.HasSuffix(r.URL.Path, "/app-configs"):
-			_, _ = w.Write([]byte(`{"id":"` + tenantID + `","app_configs":{}}`))
 		case strings.HasSuffix(r.URL.Path, "/launch"):
 			body, _ := io.ReadAll(r.Body)
 			mu.Lock()
@@ -108,8 +104,7 @@ func TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prod := &capturingProducer{}
-	h := &Handler{Producer: prod, TenantURL: srv.URL}
+	h := &Handler{TenantURL: srv.URL}
 	order := &store.Order{
 		ID: "ord-1", CustomerID: "cust-1", TenantID: tenantID, PlanID: "m",
 		Addons:      json.RawMessage(`["waf","addon.backup"]`),
@@ -117,7 +112,7 @@ func TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
 		PriceSource: "offer:0",
 		Status:      "completed",
 	}
-	h.dispatchOrderPlaced(tenantID, order)
+	h.launchPaidOrg(order)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -140,20 +135,4 @@ func TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
 	if !reflect.DeepEqual(got.Addons, []string{"addon.backup"}) {
 		t.Errorf("launch body addons = %v, want [addon.backup] (the catalog id waf must not be handed over)", got.Addons)
 	}
-
-	// order.placed carries the same provenance beside the money.
-	for _, e := range prod.published {
-		if e.Type != "order.placed" {
-			continue
-		}
-		var p map[string]any
-		if err := json.Unmarshal(e.Data, &p); err != nil {
-			t.Fatal(err)
-		}
-		if p["package_sku"] != "plan.m" || p["price_source"] != "offer:0" {
-			t.Errorf("order.placed provenance: package_sku=%v price_source=%v", p["package_sku"], p["price_source"])
-		}
-		return
-	}
-	t.Fatalf("no order.placed published; got %v", prod.types())
 }
