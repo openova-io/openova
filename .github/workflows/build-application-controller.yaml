@@ -55,6 +55,7 @@ on:
       - 'platform/bge/**'
       - 'platform/capability-probe/**'
       - 'platform/librechat/**'
+      - 'platform/nats-jetstream/**'
       - 'platform/nemo-guardrails/**'
       - 'platform/object-bucket/**'
       - 'platform/object-bucket-managed/**'
