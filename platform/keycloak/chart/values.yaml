@@ -166,7 +166,7 @@ catalystAPIWorkloadPort: 8080
 # the PushSecret to the peers takes its value only from a Secret, and the name
 # keeps the upstream subchart from making its own (register entry
 # keycloak-admin, class K). The birth Job copies it below mounted/, where the
-# pods read it as a file; nobody outside this namespace reads it (ADR-0050).
+# pods read it as a file; nobody outside this namespace reads it (ADR-0069).
 # Epoch 2: a running Sovereign holds the value there (SEC-224), and e2 was
 # seeded from the Secret that e1 wrote, so the password stays.
 generatedSecrets:
@@ -208,7 +208,7 @@ generatedSecrets:
         name: catalyst-api-server
         keys: [client-secret]
         chart: bp-sso-bridge
-  # organization-realms (ADR-0050) — the client secret of the master realm's
+  # organization-realms (ADR-0069) — the client secret of the master realm's
   # service-account client organization-realms, whose only right is the realm
   # role create-realm: with it the organization-controller makes, corrects and
   # removes the realm of each Organization, and reaches no other realm. The

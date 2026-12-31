@@ -80,7 +80,7 @@ reconcile:
 # That client works in the platform's realm only. In the realm of an
 # Organization the reconciler works as the realm's own registrar client,
 # which the organization-controller makes and stores in OpenBao for it
-# (ADR-0050; openbao.workloadRole below).
+# (ADR-0069; openbao.workloadRole below).
 keycloak:
   # The in-cluster Keycloak Service of bp-keycloak (release keycloak in
   # namespace keycloak).
@@ -149,7 +149,7 @@ openbao:
   # projected token for audience openbao; it can never read that path.
   producer:
     role: producer-sso-bridge
-  # ADR-0050: the role with which every workload reads its own mounted values
+  # ADR-0069: the role with which every workload reads its own mounted values
   # (bp-openbao, policy workload). With it, and the same projected token, the
   # reconciler reads the registrar client of an Organization's realm at
   # mounted/data/sso-bridge/sa/sso-bridge-reconciler/realm-registrar-<slug>/e1.

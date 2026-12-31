@@ -1,5 +1,5 @@
 // per_org_realm.go - the step of the Organization's reconcile that keeps the
-// Organization's own Keycloak realm (ADR-0050) and reports it on the status.
+// Organization's own Keycloak realm (ADR-0069) and reports it on the status.
 //
 // The group /<slug> of the SOVEREIGN realm (EnsureGroup) says who belongs to
 // the Organization at the platform. The realm <slug> is what the applications
@@ -13,8 +13,14 @@
 // peer region that has not got the registrar's secret (PeerRegionsError) leaves
 // it Ready, since people sign in; lastError names the region, and the
 // Organization is looked at again within ten minutes.
-// Failed names the piece and fails the reconcile, which is tried again: the
-// steps are idempotent, a pass over a realm that is right writes nothing.
+// An error fails the reconcile, which is tried again: the steps are idempotent,
+// a pass over a realm that is right writes nothing. What the status says then
+// depends on what was read last. A realm that was Ready stays Ready with the
+// error in lastError, because an identity server that does not answer says
+// nothing about the realm, and the applications take their sign-in values from a
+// Ready one; the condition PerOrgRealmProvisioned is False and names the error.
+// Failed is a realm that was never read Ready, one that is another
+// administrator's, and a name of the platform's own.
 // Disabled when PerOrgRealmEnabled is off for this installation
 // (CATALYST_PER_ORG_REALM_ENABLED): applications of a customer's Organization
 // then have no sign-in and say so.
@@ -84,13 +90,15 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 		return orgapi.PerOrgRealmStatus{RealmName: realmName, State: "Ready", LastError: truncate(err.Error(), 1024)}, true
 	}
 	if err != nil {
-		return orgapi.PerOrgRealmStatus{
-			// Keep any prior realmName on the CR so the operator console
-			// can still deep-link even when the controller is mid-flight.
-			RealmName: org.Status.PerOrgRealm.RealmName,
-			State:     "Failed",
-			LastError: truncate(err.Error(), 1024),
-		}, false
+		// Keep any prior realmName on the CR so the operator console
+		// can still deep-link even when the controller is mid-flight.
+		last := org.Status.PerOrgRealm
+		state := "Failed"
+		if last.State == "Ready" && last.RealmName == org.Spec.Slug &&
+			!errors.Is(err, errRealmNotOurs) && !errors.Is(err, errReservedRealm) {
+			state = "Ready"
+		}
+		return orgapi.PerOrgRealmStatus{RealmName: last.RealmName, State: state, LastError: truncate(err.Error(), 1024)}, false
 	}
 	return orgapi.PerOrgRealmStatus{
 		RealmName: realmName,
@@ -183,6 +191,13 @@ func removePerOrgRealmFinalizer(org *orgapi.Organization) bool {
 	}
 	org.Finalizers = keep
 	return removed
+}
+
+// realmFailedCondition is PerOrgRealmProvisioned of a pass whose realm step
+// failed, also where the status keeps the realm Ready.
+func realmFailedCondition(s orgapi.PerOrgRealmStatus) orgapi.Condition {
+	s.State = "Failed"
+	return perOrgRealmCondition(s)
 }
 
 // perOrgRealmCondition renders the per-CR Condition for the realm

@@ -407,10 +407,11 @@ type OrganizationStatus struct {
 }
 
 // PerOrgRealmStatus surfaces the Organization's own Keycloak realm
-// (ADR-0050), which its applications sign in with; it is not the group in the
+// (ADR-0069), which its applications sign in with; it is not the group in the
 // Sovereign realm (KeycloakGroupStatus). Ready means that the controller read
-// the whole realm back as it should be. Failed carries the piece that could
-// not be brought there in `lastError` and is tried again. Disabled means the
+// the whole realm back as it should be; a later look that fails leaves it Ready
+// and names its error in `lastError`. Failed carries the piece that could not be
+// brought there in `lastError` and is tried again. Disabled means the
 // installation keeps no realms for Organizations.
 //
 // The `realmName` equals the Org slug on success — surfaced so the
@@ -422,8 +423,9 @@ type PerOrgRealmStatus struct {
 	// State is one of Ready | Failed | Disabled.
 	State string `json:"state,omitempty"`
 
-	// LastError carries the most recent failure message when State=Failed, and
-	// with State=Ready the regions whose applications cannot be registered yet.
+	// LastError carries the most recent failure message when State=Failed. With
+	// State=Ready it is why the last look at the realm failed, or the regions
+	// whose applications cannot be registered yet.
 	// Truncated to 1024 chars to keep the CR under the etcd cap.
 	LastError string `json:"lastError,omitempty"`
 }

@@ -492,7 +492,7 @@ specs:
               - port: "8080"
                 protocol: TCP
   # The organization-controller runs in one region. It keeps the registrar of
-  # each Organization's realm in the OpenBao of every region (ADR-0050), and the
+  # each Organization's realm in the OpenBao of every region (ADR-0069), and the
   # id and the secret of each product's Git client in that of the region whose
   # Git server issued them (SVC-638). Behind no value: it removes a realm's
   # registrar also while perOrgRealmEnabled is off. The cluster key admits the

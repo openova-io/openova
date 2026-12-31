@@ -155,7 +155,7 @@ type Reconciler struct {
 	// pre-#5364 behavior. Interface for testability + nil-safety.
 	TenantEventPublisher TenantEventPublisher
 
-	// PerOrgRealmEnabled turns the Organization's own realm on (ADR-0050):
+	// PerOrgRealmEnabled turns the Organization's own realm on (ADR-0069):
 	// Reconcile then keeps the realm named after the slug through Realms, and
 	// the finalizer erases it when the Organization is deleted. When false the
 	// controller surfaces status.perOrgRealm.state=Disabled, and an
@@ -752,8 +752,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.withdrawServing(ctx, &org, append([]orgapi.Condition{tlsCond}, routeConds...)); err != nil {
 		return ctrl.Result{}, err
 	}
-	fail := func(reason, message string) (ctrl.Result, error) {
-		res, err := r.fail(ctx, &org, reason, message, append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)...)
+	// What was last read of the Organization's own realm: the live status until
+	// step 1b has run, that step's result from then on. A step that fails says
+	// nothing about the realm, so its status carries this. The applications take
+	// their sign-in values from it and would lose them with an empty one.
+	realmStatus := org.Status.PerOrgRealm
+	fail := func(reason, message string, more ...orgapi.Condition) (ctrl.Result, error) {
+		conds := append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)
+		st := r.failed(&org, reason, message, append(conds, more...)...)
+		st.PerOrgRealm = realmStatus
+		res, err := r.failWith(ctx, &org, reason, st)
 		return requeueWithin(res, tlsRepeatIn), err
 	}
 	consoleServingDegraded := routeDegraded || dnsDegraded || idDegraded || tlsDegraded
@@ -772,7 +780,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		groupErr = r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org))
 	}
 
-	// 1b. The Organization's own realm (ADR-0050), after the members above:
+	// 1b. The Organization's own realm (ADR-0069), after the members above:
 	// EnsureGroupMembers has created every person of the roster in the
 	// Sovereign realm, whose verified address the realm's sign-in links to.
 	// Applications sign in with the realm, so a failure fails the reconcile,
@@ -781,7 +789,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// It runs also after a refusal above, which is reported behind it: the
 	// refusal of one owner must not leave an account to somebody who was taken
 	// off the roster.
-	realmStatus, realmOK := r.reconcilePerOrgRealm(ctx, &org, rosterAfter(realmMembers(&org), groupErr))
+	var realmOK bool
+	realmStatus, realmOK = r.reconcilePerOrgRealm(ctx, &org, rosterAfter(realmMembers(&org), groupErr))
 	if groupErr != nil && realmOK {
 		return fail(groupReason, groupErr.Error())
 	}
@@ -791,11 +800,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			reason = groupReason
 			message = groupErr.Error() + "; the Organization's own realm: " + message
 		}
-		// The realm's own state stays in the status: the consoles read it, and
-		// without it a realm that failed looks like one not reported yet.
-		st := r.failed(&org, reason, message, dnsCond, idCond, tlsCond)
-		st.PerOrgRealm = realmStatus
-		return r.failWith(ctx, &org, reason, st)
+		// realmStatus keeps a realm Ready that was read so before and could not
+		// be looked at now; the condition says that this look failed, and why.
+		return fail(reason, message, realmFailedCondition(realmStatus))
 	}
 
 	// 1c. The realm profile the Organization's registration asks for
@@ -1594,14 +1601,16 @@ func patchFinalizers(ctx context.Context, c client.Client, org *orgapi.Organizat
 // fail records a Failed condition + non-zero observedGeneration so the
 // operator console can surface the error, followed by the conditions of the
 // steps this pass already ran (DNSReady, CTL-202; IdentityReady, CTL-203;
-// TLSReady, CTL-204).
+// TLSReady, CTL-204). perOrgRealm stays as the status has it (failed).
 // Returns a controller-runtime requeue so transient failures (network blips)
 // self-heal.
 func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) (ctrl.Result, error) {
 	return r.failWith(ctx, org, reason, r.failed(org, reason, message, ran...))
 }
 
-// failed logs a failure and is the status fail writes for it.
+// failed logs a failure and is the status fail writes for it. It keeps the live
+// perOrgRealm: a failure elsewhere is no news of the realm. A pass that has read
+// the realm replaces it with what it read (Reconcile).
 func (r *Reconciler) failed(org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) orgapi.OrganizationStatus {
 	r.Log.Error(errors.New(reason), message,
 		"organization", org.Name,
@@ -1616,6 +1625,7 @@ func (r *Reconciler) failed(org *orgapi.Organization, reason, message string, ra
 				LastTransitionTime: metav1.NewTime(time.Now()),
 			},
 		}, ran...),
+		PerOrgRealm:        org.Status.PerOrgRealm,
 		ObservedGeneration: org.Generation,
 	}
 }
@@ -1639,10 +1649,10 @@ func (r *Reconciler) failWith(ctx context.Context, org *orgapi.Organization, rea
 // holdStatus is the status of a reconcile that fails closed before anything is
 // written to Git (BSS-103: the committed offer is unknown, or a plan slug is
 // not a label value). Unlike fail, which rebuilds the status from one Ready
-// condition and so wipes what earlier reconciles established, it keeps every
-// field as it was — vcluster, keycloakGroup, perOrgRealm, giteaOrg,
-// iacBootstrap, observedGeneration and every other condition — and replaces
-// (or adds) only the conditions it is given. A TLSReady or ConsoleRouteReady
+// condition and perOrgRealm and so wipes the rest of what earlier reconciles
+// established, it keeps every field as it was — vcluster, keycloakGroup,
+// perOrgRealm, giteaOrg, iacBootstrap, observedGeneration and every other
+// condition — and replaces (or adds) only the conditions it is given. A TLSReady or ConsoleRouteReady
 // that is no longer true was withdrawn before (withdrawServing). It returns through
 // failWith, so it requeues in 30 s like fail; the offer source also enqueues
 // every Organization when the offer arrives or changes.

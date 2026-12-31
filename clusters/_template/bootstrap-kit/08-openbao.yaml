@@ -362,7 +362,7 @@ spec:
     # catalyst-api-server service account, read by catalyst-api in
     # catalyst-system (slot 13) as files; the client that keeps the realms of
     # the Organizations, read by the organization-controller there as a file
-    # (ADR-0050); the catalyst-api-server client secret, read by the reconciler
+    # (ADR-0069); the catalyst-api-server client secret, read by the reconciler
     # in sso-bridge (slot 13b) as a file. In every region: the primary's seed Job writes the
     # copy from the value it seeds, a secondary's from the value it received
     # (pushToPeers); nobody writes a peer's store.

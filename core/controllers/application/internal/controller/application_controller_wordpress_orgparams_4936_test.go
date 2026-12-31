@@ -144,7 +144,7 @@ func TestDeriveOrgOwnerEmail_FallsBackToFirstOwner(t *testing.T) {
 	}
 }
 
-// One Organization, one place to sign in (ADR-0050): the issuer comes with
+// One Organization, one place to sign in (ADR-0069): the issuer comes with
 // openova.identity, for an Organization of the signup funnel as for any other.
 // An issuer among the parameters would win over it in the chart, so none is
 // added; one that the parameters name stays.

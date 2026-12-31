@@ -110,7 +110,7 @@ spec:
       # 120s → 600s + backoffLimit 1 → 5 (fresh-install wedge).
       # 1.4.12 (G117.5 W2.C4 #2744, 2026-06-02): per-Org realm template
       # configmap-per-org-realms.yaml + new tenantRealms[] values list
-      # (removed by ADR-0050: the organization-controller makes the realms).
+      # (removed by ADR-0069: the organization-controller makes the realms).
       # Default empty (no-op for existing Sovereigns); populated entries
       # emit one ConfigMap per Org bearing a complete realm-import JSON
       # with sovereign-broker IdP for 2-hop federation into the
@@ -128,7 +128,7 @@ spec:
       # Pattern mirrors Tier-1 1.4.10 fan-out; same realm + same
       # catalyst-pin IDR. Refs #2744.
       # 1.4.14 (G117.5b #2789, 2026-06-02): adds optional
-      # .Values.sso.tier1ClientSecretSalt knob (removed by ADR-0050: the
+      # .Values.sso.tier1ClientSecretSalt knob (removed by ADR-0069: the
       # chart derives no client secret any more). When non-empty, the
       # Tier-1/Tier-2/Tier-3 client-secret derivation helpers append
       # it to the SHA-256 seed, atomically rotating every derived SSO

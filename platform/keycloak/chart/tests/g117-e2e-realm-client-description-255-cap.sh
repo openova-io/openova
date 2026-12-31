@@ -21,7 +21,7 @@
 #   1. configmap-sovereign-realm.yaml, key sovereign-realm.json: the `sovereign` realm
 #   2. configmap-tenant-realm.yaml: the single realm of an Organization's own Keycloak
 #   3. configmap-sovereign-realm.yaml, key master-realm.json: the one client of
-#      realm master (ADR-0050)
+#      realm master (ADR-0069)
 #
 # Cap = 255 chars per JDBC `varchar(255)` definition; Keycloak's source:
 #   https://github.com/keycloak/keycloak/blob/main/model/jpa/src/main/resources/META-INF/jpa-changelog-1.0.0.Final.xml

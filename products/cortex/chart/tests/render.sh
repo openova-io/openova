@@ -11,6 +11,7 @@
 #    one ClusterIP Service on 8080 that selects the query process alone and no NodePort; the
 #    arguments of both processes, the agent-token issuer and Organization named from the realm or
 #    set, and in the realm sovereign without one no --organization (POST /mcp answers 503 there);
+#    the members' group of the shared realm sovereign is the one the controller names, else nobody;
 #    the key set's port in the fence taken from its address; probes on every container; the Role
 #    reads its definitions only
 #    and only the index pod mounts an API token;
@@ -23,7 +24,7 @@
 #    release name of 36 characters fits and one of 37 is refused.
 # R  The render refuses a partial binding, a wrong contract, a path or mount path elsewhere, an
 #    empty tag, no or out-of-range embedding, an http issuer, a model key that is not a name, an
-#    agent-token issuer it cannot name, an Organization that is not a slug, a key set that is
+#    agent-token issuer it cannot name, an Organization or a member group that is not a slug, a key set that is
 #    not an http address, a schedule on an upload source, a schedule that is not five numeric
 #    fields in range, a range that starts past its end, and a scheduled source whose id is not
 #    one or is named twice. A missing Organization is never refused.
@@ -129,6 +130,16 @@ helm template x "$CHART" -f "$CI" --set openova.identity.realm=sovereign --set o
 check "B6 the realm sovereign with agentTokens.organization (configSchema): the issuer from the realm's domain, the Organization set" \
   test "$(qargs "$TMP/own.yaml")" = "--agent-issuer=https://console.t02.omani.works --organization=operations --agent-keys-url=$KEYS "
 helm template x "$CHART" -f "$CI" --set openova.identity.realm=sovereign --set openova.identity.issuerURL=https://auth.t02.omani.works/realms/sovereign >"$TMP/hub.yaml"
+members() { q 'select(.metadata.name == "x-query" and .kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--member-groups"))' "$1"; }
+helm template x "$CHART" -f "$CI" --set openova.identity.realm=sovereign --set openova.identity.issuerURL=https://auth.t02.omani.works/realms/sovereign \
+  --set openova.identity.memberGroup=operations --set agentTokens.organization=acme >"$TMP/group.yaml"
+check "B6 the realm sovereign: the members are the group the controller names, not agentTokens.organization" \
+  test "$(members "$TMP/group.yaml")" = "--member-groups=operations"
+check "B6 the realm sovereign without a named group: nobody is a member, also with agentTokens.organization" \
+  test "$(members "$TMP/hub.yaml") $(members "$TMP/own.yaml")" = "--member-groups= --member-groups="
+helm template x "$CHART" -f "$CI" --set identity.issuerURL=https://auth.t02.omani.works/realms/sovereign >"$TMP/byhand.yaml"
+check "B6 the shared realm set by hand: nobody is a member" test "$(members "$TMP/byhand.yaml")" = "--member-groups="
+check "B6 a realm of the Organization's own: the process's default groups" test "$(members "$TMP/on.yaml")" = ""
 check "B6 the realm sovereign without an Organization renders the hub whole, with no --organization: POST /mcp answers 503" \
   test "$(kinds "$TMP/hub.yaml") | $(qargs "$TMP/hub.yaml")" = "$(kinds "$TMP/on.yaml") | --agent-issuer=https://console.t02.omani.works --agent-keys-url=$KEYS "
 helm template x "$CHART" -f "$CI" --set openova.identity.realm= >"$TMP/noorg.yaml"
@@ -231,6 +242,8 @@ check "R10 a realm issuer not on auth.<domain>: no agent-token issuer is named" 
 check "R10 an http agent-token issuer" refused 'the agent-token issuer "http://console.t01.omani.works" is not' --set agentTokens.issuer=http://console.t01.omani.works
 check "R10 an agent-token issuer with a path" refused 'the agent-token issuer "https://console.t01.omani.works/x" is not' --set agentTokens.issuer=https://console.t01.omani.works/x
 check "R11 an Organization that is not a slug" refused 'the Organization "Acme" of the agent tokens is not a slug' --set agentTokens.organization=Acme
+check "R11 a member group that is not a slug" refused 'openova.identity.memberGroup "a,b" is not a slug' \
+  --set openova.identity.issuerURL=https://auth.t02.omani.works/realms/sovereign --set 'openova.identity.memberGroup=a\,b'
 check "R12 a key set over ftp" refused 'agentTokens.keySetURL "ftp://catalyst-api/jwks" is not an http' --set agentTokens.keySetURL=ftp://catalyst-api/jwks
 check "R13 a source credential that is not a name" refused 'sources[].connector.credential "../x"' --set 'sources[1].connector.credential=../x'
 sched() { printf '[{"id":"%s","connector":{"type":"%s","schedule":"%s"}}]' "$1" "$2" "$3"; }

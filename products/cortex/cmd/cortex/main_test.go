@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 type fakeDB struct {
 	store.Store
 	closed bool
+	readAs []string // the principals of the last Sources call
 }
 
 func (f *fakeDB) Ping(context.Context) error { return nil }
@@ -39,7 +41,10 @@ func (f *fakeDB) Listen(ctx context.Context, fn func(string)) error {
 	<-ctx.Done()
 	return nil
 }
-func (f *fakeDB) Sources(context.Context, []string) ([]store.SourceStatus, error) { return nil, nil }
+func (f *fakeDB) Sources(_ context.Context, p []string) ([]store.SourceStatus, error) {
+	f.readAs = p
+	return nil, nil
+}
 
 func dbFile(t *testing.T, text string) string {
 	t.Helper()
@@ -129,6 +134,7 @@ func TestItRefusesToStart(t *testing.T) {
 		{"an http issuer", flags(t, "--issuer", "http://auth.acme.example/realms/acme"), `auth: issuer "http://auth.acme.example/realms/acme" is not an https address`},
 		{"a gateway of no scheme", flags(t, "--model-gateway-url", "model-gateway:8080/v1"), `"model-gateway:8080/v1" is not an http or https address`},
 		{"a database that fails", flags(t, "--rerank-alias", "rerank-default"), "the database is away"},
+		{"a member group without a name", flags(t, "--member-groups", "operations,"), "auth: a member group has no name"},
 		{"an address in use", flags(t, "--listen", "256.0.0.1:1"), "cortex query cannot listen"},
 		{"no agent issuer", flags(t, "--agent-issuer", ""), `agent tokens: auth: issuer "" is not an https address`},
 		{"no agent issuer, no organization", flags(t, "--agent-issuer", "", "--organization", ""), `agent tokens: auth: issuer "" is not an https address`},
@@ -362,6 +368,47 @@ func TestItServesWithoutAnOrganization(t *testing.T) {
 	}
 	if n := strings.Count(out.String(), mcp.NotConfigured); n != 1 {
 		t.Errorf("the log says %q %d times, want once:\n%s", mcp.NotConfigured, n, out)
+	}
+}
+
+// TestItReadsTheMemberGroups: --member-groups decides who reads as org:members. Without the flag it
+// is the groups of a realm of the Organization's own; with it those groups alone; empty, nobody,
+// and the log says so once.
+func TestItReadsTheMemberGroups(t *testing.T) {
+	const nobody = "nobody reads what is shared with the Organization's members"
+	for _, tc := range []struct {
+		what   string
+		flags  []string
+		group  string
+		member bool
+		warned int
+	}{
+		{"by default a group of the realm's", nil, "org-viewers", true, 0},
+		{"by default no other group", nil, "operations", false, 0},
+		{"the group that is named", []string{"--member-groups=operations"}, "operations", true, 0},
+		{"named, the default ones no longer", []string{"--member-groups=operations"}, "org-viewers", false, 0},
+		{"empty: nobody", []string{"--member-groups="}, "org-viewers", false, 1},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			db := &fakeDB{}
+			var url string
+			_, keys := agentKeys(t)
+			realmKey, issuer, realmSrv := realm(t)
+			api, _, out, stop := start(t, flags(t, append([]string{"--agent-keys-url", keys, "--issuer", issuer}, tc.flags...)...), realmSrv.Client(), db, &url)
+			person := sign(t, realmKey, map[string]any{"iss": issuer, "aud": auth.Audience, "sub": "alice", "groups": []string{tc.group}, "exp": time.Now().Add(5 * time.Minute).Unix()})
+			if code, body := call(t, http.MethodGet, api+"/v1/sources", person); code != 200 {
+				t.Errorf("GET /v1/sources: %d %s", code, body)
+			}
+			if code := stop(); code != 0 {
+				t.Fatalf("exit code %d", code)
+			}
+			if got := slices.Contains(db.readAs, "org:members"); got != tc.member {
+				t.Errorf("a person of the group %s read as %v, want a member: %t", tc.group, db.readAs, tc.member)
+			}
+			if n := strings.Count(out.String(), nobody); n != tc.warned {
+				t.Errorf("the log says %q %d times, want %d:\n%s", nobody, n, tc.warned, out)
+			}
+		})
 	}
 }
 

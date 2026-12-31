@@ -8,7 +8,7 @@
 #
 #   1. The functions exist in the rendered ConfigMap script
 #   2. A registration in an Organization's realm takes that realm's own
-#      registrar token before its first request there (ADR-0050)
+#      registrar token before its first request there (ADR-0069)
 #   3. The ConfigMap selector matches the canonical label
 #      `sso.openova.io/app-registration` (Tier-3 charts emit this)
 #   4. Client upsert hits the per-Org realm KC Admin API endpoint
@@ -96,7 +96,7 @@ assert_contains 'reconcile_app_registrations' \
 echo "  PASS"
 
 echo "[g117-5c-app-registration-watcher] Case 3: the realm's own token comes before the first request to it"
-# ADR-0050: Keycloak answers the sovereign realm's token 403 in the realm of an
+# ADR-0069: Keycloak answers the sovereign realm's token 403 in the realm of an
 # Organization. app-registration-owner-guard.sh executes this; here is the order.
 grep -E '^[[:space:]]*reconcile_app_registrations[[:space:]]*\|\|' "$TMP/reconcile.sh" >/dev/null \
   || { echo "FAIL: the main loop does not call reconcile_app_registrations" >&2; exit 1; }

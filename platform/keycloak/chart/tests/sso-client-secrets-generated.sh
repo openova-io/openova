@@ -120,7 +120,7 @@ awk '{ print $1 }' "$TMP/objects" | sort -u >"$TMP/files"
 cmp -s "$TMP/placeholders" "$TMP/files" || fail "3: the placeholders of the import and the files of the Job differ: $(diff "$TMP/placeholders" "$TMP/files" | tr '\n' ' ')"
 grep -c '\$(' "$TMP/imports" >"$TMP/dollar"
 [ "$(cat "$TMP/dollar")" = 10 ] || fail "3: an import holds a \$( that is not one of the 10 placeholders"
-echo "PASS 3: the Job mounts each of the 7 values, the pin broker's, the catalyst-api-server client's (SEC-224) and the organization-realms client's (ADR-0050) as the file its placeholder names, and refuses an unresolved one"
+echo "PASS 3: the Job mounts each of the 7 values, the pin broker's, the catalyst-api-server client's (SEC-224) and the organization-realms client's (ADR-0069) as the file its placeholder names, and refuses an unresolved one"
 
 # 4. two regions: each Job writes its own region only (a peer's OpenBao is
 #    reached over the cluster mesh alone, which the parent connects after the

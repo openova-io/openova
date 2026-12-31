@@ -46,7 +46,7 @@
 #   P14 the ingress admits the cutover's ownership-pivot step (namespace
 #       catalyst AND pod label cutover.openova.io/step=ownership-pivot) from
 #       any ClusterMesh cluster on 8202, and no catalyst Pod without it;
-#   P15 (ADR-0050, SVC-638) the ingress admits the organization-controller of
+#   P15 (ADR-0069, SVC-638) the ingress admits the organization-controller of
 #       any ClusterMesh cluster, and no other Pod of catalyst-system, with
 #       gitClients.enabled on or off.
 #
@@ -253,7 +253,7 @@ p14=""
 [ "$(bare "$TMP/ing.yaml")" = 0 ] || p14="$p14 bare-catalyst-admitted"
 [ "$(bare "$TMP/ing-nolabel.yaml")" = 1 ] || p14="$p14 vacuous"
 [ -z "$p14" ] && pass "P14 the ingress admits the ownership-pivot step (namespace catalyst + cutover.openova.io/step=ownership-pivot) of any ClusterMesh cluster on 8202, and no catalyst Pod without the label" || { echo "  FAIL  P14:$p14"; FAIL=1; }
-# P15 (ADR-0050, SVC-638): exactly one entry names namespace catalyst-system,
+# P15 (ADR-0069, SVC-638): exactly one entry names namespace catalyst-system,
 # with the organization-controller's own label, with the Git clients on or off.
 helm template openbao . --namespace openbao -f "$TMP/ba.yaml.values.json" --set gitClients.enabled=true > "$TMP/git.yaml"
 awk '/^kind: CiliumNetworkPolicy/ { on = 1 } on && /^  name: openbao-allow-peer-region-ingress/ { take = 1 } /^---/ { on = 0; take = 0 } take' "$TMP/git.yaml" > "$TMP/ing-git.yaml"

@@ -55,7 +55,7 @@ if grep -qiE 'get secrets? ' <<<"$RENDER"; then
   fail "the reconciler still reads a Secret through the API"
 fi
 
-# 3b. ADR-0050: the bridge holds no password of Keycloak's administrator.
+# 3b. ADR-0069: the bridge holds no password of Keycloak's administrator.
 if grep -E 'KC_MASTER|keycloak-admin' <<<"$RENDER" >/dev/null; then
   fail "the render still names the administrator's credential (KC_MASTER* or keycloak-admin)"
 fi

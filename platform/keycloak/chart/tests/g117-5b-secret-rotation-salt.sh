@@ -2,7 +2,7 @@
 # G117.5b #2789: how a client secret of the sovereign realm rotates.
 #
 # Every client secret of the two realm imports is a generated value (SEC-221,
-# SEC-224, ADR-0050): it rotates by raising the epoch of its generatedSecrets
+# SEC-224, ADR-0069): it rotates by raising the epoch of its generatedSecrets
 # entry, and by nothing else. No secret is derived from the release name, the
 # namespace, the client id or a salt any more.
 #

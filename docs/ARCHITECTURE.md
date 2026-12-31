@@ -229,7 +229,7 @@ The **same upstream technology** can serve in multiple categories. For example: 
 | Secret backend | **OpenBao** + **external-secrets operator** | Vault-compatible, MPL-2.0, reflector for cross-ns mirror. Region-local Raft. Bootstrap-only sealed-secrets bridges until ESO+OpenBao online |
 | Workload identity | **Cilium WireGuard** (transport) + **K8s ServiceAccount TokenReview** (auth) | Kernel-level east-west encryption + audience-scoped 1h bound-tokens. Replaced SPIRE per PR [#665](https://github.com/openova-io/openova/pull/665) |
 | Workload identity (DEFERRED) | **SPIRE / SPIFFE** | DEFERRED / opt-in only. `platform/spire/` chart retained; re-enable triggers in [`SECURITY.md`](SECURITY.md) §2; roadmap in TBD-V29 ([#2055](https://github.com/openova-io/openova/issues/2055)) |
-| User identity | **Keycloak** | One realm per Organization, kept by the organization-controller, federating to the Sovereign's realm (ADR-0050); that one federates Azure SSO / Okta / generic OIDC |
+| User identity | **Keycloak** | One realm per Organization, kept by the organization-controller, federating to the Sovereign's realm (ADR-0069); that one federates Azure SSO / Okta / generic OIDC |
 | Policy / admission | **Kyverno** | Single engine for admission, mutation, generation. `validationFailureAction: Audit` for permissive, `Enforce` for enforcing — same YAML |
 | Runtime security | **Falco** (eBPF) | DROP-class detection at kernel level |
 | Supply chain | **Sigstore** + **cosign** + **Syft+Grype** + **Trivy** | Signature verification, SBOM, image+IaC vuln scan. SLSA-3 build provenance |
@@ -255,7 +255,7 @@ Every component picks from this list; nothing else qualifies.
 | Store | Tech | Use |
 |---|---|---|
 | SQL | CNPG | Transactional state — Keycloak, PowerDNS, billing, PDM |
-| Document | FerretDB on CNPG | Marketplace catalog item specs, nested document shapes; the tenant service's Organization records (`tenants`) and the claims that let one process at a time change a record (`tenant_changes`, a row per running change, removed when it ends) |
+| Document | FerretDB on CNPG | Marketplace catalog item specs, nested document shapes; the tenant service's Organization records (`tenants`) and the claims that let one process at a time change a record (`tenant_changes`, a row per running change, removed when it ends); each write of a record carries `version_key` under a unique index, and a change that passes over an unfinished one first stores that key, so the late write is refused by the database and not by a time limit |
 | KV / cache | Valkey | Sessions, rate-limit counters, idempotency keys, ephemeral pubsub |
 | Messaging | NATS JetStream | Audit log, billing events, cross-replica fan-out, cross-region Mirror streams |
 | Object | SeaweedFS | Bastion / pod session recordings, large blobs |
@@ -413,7 +413,7 @@ These extend [`PRINCIPLES.md`](PRINCIPLES.md) and ADR-0001.
 4. **K8s itself is the database for cluster state.** No shadow store mirrors pods/deployments/services into a separate database. `catalyst-api` holds an in-process informer cache (`internal/k8scache.Factory`) that is rebuilt from the kube-apiserver on cold start.
 5. **Event-driven, never polling.** State observed via K8s watch streams. UI updates via SSE. No `time.Tick` poll loops. No `setInterval` HTTP polls anywhere in the read path.
 6. **Tenancy is K8s-native.** An `Organization` is `namespace + vCluster + Keycloak group + Organization CR`. Per-Org isolation lives in the vCluster layer. Resource names below the namespace never embed the Org slug.
-7. **Identity is Keycloak.** One realm for the Sovereign and one for each Organization that federates to it (ADR-0050). OIDC tokens flow end-to-end; the Sovereign's K8s api-server validates them via `--oidc-*` flags. Corporate Sovereigns federate Azure SSO via Keycloak Identity Provider broker.
+7. **Identity is Keycloak.** One realm for the Sovereign and one for each Organization that federates to it (ADR-0069). OIDC tokens flow end-to-end; the Sovereign's K8s api-server validates them via `--oidc-*` flags. Corporate Sovereigns federate Azure SSO via Keycloak Identity Provider broker.
 8. **Browser access is via Guacamole.** Bastion sessions, pod consoles, RDP/VNC. One protocol, one audit log. Session recording is target, not built ([ADR-0033](adr/0033-access-plane.md)).
 9. **Catalyst events flow on NATS JetStream.** Audit log, user actions, billing, cross-replica fan-out, cross-region Mirror streams.
 10. **IaC always — every parameter is a variable.** No region, replica count, TTL, weight, retention, or other knob is hardcoded. UI surfaces them; CRDs persist them in Gitea.

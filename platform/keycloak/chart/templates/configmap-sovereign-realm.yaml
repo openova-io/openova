@@ -18,7 +18,7 @@ This template writes no Secret: the earlier catalyst-kc-sa-credentials and
 catalyst-kc-master-admin-credentials are gone, and nobody outside this
 namespace reads the master admin password.
 
-Second import, master-realm.json (ADR-0050): the master realm gets one
+Second import, master-realm.json (ADR-0069): the master realm gets one
 service-account client, organization-realms, whose only right is the realm role
 create-realm. Keycloak lets its holder administer the realms it made itself and
 no other. The import names nothing else of the master realm, so nothing else of
@@ -65,7 +65,7 @@ renders nothing.
      `email` is edited by an administrator only. The platform gives rights by
      the address: the owner roster of an Organization names people by it, the
      organization-controller finds their account by it, and the realm of an
-     Organization (ADR-0050) links a sign-in to an account by it. An address a
+     Organization (ADR-0069) links a sign-in to an account by it. An address a
      person could type in themselves would be somebody else's rights (STRIDE,
      elevation of privilege). A new person's address comes from the mailbox
      code, which proves it. */ -}}

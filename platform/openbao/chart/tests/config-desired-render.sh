@@ -41,7 +41,7 @@
 #       seaweedfs), and organization-controller (CTL-126), the same on the
 #       robot tokens catalyst-system/sa/catalyst-api-cutover-driver/
 #       gitea-robot-*, the realm registrars sso-bridge/sa/sso-bridge-reconciler/
-#       realm-registrar-* (ADR-0050), and with gitClients.enabled (SVC-638,
+#       realm-registrar-* (ADR-0069), and with gitClients.enabled (SVC-638,
 #       default off) a product's Git client +/sa/+/git-client-*, for
 #       catalyst-organization-controller of
 #       catalyst-system, model-upstream-key (AIP-321), the same on
@@ -413,7 +413,7 @@ check "C8 default producer-binding (SVC-270): create + update on +/shared/bindin
   same_policy "$TMP/default.yaml" producer-binding "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-binding binds object-bucket of seaweedfs, the Jobs of bp-object-bucket, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-binding '{"audience":"openbao","bound_service_account_names":["object-bucket"],"bound_service_account_namespaces":["seaweedfs"],"max_ttl":"1h","policies":["producer-binding"],"ttl":"15m"}'
-check "C8 default producer-organization-controller (CTL-126): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree and the realm registrars realm-registrar-* below the sso-bridge's (ADR-0050), nothing else, read + delete on their metadata, update on their destroy/, no read" \
+check "C8 default producer-organization-controller (CTL-126): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree and the realm registrars realm-registrar-* below the sso-bridge's (ADR-0069), nothing else, read + delete on their metadata, update on their destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-organization-controller "$TMP/want-org.hcl"
 check "C8 default role producer-organization-controller binds catalyst-organization-controller of catalyst-system, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-organization-controller '{"audience":"openbao","bound_service_account_names":["catalyst-organization-controller"],"bound_service_account_namespaces":["catalyst-system"],"max_ttl":"1h","policies":["producer-organization-controller"],"ttl":"15m"}'
@@ -718,7 +718,7 @@ for p in hw-b hw-c; do
     test "$(desired "$TMP/hr-peers.yaml" "auth.jwt-peer-$p.role.sovereign-ops.json" | jq -c -S .)" \
     = '{"bound_audiences":["openbao-peer-sovereign-ops"],"bound_claims":{"openova_region":"'"$p"'"},"role_type":"jwt","token_max_ttl":"1h","token_policies":["sovereign-ops-peer"],"token_ttl":"15m","user_claim":"sub"}'
 done
-# ADR-0050: the organization-controller writes the registrar of each
+# ADR-0069: the organization-controller writes the registrar of each
 # Organization's realm into every region's OpenBao: its identity token here, a
 # role of that one pattern at each peer, and no peer object without peers.
 MINT_REGISTRAR='path "identity/oidc/token/openbao-peer-realm-registrar" {\n  capabilities = ["read"]\n}\n'

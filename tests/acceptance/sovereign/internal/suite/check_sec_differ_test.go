@@ -159,7 +159,7 @@ func TestSecDifferFailsWithoutMeasurement(t *testing.T) {
 	}
 }
 
-// TestSecDifferPassesGeneratedFilesOnly (ADR-0050): the whole check passes a
+// TestSecDifferPassesGeneratedFilesOnly (ADR-0069): the whole check passes a
 // Sovereign whose every client secret is the file of a generated secret, and
 // one derived value beside them is still named.
 func TestSecDifferPassesGeneratedFilesOnly(t *testing.T) {
@@ -213,7 +213,7 @@ func TestSecDifferGeneratedFiles(t *testing.T) {
 // as slot 09 installs it, and gives them to the check. Every secret in them is
 // a placeholder of a value the secrets library generates: the seven sign-on
 // clients (SEC-221), catalyst-api-server and the catalyst-pin broker (SEC-224),
-// and the client that keeps the realms of the Organizations (ADR-0050). The
+// and the client that keeps the realms of the Organizations (ADR-0069). The
 // check counts them and has none to judge: the chart derives no secret from
 // constants any more. The realm of an Organization is no import; the
 // organization-controller makes it, with secrets Keycloak draws.

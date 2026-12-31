@@ -98,6 +98,27 @@ The ConfigMap is a request; the bridge decides:
 - A client that an Organization registers in the platform's realm is a plain
   browser login: https redirect addresses with a fixed host, no direct, implicit
   or service-account grant, only the audience mapper of the client itself.
+- A client that an Organization registers in its own realm is a plain browser
+  login too. `data.client.json` may carry only the following; anything else is
+  refused:
+
+  | Setting | Allowed |
+  |---|---|
+  | `clientId`, `name`, `description`, `enabled`, `publicClient`, `standardFlowEnabled` | as the application needs |
+  | `protocol` | `openid-connect` |
+  | `directAccessGrantsEnabled`, `implicitFlowEnabled`, `serviceAccountsEnabled`, `fullScopeAllowed` | `false` |
+  | `redirectUris` | exact https addresses: a fixed host, no `*`, no `#` |
+  | `webOrigins` | exact https origins (below) |
+  | `defaultClientScopes`, `optionalClientScopes` | the scopes that every realm has: `acr`, `address`, `basic`, `email`, `groups`, `microprofile-jwt`, `offline_access`, `openid`, `org`, `organization`, `phone`, `profile`, `roles`, `web-origins` |
+  | `protocolMappers` | `oidc-audience-mapper` alone; the audience is the client itself (`included.client.audience`) or the name of another application (`included.custom.audience`, a DNS label), never a client of Keycloak or of the platform |
+  | `attributes` | `access.token.lifespan` (seconds), `access.token.signed.response.alg` (RS, PS or ES), `pkce.code.challenge.method` (`S256`), `post.logout.redirect.uris` (`+` or exact https addresses), `backchannel.logout.url` (an exact https address) |
+
+  The bridge does not compare a redirect host with the Organization's host names:
+  an application may have a domain of its own, and the sign-in of a browser
+  extension returns to an address of the browser's maker.
+- In that realm the bridge states every other grant as closed (direct, implicit,
+  service account, authorization services, device, CIBA, token exchange) on every
+  tick, so that one set in Keycloak does not stay.
 - Every client of a registration, in any realm, has a narrow scope: the bridge
   writes `fullScopeAllowed: false` when it creates, adopts and updates the client,
   on every tick. `data.client.json` may leave the field out or state it as
@@ -111,9 +132,10 @@ The ConfigMap is a request; the bridge decides:
   the client as the attribute `bp-sso-bridge.owner-namespace` and refuses every
   other namespace. A client without the attribute (registered before the
   attribute existed) is adopted by the namespace that the table allows.
-- One such client is not adopted as it is: a client of an Organization in the
-  platform's realm that holds more than the rule above allows (another grant,
-  authorization services, a mapper of another kind or for another audience). The
+- One such client is not adopted as it is: a client of an Organization, in the
+  platform's realm or in its own, that holds more than the rules above allow
+  (another grant, authorization services, a mapper of another kind, in the
+  platform's realm also one for another audience). The
   bridge removes it once and creates it anew from the registration. Its client
   secret changes: the bridge writes the new one to OpenBao in the same tick, and
   the application signs in again once it has read it.
@@ -165,7 +187,7 @@ namespaces, and never from the namespace of an Organization:
   client ids of these releases are reserved: no Organization registers them.
 
 The realm of an Organization is not made here: the organization-controller makes,
-corrects and removes it (ADR-0050). This bridge registers applications in it with
+corrects and removes it (ADR-0069). This bridge registers applications in it with
 the client `application-registrar` of that realm. Its secret lies in OpenBao at
 `sso-bridge/sa/sso-bridge-reconciler/realm-registrar-<realm>/e1`, readable by this
 service account alone, and no registration takes that client id. Until it is there, a registration waits for the next tick

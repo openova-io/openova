@@ -101,7 +101,7 @@ spec:
               value: {{ .Values.openbao.producer.role | quote }}
             - name: OPENBAO_PRODUCER_JWT_FILE
               value: /var/run/secrets/openbao/token
-            # ADR-0050: the role with which the reconciler reads the registrar
+            # ADR-0069: the role with which the reconciler reads the registrar
             # client of an Organization's realm; the same projected token.
             - name: OPENBAO_WORKLOAD_ROLE
               value: {{ .Values.openbao.workloadRole | quote }}

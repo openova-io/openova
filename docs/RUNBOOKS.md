@@ -756,7 +756,7 @@ curl -s -u "emrahbaysal:${TOKEN}" -o /dev/null -w "ghcr.io/v2/ HTTP %{http_code}
 
 ### 2.13 SSO operations — 3-hop Tier-3 silent chain (per-Org realm → sovereign realm → catalyst-pin)
 
-Every Organization has a Keycloak realm of its own, named after its slug. The organization-controller makes it, puts every piece back that differs, removes it with the Organization, and reports it in `status.perOrgRealm` and in the condition `PerOrgRealmProvisioned` ([ADR-0050](adr/0050-every-organization-has-a-realm-of-its-own-kept-by-the-organization-controller.md)). The realm federates to the central `sovereign` realm via a `sovereign-broker` `keycloak-oidc` IdP, and the sovereign realm itself federates to `catalyst-pin` per G113 #2725. Result: a person of the Organization (its `spec.owners`) with a PIN-verified Catalyst session lands silently in every application of that Organization, with no username/password form anywhere in the chain. Anybody else gets an error page: a realm makes no account at sign-in.
+Every Organization has a Keycloak realm of its own, named after its slug. The organization-controller makes it, puts every piece back that differs, removes it with the Organization, and reports it in `status.perOrgRealm` and in the condition `PerOrgRealmProvisioned` ([ADR-0069](adr/0069-every-organization-has-a-realm-of-its-own-kept-by-the-organization-controller.md)). The realm federates to the central `sovereign` realm via a `sovereign-broker` `keycloak-oidc` IdP, and the sovereign realm itself federates to `catalyst-pin` per G113 #2725. Result: a person of the Organization (its `spec.owners`) with a PIN-verified Catalyst session lands silently in every application of that Organization, with no username/password form anywhere in the chain. Anybody else gets an error page: a realm makes no account at sign-in.
 
 #### Architecture
 
@@ -851,6 +851,7 @@ Where it is read: a sovereign-admin sees the sentence on the Organization's page
 | Symptom | Likely root cause | Fix |
 |---|---|---|
 | An application answers "closed" (503) and its Application has `IdentityValues=False` | The realm of the Organization is not Ready, so the application was given no sign-in address | Read `PerOrgRealmProvisioned` of the Organization: `RealmFailed` names the piece and the answer of Keycloak, `RealmDisabled` says the switch `perOrgRealmEnabled` is off |
+| The Organization is not Ready, `PerOrgRealmProvisioned` is `RealmFailed`, and `status.perOrgRealm.state` is still `Ready` | The realm was read back before and the last look at it failed, for example because Keycloak did not answer. The applications keep their sign-in values | The condition and `status.perOrgRealm.lastError` name the error. The controller looks again after 30 seconds |
 | `RealmFailed` with "is not this Organization's" or "was made by another administrator" | A realm or a `<org>-broker` client of that name exists that the controller did not make | It is left as it is on purpose. Find out whose it is, then remove or rename it |
 | Hop 2 returns 200 with an HTML login form | The realm's browser flow is not the controller's | Same condition; the next pass binds the flow again |
 | Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | The secret of the client `<org>-broker` and the one the identity provider holds differ | The next pass writes the identity provider again from the client |
@@ -902,7 +903,7 @@ An access token that an application already holds is not called back by the swit
 
 #### Before an upgrade: what a sovereign-admin looks at
 
-Applies to a Sovereign that ran before the organization-controller kept the realms (ADR-0050).
+Applies to a Sovereign that ran before the organization-controller kept the realms (ADR-0069).
 
 - **Organizations without an owner.** `kubectl get organizations -o json | jq -r '.items[] | select((.spec.owners // []) | length == 0) | .metadata.name'` lists them. Name an owner for each one; without one the Organization is not Ready.
 - **Organizations with one of the twelve reserved names** (the last twelve of the list `not.enum` of `spec.slug` in `products/catalyst/chart/crds/organization.yaml`). Look at what runs in the namespace of that name before anything is deleted: it may be the platform's own. Only an Organization called `sovereign` or `master` is made again under another name.
@@ -915,7 +916,7 @@ Applies to a Sovereign that ran before the organization-controller kept the real
 
 #### After an upgrade: the three cases where a person must act
 
-A Sovereign that ran before the organization-controller kept the realms (ADR-0050) needs a hand in three cases. Everything else comes by itself.
+A Sovereign that ran before the organization-controller kept the realms (ADR-0069) needs a hand in three cases. Everything else comes by itself.
 
 1. **A realm of the Organization's name was made by hand or by the earlier path.** `PerOrgRealmProvisioned` is `RealmFailed` with "the realm exists and was made by another administrator" and stays so; the controller never takes over a realm it did not make.
    - Nobody needs an account or a client in it: remove the realm in Keycloak's administration, and the controller, which tries a failure again every 30 seconds, makes the right one. The accounts of the people come from `spec.owners`; clients of applications are registered again.
@@ -929,7 +930,7 @@ A Sovereign that ran before the organization-controller kept the realms (ADR-005
    - Both are the same person: the sovereign-admin ends the account's sessions and turns "Email verified" on, only after the person has shown that the mailbox is theirs.
    - It is done when the list is empty. An account that a company's sign-in service brought is no exception: the company does not prove the address, the person does. The owners concerned get their access at the next pass, 30 seconds later at most.
 
-Reference: ADR-0050; G117.5 W2.C4 #2744.
+Reference: ADR-0069; G117.5 W2.C4 #2744.
 
 ### 2.15 Leaked Organization database passwords (2026-05)
 
@@ -1943,6 +1944,27 @@ spec:
 ### 3.4 configSchema design
 
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
+
+An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets the number of instances: an integer that this schema declares under `properties` with the name `replicas` or `instances`. Any other parameter, of whatever type, opens to it with the extension key on that very property:
+
+```yaml
+properties:
+  siteTitle:
+    type: string
+    x-catalyst-agent-settable: true
+```
+
+Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value, and where the value decides nothing that a person of the Organization decides: the agent writes into it whatever the schema allows. The key counts for an Application once it runs a version whose schema has it. `x-catalyst-agent-settable: false` closes a count of instances to it. A property called `enabled` is closed to it everywhere, whatever the schema says. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
+
+Such an agent installs only a Blueprint that opens itself to it, and only while it is listed:
+
+```yaml
+spec:
+  visibility: listed
+  agentInstallable: true
+```
+
+Set the field only when every object of the chart lies in the release's own namespace and is called after the Application (its name, or its name and a hyphen first), and when the chart holds no Namespace, no cluster-wide role, no resource definition, no webhook, no Pod with access to its host, no `NodePort` or `LoadBalancer` Service and no route without a host. Flux gives a release every live object of a name it renders, and removes it with the release. The releases of an Application that carries the mark of a project set `disableTakeOwnership` and fail instead; that does not cover the objects of a chart's hooks, so the names stay the first condition. The proof is a test of the chart, `chart/tests/agent-installable.sh`, that runs `scripts/check-agent-installable.sh` with the values catalyst-api sets for an install; without it, with one Application per Organization, or with a public address that is not `{{.AppName}}.`, the tests of catalyst-api refuse the field. Write it into the Blueprint and into the catalog seed. It holds for the version the Blueprint in the cluster carries: the agent installs no other version that the catalog serves.
 
 ### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
 
@@ -3103,7 +3125,7 @@ Common failure modes + first-look diagnostics, condensed from 18 documented inci
 
 **Phase 1 timed out but the Sovereign converged on its own (#6795 / #6799).** The record reads `status=failed`, `phase1Outcome=timeout`, yet both clusters are alive, the bootstrap-kit HelmReleases are Ready and `https://console.<sovereign-fqdn>/` answers 200 (hw307, 2026-09-02). When the cloud is intact and only convergence was late, use the re-watch: `POST /api/v1/deployments/{id}/phases/phase1-watch/retry`. It re-attaches only the HelmRelease watcher (no `tofu`, no cloud writes) and, on convergence, flips the record to `ready` and fires the handover exactly as the first-run watch does. Do not re-run `tofu apply` (a Phase-0 retry) on a converged Sovereign: on kom4dc the NAT-EIP rotation leaves region B's SNAT rule + EIP outside tofu state, so the re-apply plans additions and fails `VPC.20xx` while the record stays `failed`. The re-watch answers 409 with the reason when a watch is already attached, the record is adopted, Phase 0 produced no result, or no kubeconfig exists on the PVC.
 
-**`ready` means every region (#7902).** On a deployment with more than one region, the record stays `phase1-watching` (substate `waiting-for-every-region`) after the primary region's releases are installed. The parent starts its cross-region work at that moment (mesh, database Secrets, admin Secrets, database pair), waits for it to land, and then watches every region that reported in, the primary too, with the Phase-1 watcher. The record becomes `ready`, and the hand-over fires, only when one List of every region, taken together, reads every region as having applied its current desired state with every `bp-*` release installed; suspended releases do not count. The wait is `CATALYST_PHASE1_REGION_GATE_BUDGET` (default 90m; a region's watch runs on while its count of installed releases still rises, never past twice the budget). A wait that ends short gives `status=failed`, `phase1Outcome=timeout` and an `error` that names each region and the releases it is short of. Nothing is torn down: the regions keep converging, and the re-watch above re-evaluates. A declared region that never reported in (no kubeconfig) is not part of this wait; the record says `standby-region-absent` for it.
+**`ready` means every region (#7902).** On a deployment with more than one region, the record stays `phase1-watching` (substate `waiting-for-every-region`) after the primary region's releases are installed. The parent starts its cross-region work at that moment (mesh, database Secrets, admin Secrets, database pair), waits for it to land, and then watches every region that reported in, the primary too, with the Phase-1 watcher. The record becomes `ready`, and the hand-over fires, only when one List of every region, taken together, reads every region as having applied its current desired state (the Kustomizations `bootstrap-kit`, `provider-pack` and `provider-compositions`; a region of a release that has no `provider-compositions` yet is not held for it) with every `bp-*` release installed; suspended releases do not count. The wait is `CATALYST_PHASE1_REGION_GATE_BUDGET` (default 90m; a region's watch runs on while its count of installed releases still rises, never past twice the budget). A wait that ends short gives `status=failed`, `phase1Outcome=timeout` and an `error` that names each region and the releases it is short of. Nothing is torn down: the regions keep converging, and the re-watch above re-evaluates. A declared region that never reported in (no kubeconfig) is not part of this wait; the record says `standby-region-absent` for it.
 
 ### 7.4 Failure decision tree
 

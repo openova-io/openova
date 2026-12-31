@@ -711,7 +711,7 @@ controllers:
     # convention at templates/qa-fixtures/useraccess-qa-user1.yaml.
     userAccessNamespace: "catalyst-system"
     # Every Organization has a Keycloak realm of its own, named after its slug
-    # (ADR-0050). The organization-controller makes it, keeps it as described,
+    # (ADR-0069). The organization-controller makes it, keeps it as described,
     # reads it back before it reports Ready, and removes it with the
     # Organization. Applications of an Organization get their sign-in address
     # from that realm. false stops the making and the keeping only: the status
@@ -1195,7 +1195,9 @@ services:
 # section 2.2), as a JSON list in one string. Each entry has exactly the
 # keys caller (the TokenReview user name of the workload), organizations
 # (["*"] or a list of slugs), maxTier (viewer or developer) and agents
-# (["*"] or a list of agent names). An entry of the own-Organization form,
+# (["*"] or a list of agent names), and may have the key project: every
+# token of that caller then creates and changes the Applications of that one
+# project only, whatever the caller asks for. An entry of the own-Organization form,
 # caller system:serviceaccount:{organization}:<name> with organizations
 # ["{organization}"], admits the ServiceAccount <name> of every namespace
 # of an Organization (label openova.io/organization), for that Organization
@@ -1348,7 +1350,7 @@ catalystApi:
   # controller of this namespace reads the same Secret.
   #
   # organization-realms: the client secret of the client in Keycloak's master
-  # realm that makes and keeps the realms of the Organizations (ADR-0050), the
+  # realm that makes and keeps the realms of the Organizations (ADR-0069), the
   # same way (reader copy
   # openova/apps/catalyst-system/organization-realms/e<epoch>), into the Secret
   # organization-realms. Only the organization-controller mounts it, as

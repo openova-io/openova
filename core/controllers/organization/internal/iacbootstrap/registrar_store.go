@@ -11,7 +11,7 @@ import (
 )
 
 // RegistrarStore keeps the sign-in of the client `application-registrar` of
-// each Organization's realm (ADR-0050) in OpenBao, at a path only the
+// each Organization's realm (ADR-0069) in OpenBao, at a path only the
 // sso-bridge reconciler reads. The controller writes it and can never read the
 // value back: its producer role sees the metadata only.
 //

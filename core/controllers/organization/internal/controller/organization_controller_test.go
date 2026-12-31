@@ -1690,12 +1690,15 @@ func TestReconcile_PerOrgRealm_ErrorFailsReconcile(t *testing.T) {
 	}
 	// The Ready condition is downgraded to False/PerOrgRealmFailed (realm
 	// is auth-critical — unlike iac-bootstrap which is non-fatal).
-	if len(got.Status.Conditions) != 4 ||
+	if len(got.Status.Conditions) != 5 ||
 		got.Status.Conditions[0].Type != "Ready" ||
 		got.Status.Conditions[0].Status != "False" ||
 		got.Status.Conditions[0].Reason != "PerOrgRealmFailed" ||
 		got.Status.Conditions[2].Type != "IdentityReady" ||
-		got.Status.Conditions[3].Type != "TLSReady" {
+		got.Status.Conditions[3].Type != "TLSReady" ||
+		got.Status.Conditions[4].Type != "PerOrgRealmProvisioned" ||
+		got.Status.Conditions[4].Status != "False" ||
+		got.Status.Conditions[4].Message != "keycloak unreachable" {
 		t.Errorf("expected Ready=False/PerOrgRealmFailed, got %+v", got.Status.Conditions)
 	}
 	// The consoles read the realm's own state: a failed one is not "not

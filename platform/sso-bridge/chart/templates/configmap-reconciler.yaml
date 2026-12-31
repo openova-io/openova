@@ -116,7 +116,7 @@ data:
     # is empty.
     OPENBAO_PRODUCER_ROLE="${OPENBAO_PRODUCER_ROLE:-}"
     OPENBAO_PRODUCER_JWT_FILE="${OPENBAO_PRODUCER_JWT_FILE:-}"
-    # ADR-0050: the role that reads this service account's own path. Only
+    # ADR-0069: the role that reads this service account's own path. Only
     # mint_kc_realm_token uses it, with the same projected token.
     OPENBAO_WORKLOAD_ROLE="${OPENBAO_WORKLOAD_ROLE:-}"
     : "${INTERVAL_SECONDS:?INTERVAL_SECONDS must be set}"
@@ -217,7 +217,7 @@ data:
       fi
     }
 
-    # ADR-0050: every Organization has a realm of its own, made, corrected and
+    # ADR-0069: every Organization has a realm of its own, made, corrected and
     # removed by the organization-controller. In that realm the controller
     # keeps a client that may register applications there and nothing else,
     # and stores its secret where only this service account reads it. The
@@ -747,7 +747,7 @@ data:
     # ConfigMap's namespace may register there.
     #
     # An Organization's realm is made by the organization-controller
-    # (ADR-0050). A registration in it waits, with the reason in the log,
+    # (ADR-0069). A registration in it waits, with the reason in the log,
     # until that controller has stored the realm's registrar client.
     #
     # Idempotency:
@@ -788,7 +788,7 @@ data:
     #
     #   namespace                      realm it may register in
     #   ---------------------------    ---------------------------------------
-    #   of Organization <slug>         its own realm <slug>: any client
+    #   of Organization <slug>         its own realm <slug>: its browser logins
     #   of Organization <slug>         KC_REALM: only agenity-<slug>
     #   of an internal Organization    KC_REALM is its realm: its own clients
     #   platform list, no label        KC_REALM: any client
@@ -930,6 +930,56 @@ data:
         "access.token.signed.response.alg",
         "pkce.code.challenge.method", "post.logout.redirect.uris", "backchannel.logout.url"]))'
 
+    # What an Organization may ask for in its own realm: a browser login on exact
+    # https addresses, with the client scopes that every realm has (`openid` is
+    # the protocol's own word and no scope of the realm) and with the audience
+    # mapper alone. The audience is the client itself, or by name another
+    # application (librechat's token is for cortex), never a client of Keycloak
+    # or of the platform. This is the whole list of what a registration may
+    # carry: a field, an attribute, a scope or a mapper that is not here is
+    # refused. The rules for origins and for a client without a secret hold as
+    # well.
+    APP_REG_OWN_CLIENT_JQ='
+      def only(ks): (keys - ks) == [];
+      def exact: type == "string"
+        and test("^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[^*#\\\\\\s]*)?\\z");
+      def scopes: type == "array" and ((. - ["acr", "address", "basic", "email", "groups",
+        "microprofile-jwt", "offline_access", "openid", "org", "organization", "phone",
+        "profile", "roles", "web-origins"]) == []);
+      def application: type == "string"
+        and test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\z")
+        and (IN("account", "account-console", "admin-cli", "application-registrar", "broker",
+          "realm-management", "security-admin-console") | not);
+      def when(k; f): (has(k) | not) or (.[k] | f);
+      only(["clientId", "name", "description", "enabled", "protocol", "publicClient",
+            "standardFlowEnabled", "directAccessGrantsEnabled", "implicitFlowEnabled",
+            "serviceAccountsEnabled", "redirectUris", "webOrigins", "defaultClientScopes",
+            "optionalClientScopes", "protocolMappers", "attributes", "fullScopeAllowed"])
+      and when("protocol"; . == "openid-connect")
+      and when("directAccessGrantsEnabled"; . == false)
+      and when("implicitFlowEnabled"; . == false)
+      and when("serviceAccountsEnabled"; . == false)
+      and when("redirectUris"; type == "array" and all(.[]; exact))
+      and when("defaultClientScopes"; scopes)
+      and when("optionalClientScopes"; scopes)
+      and when("protocolMappers"; type == "array" and all(.[]; type == "object"
+        and only(["name", "protocol", "protocolMapper", "consentRequired", "config"])
+        and when("protocol"; . == "openid-connect")
+        and .protocolMapper == "oidc-audience-mapper"
+        and (.config | type == "object" and only(["included.client.audience", "included.custom.audience",
+            "id.token.claim", "access.token.claim", "introspection.token.claim"])
+          and when("included.client.audience"; . == $cid)
+          and when("included.custom.audience"; application))))
+      and when("attributes"; type == "object" and only(["access.token.lifespan",
+          "access.token.signed.response.alg", "pkce.code.challenge.method",
+          "post.logout.redirect.uris", "backchannel.logout.url"])
+        and when("access.token.lifespan"; type == "string" and test("^[0-9]+\\z"))
+        and when("access.token.signed.response.alg"; type == "string" and test("^(RS|PS|ES)(256|384|512)\\z"))
+        and when("pkce.code.challenge.method"; . == "S256")
+        and when("backchannel.logout.url"; exact)
+        and when("post.logout.redirect.uris"; type == "string"
+          and (. == "+" or (split("##") | length > 0 and all(.[]; exact)))))'
+
     app_registration_allowed() {
       # $1 = namespace, $2 = realm, $3 = clientId, $4 = client.json,
       # $5 = the request: registration (default) or release.
@@ -952,7 +1002,7 @@ data:
         account|account-console|admin-cli|broker|realm-management|security-admin-console)
           APP_REG_DENY="client id ${cid} is built into Keycloak"; return 1 ;;
         application-registrar)
-          APP_REG_DENY="client id ${cid} is the platform's own in the realm of every Organization (ADR-0050)"; return 1 ;;
+          APP_REG_DENY="client id ${cid} is the platform's own in the realm of every Organization (ADR-0069)"; return 1 ;;
       esac
       printf '%s' "${client}" | jq -se --arg cid "${cid}" \
         'length == 1 and (.[0] | type == "object" and .clientId == $cid and ((.attributes // {}) | type == "object"))' >/dev/null 2>&1 || {
@@ -991,6 +1041,8 @@ data:
           APP_REG_DENY="namespace ${ns} is not the namespace of an Organization with a realm of its own"; return 1
         fi
         if [ "${realm}" = "${org}" ]; then
+          printf '%s' "${client}" | jq -e --arg cid "${cid}" "${APP_REG_OWN_CLIENT_JQ}" >/dev/null 2>&1 || {
+            APP_REG_DENY="data.client.json asks for more than a browser login in realm ${realm} (allowed: exact https redirect addresses without a wildcard, the client scopes that every realm has, the audience mapper alone, no direct, implicit or service-account grant, and only the fields and attributes that the README of bp-sso-bridge lists)"; return 1; }
           APP_REG_BASIS="own-realm"; return 0
         fi
         if [ "${realm}" != "${KC_REALM}" ]; then
@@ -1050,16 +1102,17 @@ data:
       return 0
     }
 
-    # True for a client that holds more than an Organization may ask for in the
-    # staff realm. The update merges the template into the client, so it does
-    # not take these away.
+    # True for a client that holds more than an Organization may ask for: in the
+    # staff realm, or ($own) in its own, where the audience may be another
+    # application. The update merges the template into the client, so it does not
+    # take these away.
     APP_REG_EXCESS_JQ='
       (.serviceAccountsEnabled // false) or (.implicitFlowEnabled // false)
       or (.directAccessGrantsEnabled // false) or (.authorizationServicesEnabled // false)
       or ((.attributes // {}) | any(.["oauth2.device.authorization.grant.enabled"],
           .["oidc.ciba.grant.enabled"], .["standard.token.exchange.enabled"]; . == "true"))
       or any((.protocolMappers // [])[]; .protocolMapper != "oidc-audience-mapper"
-          or .config["included.client.audience"] != $cid)'
+          or (($own | not) and .config["included.client.audience"] != $cid))'
 
     app_reg_lookup() {
       # $1 = realm, $2 = clientId. Prints the client, or null when the realm has
@@ -1186,7 +1239,7 @@ data:
       fi
 
       # A realm of an Organization answers only its own registrar client
-      # (ADR-0050). The local declaration reaches every function called from
+      # (ADR-0069). The local declaration reaches every function called from
       # here; the sovereign realm's token is back when this one returns.
       if [ "${realm}" != "${KC_REALM}" ]; then
         local KC_ADMIN_TOKEN=""
@@ -1209,12 +1262,14 @@ data:
         fi
       fi
 
-      # A client adopted for an Organization in the staff realm starts from the
-      # template when it holds more than the template may ask for. Once: the new
-      # client carries the owner mark.
-      if [ "${existing}" != "null" ] && [ "${APP_REG_BASIS}" != "platform" ] && [ "${APP_REG_BASIS}" != "own-realm" ]; then
+      # A client adopted for an Organization starts from the template when it
+      # holds more than the template may ask for. Once: the new client carries
+      # the owner mark.
+      local own=false
+      [ "${APP_REG_BASIS}" = "own-realm" ] && own=true
+      if [ "${existing}" != "null" ] && [ "${APP_REG_BASIS}" != "platform" ]; then
         local excess
-        excess="$(printf '%s' "${existing}" | jq -r --arg cid "${cid}" --arg a "${APP_REG_OWNER_ATTR}" \
+        excess="$(printf '%s' "${existing}" | jq -r --arg cid "${cid}" --argjson own "${own}" --arg a "${APP_REG_OWNER_ATTR}" \
           "(.attributes[\$a] // \"\") == \"\" and (${APP_REG_EXCESS_JQ})")" || excess=""
         case "${excess}" in
           false) ;;
@@ -1235,14 +1290,18 @@ data:
       # POST and PUT: Keycloak's default is true, and the PUT below merges the
       # template into the client as it is, so an omitted field keeps the old value.
       # publicClient is stated for the same reason: absent means a client with a
-      # secret. For a client without one it states the three grants of the
-      # attributes as well, so that one of them set in Keycloak does not stay.
+      # secret. For a client without one, and for every client in the realm of an
+      # Organization, it states the three grants of the attributes as well, so
+      # that one of them set in Keycloak does not stay; in that realm also the
+      # grants that a registration there may leave out.
       local template_path="/tmp/app-reg-${realm}-${cid}.json"
-      printf '%s' "${client_json}" | jq -c --arg a "${APP_REG_OWNER_ATTR}" --arg ns "${cm_ns}" \
+      printf '%s' "${client_json}" | jq -c --arg a "${APP_REG_OWNER_ATTR}" --arg ns "${cm_ns}" --argjson own "${own}" \
         'del(.id) | .publicClient = (.publicClient == true)
           | .fullScopeAllowed = false | .attributes = ((.attributes // {})
           | with_entries(select(.key | startswith("bp-sso-bridge.") | not)) | .[$a] = $ns)
-          | if .publicClient == true then .attributes += {
+          | if $own then . += {directAccessGrantsEnabled: false, implicitFlowEnabled: false,
+              serviceAccountsEnabled: false, authorizationServicesEnabled: false} else . end
+          | if $own or .publicClient == true then .attributes += {
               "oauth2.device.authorization.grant.enabled": "false",
               "oidc.ciba.grant.enabled": "false",
               "standard.token.exchange.enabled": "false"} else . end' \
@@ -1629,7 +1688,7 @@ data:
       # `data.realm`, and PUTs the bundle (client_id + client_secret +
       # issuer + discovery URLs) to OpenBao at `sso/<realm>/<client-id>`
       # where the Tier-3 chart-side sso-externalsecret.yaml's remoteRef
-      # resolves it. The realm is the organization-controller's (ADR-0050).
+      # resolves it. The realm is the organization-controller's (ADR-0069).
       log "tick: phase app-registrations"
       reconcile_app_registrations || sweep_ok=0
 

@@ -541,7 +541,7 @@ gitClients:
 #                 And the sign-in of the client that registers applications
 #                 in one Organization's realm, realm-registrar-<slug>/e1 below
 #                 the subtree of the sso-bridge reconciler, which reads it
-#                 there with policy workload (ADR-0050). With peers it writes
+#                 there with policy workload (ADR-0069). With peers it writes
 #                 the same pattern into every region's OpenBao, as their role
 #                 realm-registrar: a bridge runs in each.
 #                 gitClients.enabled above adds one more pattern.
