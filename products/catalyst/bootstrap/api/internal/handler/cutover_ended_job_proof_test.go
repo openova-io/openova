@@ -180,7 +180,7 @@ func TestCutoverRetry_EndedJobIsProvenInEveryRegion(t *testing.T) {
 	sec := follower(h, pivotDS(3), statusCM(registrypivot.FollowerStatusName, oneNodeStillV2))
 	ackClock(t, nil)
 	stepCM := makeCutoverStepCM("cutover-step-05-upstream-flip", cutoverStepUpstreamFlip, 3, cutoverModeJob, minimalPodSpecYAML, "")
-	client := fakek8s.NewSimpleClientset(stepCM, pivotDS(3), localOnlyStatusCM(allLocalOnly), sec, completedJobForStep(cutoverStepUpstreamFlip))
+	client := pivotCluster(stepCM, pivotDS(3), localOnlyStatusCM(allLocalOnly), sec, completedJobForStep(cutoverStepUpstreamFlip))
 	step, err := parseCutoverStep(*stepCM)
 	if err != nil {
 		t.Fatal(err)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"testing"
+
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 )
 
 // The parent domain the Organization is asked for is the one the customer was
@@ -49,6 +51,21 @@ func TestCreateOrganization_RefusesADomainOutsideThePool(t *testing.T) {
 	_ = h.createOrganization(context.Background(), "evt-unserved", parentDomainPayload("unserved.example"))
 	if c := api.calls(); len(c) != 0 {
 		t.Fatalf("an Organization was made under another address than the one sold: %v", c)
+	}
+	if pub.byType("provision.org_create_failed") == nil {
+		t.Fatal("the refusal was not published as provision.org_create_failed")
+	}
+}
+
+// TestCreateOrganization_NeverSendsAnEmptyDomainOn: where no domain is offered
+// and none was chosen, the order fails with the reason; before, catalyst-api was
+// asked for an Organization without a domain.
+func TestCreateOrganization_NeverSendsAnEmptyDomainOn(t *testing.T) {
+	h, api, pub := apiHarness(t, http.StatusCreated, `{"status":"accepted"}`)
+	h.Pool = orgpool.New("")
+	_ = h.createOrganization(context.Background(), "evt-no-domain", parentDomainPayload(""))
+	if c := api.calls(); len(c) != 0 {
+		t.Fatalf("an Organization was asked for without a domain: %v", c)
 	}
 	if pub.byType("provision.org_create_failed") == nil {
 		t.Fatal("the refusal was not published as provision.org_create_failed")
