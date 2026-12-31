@@ -14,15 +14,15 @@ import (
 )
 
 // An order holds its name from its placing to its payment: a lease on the
-// record itself, renewed each time its owner places the order again. An order
-// that is never paid gives the name back when the lease ends.
+// record itself, renewed each time its owner places the order again. When the
+// lease ends billing is asked (name_payment.go): an order that was never paid
+// gives the name back, a paid one keeps it.
 const (
 	// payableFor is how long after its placing an order may be paid.
 	payableFor = 24 * time.Hour
-	// nameHeldFor is how long the name of an unpaid order is held. It is longer
-	// than payableFor by more than the 24 hours in which billing goes on
-	// offering a paid order for its launch (SETTLEMENT_LAUNCH_LOOKBACK), so a
-	// name is not given away while a paid launch can still arrive.
+	// nameHeldFor is how long the name of an unpaid order is held without a
+	// question to billing. It is longer than payableFor, so no payment is on its
+	// way any more when billing is asked.
 	nameHeldFor = 72 * time.Hour
 )
 
@@ -48,8 +48,9 @@ func orderPaymentRefusal(t *store.Tenant, now time.Time) string {
 	return paymentRefusal(t)
 }
 
-// holdsName says that the record t still holds its name. Only the hold of an
-// unpaid order ends.
+// holdsName says that the record t holds its name whatever billing says. Of an
+// order without a mark of a launch that is so for nameHeldFor; after it billing
+// is asked (anyPaid).
 func holdsName(t *store.Tenant, now time.Time) bool {
 	return t.Status != statusPendingPayment || t.LaunchedOnce() || now.Sub(t.UpdatedAt) <= nameHeldFor
 }
@@ -69,8 +70,10 @@ func (h *Handler) unavailable(ctx context.Context, slug, authorization string) (
 		return "", err
 	}
 	now := time.Now()
+	var ended []store.Tenant
 	for i := range named {
 		if !holdsName(&named[i], now) {
+			ended = append(ended, named[i])
 			continue
 		}
 		switch named[i].Status {
@@ -78,6 +81,13 @@ func (h *Handler) unavailable(ctx context.Context, slug, authorization string) (
 			return nameHeld, nil
 		}
 		return nameTaken, nil
+	}
+	paid, err := h.anyPaid(ctx, ended)
+	if err != nil {
+		return "", err
+	}
+	if paid {
+		return nameHeld, nil
 	}
 	taken, err := h.organizationNameTaken(ctx, slug, authorization)
 	if err != nil || !taken {
@@ -116,9 +126,21 @@ func (o nameOrder) judge(named []store.Tenant, now time.Time) (parked *store.Ten
 }
 
 // endOrders removes the unpaid orders whose hold is over, and answers the
-// request when one of them cannot be removed: it was placed again or paid in
-// this moment, and then it holds the name.
+// request when one of them stays: billing holds it as paid, or it was placed
+// again in this moment, and then it holds the name. Nothing is removed before
+// billing has said of every one that it is not paid.
 func (h *Handler) endOrders(w http.ResponseWriter, r *http.Request, ended []store.Tenant) bool {
+	paid, err := h.anyPaid(r.Context(), ended)
+	if err != nil {
+		slog.Error("CreateOrg: an order whose hold is over was not removed, billing did not say whether it is paid", "error", err)
+		respond.Error(w, http.StatusServiceUnavailable, nameNotChecked)
+		return false
+	}
+	if paid {
+		slog.Warn("CreateOrg: a paid order that was never launched keeps its name", "slug", ended[0].Slug)
+		respond.Error(w, http.StatusConflict, slugTaken)
+		return false
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), userWait)
 	defer cancel()
 	for _, t := range ended {
@@ -149,13 +171,13 @@ var errNameShared = errors.New("another order has the name")
 // its name, and takes it back when it is not. The database cannot refuse the
 // second record of a name, so each order writes first and looks then: of two
 // orders in the same moment at least one sees the other. When both do, both are
-// refused and nothing is held; never do two keep one name.
+// refused and nothing is held; never do two keep one name. Every other record
+// counts, however old: those that had to go went before (endOrders).
 func (h *Handler) keepsName(ctx context.Context, t *store.Tenant) error {
 	named, err := h.Store.TenantsBySlug(ctx, t.Slug)
 	if err == nil {
-		now := time.Now()
 		for i := range named {
-			if named[i].ID != t.ID && holdsName(&named[i], now) {
+			if named[i].ID != t.ID {
 				err = errNameShared
 			}
 		}

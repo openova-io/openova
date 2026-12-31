@@ -16,9 +16,10 @@ import (
 )
 
 // storefront is the tenant service over a database in memory, beside a platform
-// that gives one answer about every name.
+// that gives one answer about every name and a billing that holds no paid order.
 type storefront struct {
 	h       *Handler
+	billing *fakeBilling
 	db      *fakeDatabase
 	sent    *recordingProducer
 	askedAs []string // the Authorization of each question to the platform
@@ -43,6 +44,7 @@ func newStorefront(t *testing.T, status int, platform string) *storefront {
 	t.Cleanup(provisioning.Close)
 	s, db := newStore(t)
 	f.db, f.h = db, &Handler{Store: s, Producer: f.sent, ProvisioningURL: provisioning.URL}
+	f.billing = newBilling(t, f.h)
 	return f
 }
 
@@ -70,6 +72,7 @@ func (f *storefront) place(user string, deferred bool) *httptest.ResponseRecorde
 		body = `{"slug":"acme","name":"Acme","defer_launch":true}`
 	}
 	req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+user)
 	req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": user}))
 	rec := httptest.NewRecorder()
 	f.h.CreateOrg(rec, req)
@@ -229,7 +232,8 @@ func TestName_TheOwnerRenewsTheHold(t *testing.T) {
 }
 
 // An order that was launched once was paid. It waits at the unpaid status when
-// the launch was taken back or given up, and never loses its name or its launch.
+// the launch was taken back or given up, and never loses its name or its launch,
+// also when billing says otherwise.
 func TestName_APaidOrderNeverLosesIt(t *testing.T) {
 	for field, value := range map[string]any{
 		"launch_given_up": true, "launch_run": "1767000000000", "failure_reason": "the launch could not be announced",
@@ -265,6 +269,19 @@ func TestEndOrder_KeepsAnOrderPlacedAgain(t *testing.T) {
 	if len(f.db.all("tenants")) != 1 || len(f.db.all("members")) != 1 {
 		t.Error("the order or its owner row is gone")
 	}
+}
+
+// Between the reading of an ended hold and its removal the order is launched:
+// the record is as old as before and has no mark, only another status.
+func TestEndOrder_KeepsALaunchedOrder(t *testing.T) {
+	f := newStorefront(t, 200, platformFree)
+	_, id := f.order(t, "u-1")
+	f.wait(id, nameHeldFor+time.Minute)
+	f.db.set("tenants", id, "status", statusProvisioning)
+	if ended, err := f.h.Store.EndOrder(context.Background(), id, statusPendingPayment, time.Now().Add(-nameHeldFor)); ended || err != nil {
+		t.Errorf("ended %v, %v; want the launched Organization kept", ended, err)
+	}
+	f.wantKept(t, id)
 }
 
 // Two customers order one name in the same moment: both found it free and both

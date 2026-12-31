@@ -38,6 +38,11 @@ func (h *Handler) Routes() http.Handler {
 	// The order an Organization has paid: its customer and a superadmin.
 	mux.HandleFunc("GET /billing/tenants/{id}/paid-order", h.PaidOrder)
 
+	// What the organizations service asks with its own identity.
+	internal := http.NewServeMux()
+	internal.HandleFunc("GET "+InternalPrefix+"organizations/{id}/paid", h.InternalPaid)
+	mux.Handle(InternalPrefix, h.internalOnly(internal))
+
 	// Admin — settings (Stripe keys).
 	mux.HandleFunc("GET /billing/admin/settings", h.GetAdminSettings)
 	mux.HandleFunc("PUT /billing/admin/settings", h.UpdateAdminSettings)

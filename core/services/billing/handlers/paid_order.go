@@ -41,3 +41,20 @@ func (h *Handler) PaidOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	respond.OK(w, settlementLaunchBody(order))
 }
+
+// InternalPaid answers GET /billing/internal/organizations/{id}/paid: whether
+// an order of this Organization is paid, and nothing about the order. The
+// organizations service asks before it gives the name of an unpaid order away.
+//
+// Both answers are a 200 that says so. "Not paid" is never a 404, which an
+// older billing or a wrong address would give too.
+func (h *Handler) InternalPaid(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	order, err := h.Store.PaidOrderOfTenant(r.Context(), id)
+	if err != nil {
+		slog.Error("paid order is not read", "tenant_id", id, "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to read the order")
+		return
+	}
+	respond.OK(w, map[string]any{"organization_id": id, "paid": order != nil})
+}

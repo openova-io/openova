@@ -129,6 +129,10 @@ type Handler struct {
 	// BillingURL is the internal base URL of billing, which alone knows whether
 	// an order is paid (paidOrder). Empty: billing inside the cluster.
 	BillingURL string
+	// BillingTokenFile holds the service-account token this service shows
+	// billing when it asks with its own identity (name_payment.go). Empty:
+	// DefaultBillingTokenFile.
+	BillingTokenFile string
 
 	// Pool is the installation's domain pool: the domains a customer's address
 	// can be made in. The storefront offers exactly these (the

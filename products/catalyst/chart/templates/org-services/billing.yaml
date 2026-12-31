@@ -19,8 +19,9 @@ spec:
       # organizations-token is what billing shows the organizations service on
       # its internal routes (core/services/billing/handlers/tenant_caller.go):
       # its audience is that service, so it opens nothing else.
-      # No automounted token. The one API call billing makes — the debit
-      # port's TokenReview (core/services/shared/tokenreview/tokenreview.go,
+      # No automounted token. The one API call billing makes — the TokenReview
+      # of its debit port and of its internal routes, which admit the
+      # organizations service (core/services/shared/tokenreview/tokenreview.go,
       # allowed by billing-tokenreview-rbac.yaml) — uses the projected
       # volume kube-api-access below: the pod's own token and the cluster CA.
       automountServiceAccountToken: false

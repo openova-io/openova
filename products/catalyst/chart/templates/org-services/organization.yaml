@@ -87,8 +87,18 @@ spec:
       # the billing Pods, core/services/tenant/handlers/internal_caller.go,
       # allowed by organizations-tokenreview-rbac.yaml), use the projected
       # volume kube-api-access below: the pod's own token and the cluster CA.
+      # billing-token is what this service shows billing when it asks whether an
+      # order is paid (core/services/tenant/handlers/name_payment.go): its
+      # audience is billing's internal routes, so it opens nothing else.
       automountServiceAccountToken: false
       volumes:
+        - name: billing-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: billing-internal
+                  path: token
+                  expirationSeconds: 3600
         - name: kube-api-access
           projected:
             sources:
@@ -120,6 +130,9 @@ spec:
           ports:
             - containerPort: 8083
           volumeMounts:
+            - name: billing-token
+              mountPath: /var/run/secrets/openova.io/billing
+              readOnly: true
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true

@@ -231,6 +231,15 @@ paid and a superadmin, everybody else and an Organization without a paid order
 get 404. Provisioning asks here before it launches an order on a customer's
 request, the tenant service before an administrator launches one.
 
+`GET /billing/internal/organizations/{id}/paid` answers the organizations
+service alone: 200 `{"organization_id", "paid": true|false}`, and nothing else
+about the order. It asks before it gives the name of an order away that waited
+too long for its payment; without this answer it keeps the name. The caller is
+judged as on the debit port below, by a TokenReview, with the audience
+`billing-internal` and the one account
+`system:serviceaccount:org-services:organizations`; no session token opens the
+route, and the gateway serves no path below `/billing/internal/` from outside.
+
 ### The debit port — `POST /billing/metering/record` (BSS-124)
 
 The engine (bp-chargeback) settles an invoice by debiting the wallet; this

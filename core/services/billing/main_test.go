@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openova-io/openova/core/services/billing/handlers"
 	"github.com/openova-io/openova/core/services/billing/store"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
@@ -30,6 +31,10 @@ func TestBillingHandler_DebitPortBypassesTheSessionCheck(t *testing.T) {
 		{http.MethodGet, "/billing/metering/record", http.StatusUnauthorized, ""},
 		{http.MethodPost, "/billing/checkout", http.StatusUnauthorized, ""},
 		{http.MethodPost, "/billing/quote", http.StatusTeapot, "POST /billing/quote"},
+		// The bearer of the internal routes is a ServiceAccount token too.
+		{http.MethodGet, "/billing/internal/organizations/acme/paid", http.StatusTeapot, "GET /billing/internal/organizations/acme/paid"},
+		{http.MethodGet, "/billing/internal", http.StatusUnauthorized, ""},
+		{http.MethodGet, "/billing/tenants/acme/paid-order", http.StatusUnauthorized, ""},
 	}
 	for _, c := range cases {
 		reached = ""
@@ -39,6 +44,26 @@ func TestBillingHandler_DebitPortBypassesTheSessionCheck(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != c.code || reached != c.reached {
 			t.Errorf("%s %s: %d, reached %q; want %d, reached %q", c.method, c.path, w.Code, reached, c.code, c.reached)
+		}
+	}
+}
+
+// The internal prefix is no way around the session check: whatever stands
+// behind it, billing's real routes run the caller check or serve nothing.
+func TestBillingHandler_TheInternalPrefixOpensNoOtherRoute(t *testing.T) {
+	h := billingHandler((&handlers.Handler{}).Routes(), middleware.JWTAuth([]byte("session-secret"), nil))
+	for _, path := range []string{
+		"/billing/internal/organizations/acme/paid",
+		"/billing/internal/anything",
+		"/billing/internal/../admin/orders",
+		"/billing/internal/%2e%2e/admin/orders",
+		"/billing/internal%2F..%2Fadmin/orders",
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		moved := w.Code/100 == 3 && w.Header().Get("Location") == "/billing/admin/orders"
+		if w.Code != http.StatusUnauthorized && w.Code != http.StatusNotFound && !moved {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
 		}
 	}
 }

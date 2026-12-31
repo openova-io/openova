@@ -118,7 +118,7 @@ type Tenant struct {
 	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted
 	// FailureReason says why an Organization could not be made. Set with the
 	// status failed (EndLaunch) or with LaunchGivenUp, removed by the next
-	// launch.
+	// launch; an order placed again keeps it (ReplaceUnpaidTenant).
 	FailureReason string `bson:"failure_reason,omitempty" json:"failure_reason,omitempty"`
 	// LaunchRun is the mark of the launch this record is in: absent for the
 	// first one, the time of the press in milliseconds for a launch again. The
@@ -232,8 +232,10 @@ func (o *LockedOrganization) ReplaceUnpaidTenant(ctx context.Context, t *Tenant,
 	t.fillEmptyLists()
 	done, err := o.change(ctx, unpaidFilter(t, unpaid), func(ctx context.Context, c fencedChange) (bool, error) {
 		t.Version = c.version
-		// The workflow of the first launch stays gone, whatever is ordered now.
+		// The marks of a launch stay, whatever is ordered now: its workflow stays
+		// gone, and the order stays one that was paid (LaunchedOnce).
 		t.LaunchGivenUp, t.LaunchRun = c.current.LaunchGivenUp, c.current.LaunchRun
+		t.FailureReason = c.current.FailureReason
 		res, err := o.store.tenants().ReplaceOne(ctx, c.filter, t)
 		if err != nil {
 			return false, err
