@@ -2901,9 +2901,9 @@ packages:
   due: null
   budget:
     files: 24
-    lines: 2400
+    lines: 2700
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: Every provider adapter that a Sovereign can run on (Huawei and AWS) lists every kind of resource the platform creates in a cloud account and names what a wiped deployment left, with the used count and the account's limit; the program cmd/flight-sweep and the script scripts/flight-sweep.sh take one variables document per cloud, report each cloud alone and exit 0 when nothing was left, 1 when something was, 2 on a usage error and 3 when an account could not be listed completely; the lifecycle script, the acceptance suite and the gate judge the pre-flight and the wipe per cloud; the gate record names the provider of each region; the nodes command of the lifecycle script gives the region id and the number of machines of every region of a request on one cloud or two, each counted as its own cloud's module makes them.
 - id: FND-072
@@ -58637,7 +58637,12 @@ packages:
   lane: RAILS
   depends_on: []
   after: []
-  touches: []
+  touches:
+  - .github/workflows/work-package.yaml
+  - docs/PROTOCOL.md
+  - tools/guards/README.md
+  - tools/guards/cmd/repair-task/**
+  - tools/guards/manifests/repair-task.json
   resources: []
   flips: []
   implements: []
@@ -58651,7 +58656,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A guard refuses a repair pull request that has no line Repair-Task, or whose line names no open task of the plan, so that no work is merged outside the plan."
+  delivers: "A guard refuses a repair pull request that has no line Repair-Task, or whose line names no open task of the plan, so that no work is merged outside the plan. It judges the pull requests that were opened after the guard came to main: for an older one it prints what it would refuse and stays green, so that the work which is open today can still merge. A line that names an open task with a ticket is answered with the line to write instead. Proof: the guard's tests hold a pull request without the line on both sides of that date, one that names a finished task and one that names a ticketed one."
 - id: NET-616
   title: "The console stores the model gateway's provider key and reads its state"
   area: NET
@@ -59146,8 +59151,14 @@ packages:
   lane: CONTROL
   depends_on:
   - SVC-612
+  - SVC-658
   after: []
-  touches: []
+  touches:
+  - core/services/notification/**
+  - docs/contracts/C9-mutating-routes.yaml
+  - docs/contracts/notification-v1.openapi.yaml
+  - platform/notification/**
+  - scripts/baselines/polling.json
   resources: []
   flips:
   - SVC-G08
@@ -59162,7 +59173,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A product names a sender domain of its own. The service answers with the DNS records to publish, uses the domain only after it has read them, signs with a key of that domain, and says in its status which record is missing. Until then the notices leave from the environment's own sender. One product can never send from the domain of another."
+  delivers: "A product names a sender domain of its own. The service answers with the DNS records to publish, uses the domain only after it has read them, signs with a key of that domain, and says in its status which record is missing. Until then the notices leave from the environment's own sender. One product can never send from the domain of another. The environment's own domains stay the environment's: the chart takes the list of parent domains that the kit hands to other charts and reserves each of them by itself, and it refuses to render when product notices are on and that list is empty. A deleted Organization's sender domains go with it, by the removal that SVC-658 brings."
 - id: CTL-607
   title: "The handler package's tests pass twice in one process"
   area: CTL
@@ -61915,20 +61926,24 @@ packages:
   depends_on: []
   after: []
   touches:
+  - .github/workflows/conformance-local.yaml
   - .github/workflows/foundation-gate-standing.yaml
   - .github/workflows/foundation-gate.yaml
-  - scripts/acceptance-gate.py
   - scripts/gate-parent-job.sh
+  - tests/acceptance/sovereign/README.md
+  - tests/acceptance/sovereign/cmd/sovereign-acceptance/**
+  - tests/acceptance/sovereign/internal/suite/record_complete.go
+  - tests/acceptance/sovereign/internal/suite/record_complete_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
   precondition:
-    run: "grep -c 'is not in the record' scripts/acceptance-gate.py"
+    run: "git ls-files tests/acceptance/sovereign/internal/suite/record_complete.go | wc -l"
     expect: "0"
   acceptance:
   - id: A1
-    run: "d=\"$(mktemp -d)\" && python3 scripts/acceptance-gate.py --self-test > \"$d/o\" && grep -q -F 'PASS  rule 5: result PASS with a required check that is not in the record is refused' \"$d/o\""
+    run: "out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ ./cmd/sovereign-acceptance/ && NO_COLOR=1 go test -count=1 -v -run '^TestRecordComplete$' ./internal/suite/)\" && grep -q -E '^--- PASS: TestRecordComplete ' <<<\"$out\" && test \"$(grep -c -E '^ +--- PASS: TestRecordComplete/' <<<\"$out\")\" -ge 7 && test \"$(grep -c -F ' record-complete --manifest ' .github/workflows/foundation-gate.yaml)\" = 2 && test \"$(grep -c -F ' record-complete --manifest ' .github/workflows/conformance-local.yaml)\" = 2"
   - id: A2
     run: "d=\"$(mktemp -d)\" && bash scripts/gate-parent-job.sh --self-test > \"$d/o\" && for c in 'ok   not-run: a real failure beside a test that did not run stays a failure' 'ok   run: a runner that is killed leaves nothing: the Job deletes itself' 'ok   history: the images hold the history that FND-G21 reads' 'ok   history: a checkout without its history is refused' 'ok   prune-images: deletes the gate' 'ok   browser: the container browser gets what its harness reads and nothing else: no tool' 'ok   redact: no log of a run holds a cookie or a bearer value: not the one that is followed' 'ok   stale-users: a run deletes its own users' 'ok   browser: a Job that is stopped while it deletes its users still deletes all of them'; do grep -q -F \"$c\" \"$d/o\" || { echo \"missing: $c\"; exit 1; }; done"
   - id: A3
@@ -61937,10 +61952,10 @@ packages:
   adr: null
   due: null
   budget:
-    files: 4
-    lines: 900
+    files: 10
+    lines: 1100
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: "A gate run's browser step can be trusted and leaves an installation as it was. These are the points left after FND-621: a required check that is absent from the record is not noticed; a real failure beside a missing test is shown as skipped; the removal of the test users has 30 seconds at the end of the time and can be cut; two runs at once on one installation remove each other's users; a runner that is killed leaves its Secret and network rule behind; the browser container is given more secrets than it needs; two raw logs are not filtered; old image tags are never removed; the ticket describes the old rule; and FND-G21 reads the Git history, which the Job's image does not hold. Proof: a test for each point, and after a killed run nothing of it is left on the installation."
 - id: INF-626
@@ -65719,7 +65734,12 @@ packages:
   lane: CONTROL
   depends_on: [SVC-612]
   after: [BSS-623]
-  touches: []
+  touches:
+  - core/services/notification/**
+  - docs/contracts/C3-event-subjects.yaml
+  - platform/notification/**
+  - products/catalyst/chart/templates/controllers/organization-controller-deployment.yaml
+  - products/catalyst/chart/tests/**
   resources: []
   flips: []
   implements: []
@@ -73284,8 +73304,13 @@ packages:
   depends_on: []
   after: []
   touches:
+  - docs/SECURITY.md
+  - platform/openbao/chart/**
   - products/catalyst/bootstrap/api/internal/handler/deployments*.go
+  - products/catalyst/bootstrap/api/internal/handler/retry.go
   - products/catalyst/bootstrap/api/internal/handler/wipe*.go
+  - products/catalyst/bootstrap/api/internal/modelkeys/**
+  - products/catalyst/bootstrap/api/internal/providergroup/credentials.go
   - products/catalyst/bootstrap/api/internal/provisioner/**
   - products/catalyst/bootstrap/api/internal/store/**
   - products/catalyst/chart/templates/**
@@ -73302,7 +73327,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "Whoever gives the keys of his clouds for an installation or a wipe gives them once. They are kept sealed in the secret store until that work has ended, well or badly, and are then removed; the record itself holds only a mark that they are there. After a restart of the parent the work, or a second try of it, goes on with them. Proof: a test restarts the program in the middle of an installation on two clouds and of a wipe and finds both go on; another reads every file and record that was written and finds no key in it; a third finds the sealed entry gone after the end. A second reader reads the change before it merges."
+  delivers: "Whoever gives the keys of his clouds for an installation or a wipe gives them once. They are kept sealed in the secret store until that work has ended, well or badly, and are then removed; the record itself holds only a mark that they are there. After a restart of the parent the work, or a second try of it, goes on with them. Where the secret store does not answer, a new installation is refused with a plain sentence before anything is made. The parent's chart gives the platform's API the address of the store by a setting of its own. Proof: a test restarts the program in the middle of an installation on two clouds and of a wipe and finds both go on; another reads the record and finds only the mark; a third finds the sealed entry gone after the end. SEC-657 and SEC-658 bring the same for the hand-over and for the work folder. A second reader reads the change before it merges."
 - id: BSS-635
   title: "A customer pays the total he saw"
   area: BSS
@@ -73661,3 +73686,327 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A sovereign-admin reads within minutes which region is still closed after a proof that was stopped, and why. When the Pod of the step was ended and the next one cannot start, the engine does not wait for the end of the step's time but opens the regions and says so. The names of the regions are read from the same source as their access, and a list that cannot be read counts as not measured, not as empty. The runbook's section on the hours before the release says the same. Proof: a test for each of the three; the first is red before."
+- id: SEC-657
+  title: "The hand-over works from an archive that holds no cloud key"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/pivot/**
+  - core/cmd/sovereign-ops/internal/release/**
+  - products/catalyst/bootstrap/api/internal/handler/handover.go
+  - products/catalyst/bootstrap/api/internal/handler/tofu_archive_handover_export.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign is handed over and becomes independent also when the archive it receives holds no key of its cloud. The cutover takes the key it needs by the name of the variable and from the place where the Sovereign keeps it, and no longer looks for the value of the first key it finds. Proof: the tests of the cutover and of the hand-over pass with an archive that holds the key, as today's, and with one that holds none. A second reader reads the change before it merges."
+- id: SEC-658
+  title: "The work folder of an installation holds no cloud key"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: [SEC-654, SEC-657]
+  after: []
+  touches:
+  - docs/adr/**
+  - products/catalyst/bootstrap/api/cmd/flight-sweep/**
+  - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/**
+  - products/catalyst/bootstrap/api/internal/cloudkeyuse/**
+  - products/catalyst/bootstrap/api/internal/handler/handover.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_watch.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/custody.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/heldstate.go
+  - products/catalyst/bootstrap/api/internal/providergroup/**
+  - products/catalyst/bootstrap/api/internal/provisioner/**
+  - scripts/check-zero-change-plan.sh
+  - scripts/flight-sweep.sh
+  - scripts/sovereign-wipe-preflight.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The files that an installation leaves on the parent hold no key of a cloud. Each run of the engine is given the keys by its environment, a saved plan is removed after its run, and the state is encrypted. A decision record comes with this task and says where the state's own key lives and for how long, how the archive for the Sovereign is opened, and that a wipe after the end of the work asks for the keys again or uses the parent's own access. A release with SEC-657 is installed first on every Sovereign that is still to be handed over. Proof: a test with the real engine reads every file of the folder after an installation, a second try and a wipe, and finds no key in it. A second reader reads the change before it merges."
+- id: SEC-659
+  title: "A DNS name below the Organizations' domains is published only for the Organization that owns it"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - core/controllers/organization/**
+  - platform/external-dns/**
+  - platform/kyverno-policies/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An Organization's names in DNS are its own. A record below an environment's domains for Organizations is published only when the name belongs to the Organization that asks for it, and the platform's own names are published by the platform alone. An admission rule holds the hostnames that a Service of an Organization states to that Organization's names, and answers any other with a plain sentence. The names of the applications that are installed today stay as they are. Proof: the policy's tests hold an own name, a name of another Organization and a name of the platform; the render of the publisher's chart is tested. A second reader reads the change before it merges."
+- id: SEC-660
+  title: "The removal of an Organization's snapshots works with a key that can do only that"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [CTL-829]
+  after: []
+  touches:
+  - core/controllers/organization/**
+  - platform/kagent/**
+  - products/catalyst/chart/templates/controllers/organization-agent-space-deployment.yaml
+  - scripts/secret-guard-baselines/**
+  - tests/acceptance/sovereign/internal/suite/bss_org.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The step that removes the snapshots of a deleted Organization holds a key of its own for the object store, which can list and delete in the one bucket of the snapshots and nothing else. Folded in: the test journey that removes an Organization waits as long as a removal with snapshots takes, a namespace without a record of its name is written to the log, and the name of the snapshots' own system namespace cannot be taken by an Organization. Proof: a test on a real store lists and deletes in that bucket with the key and is refused in another one; the render shows that the controller has no other key of the store. A second reader reads the change before it merges."
+- id: BSS-639
+  title: "What is kept after an erasure goes on its end day"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: [BSS-622]
+  after: []
+  touches:
+  - core/services/billing/**
+  - products/chargeback/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The erasure report tells a customer until when a record of a purchase is kept, and on that day the record goes by itself, in billing and in the invoice engine. A daily run deletes what has reached its end day and writes how much it deleted, and a second run changes nothing. An order that never led to a payment has an end day too. The report names every account of the person, also when one person has two. Proof: tests on a real database set the end day to yesterday, today and tomorrow and find only what is due gone; one erases a person with two accounts and finds both in the report. A second reader reads the change before it merges."
+- id: CTL-849
+  title: "An application that is not offered or not built is refused before anything paid is made"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [PRD-804]
+  after: []
+  touches:
+  - products/catalyst/bootstrap/api/internal/catalog/**
+  - products/catalyst/bootstrap/api/internal/handler/endpoint_handler.go
+  - products/catalyst/bootstrap/api/internal/instances/**
+  - products/catalyst/chart/templates/catalog-seed/**
+  - scripts/generate-catalog.py
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever asks for an application whose card is not listed, or whose image is not built yet, gets a plain sentence and nothing is made: no database, no domain, no charge. The catalog says for each card whether its images exist, and the create route reads the listing and that state first. A sovereign-admin who installs an unlisted card on purpose still can. Proof: a test of the create route asks for an unlisted card, for one that is not built and for a listed one, and finds instances only for the last; it is red before."
+- id: PRD-808
+  title: "Every product's chart takes a binding only from its own namespace"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: [PRD-803, PRD-804]
+  after: [PRD-801, PRD-802, PRD-805, PRD-806]
+  touches:
+  - products/arsvp/chart/**
+  - products/cinova/chart/**
+  - products/iogrid/chart/**
+  - products/ping/chart/**
+  - products/talentmesh/chart/**
+  - products/vcard/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A product that is installed from the catalog reads the bindings of its databases and caches from the namespace it is installed in. The chart compares the namespace in a binding's path with its own and refuses the render with both names when they differ; the short forms of a path are completed with its own namespace. The check of bp-cinova is the pattern, and each product chart of the family has it with the same test. Folded in for bp-iogrid: the render test holds the cases for the host's ports and network, a function test that keeps failing ends after a set number of tries, and the exemption for a derived value states its true reason. Proof: each chart's render test has a path of its own namespace, of another one and of each short form."
+- id: FND-713
+  title: "A wipe also proves that no scaling group is left, and a node's start data ends with its join"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: [FND-683]
+  after: []
+  touches:
+  - docs/adr/**
+  - infra/providers/huawei/**
+  - products/catalyst/bootstrap/api/internal/handler/wipe*.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After a wipe nothing of a node pool that grows by itself is left in the cloud account. The last verification of a wipe looks for scaling groups and their configurations too, each purge pass runs that step again, and a list that could not be read to its end is an error and never read as empty. The start data of a node group holds only a join token that ends after the join. This amends decision record 0066, and it holds before a customer can ask for such a pool. Proof: tests against a stand-in for the cloud leave a group, a configuration and a failing second page and find the wipe not finished; the module's test finds no lasting token in the start data. A second reader reads the change before it merges."
+- id: FND-714
+  title: "The guard round fits the share of the machine that its job gets"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: [FND-707]
+  after: []
+  touches:
+  - scripts/ci-runner/README.md
+  - tools/guards/cmd/run-all/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A check round of the guards stays green when a job gets only a part of its machine's processors. The number of guards that run at the same time follows the bound of the job and not the size of the machine, each guard's test run has a stated time limit, and the limit of its step lies above it. This holds before the machine setting of FND-706 that bounds the processors of a job is switched on, and the runner's guide says so. FND-707 brings the limits of the single tests. Proof: the runner's tests state a bound and find that many steps at once; a whole guard round under the bound is green, with its time in the pull request."
+- id: FND-715
+  title: "A refused commit that builds no image does not hold the next release"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: [FND-669]
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The release that is cut by itself goes on after a commit that the check of a push refused and that starts no image build. One command of the runner marks such a commit as judged, with the reason and the name of who did it, and the next batch is cut from there; a refused commit that does start a build still holds the cut. Folded in: a chain that fails again and again is announced once with its number of tries, the rules of the automatic cut that have no test yet get one each, and the guide says the same as the program. Proof: a test plants such a commit, finds the cut held, marks it and finds the next batch cut."
+- id: FND-716
+  title: "The gate run hands the list of replaced cloud keys to the checks that read it"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: GATE
+  depends_on: []
+  after: [FND-624]
+  touches:
+  - .github/workflows/foundation-gate-standing.yaml
+  - .github/workflows/foundation-gate.yaml
+  - scripts/gate-parent-job.sh
+  - tests/acceptance/sovereign/README.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The two checks of an own cloud key, SOV-G20 and SOV-G21, are judged in a gate run without a hand. The run hands them the list of readings that they compare, in part one and in part two, for a fresh and for a standing installation. The list holds identifiers and times, never a key. Where a cloud gives no such list, the check says so by name and is not counted as passed. Proof: the self-test of the gate's script finds the list in the inputs of the suite's container and in no other; a gate run shows both checks with a result of their own."
