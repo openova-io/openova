@@ -40,6 +40,9 @@ import (
 //	released    its cutover ended the parent's hold on it: its owner removes it (docs/RUNBOOKS.md 0.10)
 //	failed      something above did not end: it stands until a person has read its first-boot log
 //
+// The record holds the duty to remove what the night made; the configuration only starts nights. Taking
+// it away starts no new one, and every poll goes on with the record that is there.
+//
 // As long as the record is there, no other night starts. It goes to the history as removed or as
 // not-installed. The mark is the night's own id, 48 random bits, as the orgName of the deployment:
 // a removal compares the mark the mothership holds with the record, whole, and takes no other
@@ -60,6 +63,10 @@ const (
 )
 
 const nightMarkPrefix = "nightly-"
+
+// nightHold is the longest a red installation stands after its night began, with or without the
+// configuration. It is far below loginLife (flight.go), after which the key its removal needs is shredded.
+const nightHold = 24 * time.Hour
 
 type nightRecord struct {
 	ID           string    `json:"id"`
@@ -83,7 +90,7 @@ type nightRecord struct {
 	EndedAt   time.Time   `json:"ended_at,omitzero"`
 }
 
-// nightConf is the machine's file /etc/ownci/night. Without it there are no nights.
+// nightConf is the machine's file /etc/ownci/night. Without it no night starts; one that runs is ended.
 type nightConf struct {
 	hour       int      // the hour (UTC) from which a night of the day may start
 	numberFrom int      // the least number of an installation's name
@@ -290,12 +297,15 @@ func (c *nightConf) due(now, last time.Time) bool {
 
 // poll is the one step of a poll: it reads what the running step reported, and starts the next.
 func (n *nights) poll() error {
-	conf, err := readNightConf(n.conf)
+	r, err := n.current()
 	if err != nil {
 		return err
 	}
-	r, err := n.current()
+	conf, err := readNightConf(n.conf)
 	if err != nil {
+		if r != nil {
+			return fmt.Errorf("%s has not ended and does not go on, as the file that names the standing installations cannot be read: %w", r.ID, err)
+		}
 		return err
 	}
 	if conf == nil && r == nil {
@@ -361,6 +371,19 @@ func (n *nights) ended(r *nightRecord) (*nightRecord, error) {
 	return r, nil
 }
 
+// holdEnd is when a red installation is removed: once the next night is due, and at the latest after
+// nightHold, which needs no configuration.
+func (r *nightRecord) holdEnd(conf *nightConf) time.Time {
+	begin := r.CreatedAt.UTC()
+	end := begin.Add(nightHold)
+	if conf != nil {
+		if due := time.Date(begin.Year(), begin.Month(), begin.Day()+1, conf.hour, 0, 0, 0, time.UTC); due.Before(end) {
+			return due
+		}
+	}
+	return end
+}
+
 // next starts the step after the state r is in, or says what it waits for.
 func (n *nights) next(conf *nightConf, r *nightRecord) error {
 	switch {
@@ -372,8 +395,10 @@ func (n *nights) next(conf *nightConf, r *nightRecord) error {
 	case r.State == nightFailed && r.LogReadBy == "":
 		n.say("%s stands and no other night starts: %s. Read its first-boot log, then: ownci night log-read -night %s -by <name> (docs/RUNBOOKS.md 0.10)", r.ID, r.Why, r.ID)
 		return nil
-	case r.State == nightJudged && r.Verdict != "PASS" && (conf == nil || !conf.due(n.now(), r.CreatedAt)):
-		return nil // a red installation stays for whoever repairs what is red, until the next night is due
+	case r.State == nightJudged && r.Verdict != "PASS" && n.now().Before(r.holdEnd(conf)):
+		n.say("%s is not green (%s): its installation stands for whoever repairs what is red until %s UTC, and is then removed (docs/RUNBOOKS.md 0.10)",
+			r.ID, r.Verdict, r.holdEnd(conf).Format(time.DateTime))
+		return nil
 	case r.State == nightJudged || r.State == nightFailed || r.State == nightReleased:
 		return n.dispatch(r, nightRemoving, []string{"mothership-key"}, "release-night-end.yaml", "night="+r.ID)
 	}
