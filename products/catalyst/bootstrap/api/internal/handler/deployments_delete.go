@@ -18,8 +18,8 @@
 //	200/204 — record deleted (or already absent)
 //	404     — unknown deployment id, or another owner's (issue #689)
 //	409     — deployment is still in-flight (runProvisioning may still
-//	          Commit the row), or its record keeps the note of a model
-//	          key that may still be valid (AIP-623)
+//	          Commit the row), a wipe of it runs, a retry has just begun, or
+//	          its record names a model key that may still be valid (AIP-623)
 //	500     — not everything could be removed: the record stays and this
 //	          Sovereign finishes the removal by itself, or a second DELETE
 //	422     — deployment has been adopted by a customer; refuse so the
@@ -81,6 +81,10 @@ func destroyedTerminalStatus(s string) bool {
 func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
+	// A release that runs would save its tombstone after the removal: wait for it. Only a known id takes the lock (Finalise).
+	if _, known := h.deployments.Load(id); known {
+		defer lifecycle.LockRelease(id)()
+	}
 	val, _ := h.deployments.Load(id)
 	dep, _ := val.(*Deployment)
 	// A region has no record: who may ask about it is read from the Sovereign's.
@@ -111,32 +115,37 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	status := dep.Status
 	fqdn := dep.Request.SovereignFQDN
 	adopted := dep.AdoptedAt != nil
-	wiping := dep.wipeInFlight
 	owner, req := dep.OwnerEmail, dep.Request
+	wiping, seen := dep.wipeInFlight, reapTarget{ID: id, Status: status, FinishedAt: dep.FinishedAt}
 	dep.mu.Unlock()
+	out := deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only"}
 
 	// Adopted deployments are customer-owned Sovereigns: the handover
 	// breadcrumb stays, the customer Sovereign's own admin surface removes it.
 	if adopted {
-		writeJSON(w, http.StatusUnprocessableEntity, deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only",
-			Note: "deployment has been adopted by a customer; the breadcrumb record is protected and cannot be deleted here"})
+		out.Note = "deployment has been adopted by a customer; the breadcrumb record is protected and cannot be deleted here"
+		writeJSON(w, http.StatusUnprocessableEntity, out)
 		return
 	}
 
 	// The record is the one place that names a key that may still be valid; the janitor asks again and then removes it.
 	if req.ModelKeyStanding != "" {
-		writeJSON(w, http.StatusConflict, deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only",
-			Note: "nothing was deleted, the record goes by itself once the key is ended: " + req.ModelKeyStanding})
+		out.Note = "nothing was deleted, the record goes by itself once the key is ended: " + req.ModelKeyStanding
+		writeJSON(w, http.StatusConflict, out)
 		return
 	}
-	// runProvisioning may still Commit the row of a deployment in flight, and a running wipe needs its record.
-	if wiping || isInFlightStatus(status) {
-		writeJSON(w, http.StatusConflict, deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only",
-			Note: "deployment is still in-flight (status=" + status + "); wait for terminal state or use POST /wipe to destroy + delete in one shot"})
+	// runProvisioning may still Commit the row of a deployment in flight.
+	if isInFlightStatus(status) {
+		out.Note = "deployment is still in-flight (status=" + status + "); wait for terminal state or use POST /wipe to destroy + delete in one shot"
+		writeJSON(w, http.StatusConflict, out)
 		return
 	}
-
-	out := deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only"}
+	// The record is where a wipe writes what it could not destroy.
+	if wiping {
+		out.Note = "nothing was deleted: a wipe of this deployment is running; wait for its end"
+		writeJSON(w, http.StatusConflict, out)
+		return
+	}
 
 	// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
 	if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {
@@ -150,11 +159,11 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 
 	// The note comes first: from here on the removal ends, whatever stops this process or the notification service.
 	callers := notifyRegistrar(h)
-	if err := beginRemoval(h, id); err != nil {
-		h.log.Error("delete-deployment: the removal could not be noted; nothing was deleted", "id", id, "err", err)
-		out.Note = "nothing was deleted: the removal could not be noted: " + err.Error()
+	if err := seen.endHold(h, dep); err != nil {
+		h.log.Error("delete-deployment: the removal did not begin; nothing was deleted", "id", id, "err", err)
+		out.Note = "nothing was deleted: " + err.Error()
 		code := http.StatusInternalServerError
-		if errors.Is(err, errInFlight) {
+		if errors.Is(err, errMoved) {
 			code = http.StatusConflict
 		}
 		writeJSON(w, code, out)
@@ -176,24 +185,6 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 // removing is held by a removal, one at a time: a failed one puts the row back, never after another removed it. Who
 // stores or starts something for a child holds it too, from its last look (standing) until the record is saved.
 var removing sync.Mutex
-
-var errInFlight = errors.New("an installation or a wipe of this deployment runs")
-
-// beginRemoval notes the removal of id, unless a retry, a kubeconfig or a wipe put it in flight since the caller looked.
-func beginRemoval(h *Handler, id string) error {
-	removing.Lock()
-	defer removing.Unlock()
-	if v, ok := h.deployments.Load(id); ok {
-		dep := v.(*Deployment)
-		dep.mu.Lock()
-		busy := dep.wipeInFlight || isInFlightStatus(dep.Status)
-		dep.mu.Unlock()
-		if busy {
-			return errInFlight
-		}
-	}
-	return notifyRegistrar(h).Begin(id)
-}
 
 // standing is the last look of a route that writes for a child, after all it waits for (a body, a cloud): the child may
 // be removed or released by now. It then answers and is false; else it is true and the caller unlocks removing.
@@ -240,7 +231,7 @@ func removeDeployment(h *Handler, id string) error {
 	}
 	row, held := h.deployments.LoadAndDelete(id)
 	if err = kubeconfigs(); err == nil && h.store != nil { // again: a region may have called until the row went
-		err = h.store.DeleteForGood(id)
+		err = h.store.Delete(id)
 	}
 	if err != nil {
 		h.log.Warn("delete-deployment: store delete failed", "id", id, "err", err)

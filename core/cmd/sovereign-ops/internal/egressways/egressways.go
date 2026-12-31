@@ -17,15 +17,23 @@
 //     verdict on the hold some time after the apply. A refusal fails every
 //     check; a verdict that is not there yet fails only the check with --last,
 //     which the step makes once, at the end of the window.
+//     That check records from which source the hold is known to have stood
+//     (proof.hold.<region>.knownFrom).
+//   - report completes the record of what the hold does not prove
+//     (step.egress-block-test.region.<region>.notProven) at the end of the
+//     window with what the run did not judge, from the step's record files.
 //   - release deletes the hold in every region and reads back that it is gone.
 //
 // A deny cannot carry a host name (EgressDenyRule has no toFQDNs), but it can
 // select the labels of an outside identity: reserved:world, cidr:<range> and,
 // for a host a rule of the region names, fqdn:<name> with the name as that rule
-// writes it. A way out to a name or a narrow range is closed for every Pod. One
+// writes it. A way out to a name or a narrow range is closed by that label. One
 // without such a label (the world, a wide range, a pattern, a service, a group,
-// a name that no label can carry) is closed for the Pods its policy selects, by
-// a deny of the whole world. Every closing excepts the ranges and
+// a name that no label can carry) is closed by a deny of the whole world. Every
+// closing holds for the Pods its policy selects and for no other: a Pod that
+// the policy does not select got no way out from it, and a closing for it could
+// only take a place of the list from it, such as its own cloud where the
+// policy's range holds the cloud's address. Every closing excepts the ranges and
 // the names of the hold's list; a pattern ("*.region.cloud.example") cannot be
 // excepted, so the Pods of such a policy lose the hosts opened by pattern
 // alone. A policy whose selector Cilium refuses counts as open to every place
@@ -33,6 +41,11 @@
 // earlier text of it still enforces that one, and its selector in the hold would
 // make Cilium refuse the hold. Port 53 stays open to the world on the hold's own list and is left out
 // of every closing. ICMP is no way to a registry and is not judged.
+//
+// A cluster that gives its Pods IPv6 is refused by close and check, with that
+// reason. With both families Cilium labels an outside address
+// reserved:world-ipv4 or reserved:world-ipv6 and not reserved:world, which is
+// the label the closings select, and no way out by IPv6 is read here.
 //
 // Pods on the host network are the node to Cilium: no policy with an
 // endpointSelector selects them, and the hold says nothing about them.
@@ -64,7 +77,7 @@ import (
 const Hold = "cutover-egress-block"
 
 const (
-	// wide is the shortest prefix that is closed as a range for every Pod.
+	// wide is the shortest prefix that is closed as a range by its own label.
 	wide         = 8
 	namespaceKey = "k8s:io.kubernetes.pod.namespace"
 	// clusterWide is the kind of the hold, whose policies have no namespace.
@@ -479,7 +492,7 @@ func (l *allowed) ways(kind string, p policy, own string) []way {
 				case !labelName.MatchString(name):
 					broad = append(broad, name)
 				default:
-					out = append(out, way{id, name, l.world(selector{}, "fqdn:"+name), false})
+					out = append(out, way{id, name, l.world(subject(p, s), "fqdn:"+name), false})
 				}
 			}
 			for _, c := range ranges {
@@ -488,7 +501,7 @@ func (l *allowed) ways(kind string, p policy, own string) []way {
 				case c.Addr().Is6():
 					broad = append(broad, c.String())
 				default:
-					out = append(out, way{id, c.String(), l.world(selector{}, "cidr:"+c.String()), false})
+					out = append(out, way{id, c.String(), l.world(subject(p, s), "cidr:"+c.String()), false})
 				}
 			}
 			for _, b := range broad {
@@ -582,6 +595,26 @@ func Release(ctx context.Context, kubectl proof.Kubectl, r proof.Region, applied
 	}
 }
 
+// oneFamily fails for a region whose Cilium gives Pods IPv6, and where that
+// cannot be read. Cilium's agent and operator take the setting from this
+// ConfigMap; a missing key is no "false", for the agent's own default is true.
+func oneFamily(ctx context.Context, kubectl proof.Kubectl, r proof.Region) error {
+	raw, err := kubectl(ctx, r.Kubeconfig, nil, "get", "configmap", "cilium-config", "-n", "kube-system", "-o", "json")
+	if err != nil {
+		return fmt.Errorf("whether its Pods have IPv6 cannot be read: %w", err)
+	}
+	var cm struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &cm); err != nil {
+		return fmt.Errorf("whether its Pods have IPv6 cannot be read: %w", err)
+	}
+	if v := cm.Data["enable-ipv6"]; v != "false" {
+		return fmt.Errorf("its Pods have IPv6 (enable-ipv6 is %q in ConfigMap kube-system/cilium-config), and the hold closes a cluster of IPv4 alone", v)
+	}
+	return nil
+}
+
 // foreign reads every policy of region r and returns the ways out that are not
 // on the list, by policy. A list that cannot be read is an error.
 func (l *allowed) foreign(ctx context.Context, kubectl proof.Kubectl, r proof.Region, own string) ([]way, error) {
@@ -625,6 +658,9 @@ func text(s spec) string {
 // evidence is the list of what stays open, the second what the hold does not
 // prove, the rest each way that is closed.
 func Close(ctx context.Context, kubectl proof.Kubectl, r proof.Region, own, manifest string) ([]string, error) {
+	if err := oneFamily(ctx, kubectl, r); err != nil {
+		return nil, err
+	}
 	raw, err := os.ReadFile(manifest) //nolint:gosec // G304: the manifest the step wrote
 	if err != nil {
 		return nil, err
@@ -693,39 +729,42 @@ func (l *allowed) unproven(ways []way) []string {
 		"an earlier text of a policy that Cilium refuses for another reason than its selector",
 		"what a policy opens between two reads of the policies, and after the last one",
 		"the image of a CronJob that has no Pod during the step",
-		"the state of the network agents (the hold's object and its condition are read, no agent is asked)",
-		"IPv6, where a cluster gives it to its Pods")
+		"the state of the network agents (the hold's object and its condition are read, no agent is asked)")
 }
 
 // Check fails with every way out of region r that its live hold does not close,
 // and for a hold that Cilium refuses. The last check of the window also fails
-// while Cilium has not said that the hold is valid.
-func Check(ctx context.Context, kubectl proof.Kubectl, r proof.Region, own string, last bool) (int, error) {
+// while Cilium has not said that the hold is valid. The answer names the source
+// of each thing it says about the hold.
+func Check(ctx context.Context, kubectl proof.Kubectl, r proof.Region, own string, last bool) (string, error) {
+	if err := oneFamily(ctx, kubectl, r); err != nil {
+		return "", err
+	}
 	raw, err := kubectl(ctx, r.Kubeconfig, nil, "get", clusterWide, Hold, "-o", "json")
 	if err != nil {
-		return 0, fmt.Errorf("the hold cannot be read: %w", err)
+		return "", fmt.Errorf("the hold cannot be read: %w", err)
 	}
 	var hold policy
 	if err := json.Unmarshal(raw, &hold); err != nil {
-		return 0, fmt.Errorf("the hold cannot be read: %w", err)
+		return "", fmt.Errorf("the hold cannot be read: %w", err)
 	}
 	valid := false
 	for _, c := range hold.Status.Conditions {
 		if c.Type == "Valid" && c.Status == "False" {
-			return 0, fmt.Errorf("the hold is refused by Cilium: %s", c.Message)
+			return "", fmt.Errorf("the hold is refused by Cilium: %s", c.Message)
 		}
 		valid = valid || (c.Type == "Valid" && c.Status == "True")
 	}
 	if last && !valid {
-		return 0, errors.New("the hold has no word of Cilium that it is valid, so nothing shows that it closed the region")
+		return "", errors.New("the hold has no word of Cilium that it is valid, so nothing shows that it closed the region")
 	}
 	l, err := listOf(hold.Spec)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	ways, err := l.foreign(ctx, kubectl, r, own)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	live := map[string]bool{}
 	for _, s := range hold.Specs {
@@ -737,10 +776,17 @@ func Check(ctx context.Context, kubectl proof.Kubectl, r proof.Region, own strin
 			bad = append(bad, fmt.Errorf("%s opens a way out to %s that the hold does not close", w.policy, w.target))
 		}
 	}
-	return len(live), errors.Join(bad...)
+	if len(bad) > 0 {
+		return "", errors.Join(bad...)
+	}
+	word := "Cilium's operator has given no word on it yet"
+	if valid {
+		word = "Cilium's operator calls it valid (condition Valid of the hold's object)"
+	}
+	return fmt.Sprintf("no policy opens a way out beside the list; %d closings stand in the hold as read back from the region's API server; %s; no agent was asked what it enforces", len(live), word), nil
 }
 
-const usage = "usage: egress-ways --phase close --region <name> --manifest <file> --fqdn <fqdn> [--secondary-kubeconfigs <dir>] | --phase check --fqdn <fqdn> [--last] [--regions <names>] [--secondary-kubeconfigs <dir>] | --phase release [--applied <names>] [--regions <names>] [--secondary-kubeconfigs <dir>]"
+const usage = "usage: egress-ways --phase close --region <name> --manifest <file> --fqdn <fqdn> [--secondary-kubeconfigs <dir>] | --phase check --fqdn <fqdn> [--last --run <id>] [--regions <names>] [--secondary-kubeconfigs <dir>] | --phase report --run <id> --work <dir> [--front-door <judged>] [--regions <names>] [--secondary-kubeconfigs <dir>] | --phase release [--applied <names>] [--regions <names>] [--secondary-kubeconfigs <dir>]; check --last and report write to [--status-namespace <ns>] [--status-configmap <name>]"
 
 // Main is the subcommand egress-ways.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -748,8 +794,9 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 }
 
 func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kubectl) ([]string, error) {
-	var phase, region, regions, manifest, own, dir, applied string
+	var phase, region, regions, manifest, own, dir, applied, work, frontDoor string
 	var last bool
+	status := recorder{kubectl: kubectl, log: stderr}
 	fs := flag.NewFlagSet("egress-ways", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&phase, "phase", "", "")
@@ -758,11 +805,20 @@ func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kub
 	fs.StringVar(&manifest, "manifest", "", "")
 	fs.StringVar(&applied, "applied", "", "")
 	fs.BoolVar(&last, "last", false, "")
+	fs.StringVar(&work, "work", "", "")
+	fs.StringVar(&frontDoor, "front-door", "", "")
+	fs.StringVar(&status.run, "run", "", "")
+	fs.StringVar(&status.namespace, "status-namespace", os.Getenv("CUTOVER_NAMESPACE"), "")
+	fs.StringVar(&status.name, "status-configmap", os.Getenv("STATUS_CONFIGMAP"), "")
 	fs.StringVar(&own, "fqdn", os.Getenv("SOVEREIGN_FQDN"), "")
 	fs.StringVar(&dir, "secondary-kubeconfigs", "/secondary-kubeconfigs", "")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (own == "" && phase != "release") ||
-		!slices.Contains([]string{"close", "check", "release"}, phase) || (phase == "close") != (region != "" && manifest != "") ||
-		(last && phase != "check") || (applied != "" && phase != "release") {
+	err := fs.Parse(args)
+	records := last || phase == "report"
+	if err != nil || fs.NArg() != 0 || (own == "" && (phase == "close" || phase == "check")) ||
+		!slices.Contains([]string{"close", "check", "report", "release"}, phase) || (phase == "close") != (region != "" && manifest != "") ||
+		(last && phase != "check") || (applied != "" && phase != "release") ||
+		records != (status.run != "") || (records && (status.namespace == "" || status.name == "")) ||
+		(phase == "report") != (work != "") || (frontDoor != "" && phase != "report") {
 		return nil, errors.New(usage)
 	}
 	own = normal(own)
@@ -792,11 +848,13 @@ func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kub
 		}
 	}
 	judge := func(r proof.Region) (string, error) {
-		if phase == "release" {
+		switch phase {
+		case "release":
 			return "the hold is gone", Release(ctx, kubectl, r, slices.Contains(strings.Fields(applied), r.Name))
+		case "report":
+			return notJudged(work, r.Name, frontDoor != "")
 		}
-		closed, err := Check(ctx, patient(kubectl), r, own, last)
-		return fmt.Sprintf("no policy opens a way out beside the list; %d closings hold", closed), err
+		return Check(ctx, patient(kubectl), r, own, last)
 	}
 	// The regions side by side: one that does not answer holds up no other.
 	said, bad := make([]string, len(names)), make([]error, len(names))
@@ -812,9 +870,20 @@ func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kub
 				said[i], bad[i] = "", fmt.Errorf("region %s: %w", n, err)
 				return
 			}
-			said[i] = "region " + n + ": " + said[i]
+			if phase != "report" {
+				said[i] = "region " + n + ": " + said[i]
+			}
 		})
 	}
 	all.Wait()
+	for i, n := range names {
+		switch {
+		case bad[i] != nil:
+		case last:
+			status.record(ctx, "at the end of the window", "proof.hold."+n+".knownFrom", said[i])
+		case phase == "report":
+			status.record(ctx, "region "+n+": not judged", "step.egress-block-test.region."+n+".notProven", said[i])
+		}
+	}
 	return slices.DeleteFunc(said, func(s string) bool { return s == "" }), errors.Join(bad...)
 }

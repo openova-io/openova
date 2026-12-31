@@ -574,14 +574,7 @@ type Store struct {
 	// record for that id, so neither a late save of the full record nor a
 	// save that adds to the tombstone (an event, a field) changes it.
 	released map[string][]byte
-	// deleted holds the ids this Store deleted for good. An id is never given
-	// twice, so a record saved after that is a late one, of work that began
-	// before the deletion: it would be a deployment again at the next start.
-	deleted map[string]bool
 }
-
-// ErrDeleted is why Save refuses a record whose id was deleted for good.
-var ErrDeleted = errors.New("the record is deleted")
 
 // noteReleased keeps the tombstone of a released record. Called with s.mu
 // held. A record that does not encode keeps nil, which no saved record equals.
@@ -667,16 +660,20 @@ func (s *Store) path(id string) (string, error) {
 // otherwise lose the data even though the rename had been issued — the
 // kernel buffers the page cache write, and the kill happens before
 // flush. fsync guarantees the bytes are on the volume.
+//
+// Save is for a record that arrives here. A later state of a deployment that
+// is already held goes through SaveHeld, which a removal ends.
 func (s *Store) Save(rec Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.save(rec)
+}
 
+// save is Save and SaveHeld with s.mu held.
+func (s *Store) save(rec Record) error {
 	final, err := s.path(rec.ID)
 	if err != nil {
 		return err
-	}
-	if s.deleted[rec.ID] {
-		return fmt.Errorf("store: deployment %q is not saved: %w", rec.ID, ErrDeleted)
 	}
 	data, err := encode(rec)
 	if err != nil {
@@ -797,31 +794,10 @@ func (s *Store) Load(id string) (Record, error) {
 }
 
 // Delete removes the on-disk file for id. Idempotent — a missing file
-// returns nil (so a delete-twice doesn't panic the caller). A wipe saves its
-// report after it.
+// returns nil (so a delete-twice doesn't panic the caller).
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.remove(id)
-}
-
-// DeleteForGood is Delete for a deployment that is removed as a whole: from
-// then on Save refuses the id (ErrDeleted).
-func (s *Store) DeleteForGood(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.remove(id); err != nil {
-		return err
-	}
-	if s.deleted == nil {
-		s.deleted = map[string]bool{}
-	}
-	s.deleted[id] = true
-	return nil
-}
-
-// remove is Delete with s.mu held.
-func (s *Store) remove(id string) error {
 
 	final, err := s.path(id)
 	if err != nil {

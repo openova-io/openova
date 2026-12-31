@@ -296,7 +296,7 @@ func TestARemovedChildLeavesNothingToTheParent(t *testing.T) {
 			}
 		},
 		"the janitor": func(t *testing.T, h *Handler) {
-			if err := h.reapDeployment("child1", "test", t.TempDir()); err != nil {
+			if err := reapNow(h, "child1", "test", t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 		},

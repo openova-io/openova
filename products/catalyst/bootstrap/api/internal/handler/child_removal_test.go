@@ -35,7 +35,7 @@ var childRemovals = map[string]func(h *Handler, id string) error{
 		routerForDelete(h).ServeHTTP(httptest.NewRecorder(), adminRequest(http.MethodDelete, "/api/v1/deployments/"+id, nil))
 		return nil
 	},
-	"reap": func(h *Handler, id string) error { return h.reapDeployment(id, "test", os.Getenv("TEST_REMOVAL_TOFU")) },
+	"reap": func(h *Handler, id string) error { return reapNow(h, id, "test", os.Getenv("TEST_REMOVAL_TOFU")) },
 }
 
 // twoChildren lays the records and the files of child1 and child2 down and gives the two folders.
@@ -347,7 +347,7 @@ func TestARemovalThatCannotBeNotedRemovesNothing(t *testing.T) {
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "nothing was deleted") {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
-	if err := h.reapDeployment("child1", "test", t.TempDir()); err == nil {
+	if err := reapNow(h, "child1", "test", t.TempDir()); err == nil {
 		t.Error("the janitor reaped it")
 	}
 	sameSet(t, "files", namesUnder(t, kubeconfigs), append(childFiles("child1"), childFiles("child2")...))

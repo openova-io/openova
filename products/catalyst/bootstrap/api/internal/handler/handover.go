@@ -195,7 +195,7 @@ func (c custodyChildren) Release(id string, tomb store.Record) error {
 	}
 	removing.Lock()
 	defer removing.Unlock()
-	if notifyRegistrar(c.h).RemovingRecord(id) { // after the removal the store refuses it
+	if notifyRegistrar(c.h).RemovingRecord(id) {
 		return errors.New("the child is being removed: there is nothing to release")
 	}
 	if err := c.h.store.Save(tomb); err != nil {

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -78,35 +77,5 @@ func TestSaveRefusesAFullRecordOfAReleasedChild(t *testing.T) {
 		if err := s.Save(rec); err != nil {
 			t.Fatalf("%s with status %s, after Delete or of another deployment: %v", rec.ID, rec.Status, err)
 		}
-	}
-}
-
-// TestDeleteForGoodRefusesALateSave: work that began before the deletion and
-// saves after it brings no record back; other deployments save as before, and
-// so does the id after Delete, because a wipe saves its report then.
-func TestDeleteForGoodRefusesALateSave(t *testing.T) {
-	const id = "0123456789abcdef"
-	s, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, other := Record{ID: id, Status: "failed"}, Record{ID: "fedcba9876543210", Status: "ready"}
-	for _, step := range []func() error{
-		func() error { return s.Save(rec) },
-		func() error { return s.Delete(id) },
-		func() error { return s.Save(rec) },
-		func() error { return s.DeleteForGood(id) },
-		func() error { return s.DeleteForGood(id) },
-		func() error { return s.Save(other) },
-	} {
-		if err := step(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.Save(rec); !errors.Is(err, ErrDeleted) {
-		t.Errorf("the late save: %v, want a refusal", err)
-	}
-	if left, err := s.LoadAll(nil); err != nil || len(left) != 1 || left[0].ID != other.ID {
-		t.Errorf("records left: %+v, %v", left, err)
 	}
 }

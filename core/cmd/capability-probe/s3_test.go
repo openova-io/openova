@@ -49,8 +49,14 @@ func copyBinding(t *testing.T, from string, edits map[string]string) string {
 	return writeBinding(t, keys)
 }
 
-// adminClient is the S3 client of the Admin identity, trusted with the server's CA.
+// adminClient is the S3 client of the Admin identity.
 func adminClient(t *testing.T, dir string) *minio.Client {
+	t.Helper()
+	return client(t, dir, "admin")
+}
+
+// client is the S3 client of the key in dir/<key>, trusted with the server's CA.
+func client(t *testing.T, dir, key string) *minio.Client {
 	t.Helper()
 	binding := filepath.Join(dir, "binding")
 	roots := x509.NewCertPool()
@@ -64,8 +70,8 @@ func adminClient(t *testing.T, dir string) *minio.Client {
 	transport.TLSClientConfig.RootCAs = roots
 	host := strings.TrimPrefix(readFile(t, filepath.Join(binding, "endpoint")), "https://")
 	c, err := minio.New(host, &minio.Options{
-		Creds: credentials.NewStaticV4(readFile(t, filepath.Join(dir, "admin", "access-key-id")),
-			readFile(t, filepath.Join(dir, "admin", "secret-access-key")), ""),
+		Creds: credentials.NewStaticV4(readFile(t, filepath.Join(dir, key, "access-key-id")),
+			readFile(t, filepath.Join(dir, key, "secret-access-key")), ""),
 		Secure: true, Region: "us-east-1", BucketLookup: minio.BucketLookupPath, Transport: transport,
 	})
 	if err != nil {
@@ -139,6 +145,43 @@ func TestObjectStorageV1LeavesNoVersionInAVersionedBucket(t *testing.T) {
 	}
 	if n := leftovers(t, admin, "probe-versioned"); n != 0 {
 		t.Errorf("probe-versioned holds %d versions or delete markers of the probe after the run, want 0", n)
+	}
+}
+
+// A key of a Context with an object lock writes an object with its retention, as the writer of the
+// session recordings does, and the store holds the version until then.
+func TestAScopedKeySetsTheRetentionOfItsObjects(t *testing.T) {
+	dir := s3Dir(t)
+	admin, scoped := adminClient(t, dir), client(t, dir, "binding")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	const bucket = "probe-locked"
+	exists, err := admin.BucketExists(ctx, bucket)
+	if err != nil {
+		t.Fatalf("bucket %s: %v", bucket, err)
+	}
+	if !exists {
+		if err := admin.MakeBucket(ctx, bucket, minio.MakeBucketOptions{Region: "us-east-1", ObjectLocking: true}); err != nil {
+			t.Fatalf("make bucket %s with an object lock: %v", bucket, err)
+		}
+	}
+	until := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
+	const body = "locked"
+	put, err := scoped.PutObject(ctx, bucket, "locked-put", strings.NewReader(body), int64(len(body)), minio.PutObjectOptions{
+		Mode: minio.Compliance, RetainUntilDate: until, SendContentMd5: true, DisableContentSha256: true})
+	if err != nil {
+		t.Fatalf("put an object with a retention: %v", err)
+	}
+	got, err := admin.StatObject(ctx, bucket, "locked-put", minio.StatObjectOptions{VersionID: put.VersionID})
+	if err != nil {
+		t.Fatalf("read the version back: %v", err)
+	}
+	mode, held := got.Metadata.Get("X-Amz-Object-Lock-Mode"), got.Metadata.Get("X-Amz-Object-Lock-Retain-Until-Date")
+	if at, err := time.Parse(time.RFC3339, held); mode != "COMPLIANCE" || err != nil || !at.Equal(until) {
+		t.Errorf("the version is held in mode %q until %q, want COMPLIANCE until %s", mode, held, until.Format(time.RFC3339))
+	}
+	if err := scoped.RemoveObject(ctx, bucket, "locked-put", minio.RemoveObjectOptions{VersionID: put.VersionID}); err == nil {
+		t.Error("the version was deleted before its retention ended")
 	}
 }
 

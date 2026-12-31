@@ -32,6 +32,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // phase0Phases — the OpenTofu phases this catalyst-api directly owns.
@@ -82,7 +83,7 @@ var rewatchPhases = map[string]bool{
 //	      sovereign-admin may have filled from the parent's own
 //	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; can't retry while running
-//	409 — a wipe was asked for it; only the wipe can be run again
+//	409 — a wipe was asked for it (only the wipe can be run again), or it was removed meanwhile
 //	409 — `phase1-watch` only: a watch is already attached, or the
 //	      watcher's inputs (Result + kubeconfig) were never produced;
 //	      the body's `error` names which
@@ -160,17 +161,15 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "installation", "message": err.Error()})
 		return
 	}
-	if !standing(h, w, dep.ID) {
-		return
-	}
-	defer removing.Unlock()
 	// Re-open the events channel + done signal — the originals were closed
 	// when runProvisioning returned. The wizard's SSE client reconnects
-	// to /logs, which reads this fresh channel and replays the buffer.
+	// to /logs which reads from this fresh channel and replays the buffer
+	// (which still carries the previous attempt's events plus the retry
+	// banner); EventBufferCap bounds it.
 	dep.mu.Lock()
 	dep.Request.Installation = installation
-	dep.eventsCh = make(chan provisioner.Event, 256)
-	dep.done = make(chan struct{})
+	events, done := make(chan provisioner.Event, 256), make(chan struct{})
+	dep.eventsCh, dep.done = events, done
 	dep.Status = "provisioning"
 	dep.Error = ""
 	dep.FinishedAt = time.Time{}
@@ -179,9 +178,19 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	}
 	dep.mu.Unlock()
 
-	// Persist the retry-init state: a Pod restart before the first emit would
-	// else leave the record at "failed", as if Retry had done nothing.
-	h.persistDeployment(dep)
+	// Persist the retry-init state — a Pod restart between this point
+	// and the first goroutine emit otherwise leaves the on-disk record
+	// at "failed" from the previous run, so the wizard's Retry click
+	// would silently no-op from the user's view. A record that was removed
+	// meanwhile is not built up again: nobody could reach what it creates.
+	if err := saveDeployment(h, dep); errors.Is(err, store.ErrNotHeld) {
+		close(events)
+		close(done)
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this deployment was removed meanwhile, so nothing was retried"})
+		return
+	} else if err != nil {
+		h.log.Error("retry: its start was not saved", "id", dep.ID, "err", err)
+	}
 
 	h.Provisioning.Go(func() { h.runProvisioningRetry(dep, phase) })
 

@@ -145,7 +145,7 @@ func TestACallUnderWayStoresNothingOfARemovedChild(t *testing.T) {
 			case <-time.After(300 * time.Millisecond):
 			}
 			c.h.deployments.Delete(c.id)
-			if err := errors.Join(c.h.store.DeleteForGood(c.id), lifecycle.RemoveKubeconfigs(c.id, c.kubeconfigs)); err != nil {
+			if err := errors.Join(c.h.store.Delete(c.id), lifecycle.RemoveKubeconfigs(c.id, c.kubeconfigs)); err != nil {
 				t.Error(err)
 			}
 			removing.Unlock()
@@ -157,36 +157,32 @@ func TestACallUnderWayStoresNothingOfARemovedChild(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newLateChild(t)
-			if w := call(t, c); w.Code != http.StatusNotFound {
-				t.Errorf("the call: %d %s, want 404", w.Code, w.Body)
+			want := http.StatusNotFound
+			if name == "a retry of the infrastructure" {
+				want = http.StatusConflict // its save finds the row gone and says so
+			}
+			if w := call(t, c); w.Code != want {
+				t.Errorf("the call: %d %s, want %d", w.Code, w.Body, want)
 			}
 			c.nothingIsLeft(t)
 		})
 	}
 }
 
-// TestALateRecordOfARemovedChildIsNotSaved: work in the background and a
-// hand-over that still hold the old row.
+// TestALateRecordOfARemovedChildIsNotSaved: work in the background that still
+// holds the old row.
 func TestALateRecordOfARemovedChildIsNotSaved(t *testing.T) {
-	for name, late := range map[string]func(*testing.T, *lateChild, *Deployment){
-		"the save of the row": func(_ *testing.T, c *lateChild, dep *Deployment) { c.h.persistDeployment(dep) },
-		"an event": func(_ *testing.T, c *lateChild, dep *Deployment) {
+	for name, late := range map[string]func(*lateChild, *Deployment){
+		"the save of the row": func(c *lateChild, dep *Deployment) { c.h.persistDeployment(dep) },
+		"an event": func(c *lateChild, dep *Deployment) {
 			c.h.recordEventAndPersist(dep, provisioner.Event{Phase: "x"})
-		},
-		"a release": func(t *testing.T, c *lateChild, dep *Deployment) {
-			dep.mu.Lock()
-			rec := dep.toRecord()
-			dep.mu.Unlock()
-			if err := Custody(c.h).Release(c.id, lifecycle.Tombstone(rec, time.Now(), 7, relLineage)); err == nil {
-				t.Error("a removed child was released")
-			}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newLateChild(t)
 			val, _ := c.h.deployments.Load(c.id)
 			c.remove(t)
-			late(t, c, val.(*Deployment))
+			late(c, val.(*Deployment))
 			c.nothingIsLeft(t)
 		})
 	}
@@ -197,11 +193,11 @@ func TestALateRecordOfARemovedChildIsNotSaved(t *testing.T) {
 func TestADeleteLeavesAChildThatIsInFlightAgain(t *testing.T) {
 	c := newLateChild(t)
 	val, _ := c.h.deployments.Load(c.id)
-	dep := val.(*Deployment)
+	dep, judged := val.(*Deployment), judgedNow(c.h, c.id, "")
 	dep.mu.Lock()
 	dep.Status = "provisioning"
 	dep.mu.Unlock()
-	if err := beginRemoval(c.h, c.id); !errors.Is(err, errInFlight) {
+	if err := judged.endHold(c.h, dep); !errors.Is(err, errMoved) {
 		t.Errorf("the removal begins: %v", err)
 	}
 	if notifyRegistrar(c.h).RemovingRecord(c.id) {
@@ -215,4 +211,42 @@ func TestADeleteLeavesAChildThatIsInFlightAgain(t *testing.T) {
 	if err != nil || !slices.ContainsFunc(recs, func(r store.Record) bool { return r.ID == c.id }) {
 		t.Errorf("the record of the child is gone: %v", err)
 	}
+}
+
+// TestAReleaseAndARemovalOfOneChildNeverOverlap: a reap waits for a release that
+// runs, and a child whose removal has begun is not released.
+func TestAReleaseAndARemovalOfOneChildNeverOverlap(t *testing.T) {
+	c := newLateChild(t)
+	val, _ := c.h.deployments.Load(c.id)
+	dep := val.(*Deployment)
+	dep.mu.Lock()
+	rec := dep.toRecord()
+	dep.mu.Unlock()
+
+	released := lifecycle.LockRelease(c.id) // a release runs
+	reaped := make(chan error, 1)
+	go func() { reaped <- reapNow(c.h, c.id, "ghost", t.TempDir()) }()
+	select {
+	case err := <-reaped:
+		t.Errorf("the reap did not wait for the release: %v", err)
+		reaped <- err
+	case <-time.After(300 * time.Millisecond):
+	}
+	if notifyRegistrar(c.h).RemovingRecord(c.id) {
+		t.Error("the removal began during the release")
+	}
+	released()
+	if err := <-reaped; err != nil {
+		t.Error(err)
+	}
+	c.nothingIsLeft(t)
+
+	if err := notifyRegistrar(c.h).Begin(c.id); err != nil {
+		t.Fatal(err)
+	}
+	if err := Custody(c.h).Release(c.id, lifecycle.Tombstone(rec, time.Now(), 7, relLineage)); err == nil {
+		t.Error("a child was released during its removal")
+	}
+	notifyRegistrar(c.h).End(c.id, nil)
+	c.nothingIsLeft(t)
 }
