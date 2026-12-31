@@ -35,13 +35,16 @@ reflector:
   # when it comes to delete it, and that answer ends its handling of Secrets
   # (ResourceMirror.cs, OnResourceDelete is not guarded; the reader task in
   # WatcherBackgroundService.cs ends without a word) until the session ends.
-  # Upstream's default (empty) is one hour. A session's end costs one re-list,
+  # Upstream's default (empty) is one hour. 120 and not 300: the signup of an
+  # Organization waits 5 minutes for the copy of its kubeconfig
+  # (vclusterKubeconfigWaitTimeout in core/services/provisioning), so a stop has
+  # to end well before that. A session's end costs one re-list,
   # the same load as a start of this Pod, which the memory limit below is sized
   # for. Held by tests/watch-session-bounded.sh; test L3 of tests/copier-live
   # turns red when upstream no longer needs it.
   configuration:
     watcher:
-      timeout: 300
+      timeout: 120
 
   # Sized from hw307 evidence (1.0.1, Refs #7067), not guessed.
   # Reflector watches EVERY Secret and ConfigMap cluster-wide and holds them

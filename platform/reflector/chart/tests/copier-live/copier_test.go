@@ -7,7 +7,11 @@
 //	    entries after many watch sessions as after few;
 //	L3  why the chart still ends a watch session after some minutes: a copy
 //	    that is gone before the copier deletes it stops the handling of
-//	    Secrets until the session ends.
+//	    Secrets until the session ends;
+//	L4  a Secret that Helm deletes and makes again on an upgrade stays when
+//	    its reflection lists do not name its own namespace, as the platform's
+//	    Git token (run.sh renders it from its chart); and what the command in
+//	    products/catalyst/README.md does to one that still names it.
 //
 // L1 and L2 are red with reflector 7.1.288. L3 turns red when the copier no
 // longer waits for the session's end: then configuration.watcher.timeout can
@@ -23,6 +27,7 @@ package copierlive
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -40,6 +45,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -73,13 +79,23 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+const (
+	secretsPath    = "/api/v1/secrets"
+	namespacesPath = "/api/v1/namespaces"
+)
+
+// session counts the watch sessions of one path and ends the running one.
+type session struct {
+	begun int
+	cut   chan struct{} // closed to end the running session
+}
+
 // proxy stands between the copier and the API server.
 type proxy struct {
 	mu       sync.Mutex
-	creates  map[string]int // POSTs of Secrets by namespace
-	sessions int            // watch sessions of Secrets begun
-	cut      chan struct{}  // closed to end the running Secret session
-	slow     time.Duration  // added to each creation of a Secret
+	creates  map[string]int      // POSTs of Secrets by namespace
+	sessions map[string]*session // watch sessions by path
+	slow     time.Duration       // added to each creation of a Secret
 	onDelete func(path string)
 	forward  *httputil.ReverseProxy
 	client   http.RoundTripper
@@ -96,7 +112,9 @@ func newProxy(t *testing.T) (*proxy, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &proxy{creates: map[string]int{}, cut: make(chan struct{}), client: transport, upstream: upstream}
+	p := &proxy{creates: map[string]int{}, client: transport, upstream: upstream, sessions: map[string]*session{
+		secretsPath: {cut: make(chan struct{})}, namespacesPath: {cut: make(chan struct{})},
+	}}
 	p.forward = httputil.NewSingleHostReverseProxy(upstream)
 	p.forward.Transport = transport
 	p.forward.FlushInterval = -1
@@ -114,8 +132,8 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/") // api v1 namespaces <ns> secrets [name]
 	namespacedSecret := len(parts) >= 5 && parts[2] == "namespaces" && parts[4] == "secrets"
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/secrets" && r.URL.Query().Get("watch") == "true":
-		p.watch(w, r)
+	case r.Method == http.MethodGet && p.sessions[r.URL.Path] != nil && r.URL.Query().Get("watch") == "true":
+		p.watch(w, r, p.sessions[r.URL.Path])
 		return
 	case r.Method == http.MethodPost && namespacedSecret:
 		p.mu.Lock()
@@ -136,10 +154,10 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // watch relays one session until the API server or endSession ends it. Both
 // ends look the same to the copier: the body is complete.
-func (p *proxy) watch(w http.ResponseWriter, r *http.Request) {
+func (p *proxy) watch(w http.ResponseWriter, r *http.Request, s *session) {
 	p.mu.Lock()
-	p.sessions++
-	cut := p.cut
+	s.begun++
+	cut := s.cut
 	p.mu.Unlock()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -192,21 +210,29 @@ func (p *proxy) created(ns string) int {
 	return p.creates[ns]
 }
 
-func (p *proxy) begun() int {
+// begun counts the watch sessions of Secrets.
+func (p *proxy) begun() int { return p.begunOf(secretsPath) }
+
+func (p *proxy) begunOf(path string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.sessions
+	return p.sessions[path].begun
 }
 
 // endSession ends the running Secret session and waits for the next one.
 func (p *proxy) endSession(t *testing.T) {
 	t.Helper()
-	before := p.begun()
+	p.endSessionOf(t, secretsPath)
+}
+
+func (p *proxy) endSessionOf(t *testing.T, path string) {
+	t.Helper()
+	before := p.begunOf(path)
 	p.set(func() {
-		close(p.cut)
-		p.cut = make(chan struct{})
+		close(p.sessions[path].cut)
+		p.sessions[path].cut = make(chan struct{})
 	})
-	within(t, 30*time.Second, "the copier begins its next session", func() bool { return p.begun() > before })
+	within(t, 30*time.Second, "the copier begins its next session", func() bool { return p.begunOf(path) > before })
 }
 
 // startCopier runs the image's program with the chart's settings but the
@@ -502,4 +528,142 @@ func TestL3TheEndOfASessionIsStillNeeded(t *testing.T) {
 	p.endSession(t)
 	within(t, atOnce, "the next session brings the change", func() bool { return holds(to, "l3-stays", "two") })
 	t.Log("the change came with the next session, not before")
+}
+
+// hookToken is the Secret catalyst-gitea-token as its chart renders it.
+func hookToken(t *testing.T) *corev1.Secret {
+	t.Helper()
+	text, err := os.ReadFile("hook-token.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &corev1.Secret{}
+	if err := json.Unmarshal(text, s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Namespace == "" || s.Name != "catalyst-gitea-token" {
+		t.Fatalf("hook-token.json holds %q in namespace %q", s.Name, s.Namespace)
+	}
+	return s
+}
+
+func TestL4AHookSecretMadeAgainStays(t *testing.T) {
+	ctx := context.Background()
+	from, to := home+"-l4", "l4-to"
+	makeNamespace(t, from)
+	makeNamespace(t, to)
+	chart := hookToken(t)
+	// own is the chart's Secret in another namespace, with the lists that name
+	// that namespace, as the chart rendered it before SOV-662; bare is the same
+	// without them.
+	own := func(ns string) *corev1.Secret {
+		s := chart.DeepCopy()
+		s.Namespace = ns
+		for k, v := range auto(ns + "," + to) {
+			s.Annotations[k] = v
+		}
+		return s
+	}
+	bare := func(ns string) *corev1.Secret {
+		s := own(ns)
+		for k := range auto("") {
+			delete(s.Annotations, k)
+		}
+		return s
+	}
+
+	for i, c := range []struct {
+		name          string
+		live, next    *corev1.Secret // before the upgrade, and what the upgrade makes
+		annotate      map[string]any // the change by hand before it; nil takes one off
+		lostByHand    bool
+		lostByUpgrade bool
+	}{
+		{name: "the chart's Secret", live: chart, next: chart},
+		{name: "own namespace listed, nothing done before the upgrade",
+			live: own("l4-nothing"), next: bare("l4-nothing"), lostByUpgrade: true},
+		{name: "own namespace listed, the four annotations taken off",
+			live: own("l4-off"), next: bare("l4-off"), lostByHand: true,
+			annotate: map[string]any{
+				prefix + "reflection-allowed": nil, prefix + "reflection-allowed-namespaces": nil,
+				prefix + "reflection-auto-enabled": nil, prefix + "reflection-auto-namespaces": nil,
+			}},
+		{name: "own namespace listed, the command of the README",
+			live: own("l4-command"), next: bare("l4-command"),
+			annotate: map[string]any{prefix + "reflects": "l4-command/catalyst-gitea-token"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ns, name := c.live.Namespace, c.live.Name
+			secrets := direct.CoreV1().Secrets(ns)
+			makeNamespace(t, ns)
+			live, err := secrets.Create(ctx, c.live.DeepCopy(), metav1.CreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker := fmt.Sprintf("l4-marker-%d", i)
+			putSecret(t, from, marker, "one", auto(to))
+			p, apiURL := newProxy(t)
+			// The copier's deletion waits a moment, so that it always meets the
+			// Secret made again and never the short gap before it.
+			p.set(func() { p.onDelete = func(string) { time.Sleep(500 * time.Millisecond) } })
+			startCopier(t, apiURL)
+			within(t, 60*time.Second, "the copier runs", func() bool { return holds(to, marker, "one") })
+			relisted := func() {
+				time.Sleep(time.Second)
+				p.endSessionOf(t, namespacesPath)
+				time.Sleep(2 * time.Second)
+			}
+			is := func(uid types.UID) bool {
+				s, err := secrets.Get(ctx, name, metav1.GetOptions{})
+				return err == nil && s.UID == uid && string(s.Data["url"]) == string(chart.Data["url"])
+			}
+
+			relisted()
+			if !is(live.UID) {
+				t.Fatal("the Secret is gone or changed before anything was done")
+			}
+			if c.annotate != nil {
+				patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": c.annotate}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := secrets.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(2 * time.Second)
+				if lost := !is(live.UID); lost != c.lostByHand {
+					t.Fatalf("after the change by hand: Secret lost = %v, want %v", lost, c.lostByHand)
+				}
+				if c.lostByHand {
+					return
+				}
+				relisted()
+				if !is(live.UID) {
+					t.Fatal("the Secret is gone after the namespaces were listed again")
+				}
+			}
+
+			// The upgrade: Helm deletes the hook Secret and makes it again.
+			if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			again, err := secrets.Create(ctx, c.next.DeepCopy(), metav1.CreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(3 * time.Second)
+			if lost := !is(again.UID); lost != c.lostByUpgrade {
+				t.Fatalf("after the upgrade: Secret lost = %v, want %v", lost, c.lostByUpgrade)
+			}
+			if c.lostByUpgrade {
+				return
+			}
+			relisted()
+			p.endSession(t)
+			time.Sleep(2 * time.Second)
+			if !is(again.UID) {
+				t.Fatal("the Secret made again is gone after the next listings")
+			}
+		})
+	}
 }

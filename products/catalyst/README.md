@@ -22,6 +22,20 @@ A Flux Kustomization on the Catalyst-Zero cluster (substrate re-derived live fro
 
 Image registry: `ghcr.io/openova-io/openova/{catalyst-ui,catalyst-api,console,admin,marketplace,marketplace-api}:<sha>`.
 
+## Before the first upgrade that carries SOV-662
+
+Since SOV-662 the chart renders the Secret `catalyst-gitea-token` (the platform's Git token) without reflection annotations. On an installation from before it, the live Secret still has them, and they name its own namespace. The upgrade deletes this hook Secret and makes it again, and the reflector then deletes the new one. Run this once on each region's cluster, right before the upgrade (an upgrade from an older chart in between makes the Secret again with the old annotations):
+
+```bash
+kubectl -n catalyst-system annotate secret catalyst-gitea-token --overwrite reflector.v1.k8s.emberstack.com/reflects=catalyst-system/catalyst-gitea-token
+```
+
+The Secret then counts as a copy, and the reflector deletes nothing when it goes. The upgrade makes it again without any reflection annotation, so nothing remains to be cleaned up.
+
+**Do not take the four `reflection-*` annotations off by hand.** The reflector answers that with the deletion of the live Secret. Both are shown by test L4 of `platform/reflector/chart/tests/copier-live`.
+
+What one sees if the command was not run: after the upgrade `kubectl -n catalyst-system get secret catalyst-gitea-token` answers `NotFound`. A Pod that starts then has no Git token, because its reference to the Secret is optional: the Blueprint pages of the console answer 503 "Gitea client unconfigured", and the controllers cannot write to Git. The next upgrade of the chart makes the Secret and mints a new token; restart the Pods that started without it.
+
 ## Migration status (per `docs/ARCHITECTURE.md`)
 
 | Component | Source location | Image | Status |
