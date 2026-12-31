@@ -61,7 +61,9 @@ func TestStreamFrameAfterUpsertJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := streamServer(t, func(http.ResponseWriter, *http.Request, string) (*Store, bool) { return st, true })
+	srv := streamServer(t, func(_ http.ResponseWriter, _ *http.Request, depID string) (*Store, string, bool) {
+		return st, depID, true
+	})
 	code, lines := openStream(t, srv, "dep-1")
 	if code != http.StatusOK {
 		t.Fatalf("status %d", code)
@@ -99,7 +101,9 @@ func TestStreamPingComment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := streamServer(t, func(http.ResponseWriter, *http.Request, string) (*Store, bool) { return st, true })
+	srv := streamServer(t, func(_ http.ResponseWriter, _ *http.Request, depID string) (*Store, string, bool) {
+		return st, depID, true
+	})
 	_, lines := openStream(t, srv, "dep-1")
 	if l := readLine(t, lines); l != ": ping" {
 		t.Fatalf("got %q, want the ping comment", l)
@@ -107,12 +111,12 @@ func TestStreamPingComment(t *testing.T) {
 }
 
 func TestStreamAccessDeniedWritesItsResponse(t *testing.T) {
-	srv := streamServer(t, func(w http.ResponseWriter, _ *http.Request, depID string) (*Store, bool) {
+	srv := streamServer(t, func(w http.ResponseWriter, _ *http.Request, depID string) (*Store, string, bool) {
 		if depID != "dep-x" {
 			t.Errorf("access got deployment %q", depID)
 		}
 		w.WriteHeader(http.StatusNotFound)
-		return nil, false
+		return nil, "", false
 	})
 	code, _ := openStream(t, srv, "dep-x")
 	if code != http.StatusNotFound {

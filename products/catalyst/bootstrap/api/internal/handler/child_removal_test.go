@@ -89,7 +89,7 @@ func phase1Ended(h *Handler) {
 	dep.mu.Unlock()
 }
 
-func namesIn(t *testing.T, dir string) (names []string) {
+func namesUnder(t *testing.T, dir string) (names []string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
@@ -104,15 +104,15 @@ func namesIn(t *testing.T, dir string) (names []string) {
 // onlyChild2IsLeft: nothing of child1 but its first-boot log, and everything of child2.
 func onlyChild2IsLeft(t *testing.T, h *Handler, records, kubeconfigs string) {
 	t.Helper()
-	sameSet(t, "files", namesIn(t, kubeconfigs), append(childFiles("child2"), "child1-cloudinit.log"))
+	sameSet(t, "files", namesUnder(t, kubeconfigs), append(childFiles("child2"), "child1-cloudinit.log"))
 	var recs []string
-	for _, n := range namesIn(t, records) {
+	for _, n := range namesUnder(t, records) {
 		if strings.HasSuffix(n, ".json") {
 			recs = append(recs, n)
 		}
 	}
 	sameSet(t, "records", recs, []string{"child2.json"})
-	sameSet(t, "notes", namesIn(t, filepath.Join(records, "removals")), nil)
+	sameSet(t, "notes", namesUnder(t, filepath.Join(records, "removals")), nil)
 	if _, held := h.deployments.Load("child1"); held {
 		t.Error("child1 is still held")
 	}
@@ -350,7 +350,7 @@ func TestARemovalThatCannotBeNotedRemovesNothing(t *testing.T) {
 	if err := h.reapDeployment("child1", "test", t.TempDir()); err == nil {
 		t.Error("the janitor reaped it")
 	}
-	sameSet(t, "files", namesIn(t, kubeconfigs), append(childFiles("child1"), childFiles("child2")...))
+	sameSet(t, "files", namesUnder(t, kubeconfigs), append(childFiles("child1"), childFiles("child2")...))
 	if _, err := h.store.Load("child1"); err != nil {
 		t.Error(err)
 	}
