@@ -286,7 +286,7 @@ The version is one move of three things: the vendored upstream chart (`chart/cha
 
 **Watch.** The four workloads become Ready in turn. Then write, read, list and delete one object, read an object that is older than the move, and in two regions see `Deployment seaweedfs-filer-sync-from-<peer>` Ready and one new object of a replicated bucket arrive in the other region. Two regions may stand on different versions for a while.
 
-**Way back.** Put the earlier chart version back. 4.22 reads what 4.59 wrote through the S3 gateway. Upstream makes no promise for a way back, so go back early and keep the snapshot until the new version has run for some days. `filer.sync` of 4.59 keeps its offset under a new name, so after a way back it continues from the offset it had before the move and compares the newer objects again.
+**Way back.** Put the earlier chart version back. 4.22 reads what 4.59 wrote through the S3 gateway. That was tried on a store with one master whose filer keeps its entries in its own files. Where the filer keeps its entries in PostgreSQL, with three masters and TLS between the components, it was not tried: there the snapshot is the way back, and the earlier chart version alone is not. Upstream makes no promise for a way back, so go back early and keep the snapshot until the new version has run for some days. `filer.sync` of 4.59 keeps its offset under a new name, so after a way back it continues from the offset it had before the move and compares the newer objects again.
 
 **What S3 clients may notice in 4.59.** A bucket that still holds objects is not deleted (409), and the read-only identity of the chart may also list. The image is larger (286 MB instead of 95 MB compressed on amd64).
 
