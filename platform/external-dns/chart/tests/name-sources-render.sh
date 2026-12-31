@@ -5,8 +5,9 @@
 #   N1 the chart's defaults render the sources service and gateway-httproute and
 #      no other, and no argument that makes a name in another way.
 #   N2 the values of kit slot 12 leave that as it is.
-#   N3 the policy dns-name-ownership matches the kinds of both sources and reads
-#      the two annotations in which they state a name.
+#   N3 the policy dns-name-ownership matches the kinds of both sources, a Service
+#      also by the write of its status, and reads the two annotations in which
+#      they state a name.
 #   N4 the program reads only those two kinds and the ones it needs for their
 #      addresses: its ClusterRole grants no Ingress.
 #
@@ -58,10 +59,10 @@ judge N2 -f "$tmp/slot.yaml"
 pass "N2 kit slot 12 publishes the names of the same two kinds"
 
 kinds="$(yq -N '.spec.matchConstraints.resourceRules[].resources[]' "$policy" | sort | paste -sd' ' -)"
-[ "$kinds" = "httproutes services" ] || fail "N3 dns-name-ownership matches '$kinds', want 'httproutes services'"
-yq -N '.spec.variables[] | select(.name == "names") | .expression' "$policy" > "$tmp/names.cel"
+[ "$kinds" = "httproutes services services/status" ] || fail "N3 dns-name-ownership matches '$kinds', want 'httproutes services services/status'"
+yq -N '.spec.variables[] | select(.name == "entries") | .expression' "$policy" > "$tmp/entries.cel"
 for annotation in hostname internal-hostname; do
-  grep -qF "'external-dns.alpha.kubernetes.io/$annotation'" "$tmp/names.cel" || fail "N3 dns-name-ownership does not read the annotation $annotation"
+  grep -qF "'external-dns.alpha.kubernetes.io/$annotation'" "$tmp/entries.cel" || fail "N3 dns-name-ownership does not read the annotation $annotation"
 done
 pass "N3 the policy dns-name-ownership holds both kinds"
 
