@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T12:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2026-12-31T13:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-31T12:42 | [#11873](https://github.com/openova-io/openova/pull/11873) | #7087 | fix(wordpress-tenant): no shared sign-in registration with t |
 | 2026-12-31T05:53 | [#11872](https://github.com/openova-io/openova/pull/11872) | #7087 | docs(plan): rows FND-699 to FND-703, five faults that a node |
 | 2026-12-31T11:43 | [#11870](https://github.com/openova-io/openova/pull/11870) | #11512 | fix(platform): the two trains of 31 December join main as on |
 | 2026-12-31T05:22 | [#11869](https://github.com/openova-io/openova/pull/11869) | #7087 | docs(plan): rows FND-698 and AIP-634, the chart check of a p |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T15:21 | [#11832](https://github.com/openova-io/openova/pull/11832) | #7087 | feat(plan): a repair is booked by its merge (FND-665) |
 | 2026-12-30T13:22 | [#11831](https://github.com/openova-io/openova/pull/11831) | #7087 | docs(plan): the tickets of FND-656, FND-665 and FND-668 |
 | 2026-12-30T14:40 | [#11829](https://github.com/openova-io/openova/pull/11829) | #7087 | fix(ci-runner): a job that calls a reusable workflow is judg |
-| 2026-12-30T13:02 | [#11826](https://github.com/openova-io/openova/pull/11826) | #7087 | docs(plan): CTL-639 also covers a planned move that replaces |
 
 ---
 

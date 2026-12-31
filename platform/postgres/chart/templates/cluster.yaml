@@ -88,7 +88,7 @@ spec:
   {{- if eq (int (.Values.topology.haInstances | default 3)) 1 }}
   enablePDB: false
   {{- end }}
-  primaryUpdateMethod: switchover
+  primaryUpdateMethod: {{ include "bp-postgres.primaryUpdateMethod" . }}
   imageName: {{ include "bp-postgres.imageRef" . | quote }}
   affinity:
     nodeAffinity:

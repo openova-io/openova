@@ -896,6 +896,35 @@ once per render and kept in the values block, so that every object carries it.
 {{- get $names $key -}}
 {{- end -}}
 
+{{- /*
+How the operator brings a changed Pod to the primary of a Cluster with followers:
+switchover, or restart (the Pod is made again and stays the primary).
+A switchover first uploads every segment the old primary kept, and the old Pod does
+it, with the settings from before the change. Where the database does not archive,
+that upload cannot succeed: the old primary never becomes a follower, the operator
+waits for it before it changes any other Pod, and the upgrade that brings the archive
+stands. So the primary restarts where the Cluster stands and has no archive, or the
+operator does not report that archiving works. Without an archive the operator reports
+ContinuousArchiving True as well, so the archive is asked for too. The first render
+after archiving works gives switchover again; the change alone rolls no Pod.
+*/ -}}
+{{- define "bp-postgres.primaryUpdateMethod" -}}
+{{- $method := "switchover" -}}
+{{- if include "bp-postgres.backupOn" . -}}
+{{- $namespace := include "bp-postgres.namespace" . -}}
+{{- $cluster := include "bp-postgres.backupCluster" . -}}
+{{- $live := lookup "postgresql.cnpg.io/v1" "Cluster" $namespace $cluster | default dict -}}
+{{- $archives := false -}}
+{{- if dig "spec" "backup" "barmanObjectStore" (dict) $live -}}
+{{- range dig "status" "conditions" (list) $live -}}
+{{- if and (eq .type "ContinuousArchiving") (eq .status "True") -}}{{- $archives = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and $live (not $archives) -}}{{- $method = "restart" -}}{{- end -}}
+{{- end -}}
+{{- $method -}}
+{{- end -}}
+
 {{- /* The spec.env, spec.projectedVolumeTemplate and spec.backup blocks of the Cluster. The two variables of
      the environment make the S3 client of the archiver send and check a checksum only
      where the operation demands one: a newer client adds one to every upload, and an
