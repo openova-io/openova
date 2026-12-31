@@ -3,14 +3,15 @@
  * renderer + ActionPill color mapping.
  */
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 afterEach(() => cleanup())
 
 import { ActionPill, AuditPage, AuditRow } from './AuditPage'
-import type { AuditEvent, AuditListResponse } from './rbac.api'
+import { RBAC_AUDIT_TYPES, type AuditEvent, type AuditListResponse } from './rbac.api'
+import { FakeEventSource } from '@/test/fakeEventSource'
 
 vi.mock('@/pages/sovereign/PortalShell', () => ({
   PortalShell: ({ children }: { children: React.ReactNode }) => <div data-testid="shell">{children}</div>,
@@ -56,6 +57,57 @@ describe('AuditPage', () => {
     render(withQuery(<AuditPage initialDeploymentId="dep-1" initialAudit={audit} disableStream />))
     expect(screen.getByTestId('audit-row-0')).toBeTruthy()
     expect(screen.getByTestId('audit-row-1')).toBeTruthy()
+  })
+})
+
+describe('AuditPage live tail', () => {
+  let undo: () => void
+  beforeEach(() => {
+    undo = FakeEventSource.install()
+  })
+  afterEach(() => {
+    cleanup()
+    undo()
+  })
+
+  const open = (items: AuditEvent[] = []) => {
+    render(withQuery(<AuditPage initialDeploymentId="dep-1" initialAudit={{ items, total: items.length }} />))
+    return FakeEventSource.live()[0]
+  }
+  const rows = () => screen.queryAllByTestId(/^audit-row-\d+$/).map((r) => r.textContent ?? '')
+
+  it.each(RBAC_AUDIT_TYPES)('shows a new %s event without a reload', (auditType) => {
+    const es = open()
+    expect(screen.getByTestId('audit-empty')).toBeTruthy()
+    act(() => es.emit(auditType, ev({ auditType, actor: 'alice@acme.io', userAccessRef: 'r1' })))
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toContain('alice@acme.io')
+  })
+
+  it('puts the new event on top and shows a replayed one once', () => {
+    const listed = ev({ ts: '2026-05-09T01:00:00Z', actor: 'bob@acme.io', userAccessRef: 'r1' })
+    const es = open([listed])
+    act(() => es.emit('rbac-grant-created', listed))
+    act(() => es.emit('rbac-grant-deleted', ev({ auditType: 'rbac-grant-deleted', ts: '2026-05-09T02:00:00Z', actor: 'alice@acme.io', userAccessRef: 'r1' })))
+    expect(rows()).toHaveLength(2)
+    expect(rows()[0]).toContain('alice@acme.io')
+    expect(rows()[1]).toContain('bob@acme.io')
+  })
+
+  it('keeps a streamed event outside the actor and time filters out of the list', () => {
+    const es = open()
+    const now = new Date().toISOString()
+    act(() => {
+      es.emit('rbac-grant-created', ev({ ts: now, actor: 'Alice@acme.io', userAccessRef: 'new' }))
+      es.emit('rbac-grant-created', ev({ actor: 'alice@acme.io', userAccessRef: 'old' }))
+      es.emit('rbac-grant-created', ev({ ts: now, actor: 'bob@acme.io', userAccessRef: 'other' }))
+    })
+    expect(rows()).toHaveLength(3)
+    fireEvent.change(screen.getByTestId('audit-actor'), { target: { value: 'alice' } })
+    expect(rows()).toHaveLength(2)
+    fireEvent.change(screen.getByTestId('audit-range'), { target: { value: '1' } })
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toContain('Alice@acme.io')
   })
 })
 
