@@ -27,7 +27,7 @@ undefined routing — the gate owns the host).
 {{- if include "agenity.gateEnabled" . }}
 {{- $hostname := include "agenity.gateHostname" . }}
 {{- $cid := include "agenity.gateClientId" . }}
-{{- $gateName := printf "oidc-gate-%s" $cid }}
+{{- $gateName := include "agenity.gateName" . }}
 {{- $g := .Values.oidcGate }}
 {{- /*
 #6314 — the BROWSER-facing issuer host is `oidcGate.issuerHost` when set, and
@@ -288,6 +288,10 @@ spec:
             # name on to the sign-in bridge, which asks that host first.
             - --login-url={{ $issuer }}/protocol/openid-connect/auth?kc_idp_hint=catalyst-pin{{ with include "agenity.mcpTenantHost" . }}&openova_console={{ . | urlquery }}{{ end }}
             - --cookie-secure=true
+            # The browser sends the cookie with requests of pages of the same site,
+            # and when a person follows a link to this address. The way back from
+            # the sign-in is such a link.
+            - --cookie-samesite=lax
             - --cookie-name=_oidc_gate_{{ $cid | replace "-" "_" }}
             - --skip-provider-button=true
             - --set-xauthrequest=true
@@ -384,6 +388,9 @@ spec:
   parentRefs:
     - name: {{ .Values.httpRoute.parentRef.name | quote }}
       namespace: {{ .Values.httpRoute.parentRef.namespace | quote }}
+      {{- with .Values.httpRoute.parentRef.sectionName }}
+      sectionName: {{ . | quote }}
+      {{- end }}
   hostnames:
     - {{ $hostname | quote }}
   rules:
@@ -417,6 +424,10 @@ redirect keeps the scheme of the request.
             path:
               type: ReplaceFullPath
               replaceFullPath: {{ printf "%s?token=%s" ($g.spaTokenSeed.dashboardPath | default "/app/") ($g.spaTokenSeed.value | default "sso") | quote }}
+    {{- if include "agenity.directHost" . }}
+    # Past the gate: the guests of this workspace (values.yaml, direct).
+    {{- include "agenity.directRule" . | nindent 4 }}
+    {{- end }}
     - matches:
         - path:
             type: PathPrefix
@@ -434,6 +445,13 @@ redirect keeps the scheme of the request.
               - X-Auth-Request-Access-Token
               - X-Auth-Request-Redirect
               - X-Forwarded-Access-Token
+        # Only a page of this address shows the dashboard in a frame. Added, not
+        # set: a policy that the workspace sends itself stays, and both hold.
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            add:
+              - name: Content-Security-Policy
+                value: "frame-ancestors 'self'"
       backendRefs:
         - name: {{ $gateName | quote }}
           port: 80

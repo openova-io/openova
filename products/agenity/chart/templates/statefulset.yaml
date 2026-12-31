@@ -124,6 +124,10 @@ spec:
               mountPath: /workspace-state
             - name: daemon-lookup
               mountPath: /daemon-lookup
+          {{- with .Values.initResources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
         {{- if .Values.openovaMCP.enabled }}
         # ── The tool identity's first pass ──────────────────────────────────
         # One pass of the sidecar below before the workspace starts, so the
@@ -151,6 +155,10 @@ spec:
             - name: tool-identity-account
               mountPath: /var/run/secrets/agenity
               readOnly: true
+          {{- with .Values.initResources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
         {{- end }}
       containers:
         - name: chepherd
@@ -192,7 +200,18 @@ spec:
               containerPort: {{ .Values.service.port }}
             - name: mcp
               containerPort: {{ include "agenity.mcpPort" . }}
+            {{- if include "agenity.directHost" . }}
+            - name: direct
+              containerPort: {{ .Values.direct.port }}
+            {{- end }}
           env:
+            {{- with include "agenity.directHost" . }}
+            # The guests' own port, and the address that a code or an invitation names.
+            - name: AGENITY_DIRECT_LISTEN
+              value: {{ printf ":%v" $.Values.direct.port | quote }}
+            - name: AGENITY_DIRECT_ADDRESS
+              value: {{ printf "https://%s" . | quote }}
+            {{- end }}
             {{- if .Values.agent.forceLocalSpawner }}
             # ── Force the in-pod (BareExec/podman-sidecar) spawner ──────────
             # The chepherd daemon auto-detects KUBERNETES_SERVICE_HOST and picks
@@ -281,10 +300,22 @@ spec:
             # ── Agents in Pods of their own (templates/agent-pods.yaml) ──────
             # The program that creates the Pods, the token it knows this
             # workspace by, and the address an agent's Pod calls back at.
+            # The daemon's own default for the port of the agents' tools is
+            # 127.0.0.1, which is right while all agents run in here, and an
+            # agent's Pod finds nobody there. On every address of the Pod the
+            # rules of templates/agent-pods.yaml say who gets to the port: this
+            # installation's agents. A call without a credential gets 401.
+            - name: CHEPHERD_MCP_LISTEN
+              value: {{ printf "0.0.0.0:%v" (include "agenity.mcpPort" .) | quote }}
             - name: AGENITY_PODS_URL
               value: {{ printf "http://%s.%s.svc:9091" (include "agenity.podsName" .) .Release.Namespace | quote }}
             - name: AGENITY_PODS_TOKEN_FILE
               value: /var/run/agenity/pods/token
+            {{- if .Values.agentPods.signIns.enabled }}
+            # Each Claude account has a claim for its sign-in there.
+            - name: AGENITY_PODS_SIGN_INS
+              value: account
+            {{- end }}
             - name: AGENITY_LINE_URL
               value: {{ printf "ws://%s.%s.svc:%v/line" (include "agenity.fullname" .) .Release.Namespace (include "agenity.mcpPort" .) | quote }}
             {{- end }}
@@ -301,6 +332,16 @@ spec:
             - name: daemon-lookup
               mountPath: /var/chepherd/daemon-lookup
               readOnly: true
+            {{- if .Values.register }}
+            - name: register
+              mountPath: /etc/agenity/register
+              readOnly: true
+            {{- end }}
+            {{- if .Values.keys }}
+            - name: keys
+              mountPath: /etc/agenity/keys
+              readOnly: true
+            {{- end }}
             {{- if .Values.openovaMCP.enabled }}
             - name: agenity-tools
               mountPath: {{ include "agenity.toolsDir" . }}
@@ -332,6 +373,12 @@ spec:
               port: http
             initialDelaySeconds: 15
             periodSeconds: 15
+            {{- with .Values.livenessProbe.timeoutSeconds }}
+            timeoutSeconds: {{ . }}
+            {{- end }}
+            {{- with .Values.livenessProbe.failureThreshold }}
+            failureThreshold: {{ . }}
+            {{- end }}
         {{- if .Values.openovaMCP.enabled }}
         # ── The tool identity: a short-lived bearer, renewed in place ───────
         # Every third of the bearer's life this container asks catalyst-api
@@ -398,6 +445,19 @@ spec:
         {{- end }}
         - name: daemon-lookup
           emptyDir: {}
+        {{- if .Values.register }}
+        - name: register
+          configMap:
+            name: {{ include "agenity.fullname" . }}-register
+        {{- end }}
+        {{- if .Values.keys }}
+        - name: keys
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "agenity.fullname" . }}-keys
+        {{- end }}
         {{- if .Values.openovaMCP.enabled }}
         # The bearer and the key set, in memory only.
         - name: agenity-tools

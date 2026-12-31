@@ -95,6 +95,37 @@ guard so both agree on the host.
 {{- end -}}
 
 {{- /*
+agenity.directHost — the host under which phones and invited Agenities come
+straight to this workspace, empty when that is off or there is no host.
+*/ -}}
+{{- define "agenity.directHost" -}}
+{{- if .Values.direct.enabled -}}
+{{- include "agenity.gateHostname" . -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+agenity.directRule — the rule of the HTTPRoute that sends the three paths of
+guests to their own port. It goes past the sign-in gate, and may do that only
+because nothing but guests with a key is answered there.
+*/ -}}
+{{- define "agenity.directRule" -}}
+- matches:
+    - path:
+        type: PathPrefix
+        value: /v2/rooms
+    - path:
+        type: Exact
+        value: /phone
+    - path:
+        type: Exact
+        value: /join
+  backendRefs:
+    - name: {{ include "agenity.fullname" . | quote }}
+      port: {{ .Values.direct.port }}
+{{- end -}}
+
+{{- /*
 agenity.mcpTenantHost — the Organization console host (console.<slug>.<pool>)
 the openova MCP forwards as X-Tenant-Host on the org-scoped install path
 (#4116). The catalyst-api base URL is the SOVEREIGN host (console.<sov-fqdn>)
@@ -153,6 +184,15 @@ agenity-gate
 {{- end -}}
 
 {{- /*
+agenity.gateName — the name of the gate's objects and the value of its label
+catalyst.openova.io/component, by which the workspace's policy lets the gate
+through: oidcGate.name when set, else oidc-gate-<client id>.
+*/ -}}
+{{- define "agenity.gateName" -}}
+{{- .Values.oidcGate.name | default (printf "oidc-gate-%s" (include "agenity.gateClientId" .)) -}}
+{{- end -}}
+
+{{- /*
 agenity.catalystApiUrl — the catalyst-api base URL the tool server forwards to
 and the tool-identity sidecar asks for its bearer at: openovaMCP.catalystApiUrl
 when set, else https://console.<sovereignFqdn>. The console host routes /api/
@@ -168,10 +208,30 @@ to catalyst-api, both on a Sovereign host and on an Organization host.
 
 {{- /*
 agenity.podsName — the program that creates the Pods of agents, and each object
-of it. A Service's name has at most 63 characters.
+of it, its account too: agentPods.name when set, else <release>-pods. A
+Service's name has at most 63 characters.
 */ -}}
 {{- define "agenity.podsName" -}}
-{{- printf "%s-pods" (include "agenity.fullname" . | trunc 58 | trimSuffix "-") -}}
+{{- .Values.agentPods.name | default (printf "%s-pods" (include "agenity.fullname" . | trunc 58 | trimSuffix "-")) -}}
+{{- end -}}
+
+{{- /*
+agenity.agentPodsUnheld — why the platform does not hold the Pods of agents on
+this cluster, empty when it does. Given account (the name of the account that
+creates them) and what the cluster has: policy and binding (the admission rule
+agent-pods) and fence (the network rule agent-pod-fence of the namespace). A
+policy that means another account would let this one create any Pod.
+*/ -}}
+{{- define "agenity.agentPodsUnheld" -}}
+{{- $policy := dig "spec" (dict) (.policy | default dict) -}}
+{{- $binding := dig "spec" (dict) (.binding | default dict) -}}
+{{- if or (ne (dig "failurePolicy" "" $policy) "Fail") (ne (dig "policyName" "" $binding) "agent-pods") (not (has "Deny" (dig "validationActions" (list) $binding))) -}}
+the platform's admission rule agent-pods is not on this cluster, or does not refuse
+{{- else if not (contains (printf ":%s'" .account) (toString $policy)) -}}
+{{- printf "the platform's admission rule agent-pods does not name the account %s, so it would not hold it: set agentPods.name to the account it names" .account -}}
+{{- else if not .fence -}}
+the platform's network rule agent-pod-fence is not in this namespace
+{{- end -}}
 {{- end -}}
 
 {{- /*
@@ -234,6 +294,21 @@ the render: the person who wrote it would only see a call time out.
 {{- end }}
 - {{ ternary "matchPattern" "matchName" (hasPrefix "*" $name) }}: {{ $name | quote }}
 {{- end -}}
+{{- end -}}
+
+{{- /*
+agenity.triedModels — the models that `helm test` asks (sources-answer.yaml), each as
+<source>/<model>, with a space between: those of the sources of the installation
+that have a key of their own. Empty when there is none, and then there is no test.
+*/ -}}
+{{- define "agenity.triedModels" -}}
+{{- $models := list -}}
+{{- range $entry := .Values.register -}}
+{{- if and (eq (toString $entry.kind) "provider") $entry.key_file $entry.models -}}
+{{- range $entry.models -}}{{- $models = append $models (printf "%s/%s" $entry.id .id) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.keys -}}{{- join " " $models -}}{{- end -}}
 {{- end -}}
 
 {{- /*
