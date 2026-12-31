@@ -411,6 +411,22 @@ jobs:
           go-version-file: tests/e2e/bootstrap-kit/go.mod
           cache: false
 
+      - name: The Helm of the kit's Flux, beside the Helm 3 of the machine
+        # Flux 2.8.8 runs helm-controller v1.5.5, which is built with Helm
+        # v4.2.0; raise it together with Flux. TestStoreServers_... renders slot
+        # 18 with it: Helm 4 treats a null in a chart's values differently.
+        env:
+          HELM4_VERSION: v4.2.0
+          HELM4_SHA256: 97dbeb971be4ac4b27e3839976d9564c0fb35c6f3b1da89dd1e292d236af4096
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/helm4"
+          mkdir -p "$d"
+          curl -fsSL --retry 5 -o "$d/helm.tgz" "https://get.helm.sh/helm-${HELM4_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM4_SHA256}  $d/helm.tgz" | sha256sum -c -
+          tar -xzf "$d/helm.tgz" -C "$d" linux-amd64/helm
+          echo "HELM4_BIN=$d/linux-amd64/helm" >> "$GITHUB_ENV"
+
       - name: Run static validation
         # The charts' renders pass Go's default of 10 minutes on a busy machine.
         run: go test -v -count=1 -timeout 30m

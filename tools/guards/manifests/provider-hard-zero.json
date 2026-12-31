@@ -1,0 +1,11 @@
+{
+  "holds": "The provider-leak baseline holds no line under the seven hard-zero directories (API, console, shared template, shared kit, core, Cilium chart, claims chart), so the scanner fails any shared file there that names a provider",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "provider-hard-zero"
+      ]
+    }
+  ]
+}

@@ -70,6 +70,9 @@ const { title, step = 0 } = Astro.props;
     //    auto-redirecting away from it would defeat the readiness gate and
     //    re-introduce the NXDOMAIN race it exists to prevent.
     //  - ?new=1 lets an existing customer spin up a second workspace
+    //  - a voucher link (/redeem with a code) and the order steps while that
+    //    voucher is pending: a voucher is spent by ordering here, so the
+    //    hand-off would lose it. Spec: src/lib/voucherVisit.ts
     (function () {
       try {
         // Demo/partner tenants want returning visitors to stay on the
@@ -83,6 +86,7 @@ const { title, step = 0 } = Astro.props;
         if (path.indexOf('/launching') === 0) return;
         if (qs.get('order_id')) return;
         if (qs.get('new') === '1') return;
+        if (isVoucherVisit(path, qs)) return;
         var token = localStorage.getItem('org-token');
         if (!token) {
           // #5940 (UAT rows 3 + 91): a customer who authenticated on the
@@ -169,6 +173,13 @@ const { title, step = 0 } = Astro.props;
           })
           .catch(function () {});
       } catch (e) {}
+      // Inline copy of isVoucherVisit() in src/lib/voucherVisit.ts, the tested
+      // spec; layoutReturningVisitor.test.ts holds the two together.
+      function isVoucherVisit(path, qs) {
+        if (/^\/redeem(\/|$)/.test(path)) return (qs.get('code') || '').trim() !== '';
+        if (!/^\/(plans|apps|app|addons|bcp|review|checkout)(\/|$)/.test(path)) return false;
+        return (localStorage.getItem('org-pending-voucher') || '').trim() !== '';
+      }
       // #5940 — read the NON-HttpOnly `catalyst_session_hint` cookie and
       // return { url, verifySlug } for its owner's console, or null when
       // there is no usable hint. Mirrors src/lib/sessionHint.ts + src/lib/returningVisitor.ts,

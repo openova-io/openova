@@ -21,6 +21,10 @@ import (
 // podSecurityGVR is the resource the namespace informer of the tests watches.
 var podSecurityGVR = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
 
+// hangLimit ends a wait of these tests for something that never comes. It is no
+// measure of speed: a loaded machine takes many times as long as an idle one.
+const hangLimit = 2 * time.Minute
+
 // podSecurityNamespace is a namespace of org (none when org is empty) whose
 // label pod-security.kubernetes.io/enforce is level.
 func podSecurityNamespace(name, org, level string) *unstructured.Unstructured {
@@ -70,7 +74,7 @@ func namespaceFactory(t *testing.T, cluster string, buffer int, objs ...*unstruc
 	if err := f.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, hangLimit, func() bool {
 		held, _, err := f.List(cluster, "namespace", nil)
 		mu.Lock()
 		defer mu.Unlock()
@@ -115,7 +119,7 @@ func startAndWait(t *testing.T, c *ComplianceHandler) {
 	t.Helper()
 	c.Start(context.Background())
 	t.Cleanup(c.Stop)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), hangLimit)
 	defer cancel()
 	if err := c.WaitReady(ctx); err != nil {
 		t.Fatal(err)
@@ -156,7 +160,9 @@ func TestCompliancePodSecurityWiring(t *testing.T) {
 // Nothing of it may be lost: the evaluator row of an Application that no later
 // event touches is shown, the deletion of a namespace closes its runtime
 // finding (CMP-101) also when the namespace came back at once, and the newest
-// of several events of one subject is the one that stays.
+// of several events of one subject is the one that stays. Subjects arrive in the
+// order of their first event, so once the score of the last one is published
+// all the others were judged, or were lost: the test waits for that score.
 func TestComplianceWatchLosesNoSubjectOfABurst(t *testing.T) {
 	const cluster, check, burst = "region-a", "flux-managed", 200
 	t.Setenv("SOVEREIGN_FQDN", "t99.omani.works")
@@ -170,7 +176,13 @@ func TestComplianceWatchLosesNoSubjectOfABurst(t *testing.T) {
 		return &compliance.RuntimeRules{MinPriority: "warning", OpenDays: 7}
 	}
 	c.runtime.Synced = func() bool { return true }
-	armed, entered, release := holdWatchLoop(c, nil)
+	last, judged := "busy-"+strconv.Itoa(burst-1), make(chan struct{})
+	lastJudged := sync.OnceFunc(func() { close(judged) })
+	armed, entered, release := holdWatchLoop(c, func(s Score) {
+		if s.ID == "deployment/acme-prod/"+last {
+			lastJudged()
+		}
+	})
 	startAndWait(t, c)
 	c.runtime.Add(adapters.RuntimeEvent{Rule: "Read sensitive file untrusted", Priority: "warning", Time: time.Now(), Namespace: "acme-dev", Pod: "reader"})
 	if fs := c.runtime.Findings(); len(fs) != 1 {
@@ -197,7 +209,7 @@ func TestComplianceWatchLosesNoSubjectOfABurst(t *testing.T) {
 	namespace(k8scache.EventModified, podSecurityNamespace("acme-prod", "acme", "restricted"))
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(hangLimit):
 		t.Fatal("the watch loop never published the namespace acme-prod")
 	}
 	row("fail", "quiet")
@@ -210,7 +222,11 @@ func TestComplianceWatchLosesNoSubjectOfABurst(t *testing.T) {
 	}
 	close(release)
 
-	waitFor(t, 5*time.Second, func() bool { return rowOf("busy-"+strconv.Itoa(burst-1)) == compliance.Pass })
+	select {
+	case <-judged:
+	case <-time.After(hangLimit):
+		t.Errorf("the watch loop never published %s, the last subject of the burst", last)
+	}
 	if got := rowOf("quiet"); got != compliance.Fail {
 		t.Errorf("the row of the quiet Application has the result %q after the burst; want fail", got)
 	}

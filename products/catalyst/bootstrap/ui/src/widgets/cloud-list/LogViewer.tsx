@@ -26,6 +26,7 @@ import 'xterm/css/xterm.css'
 import type { K8sObject } from '@/widgets/architecture-graph/useK8sCacheStream'
 
 import { logsWebSocketURL } from '@/pages/sovereign/cloud-list/resource.api'
+import { checkSession } from '@/shared/lib/sessionEnded'
 
 export interface LogViewerProps {
   deploymentId: string
@@ -192,6 +193,7 @@ export function LogViewer(props: LogViewerProps) {
           // Pod log ended cleanly — only reconnect if user re-clicks.
           return
         }
+        void checkSession() // the close may be the end of the session
         const wait = Math.min(8000, 1000 * 2 ** Math.min(3, retries))
         setRetries((n) => n + 1)
         setTimeout(() => {

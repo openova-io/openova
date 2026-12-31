@@ -1,0 +1,41 @@
+name: a called workflow
+on:
+  workflow_call:
+    inputs:
+      images:
+        type: string
+        default: ''
+    secrets:
+      token:
+        required: false
+jobs:
+  build: # the id of a job of the caller too
+    runs-on: ubuntu-latest
+    env:
+      IMAGES: ${{ inputs.images }}
+    steps:
+      - name: Install a tool
+        run: test "$FLIP$IMAGES" != 2an-image
+      - name: copy the images
+        run: |
+          echo "copying $IMAGES"
+          test "$FLIP$IMAGES" != 1an-image
+  part:
+    needs: [build]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        p: [1, 2]
+    steps:
+      - run: echo part ${{ matrix.p }}
+  on-request:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo on request
+  report:
+    needs: [build, part]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo reported

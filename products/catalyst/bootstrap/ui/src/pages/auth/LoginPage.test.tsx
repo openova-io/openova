@@ -74,6 +74,16 @@ describe('LoginPage — URL-driven error banner', () => {
   it('does not render the banner when ?error is absent', () => {
     render(<LoginPage />)
     expect(screen.queryByTestId('login-error-banner')).toBeNull()
+    expect(screen.queryByTestId('login-session-ended')).toBeNull()
+  })
+
+  it('says why, when the session of the open page ended', () => {
+    sessionStorage.setItem('catalyst:session-ended', JSON.stringify({ why: 'renewed', at: Date.now() }))
+    render(<LoginPage />)
+    sessionStorage.removeItem('catalyst:session-ended')
+    expect(screen.getByTestId('login-session-ended').textContent).toBe(
+      'The console has a new signing key, so your session ended. Sign in again to continue.',
+    )
   })
 })
 

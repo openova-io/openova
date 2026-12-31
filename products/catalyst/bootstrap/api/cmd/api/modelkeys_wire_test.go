@@ -1,12 +1,14 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 )
 
 // TestIntentClusterID: the stamped deployment id when the cache holds it, none when it does
@@ -50,7 +52,7 @@ func TestIntentClusterID(t *testing.T) {
 func TestIntentOnceKeepsNothingUntilTheCacheIsStarted(t *testing.T) {
 	var f *k8scache.Factory
 	calls := 0
-	o := &intentOnce{factory: func() *k8scache.Factory { calls++; return f }, getenv: func(string) string { return "" }}
+	o := &intentOnce{factory: func() *k8scache.Factory { calls++; return f }, getenv: func(k string) string { return map[string]string{"SOVEREIGN_FQDN": "t1.example.invalid"}[k] }}
 	if _, err := o.get(); err == nil || !strings.Contains(err.Error(), "not started") {
 		t.Fatalf("no factory: %v", err)
 	}
@@ -63,6 +65,21 @@ func TestIntentOnceKeepsNothingUntilTheCacheIsStarted(t *testing.T) {
 	}
 	if calls != 2 || o.deps != nil {
 		t.Fatalf("factory asked %d times, kept %v", calls, o.deps)
+	}
+}
+
+// TestIntentOnceOnAControlPlaneThatIsNoSovereign: only where both settings of a Sovereign are
+// empty does the error say that there is no registry of keys (AIP-623); one of them alone is a fault.
+func TestIntentOnceOnAControlPlaneThatIsNoSovereign(t *testing.T) {
+	for _, tc := range []struct {
+		bao, fqdn string
+		none      bool
+	}{{"", "", true}, {"", "t1.example.invalid", false}, {"http://openbao.openbao.svc:8200", "", false}} {
+		env := map[string]string{"CATALYST_OPENBAO_ADDR": tc.bao, "SOVEREIGN_FQDN": tc.fqdn}
+		o := &intentOnce{factory: func() *k8scache.Factory { return nil }, getenv: func(k string) string { return env[k] }}
+		if _, err := o.get(); err == nil || errors.Is(err, modelkeys.ErrNoRegistry) != tc.none {
+			t.Errorf("OpenBao %q, FQDN %q: %v; want no registry: %v", tc.bao, tc.fqdn, err, tc.none)
+		}
 	}
 }
 

@@ -30,6 +30,7 @@ import {
   mergeAuditEvents,
   resultPalette,
 } from './auditHelpers'
+import { openEventSource } from '@/shared/lib/sessionEnded'
 
 export interface AuditPageProps {
   /** Test seam — pre-fill deployment id without TanStack Router. */
@@ -86,7 +87,7 @@ export function AuditPage({
   useEffect(() => {
     if (disableStream || !deploymentId) return
     if (typeof window === 'undefined' || typeof EventSource === 'undefined') return
-    const es = new EventSource(rbacAuditStreamURL(deploymentId), { withCredentials: true })
+    const es = openEventSource(rbacAuditStreamURL(deploymentId), { withCredentials: true })
     esRef.current = es
     es.onmessage = (msg) => {
       try {

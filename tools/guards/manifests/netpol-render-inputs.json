@@ -1,0 +1,11 @@
+{
+  "holds": "Every entry of scripts/netpol-render-inputs.json names a chart of the tree and holds only a set (a non-empty list of strings), a release (a non-empty string) and a why, no key or field written twice",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "netpol-render-inputs"
+      ]
+    }
+  ]
+}

@@ -15,6 +15,27 @@
 # removes its ticket and names that machine in moved. The waiting process itself decides, between
 # two tries at its own admission: a workflow is never both admitted here and given away. A
 # workflow that has already run here (OWNCI_DISK_REQUEUE) stays.
+#
+# A light workflow that the common line of all machines sent here (light-run.sh, OWNCI_TURN) gives its
+# ticket up in the same way when it was not admitted in OWNCI_TURN_WAIT seconds, and waits in that
+# line again: the room it was sent for has gone, and another machine may have some.
+
+# first_ticket <folder> [skip]: the ticket that is first in a folder of tickets named
+# <priority>_<pull request>_<pid>_<workflow>: $QD/priority (poll.sh) first, in its order, read at
+# every turn, then the ticket's own priority. That file lies on the home machine; another one has the copy
+# that came with the last answer of the common line (any.priority, ownci turn). A ticket whose
+# process is gone is removed. skip: workflows left out, each followed by "|".
+first_ticket() {
+  for t in "$1"/*; do
+    [ -e "$t" ] || continue
+    p="$(printf '%s' "${t##*/}" | cut -d_ -f3)"
+    kill -0 "$p" 2> /dev/null || rm -f "$t"
+  done
+  # shellcheck disable=SC2012 # the names are the runner's own
+  ls "$1" | awk -F_ -v skip="${2:-}" 'BEGIN { n = split(skip, a, "|"); for (i = 1; i <= n; i++) if (a[i] != "") h[a[i]] = 1 } !($4 in h)' | awk -F_ -v qd="$QD" '
+      BEGIN { n = 0; split("priority any.priority", pf, " "); for (i = 1; i <= 2; i++) while ((getline l < (qd "/" pf[i])) > 0) { gsub(/[^0-9]/, "", l); if (l != "" && !(l in at)) at[l] = ++n } }
+      { pr = $2 + 0; k = (pr > 0 && (pr in at)) ? sprintf("0.0%04d", at[pr]) : $1; print k "\t" $0 }' | sort | head -n 1 | cut -f2
+}
 
 # shellcheck disable=SC2154 # the caller sets the variables named above
 room() {
@@ -27,8 +48,9 @@ room() {
       return 1
     fi
     # The light workflows go first (the install-after-merge rule: the install is no gate for a merge): an install
-    # starts only when no light workflow waits on this machine.
-    if [ -n "$(ls "$QD/light" 2> /dev/null)" ]; then
+    # starts only when no light workflow waits on this machine, and none waits in the common line
+    # that found no room here a moment ago (light.waits, pick-light.sh -probe).
+    if [ -n "$(ls "$QD/light" 2> /dev/null)" ] || [ -n "$(find "$QD/light.waits" -newermt '30 seconds ago' 2> /dev/null)" ]; then
       # ... unless this one has waited long: on 17 December the light queue was never empty and
       # host workflows that the merge gate needs (two-region, registry drain) waited for hours.
       # The ticket's time is the one from which the head's host work waits (OWNCI_HOST_SINCE,
@@ -41,16 +63,23 @@ room() {
   fi
   # While an install check runs (it holds host.lock), the light workflows leave it room: on
   # pull request 9493 the install's 40-minute limit ran out at a 1-minute load of 35 to 47,
-  # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (6)
-  # light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (16).
-  # No new light workflow while the 1-minute load is above the machine's cores (measured 10:52:
-  # ci-runner-1 at load 29 on 16 cores with 10 places).
-  max_load="${OWNCI_MAX_LOAD:-$(nproc)}"
-  max_light="${OWNCI_MAX_LIGHT:-10}"
+  # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (6, or
+  # OWNCI_MAX_LIGHT when that is less) light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (16).
+  # Without an install, no new light workflow at a 1-minute load of twice the machine's cores or more:
+  # one number for all machines (32) let the load of one with 8 cores reach 35, and Go's 15-minute limit ended
+  # the race suite of the acceptance tests there. OWNCI_MAX_LOAD (/etc/ownci/machine.env) wins. The common
+  # line judges a machine by this same line (pick-light.sh -probe).
+  max_load="${OWNCI_MAX_LOAD:-$((2 * $(nproc)))}"
+  # And no more light workflows at once than half the machine's cores, at least 2: a Go job starts as many
+  # compile processes as the machine has cores, and the load shows them too late. Five of them with cold
+  # caches started on 8 cores at load 6.7 and brought it to 89. OWNCI_MAX_LIGHT wins in the same way.
+  max_light="${OWNCI_MAX_LIGHT:-$(($(nproc) / 2))}"
+  [ -n "${OWNCI_MAX_LIGHT:-}" ] || [ "$max_light" -ge 2 ] || max_light=2
   exec 4> "$HOST_LOCK"
   if ! flock -n 4; then
     max_load="${OWNCI_MAX_LOAD_BESIDE_HOST:-16}"
-    max_light="${OWNCI_MAX_LIGHT_BESIDE_HOST:-6}"
+    [ "$max_light" -le 6 ] || max_light=6
+    max_light="${OWNCI_MAX_LIGHT_BESIDE_HOST:-$max_light}"
   else
     flock -u 4
   fi
@@ -87,7 +116,7 @@ room() {
   if [ -n "$heavy_others" ]; then
     [ -z "$cap" ] || return 1
     [ "$running" -le "$heavy_others" ] || return 1
-  elif [ -n "$cap" ]; then
+  elif [ -n "$cap" ] && [ "$cap" -lt "$max_light" ]; then
     max_light=$((cap + 1))
   fi
   # A release (push mode, run-push.sh) runs one workflow at a time on the machine: it is not
@@ -95,6 +124,8 @@ room() {
   if [ "$EVENT" = pull_request ]; then
     [ "$running" -lt "$max_light" ] || return 1
   fi
+  # pick-light.sh -probe asks only whether there is room: nothing starts and nothing is recorded.
+  [ -z "${probe:-}" ] || return 0
   # The gap: from the start recorded last (milliseconds), under the lock of admit.
   last="$QD/light.last"
   now_ms="$(date +%s%3N)"
@@ -107,6 +138,7 @@ room() {
 }
 
 # admit: room, under the machine's one admission lock.
+# shellcheck disable=SC2154 # as above
 admit() {
   exec 5> "$QD/admit.lock"
   flock 5
@@ -114,8 +146,18 @@ admit() {
   admitted_ms=""
   if room; then
     admit_rc=0
-    # The admissions of the machine, one line each: the recorded start (ms), the mode, the workflow.
-    echo "${admitted_ms:-$(date +%s%3N)} $mode $wf" >> "$QD/admitted.log"
+    # The admissions of the machine, one line each: the recorded start (ms), the mode, the workflow, the
+    # pull request, and the seconds since its round handed it out ("-": no round did, or it is a second
+    # start of the same one). wait-times.sh reads them.
+    admitted_s="$(date +%s)" # run-workflow.sh counts its run time from here
+    ready="${OWNCI_READY:-${OWNCI_HOST_SINCE:-}}"
+    if [ -z "$ready" ] || [ "$EVENT" != pull_request ] || [ "${OWNCI_DISK_REQUEUE:-0}" -gt 0 ]; then
+      ready=-
+    else
+      ready=$((admitted_s - ready))
+      [ "$ready" -ge 0 ] || ready=0
+    fi
+    echo "${admitted_ms:-$(date +%s%3N)} $mode $wf ${PR:-0} $ready" >> "$QD/admitted.log"
     [ -z "$heavy_others" ] || [ "$mode" != light ] || echo "$heavy_others" > "$QD/heavy/$$"
     : > "$QD/running/$$"
   fi
@@ -124,8 +166,51 @@ admit() {
   return "$admit_rc"
 }
 
-# wait_turn waits until this workflow is admitted, or until another machine can start it now
-# (moved), then removes its ticket.
+# wait_lock <name> <what> <command>...: waits until <command> takes a lock of this machine. A workflow
+# that was admitted and waits here holds no place: its running ticket goes, and the machine starts
+# another one. The waiters of a lock have tickets of their own ($QD/lock-waits/<name>), and only the first
+# one, in the order of the queue, tries. It takes its place back at once, not through a second
+# admission: one that holds a lock and waits for a place could wait for ever behind others that hold
+# the places and wait for its lock. So the machine runs, for a while, at most one workflow over its
+# limit for each lock that was waited for. The mark of a heavy workflow stays: few others may start
+# meanwhile, as when it runs. elsewhere (run-workflow.sh) ends a workflow that another machine can take.
+# shellcheck disable=SC2154 # as above
+wait_lock() {
+  lock_line="$QD/lock-waits/$1"
+  lock_what="$2"
+  shift 2
+  mkdir -p "$lock_line"
+  lock_ticket="$lock_line/${ticket##*/}"
+  : > "$lock_ticket"
+  gave_back=0
+  until [ "$(first_ticket "$lock_line")" = "${ticket##*/}" ] && "$@"; do
+    elsewhere "$lock_what"
+    if [ "$gave_back" = 0 ]; then
+      echo "run-workflow: $wf waits for $lock_what on this machine and gives its place back meanwhile"
+      rm -f "$QD/running/$$"
+      gave_back=1
+    fi
+    sleep 3
+  done
+  [ "$gave_back" = 0 ] || : > "$QD/running/$$"
+  rm -f "$lock_ticket"
+}
+
+# lock_folder <folder>: takes the lock that is a folder with the pid of its holder; a holder that is
+# gone frees it.
+lock_folder() {
+  if ! mkdir "$1" 2> /dev/null; then
+    o="$(cat "$1/pid" 2> /dev/null)"
+    [ -n "$o" ] && ! kill -0 "$o" 2> /dev/null || return 1
+    rm -rf "$1"
+    mkdir "$1" 2> /dev/null || return 1
+  fi
+  echo "$$" > "$1/pid"
+}
+
+# wait_turn waits until this workflow is admitted, or until it gives its place up (moved: the
+# machine that can start it now, or the common line), then removes its ticket.
+# shellcheck disable=SC2154 # as above
 wait_turn() {
   waited=0
   moved=""
@@ -135,27 +220,22 @@ wait_turn() {
   repick="${OWNCI_HOST_REPICK:-0}"
   repick_at=$((repick + $$ % (repick / 4 + 1)))
   while :; do
-    for t in "$q"/*; do
-      [ -e "$t" ] || continue
-      p="$(printf '%s' "${t##*/}" | cut -d_ -f3)"
-      kill -0 "$p" 2> /dev/null || rm -f "$t"
-    done
-    # The order: $QD/priority (poll.sh) first, in its order, read at every turn,
-    # then the ticket's own priority.
     # OWNCI_PASS_WAITING_HEAVY: while a heavy workflow runs, a ticket of a heavy workflow cannot start; a light
     # workflow does not wait behind it (the heavy one is first again as soon as the running one ends).
     skip=""
     if [ -z "$heavy_others" ] && [ "$mode" = light ] && [ -n "$(ls "$QD/heavy" 2> /dev/null)" ]; then
       skip="$(awk '$1 !~ /^#/ && NF >= 2 {s = $1; sub(/\.ya?ml$/, "", s); printf "%s|", s}' "${here:-/opt/ownci/src}/heavy-workflows.txt" 2> /dev/null)"
     fi
-    first="$(ls "$q" | awk -F_ -v skip="$skip" 'BEGIN { n = split(skip, a, "|"); for (i = 1; i <= n; i++) if (a[i] != "") h[a[i]] = 1 } !($4 in h)' | awk -F_ -v pf="$QD/priority" '
-      BEGIN { n = 0; while ((getline l < pf) > 0) { gsub(/[^0-9]/, "", l); if (l != "" && !(l in at)) at[l] = ++n } }
-      { pr = $2 + 0; k = (pr > 0 && (pr in at)) ? sprintf("0.0%04d", at[pr]) : $1; print k "\t" $0 }' | sort | head -n 1 | cut -f2)"
+    first="$(first_ticket "$q" "$skip")"
     if [ "$first" = "${ticket##*/}" ] && admit; then break; fi
     if [ "$mode" = host ] && [ "$repick" -gt 0 ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ] && [ "$waited" -ge "$repick_at" ]; then
       repick_at=$((waited + repick))
       moved="$(sh "$here/pick-host.sh" -free "$PR" "${OWNCI_HOST_SINCE:-0}" "${OWNCI_HOST_AT:-}" 2> /dev/null || true)"
       if [ -n "$moved" ]; then break; fi
+    fi
+    if [ "$mode" = light ] && [ -n "${OWNCI_TURN:-}" ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ] && [ "$waited" -ge "${OWNCI_TURN_WAIT:-90}" ]; then
+      moved="the common line"
+      break
     fi
     [ $((waited % 300)) -ne 0 ] || echo "run-workflow: $wf waits in the queue of $mode workflows (${waited}s)"
     sleep 2

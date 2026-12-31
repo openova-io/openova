@@ -136,7 +136,9 @@ version: 0.1.17
 # context) sends a change as a pull request a person merges.
 # 0.2.15 (INF-520): the request_machine_test tool (tier developer and up, Org
 # context) requests a test run of machines that waits for a person's approval.
-appVersion: "0.2.15"
+# 0.2.16 (SOV-719): the published signer key set is the only source of verify
+# keys, and the stdio server reads its file at every call.
+appVersion: "0.2.16"
 keywords:
   - mcp
   - agent

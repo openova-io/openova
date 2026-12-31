@@ -11,11 +11,14 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sessionkey"
 )
 
 // newRecordsMove serves both ends of the move of the released children to a
@@ -41,9 +44,9 @@ func newRecordsMove(log *slog.Logger, h *handler.Handler) *lifecycle.RecordsMove
 }
 
 // newParentCalls verifies the calls the parent makes at hand-over
-// (internal/parentcall) with the same name and the same key.
-func newParentCalls(log *slog.Logger) parentcall.Verifier {
-	return parentcall.Verifier{OwnFQDN: ownFQDN, ParentKey: parentKey, Log: log}
+// (internal/parentcall) with the same name and the same key, until the release.
+func newParentCalls(d routeDeps) parentcall.Verifier {
+	return parentcall.Verifier{OwnFQDN: ownFQDN, ParentKey: parentKey, Gate: d.parentGate, Log: d.log}
 }
 
 // onSovereign puts check in front of a route on a Sovereign only. On a parent,
@@ -118,7 +121,7 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// route (internal/parentcall); the handler then rejects a record that
 	// names another FQDN.
 	r.Group(func(r chi.Router) {
-		r.Use(newParentCalls(d.log).Only(parentcall.DeploymentsImport))
+		r.Use(newParentCalls(d).Only(parentcall.DeploymentsImport))
 		r.Post("/api/v1/internal/deployments/import", h.HandleDeploymentImport)
 	})
 
@@ -142,7 +145,7 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// Idempotent: jobs.Store.ImportSnapshot never regresses a terminal
 	// row and preserves the chroot's own region-a rows.
 	r.Group(func(r chi.Router) {
-		r.Use(newParentCalls(d.log).Only(parentcall.JobsImport))
+		r.Use(newParentCalls(d).Only(parentcall.JobsImport))
 		r.Post("/api/v1/internal/jobs/import", h.HandleJobsImport)
 	})
 
@@ -196,4 +199,18 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// ServiceAccount token, judged by a TokenReview like the routes above,
 	// and gets a short-lived token for one agent of one Organization.
 	r.Post("/api/v1/internal/agent-tokens", d.tokens.HandleIssue)
+	// The products' door (internal/productdoor, SEC-635). Its own
+	// ServiceAccount presents a token made for one product and does two
+	// things for that product and no third: it stores a key the product
+	// names, and it orders an item of the product. Under the
+	// /api/v1/internal/organizations prefix, which the public gateway blocks.
+	r.Put("/api/v1/internal/organizations/{org}/products/{product}/credentials/{name}", d.door.HandleCredential)
+	r.Post("/api/v1/internal/organizations/{org}/products/{product}/items", d.door.HandleItem)
+	// The cutover step parent-release renews the key that signs the sessions
+	// of this Sovereign (internal/sessionkey), authenticated like the routes
+	// above: a TokenReview of its ServiceAccount token.
+	r.Post("/api/v1/internal/session-key/renew", sessionkey.New(h.GetHandoverSigner(), jobauth.InCluster, patchHandoverSecret, h.GetAuthConfig, d.log).HandleRenew)
+	// The same step moves this Sovereign to its own login of each further
+	// region (internal/crossregion/logins.go), with the same check.
+	r.Post("/api/v1/internal/region-logins/renew", (&crossregion.LoginRoute{Kept: handler.RegionLogins(h), Clients: jobauth.InCluster, Log: d.log}).HandleRenew)
 }

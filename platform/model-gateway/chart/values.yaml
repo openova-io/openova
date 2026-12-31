@@ -18,7 +18,7 @@ crdsAndController: true
 # true in every region but the primary (slot 81 sets it from
 # SECONDARY_HR_SUSPEND): the release then renders only the Service
 # model-gateway, published to the mesh, which reaches the primary region's
-# gateway. A boolean.
+# gateway, and the HTTPRoute of publish while that is enabled. A boolean.
 secondary: false
 
 auth:
@@ -149,11 +149,12 @@ meter:
 
 # Publishes the gateway to this Sovereign's children (AIP-321): an HTTPRoute
 # model-gateway on the shared Gateway kube-system/cilium-gateway sends
-# https://<hostname>/ to the gateway's Service model-gateway, port 8080, served
+# https://<hostname>/ to the gateway's Service model-gateway, port 8081, served
 # directly by the shared Gateway, never by a node port. The gateway's policy
-# model-auth stands in front: a request without an agent token of this
-# Sovereign or a virtual key this Sovereign registered is answered 401. Off by
-# default; primary region only. hostname is models.<sovereign-fqdn>, required
+# model-auth-children stands in front: a request without a virtual key this
+# Sovereign registered for a child is answered 401. Off by default. Every
+# region has the route; a region without a gateway sends its requests to the
+# primary region's. hostname is models.<sovereign-fqdn>, required
 # when enabled: a child's slot 81 reaches https://<hostname> as its back end
 # upstream.
 publish:

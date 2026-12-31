@@ -1,0 +1,11 @@
+{
+  "holds": "No script, tool or workflow builds the dependencies of a chart with helm itself: each goes through scripts/helm-dep.sh, which retries a failed download",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "helm-dep-direct"
+      ]
+    }
+  ]
+}

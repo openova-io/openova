@@ -61,6 +61,18 @@ func Label(o Org) string {
 	return strings.TrimSpace(o.Slug)
 }
 
+// Domain returns the domain the Organization's names lie below,
+// `<label>.<parent>` in lower case, "" when it has none. Two Organizations with
+// one domain name the same record sets.
+func Domain(o Org) string {
+	parent, _ := Parent(o)
+	label := Label(o)
+	if parent == "" || label == "" {
+		return ""
+	}
+	return strings.ToLower(label + "." + strings.TrimRight(parent, "."))
+}
+
 // Name returns the fully-qualified record-set name `<prefix>.<label>.<parent>.`
 // (PowerDNS API convention: trailing dot).
 func Name(prefix, label, parent string) string {

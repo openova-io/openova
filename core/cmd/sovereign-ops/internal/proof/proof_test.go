@@ -45,7 +45,8 @@ type fake struct {
 	busy           int  // DELETEs answered 503 before one is accepted; -1 is every one
 	deletes        int
 	parentIn       string
-	parentHome     bool // the region the step runs in keeps parent-bootstrap
+	parentHome     bool   // the region the step runs in keeps parent-bootstrap
+	formerIn       string // the further region that keeps handover-peer
 	secrets        map[string]string
 	replaced       map[string]string
 	smtp           map[string]string // catalyst-system/sovereign-smtp-credentials
@@ -172,6 +173,11 @@ func (f *fake) kubectl(ctx context.Context, kc string, stdin []byte, args ...str
 	case strings.HasPrefix(line, "-n kube-system get serviceaccount parent-bootstrap "):
 		if (f.parentHome && kc == "") || (f.parentIn != "" && f.parentIn == kc) {
 			return []byte("serviceaccount/parent-bootstrap\n"), nil
+		}
+		return nil, nil
+	case strings.HasPrefix(line, "-n kube-system get serviceaccount handover-peer "):
+		if f.formerIn != "" && f.formerIn == kc {
+			return []byte("serviceaccount/handover-peer\n"), nil
 		}
 		return nil, nil
 	case strings.HasPrefix(line, "-n catalyst-system get secret sovereign-smtp-credentials "):
@@ -491,6 +497,7 @@ func TestRunRecordsEveryFailure(t *testing.T) {
 		{"organization never Ready", "proof.organization", "fail:organization-not-ready", func(f *fake) { f.orgReady = false }, "", ""},
 		{"parent-bootstrap kept", "proof.inbound", "fail:parent-bootstrap-in-region-b", func(f *fake) { f.parentIn = "SECONDARY" }, "", ""},
 		{"parent-bootstrap kept at home", "proof.inbound", "fail:parent-bootstrap-in-primary", func(f *fake) { f.parentHome = true }, "", ""},
+		{"handover-peer kept", "proof.inbound", "fail:handover-peer-in-region-b", func(f *fake) { f.formerIn = "SECONDARY" }, "", ""},
 		{"custody not self", "proof.inbound", "fail:custody-holder-unset", func(f *fake) { delete(f.status, "custodyHolder") }, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -499,6 +506,9 @@ func TestRunRecordsEveryFailure(t *testing.T) {
 			p := f.prober(t)
 			if f.parentIn == "SECONDARY" {
 				f.parentIn = filepath.Join(p.Cfg.SecondaryDir, "region-b.yaml")
+			}
+			if f.formerIn == "SECONDARY" {
+				f.formerIn = filepath.Join(p.Cfg.SecondaryDir, "region-b.yaml")
 			}
 			ev, err := p.Run(context.Background())
 			if !errors.Is(err, errProbeFailed) || !strings.Contains(err.Error(), c.key+"="+c.want) {
@@ -596,7 +606,8 @@ func pullSecret(auths ...string) string {
 }
 
 // TestDrop: the origin login leaves the pull Secret of every region that
-// holds it, by stdin only; other logins stay; a region without it is left.
+// holds it, by stdin only; other logins stay; a region without the Secret is
+// left. Each Secret looked at says when, in the write that leaves it clean.
 func TestDrop(t *testing.T) {
 	f := newFake()
 	f.secrets[""] = pullSecret("https://GHCR.io/v2/", "harbor.t1.example.invalid")
@@ -606,11 +617,25 @@ func TestDrop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.replaced) != 1 || len(ev) != 3 || !strings.HasPrefix(ev[0], "primary: removed the login of ghcr.io") {
+	if len(f.replaced) != 2 || len(ev) != 3 || !strings.HasPrefix(ev[0], "primary: removed the login of ghcr.io") {
 		t.Fatalf("replaced %v, evidence %v", f.replaced, ev)
 	}
-	var obj struct{ Data map[string]string }
+	type secret struct {
+		Metadata struct{ Annotations map[string]string }
+		Data     map[string]string
+	}
+	var obj, other, was secret
 	_ = json.Unmarshal([]byte(f.replaced[""]), &obj)
+	_ = json.Unmarshal([]byte(f.replaced["b.yaml"]), &other)
+	_ = json.Unmarshal([]byte(pullSecret("harbor.t1.example.invalid")), &was)
+	if other.Data[".dockerconfigjson"] != was.Data[".dockerconfigjson"] {
+		t.Error("the data of a Secret without the origin's login changed")
+	}
+	for _, s := range []secret{obj, other} {
+		if at, err := time.Parse(time.RFC3339, s.Metadata.Annotations[DroppedAnnotation]); err != nil || time.Since(at) > time.Minute {
+			t.Errorf("the time of the drop: %v", s.Metadata.Annotations)
+		}
+	}
 	cfg, _ := base64.StdEncoding.DecodeString(obj.Data[".dockerconfigjson"])
 	if strings.Contains(strings.ToLower(string(cfg)), "ghcr.io") || !strings.Contains(string(cfg), "harbor.t1.example.invalid") {
 		t.Errorf("dockerconfigjson after the drop: %s", cfg)

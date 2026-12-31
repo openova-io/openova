@@ -1,0 +1,11 @@
+{
+  "holds": "No test script and no workflow step under pipefail pipes a command or a variable into awk with exit, head, sed with q or grep -q, -m or -l",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "pipe-cannot-break"
+      ]
+    }
+  ]
+}

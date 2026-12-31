@@ -68,9 +68,12 @@ func ViewOf(status map[string]string) View {
 // PivotOwed tells whether the step named step is to run again although an
 // earlier run of it ended well: it is the one that gives the Sovereign a key
 // that works and takes over each of its clouds, and a later step found that the
-// cloud refuses the key by now or that a cloud is not taken over.
+// cloud refuses the key by now or that a cloud is not taken over. Only the
+// release needs the clouds taken over: once it has ended well, a mark that
+// stands, written while its Job still ran, asks for nothing.
 func PivotOwed(status map[string]string, step string) bool {
-	return step == pivotStep && (status[RequestKey] != "" || status[PivotOwedKey] != "")
+	return step == pivotStep && (status[RequestKey] != "" ||
+		status[PivotOwedKey] != "" && status["step."+cutoverreconcile.ReleaseStep+".result"] != "success")
 }
 
 func parse(raw string, into any) bool {

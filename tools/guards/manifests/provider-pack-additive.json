@@ -1,0 +1,11 @@
+{
+  "holds": "A provider pack only adds files (the self-test of its guard)",
+  "steps": [
+    {
+      "name": "Self-test of the guard (every rule can fail)",
+      "run": [
+        "bash scripts/check-provider-pack-additive.sh --self-test"
+      ]
+    }
+  ]
+}

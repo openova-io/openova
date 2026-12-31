@@ -393,11 +393,16 @@ func TestWatchCommittedOffer_SetsTheSource(t *testing.T) {
 // TestWatchCommittedOffer_EventsEnqueueEveryOrganization: SetupWithManager
 // with no OfferSource watches the ConfigMap the API server serves. Once the
 // manager runs, Current() is the document served, and an ADDED and then a
-// MODIFIED event of it each enqueue every Organization.
+// MODIFIED event of it each enqueue every Organization. A change of the DNS
+// items, read by their name as well, enqueues every Organization too (CTL-824).
 func TestWatchCommittedOffer_EventsEnqueueEveryOrganization(t *testing.T) {
-	events := make(chan []byte, 4)
+	events, itemEvents := make(chan []byte, 4), make(chan []byte, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/namespaces/catalyst-system/configmaps" {
+		events := map[string]chan []byte{
+			"catalyst-system metadata.name=commerce-offer": events,
+			"flux-system metadata.name=powerdns-dns-items": itemEvents,
+		}[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/namespaces/"), "/configmaps")+" "+r.URL.Query().Get("fieldSelector")]
+		if events == nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -471,6 +476,8 @@ func TestWatchCommittedOffer_EventsEnqueueEveryOrganization(t *testing.T) {
 	r, _, _ := makeReconciler(t, orgNamed("offer-a", "offer-a-held", ""), orgNamed("offer-b", "offer-b-held", ""))
 	r.Log = funcr.New(rec.reconcilerLog, funcr.Options{})
 	r.Offer = nil
+	localSwitch(t, "http://powerdns.invalid:8081", "k")
+	r.DNSItemsReader = claiming()
 	if err := r.SetupWithManager(mgr); err != nil {
 		t.Fatalf("SetupWithManager: %v", err)
 	}
@@ -534,6 +541,9 @@ func TestWatchCommittedOffer_EventsEnqueueEveryOrganization(t *testing.T) {
 	events <- watchEvent("MODIFIED", "3", "3", "6")
 	awaitOffer("3")
 	awaitReconciles(2)
+
+	itemEvents <- []byte(`{"type":"ADDED","object":{"kind":"ConfigMap","apiVersion":"v1","metadata":{"namespace":"flux-system","name":"powerdns-dns-items","uid":"i","resourceVersion":"9"},"data":{"values.yaml":"{}"}}}`)
+	awaitReconciles(3)
 }
 
 // offerTestManager is a manager that is never started, over fake informers.

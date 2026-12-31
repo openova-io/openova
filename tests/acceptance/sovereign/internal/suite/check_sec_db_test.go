@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,7 +37,9 @@ const (
 )
 
 // dbFake answers kubectl for check SEC-G13: the cluster, the primary instance
-// running secDBPsqlScript and an OpenBao server pod running secDBBaoScript.
+// running secDBPsqlScript and an OpenBao server pod. secDBBaoScript itself runs,
+// against the bao of dbFakeBao; the fake store drops the dynamic user when the
+// token that read it is revoked, as OpenBao does.
 type dbFake struct {
 	t          *testing.T
 	pod        obj            // the WordPress pod of the release
@@ -58,6 +63,8 @@ type dbFake struct {
 	rotated    bool
 	reads      int
 	polls      int
+	dropped    bool     // the dynamic user went with the token that read it
+	revoked    []string // the operations whose token was revoked
 	calls      []string
 	removed    int
 	values     map[string]any // what InstallBlueprint got
@@ -144,7 +151,7 @@ func (f *dbFake) psql(a map[string]string) string {
 		switch {
 		case a["user"] == "wordpress_app" && f.staticOK && (a["pass"] == pass || (f.oldWorks && a["pass"] == dbStatic1)):
 			return "login=ok\nanswer=wordpress_app/" + f.current + "\n"
-		case a["user"] == dbDynUser && a["pass"] == dbDynValue:
+		case a["user"] == dbDynUser && a["pass"] == dbDynValue && !f.dropped:
 			if a["sql"] != "SELECT session_user || '/' || current_user || '/' || (SELECT count(*) FROM public."+dbTable+")" {
 				f.t.Errorf("the dynamic user runs %q", a["sql"])
 			}
@@ -164,7 +171,7 @@ func (f *dbFake) psql(a map[string]string) string {
 			return "result=" + f.mgmtRead + "\n"
 		case a["sql"] == "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname = '"+dbDynUser+"'":
 			f.polls++
-			if f.goneAfter < 0 || f.polls <= f.goneAfter {
+			if !f.dropped && (f.goneAfter < 0 || f.polls <= f.goneAfter) {
 				return "result=ok\nanswer=1\n"
 			}
 			return "result=ok\nanswer=0\n"
@@ -200,20 +207,73 @@ func (f *dbFake) psql(a map[string]string) string {
 	return ""
 }
 
-func (f *dbFake) bao(a map[string]string) string {
+// dbFakeBao is the command bao of the server pod. FAKE_RESULT is the store's
+// answer to the one operation of the script; empty refuses the login.
+const dbFakeBao = `case "$1 $2 $3" in
+"write -field=token auth/kubernetes/login")
+	[ -n "$FAKE_RESULT" ] || exit 2
+	echo s.token
+	exit 0 ;;
+esac
+[ "$BAO_TOKEN" = s.token ] || { echo "no token" >&2; exit 2; }
+case "$1 $2" in
+"token revoke")
+	echo "$3" >>"$FAKE_REVOKED"
+	exit 0 ;;
+"read -format=json"|"write -f")
+	[ "$3" = "$FAKE_PATH" ] || { echo "unexpected path $3" >&2; exit 3; }
+	case "$FAKE_RESULT" in
+	ok) ;;
+	denied) echo "Code: 403. Errors: permission denied" >&2; exit 2 ;;
+	*) echo "Code: 500" >&2; exit 2 ;;
+	esac
+	[ "$1" = write ] || printf '{\n  "data": {\n    "password": "%s",\n    "username": "%s"\n  }\n}\n' "$FAKE_PASSWORD" "$FAKE_USER"
+	exit 0 ;;
+esac
+echo "unexpected bao $*" >&2
+exit 3
+`
+
+// bao runs the script of a server pod and applies what its token's revocation
+// does in the store.
+func (f *dbFake) bao(script string) ([]byte, error) {
+	a := dbAssigns(strings.TrimPrefix(script, secBaoEnv), secDBBaoScript)
+	dir := f.t.TempDir()
+	bao, revoked := filepath.Join(dir, "bao"), filepath.Join(dir, "revoked")
+	if err := os.WriteFile(bao, []byte(dbFakeBao), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	result := f.baoResult(a)
+	cmd := exec.Command("sh", "-s")
+	// The shell function bao stands in for the command bao of the pod.
+	cmd.Stdin = strings.NewReader("bao() { sh \"$FAKE_BAO\" \"$@\"; }\n" + script)
+	cmd.Env = append(os.Environ(), "FAKE_BAO="+bao, "FAKE_REVOKED="+revoked, "FAKE_RESULT="+result, "FAKE_PATH="+a["path"],
+		"FAKE_USER="+dbDynUser, "FAKE_PASSWORD="+dbDynValue)
+	out, err := cmd.Output()
+	if b, readErr := os.ReadFile(revoked); readErr == nil { //nolint:gosec // G304: a file of the test's own folder
+		if string(b) != "-self\n" {
+			f.t.Errorf("the script revoked %q, want its own token once", b)
+		}
+		f.revoked = append(f.revoked, a["role"]+" "+a["op"]+" "+result)
+		if a["op"] == "read" && result == "ok" {
+			f.dropped = true
+		}
+	}
+	return out, err
+}
+
+// baoResult is the store's answer to the operation of a script; empty refuses
+// the login.
+func (f *dbFake) baoResult(a map[string]string) string {
 	sa := a["jwt"][strings.LastIndex(a["jwt"], ".")+1:]
 	switch {
 	case a["role"] == "workload" && a["op"] == "read" && a["path"] == "db/creds/gate-sec-g13.sec-g13-reader.wordpress.ro":
-		r := map[string]string{secDBReader: f.readerRead, secDBOther: f.otherRead}[sa]
-		if r == "ok" {
-			return "login=ok\nresult=ok\nusername=" + dbDynUser + "\npassword=" + dbDynValue + "\nrevoked=yes\n"
-		}
-		return "login=ok\nresult=" + r + "\nrevoked=yes\n"
+		return map[string]string{secDBReader: f.readerRead, secDBOther: f.otherRead}[sa]
 	case a["role"] == "db-binder" && a["op"] == "rotate" && a["path"] == "db/rotate-role/"+dbStatic && sa == dbBinder:
 		f.rotated = f.rotate == "ok"
-		return "login=ok\nresult=" + f.rotate + "\nrevoked=yes\n"
+		return f.rotate
 	}
-	return "login=failed\n"
+	return ""
 }
 
 func (f *dbFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
@@ -249,7 +309,7 @@ func (f *dbFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, args
 		if !strings.HasSuffix(string(b), secDBBaoScript) {
 			f.t.Errorf("the OpenBao pod runs another script")
 		}
-		return []byte(f.bao(dbAssigns(string(b), secDBBaoScript))), nil
+		return f.bao(string(b))
 	case line == ns+"create serviceaccount "+secDBReader || line == ns+"create serviceaccount "+secDBOther:
 		f.calls = append(f.calls, "sa "+args[4])
 		return nil, nil
@@ -314,6 +374,11 @@ func TestSecDBPasses(t *testing.T) {
 	}
 	if !f.rotated || f.reads < 2 || f.polls != 3 {
 		t.Errorf("rotated %v after %d reads; pg_roles polled %d times (want 3)", f.rotated, f.reads, f.polls)
+	}
+	// The token that read the dynamic user stays until its own time ends: with
+	// it the store would drop the user before the login and before its lifetime.
+	if got := strings.Join(f.revoked, ", "); f.dropped || got != "workload read denied, db-binder rotate ok" {
+		t.Errorf("the dynamic user went with its token: %v; tokens revoked after: %q", f.dropped, got)
 	}
 }
 

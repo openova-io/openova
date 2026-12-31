@@ -1,0 +1,17 @@
+{
+  "holds": "Markers resolve, the counts do not rise, the baseline does not rise",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "python3 scripts/check-doc-state.py --self-test"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-doc-state.py --base HEAD^1"
+      ]
+    }
+  ]
+}

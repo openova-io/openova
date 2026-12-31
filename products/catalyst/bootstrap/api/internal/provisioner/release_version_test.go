@@ -1,6 +1,8 @@
 package provisioner
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -92,8 +94,14 @@ func newFakeRegistry(t *testing.T) *fakeRegistry {
 // put stores the kit <repo>/catalyst-kit:<tag>; signer signs it (nil: no signature).
 func (f *fakeRegistry) put(t *testing.T, repo, tag string, signer *testKey) {
 	t.Helper()
+	f.putKit(t, repo, tag, signer, digestOf([]byte(repo+tag)))
+}
+
+// putKit is put for a kit with the one layer that has the digest layer.
+func (f *fakeRegistry) putKit(t *testing.T, repo, tag string, signer *testKey, layer string) {
+	t.Helper()
 	repo += "/catalyst-kit"
-	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"digest":"` + digestOf([]byte(repo+tag)) + `"}]}`)
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"digest":"` + layer + `"}]}`)
 	d := digestOf(manifest)
 	f.files["/v2/"+repo+"/manifests/"+tag] = manifest
 	if signer == nil {
@@ -329,6 +337,61 @@ func TestResolveReleaseTokenAndDigest(t *testing.T) {
 	var rr *ReleaseRefusal
 	if err := src.Resolve(context.Background(), &Request{ReleaseVersion: "2.3.0"}); !errors.As(err, &rr) || rr.Code != "release-signed-by-another-key" {
 		t.Fatalf("a signature of another digest: got %v", err)
+	}
+}
+
+// A hold is admitted only for a release whose kit takes the hours; a create
+// without a hold reads no layer.
+func TestResolveReleaseKnowsTheHold(t *testing.T) {
+	release := newTestKey(t)
+	reg := newFakeRegistry(t)
+	src := &ReleaseSource{Scheme: "http", Host: strings.TrimPrefix(reg.srv.URL, "http://"), ReleasePath: testRelease, PublicKey: release.pub, Client: reg.srv.Client()}
+	pack := func(content string) []byte {
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		_, _ = zw.Write([]byte(content))
+		_ = zw.Close()
+		return b.Bytes()
+	}
+	kit, err := os.ReadFile("../../../../../../clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	this, older := pack(string(kit)), pack("cutover: ${FIRE_CUTOVER:=true}")
+	for _, tc := range []struct {
+		name          string
+		named, served []byte // the layer the manifest names, and what the registry sends for it (nil: 404)
+		hours         HoldHours
+		code          string
+	}{
+		{name: "a hold and a kit that takes it", named: this, served: this, hours: 6},
+		{name: "a hold and an older kit", named: older, served: older, hours: 6, code: "release-knows-no-hold"},
+		{name: "no hold and an older kit", named: older},
+		{name: "a hold and a layer that is not there", named: this, hours: 6, code: "release-not-verified"},
+		{name: "a hold and a layer of another digest", named: older, served: this, hours: 6, code: "release-not-verified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blob := "/v2/" + testRelease + "/catalyst-kit/blobs/" + digestOf(tc.named)
+			reg.putKit(t, testRelease, testVersion, &release, digestOf(tc.named))
+			delete(reg.files, blob)
+			if tc.served != nil {
+				reg.files[blob] = tc.served
+			}
+			err := src.Resolve(context.Background(), &Request{ReleaseVersion: testVersion, ReleaseAfterHours: tc.hours})
+			if tc.code == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			var rr *ReleaseRefusal
+			if !errors.As(err, &rr) || rr.Code != tc.code {
+				t.Fatalf("got %v, want %s", err, tc.code)
+			}
+			if tc.code == "release-knows-no-hold" && (rr.Status != http.StatusBadRequest || rr.Field != "releaseAfterHours") {
+				t.Errorf("refused with %d for the field %s", rr.Status, rr.Field)
+			}
+		})
 	}
 }
 

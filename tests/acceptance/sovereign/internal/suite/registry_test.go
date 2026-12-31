@@ -128,6 +128,48 @@ func TestSelectChecks(t *testing.T) {
 	}
 }
 
+// A part selects its own checks and those of both; without a part every check is
+// selected, as before the parts. A part nobody knows, or a part two that judges
+// nothing, stops the run.
+func TestSelectPart(t *testing.T) {
+	emptyRegistry(t)
+	in := func(id, part string) ManifestCheck {
+		RegisterCheck(fakeCheck{id: id})
+		e := entry(id, StateRequired, "cloud")
+		e.Part = part
+		return e
+	}
+	m := &Manifest{Schema: ManifestSchema, Checks: []ManifestCheck{
+		in("FND-G01", ""), in("FND-G02", PartOne), in("FND-G03", PartTwo), in("FND-G04", partBoth)}}
+	selected := func(part string) (string, error) {
+		got, err := SelectPart(m, RunInCloud, part)
+		ids := []string{}
+		for _, c := range got {
+			ids = append(ids, c.ID())
+		}
+		return strings.Join(ids, " "), err
+	}
+	for part, want := range map[string]string{"": "FND-G01 FND-G02 FND-G03 FND-G04",
+		PartOne: "FND-G01 FND-G02 FND-G04", PartTwo: "FND-G03 FND-G04"} {
+		if got, err := selected(part); err != nil || got != want {
+			t.Errorf("part %q: selected %q (error %v), want %q", part, got, err, want)
+		}
+	}
+	for _, part := range []string{"both", "three", "One"} {
+		if _, err := selected(part); !errors.Is(err, ErrManifest) {
+			t.Errorf("a run of the part %q must be refused, got %v", part, err)
+		}
+	}
+	m.Checks[2].Part, m.Checks[3].Part = "", ""
+	if _, err := selected(PartTwo); !errors.Is(err, ErrManifest) || !strings.HasSuffix(err.Error(), "no check is judged by part two") {
+		t.Errorf("a part two that judges nothing must be refused, got %v", err)
+	}
+	m.Checks[2].Part = "later"
+	if _, err := selected(""); !errors.Is(err, ErrManifest) || !strings.Contains(err.Error(), `FND-G03 names the part "later"`) {
+		t.Errorf("an unknown part in the manifest must be refused, got %v", err)
+	}
+}
+
 // TestSelectChecksByImplementation: only an entry whose implementation is a Go
 // file of the suite is selected. An entry implemented by a script or by a
 // folder of browser specs is proven by its own job and is left out, even when
