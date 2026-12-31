@@ -1329,14 +1329,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// announces: a transient failure of the console-serving trio (#4999) or of
 	// the DNS, identity and TLS steps (CTL-202, CTL-203, CTL-204), a provisioning
 	// postcondition that is missing or could not be verified (#5395), and the
-	// console Gateways of the other regions. It is still what
+	// console Gateways of the other regions, and a region without the registrar
+	// of the Organization's applications (PeerRegionsError). It is still what
 	// makes the #5395 check self-healing rather than merely diagnostic: each
 	// pass re-runs reconcileConsoleServing (which re-appends a listener that was
 	// never written or was rewritten away) and re-reads the boundary tree, and
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
 	// applies enqueues the Organization (organization_watches.go).
-	if !vcReady || consoleServingDegraded ||
+	if !vcReady || consoleServingDegraded || (realmStatus.State == "Ready" && realmStatus.LastError != "") ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return requeueWithin(ctrl.Result{RequeueAfter: 10 * time.Minute}, tlsRepeatIn), nil
 	}

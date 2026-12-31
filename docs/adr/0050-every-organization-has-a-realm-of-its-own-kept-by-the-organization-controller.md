@@ -79,10 +79,13 @@ Date: 2026-12-27
 6. **The sso-bridge registers applications with one client per realm.** The controller makes the confidential client
    `application-registrar` in each Organization's realm, with the roles to view the realm and to query, view and manage
    clients and with nothing about people. Its random secret is stored in OpenBao at a path that only the sso-bridge's service
-   account reads. The sso-bridge no longer holds the password of Keycloak's administrator.
+   account reads. The regions of a Sovereign share one Keycloak and each has its own OpenBao and its own bridge, so the
+   controller stores the secret in every region, in a peer's store with a role that may write that one kind of value. A
+   peer that does not answer closes nobody's sign-in: the realm is Ready, its status names the region, and the controller
+   tries again within ten minutes. The sso-bridge no longer holds the password of Keycloak's administrator.
 7. **The end of an Organization is the end of its identities.** The finalizer `orgs.openova.io/per-org-realm` removes the
    realm with every account and session in it, then the provider's client in the `sovereign` realm, then the stored secret of
-   the registrar. Each step may be repeated and counts something already gone as done. A step that fails keeps the finalizer,
+   the registrar in every region. Each step may be repeated and counts something already gone as done. A step that fails keeps the finalizer,
    so that the remains are visible. The finalizer on the object decides about the removal, never the switch
    `perOrgRealmEnabled`: a realm made while the switch was on holds people's accounts, and their right to erasure does not
    end when somebody turns the switch off. So the controller needs the client's secret with the switch off too.

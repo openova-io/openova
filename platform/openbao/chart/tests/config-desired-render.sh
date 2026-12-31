@@ -718,20 +718,42 @@ for p in hw-b hw-c; do
     test "$(desired "$TMP/hr-peers.yaml" "auth.jwt-peer-$p.role.sovereign-ops.json" | jq -c -S .)" \
     = '{"bound_audiences":["openbao-peer-sovereign-ops"],"bound_claims":{"openova_region":"'"$p"'"},"role_type":"jwt","token_max_ttl":"1h","token_policies":["sovereign-ops-peer"],"token_ttl":"15m","user_claim":"sub"}'
 done
+# ADR-0050: the organization-controller writes the registrar of each
+# Organization's realm into every region's OpenBao: its identity token here, a
+# role of that one pattern at each peer, and no peer object without peers.
+MINT_REGISTRAR='path "identity/oidc/token/openbao-peer-realm-registrar" {\n  capabilities = ["read"]\n}\n'
+{ cat "$TMP/want-org.hcl"; printf "$MINT_REGISTRAR"; } > "$TMP/want-org-peers.hcl"
+producer_text 'sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*' > "$TMP/want-registrar.hcl"
+check "C13 realm-registrar without peers: no peer object of it, and no token" \
+  test "$(ops_named "$TMP/default.yaml" realm-registrar)$(grep -c -F 'openbao-peer-realm-registrar' "$TMP/default.yaml")" = 0
+check "C13 realm-registrar with peers: policy producer-organization-controller also mints identity token openbao-peer-realm-registrar" \
+  same_policy "$TMP/hr-peers.yaml" producer-organization-controller "$TMP/want-org-peers.hcl"
+check "C13 realm-registrar with peers: no other policy mints that token" \
+  test "$(grep -c -F 'identity/oidc/token/openbao-peer-realm-registrar' "$TMP/hr-peers.yaml")" = 1
+check "C13 realm-registrar with peers: policy realm-registrar-peer writes the bridge's realm-registrar-* and reads no value" \
+  same_policy "$TMP/hr-peers.yaml" realm-registrar-peer "$TMP/want-registrar.hcl"
+check "C13 realm-registrar with peers: the identity role names this region, 15m, and the key allows its client" \
+  test "$(desired "$TMP/hr-peers.yaml" identity.oidc.role.openbao-peer-realm-registrar.json | jq -c -S .)$(desired "$TMP/hr-peers.yaml" identity.oidc.key.openbao-peer-push.json | jq -r '.allowed_client_ids | index("openbao-peer-realm-registrar") != null')" \
+  = '{"client_id":"openbao-peer-realm-registrar","key":"openbao-peer-push","template":"{\"openova_region\":\"hw-a\"}","ttl":"15m"}true'
+for p in hw-b hw-c; do
+  check "C13 realm-registrar with peers: role realm-registrar on jwt-peer-$p accepts that peer's token for policy realm-registrar-peer alone, 15m / 1h" \
+    test "$(desired "$TMP/hr-peers.yaml" "auth.jwt-peer-$p.role.realm-registrar.json" | jq -c -S .)" \
+    = '{"bound_audiences":["openbao-peer-realm-registrar"],"bound_claims":{"openova_region":"'"$p"'"},"role_type":"jwt","token_max_ttl":"1h","token_policies":["realm-registrar-peer"],"token_ttl":"15m","user_claim":"sub"}'
+done
 # SVC-638: the organization-controller writes a product's Git client into every
 # region's OpenBao: its identity token here, a role of that one pattern at each
 # peer, no peer object without peers, and nothing at all by default.
 "${R[@]}" --set gitClients.enabled=true > "$TMP/git-one.yaml"
 "${R[@]}" -f "$TMP/hr3.json" --set gitClients.enabled=true > "$TMP/git-peers.yaml"
-check "C13 git-client off by default, one region and three: the text git-client is nowhere in the render, and the producer writes the robot tokens alone" \
-  test "$(cat "$TMP/default.yaml" "$TMP/hr-peers.yaml" | grep -c -F git-client)$(same_policy "$TMP/hr-peers.yaml" producer-organization-controller "$TMP/want-org.hcl" && echo y)" = 0y
+check "C13 git-client off by default, one region and three: the text git-client is nowhere in the render, and the producer writes no pattern of it" \
+  test "$(cat "$TMP/default.yaml" "$TMP/hr-peers.yaml" | grep -c -F git-client)$(same_policy "$TMP/hr-peers.yaml" producer-organization-controller "$TMP/want-org-peers.hcl" && echo y)" = 0y
 check "C13 git-client on, one region: the producer also writes +/sa/+/git-client-*" \
   same_policy "$TMP/git-one.yaml" producer-organization-controller "$TMP/want-org-git.hcl"
-{ cat "$TMP/want-org-git.hcl"; printf 'path "identity/oidc/token/openbao-peer-git-client" {\n  capabilities = ["read"]\n}\n'; } > "$TMP/want-org-peers.hcl"
+{ cat "$TMP/want-org-git.hcl"; printf "$MINT_REGISTRAR"; printf 'path "identity/oidc/token/openbao-peer-git-client" {\n  capabilities = ["read"]\n}\n'; } > "$TMP/want-org-git-peers.hcl"
 producer_text '+/sa/+/git-client-*' > "$TMP/want-git-client.hcl"
 check "C13 git-client on without peers: no peer object of it" test -z "$(ops_named "$TMP/git-one.yaml" git-client)"
 check "C13 git-client with peers: policy producer-organization-controller also mints identity token openbao-peer-git-client" \
-  same_policy "$TMP/git-peers.yaml" producer-organization-controller "$TMP/want-org-peers.hcl"
+  same_policy "$TMP/git-peers.yaml" producer-organization-controller "$TMP/want-org-git-peers.hcl"
 check "C13 git-client with peers: no other policy mints that token" \
   test "$(grep -c -F 'identity/oidc/token/openbao-peer-git-client' "$TMP/git-peers.yaml")" = 1
 check "C13 git-client with peers: policy git-client-peer writes +/sa/+/git-client-* and reads no value" \

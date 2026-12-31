@@ -63,22 +63,48 @@ func (r *refusingKC) sent() []string {
 	return out
 }
 
-// registrarBook is a store of registrar secrets that counts removals.
+// registrarBook is the registrar secrets of every region; down is a region
+// whose store does not answer.
 type registrarBook struct {
+	stored  map[string]string // region/slug → secret
+	puts    []string
 	deleted []string
+	down    string
 	err     error
 }
 
-func (b *registrarBook) Version(context.Context, string) (string, error) { return "", b.err }
-func (b *registrarBook) Put(context.Context, string, string, string) (string, error) {
-	return "1", b.err
-}
-func (b *registrarBook) Delete(_ context.Context, slug string) error {
-	b.deleted = append(b.deleted, slug)
+func (b *registrarBook) fault(region string) error {
+	if b.down != "" && region == b.down {
+		return errors.New("no answer")
+	}
 	return b.err
 }
 
-func refusingRealms(t *testing.T, answers map[string]kcAnswer, book *registrarBook) (*refusingKC, *LiveOrganizationRealms) {
+func (b *registrarBook) Version(_ context.Context, region, slug string) (string, error) {
+	if err := b.fault(region); err != nil || b.stored[region+"/"+slug] == "" {
+		return "", err
+	}
+	return "1", nil
+}
+
+func (b *registrarBook) Put(_ context.Context, region, slug, _, secret string) (string, error) {
+	if err := b.fault(region); err != nil {
+		return "", err
+	}
+	if b.stored == nil {
+		b.stored = map[string]string{}
+	}
+	b.stored[region+"/"+slug] = secret
+	b.puts = append(b.puts, region+"/"+slug)
+	return "1", nil
+}
+
+func (b *registrarBook) Delete(_ context.Context, region, slug string) error {
+	b.deleted = append(b.deleted, region+"/"+slug)
+	return b.fault(region)
+}
+
+func refusingRealms(t *testing.T, answers map[string]kcAnswer, book *registrarBook, peers ...string) (*refusingKC, *LiveOrganizationRealms) {
 	t.Helper()
 	kc := &refusingKC{answers: answers}
 	srv := httptest.NewServer(kc)
@@ -88,7 +114,7 @@ func refusingRealms(t *testing.T, answers map[string]kcAnswer, book *registrarBo
 		t.Fatal(err)
 	}
 	sovereign := NewLiveKeycloak(srv.URL, "sovereign", "catalyst-api-server", "for-this-test")
-	return kc, NewLiveOrganizationRealms(sovereign, "organization-realms", file, "https://auth.example.com/", book)
+	return kc, NewLiveOrganizationRealms(sovereign, "organization-realms", file, "https://auth.example.com/", book, "region-a", append([]string{"region-a"}, peers...))
 }
 
 func TestRealmMembersReadsTheRoster(t *testing.T) {
@@ -179,13 +205,95 @@ func TestTheRemovalOfARealmMayRunAgain(t *testing.T) {
 	if got := kc.sent(); !reflect.DeepEqual(got, []string{"DELETE /acme"}) {
 		t.Errorf("sent %v", got)
 	}
-	if !reflect.DeepEqual(book.deleted, []string{"acme"}) {
+	if !reflect.DeepEqual(book.deleted, []string{"region-a/acme"}) {
 		t.Errorf("the store was asked to remove %v", book.deleted)
 	}
 
 	book.err = errors.New("the store does not answer")
 	if err := realms.DeleteRealm(context.Background(), "acme"); err == nil {
 		t.Error("the removal is reported done although the registrar secret could not be removed")
+	}
+}
+
+// The removal asks the store of every region, also after one did not answer,
+// and is done only when all are.
+func TestTheRemovalReachesEveryRegion(t *testing.T) {
+	book := &registrarBook{down: "region-b"}
+	_, realms := refusingRealms(t, map[string]kcAnswer{"GET /sovereign/clients": {http.StatusOK, `[]`}}, book, "region-b", "region-c")
+	if err := realms.DeleteRealm(context.Background(), "acme"); err == nil || !strings.Contains(err.Error(), "region-b") {
+		t.Errorf("DeleteRealm = %v, want an error that names region-b", err)
+	}
+	if want := []string{"region-a/acme", "region-b/acme", "region-c/acme"}; !reflect.DeepEqual(book.deleted, want) {
+		t.Errorf("asked %v, want %v", book.deleted, want)
+	}
+	book.down = ""
+	if err := realms.DeleteRealm(context.Background(), "acme"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The registrar's secret goes into the store of every region. The own region's
+// store must answer; a peer that does not is named and holds nothing else, and
+// it is asked again, alone, on the next pass.
+func TestTheRegistrarIsStoredInEveryRegion(t *testing.T) {
+	ctx := context.Background()
+	const secret = "for-this-test"
+	book := &registrarBook{down: "region-b"}
+	_, realms := refusingRealms(t, nil, book, "region-b", "region-c")
+	pass := &realmPass{LiveOrganizationRealms: realms, want: OrganizationRealm{Slug: "acme"}, piece: "registrar"}
+
+	marks, err := pass.storeRegistrarEverywhere(ctx, secret, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := "1:" + fingerprint(secret)
+	want := map[string]any{registrarMarkName("region-a"): mark, registrarMarkName("region-c"): mark}
+	if !reflect.DeepEqual(marks, want) {
+		t.Errorf("marks = %v, want %v", marks, want)
+	}
+	if len(pass.peers) != 1 || !strings.Contains(pass.peers[0].Error(), "region-b") {
+		t.Errorf("peers = %v, want region-b alone", pass.peers)
+	}
+
+	book.down, book.puts, pass.peers = "", nil, nil
+	if marks, err = pass.storeRegistrarEverywhere(ctx, secret, want); err != nil || len(pass.peers) > 0 {
+		t.Fatal(err, pass.peers)
+	}
+	if !reflect.DeepEqual(book.puts, []string{"region-b/acme"}) || !reflect.DeepEqual(marks, map[string]any{registrarMarkName("region-b"): mark}) {
+		t.Errorf("wrote %v with marks %v, want region-b alone", book.puts, marks)
+	}
+
+	book.down = "region-a"
+	if _, err = pass.storeRegistrarEverywhere(ctx, secret, want); err == nil {
+		t.Error("the own region's store does not answer and nothing is said")
+	}
+}
+
+// A region without an id has no peers: its store is asked as its own.
+func TestARegionWithoutAnIDHasNoPeers(t *testing.T) {
+	l := NewLiveOrganizationRealms(nil, "c", "f", "https://auth.example.com", nil, "", []string{"region-a"})
+	if !reflect.DeepEqual(l.regions, []string{""}) {
+		t.Errorf("regions = %q", l.regions)
+	}
+}
+
+// peerless is a Realms whose realm stands while a peer region is not served.
+type peerless struct{ OrganizationRealms }
+
+func (peerless) EnsureRealm(_ context.Context, w OrganizationRealm) (string, error) {
+	return w.Slug, &PeerRegionsError{errors.New("region region-b: no answer")}
+}
+
+// People sign in although a peer region has not got the registrar: the realm
+// is Ready, and the condition names the region.
+func TestAPeerRegionThatIsNotServedLeavesTheRealmReady(t *testing.T) {
+	r := &Reconciler{PerOrgRealmEnabled: true, Realms: peerless{}}
+	got, ok := r.reconcilePerOrgRealm(context.Background(), sampleOrg(), nil)
+	if !ok || got.State != "Ready" || got.RealmName == "" || !strings.Contains(got.LastError, "region-b") {
+		t.Errorf("status = %+v, %v", got, ok)
+	}
+	if c := perOrgRealmCondition(got); c.Status != "True" || !strings.Contains(c.Message, "region-b") {
+		t.Errorf("condition = %+v", c)
 	}
 }
 

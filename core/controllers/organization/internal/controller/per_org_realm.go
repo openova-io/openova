@@ -9,7 +9,10 @@
 // piece and reads each piece back; this file decides when it runs, with which
 // people, and what the status says.
 //
-// Status: Ready only after the whole realm was read back as it should be.
+// Status: Ready only after the whole realm was read back as it should be. A
+// peer region that has not got the registrar's secret (PeerRegionsError) leaves
+// it Ready, since people sign in; lastError names the region, and the
+// Organization is looked at again within ten minutes.
 // Failed names the piece and fails the reconcile, which is tried again: the
 // steps are idempotent, a pass over a realm that is right writes nothing.
 // Disabled when PerOrgRealmEnabled is off for this installation
@@ -76,6 +79,10 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 		// A realm profile brings its own browser flow (reconcileRealmProfile).
 		OwnSignInFlow: strings.TrimSpace(org.Annotations[RealmProfileAnnotation]) != "",
 	})
+	var peers *PeerRegionsError
+	if errors.As(err, &peers) && realmName != "" {
+		return orgapi.PerOrgRealmStatus{RealmName: realmName, State: "Ready", LastError: truncate(err.Error(), 1024)}, true
+	}
 	if err != nil {
 		return orgapi.PerOrgRealmStatus{
 			// Keep any prior realmName on the CR so the operator console
@@ -188,11 +195,15 @@ func perOrgRealmCondition(s orgapi.PerOrgRealmStatus) orgapi.Condition {
 	now := metav1.NewTime(time.Now())
 	switch s.State {
 	case "Ready":
+		message := "per-Org Keycloak realm provisioned: " + s.RealmName
+		if s.LastError != "" {
+			message += "; " + s.LastError
+		}
 		return orgapi.Condition{
 			Type:               "PerOrgRealmProvisioned",
 			Status:             "True",
 			Reason:             "RealmReady",
-			Message:            "per-Org Keycloak realm provisioned: " + s.RealmName,
+			Message:            message,
 			LastTransitionTime: now,
 		}
 	case "Failed":

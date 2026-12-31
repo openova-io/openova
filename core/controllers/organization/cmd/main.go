@@ -176,6 +176,7 @@ func main() {
 		log.Error(err, "region registry")
 		os.Exit(1)
 	}
+	ownRegion := strings.TrimSpace(os.Getenv(regions.EnvRegionID))
 	sovereignFQDN := envOr("SOVEREIGN_FQDN", hostCluster)
 	sovereignRegionRepoOwner := envOr("SOVEREIGN_REGION_REPO_OWNER", "openova")
 	sovereignRegionRepo := envOr("SOVEREIGN_REGION_REPO", "sovereign-regions")
@@ -359,7 +360,7 @@ func main() {
 
 	liveKC := controller.NewLiveKeycloak(kcAddr, kcRealm, kcSAID, kcSASecret)
 	realms := controller.NewLiveOrganizationRealms(liveKC, realmsClientID, realmsSecretFile,
-		"https://auth."+sovereignFQDN, iacbootstrap.NewRegistrarStore(baoCfg))
+		"https://auth."+sovereignFQDN, iacbootstrap.NewRegistrarStore(iacTokens, ownRegion, nil), ownRegion, regionRegistry.IDs())
 	r := &controller.Reconciler{
 		Client:                    mgr.GetClient(),
 		PodReader:                 mgr.GetAPIReader(),
@@ -436,7 +437,7 @@ func main() {
 	// whole right at the Git server (docs/SECURITY.md section 5.5).
 	if envBoolDefaultFalse("CATALYST_GIT_CLIENTS_ENABLED") {
 		gitClients := controller.NewGitClientReconciler(r, giteaClient,
-			iacbootstrap.NewGitClientStore(iacTokens, strings.TrimSpace(os.Getenv(regions.EnvRegionID)), nil),
+			iacbootstrap.NewGitClientStore(iacTokens, ownRegion, nil),
 			log.WithName("gitclient"))
 		if err := gitClients.SetupWithManager(mgr); err != nil {
 			log.Error(err, "setup gitclient")

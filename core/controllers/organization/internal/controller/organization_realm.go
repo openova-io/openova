@@ -60,7 +60,8 @@ const (
 	organizationAttribute = "openova.organization"
 
 	// registrarVersionAttribute holds, on the registrar client, the version of
-	// the stored copy of its secret and a fingerprint of the secret.
+	// the stored copy of its secret and a fingerprint of the secret. Each
+	// region's store counts for itself: its id follows the name, after a dot.
 	registrarVersionAttribute = "openova.registrar-secret-version"
 
 	// brokerMarkerKey holds, in the provider's configuration, which client and
@@ -111,7 +112,8 @@ type RealmMember struct {
 // OrganizationRealms keeps the realms of the Organizations.
 type OrganizationRealms interface {
 	// EnsureRealm brings the realm to its wanted state and returns its name
-	// only when the whole of it was read back.
+	// only when the whole of it was read back. With the name it may return a
+	// *PeerRegionsError: the realm stands, another region is not served yet.
 	EnsureRealm(ctx context.Context, want OrganizationRealm) (realmName string, err error)
 
 	// DeleteRealm removes the realm with every account in it, the client it
@@ -124,15 +126,27 @@ type OrganizationRealms interface {
 }
 
 // RegistrarSecrets stores the secret of each realm's registrar client where
-// the SSO bridge reads it. The controller can write and delete, never read.
+// the SSO bridge of a region reads it. The controller can write and delete,
+// never read.
 type RegistrarSecrets interface {
 	// Version is the live version of the stored secret, "" when there is none.
-	Version(ctx context.Context, slug string) (string, error)
+	Version(ctx context.Context, region, slug string) (string, error)
 	// Put stores the client and its secret and returns the new version.
-	Put(ctx context.Context, slug, clientID, secret string) (version string, err error)
+	Put(ctx context.Context, region, slug, clientID, secret string) (version string, err error)
 	// Delete removes every version. An absent one is a success.
-	Delete(ctx context.Context, slug string) error
+	Delete(ctx context.Context, region, slug string) error
 }
+
+// PeerRegionsError says which other regions the registrar's secret could not be
+// brought to. The realm itself stands and people sign in with it; a bridge of
+// such a region registers no application until the secret is there.
+type PeerRegionsError struct{ err error }
+
+func (e *PeerRegionsError) Error() string {
+	return "the applications' registrar is not in every region: " + e.err.Error()
+}
+
+func (e *PeerRegionsError) Unwrap() error { return e.err }
 
 // LiveOrganizationRealms keeps the realms on the Sovereign's Keycloak.
 type LiveOrganizationRealms struct {
@@ -141,20 +155,29 @@ type LiveOrganizationRealms struct {
 	// sovereign signs in to the Sovereign's realm.
 	sovereign *LiveKeycloak
 	secrets   RegistrarSecrets
+	// regions hold a store each: the controller's own first, then its peers.
+	regions []string
 	// publicURL is the address a browser reaches Keycloak at.
 	publicURL string
 }
 
 // NewLiveOrganizationRealms constructs a LiveOrganizationRealms. The secret of
 // the master client is read from secretFile at each sign-in, so a rotated one
-// is taken up without a restart.
-func NewLiveOrganizationRealms(sovereign *LiveKeycloak, clientID, secretFile, publicURL string, secrets RegistrarSecrets) *LiveOrganizationRealms {
+// is taken up without a restart. ownRegion is the id of the region the
+// controller runs in and regions are those of the Sovereign; a region without
+// an id has no peers, since none could know its identity.
+func NewLiveOrganizationRealms(sovereign *LiveKeycloak, clientID, secretFile, publicURL string, secrets RegistrarSecrets, ownRegion string, regions []string) *LiveOrganizationRealms {
 	master := NewLiveKeycloak(sovereign.addr, "master", clientID, "")
 	master.secretFile = secretFile
+	stores := []string{ownRegion}
+	if ownRegion != "" {
+		stores = append(stores, slices.DeleteFunc(slices.Clone(regions), func(r string) bool { return r == ownRegion })...)
+	}
 	return &LiveOrganizationRealms{
 		master:    master,
 		sovereign: sovereign,
 		secrets:   secrets,
+		regions:   stores,
 		publicURL: strings.TrimRight(publicURL, "/"),
 	}
 }
@@ -216,25 +239,28 @@ func (l *LiveOrganizationRealms) nameAllowed(slug string) error {
 
 func brokerClientID(slug string) string { return slug + "-broker" }
 
-// EnsureRealm runs passes over the realm until one finds nothing to write.
+// EnsureRealm runs passes over the realm until one finds nothing to write. A
+// peer region whose store does not answer takes no sign-in away: it is named
+// beside the realm.
 func (l *LiveOrganizationRealms) EnsureRealm(ctx context.Context, want OrganizationRealm) (string, error) {
 	if err := l.nameAllowed(want.Slug); err != nil {
 		return "", err
 	}
+	var peers *PeerRegionsError
 	wrote, err := l.pass(ctx, want)
-	if err != nil {
+	if err != nil && !errors.As(err, &peers) {
 		return "", fmt.Errorf("realm %s: %w", want.Slug, err)
 	}
 	if len(wrote) == 0 {
-		return want.Slug, nil
+		return want.Slug, err
 	}
-	if wrote, err = l.pass(ctx, want); err != nil {
+	if wrote, err = l.pass(ctx, want); err != nil && !errors.As(err, &peers) {
 		return "", fmt.Errorf("realm %s: %w", want.Slug, err)
 	}
 	if len(wrote) > 0 {
 		return "", fmt.Errorf("realm %s: still differs after it was written: %s", want.Slug, strings.Join(wrote, ", "))
 	}
-	return want.Slug, nil
+	return want.Slug, err
 }
 
 // realmPass is one look at every piece of one realm.
@@ -257,6 +283,7 @@ type realmPass struct {
 	piece   string
 	wrote   []string
 	refused []error // what was refused to single accounts
+	peers   []error // the peer regions without the registrar's secret
 }
 
 // clientSecret is a confidential client with the secret Keycloak holds for it.
@@ -272,7 +299,8 @@ func fingerprint(secret string) string {
 	return hex.EncodeToString(sum[:6])
 }
 
-// pass looks at each piece once and returns the pieces it wrote.
+// pass looks at each piece once and returns the pieces it wrote. A
+// *PeerRegionsError comes with them when nothing else is wrong.
 func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationRealm) ([]string, error) {
 	p := &realmPass{LiveOrganizationRealms: l, want: want, base: url.PathEscape(want.Slug), groupIDs: map[string]string{}}
 	steps := []struct {
@@ -307,6 +335,9 @@ func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationReal
 	}
 	if err := errors.Join(p.refused...); err != nil {
 		return nil, fmt.Errorf("members: %w", err)
+	}
+	if err := errors.Join(p.peers...); err != nil {
+		return p.wrote, &PeerRegionsError{err}
 	}
 	return p.wrote, nil
 }
@@ -798,7 +829,8 @@ func (p *realmPass) sovereignBroker(ctx context.Context) error {
 }
 
 // registrarClient keeps the client the SSO bridge registers applications with:
-// its roles, and the stored copy of its secret.
+// its roles, and the copy of its secret in the store of every region. A fault
+// of a peer region's store is noted and holds nothing else.
 func (p *realmPass) registrarClient(ctx context.Context) error {
 	want := map[string]any{
 		"clientId":                  registrarClientID,
@@ -828,21 +860,55 @@ func (p *realmPass) registrarClient(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	stored, err := p.secrets.Version(ctx, p.want.Slug)
-	if err != nil {
-		return err
-	}
 	attributes, _ := client["attributes"].(map[string]any)
-	if stored != "" && text(attributes[registrarVersionAttribute]) == stored+":"+fingerprint(held.secret) {
-		return nil
-	}
-	p.changed()
-	if stored, err = p.secrets.Put(ctx, p.want.Slug, registrarClientID, held.secret); err != nil {
+	marks, err := p.storeRegistrarEverywhere(ctx, held.secret, attributes)
+	if err != nil || len(marks) == 0 {
 		return err
 	}
-	return p.write(ctx, http.MethodPut, "/clients/"+url.PathEscape(id), overlay(client, map[string]any{
-		"attributes": map[string]any{registrarVersionAttribute: stored + ":" + fingerprint(held.secret)},
-	}))
+	return p.write(ctx, http.MethodPut, "/clients/"+url.PathEscape(id), overlay(client, map[string]any{"attributes": marks}))
+}
+
+// registrarMarkName is the attribute with the mark of region's stored copy.
+func registrarMarkName(region string) string {
+	if region == "" {
+		return registrarVersionAttribute
+	}
+	return registrarVersionAttribute + "." + region
+}
+
+// storeRegistrarEverywhere brings the secret into the store of every region and
+// returns the marks that attributes does not hold yet.
+func (p *realmPass) storeRegistrarEverywhere(ctx context.Context, secret string, attributes map[string]any) (map[string]any, error) {
+	marks := map[string]any{}
+	for i, region := range p.regions {
+		name := registrarMarkName(region)
+		mark, err := p.storeRegistrar(ctx, region, secret, text(attributes[name]))
+		switch {
+		case err != nil && i == 0:
+			return nil, err
+		case err != nil:
+			p.peers = append(p.peers, fmt.Errorf("region %s: %w", region, err))
+		case mark != text(attributes[name]):
+			marks[name] = mark
+		}
+	}
+	return marks, nil
+}
+
+// storeRegistrar stores the secret in region unless the copy there is the one
+// mark names, and returns the mark of the copy that lies there.
+func (p *realmPass) storeRegistrar(ctx context.Context, region, secret, mark string) (string, error) {
+	stored, err := p.secrets.Version(ctx, region, p.want.Slug)
+	if err != nil {
+		return "", err
+	}
+	if stored != "" && mark == stored+":"+fingerprint(secret) {
+		return mark, nil
+	}
+	if stored, err = p.secrets.Put(ctx, region, p.want.Slug, registrarClientID, secret); err != nil {
+		return "", err
+	}
+	return stored + ":" + fingerprint(secret), nil
 }
 
 // registrarRoles gives the registrar's service account exactly registrarRoles.
@@ -936,10 +1002,13 @@ func (l *LiveOrganizationRealms) DeleteRealm(ctx context.Context, slug string) e
 			return fmt.Errorf("realm %s: broker client: %w", slug, err)
 		}
 	}
-	if err := l.secrets.Delete(ctx, slug); err != nil {
-		return fmt.Errorf("realm %s: registrar secret: %w", slug, err)
+	var kept []error
+	for _, region := range l.regions {
+		if err := l.secrets.Delete(ctx, region, slug); err != nil {
+			kept = append(kept, fmt.Errorf("realm %s: registrar secret in region %q: %w", slug, region, err))
+		}
 	}
-	return nil
+	return errors.Join(kept...)
 }
 
 // realmClient returns the client with this client id, or nil.

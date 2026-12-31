@@ -54,17 +54,17 @@ func newMemorySecrets() *memorySecrets {
 	return &memorySecrets{secret: map[string]string{}, version: map[string]string{}}
 }
 
-func (m *memorySecrets) Version(_ context.Context, slug string) (string, error) {
+func (m *memorySecrets) Version(_ context.Context, _, slug string) (string, error) {
 	return m.version[slug], nil
 }
 
-func (m *memorySecrets) Put(_ context.Context, slug, _, secret string) (string, error) {
+func (m *memorySecrets) Put(_ context.Context, _, slug, _, secret string) (string, error) {
 	m.puts++
 	m.secret[slug], m.version[slug] = secret, fmt.Sprint(m.puts)
 	return m.version[slug], nil
 }
 
-func (m *memorySecrets) Delete(_ context.Context, slug string) error {
+func (m *memorySecrets) Delete(_ context.Context, _, slug string) error {
 	delete(m.secret, slug)
 	delete(m.version, slug)
 	return nil
@@ -158,7 +158,7 @@ func newOrgRealmITOf(t *testing.T, setup orgRealmSetup) *orgRealmIT {
 	if err := os.WriteFile(secretFile, []byte(masterSecret+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e.realms = NewLiveOrganizationRealms(NewLiveKeycloak(addr, e.sovereign, sovereignClient, sovereignSecret), masterClient, secretFile, e.addr, e.secrets)
+	e.realms = NewLiveOrganizationRealms(NewLiveKeycloak(addr, e.sovereign, sovereignClient, sovereignSecret), masterClient, secretFile, e.addr, e.secrets, "", nil)
 	return e
 }
 

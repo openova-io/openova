@@ -400,8 +400,9 @@ spec:
           configMap:
             name: openbao-listener-ca
             optional: true
-        # SVC-638: the listener CA of every region, for the peer region's OpenBao
-        # that keeps the Git clients of that region (optional: one region has none).
+        # The listener CA of every region, for the peer region's OpenBao that keeps
+        # the registrar of each Organization's realm (ADR-0050) and the Git clients
+        # of that region (SVC-638). Optional: one region has none.
         - name: openbao-listener-peer-ca
           configMap:
             name: openbao-listener-peer-ca

@@ -422,7 +422,8 @@ type PerOrgRealmStatus struct {
 	// State is one of Ready | Failed | Disabled.
 	State string `json:"state,omitempty"`
 
-	// LastError carries the most recent failure message when State=Failed.
+	// LastError carries the most recent failure message when State=Failed, and
+	// with State=Ready the regions whose applications cannot be registered yet.
 	// Truncated to 1024 chars to keep the CR under the etcd cap.
 	LastError string `json:"lastError,omitempty"`
 }
