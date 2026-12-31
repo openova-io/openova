@@ -3,6 +3,7 @@
 package wipereport
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -57,7 +58,18 @@ type Report struct {
 	Groups []providergroup.Report `json:"groups,omitempty"`
 	// DisksLeft: a disk of the deployment still stands after the destroy, or could not be looked for.
 	DisksLeft bool `json:"disksLeft,omitempty"`
-	// RecordRetained: a group's tofu destroy failed or was refused, or DisksLeft, so objects may still
+	// NotEmpty: the account was read after the destroy and something of the deployment stands, or a kind
+	// of resource could not be listed.
+	NotEmpty bool `json:"notEmpty,omitempty"`
+	// NothingRead: the destroy ended well and an adapter read no kind of resource after it.
+	NothingRead bool `json:"nothingRead,omitempty"`
+	// AccountUnknown: no state names a resource of an installation the platform made, so nothing tells which
+	// account it stands in.
+	AccountUnknown bool `json:"accountUnknown,omitempty"`
+	// AccountRead: per cloud, the kinds of resources read after the destroy and those not read. A record
+	// closes on the kinds read; for the others it rests on the destroy that ended well.
+	AccountRead []string `json:"accountRead,omitempty"`
+	// RecordRetained: a group's tofu destroy failed or was refused, or one of the four above, so objects may still
 	// stand. The deployment's record stays (status "failed") and the wipe can be asked again; NextStep
 	// says so.
 	RecordRetained bool   `json:"recordRetained,omitempty"`
@@ -67,15 +79,48 @@ type Report struct {
 	ModelKeyStanding string `json:"modelKeyStanding,omitempty"`
 }
 
-// RetainRecord notes in the report that the record stays, because the destroy did not end well or,
-// after one that did, because of DisksLeft.
-func (r *Report) RetainRecord(id string) {
+// Close decides whether the record of deployment id may be closed, and notes in the report when it
+// stays. It closes when the destroy ended well in the installation's own account and the kinds of
+// resources that each adapter read after it (AccountRead) were found empty. An adapter that read
+// nothing closes no record, and neither does a wipe of an installation of unknown account.
+func (r *Report) Close(id string) {
+	if r.TofuDestroyed && !r.Left() {
+		return
+	}
 	r.RecordRetained = true
 	why := "the tofu destroy did not complete and cloud objects may still stand"
-	if r.TofuDestroyed {
+	switch {
+	case r.AccountUnknown:
+		r.NextStep = providergroup.ErrAccountUnknown.Error() + ": the deployment record is kept. " + providergroup.CloseByHand(id)
+		return
+	case !r.TofuDestroyed:
+	case r.DisksLeft:
 		why = "the tofu destroy completed, but a disk is left or could not be looked for, and a disk costs money until it is deleted"
+	case r.NotEmpty:
+		why = "the tofu destroy completed, but the account was read and is not empty of the installation, or could not be read whole (" + r.counts() + "errors say what)"
+	case r.NothingRead:
+		r.NextStep = "the tofu destroy completed, but nothing of the account was read after it (" + strings.Join(r.AccountRead, "; ") +
+			"): the deployment record is kept. " + providergroup.CloseByHand(id)
+		return
 	}
 	r.NextStep = why + ": the deployment record is kept, ask for the wipe again with POST /api/v1/deployments/" + id + "/wipe"
+}
+
+// Left: something of the deployment may still stand after a destroy that ended well.
+func (r *Report) Left() bool {
+	return r.DisksLeft || r.NotEmpty || r.AccountUnknown || r.NothingRead
+}
+
+// counts lists the kinds that still stand with their number: "networks: 1, servers: 2; ".
+func (r *Report) counts() string {
+	var out []string
+	for _, kind := range slices.Sorted(maps.Keys(r.ResidualOrphans)) {
+		out = append(out, fmt.Sprintf("%s: %d", kind, len(r.ResidualOrphans[kind])))
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return strings.Join(out, ", ") + "; "
 }
 
 // StandingKey notes that the model gateway's key stands after its end was asked for ("": none does).
@@ -98,8 +143,14 @@ func PurgeTotal(p map[string][]string) int {
 // AddGroups folds the provider groups' reports into the wipe report (providergroup.Fold).
 func (r *Report) AddGroups(groups []providergroup.Report) {
 	f := providergroup.Fold(groups)
-	r.TofuDestroyed, r.VerifiedZeroOrphans, r.DisksLeft = f.TofuDestroyed, f.VerifiedZeroOrphans, f.DisksLeft
+	r.TofuDestroyed, r.VerifiedZeroOrphans, r.DisksLeft, r.NotEmpty = f.TofuDestroyed, f.VerifiedZeroOrphans, f.DisksLeft, f.NotEmpty
 	r.ProviderPurge, r.ResidualOrphans, r.S3Buckets = f.ProviderPurge, f.ResidualOrphans, f.S3Buckets
+	r.NothingRead = f.NothingRead
+	for _, g := range groups {
+		if g.TofuDestroyed {
+			r.AccountRead = append(r.AccountRead, g.AccountRead())
+		}
+	}
 	r.Errors = append(r.Errors, f.Errors...)
 }
 
@@ -111,11 +162,11 @@ func Summary(emit func(phase, level, msg string), g providergroup.Report) {
 	if PurgeTotal(g.ProviderPurge) > 0 {
 		emit("wipe", "info", g.Provider+" orphan purge removed "+strconv.Itoa(PurgeTotal(g.ProviderPurge))+" resource(s) across kinds: "+kindCountSummary(g.ProviderPurge))
 	} else {
-		emit("wipe", "info", g.Provider+" orphan purge: nothing to remove (clean account)")
+		emit("wipe", "info", g.Provider+" orphan purge: nothing to remove")
 	}
 	// G103 (Refs #2670) — the post-wipe verification verdict, for the console and the G104 gate.
 	if g.VerifiedZeroOrphans {
-		emit("wipe", "info", g.Provider+" G103 verification: zero orphans — wipe contract honoured")
+		emit("wipe", "info", g.Provider+" G103 verification: zero orphans among the kinds read")
 	} else if residualTotal := PurgeTotal(g.ResidualOrphans); residualTotal > 0 {
 		emit("wipe", "error", g.Provider+" G103 verification: "+strconv.Itoa(residualTotal)+" catalyst-* resource(s) survived wipe (bastion-* excluded): "+kindCountSummary(g.ResidualOrphans))
 	}

@@ -215,6 +215,9 @@ func credentialsOf(creds providers.ProviderCreds) (credentials, error) {
 	return c, nil
 }
 
+// unreadKinds are the kinds the module makes and no wipe reads afterwards.
+var unreadKinds = []string{"servers", "images", "load_balancers", "networks", "nat_gateways", "firewalls", "floating_ips", "keypairs", "other volumes", "s3_buckets", "users and roles"}
+
 // Wipe runs `tofu destroy` of the deployment and, when that ended well,
 // deletes the disks its storage driver made, which the state does not hold
 // (volumes.go). A verification that nothing of any other kind is left is not
@@ -261,6 +264,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		out.TofuDestroyed = true
 		out.DisksLeft = !p.sweepVolumes(ctx, spec, out, progress)
 	}
+	out.KindsNotRead = append(out.KindsNotRead, unreadKinds...)
 	out.Errors = append(out.Errors, "verification not run: the aws adapter sweeps the storage driver's disks and reads no other kind, so the workdir is kept for a retried wipe")
 	out.WipedAt = time.Now().UTC()
 	return out, nil

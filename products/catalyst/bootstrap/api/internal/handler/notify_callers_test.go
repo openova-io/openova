@@ -85,7 +85,7 @@ func TestWipeRemovesTheCaller(t *testing.T) {
 			})
 			withNotifySeams(t, nil)
 			// The helper waits until the wipe is done, whatever the service says.
-			runStub5193Wipe(t, "notifywipe", &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, ProviderPurge: map[string][]string{}})
+			runStub5193Wipe(t, "notifywipe", &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, KindsRead: []string{"servers"}, ProviderPurge: map[string][]string{}})
 			waitForNotify(t, "the caller is removed", func() bool { return len(stub.requests()) == fails+1 })
 			if r := stub.requests()[0]; r.method != http.MethodDelete || r.path != "/v1/callers/notifywipe" {
 				t.Errorf("called %s %s", r.method, r.path)

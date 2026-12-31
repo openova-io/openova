@@ -1319,7 +1319,9 @@ catalystApi:
   #
   # read from the store path
   #   mounted/data/<release namespace>/sa/catalyst-api-cutover-driver/cloud-credential.<provider>/e<epoch>
-  # with one field for each key (the keys of the cloud's profile). Write the
+  # with one field for each key (the keys of the cloud's profile; never
+  # cloud_api_domain or cloud_api_insecure_tls, which the installation document
+  # sets: the render and catalyst-api both refuse them). Write the
   # values into the store first: the Pod does not start while a path is missing.
   # The driver follows a changed value by itself; a raised epoch rolls to the
   # new path. {} renders no class: secretProviderClass then names one that

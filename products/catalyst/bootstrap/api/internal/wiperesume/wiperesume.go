@@ -17,6 +17,7 @@
 package wiperesume
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -163,6 +164,12 @@ func Event(msg string) provisioner.Event {
 // returns the calls of the wipe that goes on, or the report of one that ended.
 func (w Wipe) TakeUp(log *slog.Logger, save func(*store.WipeOrder) error) ([]providergroup.Call, *wipereport.Report) {
 	p := Decide(w)
+	if p.Stopped == "" {
+		// The account behind an access may be another one than at the request (SOV-666).
+		if fe := providergroup.CheckAccounts(context.Background(), p.Calls); fe != nil {
+			p.Stopped = fe.Message
+		}
+	}
 	if err := save(p.Order); err != nil && p.Stopped == "" {
 		p.Stopped = "it could not be saved to the deployment record: " + err.Error()
 	}
@@ -176,7 +183,7 @@ func (w Wipe) TakeUp(log *slog.Logger, save func(*store.WipeOrder) error) ([]pro
 		ProviderPurge: map[string][]string{}, WipedAt: time.Now().UTC().Format(time.RFC3339),
 		Errors: []string{"the API restarted during the wipe and the wipe could not go on: " + p.Stopped},
 	}
-	r.RetainRecord(w.ID)
+	r.Close(w.ID)
 	return nil, r
 }
 
