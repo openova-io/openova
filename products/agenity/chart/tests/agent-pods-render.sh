@@ -8,7 +8,7 @@
 #      the program that creates the Pods, never the workspace's.
 #   4. That program runs restricted, asks for as much as its limit and for no
 #      more than 500m, and takes orders from the workspace's account alone.
-#      The agents' image is fetched with the workspace's pull secrets.
+#      It is told no Secret for an agent: the platform's rule refuses one.
 #   5. Both images come through the platform's registry when it is set.
 #   6. The workspace gets the addresses and a token that is good for this
 #      program only, in no other container. It listens to other Pods on the port
@@ -22,9 +22,7 @@
 #      rule is missing.
 #  10. What the cluster keeps for an agent is said to the program only when it is
 #      set, and never above 500m or above the most.
-#  11. With the sign-ins of Claude on claims the program gets three verbs on
-#      claims, without delete, and three arguments, and the workspace one word.
-#      Nothing else changes, and with the switch off nothing at all.
+#  11. No value gives the program a right to volume claims (ADR-0051).
 #
 # The network rules between the three are in agent-pods-network.sh.
 #
@@ -102,12 +100,7 @@ workspace_image="$(pick "$with" StatefulSet "$name" '.spec.template.spec.contain
 is "its image is the workspace's" "$(part .image)" "$workspace_image"
 is "its command" "$(part .command)" '["/usr/local/bin/agenity"]'
 is "its arguments" "$(part .args)" \
-  "[\"pods\",\"--listen=:9091\",\"--from=system:serviceaccount:acme:$(yq '.toolIdentity.serviceAccount' "$chart_dir/values.yaml")\",\"--owner=$name\",\"--agent-image=ghcr.io/agenity-org/agenity-agent:v0.18.1\",\"--most-cpus=2\",\"--most-memory=8192\",\"--most-disk=10Gi\",\"--most-pods=20\",\"--pull-secret=ghcr-pull\"]"
-secrets() { yq -N "select(.kind == \"Deployment\" and .metadata.name == \"$pods\") | .spec.template.spec.containers[0].args[] | select(test(\"pull-secret\"))" <<<"$1" | paste -sd' '; }
-two="$(on --set "imagePullSecrets[0].name=one" --set "imagePullSecrets[1].name=two")" || fail "the chart does not render with two pull secrets"
-is "an agent's image is fetched with the workspace's pull secrets" "$(secrets "$two")" "--pull-secret=one --pull-secret=two"
-none="$(on --set-json 'imagePullSecrets=[]')" || fail "the chart does not render without a pull secret"
-is "no pull secret, no word of it" "$(secrets "$none")" ""
+  "[\"pods\",\"--listen=:9091\",\"--from=system:serviceaccount:acme:$(yq '.toolIdentity.serviceAccount' "$chart_dir/values.yaml")\",\"--owner=$name\",\"--agent-image=ghcr.io/agenity-org/agenity-agent:v0.18.1\",\"--most-cpus=2\",\"--most-memory=8192\",\"--most-disk=10Gi\",\"--most-pods=20\"]"
 is "the workspace runs as the account it hears" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.serviceAccountName')" \
   "\"$(yq '.toolIdentity.serviceAccount' "$chart_dir/values.yaml")\""
 is "its security" "$(part .securityContext)" \
@@ -250,22 +243,7 @@ refused "agentPods.ask.memoryMiB is 8193" --set agentPods.ask.memoryMiB=8193
 refused "ask" --set-string agentPods.ask.cpu=1
 refused "ask" --set agentPods.ask.memory=1Gi
 
-echo "[agent-pods] Case 11: a claim for the sign-in of each Claude account"
-is "with the switch off by name" "$(on --set agentPods.signIns.enabled=false)" "$with"
-is "without agents in Pods" "$(render --set agentPods.signIns.enabled=true)" "$without"
-claims="$(on --set agentPods.signIns.enabled=true)" || fail "the chart does not render with agentPods.signIns"
-is "the objects" "$(objects "$claims")" "$(objects "$with")"
-is "the rules of every Role" "$(yq -N -o json -I 0 'select(.kind == "Role" or .kind == "ClusterRole") | .rules' <<<"$claims")" \
-  '[{"apiGroups":[""],"resources":["pods"],"verbs":["create","get","list","watch","delete"]},{"apiGroups":[""],"resources":["persistentvolumeclaims"],"verbs":["create","get","list"]}]'
-is "the arguments that are new" "$(comm -13 <(args "$with" | sort) <(args "$claims" | sort) | tr '\n' ' ')" "--account-claims --account-class=gp3 --account-size=1Gi "
-is "the arguments that are gone" "$(comm -23 <(args "$with" | sort) <(args "$claims" | sort))" ""
-# env <render>: the variables of the workspace.
-env_of() { pick "$1" StatefulSet "$name" '.spec.template.spec.containers[0].env[]'; }
-is "the variables that are new" "$(comm -13 <(env_of "$with" | sort) <(env_of "$claims" | sort))" '{"name":"AGENITY_PODS_SIGN_INS","value":"account"}'
-is "how many lines change in all, and none goes" "$(more "$with" "$claims" | grep -v '^> #' | cut -c1 | sort | uniq -c | tr -s ' ')" " 8 >"
-out="$(on --set agentPods.signIns.enabled=true --set agentPods.signIns.storageClass= --set agentPods.signIns.size=2Gi)" || fail "the chart does not render with the cluster's own class"
-is "the cluster's own class, and another size" "$(args "$out" | grep -- --account | tr '\n' ' ')" "--account-claims --account-size=2Gi "
-refused "size" --set agentPods.signIns.enabled=true --set agentPods.signIns.size=
-refused "signIns" --set agentPods.signIns.enable=true
+echo "[agent-pods] Case 11: no claim for a sign-in"
+refused "signIns" --set agentPods.signIns.enabled=true
 
 echo "[agent-pods] PASS"

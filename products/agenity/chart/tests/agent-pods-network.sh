@@ -17,8 +17,8 @@
 #   7. In a namespace that is shared with others (networkPolicy.egress.denyCluster)
 #      the workspace still reaches the program that creates the Pods, and no other
 #      Pod. The guests' port stays the gateway's, and closed to an agent's Pod.
-#   8. The sign-ins of Claude on claims (agentPods.signIns) open no way: every
-#      policy of the chart stays as it is.
+#   8. The program calls nobody outside the cluster, and an agent's Pod reaches
+#      neither the page nor the program.
 #   9. The port on which the workspace really listens to other Pods
 #      (CHEPHERD_MCP_LISTEN) is the one that the rules hold, also when it is
 #      moved, with the gate and without it. With the switch off it listens to
@@ -249,13 +249,8 @@ rules+="$rest_of_the_organization"
 program="$(caller app.kubernetes.io/name=bp-agenity-pods app.kubernetes.io/instance=agenity)"
 expect refused "the workspace calls what is named like the program" out "$workspace" "$program" 9091
 
-echo "[agent-pods-network] Case 8: with a claim for the sign-in of each Claude account"
-policies() { yq -N -o json -I 0 'select(.kind == "CiliumNetworkPolicy" or .kind == "NetworkPolicy")' <<<"$out"; }
+echo "[agent-pods-network] Case 8: what the program and an agent's Pod do not reach"
 load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1
-before="$(policies)"
-load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 --set agentPods.signIns.enabled=true
-grep -q -- "--account-claims" <<<"$out" || fail "the sign-ins are not on, the test proves nothing"
-[ "$(policies)" = "$before" ] || fail "a policy changes with the sign-ins"
 expect refused "the program calls the maker of Claude" out "$program" world 443
 expect refused "an agent's Pod to the page" in "$workspace" "$agent" 8080
 expect refused "an agent's Pod to the program" in "$program" "$agent" 9091
