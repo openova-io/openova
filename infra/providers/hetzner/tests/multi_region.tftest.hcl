@@ -745,6 +745,8 @@ run "qa_mode_on_body_overrides_win" {
 #      on the secondary clusters because hcloud-ccm read
 #      HCLOUD_LB_LOCATION="hel1" on the nbg1 cluster, asked Hetzner to
 #      allocate the LB in hel1, and nbg1's CCM didn't own that location.
+#      The Gateways have no such Service any more (CLD-184), so the key is
+#      written nowhere, and this run holds that too.
 #   2. OpenovaFlow canvas could not group bubbles by region — every
 #      FlowNode.region was "hel1" (the primary's region), so the canvas
 #      drew every secondary's bubbles inside the primary super-bubble.
@@ -805,24 +807,14 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
   }
 
   assert {
-    condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "HCLOUD_LB_LOCATION: \"nbg1\"")
-    error_message = "Secondary nbg1-1 cloud-init must render HCLOUD_LB_LOCATION=\"nbg1\" (r.cloud_region); got primary's hel1 instead — breaks hcloud-ccm clustermesh-apiserver LB allocation (D10/D12)."
-  }
-
-  assert {
-    condition     = !strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "HCLOUD_LB_LOCATION: \"hel1\"")
-    error_message = "Secondary nbg1-1 cloud-init must NOT carry primary's HCLOUD_LB_LOCATION=\"hel1\"."
+    condition     = !strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGION_KEY: hel1")
+    error_message = "Secondary nbg1-1 cloud-init must NOT carry the SOVEREIGN_REGION_KEY of the primary."
   }
 
   # ── Secondary sin-2 cloud-init must carry sin's own values, NOT hel1's ────
   assert {
     condition     = strcontains(local.secondary_region_flux_bootstrap["sin-2"], "SOVEREIGN_REGION_KEY: sin-2")
     error_message = "Secondary sin-2 cloud-init must render SOVEREIGN_REGION_KEY=sin-2 (each.key)."
-  }
-
-  assert {
-    condition     = strcontains(local.secondary_region_flux_bootstrap["sin-2"], "HCLOUD_LB_LOCATION: \"sin\"")
-    error_message = "Secondary sin-2 cloud-init must render HCLOUD_LB_LOCATION=\"sin\" (r.cloud_region)."
   }
 
   # ── K3s node-label must derive from the per-region `region` var, never a
@@ -908,9 +900,14 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
     error_message = "Primary cloud-init must render SOVEREIGN_REGION_KEY=hel1 (var.region) — fix must not regress the primary path."
   }
 
+  # The Gateways have no cloud load balancer Service, so no key of its name
+  # or location is written into the first boot of any region.
   assert {
-    condition     = strcontains(local.control_plane_flux_bootstrap, "HCLOUD_LB_LOCATION: \"hel1\"")
-    error_message = "Primary cloud-init must render HCLOUD_LB_LOCATION=\"hel1\" (var.region)."
+    condition = alltrue([
+      for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) :
+      !can(regex("(?m)^ *(HCLOUD_LB_LOCATION|SOVEREIGN_FQDN_SLUG):", doc))
+    ])
+    error_message = "No cloud-init may write HCLOUD_LB_LOCATION or SOVEREIGN_FQDN_SLUG: no release of the pack reads them, and first boot has a size ceiling."
   }
 
   assert {
@@ -932,6 +929,293 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
       strcontains(doc, "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")
     ])
     error_message = "SOV-311: with wildcard_cert_use_staging \"false\" the Flux bootstrap of every region must set WILDCARD_CERT_ISSUER to letsencrypt-dns01-prod-own-zone."
+  }
+}
+
+# ── CLD-184: the front doors are declared by this module on host ports ──────
+# ADR-0026 points 1, 4 and 5: the load balancers of the module forward to the
+# edge nodes (the control-plane machines) at the host ports of the
+# host-network Envoy — 443/80 for the main Gateway, 8443/8080 for the console
+# Gateway — and no cloud controller makes a load balancer. The run takes three
+# regions with one worker each, so a worker exists in every region whose
+# cloud-init must not carry the edge label.
+run "front_doors_on_host_ports_of_edge_nodes" {
+  command = plan
+
+  # The mock gives every server the id "1"; these overrides give the
+  # control-plane machines and the workers ids of their own, so a load
+  # balancer member reads as the machine it points at.
+  override_resource {
+    target = hcloud_server.control_plane
+    values = {
+      id           = "101"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.secondary_control_plane
+    values = {
+      id           = "201"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.worker
+    values = {
+      id           = "901"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.secondary_worker
+    values = {
+      id           = "902"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+
+  variables {
+    sovereign_deployment_id = "test1234deadbeef"
+    cluster_mesh_name       = "test-mesh"
+    cluster_mesh_id         = 1
+    regions = [
+      {
+        code               = "hel1"
+        cloud_region       = "hel1"
+        role               = "primary"
+        control_plane_size = "cpx32"
+        worker_size        = "cpx32"
+        worker_count       = 1
+      },
+      {
+        code               = "nbg1"
+        cloud_region       = "nbg1"
+        role               = "secondary"
+        control_plane_size = "cpx32"
+        worker_size        = "cpx32"
+        worker_count       = 1
+      },
+      {
+        code               = "sin"
+        cloud_region       = "sin"
+        role               = "secondary"
+        control_plane_size = "cpx32"
+        worker_size        = "cpx32"
+        worker_count       = 1
+      },
+    ]
+    region                    = "hel1"
+    object_storage_region     = "hel1"
+    console_isolation_enabled = "true"
+  }
+
+  # ── The console load balancer forwards to the console Gateway's host ports.
+  assert {
+    condition     = hcloud_load_balancer_service.console_https[0].listen_port == 443 && hcloud_load_balancer_service.console_https[0].destination_port == 8443
+    error_message = "CLD-184: the console load balancer must forward public 443 to edge node:8443, the HTTPS host port of the console Gateway (node:443 belongs to the main Gateway)."
+  }
+
+  assert {
+    condition     = hcloud_load_balancer_service.console_http[0].listen_port == 80 && hcloud_load_balancer_service.console_http[0].destination_port == 8080
+    error_message = "CLD-184: the console load balancer must forward public 80 to edge node:8080, the HTTP host port of the console Gateway."
+  }
+
+  # ── The main and the per-region load balancers forward to 443/80/53.
+  assert {
+    condition = alltrue(concat(
+      [
+        hcloud_load_balancer_service.https.destination_port == 443,
+        hcloud_load_balancer_service.http.destination_port == 80,
+        hcloud_load_balancer_service.dns.destination_port == 53,
+      ],
+      [for k, s in hcloud_load_balancer_service.secondary_https : s.destination_port == 443],
+      [for k, s in hcloud_load_balancer_service.secondary_http : s.destination_port == 80],
+      [for k, s in hcloud_load_balancer_service.secondary_dns : s.destination_port == 53],
+    )) && length(hcloud_load_balancer_service.secondary_https) == 2
+    error_message = "CLD-184: every load balancer of the module must forward 443/80/53 to the same host ports of the edge nodes, in the primary and in both secondary regions."
+  }
+
+  # ── Never a node port (the range 30000-32767) on any load balancer service.
+  assert {
+    condition = alltrue([
+      for p in concat(
+        [
+          hcloud_load_balancer_service.https.destination_port,
+          hcloud_load_balancer_service.http.destination_port,
+          hcloud_load_balancer_service.dns.destination_port,
+          hcloud_load_balancer_service.console_https[0].destination_port,
+          hcloud_load_balancer_service.console_http[0].destination_port,
+        ],
+        [for k, s in hcloud_load_balancer_service.secondary_https : s.destination_port],
+        [for k, s in hcloud_load_balancer_service.secondary_http : s.destination_port],
+        [for k, s in hcloud_load_balancer_service.secondary_dns : s.destination_port],
+      ) : p < 30000 || p > 32767
+    ])
+    error_message = "NodePorts are forbidden: no load balancer service of the module may forward to the node port range 30000-32767."
+  }
+
+  # ── The edge nodes are the control-plane machines of every region.
+  assert {
+    condition = alltrue([
+      for doc in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
+      strcontains(doc, "--node-label=catalyst.openova.io/node-role=edge ")
+    ]) && length(local.secondary_region_cloud_init) == 2
+    error_message = "CLD-184: k3s must start the control-plane machine of every region with --node-label=catalyst.openova.io/node-role=edge, the selector of gatewayAPI.hostNetwork.nodes in bootstrap-kit slot 01."
+  }
+
+  assert {
+    condition = alltrue([
+      for doc in concat([local.worker_cloud_init], values(local.secondary_region_worker_cloud_init)) :
+      !strcontains(doc, "node-role=edge")
+    ]) && length(local.secondary_region_worker_cloud_init) == 2
+    error_message = "CLD-184: a worker is no edge node and no load balancer member; its cloud-init must not carry the edge label."
+  }
+
+  # ── The bootstrap Cilium install and the slot-01 upgrade both turn on the
+  # ── gateway host network, with the console Gateway on 8443/8080.
+  assert {
+    condition = alltrue([
+      for doc in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
+      can(regex("\n( +)hostNetwork:\n +enabled: true\n", doc))
+    ])
+    error_message = "CLD-184: the bootstrap cilium values of every region must carry gatewayAPI.hostNetwork.enabled: true (gateway_host_network = true, as the profile's mode external-hostport requires)."
+  }
+
+  # The kit reads the ports from Git (CLD-202), the module writes the load
+  # balancers: this assertion joins the two.
+  assert {
+    condition = alltrue([
+      for k, v in {
+        CILIUM_GATEWAY_HOSTNETWORK_ENABLED = "true"
+        CONSOLE_GATEWAY_HTTPS_PORT         = tostring(hcloud_load_balancer_service.console_https[0].destination_port)
+        CONSOLE_GATEWAY_HTTP_PORT          = tostring(hcloud_load_balancer_service.console_http[0].destination_port)
+        SOVEREIGN_GATEWAY_HTTPS_PORT       = tostring(hcloud_load_balancer_service.https.destination_port)
+        SOVEREIGN_GATEWAY_HTTP_PORT        = tostring(hcloud_load_balancer_service.http.destination_port)
+      } : try(yamldecode(file("${path.module}/../../../clusters/_template/providers/hetzner/variables/provider-variables.yaml")).data[k], "absent") == v
+    ])
+    error_message = "CLD-184: clusters/_template/providers/hetzner/variables/provider-variables.yaml must set CILIUM_GATEWAY_HOSTNETWORK_ENABLED \"true\" and give both Gateways the ports the load balancers of the module forward to."
+  }
+
+  # ── dnsdist binds host port 53 on the edge nodes only, the members of the
+  # ── 53 services: the chart's dnsdist.edgeNodesOnly (bootstrap-kit slot 11).
+  assert {
+    condition = alltrue([
+      for k in ["POWERDNS_DNSDIST_HOSTPORT", "POWERDNS_DNSDIST_EDGE_ONLY"] :
+      try(yamldecode(file("${path.module}/../../../clusters/_template/providers/hetzner/variables/provider-variables.yaml")).data[k], "absent") == "true"
+    ])
+    error_message = "CLD-184: clusters/_template/providers/hetzner/variables/provider-variables.yaml must set POWERDNS_DNSDIST_HOSTPORT and POWERDNS_DNSDIST_EDGE_ONLY \"true\", so the hostPort:53 DaemonSet runs on the edge nodes only and no worker listens on 53."
+  }
+
+  # ── The members of every load balancer are the control-plane machines, read
+  # ── by the machine each member points at: a worker is never a member.
+  assert {
+    condition = (
+      length(hcloud_load_balancer_target.control_plane) == 1 &&
+      length(hcloud_load_balancer_target.console_control_plane) == 1 &&
+      length(hcloud_load_balancer_target.secondary_control_plane) == 2 &&
+      alltrue([for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane) : t.type == "server" && t.server_id == 101]) &&
+      alltrue([for k, t in hcloud_load_balancer_target.secondary_control_plane : t.type == "server" && t.server_id == 201])
+    )
+    error_message = "CLD-184: the main and the console load balancers must have the primary control-plane machine as their only member, and each secondary load balancer its region's control-plane machine; a worker (ids 901 and 902 here) is never a member."
+  }
+
+  # ── A worker target that comes back under another name fails here: the
+  # ── module's files declare exactly three load-balancer targets, each of
+  # ── type server and pointing at a control-plane machine, and the plan holds
+  # ── no member beyond the four of those three resources.
+  assert {
+    condition = (
+      length(regexall("(?m)^resource \"hcloud_load_balancer_target\" ", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 3 &&
+      length([
+        for b in regexall("(?ms)^resource \"hcloud_load_balancer_target\" \"[a-z0-9_]+\" \\{.*?^\\}", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")])) : b
+        if can(regex("(?m)^  type += \"server\"$", b)) && can(regex("(?m)^  server_id += hcloud_server\\.(control_plane|secondary_control_plane)\\[[a-z.]+\\]\\.id$", b))
+      ]) == 3 &&
+      length(hcloud_load_balancer_target.control_plane) + length(hcloud_load_balancer_target.console_control_plane) + length(hcloud_load_balancer_target.secondary_control_plane) == 4
+    )
+    error_message = "CLD-184: the module must declare exactly three load-balancer targets (control_plane, console_control_plane, secondary_control_plane), each of type server with server_id from hcloud_server.control_plane or hcloud_server.secondary_control_plane; a target of a worker, a label selector or an address is no edge node."
+  }
+
+  # ── The members are reached over the private network: the firewall has no
+  # ── 8443/8080 rule, so a public member path would leave the console dark.
+  assert {
+    condition = alltrue([
+      for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane, values(hcloud_load_balancer_target.secondary_control_plane)) :
+      t.use_private_ip == true
+    ])
+    error_message = "CLD-184: every member of the main, console and secondary load balancers must have use_private_ip = true; hcloud_firewall.main opens no 8443/8080, so the console Gateway's host ports are reached only over the private network."
+  }
+}
+
+# ── CLD-184 with ha_enabled: three control-plane machines in the primary
+# ── region are three edge nodes, and each is a member of the main and of the
+# ── console load balancer; the secondary region keeps its one control plane.
+run "front_doors_with_three_edge_nodes_when_ha_enabled" {
+  command = plan
+
+  override_resource {
+    target = hcloud_server.control_plane
+    values = {
+      id           = "101"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.secondary_control_plane
+    values = {
+      id           = "201"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.worker
+    values = {
+      id           = "901"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.secondary_worker
+    values = {
+      id           = "902"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+
+  variables {
+    ha_enabled                = true
+    console_isolation_enabled = "true"
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx32", worker_size = "cpx32", worker_count = 2 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx32", worker_size = "cpx32", worker_count = 2 },
+    ]
+  }
+
+  assert {
+    condition     = length(hcloud_server.control_plane) == 3 && length(hcloud_load_balancer_target.control_plane) == 3 && length(hcloud_load_balancer_target.console_control_plane) == 3
+    error_message = "CLD-184: with ha_enabled the main and the console load balancers must each have 3 members, one per control-plane machine."
+  }
+
+  assert {
+    condition     = alltrue([for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane) : t.type == "server" && t.server_id == 101])
+    error_message = "CLD-184: with ha_enabled every member of the main and the console load balancers must be a control-plane machine; a worker (id 901 here) is never a member."
+  }
+
+  assert {
+    condition     = length(hcloud_load_balancer_target.secondary_control_plane) == 1 && alltrue([for k, t in hcloud_load_balancer_target.secondary_control_plane : t.server_id == 201])
+    error_message = "CLD-184: the secondary region keeps one control-plane machine as the one member of its load balancer; ha_enabled adds control planes in the primary region only."
+  }
+
+  assert {
+    condition = alltrue([
+      for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane, values(hcloud_load_balancer_target.secondary_control_plane)) :
+      t.use_private_ip == true
+    ])
+    error_message = "CLD-184: with ha_enabled every member must still have use_private_ip = true."
+  }
+
+  assert {
+    condition     = strcontains(local.control_plane_cloud_init, "--node-label=catalyst.openova.io/node-role=edge ") && !strcontains(local.worker_cloud_init, "node-role=edge")
+    error_message = "CLD-184: with ha_enabled every control-plane machine starts as an edge node and no worker does; the three machines share one cloud-init."
   }
 }
 
