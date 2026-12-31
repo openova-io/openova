@@ -1221,6 +1221,10 @@ data:
              (disks for pods that (re)schedule, #4596) and its object storage.
              cloud-opening reads them from each region's own variables; a region
              that names none fails here, before any region is under the hold.
+             SOV-695 — and the Sovereign's own hosts (front door, sign-in, registry, Git) by
+             name, from SOVEREIGN_FQDN, LOCAL_REGISTRY_HOST and FRONT_DOOR_HOSTS: each address a
+             region's own resolver gives counts. The addresses the step resolves itself, below,
+             are for a Pod that looked its host up before the hold.
             */}}
             # cloud-opening BEGIN
             if [ "${ENFORCE_CIDR_BLOCK}" = "true" ] && [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
@@ -1238,6 +1242,9 @@ data:
              when a live policy opens one that the live hold does not close, also a later one, and when
              Cilium refuses the hold. Its word comes after the apply: only the check that ends the window
              (--last) needs it to be "valid", so a hold without it never outlasts the window as a pass.
+             SOV-695 — that last check records from which source it knows that the hold stood
+             (proof.hold.<region>.knownFrom; independence-begin clears every key under "proof."), and
+             egress_report completes notProven with what this run did not judge in the region.
             */}}
             # egress-ways BEGIN
             egress_close() {
@@ -1249,11 +1256,18 @@ data:
               printf '%s' "${ew_out}" | jq -r --arg r "$1" '.evidence[2:][] | "[egress-block-test] region " + $r + ": " + .'
               echo "[egress-block-test] region $1: beside the cluster itself, these stay open during the hold: ${ew_open}"
               echo "[egress-block-test] region $1: the hold does not prove: ${ew_not}"
+              printf '%s' "${ew_not}" >"/work/not_proven_$1.txt"
               status_record "step.egress-block-test.region.$1.stayedOpen" "${RUN_ID}:${ew_open}" "step.egress-block-test.region.$1.notProven" "${RUN_ID}:${ew_not}"
             }
             egress_check() {
               [ "${DEFAULT_DENY_EGRESS}" = "true" ] && [ "${POLICY_APPLIED}" = "yes" ] || return 0
-              ew_out=$(/ops/sovereign-ops egress-ways --phase check --regions "$@") && return 0
+              if ew_out=$(/ops/sovereign-ops egress-ways --phase check --regions "$@"); then
+                [ "${2:-}" = --last ] || return 0
+                ew_from=$(printf '%s' "${ew_out}" | jq -r '.evidence[0]')
+                echo "[egress-block-test] at the end of the window: ${ew_from}"
+                status_record "proof.hold.$1.knownFrom" "${RUN_ID}:${ew_from}"
+                return 0
+              fi
               ew_why=$(printf '%s' "${ew_out}" | jq -r '.error' 2>/dev/null || printf '%s' "${ew_out}")
               echo "[egress-block-test] SOV-680: ${ew_why}"
               return 1
@@ -1263,6 +1277,25 @@ data:
                 egress_check "${ew_r}" "$@" && continue
                 new_failures=$((new_failures+1))
                 if [ "${ew_r}" = primary ]; then echo "network-policies" >>/work/own_region_failed.txt; else echo "${ew_r}" >>/work/secondary_failed_regions.txt; fi
+              done
+            }
+            egress_report() {
+              [ "${DEFAULT_DENY_EGRESS}" = "true" ] && [ "${POLICY_APPLIED}" = "yes" ] || return 0
+              for er_r in primary ${SECONDARY_POLICY_APPLIED}; do
+                er_not=$(cat "/work/not_proven_${er_r}.txt"); er_s="_${er_r}"
+                er_not="${er_not}; a fresh pull by a workload that the step did not roll before the hold (its log names each)"
+                if [ "${er_r}" != primary ]; then
+                  er_not="${er_not}; the front door as this region reaches it (it is asked from the first region alone)"
+                else
+                  er_s=""
+                  [ -n "${FRONT_DOOR_JUDGED}" ] || er_not="${er_not}; the front door (no host of it is named, or it did not answer clean before the hold)"
+                fi
+                er_ws=$(sed -n "s/^${er_r} (\(.*\))\$/\1/p" /work/ws_not_measured.txt 2>/dev/null || true)
+                [ -z "${er_ws}" ] || er_not="${er_not}; cloud Workspaces: ${er_ws}"
+                er_nr=$(cat "/work/baseline_hr${er_s}.txt" "/work/baseline_ks${er_s}.txt" 2>/dev/null | sed -n 's/=False$//p' | sort -u | tr '\n' ' ' || true)
+                [ -z "${er_nr}" ] || er_not="${er_not}; what was not Ready before the window: ${er_nr% }"
+                echo "[egress-block-test] region ${er_r}: not judged: ${er_not}"
+                status_record "step.egress-block-test.region.${er_r}.notProven" "${RUN_ID}:${er_not}"
               done
             }
             # egress-ways END
@@ -2227,6 +2260,7 @@ data:
               sleep "${poll_interval}" & wait $!
             done
             egress_judge --last
+            egress_report
 
             echo "[egress-block-test] window complete; new-regression-cycles=${new_failures}"
             {{- /* SOV-270: the four probes run inside the hold (judged by SOV-G07, never failing the step); "origin login may go" lets the last sub-step drop it. */}}

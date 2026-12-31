@@ -105,6 +105,7 @@ sleep() { if [ "$(cat "${D}/phase")" = during ]; then : >"${D}/stop"; else echo 
 reboot_hold_release() { echo "reboot hold released"; }
 # The other policies of the regions: tests/egress-hold-is-true.sh.
 egress_judge() { :; }
+egress_report() { :; }
 kubectl() {
   _r=primary
   case "$1" in
