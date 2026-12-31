@@ -7,11 +7,16 @@ package huawei
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
+
+// deploymentInName finds the first 8 characters of a deployment id between two
+// dashes, as the module writes them into every name.
+var deploymentInName = regexp.MustCompile(`-[0-9a-f]{8}-`)
 
 // endedScope selects what one ended installation left.
 type endedScope struct {

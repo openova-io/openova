@@ -2184,7 +2184,7 @@ func (p *Provider) SweepOrphanKeypairs(ctx context.Context, hw hwCreds, region s
 // SweepOrphanEIPs for the rationale.
 //
 // This form acts for the quota check before a provision: it takes every VPC
-// whose name carries no protected prefix. The search for what ended
+// whose name carries a deployment-ID prefix, and none that is protected. The search for what ended
 // installations left runs sweepOrphanVPCs with their marks.
 func (p *Provider) SweepOrphanVPCs(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
 	return p.sweepOrphanVPCs(ctx, hw, region, reclaim{protected: activeDepIDPrefixes, anyEnded: true}, destructive, progress)
@@ -2259,7 +2259,8 @@ func (p *Provider) sweepOrphanVPCs(ctx context.Context, hw hwCreds, region strin
 // (so a live `tofu apply`'s VPC is never swept). Bastion is doubly
 // guarded: any name containing "bastion" is protected even if it somehow
 // carried the catalyst- prefix. Extracted as a free function so the
-// decision is unit-testable without an HCS endpoint seam.
+// decision is unit-testable without an HCS endpoint seam. A name that holds
+// no deployment-ID prefix at all says nothing about its owner: that VPC stays.
 func isReclaimableOrphanVPC(name string, activeDepIDPrefixes map[string]struct{}) bool {
 	if name == "" {
 		return false
@@ -2267,6 +2268,9 @@ func isReclaimableOrphanVPC(name string, activeDepIDPrefixes map[string]struct{}
 	// Hard-protect bastion-* and any non-catalyst VPC — operator-owned,
 	// never part of a catalyst deployment.
 	if strings.Contains(name, "bastion") || !strings.HasPrefix(name, "catalyst-") {
+		return false
+	}
+	if !deploymentInName.MatchString(name) {
 		return false
 	}
 	// Skip VPCs of any in-flight deployment. The 8-char deployment-ID
