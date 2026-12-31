@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T13:00:03Z` |
+| Last refreshed | `2026-12-31T13:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-31T13:01 | [#11880](https://github.com/openova-io/openova/pull/11880) | #7087 | fix(postgres): an upgrade alone brings a database without an |
+| 2026-12-31T13:01 | [#11879](https://github.com/openova-io/openova/pull/11879) | #7087 | fix(observability): a login that a database keeps refusing r |
 | 2026-12-31T12:42 | [#11873](https://github.com/openova-io/openova/pull/11873) | #7087 | fix(wordpress-tenant): no shared sign-in registration with t |
 | 2026-12-31T05:53 | [#11872](https://github.com/openova-io/openova/pull/11872) | #7087 | docs(plan): rows FND-699 to FND-703, five faults that a node |
 | 2026-12-31T11:43 | [#11870](https://github.com/openova-io/openova/pull/11870) | #11512 | fix(platform): the two trains of 31 December join main as on |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-30T18:43 | [#11834](https://github.com/openova-io/openova/pull/11834) | #7087 | fix(ci): three test limits hold on a busy check machine |
 | 2026-12-30T13:41 | [#11833](https://github.com/openova-io/openova/pull/11833) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T15:21 | [#11832](https://github.com/openova-io/openova/pull/11832) | #7087 | feat(plan): a repair is booked by its merge (FND-665) |
-| 2026-12-30T13:22 | [#11831](https://github.com/openova-io/openova/pull/11831) | #7087 | docs(plan): the tickets of FND-656, FND-665 and FND-668 |
-| 2026-12-30T14:40 | [#11829](https://github.com/openova-io/openova/pull/11829) | #7087 | fix(ci-runner): a job that calls a reusable workflow is judg |
 
 ---
 
