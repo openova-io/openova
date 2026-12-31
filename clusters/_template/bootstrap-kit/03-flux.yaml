@@ -117,6 +117,20 @@ spec:
     # Match install behaviour — adopt rather than fail on conflict.
     remediation:
       retries: 3
+  # CTL-842: the arguments of kustomize-controller, the same list as in
+  # platform/flux/chart/values.yaml. preserveValues above keeps the defaults of
+  # the release before, so a new default of the chart alone never reaches an
+  # installation that exists; a value given here does. The last argument names
+  # the writer whose fields Flux takes over (platform/flux/README.md).
+  values:
+    flux2:
+      kustomizeController:
+        container:
+          additionalArgs:
+            - --leader-election-lease-duration=60s
+            - --leader-election-renew-deadline=40s
+            - --leader-election-retry-period=5s
+            - --override-manager=catalyst-api/spine-application-producer
   # ── #3735 (2026-06-17): source-controller serving-gap fix ─────────────
   # ROOT CAUSE (live on hw157, Ready 26→7 regression): the flux2 2.14.1 chart
   # applies curated resource limits + leader-election args to source-controller

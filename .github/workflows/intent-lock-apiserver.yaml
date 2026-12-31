@@ -15,7 +15,9 @@
 # (tests/e2e/bootstrap-kit, TestVirtualMachineRules) runs next, also before
 # the lock: the API server judges each row of its refusal table. The
 # ObjectBucket definition's API-server test runs after it, on the same server,
-# and the PostgresInstance definition's after that (SVC-330). Last,
+# and the PostgresInstance definition's after that (SVC-330). Between the two
+# the kustomize-controller that bp-flux pins runs against the same server and
+# takes over the fields of an old writer (CTL-842). Last,
 # intent-lock-delete.sh deletes an Application by hand and reads the lock's
 # answer, which names the console's Uninstall (CTL-621). The tests reach
 # the API server with the kubectl inside the container. No port is published
@@ -164,6 +166,23 @@ jobs:
 
       - name: The ObjectBucket definition on the API server
         run: bash platform/crossplane-claims/chart/tests/objectbucket-apiserver.sh platform/crossplane-claims/chart --apiserver
+
+      # The controller at the version bp-flux pins, from upstream's registry (the
+      # chart names the pull-through cache of it), beside the API server in the
+      # k3s container.
+      - name: Flux takes over the fields of an old writer, with the controller itself
+        run: |
+          set -euo pipefail
+          tag="$(yq '.flux2.kustomizeController.tag' platform/flux/chart/values.yaml)"
+          image="ghcr.io/fluxcd/kustomize-controller:$tag"
+          docker pull --quiet "$image"
+          id="$(docker create "$image")"
+          docker cp "$id:/usr/local/bin/kustomize-controller" "$RUNNER_TEMP/kustomize-controller"
+          docker rm "$id" > /dev/null
+          docker cp "$RUNNER_TEMP/kustomize-controller" "lock-k3s-${GITHUB_RUN_ID}:/bin/kustomize-controller"
+          export WITH_API="docker exec -i -e KUBECONFIG=/etc/rancher/k3s/k3s.yaml lock-k3s-${GITHUB_RUN_ID}"
+          export KUSTOMIZE_CONTROLLER=/bin/kustomize-controller
+          bash platform/flux/chart/tests/override-managers.sh platform/flux/chart --engine
 
       - name: The PostgresInstance definition on the API server
         run: bash platform/crossplane-claims/chart/tests/postgresinstance-apiserver.sh platform/crossplane-claims/chart --apiserver
