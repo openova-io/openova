@@ -92,6 +92,7 @@ var (
 	_ providers.PostApplier    = (*Provider)(nil)
 	_ providers.LivenessProber = (*Provider)(nil)
 	_ providers.KeyProber      = (*Provider)(nil)
+	_ providers.KeptVolumes    = (*Provider)(nil)
 
 	_ providers.ObjectStorageNamer = (*Provider)(nil)
 )
@@ -497,6 +498,10 @@ func (p *Provider) ListServers(ctx context.Context, deploymentID, sovereignFQDN 
 		PublicIP: s.address.String(), PrivateIP: r.NodeIP, Labels: map[string]string{"role": "control-plane"},
 	}}, nil
 }
+
+// VolumesStay: the disks are the owner's, so the engine deletes no volume
+// claim before Wipe, and machine-remove without --erase-data keeps the data.
+func (p *Provider) VolumesStay() {}
 
 // Wipe ends the deployment's OpenTofu state and takes the cluster off the
 // server. The data of the volumes and the key that opens the secret store

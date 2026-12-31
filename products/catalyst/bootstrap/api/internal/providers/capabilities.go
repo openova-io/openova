@@ -135,6 +135,16 @@ type KeptVariables interface {
 	RegionVariable() string
 }
 
+// KeptVolumes marks an adapter whose cluster stands on a machine that belongs
+// to somebody else: its volumes are that owner's and a wipe leaves them where
+// they are. The engine then deletes nothing inside the cluster before the
+// adapter's Wipe, neither a volume claim nor a Service: the drain is there to
+// make a cloud give back disks, balancers and addresses, and here is none. An
+// adapter without it is drained before its destroy (providergroup.Wipe).
+type KeptVolumes interface {
+	VolumesStay()
+}
+
 // ShortNamer gives the short name of the cloud that its error texts and its
 // operators use. The engine puts it in a message that sends a person to that
 // cloud's quotas; without it the message says "the cloud".
