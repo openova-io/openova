@@ -272,3 +272,25 @@ func TestTheBuildRecordsWhatItBuiltFrom(t *testing.T) {
 		t.Errorf("the pin of a build of main's head is refused: %v", err)
 	}
 }
+
+// A rebuild of later code that ends in the digest already pinned moves the line builtFrom alone. That
+// line names the digest, so the judgment of the images learns the commit of the rebuild from it.
+func TestARebuildThatMovesBuiltFromAloneIsASource(t *testing.T) {
+	setGitEnv(t)
+	_, work := scratchRemote(t)
+	line := func(commit string) string { return "builtFrom: \"" + commit + "@" + otherDigest + "\"\n" }
+	writeFile(t, work, "app.go", "package main\n")
+	first := commitAll(t, work, "the first build")
+	writeFile(t, work, nodeContentPin, line(first))
+	later := commitAll(t, work, "later code")
+	mustGit(t, work, "push", "--quiet", "origin", "main")
+	writeFile(t, work, nodeContentPin, line(later))
+	holdPins(t, work, "2026-12-18T00:00:00Z", "deploy: node content", nodeContentPin)
+	at, _, err := fetchPending(gitRepo{dir: work}, "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := heldSources(gitRepo{dir: work}, []string{at}); err != nil || got[otherDigest] != later {
+		t.Errorf("the source of the digest is %q, %v; want %s", got[otherDigest], err, later)
+	}
+}

@@ -48,8 +48,8 @@ var outsideTheRelease = map[string]string{
 	"openova-io/vm-migration-worker":                  "its chart names no image until it is installed: images.worker is empty",
 }
 
-// nodeContentImage is pinned by a value whose name, not an image name beside it, says what it is.
-const nodeContentImage = "openova-io/openova/node-content"
+// nodeContentRepository is pinned by a value whose name, not an image name beside it, says what it is.
+const nodeContentRepository = "openova-io/openova/node-content"
 
 const workflowDir = ".github/workflows/"
 
@@ -614,7 +614,7 @@ func (j *imageJudge) imagePins(image string) (pins []imagePin, empty string) {
 					empty = fmt.Sprintf("%s:%d", f, i+1)
 				}
 			}
-			if m := nodeContentDigestLine.FindStringSubmatch(l); m != nil && image == nodeContentImage && f == nodeContentValues {
+			if m := nodeContentDigestLine.FindStringSubmatch(l); m != nil && image == nodeContentRepository && f == nodeContentValues {
 				if m[1] == "" {
 					empty = f
 					continue
