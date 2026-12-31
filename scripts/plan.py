@@ -2,7 +2,8 @@
 """plan.py - the transition plan as data: which package is ready, and which packages may run together.
 
 It reads docs/ledger/plan.yaml and docs/ledger/gates.yaml from the checkout it is run in. Only the
-architect changes those two files. The state of a package is derived from the repository (the merges, the
+architect changes those two files. The packages are the rows of the plan file and, after them, one file per package under
+docs/ledger/plan/issues, which tools/guards/cmd/plan-issue makes from the issue of a new task. One set of rules judges both. The state of a package is derived from the repository (the merges, the
 done markers and the wrong reports on origin/main, and the remote branches wp/<ID>) and is stored nowhere.
 
     python3 scripts/plan.py validate                   one line per violation of the plan file and of its ticket files
@@ -78,6 +79,7 @@ DONE_SCHEMA = "openova.io/plan-done/v1"
 PLAN = "docs/ledger/plan.yaml"
 GATES = "docs/ledger/gates.yaml"
 TICKETS = "docs/ledger/plan/tickets"
+ROWS = "docs/ledger/plan/issues"                            # one file <ID>.yaml per package that was made from an issue
 DONE = "docs/ledger/plan/done"
 WRONG = "docs/ledger/plan/wrong"
 UNBOOKED = "docs/ledger/plan/unbooked.yaml"               # {task: [the merges that name it and did not finish it]}
@@ -790,7 +792,7 @@ def regression(map_text, verdict_text, code):
 FOUND = "docs/ledger/plan/found"
 DELETED = "docs/ledger/deleted-paths.txt"
 # What a pull request with the trailer "Work-Package: PLAN" may change. Only the architect opens one.
-PLAN_PATHS = [PLAN, UNBOOKED, TICKETS + "/**", GATES, "docs/ledger/stability.yaml", "docs/contracts/README.md", "docs/adr/**"]
+PLAN_PATHS = [PLAN, UNBOOKED, ROWS + "/*.yaml", TICKETS + "/**", GATES, "docs/ledger/stability.yaml", "docs/contracts/README.md", "docs/adr/**"]
 # The files of the plan itself. A pull request that changes one of them is always judged: as its package, or else as a plan change.
 PLAN_OWN = [PLAN, GATES, "docs/ledger/stability.yaml", "docs/ledger/plan/**", "scripts/plan.py", GATE_TOOL]
 BOT, BOT_PACKAGE = "dependabot[bot]", "FND-910"            # a pull request of the dependency bot belongs to this package, once it has a ticket
@@ -903,11 +905,13 @@ def check_pr(model, change, body, author=None, branch=None):
         return [failure]
     if kind == "none":
         return []
+    out = ["rule 1: %s: only tools/guards/cmd/plan-issue adds a row, from the issue of the task, and none is deleted: a task that is given up "
+           "gets dropped: true" % f for st, f, n in change.files if st != "M" and f.startswith(ROWS + "/")]
     if kind == "plan":
         who = "a pull request with Work-Package: PLAN" if i else ("the body holds no line 'Work-Package: <ID>'; a pull request that changes "
                                                                    "a file of the plan is then judged as a plan change, which")
-        return ["rule 1: %s may not change %s" % (who, f) for st, f, n in change.files if not matches(PLAN_PATHS, f)]
-    p, out = model.pk[i], []
+        return out + ["rule 1: %s may not change %s" % (who, f) for st, f, n in change.files if not matches(PLAN_PATHS, f)]
+    p = model.pk[i]
     marker = "%s/%s.yaml" % (DONE, i)
     mine = [marker, "%s/%s-rev*.yaml" % (WRONG, i), "%s/%s.md" % (FOUND, i)]      # the package's own files: always allowed, never counted
     own = model.touch[i] + mine
@@ -1107,11 +1111,44 @@ def read_yaml(path):
         return None, "the file is not valid YAML (%s)" % str(e).split("\n")[0]
 
 
+def join_rows(plan, texts):
+    """Adds the packages made from issues to a well-formed plan, in the order of their issues. texts: {path under ROWS: text}.
+    Returns one line per file that cannot be added."""
+    v, rows, places, issues = [], [], {p["id"]: PLAN for p in plan["packages"]}, {}
+    for path in sorted(texts):
+        try:
+            row = yaml.load(texts[path], Loader=LOADER)
+        except yaml.YAMLError as e:
+            v.append("%s: the file is not valid YAML (%s)" % (path, str(e).split("\n")[0]))
+            continue
+        issue = row.pop("issue", None) if isinstance(row, dict) else None
+        if not _int(issue) or issue < 1:
+            v.append("%s: issue must be the number of the issue the row was made from" % path)
+        elif path != "%s/%s.yaml" % (ROWS, row.get("id")):
+            v.append("%s: the name of the file must be the id of its row" % path)
+        elif row["id"] in places:
+            v.append("%s: %s is also in %s" % (path, row["id"], places[row["id"]]))
+        elif issue in issues:
+            v.append("%s: issue %d has a row already, %s" % (path, issue, issues[issue]))
+        else:
+            places[row["id"]] = issues[issue] = path
+            rows.append((issue, row))
+    plan["packages"] += [row for issue, row in sorted(rows, key=lambda r: r[0])]
+    return v
+
+
+def row_texts(root):
+    """The files under ROWS in this checkout."""
+    folder = os.path.join(root, ROWS)
+    names = os.listdir(folder) if os.path.isdir(folder) else []
+    return {"%s/%s" % (ROWS, n): read_text(os.path.join(folder, n)) or "" for n in names}
+
+
 def load_plan(root):
     plan, problem = read_yaml(os.path.join(root, PLAN))
     if problem:
         die("%s: %s" % (PLAN, problem))
-    if shape(plan):
+    if shape(plan) or join_rows(plan, row_texts(root)) or shape(plan):
         die("%s is not well formed. Run: python3 scripts/plan.py validate --no-fetch" % PLAN)
     return plan
 
@@ -1149,8 +1186,9 @@ def cmd_validate(root, a):
     if problem:
         print("%s: %s" % (PLAN, problem))
         return 1
+    faults = [] if shape(plan) else join_rows(plan, row_texts(root))
     gates, problem = read_yaml(os.path.join(root, GATES))
-    v = validate(plan, problem or gates, lambda i: os.path.exists(os.path.join(root, TICKETS, i + ".md")), ticket_linter(root, plan))
+    v = faults + validate(plan, problem or gates, lambda i: os.path.exists(os.path.join(root, TICKETS, i + ".md")), ticket_linter(root, plan))
     v += [] if shape(plan) else unfinished(read_text(os.path.join(root, UNBOOKED)), {p["id"] for p in plan["packages"]})[1]
     print("".join(line + "\n" for line in v), end="")
     return 1 if v else 0                                       # a valid plan prints nothing: the exit code is the answer
@@ -1230,10 +1268,11 @@ def open_pr(root, a):
         plan, gates = yaml.load(texts.get(PLAN, ""), Loader=LOADER), yaml.load(texts.get(GATES, ""), Loader=LOADER)
     except yaml.YAMLError:
         die("%s or %s at %s is not valid YAML" % (PLAN, GATES, a.base))
-    if shape(plan):
-        die("%s at %s is missing or not well formed" % (PLAN, a.base))
+    world = real_world(root, a.base)
+    if shape(plan) or join_rows(plan, world.read([f for f in world.files if f.startswith(ROWS + "/")])) or shape(plan):
+        die("%s at %s is missing or not well formed, or a file under %s is not" % (PLAN, a.base, ROWS))
     with open(a.body_file, encoding="utf-8") as fh:
-        return Model(plan, gates, real_world(root, a.base)), load_change(root, a.base, a.head), fh.read()
+        return Model(plan, gates, world), load_change(root, a.base, a.head), fh.read()
 
 
 def target(root, a):
