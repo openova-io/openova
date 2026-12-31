@@ -4,7 +4,7 @@
 //
 // The provider pod runs `tofu init` for every Workspace with the CLI
 // configuration crossplane-system/opentofu-cli-config: one oci_mirror for
-// registry.opentofu.org/*/* at ghcr.io/openova-io/tofu-providers and no other
+// registry.opentofu.org/*/* at ghcr.io/openova-io/tofu-providers-2 and no other
 // installation method, so a provider comes from that mirror or not at all, never
 // from the public registry. The packages the mirror holds are listed, each with
 // the digest of its OCI index, in the ConfigMap crossplane-system/opentofu-providers
@@ -50,7 +50,7 @@
 //	go run ./cmd/tofu-providers extends HAVE NEXT
 //	    exit 0 when the index in the file NEXT holds every manifest of the index in
 //	    the file HAVE and more, 1 when it does not, 2 when one cannot be read: the
-//	    one case in which the workflow moves the tag of a published package.
+//	    workflow publishes a version of the former path at the present one only then.
 //	go run ./cmd/tofu-providers stub -out DIR -source S -version V [-platform P]
 //	    writes a stub package of S at V for the platform P (default linux/amd64),
 //	    for offline tests.

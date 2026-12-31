@@ -147,7 +147,10 @@ func (o *origin) repos() []string {
 	return out
 }
 
-const third = "openova-io/tofu-providers/other/third"
+const (
+	third         = "openova-io/tofu-providers-2/other/third"
+	thirdByDigest = "openova-io/tofu-providers/other/third"
+)
 
 // bothWays runs the whole builder and its --tofu-providers mode; the mode
 // needs no chart, no image and writes nothing.
@@ -172,15 +175,17 @@ func bothWays(t *testing.T, o *origin, check func(t *testing.T, evidence []strin
 }
 
 // SOV-672: with every listed package at the origin the build goes on. Each
-// package is asked for once, by its digest, at the origin's own host, with the
-// read login; what no list names is not asked for.
+// package is asked for by its digest, once at the path tofu init reads and once
+// at the path the copy reads (INF-642), at the origin's own host, with the read
+// login; what no list names is not asked for.
 func TestTofuPackagesAllAtTheOrigin(t *testing.T) {
 	o := newOrigin(t)
 	bothWays(t, o, func(t *testing.T, evidence []string, err error, _ string) {
 		if err != nil || len(evidence) == 0 {
 			t.Fatalf("%q, %v", evidence, err)
 		}
-		want := []string{"openova-io/tofu-providers/acme/second@" + dg("e"), "openova-io/tofu-providers/acme/shared@" + dg("d"), third + "@" + dg("f")}
+		want := []string{"openova-io/tofu-providers-2/acme/second@" + dg("e"), "openova-io/tofu-providers-2/acme/shared@" + dg("d"), third + "@" + dg("f"),
+			"openova-io/tofu-providers/acme/second@" + dg("e"), "openova-io/tofu-providers/acme/shared@" + dg("d"), thirdByDigest + "@" + dg("f")}
 		if got := o.repos(); !reflect.DeepEqual(got, want) {
 			t.Errorf("asked for %q, want %q", got, want)
 		}
@@ -194,7 +199,7 @@ func TestTofuPackagesAllAtTheOrigin(t *testing.T) {
 // version, digest and lists; the one it holds is not named.
 func TestTofuPackagesAbsentAtTheOriginAreNamed(t *testing.T) {
 	o := newOrigin(t)
-	o.absent["openova-io/tofu-providers/acme/shared"], o.absent[third] = true, true
+	o.absent["openova-io/tofu-providers-2/acme/shared"], o.absent[third] = true, true
 	bothWays(t, o, func(t *testing.T, _ []string, err error, _ string) {
 		if err == nil || errors.Is(err, ops.ErrTransient) {
 			t.Fatalf("error %v, want a refusal that is not transient", err)
@@ -212,6 +217,22 @@ func TestTofuPackagesAbsentAtTheOriginAreNamed(t *testing.T) {
 			t.Errorf("a package that is there is named:\n%v", err)
 		}
 	})
+}
+
+// INF-642: a package that the origin holds at one of the two paths alone refuses
+// the build, and the error names the missing address: without the first tofu init
+// finds nothing before the cutover, without the second no copy reads it.
+func TestTofuPackagesAtOnePathAlone(t *testing.T) {
+	for _, missing := range []string{third, thirdByDigest} {
+		o := newOrigin(t)
+		o.absent[missing] = true
+		bothWays(t, o, func(t *testing.T, _ []string, err error, _ string) {
+			if err == nil || errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "other/third 0.3.0") ||
+				!strings.Contains(err.Error(), "at ghcr.io/"+missing+": ") || strings.Contains(err.Error(), "acme/") {
+				t.Errorf("%s is missing: %v", missing, err)
+			}
+		})
+	}
 }
 
 // SOV-672: an origin that does not answer, answers 503 or refuses the login is
@@ -262,7 +283,7 @@ func TestTofuPackagesOfAnEmptyList(t *testing.T) {
 // the evidence names the provider, the reason and the packs it matters on. A
 // reason beside a zip that is there is refused too.
 func TestTofuPackagesOfOnePlatform(t *testing.T) {
-	const second = "openova-io/tofu-providers/acme/second"
+	const second = "openova-io/tofu-providers-2/acme/second"
 	const why = "its authors publish linux/amd64 alone"
 	for _, c := range []struct {
 		name, line string

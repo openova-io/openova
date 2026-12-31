@@ -6,7 +6,7 @@
 # package's OCI index, which holds the zip for linux/amd64 and the one for linux/arm64
 # (a pack's list says why where its authors publish none for one of them).
 # The workflow mirror-tofu-providers publishes each one at
-# ghcr.io/openova-io/tofu-providers/<namespace>/<type>:<version> when the change
+# ghcr.io/openova-io/tofu-providers-2/<namespace>/<type>:<version> when the change
 # that lists it is on main, and fails when a digest it builds or finds there differs.
 # The provider pod installs providers only from that mirror (opentofu-cli-config.yaml);
 # a version that is not listed is not installed, never fetched from the public registry.

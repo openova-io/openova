@@ -20,11 +20,15 @@ import (
 
 const (
 	// tofuOriginHost and tofuOriginPath are where the workflow
-	// mirror-tofu-providers publishes each listed package, and where the
-	// cutover copies it from. Never the registry of an installation, a proxy
+	// mirror-tofu-providers publishes each listed package under its version, and
+	// where tofu init asks for it before the cutover. tofuDigestPath is where it
+	// publishes the same package by its digest, and where every version of the
+	// copy reads it, also that of an installation of an earlier release
+	// (closure, placesOf). Never the registry of an installation, a proxy
 	// project or a cache: those may hold what the origin lacks, or the reverse.
 	tofuOriginHost = "ghcr.io"
-	tofuOriginPath = "openova-io/tofu-providers"
+	tofuOriginPath = "openova-io/tofu-providers-2"
+	tofuDigestPath = "openova-io/tofu-providers"
 	// tofuList is the ConfigMap the cutover copies the packages by.
 	tofuList = kitDir + "/infrastructure/providers/base/opentofu-providers.yaml"
 )
@@ -162,18 +166,31 @@ func listedPackages(tree string) ([]listedPackage, error) {
 // without a zip for one platform, with its reason and the packs it concerns.
 type tofuAnswer struct{ absent, unread, notes []string }
 
-// askTofuOrigin asks the origin for each package by its digest, and for what
-// platforms its index holds a zip.
+// atDigestPath is where the copy reads the package, by its digest.
+func (p listedPackage) atDigestPath() ref {
+	r := p.origin
+	r.Repo = tofuDigestPath + strings.TrimPrefix(r.Repo, tofuOriginPath)
+	return r
+}
+
+// askTofuOrigin asks the origin for each package by its digest, at the path
+// tofu init reads and at the one the copy reads, and for what platforms its
+// index holds a zip.
 func askTofuOrigin(ctx context.Context, d deps, packages []listedPackage) (a tofuAnswer) {
 	for _, p := range packages {
-		digest, err := d.resolve(ctx, p.origin)
+		asked := p.origin
+		digest, err := d.resolve(ctx, asked)
+		if err == nil {
+			asked = p.atDigestPath()
+			_, err = d.resolve(ctx, asked)
+		}
 		var has []string
 		if err == nil {
 			has, err = d.platforms(ctx, p.origin, digest)
 		}
 		switch {
 		case errors.Is(err, imageorigin.ErrNotHeld):
-			a.absent = append(a.absent, p.String()+": the origin does not hold it: "+err.Error()+"; the workflow mirror-tofu-providers publishes it")
+			a.absent = append(a.absent, p.String()+": the origin does not hold it at "+asked.Host+"/"+asked.Repo+": "+err.Error()+"; the workflow mirror-tofu-providers publishes it")
 			continue
 		case err != nil:
 			a.unread = append(a.unread, p.String()+": not read at the origin, so not known to be there: "+err.Error())
@@ -217,7 +234,7 @@ func tofuOriginCheck(ctx context.Context, tree string, d deps) ([]string, error)
 		}
 		return nil, err
 	}
-	out := []string{fmt.Sprintf("the origin %s/%s holds all %d listed OpenTofu provider packages", tofuOriginHost, tofuOriginPath, len(packages))}
+	out := []string{fmt.Sprintf("the origin %s/%s holds all %d listed OpenTofu provider packages, and %s/%s holds each by its digest", tofuOriginHost, tofuOriginPath, len(packages), tofuOriginHost, tofuDigestPath)}
 	for _, p := range packages {
 		out = append(out, p.String())
 	}

@@ -219,12 +219,19 @@ impossible.
   `REGISTRY_PULL_SECRET` names, at `/etc/opentofu/oci/config.json`; the
   ProviderConfig `default` writes the file into each Workspace as its
   credential `.tofurc` (source `Filesystem`). Before the cutover the address is
-  the origin, `ghcr.io/openova-io/tofu-providers`; the cutover copies the
+  the origin, `ghcr.io/openova-io/tofu-providers-2`; the cutover copies the
   packages into the Sovereign's registry and moves the host there (SOV-343).
 - The path is one value for the origin, the release's list, the copy and every
   reader. The release writes the path of its own list into the ConfigMap
   `flux-system/sovereign-release`, which wins over the variables document: a
-  document written before this default still says `tofu-providers`.
+  document written before this default still says `tofu-providers` or
+  `openova-io/tofu-providers`.
+- A published tag never moves, at the origin or in a Sovereign's registry. A
+  package whose content changes while its version stays gets a new path; the
+  former path keeps every package the releases before list. The origin holds
+  each package a second time, at `ghcr.io/openova-io/tofu-providers` under the
+  tag `digest-<64 hex>`: every version of `closure-copy` reads it there by its
+  digest, whatever path the release lists.
 - The packages are listed, each with the digest of its OCI index, in the
   ConfigMap `crossplane-system/opentofu-providers`, which
   `tools/guards/cmd/tofu-providers/write-list.sh` writes from each pack's
@@ -240,8 +247,7 @@ impossible.
   the packs it concerns.
 - On main, the workflow `mirror-tofu-providers` publishes every listed package
   that is absent at the origin (a pull request only checks), and fails when a digest
-  differs from the list. A version's tag moves in one case: the listed index
-  holds every manifest of the published one, unchanged, and adds a platform.
+  differs from the list or a published tag names another one.
 
 ## Packages
 

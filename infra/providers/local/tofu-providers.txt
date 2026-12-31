@@ -5,7 +5,7 @@
 # none, the platform's line says `none` and the reason; the release names it.
 # `go run ./cmd/tofu-providers check` (tools/guards) holds the digest against the zips.
 # The workflow mirror-tofu-providers publishes each package for both platforms at
-# ghcr.io/openova-io/tofu-providers/<namespace>/<type>:<version>;
+# ghcr.io/openova-io/tofu-providers-2/<namespace>/<type>:<version>;
 # bash tools/guards/cmd/tofu-providers/write-list.sh writes the union of every
 # pack's list into the ConfigMap crossplane-system/opentofu-providers.
 registry.opentofu.org/hashicorp/random 3.9.1 sha256:4950624ed16c35479163f47c5765c4e6ad28016356e28c39edff03ce81099a88
