@@ -217,6 +217,10 @@ type Custody struct {
 	// CredentialAdopted: the child goes on with the key it was created with.
 	// No key was revoked, whatever the release body says.
 	CredentialAdopted bool `json:"credentialAdopted,omitempty"`
+	// CredentialFreedAt is when the parent was told that the released child is
+	// decommissioned: from then on the record holds no fingerprint of its cloud
+	// key, and another Sovereign may have that key.
+	CredentialFreedAt *time.Time `json:"credentialFreedAt,omitempty"`
 }
 
 // RetryCall is one accepted retry call of a deployment.
@@ -572,7 +576,8 @@ type Store struct {
 	// released holds, by id, the tombstone this Store saved or read with
 	// status released, encoded as Save writes it: Save refuses any other
 	// record for that id, so neither a late save of the full record nor a
-	// save that adds to the tombstone (an event, a field) changes it.
+	// save that adds to the tombstone (an event, a field) changes it. The one
+	// change it takes is freesKey, once and never back.
 	released map[string][]byte
 }
 
@@ -586,6 +591,19 @@ func (s *Store) noteReleased(rec Record) {
 		s.released = map[string][]byte{}
 	}
 	s.released[rec.ID], _ = encode(rec)
+}
+
+// freesKey reports whether data, the encoded rec, is the tombstone tomb with
+// one change: the fingerprint of the cloud key is off and CredentialFreedAt,
+// not set before, is set.
+func freesKey(tomb, data []byte, rec Record) bool {
+	var freed Record
+	if rec.Custody.CredentialFreedAt == nil || json.Unmarshal(tomb, &freed) != nil || freed.Custody.CredentialFreedAt != nil {
+		return false
+	}
+	freed.Request.CloudCredentialFingerprint, freed.Custody.CredentialFreedAt = nil, rec.Custody.CredentialFreedAt
+	want, err := encode(freed)
+	return err == nil && bytes.Equal(data, want)
 }
 
 // encode is rec as Save writes it. Encoder rather than MarshalIndent — we
@@ -672,7 +690,7 @@ func (s *Store) Save(rec Record) error {
 	if err != nil {
 		return fmt.Errorf("store: marshal deployment %q: %w", rec.ID, err)
 	}
-	if tomb, ok := s.released[rec.ID]; ok && !bytes.Equal(data, tomb) {
+	if tomb, ok := s.released[rec.ID]; ok && !bytes.Equal(data, tomb) && !freesKey(tomb, data, rec) {
 		return fmt.Errorf("store: deployment %q is released; only its tombstone is saved, not a record with status %q that differs from it", rec.ID, rec.Status)
 	}
 

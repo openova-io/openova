@@ -7,6 +7,7 @@
 #   * wipe  -> CAPTURES the cloud-init log FIRST (GET /cloudinit-log, #3132),
 #             then POST /wipe   <-- debug-before-wipe; no POST when the log is
 #             neither kept nor answered as none
+#   * decommissioned -> tells the parent that a released Sovereign is gone, which frees its cloud key; wipe does it itself
 #   * sweep -> lists what a wiped deployment left (scripts/flight-sweep.sh) until
 #             nothing is left, at most 30 min; fire refuses without a clean sweep
 #   * for .github/workflows/release-flight.yaml, whose one rule is that everything that can refuse the fire is checked
@@ -139,6 +140,21 @@ sweep() {
   done
 }
 
+# decommissioned <id> — tells the parent that the released Sovereign <id> is gone, so that its cloud key is free for the
+# next one (POST /decommissioned, ADR-0060). wipe calls it after a decommission that ended well; by hand it is for a
+# Sovereign that was removed in another way, or whose report was not taken. Send it only when nothing of that Sovereign
+# runs any more: the next Sovereign may replace and end the key. A repeat changes nothing. Exit 0: the parent counts the
+# key as free. 1: it does not (its answer is printed). 2: usage.
+decommissioned() {
+  local id="${1:-}" ans code
+  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 decommissioned <deployment id>"; return 2 ;; esac
+  ans="$(mktemp)"
+  code=$(http -o "$ans" -X POST -H "Authorization: Bearer $(_tok)" -H "Content-Type: application/json" -d '{}' "${API}/${id}/decommissioned")
+  cat "$ans" 2>/dev/null; echo; rm -f "$ans"
+  if [ "$code" = 200 ]; then echo "KEY FREED ${id}: the parent counts its cloud key as free"; return 0; fi
+  echo "!! KEY NOT FREED ${id}: HTTP ${code}: the parent still counts its cloud key as taken"; return 1
+}
+
 # wipe <id> [fqdn] — DEBUG-BEFORE-WIPE: capture first, ALWAYS, then wipe.
 # A Sovereign that has been handed over is wiped only with its FQDN as the
 # second argument, sent as header X-Confirm-Sovereign-FQDN; without it the
@@ -152,7 +168,9 @@ sweep() {
 # on the owner's machine: sovereign-ops decommission (SOVEREIGN_OPS, default on the PATH) with the flags after the fqdn
 # (the offline key backup, the bucket, the module, the inputs; docs/RUNBOOKS.md) and --confirm-fqdn <fqdn> LAST, as the
 # last value of a flag wins and a --confirm-fqdn among the flags must not name another Sovereign. 5: it destroyed
-# every state of the bucket; wipe-result does not apply, the parent records no wipe of it. 6: it refused or stopped (above).
+# every state of the bucket, and the parent took the report of it (decommissioned); wipe-result does not apply, the
+# parent records no wipe of it. 6: it refused or stopped (above), and the parent is told nothing. 7: it destroyed every
+# state, but the parent did not take the report: its cloud key stays taken until `decommissioned <id>` ends with 0.
 # A wipe without a kept variables document still goes on (a teardown by hand), with the warning that its sweep
 # and a fire after it will refuse; a flight keeps the document before the wipe (`preflight`) and stops without it.
 wipe() {
@@ -167,7 +185,10 @@ wipe() {
   if [ "$code" = 202 ]; then echo "wipe submitted: $id"; return 0; fi
   if [ "$code" = 409 ] && [ "$(jq -r '.error // ""' "${FLIGHT_DIR}/${id}-wipe.json" 2>/dev/null)" = released ]; then
     echo "== ${id} is released: the owner's decommission =="
-    if "${SOVEREIGN_OPS:-sovereign-ops}" decommission "${@:3}" --confirm-fqdn "$fqdn"; then echo "DECOMMISSIONED ${id}"; return 5; fi
+    if "${SOVEREIGN_OPS:-sovereign-ops}" decommission "${@:3}" --confirm-fqdn "$fqdn"; then
+      echo "DECOMMISSIONED ${id}"; decommissioned "$id" && return 5
+      echo "!! ${id} is destroyed; repeat the report alone: $0 decommissioned ${id}"; return 7
+    fi
     echo "!! DECOMMISSION NOT DONE ${id}: sovereign-ops names where it stopped (above)"; return 6
   fi
   # No 202 is not "nothing wiped": the API may have taken the wipe behind a gateway that answered late. Read the state.
@@ -818,19 +839,21 @@ requested() {
 
 # writes <file> [canon] — every line of <file> that makes a write call, in any form: a method POST, PUT, PATCH or DELETE
 # given with -X, --request or --method; curl or http with a body (-d, --data..., -T, --upload-file, -F, --form...); gh api
-# with a field or an input; kubectl with a verb that changes an object; tofu with apply or destroy. With canon, the two
-# canonical calls of this script are the allow-list, each there exactly once with its one method, POST: the wipe and the
-# create, the lines that start `  code=$(http -o <file>` and end `"${API}/${id}/wipe")` and `"${API}")`. Prints
+# with a field or an input; kubectl with a verb that changes an object; tofu with apply or destroy. With canon, the three
+# canonical calls of this script are the allow-list, each there exactly once with its one method, POST: the wipe, the
+# create and the report of a decommission, the lines that start `  code=$(http -o <file>` and end `"${API}/${id}/wipe")`,
+# `"${API}")` and `"${API}/${id}/decommissioned")`. Prints
 # "<line number>: <line>" of every other; exit 1 when there is one, or a canonical call is not there once; 2 when
 # <file> cannot be read. (The patterns below are written so that no line of this function matches them.)
 writes() {
-  local f="${1:-}" canon="${2:-}" no=0 bad=0 nw=0 nc=0 line m='(POST|PUT|PATCH|DELETE)' q="[\"']?"
+  local f="${1:-}" canon="${2:-}" no=0 bad=0 nw=0 nc=0 nd=0 line m='(POST|PUT|PATCH|DELETE)' q="[\"']?"
   local r1="(-X|--request|--method)[[:space:]=]*${q}${m}" pre='(^|[[:space:]$(`;&|{])'
   local r2="${pre}(curl|http)[[:space:]]([^|;&]*[[:space:]])?(-d|--data[a-z-]*|-T|--upload-file|-F|--form[a-z-]*)([[:space:]=]|$)"
   local r3="${pre}gh[[:space:]]+api[[:space:]]([^|;&]*[[:space:]])?(-f|-F|--field|--raw-field|--input)([[:space:]=]|$)"
   local r4="${pre}kubectl[[:space:]]([^|;&]*[[:space:]])?(delete|apply|patch|create|replace|scale|set|edit|label|annotate|cordon|drain|taint|rollout)([[:space:]]|$)"
-  local r5="${pre}tofu[[:space:]]+(apply|destroy)" aw ac
+  local r5="${pre}tofu[[:space:]]+(apply|destroy)" aw ac ad
   aw='^  code=\$\(http -o [^ ]+ -X[ ]POST .*"\$\{API\}/\$\{id\}/wipe"\)$'; ac='^  code=\$\(http -o [^ ]+ -X[ ]POST .*"\$\{API\}"\)$'
+  ad='^  code=\$\(http -o [^ ]+ -X[ ]POST .*"\$\{API\}/\$\{id\}/decommissioned"\)$'
   [ -r "$f" ] || { echo "WRITES NOT MEASURED: ${f} cannot be read"; return 2; }
   while IFS= read -r line || [ -n "$line" ]; do
     no=$((no + 1))
@@ -838,10 +861,11 @@ writes() {
     if [ -n "$canon" ] && ! [[ ${line/-X[ ]POST/} =~ $r1 ]]; then
       if [[ $line =~ $aw ]]; then nw=$((nw + 1)); continue; fi
       if [[ $line =~ $ac ]]; then nc=$((nc + 1)); continue; fi
+      if [[ $line =~ $ad ]]; then nd=$((nd + 1)); continue; fi
     fi
     echo "${no}: ${line}"; bad=1
   done < "$f"
-  if [ -n "$canon" ] && [ "$nw:$nc" != 1:1 ]; then echo "the canonical wipe is there ${nw} times and the create ${nc} times, not once each"; bad=1; fi
+  if [ -n "$canon" ] && [ "$nw:$nc:$nd" != 1:1:1 ]; then echo "the canonical wipe is there ${nw} times, the create ${nc} times and the report of a decommission ${nd} times, not once each"; bad=1; fi
   return "$bad"
 }
 
@@ -954,12 +978,21 @@ self_test() {
   EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a 502 of the gateway while the deployment stands as it was: nothing was wiped" 1 "404 @nolog;502 @none;200 @ready" wipe aa11 t1.omani.works
   EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a cloud-init log that is not measured sends no wipe" 1 "502 @none;202 @none" wipe aa11 t1.omani.works
   if grep -q -F "${API}/aa11/wipe" "$d/plan.urls"; then echo "FAIL wipe: the POST was sent without the cloud-init log"; failed=1; else echo "ok   wipe: no POST is sent without the cloud-init log"; fi
-  printf '{"error":"released"}\n' > "$d/released"; printf '{"error":"other"}\n' > "$d/other409"
-  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a released Sovereign is destroyed by the owner's decommission" 5 "404 @nolog;409 @released" wipe aa11 t1.omani.works --key-backup /k
+  printf '{"error":"released"}\n' > "$d/released"; printf '{"error":"other"}\n' > "$d/other409"; printf '{"credentialFreedAt":"2026-12-31T00:00:00Z"}\n' > "$d/freed"
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a released Sovereign is destroyed by the owner's decommission" 5 "404 @nolog;409 @released;200 @freed" wipe aa11 t1.omani.works --key-backup /k
+  is "wipe: after the decommission the parent is told, once and last" "$(grep -c '/decommissioned$' "$d/plan.urls") $(tail -n 1 "$d/plan.urls")" "1 ${API}/aa11/decommissioned"
   [ "$(cat "$d/plan.ops")" = "decommission --key-backup /k --confirm-fqdn t1.omani.works" ] && echo "ok   wipe: decommission gets the fqdn and the flags after it" || { echo "FAIL wipe: decommission got: $(cat "$d/plan.ops")"; failed=1; }
-  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a --confirm-fqdn among the flags runs the decommission" 5 "404 @nolog;409 @released" wipe aa11 t1.omani.works --confirm-fqdn t2.omani.works
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a --confirm-fqdn among the flags runs the decommission" 5 "404 @nolog;409 @released;200 @freed" wipe aa11 t1.omani.works --confirm-fqdn t2.omani.works
   [ "$(cat "$d/plan.ops")" = "decommission --confirm-fqdn t2.omani.works --confirm-fqdn t1.omani.works" ] && echo "ok   wipe: the fqdn of the wipe comes after a --confirm-fqdn among the flags" || { echo "FAIL wipe: decommission got: $(cat "$d/plan.ops")"; failed=1; }
-  SOVEREIGN_OPS="$d/bin/sovereign-ops" STUB_OPS=1 EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a decommission that stops is not done" 6 "404 @nolog;409 @released" wipe aa11 t1.omani.works
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" STUB_OPS=1 EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a decommission that stops is not done" 6 "404 @nolog;409 @released;200 @freed" wipe aa11 t1.omani.works
+  is "wipe: a decommission that stops tells the parent nothing" "$(grep -c '/decommissioned$' "$d/plan.urls")" 0
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a report the parent does not take is not hidden" 7 "404 @nolog;409 @released;500 @none" wipe aa11 t1.omani.works
+  is "wipe: it says that the Sovereign is destroyed and how to repeat the report" "$(grep -c -e '^DECOMMISSIONED aa11$' -e 'KEY NOT FREED aa11: HTTP 500' -e 'decommissioned aa11$' "$d/out")" 3
+  case_ "decommissioned: a report by hand that the parent takes" 0 "200 @freed" decommissioned aa11
+  is "decommissioned: by hand it calls the parent's route and nothing else" "$(cat "$d/plan.urls")" "${API}/aa11/decommissioned"
+  case_ "decommissioned: a refusal frees nothing" 1 "409 @other409" decommissioned aa11
+  case_ "decommissioned: no answer frees nothing" 1 "000 @none" decommissioned aa11
+  case_ "decommissioned: no id is a usage error" 2 "200 @freed" decommissioned
   rm -f "$d/plan.ops"; SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a 409 other than released runs no decommission" 1 "404 @nolog;409 @other409;200 @ready" wipe aa11 t1.omani.works
   [ ! -e "$d/plan.ops" ] && echo "ok   wipe: no decommission for a 409 other than released" || { echo "FAIL wipe: decommission ran for another 409"; failed=1; }
   FIRE_REQUEST='[1]' case_ "request body: a FIRE_REQUEST that is no JSON object is refused" 1 "200 @none" request_body t1 omani.works
@@ -1205,12 +1238,12 @@ self_test() {
   done
   [ ! -e "$d/ev5" ] && echo "ok   cloudinit-log: an answer that is not measured keeps no file" || { echo "FAIL cloudinit-log kept a file: $(ls "$d/ev5")"; failed=1; }
   # The canonical endpoints: every line of this script is read, and its only write calls are the canonical wipe and
-  # create; the flight workflow makes no write call at all (its wipe and fire go through this script). One added call of
-  # each form, in the middle of a copy of the script, turns the check red (the calls are put together here so that no
+  # create and the report of a decommission; the flight workflow makes no write call at all (its wipe and fire go
+  # through this script). One added call of each form, in the middle of a copy of the script, turns the check red (the calls are put together here so that no
   # line of this test is itself a write call).
   local wf="${REPO_ROOT}/.github/workflows/release-flight.yaml" X=-X D=-d K='kube'ctl mid mu nm pair
   if writes "${BASH_SOURCE[0]}" canon > "$d/writes" && [ -s "$wf" ] && writes "$wf" > "$d/writes-wf" && ! grep -q -E 'nodePort|NodePort' "$wf"; then
-    echo "ok   canon: the only write calls are the canonical wipe and create, and the workflow makes none of its own"
+    echo "ok   canon: the only write calls are the canonical wipe and create and the report of a decommission, and the workflow makes none of its own"
   else echo "FAIL canon: $(cat "$d/writes" "$d/writes-wf" 2>&1 | tr '\n' ' ')"; failed=1; fi
   mid=$(( $(wc -l < "${BASH_SOURCE[0]}") / 2 ))
   for pair in "a POST given with $X|curl -sk $X POST \"\${API}/x\"" "a PUT given with $X|  curl -s $X PUT \"\${API}/x\"" \
@@ -1226,6 +1259,9 @@ self_test() {
   awk -v n="$mid" -v f="$d/create-line" 'BEGIN {getline l < f} {print} NR == n {print l}' "${BASH_SOURCE[0]}" > "$d/mutant.sh"
   if [ "$(grep -c . "$d/create-line")" = 1 ] && ! writes "$d/mutant.sh" canon > "$d/writes"; then echo "ok   canon: a second canonical create fails"
   else echo "FAIL canon: a second canonical create passed"; failed=1; fi
+  awk '{print} /^  code=.*\/decommissioned"\)$/' "${BASH_SOURCE[0]}" > "$d/mutant.sh"
+  if ! cmp -s "$d/mutant.sh" "${BASH_SOURCE[0]}" && ! writes "$d/mutant.sh" canon > "$d/writes"; then echo "ok   canon: a second report of a decommission fails"
+  else echo "FAIL canon: a second report of a decommission passed"; failed=1; fi
   awk -v x="$X" '/^  code=\$\(http -o "\$out" / { sub(" " x " POST ", " " x " POST " x " DELETE ") } {print}' "${BASH_SOURCE[0]}" > "$d/mutant.sh"
   if ! cmp -s "$d/mutant.sh" "${BASH_SOURCE[0]}" && ! writes "$d/mutant.sh" canon > "$d/writes"; then echo "ok   canon: the canonical create with a second method fails"
   else echo "FAIL canon: the canonical create with a second method passed"; failed=1; fi
@@ -1382,6 +1418,7 @@ self_test() {
 case "${1:-}" in
   fire)      shift; fire "$@" ;;
   wipe)      shift; wipe "$@" ;;
+  decommissioned) shift; decommissioned "$@" ;;
   capture)   shift; capture "$@" ;;
   sweep)     shift; sweep "$@" ;;
   standing)  shift; standing "$@" ;;
@@ -1405,7 +1442,7 @@ case "${1:-}" in
   unseal)       shift; unseal_file "$@" ;;
   owner-env)    owner_env ;;
   --self-test) self_test ;;
-  *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | capture <id> | sweep <id>"
+  *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | decommissioned <id> | capture <id> | sweep <id>"
      echo "          | standing | wipe-result <id> | wait-ready <id> | kubeconfig <id> a|b | kubeconfig-match <id> <a> <b> | --self-test"
      echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file> | requested <id>"
      echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"

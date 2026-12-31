@@ -546,6 +546,31 @@ func TestImportAcceptsTheSameBundleTwice(t *testing.T) {
 	}
 }
 
+// TestImportAcceptsTheBundleAgainAfterAReport: a child of the bundle was
+// reported as decommissioned here in between; its record keeps that.
+func TestImportAcceptsTheBundleAgainAfterAReport(t *testing.T) {
+	s, keyPath := mvKeys(t)
+	m := newReplacement(t, keyPath)
+	body := sign(t, s, mvMFQDN, mvTomb(mvGone, "g1.omani.works"))
+	if got := m.importBody(t, body); got.Code != http.StatusOK {
+		t.Fatalf("%d %s", got.Code, got.Body)
+	}
+	freed, err := m.st.Load(mvGone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	freed.Custody.CredentialFreedAt = &at
+	if err := handler.Custody(m.h).Release(mvGone, freed); err != nil {
+		t.Fatal(err)
+	}
+	got := m.importBody(t, body)
+	kept, err := m.st.Load(mvGone)
+	if got.Code != http.StatusOK || err != nil || kept.Custody.CredentialFreedAt == nil {
+		t.Errorf("%d %s, the record %+v %v", got.Code, got.Body, kept.Custody, err)
+	}
+}
+
 // mvZones is a parent's PowerDNS that hosts the zones named.
 type mvZones []string
 

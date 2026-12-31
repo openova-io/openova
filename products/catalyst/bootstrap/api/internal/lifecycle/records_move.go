@@ -417,6 +417,7 @@ func (m *RecordsMove) Import(w http.ResponseWriter, r *http.Request) {
 			fresh = append(fresh, rec)
 			continue
 		}
+		held.Record.Custody.CredentialFreedAt = nil // written here after an import (Decommissioned); no bundle carries it
 		a, errA := json.Marshal(held.Record)
 		c, errC := json.Marshal(rec)
 		if errA != nil || errC != nil || !bytes.Equal(a, c) {

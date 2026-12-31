@@ -60,7 +60,9 @@
 // times, name servers and the custody fields. That record (GET
 // /api/v1/deployments/{id}) and the custody report stay readable; every route
 // that acts on the child's cloud resources or clusters answers 409
-// (RefuseReleased).
+// (RefuseReleased). One thing on the tombstone still changes, once: the report
+// that the child was decommissioned takes the fingerprint of its cloud key off
+// (Decommissioned).
 package lifecycle
 
 import (
@@ -85,6 +87,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -239,7 +242,7 @@ func Tombstone(rec store.Record, releasedAt time.Time, serial int64, lineage str
 		Custody: store.Custody{CloudAccount: rec.Custody.CloudAccount, ReleasedAt: &at,
 			StateSerial: &serial, StateLineage: lineage, MailService: rec.Custody.MailService,
 			OperatorCredentialSame: rec.Custody.OperatorCredentialSame, CredentialKnownElsewhere: rec.Custody.CredentialKnownElsewhere,
-			CredentialAdopted: rec.Custody.CredentialAdopted},
+			CredentialAdopted: rec.Custody.CredentialAdopted, CredentialFreedAt: rec.Custody.CredentialFreedAt},
 	}
 }
 
@@ -300,6 +303,8 @@ type CustodyStore interface {
 	// Release saves tomb as the child's record and holds it in memory in
 	// place of the full record. A child that chose its own mail service
 	// (tomb.Custody.MailService) then loses its right to send notices here.
+	// The tombstone of a released child is replaced only by the same one with
+	// its cloud key freed (Decommissioned); the store refuses any other.
 	Release(id string, tomb store.Record) error
 }
 
@@ -333,6 +338,7 @@ type Report struct {
 	CloudAccount        string   `json:"cloudAccount"`
 	HandoverCompletedAt string   `json:"handoverCompletedAt,omitempty"`
 	ReleasedAt          string   `json:"releasedAt,omitempty"`
+	CredentialFreedAt   string   `json:"credentialFreedAt,omitempty"`
 	GeneratedAt         string   `json:"generatedAt"`
 	Found               []string `json:"found"`
 	NotKnown            []string `json:"notKnown"`
@@ -353,11 +359,13 @@ type Report struct {
 
 var errNotConfigured = errors.New("its directory is not configured")
 
-// Custody serves the release and the custody report.
+// Custody serves the release, the custody report and the report of a
+// decommission.
 type Custody struct {
 	Store CustodyStore
 	Log   *slog.Logger
-	Now   func() time.Time // nil: time.Now
+	Now   func() time.Time  // nil: time.Now
+	Audit func() *audit.Bus // the bus of Decommissioned; nil, or a nil bus, records nothing (a test)
 	// remove removes one path; nil: os.RemoveAll. A test fails it.
 	remove func(string) error
 }
@@ -701,6 +709,9 @@ func (c *Custody) scan(id string, child Child) Report {
 	}
 	if rec.Custody.ReleasedAt != nil {
 		rep.ReleasedAt = rec.Custody.ReleasedAt.UTC().Format(time.RFC3339)
+	}
+	if rec.Custody.CredentialFreedAt != nil {
+		rep.CredentialFreedAt = rec.Custody.CredentialFreedAt.UTC().Format(time.RFC3339)
 	}
 	return rep
 }

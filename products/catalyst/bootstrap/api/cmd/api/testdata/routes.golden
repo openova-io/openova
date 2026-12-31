@@ -224,6 +224,7 @@ POST /api/v1/deployments/{depId}/admin/user-access handler.(*Handler).CreateUser
 POST /api/v1/deployments/{depId}/jobs/{jobId}/retry handler.(*Handler).RetryJob-fm 3
 POST /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/{action} handler.(*Handler).ReconcilerAction-fm 3
 POST /api/v1/deployments/{depId}/refresh-watch handler.(*Handler).RefreshWatch-fm 3
+POST /api/v1/deployments/{id}/decommissioned lifecycle.(*Custody).Decommissioned-fm 7
 POST /api/v1/deployments/{id}/mint-handover-token handler.(*Handler).MintHandoverToken-fm 7
 POST /api/v1/deployments/{id}/network-registry lifecycle.(*NetworkRegistry).Serve-fm 7
 POST /api/v1/deployments/{id}/notification-caller RegisterNotificationCaller.(closure) 7
