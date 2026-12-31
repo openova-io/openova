@@ -433,7 +433,7 @@ func TestWipeAgainAfterAFailedDestroy(t *testing.T) {
 	m := newStandIn(t)
 	m.record, m.hasProgram = recordOf(testID, false), true
 	p := adapter(t, newRegistry(t, "amd64", false))
-	var fails error = errors.New("no state")
+	fails := errors.New("no state")
 	p.destroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error { return fails }
 	spec := providers.WipeSpec{DeploymentID: testID, SovereignFQDN: "sov.example.test", Creds: m.creds()}
 	out, err := p.Wipe(context.Background(), spec, nil)
