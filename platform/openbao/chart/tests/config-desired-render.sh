@@ -37,7 +37,8 @@
 #       and whose role binds the catalyst-api service account with audience
 #       openbao, sso-bridge (SEC-344), the same on +/shared/sso-oidc/e1 for
 #       the bp-sso-bridge reconciler, binding (SVC-270), the same on
-#       +/shared/binding-* for the Jobs of bp-object-bucket (object-bucket of
+#       +/shared/binding-* and +/backup/binding-* (SEC-631, the bucket of a
+#       database's backup) for the Jobs of bp-object-bucket (object-bucket of
 #       seaweedfs), and organization-controller (CTL-126), the same on the
 #       robot tokens catalyst-system/sa/catalyst-api-cutover-driver/
 #       gitea-robot-*, the realm registrars sso-bridge/sa/sso-bridge-reconciler/
@@ -48,7 +49,7 @@
 #       model-gateway/sa/model-meter/upstream-key/e1 alone, for the Job
 #       model-meter-upstream-key of bp-model-gateway, never for the meter
 #       itself, and provider-opentofu (CLD-221), the same on
-#       +/shared/binding-* for the engine pod of every Workspace
+#       the same two patterns for the engine pod of every Workspace
 #       (provider-opentofu of crossplane-system), and release-sync-login
 #       (SOV-520), the same on flux-system/sa/release-sync/registry-login/e1
 #       alone, for the Job release-sync-login of bp-harbor; the simulation
@@ -379,7 +380,7 @@ producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'ax
   'machine-ops/sa/+/enrol-*' 'vm-migration-system/sa/vm-migration-worker/source-*' '+/shared/user-*' '+/shared/model-key-*' > "$TMP/want-capi.hcl"
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"
 producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
-producer_text '+/shared/binding-*' > "$TMP/want-object-bucket.hcl"
+producer_text '+/shared/binding-*' '+/backup/binding-*' > "$TMP/want-object-bucket.hcl"
 producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' \
   'sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*' > "$TMP/want-org.hcl"
 producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' \
@@ -409,7 +410,7 @@ check "C8 the default renders eight producer identities, catalyst-api, sso-bridg
   test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite sys/policies/acl/producer-organization-controller\nwrite sys/policies/acl/producer-model-upstream-key\nwrite sys/policies/acl/producer-provider-opentofu\nwrite sys/policies/acl/producer-release-sync-login\nwrite sys/policies/acl/producer-notification-mail-login\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding\nwrite auth/kubernetes/role/producer-organization-controller\nwrite auth/kubernetes/role/producer-model-upstream-key\nwrite auth/kubernetes/role/producer-provider-opentofu\nwrite auth/kubernetes/role/producer-release-sync-login\nwrite auth/kubernetes/role/producer-notification-mail-login')" \
   -a "$(same_policy "$TMP/default.yaml" producer-sso-bridge "$TMP/want-sso.hcl" && echo y)" = y \
   -a "$(same_role "$TMP/default.yaml" producer-sso-bridge '{"audience":"openbao","bound_service_account_names":["sso-bridge-reconciler"],"bound_service_account_namespaces":["sso-bridge"],"max_ttl":"1h","policies":["producer-sso-bridge"],"ttl":"15m"}' && echo y)" = y
-check "C8 default producer-binding (SVC-270): create + update on +/shared/binding-*, read + delete on its metadata, update on its destroy/, no read" \
+check "C8 default producer-binding (SVC-270): create + update on +/shared/binding-* and +/backup/binding-*, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-binding "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-binding binds object-bucket of seaweedfs, the Jobs of bp-object-bucket, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-binding '{"audience":"openbao","bound_service_account_names":["object-bucket"],"bound_service_account_namespaces":["seaweedfs"],"max_ttl":"1h","policies":["producer-binding"],"ttl":"15m"}'
@@ -425,7 +426,7 @@ check "C8 default producer-notification-mail-login (ADR-0044): create + update o
   same_policy "$TMP/default.yaml" producer-notification-mail-login "$TMP/want-notification-mail.hcl"
 check "C8 default role producer-notification-mail-login binds bp-stalwart-sovereign-setup of platform, the setup Job of the mail server, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-notification-mail-login '{"audience":"openbao","bound_service_account_names":["bp-stalwart-sovereign-setup"],"bound_service_account_namespaces":["platform"],"max_ttl":"1h","policies":["producer-notification-mail-login"],"ttl":"15m"}'
-check "C8 default producer-provider-opentofu (CLD-221): create + update on +/shared/binding-* and nothing else, read + delete on its metadata, update on its destroy/, no read" \
+check "C8 default producer-provider-opentofu (CLD-221): create + update on +/shared/binding-* and +/backup/binding-* and nothing else, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-provider-opentofu "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-provider-opentofu binds provider-opentofu of crossplane-system, the engine pod of every Workspace, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-provider-opentofu '{"audience":"openbao","bound_service_account_names":["provider-opentofu"],"bound_service_account_namespaces":["crossplane-system"],"max_ttl":"1h","policies":["producer-provider-opentofu"],"ttl":"15m"}'

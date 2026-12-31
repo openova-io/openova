@@ -1347,6 +1347,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	if ferr != nil {
 		return ferr
 	}
+	// The bucket of a database's backup reaches the release by one Secret of
+	// the database operator, never by a value (docs/adr/0053).
+	files, ferr = withBackupStores(files)
+	if ferr != nil {
+		return r.markDegraded(ctx, app, ReasonRenderError, ferr.Error())
+	}
 	if governed {
 		// ADR-0015 D8 — the Continuum rides in every region file, and the
 		// transition fields Continuum committed are kept.
@@ -1508,7 +1514,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		finalReady = "True"
 		finalReason = ReasonReconciled
 		finalMessage = fmt.Sprintf("Application %s/%s installed across %d region(s); Ready=True from downstream HelmRelease(s)",
-			app.GetNamespace(), app.GetName(), effectiveRegions)
+			app.GetNamespace(), app.GetName(), effectiveRegions) + backupNotice(app)
 	}
 
 	// #5955 (generalises #5513) — a downstream HelmRelease Ready=True means

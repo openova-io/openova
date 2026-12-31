@@ -449,16 +449,22 @@ path "ldap/library/+" {
 {{ end -}}
 
 {{- /* The namespace's External Secrets identity: creates values below its own
-namespace of mounted/ (never reads one back) and keeps its own namespace of
+namespace of mounted/ (reads none of them back) and keeps its own namespace of
 the apps prefix. A PushSecret to a kv v2 store writes custom_metadata
 (managed-by: external-secrets) on the key's metadata path before the value
 (External Secrets 0.16.2, pkg/provider/vault/client_push.go): create on a new
 key, update on one whose metadata exists. Beyond the push, update lets it set
 max_versions, cas_required and delete_version_after of its own keys, which
-it can already delete. */ -}}
+it can already delete. The one part of mounted/ it reads, and does not write,
+is <namespace>/backup/*, the keys of the buckets that keep its databases'
+backups (docs/adr/0053): the database operator takes a Secret reference only,
+and no Pod's role (policy workload) reads that part. */ -}}
 {{- define "openbao.policy.eso-ns" -}}
 path "mounted/data/{{ .ns }}/*" {
   capabilities = ["create"]
+}
+path "mounted/data/{{ .ns }}/backup/*" {
+  capabilities = ["read"]
 }
 path "mounted/metadata/{{ .ns }}/*" {
   capabilities = ["read", "delete"]
@@ -1024,7 +1030,7 @@ false or 0 included (no default hides it); null or no key means no key. */ -}}
 {{- /* SEC-192: the producer identities of the value `producers`, each pattern
 in the path grammar that values.yaml states; anything else fails the render. */ -}}
 {{- $dns := `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` -}}
-{{- $grammar := `^(\+|[a-z0-9]([-a-z0-9]*[a-z0-9])?)/(sa/(\+|[a-z0-9]([-a-z0-9]*[a-z0-9])?)|shared)/[a-z0-9-]+(\*|/\*|/e[1-9][0-9]*)$` -}}
+{{- $grammar := `^(\+|[a-z0-9]([-a-z0-9]*[a-z0-9])?)/(sa/(\+|[a-z0-9]([-a-z0-9]*[a-z0-9])?)|shared|backup)/[a-z0-9-]+(\*|/\*|/e[1-9][0-9]*)$` -}}
 {{- $producers := list -}}
 {{- /* SVC-638: a product's Git client, off by default: no pattern, no peer
 role and no identity role of it is rendered. */ -}}

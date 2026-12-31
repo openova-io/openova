@@ -113,11 +113,12 @@ func CheckDocument(implementation, release string, own []interface{}, sections i
 }
 
 // contextKey answers the key of a Context in its chart (<consumer namespace>/<name>/<alias>) and the stem of its
-// binding path (mounted/data/<consumer namespace>/shared/binding-<alias>).
+// binding path (mounted/data/<consumer namespace>/<tier>/binding-<alias>).
 func contextKey(entry map[string]interface{}) (string, string) {
-	ns := text(orDict(entry["consumer"]).(map[string]interface{})["namespace"])
+	consumer := orDict(entry["consumer"]).(map[string]interface{})
+	ns := text(consumer["namespace"])
 	alias := text(entry["alias"])
-	return ns + "/" + text(entry["name"]) + "/" + alias, "mounted/data/" + ns + "/shared/binding-" + alias
+	return ns + "/" + text(entry["name"]) + "/" + alias, stem(ns, contextTier(text(entry["capability"]), consumer), alias)
 }
 
 func sortedKeys(m map[string]interface{}) []string {
@@ -162,14 +163,18 @@ func checkContext(implementation string, entry map[string]interface{}, section s
 	if section != "" && section != ns {
 		return fmt.Errorf("consumer.namespace %q is not the section's namespace %s", ns, section)
 	}
+	if d := text(consumer["database"]); served == "object-storage" && d != "" && !dnsLabel.MatchString(d) {
+		return fmt.Errorf("consumer.database %q is not the name of a database", d)
+	}
 	b, ok := orDict(entry["binding"]).(map[string]interface{})
 	if !ok {
 		return fmt.Errorf("binding is not a map")
 	}
 	// ns and alias passed the two rules above, so neither holds a character a pattern reads.
 	path := text(b["path"])
-	if !regexp.MustCompile(fmt.Sprintf("^mounted/data/%s/shared/binding-%s/%s$", ns, alias, rule.Epoch)).MatchString(path) {
-		return fmt.Errorf("binding.path %q is not mounted/data/%s/shared/binding-%s/e<N>", path, ns, alias)
+	want := stem(ns, contextTier(served, consumer), alias)
+	if !regexp.MustCompile("^" + want + "/" + rule.Epoch + "$").MatchString(path) {
+		return fmt.Errorf("binding.path %q is not %s/e<N>", path, want)
 	}
 	if rule.RetentionLimit == "" {
 		return nil
@@ -219,12 +224,12 @@ func CheckBeforeCommit(r *Resolved, implementation, consumerNS string, entry map
 	for k, v := range entry {
 		committed[k] = v
 	}
-	if b, ok := entry["binding"].(map[string]interface{}); ok && b["path"] == PendingPath(consumerNS, r.ServiceAccount, r.Alias, r.Capability) {
+	if b, ok := entry["binding"].(map[string]interface{}); ok && b["path"] == r.pendingPath(consumerNS) {
 		nb := make(map[string]interface{}, len(b))
 		for k, v := range b {
 			nb[k] = v
 		}
-		nb["path"] = Path(consumerNS, r.ServiceAccount, r.Alias, 1)
+		nb["path"] = r.path(consumerNS, "e1")
 		committed["binding"] = nb
 	}
 	return CheckContext(implementation, committed)

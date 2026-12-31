@@ -2672,7 +2672,7 @@ subjects:
 // esoStoresDoc is the host-apps-tree filename of the Organization namespace's
 // External Secrets reader (SEC-205). It holds the same three objects the library
 // chart secrets-lib renders for a platform namespace
-// (platform/secrets-lib/chart/templates/_secret-stores.tpl):
+// (platform/secrets-lib/chart/templates/_secret-stores.tpl), and one more store:
 //
 //   - ServiceAccount eso-reader, with no token mount. OpenBao role eso-ns binds
 //     it in every namespace (platform/openbao/chart/templates/_config.tpl).
@@ -2684,11 +2684,16 @@ subjects:
 //     openbao/openbao-listener-ca; its ca.crt is the CA the store reads. The
 //     listener's issuer signs for the store's own namespace only, so the
 //     Organization holds a copy of the public CA, never a certificate.
+//   - SecretStore openbao-backup: mount mounted/ through the same login. The
+//     policy lets it read <namespace>/backup/* alone, the keys of the buckets
+//     that keep the backups of the Organization's databases; the database
+//     operator takes a Secret reference only (docs/adr/0053).
 //
-// There is no store for mount mounted/: a tier B value is written only by a
+// No other value of mounted/ is read through a store: a workload reads it as a
+// file under its own service account, and a tier B value is written only by a
 // birth Job, never by External Secrets (SEC-140 step 2). An Organization
 // namespace never gets the cluster-wide store (ADR-0018 S10). The file is in
-// the host-apps tree because all three objects belong in the host `<slug>`
+// the host-apps tree because all four objects belong in the host `<slug>`
 // namespace, where External Secrets runs; inside the vCluster there is none.
 const esoStoresDoc = "eso-stores.yaml"
 
@@ -2739,6 +2744,31 @@ metadata:
     app.kubernetes.io/component: openbao-listener-trust
   annotations:
     reflector.v1.k8s.emberstack.com/reflects: openbao/openbao-listener-ca
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: openbao-backup
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+spec:
+  provider:
+    vault:
+      server: "{{ .OpenBaoAddr }}"
+      caProvider:
+        type: ConfigMap
+        name: openbao-listener-trust
+        key: ca.crt
+      path: mounted
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: eso-ns
+          serviceAccountRef:
+            name: eso-reader
 `
 
 // appsNamespaceTemplate creates the vcluster-INTERNAL target namespace for the

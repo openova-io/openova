@@ -1108,6 +1108,8 @@ export interface CapabilityRequirement {
   contract: string
   alias: string
   optional?: boolean
+  /** The database of the Application whose backup the bucket of this entry holds. */
+  backupOf?: string
 }
 
 /** SVC-280 — one Blueprint that provides a capability (GET /api/v1/catalog/capabilities/{name}). */

@@ -268,7 +268,20 @@ run "refuses_binding_path_alias_longer_than_31" {
   expect_failures = [var.binding_path]
 }
 
-run "refuses_binding_path_outside_shared" {
+# The key of the bucket of a database's backup goes to the tier no Pod's role
+# reads.
+run "backup_binding_path" {
+  command = plan
+  variables {
+    binding_path = "mounted/data/shop/backup/binding-backup/e1"
+  }
+  assert {
+    condition     = vault_kv_secret_v2.binding.name == "shop/backup/binding-backup/e1"
+    error_message = "The binding of a backup is not written to the path it was given."
+  }
+}
+
+run "refuses_binding_path_outside_the_two_tiers" {
   command = plan
   variables {
     binding_path = "mounted/data/shop/private/binding-media/e1"
