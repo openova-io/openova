@@ -744,7 +744,7 @@ func keepKeys(h *Handler, d *Deployment, req provisioner.Request, inMemory bool)
 // goes on it says that nothing was made.
 func keepKeysAtCreate(h *Handler, dep *Deployment) error {
 	dep.Status, dep.FinishedAt = "failed", dep.StartedAt
-	dep.Error = "the create stopped before anything was made for this deployment; create it again"
+	dep.Error = lifecycle.NothingMade
 	h.deployments.Store(dep.ID, dep)
 	err := keepKeys(h, dep, dep.Request, true)
 	if err != nil {
@@ -754,8 +754,17 @@ func keepKeysAtCreate(h *Handler, dep *Deployment) error {
 	return err
 }
 
-// waitingCreate is the state keepKeysAtCreate gives the row of dep. A delete, a
-// retry or a wipe of that row moves it, and then the create goes on no more.
+// refuseNothingMade answers 409 for the record of a create that made nothing:
+// a retry or a wipe would work on a name another deployment may hold.
+func refuseNothingMade(w http.ResponseWriter, dep *Deployment) bool {
+	dep.mu.Lock()
+	text := dep.Error
+	dep.mu.Unlock()
+	return lifecycle.RefuseNothingMade(w, text)
+}
+
+// waitingCreate is the state keepKeysAtCreate gives the row of dep. A delete
+// takes that row, and then the create goes on no more.
 func waitingCreate(dep *Deployment) reapTarget {
 	return reapTarget{ID: dep.ID, Status: "failed", FinishedAt: dep.StartedAt}
 }
@@ -1805,7 +1814,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	if !startCreate(h, dep) {
 		writeJSON(w, http.StatusConflict, map[string]string{
 			"error":  "deployment-taken",
-			"detail": "This deployment was deleted, retried or wiped while its name was being reserved, so the create stopped. Read the list of deployments again.",
+			"detail": "This deployment was deleted while its name was being reserved, so the create stopped. Read the list of deployments again.",
 		})
 		return
 	}

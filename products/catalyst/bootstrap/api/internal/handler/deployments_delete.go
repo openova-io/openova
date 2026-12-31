@@ -129,7 +129,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	adopted := dep.AdoptedAt != nil
 	poolDomain := dep.pdmPoolDomain
 	subdomain := dep.pdmSubdomain
-	domainMode := dep.Request.SovereignDomainMode
+	domainMode, named := dep.Request.SovereignDomainMode, dep.Error != lifecycle.NothingMade
 	owner, req := dep.OwnerEmail, dep.Request
 	wiping, run, seen := dep.wipeInFlight, dep.removal, reapTarget{ID: id, Status: status, FinishedAt: dep.FinishedAt}
 	dep.mu.Unlock()
@@ -236,7 +236,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 			poolDomain = fqdn[idx+1:]
 		}
 	}
-	if domainMode == "pool" && destroyedTerminalStatus(status) && poolDomain != "" && subdomain != "" {
+	if named && domainMode == "pool" && destroyedTerminalStatus(status) && poolDomain != "" && subdomain != "" {
 		if h.pdm == nil {
 			out.Note = noteAppend(out.Note, "pool release skipped: pool-domain-manager client not configured")
 		} else {

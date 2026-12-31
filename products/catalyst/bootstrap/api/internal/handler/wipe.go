@@ -239,7 +239,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	// SOV-430: a released child's cloud resources are its owner's; the
 	// parent holds no credential or state to destroy them with.
-	if refuseReleased(w, dep) {
+	if refuseReleased(w, dep) || refuseNothingMade(w, dep) {
 		return
 	}
 
@@ -881,7 +881,7 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) || refuseNothingMade(w, dep) {
 		return
 	}
 

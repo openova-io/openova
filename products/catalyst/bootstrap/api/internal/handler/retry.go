@@ -99,7 +99,7 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) || refuseWipeAsked(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) || refuseWipeAsked(w, dep) || refuseNothingMade(w, dep) {
 		return
 	}
 

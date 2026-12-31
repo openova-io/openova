@@ -19,8 +19,8 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
-// The row of a create stands while its name is reserved. Whoever takes it then
-// has it: the create starts nothing, and no cloud is built without a record.
+// The row of a create stands while its name is reserved. A delete takes it, and
+// the create starts nothing; a retry or a wipe is refused, for nothing is made yet.
 func TestCreate_StopsWhenItsRowWasTakenWhileTheNameIsReserved(t *testing.T) {
 	for _, c := range []struct {
 		name       string
@@ -35,9 +35,9 @@ func TestCreate_StopsWhenItsRowWasTakenWhileTheNameIsReserved(t *testing.T) {
 		{name: "nothing", createCode: http.StatusCreated, built: true, record: true},
 		{name: "nothing, name taken", nameTaken: true, createCode: http.StatusConflict},
 		{name: "delete", take: deleteCode, takeCode: http.StatusOK, createCode: http.StatusConflict, released: true},
-		{name: "retry", take: retryCode, takeCode: http.StatusOK, createCode: http.StatusConflict, built: true, record: true},
-		{name: "retry, name taken", take: retryCode, nameTaken: true, takeCode: http.StatusOK, createCode: http.StatusConflict, built: true, record: true},
-		{name: "wipe", take: wipeCode, takeCode: http.StatusAccepted, createCode: http.StatusConflict, record: true}, // as "wiped", which the janitor takes
+		{name: "retry", take: retryCode, takeCode: http.StatusConflict, createCode: http.StatusCreated, built: true, record: true},
+		{name: "retry, name taken", take: retryCode, nameTaken: true, takeCode: http.StatusConflict, createCode: http.StatusConflict},
+		{name: "wipe", take: wipeCode, takeCode: http.StatusConflict, createCode: http.StatusCreated, built: true, record: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			in := newTwoCloudInstall(t)
@@ -76,9 +76,6 @@ func TestCreate_StopsWhenItsRowWasTakenWhileTheNameIsReserved(t *testing.T) {
 				t.Fatal("no name was reserved")
 			}
 			retriesEnded(t, h)
-			if c.takeCode == http.StatusAccepted {
-				waitForWipeDone(t, dep, time.Minute)
-			}
 			if applied := in.applied(t); (len(applied) > 0) != c.built || len(applied) > 2 {
 				t.Errorf("clouds applied: %v; want built %v, each once", applied, c.built)
 			}
