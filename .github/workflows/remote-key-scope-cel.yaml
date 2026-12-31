@@ -64,6 +64,10 @@
 # agent platform that bp-kyverno-policies (platform/kyverno-policies/chart)
 # renders, agent-destinations-own-organization and
 # agent-worker-deployments-bounded, with a mutant per rule.
+#
+# agent_snapshot_location_test.go evaluates the admission rule
+# agent-snapshot-location of bp-kagent (platform/kagent/chart) in the same
+# package: the snapshots of an Organization's agent workers lie under its path.
 name: remote-key-scope-cel
 
 on:

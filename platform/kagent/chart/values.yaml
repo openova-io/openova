@@ -186,6 +186,11 @@ networkPolicy:
 
 substrate:
   createNamespace: false
+  # Upstream's two gates for the agent runtime (kagent/helm/README.md). Without
+  # PerTemplateSnapshotLocation the Substrate does not store snapshots at the
+  # location a Harness names, which is the Organization's own path
+  # (templates/harness.yaml). substrate-atelet below takes the same list.
+  preview: [PerTemplateSnapshotLocation, GoldenEgressPolicy]
   image:
     registry: harbor.openova.io
     repository: proxy-ghcr/kagent-dev/substrate
@@ -215,6 +220,9 @@ substrate:
 substrate-atelet:
   # The release of the Substrate, whose plain names the node agent uses.
   substrateReleaseName: substrate
+  # As substrate.preview: the API server, the controller and the node agent
+  # take one list.
+  preview: [PerTemplateSnapshotLocation, GoldenEgressPolicy]
   # The Substrate's object store (rustfs in ate-system), as upstream: the access
   # key is read from the Secret kagent-rustfs-credentials, which the release of
   # the Substrate writes from OpenBao (generatedSecrets below).

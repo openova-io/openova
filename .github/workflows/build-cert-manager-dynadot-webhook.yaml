@@ -38,6 +38,7 @@ on:
       - 'platform/cnpg/chart/**'
       - 'platform/external-secrets-stores/chart/**'
       - 'platform/guacamole/chart/**'
+      - 'platform/kagent/chart/**'
       - 'platform/kyverno-policies/chart/**'
       - 'platform/kyverno/chart/**'
       - 'platform/openbao/chart/**'

@@ -23,6 +23,9 @@
 //   - the two RoleBindings in the Organization's namespace that are the only
 //     write and Secret-read rights the Substrate controllers hold there.
 //
+// At the removal it also clears the Organization's snapshots
+// (agent_snapshots.go).
+//
 // Design note.
 //
 // How a call is attributed. Every call into the Substrate, and every request
@@ -152,10 +155,14 @@ type AgentSpaceWriter struct {
 	// Transport returns the mutual-TLS round tripper of one pass; it is
 	// called once per Ensure or Teardown so a rotated certificate is used.
 	Transport func() (http.RoundTripper, error)
+	// SnapshotStoreURL is the S3 address of the workers' snapshots.
+	SnapshotStoreURL string
 	// Reader reads without a cache (the manager's API reader).
 	Reader client.Reader
 	// Client writes.
 	Client client.Client
+	// Now is the clock of the snapshots' settle time; time.Now when nil.
+	Now func() time.Time
 }
 
 // NewAgentSpaceWriterFromEnv returns the writer when CATALYST_AGENT_SPACE_API_URL
@@ -171,6 +178,8 @@ func NewAgentSpaceWriterFromEnv(reader client.Reader, c client.Client) *AgentSpa
 		Transport: podCertTransport(agentSpaceServerCAFile, agentSpaceClientBundleFile),
 		Reader:    reader,
 		Client:    c,
+
+		SnapshotStoreURL: strings.TrimSpace(os.Getenv(AgentSnapshotStoreURLEnv)),
 	}
 }
 
@@ -292,22 +301,26 @@ func (w *AgentSpaceWriter) Ensure(ctx context.Context, org *orgapi.Organization)
 	return w.ensureGrants(ctx, slug)
 }
 
-// Teardown removes the Organization's space and grants and retires its name.
-func (w *AgentSpaceWriter) Teardown(ctx context.Context, org *orgapi.Organization) error {
+// Teardown removes the Organization's space and grants, clears its snapshots and
+// retires its name. wait is above 0 while the snapshot store has to stay empty
+// (settleSnapshots): the Organization is held and Teardown is called again
+// after it. The name is retired last: until then a repeated pass does every
+// step again.
+func (w *AgentSpaceWriter) Teardown(ctx context.Context, org *orgapi.Organization) (wait time.Duration, err error) {
 	slug := org.Spec.Slug
 	if validAgentSpaceSlug(slug) != nil {
-		return nil
+		return 0, nil
 	}
 	names, err := w.readNames(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	recorded, present := names.Data[slug]
 	switch teardownAgentSpace(recorded, present, string(org.UID)) {
 	case agentSpaceLeave:
-		return nil
+		return 0, nil
 	case agentSpaceRewriteConfigs:
-		return w.writeConfigs(ctx)
+		return 0, w.writeConfigs(ctx)
 	}
 	if err := w.withTransport(func(rt http.RoundTripper) error {
 		_, err := w.call(ctx, rt, "DeleteAtespace", deleteAtespaceRequest(slug))
@@ -316,17 +329,21 @@ func (w *AgentSpaceWriter) Teardown(ctx context.Context, org *orgapi.Organizatio
 		}
 		return nil
 	}); err != nil {
-		return err
+		return 0, err
 	}
 	for _, rb := range agentSpaceRoleBindings(slug) {
 		if err := w.Client.Delete(ctx, rb); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete rolebinding %s/%s: %w", rb.Namespace, rb.Name, err)
+			return 0, fmt.Errorf("delete rolebinding %s/%s: %w", rb.Namespace, rb.Name, err)
 		}
 	}
-	if err := w.recordName(ctx, names, slug, AgentSpaceRetired); err != nil {
-		return err
+	if wait, err := w.settleSnapshots(ctx, names, slug); err != nil || wait > 0 {
+		return wait, err
 	}
-	return w.writeConfigs(ctx)
+	delete(names.Annotations, agentSnapshotsEmptySince+slug)
+	if err := w.recordName(ctx, names, slug, AgentSpaceRetired); err != nil {
+		return 0, err
+	}
+	return 0, w.writeConfigs(ctx)
 }
 
 func (w *AgentSpaceWriter) withTransport(fn func(http.RoundTripper) error) error {
@@ -386,13 +403,18 @@ func (w *AgentSpaceWriter) readNames(ctx context.Context) (*corev1.ConfigMap, er
 	return &cm, nil
 }
 
-// recordName writes slug=value into the record; a concurrent change of the
-// record fails the write on its resourceVersion and the pass is retried.
+// recordName writes slug=value into the record.
 func (w *AgentSpaceWriter) recordName(ctx context.Context, cm *corev1.ConfigMap, slug, value string) error {
 	if cm.Data == nil {
 		cm.Data = map[string]string{}
 	}
 	cm.Data[slug] = value
+	return w.writeNames(ctx, cm)
+}
+
+// writeNames writes the record; a concurrent change of it fails the write on
+// its resourceVersion and the pass is retried.
+func (w *AgentSpaceWriter) writeNames(ctx context.Context, cm *corev1.ConfigMap) error {
 	if cm.ResourceVersion == "" {
 		if err := w.Client.Create(ctx, cm); err != nil {
 			return fmt.Errorf("create %s/%s: %w", cm.Namespace, cm.Name, err)
@@ -1032,13 +1054,13 @@ const AgentSpaceWaitReason = "WaitingForAgentSpace"
 
 // agentSpaceWaitMessage names who holds the deletion and the two ways out. It
 // is the same on every pass, so the status is written once.
-const agentSpaceWaitMessage = "waiting for the agent-space Deployment catalyst-organization-agent-space to remove the Organization's space on the agent platform and the finalizer " +
+const agentSpaceWaitMessage = "waiting for the agent-space Deployment catalyst-organization-agent-space to remove the Organization's space and snapshots on the agent platform and the finalizer " +
 	AgentSpaceFinalizer + "; if that Deployment is not running, repair it, or switch it off (controllers.organization.agentSpace.enabled=false) and the organization-controller removes the finalizer"
 
 // releaseAgentSpaceFinalizer runs once the Organization reconciler's own
 // teardown is done. With the agent-space Deployment switched off nothing else
 // removes AgentSpaceFinalizer, so it is dropped here; a space written before the
-// switch-off stays on the agent platform, and the log says so. With it on, the
+// switch-off stays on the agent platform with its snapshots, and the log says so. With it on, the
 // finalizer is that Deployment's: the wait goes into the status as condition
 // Deleting, reason WaitingForAgentSpace, which is what the sovereign-admin sees
 // on an Organization held while that Deployment is crash-looping.
@@ -1053,7 +1075,7 @@ func (r *Reconciler) releaseAgentSpaceFinalizer(ctx context.Context, org *orgapi
 	if _, err := r.writeFinalizers(ctx, org, removeAgentSpaceFinalizer); err != nil {
 		return fmt.Errorf("remove the agent-space finalizer: %w", err)
 	}
-	r.Log.Info("removed the agent-space finalizer: the agent-space Deployment is switched off; a space written before the switch-off stays on the agent platform",
+	r.Log.Info("removed the agent-space finalizer: the agent-space Deployment is switched off; a space written before the switch-off stays on the agent platform with its snapshots",
 		"organization", org.Spec.Slug, "finalizer", AgentSpaceFinalizer)
 	return nil
 }

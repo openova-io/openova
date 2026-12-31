@@ -656,9 +656,24 @@ func startTLSH2(t *testing.T, h http.Handler) *httptest.Server {
 }
 
 type agentSpaceFixture struct {
-	w   *AgentSpaceWriter
-	sub *fakeSubstrate
-	c   client.Client
+	w         *AgentSpaceWriter
+	sub       *fakeSubstrate
+	snapshots *fakeSnapshotStore
+	c         client.Client
+	// now is the writer's clock.
+	now time.Time
+}
+
+// teardown calls Teardown as the reconciler does, each time after the wait the
+// call before asked for, until it is done or fails.
+func (fx *agentSpaceFixture) teardown(ctx context.Context, org *orgapi.Organization) error {
+	for {
+		wait, err := fx.w.Teardown(ctx, org)
+		if err != nil || wait <= 0 {
+			return err
+		}
+		fx.now = fx.now.Add(wait)
+	}
 }
 
 func newAgentSpaceFixture(t *testing.T, objs ...client.Object) *agentSpaceFixture {
@@ -672,21 +687,29 @@ func newAgentSpaceFixture(t *testing.T, objs ...client.Object) *agentSpaceFixtur
 			Data: map[string]string{"config.yaml": routerBase(testOrgControllerID)}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "k8s-credential-provider-namespace-policy"},
 			Data: map[string]string{"namespace-policy.yaml": injectorPolicyBase}},
+		snapshotStoreKey(),
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(base, objs...)...).Build()
 	sub := newFakeSubstrate()
 	srv := startTLSH2(t, sub)
-	return &agentSpaceFixture{
+	snapshots, storeURL := newFakeSnapshotStore(t)
+	fx := &agentSpaceFixture{
 		w: &AgentSpaceWriter{
 			APIURL:    srv.URL,
 			Namespace: "ate-system",
 			Transport: func() (http.RoundTripper, error) { return srv.Client().Transport, nil },
 			Reader:    c,
 			Client:    c,
+
+			SnapshotStoreURL: storeURL,
 		},
-		sub: sub,
-		c:   c,
+		sub:       sub,
+		snapshots: snapshots,
+		c:         c,
+		now:       time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}
+	fx.w.Now = func() time.Time { return fx.now }
+	return fx
 }
 
 func testOrg(slug, uid string) *orgapi.Organization {
@@ -835,10 +858,10 @@ func TestAgentSpaceEnsureAndTeardown(t *testing.T) {
 		t.Errorf("second calls = %q, want %q", got, want)
 	}
 
-	if err := fx.w.Teardown(ctx, org); err != nil {
+	if err := fx.teardown(ctx, org); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := fx.sub.takeCalls(), []string{"DeleteAtespace"}; !reflect.DeepEqual(got, want) {
+	if got, want := fx.sub.takeCalls(), []string{"DeleteAtespace", "DeleteAtespace"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("teardown calls = %q, want %q", got, want)
 	}
 	if fx.sub.spaces["acme"] {
@@ -864,7 +887,7 @@ func TestAgentSpaceEnsureAndTeardown(t *testing.T) {
 			t.Errorf("Ensure of a retired name (uid %s) = %v", again.UID, err)
 		}
 	}
-	if err := fx.w.Teardown(ctx, org); err != nil {
+	if err := fx.teardown(ctx, org); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.sub.takeCalls(); len(got) != 0 {
@@ -957,7 +980,7 @@ func TestAgentSpaceEnsureRefusals(t *testing.T) {
 		t.Errorf("refused Organizations reached the Substrate API: %q", got)
 	}
 	// Removing an Organization that does not hold the name leaves it alone.
-	if err := fx.w.Teardown(context.Background(), testOrg("acme", "uid-acme")); err != nil {
+	if err := fx.teardown(context.Background(), testOrg("acme", "uid-acme")); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.configMap(t, "agent-space-names"); !reflect.DeepEqual(got, names.Data) || len(fx.sub.takeCalls()) != 0 {
@@ -977,7 +1000,7 @@ func TestAgentSpaceErrors(t *testing.T) {
 	if _, err := fx.w.Ensure(context.Background(), testOrg("acme", "uid-acme")); err != nil {
 		t.Fatal(err)
 	}
-	if err := fx.w.Teardown(context.Background(), testOrg("acme", "uid-acme")); rpcCode(err) != 14 {
+	if err := fx.teardown(context.Background(), testOrg("acme", "uid-acme")); rpcCode(err) != 14 {
 		t.Errorf("Teardown = %v, want status 14", err)
 	}
 	if got := fx.configMap(t, "agent-space-names")["acme"]; got != "uid-acme" {
@@ -987,7 +1010,7 @@ func TestAgentSpaceErrors(t *testing.T) {
 	// A space already gone is removed without an error.
 	delete(fx.sub.fail, "DeleteAtespace")
 	delete(fx.sub.spaces, "acme")
-	if err := fx.w.Teardown(context.Background(), testOrg("acme", "uid-acme")); err != nil {
+	if err := fx.teardown(context.Background(), testOrg("acme", "uid-acme")); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.configMap(t, "agent-space-names")["acme"]; got != "retired" {
@@ -1192,8 +1215,9 @@ func TestAgentSpaceWriterFromEnvAndFinalizer(t *testing.T) {
 		t.Errorf("writer without a URL = %+v", w)
 	}
 	t.Setenv(AgentSpaceAPIURLEnv, "https://api.ate-system.svc:443")
+	t.Setenv(AgentSnapshotStoreURLEnv, "http://rustfs.ate-system.svc:9000")
 	w := NewAgentSpaceWriterFromEnv(nil, nil)
-	if w == nil || w.APIURL != "https://api.ate-system.svc:443" || w.Namespace != "ate-system" || w.Transport == nil {
+	if w == nil || w.SnapshotStoreURL != "http://rustfs.ate-system.svc:9000" || w.APIURL != "https://api.ate-system.svc:443" || w.Namespace != "ate-system" || w.Transport == nil {
 		t.Errorf("writer = %+v", w)
 	}
 
@@ -1221,6 +1245,7 @@ func agentSpaceReconciler(t *testing.T, refuse bool, org *orgapi.Organization) (
 			Data: map[string]string{"namespace-policy.yaml": injectorPolicyBase}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: AgentSpaceNamesConfigMap},
 			Data: map[string]string{org.Spec.Slug: string(org.UID)}},
+		snapshotStoreKey(),
 	).WithInterceptorFuncs(interceptor.Funcs{
 		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			if _, rb := obj.(*rbacv1.RoleBinding); rb && refuse {
@@ -1329,14 +1354,25 @@ func TestReconcileAgentSpaceFinalizer(t *testing.T) {
 		t.Errorf("finalizers of a new Organization = %v; want %s", org.Finalizers, AgentSpaceFinalizer)
 	}
 	// A removed Organization: a refused teardown holds the finalizer and
-	// retries; a clean one releases it.
+	// retries; a clean one releases it once the snapshots' settle time is over.
 	for _, refuse := range []bool{true, false} {
 		gone := deletingOrg()
 		gone.Finalizers, gone.UID = []string{AgentSpaceFinalizer}, "uid-gone"
 		r, c := agentSpaceReconciler(t, refuse, gone)
-		_, rerr := r.Reconcile(ctx, req)
+		now := time.Now()
+		r.Spaces.Now = func() time.Time { return now }
+		res, rerr := r.Reconcile(ctx, req)
 		var got orgapi.Organization
 		err := c.Get(ctx, req.NamespacedName, &got)
+		if !refuse {
+			if rerr == nil || res != (ctrl.Result{}) || err != nil || !containsFinalizer(got.Finalizers, AgentSpaceFinalizer) {
+				t.Fatalf("first pass = %v, %v, finalizers %v (%v); want it held, an error for the back-off and no timed run", res, rerr, got.Finalizers, err)
+			}
+			now = now.Add(agentSnapshotSettle + time.Second)
+			_, rerr = r.Reconcile(ctx, req)
+			got = orgapi.Organization{}
+			err = c.Get(ctx, req.NamespacedName, &got)
+		}
 		held := err == nil && containsFinalizer(got.Finalizers, AgentSpaceFinalizer)
 		if held != refuse || (rerr != nil) != refuse {
 			t.Errorf("refuse=%v: finalizer held=%v, reconcile error %v", refuse, held, rerr)
