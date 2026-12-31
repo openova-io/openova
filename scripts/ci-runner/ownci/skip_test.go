@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -339,6 +340,54 @@ func TestASkipCountsFromTheNewestRunThatNamesTheWorkflow(t *testing.T) {
 			}
 			if left := rd.leftOut(); left["a"] || left[markContext("a.yaml")] {
 				t.Errorf("a judged check is left out: %v", left)
+			}
+		})
+	}
+}
+
+// stop-installs.sh records the skip before it ends the install; one it cannot record runs on.
+func TestStopInstallsEndsOnlyWhatItRecordedAsSkipped(t *testing.T) {
+	_, script, ok := strings.Cut(slurp(t, filepath.Join("..", "stop-installs.sh")), "\nhere=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n")
+	if !ok {
+		t.Fatal("stop-installs.sh: no folder")
+	}
+	const run = "/var/lib/ci/7/abc/run-of-this-test" // the script takes the pull request and the head from its place
+	for name, c := range map[string]struct {
+		skip  string // what ownci skip does
+		calls string
+		ended bool
+	}{
+		"recorded":     {"echo 'job x'; echo y; exit 0", "skip in.yaml " + run + "\nstatus job x\nstatus y\n", true},
+		"not recorded": {"exit 1", "skip in.yaml " + run + "\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			install := exec.Command("sleep", "60")
+			if err := install.Start(); err != nil {
+				t.Fatal(err)
+			}
+			pid := strconv.Itoa(install.Process.Pid)
+			put(t, filepath.Join(dir, "host-jobs.txt"), "in.yaml x install\nother.yaml o\n", 0o600)
+			put(t, filepath.Join(dir, "proc", pid, "cmdline"), "sh\x00run-workflow.sh\x00"+run+"\x00in.yaml\x00host\x00", 0o600)
+			put(t, filepath.Join(dir, "bin", "pgrep"), "#!/bin/sh\n[ \"$1\" != -f ] || echo "+pid+"\n", 0o700)
+			put(t, filepath.Join(dir, "bin", "ownci"), "#!/bin/sh\ncase \"$1\" in\n"+
+				"skip) echo \"skip $5 $3\" >> '"+dir+"/calls'; "+c.skip+" ;;\n"+
+				"status) echo \"status $7\" >> '"+dir+"/calls' ;;\nesac\n", 0o700)
+			text := strings.NewReplacer("/var/lib/ci/queue", dir+"/queue", "/proc/", dir+"/proc/").Replace(script)
+			if out, code := runScript("REPO=o/r; here='"+dir+"'\n"+text, filepath.Join(dir, "bin")); code != 0 {
+				t.Errorf("exit %d: %s", code, out)
+			}
+			if got := slurp(t, filepath.Join(dir, "calls")); got != c.calls {
+				t.Errorf("the calls are %q, want %q", got, c.calls)
+			}
+			if !c.ended { // it is still there for this signal
+				if err := install.Process.Signal(os.Interrupt); err != nil {
+					t.Error(err)
+				}
+			}
+			_ = install.Wait()
+			if ended := strings.Contains(install.ProcessState.String(), "terminated"); ended != c.ended {
+				t.Errorf("the install ended by the script: %v, want %v (%s)", ended, c.ended, install.ProcessState)
 			}
 		})
 	}
