@@ -4,8 +4,7 @@
 # makes the build red. To raise graphifyy, resolve it again on that Python with
 # pip install --dry-run --only-binary :all: --report, and take every name, version and sha256.
 # A pip on another Python reads the markers for its own version: tomli is needed below 3.11.
-# graphifyy is 0.9.110: below 0.9.70 its Fortran step reads files outside the code it indexes
-# (GHSA-pcc4-rvhr-2pr8).
+# graphifyy stays at 0.9.70 or newer.
 graphifyy==0.9.110 --hash=sha256:86fb47a5618029e619b8d8ce9cc48136bb7e0667843162851e86358a911595d3
 tomli==2.5.0 --hash=sha256:32a7b79ac57a2e83670ce329ccf675798bc5a2094783a63676866b70503f2e2b
 networkx==3.4.2 --hash=sha256:df5d4365b724cf81b8c6a7312509d0c22386097011ad1abe274afd5e9d3bbc5f

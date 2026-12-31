@@ -410,8 +410,7 @@ version: 0.5.50
 # toolIdentity.project the tools of the agents change only the Applications of that project.
 # 0.9.22: the base images, the Node archive, Claude Code, OpenCode and the Python tool are
 # pinned by digest or checksum. OpenCode also starts on processors without AVX2, and
-# neither program updates itself in a running workspace. Graphify is 0.9.110: an older
-# one read files outside the code it indexes.
+# neither program updates itself in a running workspace. Graphify is 0.9.110.
 # The image runs as its user chepherd and not as root, and no install script of a
 # package runs as root while it is built. The files of the Node runtime belong to root, like everything else that runs there.
 appVersion: "0.9.22"
