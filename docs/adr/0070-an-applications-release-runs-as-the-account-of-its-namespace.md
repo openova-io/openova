@@ -21,7 +21,7 @@ A parameter that the Blueprint's `configSchema` does not name is refused, and th
 
 - An object that names properties names all of them. An author opens an object with `additionalProperties: true` or a schema, or by naming the object without any property. The root is never open by omission.
 - One function judges (`core/controllers/pkg/validate`, `Unnamed`). The API calls it while the form is open. The application-controller calls it before it writes a release, so an Application that is authored in Git meets the same rule.
-- What the platform writes itself (the signup funnel, the defaults of the install routes, the bindings, the orders of the products' door, which checks each field of its own type) is a list beside that function. Tests run the writers and fail when one writes a name that neither the list nor the schema has. The API does not grant these names to a person who types them.
+- What the platform writes itself (the signup funnel, the defaults of the install routes, the bindings, the orders of the products' door, which checks each field of its own type) is a list beside that function. Tests run the writers and fail when one writes a name that neither the list nor the schema has. The API does not grant these names to a person who types them. An edit and a preview of a standing Application may send such a value back as the stored Application holds it; a changed one is refused.
 - A Blueprint that is listed and has no `configSchema` has no parameters. A Blueprint that is not listed and has none takes any: only a sovereign-admin installs it.
 
 ### 2. An Organization installs what is listed
@@ -37,7 +37,7 @@ The controller writes `spec.serviceAccountName: catalyst-release` into every `He
 - The kinds of the platform itself are not among them either: `Application`, `Environment`, `HelmRelease`, `Kustomization` and their sources, quotas and limits. A release that could write a `HelmRelease` could name another account.
 - Outside its namespace the account may read the nodes and its own `Organization` object, because charts look both up while they render. It may write nothing there.
 - A release creates no namespace. The organization-controller does.
-- One account serves all Applications of a namespace. It stays when an Application goes, because the uninstall runs as this account too, and it goes with the namespace.
+- One account serves all Applications of a namespace. It stays when an Application goes, because the uninstall runs as this account too, and it goes with the namespace. The two cluster-scoped objects that let it read the nodes and its own `Organization` stay behind; without the account they give nobody anything.
 
 A test reads the charts an Organization may install and fails when one brings a kind the account may not write.
 

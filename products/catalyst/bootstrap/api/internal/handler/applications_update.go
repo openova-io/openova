@@ -1071,7 +1071,7 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 	}
 
 	// Hand off to the install-preview renderer via the shared helper.
-	resp, status, perr := h.renderApplicationPreview(r, target)
+	resp, status, perr := h.renderApplicationPreview(r, target, cur)
 	if perr != nil {
 		writeJSON(w, status, perr)
 		return

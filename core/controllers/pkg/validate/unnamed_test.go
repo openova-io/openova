@@ -90,6 +90,28 @@ func TestPlatformParameters(t *testing.T) {
 	}
 }
 
+func TestUnchanged(t *testing.T) {
+	before := map[string]interface{}{"n": int64(9007199254740993), "two": int64(2), "m": map[string]interface{}{"a": "x"}, "l": []interface{}{"a", "b"}}
+	for _, tc := range []struct {
+		now  map[string]interface{}
+		path string
+		want bool
+	}{
+		{map[string]interface{}{"two": float64(2)}, "two", true},
+		{map[string]interface{}{"two": "2"}, "two", false},
+		{map[string]interface{}{"n": int64(9007199254740993)}, "n", true},
+		{map[string]interface{}{"n": int64(9007199254740992)}, "n", false},
+		{map[string]interface{}{"m": map[string]string{"a": "x"}}, "m", true},
+		{map[string]interface{}{"m": map[string]string{"a": "x", "b": "y"}}, "m", false},
+		{map[string]interface{}{"l": []string{"b", "a"}}, "l[0]", false},
+		{map[string]interface{}{"other": nil}, "other", false},
+	} {
+		if got := Unchanged(before, tc.now, tc.path); got != tc.want {
+			t.Errorf("%v at %s: %v", tc.now, tc.path, got)
+		}
+	}
+}
+
 func TestUnnamedMessage(t *testing.T) {
 	if m := UnnamedMessage("bp-x", []string{"a.b"}); !strings.Contains(m, `the Blueprint bp-x has no parameter named "a.b"`) {
 		t.Error(m)

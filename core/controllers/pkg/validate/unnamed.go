@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -76,7 +77,19 @@ func UnnamedMessage(blueprint string, paths []string) string {
 
 // AtPath reads the value at a path Unnamed returned.
 func AtPath(parameters interface{}, path string) (interface{}, bool) {
-	cur := normalised(parameters)
+	return at(normalised(parameters), path)
+}
+
+// Unchanged reports whether both sets of parameters hold the value at a path
+// Unnamed returned, and hold the same one: the whole value with everything
+// below it, each number digit by digit.
+func Unchanged(before, now interface{}, path string) bool {
+	old, was := at(exact(before), path)
+	val, is := at(exact(now), path)
+	return was && is && reflect.DeepEqual(old, val)
+}
+
+func at(cur interface{}, path string) (interface{}, bool) {
 	for _, step := range splitPath(path) {
 		switch v := cur.(type) {
 		case map[string]interface{}:
@@ -290,13 +303,23 @@ func splitPath(path string) []string {
 
 // normalised passes a value through JSON, so that typed maps, integers and a
 // typed nil have one shape.
-func normalised(v interface{}) interface{} {
+func normalised(v interface{}) interface{} { return throughJSON(v, false) }
+
+// exact is normalised with each number kept as it is written: as a float, two
+// large integers that differ in their last digits are one.
+func exact(v interface{}) interface{} { return throughJSON(v, true) }
+
+func throughJSON(v interface{}, numbersAsWritten bool) interface{} {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return nil
 	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if numbersAsWritten {
+		dec.UseNumber()
+	}
 	var out interface{}
-	if json.Unmarshal(b, &out) != nil {
+	if dec.Decode(&out) != nil {
 		return nil
 	}
 	return out

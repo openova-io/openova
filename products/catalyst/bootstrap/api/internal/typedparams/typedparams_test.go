@@ -23,8 +23,11 @@ func web(visibility string) Blueprint {
 
 func TestJudge(t *testing.T) {
 	standing := &unstructured.Unstructured{Object: map[string]interface{}{"spec": map[string]interface{}{
-		"parameters": map[string]interface{}{"title": "a", "extra": map[string]interface{}{"n": int64(2)}},
+		"blueprintRef": map[string]interface{}{"name": "bp-web"},
+		"parameters":   map[string]interface{}{"title": "a", "extra": map[string]interface{}{"n": int64(2)}, "big": int64(9007199254740993)},
 	}}}
+	other := standing.DeepCopy()
+	_ = unstructured.SetNestedField(other.Object, "bp-other", "spec", "blueprintRef", "name")
 	for name, tc := range map[string]struct {
 		typed    map[string]interface{}
 		standing *unstructured.Unstructured
@@ -36,6 +39,10 @@ func TestJudge(t *testing.T) {
 		"another type":              {map[string]interface{}{"title": 7}, nil, "title"},
 		"sent back unchanged":       {map[string]interface{}{"title": "b", "extra": map[string]interface{}{"n": 2}}, standing, ""},
 		"unnamed one changed":       {map[string]interface{}{"extra": map[string]interface{}{"n": 3}}, standing, `"extra"`},
+		"unnamed one grown":         {map[string]interface{}{"extra": map[string]interface{}{"n": 2, "m": 1}}, standing, `"extra"`},
+		"unnamed one moved":         {map[string]interface{}{"extra2": map[string]interface{}{"n": 2}}, standing, `"extra2"`},
+		"last digit changed":        {map[string]interface{}{"big": int64(9007199254740992)}, standing, `"big"`},
+		"stood in another one":      {map[string]interface{}{"extra": map[string]interface{}{"n": 2}}, other, `"extra"`},
 		"none":                      {nil, nil, ""},
 	} {
 		rep, err := web("listed").Judge("bp-web", tc.typed, tc.standing)

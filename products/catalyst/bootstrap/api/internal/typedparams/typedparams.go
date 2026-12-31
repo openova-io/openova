@@ -13,7 +13,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"reflect"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -44,10 +44,12 @@ func Of(doc map[string]interface{}) Blueprint {
 // Judge holds the typed parameters against the configSchema of the Blueprint
 // called name.
 //
-// standing is the Application that has parameters already, nil at an install. A
-// value sent back unchanged is no refusal: a form sends the whole set, which
-// holds what the platform wrote and what an older version of the Blueprint
-// took.
+// standing is the Application as it is stored, nil at an install; the caller
+// never supplies it. A value sent back unchanged is no refusal: a form sends
+// the whole set, which holds what the platform wrote and what an older version
+// of the Blueprint took. Unchanged is what the stored object holds at the same
+// path, whole and exactly; any other value is judged as new, and so is every
+// value when the Application is held against another Blueprint than its own.
 func (b Blueprint) Judge(name string, typed interface{}, standing *unstructured.Unstructured) (validate.Report, error) {
 	rep, err := validate.Parameters(b.ConfigSchema, typed)
 	if err != nil {
@@ -64,22 +66,26 @@ func (b Blueprint) Judge(name string, typed interface{}, standing *unstructured.
 // names them all.
 func (b Blueprint) unnamed(name string, typed interface{}, standing *unstructured.Unstructured) string {
 	var before interface{}
-	if standing != nil {
+	if standing != nil && isOf(standing, name) {
 		before, _, _ = unstructured.NestedFieldNoCopy(standing.Object, "spec", "parameters")
 	}
 	schema, _ := b.ConfigSchema.(map[string]interface{})
 	var refused []string
 	for _, path := range validate.Unnamed(schema, b.Visibility, typed) {
-		now, _ := validate.AtPath(typed, path)
-		if old, ok := validate.AtPath(before, path); ok && reflect.DeepEqual(old, now) {
-			continue
+		if !validate.Unchanged(before, typed, path) {
+			refused = append(refused, path)
 		}
-		refused = append(refused, path)
 	}
 	if len(refused) == 0 {
 		return ""
 	}
 	return validate.UnnamedMessage(name, refused)
+}
+
+// isOf reports whether app is an Application of the Blueprint called name.
+func isOf(app *unstructured.Unstructured, name string) bool {
+	own, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "name")
+	return own != "" && strings.TrimPrefix(own, "bp-") == strings.TrimPrefix(name, "bp-")
 }
 
 // NotOffered is the refusal of an Organization's install of a Blueprint that
