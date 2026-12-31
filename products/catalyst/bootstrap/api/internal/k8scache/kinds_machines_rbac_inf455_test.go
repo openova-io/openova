@@ -91,6 +91,7 @@ func TestMachineKindsGrantedToTheCatalystAPI(t *testing.T) {
 		"maintenancewindows": read,
 		"scanpolicies":       read,
 		"hardeningbaselines": read,
+		"machineworkers":     read,
 		"testscopes":         {"get", "list", "patch", "watch"},
 	}
 	if got := slices.Sorted(maps.Keys(verbs)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {

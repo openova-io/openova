@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"net"
 	"slices"
 	"sort"
 	"strconv"
@@ -641,8 +640,8 @@ func (r *TestRunReconciler) startTest(ctx context.Context, run *v1alpha1.Machine
 	case !OSKnown(m):
 		refuse(MessageTestOSUnknown)
 		return nil
-	case net.ParseIP(m.Status.PrimaryAddress) == nil:
-		refuse(MessageNotAnAddress)
+	case addressMessage(m.Status.PrimaryAddress) != "":
+		refuse(addressMessage(m.Status.PrimaryAddress))
 		return nil
 	}
 	if stop, err := r.migrating(m, t, at); stop {
