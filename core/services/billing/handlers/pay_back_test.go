@@ -9,6 +9,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,13 @@ func newPayBackShop(t *testing.T, launch, closes http.HandlerFunc) *payBackShop 
 	s.h.TenantURL = srv.URL
 	s.scan(&s.order, `SELECT id FROM orders`)
 	return s
+}
+
+// answerClosures changes what the organizations service says from now on.
+func (s *payBackShop) answerClosures(closes http.HandlerFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closes = closes
 }
 
 // ask is the sovereign-admin's request.
@@ -203,7 +211,7 @@ func TestPayBack_ALostAnswerIsAskedAgain(t *testing.T) {
 				t.Errorf("the list: %+v, %v; want the order as being paid back", orders, err)
 			}
 			s.notPaidBack("swept", 1)
-			s.closes = isClosed
+			s.answerClosures(isClosed)
 			s.sweep()
 			s.paidBackOnce("the answer came")
 		})
@@ -224,9 +232,7 @@ func TestPayBack_ATimedOutRequestIsRepeated(t *testing.T) {
 		}
 		s.notPaidBack("no answer", 1)
 	}
-	s.mu.Lock()
-	s.closes = isClosed
-	s.mu.Unlock()
+	s.answerClosures(isClosed)
 	if code, _, body := s.ask(); code != http.StatusOK {
 		t.Fatalf("%d %s, want 200", code, body)
 	}
@@ -240,10 +246,10 @@ func TestPayBack_ALateLaunchWins(t *testing.T) {
 		t.Run(fmt.Sprintf("after the pay-back began=%v", late), func(t *testing.T) {
 			s := newPayBackShop(t, setupFailed, itRuns)
 			if late {
-				s.closes = noBroker
+				s.answerClosures(noBroker)
 				s.ask()
 				s.notPaidBack("begun", 1)
-				s.closes = itRuns
+				s.answerClosures(itRuns)
 				s.sweep()
 			} else if code, _, body := s.ask(); code != http.StatusConflict || !strings.Contains(body, "nothing was paid back") {
 				t.Errorf("%d %s, want 409", code, body)
@@ -265,17 +271,17 @@ func TestPayBack_ALateLaunchWins(t *testing.T) {
 // closed: the closure is final, so the older one takes nothing away.
 func TestPayBack_AnOlderAttemptDoesNotWithdrawANewerOne(t *testing.T) {
 	s := newPayBackShop(t, setupFailed, nil)
-	s.closes = func(w http.ResponseWriter, r *http.Request) {
+	s.answerClosures(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok, err := s.h.Store.TryPayBack(r.Context(), s.order); err != nil || !ok {
 			t.Error(ok, err)
 		}
 		itRuns(w, r)
-	}
+	})
 	if code, _, body := s.ask(); code != http.StatusConflict {
 		t.Fatalf("%d %s", code, body)
 	}
 	s.notPaidBack("withdrawn by the older", 1)
-	s.closes = isClosed
+	s.answerClosures(isClosed)
 	s.sweep()
 	s.paidBackOnce("the newer went on")
 }
@@ -284,12 +290,12 @@ func TestPayBack_AnOlderAttemptDoesNotWithdrawANewerOne(t *testing.T) {
 // record away before the money moved: the closure counts, with its record.
 func TestPayBack_AWithdrawnRecordIsWrittenAgainAfterTheClosure(t *testing.T) {
 	s := newPayBackShop(t, setupFailed, nil)
-	s.closes = func(w http.ResponseWriter, r *http.Request) {
+	s.answerClosures(func(w http.ResponseWriter, r *http.Request) {
 		if err := s.h.Store.WithdrawPayBack(r.Context(), s.order, 1); err != nil {
 			t.Error(err)
 		}
 		isClosed(w, r)
-	}
+	})
 	if code, _, body := s.ask(); code != http.StatusOK {
 		t.Fatalf("%d %s", code, body)
 	}
@@ -361,7 +367,7 @@ func TestPayBack_PaidBackByTheReleaseBeforeMeanwhile(t *testing.T) {
 	s.exec(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)
 		SELECT customer_id, 0, 13990000, 'order-paid-back', id FROM orders`)
 	s.exec(`UPDATE orders SET status = 'refunded'`)
-	s.closes = isClosed
+	s.answerClosures(isClosed)
 	s.sweep()
 	s.paidBackOnce("swept")
 }
@@ -405,6 +411,37 @@ func TestPayBack_WhatIsNotOneToPayBack(t *testing.T) {
 	}
 }
 
+// withVoucher redeems the voucher WELCOME of 20 OMR with the order, as the
+// checkout does it.
+func (s *payBackShop) withVoucher() {
+	s.Helper()
+	s.exec(`INSERT INTO promo_codes (code, credit_omr, active, max_redemptions, times_redeemed) VALUES ('WELCOME', 20, true, 1, 1)`)
+	s.exec(`INSERT INTO promo_redemptions (customer_id, code) SELECT customer_id, 'WELCOME' FROM orders`)
+	s.exec(`INSERT INTO credit_ledger (customer_id, amount_omr, reason) SELECT customer_id, 20, 'promo:WELCOME' FROM orders`)
+	s.exec(`UPDATE orders SET promo_code = 'WELCOME'`)
+}
+
+// walletIs asserts the balance of the credit account, in micro-OMR.
+func (s *payBackShop) walletIs(when string, want int64) {
+	s.Helper()
+	var balance int64
+	s.scan(&balance, `SELECT SUM(amount_omr::bigint * 1000000 + amount_micro_omr) FROM credit_ledger`)
+	if balance != want {
+		s.Errorf("%s: balance %d, want %d", when, balance, want)
+	}
+}
+
+// reversed asserts that every entry of a pay-back names the entries it
+// reverses, and that each side is exactly the other one: their sum is zero.
+func (s *payBackShop) reversed(when, reversal string, want int) {
+	s.Helper()
+	s.count(when+": reversals of "+reversal, want, `SELECT count(*) FROM credit_ledger WHERE reason = '`+reversal+`'`)
+	s.count(when+": exact reversals of "+reversal, want, `SELECT count(*) FROM credit_ledger r WHERE r.reason = '`+reversal+`'
+		AND 0 = r.amount_omr::bigint * 1000000 + r.amount_micro_omr + (
+			SELECT SUM(l.amount_omr::bigint * 1000000 + l.amount_micro_omr) FROM credit_ledger l
+			 WHERE l.customer_id = r.customer_id AND r.metadata->'reverses' ? l.id::text)`)
+}
+
 // The credit of the voucher of the order goes back to the voucher, whole or not
 // at all; the wallet never falls below zero and never keeps what went back.
 func TestPayBack_TheVoucherOfTheOrder(t *testing.T) {
@@ -421,11 +458,7 @@ func TestPayBack_TheVoucherOfTheOrder(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newPayBackShop(t, setupFailed, isClosed)
-			// The voucher as the checkout redeems it with the order.
-			s.exec(`INSERT INTO promo_codes (code, credit_omr, active, max_redemptions, times_redeemed) VALUES ('WELCOME', 20, true, 1, 1)`)
-			s.exec(`INSERT INTO promo_redemptions (customer_id, code) SELECT customer_id, 'WELCOME' FROM orders`)
-			s.exec(`INSERT INTO credit_ledger (customer_id, amount_omr, reason) SELECT customer_id, 20, 'promo:WELCOME' FROM orders`)
-			s.exec(`UPDATE orders SET promo_code = 'WELCOME'`)
+			s.withVoucher()
 			s.exec(tc.change)
 			code, p, body := s.ask()
 			if code != http.StatusOK || (p.VoucherCode == "WELCOME") != tc.returned || (p.VoucherMicroOMR == 20_000_000) != tc.returned {
@@ -433,11 +466,7 @@ func TestPayBack_TheVoucherOfTheOrder(t *testing.T) {
 			}
 			s.ask()
 			s.sweep()
-			var balance int64
-			s.scan(&balance, `SELECT SUM(amount_omr::bigint * 1000000 + amount_micro_omr) FROM credit_ledger`)
-			if balance != tc.balance {
-				t.Errorf("balance %d, want %d", balance, tc.balance)
-			}
+			s.walletIs("paid back", tc.balance)
 			left := 1
 			if tc.returned {
 				left = 0
@@ -454,5 +483,192 @@ func TestPayBack_TheVoucherOfTheOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What goes back is what the ledger holds, not what a definition says today: the
+// voucher, the price of the order's line and the order's own columns may all
+// have changed since the purchase.
+func TestPayBack_TheAmountsAreThoseOfTheLedger(t *testing.T) {
+	for name, change := range map[string]string{
+		"the voucher was raised":     `UPDATE promo_codes SET credit_omr = 50`,
+		"the voucher was lowered":    `UPDATE promo_codes SET credit_omr = 5`,
+		"the voucher is worth none":  `UPDATE promo_codes SET credit_omr = 0`,
+		"the order's price was cut":  `UPDATE orders SET amount_baisa = 9000, amount_omr = 9`,
+		"the order's price is zero":  `UPDATE orders SET amount_baisa = 0, amount_omr = 0`,
+		"nothing changed":            `SELECT 1`,
+		"paid in whole units before": `UPDATE credit_ledger SET amount_omr = -13, amount_micro_omr = -990000 WHERE reason = 'order-payment'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newPayBackShop(t, setupFailed, isClosed)
+			s.withVoucher()
+			s.exec(change)
+			code, p, body := s.ask()
+			if code != http.StatusOK || p.AmountMicroOMR != 13_990_000 || p.VoucherMicroOMR != 20_000_000 {
+				t.Fatalf("%d %s, want 13.990 and the voucher's 20 of the purchase", code, body)
+			}
+			s.walletIs("paid back", fullWallet)
+			s.reversed("paid back", "order-paid-back", 1)
+			s.reversed("paid back", "voucher-returned", 1)
+		})
+	}
+}
+
+// The same voucher is redeemed again after its return, at another value, with
+// another order: the second pay-back reverses the second entry.
+func TestPayBack_AVoucherReturnedTwice(t *testing.T) {
+	ctx := context.Background()
+	s := newPayBackShop(t, setupFailed, isClosed)
+	s.withVoucher()
+	if code, _, body := s.ask(); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	s.exec(`UPDATE promo_codes SET credit_omr = 7`)
+	var customer, second string
+	s.scan(&customer, `SELECT id FROM customers`)
+	if _, err := s.h.Store.RedeemPromoCode(ctx, customer, "WELCOME"); err != nil {
+		t.Fatal(err)
+	}
+	s.exec(`INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, amount_baisa, status, promo_code, launch_state)
+		SELECT customer_id, 'org-a', plan_id, 3, 3000, 'completed', 'WELCOME', 'waits' FROM orders`)
+	s.scan(&second, `SELECT id FROM orders WHERE amount_baisa = 3000`)
+	if err := s.h.Store.SpendCredit(ctx, customer, second, 3000); err != nil {
+		t.Fatal(err)
+	}
+	s.order = second
+	code, p, body := s.ask()
+	if code != http.StatusOK || p.AmountMicroOMR != 3_000_000 || p.VoucherMicroOMR != 7_000_000 {
+		t.Fatalf("%d %s, want 3 and the voucher's 7", code, body)
+	}
+	s.walletIs("both paid back", fullWallet)
+	s.reversed("both paid back", "order-paid-back", 2)
+	s.reversed("both paid back", "voucher-returned", 2)
+	s.count("times redeemed", 0, `SELECT times_redeemed FROM promo_codes`)
+}
+
+// No ledger entry says what the voucher gave: nothing is taken for it.
+func TestPayBack_AVoucherWithoutItsEntry(t *testing.T) {
+	s := newPayBackShop(t, setupFailed, isClosed)
+	s.withVoucher()
+	s.exec(`DELETE FROM credit_ledger WHERE reason = 'promo:WELCOME'`)
+	if code, p, body := s.ask(); code != http.StatusOK || p.VoucherCode != "" {
+		t.Fatalf("%d %s, want no voucher returned", code, body)
+	}
+	s.walletIs("paid back", fullWallet)
+	s.count("redemptions", 1, `SELECT count(*) FROM promo_redemptions`)
+}
+
+// Sixteen requests and sweeps while the organizations service first keeps the
+// Organization and then closes it: withdrawals cross begun and paid ones. A
+// panic of any of them ends the test run.
+func TestPayBack_WithdrawalsAtTheSameMoment(t *testing.T) {
+	s := newPayBackShop(t, setupFailed, nil)
+	began, closed := time.Now(), false
+	s.answerClosures(func(w http.ResponseWriter, r *http.Request) { // under s.mu
+		if closed = closed || time.Since(began) >= 15*time.Millisecond; closed {
+			isClosed(w, r)
+			return
+		}
+		itRuns(w, r)
+	})
+	var all sync.WaitGroup
+	for i := range 16 {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			time.Sleep(time.Duration(i*2) * time.Millisecond)
+			if i%4 == 0 {
+				s.sweepPayBacks()
+			} else if code, _, body := s.ask(); code != http.StatusOK && code != http.StatusConflict {
+				t.Errorf("%d %s, want 200 or 409", code, body)
+			}
+		}()
+	}
+	all.Wait()
+	s.ask()
+	s.paidBackOnce("all of them")
+}
+
+// Another request withdrew the record before this one asked: nobody goes on with
+// it, so the answer is a refusal and not "it began".
+func TestPayBack_WithdrawnByAnotherRequest(t *testing.T) {
+	ctx := context.Background()
+	s := newPayBackShop(t, setupFailed, isClosed)
+	p, err := s.h.Store.BeginPayBack(ctx, s.order, "admin-1", "the setup failed twice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.h.Store.WithdrawPayBack(ctx, s.order, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.h.finishPayBack(ctx, p); !errors.Is(err, errWithdrawn) || s.closings != 0 {
+		t.Errorf("%v after %d closures, want errWithdrawn and none", err, s.closings)
+	}
+	s.notPaidBack("withdrawn", 0)
+}
+
+// A withdrawal and the money's transaction at the same moment wait for each
+// other on the row of the customer.
+func TestPayBack_AWithdrawalWaitsForTheCustomersRow(t *testing.T) {
+	ctx := context.Background()
+	s := newPayBackShop(t, setupFailed, isClosed)
+	p, err := s.h.Store.BeginPayBack(ctx, s.order, "admin-1", "the setup failed twice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		n, _, err := s.h.Store.TryPayBack(ctx, s.order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all sync.WaitGroup
+		all.Add(2)
+		go func() {
+			defer all.Done()
+			if err := s.h.Store.WithdrawPayBack(ctx, s.order, n); err != nil {
+				t.Error(err)
+			}
+		}()
+		go func() {
+			defer all.Done()
+			if _, err := s.h.Store.PayOrderBack(ctx, p); err != nil {
+				t.Error(err)
+			}
+		}()
+		all.Wait()
+	}
+	s.paidBackOnce("both")
+}
+
+// A redemption, a checkout's debit and a pay-back of one customer take the
+// customer's row first and the voucher's after it: none of them waits for the
+// other in a circle.
+func TestPayBack_ARedemptionAtTheSameMoment(t *testing.T) {
+	ctx := context.Background()
+	for range 10 {
+		s := newPayBackShop(t, setupFailed, isClosed)
+		s.withVoucher()
+		s.exec(`UPDATE promo_codes SET max_redemptions = 0`)
+		var customer string
+		s.scan(&customer, `SELECT id FROM customers`)
+		var all sync.WaitGroup
+		for range 6 {
+			all.Add(1)
+			go func() {
+				defer all.Done()
+				var refused *store.PromoCodeError
+				if _, err := s.h.Store.RedeemPromoCode(ctx, customer, "WELCOME"); err != nil && !errors.As(err, &refused) {
+					t.Errorf("the redemption: %v", err)
+				}
+			}()
+		}
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			if code, _, body := s.ask(); code != http.StatusOK {
+				t.Errorf("the pay-back: %d %s", code, body)
+			}
+		}()
+		all.Wait()
 	}
 }

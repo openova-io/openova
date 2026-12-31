@@ -917,6 +917,11 @@ func (s *Store) RedeemPromoCode(ctx context.Context, customerID, code string) (i
 	}
 	defer tx.Rollback()
 
+	// The customer before the voucher, as CreditOnlyCheckout and the pay-back
+	// lock them.
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM customers WHERE id = $1 FOR UPDATE`, customerID); err != nil {
+		return 0, fmt.Errorf("store: redeem: lock customer: %w", err)
+	}
 	credit, err := redeemPromoTx(ctx, tx, customerID, code)
 	if err != nil {
 		return 0, err

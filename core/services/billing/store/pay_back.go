@@ -26,6 +26,11 @@ import (
 //
 // A row without paid_at is taken up again by the settlement-launch sweep, so a
 // crash between any two steps ends nowhere. The order is the idempotency key.
+//
+// What goes back is read from the ledger and from nowhere else: each entry of a
+// pay-back reverses entries of the purchase, takes its amount from them and
+// names them in its metadata, {"reverses": [entry ids]}. The offer, the voucher
+// and the order's own columns may say something else by then.
 var payBackMigrations = []string{
 	`CREATE TABLE IF NOT EXISTS order_pay_backs (
 		order_id UUID PRIMARY KEY REFERENCES orders(id),
@@ -69,8 +74,14 @@ type PayBackRefusedError struct{ Reason string }
 func (e *PayBackRefusedError) Error() string { return e.Reason }
 
 // orderPaidMicro is what the ledger says was paid for the order, positive.
-const orderPaidMicro = `SELECT COALESCE(-SUM(amount_omr::bigint * 1000000 + amount_micro_omr), 0)
-	  FROM credit_ledger WHERE order_id = $1::text AND reason = 'order-payment'`
+const orderPaidMicro = `SELECT COALESCE(-SUM(amount_omr::bigint * 1000000 + amount_micro_omr), 0) AS paid` + orderPayments
+
+// orderPayments are the ledger's entries of the payment of the order.
+const orderPayments = ` FROM credit_ledger WHERE order_id = $1::text AND reason = 'order-payment'`
+
+// errNoPayBack: the record is not there although this transaction wrote or saw
+// it.
+var errNoPayBack = errors.New("the record of the pay-back is gone")
 
 // BeginPayBack writes down that the order is to be paid back. An order whose
 // pay-back began or ended already gives its record back unchanged.
@@ -115,7 +126,13 @@ func (s *Store) BeginPayBack(ctx context.Context, orderID, by, reason string) (*
 	if err != nil {
 		return nil, err
 	}
-	return p, tx.Commit()
+	if p == nil {
+		return nil, fmt.Errorf("store: begin to pay order %s back: %w", orderID, errNoPayBack)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("store: begin to pay order %s back: %w", orderID, err)
+	}
+	return p, nil
 }
 
 func payBackRefusal(status, tenantID, launch string, price, paid int64) string {
@@ -134,8 +151,12 @@ func payBackRefusal(status, tenantID, launch string, price, paid int64) string {
 	return ""
 }
 
+// lockCustomerOfOrder is the first statement of every transaction that begins,
+// withdraws or pays a pay-back. The order of the locks is that of
+// CreditOnlyCheckout: the customer's row, the Organization's id, the voucher's
+// row; the record of the pay-back is written under the customer's row. TryPayBack
+// alone takes only the record, and nothing after it.
 func lockCustomerOfOrder(ctx context.Context, tx *sql.Tx, orderID string) error {
-	// The customer first, as every other writer of a wallet locks it.
 	if _, err := tx.ExecContext(ctx,
 		`SELECT 1 FROM customers WHERE id = (SELECT customer_id FROM orders WHERE id = $1) FOR UPDATE`, orderID); err != nil {
 		return fmt.Errorf("store: order %s: lock customer: %w", orderID, err)
@@ -203,10 +224,22 @@ func (s *Store) TryPayBack(ctx context.Context, orderID string) (attempt int, ok
 
 // WithdrawPayBack takes a begun pay-back away, because the Organization runs:
 // the order stays paid. Only the newest attempt may do it: an older one does not
-// know what the newer was told.
+// know what the newer was told. It waits for the customer's row: the record is
+// never taken away under a transaction that is moving the money.
 func (s *Store) WithdrawPayBack(ctx context.Context, orderID string, attempt int) error {
-	if _, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: withdraw the pay-back of order %s: %w", orderID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockCustomerOfOrder(ctx, tx, orderID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM order_pay_backs WHERE order_id = $1 AND attempts = $2 AND paid_at IS NULL`, orderID, attempt); err != nil {
+		return fmt.Errorf("store: withdraw the pay-back of order %s: %w", orderID, err)
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: withdraw the pay-back of order %s: %w", orderID, err)
 	}
 	return nil
@@ -255,8 +288,14 @@ func payBackTx(ctx context.Context, tx *sql.Tx, orderID, by, reason string) (*Pa
 		return fail("record", err)
 	}
 	p, err := payBackOf(ctx, tx, orderID)
-	if err != nil || p.PaidAt != nil {
-		return p, err
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return fail("record", errNoPayBack)
+	}
+	if p.PaidAt != nil {
+		return p, nil
 	}
 	ended, err := tx.ExecContext(ctx,
 		`UPDATE orders SET status = $2 WHERE id = $1 AND status = 'completed'`, orderID, OrderPaidBack)
@@ -269,9 +308,10 @@ func payBackTx(ctx context.Context, tx *sql.Tx, orderID, by, reason string) (*Pa
 	}
 	if n == 1 {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, external_ref)
-			 SELECT o.customer_id, 0, p.paid, 'order-paid-back', o.id::text, 'pay-back:' || o.id
-			   FROM orders o, (`+orderPaidMicro+`) AS p(paid) WHERE o.id = $1::text::uuid AND p.paid > 0`, p.OrderID); err != nil {
+			`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, external_ref, metadata)
+			 SELECT o.customer_id, 0, p.paid, 'order-paid-back', o.id::text, 'pay-back:' || o.id,
+			        jsonb_build_object('reverses', (SELECT jsonb_agg(id)`+orderPayments+`))
+			   FROM orders o, (`+orderPaidMicro+`) AS p WHERE o.id = $1::text::uuid AND p.paid > 0`, p.OrderID); err != nil {
 			return fail("credit", err)
 		}
 		if p.VoucherCode, p.VoucherMicroOMR, err = returnVoucherTx(ctx, tx, p.OrderID); err != nil {
@@ -289,18 +329,33 @@ func payBackTx(ctx context.Context, tx *sql.Tx, orderID, by, reason string) (*Pa
 }
 
 // returnVoucherTx gives the credit of the voucher that was redeemed with the
-// order back to the voucher: it can be redeemed again. Only a voucher that is
+// order back to the voucher: it can be redeemed again. How much that is says the
+// entry the redemption wrote, not the voucher of today. Only a voucher that is
 // still valid gets it, and only when the wallet covers it whole. Otherwise the
 // credit stays with the customer, because a returned one would be lost to him or
 // leave the wallet below zero, and the voucher stays redeemed.
 func returnVoucherTx(ctx context.Context, tx *sql.Tx, orderID string) (code string, micro int64, err error) {
-	var customerID string
+	var customerID, entry string
 	err = tx.QueryRowContext(ctx,
-		`SELECT v.code, v.credit_omr::bigint * 1000000, o.customer_id
+		`SELECT v.code, o.customer_id
 		   FROM orders o JOIN promo_codes v ON v.code = o.promo_code
 		  WHERE o.id = $1 AND v.active AND v.deleted_at IS NULL
 		    AND EXISTS (SELECT 1 FROM promo_redemptions r WHERE r.customer_id = o.customer_id AND r.code = v.code)
-		    FOR UPDATE OF v`, orderID).Scan(&code, &micro, &customerID)
+		    FOR UPDATE OF v`, orderID).Scan(&code, &customerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	// A customer holds one redemption of a code at a time, so its entry is the
+	// one that no return reversed yet.
+	err = tx.QueryRowContext(ctx,
+		`SELECT l.id, l.amount_omr::bigint * 1000000 + l.amount_micro_omr FROM credit_ledger l
+		  WHERE l.customer_id = $1 AND l.reason = 'promo:' || $2::text
+		    AND NOT EXISTS (SELECT 1 FROM credit_ledger r WHERE r.customer_id = l.customer_id
+		                       AND r.reason = 'voucher-returned' AND r.metadata->'reverses' ? l.id::text)
+		  ORDER BY l.created_at DESC LIMIT 1`, customerID, code).Scan(&entry, &micro)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, nil
 	}
@@ -323,8 +378,9 @@ func returnVoucherTx(ctx context.Context, tx *sql.Tx, orderID string) (code stri
 		return "", 0, err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, external_ref)
-		 VALUES ($1, 0, $2, 'voucher-returned', $3::text, 'voucher-back:' || $3::text)`, customerID, -micro, orderID); err != nil {
+		`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, external_ref, metadata)
+		 VALUES ($1, 0, $2, 'voucher-returned', $3::text, 'voucher-back:' || $3::text, jsonb_build_object('reverses', jsonb_build_array($4::text)))`,
+		customerID, -micro, orderID, entry); err != nil {
 		return "", 0, err
 	}
 	return code, micro, nil

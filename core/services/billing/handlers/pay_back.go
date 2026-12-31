@@ -83,6 +83,8 @@ func (h *Handler) PayBackOrder(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.As(err, &runs):
 		respond.Error(w, http.StatusConflict, runs.Error()+" and is kept; nothing was paid back")
+	case errors.Is(err, errWithdrawn):
+		respond.Error(w, http.StatusConflict, err.Error()+"; nothing was paid back")
 	case err != nil:
 		slog.Error("pay back: begun and not finished; the next sweep goes on", "order_id", begun.OrderID, "error", err)
 		respond.JSON(w, http.StatusAccepted, begun)
@@ -106,7 +108,7 @@ func (h *Handler) finishPayBack(ctx context.Context, p *store.PayBack) (*store.P
 	if err != nil {
 		return nil, err
 	}
-	if !open { // another one ended it meanwhile
+	if !open { // another one ended or withdrew it meanwhile
 		return h.endedPayBack(ctx, p.OrderID)
 	}
 	err = h.closeOrganization(ctx, p.TenantID)
@@ -134,13 +136,21 @@ func (h *Handler) finishPayBack(ctx context.Context, p *store.PayBack) (*store.P
 	return paid, nil
 }
 
-// endedPayBack is the record of an order that is paid back.
+// errWithdrawn: another request was told meanwhile that the Organization is
+// kept, and took the record away. Nothing goes on by itself.
+var errWithdrawn = errors.New("the pay-back was withdrawn, because the Organization is kept")
+
+// endedPayBack is the record of an order that is paid back, errWithdrawn when
+// there is no record any more.
 func (h *Handler) endedPayBack(ctx context.Context, orderID string) (*store.PayBack, error) {
 	p, err := h.Store.PayBackOfOrder(ctx, orderID)
 	if err != nil {
 		return nil, err
 	}
-	if p == nil || p.PaidAt == nil {
+	if p == nil {
+		return nil, errWithdrawn
+	}
+	if p.PaidAt == nil {
 		return nil, errors.New("the pay-back is not paid")
 	}
 	return p, nil
