@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -68,12 +67,6 @@ var erasureRecords = []struct {
 	{"redeemed vouchers", "promo_redemptions", "d.created_at", "", false},
 	{"invoices of the former card checkout", "invoices", "d.created_at", "", true},
 	{"subscriptions of the former card checkout", "subscriptions", "d.updated_at", "", true},
-}
-
-// erasureAddressPattern matches address as a whole address inside a text or
-// the text of a JSON document, never as a part of a longer address.
-func erasureAddressPattern(address string) string {
-	return `(?:(?<=\\[bfnrt])|(?<![A-Za-z0-9._%+\-]))` + regexp.QuoteMeta(address) + `(?![A-Za-z0-9\-]|\.[A-Za-z0-9])`
 }
 
 // EraseCustomer erases the person of a recorded erasure from billing's rows
@@ -192,6 +185,9 @@ func (e *ownErasure) personalFields(ctx context.Context) error {
 // the erasure: what was done stays readable, not who did it. Who retired a
 // voucher or requested an erasure may be written as the user id instead.
 func (e *ownErasure) mentions(ctx context.Context) error {
+	if _, err := e.tx.ExecContext(ctx, erasureTakesTheGate); err != nil {
+		return fmt.Errorf("store: erase: wait for the writers under way: %w", err)
+	}
 	alias := "erased:" + e.id
 	const what = "mentions in the history, now a pseudonym"
 	for _, query := range []string{
@@ -205,14 +201,14 @@ func (e *ownErasure) mentions(ctx context.Context) error {
 	if e.address == "" {
 		return nil
 	}
-	pattern := erasureAddressPattern(e.address)
 	for _, m := range erasureMentions {
 		cast := ""
 		if m.json {
 			cast = "::jsonb"
 		}
-		if err := e.remove(ctx, what, `UPDATE `+m.table+` SET `+m.column+` = regexp_replace(`+m.column+`::text, $1, $2, 'gi')`+cast+`
-			WHERE `+m.column+`::text ~* $1`, pattern, alias); err != nil {
+		pattern := fmt.Sprintf(`(SELECT billing_address_pattern($1, %t))`, m.json)
+		if err := e.remove(ctx, what, `UPDATE `+m.table+` SET `+m.column+` = regexp_replace(`+m.column+`::text, `+pattern+`, $2, 'g')`+cast+`
+			WHERE `+m.column+`::text ~ `+pattern, e.address, alias); err != nil {
 			return err
 		}
 	}
