@@ -90,8 +90,9 @@ func CloseByHand(id string) string {
 // access of another account (CheckAccounts), and one asked again for an
 // installation whose account nothing tells (ErrAccountUnknown). installed: the
 // installation was made and no wipe ended well since; asked: a wipe of it was
-// asked before. The first wipe of an installation of unknown account runs and
-// keeps the record; a later one would prove nothing more, unless a state of
+// asked before. The first wipe of an installation of unknown account runs, deletes
+// only what carries the installation's own mark (reclaimable) and keeps the
+// record; a later one would prove nothing more, unless a state of
 // another cloud still names a resource that it can destroy.
 func CheckWipe(ctx context.Context, id string, installed, asked bool, calls []Call) *providers.FieldError {
 	unknown := installed && Unrecorded(calls)
@@ -113,6 +114,17 @@ func Unrecorded(calls []Call) bool {
 	return slices.ContainsFunc(calls, func(c Call) bool {
 		return !readState(c.Dir, stateFile).names && !readState(c.Dir, stateBackup).names
 	})
+}
+
+// reclaimable returns the ProtectedIDs for the wipe of c: protected, or nil when
+// the account of c is unknown. An adapter then deletes only what carries the
+// installation's own mark: a free volume that the storage driver made names no
+// installation, so in an account nothing ties to this one it may be another's.
+func reclaimable(c Call, protected map[string]struct{}) map[string]struct{} {
+	if Unrecorded([]Call{c}) {
+		return nil
+	}
+	return protected
 }
 
 // stateStands reports whether the state of a group still names a resource, not

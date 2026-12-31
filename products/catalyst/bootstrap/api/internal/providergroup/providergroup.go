@@ -304,7 +304,7 @@ func Destroy(ctx context.Context, id, fqdn string, installed bool, calls []Call,
 			DeploymentID:  id,
 			SovereignFQDN: fqdn,
 			Creds:         providers.ProviderCreds{Raw: calls[k].Creds},
-			ProtectedIDs:  protected,
+			ProtectedIDs:  reclaimable(calls[k], protected),
 			Recorded:      calls[k].recorded(),
 		}, func(msg string) { log(name + ": " + msg) })
 		if res != nil && res.DisksLeft {
@@ -372,7 +372,8 @@ type WipeInput struct {
 	DeploymentID string
 	FQDN         string
 	// Protected is the ProtectedIDs of every Wipe: every other live
-	// deployment.
+	// deployment. The Wipe of a group whose account is unknown gets none and so
+	// reclaims no volume of the storage driver (reclaimable).
 	Protected map[string]struct{}
 	// Fallback is the in-process tofu destroy group 0 falls back to when no
 	// adapter is registered for its provider.
@@ -447,7 +448,7 @@ func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Repo
 		DeploymentID:  in.DeploymentID,
 		SovereignFQDN: in.FQDN,
 		Creds:         providers.ProviderCreds{Raw: maps.Clone(c.Creds)},
-		ProtectedIDs:  in.Protected,
+		ProtectedIDs:  reclaimable(c, in.Protected),
 		Recorded:      c.recorded(),
 	}
 	progress := func(msg string) { emit("wipe", "info", name+": "+msg) }

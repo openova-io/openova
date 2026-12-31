@@ -209,7 +209,9 @@ func init() { providers.RegisterProvider(stubCLD111Name, stubCLD111{}) }
 // credentials, and protects every other live deployment's prefix (the
 // adapter's post-destroy volume step leaves those alone).
 func TestWipeDeployment_ProviderFromTheRecordAndNeighboursProtected(t *testing.T) {
-	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
+	root := t.TempDir()
+	t.Setenv("CATALYST_TOFU_WORKDIR", root)
+	s5Seed(t, filepath.Join(root, "wipe0001cafe0000"), ownState) // the account is known
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	dep := &Deployment{ID: "wipe0001cafe0000", Status: "failed", StartedAt: time.Now().Add(-time.Hour),
 		Request: provisioner.Request{SovereignFQDN: "cld111.omani.works", SovereignDomainMode: "pool",
