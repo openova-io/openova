@@ -5,13 +5,14 @@
 replicaCount: 1
 
 image:
-  repository: emberstack/kubernetes-reflector
+  repository: docker.io/emberstack/kubernetes-reflector
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion.
   tag: ""
 
 imagePullSecrets: []
 nameOverride: ""
+namespaceOverride: ""
 fullnameOverride: ""
 
 cron:
@@ -27,6 +28,10 @@ configuration:
     minimumLevel: Information
   watcher:
     timeout: ""
+    # Comma-separated list of namespace glob patterns to exclude from reflection processing.
+    # Supports wildcards: * (any characters), ? (single character).
+    # Example: "kube-system,*-suffix,prefix-*"
+    excludedNamespaces: ""
   kubernetes:
     skipTlsVerify: false
 
@@ -56,25 +61,35 @@ securityContext:
   capabilities:
     drop:
       - ALL
-  readOnlyRootFilesystem: false
+  readOnlyRootFilesystem: true
   runAsNonRoot: true
   runAsUser: 1000
 
-healthcheck:
-  httpGet:
-    path: /healthz
-    port: http
-
 livenessProbe:
+  httpGet:
+    path: /health/live
+    port: http
+  timeoutSeconds: 10
   initialDelaySeconds: 5
   periodSeconds: 10
+  failureThreshold: 5
 readinessProbe:
+  httpGet:
+    path: /health/ready
+    port: http
+  timeoutSeconds: 10
   initialDelaySeconds: 5
   periodSeconds: 10
+  failureThreshold: 5
 startupProbe:
-  # The application will have a maximum of 50s (10 * 5 = 50s) to finish its startup.
-  failureThreshold: 10
-  periodSeconds: 5
+  httpGet:
+    path: /health/ready
+    port: http
+  timeoutSeconds: 10
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  failureThreshold: 5
+
 
 resources:
   {}
@@ -102,4 +117,10 @@ tolerations: []
 
 affinity: {}
 
+topologySpreadConstraints: []
+
 priorityClassName: ""
+
+volumes: []
+
+volumeMounts: []
