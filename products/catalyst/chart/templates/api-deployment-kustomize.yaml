@@ -650,6 +650,13 @@ spec:
             # Organization names; this mothership writes them centrally.
             - name: CATALYST_ORG_DNS
               value: "central"
+            # The console's own Gateway, which an Organization's application
+            # routes parent to: here the Gateway catalyst-api named before
+            # these variables existed (see api-deployment.yaml).
+            - name: CATALYST_CONSOLE_GATEWAY_NAME
+              value: "cilium-gateway-console"
+            - name: CATALYST_CONSOLE_GATEWAY_NAMESPACE
+              value: "kube-system"
             # ── /auth/handover Keycloak service-account (issue #606) ──────────
             # CATALYST_KC_ADDR — Keycloak base URL. Defaults to in-cluster
             # service FQDN in code; override here for non-standard Sovereign
