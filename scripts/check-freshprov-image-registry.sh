@@ -422,9 +422,11 @@ echo "Fresh-prov bootstrap-kit chart set: ${#CHART_DIR[@]} charts resolved." >&2
 # only a kit variable switches on (the continuum controller) are in the set.
 # KIT_VALUE_SETS: the value sets, each a path under ROOT or several joined by
 # "+" (later files win); the default is the single-region primary every kit
-# check renders with (tests/fixtures/variables/today.env) and that file with a
-# region of a two-region install laid over it (two-region-secondary.env). The
-# third set lays model-plane.env over the primary: the capabilities a creation
+# check renders with (tests/fixtures/variables/today.env) and that file with each
+# region of a two-region install laid over it (two-region-primary.env,
+# two-region-secondary.env), its database pair on: each region renders only its
+# own half of a pair, and the guard cnpg-backup judges both (SOV-688). The
+# last set lays model-plane.env over the primary: the capabilities a creation
 # may switch on, whose slots (09, 42, 81, 85) render their images only with their key.
 # A release whose chart cannot be rendered leaves the list incomplete: exit 2.
 # KIT_IMAGE_ORIGINS: a file that receives the same refs with the kit file whose
@@ -478,7 +480,7 @@ if [ "$LIST_MODE" = "1" ]; then
   : > "$LIST_TMP/images"; : > "${KIT_IMAGE_ORIGINS:=$LIST_TMP/origins.tsv}"
   # The default is held by the self-test of check-mothership-proxy-image-path.sh
   # (a fixture component only the overlay switches on must be in the list).
-  for set in ${KIT_VALUE_SETS:-tests/fixtures/variables/today.env tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env tests/fixtures/variables/today.env+tests/fixtures/variables/model-plane.env}; do
+  for set in ${KIT_VALUE_SETS:-tests/fixtures/variables/today.env tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-primary.env tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env tests/fixtures/variables/today.env+tests/fixtures/variables/model-plane.env}; do
     vargs=()
     IFS='+' read -r -a parts <<< "$set"
     for p in "${parts[@]}"; do
