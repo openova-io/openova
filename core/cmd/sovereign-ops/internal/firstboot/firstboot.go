@@ -21,6 +21,10 @@
 //	sovereign-ops firstboot run --want <version>   the whole first boot
 //	sovereign-ops firstboot run --document <address> --document-region <region> --document-sha256 <sum>
 //	                                               the same, the files and the version from an object
+//	sovereign-ops firstboot run --document-file <file or ->
+//	                                               the same from a file or, with -, from the standard input
+//	sovereign-ops firstboot machine-check | machine-prepare | machine-content | machine-remove
+//	                                               a machine the owner has already (machine.go)
 //	sovereign-ops firstboot render --values <file> --root <dir>
 //	sovereign-ops firstboot log-push               the boot log, every 30s
 //	sovereign-ops firstboot retry-apply --file <file>
@@ -40,12 +44,15 @@ import (
 	"time"
 )
 
-const usage = "usage: firstboot run (--want <version> | --document <https address> --document-region <region> --document-sha256 <sum>) [--root <dir>] [--values <file>] | render --values <file> --root <dir> | log-push [--root <dir>] [--values <file>] | retry-apply --file <file> [--root <dir>] | defaults --repo <dir> (--out <file> | --check <file>)"
+const usage = "usage: firstboot run (--want <version> | --document <https address> --document-region <region> --document-sha256 <sum> | --document-file <file or ->) [--root <dir>] [--values <file>] | render --values <file> --root <dir> | log-push [--root <dir>] [--values <file>] | retry-apply --file <file> [--root <dir>] | defaults --repo <dir> (--out <file> | --check <file>) | (machine-check | machine-prepare) --plan <file> | machine-content --want <version> --layer-sha256 <sum> | machine-remove [--installation <id>] [--erase-data]"
 
 // Main runs one action of the first boot.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	if len(args) == 0 {
 		return nil, errors.New(usage)
+	}
+	if strings.HasPrefix(args[0], "machine-") {
+		return machineMain(ctx, args[0], args[1:], stderr)
 	}
 	fs := flag.NewFlagSet("firstboot "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -55,6 +62,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	docURL := fs.String("document", "", "the https address of the object that holds the first boot's document")
 	docRegion := fs.String("document-region", "", "the region of the object's store")
 	docSum := fs.String("document-sha256", "", "the sha256 of the object")
+	docFile := fs.String("document-file", "", "the file that holds the first boot's document; - reads the standard input")
 	file := fs.String("file", "", "the manifest retry-apply applies")
 	interval := fs.Duration("every", 30*time.Second, "the wait between two tries")
 	times := fs.Int("times", 60, "how often log-push sends the log")
@@ -72,7 +80,13 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	switch args[0] {
 	case "run":
 		named := *docURL != "" || *docRegion != "" || *docSum != ""
-		if (*want == "") != named {
+		sources := 0
+		for _, given := range []bool{*want != "", named, *docFile != ""} {
+			if given {
+				sources++
+			}
+		}
+		if sources != 1 {
 			return nil, errors.New(usage)
 		}
 		var doc *document
@@ -86,7 +100,15 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		if err != nil {
 			return nil, err
 		}
-		b := &boot{root: *root, values: vals, doc: doc, r: execRunner{log: stderr}, log: stderr, sleep: sleepCtx, self: self, hostname: os.Hostname}
+		log, done, err := machineLog(*root, stderr)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		b := &boot{root: *root, values: vals, doc: doc, r: execRunner{log: log}, log: log, sleep: sleepCtx, self: self, hostname: os.Hostname}
+		if *docFile != "" {
+			b.docBody = func() ([]byte, error) { return readDocument(*docFile, os.Stdin) }
+		}
 		return runBoot(ctx, b, *want)
 	case "render":
 		if *values == "" || *root == "/" {
@@ -115,11 +137,12 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 			return []string{"no log target in the values"}, nil
 		}
 		lines := stderr
-		if f, err := nodeLogWriter(filepath.Join(*root, nodeLog)); err == nil {
+		logFile := bootLog(*root)
+		if f, err := nodeLogWriter(logFile); err == nil {
 			defer func() { _ = f.Close() }()
 			lines = f
 		}
-		pushLoop(ctx, logClient(v), t, filepath.Join(*root, nodeLog), *interval, *times, lines)
+		pushLoop(ctx, logClient(v), t, logFile, *interval, *times, lines)
 		return []string{"log pushed"}, nil
 	case "retry-apply":
 		if *file == "" {
@@ -144,7 +167,12 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 	if _, err := os.Stat(b.path(doneDir + "/complete")); err == nil {
 		return []string{"first boot already complete"}, nil
 	}
-	if b.doc != nil {
+	release, err := b.hold()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if b.doc != nil || b.docBody != nil {
 		version, err := b.placeDocument(ctx)
 		if err != nil {
 			return nil, b.fail(ctx, documentMark, err)
@@ -190,7 +218,7 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 	target, push := newLogTarget(v, host)
 	pushNow := func() {
 		if push {
-			if err := pushLog(ctx, logClient(v), target, b.path(nodeLog)); err != nil {
+			if err := pushLog(ctx, logClient(v), target, bootLog(b.root)); err != nil {
 				b.logf("log push: %v", err)
 			}
 		}

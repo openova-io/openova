@@ -16,6 +16,7 @@ and one for each contract an area publishes beside them (no number).
 | C7 | Gate manifest | FND (foundation gate and hygiene) | `docs/ledger/gates.yaml` |
 | C8 | Seal provider | SEC (secrets and trust) | `docs/contracts/c8-seal-provider.md` |
 | C9 | Mutating-route table | CTL (control plane) | `docs/contracts/C9-mutating-routes.yaml` |
+| - | Given machine | INF (infrastructure) | `core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`; the test `TestContractAgreesWithTheProgram` in `core/cmd/sovereign-ops/internal/firstboot` holds it to the program's own types |
 | - | Commerce offer | BSS (commerce and billing) | `docs/contracts/commerce-offer.schema.json`; the default offer `core/controllers/pkg/offer/default-offer.json` is checked against it by `tools/guards/cmd/check-commerce-offer` (job tree-guards) |
 | - | Notification API | BSS (commerce and billing) | `docs/contracts/notification-v1.openapi.yaml`; an operation marked `x-status: planned` is decided in `docs/adr/0044-notification-service-of-a-parent-sovereign.md` and not built yet |
 | - | The parent's access | SOV (Sovereign lifecycle) | `docs/contracts/sovereign-parent-access.schema.json`; the test `TestTheContractNamesEveryField` of catalyst-api holds the answer against it |
@@ -27,9 +28,11 @@ How to read the table:
   merged. Until then the row says where it will be.
 - "not published yet" means that no path is fixed for that contract.
 - The contract file of every area lives in this folder, beside this index.
-  There are two exceptions. The gate manifest lives with the plan, in
+  There are three exceptions. The gate manifest lives with the plan, in
   `docs/ledger/`. The two schemas of C2 live in `infra/providers/_contract/`,
-  because the API image and the provider modules read them there.
+  because the API image and the provider modules read them there. The schema of
+  a given machine lives beside the program that reads it, so a change to it
+  starts that program's tests.
 - Only the owning area changes a contract file.
 
 C7, the gate manifest, is checked on every pull request by the workflow

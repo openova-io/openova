@@ -269,21 +269,9 @@ func (d *document) once(ctx context.Context) ([]byte, error) {
 // content version its call names. A run after the staged files were placed
 // only reads the version: the files are at their final paths.
 func (b *boot) placeDocument(ctx context.Context) (string, error) {
-	var body []byte
-	var err error
-	start := b.doc.now()
-	for i := 1; ; i++ {
-		if body, err = b.doc.once(ctx); err == nil {
-			break
-		}
-		err = fmt.Errorf("first-boot document %s: try %d of %d, after %s: %w", b.doc.url, i, b.doc.tries, b.doc.now().Sub(start).Round(time.Second), err)
-		if i >= b.doc.tries || errors.Is(err, errFinal) {
-			return "", err
-		}
-		b.logf("%v", err)
-		if serr := b.sleep(ctx, b.doc.wait); serr != nil {
-			return "", serr
-		}
+	body, err := b.documentBytes(ctx)
+	if err != nil {
+		return "", err
 	}
 	files, want, err := parseDocument(body)
 	if err != nil {
@@ -299,6 +287,51 @@ func (b *boot) placeDocument(ctx context.Context) (string, error) {
 	}
 	b.logf("first-boot document: %d files placed", len(files))
 	return want, nil
+}
+
+// readDocument reads the document from file, or from in when file is "-": a
+// document handed over a connection never lies whole on the machine's disk and
+// never stands on a command line.
+func readDocument(file string, in io.Reader) ([]byte, error) {
+	if file != "-" {
+		f, err := os.Open(file) // #nosec G304 -- the file the caller names, as root
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = f.Close() }()
+		in = f
+	}
+	body, err := io.ReadAll(io.LimitReader(in, documentLimit+1))
+	if err != nil {
+		return nil, fmt.Errorf("the first boot's document: %w", err)
+	}
+	if len(body) > documentLimit {
+		return nil, fmt.Errorf("the first boot's document is larger than %d bytes", documentLimit)
+	}
+	return body, nil
+}
+
+// documentBytes reads the document from the one source the call named. A read
+// of an object is tried again; a file or the standard input is read once.
+func (b *boot) documentBytes(ctx context.Context) ([]byte, error) {
+	if b.docBody != nil {
+		return b.docBody()
+	}
+	start := b.doc.now()
+	for i := 1; ; i++ {
+		body, err := b.doc.once(ctx)
+		if err == nil {
+			return body, nil
+		}
+		err = fmt.Errorf("first-boot document %s: try %d of %d, after %s: %w", b.doc.url, i, b.doc.tries, b.doc.now().Sub(start).Round(time.Second), err)
+		if i >= b.doc.tries || errors.Is(err, errFinal) {
+			return nil, err
+		}
+		b.logf("%v", err)
+		if serr := b.sleep(ctx, b.doc.wait); serr != nil {
+			return nil, serr
+		}
+	}
 }
 
 // documentFile is one file of the document.
