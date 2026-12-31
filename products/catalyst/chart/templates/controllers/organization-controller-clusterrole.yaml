@@ -110,6 +110,13 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gateways"]
     verbs: ["get", "list", "watch", "update", "patch"]
+  # NET-634: the firewall in front of the console Gateway answers only for the
+  # hosts it is given. The writer of the Organizations' listeners writes them
+  # into the firewall object (tenant_console_front.go).
+  # tests/org-console-tls-rbac.sh fails without it.
+  - apiGroups: ["compose.openova.io"]
+    resources: ["webapplicationfirewalls"]
+    verbs: ["get", "update"]
   # #4471/#4462: `delete` added — teardownTenantNetworking
   # (tenant_networking_teardown.go:122) DELETEs the per-Org wildcard
   # Certificate (org-wildcard-tls-<slug>-<pool>) in kube-system on Org
