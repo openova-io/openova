@@ -92,63 +92,47 @@ internal Organization entirely, ensures the internal source instead, and
 retires the customer an earlier version created (§4.1). The landlord's
 Huawei project stays a plain customer with cloud sources and nothing else.
 
-**The Organization's vCluster control plane is not the customer's usage.**
-Every Organization's vCluster control plane runs in the Organization's own
-host namespace (#6902): the `vcluster-0` StatefulSet pod (`app=vcluster`), its
-`data-vcluster-0` backing-store PVC, and the vCluster's own coredns, which the
-syncer mirrors down from the virtual `kube-system`
-(`vcluster.loft.sh/managed-by` + `vcluster.loft.sh/namespace: kube-system`).
-The org-controller sizes the namespace ResourceQuota as plan **plus** that
-control plane (520m / 1088Mi requests, 1500m / 1194Mi limits, 5Gi storage) so
-it never eats into what the customer bought, and the platform collector draws
-the same line: `isVClusterControlPlane` keeps those pods and that PVC off a
-customer Organization's `k8s.*` meters (`collector.go`,
-`TestVClusterControlPlaneIsNotMetered`). Customer workloads synced from the
-vCluster carry the managed-by label too but sit in the customer's own virtual
-namespace and are metered as before. The one place the control plane IS
-counted is the platform-overhead line above — the Sovereign pays for it, and
-that line has to reconcile back to the cloud total.
+**What the platform runs for an Organization is not the customer's usage.**
+Beside the Applications the customer ordered, the Organization's own host
+namespace holds what the platform delivers to every Organization: the vCluster
+with its volume, `bp-keycloak` with its database, `bp-agenity` with the gate in
+front of it, the agent runtime `bp-kagent` with its database and, where they
+still run, the retired `bp-newapi` and `bp-openclaw`. The org-controller admits
+them in a quota of their own (`platform_scope.go`), so that they never eat into
+the plan, and the platform collector keeps them off the `k8s.*` meters.
 
-**The per-Organization platform stack is not the customer's usage either.**
-Every Organization is delivered with the same platform HelmReleases in its
-host namespace, none of them chosen from the catalog: `bp-keycloak` (the
-Organization's own Keycloak plus its bundled PostgreSQL), `bp-newapi` (the
-LLM gateway plus its CNPG PostgreSQL), `bp-openclaw` (the workspace
-controller) and `bp-agenity` (the agentic dashboard plus the oidc-gate in
-front of it). Measured on hw307 (Acme Walk, plan S, 2026-09-10): with the
-quota at plan + control plane, `bp-keycloak-0` was refused at admission
-(`requested: limits.cpu=1,limits.memory=2Gi`, `used: limits.cpu=3450m`,
-`limited: limits.cpu=3500m`), so the purchased WordPress and Stalwart waited
-on the keycloak dependency forever. Derived from the sources that size it,
-the stack was 3840m / 6064Mi of requests and 4550m / 7168Mi of limits before a
-single customer application — larger than the S plan by itself.
-The org-controller now admits the stack in its own scope — since #7067
-`platform-quota` (PriorityClass `catalyst-org-platform`) = vcluster-0 +
-**platform stack** + the transient headroom, and the customer's `plan-quota`
-= plan + the synced coredns (`manifests.go` `platformStack`,
-`platform_scope.go`; the stack is requests 3820m / 6016Mi and
-limits 4010m / 6880Mi on every plan since AIP-040 switched the newapi
-metering sidecar off and AIP-155 put agenity's tool-identity sidecar in
-place of creds-resync — under the National Cloud headlines
-(NC-OO-Pricing.xlsx, 2026-06-28: S 1 vCPU / 2 GiB … XL 8 / 16) no plan's
-LimitRange default sizes agenity's unsized init containers above its app
-containers), and the collector draws the same line:
-`isPlatformStack` keeps those pods and their labelled PVCs off a customer
-Organization's `k8s.*` meters, by `app.kubernetes.io/instance` ∈
-{bp-keycloak, bp-newapi, bp-openclaw, bp-agenity}, by the chart-fixed
-`app.kubernetes.io/name` ∈ {bp-newapi, bp-openclaw, bp-agenity, bp-oidc-gate}
-(which also covers the funnel door's `newapi` / `openclaw` / `agenity`
-releases synced from the vCluster) and by `cnpg.io/cluster` ending in
-`-newapi-pg` (`collector.go`, `TestPlatformStackIsNotMetered`). The
-purchased `bp-wordpress-tenant` and `bp-stalwart-tenant`, a customer's own
-CNPG cluster, and any customer workload synced from the vCluster stay
-metered. So does an agent Pod, although the agent workspace starts it under
-the labels of its own release: `app.kubernetes.io/component: agent-pod` makes
-it the customer's usage in the plan's quota and on the bill alike. Both
-programs read that from one text, `core/controllers/pkg/platformscope`, of
-which `internal/adapter/openova/platformscope` is the byte-for-byte copy
-(`TestSharedDefinitionIsOneText`); this module imports nothing of the
-platform's.
+Which side a pod or volume is on is read from the HelmReleases of the
+namespace, the platform's own records, and never from a label or a name on the
+workload (`platform_releases.go`, `TestBillReadsThePlatformsReleases`):
+
+1. An agent pod is the customer's (`app.kubernetes.io/component: agent-pod`),
+   although the agent workspace starts it. The plan's quota and the bill read
+   that from one text, `core/controllers/pkg/platformscope`, of which
+   `internal/adapter/openova/platformscope` is the byte-for-byte copy
+   (`TestSharedDefinitionIsOneText`); this module imports nothing of the
+   platform's.
+2. Everything the vCluster syncer carries down is the customer's, under any
+   name and from any virtual namespace. The one exception is the vCluster's own
+   DNS server: its pod must match image and size the platform wrote into the
+   vCluster's release, and at most two count at one time (it and its successor).
+3. Everything else belongs to the release whose `status.inventory` holds the
+   object that owns it. A release is the platform's when its name and its chart
+   are a pair of `platformReleases`; the release of an ordered Application is
+   named `<application>-<cluster>`, also when it uses the same chart.
+4. An inventory holds no Helm hook, nothing made at run time and nothing before
+   the first install ends. For those the owner's name is compared with the
+   names of all releases of the namespace and their objects; the longest wins,
+   an equal length is the customer's.
+5. What no record explains is the customer's.
+
+The collector reads the releases before the first pod. While it cannot, it
+writes no usage and stamps no source, logs an error and counts
+`chargeback_platform_releases_unread_total`; the hours of the wait are metered
+afterwards (up to the 31 days of the backfill). A release that arrives or
+changes later replays its namespace, and a workload that turns out to be the
+platform's leaves the meters. All this decides what becomes a usage record; the
+price waterfall behind it does not know the difference.
+
 One part of the purchased website is the platform's: the local
 standbys it adds to a database over two regions (ADR-0054). The chart marks
 that CNPG cluster with `openova.io/platform-standbys: "true"`, and
@@ -157,8 +141,8 @@ region; when the role moves, the hour splits at the change
 (`TestAddedStandbysAreNotMetered`). The chart caps what it adds at three
 instances per region; a database ordered with three or more carries no such
 label and is metered whole.
-On the platform-overhead line the stack IS counted, exactly like the
-control plane, so that line still reconciles to the cloud total.
+On the platform-overhead line everything IS counted, so that it reconciles to
+the cloud total.
 
 ### 2.0b Allocation is a report, not billing
 

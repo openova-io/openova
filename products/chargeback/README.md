@@ -213,6 +213,8 @@ the cluster:
 |---|---|---|
 | `organizations.orgs.openova.io` | get, list, watch | ClusterRole (the CRD is cluster-scoped) |
 | `namespaces`, `pods`, `persistentvolumeclaims` | get, list, watch | ClusterRole (Organization namespaces are discovered by label) |
+| `virtualmachines.compose.openova.io` | get, list, watch | ClusterRole (virtual machine Applications in those namespaces) |
+| `helmreleases.helm.toolkit.fluxcd.io` | get, list, watch | ClusterRole (which workloads of an Organization the platform runs; no usage is written until they are read) |
 
 The bp-chargeback chart today ships a zero-RBAC ServiceAccount; the chart
 change adding this ClusterRole (plus the
