@@ -358,17 +358,23 @@ type OwnKey struct {
 	Measured *KeyMeasured `json:"measured,omitempty"`
 }
 
-// KeyMeasured is what sovereign-ops measure-cloud-key found at the cloud and on
-// which day: whether a caller makes and ends keys of its own there, what the
+// KeyMeasured is what sovereign-ops measure-cloud-key found at the cloud of the
+// pack Pack whose identity service is at Address, and on which day: whether a caller makes and ends keys of its own there, what the
 // cloud answers to a key that is switched off or deleted, how late it reports a
-// use of a key and how much earlier than the use the reported time may be.
+// use of a key, with which kinds of call that was measured, and how much earlier
+// than the use the reported time may be. Version 0 is the older form, which names
+// no cloud; a Sovereign ends no key by it.
 type KeyMeasured struct {
-	Day                    string `json:"day"`
-	Caller                 bool   `json:"caller"`
-	OffAnswer              string `json:"offAnswer,omitempty"`
-	DeletedAnswer          string `json:"deletedAnswer,omitempty"`
-	LastUseDelaySeconds    int64  `json:"lastUseDelaySeconds,omitempty"`
-	LastUseRoundingSeconds int64  `json:"lastUseRoundingSeconds,omitempty"`
+	Version                int      `json:"version,omitempty"`
+	Pack                   string   `json:"pack,omitempty"`
+	Address                string   `json:"address,omitempty"`
+	Calls                  []string `json:"calls,omitempty"`
+	Day                    string   `json:"day"`
+	Caller                 bool     `json:"caller"`
+	OffAnswer              string   `json:"offAnswer,omitempty"`
+	DeletedAnswer          string   `json:"deletedAnswer,omitempty"`
+	LastUseDelaySeconds    int64    `json:"lastUseDelaySeconds,omitempty"`
+	LastUseRoundingSeconds int64    `json:"lastUseRoundingSeconds,omitempty"`
 }
 
 // IdentityConsole is the page of the cloud's console on which its owner makes

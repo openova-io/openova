@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -272,14 +273,24 @@ func TestOwnKeyFields(t *testing.T) {
 // TestOwnKeyMeasured: a measurement stands whole in a profile or not at all, and
 // an answer without the cloud's own code is none.
 func TestOwnKeyMeasured(t *testing.T) {
-	const whole = `day: "2026-12-01", caller: true, offAnswer: 403 Off, deletedAnswer: 401 Gone, lastUseDelaySeconds: 14400, lastUseRoundingSeconds: 60`
+	const older = `day: "2026-12-01", caller: true, offAnswer: 403 Off, deletedAnswer: 401 Gone, lastUseDelaySeconds: 14400, lastUseRoundingSeconds: 60`
+	const whole = `version: 2, pack: demo, address: "https://identity.example.test", calls: [identity, machines, storage], ` + older
 	profile := func(measured string) string {
 		return strings.Replace(demoProfile, "identity: {mode: supplied}",
 			"identity: {mode: supplied, ownKey: {api: caller, keysPerIdentity: 2, keyIdField: \"\", keySecretField: token, measured: {"+measured+"}}}", 1)
 	}
 	m := loadDemo(t, profile(whole)).Spec.Identity.OwnKey.Measured
-	if m == nil || *m != (KeyMeasured{"2026-12-01", true, "403 Off", "401 Gone", 14400, 60}) {
+	want := KeyMeasured{Version: 2, Pack: "demo", Address: "https://identity.example.test", Calls: []string{"identity", "machines", "storage"},
+		Day: "2026-12-01", Caller: true, OffAnswer: "403 Off", DeletedAnswer: "401 Gone", LastUseDelaySeconds: 14400, LastUseRoundingSeconds: 60}
+	if m == nil || !reflect.DeepEqual(*m, want) {
 		t.Fatalf("read as %+v", m)
+	}
+	// The older form stays readable, and tells itself by its missing version.
+	if m := loadDemo(t, profile(older)).Spec.Identity.OwnKey.Measured; m == nil || m.Version != 0 || m.LastUseDelaySeconds != 14400 {
+		t.Fatalf("the older form: read as %+v", m)
+	}
+	if m := loadDemo(t, profile(`version: 2, pack: demo, address: "https://identity.example.test", day: "2026-12-01", caller: false`)).Spec.Identity.OwnKey.Measured; m == nil || m.Caller {
+		t.Fatalf("a cloud without the calls: read as %+v", m)
 	}
 	if m := loadDemo(t, profile(`day: "2026-12-01", caller: false`)).Spec.Identity.OwnKey.Measured; m == nil || m.Caller {
 		t.Fatalf("a cloud without the calls: read as %+v", m)
@@ -295,6 +306,14 @@ func TestOwnKeyMeasured(t *testing.T) {
 		"a delay of nothing":  {"14400", "0"},
 		"no rounding":         {", lastUseRoundingSeconds: 60", ""},
 		"another field":       {"caller: true", "caller: true, guessed: true"},
+		"a form not known":    {"version: 2", "version: 3"},
+		"no pack":             {"pack: demo, ", ""},
+		"no address":          {`address: "https://identity.example.test", `, ""},
+		"no https address":    {"https://", "http://"},
+		"a slash at the end":  {"example.test", "example.test/"},
+		"no kinds of call":    {"calls: [identity, machines, storage], ", ""},
+		"a kind is missing":   {"machines, ", ""},
+		"a kind not known":    {"machines", "databases"},
 	} {
 		if _, err := Load(fixtureDir(t, profile(strings.Replace(whole, change[0], change[1], 1)))); err == nil || !strings.Contains(err.Error(), "ownKey.measured") {
 			t.Errorf("%s: %v", name, err)

@@ -134,6 +134,25 @@ func identityCall(ctx context.Context, identity runner, dir string, env []string
 	return nil
 }
 
+// unmeasured says why the record of the pack does not allow to end a key on the
+// cloud of creds, "" when it does. The record must name this pack and the very
+// address at which the pack's adapter works for creds. Where that address cannot
+// be read nothing says so, and err holds the cause too.
+func (c *ckRun) unmeasured(ctx context.Context, creds map[string]string) (why string, err error) {
+	m := c.pack.Measured
+	if m == nil {
+		return m.Why(c.now(), c.kit.provider, ""), nil
+	}
+	if why := m.Why(c.now(), c.kit.provider, m.Address); why != "" {
+		return why, nil // No address makes this record a whole one.
+	}
+	address, err := identityAddress(func(out interface{}) error { return c.call(ctx, addressVerb, creds, "", out) })
+	if err != nil {
+		return "whether the measurement was made on this cloud cannot be told: " + err.Error(), err
+	}
+	return m.Why(c.now(), c.kit.provider, address), nil
+}
+
 // inspect reads the user of the key signer and its keys. It changes nothing.
 func (c *ckRun) inspect(ctx context.Context, signer map[string]string) (ckIdentity, error) {
 	var i ckIdentity
@@ -148,6 +167,10 @@ func (c *ckRun) inspect(ctx context.Context, signer map[string]string) (ckIdenti
 
 // errKept is a new key that is not deleted: its owner marked it.
 var errKept = errors.New("something else uses the new key, so it is not deleted")
+
+// errUnmeasured is an old key that is not ended, because nothing says what this
+// cloud does then. No call was made.
+var errUnmeasured = errors.New("the old key is not ended")
 
 // change is the one way the saga switches, switches back or deletes a key. It
 // refuses every key this Sovereign did not record, and the key in use.
@@ -183,8 +206,10 @@ func (c *ckRun) change(ctx context.Context, verb string, signer map[string]strin
 		if id == s.FirstKeyID && verb == "own-key-delete" && (s.Step != 9 || s.DeleteIntentAt == "") {
 			return fmt.Errorf("%s: the old key was not read as switched off", verb)
 		}
-		if why := c.pack.Measured.Why(c.now()); id == s.FirstKeyID && why != "" {
-			return fmt.Errorf("%s: the old key is not ended: %s", verb, why)
+		if id == s.FirstKeyID {
+			if why, _ := c.unmeasured(ctx, signer); why != "" {
+				return fmt.Errorf("%s: %w: %s", verb, errUnmeasured, why)
+			}
 		}
 	}
 	return c.call(ctx, verb, signer, id, nil)
@@ -221,7 +246,12 @@ func (c *ckRun) accepts(ctx context.Context, creds map[string]string) (bool, err
 // only an answer it gave to an ended key then is a refusal: any other one says
 // nothing about the key.
 func (c *ckRun) acceptsOld(ctx context.Context, creds map[string]string) (bool, error) {
-	if c.pack.API != ckAPICaller || c.pack.Measured.Why(c.now()) != "" {
+	if c.pack.API != ckAPICaller {
+		return c.accepts(ctx, creds)
+	}
+	if why, err := c.unmeasured(ctx, creds); err != nil {
+		return false, err
+	} else if why != "" {
 		return c.accepts(ctx, creds)
 	}
 	ok, answer, err := keyAnswer(func(out interface{}) error { return c.call(ctx, "own-key-answer", creds, "", out) })

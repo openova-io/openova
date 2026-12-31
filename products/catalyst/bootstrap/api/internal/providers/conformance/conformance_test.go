@@ -1983,6 +1983,9 @@ func TestProviderPacks(t *testing.T) {
 				if m := own.Measured; m != nil && m.Caller != owns {
 					t.Errorf("profile.yaml spec.identity.ownKey.measured.caller is %v of %s; ownKey.api is %q and the adapter's own-key verbs follow the measurement", m.Caller, m.Day, own.API)
 				}
+				if m := own.Measured; m != nil && m.Version != 0 && m.Pack != name {
+					t.Errorf("profile.yaml spec.identity.ownKey.measured was made with the pack %q; no Sovereign on this pack ends a key by it", m.Pack)
+				}
 				if profile.Spec.Identity.Mode != "supplied" {
 					return
 				}

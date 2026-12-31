@@ -1,5 +1,5 @@
 // own_key.go: providers.OwnKeyManager of this adapter, the access keys of the
-// user a supplied key belongs to. Every call is one signed POST to the identity
+// user a supplied key belongs to. Every call on a key is one signed POST to the identity
 // service and names no user, so the service itself takes the user of the key
 // that signs: a key of another user is answered with NoSuchEntity.
 //
@@ -33,6 +33,10 @@ const (
 	iamVersion  = "2010-05-08"
 )
 
+// The object storage answers the list of a user's buckets at its global endpoint,
+// signed for the region that endpoint stands in (stsRegion).
+const s3Endpoint = "https://s3.amazonaws.com"
+
 // The two states of an access key.
 const (
 	keyActive   = "Active"
@@ -42,23 +46,86 @@ const (
 // answerCode is an error code that may stand in an answer to a caller.
 var answerCode = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
+// IdentityAddress implements providers.OwnKeyManager: the one address of the
+// identity service, for every key.
+func (p *Provider) IdentityAddress(creds providers.ProviderCreds) (string, error) {
+	if _, err := credentialsOf(creds); err != nil {
+		return "", err
+	}
+	return iamEndpoint, nil
+}
+
+// AnswerToCall implements providers.OwnKeyManager. The machines are the list of
+// the regions at the compute service, the storage is the list of the buckets.
+func (p *Provider) AnswerToCall(ctx context.Context, creds providers.ProviderCreds, call string) (bool, string, error) {
+	var base, service string
+	switch call {
+	case providers.CallIdentity:
+		return p.AnswerToKey(ctx, creds)
+	case providers.CallMachines:
+		base, service = p.ec2(stsRegion)+"/", ec2Service
+	case providers.CallStorage:
+		base, service = p.s3()+"/", s3Service
+	default:
+		return false, "", fmt.Errorf("aws: %q is no kind of call", call)
+	}
+	c, err := credentialsOf(creds)
+	if err != nil {
+		return false, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base, nil)
+	if err != nil {
+		return false, "", fmt.Errorf("aws: build the call of the kind %s: %w", call, err)
+	}
+	if service == ec2Service {
+		req.URL.RawQuery = canonicalQuery(url.Values{"Action": {"DescribeRegions"}, "Version": {ec2Version}}.Encode())
+	} else {
+		// The storage takes only a request that names the hash of its body.
+		req.Header.Set("X-Amz-Content-Sha256", hexSHA256(nil))
+	}
+	if _, err := sign(req, nil, c, stsRegion, service, p.now()); err != nil {
+		return false, "", err
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return false, "", fmt.Errorf("aws: the call of the kind %s was not answered: %w", call, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	if err != nil {
+		return false, "", fmt.Errorf("aws: the answer to the call of the kind %s cannot be read: %w", call, err)
+	}
+	return resp.StatusCode == http.StatusOK, answerOf(resp.StatusCode, body), nil
+}
+
+// answerOf is the answer in the cloud's own words: the status, and the code of an
+// error, which each of the services puts at a place of its own.
+func answerOf(status int, body []byte) string {
+	answer := fmt.Sprint(status)
+	if status == http.StatusOK {
+		return answer
+	}
+	var fault struct {
+		Identity string `xml:"Error>Code"`
+		Machines string `xml:"Errors>Error>Code"`
+		Storage  string `xml:"Code"`
+	}
+	if xml.Unmarshal(body, &fault) != nil {
+		return answer
+	}
+	if code := fault.Identity + fault.Machines + fault.Storage; answerCode.MatchString(code) {
+		answer += " " + code
+	}
+	return answer
+}
+
 // AnswerToKey implements providers.OwnKeyManager with the request of ProbeKey.
 func (p *Provider) AnswerToKey(ctx context.Context, creds providers.ProviderCreds) (bool, string, error) {
 	status, body, err := p.callerIdentity(ctx, creds)
 	if err != nil {
 		return false, "", err
 	}
-	if status == http.StatusOK {
-		return true, "200", nil
-	}
-	var fault struct {
-		Code string `xml:"Error>Code"`
-	}
-	answer := fmt.Sprint(status)
-	if xml.Unmarshal(body, &fault) == nil && answerCode.MatchString(fault.Code) {
-		answer += " " + fault.Code
-	}
-	return false, answer, nil
+	return status == http.StatusOK, answerOf(status, body), nil
 }
 
 // InspectOwnKeys implements providers.OwnKeyManager.

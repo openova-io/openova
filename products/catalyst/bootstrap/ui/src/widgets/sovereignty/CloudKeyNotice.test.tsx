@@ -106,6 +106,16 @@ describe('each reason', () => {
     expect(screen.getByTestId('cloud-key-check')).toBeTruthy()
   })
 
+  it('promises no end of a key for which there is no measurement', async () => {
+    serve(viewOf({ ...REPLACED, notice: notice('cloud-not-measured') }))
+    draw(<><CloudKeyNotice /><CloudKeyReminder /></>)
+    for (const id of ['cloud-key-notice', 'cloud-key-reminder']) {
+      const said = (await screen.findByTestId(id)).textContent
+      expect(said).toMatch(/only by such a measurement, and there may never be one/)
+      expect(said).not.toMatch(/upgrade|release|will end|then ends|by itself/i)
+    }
+  })
+
   it('tells of a cutover that stopped and does not say that nothing waits', async () => {
     serve(viewOf({ state: '', shared: true, notice: notice('pivot-failed', ASKS) }))
     draw(<CloudKeyNotice />)

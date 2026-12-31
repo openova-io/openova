@@ -55,6 +55,7 @@ type ckCloud struct {
 	gone    map[string]bool   // the deleted keys
 	badMake bool              // the answer of make names credentials of another key
 	before  func(verb string) // runs before a call is answered
+	address string            // the address of the identity service; none: it cannot be read
 }
 
 func (f *ckCloud) name(ak string) string {
@@ -84,6 +85,12 @@ func (f *ckCloud) run(_ context.Context, _ string, env []string, stdin []byte, a
 	entry := verb + " by " + f.name(ak)
 	if in.KeyID != "" {
 		entry = verb + " " + f.name(in.KeyID) + " by " + f.name(ak)
+	}
+	if verb == "address" { // No call to the cloud, so no use of the key either.
+		if f.address == "" {
+			return nil, []byte("the credentials hold no identity address"), 1, nil
+		}
+		return []byte(fmt.Sprintf(`{"address":%q}`, f.address)), nil, 0, nil
 	}
 	f.log = append(f.log, entry)
 	if c := f.exit[verb]; c != 0 {
@@ -268,7 +275,7 @@ func newCkWorld(t *testing.T) *ckWorld {
 	t.Helper()
 	w, _, _ := newRotWorld(t, "supplied")
 	c := &ckWorld{world: w, termDir: t.TempDir(), now: ckStart, lf: &leaseFake{t: t}, stuck: map[string]bool{}, held: map[string]bool{}, versionsHad: map[string]bool{}}
-	c.cloud = &ckCloud{w: c, exit: map[string]int{}, lost: map[string]bool{}, idle: map[string]bool{}, gone: map[string]bool{},
+	c.cloud = &ckCloud{w: c, address: ckAddress, exit: map[string]int{}, lost: map[string]bool{}, idle: map[string]bool{}, gone: map[string]bool{},
 		names: map[string]string{ownKeyFix["access_key"]: "first", bootKey["access_key"]: "boot"},
 		keys:  map[string]*ckCloudKey{ownKeyFix["access_key"]: {creds: ownKeyFix, user: "u", made: ckStart.Add(-90 * 24 * time.Hour)}}}
 	c.opts = ckSeams{rand: func() float64 { return 0 }, bucket: c.openBucket, roll: func(_ context.Context, args []string) (int, string, error) {
@@ -346,9 +353,12 @@ func huaweiPack(t *testing.T) ckPackFiles {
 	return p
 }
 
+// ckAddress is the identity address of the cloud of the tests.
+const ckAddress = "https://identity.example.test"
+
 // ckRecord is a measurement as a profile records it; the cloud of the tests
 // reports a use to the minute.
-const ckRecord = `, measured: {day: "2026-12-01", caller: true, offAnswer: "403 Off", deletedAnswer: "401 Gone", lastUseDelaySeconds: 14400, lastUseRoundingSeconds: 60}`
+const ckRecord = `, measured: {version: 2, pack: "huawei", address: "` + ckAddress + `", day: "2026-12-01", caller: true, calls: [identity, machines, storage], offAnswer: "403 Off", deletedAnswer: "401 Gone", lastUseDelaySeconds: 14400, lastUseRoundingSeconds: 60}`
 
 // api makes the pack say that a key replaces itself, or not.
 func (c *ckWorld) api(api string) { c.pack(api, ckRecord) }
