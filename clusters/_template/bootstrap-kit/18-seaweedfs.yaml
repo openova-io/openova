@@ -108,11 +108,11 @@ spec:
   # refuses every reader. The module of such a pack writes
   # SEAWEEDFS_LOGIN_SECRET. The default names no Secret: beside the store of a
   # cloud this one makes its own key, and never holds the cloud's.
-  # Where the key names a Secret, two things change. The administrator's key of
+  # Where the key names a Secret, one more thing changes. The administrator's key of
   # seaweedfs-s3-secret, which an Application may copy into its namespace
   # (bp-wordpress-tenant's media store does), is then also the key of the
   # backups and database archives in this store: settle that before a pack sets
-  # it. And the store's servers may share a node, see `values` below.
+  # it.
   valuesFrom:
     - kind: Secret
       name: ${SEAWEEDFS_LOGIN_SECRET:=seaweedfs-login}
@@ -159,10 +159,24 @@ spec:
       self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       configuredRegions: ${SOVEREIGN_CONFIGURED_REGIONS_YAML:-[]}
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}
-    # No value under `seaweedfs:` here. With the Helm 4 of Flux any value there
-    # makes the chart's own `affinity: null` count, and the volume servers lose
-    # the upstream rule "never two on one node". Such a value belongs into
-    # platform/seaweedfs/chart/values.yaml.
+    # ── The volume servers: one per machine ──
+    # The vendored chart refuses to place two of them on one machine, so a
+    # region with fewer machines than servers keeps the rest Pending for ever.
+    # The pack of such a region names its own number. The store keeps one copy
+    # of each object (global.replicationPlacment "000"), so one server is
+    # enough to accept a write. The places for volumes, servers times
+    # maxVolumes, must not become fewer than 30 (#6765: "Not enough free
+    # volumes"). The disk is the chart's own; the list is repeated because Helm
+    # replaces a list as a whole.
+    seaweedfs:
+      volume:
+        replicas: ${SEAWEEDFS_VOLUME_SERVERS:=3}
+        dataDirs:
+          - name: data
+            type: persistentVolumeClaim
+            size: 100Gi
+            storageClass: ""
+            maxVolumes: ${SEAWEEDFS_VOLUMES_PER_SERVER:=10}
     # ── The StorageClass seaweedfs-storage — CLD-146 ──
     # On the CSI driver of the Sovereign's cloud: the kit key
     # CLOUD_STORAGE_DRIVER, which the provider pack writes from its profile

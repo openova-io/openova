@@ -233,9 +233,21 @@ var variableClasses = map[string]varClass{
 	// The API's processor request (SVC-620): no module line writes it; the
 	// sovereign-admin sets one for the Sovereign, whose API may move to a new region.
 	"CATALYST_API_CPU_REQUEST": classCopied,
-	// The Secret the kit's object store takes its login from: one word for the
-	// Sovereign, whose object store is this one or is not.
+	// Whether the API stays off the control-plane node: the pack's own constant,
+	// the same in every region; no module line writes it.
+	"CATALYST_API_AVOID_CONTROL_PLANE": classCopied,
+	// The number of volume servers of the object store and the places on each:
+	// the pack's own constants, the same in every region; no module line writes them.
+	"SEAWEEDFS_VOLUME_SERVERS": classCopied, "SEAWEEDFS_VOLUMES_PER_SERVER": classCopied,
+	// The Secret that store takes its login from: one word for the Sovereign,
+	// whose object store is this one or is not.
 	"SEAWEEDFS_LOGIN_SECRET": classCopied,
+	// Whether the backup is left out: one word for the Sovereign, which has a
+	// store outside its machines or has none.
+	"BACKUP_HR_SUSPEND": classCopied,
+	// Whether nothing fills the repository of the provider packs: the pack's own
+	// constant, the same in every region; no module line writes it.
+	"PACK_PUSH_SUSPEND": classCopied,
 	// Another region's name, the same in every region and in no module line
 	// that counts or indexes the regions (crossRegionKeys).
 	"SOVEREIGN_WRITER_REGION_ID": classCopied, "QA_PRIMARY_REGION": classCopied,

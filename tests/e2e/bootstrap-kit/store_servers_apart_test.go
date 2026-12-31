@@ -1,12 +1,11 @@
 package bootstrapkit
 
 // The servers of the object store (slot 18) never share a node. The rule is the
-// default of the vendored chart, and our chart writes `affinity: null` over it.
-// Helm 3 removes the default then. Helm 4, which the kit's Flux runs, keeps it,
-// but only while the installer gives no value under `seaweedfs:`; one value
-// there, of any kind, and the rule is gone. A render with Helm 3 cannot see
-// that, so this test needs a Helm 4: HELM4_BIN names it, and
-// .github/workflows/test-bootstrap-kit.yaml installs it.
+// default of the vendored chart. A null over it in our chart's values takes it
+// away: Helm 3 always, Helm 4, which the kit's Flux runs, as soon as the
+// installer gives any value under `seaweedfs:`, and slot 18 gives some. A render
+// with one Helm does not show what the other does, so this test needs a Helm 4:
+// HELM4_BIN names it, and .github/workflows/test-bootstrap-kit.yaml installs it.
 
 import (
 	"os"
@@ -78,17 +77,26 @@ func TestStoreServers_NeverTwoOnOneNodeWithTheHelmOfFlux(t *testing.T) {
 	}
 	ftbChartDeps(t, sdHelm(t), filepath.Join(repoRoot(t), filepath.FromSlash(sdChart)))
 
-	values := sdSlotValues(t, map[string]string{"CLOUD_STORAGE_DRIVER": "csi.example.test"})
 	want := []string{"seaweedfs-filer", "seaweedfs-master", "seaweedfs-volume"}
-	if got := storeServersApart(t, helm4, values); !reflect.DeepEqual(got, want) {
-		t.Errorf("with the values of slot 18 and Helm %s the rule \"never two on one node\" stands on %v, want %v: a value under seaweedfs: belongs into %s/values.yaml", version, got, want, sdChart)
-	}
-
-	// The render can see the fault: one harmless value under seaweedfs: takes
-	// the rule away. The day it no longer does, slot 18 may give values there
-	// and this test has nothing left to hold.
-	values["seaweedfs"] = map[string]any{"s3": map[string]any{"createBucketsHook": map[string]any{"resources": map[string]any{"requests": map[string]any{"cpu": "50m"}}}}}
-	if got := storeServersApart(t, helm4, values); len(got) != 0 {
-		t.Errorf("a value under seaweedfs: no longer takes the rule away (it stands on %v): this test cannot show the fault it was written for", got)
+	for name, keys := range map[string]map[string]string{
+		"the slot's defaults":            {},
+		"a pack's own number of servers": {volumeServersKey: "1", volumesPerServerKey: "30"},
+	} {
+		keys["CLOUD_STORAGE_DRIVER"] = "csi.example.test"
+		values := sdSlotValues(t, keys)
+		if got := storeServersApart(t, helm4, values); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: with the values of slot 18 and Helm %s the rule \"never two on one node\" stands on %v, want %v: %s/values.yaml may write no null over it", name, version, got, want, sdChart)
+		}
+		// The login a pack may name reaches the chart as one more value.
+		store, _ := values["seaweedfs"].(map[string]any)
+		store["s3"] = map[string]any{"credentials": map[string]any{"admin": map[string]any{"accessKey": "a", "secretKey": "b"}}}
+		if got := storeServersApart(t, helm4, values); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s, with a login: the rule stands on %v, want %v", name, got, want)
+		}
+		// The render can see the fault: a null takes the rule away.
+		store["volume"].(map[string]any)["affinity"] = nil
+		if got := storeServersApart(t, helm4, values); !reflect.DeepEqual(got, want[:2]) {
+			t.Errorf("%s: with a null over the volume servers' rule it stands on %v, want %v: this test cannot show the fault it was written for", name, got, want[:2])
+		}
 	}
 }

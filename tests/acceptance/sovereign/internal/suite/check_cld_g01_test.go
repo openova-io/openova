@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -270,8 +271,9 @@ var cldG01ThisRepo = filepath.Join("..", "..", "..", "..", "..")
 
 // TestCLDG01KitOfThisRepository reads the kit and the overlays of this
 // repository. Since CLD-143 the one backup release, bp-velero, runs on every
-// cloud with no suspend flag, and the fork bp-velero-hcs is gone: no release
-// of the kit is turned off by a provider-named flag. The releases of the
+// cloud, and the fork bp-velero-hcs is gone: no release of the kit is turned
+// off by a provider-named flag. The one flag of bp-velero names no provider: it
+// says that the installation has no store for a backup. The releases of the
 // overlays carry no flag and are listed by the overlay of their pack, and a
 // release of the region role is not provider-named.
 func TestCLDG01KitOfThisRepository(t *testing.T) {
@@ -279,8 +281,8 @@ func TestCLDG01KitOfThisRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f, ok := kit.flags["flux-system/bp-velero"]; !ok || len(f) != 0 {
-		t.Errorf("flux-system/bp-velero: flags %v (present %t); want none", f, ok)
+	if f, want := kit.flags["flux-system/bp-velero"], []cldG01Flag{{"BACKUP_HR_SUSPEND", false}}; !slices.Equal(f, want) {
+		t.Errorf("flux-system/bp-velero: flags %v; want %v", f, want)
 	}
 	if f, ok := kit.flags["flux-system/bp-velero-hcs"]; ok {
 		t.Errorf("flux-system/bp-velero-hcs is still a release of the kit, with the flags %v", f)
