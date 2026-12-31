@@ -521,7 +521,7 @@ func (h *Handler) HandleDRReplicationStatus(w http.ResponseWriter, r *http.Reque
 		// ReplicasUnknown counts continuums whose standby leg could not be
 		// verified from live cluster state (no cnpg pair resolvable — e.g.
 		// dr-spine/raft continuums). Reported honestly as UNKNOWN instead of
-		// being folded into healthy (#4923 hw242 evidence: all four dr-spine-*
+		// being folded into healthy (#4923 evidence: all four dr-spine-*
 		// read Healthy while region-B ran zero workloads).
 		ReplicasUnknown   int                          `json:"replicasUnknown"`
 		MaxWALLagSeconds  float64                      `json:"maxWalLagSeconds"`
@@ -737,7 +737,7 @@ func enrichReplicationStatus(cr *unstructured.Unstructured) continuumReplication
 	// Its status writer (core/controllers/continuum patchStatus) publishes the
 	// standby posture as status.standbyAvailable (#4901) with replica health
 	// folded into status.phase. Probing only the absent key silently kept the
-	// zero-value false, so a fully healthy caught-up pair on hw292
+	// zero-value false, so a fully healthy caught-up pair
 	// (standbyAvailable=true, phase=Healthy, replicationLagSeconds=0,
 	// StandbyAvailable condition True/StandbyReachable) rendered the
 	// Switchover control disabled with "no caught-up standby to promote" —
@@ -800,7 +800,7 @@ func enrichReplicationStatus(cr *unstructured.Unstructured) continuumReplication
 //
 // UAT row 71 — THE GATE COULD NEVER PASS. `status.replicationHealthy` has ZERO
 // producers: grep across core/controllers/continuum and core/pkg/apis returns
-// nothing, and all 8 live Continuums on hw292 omit it. So `found` was false on
+// nothing, and all 8 live Continuums read omit it. So `found` was false on
 // every real CR and this gate returned Warn "unverified" unconditionally,
 // forever, on a fully healthy pair. Downstream that is not cosmetic: since
 // #5508 the console treats a streaming-replication Warn as "the lag reading is
