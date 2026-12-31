@@ -23,8 +23,9 @@ import (
 // place pass; a destroy or a replace is refused with each resource named; a
 // plan that could not be made or read is not known, and refused. A plan that
 // only creates is not decided by the design, and the gate refuses it. The one
-// destroy that passes is a random_password the module no longer declares: its
-// value is only in the state, so no cloud is changed.
+// destroy that passes is the former salt of the root module, which ACC-632
+// ended: at any other address, for any other reason, or next to any other
+// destroy, the plan is refused.
 func TestPlanGateCases(t *testing.T) {
 	plan := func(actions ...string) []byte {
 		var rc []map[string]interface{}
@@ -34,10 +35,18 @@ func TestPlanGateCases(t *testing.T) {
 		b, _ := json.Marshal(map[string]interface{}{"errored": false, "resource_changes": rc})
 		return b
 	}
-	drop := func(typ, reason, actions string) []byte {
-		b, _ := json.Marshal(map[string]interface{}{"errored": false, "resource_changes": []interface{}{
-			map[string]interface{}{"address": typ + ".gone", "mode": "managed", "type": typ, "action_reason": reason, "change": map[string]interface{}{"actions": strings.Split(actions, ",")}},
-			map[string]interface{}{"address": "huaweicloud_vpc.main", "mode": "managed", "type": "huaweicloud_vpc", "change": map[string]interface{}{"actions": []string{"update"}}}}})
+	const salt, undeclared = "random_password.keycloak_client_secret_salt", "delete_because_no_resource_config"
+	// drop is a plan with one change in place and each address with the actions.
+	drop := func(reason, actions string, addresses ...string) []byte {
+		rc := []interface{}{map[string]interface{}{"address": "huaweicloud_vpc.main", "mode": "managed", "type": "huaweicloud_vpc", "change": map[string]interface{}{"actions": []string{"update"}}}}
+		for _, a := range addresses {
+			typ := "random_password"
+			if strings.HasPrefix(a, "huaweicloud_") {
+				typ = "huaweicloud_compute_instance"
+			}
+			rc = append(rc, map[string]interface{}{"address": a, "mode": "managed", "type": typ, "action_reason": reason, "change": map[string]interface{}{"actions": strings.Split(actions, ",")}})
+		}
+		b, _ := json.Marshal(map[string]interface{}{"errored": false, "resource_changes": rc})
 		return b
 	}
 	cases := []struct {
@@ -63,11 +72,17 @@ func TestPlanGateCases(t *testing.T) {
 		{"not known: errored missing", 2, []byte(`{"resource_changes":[]}`), nil, false, []string{"made without an error"}},
 		{"undecided, refused: create only", 2, plan("create"), nil, false, []string{"terraform_data.r0 would be created"}},
 		{"refused: forget", 2, plan("forget"), nil, false, []string{"terraform_data.r0 would leave the state"}},
-		{"a password the module no longer declares", 2, drop("random_password", "delete_because_no_resource_config", "delete"), nil, true, nil},
-		{"refused: a machine the module no longer declares", 2, drop("huaweicloud_compute_instance", "delete_because_no_resource_config", "delete"), nil, false, []string{"huaweicloud_compute_instance.gone would be destroyed"}},
-		{"refused: a password gone for another reason", 2, drop("random_password", "delete_because_count_index", "delete"), nil, false, []string{"random_password.gone would be destroyed"}},
-		{"refused: a password without a reason", 2, drop("random_password", "", "delete"), nil, false, []string{"random_password.gone would be destroyed"}},
-		{"refused: a password replaced", 2, drop("random_password", "delete_because_no_resource_config", "delete,create"), nil, false, []string{"random_password.gone would be replaced"}},
+		{"the former salt, no longer declared", 2, drop(undeclared, "delete", salt), nil, true, nil},
+		{"refused: the server token of the nodes", 2, drop(undeclared, "delete", `random_password.k3s_server_token["r1"]`), nil, false, []string{`random_password.k3s_server_token["r1"] would be destroyed`}},
+		{"refused: the password of a database", 2, drop(undeclared, "delete", "random_password.database"), nil, false, []string{"random_password.database would be destroyed"}},
+		{"refused: the salt's name in another module", 2, drop(undeclared, "delete", "module.other."+salt), nil, false, []string{"module.other." + salt + " would be destroyed"}},
+		{"refused: the salt together with another password", 2, drop(undeclared, "delete", salt, `random_password.k3s_agent_token["r1"]`), nil, false, []string{`random_password.k3s_agent_token["r1"] would be destroyed`}},
+		{"refused: the salt together with a machine", 2, drop(undeclared, "delete", salt, "huaweicloud_compute_instance.gone"), nil, false, []string{"huaweicloud_compute_instance.gone would be destroyed"}},
+		{"refused: an instance of the salt's name", 2, drop(undeclared, "delete", salt+"[0]"), nil, false, []string{salt + "[0] would be destroyed"}},
+		{"refused: the salt gone for another reason", 2, drop("delete_because_count_index", "delete", salt), nil, false, []string{salt + " would be destroyed"}},
+		{"refused: the salt without a reason", 2, drop("", "delete", salt), nil, false, []string{salt + " would be destroyed"}},
+		{"refused: the salt replaced, destroy first", 2, drop(undeclared, "delete,create", salt), nil, false, []string{salt + " would be replaced"}},
+		{"refused: the salt replaced, create first", 2, drop(undeclared, "create,delete", salt), nil, false, []string{salt + " would be replaced"}},
 		{"refused: an action the gate does not know", 2, plan("update", "move"), nil, false, []string{`terraform_data.r1 has the action "move"`}},
 	}
 	for _, c := range cases {
