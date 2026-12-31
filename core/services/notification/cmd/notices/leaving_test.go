@@ -57,7 +57,7 @@ func TestANewOrganizationInheritsNothing(t *testing.T) {
 	channels := []channel.Channel{out}
 	s := newService(database, parts{
 		Callers: testCallers{}, Registry: caller.NewPostgres(database, clock.System{}), Quota: limits,
-		Catalogue: texts, Vault: testVault{}, Channels: channels, Events: testEvents{}, Signals: signals, Clock: clock.System{},
+		Catalogue: texts, Vault: testVault{}, Channels: channels, Domains: testDomains(database, noDNS{}), Events: testEvents{}, Signals: signals, Clock: clock.System{},
 	})
 	gone := newLeaving(database, clock.System{}, "", limits, channels)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -109,6 +109,9 @@ func TestANewOrganizationInheritsNothing(t *testing.T) {
 	if status, answer := call(t, http.MethodPut, base+"/v1/caller", "shop", "", `{"displayName":"The First Shop"}`); status != http.StatusNoContent {
 		t.Fatalf("name: %d %s", status, answer)
 	}
+	if status, answer := call(t, http.MethodPut, base+"/v1/sender-domain", "shop", "", `{"domain":"mail.example.com"}`); status != http.StatusOK {
+		t.Fatalf("domain: %d %s", status, answer)
+	}
 	status, first := send()
 	if status/100 != 2 || untouched() {
 		t.Fatalf("the first Organization sends: %d, and its counter does not move", status)
@@ -123,6 +126,9 @@ func TestANewOrganizationInheritsNothing(t *testing.T) {
 
 	if _, answer := call(t, http.MethodGet, base+"/v1/notice-types", "shop", "", ""); strings.Contains(answer, "welcome") {
 		t.Errorf("the new Organization finds a type: %s", answer)
+	}
+	if status, answer := call(t, http.MethodGet, base+"/v1/sender-domain", "shop", "", ""); status != http.StatusNotFound {
+		t.Errorf("the new Organization finds a sender domain: %d %s", status, answer)
 	}
 	if !untouched() {
 		t.Error("the new Organization finds a used counter")

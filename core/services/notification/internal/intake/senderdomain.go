@@ -1,0 +1,61 @@
+package intake
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/openova-io/openova/core/services/notification/internal/caller"
+	"github.com/openova-io/openova/core/services/notification/internal/senderdomain"
+)
+
+// SenderDomains is the registry of the domains products send from. Every method
+// works on the domain of the caller it is given and on no other.
+type SenderDomains interface {
+	Put(ctx context.Context, c caller.Caller, domain string) (senderdomain.Status, error)
+	Get(ctx context.Context, c caller.Caller) (senderdomain.Status, error)
+	Remove(ctx context.Context, c caller.Caller) error
+}
+
+// putDomain names the sender domain of this product. The answer holds the DNS
+// records to publish.
+func (h handler) putDomain(w http.ResponseWriter, r *http.Request, who caller.Caller) (senderdomain.Status, error) {
+	var body struct {
+		Domain string `json:"domain"`
+	}
+	if err := registration(w, r, who, &body); err != nil {
+		return senderdomain.Status{}, err
+	}
+	status, err := h.SenderDomains.Put(r.Context(), who, body.Domain)
+	return status, refusedDomain(err)
+}
+
+func (h handler) domain(_ http.ResponseWriter, r *http.Request, who caller.Caller) (senderdomain.Status, error) {
+	if who.Kind != caller.Organization {
+		return senderdomain.Status{}, refused(caller.ErrForbidden)
+	}
+	status, err := h.SenderDomains.Get(r.Context(), who)
+	return status, refusedDomain(err)
+}
+
+func (h handler) removeDomain(_ http.ResponseWriter, r *http.Request, who caller.Caller) (struct{}, error) {
+	if who.Kind != caller.Organization {
+		return struct{}{}, refused(caller.ErrForbidden)
+	}
+	return struct{}{}, refusedDomain(h.SenderDomains.Remove(r.Context(), who))
+}
+
+func refusedDomain(err error) error {
+	switch {
+	case errors.Is(err, senderdomain.ErrNotFound):
+		return &failure{status: http.StatusNotFound, code: "not-found", text: "This caller has no sender domain."}
+	case errors.Is(err, senderdomain.ErrInvalid):
+		return invalid("invalid-registration", "domain must be a public domain name of at most 200 bytes, in ASCII.")
+	case errors.Is(err, senderdomain.ErrReserved):
+		return invalid("invalid-registration", "domain is one of the environment's own, or lies above or below one.")
+	case errors.Is(err, senderdomain.ErrTooSoon):
+		return &failure{status: http.StatusTooManyRequests, after: senderdomain.KeyPause, code: "quota-exceeded",
+			text: "This Organization named another sender domain a moment ago."}
+	}
+	return refused(err)
+}

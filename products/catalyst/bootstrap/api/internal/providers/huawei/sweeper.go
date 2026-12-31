@@ -124,6 +124,7 @@ func (p *Provider) HasLiveInfrastructure(ctx context.Context, deploymentID, sove
 // another installation's volume that is free while its Pod moves.
 func (p *Provider) reapDetachedVolumes(ctx context.Context, spec providers.WipeSpec, hw hwCreds, region string, progress func(msg string), out *providers.WipeResult) int {
 	if spec.ProtectedIDs == nil {
+		out.KindsNotRead = append(out.KindsNotRead, sweptKind)
 		return 0
 	}
 	protected := maps.Clone(spec.ProtectedIDs)
@@ -136,6 +137,9 @@ func (p *Provider) reapDetachedVolumes(ctx context.Context, spec providers.WipeS
 	if err != nil {
 		progress("post-destroy EVS backstop error (#5028): " + err.Error())
 		out.Errors = append(out.Errors, "the disks of the storage driver could not be looked for and deleted: "+err.Error())
+		out.KindsNotRead = append(out.KindsNotRead, sweptKind)
+	} else {
+		out.KindsRead = append(out.KindsRead, sweptKind)
 	}
 	for _, disk := range left {
 		out.Errors = append(out.Errors, "a disk of the storage driver is left: "+disk)

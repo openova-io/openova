@@ -211,6 +211,48 @@ type KeyProber interface {
 	ProbeKey(ctx context.Context, creds ProviderCreds) (accepted bool, err error)
 }
 
+// AccountMatcher compares the account that a credential opens with the one an
+// installation was made in. Every adapter implements it (the conformance test
+// holds them to it); package providergroup asks it before a wipe or the janitor
+// removes anything.
+type AccountMatcher interface {
+	// MatchAccount only reads. nil: creds open the account that made names. A
+	// *FieldError: they do not, or the records do not tell; Field is the
+	// credential's own key and Message what does not fit. Any other error: the
+	// cloud did not tell, and the caller goes on with nothing. No text holds a
+	// value of creds, of made.Access or an account's id.
+	MatchAccount(ctx context.Context, creds ProviderCreds, made Made) error
+}
+
+// Made is what the platform kept of the making of one provider group.
+type Made struct {
+	// Resources are the managed resources of the group's OpenTofu state, or,
+	// when a destroy emptied it, of the state before that destroy.
+	Resources []MadeResource
+	// Access holds the credentials of the group's variables file: those of its
+	// create, or of the last wipe that was accepted.
+	Access map[string]string
+}
+
+// MadeResource is one instance of a managed resource.
+type MadeResource struct {
+	Type       string
+	Attributes map[string]any
+}
+
+// Attribute returns the text attribute name of r, or "".
+func (r MadeResource) Attribute(name string) string {
+	s, _ := r.Attributes[name].(string)
+	return strings.TrimSpace(s)
+}
+
+// SameAccess reports whether creds hold the kept value of credential key. A key
+// that was not kept is never the same.
+func (m Made) SameAccess(creds ProviderCreds, key string) bool {
+	kept := strings.TrimSpace(m.Access[key])
+	return kept != "" && kept == strings.TrimSpace(creds.Get(key))
+}
+
 // IdentityManager mints and retires the cloud identity of one Sovereign and
 // the keys of that identity. It backs the verbs mint, rotate and revoke of
 // the command provider-identity. An adapter whose cloud cannot mint
