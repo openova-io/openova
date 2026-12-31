@@ -20,6 +20,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/respond"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 // Handler holds dependencies for provisioning HTTP handlers.
@@ -67,6 +68,14 @@ type Handler struct {
 	// BillingURL is the billing service, which says which order of an
 	// Organization is paid (caller.go). Empty: DefaultBillingURL.
 	BillingURL string
+
+	// InternalReviewer says whose token a call of an internal route carries
+	// (ready_applications.go). nil: each is answered 401.
+	InternalReviewer tokenreview.TokenReviewer
+
+	// ReadCluster reads a path of the Kubernetes API for the internal route.
+	// nil: k8sGet.
+	ReadCluster func(path string) ([]byte, error)
 
 	// day2Cancels tracks in-flight day-2 job wait contexts so tenant.deleted
 	// can preempt them (issue #99). Zero value is ready to use.
@@ -640,8 +649,9 @@ func (h *Handler) waitForVclusterApp(ctx context.Context, namespace, appSlug str
 	return fmt.Errorf("app %s not ready in %s after %s", appSlug, namespace, timeout)
 }
 
-// k8sGet makes a GET request to the in-cluster Kubernetes API. It is the only
-// request this service makes to that API: it reads and never writes (CTL-205).
+// k8sGet makes a GET request to the in-cluster Kubernetes API. Beside the review
+// of an internal caller's token it is the only request this service makes to that
+// API: it reads and never writes (CTL-205).
 // The Organization is created through catalyst-api (organization_api.go).
 func (h *Handler) k8sGet(path string) ([]byte, error) {
 	host := os.Getenv("KUBERNETES_SERVICE_HOST")

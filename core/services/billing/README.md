@@ -102,6 +102,59 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
 
 A repeat counts against the checkout rate limit like any other request.
 
+### An order that cannot be launched is paid back
+
+A sovereign-admin pays an order back whose launch failed for good:
+`POST /billing/admin/orders/{id}/pay-back` with
+`{"reason": "...", "organization": "<its name>"}`
+(`handlers/pay_back.go`, `store/pay_back.go`; the action "Pay back" on the
+orders page of the sovereign-admin console).
+
+- **It deletes the Organization for good, and says so first.** `GET` on the same
+  path reads at that moment what a pay-back would do: the Organization's name,
+  whether it and its data are deleted, when a launch was first taken, or why the
+  order is not paid back. The request carries the name the sovereign-admin typed;
+  billing compares it with the name of that moment (400 when it differs).
+- **An Organization in use is kept.** A setup is marked failed when it does not
+  end in its time, and an Application may come up later. So the organizations
+  service asks the cluster, through the provisioning service, before the
+  confirmation and again at the closure: one ready Application is enough to
+  refuse (409, with its name). A cluster that cannot be read is no answer: 503,
+  and nothing begins.
+- **The money goes back the way it came.** An order is paid from the credit
+  account only, so the whole payment goes back there (`order-paid-back`). The
+  credit of a voucher redeemed with the order goes back to the voucher
+  (`voucher-returned`), which can be redeemed again. Both amounts are those of
+  the ledger entries of the purchase, which the new entries name in their
+  metadata (`{"reverses": [ids]}`): a price or a voucher that was changed since
+  changes nothing. A voucher that is
+  retired or stopped, or whose credit is partly spent on something else,
+  stays redeemed, and the customer keeps the credit.
+- **The Organization is closed first, then the money moves.** Billing asks the
+  organizations service (`POST /tenant/internal/tenants/{id}/close-unlaunched`),
+  which decides in one write on its own record. **A launch wins** while the
+  Organization is active, being set up or suspended, or has a ready
+  Application: it is kept, the request
+  is answered 409 and the order stays paid. **After the closure the pay-back
+  wins:** the Organization is deleted, what a cut setup installed is
+  removed, and nothing launches or restores it. An order is paid back whole
+  or not at all.
+- **Once per order.** The order is the key. A repeat gets the first record and
+  moves no money. 202 = begun; the sweep that offers the launches
+  (`SettlementLaunchReconciler`) goes on with it, also after a crash. The order
+  is offered to no launch meanwhile, and is marked "Being paid back".
+- **One lock order**, the one of the checkout: the customer's row, the
+  Organization's id (advisory), the voucher's row. The record is written and
+  withdrawn under the customer's row, and a voucher is redeemed under it.
+- **The record** is the table `order_pay_backs`, one row per order: who asked
+  (the user id, or `billing` for an Organization deleted before any launch), why,
+  when, when the money moved, how much, and which voucher got what. A request
+  that the organizations service refused leaves no row, only a line in the log.
+- **The customer** sees the returned payment in the credit account of the
+  Organization console, and the order with the status `refunded`.
+- **Not paid back:** an order whose Organization was launched and ran, and one
+  whose ledger holds no full payment. What was charged for usage stays charged.
+
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
 committed-offer client. Deployed by `products/catalyst/chart/templates/org-services/billing.yaml`
@@ -369,8 +422,8 @@ bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
 
 - **Goes:** the mail address, the stored keys of purchases, the identifiers and
   invoice links at the former card processor. A mention of the address in a
-  voucher, the credit ledger, the outbox or as the one who requested an earlier
-  erasure becomes `erased:<erasure id>`.
+  voucher, the credit ledger, the outbox, the reason of a pay-back or as the one
+  who requested an earlier erasure or a pay-back becomes `erased:<erasure id>`.
 - **Stays, and the report says so:** orders, ledger entries, redeemed
   vouchers and the invoices of the former card checkout (amount, period, date),
   each with the day on which the keeping time of this Sovereign ends; the user

@@ -8,7 +8,8 @@ import (
 )
 
 // OrderPaidBack is the status of an order whose payment went back to the
-// wallet: its Organization was deleted before any launch of it was taken.
+// wallet: its Organization was deleted before any launch of it was taken, or a
+// sovereign-admin paid it back (pay_back.go).
 const OrderPaidBack = "refunded"
 
 // A paid order stays open until its Organization runs or is deleted.
@@ -22,6 +23,7 @@ const OrderPaidBack = "refunded"
 //	          before it was seen active, or the order is from before this column
 //	          and was offered before the deletion was seen: nobody knows whether
 //	          it was launched earlier; a person decides about the payment
+//	          (pay_back.go)
 //	gone      from before this column, and its Organization was deleted when it
 //	          was first asked for: most ran for a while, nothing is paid back
 //	''        from before this column, or paid by an instance of the release
@@ -49,12 +51,16 @@ var awaitingLaunchMigrations = []string{
 // awaitingLaunch selects the open orders of `orders o`.
 const awaitingLaunch = `o.status = 'completed' AND o.tenant_id <> '' AND o.launch_state IN ('', 'waits', 'starts')`
 
+// offered selects those a launch is offered to: an order that is being paid
+// back is offered none.
+const offered = awaitingLaunch + ` AND NOT ` + payingBack
+
 // seenWaiting selects those the sovereign-admin is shown as not launched.
-const seenWaiting = `(o.launch_tried_at IS NOT NULL AND o.launch_state <> 'starts' AND ` + awaitingLaunch + `)`
+const seenWaiting = `(o.launch_tried_at IS NOT NULL AND o.launch_state <> 'starts' AND ` + offered + `)`
 
 // seenEnded selects those the sovereign-admin is shown as paid for an
 // Organization that was deleted after its launch.
-const seenEnded = `(o.status = 'completed' AND o.launch_state = 'ended')`
+const seenEnded = `(o.status = 'completed' AND o.launch_state = 'ended' AND NOT ` + payingBack + `)`
 
 // NoteLaunch records an offer of the launch and what came of it (one of the
 // Launch constants) for the Organization's open orders; LaunchDone closes them.
@@ -89,21 +95,17 @@ func (s *Store) CloseDeletedOrder(ctx context.Context, orderID string, noRecord 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// The customer first, as every other writer of a wallet locks it.
-	if _, err := tx.ExecContext(ctx,
-		`SELECT 1 FROM customers WHERE id = (SELECT customer_id FROM orders WHERE id = $1) FOR UPDATE`, orderID); err != nil {
-		return false, fmt.Errorf("store: close order %s: lock customer: %w", orderID, err)
+	if err := lockCustomerOfOrder(ctx, tx, orderID); err != nil {
+		return false, err
 	}
-	var status string
 	err = tx.QueryRowContext(ctx,
 		`UPDATE orders o SET launch_tried_at = now(),
-		        status = CASE WHEN o.launch_state = '' OR o.launch_started_at IS NOT NULL THEN o.status ELSE $3 END,
 		        launch_state = CASE WHEN o.launch_started_at IS NOT NULL
 		                              OR o.launch_state = '' AND o.launch_tried_at IS NOT NULL THEN 'ended'
 		                            WHEN o.launch_state = '' THEN 'gone' ELSE o.launch_state END
-		  WHERE o.id = $1 AND `+awaitingLaunch+`
+		  WHERE o.id = $1 AND `+offered+`
 		    AND (NOT $2 OR EXISTS (SELECT 1 FROM deleted_organizations d WHERE d.tenant_id = o.tenant_id))
-		 RETURNING o.status`, orderID, noRecord, OrderPaidBack).Scan(&status)
+		 RETURNING o.launch_state NOT IN ('ended', 'gone')`, orderID, noRecord).Scan(&paidBack)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := tx.ExecContext(ctx, `UPDATE orders SET launch_tried_at = now() WHERE id = $1`, orderID); err != nil {
 			return false, fmt.Errorf("store: close order %s: %w", orderID, err)
@@ -113,17 +115,13 @@ func (s *Store) CloseDeletedOrder(ctx context.Context, orderID string, noRecord 
 	if err != nil {
 		return false, fmt.Errorf("store: close order %s: %w", orderID, err)
 	}
-	if status == OrderPaidBack {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)
-			 SELECT customer_id, 0, -SUM(amount_micro_omr), 'order-paid-back', order_id
-			   FROM credit_ledger WHERE order_id = $1 AND reason = 'order-payment'
-			  GROUP BY customer_id, order_id`, orderID); err != nil {
-			return false, fmt.Errorf("store: pay order %s back: %w", orderID, err)
+	if paidBack {
+		if _, err := payBackTx(ctx, tx, orderID, PayBackByBilling, "its Organization was deleted before its launch"); err != nil {
+			return false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("store: close order %s: %w", orderID, err)
 	}
-	return status == OrderPaidBack, nil
+	return paidBack, nil
 }

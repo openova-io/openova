@@ -105,9 +105,11 @@ func main() {
 		Catalog:         catalogClient,
 		Offer:           catalog.NewOffer(billingURL),
 		ProvisioningURL: provisioningURL,
-		BillingURL:      billingURL,
-		Pool:            pool,
-		SignInRealm:     os.Getenv("CATALYST_KC_REALM"),
+		// chart: organization.yaml volume provisioning-token
+		ProvisioningTokenFile: getEnv("PROVISIONING_TOKEN_FILE", "/var/run/secrets/openova.io/provisioning/token"),
+		BillingURL:            billingURL,
+		Pool:                  pool,
+		SignInRealm:           os.Getenv("CATALYST_KC_REALM"),
 		// SEC-648: the Sovereign's own name is no Organization's zone.
 		SovereignFQDN: getEnv("SOVEREIGN_FQDN", ""),
 	}

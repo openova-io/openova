@@ -221,6 +221,9 @@ BEGIN
 		NEW.metadata := billing_without_erased(NEW.metadata::text, true)::jsonb;
 	WHEN 'customer_erasures' THEN
 		NEW.requested_by := billing_erased_person(NEW.requested_by);
+	WHEN 'order_pay_backs' THEN
+		NEW.requested_by := billing_erased_person(NEW.requested_by);
+		NEW.reason := billing_without_erased(NEW.reason, false);
 	WHEN 'event_outbox' THEN
 		NEW.ce_subject := billing_without_erased(NEW.ce_subject, false);
 		NEW.last_error := billing_without_erased(NEW.last_error, false);
@@ -242,10 +245,12 @@ $$ LANGUAGE plpgsql`),
 	writesNoErased("promo_codes", "description, revoked_by"),
 	writesNoErased("credit_ledger", "reason, metadata"),
 	writesNoErased("customer_erasures", "requested_by"),
+	writesNoErased("order_pay_backs", "requested_by, reason"),
 	writesNoErased("event_outbox", "ce_subject, payload, last_error, published_at"),
 	waitsForErasure("promo_codes", "description, revoked_by"),
 	waitsForErasure("credit_ledger", "reason, metadata"),
 	waitsForErasure("customer_erasures", "requested_by"),
+	waitsForErasure("order_pay_backs", "requested_by, reason"),
 	waitsForErasure("event_outbox", "ce_subject, payload, last_error, published_at"),
 
 	// An erased customer buys nothing: a checkout that comes late rolls back

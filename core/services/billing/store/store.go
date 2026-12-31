@@ -106,6 +106,8 @@ type Order struct {
 	// DeletedAfterLaunch: the order is paid and its Organization was deleted
 	// after its launch. No money moves by itself; a person decides.
 	DeletedAfterLaunch bool `json:"deleted_after_launch,omitempty"`
+	// PayingBack: its pay-back began and the money has not moved yet.
+	PayingBack bool `json:"paying_back,omitempty"`
 }
 
 // Overage modes an order carries.
@@ -394,6 +396,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	// The event outbox: an event is written in the transaction of the change it
 	// reports and published by the relay after the commit.
 	queries = append(queries, outbox.Statements()...)
+	queries = append(queries, payBackMigrations...) // the triggers of the erasure stand on its table
 	queries = append(queries, erasureMigrations...)
 	queries = append(queries, awaitingLaunchMigrations...)
 
@@ -523,7 +526,8 @@ func (s *Store) GetOrder(ctx context.Context, id string) (*Order, error) {
 }
 
 // ListRecentOrders returns the 50 most recent orders and, however old, every
-// paid one whose Organization still waits for its launch or was deleted after it.
+// paid one whose Organization still waits for its launch or was deleted after it,
+// or that is being paid back.
 //
 // #91 — LEFT JOINs promo_codes so callers see both the promo code used and
 // whether it has been soft-deleted, without a per-row extra query.
@@ -533,11 +537,11 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
 		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version,
-		        `+seenWaiting+`, `+seenEnded+`
+		        `+seenWaiting+`, `+seenEnded+`, `+payingBack+`
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
 		  WHERE o.id IN (SELECT id FROM orders ORDER BY created_at DESC LIMIT 50)
-		     OR `+seenWaiting+` OR `+seenEnded+`
+		     OR `+seenWaiting+` OR `+seenEnded+` OR `+payingBack+`
 		  ORDER BY o.created_at DESC`,
 	)
 	if err != nil {
@@ -556,7 +560,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 			&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 			&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &o.LaunchWaits, &o.DeletedAfterLaunch); err != nil {
+			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &o.LaunchWaits, &o.DeletedAfterLaunch, &o.PayingBack); err != nil {
 			return nil, fmt.Errorf("store: scan order: %w", err)
 		}
 		o.StripeSessionID = sessionID.String
@@ -574,7 +578,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 }
 
 // ListOrdersAwaitingLaunch returns the open orders (awaiting_launch.go): paid,
-// with an Organization, and neither running nor paid back. No age closes one.
+// with an Organization, and neither running nor (being) paid back. No age closes one.
 //
 // #6242. This is the durable record the settlement-launch reconciler sweeps.
 // The `orders` row is written inside the same transaction that spends the
@@ -598,7 +602,7 @@ func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, limit int) ([]Orde
 		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
-		  WHERE `+awaitingLaunch+`
+		  WHERE `+offered+`
 		  ORDER BY o.launch_tried_at ASC NULLS FIRST, o.created_at DESC LIMIT $1`, limit,
 	)
 	if err != nil {
@@ -901,6 +905,11 @@ func (s *Store) RedeemPromoCode(ctx context.Context, customerID, code string) (i
 	}
 	defer tx.Rollback()
 
+	// The customer before the voucher, as CreditOnlyCheckout and the pay-back
+	// lock them.
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM customers WHERE id = $1 FOR UPDATE`, customerID); err != nil {
+		return 0, fmt.Errorf("store: redeem: lock customer: %w", err)
+	}
 	credit, err := redeemPromoTx(ctx, tx, customerID, code)
 	if err != nil {
 		return 0, err
@@ -1213,9 +1222,10 @@ func (s *Store) DebitWallet(ctx context.Context, orderID string, amountMicro int
 	}
 
 	// ON CONFLICT DO NOTHING gives no row when a row with this external_ref
-	// exists. The index it relies on is on external_ref alone. The one writer
-	// of external_ref in this service is DebitWallet, which looks the request
-	// up under the row lock above, so that row is another customer's:
+	// exists. The index it relies on is on external_ref alone. In this
+	// service DebitWallet writes it, which looks the request up under the row
+	// lock above, and pay_back.go with a prefix no engine request has, so
+	// that row is another customer's:
 	// ErrRequestIDInUse. A row of this customer's committed in the meantime
 	// by a writer outside this service is still answered as a duplicate.
 	// Either way this transaction writes nothing.

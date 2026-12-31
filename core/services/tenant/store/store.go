@@ -148,6 +148,9 @@ type Tenant struct {
 	// a payment: only billing knows whether the order is paid. The mark ends
 	// when a launch is announced, and with every other end of the order.
 	LaunchGivenUp bool `bson:"launch_given_up,omitempty" json:"launch_given_up,omitempty"`
+	// PaidBack: the customer has the money of this Organization's order back
+	// (or gets it), so it stays deleted: no status but deleted is written.
+	PaidBack bool `bson:"paid_back,omitempty" json:"paid_back,omitempty"`
 	// Version counts the changes of this record (organization_change.go).
 	Version int64 `bson:"version,omitempty" json:"-"`
 	// VersionKey is that version as a value the database holds once

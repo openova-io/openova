@@ -126,6 +126,9 @@ type Handler struct {
 	// it directly for day-2 install/uninstall so the pipeline works even
 	// when the event bus is unavailable.
 	ProvisioningURL string
+	// ProvisioningTokenFile is this service's projected token for the internal
+	// route of provisioning (applicationsReady). It is read at every call.
+	ProvisioningTokenFile string
 	// BillingURL is the internal base URL of billing, which alone knows whether
 	// an order is paid (paidOrder). Empty: billing inside the cluster.
 	BillingURL string
@@ -932,18 +935,23 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 // names it by its own record: the id, and the slug it was created with. A
 // failure is logged, the answer to the caller stays.
 func (h *Handler) announceDeleted(t *store.Tenant) {
+	if err := h.publishDeleted(t); err != nil {
+		slog.Error("failed to publish tenant.deleted event", "tenant_id", t.ID, "error", err)
+	}
+}
+
+// publishDeleted is announceDeleted for a caller that repeats a failure.
+func (h *Handler) publishDeleted(t *store.Tenant) error {
 	evt, err := events.NewEvent("tenant.deleted", "tenant-service", t.ID, map[string]string{
 		"id":   t.ID,
 		"slug": t.Slug,
 	})
 	if err != nil {
-		return
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := h.Producer.Publish(ctx, "org.tenant.events", evt); err != nil {
-		slog.Error("failed to publish tenant.deleted event", "tenant_id", t.ID, "error", err)
-	}
+	return h.Producer.Publish(ctx, "org.tenant.events", evt)
 }
 
 // ---------------------------------------------------------------------------

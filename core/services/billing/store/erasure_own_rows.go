@@ -51,6 +51,8 @@ var erasureMentions = []erasureMention{
 	{"credit_ledger", "reason", false},
 	{"credit_ledger", "metadata", true},
 	{"customer_erasures", "requested_by", false},
+	{"order_pay_backs", "requested_by", false},
+	{"order_pay_backs", "reason", false},
 	{"event_outbox", "ce_subject", false},
 	{"event_outbox", "payload", true},
 	{"event_outbox", "last_error", false},
@@ -183,7 +185,7 @@ func (e *ownErasure) personalFields(ctx context.Context) error {
 
 // mentions replaces the address in the records that stay by the pseudonym of
 // the erasure: what was done stays readable, not who did it. Who retired a
-// voucher or requested an erasure may be written as the user id instead.
+// voucher, requested an erasure or paid an order back may be written as the user id instead.
 func (e *ownErasure) mentions(ctx context.Context) error {
 	if _, err := e.tx.ExecContext(ctx, erasureTakesTheGate); err != nil {
 		return fmt.Errorf("store: erase: wait for the writers under way: %w", err)
@@ -195,6 +197,7 @@ func (e *ownErasure) mentions(ctx context.Context) error {
 	for _, query := range []string{
 		`UPDATE promo_codes SET revoked_by = $2 WHERE revoked_by = $1` + otherAccount,
 		`UPDATE customer_erasures SET requested_by = $2 WHERE requested_by = $1` + otherAccount,
+		`UPDATE order_pay_backs SET requested_by = $2 WHERE requested_by = $1` + otherAccount,
 	} {
 		if err := e.remove(ctx, what, query, e.userID, alias); err != nil {
 			return err

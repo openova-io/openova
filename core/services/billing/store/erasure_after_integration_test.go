@@ -284,6 +284,7 @@ func TestEraseCustomer_NothingWritesTheAddressAgain(t *testing.T) {
 	// every column that may name a person, by a statement of its own. The
 	// request that waits in the outbox keeps its payload: the services need it.
 	mustExec(t, db, `INSERT INTO promo_codes (code, credit_omr) VALUES ('RAW', 1)`)
+	mustExec(t, db, `INSERT INTO order_pay_backs (order_id, requested_by, reason) VALUES ($1, 'user-late', 'his setup failed')`, order.ID)
 	for _, m := range erasureMentions {
 		value, where := "'x "+address+"'", ""
 		if m.json {

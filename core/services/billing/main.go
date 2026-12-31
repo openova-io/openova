@@ -212,6 +212,7 @@ func main() {
 	settlementLaunch := &handlers.SettlementLaunchReconciler{
 		Store:    billingStore,
 		Launcher: h,
+		PayBacks: h,
 		Interval: getEnvDuration("SETTLEMENT_LAUNCH_INTERVAL", handlers.DefaultSettlementLaunchInterval),
 	}
 	settlementCtx, stopSettlementLaunch := context.WithCancel(context.Background())

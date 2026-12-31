@@ -77,6 +77,8 @@ var walkedRoutes = map[string]routeWalk{
 	"GET /organizations/{id}/backing-services":              {},
 	"GET /organizations/{id}/app-statuses":                  {},
 	"GET /tenant/internal/tenants/{id}/subdomain":           {},
+	"GET /tenant/internal/tenants/{id}/close-unlaunched":    {},
+	"POST /tenant/internal/tenants/{id}/close-unlaunched":   {},
 	"GET /tenant/internal/tenants/{id}/app-configs":         {},
 	"GET /internal/users/{id}/organizations":                {},
 	"GET /tenant/admin/tenants":                             {},
