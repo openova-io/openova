@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -166,6 +167,7 @@ type mergeQueue struct {
 	out                 io.Writer
 	now                 func() int64
 
+	hostJobs         []string // the lines of host-jobs.txt
 	install, skipped map[string]bool
 	parsed           map[string][]byte // a workflow file in JSON, by its blob
 	folded           map[string]string // the commit of a base, by the base
@@ -292,9 +294,15 @@ func (q *mergeQueue) workflowsAt(commit string) (map[string][]byte, error) {
 	return all, nil
 }
 
-// selects tells whether a change of these paths runs a workflow on a pull request.
+// judgedOnMain: an install check gates no merge, unless its own inputs are among the paths. Then nothing else
+// proves the change before it lands: the round runs it, and ci-gate judges it.
+func (q *mergeQueue) judgedOnMain(file string, paths []string) bool {
+	return q.install[file] && !slices.Contains(installChecks(q.hostJobs, paths, true), file)
+}
+
+// selects tells whether a change of these paths runs a workflow on a pull request, by the rules of a round.
 func (q *mergeQueue) selects(file string, raw []byte, paths []string) (bool, error) {
-	if q.install[file] || q.skipped[file] {
+	if q.skipped[file] || q.judgedOnMain(file, paths) {
 		return false, nil
 	}
 	sels, err := selectWorkflow(file, raw, paths, "main", "synchronize", nil)
@@ -314,6 +322,9 @@ type verdict struct {
 // are the workflows that have no result of it: never run, or run on a tree that differs in a path of
 // theirs. red are the needed ones that ended red. A red one counts on whatever main it ran, unless a head was
 // in front of it that is there no more: then the fault may be that head's, and the workflow is stale (freed).
+// The record is read before anything is left out: what the round ran and has no green result of is red, also
+// when the tree that would land does not select it any more or GitHub never got its status. Only an install
+// check that is judged on main is not asked.
 // The round that was asked for and has not ended
 // counts as if it were green: is it a round of the right tree?
 func (q *mergeQueue) judge(c candidate, base, on, landing string) (v verdict, err error) {
@@ -329,25 +340,34 @@ func (q *mergeQueue) judge(c candidate, base, on, landing string) (v verdict, er
 	if err != nil {
 		return v, err
 	}
+	files := slices.Sorted(maps.Keys(wfs))
+	for _, file := range slices.Sorted(maps.Keys(c.rows)) {
+		if _, lands := wfs[file]; !lands {
+			files = append(files, file)
+		}
+	}
 	moved := map[string][]string{} // by the base of a result
-	for _, file := range sortedFiles(wfs) {
-		need, err := q.selects(file, wfs[file], changed)
-		if err != nil {
-			return v, err
-		}
-		if !need {
-			continue
-		}
+	for _, file := range files {
 		r, ok := c.rows[file]
 		if c.waits() && slices.Contains(c.asked.Workflows, file) {
 			r, ok = testedRow{State: "green", Base: c.asked.Base}, true
 		}
-		if ok && r.State != "green" {
-			if q.frontLeft(r.Base, base) {
-				v.stale, v.freed = append(v.stale, file), true
-			} else {
-				v.red = append(v.red, file)
+		red := ok && r.State != "green"
+		if red && !q.judgedOnMain(file, changed) && !q.frontLeft(r.Base, base) {
+			v.red = append(v.red, file)
+			continue
+		}
+		need := false
+		if raw, lands := wfs[file]; lands {
+			if need, err = q.selects(file, raw, changed); err != nil {
+				return v, err
 			}
+		}
+		if !need {
+			continue
+		}
+		if red {
+			v.stale, v.freed = append(v.stale, file), true
 			continue
 		}
 		if ok {
@@ -400,15 +420,6 @@ func (q *mergeQueue) landed(main, head string) bool {
 	}
 	d, err := q.names(main, with)
 	return err == nil && len(d) == 0
-}
-
-func sortedFiles(m map[string][]byte) []string {
-	out := make([]string, 0, len(m))
-	for f := range m {
-		out = append(out, f)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // call asks GitHub once. A spent budget is an answer like any other: the next start of the queue asks
@@ -846,13 +857,14 @@ func runMerge(args []string) error {
 	return q.run()
 }
 
-// rules reads which workflows gate no merge: the install checks (they are judged on main after merges)
-// and those this runner does not run.
+// rules reads which workflows gate no merge: the install checks (they are judged on main after merges, but
+// for a change of their own inputs: judgedOnMain) and those this runner does not run.
 func (q *mergeQueue) rules(hostJobs, notRun string) error {
 	lines, err := readLines(hostJobs)
 	if err != nil {
 		return err
 	}
+	q.hostJobs = lines
 	q.install, q.skipped, q.parsed = map[string]bool{}, map[string]bool{}, map[string][]byte{}
 	for _, f := range installChecks(lines, nil, false) {
 		q.install[f] = true

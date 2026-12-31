@@ -32,6 +32,7 @@ type mergeLab struct {
 	branches    map[int]string // of the pull requests
 	reads       int            // reads of the statuses
 	inPass      func()         // happens while a pass judges: at its read of the statuses
+	afterLook   func()         // happens after the queue's last look at a pull request, before its merge
 	noLabel     bool           // the repository has no label "hold"
 	clock       int64
 }
@@ -186,7 +187,11 @@ func (l *mergeLab) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	var n int
 	if _, err := fmt.Sscanf(path, "/pulls/%d", &n); err == nil && r.Method == http.MethodGet {
-		return answer(200, l.pulls[slices.IndexFunc(l.pulls, func(p *pull) bool { return p.Number == n })])
+		resp, err := answer(200, l.pulls[slices.IndexFunc(l.pulls, func(p *pull) bool { return p.Number == n })])
+		if l.afterLook != nil {
+			l.afterLook()
+		}
+		return resp, err
 	}
 	if _, err := fmt.Sscanf(path, "/pulls/%d/merge", &n); err != nil || r.Method != http.MethodPut {
 		return answer(404, nil)
@@ -198,14 +203,15 @@ func (l *mergeLab) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	i := slices.IndexFunc(l.pulls, func(p *pull) bool { return p.Number == n })
-	if l.message["sha"] != l.pulls[i].Head.SHA {
+	head := l.pulls[i].Head.SHA
+	if sha, pinned := l.message["sha"]; pinned && sha != head { // without a sha GitHub merges the head of now
 		return answer(409, map[string]string{"message": "Head branch was modified"})
 	}
 	if l.inMerge != nil {
 		l.inMerge()
 	}
 	l.git("checkout", "-q", "main")
-	l.git("merge", "-q", "--squash", l.message["sha"])
+	l.git("merge", "-q", "--squash", head)
 	l.git("commit", "-q", "-m", l.message["commit_title"], "-m", l.message["commit_message"])
 	l.merges, l.pulls = append(l.merges, n), slices.Delete(l.pulls, i, i+1)
 	return answer(200, map[string]any{"sha": l.main(), "merged": true})
@@ -544,6 +550,243 @@ func TestAWorkflowWithoutAResultRunsFirst(t *testing.T) {
 	l.merged()
 	if a := l.asked(p); a == nil || !slices.Equal(a.Workflows, []string{"a.yaml"}) {
 		t.Fatalf("%+v", a)
+	}
+}
+
+// An install check is judged on main and holds no merge, but for a change of its own inputs: that one the round
+// runs, so its result counts like every other one's. ci-gate is success in every case here: it judges the
+// statuses that reached GitHub, and one that did not is not missed there.
+func TestAnInstallCheckCountsForAChangeOfItsOwnInputs(t *testing.T) {
+	for name, c := range map[string]struct {
+		path  string
+		state string // of the install check in the record; empty: it has none
+		main  string // a path that main changes after the round
+		want  string // merged, red, or the workflows that run once more
+	}{
+		"own input, red or without a result in its round": {path: "a/own/x", state: "red", want: "red"},
+		"own input, no round ran it":                      {path: "a/own/x", want: "install.yaml"},
+		"own input, green":                                {path: "a/own/x", state: "green", want: "merged"},
+		"own input, green, main moved in it":              {path: "a/own/x", state: "green", main: "a/own/y", want: "a.yaml install.yaml tree.yaml"},
+		"own input, green, main moved beside it":          {path: "a/own/x", state: "green", main: "a/y", want: "a.yaml tree.yaml"},
+		"another path of its filter, not run":             {path: "a/x", want: "merged"},
+		"another path of its filter, run by hand and red": {path: "a/x", state: "red", want: "merged"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newMergeLab(t)
+			writeFiles(t, l.dir, map[string]string{"host-jobs.txt": "install.yaml install install a/own/**\n"})
+			if err := l.q.rules(filepath.Join(l.dir, "host-jobs.txt"), filepath.Join(l.dir, "not-run.txt")); err != nil {
+				t.Fatal(err)
+			}
+			l.commit("main", "the install check", map[string]string{".github/workflows/install.yaml": onlyA})
+			p := l.open(1, "fix/a", map[string]string{c.path: "2\n"}, "a.yaml", "tree.yaml")
+			if c.state != "" {
+				l.ended(p, l.main(), c.state, "install.yaml")
+			}
+			if c.main != "" {
+				l.commit("main", "by hand", map[string]string{c.main: "1\n"})
+			}
+			l.run()
+			got := "nothing"
+			if a := l.asked(p); a != nil {
+				got = strings.Join(a.Workflows, " ")
+			} else if len(l.merges) == 1 {
+				got = "merged"
+			} else if strings.Contains(l.out.String(), "1 (fix/a) is red by itself: install.yaml\n") {
+				got = "red"
+			}
+			if got != c.want {
+				t.Errorf("%s, want %s\n%s", got, c.want, l.out.String())
+			}
+		})
+	}
+}
+
+// The round ran a check and it was red, and its status never reached GitHub. That main has meanwhile narrowed the
+// check's paths, or taken its file away, makes it no green one.
+func TestARedOneCountsAlsoWhenTheLandingTreeDoesNotSelectIt(t *testing.T) {
+	for name, move := range map[string]func(l *mergeLab){
+		"other paths": func(l *mergeLab) {
+			l.commit("main", "by hand", map[string]string{".github/workflows/a.yaml": onlyB})
+		},
+		"no file": func(l *mergeLab) {
+			l.git("rm", "-q", ".github/workflows/a.yaml")
+			l.git("commit", "-q", "-m", "by hand")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newMergeLab(t)
+			p := l.open(1, "fix/a", map[string]string{"a/x": "2\n"}, "tree.yaml")
+			l.ended(p, l.main(), "red", "a.yaml")
+			move(l)
+			l.ended(p, l.main(), "green", "tree.yaml")
+			l.run()
+			l.merged()
+			if !strings.Contains(l.out.String(), "1 (fix/a) is red by itself: a.yaml\n") {
+				t.Errorf("the log does not name it:\n%s", l.out.String())
+			}
+		})
+	}
+}
+
+// 1 lets a workflow run for the paths of 2, and it is red in the round of 2 behind 1. 1 leaves: the workflow has
+// nothing to say about 2 any more, so its red neither holds 2 nor is it run again.
+func TestARedOfAWorkflowThatLeftWithTheOneInFrontHoldsNothing(t *testing.T) {
+	l := newMergeLab(t)
+	one := l.open(1, "wp/one", map[string]string{".github/workflows/a.yaml": strings.Replace(onlyA, `"a/**"`, `"a/**","b/**"`, 1)}, "tree.yaml")
+	two := l.open(2, "wp/two", map[string]string{"b/2": "1\n"}, "b.yaml", "tree.yaml")
+	main := l.commit("main", "by hand", map[string]string{"other": "1\n"})
+	l.run()
+	if a := l.asked(two); a == nil || a.Base != main+"+"+one.Head.SHA || !slices.Equal(a.Workflows, []string{"a.yaml", "tree.yaml"}) {
+		t.Fatalf("2: %+v, want a.yaml and tree.yaml behind 1", a)
+	}
+	l.secondRound(two, "red")
+	l.secondRound(one, "red")
+	l.run()
+	if a := l.asked(two); a.Base != main || !slices.Equal(a.Workflows, []string{"tree.yaml"}) {
+		t.Fatalf("2: %+v, want tree.yaml on main alone\n%s", a, l.out.String())
+	}
+	l.secondRound(two, "green")
+	l.run()
+	l.merged(2)
+}
+
+// push gives a pull request a new head that no round has tested.
+func (l *mergeLab) push(p *pull) {
+	l.t.Helper()
+	p.Head.SHA = l.commit(p.Head.Ref, "pushed", map[string]string{"a/x": "untested\n"})
+	l.git("checkout", "-q", "main")
+}
+
+// A push to the pull request while the pass judges: the look before the merge sees it, and nothing is asked of
+// GitHub for the old head.
+func TestAPushDuringThePassIsSeenBeforeTheMerge(t *testing.T) {
+	l := newMergeLab(t)
+	p := l.open(1, "fix/a", map[string]string{"a/x": "2\n"}, "a.yaml", "tree.yaml")
+	l.inPass = func() { l.inPass = nil; l.push(p) }
+	l.run()
+	l.merged()
+	if l.message != nil {
+		t.Errorf("a merge was asked for after the push: %v", l.message)
+	}
+	if !strings.Contains(l.out.String(), "1 (fix/a) was held or changed since this pass began") {
+		t.Errorf("the log does not say it:\n%s", l.out.String())
+	}
+}
+
+// A push after that look: the merge names the head that was tested, so GitHub refuses it.
+func TestAPushAfterTheLastLookIsNotMerged(t *testing.T) {
+	l := newMergeLab(t)
+	p := l.open(1, "fix/a", map[string]string{"a/x": "2\n"}, "a.yaml", "tree.yaml")
+	tested := p.Head.SHA
+	l.afterLook = func() { l.afterLook = nil; l.push(p) }
+	l.run()
+	l.merged()
+	if l.message["sha"] != tested {
+		t.Errorf("the merge was asked for with the head %q, want the tested one %q", l.message["sha"], tested)
+	}
+}
+
+// One queue at a time: a second one waits for the first one's lock and then goes on. Where it goes on shows at the
+// token, which is not there.
+func TestASecondQueueWaitsForTheFirst(t *testing.T) {
+	d := t.TempDir()
+	writeFiles(t, d, map[string]string{"host-jobs.txt": "", "not-run.txt": ""})
+	unlock, err := lockHead(filepath.Join(d, "queue"), "merge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := true
+	defer func() {
+		if held {
+			unlock()
+		}
+	}()
+	done := make(chan error, 1)
+	go func() { done <- runMerge([]string{"-ci", d, "-src", d, "-token-file", filepath.Join(d, "none")}) }()
+	select {
+	case err := <-done:
+		t.Fatalf("the second queue ran beside the first: %v", err)
+	case <-time.After(time.Second):
+	}
+	unlock()
+	held = false
+	select {
+	case err := <-done:
+		if err == nil || !strings.HasPrefix(err.Error(), "token: ") {
+			t.Errorf("the second queue ended with %v, want it to go on as far as the token", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the second queue still waits after the first one ended")
+	}
+}
+
+// The queue reads the records of its own machine, the first of the machines file: a round of another machine
+// sends its record there and keeps none; one of that machine writes it and starts the queue.
+func TestTheRecordGoesToTheHomeMachine(t *testing.T) {
+	d := t.TempDir()
+	put(t, filepath.Join(d, "bin", "ssh"), "#!/bin/sh\necho \"$*\" > \"$D/ssh-args\"\ncat > \"$D/ssh-in\"\n", 0o700)
+	put(t, filepath.Join(d, "bin", "systemd-run"), "#!/bin/sh\necho \"$*\" >> \"$D/units\"\n", 0o700)
+	t.Setenv("D", d)
+	t.Setenv("PATH", filepath.Join(d, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	put(t, filepath.Join(d, "selection.tsv"), "run\ta.yaml\tj\tlight\tj\t-\t-\tx\nrun\tb.yaml\tk\tlight\tk\t-\t-\tx\n", 0o600)
+	put(t, filepath.Join(d, "results.tsv"), "a.yaml\tj\tsuccess\t1\tl\t1\nb.yaml\tk\tfailure\t1\tl\t1\n", 0o600)
+	sha, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	round := func(machines, dir string) {
+		t.Helper()
+		put(t, filepath.Join(d, "machines"), machines, 0o600)
+		if err := runTested([]string{"-sha", sha, "-base", base, "-select", filepath.Join(d, "selection.tsv"), "-results", filepath.Join(d, "results.tsv"),
+			"-machines", filepath.Join(d, "machines"), "-key", "none", "-dir", dir}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(dir string) string {
+		t.Helper()
+		rows, err := readTested(slurp(t, filepath.Join(dir, sha+".tsv")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range rows {
+			if r.Base != base {
+				t.Errorf("%s has the base %s", r.Workflow, r.Base)
+			}
+			out = append(out, r.Workflow+" "+r.State)
+		}
+		return strings.Join(out, ", ")
+	}
+	const want = "- ended, a.yaml green, b.yaml red"
+	units := func() int {
+		b, _ := os.ReadFile(filepath.Join(d, "units")) //nolint:gosec // G304: the test's own file
+		return strings.Count(string(b), "/usr/local/bin/ownci merge\n")
+	}
+
+	here, home := filepath.Join(d, "here"), filepath.Join(d, "home")
+	round("not-"+machineName()+" 192.0.2.1\n"+machineName()+" 192.0.2.2\n", here)
+	if _, err := os.Stat(filepath.Join(here, sha+".tsv")); err == nil || units() != 0 {
+		t.Fatalf("the record stayed on the machine of the round (%v), %d queues started there", err, units())
+	}
+	if args := strings.TrimSpace(slurp(t, filepath.Join(d, "ssh-args"))); !strings.HasSuffix(args, " root@192.0.2.1 /usr/local/bin/ownci tested -record -sha "+sha) {
+		t.Errorf("ssh %s", args)
+	}
+	// What was sent is what the home machine takes.
+	in, err := os.Open(filepath.Join(d, "ssh-in")) //nolint:gosec // G304: the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close() }()
+	stdin := os.Stdin
+	os.Stdin = in
+	defer func() { os.Stdin = stdin }()
+	if err := runTested([]string{"-record", "-sha", sha, "-dir", home}); err != nil {
+		t.Fatal(err)
+	}
+	if got := record(home); got != want || units() != 1 {
+		t.Errorf("the home machine recorded %q, want %q, and started %d queues", got, want, units())
+	}
+
+	round(machineName()+" 192.0.2.2\nnot-"+machineName()+" 192.0.2.1\n", here)
+	if got := record(here); got != want || units() != 2 {
+		t.Errorf("a round of the home machine recorded %q, want %q, and %d queues started in all", got, want, units())
 	}
 }
 

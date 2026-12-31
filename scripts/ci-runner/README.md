@@ -359,7 +359,13 @@ prints what would happen, also while that file stands.
 without a result, is left until it has a new head (`.not-merged` in the head's folder says why; removing the file
 lets the queue try again). A refusal of the login ends the queue with an error; the next start tries again. GitHub guards the head of a merge and
 not its base: a push to main in the second between the queue's last look and the merge is seen right after it and reported
-as an error. The install checks are judged on main after the merge and are not part of any of this.
+as an error.
+
+**What the record says counts.** The queue reads the round's own record first: a workflow the round ran and has no
+green result of holds the pull request, also when its status never reached GitHub and `ci-gate` is `success`, and one
+that the change selects and no round ran is run first. The install checks are judged on main after the merge and are
+not part of any of this, with one exception: a check whose own inputs the pull request changes ("The
+install-after-merge rule" above) counts like every other workflow, and runs once more when main moved in those inputs.
 
 ## What one run does
 
