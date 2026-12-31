@@ -3,8 +3,8 @@ name: foundation-gate-standing
 # The gate against the standing environment: it updates the environment in place to a candidate
 # through the product's release route, then gates it twice. It wipes and installs nothing. Inputs:
 # candidate_id, env, execution (as in foundation-gate.yaml: hosted, the default, or parent; it
-# selects where the job regions works, and the job update always works on the parent). Every job
-# runs on ubuntu-latest.
+# selects where the job regions works, and the job update always works on the parent), and
+# capabilities (both gate runs declare them). Every job runs on ubuntu-latest.
 #   test       scripts/standing-gate.py --self-test and scripts/standing-update.sh --self-test (also
 #              on pull requests that change them).
 #   candidate  scripts/release-candidate.sh verify: the candidate's commit.
@@ -42,6 +42,9 @@ on:
         type: choice
         options: [hosted, parent]
         default: hosted
+      capabilities:
+        description: "Further capability flags this environment has, comma separated, as in foundation-gate.yaml. own-cloud-key: check SOV-G20 runs; it judges the end of the first cloud key from the eighth day after its replacement on."
+        default: ''
   pull_request:
     paths:
       - 'scripts/standing-gate.py'
@@ -331,6 +334,7 @@ jobs:
       env: ${{ inputs.env }}
       candidate_id: ${{ inputs.candidate_id }}
       execution: ${{ inputs.execution }}
+      capabilities: ${{ inputs.capabilities }}
     secrets: inherit
 
   records-1:
@@ -370,6 +374,7 @@ jobs:
       env: ${{ inputs.env }}
       candidate_id: ${{ inputs.candidate_id }}
       execution: ${{ inputs.execution }}
+      capabilities: ${{ inputs.capabilities }}
     secrets: inherit
 
   records-2:

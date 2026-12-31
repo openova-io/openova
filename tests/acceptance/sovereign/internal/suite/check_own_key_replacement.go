@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -29,15 +30,26 @@ import (
 //     earlier than the quiet time after replacedAt, and deleted no earlier than
 //     the days after that. The settings of the Sovereign can only make a wait
 //     longer; the floors are the check's own.
-//  4. The cloud's list of the user's keys agrees: the first key is switched on
-//     before it was switched off, switched off before it was deleted, and gone
-//     afterwards. Once both waits and ownKeyLate are over it must be gone.
+//  4. The cloud's list of the user's keys agrees with the record, and once both
+//     waits are over the cloud refuses the first key: it is switched off or
+//     gone. ownKeyLate after that it must be gone.
+//
+// The end can be true at the earliest eight days after the replacement (the two
+// floors), so it is judged on a standing environment. Before that time a run
+// that found nothing wrong ends in SKIP with the words "not due" and the time
+// from which it is judged: neither passed nor failed. A fault that needs no
+// waiting, such as a key that was ended too early, is red at any age.
+//
+// A first key that something else uses, or that has no mark, is never ended by
+// the Sovereign. The check then ends in SKIP and says that the key is kept: it
+// is no proof of an end. It is red when the record or the list shows that such a
+// key was ended all the same. SOV-G21 judges it where no replacement was made.
 //
 // The list comes from the run (ownKeyListEnv), as every reading of a cloud
-// account does: the suite holds no cloud key. The check refuses a list that was
+// account does: the suite holds no cloud key. Before the end is due, and for a
+// key that is kept, a run may leave it out. The check refuses a list that was
 // signed with the first key, because such a call starts the quiet time again.
-// The end of the first key is therefore judged on a standing environment, not
-// in the run that installs it. The check changes nothing.
+// The check changes nothing and ends no key.
 const ownKeyReplacementID = "SOV-G20"
 
 const (
@@ -47,8 +59,9 @@ const (
 	// CLOUD_KEY_QUIET_HOURS and CLOUD_KEY_DISABLED_DAYS.
 	ownKeyQuietFloor    = 24
 	ownKeyDisabledFloor = 7
-	// ownKeyLate is what the two waits may take on top: the cloud reports a use
-	// late, and the switch-off also waits for whole backups in every region.
+	// ownKeyLate is what the deletion may take on top of the two waits: the cloud
+	// reports a use late, and the switch-off also waits for whole backups in every
+	// region. The switch-off itself has the seven days for that.
 	ownKeyLate = 48 * time.Hour
 	// ownKeyListAge is how old the last reading may be.
 	ownKeyListAge = time.Hour
@@ -66,6 +79,17 @@ const (
 	ownKeySnapshot    = "etcd-snapshot-key"
 	ownKeySnapshotNS  = "catalyst-infra"
 	ownKeySnapshotSet = "catalyst.openova.io/etcd-snapshot-key"
+	// ownKeyLeft is the reason of a notice that names a key something else uses.
+	ownKeyLeft = "shared-key"
+)
+
+// ownKeyFate is what the record says of the first key.
+type ownKeyFate int
+
+const (
+	ownKeyEnds     ownKeyFate = iota // it was replaced, and the Sovereign ends it
+	ownKeyKept                       // it is not replaced: it is shared or has no mark
+	ownKeyLeftOver                   // it was replaced and is left, something else uses it
 )
 
 // ownKeyEntry is one key of the cloud's list.
@@ -114,37 +138,77 @@ func (c ownKeyReplacementCheck) Run(ctx context.Context, cc *CheckContext, rec S
 	}
 	first := cc.Regions[0]
 	var status map[string]any
-	if !checkStep(rec, ownKeyReplacementID, 1, "region "+first.ID+" records that every reader runs on the new cloud key", func(ev Evidence) error {
+	var fate ownKeyFate
+	if !checkStep(rec, ownKeyReplacementID, 1, "region "+first.ID+" records what became of the first cloud key", func(ev Evidence) error {
 		var err error
 		if status, err = c.data(ctx, first, credentialRotationNamespace, credentialRotationStatus); err != nil {
 			return err
 		}
-		return ownKeyReplaced(status, ev)
+		fate, err = ownKeyFirst(status, ev)
+		return err
 	}) {
 		return nil
 	}
-	checkStep(rec, ownKeyReplacementID, 2, "every control-plane node takes its etcd snapshots with the new key", func(ev Evidence) error {
+	const ends = "the cloud refuses the first key"
+	if fate == ownKeyKept {
+		rec.Skip(ownKeyReplacementID+".2", ends, "the first key is kept: something else uses it, or nobody said that nothing else does, so the Sovereign neither replaces nor ends it; "+sharedKeyKeptID+" judges that it is unchanged")
+		return nil
+	}
+	good := checkStep(rec, ownKeyReplacementID, 2, "every control-plane node takes its etcd snapshots with the new key", func(ev Evidence) error {
 		return c.snapshots(ctx, cc.Regions, ev)
 	})
+	listed := strings.TrimSpace(c.env(ownKeyListEnv)) != ""
+	if fate == ownKeyLeftOver {
+		read := "this run gave no list of the user's keys"
+		if listed {
+			read = "the cloud lists it as switched on"
+			good = checkStep(rec, ownKeyReplacementID, 3, "the cloud's list of the user's keys still holds the first key", func(ev Evidence) error {
+				list, err := c.list()
+				if err != nil {
+					return err
+				}
+				return ownKeyUntouched(list, c.now(), ev)
+			}) && good
+		}
+		if good {
+			rec.Skip(ownKeyReplacementID+".4", ends, "the first key is kept: every reader runs on the new key, and something else uses the first one, so the Sovereign does not end it; "+read)
+		}
+		return nil
+	}
 	var due time.Time
-	checkStep(rec, ownKeyReplacementID, 3, "the first key kept its two waits", func(ev Evidence) error {
+	good = checkStep(rec, ownKeyReplacementID, 3, "the first key kept its two waits", func(ev Evidence) error {
 		vars, err := c.data(ctx, first, "flux-system", "sovereign-variables")
 		if err != nil {
 			return err
 		}
 		due, err = ownKeyWaits(status, vars, ev)
 		return err
-	})
-	checkStep(rec, ownKeyReplacementID, 4, "the cloud's list of the user's keys agrees", func(ev Evidence) error {
-		if due.IsZero() {
-			return errors.New("the two waits are not known")
+	}) && good
+	young := c.now().Before(due)
+	if listed || !young {
+		good = checkStep(rec, ownKeyReplacementID, 4, "the cloud's list of the user's keys agrees", func(ev Evidence) error {
+			if due.IsZero() {
+				return errors.New("the two waits are not known")
+			}
+			list, err := c.list()
+			if err != nil {
+				return err
+			}
+			return ownKeyListed(list, status, c.now(), due, ev)
+		}) && good
+	}
+	if young && good {
+		why := fmt.Sprintf("not due: judged from %s on, when both waits after the replacement of %s are over; until then neither passed nor failed",
+			due.UTC().Format(time.RFC3339), ownKeyText(status, ownKeyReplacedAt))
+		if n := ownKeyText(status, ownKeyNoticeKey); n != "" {
+			why += "; the Sovereign waits: " + n
 		}
-		list, err := c.list()
-		if err != nil {
-			return err
-		}
-		return ownKeyListed(list, status, c.now(), due, ev)
-	})
+		rec.Skip(ownKeyReplacementID+".5", ends, why)
+	} else if n := ownKeyText(status, ownKeyNoticeKey); n != "" && good {
+		checkStep(rec, ownKeyReplacementID, 5, "no notice stands", func(Evidence) error {
+			return fmt.Errorf("the Sovereign waits for its owner: %s", n)
+		})
+	}
 	return nil
 }
 
@@ -181,7 +245,7 @@ func ownKeyTime(data map[string]any, key string) (time.Time, error) {
 }
 
 // ownKeyReplaced asserts that the last replacement brought every reader to its
-// new key.
+// new key, and that no notice stands (SOV-G13 asks for both).
 func ownKeyReplaced(status map[string]any, ev Evidence) error {
 	for _, k := range []string{ownKeyState, ownKeyShared, ownKeyReplacedAt} {
 		ev[k] = ownKeyText(status, k)
@@ -205,6 +269,49 @@ func ownKeyReplaced(status map[string]any, ev Evidence) error {
 	}
 	if prints.Current == prints.Old {
 		return fmt.Errorf("%s names the old key as the one in use", ownKeyPrints)
+	}
+	return nil
+}
+
+// ownKeyFirst tells what becomes of the first key, and asserts for one that is
+// to end that every reader runs on the new key.
+func ownKeyFirst(status map[string]any, ev Evidence) (ownKeyFate, error) {
+	replaced := ownKeyText(status, ownKeyReplacedAt) != ""
+	// The Sovereign writes "true" for a key without a mark too. After a
+	// replacement the mark speaks of the new key, so only without one does it
+	// tell that the first key is kept.
+	if ownKeyText(status, ownKeyShared) == "true" && !replaced {
+		ev[ownKeyState], ev[ownKeyShared] = ownKeyText(status, ownKeyState), "true"
+		return ownKeyKept, ownKeyNotEnded(status)
+	}
+	readers := maps.Clone(status)
+	if replaced {
+		// A notice that stands after the replacement speaks of the end of the
+		// first key, which is judged when it is due.
+		ev[ownKeyNoticeKey] = ownKeyText(status, ownKeyNoticeKey)
+		delete(readers, ownKeyNoticeKey)
+	}
+	if err := ownKeyReplaced(readers, ev); err != nil {
+		return ownKeyEnds, err
+	}
+	// A notice can also speak of a key that was left at an earlier replacement.
+	var prints struct{ Old string }
+	var notice struct{ Reason, Fingerprint string }
+	if json.Unmarshal([]byte(ownKeyText(status, ownKeyPrints)), &prints) == nil && prints.Old != "" &&
+		json.Unmarshal([]byte(ownKeyText(status, ownKeyNoticeKey)), &notice) == nil &&
+		notice.Reason == ownKeyLeft && notice.Fingerprint == prints.Old {
+		return ownKeyLeftOver, ownKeyNotEnded(status)
+	}
+	return ownKeyEnds, nil
+}
+
+// ownKeyNotEnded asserts that the record shows no end of a first key that
+// something else uses.
+func ownKeyNotEnded(status map[string]any) error {
+	for _, k := range []string{ownKeyDisabledAt, ownKeyEndedAt} {
+		if at := ownKeyText(status, k); at != "" {
+			return fmt.Errorf("the first key must be kept, because something else may use it, and %s is %s", k, at)
+		}
 	}
 	return nil
 }
@@ -252,8 +359,8 @@ func ownKeySetting(vars map[string]any, name string, floor int) time.Duration {
 	return time.Duration(n) * time.Hour
 }
 
-// ownKeyWaits asserts clause 3 and returns the time by which the first key must
-// be gone.
+// ownKeyWaits asserts clause 3 and returns the time at which both waits are
+// over: from then on the cloud must refuse the first key.
 func ownKeyWaits(status, vars map[string]any, ev Evidence) (time.Time, error) {
 	quiet := ownKeySetting(vars, "CLOUD_KEY_QUIET_HOURS", ownKeyQuietFloor)
 	days := 24 * ownKeySetting(vars, "CLOUD_KEY_DISABLED_DAYS", ownKeyDisabledFloor)
@@ -266,8 +373,8 @@ func ownKeyWaits(status, vars map[string]any, ev Evidence) (time.Time, error) {
 		ev[k] = ownKeyText(status, k)
 	}
 	replaced, disabled, ended := at[0], at[1], at[2]
-	due := replaced.Add(quiet + days + ownKeyLate)
-	ev["dueAt"] = due.UTC().Format(time.RFC3339)
+	due := replaced.Add(quiet + days)
+	ev["judgedFrom"] = due.UTC().Format(time.RFC3339)
 	switch {
 	case !disabled.IsZero() && disabled.Before(replaced.Add(quiet)):
 		return due, fmt.Errorf("the first key was switched off at %s, less than %s after the readers left it", ev[ownKeyDisabledAt], quiet)
@@ -348,6 +455,22 @@ func ownKeyShow(r ownKeyReading) string {
 	return r.At + ": " + strings.Join(out, ", ")
 }
 
+// ownKeyUntouched asserts that a first key which is left is still switched on.
+func ownKeyUntouched(l *ownKeyList, now time.Time, ev Evidence) error {
+	if l.FirstKeyID == "" {
+		return fmt.Errorf("%s does not name the first key", ownKeyListEnv)
+	}
+	r, err := l.last(now)
+	if err != nil {
+		return err
+	}
+	ev["keys"] = ownKeyShow(r)
+	if !slices.ContainsFunc(r.Keys, func(k ownKeyEntry) bool { return k.KeyID == l.FirstKeyID && *k.Active }) {
+		return errors.New("the first key must be kept, because something else uses it, and the cloud does not list it as switched on")
+	}
+	return nil
+}
+
 // ownKeyListed asserts clause 4.
 func ownKeyListed(l *ownKeyList, status map[string]any, now, due time.Time, ev Evidence) error {
 	if l.FirstKeyID == "" {
@@ -380,8 +503,10 @@ func ownKeyListed(l *ownKeyList, status map[string]any, now, due time.Time, ev E
 		return errors.New("the record says that the first key is switched off, and the cloud lists it as switched on")
 	case !off && !*r.Keys[i].Active:
 		return errors.New("the first key is switched off, and the record does not say so")
-	case now.After(due):
-		return fmt.Errorf("both waits ended before %s and the first key is still in the list of the user's keys", due.UTC().Format(time.RFC3339))
+	case !now.Before(due) && *r.Keys[i].Active:
+		return fmt.Errorf("both waits were over at %s and the first key still works: the cloud lists it as switched on", due.UTC().Format(time.RFC3339))
+	case now.After(due.Add(ownKeyLate)):
+		return fmt.Errorf("both waits were over at %s and %s later the first key is still in the list of the user's keys", due.UTC().Format(time.RFC3339), ownKeyLate)
 	}
 	return nil
 }

@@ -89,6 +89,81 @@ func okWant(t *testing.T, name string, c Check, want string) {
 	}
 }
 
+// okSkip asserts that a check ends in SKIP, neither passed nor failed, and that
+// the reason of its result holds every one of the words.
+func okSkip(t *testing.T, name string, c Check, words ...string) {
+	t.Helper()
+	r := runCheck(t, "own-key", c, &CheckContext{})
+	got := r.run.Checks[0]
+	if failed := failedSteps(r); len(failed) != 0 || got.Status != Skip {
+		t.Errorf("%s: want SKIP, got %s %q", name, got.Status, failed)
+		return
+	}
+	for _, w := range words {
+		if !strings.Contains(got.Reason, w) {
+			t.Errorf("%s: the reason lacks %q: %s", name, w, got.Reason)
+		}
+	}
+}
+
+// TestOwnKeyEndIsJudgedWhenItIsDue: decision record 0060 gives the two waits 24
+// hours and 7 days, so the end of the first key is judged from the eighth day.
+func TestOwnKeyEndIsJudgedWhenItIsDue(t *testing.T) {
+	const day = 24 * time.Hour
+	fresh := okAgo(5 * time.Minute)
+	on, off, gone := okFile("KEY-FIRST", fresh+"|KEY-NEW|KEY-FIRST on,KEY-NEW on"), okFile("KEY-FIRST", fresh+"|KEY-NEW|KEY-FIRST off,KEY-NEW on"),
+		okFile("KEY-FIRST", fresh+"|KEY-NEW|KEY-NEW on")
+	run := func(replaced time.Duration, edit obj, file string) Check {
+		return ownKeyReplacementCheck{okCheck(okLists(replaced, edit), file)}
+	}
+	from := func(replaced time.Duration) string { return "not due: judged from " + okAgo(replaced-8*day) + " on" }
+	switched := obj{ownKeyDisabledAt: okAgo(6 * day)}
+	held := obj{ownKeyNoticeKey: `{"reason":"reader-held"}`}
+
+	okSkip(t, "an hour", run(time.Hour, nil, on), from(time.Hour), "neither passed nor failed")
+	okSkip(t, "an hour, without a list", run(time.Hour, nil, ""), from(time.Hour))
+	okSkip(t, "the seventh day, the first key works", run(7*day, nil, on), from(7*day))
+	okSkip(t, "the seventh day, it is switched off", run(7*day, obj{ownKeyDisabledAt: okAgo(5 * day)}, off), from(7*day))
+	okSkip(t, "a minute before", run(8*day-time.Minute, nil, on), from(8*day-time.Minute))
+	okSkip(t, "a notice of a wait", run(2*day, held, on), from(2*day), "reader-held")
+
+	okWant(t, "the eighth day, the first key works", run(8*day, nil, on), "the first key still works")
+	okWant(t, "the eighth day, without a list", run(8*day, nil, ""), "names no file")
+	okWant(t, "the eighth day, it is switched off", run(8*day, switched, off), "")
+	okWant(t, "the eighth day, a notice stands", run(8*day, obj{ownKeyDisabledAt: okAgo(6 * day), ownKeyNoticeKey: `{"reason":"end-refused"}`}, off), "end-refused")
+	okWant(t, "the ninth day, it is deleted", run(9*day, obj{ownKeyDisabledAt: okAgo(8 * day), ownKeyEndedAt: okAgo(day)}, gone), "")
+	okWant(t, "the ninth day, the new key does not work", run(9*day, switched, okFile("KEY-FIRST", fresh+"|OTHER|KEY-FIRST off,KEY-NEW off")), "no new key")
+}
+
+// TestOwnKeyKeptIsNoProofOfAnEnd: a first key that something else uses is never
+// ended, so no age of the installation makes its end due.
+func TestOwnKeyKeptIsNoProofOfAnEnd(t *testing.T) {
+	const day = 24 * time.Hour
+	fresh := okAgo(5 * time.Minute)
+	on, off := okFile("KEY-FIRST", fresh+"|KEY-NEW|KEY-FIRST on,KEY-NEW on"), okFile("KEY-FIRST", fresh+"|KEY-NEW|KEY-FIRST off,KEY-NEW on")
+	run := func(edit obj, file string) Check { return ownKeyReplacementCheck{okCheck(okLists(20*day, edit), file)} }
+	with := func(m obj, key, v string) obj {
+		out := obj{key: v}
+		for k, x := range m {
+			out[k] = x
+		}
+		return out
+	}
+	given := obj{ownKeyShared: "true", ownKeyReplacedAt: "", ownKeyNoticeKey: `{"reason":"shared-key"}`, ownKeyPrints: `{"current":"first","old":""}`}
+	left := obj{ownKeyNoticeKey: `{"reason":"shared-key","fingerprint":"first"}`}
+
+	okSkip(t, "a shared key given at the start", run(given, ""), "the first key is kept", "SOV-G21")
+	okSkip(t, "replaced by the owner, the first one left", run(left, on), "the first key is kept", "lists it as switched on")
+	okSkip(t, "the same without a list", run(left, ""), "the first key is kept", "gave no list")
+
+	okWant(t, "kept and switched off", run(with(given, ownKeyDisabledAt, okAgo(day)), ""), "must be kept")
+	okWant(t, "kept and deleted", run(with(given, ownKeyEndedAt, okAgo(day)), ""), "must be kept")
+	okWant(t, "left and switched off", run(with(left, ownKeyDisabledAt, okAgo(day)), off), "must be kept")
+	okWant(t, "left, and off in the cloud", run(left, off), "does not list it as switched on")
+	okWant(t, "a notice of a key left earlier", run(obj{ownKeyNoticeKey: `{"reason":"shared-key","fingerprint":"older"}`}, on), "the first key still works")
+	okWant(t, "the new key is shared", run(obj{ownKeyShared: "true"}, on), "serves this Sovereign alone")
+}
+
 func TestOwnKeyReplacementCheck(t *testing.T) {
 	const day = 24 * time.Hour
 	fresh := okAgo(5 * time.Minute)
@@ -104,16 +179,12 @@ func TestOwnKeyReplacementCheck(t *testing.T) {
 		file  string
 		want  string
 	}{
-		"the first key waits":       {okLists(time.Hour, nil), both, ""},
-		"it is switched off":        {okLists(3*day, obj{ownKeyDisabledAt: okAgo(day)}), off, ""},
 		"it is deleted":             {okLists(12*day, ended), gone, ""},
-		"no snapshot unit":          {with(okLists(time.Hour, nil), "region-a configmaps catalyst-infra", []obj{}), both, ""},
-		"a longer wait holds":       {longer(okLists(11*day, nil)), both, ""},
+		"no snapshot unit":          {with(okLists(12*day, ended), "region-a configmaps catalyst-infra", []obj{}), gone, ""},
 		"no status":                 {with(okLists(time.Hour, nil), "region-a configmaps catalyst", []obj{}), both, "does not exist"},
 		"the status is not read":    {with(okLists(time.Hour, nil), "region-a configmaps catalyst", errors.New("timeout")), both, "timeout"},
-		"shared":                    {okLists(time.Hour, obj{ownKeyShared: "true"}), both, "serves this Sovereign alone"},
 		"no mark":                   {okLists(time.Hour, obj{ownKeyShared: ""}), both, "serves this Sovereign alone"},
-		"a notice":                  {okLists(time.Hour, obj{ownKeyNoticeKey: `{"reason":"right-missing"}`}), both, "right-missing"},
+		"a notice":                  {okLists(time.Hour, obj{ownKeyReplacedAt: "", ownKeyNoticeKey: `{"reason":"right-missing"}`}), both, "right-missing"},
 		"a reader is on the old":    {okLists(time.Hour, obj{ownKeyReplacedAt: ""}), both, "cloudKey.replacedAt is missing"},
 		"no key in use":             {okLists(time.Hour, obj{ownKeyPrints: ""}), both, "names no key in use"},
 		"the old key in use":        {okLists(time.Hour, obj{ownKeyPrints: `{"current":"a","old":"a"}`}), both, "the old key as the one in use"},
@@ -124,14 +195,14 @@ func TestOwnKeyReplacementCheck(t *testing.T) {
 		"a longer wait broken":      {longer(okLists(3*day, obj{ownKeyDisabledAt: okAgo(day)})), off, "less than 240h0m0s after"},
 		"deleted too early":         {okLists(12*day, obj{ownKeyDisabledAt: okAgo(6 * day), ownKeyEndedAt: okAgo(day)}), gone, "less than 168h0m0s after"},
 		"deleted, never off":        {okLists(12*day, obj{ownKeyEndedAt: okAgo(day)}), gone, "no time records"},
-		"still there after both":    {okLists(11*day, nil), both, "still in the list"},
+		"still there after both":    {okLists(11*day, nil), both, "the first key still works"},
 		"still off after both":      {okLists(11*day, obj{ownKeyDisabledAt: okAgo(9 * day)}), off, "still in the list"},
 		"deleted and still listed":  {okLists(12*day, ended), off, "the cloud still lists it"},
 		"gone, not recorded":        {okLists(3*day, nil), gone, "does not say that the Sovereign deleted it"},
 		"off, not recorded":         {okLists(3*day, nil), off, "does not say so"},
 		"recorded off, and on":      {okLists(3*day, obj{ownKeyDisabledAt: okAgo(day)}), both, "lists it as switched on"},
 		"no new key":                {okLists(time.Hour, nil), okFile("KEY-FIRST", fresh+"|OTHER|KEY-FIRST on"), "no new key"},
-		"no list":                   {okLists(time.Hour, nil), "", "names no file"},
+		"no list":                   {okLists(9*day, nil), "", "names no file"},
 		"the list is not read":      {okLists(time.Hour, nil), "gone", "no such file"},
 		"the list has no readings":  {okLists(time.Hour, nil), okFile("KEY-FIRST"), "holds no reading"},
 		"the first key is unnamed":  {okLists(time.Hour, nil), okFile("", fresh+"|KEY-NEW|KEY-NEW on"), "does not name the first key"},
@@ -142,6 +213,7 @@ func TestOwnKeyReplacementCheck(t *testing.T) {
 	} {
 		okWant(t, name, ownKeyReplacementCheck{okCheck(c.lists, c.file)}, c.want)
 	}
+	okSkip(t, "a longer wait holds", ownKeyReplacementCheck{okCheck(longer(okLists(11*day, nil)), both)}, "not due: judged from "+okAgo(-6*day)+" on")
 }
 
 func TestSharedKeyKeptCheck(t *testing.T) {
