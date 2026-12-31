@@ -806,8 +806,10 @@ func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenan
 // Only a record with the status deleted is removed: whoever deletes an
 // Organization writes that status before the removal starts, so any other one
 // says that an administrator restored it. It then keeps its record and members,
-// and the answer is false. The status is read and acted on in one change, so a
-// restore in the same moment comes before it or finds no record.
+// and the answer is false. The status is read and acted on in one change, and
+// the record is read again under the claim before the first member goes, so a
+// restore in the same moment, also one through another process, comes before it
+// or finds no record.
 func (s *Store) DeleteTenant(ctx context.Context, id string) (bool, error) {
 	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
@@ -823,6 +825,9 @@ func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) (bool,
 		return false, err
 	}
 	removed, err := o.change(ctx, statusFilter(id, "deleted"), func(ctx context.Context, c fencedChange) (bool, error) {
+		if same, err := o.asRead(ctx, c); err != nil || !same {
+			return false, err
+		}
 		if _, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: id}}); err != nil {
 			return false, err
 		}
@@ -1012,7 +1017,10 @@ func (o *LockedOrganization) DeleteMembersByTenant(ctx context.Context, tenantID
 	var n int64
 	// The record itself stays as it is: the change only keeps others off it
 	// until the members are gone.
-	applied, err := o.change(ctx, statusFilter(tenantID, "deleted"), func(ctx context.Context, _ fencedChange) (bool, error) {
+	applied, err := o.change(ctx, statusFilter(tenantID, "deleted"), func(ctx context.Context, c fencedChange) (bool, error) {
+		if same, err := o.asRead(ctx, c); err != nil || !same {
+			return false, err
+		}
 		res, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
 		if err != nil {
 			return false, err
