@@ -76,6 +76,7 @@ yq '.containers[0].env[] | select(.name | test("^(TOFU_|WS_|LOCAL_REGISTRY_HOST$
 block() { awk -v b="# $2 BEGIN" -v e="# $2 END" '$0 == b {f = 1} f {print} $0 == e {f = 0}' "$1"; }
 for b in step-record workspace-hold tofu-cli-lint tofu-pre-hold; do block "${TMP}/s08.sh" "${b}"; done >"${TMP}/pre.sh"
 awk 'index($0, "survival window — only NEW NotReady") {f = 1} f {print} index($0, "window complete; new-regression-cycles") {f = 0}' "${TMP}/s08.sh" >"${TMP}/window.sh"
+awk '$0 == "long() {" {f = 1} f {print} f && $0 == "}" {exit}' "${TMP}/s08.sh" >>"${TMP}/pre.sh"
 # The verdict tail: from the NOT MEASURED line before the verdict to the end of the script.
 awk 'index($0, "if [ -s /work/ws_not_measured.txt ]; then") {f = 1} f {print}' "${TMP}/s08.sh" >"${TMP}/verdict.sh"
 grep -qF 'sovereignty proof PASSED' "${TMP}/verdict.sh" || { echo "[egress-hold-workspaces] step 08 of the render has no verdict tail after its NOT MEASURED line"; exit 1; }
