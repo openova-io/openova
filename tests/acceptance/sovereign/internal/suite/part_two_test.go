@@ -55,13 +55,117 @@ func TestPartTwoJudgesACleanEnd(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"part", "logins", "region_ips", "organization_namespaces"} {
+	for _, k := range []string{"part", "logins", "region_ips", "organization_namespaces", "part_two_from"} {
 		if _, there := doc[k]; there {
 			t.Errorf("the record carries the field %s of the partial record", k)
 		}
 	}
 	if !strings.Contains(out, "part two") {
 		t.Error("nothing printed")
+	}
+}
+
+// worldNeedsAge gives the world a check that needs an installation of age. The
+// check reads the console with the owner's session.
+func worldNeedsAge(t *testing.T, w *partTwoWorld, id string, age time.Duration) {
+	t.Helper()
+	before, had := registry[id]
+	t.Cleanup(func() {
+		if delete(registry, id); had {
+			registry[id] = before
+		}
+	})
+	delete(registry, id)
+	RegisterCheck(agedFake{fakeCheck{id: id, run: func(cc *CheckContext, rec StepRecorder) error {
+		rec.Step(id+".1", "the console shows the owner the old data", func(ev Evidence) error {
+			rows, _, err := readRows(context.Background(), cc.API.Get, cc.Deploy.ID, "machinerun", ev)
+			if err == nil && len(rows) == 0 {
+				err = errors.New("no finished scan")
+			}
+			return err
+		})
+		return nil
+	}}, age})
+	raw, err := os.ReadFile(w.cfg.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["checks"] = append(m["checks"].([]any), map[string]any{"id": id, "state": StateRequired, "runs_in": []string{"cloud"},
+		"implementation": "tests/acceptance/sovereign/internal/suite/x.go"})
+	w.file(w.cfg.Manifest, m)
+}
+
+// A check that needs an age is waited for: part two refuses to begin before the
+// installation has it, without a sign-in and without a record, and judges the check
+// from then on as the owner. It is never skipped and never passed for its youth.
+func TestPartTwoStartsAtTheAgeOfItsChecks(t *testing.T) {
+	const id = "INF-G11"
+	for name, c := range map[string]struct {
+		from func(w *partTwoWorld) string
+		row  bool
+		want string // the refusal, "" for a run
+		is   string // the check in the record
+	}{
+		"old enough":              {func(w *partTwoWorld) string { return at(w.clk) }, true, "", Pass},
+		"old enough, without it":  {func(w *partTwoWorld) string { return at(w.clk) }, false, "", Fail},
+		"one minute too young":    {func(w *partTwoWorld) string { return at(w.clk.Add(time.Minute)) }, true, "too young for the checks of part two until ", ""},
+		"part one named no time":  {func(*partTwoWorld) string { return "" }, true, "part one recorded no time", ""},
+		"part one named no times": {func(*partTwoWorld) string { return "tomorrow" }, true, `"tomorrow", not a time`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newPartTwoWorld(t)
+			worldNeedsAge(t, w, id, 30*time.Hour)
+			if c.row {
+				w.rows["machinerun"] = []map[string]any{{"cluster": "home", "metadata": map[string]any{"namespace": "catalyst-infra", "name": "nodes-a"}}}
+			}
+			w.editPartial(func(p map[string]any) { p["part_two_from"] = c.from(w) })
+			w.seal()
+			run, _, err := w.run()
+			if c.want != "" {
+				if !errors.Is(err, ErrJoin) || !strings.Contains(err.Error(), c.want) || len(w.records()) != 0 || len(w.mail) != 0 {
+					t.Fatalf("error %v, %d records, %d mails; want the refusal %q before anything", err, len(w.records()), len(w.mail), c.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(run.Checks, func(x CheckResult) bool { return x.ID == id })
+			if i < 0 || run.Checks[i].Status != c.is || w.step(run, "the old data").ID != id+".P1" {
+				t.Fatalf("the check in the record: %+v", run.Checks)
+			}
+			if (run.Result == Pass) != (c.is == Pass) {
+				t.Errorf("the record is %s with the check %s", run.Result, c.is)
+			}
+		})
+	}
+}
+
+// Part one names the time from which part two starts: the greatest age counted from
+// the creation of the environment, from its own start when that was not read.
+func TestPartTwoFrom(t *testing.T) {
+	began := time.Date(2026, 12, 1, 3, 0, 0, 500, time.FixedZone("x", 3600))
+	born := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	checks := []Check{fakeCheck{id: "a"}, agedFake{fakeCheck{id: "b"}, 20 * time.Hour}, agedFake{fakeCheck{id: "c"}, 30 * time.Hour}}
+	read := &Provision{Installation: &Installation{CreatedAt: born}}
+	for name, c := range map[string]struct {
+		run    *Run
+		checks []Check
+		want   string
+	}{
+		"no age":              {&Run{StartedAt: began, Provision: read}, checks[:1], ""},
+		"the greatest age":    {&Run{StartedAt: began, Provision: read}, checks, "2026-12-02T06:00:00Z"},
+		"creation not read":   {&Run{StartedAt: began, Provision: &Provision{Installation: &Installation{}}}, checks, "2026-12-02T08:00:01Z"},
+		"nothing measured":    {&Run{StartedAt: began, Provision: &Provision{}}, checks, "2026-12-02T08:00:01Z"},
+		"nothing at all read": {&Run{StartedAt: began}, checks, "2026-12-02T08:00:01Z"},
+	} {
+		if got := partTwoFrom(c.run, c.checks, io.Discard); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
 	}
 }
 

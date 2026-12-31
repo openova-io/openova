@@ -2,7 +2,9 @@ package suite
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,22 +17,27 @@ import (
 // vulnerability report whose results name the database version, and the database is
 // not older than 7 days.
 //
-// In each region the check reads, in namespace catalyst-infra, the Machines, the
-// MachineRuns and the PolicyReports. It writes nothing. It fails when the region has no
+// For each region the check reads, in namespace catalyst-infra, the Machines, the
+// MachineRuns and the PolicyReports, as the installation's owner reads them: from the
+// console's API, with the session of the run and no login to a cluster. It writes
+// nothing. A region whose rows are missing fails. It fails when the region has no
 // Machine of class node; when no MachineRun of kind scan of the policy nodes has the
 // phase Succeeded (a run whose match Job failed is Failed); when a node has no
 // PolicyReport machine-<node>-vulnerability; when a result of such a report has no
 // property databaseVersion; or when its result of the rule database-age is missing or
 // not pass, which the operations controller sets to warn once the database is older
 // than 7 days.
+//
+// The policy nodes scans once a day, so a fresh installation has no finished scan. The
+// check needs an age (NeedsAge): in a run in two parts it is judged in part two.
 const infG11ID = "INF-G11"
 
 const (
 	g11Namespace    = "catalyst-infra"
 	g11Policy       = "nodes"
-	g11Machines     = "machines.machines.openova.io"
-	g11Runs         = "machineruns.machines.openova.io"
-	g11Reports      = "policyreports.wgpolicyk8s.io"
+	g11Machines     = "machine" // the kinds as the console's API names them
+	g11Runs         = "machinerun"
+	g11Reports      = "policyreport"
 	g11RuleAge      = "database-age"
 	g11ClassNode    = "node"
 	g11RunSucceeded = "Succeeded"
@@ -42,18 +49,48 @@ func init() { RegisterCheck(vulnReportsCheck{}) }
 
 func (vulnReportsCheck) ID() string { return infG11ID }
 
+// NeedsAge: at most two hours of installation, a day until the policy's next start
+// at 02:00 UTC, its delay of up to two hours, and two hours for the scan.
+func (vulnReportsCheck) NeedsAge() time.Duration { return 30 * time.Hour }
+
 func (vulnReportsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
-	for i, region := range cc.Regions {
-		rec.Step(infG11ID+"."+strconv.Itoa(i+1), "every node has a vulnerability report on a database of at most 7 days in region "+region.ID, func(ev Evidence) error {
-			lists := map[string][]kube.Object{}
-			for _, resource := range []string{g11Machines, g11Runs, g11Reports} {
-				items, err := region.GetList(ctx, resource, g11Namespace)
-				if err != nil {
-					return err
+	if cc.API == nil || cc.Deploy == nil || cc.Deploy.ID == "" || len(cc.Regions) == 0 {
+		return errors.New("the check needs a console session, the deployment identifier and one region")
+	}
+	regions := []string{}
+	for _, region := range cc.Regions {
+		regions = append(regions, region.ID)
+	}
+	read := Evidence{}
+	lists := map[string]map[string][]kube.Object{} // region id -> kind -> objects of catalyst-infra
+	var rerr error
+	for _, kind := range []string{g11Machines, g11Runs, g11Reports} {
+		rows, clusters, err := readRows(ctx, cc.API.Get, cc.Deploy.ID, kind, read)
+		if err != nil {
+			rerr = err
+			break
+		}
+		of, err := clustersOfRegions(cc.Deploy.ID, regions, clusters)
+		if err != nil {
+			rerr = fmt.Errorf("GET %s: %w", kind, err)
+			break
+		}
+		for _, row := range rows {
+			if id := of[row.cluster]; id != "" && row.Namespace() == g11Namespace {
+				if lists[id] == nil {
+					lists[id] = map[string][]kube.Object{}
 				}
-				lists[resource] = items
+				lists[id][kind] = append(lists[id][kind], row.Object)
 			}
-			return judgeVulnReports(lists[g11Machines], lists[g11Runs], lists[g11Reports], ev)
+		}
+	}
+	for i, region := range regions {
+		rec.Step(infG11ID+"."+strconv.Itoa(i+1), "every node has a vulnerability report on a database of at most 7 days in region "+region, func(ev Evidence) error {
+			maps.Copy(ev, read)
+			if rerr != nil {
+				return rerr
+			}
+			return judgeVulnReports(lists[region][g11Machines], lists[region][g11Runs], lists[region][g11Reports], ev)
 		})
 	}
 	return nil
