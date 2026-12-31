@@ -19,9 +19,10 @@
 #      region value. Canonical region ids are carried verbatim
 #      (internal/regions is the one registry).
 #
-# Scope: products/catalyst/bootstrap/api/internal/handler/*.go and
-# products/catalyst/bootstrap/ui/src/**/*.{ts,tsx}; tests and comment lines
-# are excluded. Exceptions live in ALLOW below — each names its file, the
+# Scope: the Go files of products/catalyst/bootstrap/api/internal/handler and of
+# the packages that left it, which its left-packages.txt names, sub-folders
+# included; and products/catalyst/bootstrap/ui/src/**/*.{ts,tsx}. Tests and
+# comment lines are excluded. Exceptions live in ALLOW below — each names its file, the
 # exact line text it permits, and why it is not an identity fabrication.
 #
 # Usage:
@@ -32,6 +33,7 @@ set -euo pipefail
 
 ROOT="${ROOT:-.}"
 API_DIR="products/catalyst/bootstrap/api/internal/handler"
+LEFT_LIST="$API_DIR/left-packages.txt"
 UI_DIR="products/catalyst/bootstrap/ui/src"
 
 # rule-id|PCRE — Go rules apply to *.go, TS rules to *.ts/*.tsx.
@@ -97,9 +99,28 @@ list_ts() {
     ! -path '*/__tests__/*' ! -path '*/test/*' 2>/dev/null | sort
 }
 
+# left_dirs <root> — the folders of the packages that left the handler folder
+left_dirs() {
+  sed -nE 's#^[[:space:]]*([^#[:space:]]+)[[:space:]]*$#'"${API_DIR%/*}"'/\1#p' "$1/$LEFT_LIST" 2>/dev/null
+}
+
 run_scan() { # root
-  local root="$1" rc=0
+  local root="$1" rc=0 dir
+  local -a left gofiles tsfiles found
+  mapfile -t left < <(left_dirs "$root")
+  if [[ ${#left[@]} -eq 0 ]]; then
+    echo "check-no-fabricated-identity: $LEFT_LIST under $root names no package — refusing to judge a part" >&2
+    return 2
+  fi
   mapfile -t gofiles < <(list_go "$root/$API_DIR")
+  for dir in "${left[@]}"; do
+    mapfile -t found < <(list_go "$root/$dir")
+    if [[ ${#found[@]} -eq 0 ]]; then
+      echo "check-no-fabricated-identity: $LEFT_LIST names $dir, which holds no Go file under $root" >&2
+      return 2
+    fi
+    gofiles+=("${found[@]}")
+  done
   mapfile -t tsfiles < <(list_ts "$root/$UI_DIR")
   if [[ ${#gofiles[@]} -eq 0 || ${#tsfiles[@]} -eq 0 ]]; then
     echo "check-no-fabricated-identity: scope is empty (go=${#gofiles[@]} ts=${#tsfiles[@]}) under $root — refusing to pass on nothing" >&2
@@ -113,6 +134,14 @@ run_scan() { # root
 self_test() {
   local tmp; tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' RETURN
   mkdir -p "$tmp/$API_DIR" "$tmp/$UI_DIR"
+  # The list of the tree this script lies in, a clean file in each package.
+  local -a left; local dir
+  cp "$(dirname "${BASH_SOURCE[0]}")/../$LEFT_LIST" "$tmp/$LEFT_LIST"
+  mapfile -t left < <(left_dirs "$tmp")
+  for dir in "${left[@]}"; do
+    mkdir -p "$tmp/$dir"
+    printf 'package x\n' > "$tmp/$dir/ok.go"
+  done
   # Clean baseline — must PASS.
   cat > "$tmp/$API_DIR/ok.go" <<'GO'
 package handler
@@ -157,6 +186,22 @@ TS
     if run_scan "$tmp" >/dev/null; then echo "SELF-TEST FAIL: TS shape not caught: $b"; return 1; fi
     rm -f "$tmp/$UI_DIR/bad.ts"
   done
+  # Each package that left the handler folder is read.
+  for dir in "${left[@]}"; do
+    printf 'package x\n%s\n' "${bad_go[0]}" > "$tmp/$dir/bad.go"
+    if run_scan "$tmp" >/dev/null; then echo "SELF-TEST FAIL: not read: $dir"; return 1; fi
+    rm -f "$tmp/$dir/bad.go"
+  done
+  # A package on the list without a Go file must not pass, nor a tree without the list.
+  local rc=0
+  mv "$tmp/${left[0]}/ok.go" "$tmp/ok.go"
+  run_scan "$tmp" >/dev/null 2>&1 || rc=$?
+  if [[ $rc -ne 2 ]]; then echo "SELF-TEST FAIL: a listed package without a Go file gave $rc, want 2"; return 1; fi
+  mv "$tmp/ok.go" "$tmp/${left[0]}/ok.go"
+  mv "$tmp/$LEFT_LIST" "$tmp/list"; rc=0
+  run_scan "$tmp" >/dev/null 2>&1 || rc=$?
+  if [[ $rc -ne 2 ]]; then echo "SELF-TEST FAIL: a tree without $LEFT_LIST gave $rc, want 2"; return 1; fi
+  mv "$tmp/list" "$tmp/$LEFT_LIST"
   # Tests are out of scope — a forbidden shape in *_test.go must not fail.
   printf 'package handler\nvar e = "acme" + "-prod"\n' > "$tmp/$API_DIR/x_test.go"
   if ! run_scan "$tmp" >/dev/null; then echo "SELF-TEST FAIL: a _test.go file was scanned"; return 1; fi
@@ -164,7 +209,7 @@ TS
   local empty; empty="$(mktemp -d)"
   if run_scan "$empty" >/dev/null 2>&1; then echo "SELF-TEST FAIL: empty scope passed"; rm -rf "$empty"; return 1; fi
   rm -rf "$empty"
-  echo "check-no-fabricated-identity self-test: OK (clean fixture passes; ${#bad_go[@]} Go + ${#bad_ts[@]} TS forbidden shapes caught; tests excluded; empty scope refused; no cluster contacted)"
+  echo "check-no-fabricated-identity self-test: OK (clean fixture passes; ${#bad_go[@]} Go + ${#bad_ts[@]} TS forbidden shapes caught; ${#left[@]} packages that left the handler folder read; tests excluded; empty scope refused; no cluster contacted)"
 }
 
 if [[ "${1:-}" == "--self-test" ]]; then
@@ -173,7 +218,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
 fi
 
 if run_scan "$ROOT"; then
-  echo "check-no-fabricated-identity: OK — no fabricated Organization / Environment / Region identity in $API_DIR or $UI_DIR"
+  echo "check-no-fabricated-identity: OK — no fabricated Organization / Environment / Region identity in $API_DIR, the packages that left it or $UI_DIR"
 else
   rc=$?
   if [[ $rc -eq 2 ]]; then exit 2; fi
