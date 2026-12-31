@@ -64,6 +64,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/litmus | bp-litmus | bp-litmus | unlisted | - |
 | platform/livekit | bp-livekit | bp-livekit | listed | - |
 | platform/loki | bp-loki | bp-loki | unlisted | 22 |
+| platform/lvm-localpv | bp-lvm-localpv | bp-lvm-localpv | unlisted | 55f |
 | platform/machine-operations | bp-machine-operations | bp-machine-operations | unlisted | 64 |
 | platform/matrix | bp-matrix | bp-matrix | listed | - |
 | platform/mimir | bp-mimir | bp-mimir | unlisted | 23 |

@@ -91,7 +91,8 @@ func credentials(cp providers.CloudProvider, name string, body map[string]string
 // CallCredentials is Credentials stamped with the settings of the cloud calls
 // of the deployment's installation, or the error that says why it has none
 // (provisioner.StampRecordCloudCall, CLD-162); a body that names a setting is
-// refused and nothing is resolved. It is a Resolve.
+// refused and nothing is resolved, and so is one that names another machine
+// than the record. It is a Resolve.
 func CallCredentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string) (map[string]string, *providers.FieldError) {
 	return callCredentials(cp, name, body, depReq, workdir, true)
 }
@@ -107,8 +108,27 @@ func callCredentials(cp providers.CloudProvider, name string, body map[string]st
 	if fe := provisioner.RefuseCloudCallKeys(body); fe != nil {
 		return nil, fe
 	}
+	if fe := anotherMachine(cp, body, depReq); fe != nil {
+		return nil, fe
+	}
 	creds := credentials(cp, name, body, depReq, workdir, useOperator)
 	return creds, provisioner.StampRecordCloudCall(context.Background(), name, depReq.Installation, creds)
+}
+
+// anotherMachine refuses a body that names another machine than the record
+// (providers.MachineNamer). The text holds neither value.
+func anotherMachine(cp providers.CloudProvider, body map[string]string, depReq provisioner.Request) *providers.FieldError {
+	m, ok := cp.(providers.MachineNamer)
+	if !ok {
+		return nil
+	}
+	for _, k := range m.MachineFields() {
+		given, recorded := strings.TrimSpace(body[k]), strings.TrimSpace(depReq.Credential(k))
+		if given != "" && recorded != "" && given != recorded {
+			return &providers.FieldError{Field: k, Message: "is not the one this deployment was installed with, so it can be another machine: nothing was done. Leave the field out, the record has it"}
+		}
+	}
+	return nil
 }
 
 // MissingCredential returns the first credential field that the cloud

@@ -27,6 +27,7 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
 - [§14 — Trust-root migration of an existing cluster](#14--trust-root-migration-of-an-existing-cluster)
 - [§15 — Virtual-machine migration](#15--virtual-machine-migration)
+- [§16 — One server that exists already](#16--one-server-that-exists-already)
 
 ---
 
@@ -655,7 +656,9 @@ registry at the release's own paths and version tag; after the cutover every
 reader finds it there. A candidate that is gone from the origin stops the step
 before it copies anything: move the environment to a promoted release first.
 When a Workspace reports that it cannot find the tag, read
-the log of the last Job of that CronJob.
+the log of the last Job of that CronJob. On a pack without a module for a
+Workspace (given servers) the CronJob is suspended by the pack's constant
+`PACK_PUSH_SUSPEND`, and the repository stays empty: nothing there reads it.
 
 ### 2.11 Per-instance verification ledger
 
@@ -3986,6 +3989,337 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 **No measured run**, from [`docs/ledger/gates.yaml`](ledger/gates.yaml): MIG-G01, MIG-G02, MIG-G09 and MIG-G10 have a test and are `expected-fail`; MIG-G03 to MIG-G08 and MIG-G11 are `not-built`. No copy speed, no downtime and no rollback time has been measured, so promise none to an Organization.
 
 ---
+
+## §16 — One server that exists already
+
+A machine its owner has already, for example one strong server, can carry a
+whole Sovereign: control plane, worker and every part of the kit. No cloud is
+asked for anything. The provider pack `given-server` does it: its module plans the
+first-boot document and makes no resource (`infra/providers/given-server`), its
+adapter reaches the machine over SSH, and the first-boot program does every
+change on it (`core/cmd/sovereign-ops/internal/firstboot/machine.go`, contract
+`core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
+
+**What works today:** the actions on the machine (16.3) and the pack with tests
+against a stand-in machine. No real server has been installed with it. Two things
+are missing before the console can: the engine does not yet hand the planned
+document to the adapter, so an installation ends before anything on the server is
+changed; and it asks every request for an object store, so leave the store out
+only when that is changed. On an arm64 server the installation ends at the first
+look until the node content is built for arm64.
+
+### 16.1 What one machine means
+
+- **When the machine is lost, the installation is lost up to its last backup.**
+  The same is true when a data disk without a mirror is lost. There is no second
+  machine that takes over. Keep the backups outside the machine.
+- **Without an object store outside the machine there is no backup, and a lost
+  machine is a lost installation.** The kit then keeps its files in its own
+  store, which lies on the same disks, and leaves the backup release out
+  (`BACKUP_HR_SUSPEND`). A store can be given later (16.6).
+- Two named disks are not a mirror: the first holds the control plane's store
+  and the images, the second the Pods' files and the volumes. Losing either one
+  is a loss. For a mirror let the disk controller make one and name its disk.
+- The volumes of the Applications are logical volumes in the LVM volume group
+  `kube-data`. The storage driver of the pack makes, grows and removes them; it
+  does not make the group, and `machine-prepare` does not make it yet either:
+  the partition it mounts for the volumes stays empty. Make the group on a disk
+  of its own before the first boot
+  (`vgcreate kube-data /dev/disk/by-id/<the empty disk>`); without it every claim
+  stays Pending. A disk joins it later with `vgextend`, while the volumes are in
+  use.
+- A restart of the machine is an outage of the whole installation.
+- Some kernels have no WireGuard. One machine sends nothing to another one, so
+  this is stated and not refused. A second machine cannot join while it is so.
+- The machine's own firewall must be off, because it removes the rules of the
+  cluster's network. **The network in front of the machine is then the only
+  guard:** admit 80 and 443, port 53 (TCP and UDP) only when the installation
+  answers for its own DNS zone, and SSH from your own addresses. Close the rest;
+  6443 above all.
+
+### 16.2 The plan
+
+The pack writes the plan from the owner's answers (16.5). By hand it is:
+
+```json
+{
+  "installation": "0123456789abcdef",
+  "architecture": "arm64",
+  "nodeIP": "192.0.2.10",
+  "clusterCIDR": "10.42.0.0/16",
+  "serviceCIDR": "10.96.0.0/16",
+  "disks": ["/dev/disk/by-id/nvme-EXAMPLE"],
+  "nameServers": ["192.0.2.53"],
+  "selinuxPermissive": false,
+  "minimum": {"cpus": 16, "memoryMiB": 65536, "rootGiB": 60, "disksGiB": 500}
+}
+```
+
+`installation` is the id of the deployment: a machine that carries another one is
+refused, so two installations are never laid over each other. The numbers of
+`minimum` are an example. Name each disk as
+`ls -l /dev/disk/by-id` shows it: a name like `/dev/sdb` can mean another disk
+after a restart and is refused. A name of `/dev/disk/by-path` is taken too, but
+it names the slot and not the disk: use it only for a disk without an
+identifier. `clusterCIDR` and `serviceCIDR` must not meet each other nor any
+network the machine reaches. The plan holds no secret.
+
+### 16.3 Look, prepare, remove
+
+Put only the program on the machine first (`/usr/local/bin/sovereign-ops`), not
+the node content: its files would count as an earlier cluster. Run as root:
+
+```bash
+sovereign-ops firstboot machine-check --plan plan.json
+sovereign-ops firstboot machine-prepare --plan plan.json
+sovereign-ops firstboot machine-content --want <version> --layer-sha256 <sum> < layer.tar.gz
+sovereign-ops firstboot run --document-file=- < document
+sovereign-ops firstboot machine-remove --installation=<id>
+sovereign-ops firstboot machine-remove --installation=<id> --erase-data
+```
+
+`<id>` is the `installation` of the plan.
+
+**`machine-check` changes nothing.** It names every reason at once, each with
+the act that repairs it:
+
+| Looked at | Refused when |
+|---|---|
+| Earlier cluster | Another cluster, or what is left of one, is on the machine; or a file of yours lies where the installation puts its own, for example your own `helm` |
+| Places | `/var`, `/var/lib`, `/opt` or a data folder is a link |
+| Architecture | It is not the plan's, or the memory pages are not 4096 bytes |
+| Control groups | Version 1, and the boot menu is not understood: the entry that starts by default must start the kernel and the kernel line that run now; a controller is switched off |
+| Kernel modules | One the network or the container runtime needs is missing |
+| Security module | SELinux enforces, and the plan does not allow `selinuxPermissive` |
+| Firewall | `firewalld`, `ufw` or `nftables` runs, or would after a restart |
+| Programs, time | A program is missing; no time service keeps the clock |
+| Name and address | The host name cannot name a node; the address is not the machine's |
+| Networks | A network of the cluster meets an address or a route of the machine, perhaps the one you come in by; the refusal names two that are free |
+| Mount table | `/etc/fstab` or the list of mounts cannot be read. Or something of yours is mounted at a data folder or below it (`/var/lib/rancher`, `/var/lib/kubelet`, `/opt/local-path-provisioner`), or would be at the next start: a mount, a line of `/etc/fstab`, a mount or automount unit of systemd. The installation puts its own disks there. Take yours out, or give it another folder |
+| Name servers | None is usable, one does not answer, or one lies in the cluster's networks |
+| Room, ports | Less than `minimum`; another program listens on a port of the cluster |
+| Disks | Not named by a lasting name, not whole, in use, with partitions, not empty, under 100 GiB |
+| Record | It is that of another machine; a removal has begun here and has not ended |
+
+"Empty" is read, not assumed: the first and the last 64 MiB and 64 places
+between them must all be zero. It is no proof that no byte is anywhere on the
+disk. Name only a disk you do not need.
+
+Where NetworkManager runs, the check says under `network-cards` that it will be
+told to leave every card alone whose name begins with `cilium` or `lxc`, also one
+of yours such as `lxcbr0`. The cards it leaves alone already stay so.
+
+**`machine-prepare` looks again** and changes something only when nothing is
+refused. It writes each change into `/var/lib/catalyst/firstboot/machine.json`
+before it makes it. When a run breaks off, run it again: it goes on where it
+stopped. Two runs at once are not possible, the first boot (`run`) counts as one:
+the second one is refused. The last line is one of two:
+
+- `restart-needed`: the machine ran control groups version 1. Restart it once,
+  then run the same command again. The new boot menu was taken only because the
+  entry that starts by default differs from the running kernel line in the one
+  added word. If it differs in another word, the run is refused before anything
+  is changed and names the word: write it into `GRUB_CMDLINE_LINUX` in
+  `/etc/default/grub`.
+- `ready`: the first boot can run. It refuses a machine that is not ready.
+
+**`machine-content`** lays the k3s program, its images and the tools of the node
+content onto a prepared machine. The version is marked last and only when the
+whole layer had the sum. While the cluster runs it changes nothing, and it
+refuses another version. **`run`** is the first boot. Started again it skips the
+steps that ended.
+
+**One refusal comes only after the cluster is up**, from the Plan
+`node-ssh-trust` and not from `machine-check`: "the node's owner has a setting of
+his own for signing in with certificates". The machine's SSH server has a
+`TrustedUserCAKeys` or an `AuthorizedPrincipalsFile` of yours, and the platform's
+would take its place and could lock out everybody who signs in by it. Nothing of
+SSH was changed; the refusal names the file, the line and the value. Give these
+people another way in first, for example the authority as a line
+`cert-authority <its public key>` in the `authorized_keys` of each login, try it,
+and then take the setting out. A setting that stands only on the command line of
+the SSH server is not seen.
+
+The old boot menu and the old `/etc/fstab` stay beside the new ones, with the
+ending `.before-kube` (`.before-kube-2` when that name was taken). A machine that
+does not start is repaired from its console with them. A removal deletes them.
+
+If a data disk is missing at a start, the machine still starts and k3s does not:
+it never writes into the empty folder on the system disk instead.
+
+### 16.4 What a removal leaves
+
+`machine-remove` stops the cluster and ends its containers, takes every mount
+away before it deletes anything, deletes what the cluster made, puts the owner's
+files and settings back and looks once more. It fails and names what is left when
+anything is. Run it again after a run that broke off.
+
+- **Name the installation: `--installation=<id>`.** The pack always does. What the
+  program answers when the name is missing or wrong, and nothing is removed then:
+
+  | Call | Answer |
+  |---|---|
+  | `--erase-data` without `--installation` | `the machine carries the installation "<id>" and the call names none, so nothing was removed`. The finding `installation` holds the call that erases it: use it only when that is the installation you mean |
+  | `--installation` with nothing in it, for example a variable that is not set | `--installation is empty, so nothing was removed: name the installation that may be removed` |
+  | The id of another installation | `the machine carries the installation "<id>", not "<the one you named>", so nothing was removed` |
+
+  Without `--erase-data` the name may be missing: the program then removes the
+  installation it finds, says which one, and keeps the data. A record of an older
+  program can hold no installation; `machine-remove --erase-data` is then the call.
+- **Without `--erase-data`** the volumes of the Applications stay on their disk,
+  untouched (file system `kube-volumes`). The record stays too, and names the
+  disk and what proves it. **The key of the secret store stays in `/var/lib/catalyst/seal`: save it
+  with the data, without it nobody can open that store.** The control plane's store and the images are deleted. A new installation
+  is refused while kept data is there.
+- **With `--erase-data`** the installation's own disks are written with zeros and
+  are empty again, and the key of the secret store is deleted. This cannot be undone and can take hours on a large disk.
+  Before the first write the program proves that the disk is the one it prepared:
+  the machine's identity, what the disk itself says it is, the identifier of the
+  partition table and those of the file systems must be the ones in the record. A
+  disk that differs in one of them is not touched, also when it is empty; the
+  answer says what differs and what you can do, for example the command with which
+  you erase it yourself. The same holds for each partition. It may hold the file
+  system the record names, or zeros. Everything else is yours, and nothing on that
+  disk is written: another file system, data that has no name (an encrypted volume
+  without a header, a raw store), a partition that cannot be read, and a file
+  system of this program that was mounted before the record says it is made. A
+  large partition is not read whole: the program looks at the first and the last
+  64 MiB and at 64 places of 1 MiB between. Once the erase of a disk has begun,
+  it looks only at the first 16 MiB of each partition of that disk whose file system
+  it had made, also of one the zeros have not reached yet, because the
+  installation's own data can still lie behind them.
+  **Data that has no name and lies only between these places is not seen, and is
+  lost.** A repeated `machine-prepare` looks in the same way before it formats.
+  The program can also refuse a state it left itself: after a power cut or a disk
+  error inside a step of the erase, or when `machine-prepare` was ended inside a
+  format. Nothing is written then. When nothing on the disk is needed, unmount
+  its partitions, erase it yourself with `blkdiscard --zeroout <disk>` and do what
+  the refusal says next. At a terminal `blkdiscard` refuses a disk that still has a
+  partition table (measured on a real disk): add `--force` then; never do that
+  when it says that the disk is in use, because `--force` switches that check off too.
+  **`--erase-data` erases every disk of the installation, not only the one the
+  refusal names.** When another disk holds data you need, run `machine-remove`
+  without `--erase-data` after the erase by hand: that keeps the other disk's data.
+  A disk without an identity of its own (no serial number, no WWID) cannot be told,
+  empty, from another one. When `machine-remove` refuses such a disk while it still
+  removes the cluster, an erase by hand does not help: take the disk out of the
+  machine and run `machine-remove` again. The program has no other way on there.
+  It writes the zeros over the whole of each given disk, which took about 24
+  minutes for 500 GB on a test machine. It does so in steps of at most 1 GiB, and
+  keeps the disk open for itself alone from the proof to the last step: a disk that
+  is mounted, is swap or carries another device (a volume group, an array) is
+  refused, and nobody can mount it or a partition of it meanwhile. A program that
+  has the raw disk open without claiming it, for example `dd` or a virtual machine
+  that was given the disk, is not seen: end it first.
+  `machine-prepare` does not hold the disk: `sfdisk` and `mkfs.ext4` open it by its
+  name right after the look, so do not change or use the disk while it runs.
+  Before each step it proves the disk again: which one it is, its table, what is on
+  its partitions, and that nobody uses it in one of these ways. When one of these changed it writes
+  nothing more and says how far it came; what was written until then is gone. When the run
+  is ended (Ctrl-C, `kill`, or the end of its terminal unless it was started with
+  `nohup`), the step that has begun is ended, about three seconds on that machine,
+  and nothing is written after it. An SSH command without a terminal is not ended
+  with its connection: use `ssh -t`. The next run looks at the disk again and
+  starts the zeros from the beginning, on the same disk and on no other. The
+  tokens and values of the first boot are deleted before the first zero is written.
+  The removal takes the program's own file away too, so a later preparation needs
+  the program laid onto the machine again.
+- **No removal erases the volume group `kube-data`, also not with `--erase-data`.** You
+  made it by hand on a disk that is not in the plan (16.1), so the program neither
+  looks at that disk nor names it. The volumes the storage driver made for the
+  Applications are still on it. When nothing on it is needed any more, take the group
+  away yourself: `vgremove kube-data`, then `pvremove` for each of its disks. That
+  does not write zeros over the data.
+- The last line says "nothing of the cluster is left" only when that is so. A
+  finding `left` names what this program did not take away or put back: your own
+  files in root's home and the SSH trust (both below), a disk
+  that is gone, a boot menu that could not be written (the machine then starts as
+  it runs), or `/etc/apt/apt.conf.d/20auto-upgrades` on a machine that an older
+  program prepared. The cluster switches the machine's own updates off in that
+  file, and the removal puts back what was there before.
+- A removal that has begun has to end: until its last line begins with `removed`
+  no preparation and no first boot is accepted.
+- Kernel modules, kernel settings and the network's policy routes (`ip rule`)
+  stay until the next restart. When the machine has no program `tc`, the
+  network's filters on its card stay until then as well. When the kernel line was
+  changed, the old one is used again only after a restart.
+- The two scripts of k3s (`k3s-killall.sh`, `k3s-uninstall.sh`) are deleted and
+  never run, because they also delete what is yours: network namespaces named
+  `cni-...`, packet rules named `CNI-...`, the routes a Tailscale client
+  announces. Do not run them yourself either.
+- **Your files in root's home stay** (`/root/.kube`, helm's folders). Only what the
+  first boot is known to have made there is deleted. What stays is named under
+  `left`; nothing has to be done about it.
+- **The trust for the platform's SSH keys stays**, because it may be the way you
+  come in at this moment. A finding `left` names its files, the line in
+  `/etc/ssh/sshd_config` and the logins. Make sure of another way in first, then
+  take them out as the finding says, run `sshd -t`, and reload the SSH server only
+  when it names no fault.
+- `/var/log/cloud-init-output.log` stays when the machine had one before, with
+  the lines of the first boot in it.
+- A machine without a record is left alone: this program changed nothing there.
+
+### 16.5 From the console: what the owner gives
+
+| Field | What to give |
+|---|---|
+| Address | The IPv4 address the parent reaches; `:port` when SSH does not listen on 22 |
+| Host key | On the server's own console: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, the part `SHA256:...`. Another key ends the run: nothing is accepted at first sight |
+| User, key | `root`, or a user with `sudo` without a password. A key made for this only, without a passphrase. Take it off the server after the installation |
+| Disks | One or two empty ones, `ls -l /dev/disk/by-id` |
+| Object store | Address, region, bucket and keys of a store **outside** the server, for the backups. Without one there is no backup (16.1) |
+
+- **The key is written nowhere.** It stays in the memory of the parent's API until
+  the installation is handed over or the API restarts, because a retry needs it.
+  After that a removal asks for it again. A janitor that was switched to delete
+  (`CATALYST_JANITOR_DESTRUCTIVE=true`) can use it meanwhile to take a failed
+  installation off the server. The keys of
+  the object store are kept as every pack keeps a cloud's keys: in the variables
+  and the state of the deployment at the parent.
+- **When the run says that the server needs a restart:** restart it, wait until it
+  answers, then `POST /api/v1/deployments/{id}/phases/tofu-apply/retry`. The same
+  call finishes a run that broke off. It takes no new key: when the parent's API
+  was restarted in between, end the deployment and create it again.
+- **A wipe keeps the data.** It takes the cluster off and leaves the volumes and
+  the key of the secret store. The last lines name them. To erase them, bring the
+  program onto the server and run
+  `sovereign-ops firstboot machine-remove --installation=<id> --erase-data` with the
+  id of the deployment; the last lines hold the call. Until then the server takes
+  no new installation.
+- **A wipe that cannot finish forgets nothing.** When the server does not answer,
+  the key is missing or something is left, the parent keeps the deployment's
+  record, state and name: repair the cause and ask for the wipe again. It needs
+  the key only. Another address or host key than the recorded one is refused.
+- **Encryption between nodes** is off only when the machine's kernel has no
+  WireGuard: the first boot writes that one word for the one node. Every other
+  installation keeps it on.
+
+### 16.6 An object store given later
+
+An installation without a store outside the machine can be given one without a
+new installation. **Not tried on a machine yet.** The store is one for the whole
+installation: with it move the registry's images, the archives of every database,
+the snapshots of the secret store and of the cluster's state, and the backup.
+
+1. Make the bucket and a key that reaches only this bucket. Copy what the kit's
+   own bucket holds into it first: the registry finds none of its images in an
+   empty one.
+2. In the ConfigMap `flux-system/sovereign-variables` set `SEAWEEDFS_LOGIN_SECRET`
+   to `"seaweedfs-login"`, a Secret that does not exist, and wait until the
+   HelmRelease `bp-seaweedfs` is Ready again. The kit's own store then keeps the
+   login it has. Without this step it would take the key of the new store as its
+   administrator's key.
+3. In the Secret `flux-system/bootstrap-seed` set `OBJECT_STORAGE_ENDPOINT`,
+   `OBJECT_STORAGE_REGION`, `OBJECT_STORAGE_BUCKET`, `OBJECT_STORAGE_ACCESS_KEY`
+   and `OBJECT_STORAGE_SECRET_KEY`. The text of each is the base64 form of the
+   value. Flux writes the Secret `flux-system/object-storage` from them, and every
+   reader has that one or a copy of it.
+4. In the ConfigMap `flux-system/sovereign-variables` set the same endpoint,
+   region and bucket as plain text, and `BACKUP_HR_SUSPEND` to `"false"`.
+5. On the machine write the same store into
+   `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml` and restart k3s.
+6. Read back: the HelmRelease `bp-velero` is Ready, its BackupStorageLocation is
+   `Available`, and each database's condition `ContinuousArchiving` is `True`.
 
 ## See also
 

@@ -10,11 +10,13 @@
 #
 # No suspend and no region condition here: every region keeps its own registry.
 # pack-push alone is suspended outside the writer region, which the optional
-# ConfigMap sovereign-writer (ADR-0027) names once the writer has moved.
+# ConfigMap sovereign-writer (ADR-0027) names once the writer has moved, and
+# everywhere on a pack whose constants say so (PACK_PUSH_SUSPEND).
 # Ring foundation, like slot 12b; wait: false, so a failing run never holds
-# bootstrap-kit. sovereign-variables is a required source: it exists once
-# bootstrap-secrets is ready, and a non-empty set of variables is what makes
-# Flux apply the ${NAME:=default} defaults of the folder (fluxcd/pkg
+# bootstrap-kit. provider-variables, the constants of the region's pack
+# (CLD-202), and sovereign-variables are required sources: bootstrap-kit, which
+# applies this slot, waits for both, and a non-empty set of variables is what
+# makes Flux apply the ${NAME:=default} defaults of the folder (fluxcd/pkg
 # kustomize_varsub.go, `if len(vars) > 0`); sovereign-release is optional.
 # Guarded by scripts/tests/test-kit-flux-substitution.py. The image tag is
 # written by .github/workflows/build-sovereign-ops.yaml after every main build.
@@ -42,6 +44,8 @@ spec:
       newTag: a502bd8
   postBuild:
     substituteFrom:
+      - kind: ConfigMap
+        name: provider-variables
       - kind: ConfigMap
         name: sovereign-variables
       - kind: ConfigMap
