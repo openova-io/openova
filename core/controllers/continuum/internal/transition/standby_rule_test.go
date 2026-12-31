@@ -7,26 +7,24 @@ import (
 )
 
 // A writer waits for its peer only where somebody could still tell it to stop
-// with the peer's region gone. Without a writer lease witness that is never the
-// region of the Git server.
+// with the peer's region gone. That is never the region whose Git server takes
+// the commits now.
 func TestStandbyRule_NoWaitThatNobodyCouldEnd(t *testing.T) {
 	for name, c := range map[string]struct {
 		git     string
-		moves   bool
 		wait    bool
 		why     string
 		regions []string
 	}{
-		"the peer is the Git region": {"b", false, false, "the Git server that Continuum writes to lies in b", nil},
-		"the Git region is unknown":  {"", false, false, "was not told in which region its Git server lies", nil},
-		"the writer's own region":    {"a", false, true, "", nil},
-		"a third region":             {"c", false, true, "", nil},
-		"a third region it knows":    {"c", false, true, "", []string{"a", "b", "c"}},
-		"a region nobody knows":      {"a-1", false, false, "lies in, a-1, is none of this Sovereign's (a, b)", []string{"a", "b"}},
-		"the commits move along":     {"b", true, true, "", []string{"a", "b"}},
+		"the peer is the Git region": {"b", false, "the Git server that Continuum writes to lies in b", nil},
+		"the Git region is unknown":  {"", false, "was not told in which region its Git server lies", nil},
+		"the writer's own region":    {"a", true, "", nil},
+		"a third region":             {"c", true, "", nil},
+		"a third region it knows":    {"c", true, "", []string{"a", "b", "c"}},
+		"a region nobody knows":      {"a-1", false, "lies in, a-1, is none of this Sovereign's (a, b)", []string{"a", "b"}},
 	} {
 		p := policy
-		p.GitRegion, p.GitWriterMoves, p.SovereignRegions = c.git, c.moves, c.regions
+		p.GitRegion, p.SovereignRegions = c.git, c.regions
 		w, g, key := standbyWorld(t, "a", "a", "b")
 		w.asks(key, "a", false)
 		for i := 0; i < 60; i++ {
@@ -53,11 +51,35 @@ func TestStandbyRule_NoWaitThatNobodyCouldEnd(t *testing.T) {
 	}
 }
 
+// While nobody can be named as the holder of the writer lease a mark is neither
+// set nor taken back, not even with the peer lost for longer than the bound:
+// another region may be the one that acts.
+func TestStandbyRule_AnUnknownHolderSetsAndTakesBackNothing(t *testing.T) {
+	p := policy
+	p.GitRegion, p.GitUnknown = "", "nobody knows who holds it"
+	for _, asked := range []bool{false, true} {
+		w, g, key := standbyWorld(t, "a", "a", "b")
+		w.asks(key, "a", asked)
+		if asked {
+			w.down["b"] = w.now.Add(-time.Hour)
+		}
+		for range 60 {
+			if res := Plan(g, nil, w.view(), p); res.Commit != nil {
+				t.Fatalf("asked=%t: %+v", asked, res.Commit)
+			}
+			w.now = w.now.Add(10 * time.Second)
+		}
+		if res := Plan(g, nil, w.view(), p); !asked && !strings.Contains(res.StandbyReleased, p.GitUnknown) {
+			t.Errorf("the reason is not given: %q", res.StandbyReleased)
+		}
+	}
+}
+
 // A peer that is ahead is named first: another reason in its place would leave
 // the reader to think that the peer may be cloned again.
 func TestStandbyRule_APeerThatIsAheadIsSaidFirst(t *testing.T) {
 	p := policy
-	p.GitRegion, p.GitWriterMoves = "b", false
+	p.GitRegion = "b"
 	w, g, key := standbyWorld(t, "a", "a", "b")
 	w.asks(key, "a", false)
 	w.standby["a"] = &StandbyStream{Peer: "db-b", Streams: False, AheadBytes: 5 << 20}
@@ -70,7 +92,7 @@ func TestStandbyRule_APeerThatIsAheadIsSaidFirst(t *testing.T) {
 // the writer never waited there, so nobody has to tell it to stop.
 func TestStandbyRule_MovedAwayFromTheGitRegionThenThatIsLost(t *testing.T) {
 	p := policy
-	p.GitRegion, p.GitWriterMoves = "a", false
+	p.GitRegion = "a"
 	w, g, key := standbyWorld(t, "a", "a", "b")
 	w.setDesired("b")
 	res, rec := w.run(g, nil, p, 60)

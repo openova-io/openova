@@ -63,6 +63,10 @@ type LeaseFile struct {
 	Gaps map[string]StandbyGap `json:"gaps,omitempty"`
 	// Promotions are the promotions out of such a gap. Nothing shortens it.
 	Promotions []StandbyGap `json:"promotions,omitempty"`
+	// Moves is, by member key, how often what the lease says of a member went
+	// along with it to another group: of two files the one with the higher
+	// number is the later one (Carry).
+	Moves map[string]int `json:"moves,omitempty"`
 	// HandedOver is, in a lease on the lease branch, the RenewedAt of the mark
 	// on main it was written under. A file there that names another mark or
 	// none (the copy of main the branch was made from, a lease of before a

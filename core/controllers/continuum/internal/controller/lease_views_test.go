@@ -141,8 +141,11 @@ func TestLeaseViews_APromotionStandsInAPartition(t *testing.T) {
 				s.stream = &transition.StandbyStream{Peer: "db", Streams: transition.True}
 				clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 				ca, cb := budgetPair(s, &clock, []string{regionA, regionB}, []string{regionA, regionB})
+				rights := newWitness(func() time.Time { return clock })
+				rights.held["acme/wp"] = Right{Regions: regionA + "+" + regionB, Generation: 1}
 				for _, c := range []*Controller{ca, cb} {
-					c.GitRegion, c.GitWriterMoves, c.PromotedFrom = "", true, func() string { return regionA }
+					c.PromotedFrom, c.Rights = func() string { return regionA }, rights
+					c.GitWriter = func() WriterHold { return WriterHold{Region: regionB, Term: 1} }
 				}
 				ca.Peers, cb.Peers = cutPeers{s, map[string]bool{regionB: true}, nil}, cutPeers{s, map[string]bool{regionA: true}, nil}
 				writer := time.Duration(-1)

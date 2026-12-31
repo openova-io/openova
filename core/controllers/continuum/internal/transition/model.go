@@ -161,15 +161,23 @@ type Policy struct {
 	// region of the move (a node it drains, or the hold it does not yet
 	// keep). Past it the move goes on and says so. 0 = DefaultRebootWait.
 	RebootWait time.Duration
-	// GitRegion is the region whose Git server Continuum commits to ("" = not
-	// known); GitWriterMoves says that the commits go to a surviving region
-	// by themselves once that one is lost: the writer lease has a witness and
-	// promotes automatically. A witness alone is not enough, it then waits for
-	// a person. SovereignRegions are the regions GitRegion may name (empty =
-	// not known, any).
+	// GitRegion is the region whose Git server Continuum commits to now ("" =
+	// not known): with a writer lease the one that holds it at this moment, not
+	// the one it was given at the start. Whether the lease would go to a
+	// survivor by itself does not count: a region cut off from its peer and not
+	// from the witness keeps the lease, and it cannot commit to the other side.
+	// SovereignRegions are the regions GitRegion may name (empty = not known,
+	// any).
 	GitRegion        string
-	GitWriterMoves   bool
 	SovereignRegions []string
+	// GitUnknown says why the region that holds the writer lease cannot be
+	// named at this moment ("" = it can, or there is no writer lease). Nothing
+	// is then asked of a writer's standby and nothing taken back.
+	GitUnknown string
+	// Fenced: there is a writer lease, and with it a record of which region may
+	// confirm without the other (right.go). What a plan commits then needs the
+	// right first.
+	Fenced bool
 }
 
 // mayMoveOnLoss reports whether the loss of region lost may move a group off
