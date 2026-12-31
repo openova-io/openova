@@ -50,6 +50,7 @@ type jobStore interface {
 	UpdateJob(ctx context.Context, id string, j *store.Job) error
 	UpdateJobStep(ctx context.Context, jobID string, stepIndex int, step store.JobStep) error
 	ListJobsByTenant(ctx context.Context, tenantID string, limit int) ([]store.Job, error)
+	TakeAbandonedJob(ctx context.Context, before time.Time) (*store.Job, error)
 }
 
 func (h *Handler) jobs() jobStore {
@@ -125,6 +126,9 @@ func (h *Handler) newInstallJob(ctx context.Context, data appChangeData) *store.
 		AppID:          data.AppID,
 		AppName:        appName,
 		IdempotencyKey: data.IdempotencyKey,
+		DeployIDs:      data.DeployIDs,
+		DeploySlugs:    data.DeploySlugs,
+		AppRequest:     data.AppRequest,
 		Status:         "pending",
 		Steps: []store.JobStep{
 			{Name: "Committing manifests to Git", Status: "pending"},
@@ -146,6 +150,7 @@ func (h *Handler) newUninstallJob(ctx context.Context, data appChangeData, purge
 		AppID:            data.AppID,
 		AppName:          appName,
 		IdempotencyKey:   data.IdempotencyKey,
+		AppRequest:       data.AppRequest,
 		Status:           "pending",
 		PurgedServices:   purged,
 		RetainedServices: retained,

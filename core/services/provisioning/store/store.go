@@ -411,8 +411,15 @@ type Job struct {
 	Progress         int       `bson:"progress" json:"progress"`
 	PurgedServices   []string  `bson:"purged_services,omitempty" json:"purged_services,omitempty"`
 	RetainedServices []string  `bson:"retained_services,omitempty" json:"retained_services,omitempty"`
-	CreatedAt        time.Time `bson:"created_at" json:"created_at"`
-	UpdatedAt        time.Time `bson:"updated_at" json:"updated_at"`
+	// What the wait of the change needs, for the process that takes it over
+	// (TakeAbandonedJob). AppRequest is the tenant service's number of the
+	// request.
+	DeployIDs   []string `bson:"deploy_ids,omitempty" json:"-"`
+	DeploySlugs []string `bson:"deploy_slugs,omitempty" json:"-"`
+	AppRequest  int64    `bson:"app_request,omitempty" json:"-"`
+
+	CreatedAt time.Time `bson:"created_at" json:"created_at"`
+	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
 }
 
 func (s *Store) jobs() *mongo.Collection { return s.db.Collection("jobs") }
@@ -572,6 +579,32 @@ func (s *Store) ClaimJob(ctx context.Context, id string, seen time.Time) (bool, 
 		return false, fmt.Errorf("store: claim job %s: %w", id, err)
 	}
 	return res.ModifiedCount == 1, nil
+}
+
+// TakeAbandonedJob gives one Job whose change is committed and whose wait did
+// not move since before to the caller, and moves its updated_at to now, so the
+// next caller does not get it. nil: there is none. Callers in the same moment
+// can get the same Job: the document database checks the condition and writes
+// in two steps. A Job without a request number is left out: its outcome could
+// undo a later change.
+func (s *Store) TakeAbandonedJob(ctx context.Context, before time.Time) (*Job, error) {
+	var j Job
+	err := s.jobs().FindOneAndUpdate(ctx,
+		bson.D{
+			{Key: "status", Value: "running"},
+			{Key: "steps.0.status", Value: "completed"},
+			{Key: "app_request", Value: bson.D{{Key: "$gt", Value: 0}}},
+			{Key: "updated_at", Value: bson.D{{Key: "$lt", Value: before}}},
+		},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "updated_at", Value: time.Now().UTC()}}}},
+	).Decode(&j)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: take an abandoned job: %w", err)
+	}
+	return &j, nil
 }
 
 // ListJobsByTenant returns Jobs for a tenant, newest first. limit defaults to 50.
