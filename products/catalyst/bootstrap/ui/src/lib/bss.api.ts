@@ -448,6 +448,8 @@ export interface Order {
   launchWaits: boolean
   /** The order is paid and its Organization was deleted after its launch. */
   deletedAfterLaunch: boolean
+  /** Its pay-back began and the money has not moved yet. */
+  payingBack: boolean
 }
 
 export interface OrdersResponse {
@@ -510,6 +512,7 @@ export async function getOrders(): Promise<OrdersResponse> {
             typeof r.currency === 'string' && r.currency !== '' ? r.currency : 'OMR',
           launchWaits: r.launchWaits === true,
           deletedAfterLaunch: r.deletedAfterLaunch === true,
+          payingBack: r.payingBack === true,
         }
       })
       .filter((o): o is Order => o !== null)
@@ -739,4 +742,29 @@ export async function listOrgRecords(): Promise<OrgRecord[]> {
   } catch {
     return []
   }
+}
+
+/**
+ * payBackOrder — POST /v1/org/orders/{id}/pay-back. Pays an order back whose
+ * launch failed for good. A repeat moves no money. Resolves also when the
+ * pay-back only began: billing then finishes it by itself.
+ */
+export async function payBackOrder(id: string, reason: string): Promise<void> {
+  const res = await authedFetch(
+    `${API_BASE}/v1/org/orders/${encodeURIComponent(id)}/pay-back`,
+    {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    },
+  )
+  if (res.ok) return
+  let detail = `HTTP ${res.status}`
+  try {
+    const body = (await res.json()) as { detail?: string; error?: string }
+    detail = body.detail ?? body.error ?? detail
+  } catch {
+    // ignore
+  }
+  throw new Error(detail)
 }

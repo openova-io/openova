@@ -12,12 +12,15 @@ type BilledMarks struct {
 	LaunchWaits bool `json:"launch_waits"`
 	// DeletedAfterLaunch: its Organization was deleted after its launch.
 	DeletedAfterLaunch bool `json:"deleted_after_launch"`
+	// PayingBack: its pay-back began and the money has not moved yet.
+	PayingBack bool `json:"paying_back"`
 }
 
 // Marks are BilledMarks under the names the orders page reads.
 type Marks struct {
 	LaunchWaits        bool `json:"launchWaits"`
 	DeletedAfterLaunch bool `json:"deletedAfterLaunch"`
+	PayingBack         bool `json:"payingBack"`
 }
 
 // Shown collapses the billing service's order status vocabulary onto the four

@@ -49,6 +49,10 @@ var erasureColumns = map[string]map[string]string{
 	"deleted_organizations": {"tenant_id": noPerson, "deleted_at": noPerson},
 	"customer_erasures": {"id": noPerson, "user_id": keptUser, "address_digest": keptUser, "keep_months": noPerson,
 		"requested_by": pseudonym, "requested_at": noPerson, "completed_at": noPerson, "billing_answer": noPerson},
+	// Who paid the order back and his words: text a person typed. The rest is of
+	// the order and stays with it.
+	"order_pay_backs": {"order_id": noPerson, "requested_by": pseudonym, "reason": pseudonym, "requested_at": noPerson, "attempts": noPerson,
+		"paid_at": noPerson, "amount_micro_omr": noPerson, "voucher_code": noPerson, "voucher_micro_omr": noPerson},
 	"customer_erasure_results": {"erasure_id": noPerson, "service": noPerson, "removed": noPerson, "kept": noPerson, "answered_at": noPerson},
 }
 
@@ -181,6 +185,8 @@ func seedPerson(t *testing.T, s *Store, db *sql.DB) *ErasureReport {
 			VALUES ($1, 'org-' || $2, 'm', 7, 7000, 'completed', 'cs_' || $2, '2026-01-31T10:00:00Z') RETURNING id`, c.ID, c.UserID).Scan(&order); err != nil {
 			t.Fatal(err)
 		}
+		// Both pay-backs are c1's, once as the address and once as the user id.
+		mustExec(t, db, `INSERT INTO order_pay_backs (order_id, requested_by, reason, paid_at) VALUES ($1, 'user-c1', 'as asked', now())`, order)
 		mustExec(t, db, `INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at)
 			VALUES ($1, 'org-' || $2, 'm', 7, 'pending', '2026-03-01T10:00:00Z')`, c.ID, c.UserID)
 		mustExec(t, db, `INSERT INTO checkout_keys (customer_id, tenant_id, key, fingerprint, order_id, answer, expires_at)
@@ -208,6 +214,9 @@ func seedPerson(t *testing.T, s *Store, db *sql.DB) *ErasureReport {
 			continue // its rows hold the address already
 		case "credit_ledger":
 			where = fmt.Sprintf(" WHERE customer_id = '%s' AND amount_omr > 0", c1.ID)
+		}
+		if m.table == "order_pay_backs" {
+			where = fmt.Sprintf(" WHERE order_id IN (SELECT id FROM orders WHERE customer_id = '%s')", c1.ID)
 		}
 		mustExec(t, db, `UPDATE `+m.table+` SET `+m.column+` = `+value+where)
 	}
@@ -307,8 +316,9 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 		"- stored keys of purchases: 2",
 		"- identifiers and invoice links at the former card processor: 4",
 		// two vouchers by who retired them, one by its text, the ledger's two
-		// columns, two erasures by who requested them and the outbox's three
-		"- mentions in the history, now a pseudonym: 10",
+		// columns, two erasures and two pay-backs by who requested them, one
+		// pay-back by its reason, and the outbox's three
+		"- mentions in the history, now a pseudonym: 13",
 		"+ paid orders: 1, 2033-01-31",
 		"+ entries of the credit account: 2, 2033-02-10",
 		"+ redeemed vouchers: 1, 2033-02-10",

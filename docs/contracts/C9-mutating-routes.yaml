@@ -25,6 +25,7 @@ routes:
   - {component: auth, method: POST, path: "/auth/verify-pin", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: PUT, path: "/billing/admin/erasure-settings", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: POST, path: "/billing/admin/erasures", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: billing, method: POST, path: "/billing/admin/orders/{id}/pay-back", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: POST, path: "/billing/admin/promos", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: DELETE, path: "/billing/admin/promos/{code}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: PUT, path: "/billing/admin/settings", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -116,6 +117,7 @@ routes:
   - {component: catalyst-api, method: POST, path: "/api/v1/org/compliance/decisions", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/compliance/decisions/{name}/revocation", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/machine-test-runs", today: C, writeClass: none, operation: machine-run, disposition: keep, batch: "-", package: "-", done: true}
+  - {component: catalyst-api, method: POST, path: "/api/v1/org/orders/{id}/pay-back", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/organizations/{slug}/enter", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: PUT, path: "/api/v1/org/settings", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/users", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -450,6 +452,7 @@ routes:
   - {component: tenant, method: DELETE, path: "/organizations/{id}/members/{userId}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: DELETE, path: "/tenant/admin/tenants/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: PUT, path: "/tenant/admin/tenants/{id}/status", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: tenant, method: POST, path: "/tenant/internal/tenants/{id}/close-unlaunched", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: POST, path: "/tenant/internal/tenants/{id}/launch", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: POST, path: "/tenant/orgs", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: DELETE, path: "/tenant/orgs/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}

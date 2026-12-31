@@ -58,7 +58,7 @@
 // that was deleted before any launch of it was taken goes back to the wallet;
 // after a launch no money moves by itself. The order is marked in the
 // sovereign-admin's list of orders while it waits, and when a person has to
-// decide about its payment.
+// decide about its payment: he may pay it back (pay_back.go).
 //
 // Refs #6242 · #4956 (the settlement gate) · #3376 · #3860.
 
@@ -112,6 +112,10 @@ type SettlementLaunchReconciler struct {
 
 	// Launcher performs the launch call. Required; wire the billing Handler.
 	Launcher settlementLauncher
+
+	// PayBacks takes up the pay-backs that began and did not end (pay_back.go);
+	// main.go wires the billing Handler. Such an order is offered to no launch.
+	PayBacks payBackResumer
 
 	// Interval and Batch default to the Default… constants above
 	// when left zero.
@@ -169,6 +173,9 @@ func (r *SettlementLaunchReconciler) Run(ctx context.Context) {
 func (r *SettlementLaunchReconciler) Sweep(ctx context.Context) int {
 	if r == nil || r.Store == nil || r.Launcher == nil {
 		return 0
+	}
+	if r.PayBacks != nil {
+		r.PayBacks.resumePayBacks(ctx, r.batch())
 	}
 	orders, err := r.Store.ListOrdersAwaitingLaunch(ctx, r.batch())
 	if err != nil {

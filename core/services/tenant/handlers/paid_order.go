@@ -128,6 +128,8 @@ func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, s adminStore
 		func(t *store.Tenant) error {
 			instead = nil
 			switch from := t.Status; {
+			case t.PaidBack && status != statusDeleted:
+				instead = conflict(paidBackSentence)
 			case status == statusProvisioning && from == statusPendingPayment:
 				instead = func() { h.launchIfPaid(w, r, s, id) }
 			case status == statusProvisioning && relaunchable(t):
