@@ -114,7 +114,7 @@ func TestWipeRevokesTheModelKey(t *testing.T) {
 			if del.Code != http.StatusConflict || !strings.Contains(del.Body.String(), "sovereign-"+id) {
 				t.Fatalf("record-only delete while the key stands = %d %s, want 409 with the note", del.Code, del.Body)
 			}
-			if err := h.reapDeployment(id, "wiped-bookkeeping", root); err == nil || !strings.Contains(err.Error(), "sovereign-"+id) {
+			if err := reapNow(h, id, "wiped-bookkeeping", root); err == nil || !strings.Contains(err.Error(), "sovereign-"+id) {
 				t.Fatalf("reap while the key stands = %v, want it refused with the note", err)
 			}
 			if _, err := st.Load(id); err != nil {
@@ -123,7 +123,7 @@ func TestWipeRevokesTheModelKey(t *testing.T) {
 			mu.Lock()
 			answer = nil
 			mu.Unlock()
-			if err := h.reapDeployment(id, "wiped-bookkeeping", root); err != nil {
+			if err := reapNow(h, id, "wiped-bookkeeping", root); err != nil {
 				t.Fatalf("reap once the key is ended = %v", err)
 			}
 			if _, err := st.Load(id); err == nil {
@@ -171,7 +171,7 @@ func TestReapEndsTheKeyOfAWipedOrFailedDeploymentOnly(t *testing.T) {
 			t.Cleanup(func() { provisioner.SetModelKeyRevoker(noModelKey) })
 			h := NewWithPDM(silentLogger(), &fakePDM{})
 			h.deployments.Store(id, &Deployment{ID: id, Status: status, Request: provisioner.Request{SovereignFQDN: "child.t1.example.org", DeploymentID: id}})
-			if err := h.reapDeployment(id, "ghost-record-infra-gone", t.TempDir()); err != nil {
+			if err := reapNow(h, id, "ghost-record-infra-gone", t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 			if _, held := h.deployments.Load(id); held || asked != want {
