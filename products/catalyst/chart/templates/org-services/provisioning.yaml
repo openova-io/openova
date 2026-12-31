@@ -219,15 +219,9 @@ spec:
             # first root-caused driving `walkorg`. Set it to the
             # Sovereign's tenant-pool parent domain (domains-canon default
             # `omani.homes`; overridable per-Sovereign via the bootstrap-kit
-            # postBuild substitute). Empty preserves the Catalyst-Zero/contabo
-            # behaviour (no per-Org public route).
-            # SOV-330: without an org-pool entry, the first pool domain this Sovereign serves;
-            # a local Sovereign given none takes its own zone (global.sovereignFQDN), which its PowerDNS serves.
-            - name: TENANT_PARENT_DOMAIN
-              value: {{ .Values.orgServices.provisioning.tenantParentDomain | default (.Values.global.orgPoolDomains | default "" | splitList "," | first) | default (eq (.Values.global.orgDNS | default "central") "local" | ternary (.Values.global.sovereignFQDN | default "") "") | quote }}
-            # SOV-330: the pool domains this Sovereign serves (global.orgPoolDomains), the only funnel picks honoured.
-            - name: TENANT_POOL_DOMAINS
-              value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary "" .Values.orgServices.provisioning.seededPoolDomains) | quote }}
+            # postBuild substitute). Without any domain (catalyst.orgPoolDomains) the
+            # order is refused, never made without an address.
+            {{- include "catalyst.orgPoolDomainsEnv" . }}
             - name: CATALOG_URL
               valueFrom:
                 configMapKeyRef:

@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,34 +42,34 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
-// chrootEnsureDeployment — when the catalyst-api is running inside a
-// Sovereign chroot (SOVEREIGN_FQDN env set) and the requested
-// deployment id is not in the in-memory map, synthesise a minimal
-// Deployment record so chrootSeedJobsStoreIfEmpty can fire and
-// HandleK8sStream/list/sync's URL ID resolves to the chroot's single
-// self-registered cluster. Cutover steps don't import the mother's
-// deployment record onto the chroot — but the chroot has all the
-// authority it needs (SOVEREIGN_FQDN + in-cluster RBAC) to serve the
-// per-deployment views by ID alone.
-//
-// Returns the synthesised Deployment, or nil when not in chroot mode
-// or when the synthesis isn't safe (auth failure on the future
-// owner-check path is already covered by the caller's checkOwnership
-// gate; we only pre-load the record here).
+// ownDeployment returns the ids a Sovereign goes by (its name's alias, the id
+// stamped on it and the id of its own record) and its own imported record: nil
+// before that arrives, both nil on the first parent. k8scache.BelongsTo(ids, x)
+// says whether x is the Sovereign or one of its regions.
+func ownDeployment(h *Handler) (ids []string, own *Deployment) {
+	if !isChroot() {
+		return nil, nil
+	}
+	ids = []string{"sovereign-" + strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")), strings.TrimSpace(os.Getenv("CATALYST_SELF_DEPLOYMENT_ID"))}
+	if dep := h.resolveCutoverDeployment(); dep != nil && !dep.StartedAt.IsZero() {
+		return append(ids, dep.ID), dep
+	}
+	return ids, nil
+}
+
+// chrootEnsureDeployment returns the record a page of depID reads: the one held
+// under that id, or, for the Sovereign itself and each of its regions, the
+// Sovereign's own record. Nothing is saved for a region: it is no installation.
+// Until the own record arrives a minimal one is made up from the environment,
+// so that the per-deployment pages are served by id alone. nil on the first
+// parent and for an id that is a stranger's. The caller checks the ownership.
 func (h *Handler) chrootEnsureDeployment(depID string) *Deployment {
 	selfFQDN := strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
 	if selfFQDN == "" {
 		return nil
 	}
-	// #5488 — NEVER synthesize (or store) a record for a blank id. Doing
-	// so used to mint a permanent map entry keyed "" whose Deployment
-	// carried ID:"" but a matching SovereignFQDN — indistinguishable from
-	// the real imported record to chrootServesDeployment, so the cutover
-	// pre-flight (resolveCutoverDeployment, nondeterministic sync.Map
-	// order) sometimes resolved a record that could not name its own
-	// on-disk kubeconfig paths and aborted a healthy multi-region run
-	// on one installation. A caller with no id gets nil — the
-	// honest 404 — instead of a poisoned self-record.
+	// #5488: never a record for a blank id. It cannot name its own files, and
+	// the cutover's pre-flight could take it for the real one.
 	depID = strings.TrimSpace(depID)
 	if depID == "" {
 		return nil
@@ -78,51 +79,32 @@ func (h *Handler) chrootEnsureDeployment(depID string) *Deployment {
 	}
 	// With its own imported record held, a Sovereign answers for its own ids
 	// only: any other one is a stranger's, or a child's whose record is gone.
-	if own := h.resolveCutoverDeployment(); own != nil && !own.StartedAt.IsZero() && !k8scache.BelongsTo(
-		[]string{own.ID, "sovereign-" + selfFQDN, strings.TrimSpace(os.Getenv("CATALYST_SELF_DEPLOYMENT_ID"))}, depID) {
-		return nil
+	ids, own := ownDeployment(h)
+	at := slices.IndexFunc(ids, func(id string) bool { return k8scache.BelongsTo([]string{id}, depID) })
+	if own != nil {
+		if at < 0 {
+			return nil
+		}
+		return own
 	}
-	// chroot fallback: empty until deployment record settles.
-	// Channels are pre-closed so consumers that select on them
-	// (StreamLogs, isDone) treat the synthetic record as a
-	// completed deployment with an empty event buffer instead of
-	// blocking on a nil channel forever. This matches fromRecord's
-	// "post-Pod-restart, runProvisioning is gone" branch — on the
-	// chroot, runProvisioning never runs at all (cutover already
-	// happened on the mother), so the same shape is correct.
+	if at >= 0 && depID != ids[at] { // a region: the record is the Sovereign's
+		return h.chrootEnsureDeployment(ids[at])
+	}
+	// The channels are closed at once: whoever selects on them (StreamLogs,
+	// isDone) then sees a finished deployment without events and does not wait
+	// for ever. No provisioning run ever feeds them on a Sovereign.
 	closedCh := make(chan provisioner.Event)
 	closedDone := make(chan struct{})
 	close(closedCh)
 	close(closedDone)
-	// SOVEREIGN_REGIONS_JSON — chroot-side region list, threaded in by
-	// bp-catalyst-platform Helm values (Sovereign-side env). When
-	// present, populate Request.Regions so the topology loader emits
-	// one Region per spec entry instead of falling into the chroot
-	// "single-region from live Nodes" path — without this the
-	// /cloud?view=graph view shows "1 cluster 1 region" on every
-	// multi-region Sovereign because the live-Nodes path only sees
-	// THIS cluster's Nodes, not the cross-region peers. Caught on
-	// t126 (84c0848406dd6fdd, 2026-05-16) — operator reported
-	// `console.t126.omani.works/cloud?view=graph` rendered as
-	// single-region despite the mothership openova-flow snapshot
-	// holding all 3 regions correctly.
+	// The chart's region list: with it the topology loader emits one Region per
+	// entry; the live Nodes alone show this cluster and none of its peers.
 	regions := chrootRegionsFromEnv()
-	// SOVEREIGN_LB_IP — Sovereign's primary load-balancer public IPv4
-	// (set by bp-catalyst-platform from sovereign-fqdn ConfigMap key
-	// `lbIP`). Populate Result.LoadBalancerIP so the topology loader's
-	// buildLBs() emits a LoadBalancer entry per region instead of
-	// returning [] — caught on t131 2026-05-16 (BUG-021 / D15):
-	// `/cloud?view=graph` rendered `LoadBalancer 0/0` despite the
-	// canonical Sovereign ingress LB being allocated and serving
-	// console/auth/gitea hostnames.
+	// The primary load balancer's address: the topology loader's buildLBs()
+	// emits no LoadBalancer without it.
 	lbIP := strings.TrimSpace(os.Getenv("SOVEREIGN_LB_IP"))
-	// D22 (settings empty values) — populate ConsoleURL + GitOpsRepoURL +
-	// ControlPlaneIP from env vars threaded in by bp-catalyst-platform.
-	// Without these, the chroot's GET /api/v1/deployments/<id> returns
-	// empty strings and the Sovereign Console Settings page renders `—`
-	// placeholders for every Sovereign field. ConsoleURL is derived
-	// (canonical `https://console.<fqdn>`); the rest come from env (empty
-	// when chart hasn't wired them yet, which is no worse than today).
+	// D22: the Settings page shows these; a value the chart gives no variable
+	// for stays empty there.
 	consoleURL := ""
 	if selfFQDN != "" {
 		consoleURL = "https://console." + selfFQDN
@@ -465,9 +447,9 @@ func (h *Handler) chrootSeedJobsStoreIfEmpty(ctx context.Context, dep *Deploymen
 // chrootSeedCutoverActivity reads the self-sovereign-cutover-status
 // ConfigMap from the chroot's own cluster and replays its per-step
 // results into the jobs/activity store as the `Cutover` group (issue
-// #3646). No-op when not on a Sovereign (cutover deps unavailable), when
-// the status ConfigMap is absent (cutover never installed), or when the
-// jobs store / activity bridge can't resolve. Best-effort: every failure
+// #3646). No-op for a deployment this process does not run on, when the
+// status ConfigMap is absent (cutover never installed), or when the jobs
+// store / activity bridge can't resolve. Best-effort: every failure
 // path logs at debug/warn and returns — a /jobs read never fails because
 // the cutover projection couldn't run.
 //
@@ -476,7 +458,10 @@ func (h *Handler) chrootSeedJobsStoreIfEmpty(ctx context.Context, dep *Deploymen
 // replays the durable record on demand so the Cutover group is present
 // even on a fresh Pod with no active cutover goroutine.
 func (h *Handler) chrootSeedCutoverActivity(ctx context.Context, dep *Deployment) {
-	if h.jobs == nil {
+	// The ConfigMap read below is this cluster's own. On a Sovereign that is a
+	// parent the page of a child arrives here too, and pinning the bridge to
+	// the child would file the parent's steps under it for the life of the Pod.
+	if h.jobs == nil || !h.chrootServesDeployment(dep) {
 		return
 	}
 	// Pin the activity bridge to THIS deployment id so the projection
@@ -638,7 +623,7 @@ func (h *Handler) chrootSeedApplicationInstalls(ctx context.Context, dep *Deploy
 		return
 	}
 	chrootPrimaryID := "sovereign-" + strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
-	for _, cid := range h.k8sCache.Clusters() {
+	for _, cid := range h.k8sCache.Scope(dep.ID).Clusters() {
 		region := regionFromSecondaryClusterID(cid, dep.ID, chrootPrimaryID)
 		if region == "" {
 			continue
@@ -659,7 +644,7 @@ func (h *Handler) chrootSeedSecondaryRegions(ctx context.Context, dep *Deploymen
 	}
 	primaryID := dep.ID
 	chrootPrimaryID := "sovereign-" + strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
-	for _, cid := range h.k8sCache.Clusters() {
+	for _, cid := range h.k8sCache.Scope(dep.ID).Clusters() {
 		region := regionFromSecondaryClusterID(cid, primaryID, chrootPrimaryID)
 		if region == "" {
 			continue
@@ -980,6 +965,7 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 		if !h.checkOwnership(w, r, dep) {
 			return
 		}
+		depID = dep.ID // the rows of a region are its Sovereign's
 		// Store-first read (#6749). The seed below re-projects the whole
 		// platform from LIVE clusters — chrootSeedJobsStoreIfEmpty's four
 		// UNCONDITIONAL legs (secondary regions, per-Org app installs,
@@ -1058,13 +1044,13 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 
 // JobsReadAccess is the access check of the Jobs reads for a route served
 // outside this package (jobs.StreamHandler). It writes the error response
-// and returns false: 503 jobs-store-unavailable without a store, 404
+// and returns false, or the id the rows are kept under: 503 jobs-store-unavailable without a store, 404
 // deployment-not-found for an unknown deployment, and the 404 of
 // checkOwnership for the deployment of another owner.
-func (h *Handler) JobsReadAccess(w http.ResponseWriter, r *http.Request, depID string) (*jobs.Store, bool) {
+func (h *Handler) JobsReadAccess(w http.ResponseWriter, r *http.Request, depID string) (*jobs.Store, string, bool) {
 	if h.jobs == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "jobs-store-unavailable"})
-		return nil, false
+		return nil, "", false
 	}
 	dep := h.chrootEnsureDeployment(depID)
 	if dep == nil {
@@ -1074,9 +1060,9 @@ func (h *Handler) JobsReadAccess(w http.ResponseWriter, r *http.Request, depID s
 	}
 	if dep == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment-not-found"})
-		return nil, false
+		return nil, "", false
 	}
-	return h.jobs, h.checkOwnership(w, r, dep)
+	return h.jobs, dep.ID, h.checkOwnership(w, r, dep)
 }
 
 // GetJob handles GET /api/v1/deployments/{depId}/jobs/{jobId}.
@@ -1116,6 +1102,7 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		if !h.checkOwnership(w, r, dep) {
 			return
 		}
+		depID = dep.ID // the rows of a region are its Sovereign's
 		// Chroot lazy seed — same store-first rule as ListJobs (#6749). A
 		// deep-link normally arrives after the list already warmed the store,
 		// so the common case refreshes in the background and never blocks;

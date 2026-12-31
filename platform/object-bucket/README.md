@@ -31,14 +31,20 @@ For each entry of `buckets` the chart runs one Job (`chart/files/context.sh`) in
    change, here and at the consumer: the consumer's Pods then roll to the new bucket's binding. At
    the same path they would read the old one until the Secrets Store driver's next hourly read.
 3. It makes a SeaweedFS identity of the bucket's name with `Read`, `Write`, `List` and `Tagging` on
-   that bucket only, with a fresh key, and writes the nine keys of the contract to the entry's
+   that bucket only (with `objectLock: true` also `PutObjectRetention`, so the key may set the
+   retention of its objects), with a fresh key, and writes the nine keys of the contract to the entry's
    `binding.path` in OpenBao, as the producer `binding` of bp-openbao, which may write and never read.
    A key whose binding already exists is kept, so a re-run never changes the key a consumer holds.
+   Where a kept key of a Context with `objectLock: true` lacks `PutObjectRetention`, the run adds the
+   action to it. An upgrade of bp-seaweedfs adds it as well, before its own components change
+   (`platform/seaweedfs/README.md`, "Moving to another version").
 
 An entry with `bucketOf: <alias>` and `writePrefix: <name>/` makes no bucket. It is a second key of
 the bucket that the same consumer's Context `<alias>` makes: it reads the whole bucket and writes
 only the keys under the prefix, so a program that only derives something from the objects cannot
-change them. Its Job changes nothing on the bucket and is started again until the bucket is there.
+change them. Where the bucket has an object lock, the key also holds `PutObjectRetention` on the keys
+under the prefix and nowhere else; a kept key that lacks it gets it at the next run and stays the same
+key. Its Job changes nothing on the bucket and is started again until the bucket is there.
 
 Removing an entry runs a pre-upgrade Job that deletes the identity and the binding and keeps the
 bucket: the ConfigMap `<release>-contexts` goes on listing it (`kept`). When the Organization itself is

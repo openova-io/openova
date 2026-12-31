@@ -113,7 +113,9 @@ opentelemetry-collector:
   # the node, the platform's database instances on the node, and the
   # collector's scrape of its own metrics (upstream `prometheus`). Every writer sends `X-Scope-OrgID: anonymous`: the metric
   # store files the data under the tenant Grafana reads; the log and trace
-  # stores run without tenants and ignore it.
+  # stores run without tenants and ignore it. The logs pipeline also counts the
+  # refused database logins; `metrics/database_logins` takes that count to the
+  # metric store.
   config:
     exporters:
       debug: null
@@ -250,17 +252,80 @@ opentelemetry-collector:
                   target_label: pod
                 - source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster]
                   target_label: cluster
+    # The refused logins of every PostgreSQL cluster (CNPG), also of one in the
+    # namespace of an Organization: PostgreSQL reports them in its log alone.
+    # The instance manager writes one JSON record for each line of PostgreSQL's
+    # log, with the instance in `logging_pod`. A login that is refused carries a
+    # state of class 28: 28P01 the password is wrong or the role is gone, 28000
+    # the role may not log in, or no rule of pg_hba.conf admits it. Only such a
+    # line is parsed, and it alone gets the five attributes that become the
+    # labels of the count. The message, which holds no password either, is not
+    # copied.
+    #
+    #   database_logins_refused_total{namespace, cluster, pod, database, role}
+    #
+    # The count is sent when a login is refused and at no other time, so a
+    # sample stands for refusals of that moment. The alert
+    # DatabaseLoginsRefused of bp-mimir reads it that way.
+    # chart/tests/refused-logins.sh runs the pinned collector over log lines of
+    # the pinned database.
+    processors:
+      transform/database_logins:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            conditions:
+              - >-
+                resource.attributes["k8s.container.name"] == "postgres"
+                and IsString(log.body)
+                and IsMatch(log.body, "\"sql_state_code\":\"28[0-9A-Z]{3}\"")
+            statements:
+              - set(log.cache["line"], ParseJSON(log.body))
+              - set(log.attributes["namespace"], resource.attributes["k8s.namespace.name"])
+              - set(log.attributes["pod"], resource.attributes["k8s.pod.name"])
+              - set(log.attributes["cluster"], log.cache["line"]["logging_pod"])
+              - replace_pattern(log.attributes["cluster"], "-[0-9]+$$", "")
+              - set(log.attributes["role"], log.cache["line"]["record"]["user_name"])
+              # A physical replica logs in to no database.
+              - set(log.attributes["database"], "replication")
+              - >-
+                set(log.attributes["database"], log.cache["line"]["record"]["database_name"])
+                where log.cache["line"]["record"]["database_name"] != nil
+                and log.cache["line"]["record"]["database_name"] != ""
+      # The connector counts each batch by itself; the metric store takes
+      # running totals alone. A total starts again after an hour without a
+      # refusal. The names of role and database come from the caller, so their
+      # number has a limit on each node.
+      deltatocumulative/database_logins:
+        max_stale: 1h
+        max_streams: 1000
+    connectors:
+      count/database_logins:
+        logs:
+          database_logins_refused_total:
+            description: Logins that a PostgreSQL cluster refused.
+            attributes:
+              - key: namespace
+              - key: cluster
+              - key: pod
+              - key: database
+              - key: role
     service:
       pipelines:
         metrics:
           receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api, prometheus/cnpg]
           processors: [memory_limiter, batch]
           exporters: [otlp_http/mimir]
+        # What the logs pipeline counts, on its way to the same metric store.
+        metrics/database_logins:
+          receivers: [count/database_logins]
+          processors: [memory_limiter, deltatocumulative/database_logins, batch]
+          exporters: [otlp_http/mimir]
         # The preset logsCollection appends the receiver filelog.
         logs:
           receivers: [otlp]
-          processors: [memory_limiter, batch]
-          exporters: [otlp_http/loki]
+          processors: [memory_limiter, transform/database_logins, batch]
+          exporters: [otlp_http/loki, count/database_logins]
         traces:
           receivers: [otlp]
           processors: [memory_limiter, batch]
