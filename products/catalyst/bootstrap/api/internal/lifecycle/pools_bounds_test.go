@@ -234,30 +234,30 @@ func TestPoolBoundsNeedAJoinTokenThatEnds(t *testing.T) {
 	}
 
 	before := len(w.Commits())
-	for _, c := range [][2]string{
+	for _, c := range []struct{ pool, body string }{
 		{"more", `{"replicas":1,"flavor":"m7i.xlarge","minReplicas":1,"maxReplicas":4}`},
 		{"more", `{"replicas":0,"flavor":"m7i.xlarge","minReplicas":0,"maxReplicas":0}`},
 		{"burst", `{"replicas":1,"minReplicas":1,"maxReplicas":4}`},
 	} {
-		rec := put(c[0], c[1])
+		rec := put(c.pool, c.body)
 		var body struct{ Error, Field, Detail string }
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
 		if rec.Code != http.StatusBadRequest || body.Error != "no-pool-bounds" || body.Field != "maxReplicas" || body.Detail != list.BoundsRefused {
-			t.Errorf("%s %s: status %d, body %s", c[0], c[1], rec.Code, rec.Body)
+			t.Errorf("%s %s: status %d, body %s", c.pool, c.body, rec.Code, rec.Body)
 		}
 	}
 	if n := len(w.Commits()); n != before {
 		t.Fatalf("%d commits of refused requests", n-before)
 	}
 
-	for _, c := range [][2]string{
+	for _, c := range []struct{ pool, body string }{
 		{"fixed", `{"replicas":2,"flavor":"m7i.xlarge"}`},
 		{"burst", `{"replicas":0,"minReplicas":0,"maxReplicas":0}`},
 	} {
-		if rec := put(c[0], c[1]); rec.Code != http.StatusAccepted {
-			t.Errorf("%s %s: status %d, body %s", c[0], c[1], rec.Code, rec.Body)
+		if rec := put(c.pool, c.body); rec.Code != http.StatusAccepted {
+			t.Errorf("%s %s: status %d, body %s", c.pool, c.body, rec.Code, rec.Body)
 		}
 	}
 	if rec := plServe(t, w, without, kkOwner, http.MethodDelete, url+"/alpha/burst", ""); rec.Code != http.StatusAccepted {

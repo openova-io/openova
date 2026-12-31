@@ -99,8 +99,8 @@ func (k *PoolsRoute) scaler() (poolScaler, bool) {
 	return s, ok && err == nil
 }
 
-// boundsNeedToken is why no pool gets bounds while joinTokenEnds is false.
-const boundsNeedToken = "A pool with a smallest and a largest size is not offered yet: its machines join with a token that ends, and this installation does not make one. Give the pool a fixed count."
+// whyNoBounds is why no pool gets bounds while joinTokenEnds is false.
+const whyNoBounds = "A pool with a smallest and a largest size is not offered yet: its machines join with a token that ends, and this installation does not make one. Give the pool a fixed count."
 
 func (k *PoolsRoute) joinTokenEnds() bool {
 	return k.JoinTokenEnds != nil && k.JoinTokenEnds()
@@ -218,7 +218,7 @@ func (k *PoolsRoute) List(w http.ResponseWriter, r *http.Request) {
 		_, scales := k.scaler()
 		body["bounds"] = scales && k.joinTokenEnds()
 		if scales && !k.joinTokenEnds() {
-			body["boundsRefused"] = boundsNeedToken
+			body["boundsRefused"] = whyNoBounds
 		}
 	}
 	writeJSON(w, http.StatusOK, body)
@@ -264,7 +264,7 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 		}
 		bounds = &PoolBounds{Min: *req.Min, Max: *req.Max}
 		if bounds.Max != 0 && !k.joinTokenEnds() {
-			kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", boundsNeedToken)
+			kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", whyNoBounds)
 			return
 		}
 		if *req.Replicas < bounds.Min || *req.Replicas > bounds.Max {
@@ -311,7 +311,7 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if bounds != nil && !k.joinTokenEnds() {
-			kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", boundsNeedToken)
+			kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", whyNoBounds)
 			return
 		}
 		// The file must still be absent at the commit: another writer that
