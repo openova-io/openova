@@ -124,10 +124,11 @@ func TestCheckoutTotal_Unchanged_IsOrderedAtOnce(t *testing.T) {
 	}
 }
 
-// A request that names no total is not charged: what its customer saw is not known.
+// A request that names no total is not charged: what its customer saw is not
+// known. Nothing is written, also no customer row for a user who has none.
 func TestCheckoutTotal_NotSent_NothingCharged(t *testing.T) {
 	s := newKeyShop(t)
-	r := s.request("attempt-1", s.user, xlFor("org-a"))
+	r := s.request("attempt-1", s.stranger, xlFor("org-a"))
 	body, _ := json.Marshal(xlFor("org-a"))
 	bare := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body)).WithContext(r.Context())
 	bare.Header = r.Header
@@ -135,6 +136,10 @@ func TestCheckoutTotal_NotSent_NothingCharged(t *testing.T) {
 	s.h.Checkout(rec, bare)
 	s.refusedAt(rec, "total-required", 13990)
 	s.paid(0)
+	var customers int
+	if s.scan(&customers, `SELECT count(*) FROM customers`); customers != 1 {
+		t.Errorf("%d customers, want the 1 there was: the refusal wrote a customer row", customers)
+	}
 }
 
 // The order is paid and its answer lost, then the price changes: the repeat gets

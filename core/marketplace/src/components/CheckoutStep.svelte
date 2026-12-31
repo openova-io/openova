@@ -84,6 +84,9 @@
   let codeExpiresInSec = $state<number | null>(null);
   let checkoutLoading = $state(false);
   let provisionError = $state('');
+  // Billing refused an order for its total: from then on the button names the
+  // total, so the press that agrees to the new one is a press on a named price.
+  let namesTotal = $state(false);
   // This customer's order that was sent and has no answer yet. While there is
   // one, the page offers only to ask for its answer: any other order now could
   // be a second payment for the same purchase.
@@ -759,6 +762,7 @@
           quote = now;
           quotedKey = pricedKey;
         }
+        namesTotal = true;
         provisionError = CART_STRINGS.totalChanged(formatOMR(agreed), formatOMR(now.amount_baisa));
         ordered = offered;
       }
@@ -1084,7 +1088,7 @@
         {/if}
 
         {#if provisionError}
-          <p class="mb-4 text-center text-sm text-[var(--color-danger)]" data-testid="checkout-error">{provisionError}</p>
+          <p class="mb-4 text-center text-sm text-[var(--color-danger)]" role="alert" data-testid="checkout-error">{provisionError}</p>
         {/if}
         {#if paidOrganization}
           {@const paid = paidOrganization}
@@ -1136,7 +1140,7 @@
           {:else if creditReading}
             Checking your credit…
           {:else if totalCost === 0 || creditCovers}
-            Launch my Organization
+            Launch my Organization{namesTotal ? ` · ${formatOMR(totalCost)}` : ''}
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"/>
             </svg>

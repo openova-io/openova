@@ -488,13 +488,16 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     it.each([['dearer', 5_250, '5.250'], ['cheaper', 3_000, '3.000']])('the price changes (%s) between the page and the order: nothing charged, the new total, ordered after a second yes', async (_name, now, shown) => {
       balance = 20_000;
       await load();
-      price = now;
+      expect(button()?.textContent?.trim()).toBe('Launch my Organization');
+      otherTab = () => { price = now; }; // after the press priced the cart again: only the refusal names it
       await press();
       expect(orders).toHaveLength(0);
       expect(starts).toHaveLength(0);
       expect(balance).toBe(20_000);
       expect(total()).toBe(`OMR ${shown}`);
       expect(error()).toBe(changed('4.490', shown));
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(changed('4.490', shown));
+      expect(button()?.textContent?.trim()).toBe(`Launch my Organization · OMR ${shown}`);
       expect(panel()).toBeNull();
 
       await press();
