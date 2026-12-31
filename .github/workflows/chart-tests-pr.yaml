@@ -128,6 +128,7 @@ on:
       - 'core/controllers/organization/internal/iacbootstrap/git_client_store.go'
       - 'core/controllers/organization/internal/iacbootstrap/openbao_store.go'
       - 'core/controllers/pkg/offer/offer.go'
+      - 'core/controllers/pkg/orgend/orgend.go'
       - 'core/controllers/pkg/upstream/upstream.go'
       - 'core/services/alert-relay/relay/relay.go'
       - 'core/services/*/main.go'

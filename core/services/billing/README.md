@@ -420,6 +420,17 @@ A sovereign-admin erases a customer with `POST /billing/admin/erasures`
 bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
 (`store/erasure_own_rows.go`) runs on the same event as the others:
 
+- **More than the address:** the body takes, beside `user_id`, `phones` (E.164)
+  and `names`, at most 10 of each. They leave as digests, and the notification
+  service then finds what was sent to a number alone and the values of notices
+  to others that name the person. A number or a name that becomes known later
+  is added by the same call while the erasure is open; that service then owes
+  its answer anew. A finished erasure answers 409.
+- **Who owes an answer:** `auth`, `billing` and `organization` always;
+  `chargeback` and `notification` while their Service exists in the cluster
+  (`handlers/erasure_installed.go`). It is read at each request. Where the DNS
+  gives no certain answer the service is awaited. An answer of a service that
+  is not on the list is recorded all the same.
 - **Goes:** the mail address, the stored keys of purchases, the identifiers and
   invoice links at the former card processor. A mention of the address in a
   voucher, the credit ledger, the outbox, the reason of a pay-back or as the one
@@ -462,6 +473,7 @@ A new table or column is judged in `erasureColumns`
 | Env | Default | Source |
 |---|---|---|
 | `COMMERCE_OFFER_URL` | `http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/commerce/offer` — catalyst-api's public offer route | set in `billing.yaml`; empty means the default |
+| `ERASURE_OPTIONAL_SERVICES` | empty: every service is awaited | set in `billing.yaml`: `<service>=<host of its Service>,...` |
 | `WALLET_CALLER` | `system:serviceaccount:chargeback:chargeback` — the engine, bootstrap-kit slot 13f | unset in the chart: the default is the engine |
 | `TENANT_TOKEN_FILE` | `/var/run/secrets/openova.io/organizations/token` | unset in the chart: it mounts the token at the default |
 

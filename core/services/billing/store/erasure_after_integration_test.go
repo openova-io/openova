@@ -87,7 +87,7 @@ func erase(t *testing.T, s *Store, user, address string) (id string, run func())
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, user, "admin")
+	rep, err := s.RequestErasure(ctx, user, "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestEraseCustomer_NothingWritesTheAddressAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	mkCustomer(t, s, "c2")
-	if _, err := s.RequestErasure(ctx, "user-c2", address); err != nil {
+	if _, err := s.RequestErasure(ctx, "user-c2", address, ErasureDetails{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.CreateCustomer(ctx, &Customer{UserID: "user-late", TenantID: "x", Email: address}); err != nil {
@@ -379,7 +379,7 @@ func TestEraseCustomer_ARepeatedRequestKeepsItsUserIDUntilItIsSent(t *testing.T)
 	_, run := erase(t, s, address, address)
 	run()
 	mustExec(t, db, `UPDATE event_outbox SET published_at = now()`)
-	if _, err := s.RequestErasure(ctx, address, "admin"); err != nil {
+	if _, err := s.RequestErasure(ctx, address, "admin", ErasureDetails{}); err != nil {
 		t.Fatal(err)
 	}
 	due, err := s.ListDueOutbox(ctx, 10)

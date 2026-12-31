@@ -137,6 +137,10 @@ type Handler struct {
 	WalletReviewer tokenreview.TokenReviewer
 	WalletCaller   string
 
+	// ErasureOptional are the services of an erasure that a Sovereign may run
+	// without (erasure_installed.go).
+	ErasureOptional OptionalServices
+
 	// JWTSecret is the raw bytes of `org-services-secrets/JWT_SECRET` — the SAME
 	// Secret value the notification service reads via secretKeyRef on
 	// `org-services-secrets/JWT_SECRET` (see chart templates/org-services/{billing,

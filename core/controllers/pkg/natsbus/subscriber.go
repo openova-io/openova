@@ -117,15 +117,19 @@ type Subscriber struct {
 // on top. Empty url falls back to nats.DefaultURL so unit tests can
 // exercise the package against a local nats-server without env wiring.
 //
-// Returns an error if the broker is unreachable; the caller (main.go)
-// is expected to either bail out (NATS is canonical on Sovereigns) or
-// log and continue (the informer requeue is the canonical fallback).
+// Returns an error if the broker is unreachable; a program that may start
+// before the broker uses NewWaitingSubscriber.
 func Connect(url string) (*Subscriber, error) {
+	return newSubscriber(url, false)
+}
+
+func newSubscriber(url string, wait bool) (*Subscriber, error) {
 	if url == "" {
 		url = nats.DefaultURL
 	}
 	nc, err := nats.Connect(url,
 		nats.Name("catalyst-controllers"),
+		nats.RetryOnFailedConnect(wait),
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(2*time.Second),
 		nats.PingInterval(20*time.Second),

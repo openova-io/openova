@@ -54,7 +54,7 @@ var erasureColumns = map[string]map[string]string{
 	"checkout_keys": {"customer_id": erased, "tenant_id": erased, "key": erased, "fingerprint": erased, "order_id": erased,
 		"answer": erased, "created_at": erased, "expires_at": erased},
 	"deleted_organizations": {"tenant_id": noPerson, "deleted_at": noPerson},
-	"customer_erasures": {"id": noPerson, "user_id": keptUser, "address_digest": keptUser, "keep_months": noPerson,
+	"customer_erasures": {"id": noPerson, "user_id": keptUser, "address_digest": keptUser, "phone_digests": keptUser, "name_digests": keptUser, "keep_months": noPerson,
 		"requested_by": pseudonym, "requested_at": noPerson, "completed_at": noPerson, "billing_answer": noPerson},
 	"erased_addresses": {"erasure_id": noPerson, "address_digest": keptUser},
 	// Who paid the order back and his words: text a person typed. The rest is of
@@ -226,7 +226,7 @@ func seedPerson(t *testing.T, s *Store, db *sql.DB) *ErasureReport {
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 84); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestEraseCustomer_AnotherAccountWithTheAddressIsReported(t *testing.T) {
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +428,7 @@ func TestEraseCustomer_WaitsForACheckoutUnderWay(t *testing.T) {
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +476,7 @@ func TestEraseCustomer_AUserIDThatIsAnAddressIsReported(t *testing.T) {
 		if err := s.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 			t.Fatal(err)
 		}
-		rep, err := s.RequestErasure(ctx, user, user)
+		rep, err := s.RequestErasure(ctx, user, user, ErasureDetails{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -597,7 +597,7 @@ func TestEraseCustomer_WhatIsKnownOfALaunchStaysWithItsOrder(t *testing.T) {
 		}
 	}
 	must(s.SetPurchaseRecordsKeepMonths(ctx, 84))
-	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	must(err)
 	must(s.EraseCustomer(ctx, rep.ID))
 	for _, column := range columns {
