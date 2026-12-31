@@ -6,14 +6,10 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
-	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 )
-
-var acmeRequest = ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}
 
 // twoRegionOrganization is an Organization with people, a work repository with
 // a file, and a follower region that still holds a person and the copy.
@@ -199,8 +195,8 @@ func TestGitMembers_ASecondPassOverTheSameBlockedPeopleWritesNothing(t *testing.
 	}
 	passes(t, r, 3)
 	settled := liveAcme(t, r)
-	last := settled.Status.Conditions[len(settled.Status.Conditions)-1]
-	if last.Type != GitMembersReadyCondition || last.Reason != "GitMembersIncomplete" || strings.Count(last.Message, "@x.test") != len(people) {
+	last := conditionOf(&settled, GitMembersReadyCondition)
+	if last == nil || last.Reason != "GitMembersIncomplete" || strings.Count(last.Message, "@x.test") != len(people) {
 		t.Fatalf("condition = %+v, want all five named", last)
 	}
 	writes, version := 0, settled.ResourceVersion

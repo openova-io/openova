@@ -70,7 +70,8 @@ echo "every container is restricted and has requests equal to its limits"
 C="$P | (.initContainers[], .containers[])"
 want "root filesystem" "[$C | .securityContext.readOnlyRootFilesystem]" '[true,true]'
 want "capabilities" "[$C | .securityContext.capabilities.drop[0]]" '["ALL","ALL"]'
-want "requests and limits" "[$C | (.resources.requests.cpu == .resources.limits.cpu and .resources.requests.memory == .resources.limits.memory)]" '[true,true]'
+# map judges each container alone: yq 4.44.3 compares every one of a list with every other.
+want "requests and limits" "[$C] | map(.resources.requests.cpu == .resources.limits.cpu and .resources.requests.memory == .resources.limits.memory)" '[true,true]'
 echo "  PASS"
 
 echo "the fence of the Organization controller selects the Pod"

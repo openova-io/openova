@@ -367,11 +367,11 @@ func TestReconcile_RealmProfile_Applied(t *testing.T) {
 	reconcileTwice(t, r, "acme")
 
 	got := getAcme(t, r)
-	if n := len(got.Status.Conditions); n != 12 {
-		t.Fatalf("expected 12 conditions (the 11 of every Organization + RealmProfileApplied), got %d: %v",
+	if n := len(got.Status.Conditions); n != 13 {
+		t.Fatalf("expected 13 conditions (the 12 of every Organization + RealmProfileApplied), got %d: %v",
 			n, conditionTypes(got.Status.Conditions))
 	}
-	c := got.Status.Conditions[11]
+	c := got.Status.Conditions[12]
 	if c.Type != "RealmProfileApplied" || c.Status != "True" || c.Reason != "ProfileApplied" ||
 		c.Message != "the realm acme holds the realm profile open-banking" {
 		t.Errorf("condition 8: got %+v, want RealmProfileApplied=True/ProfileApplied for the realm acme", c)
@@ -405,10 +405,10 @@ func TestReconcile_RealmProfile_RealmsDisabled(t *testing.T) {
 	reconcileOnce(t, r)
 
 	got := getAcme(t, r)
-	if n := len(got.Status.Conditions); n != 12 {
-		t.Fatalf("expected 12 conditions, got %d: %v", n, conditionTypes(got.Status.Conditions))
+	if n := len(got.Status.Conditions); n != 13 {
+		t.Fatalf("expected 13 conditions, got %d: %v", n, conditionTypes(got.Status.Conditions))
 	}
-	c := got.Status.Conditions[11]
+	c := got.Status.Conditions[12]
 	if c.Type != "RealmProfileApplied" || c.Status != "False" || c.Reason != "RealmDisabled" ||
 		c.Message != "the Organization asks for a realm profile, but per-Organization realms are disabled in this controller" {
 		t.Errorf("condition 8: got %+v, want RealmProfileApplied=False/RealmDisabled", c)

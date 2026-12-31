@@ -448,8 +448,8 @@ func TestGitMembers_AFaultIsReportedAndHoldsNoOtherStep(t *testing.T) {
 	if err := r.Get(context.Background(), types.NamespacedName{Name: "acme"}, &org); err != nil {
 		t.Fatal(err)
 	}
-	last := org.Status.Conditions[len(org.Status.Conditions)-1]
-	if last.Type != GitMembersReadyCondition || last.Status != "False" || last.Reason != "GitMembersFailed" {
+	last := conditionOf(&org, GitMembersReadyCondition)
+	if last == nil || last.Status != "False" || last.Reason != "GitMembersFailed" {
 		t.Errorf("condition = %+v", last)
 	}
 	if len(gs.files) == 0 {
