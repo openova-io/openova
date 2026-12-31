@@ -142,6 +142,42 @@ func TestDeleteDeployment_RefusedWhileTheJanitorDestroys(t *testing.T) {
 	}
 }
 
+// The removal and the janitor's destroy begin at the same moment: one of them wins, never both.
+func TestDeleteDeployment_AndTheJanitorsDestroyAtOnce(t *testing.T) {
+	t.Setenv("CATALYST_JANITOR_DESTRUCTIVE", "true")
+	for i := range 8 {
+		h, dep, st, root, kubeconfig := diskLeftRecord(t, "0a1b2c3d4e5f6b06")
+		dep.Request.Provider, dep.Request.Regions[0].Provider = wipeHookName, wipeHookName
+		answered := make(chan int, 1)
+		h.janitorFailedInfraProbe = func(context.Context, *Deployment, string) (bool, error) {
+			go func() { answered <- deleteAnswer(h, dep.ID).Code }()
+			time.Sleep(4 * time.Millisecond << i) // up to half a second: in the later rounds the removal can win
+			return true, nil
+		}
+		destroys, code := 0, 0
+		hook := func() {
+			destroys++
+			code = <-answered
+			if _, err := os.Stat(filepath.Join(root, dep.ID, "terraform.tfstate")); err != nil {
+				t.Errorf("round %d: the destroy finds no state to destroy from: %v", i, err)
+			}
+		}
+		wipeHook.Store(&hook)
+		h.runJanitorPass(root, 24*time.Hour, time.Hour)
+		if destroys == 0 {
+			code = <-answered
+		}
+		t.Logf("round %d: the removal answered %d, destroys %d", i, code, destroys)
+		switch {
+		case code == http.StatusConflict && destroys == 1:
+			wantKept(t, h, st, dep.ID, root, kubeconfig)
+		case code == http.StatusOK && destroys == 0:
+		default:
+			t.Errorf("round %d: the removal answered %d and the janitor destroyed %d times, want one of the two", i, code, destroys)
+		}
+	}
+}
+
 // The janitor asks the cloud for up to two minutes. A retry accepted meanwhile
 // keeps its record and its state, also when the retry has already failed again.
 func TestJanitor_KeepsARecordRetriedDuringItsProbe(t *testing.T) {
