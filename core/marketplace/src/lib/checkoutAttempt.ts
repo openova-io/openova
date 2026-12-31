@@ -168,13 +168,25 @@ export function alreadyOrdered(e: Refusal): EarlierOrder | null {
 }
 
 /**
- * What the order costs now, if billing refused it because that is not the total
- * the page showed. Nothing was paid; the customer has to agree to this one.
+ * What the order costs now, if billing refused it because that is not the price
+ * the page showed: another total, the same number in another currency, or
+ * another version of the offer a grow order's usage is billed from. Nothing was
+ * paid; the customer has to agree to this one.
  */
 export function changedTotal(e: Refusal): QuoteResponse | null {
-  if (e?.status !== 409 || codeOf(e) !== 'total-changed') return null;
+  if (e?.status !== 409 || !['total-changed', 'offer-changed'].includes(String(codeOf(e)))) return null;
   const { quote } = JSON.parse(e.body ?? '');
   return typeof quote?.amount_baisa === 'number' ? quote : null;
+}
+
+/**
+ * The quote and the currency credit is kept in, if billing refused the order
+ * because credit cannot pay an offer in another currency. No second press helps.
+ */
+export function anotherCreditCurrency(e: Refusal): { quote: QuoteResponse; creditCurrency: string } | null {
+  if (e?.status !== 409 || codeOf(e) !== 'credit-currency') return null;
+  const { quote, credit_currency: creditCurrency } = JSON.parse(e.body ?? '');
+  return typeof quote?.currency === 'string' && typeof creditCurrency === 'string' ? { quote, creditCurrency } : null;
 }
 
 export const ATTEMPT_STRINGS = {

@@ -126,7 +126,7 @@ func newOnboardWorld(t *testing.T) *onboardWorld {
 	return &onboardWorld{t: t, env: map[string]string{envMailboxIMAP: "imap.test:993", envMailboxUser: "gate", envMailboxPhrase: "pw",
 		envMailboxAddress: "gate+{tag}@mail.test"}, offer: onboardOffer, apps: onboardApps, checkout: onboardCheckout,
 		issueStatus: 200, appStatus: 200, mailCode: "123456", token: "customer-token", role: "member", previewCredit: 5,
-		orgReady: "True", quota: true, doc: priceListDoc, quote: `{"amount_baisa":2490}`, quoteStatus: 200,
+		orgReady: "True", quota: true, doc: priceListDoc, quote: `{"amount_baisa":2490,"currency":"OMR"}`, quoteStatus: 200,
 		appLabel: "ghost"}
 }
 
@@ -584,7 +584,7 @@ func TestOnboardingJourneyFails(t *testing.T) {
 		{"the application does not serve", "BSS-G01.6", "https://ghost.g01-tag1.omani.homes/ answered 503", func(w *onboardWorld) { w.appStatus = 503 }},
 		{"the customer holds the console session", "BSS-G01.7", "is the console session of the sovereign-admin", func(w *onboardWorld) { w.token = onboardSession }},
 		{"the quote is priced from another list", "BSS-G01.8", "the storefront's quote of plan.s is 3000 baisa and the price book shows 2.490 for it", func(w *onboardWorld) {
-			w.quote, w.quoteStatus = `{"amount_baisa":3000}`, 200
+			w.quote, w.quoteStatus = `{"amount_baisa":3000,"currency":"OMR"}`, 200
 		}},
 		{"the Organization stays", "BSS-G01.9", "the Organization g01-tag1 is not gone after 60ms: left Organization g01-tag1 in a, Namespace g01-tag1 in a " +
 			"(the storefront's delete answered 2xx; DELETE /api/v1/organizations/t-1 answered 204)", func(w *onboardWorld) { w.keepOrg = true }},
