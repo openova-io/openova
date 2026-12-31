@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T20:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-31T20:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -316,7 +316,9 @@ flowchart LR
 | 2026-12-31T18:46 | [#11980](https://github.com/openova-io/openova/pull/11980) | #7087 | fix(notification): remove what a deleted Organization or an  |
 | 2026-12-31T17:07 | [#11978](https://github.com/openova-io/openova/pull/11978) | #7087 | docs(plan): 32 new tasks from the evening's second readers,  |
 | 2026-12-31T20:05 | [#11976](https://github.com/openova-io/openova/pull/11976) | #7087 | fix(guards): a test that hangs is ended and named, a busy ma |
+| 2026-12-31T20:31 | [#11972](https://github.com/openova-io/openova/pull/11972) | #7087 | fix(tenant): the record of an Organization's applications fo |
 | 2026-12-31T17:28 | [#11971](https://github.com/openova-io/openova/pull/11971) | #7087 | test(gate): two tests judge by what happened and not by when |
+| 2026-12-31T20:42 | [#11967](https://github.com/openova-io/openova/pull/11967) | #7087 | fix(auth): a sign-in code opens one session |
 | 2026-12-31T15:58 | [#11966](https://github.com/openova-io/openova/pull/11966) | #7087 | docs(plan): the merged tasks BSS-623 and SVC-612 carry their |
 | 2026-12-31T16:00 | [#11965](https://github.com/openova-io/openova/pull/11965) | #7087 | docs(plan): 11 new tasks from the evening's second readers,  |
 | 2026-12-31T20:18 | [#11964](https://github.com/openova-io/openova/pull/11964) | #7087 | fix(ci-runner): a check job of a pull request compiles only  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-31T13:41 | [#11926](https://github.com/openova-io/openova/pull/11926) | #7087 | docs(plan): row CTL-844, a test that depends on the speed of |
 | 2026-12-31T16:49 | [#11921](https://github.com/openova-io/openova/pull/11921) | #7087 | fix: 1 finished repairs joined onto today's main (object sto |
 | 2026-12-31T20:22 | [#11909](https://github.com/openova-io/openova/pull/11909) | #7087 | docs(adr): settle notebooks and the tracking of experiments  |
-| 2026-12-31T16:17 | [#11902](https://github.com/openova-io/openova/pull/11902) | #7087 | fix(release): a release is cut by itself for each batch of m |
-| 2026-12-31T15:01 | [#11895](https://github.com/openova-io/openova/pull/11895) | #7087 | fix(tenant): one launch of an order wins, whatever the clock |
 
 ---
 
