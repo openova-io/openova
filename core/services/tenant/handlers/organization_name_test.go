@@ -152,7 +152,7 @@ func createAcme(t *testing.T, provisioningURL string) (*httptest.ResponseRecorde
 	req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
 	req.Header.Set("Authorization", "Bearer the-caller")
 	rec := httptest.NewRecorder()
-	(&Handler{Store: s, ProvisioningURL: provisioningURL}).CreateOrg(rec, req)
+	(&Handler{Pool: testPool, Store: s, ProvisioningURL: provisioningURL}).CreateOrg(rec, req)
 	return rec, inserts.Load()
 }
 

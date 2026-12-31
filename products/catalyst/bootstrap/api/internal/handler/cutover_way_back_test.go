@@ -116,7 +116,7 @@ func newWayBackPair(t *testing.T) *wayBackPair {
 	})
 	follower := statusCM(registrypivot.FollowerStatusName, map[string]string{"cp-1": "v1"})
 	follower.Data["registriesYamlActive"] = "v1"
-	regionB := fakek8s.NewSimpleClientset(space.DeepCopy(), pivotDS(1), follower)
+	regionB := pivotCluster(space.DeepCopy(), pivotDS(1), follower)
 	h.coreFactory = func(string) (kubernetes.Interface, error) { return regionB, nil }
 	settledRegions(t, h)
 

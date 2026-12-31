@@ -447,9 +447,9 @@ func (h *Handler) chrootSeedJobsStoreIfEmpty(ctx context.Context, dep *Deploymen
 // chrootSeedCutoverActivity reads the self-sovereign-cutover-status
 // ConfigMap from the chroot's own cluster and replays its per-step
 // results into the jobs/activity store as the `Cutover` group (issue
-// #3646). No-op when not on a Sovereign (cutover deps unavailable), when
-// the status ConfigMap is absent (cutover never installed), or when the
-// jobs store / activity bridge can't resolve. Best-effort: every failure
+// #3646). No-op for a deployment this process does not run on, when the
+// status ConfigMap is absent (cutover never installed), or when the jobs
+// store / activity bridge can't resolve. Best-effort: every failure
 // path logs at debug/warn and returns — a /jobs read never fails because
 // the cutover projection couldn't run.
 //
@@ -458,7 +458,10 @@ func (h *Handler) chrootSeedJobsStoreIfEmpty(ctx context.Context, dep *Deploymen
 // replays the durable record on demand so the Cutover group is present
 // even on a fresh Pod with no active cutover goroutine.
 func (h *Handler) chrootSeedCutoverActivity(ctx context.Context, dep *Deployment) {
-	if h.jobs == nil {
+	// The ConfigMap read below is this cluster's own. On a Sovereign that is a
+	// parent the page of a child arrives here too, and pinning the bridge to
+	// the child would file the parent's steps under it for the life of the Pod.
+	if h.jobs == nil || !h.chrootServesDeployment(dep) {
 		return
 	}
 	// Pin the activity bridge to THIS deployment id so the projection
@@ -620,7 +623,7 @@ func (h *Handler) chrootSeedApplicationInstalls(ctx context.Context, dep *Deploy
 		return
 	}
 	chrootPrimaryID := "sovereign-" + strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
-	for _, cid := range h.k8sCache.Clusters() {
+	for _, cid := range h.k8sCache.Scope(dep.ID).Clusters() {
 		region := regionFromSecondaryClusterID(cid, dep.ID, chrootPrimaryID)
 		if region == "" {
 			continue
@@ -641,7 +644,7 @@ func (h *Handler) chrootSeedSecondaryRegions(ctx context.Context, dep *Deploymen
 	}
 	primaryID := dep.ID
 	chrootPrimaryID := "sovereign-" + strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
-	for _, cid := range h.k8sCache.Clusters() {
+	for _, cid := range h.k8sCache.Scope(dep.ID).Clusters() {
 		region := regionFromSecondaryClusterID(cid, primaryID, chrootPrimaryID)
 		if region == "" {
 			continue

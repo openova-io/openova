@@ -995,8 +995,8 @@ spec:
                   name: sovereign-fqdn
                   key: fqdn
                   optional: true
-            # The parent's org-pool domains: orgServices.provisioning.seededPoolDomains of
-            # values.yaml (tests/org-dns-switch.sh holds the two equal).
+            # The org-pool domains of this parent, named here by its own install: the chart
+            # has no built-in set (tests/org-dns-switch.sh).
             - name: CATALYST_ORG_POOL_DOMAINS
               value: "omani.homes,omani.rest,omani.trade,omani.works"
             # CATALYST_SELF_DEPLOYMENT_ID — the deployment-record id this
@@ -1506,7 +1506,7 @@ spec:
               # stalled Pending 48+min waiting for scheduling headroom.
               # Actual steady-state usage observed at ~80-120Mi via
               # kubectl top; the 96Mi request fits comfortably with
-              # ~16Mi headroom. limit stays at 4Gi (multi-region
+              # ~16Mi headroom. The limit stays far above it (multi-region
               # helmwatch + tofu plan still need burst budget).
               memory: 96Mi
             limits:
@@ -1520,8 +1520,19 @@ spec:
               # /snapshot polls hit during phase 1. Bumped to 4Gi for
               # headroom — same machine has plenty (Hetzner CPX42 mothership
               # node is 16GB-resident).
-              cpu: 2000m
-              memory: 4Gi
+              # SOV-699: the engine (tofu and one provider program per cloud)
+              # runs as child processes INSIDE this container, so these limits
+              # are shared by the API and the engine. At 2000m / 4Gi the
+              # removal of an installation on two clouds used nearly all of
+              # the processor time and most of the memory, and the kernel held
+              # back every process of the container, the API too: no request
+              # was answered for 49 s. Now twice the processor time and 2Gi
+              # more. They are a ceiling, not a reservation: the request is
+              # unchanged. Both forms of this
+              # Deployment carry the same figures
+              # (tests/api-stays-up-while-the-engine-works.sh).
+              cpu: 4000m
+              memory: 6Gi
           # Liveness vs readiness — the split is REQUIRED, not cosmetic
           # (issue #530). /healthz is liveness: it returns 200 whenever
           # the catalyst-api process is up and the HTTP server is
@@ -1555,18 +1566,29 @@ spec:
           # the Service rotation but is NOT restarted. The kubeconfig
           # PUT endpoint reaches catalyst-api the moment cloud-init
           # calls it, breaking the deadlock.
+          # The times allow for a BUSY container (SOV-699). With the defaults
+          # (an answer within 1 s, three misses in a row) the kubelet restarted
+          # an API that was only slow beside its engine, and the wipe it was
+          # running stood still. An answer may take 5 s, and only 12 misses in
+          # a row, about two minutes without one answer, count as a hung
+          # process: more than twice the 49 s measured. Readiness allows the
+          # same 5 s, so that a slow answer does not take the only replica out
+          # of the Service.
           livenessProbe:
             httpGet:
               path: /healthz
               port: 8080
             initialDelaySeconds: 3
             periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 12
           readinessProbe:
             httpGet:
               path: /readyz
               port: 8080
             initialDelaySeconds: 2
             periodSeconds: 5
+            timeoutSeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
             # readOnlyRootFilesystem deliberately false: the bootstrap installer

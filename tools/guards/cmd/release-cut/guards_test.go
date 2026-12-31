@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,6 +71,54 @@ func TestGuardsJudgeAGivenCommit(t *testing.T) {
 			if left, _ := filepath.Glob(filepath.Join(f.work, "left")); left != nil {
 				t.Errorf("a guard ran in the checkout itself: %v", left)
 			}
+		})
+	}
+}
+
+// The guards judge the commit the cut releases, made from the base the cut was given, wherever main
+// is by then (FND-669 and SOV-686 together): main merged on before the cut starts and again when its
+// guards start. With something to write that is the cut's commit on the base, with nothing to write
+// it is the base itself; never main's head.
+func TestGuardsJudgeTheFixedBaseWhileMainMovesOn(t *testing.T) {
+	for _, made := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the cut makes a commit %v", made), func(t *testing.T) {
+			f := cutFixture(t, appPR, "1.0.0")
+			f.writer(t)
+			base, h := f.p, ""
+			judged := `test "$(git rev-parse HEAD) $(git rev-parse HEAD^) $CUT_BASE" = "$CUT_COMMIT ` + base + " " + base + `"`
+			if !made {
+				base, h = f.cutAndLose(t)
+				mustGit(t, f.work, "fetch", "--quiet", "origin", "main")
+				mustGit(t, f.work, "reset", "--hard", "--quiet", base)
+				judged = `test "$(git rev-parse HEAD) $CUT_COMMIT $CUT_BASE" = "` + base + " " + base + " " + base + `"`
+			}
+			f.onMain(t, "merged before the cut", map[string]string{"core/x.go": "package x\n"})
+			before := len(f.reg.order)
+
+			o := f.signed(t)
+			o.base = base
+			f.moveAt(t, &o, "guards", map[string]string{"core/y.go": "package y\n"})
+			o.guards = []string{judged, "test ! -e core/x.go && test ! -e core/y.go", "exit 3"}
+			if _, err := cut(o); err == nil || !strings.Contains(err.Error(), `"exit 3"`) {
+				t.Fatalf("cut returned %v, want the refusal of the last guard only", err)
+			}
+			if len(f.reg.order) != before {
+				t.Errorf("a refused cut published %v, want nothing", f.reg.order[before:])
+			}
+
+			o.guards = o.guards[:2]
+			sha, err := cut(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if made {
+				f.joined(t, sha, base, mustGit(t, f.work, "rev-parse", "main"))
+				return
+			}
+			if sha != base {
+				t.Errorf("the cut is at %s, want its base %s", sha, base)
+			}
+			f.wantCompleted(t, h)
 		})
 	}
 }
