@@ -115,11 +115,12 @@
     if (slugTimer) { clearTimeout(slugTimer); slugTimer = null; }
     const s = normalizeSlug(subdomain);
     if (!s || pool.state !== 'ready') { slugCheck = { status: 'idle' }; slugChecked = ''; return; }
+    const domains = pool.domains;
     slugChecked = s;
     if (s.length < 3) { slugCheck = { status: 'invalid' }; return; }
     slugCheck = { status: 'checking' };
     slugTimer = setTimeout(async () => {
-      const answer = await checkAddress(s, tld);
+      const answer = await checkAddress(s, tld, domains);
       if (slugChecked === s && selectedTLD === tld) slugCheck = answer;
     }, 400);
   });

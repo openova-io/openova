@@ -7,9 +7,10 @@
 // its last write has landed. The SIGTERM drain waits on the Group within its
 // budget, and a test waits on it before it restores any value the run reads.
 //
-// A run started with Run belongs to one deployment id. A wipe or a removal of
-// the record calls End(id) before it removes anything, so that no run takes,
-// imports or writes anything beside or after it (CLD-605).
+// A run started with Run belongs to one deployment id. A wipe calls End(id)
+// before it removes anything; a removal of the record calls it once the removal
+// can no longer be refused and before any file goes. So no run takes, imports or
+// writes anything beside or after it (CLD-605).
 package rungroup
 
 import (

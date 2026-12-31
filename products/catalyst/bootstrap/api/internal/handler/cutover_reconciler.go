@@ -10,6 +10,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/egresshold"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentaccess"
@@ -58,6 +59,21 @@ func (h *Handler) StartCutoverReconciler(ctx context.Context) {
 			"intervalSec", int(interval.Seconds()), "warmupSec", int(cutoverReconcileWarmup.Seconds()))
 	}
 	go cutoverreconcile.Every(ctx, cutoverReconcileWarmup, interval, pass, h.log)
+	watchEgressHold(ctx, h)
+}
+
+// watchEgressHold opens, in every mode and from the first moment, the regions
+// the independence proof left closed (SOV-694), until ctx or the engine ends.
+func watchEgressHold(ctx context.Context, h *Handler) {
+	engine, stop := context.WithCancel(h.cutoverEngineContext())
+	context.AfterFunc(ctx, stop)
+	go h.egressHold.Watch(engine, func() (egresshold.Installation, bool) {
+		deps, err := h.cutoverDepsFor()
+		if err != nil {
+			return egresshold.Installation{}, false // a Sovereign without the cutover chart
+		}
+		return egressHoldOf(h, deps), true
+	})
 }
 
 // runCutoverReconcilePass performs one idempotent reconcile pass. The decision

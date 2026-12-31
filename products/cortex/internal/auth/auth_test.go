@@ -14,7 +14,10 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -294,13 +297,98 @@ func TestTokenPrincipals(t *testing.T) {
 	c, _ := checker(t)
 	got, err := c.Check(context.Background(), mint(t, "RS256", "r", good(map[string]any{
 		"email": "ann@acme.example", "email_verified": true, "groups": []string{"hr-admins", "board", "hr-admins"}})))
-	want := []string{"user:u-1", "user:ann@acme.example", "group:hr-admins", "group:board", "org:members"}
+	want := []string{"user:u-1", "user:ann@acme.example", "group:hr-admins", "group:board"}
 	if err != nil || !reflect.DeepEqual(got.Principals, want) || got.Subject != "u-1" {
 		t.Fatalf("got %+v, %v; want %v", got, err, want)
 	}
 	got, err = c.Check(context.Background(), mint(t, "RS256", "r", good(map[string]any{"email": "ann@acme.example", "email_verified": false, "groups": "board"})))
-	if err != nil || !reflect.DeepEqual(got.Principals, []string{"user:u-1", "org:members"}) {
+	if err != nil || !reflect.DeepEqual(got.Principals, []string{"user:u-1"}) {
 		t.Fatalf("an unverified e-mail and a groups claim of the wrong type gave %+v, %v", got, err)
+	}
+}
+
+// TestTokenMembership: each member group alone makes a caller a member; no other group, no part or
+// other spelling of a member group's name and no groups claim at all does.
+func TestTokenMembership(t *testing.T) {
+	c, _ := checker(t)
+	for _, tc := range []struct {
+		groups any
+		member bool
+	}{
+		{[]string{"org-admins"}, true},
+		{[]string{"org-ops"}, true},
+		{[]string{"org-viewers"}, true},
+		{[]string{"board", "org-ops", "org-viewers"}, true},
+		{nil, false},
+		{[]string{}, false},
+		{[]string{"board"}, false},
+		{[]string{"sovereign-admins", "acme"}, false},
+		{[]string{"org-admins-former", "org", "ORG-ADMINS", "org:members", "/other/org-admins"}, false},
+		{"org-admins", false},
+	} {
+		got, err := c.Check(context.Background(), mint(t, "RS256", "r", good(map[string]any{"groups": tc.groups})))
+		if err != nil {
+			t.Fatalf("groups %v: %v", tc.groups, err)
+		}
+		n := 0
+		for _, p := range got.Principals {
+			if p == "org:members" {
+				n++
+			}
+		}
+		if (n == 1) != tc.member || n > 1 {
+			t.Errorf("groups %v gave %v, want a member: %t", tc.groups, got.Principals, tc.member)
+		}
+	}
+}
+
+// TestTokenMembershipInASharedRealm: in a realm that several Organizations share, the members are
+// the people of the Organization's own group. The names that mean its members in a realm of its
+// own, another Organization's group and everybody's default group mean nothing there.
+func TestTokenMembershipInASharedRealm(t *testing.T) {
+	for _, tc := range []struct {
+		members []string
+		groups  []string
+		member  bool
+	}{
+		{[]string{"operations"}, []string{"sovereign-viewers", "operations"}, true},
+		{[]string{"operations"}, []string{"sovereign-viewers"}, false},
+		{[]string{"operations"}, []string{"sovereign-admins"}, false},
+		{[]string{"operations"}, []string{"acme"}, false},
+		{[]string{"operations"}, []string{"operations-former", "Operations"}, false},
+		{[]string{"operations"}, MemberGroups, false},
+		{[]string{}, append([]string{"operations", ""}, MemberGroups...), false},
+	} {
+		c, err := New(Config{Issuer: issuer, Now: func() time.Time { return now }, MemberGroups: tc.members,
+			Keys: func(context.Context) ([]byte, error) { return keySet(t), nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.Check(context.Background(), mint(t, "RS256", "r", good(map[string]any{"groups": tc.groups})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(got.Principals, "org:members") != tc.member {
+			t.Errorf("member groups %v, groups %v gave %v, want a member: %t", tc.members, tc.groups, got.Principals, tc.member)
+		}
+	}
+	if _, err := New(Config{Issuer: issuer, Keys: func(context.Context) ([]byte, error) { return nil, nil }, MemberGroups: []string{"operations", ""}}); err == nil {
+		t.Error("a member group without a name was accepted")
+	}
+}
+
+// TestMemberGroupsAreTheRealmTemplates: the default names are the groups the realm template creates.
+func TestMemberGroupsAreTheRealmTemplates(t *testing.T) {
+	text, err := os.ReadFile("../../../../platform/keycloak/chart/templates/configmap-per-org-realms.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range regexp.MustCompile(`\{ "name": "(org-[a-z]+)" \}`).FindAllStringSubmatch(string(text), -1) {
+		got = append(got, m[1])
+	}
+	if !slices.Equal(got, MemberGroups) {
+		t.Errorf("the realm template creates the groups %v, MemberGroups is %v", got, MemberGroups)
 	}
 }
 

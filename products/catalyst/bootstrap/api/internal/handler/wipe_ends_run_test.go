@@ -3,15 +3,13 @@ package handler
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
-
-	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -78,6 +76,17 @@ func waiterCloud(t *testing.T) (tofuLog string) {
 	return tofuLog
 }
 
+// waiterDeployment is an installation at the stand-in cloud.
+func waiterDeployment(id, status string) *Deployment {
+	return &Deployment{ID: id, Status: status, StartedAt: time.Now(),
+		eventsCh: make(chan provisioner.Event, 256), done: make(chan struct{}), Request: provisioner.Request{
+			DeploymentID: id, SovereignFQDN: id + ".omani.works", SovereignDomainMode: "byo", Provider: addressWaiterName,
+			Region: "local-1", ControlPlaneSize: "medium", OrgName: "Example", OrgEmail: "ops@example.com",
+			ObjectStorageRegion: "local-1", ObjectStorageAccessKey: "placeholder", ObjectStorageSecretKey: "placeholder",
+			ObjectStorageBucket: id, Credentials: map[string]string{"token": "placeholder"},
+		}}
+}
+
 func s5Ops() []string {
 	s5Mu.Lock()
 	defer s5Mu.Unlock()
@@ -111,13 +120,7 @@ func TestWipe_EndsTheRunThatWaitsForAnAddress(t *testing.T) {
 			h, fake := parentWithTokens(t)
 			tofuLog := waiterCloud(t)
 			id := "cld605" + name
-			dep := &Deployment{ID: id, Status: "provisioning", StartedAt: time.Now(),
-				eventsCh: make(chan provisioner.Event, 256), done: make(chan struct{}), Request: provisioner.Request{
-					DeploymentID: id, SovereignFQDN: name + ".omani.works", SovereignDomainMode: "byo", Provider: addressWaiterName,
-					Region: "local-1", ControlPlaneSize: "medium", OrgName: "Example", OrgEmail: "ops@example.com",
-					ObjectStorageRegion: "local-1", ObjectStorageAccessKey: "placeholder", ObjectStorageSecretKey: "placeholder",
-					ObjectStorageBucket: "cld605-" + name, Credentials: map[string]string{"token": "placeholder"},
-				}}
+			dep := waiterDeployment(id, "provisioning")
 			h.deployments.Store(id, dep)
 			start(t, h, dep)
 			if !waitUntil(30*time.Second, func() bool {
@@ -160,36 +163,132 @@ func TestWipe_EndsTheRunThatWaitsForAnAddress(t *testing.T) {
 	}
 }
 
-// CLD-605: a record leaves only when no run of it is left: the run's last
-// writes come before the first removal.
+// CLD-605: a removal of a record ends its run before it removes any file. The
+// row leaves the memory first, on purpose: the run's last save then writes
+// nothing. The kubeconfig, the working folder and the stored record go only
+// after the run has returned.
 func TestRemovalOfARecord_EndsItsRunFirst(t *testing.T) {
-	for name, remove := range map[string]func(h *Handler, id string){
-		"delete": func(h *Handler, id string) {
-			r := chi.NewRouter()
-			r.Delete("/api/v1/deployments/{id}", h.DeleteDeployment)
-			r.ServeHTTP(httptest.NewRecorder(), adminRequest(http.MethodDelete, "/api/v1/deployments/"+id, nil))
-		},
-		"reap": func(h *Handler, id string) { _ = h.reapDeployment(id, "test", t.TempDir()) },
+	for name, tc := range map[string]struct {
+		remove  func(h *Handler, id, root string) bool
+		workdir bool // left by a record-only delete
+	}{
+		"delete": {func(h *Handler, id, _ string) bool { return deleteAnswer(h, id).Code == http.StatusOK }, true},
+		"reap":   {func(h *Handler, id, root string) bool { return reapNow(h, id, "test", root) == nil }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := NewWithPDM(silentLogger(), &fakePDM{})
-			dep := &Deployment{ID: "cld605" + name, Status: "failed", StartedAt: time.Now(), Request: provisioner.Request{SovereignFQDN: name + ".omani.works"}}
-			h.deployments.Store(dep.ID, dep)
-			held := make(chan bool, 1)
+			h, dep, st, root, kubeconfig := diskLeftRecord(t, "0a1b2c3d4e5f6b05")
+			var ended, returned bool
+			var during [4]bool
 			h.Provisioning.Run(dep.ID, func(run context.Context) {
 				select {
 				case <-run.Done():
+					ended = true
 				case <-time.After(10 * time.Second):
 				}
-				_, ok := h.deployments.Load(dep.ID)
-				held <- ok
+				time.Sleep(50 * time.Millisecond) // a removal that does not wait gets its time
+				during = kept(h, st, dep.ID, root, kubeconfig)
+				h.persistDeployment(dep) // the run's last write
+				returned = true
 			})
-			remove(h, dep.ID)
-			if _, ok := h.deployments.Load(dep.ID); ok {
+			removed := tc.remove(h, dep.ID, root)
+			joined := !h.Provisioning.End(dep.ID)
+			if !removed {
 				t.Error("the record was not removed")
 			}
-			if !<-held {
-				t.Error("the record was gone while its run still ran")
+			if !joined || !returned {
+				t.Fatal("the removal ended while the run still ran")
+			}
+			if !ended {
+				t.Error("the removal did not end the run")
+			}
+			if want := [4]bool{false, true, true, true}; during != want {
+				t.Errorf("while the run still ran: in memory, record, kubeconfig, working directory: %v, want %v", during, want)
+			}
+			if got, want := kept(h, st, dep.ID, root, kubeconfig), [4]bool{false, false, false, tc.workdir}; got != want {
+				t.Errorf("after the removal: in memory, record, kubeconfig, working directory: %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// CLD-605: a removal that is refused ends nothing. A retry begins after the
+// removal has read the record as failed: the removal stands at that moment in
+// its read of the cloud key from the working folder, here a named pipe.
+func TestRefusedRemoval_LeavesTheRetryRunning(t *testing.T) {
+	for name, refused := range map[string]func(h *Handler, target reapTarget, root string) bool{
+		"delete": func(h *Handler, target reapTarget, _ string) bool {
+			return deleteAnswer(h, target.ID).Code == http.StatusConflict
+		},
+		"reap": func(h *Handler, target reapTarget, root string) bool { return h.reapDeployment(target, root) != nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s5Reset()
+			cloudGives = make(chan struct{}) // never closed: the retry waits until it is ended
+			h, _ := parentWithTokens(t)
+			waiterCloud(t)
+			profile := filepath.Join(provisioner.ProvidersDir, addressWaiterName, "profile.yaml")
+			raw, err := os.ReadFile(filepath.Clean(profile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyed := strings.Replace(string(raw), `keySecretField: ""`, "keySecretField: token", 1)
+			if err := os.WriteFile(profile, []byte(keyed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			root := os.Getenv("CATALYST_TOFU_WORKDIR")
+			dep := waiterDeployment("cld605refused"+name, "failed")
+			dep.FinishedAt = time.Now()
+			dep.Request.Credentials["token"] = provisioner.RedactedMarker // as after a restart: the key is read from the folder
+			h.deployments.Store(dep.ID, dep)
+			pipe := filepath.Join(root, dep.ID, "tofu.auto.tfvars.json")
+			if err := os.MkdirAll(filepath.Dir(pipe), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			answer, target := make(chan bool, 1), judgedNow(h, dep.ID, "test")
+			go func() { answer <- refused(h, target, root) }()
+			var key *os.File
+			if !waitUntil(30*time.Second, func() bool { // opens only once the removal reads
+				key, err = os.OpenFile(filepath.Clean(pipe), os.O_WRONLY|syscall.O_NONBLOCK, 0)
+				return err == nil
+			}) {
+				t.Fatalf("the removal did not read the key: %v", err)
+			}
+			if err := os.Remove(pipe); err != nil { // the retry writes a file of its own there
+				t.Fatal(err)
+			}
+			if w, body := postRetryPhase(t, h, dep.ID, "tofu-apply"); w.Code != http.StatusOK {
+				t.Fatalf("retry: %d %v", w.Code, body)
+			}
+			if !waitUntil(30*time.Second, func() bool { return slices.Contains(s5Ops(), "take") }) {
+				t.Fatal("the retry did not come to its wait")
+			}
+			if err := key.Close(); err != nil { // the removal goes on
+				t.Fatal(err)
+			}
+
+			select {
+			case ok := <-answer:
+				if !ok {
+					t.Error("the removal was not refused although a retry had begun")
+				}
+			case <-time.After(60 * time.Second):
+				t.Fatal("the removal did not answer")
+			}
+			if got, want := s5Ops(), []string{"take"}; !slices.Equal(got, want) {
+				t.Errorf("the cloud saw %q; want %q: the refused removal ended the retry", got, want)
+			}
+			if !holdsRecord(h, dep) {
+				t.Error("the refused removal dropped the row")
+			}
+			if _, err := os.Stat(filepath.Dir(pipe)); err != nil {
+				t.Errorf("the refused removal took the working folder: %v", err)
+			}
+			if !h.Provisioning.End(dep.ID) {
+				t.Error("the retry no longer ran after the refused removal")
 			}
 		})
 	}
