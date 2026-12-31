@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,15 +35,18 @@ func runGuards(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	repo := fs.String("repo", ".", "the checkout")
 	commit := fs.String("commit", "HEAD", "the commit to judge")
+	mainRef := fs.String("main", "refs/remotes/origin/main", "the fetched main, which must contain the commit")
 	var guards multiFlag
 	fs.Var(&guards, "guard", "a guard run as bash -c on the commit (repeatable)")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return 2
 	}
-	return exitCode(stderr, "guards", judgeGiven(*repo, *commit, guards, stderr))
+	return exitCode(stderr, "guards", judgeGiven(*repo, *commit, *mainRef, guards, stderr))
 }
 
-func judgeGiven(repo, commit string, guards []string, stderr io.Writer) error {
+// judgeGiven refuses a commit that main does not contain, and names the commit it judged. Each guard
+// reads the tree, the pins and the lists of that commit; main decides only whether it may be cut.
+func judgeGiven(repo, commit, mainRef string, guards []string, stderr io.Writer) error {
 	if len(guards) == 0 {
 		return refuse("no -guard is given: a commit that no guard judged is not cut")
 	}
@@ -54,6 +58,13 @@ func judgeGiven(repo, commit string, guards []string, stderr io.Writer) error {
 	sha, err := g.line("rev-parse", "--verify", commit+"^{commit}")
 	if err != nil {
 		return err
+	}
+	on, err := ancestor(g, sha, mainRef)
+	if err != nil {
+		return fmt.Errorf("whether %s contains %s could not be read: %w", mainRef, sha, err)
+	}
+	if !on {
+		return refuse("the commit %s is not on %s: only a commit of main is cut", sha, mainRef)
 	}
 	tmp, err := os.MkdirTemp("", "release-cut-guards-")
 	if err != nil {
@@ -67,5 +78,9 @@ func judgeGiven(repo, commit string, guards []string, stderr io.Writer) error {
 	defer func() { _, _ = g.run("worktree", "remove", "--force", wt) }()
 	// The cut starts from the commit given, as a cut with nothing to write does from its base, and
 	// publishes nothing for it: every chart it names must be in the registry.
-	return judge(gitRepo{dir: wt}, stderr, guards, sha, sha, "")
+	if err := judge(gitRepo{dir: wt}, stderr, guards, sha, sha, ""); err != nil {
+		return err
+	}
+	say(stderr, "release-cut: %d guard(s) passed on the commit %s\n", len(guards), sha)
+	return nil
 }

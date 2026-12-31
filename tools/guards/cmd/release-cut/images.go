@@ -32,6 +32,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -141,7 +142,7 @@ type imageJudge struct {
 	g       gitRepo
 	commit  string
 	files   map[string][]string // the files that can name an image, without line ends
-	sources map[string]string   // digest -> the commit it was built from, as held
+	sources map[string][]string // digest -> the commits it was built from, as held, the newest build first
 	changes map[string][]change // since a commit
 }
 
@@ -732,13 +733,14 @@ func (j *imageJudge) pendingCommits(ref string) ([]string, error) {
 // namedCommit is the commit the subject of a hold says the image was built from.
 var namedCommit = regexp.MustCompile(`\b(?:to|built from)\s+([0-9a-f]{7,40})\b`)
 
-// heldSources is the commit each digest was built from, as its workflow recorded it when it held
+// heldSources are the commits each digest was built from, as its workflow recorded them when it held
 // the pin: every entry the history of release/pending ever held, the newest build of a digest first
-// in rank (two builds of the same files can end in one digest). The commit the subject of the hold
+// (two builds of the same files can end in one digest). The commit the subject of the hold
 // names wins over the entry's source: the pin jobs that check out main recorded main's head there
 // before they passed the built commit (deploy-bump, input source).
-func heldSources(g gitRepo, at []string) (map[string]string, error) {
-	out, newest := map[string]string{}, map[string]string{}
+func heldSources(g gitRepo, at []string) (map[string][]string, error) {
+	type build struct{ source, time string }
+	builds, out := map[string][]build{}, map[string][]string{}
 	if len(at) == 0 {
 		return out, nil
 	}
@@ -774,11 +776,34 @@ func heldSources(g gitRepo, at []string) (map[string]string, error) {
 			continue
 		}
 		t := when.UTC().Format(time.RFC3339)
-		if d := digestForm.FindString(p.Value); d != "" && t >= newest[d] {
-			out[d], newest[d] = p.Source, t
+		if d := digestForm.FindString(p.Value); d != "" {
+			builds[d] = append(builds[d], build{p.Source, t})
+		}
+	}
+	for d, of := range builds {
+		slices.Reverse(of) // of two builds of one time the one held first leads
+		slices.SortStableFunc(of, func(a, b build) int { return strings.Compare(b.time, a.time) })
+		for _, b := range of {
+			out[d] = append(out[d], b.source)
 		}
 	}
 	return out, nil
+}
+
+// builtBefore is the newest build of a digest from a commit that the judged commit contains. main
+// goes on while an earlier commit is cut: a later build that ended in the same digest says nothing
+// about that commit. Where it contains none, the newest build is named, which sourceOf refuses.
+func (j *imageJudge) builtBefore(sources []string) (string, error) {
+	for _, s := range sources {
+		sha := j.resolve(s)
+		if sha == "" {
+			continue
+		}
+		if in, err := ancestor(j.g, sha, j.commit); err != nil || in {
+			return s, err
+		}
+	}
+	return sources[0], nil
 }
 
 // applyHeld applies the pins release/pending holds to the files read, by the function the cut uses.
@@ -850,7 +875,11 @@ func (j *imageJudge) sourceOf(b imageBuild, p *imagePin) (sha, why string, err e
 			return "", fmt.Sprintf("no commit of the history writes %s %s in %s", p.key, p.tag, p.version), nil
 		}
 	default:
-		if source := j.sources[p.digest]; source != "" {
+		if held := j.sources[p.digest]; len(held) > 0 {
+			source, err := j.builtBefore(held)
+			if err != nil {
+				return "", "", err
+			}
 			if sha = j.resolve(source); sha == "" {
 				return "", fmt.Sprintf("the commit %s its digest was built from is not in this checkout", short(source)), nil
 			}

@@ -79,10 +79,11 @@
 //
 // judges the node content of one commit as batch does (release-candidate.sh cut --commit).
 //
-//	cd tools/guards && go run ./cmd/release-cut guards [-repo <dir>] [-commit <commit>] -guard <cmd>...
+//	cd tools/guards && go run ./cmd/release-cut guards [-repo <dir>] [-commit <commit>] [-main <ref>] -guard <cmd>...
 //
 // runs the guards in a checkout of one commit as batch does (guards.go), for the same caller, which
-// gives both the same list. Without a -guard it refuses. CUT_BASE is the commit itself and
+// gives both the same list. Without a -guard, and for a commit that main (-main, by default
+// origin/main as fetched) does not contain, it refuses. The last line names the commit judged. CUT_BASE is the commit itself and
 // CUT_PUBLISHES is empty: the cut publishes nothing for a commit that is given.
 //
 //	cd tools/guards && go run ./cmd/release-cut images [-repo <dir>] [-commit <commit>] [-pending <ref>] [-held]

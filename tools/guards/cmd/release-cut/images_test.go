@@ -125,6 +125,8 @@ func TestImagesReadsTheSourceOfADigest(t *testing.T) {
 	hold(now, "2026-12-18T03:00:00Z")
 	wantImage(t, work, 0, stateFresh, "built from "+short(test))
 	wantImage(t, work, 0, stateFresh, "built from "+short(test), "-held")
+	// The commit before it holds that digest too: it is judged by the build it contains.
+	wantImage(t, work, 0, stateFresh, "built from "+short(source), "-commit", test+"~1")
 
 	writeFile(t, work, imageValues, "image: ghcr.io/openova-io/openova/app@"+old+"\n")
 	commitAll(t, work, "fix: the chart pins the image\nbuilt from commit "+first[:7]+".")
