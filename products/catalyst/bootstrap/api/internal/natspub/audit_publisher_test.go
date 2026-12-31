@@ -30,45 +30,6 @@ import (
 
 const testSource = "catalyst-api/sov.example/region-a"
 
-// natsServer is one running server with JetStream.
-type natsServer struct {
-	URL  string
-	stop func()
-}
-
-// startNATS starts a server on a free local port with a store of its own.
-// With stream set it creates CATALYST_ORG as the chart declares it.
-func startNATS(t *testing.T, stream bool) *natsServer {
-	t.Helper()
-	srv := natstest.Start(t, t.TempDir())
-	s := &natsServer{URL: srv.URL, stop: srv.Kill}
-	nc, err := nats.Connect(s.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer nc.Close()
-	if stream {
-		js, err := jetstream.New(nc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := js.CreateStream(ctx, jetstream.StreamConfig{
-			Name:      natsbus.StreamCatalystOrg,
-			Subjects:  []string{"catalyst.>"},
-			Storage:   jetstream.FileStorage,
-			Retention: jetstream.LimitsPolicy,
-			MaxAge:    336 * time.Hour,
-			Replicas:  1,
-			Discard:   jetstream.DiscardOld,
-		}); err != nil {
-			t.Fatalf("create stream: %v", err)
-		}
-	}
-	return s
-}
-
 func newTestAuditPublisher(t *testing.T, url string) *AuditPublisher {
 	t.Helper()
 	p, err := NewAuditPublisher(url, testSource, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -77,6 +38,16 @@ func newTestAuditPublisher(t *testing.T, url string) *AuditPublisher {
 	}
 	t.Cleanup(p.Close)
 	return p
+}
+
+// startNATS starts the message system with the stream of the audit records.
+func startNATS(t *testing.T) *natstest.Server {
+	t.Helper()
+	srv := natstest.Start(t, t.TempDir())
+	if _, err := srv.JetStream(t).CreateStream(context.Background(), natstest.CatalystOrg); err != nil {
+		t.Fatal(err)
+	}
+	return srv
 }
 
 // rawMessages returns every message of the stream on a subject: header
@@ -122,7 +93,7 @@ func rawMessages(t *testing.T, url, subject string) (ids []string, bodies [][]by
 }
 
 func TestAuditEventIsPublishedAsACloudEvent(t *testing.T) {
-	srv := startNATS(t, true)
+	srv := startNATS(t)
 	bus := audit.NewBus(audit.BusConfig{Publisher: newTestAuditPublisher(t, srv.URL)})
 	when := time.Date(2026, 11, 12, 9, 0, 4, 0, time.UTC)
 	if err := bus.PublishStrict(context.Background(), audit.Event{
@@ -170,7 +141,7 @@ func TestAuditEventIsPublishedAsACloudEvent(t *testing.T) {
 // The acceptance of the durable audit: an event published through one Bus is
 // listed by a new Bus that was filled from the same server.
 func TestAuditSurvivesANewBus(t *testing.T) {
-	srv := startNATS(t, true)
+	srv := startNATS(t)
 	first := audit.NewBus(audit.BusConfig{Publisher: newTestAuditPublisher(t, srv.URL)})
 	first.Publish(context.Background(), audit.Event{AuditType: audit.AuditTypeRBACGrantCreated, SovereignID: "dep-1", TargetUser: "u1"})
 	if err := first.PublishStrict(context.Background(), audit.Event{AuditType: audit.AuditTypeRBACTierChanged, SovereignID: "dep-1", TargetUser: "u2"}); err != nil {
@@ -187,7 +158,7 @@ func TestAuditSurvivesANewBus(t *testing.T) {
 		t.Fatalf("a new Bus is not empty: %+v", got)
 	}
 	var logged bytes.Buffer
-	second := NewAuditBus(newTestAuditPublisher(t, srv.URL), 0, slog.New(slog.NewJSONHandler(&logged, nil)))
+	second := NewAuditBus(newTestAuditPublisher(t, srv.URL), 0, t.TempDir(), slog.New(slog.NewJSONHandler(&logged, nil)))
 	if second.Transport() != audit.TransportJetStream {
 		t.Errorf("transport %q, want %q", second.Transport(), audit.TransportJetStream)
 	}
@@ -211,12 +182,12 @@ func TestAuditSurvivesANewBus(t *testing.T) {
 }
 
 func TestAuditPublishStrictFailsWhenTheServerIsStopped(t *testing.T) {
-	srv := startNATS(t, true)
+	srv := startNATS(t)
 	bus := audit.NewBus(audit.BusConfig{Publisher: newTestAuditPublisher(t, srv.URL)})
 	if err := bus.PublishStrict(context.Background(), audit.Event{AuditType: "break-glass", SovereignID: "dep-1"}); err != nil {
 		t.Fatalf("with the server up: %v", err)
 	}
-	srv.stop()
+	srv.Kill()
 	start := time.Now()
 	err := bus.PublishStrict(context.Background(), audit.Event{AuditType: "break-glass", SovereignID: "dep-1", Detail: "second"})
 	if err == nil {
@@ -239,7 +210,7 @@ func TestAuditPublishStrictFailsWhenTheServerIsStopped(t *testing.T) {
 }
 
 func TestAuditReplayReturnsTheNewestInOrder(t *testing.T) {
-	srv := startNATS(t, true)
+	srv := startNATS(t)
 	p := newTestAuditPublisher(t, srv.URL)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -315,7 +286,7 @@ func TestAuditReplayReturnsTheNewestInOrder(t *testing.T) {
 }
 
 func TestAuditEventPublishedTwiceIsStoredOnce(t *testing.T) {
-	srv := startNATS(t, true)
+	srv := startNATS(t)
 	p := newTestAuditPublisher(t, srv.URL)
 	ev := audit.Event{ID: natsbus.NewID(), AuditType: audit.AuditTypeRBACGrantCreated, Timestamp: time.Now().UTC()}
 	for i := 0; i < 2; i++ {
@@ -329,7 +300,7 @@ func TestAuditEventPublishedTwiceIsStoredOnce(t *testing.T) {
 }
 
 func TestAuditPublisherCreatesNoStream(t *testing.T) {
-	srv := startNATS(t, false) // JetStream without the stream
+	srv := natstest.Start(t, t.TempDir()) // JetStream without the stream
 	p := newTestAuditPublisher(t, srv.URL)
 	bus := audit.NewBus(audit.BusConfig{Publisher: p})
 	if err := bus.PublishStrict(context.Background(), audit.Event{AuditType: "break-glass"}); err == nil {
@@ -355,7 +326,7 @@ func TestAuditPublisherCreatesNoStream(t *testing.T) {
 }
 
 func TestNewAuditBusWithoutAPublisherIsInProcess(t *testing.T) {
-	bus := NewAuditBus(nil, 7, nil)
+	bus := NewAuditBus(nil, 7, t.TempDir(), nil)
 	if bus.Transport() != audit.TransportInProcess {
 		t.Errorf("transport %q, want %q", bus.Transport(), audit.TransportInProcess)
 	}
@@ -370,9 +341,9 @@ func TestNewAuditBusWithoutAPublisherIsInProcess(t *testing.T) {
 
 // A replay that fails leaves a Bus that still records.
 func TestNewAuditBusStartsEmptyWhenTheReplayFails(t *testing.T) {
-	srv := startNATS(t, false) // no stream yet
+	srv := natstest.Start(t, t.TempDir()) // no stream yet
 	var logged bytes.Buffer
-	bus := NewAuditBus(newTestAuditPublisher(t, srv.URL), 0, slog.New(slog.NewJSONHandler(&logged, nil)))
+	bus := NewAuditBus(newTestAuditPublisher(t, srv.URL), 0, t.TempDir(), slog.New(slog.NewJSONHandler(&logged, nil)))
 	if bus.Transport() != audit.TransportJetStream || len(bus.List("", nil, 10)) != 0 {
 		t.Errorf("transport %q, ring %+v", bus.Transport(), bus.List("", nil, 10))
 	}
@@ -394,8 +365,8 @@ func TestNewAuditPublisherRefusesWhatItCannotUse(t *testing.T) {
 	}
 	closed := "nats://" + l.Addr().String()
 	_ = l.Close()
-	if _, err := NewAuditPublisher(closed, testSource, nil); err == nil {
-		t.Error("a server that does not answer was accepted")
+	if err := newTestAuditPublisher(t, closed).Publish(context.Background(), audit.Event{ID: "x"}); err == nil {
+		t.Error("Publish confirmed an event that no server took")
 	}
 	var none *AuditPublisher
 	if err := none.Publish(context.Background(), audit.Event{ID: "x"}); err == nil {
@@ -405,7 +376,7 @@ func TestNewAuditPublisherRefusesWhatItCannotUse(t *testing.T) {
 		t.Error("a nil publisher replayed")
 	}
 	none.Close()
-	srv := startNATS(t, true)
+	srv := startNATS(t)
 	p := newTestAuditPublisher(t, srv.URL)
 	if err := p.Publish(context.Background(), audit.Event{AuditType: "x"}); err == nil || !strings.Contains(err.Error(), "needs an id") {
 		t.Errorf("an event without an id: %v", err)

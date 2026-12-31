@@ -211,9 +211,9 @@ oidc:
   realm: ""                             # operator-supplied or = .Values.org.slug
   clientId: "matrix-synapse"
   scopes: ["openid", "profile", "email", "groups"]
-  # Per-Sovereign overlay may override the ClusterSecretStore name +
-  # refresh interval. Defaults match the platform-wide bp-openbao store.
-  externalSecretStoreName: "vault-region1"
+  # A SecretStore of the release's namespace (the platform renders `openbao`
+  # into every Organization namespace) and the refresh interval.
+  externalSecretStoreName: "openbao"
   refreshInterval: "1h"
   # ExternalSecret name carrying client_secret. The chart-rendered
   # ExternalSecret (sso-externalsecret.yaml) defaults to

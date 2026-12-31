@@ -19,10 +19,10 @@ import (
 
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
-	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 // #2941 (2026-06-03): per-customer rate-limit on /checkout to mitigate
@@ -103,6 +103,9 @@ type Handler struct {
 	// Redpanda leg is intentionally nil because no Redpanda exists.
 	Producer  events.BrokerPublisher
 	TenantURL string // internal URL to tenant service (to dispatch provisioning without broker)
+	// TenantTokenFile is the projected service-account token every call to
+	// TenantURL carries (tenant_caller.go). Empty sends none.
+	TenantTokenFile string
 
 	// Packages reads the committed commerce offer every order is priced
 	// from; nil, unconfigured or unreadable answers 503 "offer-unavailable".
@@ -1467,7 +1470,7 @@ func (h *Handler) launchTenant(ctx context.Context, order *store.Order) error {
 		return fmt.Errorf("build launch request for tenant %s: %w", tenantID, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := h.callTenant(req)
 	if err != nil {
 		return fmt.Errorf("tenant launch call for %s failed: %w", tenantID, err)
 	}
@@ -1498,7 +1501,7 @@ func (h *Handler) lookupTenantAppConfigs(tenantID string) map[string]map[string]
 	if err != nil {
 		return nil
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := h.callTenant(req)
 	if err != nil {
 		slog.Warn("lookupTenantAppConfigs: tenant fetch", "tenant_id", tenantID, "error", err)
 		return nil
@@ -1544,8 +1547,8 @@ const organizationGone = "This Organization does not exist any more. Nothing was
 // errTenantUnknown: the tenant service holds no Organization of that id.
 var errTenantUnknown = errors.New("the tenant service does not know this Organization")
 
-// fetchTenantAddress asks the tenant service for the address. Short timeout so
-// we don't block the checkout's answer.
+// fetchTenantAddress asks the tenant service for the address, with billing's
+// token (callTenant). Short timeout so we don't block the checkout's answer.
 func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string) (tenantAddress, error) {
 	var address tenantAddress
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -1555,7 +1558,7 @@ func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string) (tena
 	if err != nil {
 		return address, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := h.callTenant(req)
 	if err != nil {
 		return address, err
 	}

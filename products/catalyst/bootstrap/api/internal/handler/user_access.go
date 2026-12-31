@@ -15,7 +15,8 @@
 // (package intent, CTL-210); Flux applies it and the
 // useraccess-controller reconciles it into RoleBindings. The route writes
 // nothing to the cluster. Only the Sovereign's own catalyst-api commits
-// its grants: a deployment of another Sovereign answers 409.
+// its grants: a deployment of another Sovereign answers 409. Each committed
+// create, change or delete makes one audit record (userAccessRecord).
 //
 // # Shape (canonical, post #322 merge)
 //
@@ -60,6 +61,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
@@ -262,7 +265,9 @@ func (h *Handler) CreateUserAccess(w http.ResponseWriter, r *http.Request) {
 	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))
 	var out intent.Outcome
 	if err == nil {
-		out, err = intent.CreateAccess(r.Context(), d, userAccessToUnstructured(body), intentAuthor(r.Context()), gitwrite.ViaAPI)
+		grant := userAccessToUnstructured(body)
+		d.Committed = h.userAccessRecord(r.Context(), depID, audit.AuditTypeRBACGrantCreated, grant, body.Email)
+		out, err = intent.CreateAccess(r.Context(), d, grant, intentAuthor(r.Context()), gitwrite.ViaAPI)
 	}
 	if err != nil {
 		writeUserAccessRefusal(w, err, "user-access-name-conflict")
@@ -308,6 +313,7 @@ func (h *Handler) UpdateUserAccess(w http.ResponseWriter, r *http.Request) {
 	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))
 	var out intent.Outcome
 	if err == nil {
+		d.Committed = h.userAccessRecord(r.Context(), depID, audit.AuditTypeRBACGrantUpdated, userAccessToUnstructured(body), body.Email)
 		out, err = intent.UpdateAccess(r.Context(), d, name, func(o *unstructured.Unstructured) error {
 			o.Object = userAccessToUnstructured(body).Object
 			return nil
@@ -342,6 +348,12 @@ func (h *Handler) DeleteUserAccess(w http.ResponseWriter, r *http.Request) {
 	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))
 	var out intent.Outcome
 	if err == nil {
+		// The record names whose right is taken: read the grant before it goes.
+		grant := d.Cache.Get(d.ClusterID, "useraccess", "", name)
+		if grant == nil {
+			grant = userAccessToUnstructured(userAccessRequest{Name: name})
+		}
+		d.Committed = h.userAccessRecord(r.Context(), depID, audit.AuditTypeRBACGrantDeleted, grant, "")
 		out, err = intent.DeleteAccess(r.Context(), d, name, intentAuthor(r.Context()), gitwrite.ViaAPI)
 	}
 	if err != nil {
@@ -355,6 +367,20 @@ func (h *Handler) DeleteUserAccess(w http.ResponseWriter, r *http.Request) {
 
 // SetAccessIntent wires the access routes to Git (CTL-210).
 func (h *Handler) SetAccessIntent(f func(context.Context) (intent.Deps, error)) { h.accessIntent = f }
+
+// userAccessRecord returns the function that makes the audit record of a
+// committed change of grant (intent.Deps.Committed): who changed it, whose
+// right it is and what it gives.
+func (h *Handler) userAccessRecord(ctx context.Context, depID, auditType string, grant *unstructured.Unstructured, email string) func(intent.Outcome) {
+	ev := audit.GrantRecord(auditType, grant)
+	ev.SovereignID, ev.TargetUserEmail = depID, strings.TrimSpace(email)
+	ev.Actor = rbacAuditActorFromClaims(auth.ClaimsFromContext(ctx))
+	return func(intent.Outcome) {
+		if h.auditBus != nil {
+			h.auditBus.Publish(ctx, ev)
+		}
+	}
+}
 
 // answerUserAccess answers a committed change of a grant: once applied,
 // status with the grant as the cluster holds it (204 and no body for a

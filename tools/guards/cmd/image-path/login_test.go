@@ -164,7 +164,7 @@ func TestMayLogin(t *testing.T) {
 		t.Errorf("parentHosts = %v", got)
 	}
 	if !(&client{}).mayLogin("https://any.example/") {
-		t.Error("a client without a list (origin-has, origin-copy) sends its login to the registry it is given")
+		t.Error("a client without a list sends its login to the registry it is given")
 	}
 }
 
@@ -265,7 +265,7 @@ func TestTheLoginNeverGoesFromHTTPSToHTTP(t *testing.T) {
 		{"a token service over http", "https://parent.example", `Bearer realm="http://parent.example/token",service="s"`, "", false, "over http: the login is not sent without encryption", 0},
 		{"a parent read over http", "http://parent.example", `Bearer realm="http://parent.example/token",service="s"`, "", false, "", 2},
 	} {
-		for _, known := range []bool{true, false} { // the probe's client knows its parent, origin-has and origin-copy have none
+		for _, known := range []bool{true, false} { // a client that knows its registry, and one without a list
 			clear, asked := 0, 0
 			cl := newClient(context.Background(), time.Second, "robot", "node-token")
 			if known {

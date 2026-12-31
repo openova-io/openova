@@ -1606,6 +1606,16 @@ The cutover step *parent-release* renews the key that signs the console's sessio
 - When a further region refuses the login in OpenBao and `handover-peer` is gone, no program of the installation can enter that region, and the step fails with "refuses". With the region's own administrator access make a short-lived token of an administrator there (`kubectl create token`), put it into the document of that region in the Secret `catalyst/cutover-secondary-kubeconfigs`, and run the step at once: it makes the logins of `region-peer` anew with it and writes them over that token.
 - `region-peer` has the rights of `cluster-admin`, as its users install and remove whole releases in the region. Its login has no end date and is the one way of the installation into that region: never delete the account or its Secret `kube-system/region-peer-token`.
 
+### 2.34 An audit record waits
+
+The alert `AuditRecordWaiting` says that the control-plane API holds at least one audit record that the message system has not confirmed for 15 minutes. The change that the record stands for was made and stands. The record is not lost: it lies as one file in the folder `audit-outbox` of the API's volume, also over a restart, and the API sends it by itself as soon as the message system confirms it. Until then an auditor who reads the stream does not see it.
+
+1. Read the lines of the API's log that begin with `audit:`. `records wait for the stream` names the error of the last attempt and how many records wait. `a waiting record cannot be read` names a file that holds no whole record. `a record cannot be stored` says that the volume takes no file: the record is then held in memory alone and a restart loses it, so repair the volume first and do not restart the API.
+2. For a stream that does not confirm: read whether the NATS pods run, and whether the stream `CATALYST_ORG` exists and has a leader. Repair the message system. The API needs no restart; it tries again at least once a minute.
+3. For a file that cannot be read: keep a copy with the incident, find the change it stands for from its text and the time of the file, and note it there. Take the file out of the folder only then; the count follows at the next start of the API.
+
+Never remove a waiting file to end the alert: it is the only record of its change. The proof of the repair is `catalyst_audit_records_waiting` at 0, the log line `waiting records reached the stream`, and the records in the audit listing, each once.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -2745,6 +2755,8 @@ Inter-region = DMZ WireGuard over **PUBLIC IPs** ALWAYS. Cilium ClusterMesh apis
 There is no in-place recovery for a cluster whose Flux controllers have been deleted (see §2.7). For zero-tx-loss claims to hold, validate on the topology you claim: never report multi-region pass against a single-region prov.
 
 **The parent's DNS key (SOV-311).** A Sovereign holds no key to the parent's PowerDNS since SOV-311: on upgrade the seed builder removes `POWERDNS_API_KEY` from `flux-system/bootstrap-seed`. The parent rotates its DNS key once its Sovereigns have taken this change; until then the key a Sovereign held stays valid. A Sovereign provisioned before the delegation story (SOV-310) cannot take this change by upgrade: its wildcard certificate names an issuer the upgrade removes, and it has no delegation. It is installed fresh.
+
+**An older billing Pod (SEC-629).** After the upgrade that gives billing its token for the organizations service, check in every region that no billing Pod without the volume `organizations-token` is left, also one stuck in `Terminating` or `Unknown` on a dead node: `kubectl -n org-services get pods -l app=org-billing -o custom-columns='NAME:.metadata.name,STATUS:.status.phase,VOLUMES:.spec.volumes[*].name'`; as long as one exists, the organizations service admits internal calls without a token, so remove it (on a dead node: once the machine is off, delete its Node object).
 
 ### 6.6 OpenBao secrets-layer auto-unseal after region-kill (#5142/#5157)
 

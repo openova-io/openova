@@ -572,3 +572,55 @@ func TestOwnerGrantNameIsValidAndOneOwners(t *testing.T) {
 		t.Errorf("one address in two spellings has the names %q and %q; want one", a, b)
 	}
 }
+
+// watchSpy notes each start of a wait for the cluster.
+type watchSpy struct {
+	ObjectCache
+	steps *[]string
+}
+
+func (w watchSpy) Watch(cluster, kind string) (<-chan CacheEvent, func()) {
+	*w.steps = append(*w.steps, "wait")
+	return w.ObjectCache.Watch(cluster, kind)
+}
+
+// Committed is called once per committed change, before the wait for the
+// cluster, and not for a refused change or one that changes nothing.
+func TestCommittedIsCalledAfterTheCommitAndBeforeTheWait(t *testing.T) {
+	f, c, d := newTest(t)
+	var steps []string
+	d.Cache = watchSpy{c, &steps}
+	d.SyncWait = 20 * time.Millisecond
+	d.Committed = func(out Outcome) {
+		if out.Commit == "" || out.Noop {
+			t.Errorf("called with %+v", out)
+		}
+		steps = append(steps, "committed")
+	}
+	ctx := context.Background()
+	expect := func(what string, err error, wantErr bool, want ...string) {
+		t.Helper()
+		if (err != nil) != wantErr || strings.Join(steps, " ") != strings.Join(want, " ") {
+			t.Errorf("%s: steps %q, err %v; want %q", what, steps, err, want)
+		}
+		steps = nil
+	}
+	admin := func(o *unstructured.Unstructured) error {
+		return unstructured.SetNestedField(o.Object, "openova:tier-admin", "spec", "tierRoleRef")
+	}
+
+	_, err := CreateAccess(ctx, d, grant("rbac-alice", "alice", "viewer"), testUser, gitwrite.ViaAPI)
+	expect("create", err, false, "committed", "wait")
+	_, err = CreateAccess(ctx, d, grant("rbac-alice", "alice", "viewer"), testUser, gitwrite.ViaAPI)
+	expect("create of a name that exists", err, true)
+	_, err = UpdateAccess(ctx, d, "rbac-alice", admin, testUser, gitwrite.ViaAPI)
+	expect("update", err, false, "committed", "wait")
+	_, err = UpdateAccess(ctx, d, "rbac-alice", admin, testUser, gitwrite.ViaAPI)
+	expect("update that changes nothing", err, false)
+	f.off = true
+	out, err := DeleteAccess(ctx, d, "rbac-alice", testUser, gitwrite.ViaAPI)
+	expect("delete that the cluster has not applied", err, false, "committed", "wait")
+	if out.Applied {
+		t.Errorf("delete = %+v, want not applied", out)
+	}
+}

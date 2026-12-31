@@ -72,7 +72,8 @@ and 7; `templates/_db-regions.tpl`) one OpenBao rotates each static role at a
 time, the one of the region where the database is primary (`primary`, from
 the caller's single source: `openova.topology` or the instance's own side and
 failover values). Every region renders its view of the primary (a Fake
-generator and PushSecret `<name>-db-region-view` into `vault-region1` and
+generator and PushSecret `<name>-db-region-view` into the region's own store,
+`vault-region1` or in an Organization the SecretStore `openbao`, and into
 `vault-<peer>`) and the rotator CronJob `openbao-db-rotate-<hash>`; only the
 primary region renders the binder Job (no static role: the rotator writes
 them), the copy of each static role (a VaultDynamicSecret generator reading

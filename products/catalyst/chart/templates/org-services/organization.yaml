@@ -77,10 +77,24 @@ spec:
         app: org-organizations
     spec:
       serviceAccountName: organizations
-      # The organizations service does not talk to the Kubernetes API:
-      # the Sandbox orchestrator that needed a token is gone (decision
-      # record 0023), so no token is mounted.
+      # No automounted token. The two API calls this service makes, both to
+      # judge a caller of its internal routes (the TokenReview and the list of
+      # the billing Pods, core/services/tenant/handlers/internal_caller.go,
+      # allowed by organizations-tokenreview-rbac.yaml), use the projected
+      # volume kube-api-access below: the pod's own token and the cluster CA.
       automountServiceAccountToken: false
+      volumes:
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
       imagePullSecrets:
         - name: ghcr-pull
       containers:
@@ -89,6 +103,10 @@ spec:
           imagePullPolicy: Always
           ports:
             - containerPort: 8083
+          volumeMounts:
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
           env:
             - name: MONGODB_URI
               valueFrom:

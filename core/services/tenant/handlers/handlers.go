@@ -20,6 +20,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/respond"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
@@ -124,6 +125,14 @@ func (h *Handler) refuseSlug(w http.ResponseWriter, slug string) bool {
 // Handler holds dependencies for tenant HTTP handlers.
 type Handler struct {
 	Store *store.Store
+	// InternalReviewer judges the bearer of the internal routes with a
+	// TokenReview (internal_caller.go). A nil reviewer refuses every token.
+	InternalReviewer tokenreview.TokenReviewer
+	// OlderBillingRuns tells whether a billing Pod of a release without the
+	// internal routes' token still exists (older_billing.go). While it does, an
+	// internal call that carries no Authorization header at all is admitted.
+	// Nil: a token is demanded.
+	OlderBillingRuns func(context.Context) (bool, error)
 	// Producer is the broker publisher used to emit tenant lifecycle
 	// events (tenant.created, tenant.deleted, tenant.app_install_requested,
 	// tenant.app_uninstall_requested). Type is the BrokerPublisher
