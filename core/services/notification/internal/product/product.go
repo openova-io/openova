@@ -62,14 +62,15 @@ func (p *Postgres) Rename(ctx context.Context, c caller.Caller, name string) err
 		return ErrInvalidName
 	}
 	return p.registered(ctx, c, func(tx *sql.Tx, now time.Time) error {
-		_, err := tx.ExecContext(ctx, `UPDATE product_callers SET display_name = $2, updated_at = $3
-			WHERE id = $1 AND display_name <> $2`, c.ID, name, now)
+		_, err := tx.ExecContext(ctx, `UPDATE product_callers SET display_name = $2, named_at = $3,
+			updated_at = CASE WHEN display_name = $2 THEN updated_at ELSE $3 END
+			WHERE id = $1`, c.ID, name, now)
 		return err
 	})
 }
 
-// Put registers a type or its next version. The same definition again changes
-// nothing.
+// Put registers a type or its next version. The same definition again only
+// confirms it, so that the deletion of an older Organization leaves it.
 func (p *Postgres) Put(ctx context.Context, c caller.Caller, name string, definition []byte) error {
 	if _, err := catalogue.NewProduct(c.Organization(), name, definition); err != nil {
 		return err
@@ -78,7 +79,12 @@ func (p *Postgres) Put(ctx context.Context, c caller.Caller, name string, defini
 		var same bool
 		err := tx.QueryRowContext(ctx, `SELECT definition = $3::jsonb FROM notice_types
 			WHERE caller_id = $1 AND name = $2 AND retired_at IS NULL`, c.ID, name, string(definition)).Scan(&same)
-		if same || (err != nil && !errors.Is(err, sql.ErrNoRows)) {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if same {
+			_, err := tx.ExecContext(ctx, `UPDATE notice_types SET confirmed_at = $3
+				WHERE caller_id = $1 AND name = $2 AND retired_at IS NULL`, c.ID, name, now)
 			return err
 		}
 		if err := retire(ctx, tx, c.ID, name, now, nil); err != nil {
@@ -98,8 +104,8 @@ func (p *Postgres) Put(ctx context.Context, c caller.Caller, name string, defini
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO notice_types (id, caller_id, name, definition, created_at)
-			VALUES ($1, $2, $3, $4::jsonb, $5)`, id, c.ID, name, string(definition), now)
+		_, err = tx.ExecContext(ctx, `INSERT INTO notice_types (id, caller_id, name, definition, created_at, confirmed_at)
+			VALUES ($1, $2, $3, $4::jsonb, $5, $5)`, id, c.ID, name, string(definition), now)
 		return err
 	})
 }
@@ -212,8 +218,8 @@ func (p *Postgres) registered(ctx context.Context, c caller.Caller, do func(*sql
 			}
 		}
 		if !known {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO product_callers (id, organization, display_name, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, $4)`, c.ID, organization, c.DisplayName, now); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO product_callers (id, organization, display_name, created_at, updated_at, named_at)
+				VALUES ($1, $2, $3, $4, $4, $4)`, c.ID, organization, c.DisplayName, now); err != nil {
 				return err
 			}
 		}
