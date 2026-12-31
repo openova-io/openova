@@ -64,7 +64,8 @@ type ManifestCheck struct {
 	// check. It is empty while the state is not-built.
 	Implementation string `json:"implementation"`
 	// Part says which part of a run in two parts judges the check: PartOne,
-	// PartTwo or partBoth. Empty means PartOne.
+	// PartTwo or partBoth. Empty means PartOne, and PartTwo for a check that
+	// needs an age (agedCheck).
 	Part string `json:"part"`
 }
 
@@ -164,6 +165,36 @@ type Check interface {
 	Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error
 }
 
+// agedCheck is a check that can only be judged on an installation of an age: what
+// it reads does not exist before. The pause before the parent's release may be
+// shorter than that age, so part one of a run in two parts leaves such a check to
+// part two, and part two starts not before the installation has the greatest age
+// that its checks need (partialFacts.PartTwoFrom). A run that is not in two parts
+// judges it as it finds the installation: too young is a failure, never a skip.
+type agedCheck interface {
+	Check
+	// NeedsAge is the age, counted from the creation of the environment, at which
+	// the check can find on a healthy installation all that it asks for.
+	NeedsAge() time.Duration
+}
+
+// needsAge is the age that c needs, 0 when it declares none.
+func needsAge(c Check) time.Duration {
+	if a, ok := c.(agedCheck); ok {
+		return a.NeedsAge()
+	}
+	return 0
+}
+
+// greatestAge is the greatest age that one of checks needs, 0 when none does.
+func greatestAge(checks []Check) time.Duration {
+	var most time.Duration
+	for _, c := range checks {
+		most = max(most, needsAge(c))
+	}
+	return most
+}
+
 var registry = map[string]Check{}
 
 // RegisterCheck adds c to the registry. It panics on a duplicate identifier.
@@ -230,9 +261,12 @@ func SelectChecks(m *Manifest, r RunIn) ([]Check, error) {
 
 // SelectPart returns the checks of SelectChecks that part judges: every one for
 // the empty part (a run that is not in two parts), the entries of part one or
-// both, or without a part, for PartOne, and those of part two or both for PartTwo. It returns
-// an error for a part it does not know, in the call or in any entry, and for a
-// part two that no check judges: a part that judged nothing is never a pass.
+// both, or without a part, for PartOne, and those of part two or both for PartTwo.
+// A check that needs an age is judged by part two alone (agedCheck). It returns
+// an error for a part it does not know, in the call or in any entry, for an entry
+// that gives a check that needs an age to part one, and for a part to which the
+// manifest gives no check: a part that judged nothing is never a pass, and the
+// checks that only need an age do not judge the end of the hand-over.
 func SelectPart(m *Manifest, r RunIn, part string) ([]Check, error) {
 	for _, e := range m.Checks {
 		if !slices.Contains([]string{"", PartOne, PartTwo, partBoth}, e.Part) {
@@ -246,14 +280,26 @@ func SelectPart(m *Manifest, r RunIn, part string) ([]Check, error) {
 	if part != PartOne && part != PartTwo {
 		return nil, fmt.Errorf("%w: the run asks for the part %q, not %s or %s", ErrManifest, part, PartOne, PartTwo)
 	}
-	out := []Check{}
+	out, given := []Check{}, 0
 	for _, c := range all {
-		p := m.entry(c.ID()).Part
-		if p == part || p == partBoth || (p == "" && part == PartOne) {
+		named := m.entry(c.ID()).Part
+		p := named
+		switch aged := needsAge(c) > 0; {
+		case aged && named != "" && named != PartTwo:
+			return nil, fmt.Errorf("%w: %s needs an installation of %s, so part %s cannot judge it", ErrManifest, c.ID(), needsAge(c), PartOne)
+		case aged:
+			p = PartTwo
+		case named == "":
+			p = PartOne
+		}
+		if p == part || p == partBoth {
 			out = append(out, c)
+			if named != "" || p == PartOne {
+				given++
+			}
 		}
 	}
-	if len(out) == 0 {
+	if given == 0 {
 		return nil, fmt.Errorf("%w: no check is judged by part %s", ErrManifest, part)
 	}
 	return out, nil

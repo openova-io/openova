@@ -128,8 +128,13 @@ func TestProvisionFreshAndStanding(t *testing.T) {
 		!inst.Fresh || len(inst.Regions) != 2 || inst.Regions[0] != want.Regions[0] || inst.Regions[1] != want.Regions[1] {
 		t.Fatalf("a fresh installation: got %s %q %+v, want %+v", step.Status, step.Error, *inst, want)
 	}
-	// Born in September and updated in place to a candidate cut in November.
+	// Born in September and updated in place to a candidate cut in November. Its second
+	// region is four minutes younger, and the age that part two needs counts from there.
 	inst, step = measureScenario(t, "provision-standing", "zero-touch-clean", "zero-touch-clean", freshCandidate)
+	aged := []Check{agedFake{fakeCheck{id: "a"}, 30 * time.Hour}}
+	if from := partTwoFrom(&Run{Provision: &Provision{Installation: inst}}, aged, io.Discard); from != "2026-09-03T16:04:00Z" {
+		t.Errorf("part two may start from %q, want 30 hours after the creation of the youngest region", from)
+	}
 	if step.Status != Pass || inst.Provider != "huawei" || !inst.CreatedAt.Equal(rfc3339("2026-09-02T10:00:00Z")) ||
 		!inst.ReadyAt.Equal(rfc3339("2026-09-02T13:00:00Z")) || inst.Fresh ||
 		!strings.Contains(step.Evidence["fresh_reason"].(string), "before candidate "+freshCandidate+" was cut") ||

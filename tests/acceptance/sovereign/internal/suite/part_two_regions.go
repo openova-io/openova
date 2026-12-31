@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/api"
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
@@ -27,7 +28,13 @@ type clusterRow struct {
 
 // rows reads every object of kind. clusters are the clusters the answer names.
 func (p *partTwo) rows(ctx context.Context, kind string, ev Evidence) (rows []clusterRow, clusters []string, err error) {
-	path := "/api/v1/sovereigns/" + url.PathEscape(p.r.dep) + "/k8s/" + kind
+	return readRows(ctx, p.get, p.r.dep, kind, ev)
+}
+
+// readRows reads every object of kind that the console of deployment dep lists,
+// with get, a GET of the console's API.
+func readRows(ctx context.Context, get func(ctx context.Context, path string, v any) (*api.Response, error), dep, kind string, ev Evidence) (rows []clusterRow, clusters []string, err error) {
+	path := "/api/v1/sovereigns/" + url.PathEscape(dep) + "/k8s/" + kind
 	ev["source"] = "GET " + path
 	next := ""
 	for page := 1; ; page++ {
@@ -45,7 +52,7 @@ func (p *partTwo) rows(ctx context.Context, kind string, ev Evidence) (rows []cl
 			Age      float64       `json:"ageSeconds"`
 			Clusters []string      `json:"clusters"`
 		}
-		if _, err := p.get(ctx, path+q, &body); err != nil {
+		if _, err := get(ctx, path+q, &body); err != nil {
 			return nil, nil, err
 		}
 		ev[kind+"_age_seconds"] = body.Age
@@ -71,8 +78,13 @@ func (p *partTwo) rows(ctx context.Context, kind string, ev Evidence) (rows []cl
 
 // clustersOfRegions ties each region to the cluster its rows carry: a further
 // region's cluster is <deployment>-<region>, and the one region left is the
-// cluster left. Any other shape is an error.
-func clustersOfRegions(dep string, regions, clusters []string) (map[string]string, error) {
+// cluster left. The cluster of workload, the region that only carries workloads
+// ("" when there is none), holds no control plane and is tied to no region. Any
+// other shape is an error.
+func clustersOfRegions(dep string, regions, clusters []string, workload string) (map[string]string, error) {
+	if workload != "" {
+		clusters = slices.DeleteFunc(slices.Clone(clusters), func(c string) bool { return c == dep+"-"+workload })
+	}
 	out := map[string]string{}
 	var left []string
 	for _, r := range regions {
@@ -131,8 +143,11 @@ func (p *partTwo) regions(ctx context.Context) bool {
 		if p.releaseRows, clusters, err = p.rows(ctx, "helmrelease", ev); err != nil {
 			return err
 		}
-		if p.clusters, err = clustersOfRegions(p.r.dep, p.one.Regions, clusters); err != nil {
+		if p.clusters, err = clustersOfRegions(p.r.dep, p.one.Regions, clusters, p.workload); err != nil {
 			return err
+		}
+		if p.workload != "" {
+			ev["region_without_a_control_plane"] = p.workload
 		}
 		n, none := p.perRegion(p.releaseRows)
 		ev["releases"] = n
@@ -380,7 +395,7 @@ func notReady(hr kube.Object) string {
 func (p *partTwo) frontDoors(ctx context.Context, cc *CheckContext) error {
 	seen := *cc
 	seen.Prior = append(slices.Clone(cc.Prior), &Step{Journey: "D0", ID: "D0.1", Evidence: Evidence{"sovereignFQDN": p.r.fqdn}})
-	if err := (frontDoorsCheck{transport: p.http.Transport}).Run(ctx, &seen, partTwoRecorder{p, frontDoorsID}); err != nil {
+	if err := (frontDoorsCheck{transport: p.http.Transport}).Run(ctx, &seen, &partTwoRecorder{p: p, check: frontDoorsID}); err != nil {
 		return err
 	}
 	for _, region := range p.one.Regions {

@@ -119,7 +119,7 @@ func (n notRead) Unwrap() []error { return n }
 func measureInstallation(ctx context.Context, regions []kube.Region, requested map[string]int, providers map[string]string,
 	candidateID string, prior []*Step, inst *Installation, ev Evidence) error {
 	problems, sources, reported := notRead{}, []string{}, map[string]string{}
-	var born time.Time
+	var born, youngest time.Time
 	bornRead := true
 	for i, reg := range regions {
 		entry := ProvisionRegion{ID: reg.ID, NodesRequested: requested[reg.ID]}
@@ -150,8 +150,13 @@ func measureInstallation(ctx context.Context, regions []kube.Region, requested m
 		if err != nil {
 			bornRead = false
 			problems = append(problems, fmt.Errorf("created_at: %w", err))
-		} else if born.IsZero() || t.Before(born) {
-			born = t
+		} else {
+			if born.IsZero() || t.Before(born) {
+				born = t
+			}
+			if t.After(youngest) {
+				youngest = t
+			}
 		}
 		if nodes, err := reg.GetList(ctx, "nodes", ""); err != nil {
 			problems = append(problems, fmt.Errorf("nodes_ready: %w", err))
@@ -174,7 +179,7 @@ func measureInstallation(ctx context.Context, regions []kube.Region, requested m
 		ev["providers_requested"] = providers
 	}
 	if bornRead {
-		inst.CreatedAt = born
+		inst.CreatedAt, inst.youngest = born, youngest
 	}
 	if at, source, err := handoverEnded(ctx, regions[0]); err != nil {
 		problems = append(problems, fmt.Errorf("ready_at: %w", err))
