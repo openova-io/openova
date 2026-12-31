@@ -911,7 +911,7 @@ Every host cluster a Sovereign owns gets the same substrate, installed by the bo
 - **Cilium** — CNI (eBPF). WireGuard encryption between nodes, with the control-plane exclusion of [ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 8; no workload mutual TLS. L7 policies. Gateway API. Default deny is target, not built: the cluster-wide default deny of `platform/network-policies` is installed switched off, and `platform/plane-isolation` puts an ingress allow-list on each platform namespace it lists while egress stays open. Epic NET-160 brings default deny in both directions to every platform namespace (gate check NET-G06).
 - **Hubble** — relay + UI enabled; UI exposed behind Cilium Gateway with OIDC (Keycloak `hubble-ui` client). RBAC: `hubble.read` on viewer+ tier.
 - **PowerDNS** + **dnsdist** — per-Sovereign authoritative DNS, DNSSEC, lua-records for geo + health-checked failover. `pdns-pg` CNPG-backed. PDM owns zone lifecycle.
-- **external-dns** — `pdns` provider; reconciles Service / Ingress hostnames.
+- **external-dns** — `pdns` provider; publishes the names of Services and HTTPRoutes, each held to its owner at admission (`docs/SECURITY.md`).
 - **Coraza** — WAF (OWASP CRS). Target, not built: nothing sends traffic to it. A firewall is in the path only where a `WebApplicationFirewall` is Ready ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7, epic NET-250).
 
 ### §6.2 GitOps and IaC
@@ -1654,7 +1654,7 @@ POST   /api/v1/servers/localhost/zones/<zone>/rectify
 
 1. **pool-domain-manager (PDM)** — `core/pool-domain-manager/internal/pdns/` writes the canonical 6-record set on `/v1/commit`, creates per-Sovereign zones, and bootstraps DNSSEC keys. PDM also wraps the parent-zone NS-flip via its registrar adapters (Cloudflare, Namecheap, GoDaddy, OVH, Dynadot).
 2. **cert-manager-webhook-pdns** — DNS-01 ACME challenges for wildcard certs (replaces the planned cert-manager-dynadot-webhook for any zone hosted on PowerDNS).
-3. **external-dns-pdns** — automatic A/AAAA/CNAME records for K8s Ingress + LB services.
+3. **external-dns-pdns** — automatic A/AAAA/CNAME records for HTTPRoutes and Services.
 
 The API key (`x-api-key` header) is read from K8s Secret `powerdns-api-credentials` (key `api-key`); the same secret is mounted by all three consumers.
 

@@ -1,0 +1,521 @@
+# The objects of the suite; kyverno-test.yaml says which of them the policy admits.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: own-name
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: own-name-two-labels
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "eu.mail.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: own-name-of-a-balancer
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "game.acme.orgs.example"
+spec:
+  type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
+  selector: {app: web}
+  ports:
+    - {port: 443, nodePort: 0}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: own-name-of-a-headless-service
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "db.acme.orgs.example"
+spec:
+  clusterIP: None
+  selector: {app: web}
+  ports:
+    - {port: 443}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: own-names-with-spaces
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example, imap.acme.orgs.example,"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: own-internal-name
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/internal-hostname: "db.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: label-is-not-the-namespace
+  namespace: gamma
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.shop.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-name
+  namespace: powerdns
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "ns1.cloud.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-name-of-the-parent-zone
+  namespace: catalyst-system
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "status.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-of-beta
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.beta.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-of-beta-after-its-own
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example,mail.beta.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: internal-name-of-beta
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example"
+    external-dns.alpha.kubernetes.io/internal-hostname: "mail.beta.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-of-beta-of-a-balancer
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "game.beta.orgs.example"
+spec:
+  type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
+  selector: {app: web}
+  ports:
+    - {port: 443, nodePort: 0}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-of-beta-of-a-headless-service
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "db.beta.orgs.example"
+spec:
+  clusterIP: None
+  selector: {app: web}
+  ports:
+    - {port: 443}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: zone-of-beta
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "beta.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-sign-in
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "auth.cloud.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-zone
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "cloud.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-of-the-parent-zone
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: parent-zone
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mail-proof-of-the-parent-zone
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "s1._domainkey.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-ends-like-its-zone
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.notacme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: other-domain
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "www.example.org"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: own-zone-itself
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: own-console
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "console.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: wildcard-of-its-own-zone
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "*.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: zone-of-its-namespace-name
+  namespace: gamma
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.gamma.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: before-its-listener
+  namespace: fresh
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.fresh.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: namespace-outside-the-list
+  namespace: cnpg-system
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "db.cloud.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: upper-case
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "Mail.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: trailing-dot
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example."
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-of-beta-trailing-dot
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.beta.orgs.example."
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: underscore
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "_acme-challenge.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tab-in-the-list
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example,\tmail.beta.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-name-upper-case
+  namespace: powerdns
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "NS1.cloud.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-names-acme
+  namespace: powerdns
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-names-the-zone-of-acme
+  namespace: powerdns
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-wildcard-over-acme
+  namespace: powerdns
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "*.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: no-name
+  namespace: acme
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: another-annotation
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/ttl: "60"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: empty-name
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: ""
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: being-deleted
+  namespace: acme
+  deletionTimestamp: "2026-12-01T00:00:00Z"
+  finalizers: [acme.example/hold]
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.beta.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: own-name
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "www.acme.orgs.example"
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames: [blog.acme.orgs.example]
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: own-host-and-the-console
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "console.acme.orgs.example"
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames: [blog.acme.orgs.example]
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: own-host-and-a-name-of-beta
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "blog.beta.orgs.example"
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames: [blog.acme.orgs.example]
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: no-name
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames: [blog.acme.orgs.example]
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}

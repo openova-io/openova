@@ -1,0 +1,173 @@
+{{/*
+K29 — dns-name-ownership (SEC-659).
+
+THE RULE. A name in DNS belongs to exactly one owner, and an object that states
+names for the DNS publisher is admitted only when its namespace owns each one.
+
+The DNS publisher (platform/external-dns) reads Services and HTTPRoutes. It
+publishes the names of two annotations:
+
+  external-dns.alpha.kubernetes.io/hostname
+  external-dns.alpha.kubernetes.io/internal-hostname
+
+each a list, separated by commas, in which spaces do not count. This policy
+reads them the same way. The names of spec.hostnames of a route are held by
+28-route-host-ownership.yaml.
+
+WHO OWNS A NAME is read where policy 28 reads the owner of a host: from the
+listeners of the platform's Gateways, which only the platform writes
+(bp-kyverno-policies.listenerVariables in _helpers.tpl; the values are the ones
+of compliancePolicies.routeHostOwnership). The listener console-https-<label>
+carries *.<zone> of one Organization and its allowedRoutes names the
+Organization's namespace.
+
+ANY NAMESPACE outside platformNamespaces states only names below its own zone,
+as <name>.<zone>. Refused is a name of another Organization, a name of the
+platform, a name of any other domain, the zone itself, a name that begins with
+console. (the console of an Organization is the platform's) and a wildcard. A
+namespace that no listener names has no zone and states no name; an Organization
+that is being created gets its zone with its listener. Without any Gateway to
+read the policy refuses: it cannot tell an owner.
+
+A NAMESPACE OF THE PLATFORM states no name of an Organization's zone, the zone
+itself included.
+
+THE FORM OF A NAME is the one of a host name: lower case, no trailing dot, no
+underscore. The names that begin with an underscore prove a domain to a mail
+receiver or to a certificate authority, and the platform writes them in its zones
+itself. Two spellings of one name never have two owners.
+
+WHY THE ACTION IS A FIXED Deny (NOT the bootstrap-window helper). The owner of a
+name does not depend on the age of the Sovereign, and no object of the kit
+states a name in these annotations. The template reads no action.
+
+AN OBJECT WITHOUT THE TWO ANNOTATIONS is not judged and needs no lookup, so an
+ordinary Service does not wait for the Gateways.
+
+AN OBJECT THAT IS BEING DELETED is judged when the names it states change. Any
+other update passes, so its finalizers can go.
+
+AN OBJECT THAT STANDS ALREADY is not removed. The background scan reports it as a
+failed result of this policy, and every further create or update is refused until
+its names are its own (docs/RUNBOOKS.md, "Before an upgrade that brings
+dns-name-ownership").
+
+tests/dns-name-ownership holds the suite, tests/dns-name-ownership-sovereign-name
+the one of an Organization named like the Sovereign and
+tests/dns-name-ownership-no-gateway the one of a cluster without a Gateway.
+Reading the Gateways needs templates/rbac-gateway-read.yaml.
+*/}}
+{{- if .Values.compliancePolicies.dnsNameOwnership.enabled -}}
+{{- with .Values.compliancePolicies.routeHostOwnership -}}
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: dns-name-ownership
+  labels:
+    app.kubernetes.io/name: bp-kyverno
+    app.kubernetes.io/component: compliance-policy
+    catalyst.openova.io/policy-tier: compliance
+    catalyst.openova.io/policy-domain: network-exposure
+  annotations:
+    policies.kyverno.io/title: A published DNS name belongs to the namespace that states it
+    policies.kyverno.io/category: catalyst-network-exposure
+    policies.kyverno.io/severity: critical
+    policies.kyverno.io/subject: Service, HTTPRoute
+    policies.kyverno.io/description: >-
+      The names that a Service or an HTTPRoute states for the DNS publisher
+      belong to its namespace: an Organization states names below its own zone,
+      and the platform's names are stated in the platform's namespaces only.
+    catalyst.openova.io/reports-read-checksum: {{ include "bp-kyverno-policies.reportsReadChecksum" $ | quote }}
+spec:
+  # HARDCODED Deny — NOT the bootstrap-window helper. See the header comment.
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["services"]
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["v1", "v1beta1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httproutes"]
+  matchConditions:
+    - name: states-a-dns-name
+      expression: >-
+        object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/hostname'].orValue('') != '' ||
+        object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/internal-hostname'].orValue('') != ''
+    # Without an old object the API server gives null and the engine an empty
+    # one; the background scan reports nothing of an object being deleted.
+    - name: not-only-being-deleted
+      expression: >-
+        !has(object.metadata.deletionTimestamp) ||
+        (oldObject != null && has(oldObject.metadata) &&
+        ['external-dns.alpha.kubernetes.io/hostname', 'external-dns.alpha.kubernetes.io/internal-hostname'].exists(a,
+        object.metadata.?annotations[?a].orValue('') != oldObject.metadata.?annotations[?a].orValue('')))
+  variables:
+    - name: ns
+      expression: "object.metadata.?namespace.orValue('')"
+    - name: platform
+      expression: "variables.ns in [{{ range $i, $ns := .platformNamespaces }}{{ if $i }}, {{ end }}'{{ $ns }}'{{ end }}]"
+    # The names as the publisher reads them.
+    - name: names
+      expression: >-
+        (object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/hostname'].orValue('') + ',' +
+        object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/internal-hostname'].orValue(''))
+        .replace(' ', '').split(',').filter(n, n != '')
+    {{- include "bp-kyverno-policies.listenerVariables" .gatewayNamespace | nindent 4 }}
+    # The zones of this namespace: those of the listeners that admit it.
+    - name: ownZones
+      expression: >-
+        variables.organizationListeners.map(ls, ls.filter(l,
+        l.?allowedRoutes.?namespaces.?selector.?matchExpressions.orValue([]).exists(e,
+        e.operator == 'In' && variables.ns in e.?values.orValue([])))
+        .map(l, l.hostname.substring(2))).filter(zones, size(zones) > 0)
+    # The names of the zone of any Organization: below it, the zone itself and a
+    # wildcard over it.
+    - name: organizationNames
+      expression: >-
+        variables.names.filter(n, variables.organizationListeners.exists(ls, ls.exists(l,
+        ('.' + n).endsWith(l.hostname.substring(1)) ||
+        (n.startsWith('*.') && l.hostname.endsWith(n.substring(1))))))
+    # The names this namespace may not state.
+    - name: refusedNames
+      expression: >-
+        variables.platform ? variables.organizationNames :
+        variables.names.filter(n, n.startsWith('*.') || n.startsWith('console.') ||
+        !variables.ownZones.exists(zones, zones.exists(z, n.endsWith('.' + z))))
+    - name: malformedNames
+      expression: >-
+        variables.names.filter(n, !n.matches(r'^(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'))
+  validations:
+    - expression: "size(variables.malformedNames) == 0"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: a DNS name is not written as a host name, in lower case, without a trailing dot and without an underscore: "' +
+        variables.malformedNames.join('", "') + '".'
+      message: A DNS name is written as a host name, in lower case, without a trailing dot and without an underscore.
+    - expression: "variables.platform || size(variables.gateways) > 0"
+      message: >-
+        The object is refused: the platform's Gateways could not be found, so the
+        owner of its DNS names is not known. Try again when they stand.
+    - expression: "variables.platform || size(variables.refusedNames) == 0"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: the namespace ' + variables.ns + ' does not own the DNS name ' + variables.refusedNames.map(n, n +
+        (n.startsWith('*.') ? ' (a wildcard covers names of more than one owner)' :
+        n.startsWith('console.') ? ' (the owner is the console of the platform)' :
+        ' (it is not below a zone of this namespace)')).join(', ') + '. ' +
+        (size(variables.ownZones) > 0 ?
+        'It states names as <name>.<zone>, and its zone is ' + variables.ownZones.map(zones, zones.join(', ')).join(', ') + '.' :
+        'No listener of the platform names a zone for it. An Organization that is being created gets its zone with its listener; try again when that stands.')
+      message: The namespace of the object does not own a DNS name it states.
+    - expression: "!variables.platform || size(variables.refusedNames) == 0"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: the platform states no DNS name of an Organization: ' + variables.refusedNames.join(', ') + '.'
+      message: A namespace of the platform states no DNS name of an Organization.
+{{- end -}}
+{{- end -}}

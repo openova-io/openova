@@ -36,7 +36,8 @@ policy changes, so on a running Sovereign a new grant must change the policy.
 {{- $localPath := .Values.compliancePolicies.forbidLocalPath.enabled }}
 {{- $substrate := .Values.compliancePolicies.substrateOnHost.enabled }}
 {{- $routeHosts := .Values.compliancePolicies.routeHostOwnership.enabled }}
-{{- if or $localPath $substrate $routeHosts }}
+{{- $dnsNames := .Values.compliancePolicies.dnsNameOwnership.enabled }}
+{{- if or $localPath $substrate $routeHosts $dnsNames }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -63,6 +64,11 @@ rules:
   # route-host-ownership (baseline/28-route-host-ownership.yaml)
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes", "grpcroutes", "tlsroutes", "tcproutes", "udproutes", "gateways", "listenersets"]
+    verbs: ["get", "list", "watch"]
+  {{- else if $dnsNames }}
+  # dns-name-ownership (baseline/29-dns-name-ownership.yaml)
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
     verbs: ["get", "list", "watch"]
   {{- end }}
 {{- end }}
