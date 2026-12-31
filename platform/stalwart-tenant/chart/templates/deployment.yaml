@@ -146,7 +146,7 @@ spec:
             # ContainerCreating until the cert exists is the correct
             # convergence behaviour and matches bp-stalwart-sovereign.
   volumeClaimTemplates:
-    # #5615-followup (2026-08-06, live hw292 funnel Org uatco): use the
+    # #5615-followup (2026-08-06, seen live): use the
     # STABLE label subset here, never the full bp-stalwart-tenant.labels
     # helper. volumeClaimTemplates[].metadata is immutable post-create on
     # a StatefulSet — a version-bearing label (helm.sh/chart,
