@@ -23,14 +23,19 @@ package transition
 //     the transition from Git, and every region mirrors the same activity
 //     into its own Continuum status.
 //
-// The lease is held, and renewed every third of its TTL, only while a
-// transition runs or stands Failed; an idle group writes nothing. A holder
-// commits a region file only after its lease write won the compare-and-swap. A
-// holder that lost the lease between the two can still make that one commit.
-// It is compare-and-swapped on the blob the holder read: it fails when the file
-// has changed since. When it does land, it is not always the commit the new
-// holder would make, because one that found the record outdated has begun a new
-// move (Plan). The new holder then reads the file as it is at its next tick.
+// The lease is held only while a transition runs or stands Failed; an idle
+// group writes nothing. Its holder renews it until the move ends, and how many
+// commits a group makes in a day is bounded (budget.go). A holder commits a
+// region file only after its lease write won the compare-and-swap. A holder
+// that lost the lease between the two can still make that one commit. It is
+// compare-and-swapped on the blob the holder read: it fails when the file has
+// changed since. When it does land, it is not always the commit the new holder
+// would make, because one that found the record outdated has begun a new move
+// (Plan). The new holder then reads the file as it is at its next tick.
+//
+// The compare-and-swap is not the whole fence: regions that see the
+// installation differently each read the newest file and may want opposite
+// steps. While a move runs, the lease is what keeps the other region out.
 
 import (
 	"fmt"
@@ -63,6 +68,14 @@ type LeaseFile struct {
 	// none (the copy of main the branch was made from, a lease of before a
 	// rollback) is no lease.
 	HandedOver string `json:"handedOver,omitempty"`
+	// Commits counts the commits of the day of the last write.
+	Commits *LeaseCommits `json:"commits,omitempty"`
+	// Settings are the times of the last day at which a writer was made to wait
+	// for its standby, by member key and writer region.
+	Settings map[string][]string `json:"settings,omitempty"`
+	// Setting is what the region-file commit this write fences adds to or takes
+	// from Settings, if it lands (SettingsIn).
+	Setting *SettingStep `json:"setting,omitempty"`
 }
 
 const (

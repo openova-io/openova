@@ -207,3 +207,31 @@ run "a_count_above_the_limit_is_refused" {
 
   expect_failures = [var.regions]
 }
+
+# CTL-827: the database operator (kit slot 16) runs with two replicas where the
+# region has two machines, and with one on a single machine.
+run "one_worker_gives_the_database_operator_two_replicas" {
+  command = plan
+
+  variables {
+    regions = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = "m7i-flex.large", worker_size = "m7i-flex.large", worker_count = 1 })]
+  }
+
+  assert {
+    condition     = alltrue([for c, r in local.control_plane_render : one([for f in yamldecode(r).write_files : yamldecode(jsondecode(f.content).provider_substitutes_yaml).CNPG_OPERATOR_REPLICAS if f.path == "/var/lib/node-firstboot/values.json"]) == "2"])
+    error_message = "CNPG_OPERATOR_REPLICAS must be \"2\" here: a second replica of the database operator needs a second machine."
+  }
+}
+
+run "a_single_machine_keeps_one_database_operator" {
+  command = plan
+
+  variables {
+    regions = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = "m7i-flex.large", worker_size = "m7i-flex.large", worker_count = 0 })]
+  }
+
+  assert {
+    condition     = alltrue([for c, r in local.control_plane_render : one([for f in yamldecode(r).write_files : yamldecode(jsondecode(f.content).provider_substitutes_yaml).CNPG_OPERATOR_REPLICAS if f.path == "/var/lib/node-firstboot/values.json"]) == "1"])
+    error_message = "CNPG_OPERATOR_REPLICAS must be \"1\" here: a second replica of the database operator needs a second machine."
+  }
+}

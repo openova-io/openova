@@ -586,7 +586,7 @@ flowchart TD
 
 A fresh install from this tree runs Flux **2.8.8** from the start: cloud-init applies the v2.8.8 `install.yaml` and bp-flux carries the `flux2` chart 2.18.4 (appVersion 2.8.8). Flux 2.8 no longer serves the API versions `v1beta2` and `v2beta2`, so a Sovereign installed on Flux 2.4.0 moves in place **through 2.7, never straight to 2.8** (Flux's upgrade procedure for 2.7 and later). Flux 2.8 needs Kubernetes 1.33 or newer; the 2.10 line needs 1.35 and is not reached from this tree (`docs/ledger/plan/found/CTL-620.md`).
 
-**Move Flux before the Sovereign takes a kit of this tree.** The kit does not move Flux: a Sovereign installed on Flux 2.4.0 keeps that release's HelmRelease definition until a person has done these steps. The definition of Flux 2.4.0 does not declare a field that five slots of the kit use: `spec.healthCheckExprs` (`16a`, `16c` and `16d`), `spec.install.strategy` and `spec.upgrade.strategy` (`27`), and `readyExpr` in `spec.dependsOn` (`81`). That definition refuses such an object in the server-side apply, and one refused object holds back the whole kit, so the Sovereign takes no change from it until step 5. No other slot needs a field that the definition of Flux 2.4.0 lacks; `tests/e2e/bootstrap-kit/helmrelease_definition_test.go` checks every HelmRelease of the kit against both definitions.
+**Move Flux before the Sovereign takes a kit of this tree.** The kit does not move Flux: a Sovereign installed on Flux 2.4.0 keeps that release's HelmRelease definition until a person has done these steps. The definition of Flux 2.4.0 does not declare a field that six slots of the kit use: `spec.healthCheckExprs` (`16`, `16a`, `16c` and `16d`), `spec.install.strategy` and `spec.upgrade.strategy` (`27`), and `readyExpr` in `spec.dependsOn` (`81`). That definition refuses such an object in the server-side apply, and one refused object holds back the whole kit, so the Sovereign takes no change from it until step 5. No other slot needs a field that the definition of Flux 2.4.0 lacks; `tests/e2e/bootstrap-kit/helmrelease_definition_test.go` checks every HelmRelease of the kit against both definitions.
 
 1. **Check and record.** `kubectl version` shows a server of 1.33 or newer. No manifest in Git uses a removed version: `git grep -l -E 'toolkit\.fluxcd\.io/v(1beta[12]|2beta[12])' -- clusters platform products ':(exclude,glob)**/tests/**' ':(exclude,glob)**/testdata/**'` lists no manifest (CTL-040 moved them; test fixtures are left out). Record the releases: `helm ls -A -a -o json > /dev/shm/flux-before.json`.
 2. **Hold bp-flux** so helm-controller does not apply the old chart while the controllers move: `flux suspend helmrelease bp-flux -n flux-system`.
@@ -1790,6 +1790,27 @@ kubectl -n <namespace> exec <cluster>-1 -c postgres -- env PGPASSWORD=wrong psql
 ```
 
 Within a minute or two the query above shows the role `login-check`, with 1 or 2: a client that prefers TLS tries once more without it. No alert follows.
+
+### 2.40 The loss of a region is not covered
+
+Alert `RegionLossNotCovered`: for 15 minutes the database named in the alert has confirmed its writes without a copy in the peer region. It still answers. If the region of its writer were lost now, the writes since then could be lost.
+
+1. Read since when and why, in the region of the writer. The console shows the same on the Continuum page:
+   ```
+   kubectl get continuums.dr.openova.io -A -o json | jq -r '.items[] | . as $c | .status.conditions[]? | select(.type=="RegionLossCovered" and .status!="True") | [$c.metadata.namespace, $c.metadata.name, .status, .lastTransitionTime, .message] | @tsv'
+   ```
+2. Find out which side has more BEFORE anything is done to the copy; the message of step 1 and the condition `RegionLossUnprotected` of the same resource tell.
+   - *"the peer region holds writes the local region lacks"*: the peer may hold the only copy of confirmed writes. Do not clone it again, do not delete it and do not touch its volume: it is the source. A sovereign-admin chooses which side is kept: [the PostgreSQL Blueprint](../platform/postgres/README.md), "A peer that does not follow any more".
+   - The message does not say it: that alone does not prove that the peer has less, Continuum may not have seen how far the copy came. Mend what keeps the copy from running or from reaching the writer without changing its data (its node, the network path between the regions, room on its volume), then read the message again.
+   - The copy runs and reaches the writer, the message does not say it, and the log of the copy says that the WAL it asks for is gone from the writer: the peer has less, and the writer's region is the only copy. Only then is it cloned again from the writer (the same section).
+
+   To read the copy, in the peer region: `kubectl -n <namespace> get cluster` and the log of its instance.
+3. The condition `StandbyWaiting` of the same resource says something else: writes in the region of the writer may be waiting now, or the peer keeps the writer's WAL and does not apply it. Its message says which, and why.
+4. `Unknown` raises no alert: the controller cannot read the state. Look at the controller's log and at the connection to the peer region.
+5. Do not start a planned move of the database while the copy does not follow.
+6. The proof: `RegionLossCovered` is `True`, and the alert ends. Once the copy follows again and has caught up, the writer waits for it by itself. Two states do not end by themselves:
+   - the peer is ahead: it stands until a sovereign-admin has chosen (step 2);
+   - the Git server of the installation runs in the peer region and that region is not promoted automatically: no write waits for the peer, however well it follows, and the message says so. It ends when the writer is back in the region of the Git server; here a planned move of the writer is the remedy, once the copy follows.
 
 ## §3 — Blueprint authoring
 

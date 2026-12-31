@@ -395,6 +395,8 @@ type View struct {
 	Regions map[string]RegionView
 	// Standbys: member key → writer region → clock of its standby readings.
 	Standbys map[string]map[string]StandbyClock
+	// Settings: LeaseFile.SettingsIn of Files.
+	Settings map[string][]string
 }
 
 // Activity is one status.activity[] entry — the exact ADR-0015 D7 shape.
@@ -480,4 +482,7 @@ type Result struct {
 	// StandbyWaiting names every writer whose writes may have been waiting for
 	// a standby for longer than StandbyHold, and what for ("" = none).
 	StandbyWaiting string
+	// RegionLoss says of every member with a database in two regions whether
+	// the loss of its writer's region is covered.
+	RegionLoss map[string]RegionLoss
 }
