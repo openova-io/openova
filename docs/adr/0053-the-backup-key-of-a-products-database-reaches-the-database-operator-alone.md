@@ -42,21 +42,20 @@ An installed database keeps the archive it has. Nothing of this record moves an 
 | Reader | Why it can |
 |---|---|
 | The database operator, and the service account it makes for the database's own Pods | They write the archive and the copies. This is the purpose |
-| Service account `kagent-controller` of the Organization's agent runtime, where it is installed | Its Role `kagent-reconciliation-role` has get, list and watch on every Secret of the namespace, because its informers watch them (`platform/kagent/chart/templates/rbac.yaml`) |
 | Members of tier `admin` and `owner` in the namespace | Their role holds every right on Secrets (`platform/crossplane-claims/chart/values.yaml`) |
 | A member who may act as one of the accounts above | Tier `operator` may make a token for a service account of the namespace; tier `developer` may open a shell in a Pod, and acts there with the Pod's account |
 | Every party that may create a Pod in the namespace, or choose the values of a chart there | A Pod can mount any Secret of its namespace by name, and no admission rule refuses this one. The exception register is a list that a guard and a gate check read, not a lock |
-| Service account `provisioning` of the platform, the platform's controllers and the sovereign-admin | Their rights reach over the namespaces |
+| The platform's controllers and the sovereign-admin | Their rights reach over the namespaces. `docs/SECURITY.md` §10.2 lists each account |
 
 The service account of a product's Pod has no right to the Secret unless its chart or the Organization gives it one. Another Organization has none.
 
-**Why this is accepted.** The operator takes nothing but a Secret in this namespace, and Kubernetes has no finer limit than the name of a Secret. All of these readers belong to the same Organization or to the platform, and the key opens one bucket, which holds nothing but the copy of one database of that Organization. So the record protects the copy from a fault in the product's own Pods. It does not protect it from the agent runtime's controller, from an admin of the Organization, or from a chart that names the Secret. The charts of the catalog are trusted; the service accounts their Pods run as are not.
+**Why this is accepted.** The operator takes nothing but a Secret in this namespace, and Kubernetes has no finer limit than the name of a Secret. All of these readers belong to the same Organization or to the platform, and the key opens one bucket, which holds nothing but the copy of one database of that Organization. So the record protects the copy from a fault in the product's own Pods. It does not protect it from an admin of the Organization, or from a chart that names the Secret. The charts of the catalog are trusted; the service accounts their Pods run as are not.
 
 ## Open
 
-Not built, a task of its own:
+Not built whole, a task of its own:
 
-1. **Fewer readers of the Secrets of an Organization's namespace**: the agent runtime's controller reads the Secrets it needs by name instead of all of them, and an admission rule refuses a Pod that names a `<release>-backup-store` Secret. Until then every reader of the table above keeps its access.
+1. **Fewer readers of the Secrets of an Organization's namespace**: the agent runtime's controller has no right to read a Secret, and the service that installs applications reads one other Secret by its name (SEC-663). Open is an admission rule that refuses a Pod that names a `<release>-backup-store` Secret. Until then every reader of the table above keeps its access.
 
 ## Alternatives
 

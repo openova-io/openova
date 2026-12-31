@@ -210,8 +210,11 @@ var agentRuntimeRelease = retiringRelease{
 	Stack: []platformStackWorkload{
 		{
 			Name: "kagent-controller-<hash>", Release: AgentRuntimeChart,
-			Source:     "platform/kagent/chart/values.yaml controller.resources (strategy Recreate: no surge)",
-			Containers: []containerShape{{RequestsCPU: "100m", RequestsMemory: "128Mi", LimitsCPU: "2", LimitsMemory: "512Mi"}},
+			Source: "platform/kagent/chart/values.yaml controller.resources; apiWithoutSecrets.resources of its native sidecar (strategy Recreate: no surge)",
+			Containers: []containerShape{
+				{RequestsCPU: "100m", RequestsMemory: "128Mi", LimitsCPU: "2", LimitsMemory: "512Mi"},  // controller
+				{RequestsCPU: "10m", RequestsMemory: "32Mi", LimitsCPU: "500m", LimitsMemory: "128Mi"}, // api-without-secrets
+			},
 		},
 		{
 			Name: agentRuntimeDatabase + "-1", Release: AgentRuntimeChart,

@@ -437,6 +437,80 @@ func withoutNotificationEgress(t *testing.T, out map[string][]byte) map[string][
 	return cp
 }
 
+// provisioningRule is the right of the provisioning service in the
+// Organization's namespace, one Secret by name; provisioningRuleBefore is
+// the text that the digests below were taken with.
+const (
+	provisioningRule = `    # The one Secret the funnel reads here: it waits, by get, until the
+    # vCluster has written its kubeconfig (region_local.go, its only
+    # producer). It writes no Secret through the API.
+    resources: ["secrets"]
+    resourceNames: ["tenant-SLUG-kubeconfig"]
+    verbs: ["get"]
+`
+	provisioningRuleBefore = `    # Read only. The funnel writes no Secret through the API: it only waits
+    # for tenant-<slug>-kubeconfig (written by the vCluster, region_local.go,
+    # its only producer). The funnel's own copy of this Role (provisioning
+    # gitops.go) grants the same verbs.
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+`
+	// provisioningMirrorRead is its right to the copy in flux-system.
+	provisioningMirrorRead = `---
+# The provisioning service waits until the copy in flux-system holds the
+# kubeconfig: it may get this one Secret there, and no other.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: provisioning-tenant-SLUG-kubeconfig
+  namespace: flux-system
+  labels:
+    openova.io/organization: SLUG
+    openova.io/managed-by: catalyst
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["tenant-SLUG-kubeconfig"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: provisioning-tenant-SLUG-kubeconfig
+  namespace: flux-system
+  labels:
+    openova.io/organization: SLUG
+    openova.io/managed-by: catalyst
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: provisioning-tenant-SLUG-kubeconfig
+subjects:
+  - kind: ServiceAccount
+    name: provisioning
+    namespace: org-services
+`
+)
+
+// withoutNamedSecretReads returns a copy of out with the rights of the
+// provisioning service to Secrets as they were. It fails when a file lacks one.
+func withoutNamedSecretReads(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	named, mirror := 0, 0
+	slug := string(regexp.MustCompile(`tenant-([a-z0-9-]+)-kubeconfig`).FindSubmatch(out["vcluster/"+kubeconfigMirrorDoc])[1])
+	role, copied := strings.ReplaceAll(provisioningRule, "SLUG", slug), strings.ReplaceAll(provisioningMirrorRead, "SLUG", slug)
+	for k, v := range out {
+		named += strings.Count(string(v), role)
+		mirror += strings.Count(string(v), copied)
+		cp[k] = []byte(strings.ReplaceAll(strings.ReplaceAll(string(v), role, provisioningRuleBefore), copied, ""))
+	}
+	if named == 0 || mirror != 1 {
+		t.Fatalf("the right to the kubeconfig by name stands %d times in the Organization's namespace and %d times in flux-system", named, mirror)
+	}
+	return cp
+}
+
 // withoutKindLabel returns a copy of out without the namespace's label of the
 // Organization's kind, which it requires once, as a customer's.
 func withoutKindLabel(t *testing.T, out map[string][]byte) map[string][]byte {
@@ -473,7 +547,9 @@ func withoutKindLabel(t *testing.T, out map[string][]byte) map[string][]byte {
 // withoutAgentPodExclusion requires it. It is taken without the two documents
 // of the agent Pod's network; withoutAgentPodNetwork requires them. It is taken
 // without the rule to the notification service (SVC-612);
-// withoutNotificationEgress requires it. Last, an Organization may have an agent
+// withoutNotificationEgress requires it. It is taken with the rights of the
+// provisioning service to Secrets as they were; withoutNamedSecretReads requires
+// the named ones. Last, an Organization may have an agent
 // runtime; withoutAgentRuntime requires what that changed for one without.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
@@ -512,7 +588,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutAgentRuntime(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, a)))))))))); got != c.digest {
+		if got := renderDigest(withoutAgentRuntime(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, withoutNamedSecretReads(t, a))))))))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}

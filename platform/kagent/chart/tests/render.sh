@@ -8,8 +8,9 @@
 #       ate-system, and nothing of an Organization. No release renders a Secret
 #       in plain (the Substrate writes three from the store, R6),
 #       an Ingress or route, a Namespace, a node port or a LoadBalancer; every
-#       image comes through the Harbor proxy, the Organization's by digest; the
-#       Organization release names no Secret anywhere and holds no ClusterRole.
+#       image comes through the Harbor proxy, the Organization's by digest but
+#       the platform's own one; the Organization release names no Secret but the
+#       registry login ghcr-pull and holds no ClusterRole.
 #   R2  Every refusal of _helpers.tpl. The combination table of the cluster
 #       parts (each accepted row renders its part under its one name and refuses
 #       any other), every value of the Organization release out of its range,
@@ -163,13 +164,16 @@ get "$TMP/org.yaml" ConfigMap kagent-controller '.data["controller.yaml"]' > "$T
 images "$TMP/org.yaml" > "$TMP/org-images.txt"
 get "$TMP/org.yaml" WorkerPool kagent-default '.spec.workerImage' >> "$TMP/org-images.txt"
 yq -N '.harnessImages.kagent, .harnessImages.claude, .harnessImages.codex' "$TMP/harness.yaml" >> "$TMP/org-images.txt"
-is "every image of the Organization release is by digest" \
-  "$(grep -v -E '^harbor\.openova\.io/[^@:]+@sha256:[0-9a-f]{64}$' "$TMP/org-images.txt" | tr '\n' ' ')/$(grep -c . "$TMP/org-images.txt" || true)" "/5"
-if grep -q -E 'secretKeyRef|secretRef|apiKeySecret|imagePullSecrets|secretName|^ *secret:|SecretRef' "$TMP/org.yaml"; then
-  fail "the Organization release names a Secret: $(grep -m 1 -E 'secretKeyRef|secretRef|apiKeySecret|imagePullSecrets|secretName|^ *secret:|SecretRef' "$TMP/org.yaml")"
+# The platform's own image goes by the tag of its pin, as in the release substrate.
+own_image="$(yq -N '."substrate-podcert".image.registry + "/" + .podcertCAPools.image.repository + ":" + .podcertCAPools.image.tag' "$V")"
+is "every image of the Organization release is by digest, but the platform's own" \
+  "$(grep -v -E '^harbor\.openova\.io/[^@:]+@sha256:[0-9a-f]{64}$' "$TMP/org-images.txt" | tr '\n' ' ')/$(grep -c . "$TMP/org-images.txt" || true)" "$own_image /6"
+if grep -q -E 'secretKeyRef|secretRef|apiKeySecret|secretName|^ *secret:|SecretRef' "$TMP/org.yaml"; then
+  fail "the Organization release names a Secret: $(grep -m 1 -E 'secretKeyRef|secretRef|apiKeySecret|secretName|^ *secret:|SecretRef' "$TMP/org.yaml")"
 else
-  pass "the Organization release names no Secret (no secretKeyRef, secretRef, apiKeySecret, image pull Secret or secret volume)"
+  pass "the Organization release names no Secret (no secretKeyRef, secretRef, apiKeySecret or secret volume)"
 fi
+is "its one image pull Secret is the registry login every namespace holds" "$(yq -N '.spec.template.spec.imagePullSecrets[]?.name' "$TMP/org.yaml" | tr '\n' ' ')" "ghcr-pull "
 is "the Organization release holds no ClusterRole or ClusterRoleBinding" "$(count "$TMP/org.yaml" ClusterRole)$(count "$TMP/org.yaml" ClusterRoleBinding)" "00"
 
 echo "R2 the cluster parts: the combination table"
@@ -356,8 +360,20 @@ is "the database values reach the URL" "$(get "$TMP/accepted.yaml" ConfigMap kag
 cp "$TMP/accepted.yaml" "$TMP/db.yaml"
 pod() { get "$O" Deployment kagent-controller ".spec.template.spec | $1"; }
 is "the controller runs its image by digest" "$(pod '.containers[0].image')" "$(yq -N '.controller.image.repository + "@" + .controller.image.digest' "$V")"
-is "the controller runs one container" "$(pod '.containers | length')/$(pod '.initContainers | length')" "1/0"
-is "the controller's environment is from the Pod's own fields only" "$(pod '.containers[0].env[].name' | tr '\n' ' ')/$(pod '.containers[0].env[].valueFrom.fieldRef.fieldPath' | grep -c . || true)/$(pod '.containers[0].envFrom | length')" "K8S_POD_NAME K8S_POD_UID K8S_NODE_NAME /3/0"
+is "the controller runs one container, with one sidecar" "$(pod '.containers | length')/$(pod '.initContainers | length')/$(pod '.initContainers[0].name')/$(pod '.initContainers[0].restartPolicy')" "1/1/api-without-secrets/Always"
+is "the controller's environment is its kubeconfig and the Pod's own fields only" "$(pod '.containers[0].env[].name' | tr '\n' ' ')/$(pod '.containers[0].env[] | select(has("valueFrom")) | .valueFrom.fieldRef.fieldPath' | grep -c . || true)/$(pod '.containers[0].envFrom | length')" "KUBECONFIG K8S_POD_NAME K8S_POD_UID K8S_NODE_NAME /3/0"
+# The controller reaches the Kubernetes API through its sidecar alone: the file
+# KUBECONFIG names is a key of the ConfigMap it mounts, and its one server is the
+# address the sidecar listens on.
+get "$O" ConfigMap kagent-controller '.data["kubeconfig"]' > "$TMP/kubeconfig.yaml"
+is "KUBECONFIG is the key kubeconfig of the controller's ConfigMap" "$(pod '.containers[0].env[] | select(.name == "KUBECONFIG") | .value')" "/etc/kagent/kubeconfig"
+api="$(yq -N '.clusters[0].cluster.server' "$TMP/kubeconfig.yaml")"
+is "the controller's kubeconfig names the sidecar's loopback address, the release's namespace and no credential" \
+  "$api $(yq -N '(.clusters | length | tostring) + "/" + .["current-context"] + "/" + .contexts[0].name + "/" + .contexts[0].context.namespace + "/" + (has("users") | tostring)' "$TMP/kubeconfig.yaml")" "http://127.0.0.1:8001 1/pod/pod/$NS/false"
+is "the sidecar serves that address and its health on its own port" "$(pod '.initContainers[0].args | join(" ")') $(pod '.initContainers[0].startupProbe.httpGet | .path + ":" + .port') $(pod '.initContainers[0].ports[0] | .name + "=" + (.containerPort | tostring)')" \
+  "api-without-secrets --listen=${api#http://} --health=:8002 /healthz:api-health api-health=8002"
+is "the sidecar runs the platform's own image and mounts nothing" "$(pod '.initContainers[0].image') $(pod '.initContainers[0].volumeMounts | length') $(pod '.initContainers[0].env | length')" "$own_image 0 0"
+is "the sidecar runs with no privilege" "$(pod '.initContainers[0].securityContext | (.allowPrivilegeEscalation | tostring) + " " + (.readOnlyRootFilesystem | tostring) + " " + .capabilities.drop[0]')" "false true ALL"
 is "the database credential is one Pod Certificate per user" \
   "$(pod '.volumes[] | select(.name == "postgres-client-certificate") | .projected.sources[] | select(has("podCertificate")) | .podCertificate | .signerName + " " + .userAnnotations["postgres.podcert.ate.dev/username"] + " " + .credentialBundlePath' | tr '\n' ';')" \
   "postgres.podcert.ate.dev/identity kagent_owner_user kagent_owner_user.pem;postgres.podcert.ate.dev/identity kagent_readwrite_user kagent_readwrite_user.pem;"
@@ -444,8 +460,8 @@ is "networkPolicy.enabled false renders no policy" "$(count "$TMP/accepted.yaml"
 
 echo "R5 RBAC"
 is "the Organization release's Roles" "$(names "$O" Role)" "kagent-leader-election-role kagent-management-role kagent-reconciliation-role "
-is "Secrets are read-only" "$(yq -N 'select(.kind == "Role") | .rules[] | select(.resources[] == "secrets") | .verbs[]' "$O" | sort -u | tr '\n' ' ')" "get list watch "
-is "no Role writes Secrets" "$(yq -N 'select(.kind == "Role") | .rules[] | select(.resources[] == "secrets" or .resources[] == "secrets/*") | .verbs[] | select(. != "get" and . != "list" and . != "watch")' "$O")" ""
+is "no Role names Secrets" "$(yq -N 'select(.kind == "Role") | .rules[].resources[]' "$O" | grep -c '^secrets' || true)" "0"
+is "the reconciliation Role reads the ConfigMaps and Services the controller watches" "$(get "$O" Role kagent-reconciliation-role '.rules[] | select(.apiGroups[0] == "") | (.resources | join(",")) + ":" + (.verbs | join(","))')" "configmaps,services:get,list,watch"
 is "no Role holds a wildcard" "$(yq -N 'select(.kind == "Role") | .rules[] | (.verbs[], .resources[], .apiGroups[])' "$O" | grep -c -F '*' || true)" "0"
 is "every RoleBinding binds a Role of this release to the controller's ServiceAccount" \
   "$(yq -N 'select(.kind == "RoleBinding") | .roleRef.kind + " " + (.subjects | length | tostring) + " " + .subjects[0].kind + "/" + .subjects[0].namespace + "/" + .subjects[0].name' "$O" | sort -u)" "Role 1 ServiceAccount/$NS/kagent-controller"
@@ -465,8 +481,11 @@ accepts "the registry of the installation" bp-kagent-acme "$NS" "${HOSTED[@]}" -
   yq -N 'select(.kind == "Cluster") | .spec.imageName' "$TMP/accepted.yaml"
   yq -N 'select(.kind == "ConfigMap") | .data[]' "$TMP/accepted.yaml" | grep -E '^ *(claude|codex|kagent): .*@sha256:' | sed 's/^ *[a-z]*: //'
 } | sort -u > "$TMP/registry-images.txt"
+# The platform's own image is not in that list: the release substrate runs the
+# same pin, so a release copies it with the kit's images.
+is "the platform's own image is on that registry too" "$(grep -c -x -F "registry.example/${own_image#*/}" "$TMP/registry-images.txt")" "1"
 is "with global.imageRegistry every image is on that registry, and the images Chart.yaml lists for a release are these" \
-  "$(sed 's/^registry\.example\/proxy-ghcr\//ghcr.io\//' "$TMP/registry-images.txt" | tr '\n' ' ')" \
+  "$(grep -v -x -F "registry.example/${own_image#*/}" "$TMP/registry-images.txt" | sed 's/^registry\.example\/proxy-ghcr\//ghcr.io\//' | tr '\n' ' ')" \
   "$(yq -N '.annotations["artifacthub.io/images"] | from_yaml | .[].image' "$CHART_DIR/Chart.yaml" | sort -u | tr '\n' ' ')"
 is "what is in ate-system is the Organization's pool, its identity and its fence, and each name carries the Organization" \
   "$(yq -N 'select(.metadata.namespace == "ate-system") | .kind + "/" + .metadata.name' "$H" | sort | tr '\n' ' ')" \
