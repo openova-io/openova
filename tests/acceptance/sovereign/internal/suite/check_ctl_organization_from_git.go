@@ -35,7 +35,7 @@ import (
 //     names the value). After it, the account the release runs as,
 //     ServiceAccount catalyst-release of the namespace <slug>, may create a
 //     Deployment in <slug>, and may create neither one in catalyst-system nor
-//     a Namespace, a ClusterRoleBinding or an Organization (ADR-0065).
+//     a Namespace, a ClusterRoleBinding or an Organization (ADR-0070).
 //  4. It deletes the Application (DELETE /api/v1/sovereigns/{id}/applications/
 //     {name}?namespace=<slug>, 200 or 202) and then the Organization (DELETE
 //     /api/v1/organizations/{id}, 204 or 202); each answer carries a new
@@ -53,7 +53,7 @@ const (
 	orgFromGitPlan = "s"                         // the smallest plan: the Application is only applied, never awaited Ready
 	orgFleetRepo   = "openova/sovereign-regions" // the fleet repository of contract C4, 2.1
 	orgUnnamed     = "acceptanceUnnamed"         // a value no Blueprint's schema names
-	orgRelease     = "catalyst-release"          // the account an Application's release runs as (ADR-0065)
+	orgRelease     = "catalyst-release"          // the account an Application's release runs as (ADR-0070)
 )
 
 // orgFromGitWaits are the longest waits of the journey.

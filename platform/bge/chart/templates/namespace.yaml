@@ -7,7 +7,7 @@ Security Standard.
 
 The release of an Application renders no Namespace: it installs into the
 Organization's own, which the organization-controller creates, and it runs with
-an account that may write into that namespace alone (ADR-0065). The
+an account that may write into that namespace alone (ADR-0070). The
 application-controller names the Application in openova.application.
 */ -}}
 {{- include "bp-bge.validate" . }}

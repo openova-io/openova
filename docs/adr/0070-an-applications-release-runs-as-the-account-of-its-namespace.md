@@ -1,4 +1,4 @@
-# ADR-0065 — An Application's parameters are the names its Blueprint gives, and its release runs as an account of its own namespace
+# ADR-0070 — An Application's parameters are the names its Blueprint gives, and its release runs as an account of its own namespace
 
 Status: Accepted
 Date: 2026-12-31
