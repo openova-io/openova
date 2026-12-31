@@ -146,9 +146,6 @@ const (
 	// KindTestScope is the scope of the test runs (INF-515), whose test runs
 	// the kill route stops.
 	KindTestScope = "testscope"
-	// KindMachineWorker is a machine the Sovereign did not create and that
-	// works in its cluster (INF-634).
-	KindMachineWorker = "machineworker"
 )
 
 // The registry names of the scan kinds of the machine operations Blueprint
@@ -458,10 +455,6 @@ var DefaultKinds = []Kind{
 	// Optional as above; not sensitive: selectors, ports, approvers and the
 	// kill state.
 	{Name: KindTestScope, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "testscopes"}, Namespaced: true, Optional: true},
-	// INF-634 — the MachineWorker of bp-machine-operations, written by the
-	// intent routes. Optional as above; not sensitive: the name of a machine,
-	// what was read of it and the state of its join.
-	{Name: KindMachineWorker, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machineworkers"}, Namespaced: true, Optional: true},
 	// The VirtualMachine claim of bp-virtual-machine (INF-240). Optional: a
 	// cluster without the Blueprint has no definition of the kind.
 	{Name: KindVirtualMachine, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "virtualmachines"}, Namespaced: true, Optional: true},

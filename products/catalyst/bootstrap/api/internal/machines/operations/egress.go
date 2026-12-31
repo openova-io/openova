@@ -99,10 +99,10 @@ func (s Settings) TestEgress(job, address string, allowed []int32) (*unstructure
 
 // cidrOf is the single-address CIDR of an IP address.
 func cidrOf(address string) (string, error) {
-	if message := addressMessage(address); message != "" {
-		return "", fmt.Errorf("the address %q is not accepted: %s", address, message)
-	}
 	ip := net.ParseIP(address)
+	if ip == nil {
+		return "", fmt.Errorf("the address %q is not an IP address", address)
+	}
 	if ip.To4() == nil {
 		return ip.String() + "/128", nil
 	}

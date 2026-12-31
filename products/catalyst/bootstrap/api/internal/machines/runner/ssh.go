@@ -73,10 +73,6 @@ func facts(ctx context.Context, cfg Config, env Env) taskResult {
 	return readFactsAs(ctx, cfg, env, signer, validUntil, cfg.PinnedHostKeys, TaskFacts)
 }
 
-// MessageLoginRefused begins the message of the outcome AuthFailed when the machine
-// itself refused the login, and not OpenBao the signature of the certificate.
-const MessageLoginRefused = "the machine at "
-
 // notSigned is the result of a login or a signature at OpenBao that failed.
 func notSigned(ctx context.Context, err error) taskResult {
 	if ctx.Err() != nil {
@@ -381,7 +377,7 @@ func dialFailed(ctx context.Context, addr, what string, check *hostKeyCheck, err
 		return &taskResult{outcome: runresult.IdentityMismatch, message: "the machine at " + addr +
 			" offers no host key of the pinned types: " + err.Error()}
 	case strings.Contains(err.Error(), "unable to authenticate"):
-		return &taskResult{outcome: runresult.AuthFailed, message: MessageLoginRefused + addr +
+		return &taskResult{outcome: runresult.AuthFailed, message: "the machine at " + addr +
 			" refused " + what + ": " + err.Error()}
 	default:
 		return &taskResult{outcome: runresult.Unreachable, message: "the SSH session to " + addr + " did not open: " + err.Error()}

@@ -117,7 +117,6 @@ var IntentKinds = map[string]string{
 	"scanpolicies":       "ScanPolicy",
 	"hardeningbaselines": "HardeningBaseline",
 	"testscopes":         "TestScope",
-	"machineworkers":     "MachineWorker",
 }
 
 // ChartDefaults are the objects of the platform's namespace the chart
@@ -195,14 +194,6 @@ var celRules = []celRule{
 			}
 			return true
 		}},
-	{kind: "MachineWorker", path: "spec.machineRef.namespace", transition: true,
-		rule:    "self == oldSelf",
-		message: "spec.machineRef.namespace is immutable",
-		holds:   func(self, old any) bool { return old == nil || self == old }},
-	{kind: "MachineWorker", path: "spec.machineRef.name", transition: true,
-		rule:    "self == oldSelf",
-		message: "spec.machineRef.name is immutable",
-		holds:   func(self, old any) bool { return old == nil || self == old }},
 	{kind: "MachineSource", path: "spec.type", transition: true,
 		rule:    "self == oldSelf",
 		message: "spec.type is immutable",

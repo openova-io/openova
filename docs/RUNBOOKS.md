@@ -1840,45 +1840,6 @@ kubectl -n <namespace> exec <cluster>-1 -c postgres -- env PGPASSWORD=wrong psql
 
 Within a minute or two the query above shows the role `login-check`, with 1 or 2: a client that prefers TLS tries once more without it. No alert follows.
 
-### 2.40 A machine the Sovereign did not create joins as a worker
-
-An owner's machine, a bare-metal server of another processor architecture for example, works in the cluster as a `MachineWorker` (`docs/adr/NEXT-a-given-machine-joins-as-a-worker-with-a-secret-that-ends.md`). The machine is enrolled first: it is a Machine of class `host` or `virtual-machine`, reached over SSH, with the platform's login on it.
-
-> **State today:** the machine is read and judged, and its join is refused with the reason `JoinSecretNotAvailable`. A machine gets a join secret made for it alone, which ends within a day, and no part of the platform makes one yet. It never gets the lasting secret of the cluster's own agents, and nobody puts one there by hand.
-
-**Before the order**
-
-- Ubuntu 22.04 or 24.04 with systemd and cgroup v2, `x86_64` or `aarch64`, at least 2 processors, 3500 MiB of memory and 30 GiB free under `/var/lib`, and never a node of another cluster.
-- The machine reaches a server of the cluster on port 6443, the Sovereign's registry and the release of K3s on `github.com`; the nodes and the machine reach each other on the ports of the cluster's network. The platform opens no firewall for it.
-- In a Sovereign of two regions the order stands in the folder of both. Each region has its own SSH authority, and the machine trusts the one of the region it shall work in; the other region says that it cannot log in. A machine that trusts both works in the region that claims it first, and the other says `BelongsToAnotherCluster`.
-
-**Order and remove.** In the console, **Machine operations**, tab **Workers**: add a worker with the name its Node gets and the machine in `machineRef`. The file goes into Git and Flux makes the object. **Remove** there takes the machine out again. Do not delete the object or the Node by hand.
-
-**Which workloads run there.** The Node has the taint `machines.openova.io/joined=true:NoSchedule` and the label `machines.openova.io/joined=<name>`. A workload asks for the machine with both:
-
-```yaml
-nodeSelector: {kubernetes.io/arch: arm64, machines.openova.io/joined: <name>}
-tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSchedule}]
-```
-
-**What the state says** (`kubectl -n catalyst-infra get machineworkers`; the sentence is in the condition `Ready`):
-
-| Phase | Reason | What to do |
-|---|---|---|
-| Refused | `MachineNotFound`, `MachineNotEnrolled`, `MachineNotEligible` | Enrol the machine, or release it from its quarantine. |
-| Refused | `AddressNotAccepted` | The platform checks the address of a given machine before it connects to it. Correct the address of the Machine. |
-| Refused | `MachineTaken`, `NodeNameTaken` | Another worker has this machine, or a Node has this name. Remove one, or choose another name. |
-| Refused | `SystemNotSupported`, `ArchitectureNotSupported`, `ToolsMissing`, `RoomTooSmall`, `BelongsToAnotherCluster`, `ClusterNotReached`, `RegistryNotReached`, `ReleaseNotReached` | The sentence says what was read. Nothing was changed on the machine. It is read again every 30 minutes. |
-| Refused | `RegistryNotLocal`, `JoinSecretNotAvailable` | The Sovereign is not ready to take a machine; nothing on the machine helps. |
-| Checking, Joining | `Running`, `RunFailed`, `MachineBusy` | Wait: a run that broke off is finished by the next one, ten minutes later. |
-| Joining, NotReady | `NodeNotRegistered`, `NodeNotReady`, `NodePartsNotReady`, `NodeOfAnotherMachine` | Read the sentence: it names the parts that are missing. On the machine `journalctl -u k3s-agent`. |
-| Removing | `WorkloadsMoving` | A disruption budget holds the named Pods. Give their Application another replica elsewhere; the removal goes on by itself. |
-| Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. |
-
-**What a removal does:** the Node takes no new Pods, its Pods are evicted, the agent and every file of the cluster go off the machine, the Node and the join secret are deleted, and last the login of the platform goes. A Pod without a controller is not made again elsewhere, and data on a volume that lives on the machine's own disk goes with it: move it first. Kernel state that only a restart clears, packet-filter rules for example, stays until the machine restarts.
-
-**A machine that never answers again** keeps its `MachineWorker` in Removing; its Node is gone already. When the machine is destroyed, delete its Machine from the source that lists it: the `MachineWorker` then goes, and nothing was read on the machine.
-
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

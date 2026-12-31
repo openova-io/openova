@@ -69,7 +69,6 @@ type Document struct {
 	Hardening   *Hardening   `json:"hardening,omitempty"`
 	Patch       *Patch       `json:"patch,omitempty"`
 	Test        *Test        `json:"test,omitempty"`
-	Worker      *Worker      `json:"worker,omitempty"`
 	Completed   bool         `json:"completed"`
 }
 
@@ -130,20 +129,6 @@ type Patch struct {
 type Test struct {
 	Findings   int    `json:"findings"`
 	ResultsKey string `json:"resultsKey"`
-}
-
-// Worker is what a worker task read of the machine. Reason says in one word why
-// the machine does not fit; it is empty on a machine that fits. The document
-// carries it whatever the outcome.
-type Worker struct {
-	Reason       string `json:"reason,omitempty"`
-	System       string `json:"system,omitempty"`
-	Architecture string `json:"architecture,omitempty"`
-	CPUs         int64  `json:"cpus,omitempty"`
-	MemoryMiB    int64  `json:"memoryMiB,omitempty"`
-	DiskMiB      int64  `json:"diskMiB,omitempty"`
-	MachineID    string `json:"machineID,omitempty"`
-	Server       string `json:"server,omitempty"`
 }
 
 // ErrTooLarge means the document is longer than MaxBytes even with an empty message.

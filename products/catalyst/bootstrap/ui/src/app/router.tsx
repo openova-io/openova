@@ -1824,12 +1824,6 @@ const consoleMachineOpsSourcesRoute = createRoute({
   path: '/machine-operations/sources',
   component: () => <MachineOpsLayout tab="sources" />,
 })
-// INF-634 — the machines that join the cluster as workers.
-const consoleMachineOpsWorkersRoute = createRoute({
-  getParentRoute: () => consoleLayoutRoute,
-  path: '/machine-operations/workers',
-  component: () => <MachineOpsLayout tab="workers" />,
-})
 // INF-520 — the test scopes with Approve and Kill: a tab of the same strip, no
 // entry of its own on the left.
 const consoleMachineOpsTestScopesRoute = createRoute({
@@ -2592,7 +2586,6 @@ const routeTree = rootRoute.addChildren([
     consoleMachineOpsBaselinesRoute,
     consoleMachineOpsRunsRoute,
     consoleMachineOpsSourcesRoute,
-    consoleMachineOpsWorkersRoute,
     consoleMachineOpsTestScopesRoute,
     consoleMigrationSourcesRoute,
     consoleMigrationPlansRoute,

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"slices"
 	"sort"
@@ -638,8 +639,8 @@ func (r *RunReconciler) startSSH(ctx context.Context, run *v1alpha1.MachineRun, 
 // and returned as the holder, with nothing started and no policy of the holder's touched.
 func (r *RunReconciler) startSSHJob(ctx context.Context, m *v1alpha1.Machine, t *v1alpha1.RunTarget, job *batchv1.Job, at metav1.Time) (bool, *batchv1.Job, error) {
 	egress, err := r.Settings.EgressOn(job.Name, m.Status.PrimaryAddress, RemotePort(job.Labels[labelMode]))
-	if message := addressMessage(m.Status.PrimaryAddress); message != "" {
-		t.Outcome, t.Message, t.FinishedAt = string(runresult.Refused), message, &at
+	if err != nil && net.ParseIP(m.Status.PrimaryAddress) == nil {
+		t.Outcome, t.Message, t.FinishedAt = string(runresult.Refused), MessageNotAnAddress, &at
 		return false, nil, nil
 	}
 	if err != nil {

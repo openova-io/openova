@@ -125,16 +125,6 @@ testing:
   # each selected machine, on the ports of its TestScope.
   enabled: false
 
-workers:
-  # The rewrites a joined machine (MachineWorker) gets for the registries the
-  # Sovereign hosts itself: the same map as registryPivot.hostedRewrites of
-  # bp-self-sovereign-cutover, which the nodes of the platform get.
-  # tests/worker-render.sh holds the two equal.
-  hostedRewrites:
-    ghcr.io:
-      "^openova-io/openova/(.*)": "openova-io/openova/$1"
-      "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)": "proxy-ghcr/$0"
-
 events:
   # The NATS server whose stream CATALYST_ORG carries the phases of migrated
   # machines (catalyst.migration.vm_phase_changed.v1). From Landed until a

@@ -135,8 +135,7 @@ noimage_rc=0
 helm template mo "$chart" --namespace "$ns" --set enabled=true \
   > /dev/null 2> "$tmp/noimage.err" || noimage_rc=$?
 runner=registry.example/machine-runner:test
-# worker-render.sh judges the flag --hosted-rewrites; it is off here, so OPS_COMMAND holds the rest.
-on=(--skip-tests --set workers.hostedRewrites=null --set enabled=true --set image="$image" --set runner.image="$runner"
+on=(--skip-tests --set enabled=true --set image="$image" --set runner.image="$runner"
     --set evidence.endpoint=https://objects.example --set evidence.region=example-1)
 helm template mo "$chart" --namespace "$ns" "${on[@]}" > "$tmp/on.yaml"
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
@@ -344,11 +343,11 @@ EXPECTED = {
 M = "machines.openova.io"
 OPS_CLUSTER_RULES = {
     (M, "machines", "get", ""), (M, "machines", "list", ""), (M, "machines", "watch", ""),
-    (M, "machines/status", "patch", ""), ("compose.openova.io", "virtualmachines", "get", ""), (M, "machineworkers", "update", ""), *{("", "nodes", v, "") for v in ("get", "list", "watch", "patch", "delete")}, ("", "pods", "list", ""), ("", "pods/eviction", "create", ""), ("apps", "daemonsets", "list", ""), ("networking.k8s.io", "servicecidrs", "list", ""), ("discovery.k8s.io", "endpointslices", "get", "kubernetes"), ("", "configmaps", "get", "sovereign-variables"),
+    (M, "machines/status", "patch", ""), ("compose.openova.io", "virtualmachines", "get", ""),
     (M, "machineruns/status", "get", ""), (M, "machineruns/status", "update", ""),
     (M, "machineruns/status", "patch", ""), *{("compose.openova.io", "virtualmachinesnapshots", v, "") for v in ("get", "list", "create", "delete")},
-} |{(M, r + "/status", v, "") for r in ("scanpolicies", "patchpolicies", "maintenancewindows", "testscopes", "machineworkers") for v in ("update", "patch")} \
-  | {(M, r, v, "") for r in ("scanpolicies", "hardeningbaselines", "patchpolicies", "maintenancewindows", "testscopes", "machineworkers") for v in ("get", "list", "watch")} \
+} |{(M, r + "/status", v, "") for r in ("scanpolicies", "patchpolicies", "maintenancewindows", "testscopes") for v in ("update", "patch")} \
+  | {(M, r, v, "") for r in ("scanpolicies", "hardeningbaselines", "patchpolicies", "maintenancewindows", "testscopes") for v in ("get", "list", "watch")} \
   | {(g, res, v, "") for g, res in ((M, "machineruns"), ("wgpolicyk8s.io", "policyreports"))
      for v in ("get", "list", "watch", "create", "update", "patch", "delete")}
 OPS_ROLE_RULES = {("batch", "jobs", v, "") for v in ("create", "get", "list", "watch", "delete")} | {
