@@ -39,6 +39,13 @@ For each entry of `buckets` the chart runs one Job (`chart/files/context.sh`) in
    action to it. An upgrade of bp-seaweedfs adds it as well, before its own components change
    (`platform/seaweedfs/README.md`, "Moving to another version").
 
+An entry with `bucketOf: <alias>` and `writePrefix: <name>/` makes no bucket. It is a second key of
+the bucket that the same consumer's Context `<alias>` makes: it reads the whole bucket and writes
+only the keys under the prefix, so a program that only derives something from the objects cannot
+change them. Where the bucket has an object lock, the key also holds `PutObjectRetention` on the keys
+under the prefix and nowhere else; a kept key that lacks it gets it at the next run and stays the same
+key. Its Job changes nothing on the bucket and is started again until the bucket is there.
+
 Removing an entry runs a pre-upgrade Job that deletes the identity and the binding and keeps the
 bucket: the ConfigMap `<release>-contexts` goes on listing it (`kept`). When the Organization itself is
 removed, its section is an empty map (`organizationContexts.<Organization>: {}`) and the Job deletes its
