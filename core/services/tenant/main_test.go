@@ -135,7 +135,7 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 	done := make(chan result, 1)
 	w := events.BindWait{First: 5 * time.Millisecond, Longest: 5 * time.Millisecond, Budget: time.Minute}
 	go func() {
-		s, err := start(ln, routes(&handlers.Handler{}, nil, "*", &ready), &ready, nc, w)
+		s, err := start(ln, routes(&handlers.Handler{}, nil, nil, "*", &ready), &ready, nc, w)
 		done <- result{s, err}
 	}()
 

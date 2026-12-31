@@ -6,7 +6,8 @@ import "net/http"
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 
-	// Public — provision status polling.
+	// The provision of an Organization: a member of it, or the superadmin role
+	// (provision_reads.go; Serve puts both reads behind the JWT).
 	mux.HandleFunc("GET /provisioning/status/{id}", h.GetStatus)
 	mux.HandleFunc("GET /provisioning/tenant/{tenantId}", h.GetByTenant)
 	// Public — #5205 same-origin readiness proxy for the marketplace funnel
@@ -26,13 +27,17 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /provisioning/apps/install", h.ApplyAppInstall)
 	mux.HandleFunc("POST /provisioning/apps/uninstall", h.ApplyAppUninstall)
 
+	// Internal — the tenant service asks whether a name is free before it takes
+	// an order, with the ordering person's identity.
+	mux.HandleFunc("GET "+organizationNamePath+"{slug}", h.CheckOrganizationName)
+
 	// Day-2 jobs — install / uninstall records the console Jobs page renders
 	// alongside the initial provision.
 	mux.HandleFunc("GET /provisioning/jobs", h.ListJobs)
 	// Internal — backing-service pod status used by the tenant service to
-	// build the per-tenant "Backing services" view. Safe to keep under the
-	// authenticated /provisioning/ prefix at the gateway (no PII in the
-	// response, but the kube-API data is non-public).
+	// build the per-tenant "Backing services" view, by its Service name, with
+	// its caller's token: the same readers as above. The gateway does not serve
+	// it (gateway notServed).
 	mux.HandleFunc("GET /provisioning/backing-services", h.GetTenantBackingServices)
 
 	return mux

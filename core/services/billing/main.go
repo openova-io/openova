@@ -12,11 +12,12 @@ import (
 	"github.com/openova-io/openova/core/services/billing/handlers"
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
-	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/db"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 func main() {
@@ -24,7 +25,7 @@ func main() {
 	jwtSecret := []byte(getEnv("JWT_SECRET", ""))
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8085")
-	tenantURL := getEnv("TENANT_URL", "http://organization.org-services.svc.cluster.local:8083")
+	tenantURL := getEnv("TENANT_URL", handlers.DefaultTenantURL)
 	// NOTIFICATION_SERVICE_URL — org-notification's POST /notification/send
 	// endpoint, used by D28 (voucher-issued gifting email). Default points at
 	// the in-cluster ClusterIP DNS the chart wires per sovereign.
@@ -110,10 +111,13 @@ func main() {
 	}
 	defer producer.Close()
 
+	// TENANT_TOKEN_FILE — billing's projected token for the organizations
+	// service's internal routes. The chart mounts it at the default.
 	h := &handlers.Handler{
 		Store:           billingStore,
 		Producer:        producer,
 		TenantURL:       tenantURL,
+		TenantTokenFile: getEnv("TENANT_TOKEN_FILE", "/var/run/secrets/openova.io/organizations/token"),
 		NotificationURL: notificationURL,
 		SovereignFQDN:   sovereignFQDN,
 		NotificationClient: &http.Client{
@@ -155,6 +159,24 @@ func main() {
 			slog.Error("billing tenant-events consumer stopped", "error", err)
 		}
 	}()
+
+	// The services' answers to a customer's erasure (BSS-623).
+	erasureSub, err := events.NewMultiSubscriber(events.MultiSubscriberConfig{
+		NATS:       natsConn,
+		Group:      "billing-erasure-answers",
+		EventTypes: []string{store.ErasureAnsweredSubject},
+	})
+	if err != nil {
+		slog.Error("failed to create erasure-answers subscriber", "error", err)
+		os.Exit(1)
+	}
+	defer erasureSub.Close()
+	erasureHandler := &handlers.ErasureConsumer{Store: billingStore}
+	go func() {
+		if err := erasureHandler.Start(context.Background(), erasureSub); err != nil {
+			slog.Error("billing erasure-answers consumer stopped", "error", err)
+		}
+	}()
 	slog.Info("billing tenant-events consumer started",
 		"nats_subject", "catalyst.tenant.deleted",
 		"nats_enabled", natsConn != nil,
@@ -193,7 +215,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health.Handler())
 
-	mux.Handle("/billing/", billingHandler(h.Routes(), middleware.JWTAuth(jwtSecret)))
+	mux.Handle("/billing/", billingHandler(h.Routes(), middleware.JWTAuth(jwtSecret, endedsessions.ForServices(slog.Default()))))
 
 	handler := middleware.Chain(
 		mux,

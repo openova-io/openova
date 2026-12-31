@@ -102,6 +102,15 @@ spec:
     cnpg:
       backup:
         region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+    # The agents of every Organization read the records through the Substrate's
+    # egress gateway (slot 86), the one way out of their workers. The address
+    # says nothing of the Organization: the tool endpoint answers only a valid
+    # agent token and only for the Organization that token names.
+    networkPolicy:
+      mcpCallers:
+        - namespace: ate-system
+          podLabels:
+            app: atenet-egress
     # The step-07 cutover pivots global.imageRegistry by a sed that matches
     # `^      imageRegistry:`, so the 6-space indent is REQUIRED.
     global:

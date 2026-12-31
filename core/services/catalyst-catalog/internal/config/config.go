@@ -58,6 +58,11 @@ type Config struct {
 	// catalyst-api's seam at products/catalyst/bootstrap/api/internal/auth).
 	SessionCookieName string
 
+	// SessionCheckFile is the mounted document of the control-plane API's
+	// session check (sessions.DocumentKey of the Secret of public keys).
+	// Until it exists every request with a session is refused.
+	SessionCheckFile string
+
 	// AnonymousReads — when true, callers without a session can list the
 	// public + sovereign-curated catalog (no per-Org private). Default
 	// false (closed by default per docs/INVIOLABLE-PRINCIPLES.md #1).
@@ -76,6 +81,7 @@ func Load() (Config, error) {
 		OrgPrivateRepoSuffix: envDefault("CATALOG_ORG_PRIVATE_REPO", "shared-blueprints"),
 		SovereignFQDN:        os.Getenv("SOVEREIGN_FQDN"),
 		SessionCookieName:    envDefault("CATALOG_SESSION_COOKIE", "catalyst_session"),
+		SessionCheckFile:     envDefault("CATALOG_SESSION_CHECK_FILE", "/etc/catalyst/session-check/session-check.json"),
 		AnonymousReads:       parseBool(os.Getenv("CATALOG_ANONYMOUS_READS")),
 	}
 

@@ -118,6 +118,8 @@ renders nothing.
      while the sovereign host 302'd straight back to /login. The sovereign-
      admin host stays covered because it is the first redirectUri below. */ -}}
 {{- $postLogout := "+" -}}
+{{- /* The domain as it stands inside the realm file's quoted URLs. */ -}}
+{{- $fqdnText := include "bp-keycloak.sovereignDomain" . -}}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -133,9 +135,9 @@ metadata:
 data:
   sovereign-realm.json: |
     {
-      "realm": {{ $realmName | quote }},
+      "realm": {{ include "bp-keycloak.importLiteral" $realmName }},
       "enabled": true,
-      "displayName": {{ default "Sovereign" .Values.sovereignRealm.displayName | quote }},
+      "displayName": {{ include "bp-keycloak.importLiteral" (default "Sovereign" .Values.sovereignRealm.displayName) }},
       "sslRequired": "external",
       "registrationAllowed": false,
       "loginWithEmailAllowed": true,
@@ -155,15 +157,15 @@ data:
       },
       {{- if and .Values.smtp .Values.smtp.host }}
       "smtpServer": {
-        "host": {{ .Values.smtp.host | quote }},
-        "port": {{ .Values.smtp.port | default "587" | quote }},
-        "from": {{ .Values.smtp.from | default "noreply@openova.io" | quote }},
+        "host": {{ include "bp-keycloak.importLiteral" .Values.smtp.host }},
+        "port": {{ include "bp-keycloak.importLiteral" (.Values.smtp.port | default "587") }},
+        "from": {{ include "bp-keycloak.importLiteral" (.Values.smtp.from | default "noreply@openova.io") }},
         "fromDisplayName": "Sovereign Cloud",
-        "ssl": {{ .Values.smtp.ssl | default "false" | quote }},
-        "starttls": {{ .Values.smtp.starttls | default "true" | quote }},
-        "auth": {{ .Values.smtp.auth | default "true" | quote }}
+        "ssl": {{ include "bp-keycloak.importLiteral" (.Values.smtp.ssl | default "false") }},
+        "starttls": {{ include "bp-keycloak.importLiteral" (.Values.smtp.starttls | default "true") }},
+        "auth": {{ include "bp-keycloak.importLiteral" (.Values.smtp.auth | default "true") }}
         {{- if and .Values.smtp.user .Values.smtp.user }},
-        "user": {{ .Values.smtp.user | quote }}
+        "user": {{ include "bp-keycloak.importLiteral" .Values.smtp.user }}
         {{- end }}
       },
       {{- end }}
@@ -416,7 +418,7 @@ data:
       "clients": [
         {
           "clientId": "kubectl",
-          "name": "kubectl (per-Sovereign K8s api-server OIDC client)",
+          "name": "kubectl",
           "description": "Public OIDC client for kubectl OIDC login against k3s api-server (issue #326). Left intact from bp-keycloak 1.2.x.",
           "enabled": true,
           "publicClient": true,
@@ -454,7 +456,7 @@ data:
         },
         {
           "clientId": "catalyst-ui",
-          "name": "Catalyst UI (Sovereign console)",
+          "name": "Sovereign console",
           "description": "Public PKCE client for the catalyst-ui SPA at console.<sovereignFQDN>. ID token includes groups + requiredActions claims for first-login UX (issue #604).",
           "enabled": true,
           "publicClient": true,
@@ -469,10 +471,10 @@ data:
              here — a static import cannot list the unbounded, dynamic set of
              Orgs, and the former mid-host wildcard was inert. */}}
           "redirectUris": [
-            "https://console.{{ .Values.sovereignFQDN }}/*"
+            "https://console.{{ $fqdnText }}/*"
           ],
           "webOrigins": [
-            "https://console.{{ .Values.sovereignFQDN }}"
+            "https://console.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -493,7 +495,7 @@ data:
           "attributes": {
             "pkce.code.challenge.method": "S256",
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": {{ $postLogout | quote }}
+            "post.logout.redirect.uris": {{ include "bp-keycloak.importLiteral" $postLogout }}
           }
         },
         {{- /*
@@ -590,7 +592,7 @@ data:
         */ -}},
         {
           "clientId": "grafana",
-          "name": "Grafana (Tier-1 silent-SSO)",
+          "name": "Grafana",
           "description": "G117.5 #2744 — observability UI silent-SSO via catalyst-pin broker.",
           "enabled": true,
           "publicClient": false,
@@ -601,10 +603,10 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-grafana)",
           "redirectUris": [
-            "https://grafana.{{ .Values.sovereignFQDN }}/*"
+            "https://grafana.{{ $fqdnText }}/*"
           ],
           "webOrigins": [
-            "https://grafana.{{ .Values.sovereignFQDN }}"
+            "https://grafana.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -622,12 +624,12 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://grafana.{{ .Values.sovereignFQDN }}/*"
+            "post.logout.redirect.uris": "https://grafana.{{ $fqdnText }}/*"
           }
         },
         {
           "clientId": "gitea",
-          "name": "Gitea (Tier-1 silent-SSO)",
+          "name": "Gitea",
           "description": "G117.5 #2744 — code-host silent-SSO via catalyst-pin broker.",
           "enabled": true,
           "publicClient": false,
@@ -638,10 +640,10 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-gitea)",
           "redirectUris": [
-            "https://gitea.{{ .Values.sovereignFQDN }}/*"
+            "https://gitea.{{ $fqdnText }}/*"
           ],
           "webOrigins": [
-            "https://gitea.{{ .Values.sovereignFQDN }}"
+            "https://gitea.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -659,12 +661,12 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://gitea.{{ .Values.sovereignFQDN }}/*"
+            "post.logout.redirect.uris": "https://gitea.{{ $fqdnText }}/*"
           }
         },
         {
           "clientId": "harbor",
-          "name": "Harbor (Tier-1 silent-SSO)",
+          "name": "Harbor",
           "description": "G117.5 #2744 — registry UI silent-SSO via catalyst-pin broker. EXT_ENDPOINT in Harbor core ConfigMap MUST match the registry.<sov-fqdn> redirectUri.",
           "enabled": true,
           "publicClient": false,
@@ -675,10 +677,10 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-harbor)",
           "redirectUris": [
-            "https://registry.{{ .Values.sovereignFQDN }}/*"
+            "https://registry.{{ $fqdnText }}/*"
           ],
           "webOrigins": [
-            "https://registry.{{ .Values.sovereignFQDN }}"
+            "https://registry.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -696,12 +698,12 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://registry.{{ .Values.sovereignFQDN }}/*"
+            "post.logout.redirect.uris": "https://registry.{{ $fqdnText }}/*"
           }
         },
         {
           "clientId": "openbao",
-          "name": "OpenBao (Tier-1 silent-SSO)",
+          "name": "OpenBao",
           "description": "G117.5 #2744 — secrets-manager UI silent-SSO via catalyst-pin broker. CLI loopback included for `bao login -method=oidc`.",
           "enabled": true,
           "publicClient": false,
@@ -712,12 +714,12 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-openbao)",
           "redirectUris": [
-            "https://bao.{{ .Values.sovereignFQDN }}/ui/vault/auth/oidc/oidc/callback",
-            "https://bao.{{ .Values.sovereignFQDN }}/sso/landing",
+            "https://bao.{{ $fqdnText }}/ui/vault/auth/oidc/oidc/callback",
+            "https://bao.{{ $fqdnText }}/sso/landing",
             "http://localhost:8250/oidc/callback"
           ],
           "webOrigins": [
-            "https://bao.{{ .Values.sovereignFQDN }}"
+            "https://bao.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -760,7 +762,7 @@ data:
         */ -}},
         {
           "clientId": "guacamole",
-          "name": "Apache Guacamole (Tier-2 silent-SSO)",
+          "name": "Apache Guacamole",
           "description": "G117.5 #2744 — remote-desktop gateway silent-SSO via catalyst-pin broker. Guacamole webapp redirects to /; the client secret is a value generated in the store.",
           "enabled": true,
           "publicClient": false,
@@ -790,10 +792,10 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-guacamole)",
           "redirectUris": [
-            "https://guacamole.{{ .Values.sovereignFQDN }}/*"
+            "https://guacamole.{{ $fqdnText }}/*"
           ],
           "webOrigins": [
-            "https://guacamole.{{ .Values.sovereignFQDN }}"
+            "https://guacamole.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -811,12 +813,12 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://guacamole.{{ .Values.sovereignFQDN }}/*"
+            "post.logout.redirect.uris": "https://guacamole.{{ $fqdnText }}/*"
           }
         },
         {
           "clientId": "powerdns-admin",
-          "name": "PowerDNS-Admin (Tier-2 silent-SSO)",
+          "name": "PowerDNS-Admin",
           "description": "#3741/#3852 DNS UI silent-SSO via bp-oidc-gate. Registers BOTH /oauth2/callback (gate) + /oidc/authorized (PDA authlib) — #3741 over-stripped the latter, causing KC 'Invalid parameter: redirect_uri'.",
           "enabled": true,
           "publicClient": false,
@@ -827,11 +829,11 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-powerdns-admin)",
           "redirectUris": [
-            "https://pdns-admin.{{ .Values.sovereignFQDN }}/oauth2/callback",
-            "https://pdns-admin.{{ .Values.sovereignFQDN }}/oidc/authorized"
+            "https://pdns-admin.{{ $fqdnText }}/oauth2/callback",
+            "https://pdns-admin.{{ $fqdnText }}/oidc/authorized"
           ],
           "webOrigins": [
-            "https://pdns-admin.{{ .Values.sovereignFQDN }}"
+            "https://pdns-admin.{{ $fqdnText }}"
           ],
           {{- /*
             #5334 — `roles` DROPPED from defaultClientScopes (gate-only): the
@@ -867,12 +869,12 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://pdns-admin.{{ .Values.sovereignFQDN }}/*"
+            "post.logout.redirect.uris": "https://pdns-admin.{{ $fqdnText }}/*"
           }
         },
         {
           "clientId": "hubble-ui",
-          "name": "Cilium Hubble UI (Tier-2 silent-SSO)",
+          "name": "Cilium Hubble UI",
           "description": "G117.5 #2744 — network observability UI silent-SSO via catalyst-pin broker. Pre-declared for the planned oauth2-proxy sidecar in front of hubble-ui.",
           "enabled": true,
           "publicClient": false,
@@ -883,10 +885,10 @@ data:
           "authorizationServicesEnabled": false,
           "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-hubble-ui)",
           "redirectUris": [
-            "https://hubble.{{ .Values.sovereignFQDN }}/oauth2/callback"
+            "https://hubble.{{ $fqdnText }}/oauth2/callback"
           ],
           "webOrigins": [
-            "https://hubble.{{ .Values.sovereignFQDN }}"
+            "https://hubble.{{ $fqdnText }}"
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -1156,7 +1158,7 @@ data:
             catalyst-api mints from its own SOVEREIGN_FQDN — pointing it inward
             would trade a connectivity failure for a validation failure.
             */ -}}
-            {{- $apiPublic := printf "https://api.%s" .Values.sovereignFQDN }}
+            {{- $apiPublic := printf "https://api.%s" $fqdnText }}
             {{- $apiBackchannel := $apiPublic }}
             {{- with trim (.Values.catalystAPIInternalURL | default "") }}
             {{- $apiBackchannel = trimSuffix "/" . }}
@@ -1233,8 +1235,8 @@ data:
       "users": [
         {{- if and $ownerEmail (contains "@" $ownerEmail) }}
         {
-          "username": {{ $ownerEmail | quote }},
-          "email": {{ $ownerEmail | quote }},
+          "username": {{ include "bp-keycloak.importLiteral" $ownerEmail }},
+          "email": {{ include "bp-keycloak.importLiteral" $ownerEmail }},
           "enabled": true,
           "emailVerified": true,
           "groups": [

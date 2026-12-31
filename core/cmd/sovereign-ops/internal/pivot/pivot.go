@@ -990,7 +990,14 @@ func packObjectStorageFields(dir, provider string) (map[string]string, error) {
 		return nil, fmt.Errorf("read the pack's main.tf: %w", err)
 	}
 	from, out := map[string]string{}, map[string]string{}
-	for _, m := range storageLine.FindAllStringSubmatch(string(tf), -1) {
+	for line := range strings.Lines(string(tf)) {
+		if !strings.Contains(line, "object_storage_") {
+			continue // The expression over a whole module is slow.
+		}
+		m := storageLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
 		part := m[1] + "-key"
 		if cur, ok := from[part]; ok && cur != m[2] {
 			return nil, fmt.Errorf("the pack's main.tf gives the object storage's %s as %s and as %s", part, cur, m[2])

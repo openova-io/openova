@@ -27,11 +27,11 @@ func TestIntegrationSecondPayment_OneOrderOneDebit(t *testing.T) {
 		return countRows(t, db, `SELECT COUNT(*) FROM orders WHERE tenant_id = $1`, tenant)
 	}
 
-	if _, err := s.CreditOnlyCheckout(ctx, order(first, "org-one", "")); err != nil {
+	if _, err := s.CreditOnlyCheckout(ctx, order(first, "org-one", ""), nil); err != nil {
 		t.Fatalf("first payment: %v", err)
 	}
 	for who, c := range map[string]*Customer{"the same customer": first, "another customer": second} {
-		if _, err := s.CreditOnlyCheckout(ctx, order(c, "org-one", "TENOFF")); !errors.Is(err, ErrOrderAlreadyPaid) {
+		if _, err := s.CreditOnlyCheckout(ctx, order(c, "org-one", "TENOFF"), nil); !errors.Is(err, ErrOrderAlreadyPaid) {
 			t.Errorf("%s pays again: want ErrOrderAlreadyPaid, got %v", who, err)
 		}
 	}
@@ -53,7 +53,7 @@ func TestIntegrationSecondPayment_OneOrderOneDebit(t *testing.T) {
 			if i%2 == 1 {
 				c = second
 			}
-			_, errs[i] = s.CreditOnlyCheckout(ctx, order(c, "org-two", ""))
+			_, errs[i] = s.CreditOnlyCheckout(ctx, order(c, "org-two", ""), nil)
 		}(i)
 	}
 	wg.Wait()
@@ -76,7 +76,7 @@ func TestIntegrationSecondPayment_OneOrderOneDebit(t *testing.T) {
 	}
 
 	// Another order of the same customer is another tenant: it is paid.
-	if _, err := s.CreditOnlyCheckout(ctx, order(first, "org-three", "")); err != nil {
+	if _, err := s.CreditOnlyCheckout(ctx, order(first, "org-three", ""), nil); err != nil {
 		t.Errorf("a new Organization of a customer who paid before: %v", err)
 	}
 }

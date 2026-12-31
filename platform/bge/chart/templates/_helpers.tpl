@@ -53,7 +53,7 @@ bp-bge.validate fails the render on what the configSchema of blueprint.yaml
 refuses, and on the rules the schema language cannot say. It renders nothing.
 */}}
 {{- define "bp-bge.validate" -}}
-{{- $sourceRe := "^(oci://[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$" }}
+{{- $sourceRe := "^((oci://)?[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$" }}
 {{- $nameRe := "^[a-z0-9][a-z0-9.-]{0,62}$" }}
 {{- range $key := list "home" "enabled" }}
 {{- if not (kindIs "bool" (get $.Values $key)) }}
@@ -80,7 +80,7 @@ refuses, and on the rules the schema language cannot say. It renders nothing.
 {{- end }}
 {{- $source := toString $v.source }}
 {{- if not (regexMatch $sourceRe $source) }}
-{{- fail (printf "bp-bge: %s.source %q is neither oci://<host>/<path>@sha256:<64 hex> nor hf://<owner>/<name>" $role $source) }}
+{{- fail (printf "bp-bge: %s.source %q is neither [oci://]<host>/<path>@sha256:<64 hex> nor hf://<owner>/<name>" $role $source) }}
 {{- end }}
 {{- if hasPrefix "hf://" $source }}
 {{- if not (regexMatch "^[a-f0-9]{40}$" (toString $v.revision)) }}

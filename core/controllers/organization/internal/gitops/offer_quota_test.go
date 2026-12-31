@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -227,6 +228,51 @@ func withoutListenerTLS(t *testing.T, out map[string][]byte) map[string][]byte {
 	return cp
 }
 
+// agentRuntimeEdits are the edits the agent runtime's own release (AIP-622)
+// made to the bytes of an Organization without one, each a pair of the text the
+// render carries now and the text it carried before: the callers rule admits
+// the Substrate's egress gateway instead of all of ate-system, and the platform
+// class recognises the runtime's pods.
+var agentRuntimeEdits = [][2]string{
+	{"    # only: catalyst-api, ops-records, and the Substrate's egress gateway in\n" +
+		"    # ate-system, through which the agents call. The workers of every\n" +
+		"    # Organization run in ate-system too and are not admitted. The install's\n",
+		"    # only: catalyst-api, ops-records, and the agent substrate in ate-system,\n" +
+			"    # the callers rule measured by test T10 of that spike. The install's\n"},
+	{"            k8s:io.kubernetes.pod.namespace: ate-system\n            k8s:app: atenet-egress\n",
+		"            k8s:io.kubernetes.pod.namespace: ate-system\n"},
+	{"  bp-openclaw, bp-agenity, bp-kagent, oidc-gate and their Helm hook Jobs).\n" +
+		"  Scopes the Organization namespace's platform-quota; plan-quota carries every\n" +
+		"  other pod.\n",
+		"  bp-openclaw, bp-agenity, oidc-gate and their Helm hook Jobs). Scopes the\n" +
+			"  Organization namespace's platform-quota; plan-quota carries every other pod.\n"},
+	{", 'bp-kagent']", "]"},
+	{"\n        variables.labels[?'cnpg.io/cluster'].orValue('').endsWith('bp-kagent-postgres') ||", ""},
+}
+
+// withoutAgentRuntime returns a copy of out with agentRuntimeEdits undone. It
+// fails when an edit is not in the render.
+func withoutAgentRuntime(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	for k, v := range out {
+		cp[k] = v
+	}
+	for _, e := range agentRuntimeEdits {
+		n := 0
+		for k, v := range cp {
+			if c := strings.Count(string(v), e[0]); c > 0 {
+				n += c
+				cp[k] = []byte(strings.ReplaceAll(string(v), e[0], e[1]))
+			}
+		}
+		if n == 0 {
+			t.Fatalf("the render does not carry %q", e[0])
+		}
+	}
+	return cp
+}
+
 // clusterDNSPeers are the lines that bind the DNS egress rule of the
 // Organization's NetworkPolicy to the DNS pods; the older rule was the bare
 // port list with the comment dnsAnyAddress.
@@ -262,6 +308,51 @@ func withoutClusterDNSPeers(t *testing.T, out map[string][]byte) map[string][]by
 	}
 	if n == 0 {
 		t.Fatal("no file binds the DNS egress rule to the DNS pods")
+	}
+	return cp
+}
+
+// agentPodExclusion is what the shared definition of the customer's components
+// added to the Policy that stamps the platform class: an agent Pod gets none.
+// The render holds the retiring releases too, whose own exclusion stood there
+// before.
+const agentPodExclusion = "orValue('') in ['agent-pod', 'per-user-pod'])"
+
+const retiringExclusion = "orValue('') in ['per-user-pod'])"
+
+// withoutAgentPodExclusion returns a copy of out with that one entry
+// undone. It fails unless the render carries it exactly once.
+func withoutAgentPodExclusion(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	n := 0
+	for k, v := range out {
+		n += strings.Count(string(v), agentPodExclusion)
+		cp[k] = []byte(strings.ReplaceAll(string(v), agentPodExclusion, retiringExclusion))
+	}
+	if n != 1 {
+		t.Fatalf("the agent Pods are left out of the platform scope %d times, want once", n)
+	}
+	return cp
+}
+
+// withoutAgentPodNetwork returns a copy of out without the two documents of the
+// agent Pod's network (SEC-627) and their lines in the index of the host-side
+// tree. It fails unless the shared tree and the other regions' copy carry each
+// exactly once.
+func withoutAgentPodNetwork(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := maps.Clone(out)
+	for _, dir := range []string{SharedHostAppsDir, RegionBaselineHostAppsDir} {
+		index := dir + "/kustomization.yaml"
+		for _, doc := range []string{agentPodFenceDoc, agentPodWorkspaceDoc} {
+			line := "  - " + doc + "\n"
+			if _, ok := cp[dir+"/"+doc]; !ok || strings.Count(string(cp[index]), line) != 1 {
+				t.Fatalf("%s: %s is not rendered and indexed exactly once", dir, doc)
+			}
+			delete(cp, dir+"/"+doc)
+			cp[index] = []byte(strings.Replace(string(cp[index]), line, "", 1))
+		}
 	}
 	return cp
 }
@@ -308,6 +399,44 @@ func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte 
 	return cp
 }
 
+// notificationEgress is the rule that opens the way to the notification service
+// (SVC-612).
+const notificationEgress = `    # THE NOTIFICATION SERVICE (SVC-612): a product of the Organization sends
+    # its own notices with the token of its service account in this namespace.
+    # Only the service's Pods, only its port, in the primary region behind a
+    # global Service. It is no entry of agentPlaneServices on purpose: the
+    # service checks a token at the API server of the host, which knows no
+    # token of a vCluster, so the organization fence keeps denying the way to
+    # the pods the vCluster syncs.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: notification
+            k8s:app.kubernetes.io/name: notification
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+`
+
+// withoutNotificationEgress returns a copy of out without that rule in every
+// file that carries it. It fails when no file does.
+func withoutNotificationEgress(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	n := 0
+	for k, v := range out {
+		n += strings.Count(string(v), notificationEgress)
+		cp[k] = []byte(strings.ReplaceAll(string(v), notificationEgress, ""))
+	}
+	if n == 0 {
+		t.Fatal("no file opens the way to the notification service")
+	}
+	return cp
+}
+
 // withoutKindLabel returns a copy of out without the namespace's label of the
 // Organization's kind, which it requires once, as a customer's.
 func withoutKindLabel(t *testing.T, out map[string][]byte) map[string][]byte {
@@ -337,9 +466,15 @@ func withoutKindLabel(t *testing.T, out map[string][]byte) map[string][]byte {
 // also taken without the store's listener TLS, which came later (SEC-330);
 // withoutListenerTLS requires each of its edits. It is taken without the
 // DNS pods the egress rule for port 53 is bound to, which came later as well;
-// withoutClusterDNSPeers requires them. It is taken without the wrapper chart of
-// the virtual cluster; withoutWrapperChart requires it. Last, it is taken
+// withoutClusterDNSPeers requires them. It is taken without the wrapper chart
+// of the virtual cluster; withoutWrapperChart requires it. It is taken
 // without the label of the Organization's kind; withoutKindLabel requires it.
+// It is taken without the exclusion of the agent Pods from the platform scope;
+// withoutAgentPodExclusion requires it. It is taken without the two documents
+// of the agent Pod's network; withoutAgentPodNetwork requires them. It is taken
+// without the rule to the notification service (SVC-612);
+// withoutNotificationEgress requires it. Last, an Organization may have an agent
+// runtime; withoutAgentRuntime requires what that changed for one without.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
 	committed, err := offer.Parse(offer.Default().Raw)
@@ -377,7 +512,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, a)))))); got != c.digest {
+		if got := renderDigest(withoutAgentRuntime(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, a)))))))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}

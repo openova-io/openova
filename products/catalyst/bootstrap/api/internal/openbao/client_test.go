@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -478,5 +480,61 @@ func TestLoginKubernetes_RequiresRole(t *testing.T) {
 	c := New("http://x", "")
 	if _, err := c.LoginKubernetes(context.Background(), "kubernetes", "", writeSAToken(t, "j")); err == nil {
 		t.Fatal("expected error for empty role; got nil")
+	}
+}
+
+// TestUpdateKVv2: the write names the version that was read, a lost race is
+// read again, and a failed read never becomes an empty entry.
+func TestUpdateKVv2(t *testing.T) {
+	add := func(held map[string]any) (map[string]any, error) {
+		list, _ := held["l"].([]any)
+		return map[string]any{"l": append(list, "x")}, nil
+	}
+	for name, tc := range map[string]struct {
+		reads  []string // status and body of each read
+		writes []int
+		cas    []float64
+		ok     bool
+	}{
+		"a new entry":            {[]string{`404 {"errors":[]}`}, []int{200}, []float64{0}, true},
+		"a deleted entry":        {[]string{`404 {"data":{"data":null,"metadata":{"version":3}}}`}, []int{200}, []float64{3}, true},
+		"another writer first":   {[]string{`200 {"data":{"data":{"l":["a"]},"metadata":{"version":4}}}`, `200 {"data":{"data":{"l":["a","b"]},"metadata":{"version":5}}}`}, []int{400, 200}, []float64{4, 5}, true},
+		"a read that is refused": {[]string{`403 {"errors":["no"]}`}, nil, nil, false},
+	} {
+		var cas []float64
+		var last map[string]any
+		reads, writes := 0, 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				code, body, _ := strings.Cut(tc.reads[reads], " ")
+				reads++
+				n, _ := strconv.Atoi(code)
+				w.WriteHeader(n)
+				_, _ = io.WriteString(w, body)
+				return
+			}
+			var in struct {
+				Data    map[string]any     `json:"data"`
+				Options map[string]float64 `json:"options"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				t.Error(err)
+			}
+			cas, last = append(cas, in.Options["cas"]), in.Data
+			w.WriteHeader(tc.writes[writes])
+			if tc.writes[writes] == http.StatusBadRequest {
+				_, _ = io.WriteString(w, `{"errors":["check-and-set parameter did not match the current version"]}`)
+			}
+			writes++
+		}))
+		c := New(srv.URL, "t")
+		err := c.UpdateKVv2(context.Background(), "secret", "p", add)
+		srv.Close()
+		if (err == nil) != tc.ok || !reflect.DeepEqual(cas, tc.cas) {
+			t.Errorf("%s: %v, versions %v, want %v", name, err, cas, tc.cas)
+		}
+		if name == "another writer first" && !reflect.DeepEqual(last["l"], []any{"a", "b", "x"}) {
+			t.Errorf("%s: wrote %v", name, last)
+		}
 	}
 }

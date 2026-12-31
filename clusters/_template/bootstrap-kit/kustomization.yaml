@@ -269,11 +269,9 @@ resources:
   - 30-trivy.yaml
   - 31-falco.yaml
   - 34-velero.yaml
-  # bp-vllm (slot 39) — in-cluster vLLM inference server (Qwen2.5-Coder-
-  # 1.5B-Instruct on CPU by default). Its workload is OFF by default:
-  # vllm.enabled reads ${SOVEREIGN_VLLM_ENABLED:-false} from the
-  # bootstrap-kit Kustomization substitute, and an overlay that sets
-  # SOVEREIGN_VLLM_ENABLED=true turns it on.
+  # bp-vllm (slot 39) — one chat model served by vLLM. The kit installs it
+  # switched off: the namespace and a release without a server. The head of the
+  # slot file names what an overlay sets to serve a model.
   - 39-bp-vllm.yaml
   # bp-bge (slot 42, PRD-208) — embeddings and reranking on CPU, the task back
   # ends embedding and rerank of slot 81, in namespace model-serving. Its

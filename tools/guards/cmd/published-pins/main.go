@@ -48,11 +48,16 @@
 //
 // Usage (from tools/guards):
 //
-//	go run ./cmd/published-pins [--root <repository root>]
+//	go run ./cmd/published-pins [--root <repository root>] [--images]
 //
 // Exit 0 when every moving pin of every published image is held and every
 // published image of the kit is copied, 1 with a finding for each that is not, 2
 // when the tree cannot be read.
+//
+// With --images it judges nothing: it prints one line
+// "<image>\t<workflow>\t<build file>" for every image whose version tag a
+// workflow publishes on a push (images.go), which `sovereign-ops release-chart
+// --builds` reads. Exit 2 when it finds none.
 package main
 
 import (
@@ -754,6 +759,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("published-pins", flag.ContinueOnError)
 	fl.SetOutput(stderr)
 	root := fl.String("root", "", "repository root (default: the git checkout around the working directory)")
+	images := fl.Bool("images", false, "print the images whose version tags the workflows publish on a push, and judge nothing")
 	if err := fl.Parse(args); err != nil {
 		return 2
 	}
@@ -764,6 +770,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		*root = r
+	}
+	if *images {
+		list, err := versionImages(os.DirFS(*root))
+		if err != nil {
+			say(stderr, "published-pins: %v\n", err)
+			return 2
+		}
+		for _, im := range list {
+			say(stdout, "%s\t%s\t%s\n", im.Name, im.Workflow, im.Build)
+		}
+		return 0
 	}
 	r, err := Check(*root)
 	if err != nil {

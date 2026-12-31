@@ -5,7 +5,8 @@
 #   R1  The mode "own" with an offer: two replicas behind a disruption budget,
 #       one ClusterIP Service without a node port, no Secret object, every
 #       credential a mounted file, and mail leaves only to the mail server's
-#       submission port.
+#       submission port. The Pods of the Organizations are admitted on 8080
+#       alone, by the label the platform writes on their namespaces.
 #   R2  The mode "own" without an offer (a new Sovereign before its owner
 #       turned anything on): no mail login, no way out for mail, no route.
 #   R3  The mode "parent": the one way out is the parent's address on 443, no
@@ -111,6 +112,12 @@ elif grep -q 'global.registryMirror is required for the image proxy-quay/x/y:1' 
 else
   fail "the refusal does not name the image: $(cat "$TMP/unknown.err")"
 fi
+
+is "the Organizations are admitted by the label of their namespace" \
+  "$(get offer CiliumNetworkPolicy notification '.spec.ingress[] | select(.fromEndpoints[0].matchExpressions[0].operator == "In") | .fromEndpoints[0].matchExpressions[0].key + " " + (.fromEndpoints[0].matchExpressions[0].values | join(",")) + " " + .toPorts[0].ports[].port')" \
+  "k8s:io.cilium.k8s.namespace.labels.openova.io/tier org,corporate 8080"
+is "nobody is admitted without a selector" \
+  "$(get offer CiliumNetworkPolicy notification '.spec.ingress[] | select((.fromEntities == null) and ((.fromEndpoints | length) != 1)) | .toPorts')" ""
 
 echo "R2  mode own without an offer"
 is "no mail login" "$(grep -c 'notification-mail\|NOTIFICATION_MAIL_' "$TMP/closed.yaml" || true)" 0

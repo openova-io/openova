@@ -44,7 +44,9 @@ spec:
                   name: org-services-config
                   key: NATS_URL
             # VALKEY_ADDR: the record of the events whose mail has gone out, so
-            # that an event the bus delivers twice gives one mail. Only when
+            # that an event the bus delivers twice gives one mail, and the record
+            # of ended sessions (ACC-625): a request whose session ended is
+            # refused, and none is served without the record. Only when
             # Valkey wants a password, the service reads the one auth.yaml reads,
             # as a mounted file (the volume valkey-password below).
             - name: VALKEY_ADDR

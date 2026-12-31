@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/openova-io/openova/core/services/shared/sessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -41,7 +42,7 @@ func TestStreamLogsEndsWithTheKey(t *testing.T) {
 	defer cancel()
 	session := func() string {
 		token, err := signer.SignCustomClaims(jwt.MapClaims{"iss": "https://console.site.example", "sub": "op@site.example",
-			"email": "op@site.example", "tier": "owner", "typ": auth.TypSession, "exp": time.Now().Add(time.Hour).Unix()})
+			"email": "op@site.example", "tier": "owner", "typ": sessions.TypSession, "exp": time.Now().Add(time.Hour).Unix()})
 		if err != nil {
 			t.Fatal(err)
 		}

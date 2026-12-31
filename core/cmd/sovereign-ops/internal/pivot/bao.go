@@ -24,6 +24,24 @@ type store interface {
 	put(ctx context.Context, path string, data map[string]interface{}) error
 }
 
+// versionedStore is a store that can write a path only if nobody wrote it since
+// it was read, and remove a path with every older version of it. The
+// replacement of the cloud key needs both; the other subcommands need neither,
+// so store does not ask for them.
+type versionedStore interface {
+	store
+	// getVersion is get with the version of the value, 0 for an absent path.
+	getVersion(ctx context.Context, path string) (map[string]interface{}, int, error)
+	// putVersion is put when the path still has the version it was read with,
+	// and errVersion when it has another one by now.
+	putVersion(ctx context.Context, path string, data map[string]interface{}, version int) error
+	// remove deletes the path with all its versions. An absent path is removed.
+	remove(ctx context.Context, path string) error
+}
+
+// errVersion is a write that another writer got to first.
+var errVersion = errors.New("another writer wrote the path first")
+
 // bao is a store logged in with a token of the Kubernetes auth method.
 type bao struct {
 	addr, token string
@@ -60,22 +78,50 @@ func baoLogin(ctx context.Context, hc *http.Client, addr, role, jwtFile string) 
 }
 
 func (b *bao) get(ctx context.Context, path string) (map[string]interface{}, error) {
+	data, _, err := b.getVersion(ctx, path)
+	return data, err
+}
+
+func (b *bao) getVersion(ctx context.Context, path string) (map[string]interface{}, int, error) {
 	out, err := b.call(ctx, http.MethodGet, kvMount+"/data/"+path, nil)
 	if errors.Is(err, errNoValue) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var v struct {
 		Data struct {
-			Data map[string]interface{} `json:"data"`
+			Data     map[string]interface{} `json:"data"`
+			Metadata struct {
+				Version int `json:"version"`
+			} `json:"metadata"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
-		return nil, fmt.Errorf("OpenBao answered GET %s/data/%s with no KV value: %w", kvMount, path, err)
+		return nil, 0, fmt.Errorf("OpenBao answered GET %s/data/%s with no KV value: %w", kvMount, path, err)
 	}
-	return v.Data.Data, nil
+	return v.Data.Data, v.Data.Metadata.Version, nil
+}
+
+func (b *bao) putVersion(ctx context.Context, path string, data map[string]interface{}, version int) error {
+	body, err := json.Marshal(map[string]interface{}{"data": data, "options": map[string]int{"cas": version}})
+	if err != nil {
+		return err
+	}
+	_, err = b.call(ctx, http.MethodPost, kvMount+"/data/"+path, body)
+	if err != nil && strings.Contains(err.Error(), "check-and-set") {
+		return fmt.Errorf("%w: %w", errVersion, err)
+	}
+	return err
+}
+
+func (b *bao) remove(ctx context.Context, path string) error {
+	_, err := b.call(ctx, http.MethodDelete, kvMount+"/metadata/"+path, nil)
+	if errors.Is(err, errNoValue) {
+		return nil
+	}
+	return err
 }
 
 func (b *bao) put(ctx context.Context, path string, data map[string]interface{}) error {
@@ -115,7 +161,7 @@ func (b *bao) call(ctx context.Context, method, path string, body []byte) ([]byt
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return out, nil
 	}
-	if resp.StatusCode == http.StatusNotFound && method == http.MethodGet {
+	if resp.StatusCode == http.StatusNotFound && (method == http.MethodGet || method == http.MethodDelete) {
 		return nil, errNoValue
 	}
 	var e struct {

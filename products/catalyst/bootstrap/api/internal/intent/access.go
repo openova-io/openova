@@ -20,10 +20,15 @@ package intent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -93,14 +98,13 @@ func OwnerGrant(obj *unstructured.Unstructured) bool {
 }
 
 // OwnerGrants are the grants of the owners of Organization org, one per
-// entry of spec.owners, as the organization-controller derived them: named
-// <slug>-<e-mail made a name>, the owner's e-mail as the Keycloak subject, one
-// application <slug> in namespace <slug> with the role of the owner's role
-// (ownerRole), and the labels of OrganizationLabel, openova.io/sovereign and
-// OwnerGrantLabel. No owner reference: a file is committed before the
-// Organization has a UID. Two entries of one e-mail are one grant, with the
-// role of the later entry, as the controller's last write left it. It is nil
-// when org is not an Organization with a slug.
+// entry of spec.owners: named by ownerGrantName, the owner's address
+// (ownerAddress) as the Keycloak subject, one application <slug> in namespace
+// <slug> with the role of the owner's role (ownerRole), and the labels of
+// OrganizationLabel, openova.io/sovereign and OwnerGrantLabel. No owner
+// reference: a file is committed before the Organization has a UID. Two
+// entries of one address are one grant, with the role of the later entry. It
+// is nil when org is not an Organization with a slug.
 func OwnerGrants(org *unstructured.Unstructured) []*unstructured.Unstructured {
 	if org == nil || org.GetKind() != "Organization" {
 		return nil
@@ -121,7 +125,7 @@ func OwnerGrants(org *unstructured.Unstructured) []*unstructured.Unstructured {
 			"apiVersion": "access.openova.io/v1alpha1",
 			"kind":       "UserAccess",
 			"spec": map[string]interface{}{
-				"user":         map[string]interface{}{"keycloakSubject": email},
+				"user":         map[string]interface{}{"keycloakSubject": ownerAddress(email)},
 				"sovereignRef": slug,
 				"applications": []interface{}{map[string]interface{}{
 					"app":        slug,
@@ -130,7 +134,7 @@ func OwnerGrants(org *unstructured.Unstructured) []*unstructured.Unstructured {
 				}},
 			},
 		}}
-		g.SetName(slug + "-" + ownerNameLeaf(email))
+		g.SetName(ownerGrantName(slug, email))
 		g.SetLabels(map[string]string{OrganizationLabel: slug, "openova.io/sovereign": sovereign, OwnerGrantLabel: OwnerGrantValue})
 		if i, seen := at[g.GetName()]; seen {
 			out[i] = g
@@ -142,20 +146,52 @@ func OwnerGrants(org *unstructured.Unstructured) []*unstructured.Unstructured {
 	return out
 }
 
-// ownerNameLeaf is the e-mail of an owner made the end of a grant name, as the
-// organization-controller made it (sanitizeEmail): lower case, "@" as
-// "-at-", "." and "_" as "-", "+" as "-plus-", at most 200 characters, no
-// "-" at either end.
-func ownerNameLeaf(email string) string {
-	out := strings.ToLower(email)
-	out = strings.ReplaceAll(out, "@", "-at-")
-	out = strings.ReplaceAll(out, ".", "-")
-	out = strings.ReplaceAll(out, "+", "-plus-")
-	out = strings.ReplaceAll(out, "_", "-")
-	if len(out) > 200 {
-		out = out[:200]
+// ownerAddress is the address of an owner as the identity server holds it:
+// without a space at either end and in lower case. Keycloak keeps a user name
+// in lower case and compares it without regard to case, so two spellings of
+// one address are one person; the cluster compares the subject of a grant
+// sign by sign, so the grant names the owner this way.
+func ownerAddress(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
+
+// plainOwnerAddress is an address of a-z, 0-9, "@" and single dots.
+var plainOwnerAddress = regexp.MustCompile(`^[a-z0-9]+(\.[a-z0-9]+)*@[a-z0-9]+(\.[a-z0-9]+)*$`)
+
+// digestEnd is an address whose last part looks like the digest ownerGrantName adds.
+var digestEnd = regexp.MustCompile(`[.@][0-9a-f]{20}$`)
+
+// ownerGrantName is the name of the grant of the owner email of Organization
+// slug: always a name the cluster accepts, and never the name of another owner
+// or another Organization. The organization-controller, which reads the grant
+// under this name, holds the same rule under the same function name; both test
+// it with one table.
+//
+// The readable form is <slug>-<address>, "@" written "-at-" and "." written
+// "-". It is taken only where it can be read back to one slug and one address:
+// the slug has no "-", the address is plainOwnerAddress, no part before its
+// "@" is "at", it does not end like a digest, and the name has at most 200
+// characters. In every other case (a letter outside ASCII, a "_", "+" or "-",
+// a long address) each sign outside a-z and 0-9 is a "-", the text is cut, and
+// the name ends in 20 digits of the SHA-256 of the slug and the address.
+func ownerGrantName(slug, email string) string {
+	const limit, digest = 200, 20
+	address := ownerAddress(email)
+	local, _, _ := strings.Cut(address, "@")
+	name := slug + "-" + strings.NewReplacer("@", "-at-", ".", "-", "+", "-plus-").Replace(address)
+	if len(name) <= limit && !strings.Contains(slug, "-") && plainOwnerAddress.MatchString(address) &&
+		!digestEnd.MatchString(address) && !slices.Contains(strings.Split(local, "."), "at") {
+		return name
 	}
-	return strings.Trim(out, "-")
+	name = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, name)
+	if len(name) > limit-digest-1 {
+		name = name[:limit-digest-1]
+	}
+	sum := sha256.Sum256([]byte(slug + "\x00" + address))
+	return strings.TrimRight(name, "-") + "-" + hex.EncodeToString(sum[:digest/2])
 }
 
 // ownerRole is the role of an application of the grant of an owner whose
@@ -208,8 +244,11 @@ func checkOwnerGrants(grants []*unstructured.Unstructured) error {
 // read, with its blob SHA as precondition, so a delete or a change of that
 // file between the read and the commit makes it a conflict. A grant of an
 // owner that runs without a file (one the organization-controller wrote,
-// with an owner reference) gets its file under the name it runs with. An
-// Organization marked for deletion gets nothing. A conflict commits nothing
+// with an owner reference) gets its file under the name it runs with, when
+// that is the name of ownerGrantName. A file that holds the grant of a present
+// owner under an earlier name is deleted in the commit that writes the grant
+// under its present one (renamedOwnerGrants). An Organization marked for
+// deletion gets nothing. A conflict commits nothing
 // and is not an error: the next pass reads again. A grant of an owner who
 // left the list is not deleted. A grant the schema refuses is a *SchemaError
 // and commits nothing. It does not wait for Flux. It returns the names it
@@ -266,6 +305,11 @@ func CommitOwnerGrants(ctx context.Context, d Deps, org *unstructured.Unstructur
 	if len(names) == 0 {
 		return nil, nil
 	}
+	renamed, err := renamedOwnerGrants(ctx, d, slug, grants)
+	if err != nil {
+		return nil, err
+	}
+	change.Files = append(change.Files, renamed...)
 	// The Organization's file, unchanged, with its blob as precondition: the
 	// library leaves an unchanged file out of the commit and checks its
 	// IfMatch against the read it makes just before the commit.
@@ -277,6 +321,42 @@ func CommitOwnerGrants(ctx context.Context, d Deps, org *unstructured.Unstructur
 		return nil, err
 	}
 	return names, nil
+}
+
+// renamedOwnerGrants are the deletions, each with the blob SHA it was read
+// with, of the files of Organization slug that hold the grant of an owner in
+// grants under a name none of grants has: one person keeps one grant when the
+// rule of the names changes. A file that names nobody in grants stays.
+func renamedOwnerGrants(ctx context.Context, d Deps, slug string, grants []*unstructured.Unstructured) ([]gitwrite.FileChange, error) {
+	names, subjects := map[string]bool{}, map[string]bool{}
+	for _, g := range grants {
+		names[g.GetName()] = true
+		subjects[grantSubject(g)] = true
+	}
+	targets, err := organizationOwnerGrantTargets(ctx, d, slug)
+	if err != nil {
+		return nil, err
+	}
+	var out []gitwrite.FileChange
+	for _, t := range targets {
+		if names[t.Name] {
+			continue
+		}
+		content, sha, err := d.Git.Read(ctx, gitwrite.FleetIntent(d.FQDN), OfferRepo, t.Path)
+		if err != nil {
+			return nil, err
+		}
+		if old, ok := parseFile(content); ok && subjects[grantSubject(old)] {
+			out = append(out, gitwrite.FileChange{Path: t.Path, Op: gitwrite.OpDelete, IfMatch: sha})
+		}
+	}
+	return out, nil
+}
+
+// grantSubject is the address the grant g is for, as ownerAddress writes it.
+func grantSubject(g *unstructured.Unstructured) string {
+	subject, _, _ := unstructured.NestedString(g.Object, "spec", "user", "keycloakSubject")
+	return ownerAddress(subject)
 }
 
 // sameFile reports whether two intent files hold the same object once their
@@ -418,6 +498,7 @@ func UpdateAccess(ctx context.Context, d Deps, name string, mutate func(*unstruc
 		if err != nil {
 			return Outcome{}, err
 		}
+		before := obj.DeepCopy()
 		if err := mutate(obj); err != nil {
 			return Outcome{}, err
 		}
@@ -429,6 +510,9 @@ func UpdateAccess(ctx context.Context, d Deps, name string, mutate func(*unstruc
 			accessSummary("Change", name), author, via, sha, nil)
 		if gitwrite.IsConflict(err) && try < updateRetries {
 			continue
+		}
+		if !reflect.DeepEqual(before.Object["spec"], obj.Object["spec"]) {
+			endSessionsOf(ctx, d, before, out, err)
 		}
 		return out, err
 	}
@@ -442,13 +526,29 @@ func DeleteAccess(ctx context.Context, d Deps, name string, author gitwrite.Iden
 	if err := organizationDeps(d); err != nil {
 		return Outcome{}, err
 	}
-	_, sha, err := accessFile(ctx, d, name)
+	obj, sha, err := accessFile(ctx, d, name)
 	if err != nil {
 		return Outcome{}, err
 	}
 	target := Target{APIVersion: "access.openova.io/v1alpha1", Kind: "UserAccess", Name: name, Path: AccessPath(d.FQDN, name)}
 	d.Cache = deleting{d.Cache}
-	return Submit(ctx, d, gitwrite.FleetIntent(d.FQDN), OfferRepo, nil, []Target{target}, nil, accessSummary("Revoke", name), author, via, sha, nil)
+	out, err := Submit(ctx, d, gitwrite.FleetIntent(d.FQDN), OfferRepo, nil, []Target{target}, nil, accessSummary("Revoke", name), author, via, sha, nil)
+	endSessionsOf(ctx, d, obj, out, err)
+	return out, err
+}
+
+// endSessionsOf ends every session of the person that grant named before its
+// change, as a consequence of the committed change: out and err are the answer
+// of Submit, and a change that was refused or committed nothing ends no
+// session, because the right still stands. The change is in Git by then, so a
+// caller who goes away does not stop it. A grant of Keycloak groups names no
+// person.
+func endSessionsOf(ctx context.Context, d Deps, grant *unstructured.Unstructured, out Outcome, err error) {
+	person, _, _ := unstructured.NestedString(grant.Object, "spec", "user", "keycloakSubject")
+	if err != nil || out.Noop || d.EndSessions == nil || person == "" {
+		return
+	}
+	d.EndSessions(context.WithoutCancel(ctx), person)
 }
 
 // accessFile reads the file of grant name and its blob SHA. A live grant of

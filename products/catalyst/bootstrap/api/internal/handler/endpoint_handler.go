@@ -65,6 +65,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/passthrough"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
 )
 
@@ -349,13 +350,29 @@ func (h *Handler) HandleListAppEndpoints(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	app, err := launchapp.Find(r.Context(), client, ApplicationGVR(), uid)
-	if err != nil {
-		writeAppNotFound(w, uid, err)
+	// A request confined to one Organization is answered from that
+	// Organization's namespace and domain only, like the launch URL below.
+	var target launchapp.Target
+	scopedOrg, scoped := h.orgScopeForRequest(r)
+	if scoped {
+		if target, err = launchapp.InOrganization(r.Context(), client, ApplicationGVR(), scopedOrg, launchNamespace(h, r), uid); err != nil {
+			refuseConfinedLaunch(h, w, uid, scopedOrg, err)
+			return
+		}
+	} else {
+		app, err := launchapp.Find(r.Context(), client, ApplicationGVR(), uid)
+		if err != nil {
+			writeAppNotFound(w, uid, err)
+			return
+		}
+		target = launchapp.Target{Blueprint: siblings.BlueprintOf(app), Org: launchapp.OrgOf(app), Name: app.GetName()}
+	}
+	orgDomain, domainErr := h.resolveOrgDomain(r.Context(), client, target.Org, scoped)
+	if scoped && domainErr != nil {
+		refuseConfinedLaunch(h, w, uid, scopedOrg, domainErr)
 		return
 	}
-	bp := siblings.BlueprintOf(app)
-	bpDoc, bpErr := h.fetchBlueprint(r.Context(), r, bp)
+	bpDoc, bpErr := h.fetchBlueprint(r.Context(), r, target.Blueprint)
 	if bpErr != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"code":    "blueprint-unavailable",
@@ -363,7 +380,7 @@ func (h *Handler) HandleListAppEndpoints(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	endpoints := h.resolveEndpoints(r.Context(), client, app, bpDoc)
+	endpoints := h.resolveEndpoints(target, bpDoc, orgDomain, scoped)
 	writeJSON(w, http.StatusOK, listEndpointsResponse{Items: endpoints})
 }
 
@@ -639,6 +656,10 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		return nil, "", &refError{Status: rej.Status, Code: rej.Code, Field: "blueprint", Message: rej.Message}
 	}
 
+	if msg := routehosts.Refusal(body.Values, h.routeOwners(body.Org)); msg != "" { // SEC-648
+		return nil, "", &refError{Status: http.StatusBadRequest, Code: routehosts.RefusalCode, Field: "values", Message: msg}
+	}
+
 	// Topology gating per locked decision #1+#7.
 	// G117.3d #2780: multi-region detection MUST consult
 	// Sovereign.spec.regions, not the SOVEREIGN_REGIONS env var.
@@ -683,13 +704,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		admission.BlueprintMultiInstance{Enabled: mi.Enabled, MaxPerOrg: mi.MaxPerOrg},
 		existing,
 	)
-	chartVersion := func(ctx context.Context, bp string) (string, error) {
-		doc, err := h.resolveBlueprintMeta(ctx, bp, "")
-		if doc == nil {
-			return "", err
-		}
-		return doc.Version, err
-	}
+	chartVersion := binding.VersionOf(h.resolveBlueprintMeta, func(m *blueprintMeta) string { return m.Version })
 	// A name in use goes on to binding.Add: the same request again answers as the first call, other content 409.
 	rejection := instances.MapDecision(decision)
 	if rejection != nil && rejection.Code != admission.CodeNameCollision {
@@ -708,7 +723,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	// #4624 — stamp the ORG's public console host (from the tenant
 	// registry) so a bp-agenity instance gets
 	// spec.parameters.openovaMCP.tenantHost. Empty ⇒ no stamp, fail-closed.
-	seed.OrgConsoleHost = h.orgConsoleHostFor(seed.Namespace)
+	seed.OrgConsoleHost = h.routeOwners(seed.Namespace).ConsoleHost
 
 	// #3370 — backing-service journey. BEFORE creating the consumer:
 	// for each selection, either auto-create the backing service as its
@@ -1423,15 +1438,17 @@ func blueprintHasUserUIEndpoint(bp *blueprintMeta) bool {
 // application-controller's per-cluster Helm reconciler is the actual
 // source of truth; for the first cut we always answer Ready for an
 // existing Application).
-func (h *Handler) resolveEndpoints(ctx context.Context, client dynamic.Interface, app *unstructured.Unstructured, bp *blueprintMeta) []resolvedEndpoint {
+//
+// With confined the list is the Organization's own: an endpoint whose address
+// is not under orgDomain is the installation's and is left out, and the launch
+// URL is the application's own address, never the installation's sign-in shim.
+func (h *Handler) resolveEndpoints(target launchapp.Target, bp *blueprintMeta, orgDomain string, confined bool) []resolvedEndpoint {
 	out := []resolvedEndpoint{}
 	if bp == nil {
 		return out
 	}
-	org := launchapp.OrgOf(app)
-	appName := app.GetName()
+	org, appName := target.Org, target.Name
 	fqdn := h.endpointSovereignFQDN()
-	orgDomain, _ := h.resolveOrgDomain(ctx, client, org, false)
 	vars := hostnameVars{
 		SovereignFQDN: fqdn,
 		OrgSlug:       org,
@@ -1447,6 +1464,9 @@ func (h *Handler) resolveEndpoints(ctx context.Context, client dynamic.Interface
 			tls = *ep.TLS
 		}
 		hostname, hostErr := resolveHostnameTemplate(ep.HostnameTemplate, vars)
+		if confined && hostErr == nil && !launchapp.HostBelongsTo(hostname, orgDomain) {
+			continue
+		}
 		re := resolvedEndpoint{
 			Name:             ep.Name,
 			HostnameTemplate: ep.HostnameTemplate,
@@ -1479,7 +1499,7 @@ func (h *Handler) resolveEndpoints(ctx context.Context, client dynamic.Interface
 			// #3226 — prefer the server-side shim URL when the endpoint
 			// declares ssoShim (zero-click parity for SPA apps); else the
 			// app deep-link / legacy silent-SSO shape.
-			if shim := buildSSOShimURL(fqdn, appName); ep.SSOShim && shim != "" {
+			if shim := buildSSOShimURL(fqdn, appName); !confined && ep.SSOShim && shim != "" {
 				re.LaunchURL = shim
 			} else {
 				re.LaunchURL = buildLaunchURL(hostname, tls, ep.SSOInitPath)

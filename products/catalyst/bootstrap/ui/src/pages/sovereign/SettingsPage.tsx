@@ -58,12 +58,13 @@ import { PortalShell } from './PortalShell'
 import { useDeploymentEvents } from './useDeploymentEvents'
 import { useWizardStore } from '@/entities/deployment/store'
 import { useConsoleScope } from '@/shared/lib/useConsoleScope'
+import { OrganizationSettingsPage } from '@/pages/org/OrganizationSettingsPage'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { MarketplaceSection } from './settings/MarketplaceSection'
 import { MenuSection } from './settings/MenuSection'
 import { CapabilitiesSection } from './settings/CapabilitiesSection'
 import { ParentDomainsSection } from '@/pages/admin/parent-domains/ParentDomainsSection'
-import { SovereigntyCard } from '@/widgets/sovereignty'
+import { CloudKeyNotice, CloudKeyReminder, SovereigntyCard } from '@/widgets/sovereignty'
 
 /* ── Constants ──────────────────────────────────────────────────── */
 
@@ -193,22 +194,22 @@ export interface SettingsPageProps {
 /**
  * Every section below belongs to the whole Sovereign (its API tokens, its
  * domains, its cutover, its decommission), so none of it is offered in an
- * Organization's console and none of its calls is made there. Until the
- * session's scope is known, nothing is asked either.
+ * Organization's console and none of its calls is made there: that console
+ * shows the Organization's own settings at this address (ACC-623). Until the
+ * session's scope is known, nothing is asked.
  */
 export function SettingsPage(props: SettingsPageProps = {}) {
   const scope = useConsoleScope()
   if (scope.loading || scope.orgScoped) {
     return (
       <PortalShell deploymentId="" pageTitle="Settings">
-        <p
-          className="text-sm text-[var(--color-text-dim)]"
-          data-testid={scope.orgScoped ? 'settings-not-for-organization' : 'settings-loading'}
-        >
-          {scope.orgScoped
-            ? 'The settings of this Sovereign are managed by its administrators, not from the console of an Organization.'
-            : 'Loading…'}
-        </p>
+        {scope.loading ? (
+          <p className="text-sm text-[var(--color-text-dim)]" data-testid="settings-loading">
+            Loading…
+          </p>
+        ) : (
+          <OrganizationSettingsPage />
+        )}
       </PortalShell>
     )
   }
@@ -413,6 +414,7 @@ function SovereignSettingsPage({ disableStream = false }: SettingsPageProps) {
               description={desc('cloud-credentials')}
               pendingApi
             >
+              <CloudKeyNotice />
               <ul className="flex flex-col gap-2" data-testid="settings-cloud-creds-list">
                 <CredRow id="provider-token" label="Cloud provider token" />
                 <CredRow id="s3-access-key" label="S3 backup access key" />
@@ -584,7 +586,7 @@ function SovereignSettingsPage({ disableStream = false }: SettingsPageProps) {
               data-testid="settings-sovereignty"
               data-anchor-highlighted={anchor === 'sovereignty' ? 'true' : undefined}
             >
-              <SovereigntyCard />
+              <SovereigntyCard notice={<CloudKeyReminder />} />
             </div>
           </main>
         </div>

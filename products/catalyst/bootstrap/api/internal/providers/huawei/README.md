@@ -61,12 +61,15 @@ actually polymorphic — defeating the point of the refactor.
 
 ## Wipe: removed before the destroy (CLD-116)
 
-`tofu destroy` cannot remove three objects on this cloud, so `Wipe` first runs
-three named steps (`wipe_before_destroy.go`) with the purge's own calls, and
+`tofu destroy` cannot remove four objects on this cloud, so `Wipe` first runs
+four named steps (`wipe_before_destroy.go`) with the purge's own calls, and
 the report's `providerPurge` names what each removed (an empty list when
 nothing): `before_destroy_buckets` (the deployment's bucket, emptied and
 removed), `before_destroy_listeners` (each load-balancer listener, its default
-pool unset first, read back as gone before the next) and
+pool unset first, read back as gone before the next), `before_destroy_pools`
+(each pool of the load balancers, its members first, which are set through the
+API and not in the state, then its monitor; a refused call is repeated until
+the load balancer lists no pool) and
 `before_destroy_nat_rules` (each SNAT and DNAT rule, until the gateway lists
 none). A step that stops writes `<key>: <reason>` to the errors; the destroy
 and the purge run all the same. The module's `force_destroy` stays.

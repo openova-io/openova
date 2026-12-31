@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// makeJWT builds an unsigned JWT (signature is gibberish — we don't
-// verify in catalog-svc).
+// makeJWT builds a token without a real signature, for the functions that only
+// read one. session_test.go signs.
 func makeJWT(t *testing.T, claims map[string]interface{}) string {
 	t.Helper()
 	header := map[string]string{"alg": "RS256", "typ": "JWT"}
@@ -92,17 +92,6 @@ func TestParseClaims_HappyPath(t *testing.T) {
 	}
 	if !reflect.DeepEqual(c.Groups, []string{"/acme/admins", "/acme/developers"}) {
 		t.Errorf("Groups mismatch: %v", c.Groups)
-	}
-}
-
-func TestParseClaims_Expired(t *testing.T) {
-	tok := makeJWT(t, map[string]interface{}{
-		"sub": "alice",
-		"exp": time.Now().Add(-time.Hour).Unix(),
-	})
-	_, err := ParseClaims(tok)
-	if !errors.Is(err, ErrInvalidSession) {
-		t.Errorf("ParseClaims expired err = %v, want ErrInvalidSession", err)
 	}
 }
 

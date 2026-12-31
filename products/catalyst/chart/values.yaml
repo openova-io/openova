@@ -54,7 +54,8 @@ global:
   # decided that this Sovereign's Organization names live in zones its own
   # PowerDNS serves; catalyst-api and the organization controller then write
   # every name there with the key generated in the cluster (the copy
-  # powerdns-org-dns-api-key of bp-powerdns), never to the parent. `central`:
+  # powerdns-org-dns-api-key of bp-powerdns; catalyst-api mounts it in every mode,
+  # for the mail records), never to the parent. `central`:
   # the central write of a Sovereign of two regions or created before.
   orgDNS: central
   # wildcardCertIssuer (WILDCARD_CERT_ISSUER): with orgDNS local, the issuer of
@@ -155,8 +156,15 @@ sovereign:
     # CATALYST_SMTP_HOST code default in auth.go). mail.openova.io resolves via
     # FLAKY upstream DNS ("server misbehaving") and intermittently 502s the PIN
     # send (operator console PIN-login "could not deliver code"); the in-cluster
-    # svc resolves reliably with no external hairpin. Per-Sovereign overlays may
-    # still repoint via the sovereign-smtp-credentials Secret (source-wins).
+    # svc resolves reliably with no external hairpin.
+    # To send a Sovereign's mail through a relay, set MAIL_MODE to relay in the
+    # Sovereign's variables document (contract C5, in the cluster ConfigMap
+    # flux-system/sovereign-variables), with the relay's address in
+    # MAIL_RELAY_HOST and MAIL_RELAY_PORT, the sender in MAIL_FROM, and
+    # MAIL_RELAY_SECRET naming Secret catalyst-system/sovereign-mail-relay, which
+    # holds the relay's login (keys smtp-user and smtp-pass).
+    # The mirrored Secret sovereign-smtp-credentials is written by the platform:
+    # a hand edit there is written over at the next sync.
     # Empty: on the parent the chart fills in that Service and its sender; on
     # a Sovereign it stays empty, because neither exists there.
     host: ""
@@ -710,6 +718,14 @@ controllers:
     # validates it on a live env and flips this in the per-Sovereign values
     # overlay. Stays runtime-overridable per Inviolable Principle #4.
     perOrgRealmEnabled: false
+    # SVC-638: a product's client at the Git server, registered from the
+    # ConfigMap its release declares. false = the reconciler does not run, the
+    # controller may not list ConfigMaps and has no way to a peer region's
+    # secret store. A consent gives the product the person's whole right at the
+    # Git server; docs/SECURITY.md section 5.5 names what has to exist before
+    # this is switched on. bp-openbao has the matching value gitClients.enabled.
+    gitClients:
+      enabled: false
     # PR #3700 §4.3 (deferred half of #3687) — per-Org vCluster Flux loop.
     # On Organization-CR creation the org-controller now find-or-creates a
     # host-cluster Flux GitRepository + Kustomization that reconcile the
@@ -1181,13 +1197,14 @@ services:
 # ["{organization}"], admits the ServiceAccount <name> of every namespace
 # of an Organization (label openova.io/organization), for that Organization
 # only. The default has two entries: the one the gate checks need on a
-# fresh Sovereign, and the agent workspace (bp-agenity, ServiceAccount
+# fresh Sovereign (the test agent and the three service-management agents of
+# the Organization conformance), and the agent workspace (bp-agenity, ServiceAccount
 # agenity, agent agenity) of each Organization, with no values commit per
 # Organization; neither names an Organization wildcard. Any other workload
 # may ask for a token only after a values commit adds its entry. A value
 # that does not parse makes the route answer 503 agent-tokens-misconfigured.
 agentTokens:
-  callers: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]'
+  callers: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe", "correlator", "investigator", "scribe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]'
 
 # ─── productDoor: the two rights of each product (SEC-635) ────────────────
 # The one file of the rights of the products' door, the workload through
@@ -1289,8 +1306,26 @@ catalystApi:
   # global.sovereignMode is mothership, which mounts the class
   # catalyst-api-cloud-credentials (SOV-810). The mothership's literal
   # manifest (api-deployment-kustomize.yaml) names the same class.
+  #
+  # clouds (SOV-631) lets this chart render that class: for each cloud the
+  # installation serves, by provider name, the epoch and the keys of its access,
+  #
+  #   clouds:
+  #     <provider>: {epoch: 1, keys: [<key>, <key>]}
+  #
+  # read from the store path
+  #   mounted/data/<release namespace>/sa/catalyst-api-cutover-driver/cloud-credential.<provider>/e<epoch>
+  # with one field for each key (the keys of the cloud's profile). Write the
+  # values into the store first: the Pod does not start while a path is missing.
+  # The driver follows a changed value by itself; a raised epoch rolls to the
+  # new path. {} renders no class: secretProviderClass then names one that
+  # someone else applied. registryPullConfigEpoch above 0 adds
+  # registry-pull-config.json from .../registry-pull-config/e<epoch> (field
+  # registry-pull-config.json), for an installation with a provider mirror.
   cloudCredentials:
     secretProviderClass: ""
+    clouds: {}
+    registryPullConfigEpoch: 0
   # ── Values catalyst-api reads from the store (SEC-224) ───────────────
   # Rendered by platform/secrets-lib (templates/catalyst-api-pin-broker.yaml)
   # in catalyst-system.
@@ -1455,6 +1490,11 @@ catalystApi:
   # The shim uses only the unauthenticated oidc auth_url endpoint — no
   # token is wired here.
   openbaoAddr: ""
+  # host:port of the Valkey that holds the record of ended sign-in sessions
+  # (ACC-617, CATALYST_SESSION_STORE_ADDR), on Sovereign installs only. Empty =
+  # orgServices.valkey.host and port. Another address also needs its own egress
+  # rule (templates/network-policies/session-store-egress.yaml).
+  sessionStoreAddr: ""
   # OpenBao Kubernetes-auth role (#3376) the catalyst-api logs in with to
   # seal the phase0 tofu archive (ReceiveTofuArchive). Rendered into
   # CATALYST_OPENBAO_K8S_AUTH_ROLE on Sovereign installs only. Must match
@@ -1833,7 +1873,18 @@ orgPostgres:
   # username/password from this Secret instead of the CNPG-generated
   # org-pg-app (the slot-16d hub `org-database-secret`, reflector-PUSHED
   # into ns org-services, carries the same keys). Empty = org-pg-app.
+  # Not the login of the Organizations' own database (organizationsRole).
   credentialSecret: ""
+  # The Organizations' own database on the bundled Cluster (decision record
+  # 0049), a CNPG `Database` of templates/org-services/organizations-database.yaml.
+  # Never an entry of cluster.additionalDatabases: that list acts only when the
+  # Cluster is first created. Nothing reads or writes this database yet.
+  organizationsDatabase: org_organizations
+  # The role that owns that database and nothing else: the login of the
+  # Organization service, which the server refuses at every other database.
+  # OpenBao makes and changes its password. Never cluster.owner, which the
+  # other services share: the render refuses it.
+  organizationsRole: org_organizations
   cluster:
     # false → the bundled org-pg Cluster is skipped entirely (#3370
     # shared mode: the mesh runs on shared-pg-c's sme_* Contexts).
@@ -1992,6 +2043,13 @@ orgServices:
     # wire a different NATS endpoint (e.g. a leaf-node connection) or
     # set explicitly empty to force NATS-disabled mode.
     natsURL: ""
+  gateway:
+    # The ranges the platform's Gateway calls the gateway of the Organization
+    # services from, a list of CIDRs: the Pod ranges of every region, since the
+    # Gateway of a second region calls it too. The kit sets it (slot 13). Empty:
+    # no forwarded address is read, and all callers behind one proxy share one
+    # limit.
+    trustedProxies: []
   billing:
     # #6971 — base URL of the Catalyst BSS (bp-chargeback) whose public price
     # book, GET /api/v1/public/packages, the billing service prices every

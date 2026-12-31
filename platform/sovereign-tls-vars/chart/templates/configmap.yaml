@@ -215,6 +215,25 @@ parses it as the materialised listener list.
       )
       "allowedRoutes" $admit
     ) }}
+{{- /* The firewall front (ADR-0038, NET-633) answers for what the HTTPS
+       listeners above answer for, so both lists are read from those listeners.
+       Host names: *.<zone> of each listener, and the zone itself. Certificates:
+       cilium's copy of each listener's Secret, cilium-secrets/<namespace>-<name>;
+       the shared Gateway lives in kube-system. The Sovereign's own certificate
+       is the first: Envoy serves the first one to a client that names no host. */}}
+{{- $frontNames := list }}
+{{- $frontCertificates := list (dict "name" (printf "cilium-secrets/kube-system-%s" $secretName)) }}
+{{- range $l := $listeners }}
+{{-   if eq $l.protocol "HTTPS" }}
+{{-     $frontNames = append $frontNames $l.hostname }}
+{{-     $frontNames = append $frontNames (trimPrefix "*." $l.hostname) }}
+{{-     range $ref := $l.tls.certificateRefs }}
+{{-       $frontCertificates = append $frontCertificates (dict "name" (printf "cilium-secrets/kube-system-%s" $ref.name)) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+{{- $frontNames = uniq $frontNames }}
+{{- $frontCertificates = uniq $frontCertificates }}
 {{- /* ─────────────────────────────────────────────────────────────────────
        #4053 — POISON-PROOF CONSOLE GATEWAY ISOLATION
        ─────────────────────────────────────────────────────────────────────
@@ -346,4 +365,11 @@ data:
   # (stable ClusterIP backends that always resolve), so its CEC is structurally
   # immune to the app-backend poisoning that can zero the shared gateway.
   CONSOLE_LISTENERS_YAML: {{ toJson $consoleListeners | quote }}
+  # NET-633 - what stands in front of the shared Gateway reads the same zones.
+  # SHARED_FRONT_SERVER_NAMES and SHARED_FRONT_CERTIFICATES: the host names and
+  # the certificates of the shared Gateway's HTTPS listeners as Envoy writes
+  # them, taken by the Composition waf-coraza (provider-compositions). Without a
+  # WebApplicationFirewall object nothing reads them.
+  SHARED_FRONT_SERVER_NAMES: {{ toJson $frontNames | quote }}
+  SHARED_FRONT_CERTIFICATES: {{ toJson $frontCertificates | quote }}
 {{- end }}

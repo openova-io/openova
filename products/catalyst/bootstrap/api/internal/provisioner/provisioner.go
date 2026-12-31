@@ -2919,9 +2919,10 @@ func (p *Provisioner) applyDir(ctx context.Context, req Request, deployDir, modu
 // destroyed state cleans up whatever's left. Streams stdout/stderr as
 // Events to the wizard so the operator sees progress.
 //
-// On success the per-deployment workdir is REMOVED so the next
-// re-provision starts fresh. On failure the workdir is preserved so the
-// operator can inspect state — they MUST then run a force-purge against
+// The workdir STAYS, after a success too: the wipe handler removes every
+// group's workdir together, once the whole wipe is judged, so a wipe that
+// did not end can be repeated. On failure the operator can inspect the
+// state there — they MUST then run a force-purge against
 // the cloud account directly to remove orphans, since `tofu destroy`
 // failing partway leaves resources behind.
 func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Event) error {
@@ -2958,7 +2959,7 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 }
 
 // destroyDir destroys what the tofu working directory deployDir holds for
-// req and removes the directory once the destroy succeeded. place is the
+// req and leaves the directory standing (see Destroy). place is the
 // group place of req's variables document (writeVariables), nil for a
 // deployment of one provider.
 func (p *Provisioner) destroyDir(ctx context.Context, req Request, deployDir string, place *groupPlace, emit func(phase, level, msg string)) error {
@@ -3014,13 +3015,7 @@ func (p *Provisioner) destroyDir(ctx context.Context, req Request, deployDir str
 		return fmt.Errorf("tofu destroy: %w", err)
 	}
 
-	// Remove the workdir on success — next re-provision starts fresh.
-	if err := os.RemoveAll(deployDir); err != nil {
-		emit("tofu-destroy", "warn", "could not remove workdir "+deployDir+": "+err.Error())
-		// Non-fatal — destroy itself succeeded.
-	}
-
-	emit("tofu-destroy", "info", "Tofu destroy complete; workdir removed")
+	emit("tofu-destroy", "info", "Tofu destroy complete")
 	return nil
 }
 
@@ -3926,7 +3921,7 @@ func legacyOwnVariables(apiURL string) (string, upstream.Variables, error) {
 		PathProviderPacks: "openova-io/provider-packs",
 		PathXpkg:          "proxy-xpkg",
 		PathTofuProviders: "openova-io/tofu-providers",
-		PathNodeArtifacts: "node-artifacts",
+		PathNodeArtifacts: "openova-io/node-artifacts",
 		ProxyProjects: map[string]string{
 			"docker.io":            "proxy-dockerhub",
 			"registry-1.docker.io": "proxy-dockerhub",
@@ -5733,12 +5728,16 @@ func lockModelKey(req Request) func() {
 // file written after the offer was switched off holds no key, and a run that
 // ended between the issue and the file wrote none (AIP-623).
 func RevokeModelKey(ctx context.Context, req Request) error {
+	return revokeModelKeyBy(ctx, req, modelKeyRevoker.Load())
+}
+
+// revokeModelKeyBy is RevokeModelKey with the revoker its caller read.
+func revokeModelKeyBy(ctx context.Context, req Request, revoke *ModelKeyRevoker) error {
 	at := "that is not published now"
 	if address := parentModelURL(); address != "" {
 		at = "at " + address
 	}
 	defer lockModelKey(req)()
-	revoke := modelKeyRevoker.Load()
 	if revoke == nil || *revoke == nil {
 		return fmt.Errorf("no revoker of the virtual keys of the model gateway %s is registered, so the key of %s cannot be revoked", at, req.SovereignFQDN)
 	}

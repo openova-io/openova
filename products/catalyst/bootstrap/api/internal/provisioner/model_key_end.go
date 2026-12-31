@@ -60,13 +60,18 @@ func EndModelKey(mu sync.Locker, kept *Request, id string, emit func(phase, leve
 func endModelKey(req Request, bounds ModelKeyEndBounds) error {
 	ctx, cancel := context.WithTimeout(context.Background(), bounds.Total)
 	defer cancel()
-	tries := make(chan error)
+	tries := make(chan error) // never closed: a closed one reads as nil, which says that the key is ended
+	// The tries of one end ask the revoker that is registered when the end begins:
+	// a try that is still on its way when the bound ends never meets another one.
+	revoke := modelKeyRevoker.Load()
 	go func() {
-		defer close(tries)
 		for wait := bounds.First; ; wait *= 2 {
+			if ctx.Err() != nil {
+				return // no try begins after the bound
+			}
 			// A try gets a share of the bound: one that hangs leaves room for the next.
 			tryCtx, end := context.WithTimeout(ctx, bounds.Total/4)
-			err := RevokeModelKey(tryCtx, req)
+			err := revokeModelKeyBy(tryCtx, req, revoke)
 			end()
 			select {
 			case tries <- err:

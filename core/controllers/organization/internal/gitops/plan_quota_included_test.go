@@ -156,7 +156,7 @@ func helmReleaseIdentity(t *testing.T, doc string) (name, chart string) {
 
 var (
 	purchasedRe     = regexp.MustCompile(`\{Key: "([a-z0-9-]+)", Release: "(bp-[a-z0-9-]+)", ValuesPath: \[\]string\{[^}]*\}, LimitsCPU: "([^"]+)", LimitsMemory: "([^"]+)"\}`)
-	purchaseMarkRe  = regexp.MustCompile(`\{\{-?\s*\(index \.Purchase "([a-z0-9-]+)"\)\.(RequestsCPU|RequestsMemory|LimitsCPU|LimitsMemory)\s*-?\}\}`)
+	purchaseMarkRe  = regexp.MustCompile(`\{\{-?\s*yaml \(index \.Purchase "([a-z0-9-]+)"\)\.(RequestsCPU|RequestsMemory|LimitsCPU|LimitsMemory)\s*-?\}\}`)
 	purchaseRatioRe = regexp.MustCompile(`(?m)^\s*purchaseOvercommit(CPU|Memory)\s*=\s*(\d+)`)
 )
 

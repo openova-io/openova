@@ -97,14 +97,14 @@ func (w *Wallet) Check(ctx context.Context, customerID string, now time.Time) (O
 	}
 	// Suspend at zero: the balance is gone AND an invoice is left owing.
 	zero := store.CompareDecimal(available, "0") <= 0 && store.CompareDecimal(bal.Outstanding, "0") > 0
-	if c.SuspendAtZero && zero && c.PlatformSuspendedAt == nil && w.Enforcer != nil {
+	if c.SuspendAtZero && zero && c.PlatformSuspendedAt == nil && w.Enforcer != nil && !waitsForAnswer(c) {
 		reason := fmt.Sprintf("prepaid balance exhausted: %s %s outstanding", bal.Outstanding, currency)
 		if _, err := w.Enforcer.Suspend(ctx, c.ID, reason, store.SuspendSourceWallet, "system"); err != nil {
 			return out, err
 		}
 		out.Suspended = true
 	}
-	if !zero && c.PlatformSuspendedAt != nil && c.SuspensionSource == store.SuspendSourceWallet && w.Enforcer != nil {
+	if !zero && c.PlatformSuspendedAt != nil && c.SuspensionSource == store.SuspendSourceWallet && w.Enforcer != nil && !waitsForAnswer(c) {
 		resumed, err := w.Enforcer.Settle(ctx, c.ID, now)
 		if err != nil {
 			return out, err

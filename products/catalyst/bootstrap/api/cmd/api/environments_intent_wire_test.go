@@ -492,7 +492,7 @@ func TestSetK8sCacheStartsTheEnvironmentWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	setK8sCache(testServer(t), log, &handler.Handler{}, f, k8scache.NewSARCache(), "")
+	setK8sCache(testServer(t), log, &handler.Handler{}, nil, f, k8scache.NewSARCache(), "")
 
 	path := wireEnvDir + "/t1-omani-works-cp.yaml"
 	deadline := time.Now().Add(10 * time.Second)

@@ -18,18 +18,19 @@
 # renders "true" from SECONDARY_EDGE_SUSPEND, as in slot 42. Unless home and
 # enabled are both true the chart renders nothing.
 #
-# The weights: an init container fetches the hf:// model at its pinned
-# revision from the model hub at the first start, into the weights claim of
-# cache (10Gi of the Sovereign's default class), which keeps them across
-# restarts. The namespace's one policy is the allow file of slot 26
-# (allow/model-serving.yaml): the meter in on 8000, the kubelet's probes, DNS
-# and the model hub out. So the chart's own NetworkPolicy is off here, as in
-# slot 42: one writer of the namespace's rules.
+# The weights: the model is an image of the release, listed with its digest in
+# tools/guards/cmd/model-images, as in slot 42: the kubelet pulls it, after the
+# cutover from the Sovereign's own registry, and an init container copies it
+# into the Pod. No Pod reaches the model hub, and there is no weights claim.
+# The namespace's one policy is the allow file of slot 26
+# (allow/model-serving.yaml): the meter in on 8000, the kubelet's probes, and
+# DNS out. So the chart's own NetworkPolicy is off here, as in slot 42: one
+# writer of the namespace's rules.
 #
 # dependsOn: bp-bge (slot 42), whose release creates and owns the Namespace
 # model-serving in every region (this chart renders no Namespace), and
-# storage-ready (slot 15b) for the weights claim. Nothing waits for this
-# release.
+# storage-ready (slot 15b), the last step of the region's foundation; the
+# release itself binds no volume. Nothing waits for this release.
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -60,11 +61,11 @@ spec:
   # The function test (the bundled sample transcribed) runs after each install
   # and upgrade. Its bound T, values.functionTest.timeoutSeconds, is 1800
   # seconds and the install and upgrade timeouts are the same 30m, because the
-  # first start fetches the model, 1.6 GB, from the Hugging Face Hub before the
-  # server can answer: 5m would ask the Hub for more than 5 MB/s without a
-  # pause, and a release that runs out of time is uninstalled and starts the
-  # fetch again. The weights claim keeps the model, so a later start does not
-  # fetch it. The test itself runs against a started server: 5m. Where the
+  # first start pulls the model image, 1.6 GB, before the server can answer: 5m
+  # would ask the registry for more than 5 MB/s without a pause, and a release
+  # that runs out of time is uninstalled and starts again. The node keeps the
+  # image, so a later start there does not pull it. The test itself runs
+  # against a started server: 5m. Where the
   # release serves nothing the chart renders no test and no Pod to wait for.
   install:
     timeout: 30m
@@ -85,8 +86,9 @@ spec:
     # proxy: the policy harbor-proxy-pull of the kit refuses any other source
     # after the hand-over window.
     image: harbor.openova.io/proxy-ghcr/speaches-ai/speaches:0.8.3-cpu@sha256:21e3df06d842fb7802ab470dd77c25f0e8c0d22950e8d8c6ae886e851af53ef8
-    cache:
-      sizeGi: 10
+    model:
+      source: ghcr.io/openova-io/openova/model-whisper-large-v3-turbo@sha256:db95dcb368d55b0e5be1870894a70e0159fee1e57f4102d9df4cad1611be6a10
+      revision: ""
     functionTest:
       timeoutSeconds: 1800
     networkPolicy:

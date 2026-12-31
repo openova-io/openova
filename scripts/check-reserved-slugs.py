@@ -6,7 +6,7 @@ that would take a platform namespace over:
 
   CRD  the not.enum list of spec.slug in products/catalyst/chart/crds/organization.yaml
        (every version of the kind);
-  GO   the words of reservedSlugs in core/services/tenant/handlers/handlers.go, written as
+  GO   the words of reservedSlugs in core/services/shared/orgslug/orgslug.go, written as
        var reservedSlugs = func() map[string]bool { ... strings.Fields(`<words>`) ... }().
 
 This guard keeps both lists in step with the namespaces of the bootstrap kit, the
@@ -44,7 +44,7 @@ import yaml
 PLACEMENT = "clusters/_template/bootstrap-kit/placement.yaml"
 PACKS = "clusters/_template/providers/*/placement.yaml"
 CRD = "products/catalyst/chart/crds/organization.yaml"
-GO = "core/services/tenant/handlers/handlers.go"
+GO = "core/services/shared/orgslug/orgslug.go"
 LEAKS = "scripts/check-provider-leaks.py"
 GO_VAR = "var reservedSlugs = func() map[string]bool {"
 GO_WORDS = re.compile(r"strings\.Fields\(`([^`]*)`\)")
@@ -163,7 +163,7 @@ spec:
                   not:
                     enum: [system, acmecloud, acmecloud-csi, mgmt, kube-system]
 """
-GO_OK = """package handlers
+GO_OK = """package orgslug
 
 var reservedSlugs = func() map[string]bool {
 	m := map[string]bool{}

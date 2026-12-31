@@ -35,6 +35,11 @@ on:
       - 'scripts/tests/test-sovereign-object-kit.py'
       - 'scripts/tests/test_ring_switch.sh'
       - 'tests/fixtures/variables/today.env'
+      # SVC-623: mail_dns_key_svc623_test.go renders the kit's two-region values too and holds the
+      # mount against the file catalyst-api reads.
+      - 'tests/fixtures/variables/two-region-primary.env'
+      - 'products/catalyst/bootstrap/api/cmd/api/notify_wire.go'
+      - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/lifecycle/network_registry.go'
       - 'scripts/audit-placement-conformance.py'
       - '.github/workflows/test-bootstrap-kit.yaml'
@@ -67,6 +72,11 @@ on:
       - 'scripts/tests/test-sovereign-object-kit.py'
       - 'scripts/tests/test_ring_switch.sh'
       - 'tests/fixtures/variables/today.env'
+      # SVC-623: mail_dns_key_svc623_test.go renders the kit's two-region values too and holds the
+      # mount against the file catalyst-api reads.
+      - 'tests/fixtures/variables/two-region-primary.env'
+      - 'products/catalyst/bootstrap/api/cmd/api/notify_wire.go'
+      - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/lifecycle/network_registry.go'
       - 'scripts/audit-placement-conformance.py'
       - '.github/workflows/test-bootstrap-kit.yaml'

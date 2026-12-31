@@ -64,7 +64,7 @@ runcmd:
      u=/run/systemd/resolve/resolv.conf;r=/etc/resolv.conf;rm $r;grep ^n $u>$r||ln -sf $u $r
      systemctl restart systemd-resolved
      echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
-    else echo "[resolver] systemd-resolved not active: unchanged"; fi
+    fi
 
   # As on the bootstrap workers (their flags), a unit installs and joins the
   # k3s agent, retrying every 30 seconds; the labels and taints are the pool's.
@@ -80,19 +80,37 @@ runcmd:
       echo "openova-k3s-agent-install: k3s-agent already active; nothing to do"
       exit 0
     fi
-    if ! curl -sfL --max-time 30 https://get.k3s.io | \
+    # SOV-624: the k3s install script comes from the origin registry (after the
+    # cutover: this region's own), as on the control plane: anonymous pull
+    # token when the registry asks for one, the one layer of the manifest, its
+    # SHA-256. A worker needs one file, so it carries this short form of the
+    # control plane's oci_fetch. Not there: one line in the log and the script
+    # from upstream; neither: no script, and the install line fails.
+    # TestWorkersCarryOneFetch holds the four copies equal.
+    mkdir -p /var/lib/catalyst
+    cd /var/lib/catalyst
+    r=${registry_path_node_artifacts}/k3s-install t=${replace(k3s_version, "+", "-")}
+    u=${origin_registry_scheme}://${origin_registry_host}/v2/$r
+    g() { curl -sSL --connect-timeout 10 -m 300 -H @k3s.auth "$@"; }
+    :>k3s.auth
+    a=$(g -I $u/manifests/$t|sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')||:
+    [ -z "$a" ]||printf 'Authorization: Bearer %s' "$(g "$a&scope=repository:$r:pull"|sed -n 's/.*"token": *"\([^"]*\).*/\1/p')">k3s.auth
+    d=$(g -fH 'Accept: application/vnd.oci.image.manifest.v1+json' $u/manifests/$t|grep -o 'sha256:[0-9a-f]*'|tail -c65)||:
+    g -fo k3s.sh $u/blobs/sha256:$d&&echo "$d  k3s.sh"|sha256sum -c||{
+     echo "oci_fetch: k3s-install:$t not at the origin ($d), fallback get.k3s.io">&2;curl -fsSLm60 https://get.k3s.io -o k3s.sh||rm -f k3s.sh
+    };rm k3s.auth
+    if ! \
       INSTALL_K3S_VERSION=${k3s_version} \
       K3S_TOKEN=${k3s_token} \
       K3S_URL=${server_url} \
       INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h%{ for l in node_labels } --node-label=${l}%{ endfor }%{ for t in node_taints } --node-taint=${t}%{ endfor }%{ if tonumber(split(".", k3s_version)[1]) >= 35 } --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true%{ endif }" \
-      sh -; then
+      sh k3s.sh; then
       echo "openova-k3s-agent-install: the k3s install step failed; exiting nonzero for systemd retry"
       exit 1
     fi
     for i in $(seq 1 6); do
       if systemctl is-active k3s-agent >/dev/null 2>&1; then
         echo "openova-k3s-agent-install: SUCCESS k3s-agent active"
-        mkdir -p /var/lib/catalyst
         touch /var/lib/catalyst/worker-bootstrap-complete
         exit 0
       fi

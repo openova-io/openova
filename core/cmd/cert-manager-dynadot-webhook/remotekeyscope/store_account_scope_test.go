@@ -92,7 +92,8 @@ func accountScopeTemplate(t *testing.T, ns string, args ...string) ([]byte, erro
 }
 
 func scopedObject(kind, ns, name string, body map[string]any) *unstructured.Unstructured {
-	api := schema.GroupVersion{Group: scopedKinds[kind].Group, Version: "v1"}.String()
+	gvr, _ := scopedResource(kind)
+	api := schema.GroupVersion{Group: gvr.Group, Version: "v1"}.String()
 	if kind == "TokenRequest" {
 		api = "authentication.k8s.io/v1"
 	}
@@ -157,7 +158,7 @@ func labelled(obj *unstructured.Unstructured) *unstructured.Unstructured {
 func evaluate(t *testing.T, c compiled, r accountRequest) validating.PolicyDecision {
 	t.Helper()
 	kind := r.obj.GetKind()
-	gvr, ok := scopedKinds[kind]
+	gvr, ok := scopedResource(kind)
 	if !ok {
 		t.Fatalf("no resource of kind %q", kind)
 	}
@@ -286,12 +287,21 @@ func accountTable() []accountRequest {
 	table = append(table, debug)
 
 	upgrade := kubeController + "system-upgrade"
-	for _, account := range []string{"system-upgrade", "node-ssh-trust", "api-admission-gate"} {
+	for _, account := range []string{"system-upgrade", "node-ssh-trust", "api-admission-gate", "etcd-snapshot-key"} {
 		add(true, "node upgrade Job as "+account, upgrade, accounts, workload("Job", "kube-system", account, "a:1"), nil)
 	}
 	add(false, "node upgrade controller, another account", upgrade, accounts, workload("Job", "kube-system", "victim", "a:1"), nil)
 	add(false, "node upgrade controller, a Pod", upgrade, accounts, workload("Pod", "kube-system", "node-ssh-trust", "a:1"), nil)
 	add(false, "node upgrade controller, another namespace", upgrade, accounts, workload("Job", "openbao", "node-ssh-trust", "a:1"), nil)
+
+	// The Job that rewrites the key pair of the etcd snapshots asks for a token of its own
+	// account, for the store. Nobody else gets one of it, or a Pod under it.
+	add(true, "token request of its own, the snapshot key's account", kubeController+"etcd-snapshot-key", accounts, tokenRequest("kube-system", "etcd-snapshot-key", ""), nil)
+	add(false, "token request for another account, the snapshot key's account", kubeController+"etcd-snapshot-key", accounts, tokenRequest("kube-system", "victim", ""), nil)
+	for _, user := range []string{ordinary, upgrade, kubeController + "node-ssh-trust"} {
+		add(false, "token request for the snapshot key's account, "+user, user, accounts, tokenRequest("kube-system", "etcd-snapshot-key", ""), nil)
+		add(false, "a Pod of the snapshot key's account, "+user, user, accounts, workload("Pod", "kube-system", "etcd-snapshot-key", "a:1"), nil)
+	}
 
 	// The release from the parent makes the installation's own login of each
 	// further region, region-peer, with the login it replaces, and makes it

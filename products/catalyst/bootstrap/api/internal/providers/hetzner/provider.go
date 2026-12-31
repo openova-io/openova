@@ -54,10 +54,17 @@ type Provider struct {
 	// fake server.
 	api    string
 	client *http.Client
+	// destroy runs `tofu destroy` of one deployment. New sets it to the
+	// engine's Destroy; a test replaces it.
+	destroy func(ctx context.Context, req provisioner.Request, events chan<- provisioner.Event) error
 }
 
 // New returns a ready-to-use Hetzner adapter. Cheap; no I/O.
-func New() *Provider { return &Provider{} }
+func New() *Provider {
+	return &Provider{destroy: func(ctx context.Context, req provisioner.Request, events chan<- provisioner.Event) error {
+		return provisioner.New().Destroy(ctx, req, events)
+	}}
+}
 
 // init registers the adapter so providers.Get("hetzner") returns a
 // usable instance. Per registry.go RegisterProvider contract, this
@@ -132,8 +139,8 @@ func (p *Provider) TfVars(spec providers.ProvisionSpec, profile *cloudprofile.Pr
 	}, nil
 }
 
-// Wipe runs the canonical purge sequence — tofu destroy + Hetzner
-// orphan sweep + S3 bucket purge.
+// Wipe runs the canonical purge sequence — label of the storage driver's
+// disks + tofu destroy + Hetzner orphan sweep + S3 bucket purge.
 //
 // Mirrors handler.WipeDeployment's body but with the call sites
 // hidden behind the interface. Wave 2 does NOT migrate the actual
@@ -158,6 +165,18 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		WipedAt:       time.Now().UTC(),
 	}
 
+	// Step 0 — label the disks of the storage driver while the servers that
+	// tell whose they are still stand; the sweep of step 2 finds them by it.
+	// The destroy takes that sign away, so it does not run when this step
+	// failed: nothing is lost then, and the wipe can be asked again.
+	unowned, err := hcloudpurge.LabelAttachedVolumes(ctx, token, spec.SovereignFQDN, progress)
+	if err != nil {
+		out.Errors = append(out.Errors, "label the storage driver's disks: "+err.Error(),
+			"tofu destroy not run: after it nothing would tell whose the disks without a label are; ask for the wipe again")
+		return out, nil
+	}
+	out.Errors = append(out.Errors, unowned...)
+
 	// Step 1 — tofu destroy. The request carries the credentials and the
 	// recorded regions; provisioner.Destroy runs with the variables file the
 	// create wrote and refreshes only the credentials in it.
@@ -179,8 +198,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 			progress("tofu: " + e.Message)
 		}
 	}()
-	prov := provisioner.New()
-	if err := prov.Destroy(ctx, destroyReq, provEvents); err != nil {
+	if err := p.destroy(ctx, destroyReq, provEvents); err != nil {
 		out.Errors = append(out.Errors, "tofu destroy: "+err.Error())
 	} else {
 		out.TofuDestroyed = true
@@ -269,6 +287,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// returns empty.
 	verifyReport, verified := hcloudpurge.VerifyZeroOrphans(ctx, token, spec.SovereignFQDN, progress)
 	out.VerifiedZeroOrphans = verified
+	out.DisksLeft = len(verifyReport.Volumes) > 0 || verifyReport.VolumesUnknown
 	if !verified {
 		out.ResidualOrphans = verifyReport.AsMap()
 		out.Errors = append(out.Errors, fmt.Sprintf(

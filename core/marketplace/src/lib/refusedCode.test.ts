@@ -11,7 +11,7 @@ import { needsFreshCode } from './checkoutSignIn';
 
 const AUTH_SOURCE = readFileSync(join(process.cwd(), '../services/auth/handlers/handlers.go'), 'utf8');
 const CONSOLE_SOURCE = readFileSync(
-  join(process.cwd(), '../../products/catalyst/bootstrap/ui/src/pages/auth/VerifyPinPage.tsx'),
+  join(process.cwd(), '../../products/catalyst/bootstrap/ui/src/shared/lib/signInErrors.ts'),
   'utf8',
 );
 
@@ -103,7 +103,7 @@ describe('both sides keep the same words', () => {
 
   it('the console still says the same sentence', () => {
     expect(CONSOLE_SOURCE).toContain(
-      "`Code incorrect. ${remaining} ${remaining === 1 ? 'attempt' : 'attempts'} remaining.`",
+      "`Code incorrect. ${left} ${left === 1 ? 'attempt' : 'attempts'} remaining.`",
     );
   });
 });

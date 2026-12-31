@@ -76,21 +76,30 @@ func TestRunRepeats(t *testing.T) {
 	notifycallers.RetryDelay = func(int) time.Duration { return time.Millisecond }
 	t.Cleanup(func() { notifycallers.RetryDelay = prev })
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changed := make(chan struct{}, 1)
 	tries := 0
 	dns := &zoneStub{zones: []string{"example.org"}}
 	publisher(dns, func() (map[string]string, error) {
-		if tries++; tries < 3 {
+		// Two failures, a success; the change after it is published too.
+		switch tries++; tries {
+		case 1, 2:
 			return nil, errors.New("not found")
+		case 3, 4:
+			changed <- struct{}{}
+		default:
+			cancel()
 		}
 		return map[string]string{KeyDomain: domainJSON, KeyDKIM: dkimJSON()}, nil
-	}).Run(context.Background(), "notify.example.org")
-	if tries != 3 || dns.zone != "example.org" {
+	}).Run(ctx, "notify.example.org", changed)
+	if tries != 5 || dns.zone != "example.org" {
 		t.Errorf("%d tries, wrote into %q", tries, dns.zone)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel = context.WithCancel(context.Background())
 	publisher(&zoneStub{}, func() (map[string]string, error) {
 		cancel()
 		return nil, errors.New("not found")
-	}).Run(ctx, "notify.example.org")
+	}).Run(ctx, "notify.example.org", nil)
 }

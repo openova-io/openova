@@ -622,7 +622,9 @@ the vCluster, and a `NamespacedValidatingPolicy`
 `platform-quota` scoped `PriorityClass In [catalyst-org-platform]` = vcluster-0
 + platform stack + transient headroom (largest hook pod + one surge replica):
 3360m / 6048Mi requests and limits on every plan (the funnel no longer
-installs bp-newapi or bp-openclaw, ADR-0030); and `plan-quota`
+installs bp-newapi or bp-openclaw, ADR-0030), and 3560m / 6432Mi requests,
+7110m / 7328Mi limits where the Organization has its agent runtime (bp-kagent,
+its controller and database); and `plan-quota`
 scoped `NotIn` = plan + the synced coredns + **what every Organization is
 given in that scope**: the website and mail server the funnel installs for
 every Organization (`bp-wordpress-tenant` with its database, `bp-stalwart-tenant`
@@ -691,7 +693,8 @@ Flow, order → Organization → BSS:
    order is the source.
 3. On settlement (credit-only, Stripe webhook, or the settlement-launch
    reconciler) billing `POST`s `/tenant/internal/tenants/{id}/launch` with the
-   body `{order_id, package_sku, price_source, addons[addon.* SKUs]}`.
+   body `{order_id, package_sku, price_source, addons[addon.* SKUs]}`. The
+   route admits only billing's projected service-account token.
 4. `core/services/tenant` persists them on the record (`store.Tenant.PackageSKU /
    PriceSource / OrderID`, SKUs merged into `AddOns`; the order wins over the
    create-time values) and emits them on `tenant.created`

@@ -32,7 +32,7 @@
  * useCutoverEvents (or a parent-supplied override for tests).
  */
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Crown, ShieldCheck, ShieldOff } from 'lucide-react'
 import { Button } from '@/shared/ui/button'
 import {
@@ -53,6 +53,8 @@ import {
 } from './useCutoverEvents'
 
 export interface SovereigntyCardProps {
+  /** What the owner should know beside the cutover: the reminder of the cloud key. */
+  notice?: ReactNode
   /**
    * Test seam — when set, this object replaces the hook output in the
    * card. Used by SovereigntyCard.test.tsx to render every state shape
@@ -75,7 +77,7 @@ function isInFlight(res: UseCutoverEventsResult): boolean {
   )
 }
 
-export function SovereigntyCard({ override }: SovereigntyCardProps) {
+export function SovereigntyCard({ override, notice }: SovereigntyCardProps) {
   // Always call the hook so the rules-of-hooks lint passes; test seam
   // simply ignores the result when `override` is provided.
   const live = useCutoverEvents({ disableStream: !!override })
@@ -154,6 +156,8 @@ export function SovereigntyCard({ override }: SovereigntyCardProps) {
           )}
         </span>
       </header>
+
+      {notice}
 
       {/* Achievement summary — ALWAYS-rendered in `sovereign` mode so
           the operator sees the proof inline on the dashboard, not just

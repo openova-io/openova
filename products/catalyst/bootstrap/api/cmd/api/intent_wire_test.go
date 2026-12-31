@@ -176,6 +176,7 @@ func TestNewIntentDeps(t *testing.T) {
 	f, _, _ := intentTestFactory(t)
 	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_OPENBAO_ADDR": "http://openbao.openbao.svc:8200", "SOVEREIGN_FQDN": "t1.example.invalid"}
 	getenv := func(k string) string { return env[k] }
+	t.Setenv("CATALYST_ORG_POOL_DOMAINS", "orgs.example:primary,west.orgs.example")
 	d, err := newIntentDeps(f, "c1", getenv)
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +184,26 @@ func TestNewIntentDeps(t *testing.T) {
 	if d.Git == nil || d.Cache == nil || d.ClusterID != "c1" || d.FQDN != "t1.example.invalid" || d.SyncWait != 15*time.Second {
 		t.Fatalf("deps %+v", d)
 	}
+	if got := strings.Join(d.ParentDomains, " "); got != "orgs.example west.orgs.example" {
+		t.Errorf("the parent domains %q, want both of the Sovereign", got)
+	}
+	if d.Everywhere == nil {
+		t.Fatal("the dependencies cannot read what the shared instances of the regions hold: a removal would never name a bucket or a database that stands")
+	}
+	if d.OwnGit != nil {
+		t.Fatalf("the API's own Git access without its token: %#v; want none", d.OwnGit)
+	}
+	// SVC-666: the repository of a removed Organization outlives its robot; the API reads it with its own access.
+	env["CATALYST_GITEA_TOKEN"] = "own"
+	if d, err = newIntentDeps(f, "c1", getenv); err != nil || d.OwnGit == nil {
+		t.Fatalf("the API's own Git access with its token: %+v %v; want it set", d, err)
+	}
+	if _, commits := d.OwnGit.(interface {
+		Commit(context.Context, gitwrite.Change) (gitwrite.Result, error)
+	}); commits {
+		t.Fatal("the API's own Git access can commit; want a list alone")
+	}
+	env["CATALYST_GITEA_TOKEN"] = ""
 	env["CATALYST_INTENT_SYNC_WAIT"] = "2s"
 	if d, err = newIntentDeps(f, "c1", getenv); err != nil || d.SyncWait != 2*time.Second {
 		t.Fatalf("sync wait 2s: %+v %v", d, err)

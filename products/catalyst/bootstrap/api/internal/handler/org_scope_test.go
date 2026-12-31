@@ -17,26 +17,6 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
-func TestOrgSlugFromHost(t *testing.T) {
-	cases := []struct {
-		host string
-		want string
-	}{
-		{"console.demo.omani.homes", "demo"},
-		{"api.demo.omani.homes", "demo"},
-		{"marketplace.acme.omani.rest", "acme"},
-		{"console.omantel.biz", "omantel"}, // resolved against registry, not slug-trusted
-		{"demo.omani.homes", ""},           // no service label
-		{"omani.homes", ""},                // too short
-		{"", ""},
-	}
-	for _, c := range cases {
-		if got := orgSlugFromHost(c.host); got != c.want {
-			t.Errorf("orgSlugFromHost(%q) = %q, want %q", c.host, got, c.want)
-		}
-	}
-}
-
 func TestClaimsAreOrgScoped(t *testing.T) {
 	if claimsAreOrgScoped(nil) {
 		t.Fatal("nil claims must not be org-scoped")

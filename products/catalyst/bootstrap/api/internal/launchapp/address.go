@@ -107,3 +107,24 @@ func UnresolvedCode(template, org string) string {
 	}
 	return CodeHostnameUnresolved
 }
+
+// OrgDomain is the domain suffix of the Organization obj describes, its
+// subdomain (else its slug, else its name) under its parent domain. "" when it
+// has no parent domain, never a partial string: the caller then falls back to
+// the domain of the Sovereign.
+func OrgDomain(obj *unstructured.Unstructured) string {
+	if obj == nil {
+		return ""
+	}
+	field := func(path ...string) string {
+		s, _, _ := unstructured.NestedString(obj.Object, path...)
+		return plain(s)
+	}
+	parent := field("spec", "tenantPublic", "parentDomain")
+	for _, sub := range []string{field("spec", "tenantPublic", "subdomain"), field("spec", "slug"), plain(obj.GetName())} {
+		if parent != "" && sub != "" {
+			return sub + "." + parent
+		}
+	}
+	return ""
+}

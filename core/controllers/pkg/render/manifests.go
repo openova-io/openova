@@ -125,6 +125,17 @@ type Inputs struct {
 	// 10 minutes.
 	IntervalSeconds int
 
+	// TimeoutSeconds is `spec.timeout`: the deadline of one Helm install or
+	// upgrade, the wait for the workload included. Defaults to 900s, as on
+	// the topology fan-out. Left out, helm-controller applies 5 minutes.
+	TimeoutSeconds int
+
+	// InstallRetries and UpgradeRetries are
+	// `spec.{install,upgrade}.remediation.retries`. 0 is the default, 3;
+	// a negative number is Flux's "without end".
+	InstallRetries int
+	UpgradeRetries int
+
 	// OwnerAppUID + OwnerAppGen are stamped on labels for traceability
 	// (matches slice C2's RenderInputs pattern). The reconciler uses
 	// these to confirm a manifest in Gitea was written by THIS
@@ -264,6 +275,15 @@ func (in *Inputs) applyDefaults() {
 	if in.IntervalSeconds <= 0 {
 		in.IntervalSeconds = 600
 	}
+	if in.TimeoutSeconds <= 0 {
+		in.TimeoutSeconds = 900
+	}
+	if in.InstallRetries == 0 {
+		in.InstallRetries = 3
+	}
+	if in.UpgradeRetries == 0 {
+		in.UpgradeRetries = 3
+	}
 	if in.PlacementRole == "" {
 		in.PlacementRole = "primary"
 	}
@@ -357,6 +377,7 @@ metadata:
 {{- end }}
 spec:
   interval: {{ .IntervalSeconds }}s
+  timeout: {{ .TimeoutSeconds }}s
   releaseName: {{ .AppName }}
   # targetNamespace = the Application CR's own namespace (NOT the Org
   # slug). qa-loop iter-10 Fix #44: prior versions used Org which on
@@ -401,13 +422,18 @@ spec:
     disableWait: true
 {{- end }}
     remediation:
-      retries: 3
+      retries: {{ .InstallRetries }}
   upgrade:
 {{- if .DisableWait }}
     disableWait: true
 {{- end }}
     remediation:
-      retries: 3
+      retries: {{ .UpgradeRetries }}
+  # The chart's own function test, after each install and upgrade. A failed
+  # test never changes the release's Ready condition.
+  test:
+    enable: true
+    ignoreFailures: true
 {{- if .ValuesYAML }}
   values:
 {{ .ValuesIndented }}

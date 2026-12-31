@@ -2,7 +2,9 @@
 // destroy stopped every time on the bucket (the OpenTofu provider's batch
 // delete answered `MalformedXML`), the listeners ("conflict in the request")
 // and the SNAT rule the address rotation made outside the state (`VPC.2016`);
-// the purge then removed them with its own calls. These steps make the same
+// the purge then removed them with its own calls. A pool that still has a
+// member is refused in the same way, and the state does not know the members:
+// they are set through the API (gateway_elb.go). These steps make the same
 // calls before the destroy, one object at a time, read each back, and touch
 // nothing outside the deployment. A failed read is never "gone".
 package huawei
@@ -26,6 +28,7 @@ import (
 const (
 	beforeDestroyBuckets   = "before_destroy_buckets"
 	beforeDestroyListeners = "before_destroy_listeners"
+	beforeDestroyPools     = "before_destroy_pools"
 	beforeDestroyNATRules  = "before_destroy_nat_rules"
 )
 
@@ -35,6 +38,7 @@ var (
 	beforeDestroyBucketWait   = 5 * time.Minute   // the bucket step, the purge's bucket budget
 	beforeDestroyBucketTries  = 3                 // a writer may add an object before the removal
 	beforeDestroyListenerWait = 60 * time.Second  // one listener, until it reads as gone
+	beforeDestroyPoolWait     = 120 * time.Second // one load balancer, until it lists no pool
 	beforeDestroyNATRuleWait  = 120 * time.Second // one gateway, until it lists no rule
 )
 
@@ -54,6 +58,7 @@ var beforeDestroySteps = []struct {
 }{
 	{beforeDestroyBuckets, removeBucketBeforeDestroy},
 	{beforeDestroyListeners, removeListenersBeforeDestroy},
+	{beforeDestroyPools, removePoolsBeforeDestroy}, // after the listeners: a listener's default pool is refused
 	{beforeDestroyNATRules, removeNATRulesBeforeDestroy},
 }
 
@@ -201,6 +206,112 @@ func removeListener(ctx context.Context, c beforeDestroyCloud, url string) error
 			return err
 		}
 	}
+}
+
+// removePoolsBeforeDestroy empties and removes the pools of the Sovereign's
+// load balancers, until each load balancer lists none.
+func removePoolsBeforeDestroy(ctx context.Context, c beforeDestroyCloud) ([]string, error) {
+	lbs, err := listELBsByName(ctx, c.client, c.hw, c.region, c.scope.owns)
+	if err != nil {
+		return nil, fmt.Errorf("list load balancers: %w", err)
+	}
+	var removed, failed []string
+	for _, lb := range lbs {
+		gone, err := removeLoadBalancerPools(ctx, c, lb.ID, lb.Name)
+		if removed = append(removed, gone...); err != nil {
+			failed = append(failed, fmt.Sprintf("load balancer %s: %v", lb.Name, err))
+		}
+	}
+	return joinFailed(removed, failed)
+}
+
+// removeLoadBalancerPools takes one step on every pool the load balancer
+// lists and lists again, until it lists none or the wait ends; so a refused
+// step or a failed read is repeated. A pool counts as removed once a later
+// read omits it.
+func removeLoadBalancerPools(ctx context.Context, c beforeDestroyCloud, id, name string) ([]string, error) {
+	base := fmt.Sprintf("%s/v3/%s/elb", endpointFor("elb", c.region, c.hw.Domain), c.hw.ProjectID)
+	deadline := time.Now().Add(beforeDestroyPoolWait)
+	var left, removed []string // left: the pools of the last read that answered
+	for {
+		var got struct {
+			LoadBalancer struct {
+				Pools []struct {
+					ID string `json:"id"`
+				} `json:"pools"`
+			} `json:"loadbalancer"`
+		}
+		var last []string
+		if _, err := readJSON(c, base+"/loadbalancers/"+id, &got); err != nil {
+			last = append(last, err.Error())
+		} else {
+			now := map[string]bool{}
+			for _, p := range got.LoadBalancer.Pools {
+				now[p.ID] = true
+			}
+			for _, p := range left {
+				if !now[p] {
+					removed = append(removed, name+"/"+p)
+				}
+			}
+			left = nil
+			for _, p := range got.LoadBalancer.Pools {
+				left = append(left, p.ID)
+				if err := stepPoolRemoval(c, base, p.ID); err != nil {
+					last = append(last, err.Error())
+				}
+			}
+			if len(left) == 0 {
+				return removed, nil
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return removed, fmt.Errorf("still lists %d pool(s) after %s: %v; last answers: %s", len(left), beforeDestroyPoolWait, left, strings.Join(last, "; "))
+		}
+		if err := pauseBeforeDestroy(ctx); err != nil {
+			return removed, err
+		}
+	}
+}
+
+// stepPoolRemoval reads one pool: while it lists members it deletes those;
+// once it reads as empty it deletes the monitor and the pool.
+func stepPoolRemoval(c beforeDestroyCloud, base, id string) error {
+	var got struct {
+		Pool struct {
+			Members []struct {
+				ID string `json:"id"`
+			} `json:"members"`
+			MonitorID string `json:"healthmonitor_id"`
+		} `json:"pool"`
+	}
+	url := base + "/pools/" + id
+	if gone, err := readJSON(c, url, &got); err != nil || gone {
+		if err != nil {
+			return fmt.Errorf("pool %s: %w", id, err)
+		}
+		return nil
+	}
+	remove := func(what, url string) error {
+		b, st, err := doSignedRequest(c.client, c.hw, http.MethodDelete, url, nil)
+		if err != nil || (st >= 300 && st != http.StatusNotFound) {
+			return fmt.Errorf("delete %s: status %d %v %s", what, st, err, snippet(b, 160))
+		}
+		return nil
+	}
+	if len(got.Pool.Members) > 0 {
+		var errs []error
+		for _, m := range got.Pool.Members {
+			errs = append(errs, remove("member "+m.ID+" of pool "+id, url+"/members/"+m.ID))
+		}
+		return errors.Join(errs...)
+	}
+	if got.Pool.MonitorID != "" {
+		if err := remove("monitor of pool "+id, base+"/healthmonitors/"+got.Pool.MonitorID); err != nil {
+			return err
+		}
+	}
+	return remove("pool "+id, url)
 }
 
 // removeNATRulesBeforeDestroy removes every SNAT and DNAT rule of the

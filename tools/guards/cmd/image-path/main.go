@@ -313,9 +313,10 @@ type client struct {
 	limit  time.Duration // the time this client has, for the sentence that says it is over
 	send   string        // a file: the body of each request, read from its start at each try
 	keep   string        // a file: takes the body of an unkept reply
-	// logins holds the addresses (hostKey) the login may be sent to; nil: the
-	// registry this client is given is the only one it reads (origin-has,
-	// origin-copy).
+	// logins holds the addresses (hostKey) the login may be sent to; nil: no
+	// address was named, and the login goes to whichever registry asks. Every
+	// command names them: the probe its parent's, origin-has and origin-copy
+	// the one registry each of their logins was given for.
 	logins map[string]bool
 }
 
@@ -326,13 +327,23 @@ type shared struct {
 	silent map[string]bool // hosts that gave no answer to every try of a request
 }
 
-func newClient(ctx context.Context, timeout time.Duration, user, pass string) *client {
+// newClient is a client whose login goes to the named registries (scheme and
+// host) only.
+func newClient(ctx context.Context, timeout time.Duration, user, pass string, registries ...string) *client {
+	var logins map[string]bool
+	for _, r := range registries {
+		if logins == nil {
+			logins = map[string]bool{}
+		}
+		logins[hostKey(r)] = true
+	}
+	delete(logins, "")
 	return &client{
 		ctx: ctx,
 		http: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		user: user, pass: pass, shared: newShared(),
+		user: user, pass: pass, logins: logins, shared: newShared(),
 	}
 }
 
@@ -1788,8 +1799,8 @@ func runOriginHas(ctx context.Context, args []string, in io.Reader, stdout, stde
 		sayln(stdout, "ORIGIN-HAS CANNOT READ: no first-party image to check")
 		return 2
 	}
-	src := newClient(ctx, *timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN")).patient(*pause)
-	dst := newClient(ctx, *timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
+	src := newClient(ctx, *timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN"), *ghcr).patient(*pause)
+	dst := newClient(ctx, *timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN"), *origin).patient(*pause)
 	base := strings.TrimRight(*origin, "/")
 	lines, codes := make([]string, len(refs)), make([]int, len(refs))
 	each(len(refs), *parallel, func(i int) {

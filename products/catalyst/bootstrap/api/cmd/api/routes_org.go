@@ -7,6 +7,9 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgerasure"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgsettings"
 )
 
 // ownOrgApplication resolves the caller's own Organization namespace (the
@@ -51,6 +54,13 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	rg.Post("/api/v1/org/users", h.HandleCreateOrgUser)
 	rg.Get("/api/v1/org/users", h.HandleListOrgUsers)
 	rg.Delete("/api/v1/org/users/{uuid}", h.HandleDeleteOrgUser)
+
+	// ACC-623: the Organization's own settings, confined like its users. Its
+	// people read them; its owners change them, as a commit to its file.
+	settings := &orgsettings.Route{Log: d.log, Organization: h.ResolveOrganization, Intent: orgIntakeIntent.deps,
+		Records: func() orgaccess.Records { return handler.OrgAccess(h) }}
+	rg.Get("/api/v1/org/settings", settings.Get)
+	rg.Put("/api/v1/org/settings", settings.Put)
 
 	// #4116 — Org-scoped Application install. An Org-scoped customer
 	// session (tier=org-admin) cannot reach the Sovereign-admin seam
@@ -130,13 +140,19 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// docs/FRANCHISE-MODEL.md §3). The FE bss.api.ts
 	// listVouchers/issueVoucher/revokeVoucher all hit these paths.
 	// Revoke is registered for BOTH POST (task spec) and DELETE (FE
-	// wire) — the handler always forwards as DELETE so the billing
-	// service's DELETE /billing/vouchers/revoke/{code} route matches.
+	// wire) — the handler always forwards to the billing
+	// service's POST /billing/vouchers/revoke, with the code in the body.
 	// #3383: canonical `/api/v1/org/billing/vouchers/*`; legacy aliased.
 	rg.Get("/api/v1/org/billing/vouchers/list", h.HandleListOrgBillingVouchers)
 	rg.Post("/api/v1/org/billing/vouchers/issue", h.HandleIssueOrgBillingVoucher)
 	rg.Post("/api/v1/org/billing/vouchers/revoke/{code}", h.HandleRevokeOrgBillingVoucher)
 	rg.Delete("/api/v1/org/billing/vouchers/revoke/{code}", h.HandleRevokeOrgBillingVoucher)
+	// The erasure of a customer, its report and the keeping time (BSS-623).
+	erasures := &orgerasure.Routes{Forward: h.ProxyOrgBilling}
+	rg.Get("/api/v1/org/billing/erasure-settings", erasures.GetSettings)
+	rg.Put("/api/v1/org/billing/erasure-settings", erasures.PutSettings)
+	rg.Post("/api/v1/org/billing/erasures", erasures.Request)
+	rg.Get("/api/v1/org/billing/erasures/{id}", erasures.Report)
 	rg.Post("/api/v1/org/billing/purchase", h.HandleOrgBillingPurchase)
 	// naming-guard: alias — legacy Organization path, one-release deprecation.
 

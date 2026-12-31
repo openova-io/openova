@@ -56,3 +56,9 @@ spec:
           type: gp3
           encrypted: "true"
           csi.storage.k8s.io/fstype: ext4
+    # Every disk carries the deployment id from its creation, under the tag key
+    # the cloud module puts on everything it makes: a wipe finds the disks by it.
+    aws-ebs-csi-driver:
+      controller:
+        extraVolumeTags:
+          plat/deployment: "${SOVEREIGN_DEPLOYMENT_ID}"

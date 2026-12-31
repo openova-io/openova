@@ -1,0 +1,98 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The certificates the Organization's own database signs its users in by
+(database.create). The signer of the Substrate, postgres.podcert.ate.dev, is no
+choice here: it issues only to the callers named in its start arguments, so an
+Organization made later is refused.
+
+The authority is the Organization's own, in its namespace: a certificate of
+another Organization opens nothing here, because this database knows no other
+authority. Its private key stays when it is renewed (rotationPolicy Never), so
+the users' certificates of before the renewal stay valid until their own.
+
+  1. Issuer (self-signed)       signs the authority
+  2. Certificate (authority)    clientCASecret of the Cluster
+  3. Issuer (authority)         signs the three below
+  4. kagent_owner_user, kagent_readwrite_user: the controller's two sign-ins,
+     mounted as files; streaming_replica: the operator's own replication user,
+     which the operator cannot make itself when the authority is given.
+
+The label cnpg.io/reload makes the operator read a renewed Secret at once.
+*/ -}}
+{{- if and (not .Values.cluster) .Values.database.create }}
+{{- $ns := .Release.Namespace }}
+{{- $labels := include "kagent.labels" (dict "name" "bp-kagent-postgres" "ctx" .) }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: bp-kagent-postgres-selfsigned
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: bp-kagent-postgres-client-ca
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  secretName: bp-kagent-postgres-client-ca
+  secretTemplate:
+    labels:
+      cnpg.io/reload: ""
+  isCA: true
+  commonName: ca.bp-kagent-postgres.{{ $ns | trunc 40 }}
+  duration: 87600h
+  renewBefore: 8760h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    name: bp-kagent-postgres-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: bp-kagent-postgres-client-ca
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  ca:
+    secretName: bp-kagent-postgres-client-ca
+{{- range $name, $user := dict "bp-kagent-postgres-owner-client" "kagent_owner_user" "bp-kagent-postgres-readwrite-client" "kagent_readwrite_user" "bp-kagent-postgres-replication-client" "streaming_replica" }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  secretName: {{ $name }}
+  secretTemplate:
+    labels:
+      cnpg.io/reload: ""
+  # The common name is the database user (pg_hba method cert).
+  commonName: {{ $user }}
+  usages:
+    - digital signature
+    - client auth
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: bp-kagent-postgres-client-ca
+    kind: Issuer
+{{- end }}
+{{- end }}

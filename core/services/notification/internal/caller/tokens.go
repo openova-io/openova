@@ -120,8 +120,9 @@ func (t *Tokens) child(ctx context.Context, bearer, audience, id string) (Caller
 	return Caller{ID: id, Kind: Sovereign, DisplayName: reg.DisplayName}, nil
 }
 
-// own asks this Sovereign's API server. The Organization is the namespace of
-// the service account, never a field of the request. The id holds a slash, so
+// own asks this Sovereign's API server. A product is one service account in the
+// namespace of its Organization, never a field of the request, so each has its
+// own notices, its own types and its own quota. The id holds a slash, so
 // it never equals the id of a child.
 func (t *Tokens) own(ctx context.Context, bearer string) (Caller, error) {
 	username, err := t.inside.Review(ctx, bearer)
@@ -136,7 +137,7 @@ func (t *Tokens) own(ctx context.Context, bearer string) (Caller, error) {
 	if !isAccount || !split || namespace == "" || name == "" {
 		return Caller{}, ErrForbidden
 	}
-	c := Caller{ID: "organization/" + namespace, Kind: Organization, DisplayName: namespace}
+	c := Caller{ID: "organization/" + namespace + "/" + name, Kind: Organization, DisplayName: namespace}
 	if platformNamespaces[namespace] {
 		c = Caller{ID: "service/" + namespace + "/" + name, Kind: Service, DisplayName: name}
 	}

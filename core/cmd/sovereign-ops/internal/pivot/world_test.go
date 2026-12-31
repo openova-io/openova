@@ -100,6 +100,7 @@ type world struct {
 	cfg      config
 	cms      map[string]map[string]string
 	kv       map[string]map[string]interface{}
+	versions map[string]int // the version of each path of kv
 	bucket   []byte
 	pushes   [][]byte
 	tofuArgs [][]string
@@ -426,7 +427,31 @@ func (w *world) put(_ context.Context, path string, data map[string]interface{})
 	b, _ := json.Marshal(data)
 	err := json.Unmarshal(b, &v)
 	w.kv[path] = v
+	if w.versions == nil {
+		w.versions = map[string]int{}
+	}
+	w.versions[path]++
 	return err
+}
+
+// The versions of OpenBao's KV, counted per path.
+
+func (w *world) getVersion(ctx context.Context, path string) (map[string]interface{}, int, error) {
+	rec, err := w.get(ctx, path)
+	return rec, w.versions[path], err
+}
+
+func (w *world) putVersion(ctx context.Context, path string, data map[string]interface{}, version int) error {
+	if w.versions[path] != version {
+		return errVersion
+	}
+	return w.put(ctx, path, data)
+}
+
+func (w *world) remove(_ context.Context, path string) error {
+	delete(w.kv, path)
+	delete(w.versions, path)
+	return nil
 }
 
 // tofuFake is OpenTofu over the world's bucket, which holds the state in

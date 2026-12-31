@@ -1,0 +1,47 @@
+{{- if and .Values.ingress .Values.ingress.marketplace .Values.ingress.marketplace.enabled -}}
+# The caller check of the organizations service's internal routes (SEC-620).
+# /tenant/internal/ admits only billing: the service posts the caller's
+# projected token to the TokenReview API and accepts the account billing.
+# Creating a TokenReview needs system:auth-delegator.
+# A call without a token is admitted only while a billing Pod of a release that
+# had none still exists (core/services/tenant/handlers/older_billing.go);
+# seeing that needs the list of this namespace's Pods. That is the whole grant.
+# The token the service calls with is the projected volume kube-api-access of
+# organization.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: org-services-organizations-tokenreview
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: organizations
+    namespace: org-services
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: organizations-older-billing
+  namespace: org-services
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: organizations-older-billing
+  namespace: org-services
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: organizations-older-billing
+subjects:
+  - kind: ServiceAccount
+    name: organizations
+    namespace: org-services
+{{- end }}

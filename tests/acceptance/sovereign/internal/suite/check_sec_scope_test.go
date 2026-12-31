@@ -24,10 +24,9 @@ type scopeFake struct {
 	legacy   map[string][]string
 	denyAll  bool                // the rule refuses every request
 	objects  []obj               // ExternalSecrets and PushSecrets of the region
-	orgs     string              // the Organization namespaces, as jsonpath prints them
 	pods     string              // running OpenBao server pods
 	bao      map[string]string   // FAKE_BAO_* environment of the fake bao
-	applied  []string            // namespace/name of every dry-run update
+	replayed []string            // namespace/key of every replayed object
 	tokenFor []string            // namespace/name of every token asked for
 	created  map[string][]string // dry-run creates: namespace -> keys
 }
@@ -63,6 +62,19 @@ func (f *scopeFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, a
 			f.t.Fatalf("dry run of no JSON: %s", body)
 		}
 		key := o.Objects("spec", "data")[0].Str("remoteRef", "key")
+		if key == "" {
+			key = o.Objects("spec", "data")[0].Str("match", "remoteRef", "remoteKey")
+		}
+		for _, have := range f.objects {
+			raw, _ := json.Marshal(have["spec"])
+			if want, _ := json.Marshal(o.Get("spec")); string(raw) == string(want) {
+				f.replayed = append(f.replayed, o.Namespace()+"/"+key)
+				if o.Name() != "sec-g07-probe" {
+					f.t.Errorf("the replay names an object that exists, so an unchanged spec would not be judged: %s", body)
+				}
+				return nil, f.judge(o.Namespace(), key)
+			}
+		}
 		if f.created == nil {
 			f.created = map[string][]string{}
 		}
@@ -71,26 +83,8 @@ func (f *scopeFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, a
 			f.t.Errorf("the probe names another store or object: %s", body)
 		}
 		return nil, f.judge(o.Namespace(), key)
-	case line == "get namespaces -l openova.io/organization -o jsonpath={.items[*].metadata.name}":
-		return []byte(f.orgs), nil
 	case line == "get externalsecrets.external-secrets.io,pushsecrets.external-secrets.io --all-namespaces -o json":
 		return []byte(kubeList(f.objects...)), nil
-	case line == "apply --server-side --dry-run=server --force-conflicts --field-manager=sec-g07 -f -":
-		var o kube.Object
-		if err := json.Unmarshal(body, &o); err != nil {
-			f.t.Fatalf("dry-run update of no JSON: %s", body)
-		}
-		f.applied = append(f.applied, o.Namespace()+"/"+o.Name())
-		for _, d := range o.Objects("spec", "data") {
-			key := d.Str("remoteRef", "key")
-			if key == "" {
-				key = d.Str("match", "remoteRef", "remoteKey")
-			}
-			if err := f.judge(o.Namespace(), key); err != nil {
-				return nil, err
-			}
-		}
-		return nil, nil
 	case line == "get clustersecretstore.external-secrets.io vault-region1 -o json":
 		return []byte(`{"spec": {"provider": {"vault": {"path": "secret", "auth": {"kubernetes": {"mountPath": "kubernetes",
 			"role": "external-secrets", "serviceAccountRef": {"name": "external-secrets", "namespace": "external-secrets-system"}}}}}}}`), nil
@@ -182,10 +176,10 @@ func goodScope(t *testing.T) *scopeFake {
 			externalSecret("newapi", "catalyst-newapi-admin-token", "catalyst/newapi/admin-token"),
 			pushSecret("newapi", "catalyst-newapi-admin-token-push", "catalyst/newapi/admin-token"),
 			externalSecret("wp", "db", "openova/apps/wp/db/db-owner"),
-			externalSecret("acme", "agenity-anthropic", "catalyst/anthropic/token"),
+			externalSecret("acme", "agenity-oidc", "openova/apps/acme/sso/acme/agenity"),
 		},
-		orgs: "acme other", pods: "openbao-0 openbao-1",
-		bao: map[string]string{"FAKE_BAO_LOGIN": "ok", "FAKE_BAO_ARCHIVE": "denied", "FAKE_BAO_PART": "denied", "FAKE_BAO_SSO": "absent"},
+		pods: "openbao-0 openbao-1",
+		bao:  map[string]string{"FAKE_BAO_LOGIN": "ok", "FAKE_BAO_ARCHIVE": "denied", "FAKE_BAO_PART": "denied", "FAKE_BAO_SSO": "absent"},
 	}
 }
 
@@ -203,9 +197,9 @@ func TestSecScopePasses(t *testing.T) {
 	if failed := runScope(t, f); len(failed) != 0 {
 		t.Fatalf("a region with the rule and the policy failed: %q", failed)
 	}
-	if got := strings.Join(f.applied, " "); got != "gitea/gitea-oauth-source-credentials newapi/catalyst-newapi-admin-token newapi/catalyst-newapi-admin-token-push wp/db "+
-		"gitea/gitea-oauth-source-credentials newapi/catalyst-newapi-admin-token newapi/catalyst-newapi-admin-token-push wp/db" {
-		t.Errorf("replayed %q: the Organization namespace acme must be left out", got)
+	oneRegion := "gitea/sso/gitea newapi/catalyst/newapi/admin-token newapi/catalyst/newapi/admin-token wp/openova/apps/wp/db/db-owner acme/openova/apps/acme/sso/acme/agenity"
+	if got := strings.Join(f.replayed, " "); got != oneRegion+" "+oneRegion {
+		t.Errorf("replayed %q: every object is judged, that of the Organization namespace acme too", got)
 	}
 	if got := strings.Join(f.tokenFor, " "); got != "external-secrets-system/external-secrets external-secrets-system/external-secrets" {
 		t.Errorf("tokens asked for %q", got)
@@ -226,13 +220,14 @@ func TestSecScopeFails(t *testing.T) {
 			[]string{"admitted an ExternalSecret in namespace default with remote key sso/sec-g07-probe",
 				"admitted an ExternalSecret in namespace gitea with remote key catalyst/tofu-phase0-archive"}},
 		{"the rule refuses everything", func(f *scopeFake) { f.denyAll = true },
-			[]string{"external-secret-remote-key-scope' with binding", "would be refused on their next update"}},
+			[]string{"external-secret-remote-key-scope' with binding", "would be refused on the next change of their spec"}},
 		{"an existing object outside the map", func(f *scopeFake) {
 			f.objects = append(f.objects, externalSecret("harbor", "harbor-sso-oidc-credentials", "sso/harbor"))
-		}, []string{"1 of 5 objects would be refused on their next update: ExternalSecret harbor/harbor-sso-oidc-credentials"}},
-		{"only Organization objects", func(f *scopeFake) {
-			f.objects = []obj{externalSecret("acme", "agenity-anthropic", "catalyst/anthropic/token")}
-		}, []string{"nothing was measured"}},
+		}, []string{"1 of 6 objects would be refused on the next change of their spec: ExternalSecret harbor/harbor-sso-oidc-credentials"}},
+		{"an object of an Organization that names a foreign key", func(f *scopeFake) {
+			f.objects = append(f.objects, externalSecret("acme", "of-another", "openova/apps/other/db/db-owner"))
+		}, []string{"1 of 6 objects would be refused on the next change of their spec: ExternalSecret acme/of-another"}},
+		{"no object", func(f *scopeFake) { f.objects = nil }, []string{"nothing was measured"}},
 		{"the archive is readable", func(f *scopeFake) { f.bao["FAKE_BAO_ARCHIVE"] = "read" }, []string{`tofu-phase0-archive gave "read", not a 403`}},
 		{"the archive is absent but not denied", func(f *scopeFake) { f.bao["FAKE_BAO_ARCHIVE"] = "absent" }, []string{`gave "absent", not a 403`}},
 		{"a part of the archive is not denied", func(f *scopeFake) { f.bao["FAKE_BAO_PART"] = "absent" }, []string{`tofu-phase0-archive/sec-g07-probe gave "absent", not a 403`}},

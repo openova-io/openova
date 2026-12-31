@@ -18,8 +18,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/openova-io/openova/core/services/shared/sessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -34,7 +34,7 @@ func ownSession(t *testing.T, s *handoverjwt.Signer) string {
 	t.Helper()
 	now := time.Now()
 	token, err := s.SignCustomClaims(jwt.MapClaims{"iss": handler.SessionIssuer(), "sub": "op@site.example", "email": "op@site.example",
-		"tier": "owner", "typ": auth.TypSession, "jti": "j", "iat": now.Unix(), "exp": now.Add(8 * time.Hour).Unix()})
+		"tier": "owner", "typ": sessions.TypSession, "jti": "j", "iat": now.Unix(), "exp": now.Add(8 * time.Hour).Unix()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 )
 
@@ -48,6 +50,27 @@ func issuePin(t *testing.T, h *Handler) (int, pinIssueResponse) {
 		t.Fatal(err)
 	}
 	return w.Code, answer
+}
+
+// mailFailed asks what the waiting page asks: did the mail of this request fail.
+func mailFailed(t *testing.T, requestID string) bool {
+	t.Helper()
+	r := chi.NewRouter()
+	r.Get("/api/v1/auth/pin/issue/{requestId}", signinmail.HandleLateFailure)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/pin/issue/"+requestID, nil))
+	var answer map[string]bool
+	if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	failed, ok := answer["failed"]
+	if w.Code != http.StatusOK || !ok || len(answer) != 1 {
+		t.Errorf("answer %d %v, want 200 with failed and nothing else", w.Code, answer)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control %q, want no-store", got)
+	}
+	return failed
 }
 
 // wantCodePage: the page goes on to the code, and does not claim a sent mail.
@@ -97,7 +120,8 @@ func TestPinIssueServiceAnswersLate(t *testing.T) {
 }
 
 // TestPinIssueSlowStepBeforeTheSend: a slow step before the mail leaves does not
-// hold the page either, and a failure that follows takes the code back.
+// hold the page either, and a failure that follows takes the code back. The page
+// that waits can read the failure, for its own request only.
 func TestPinIssueSlowStepBeforeTheSend(t *testing.T) {
 	release := make(chan struct{})
 	wait := startSend(t, func(_, _ string) error {
@@ -112,8 +136,17 @@ func TestPinIssueSlowStepBeforeTheSend(t *testing.T) {
 	if got := h.pinStore.size(); got != 1 {
 		t.Errorf("%d codes kept while the send runs, want 1", got)
 	}
+	if mailFailed(t, answer.RequestID) {
+		t.Error("the mail is said to have failed while it is being sent")
+	}
 	wait()
-	eventually(t, "the code of a failed mail is taken back", func() bool { return h.pinStore.size() == 0 })
+	eventually(t, "the page can read that the mail failed", func() bool { return mailFailed(t, answer.RequestID) })
+	if got := h.pinStore.size(); got != 0 {
+		t.Errorf("%d codes kept after the mail failed, want 0", got)
+	}
+	if mailFailed(t, "another-request") {
+		t.Error("another request is said to have failed")
+	}
 }
 
 // TestPinIssueUnconfirmedKeepsTheCode: no answer from the service is no failure,
@@ -128,6 +161,9 @@ func TestPinIssueUnconfirmedKeepsTheCode(t *testing.T) {
 	wait()
 	if got := h.pinStore.size(); got != 1 {
 		t.Errorf("%d codes kept, want 1", got)
+	}
+	if mailFailed(t, answer.RequestID) {
+		t.Error("an unconfirmed mail is said to have failed")
 	}
 }
 
@@ -148,5 +184,8 @@ func TestPinIssueLateFailureSparesTheNewerCode(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if got, _ := h.pinStore.verify(lateReader, "135790", "newer"); got != verifyOK {
 		t.Errorf("the newer code is refused: %v", got)
+	}
+	if mailFailed(t, "newer") {
+		t.Error("the newer mail is said to have failed")
 	}
 }

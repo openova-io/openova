@@ -97,6 +97,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverphase"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wayback"
 )
 
 // The runner SA name, the env overrides and the TokenReview mechanism live
@@ -338,21 +339,6 @@ type cutoverSpawnResult struct {
 	floorErr *cutoverChartFloorError
 }
 
-// spawnCutoverEngine is the w-less engine-spawn core shared by the
-// operator endpoint (HandleCutoverStart), the in-cluster auto-trigger
-// (HandleCutoverInternalTrigger, via runCutoverFromTrigger), AND the
-// post-handover archive-seal path (ReceiveTofuArchive). It performs the
-// SAME sequence the old runCutoverFromTrigger tail did — cutoverComplete
-// idempotency short-circuit, the source-gated handover-completion check,
-// step discovery, the in-process running-flag claim, and the detached
-// engine goroutine — but returns a typed result instead of writing HTTP.
-//
-// The behaviour is byte-identical to the pre-extraction tail; the only
-// new axis is `source`: the handover gate applies ONLY to
-// source="internal" (the bootstrap-time Helm post-install hook that can
-// fire before handover). source="operator" (human CTA behind
-// RequireSession) and source="handover" (ReceiveTofuArchive, the hand-over
-// itself) are deliberate post-handover actions and skip the gate.
 // cutoverSourceRetriesFailedStep reports whether a cutover spawned from this
 // source should RE-RUN a genuinely-failed step (the runCutover operatorRetry
 // flag). The one-shot edge triggers fail closed; the deliberate/level-triggered
@@ -367,24 +353,18 @@ func cutoverSourceRetriesFailedStep(source string) bool {
 	return source == "operator" || source == "reconcile"
 }
 
+// spawnCutoverEngine is the engine spawn without an HTTP answer, shared by the
+// automatic triggers and the hand-over (ReceiveTofuArchive). The hand-over gate
+// applies only to source="internal", the hook that can fire before hand-over.
 func (h *Handler) spawnCutoverEngine(ctx context.Context, deps *cutoverDeps, source string) (cutoverSpawnResult, error) {
 	status, err := readCutoverStatus(ctx, deps)
 	if err != nil {
 		return cutoverSpawnResult{}, fmt.Errorf("status-read-failed: %w", err)
 	}
 
-	// Durable, revert-immune sovereignty gate (#3667). Check the sealed
-	// OpenBao fact BEFORE the ConfigMap key. A routine `helm upgrade
-	// bp-self-sovereign-cutover` re-asserts the chart template's
-	// cutoverComplete:"false" over the live "true" (chart pins land on
-	// running Sovereigns constantly) — so the CM alone would read "false"
-	// and let the auto-trigger Job re-fire the whole cutover INCLUDING the
-	// 600s deny-egress hold on a customer cluster. The seal cannot be
-	// reverted by a chart upgrade, so once it exists we no-op regardless of
-	// what the CM says. Backfill the CM so the UI re-derives the green state
-	// on the next read. A status-read failure above is hard; a seal-read
-	// failure here is treated as "not sealed" only on ErrSecretNotFound
-	// (inside sovereignCutoverComplete) — any other error fails closed.
+	// Durable gate (#3667): read the seal BEFORE the ConfigMap key, because a
+	// chart upgrade writes cutoverComplete:"false" over the live "true" and the
+	// whole cutover would run again. An error other than "not found" fails closed.
 	if sealed, serr := h.sovereignCutoverComplete(ctx); serr != nil {
 		return cutoverSpawnResult{}, fmt.Errorf("cutover-seal-check-failed: %w", serr)
 	} else if sealed {
@@ -417,19 +397,15 @@ func (h *Handler) spawnCutoverEngine(ctx context.Context, deps *cutoverDeps, sou
 		}, nil
 	}
 
-	// Handover-completion gate (fresh-prov registry half-pivot).
-	// ──────────────────────────────────────────────────────────
-	// The in-cluster auto-trigger (source="internal") is a Helm
-	// post-install hook on bp-self-sovereign-cutover, so it fires at
-	// chart-INSTALL time — which on a fresh prov is bootstrap, long
-	// before handover. Without this gate the cutover half-pivots the
-	// registry (rewrites the ghcr-pull Secret to the local Harbor) while
-	// Flux still pulls the catalog from GitHub (ghcr.io URLs) and the
-	// local Harbor is not yet serving — breaking every FRESH chart pull
-	// and wedging bootstrap-kit. Verified live hw93 2026-06-04: bp-kyverno
-	// 1.3.4 stuck SourceNotReady "no auth config for 'ghcr.io' in
-	// docker-registry Secret 'ghcr-pull'", cutover-egress-block-test
-	// Failed, console 000.
+	// Taken back: only the owner's own start goes forward again (HandleCutoverStart).
+	if wayback.Held(status) {
+		h.log.Info("cutover: taken back by the owner; an automatic trigger does not start it", "source", source)
+		return cutoverSpawnResult{outcome: cutoverSpawnHandoverIncomplete}, nil
+	}
+
+	// Hand-over gate. The automatic trigger (source="internal") is a Helm hook
+	// and fires at chart install, long before hand-over; without this gate it
+	// moves the registry while Flux still pulls the catalog from the parent.
 	//
 	// The cutover is a POST-handover operation. The Sovereign-side record
 	// of the hand-over is the phase of the status ConfigMap (statusHandedOver).

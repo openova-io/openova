@@ -86,7 +86,7 @@ func (f *fakeCatalystAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body := map[string]any{}
 	_ = json.Unmarshal(raw, &body)
 	f.mu.Lock()
-	f.requests = append(f.requests, recordedRequest{r.Method, r.URL.Path, r.Header.Get("Authorization"), body})
+	f.requests = append(f.requests, recordedRequest{r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), body})
 	status, answer := f.status, f.answer
 	f.mu.Unlock()
 	w.WriteHeader(status)

@@ -8,23 +8,24 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wayback"
 )
 
 // #4635 — LEVEL-TRIGGERED sovereignty-cutover reconciler.
-// Two events start the cutover, each fired once: the Helm post-install hook of
-// bp-self-sovereign-cutover (source="internal") and the handover-seal path
-// (ReceiveTofuArchive, source="handover"). If either loses its timing race or
-// the engine crashes mid-run, neither fires again.
+// Two events start the cutover, each fired once: the chart's post-install hook
+// and the hand-over. If one loses its race or the engine ends mid-run, neither
+// fires again. This reconciler closes the gap (package cutoverreconcile). A
+// FAILED step is repeated only within a bounded budget (SOV-242).
 //
-// This reconciler closes the gap (package cutoverreconcile). spawnCutoverEngine
-// does nothing when the cutover is sealed complete (#3667) or a run is in flight
-// on this Pod; source="reconcile" skips its handover gate, so the pass confirms
-// the handover seal itself first.
+// spawnCutoverEngine does nothing when the cutover is sealed complete (#3667),
+// was taken back (package wayback) or runs on this Pod; source="reconcile" skips
+// its handover gate, so a pass confirms the hand-over itself first.
 
 const defaultCutoverReconcileInterval = 2 * time.Minute
 
@@ -117,5 +118,17 @@ func OwnerKeyDeps(h *Handler) ownerkey.Deps {
 		}
 		return deps.core, nil
 	}
-	return ownerkey.DepsOf(func() cutoverreconcile.Ops { return cutoverOps(h) }, core, func() *openbao.Client { return h.openbao }, h.AuditBus)
+	return ownerkey.DepsOf(func() cutoverreconcile.Ops { return cutoverOps(h) }, core, ownerkey.RunNowBy(h.dynamicClientOrFallback, createJobFromCronJob), func() *openbao.Client { return h.openbao }, h.AuditBus)
+}
+
+// WayBackRoute is the owner's request to take an unfinished cutover back.
+func WayBackRoute(h *Handler) *wayback.Route {
+	return wayback.New(h.log, func() cutoverreconcile.Ops { return cutoverOps(h) }, func() *audit.Bus { return h.auditBus },
+		func(ctx context.Context) (bool, error) {
+			deps, err := h.cutoverDepsFor()
+			if err != nil {
+				return false, err
+			}
+			return wayback.Jobs{Core: deps.core, NS: deps.ns}.Released(ctx)
+		})
 }

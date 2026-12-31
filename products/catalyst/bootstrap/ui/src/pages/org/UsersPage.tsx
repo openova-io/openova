@@ -12,6 +12,10 @@
  *     Created | (Delete). The people of the Organization's own record
  *     (its owners) come first; they cannot be deleted here.
  *
+ * Only an administrator of the Organization gets the CTA, the form and Delete;
+ * the API says who that is (canManage) and refuses everybody else itself. Any
+ * other member sees their own entry.
+ *
  * It shows exactly one of: loading, one sentence, the empty state, the table.
  *
  * Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every URL
@@ -38,6 +42,8 @@ export interface UsersPageProps {
   initialItems?: OrgUser[]
   /** Test seam — the people of the Organization's own record. */
   initialOwners?: OrgOwner[]
+  /** Test seam — whether the person signed in may add and remove users. */
+  initialCanManage?: boolean
   /** Test seam — disables the fetch effect entirely. */
   disableFetch?: boolean
 }
@@ -45,10 +51,12 @@ export interface UsersPageProps {
 export function UsersPage({
   initialItems,
   initialOwners,
+  initialCanManage = false,
   disableFetch = false,
 }: UsersPageProps = {}) {
   const [items, setItems] = useState<OrgUser[]>(initialItems ?? [])
   const [owners, setOwners] = useState<OrgOwner[]>(initialOwners ?? [])
+  const [canManage, setCanManage] = useState<boolean>(initialCanManage)
   const [loading, setLoading] = useState<boolean>(!initialItems && !disableFetch)
   const [error, setError] = useState<string | null>(null)
   const [showCreate, setShowCreate] = useState<boolean>(false)
@@ -65,6 +73,7 @@ export function UsersPage({
         if (!cancelled) {
           setOwners(people.owners)
           setItems(people.users)
+          setCanManage(people.canManage)
           setError(null)
         }
       })
@@ -125,18 +134,22 @@ export function UsersPage({
         <div>
           <h1 className="text-xl font-semibold text-[var(--color-text-strong)]">Users</h1>
           <p className="text-sm text-[var(--color-text-dim)]">
-            The people of this Organization and their access.
+            {canManage || loading || error
+              ? 'The people of this Organization and their access.'
+              : 'Your access to this Organization. Only its administrators see and change its other users.'}
           </p>
         </div>
-        <button
-          type="button"
-          data-testid="org-users-new-cta"
-          onClick={() => setShowCreate((v) => !v)}
-          className="inline-flex items-center gap-2 rounded-md bg-[var(--color-accent)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--color-accent-strong)]"
-        >
-          <UserPlus className="h-4 w-4" />
-          {showCreate ? 'Cancel' : 'New user'}
-        </button>
+        {canManage && (
+          <button
+            type="button"
+            data-testid="org-users-new-cta"
+            onClick={() => setShowCreate((v) => !v)}
+            className="inline-flex items-center gap-2 rounded-md bg-[var(--color-accent)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--color-accent-strong)]"
+          >
+            <UserPlus className="h-4 w-4" />
+            {showCreate ? 'Cancel' : 'New user'}
+          </button>
+        )}
       </div>
 
       {error && (
@@ -193,7 +206,7 @@ export function UsersPage({
         <div className="text-sm text-[var(--color-text-dim)]">Loading users…</div>
       ) : nobody && error ? null : nobody ? (
         <div data-testid="org-users-empty" className="rounded-md border border-dashed border-[var(--color-border)] p-8 text-center text-sm text-[var(--color-text-dim)]">
-          No users yet. Click "New user" to create the first one.
+          {canManage ? 'No users yet. Click "New user" to create the first one.' : 'You have no entry here.'}
         </div>
       ) : (
         <table className="w-full border-collapse text-sm" data-testid="org-users-table">
@@ -235,14 +248,16 @@ export function UsersPage({
                   {new Date(u.created_at).toLocaleDateString()}
                 </td>
                 <td className="py-2 pr-4 text-right">
-                  <button
-                    type="button"
-                    onClick={() => onDelete(u)}
-                    className="inline-flex items-center gap-1 text-xs text-[var(--color-danger)] hover:underline"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    Delete
-                  </button>
+                  {canManage && (
+                    <button
+                      type="button"
+                      onClick={() => onDelete(u)}
+                      className="inline-flex items-center gap-1 text-xs text-[var(--color-danger)] hover:underline"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Delete
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}

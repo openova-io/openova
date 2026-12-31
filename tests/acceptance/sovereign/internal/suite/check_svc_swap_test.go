@@ -33,6 +33,7 @@ type swapFake struct {
 	yaml     bool
 	apps     []obj
 	hrs      []obj
+	jobs     []obj // the function-test Jobs
 	bao      map[string]string
 	writes   []string
 	write    func(f *swapFake, path string) (string, error)
@@ -84,14 +85,17 @@ func (f *swapFake) install(_ context.Context, _ *CheckContext, org, bp, name str
 		return fmt.Errorf("the backing %v", backing)
 	}
 	e1 := swapPathOf(f.cs, 1)
-	f.record = obj{"kind": "Application", "metadata": obj{"name": name, "namespace": org},
+	f.record = obj{"kind": "Application", "metadata": obj{"name": name, "namespace": org, "annotations": obj{svcSwapOrgID: "id-of-" + org}},
 		"spec": obj{"parameters": obj{"bindings": obj{f.cs.alias: obj{"capability": f.cs.capability, "contract": "v1",
 			"mountPath": "/bindings/" + f.cs.alias, "implementation": f.cs.shared, "path": e1, "context": swapContextOf(f.cs, e1)}}}}}
 	for _, r := range []string{"region-a", "region-b"} {
-		f.sections[r] = []obj{swapContextOf(f.cs, e1)}
+		placed := swapContextOf(f.cs, e1)
+		placed["consumer"].(obj)["organizationId"] = "id-of-" + org
+		f.sections[r] = []obj{placed}
 	}
 	f.apps = []obj{{"metadata": obj{"name": name}, "spec": obj{"blueprintRef": obj{"name": bp}}}}
 	f.hrs = []obj{proofsHR(org, name, bp, map[string]string{name + "-function-test": "Succeeded"})}
+	f.jobs = []obj{proofsJobOf(org, name+"-function-test", "Complete")}
 	f.bao[e1] = f.cs.shared
 	f.bindings = []svcSwapBinding{{Application: name, Alias: f.cs.alias, Implementation: f.cs.shared, Path: e1, SectionInPlace: true}}
 	if f.after != nil {
@@ -138,13 +142,15 @@ func (f *swapFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, a
 		}
 		values, _ := json.Marshal(obj{"organizationContexts": obj{f.cs.org: obj{f.nsKey: list}}})
 		if f.orgGone {
-			values, _ = json.Marshal(obj{"organizationContexts": obj{"acme": obj{"acme": []obj{}}}})
+			values, _ = json.Marshal(obj{"organizationContexts": obj{"acme": obj{"acme": []obj{}}, f.cs.org: obj{}}})
 		} else if f.yaml {
 			values = []byte("organizationContexts:\n  " + f.cs.org + ":\n    " + f.nsKey + ": []\n")
 		}
 		return json.Marshal(obj{"data": obj{"values.yaml": string(values)}})
 	case "-n " + f.cs.org + " get " + svcSwapReleases + " -l " + secAppAppLabel + "=" + f.cs.app + " -o json":
 		return json.Marshal(obj{"items": f.hrs})
+	case "-A get jobs.batch -l " + functionTestLabel + "=true -o json":
+		return json.Marshal(obj{"items": f.jobs})
 	case "-n " + f.cs.org + " get " + svcSwapApps + " -o json":
 		return json.Marshal(obj{"items": f.apps})
 	default:
@@ -299,6 +305,10 @@ func TestSvcSwapFailures(t *testing.T) {
 			}},
 		{name: "the section holds another path", after: func(f *swapFake) { f.sections["region-a"][0]["binding"] = obj{"path": swapPathOf(f.cs, 2)} },
 			steps: sectioned, want: func(cs svcSwapCase) string { return "region region-a: timed out" }},
+		{name: "the section does not name the Organization's identity", after: func(f *swapFake) {
+			delete(f.sections["region-a"][0]["consumer"].(obj), "organizationId")
+		},
+			steps: sectioned, want: func(cs svcSwapCase) string { return "region region-a: timed out" }},
 		{name: "the section holds the Context twice", after: func(f *swapFake) {
 			f.sections["region-b"] = append(f.sections["region-b"], swapContextOf(f.cs, swapPathOf(f.cs, 1)))
 		},
@@ -320,8 +330,12 @@ func TestSvcSwapFailures(t *testing.T) {
 			f.hrs[0] = proofsWith(f.hrs[0], func(o obj) { o["spec"].(obj)["dependsOn"] = []any{obj{"name": f.cs.instance}} })
 		}, steps: served, want: func(svcSwapCase) string { return "a consumer of a shared instance has no dependsOn" }},
 		{name: "the function test fails", after: func(f *swapFake) {
+			f.jobs = []obj{proofsJobOf(f.cs.org, f.cs.app+"-function-test", "Failed")}
+		}, steps: served, want: func(cs svcSwapCase) string { return "the function test of " + cs.app + " is fail" }},
+		{name: "the function test still fails after Flux gave up", after: func(f *swapFake) {
 			f.hrs = []obj{proofsHR(f.cs.org, f.cs.app, f.cs.consumer, map[string]string{f.cs.app + "-function-test": "Failed"})}
-		}, steps: served, want: func(cs svcSwapCase) string { return "the function test of " + cs.app }},
+			f.jobs = []obj{proofsJobOf(f.cs.org, f.cs.app+"-function-test", "")}
+		}, steps: served, want: func(cs svcSwapCase) string { return cs.app + "-function-test is not complete" }},
 		{name: "no HelmRelease of the consumer", after: func(f *swapFake) { f.hrs = nil },
 			steps: served, want: func(cs svcSwapCase) string { return "no HelmRelease labelled catalyst.openova.io/app=" + cs.app }},
 		{name: "an Application of the shared implementation", after: func(f *swapFake) {
@@ -355,6 +369,24 @@ func TestSvcSwapFailures(t *testing.T) {
 	}
 }
 
+// TestSvcSwapLatePass: a function test that Flux recorded as failed and whose Job passed since then
+// is green on both checks.
+func TestSvcSwapLatePass(t *testing.T) {
+	for _, cs := range swapCases {
+		t.Run(cs.id, func(t *testing.T) {
+			f := newSwapFake(cs)
+			f.after = func(f *swapFake) {
+				f.hrs = []obj{proofsHR(cs.org, cs.app, cs.consumer, map[string]string{cs.app + "-function-test": "Failed"})}
+				f.jobs = []obj{proofsJobOf(cs.org, cs.app+"-function-test", "Complete")}
+			}
+			r := runCheck(t, "svc-swap", swapCheck(f), &CheckContext{})
+			if steps, failed := pgSteps(r), failedSteps(r); len(steps) != 7 || len(failed) != 0 {
+				t.Errorf("steps %v, failed %q", steps, failed)
+			}
+		})
+	}
+}
+
 // TestSvcSwapInstallFails: an install or an Organization that fails stops the
 // chain and the removal still runs; a run without a region is refused.
 func TestSvcSwapInstallFails(t *testing.T) {
@@ -366,6 +398,31 @@ func TestSvcSwapInstallFails(t *testing.T) {
 	r := runCheck(t, "svc-swap", c, &CheckContext{})
 	if got := pgSteps(r); !reflect.DeepEqual(got, []string{Fail, Pass}) || f.removed != 1 || !strings.Contains(strings.Join(failedSteps(r), ""), "not Ready") {
 		t.Errorf("install fails: steps %v, removed %d, failed %q", got, f.removed, failedSteps(r))
+	}
+	// The failure says how far the binding came: region-a's document holds the
+	// Context and its shared release has not deployed it, region-b has neither.
+	f = newSwapFake(svcSwapG02)
+	f.sections["region-a"] = []obj{swapContextOf(f.cs, swapPath(1))}
+	f.sections["region-b"] = []obj{}
+	c = swapCheck(f)
+	c.install = func(context.Context, *CheckContext, string, string, string, map[string]any, []map[string]any) error {
+		return errors.New("the Application svc-g02 is not Ready")
+	}
+	fake := c.kubectl
+	c.kubectl = func(region kube.Region, ctx context.Context, in io.Reader, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "-n flux-system get "+svcSwapReleases+" bp-object-bucket -o json" && region.ID == "region-a" {
+			return json.Marshal(obj{"status": obj{"conditions": []obj{{"type": "Ready", "status": "True", "reason": "UpgradeSucceeded"}},
+				"history": []obj{{"version": 3, "lastDeployed": "2026-01-02T03:04:05Z"}}}})
+		}
+		return fake(region, ctx, in, args...)
+	}
+	said := strings.Join(failedSteps(runCheck(t, "svc-swap", c, &CheckContext{})), "")
+	for _, want := range []string{"is not Ready; the way of its binding: region region-a: its Context is in bp-object-bucket-organization-contexts",
+		"the release bp-object-bucket is Ready=True UpgradeSucceeded, revision 3 deployed 2026-01-02T03:04:05Z",
+		"region region-b: its Context is not in bp-object-bucket-organization-contexts, the release bp-object-bucket is not read"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("the failure is %q; want %q in it", said, want)
+		}
 	}
 	f = newSwapFake(svcSwapG02)
 	c = swapCheck(f)

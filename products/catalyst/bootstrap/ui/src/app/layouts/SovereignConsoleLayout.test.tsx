@@ -25,14 +25,14 @@
  *      navigation away.
  *   B. /whoami 401 + no sessionStorage tokens → window.location.replace
  *      to '/login?next=<encoded-pathname>', NEVER initiateLogin().
- *   C. /whoami 5xx + no tokens → falls through safely to the PIN-login
- *      bounce (NOT to KC).
+ *   C. /whoami 5xx → the page says that sign-in is not available and asks
+ *      again; no navigation away.
  *   D. Deep-link preservation → window.location.pathname is encoded
  *      verbatim into the `next` query param.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, cleanup, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 // Mock detectMode BEFORE importing the SUT — the layout reads
 // DETECTED_MODE.sovereignFQDN at module-init time, so the mock has to
@@ -52,13 +52,15 @@ const initiateLoginSpy = vi.fn<(fqdn: string, opts?: { prompt?: string }) => Pro
 const initiateLogoutSpy = vi.fn<(fqdn: string) => void>()
 const silentRefreshSpy = vi.fn<(fqdn: string) => Promise<unknown>>()
 const loadTokensSpy = vi.fn<() => unknown>()
+const clearTokensSpy = vi.fn<() => void>()
 initiateLoginSpy.mockResolvedValue(undefined)
 initiateLogoutSpy.mockReturnValue(undefined)
 silentRefreshSpy.mockResolvedValue(null)
 loadTokensSpy.mockReturnValue(null)
 vi.mock('@/shared/lib/oidc', () => ({
+  clearTokens: () => clearTokensSpy(),
   loadTokens: () => loadTokensSpy(),
-  isTokenExpired: () => true,
+  isTokenExpired: (t: { expiresAt: number }) => t.expiresAt < Date.now(),
   silentRefresh: (fqdn: string) => silentRefreshSpy(fqdn),
   initiateLogin: (fqdn: string, opts?: { prompt?: string }) => initiateLoginSpy(fqdn, opts),
   initiateLogout: (fqdn: string) => initiateLogoutSpy(fqdn),
@@ -77,6 +79,9 @@ vi.mock('@/components/RequiredActionsModal', () => ({
 }))
 vi.mock('@/shared/ui/notifications', () => ({
   NotificationBell: () => <div data-testid="sov-bell-stub" />,
+}))
+vi.mock('@/widgets/sovereignty', () => ({
+  CloudKeyNotifier: () => <div data-testid="cloud-key-notifier-stub" />,
 }))
 vi.mock('@/components/ThemeToggle', () => ({
   ThemeToggle: () => <div data-testid="sov-theme-stub" />,
@@ -135,6 +140,7 @@ beforeEach(() => {
   initiateLoginSpy.mockClear()
   initiateLogoutSpy.mockClear()
   silentRefreshSpy.mockClear()
+  clearTokensSpy.mockClear()
   loadTokensSpy.mockClear()
   loadTokensSpy.mockReturnValue(null)
   // jsdom hands every test in this file the SAME window, so sessionStorage
@@ -285,25 +291,92 @@ describe('SovereignConsoleLayout — #1089 anon redirect to OpenOva /login', () 
     expect(initiateLoginSpy).not.toHaveBeenCalled()
   })
 
-  it('on /whoami 5xx, falls through to the PIN-login bounce (not KC)', async () => {
+  it('on /whoami 503, says that sign-in is not available and does not go to the login page', async () => {
     const replaceSpy = stubLocation('/dashboard')
-    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : (input as URL).toString()
-      if (url.endsWith('/v1/whoami')) {
-        return new Response('upstream timeout', { status: 503 })
-      }
-      return new Response(null, { status: 404 })
-    })
-    loadTokensSpy.mockReturnValue(null)
+    sessionStorage.setItem('catalyst:authed', '1')
+    let status = 503
+    vi.spyOn(global, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ email: 'a@example.com', sub: 's', verified: true }), { status }),
+    )
 
     render(<SovereignConsoleLayout />)
 
-    await waitFor(() => {
-      expect(replaceSpy).toHaveBeenCalled()
-    })
-    const target = replaceSpy.mock.calls[0]![0]
-    expect(target).toContain('/login?next=')
+    expect((await screen.findByRole('alert')).textContent).toContain('Sign-in is not available for the moment')
+    expect(replaceSpy).not.toHaveBeenCalled()
     expect(initiateLoginSpy).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('catalyst:authed')).toBe('1')
+
+    status = 200
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await screen.findByTestId('sov-outlet-stub')
+    expect(replaceSpy).not.toHaveBeenCalled()
+  })
+
+  it('while sign-in is not available, asks again by itself', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      stubLocation('/dashboard')
+      let status = 503
+      vi.spyOn(global, 'fetch').mockImplementation(async () =>
+        new Response(JSON.stringify({ email: 'a@example.com', sub: 's', verified: true }), { status }),
+      )
+      render(<SovereignConsoleLayout />)
+      await screen.findByRole('alert')
+      status = 200
+      await act(() => vi.advanceTimersByTimeAsync(5_000))
+      await screen.findByTestId('sov-outlet-stub')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+/* ── An ended session never draws the signed-in frame ──────────────── */
+
+describe('SovereignConsoleLayout — a session that was ended', () => {
+  function whoamiAnswers(...statuses: number[]) {
+    vi.spyOn(global, 'fetch').mockImplementation(async () => {
+      const status = statuses.length > 1 ? statuses.shift()! : statuses[0]!
+      return new Response('{}', { status })
+    })
+  }
+
+  it('on /whoami 401 with a realm token that has not expired, drops the token and goes to /login', async () => {
+    const replaceSpy = stubLocation('/dashboard')
+    whoamiAnswers(401)
+    loadTokensSpy.mockReturnValue({ idToken: 'i', accessToken: 'a', expiresAt: Date.now() + 3_600_000 })
+
+    render(<SovereignConsoleLayout />)
+
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalled())
+    expect(replaceSpy.mock.calls[0]![0]).toBe('/login?next=' + encodeURIComponent('/dashboard'))
+    expect(clearTokensSpy).toHaveBeenCalled()
+    expect(screen.queryByTestId('sov-outlet-stub')).toBeNull()
+  })
+
+  it('a renewed token that is refused as well does not draw the frame either', async () => {
+    const replaceSpy = stubLocation('/dashboard')
+    whoamiAnswers(401)
+    loadTokensSpy.mockReturnValue({ idToken: 'i', accessToken: 'a', expiresAt: 0 })
+    silentRefreshSpy.mockResolvedValueOnce({ idToken: 'j', accessToken: 'b', expiresAt: Date.now() + 3_600_000 })
+
+    render(<SovereignConsoleLayout />)
+
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalled())
+    expect(clearTokensSpy).toHaveBeenCalled()
+    expect(screen.queryByTestId('sov-outlet-stub')).toBeNull()
+  })
+
+  it('a renewed token that is accepted draws the frame', async () => {
+    const replaceSpy = stubLocation('/dashboard')
+    whoamiAnswers(401, 200)
+    loadTokensSpy.mockReturnValue({ idToken: 'i', accessToken: 'a', expiresAt: 0 })
+    silentRefreshSpy.mockResolvedValueOnce({ idToken: 'j', accessToken: 'b', expiresAt: Date.now() + 3_600_000 })
+
+    render(<SovereignConsoleLayout />)
+
+    await screen.findByTestId('sov-outlet-stub')
+    expect(replaceSpy).not.toHaveBeenCalled()
   })
 })
 

@@ -26,6 +26,9 @@
 # way, from core/cmd/cert-manager-dynadot-webhook/accesssessionpods: its table
 # of requests on pods, and a mutant per rule. It also judges the session pod of
 # the gate check ACC-G14 (tests/acceptance/sovereign/fixtures/access/g14).
+# It also evaluates the admission policy agent-pods of bp-kyverno-policies
+# (platform/kyverno-policies/chart, ADR-0051) from agentpods: the allowed agent
+# Pod, one Pod for each forbidden property, and every other Pod left alone.
 #
 # The job evaluate also runs workspacemodule, the module-address rule (CLD-177).
 #
@@ -34,6 +37,12 @@
 # same package: ClusterIssuer openbao-listener-ca signs only in the store's
 # own namespace.
 #
+# organization_charts_test.go (SEC-632) renders every chart that an Organization
+# installs and that holds an ExternalSecret or a PushSecret, and evaluates each
+# such object with the remote-key rule. It finds those charts in the tree: the
+# listed blueprints and the installs of the organization controller. So a change
+# to any chart or blueprint runs this workflow.
+#
 # store_account_scope_test.go evaluates the admission rule
 # openbao-store-account-scope of the same chart: who acts as a service account
 # of the platform's core namespaces.
@@ -41,18 +50,37 @@
 # database_archive_test.go evaluates the admission rule database-archive-name
 # of bp-cnpg (platform/cnpg/chart) in the same package: a running database
 # keeps the name of its archive.
+#
+# webhook_exemption_label_test.go (SEC-648) evaluates the admission rule
+# webhook-exemption-label of bp-kyverno (platform/kyverno/chart) in the same
+# package, on the labelled objects of the render of platform/cilium/chart: who
+# writes the label that takes an object out of the policy engine's webhooks.
+#
+# route_being_deleted_test.go (SEC-648) evaluates the match conditions of the
+# policy route-host-ownership of bp-kyverno-policies
+# (platform/kyverno-policies/chart) on updates of a route that is being deleted.
+#
+# The job evaluate also runs agentadmission (AIP-622): the two rules of the
+# agent platform that bp-kyverno-policies (platform/kyverno-policies/chart)
+# renders, agent-destinations-own-organization and
+# agent-worker-deployments-bounded, with a mutant per rule.
 name: remote-key-scope-cel
 
 on:
   pull_request:
     paths:
-      - 'platform/external-secrets-stores/chart/**'
+      - 'platform/*/chart/**'
+      - 'platform/*/blueprint.yaml'
+      - 'products/*/chart/**'
+      - 'products/*/blueprint.yaml'
+      - 'core/controllers/organization/internal/gitops/org_tenant.go'
       - 'core/cmd/cert-manager-dynadot-webhook/remotekeyscope/**'
-      - 'platform/guacamole/chart/**'
-      - 'platform/openbao/chart/**'
-      - 'platform/cnpg/chart/**'
+      - 'core/controllers/pkg/platformscope/testdata/pods.json'
       - 'core/cmd/cert-manager-dynadot-webhook/accesssessionpods/**'
+      - 'core/cmd/cert-manager-dynadot-webhook/agentpods/**'
       - 'core/cmd/cert-manager-dynadot-webhook/workspacemodule/**'
+      - 'platform/kyverno-policies/chart/**'
+      - 'core/cmd/cert-manager-dynadot-webhook/agentadmission/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'core/cmd/cert-manager-dynadot-webhook/go.mod'
       - 'core/cmd/cert-manager-dynadot-webhook/go.sum'
@@ -92,6 +120,10 @@ jobs:
         working-directory: core/cmd/cert-manager-dynadot-webhook
         run: go test -count=1 -v ./workspacemodule/
 
+      - name: Render bp-kyverno-policies and evaluate the rules of the agent platform
+        working-directory: core/cmd/cert-manager-dynadot-webhook
+        run: go test -count=1 -v ./agentadmission/
+
   session-pods:
     name: session-pod rule on the admission CEL evaluator
     runs-on: ubuntu-latest
@@ -111,3 +143,7 @@ jobs:
       - name: Render bp-guacamole and evaluate the session-pod rule
         working-directory: core/cmd/cert-manager-dynadot-webhook
         run: go test -count=1 -v ./accesssessionpods/
+
+      - name: Render bp-kyverno-policies and evaluate the agent-pod rule
+        working-directory: core/cmd/cert-manager-dynadot-webhook
+        run: go test -count=1 -v ./agentpods/

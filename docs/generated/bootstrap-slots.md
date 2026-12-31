@@ -74,7 +74,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 30 | 30-trivy.yaml | bp-trivy | trivy | trivy-system | bp-trivy | bp-cert-manager | - | same |
 | 31 | 31-falco.yaml | bp-falco | falco | falco | bp-falco | bp-cilium | - | same |
 | 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | - | same |
-| 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | storage-ready | `values.enabled=${SOVEREIGN_VLLM_ENABLED:=false}` | same |
+| 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | storage-ready | `values.enabled=false` | same |
 | 42 | 42-bp-bge.yaml | bp-bge | bge | model-serving | bp-bge | storage-ready | `values.enabled=${MODEL_PLANE_EMBEDDINGS:=false}` | same |
 | 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager, bp-powerdns | - | same |
 | 50 | 50-cluster-autoscaler-source.yaml | (none) | - | - | - | - | - | - |
@@ -89,7 +89,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 82 | 82-bp-axon.yaml | bp-axon | axon | axon | bp-axon | bp-openbao, bp-secrets-store-csi, bp-cilium | - | same |
 | 83 | 83-bp-ops-records.yaml | bp-ops-records | ops-records | ops-records | bp-ops-records | bp-reflector, bp-cnpg, bp-openbao, bp-secrets-store-csi, bp-cilium, bp-catalyst-platform | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 | 85 | 85-bp-speech.yaml | bp-speech | speech | model-serving | bp-speech | bp-bge, storage-ready | `values.enabled=${MODEL_PLANE_TRANSCRIPTION:=false}` | same |
-| 86 | 86-bp-kagent.yaml | bp-kagent-crds | substrate-crds | ate-system | bp-kagent | bp-cilium | - | same |
+| 86 | 86-bp-kagent.yaml | bp-kagent-crds | substrate-crds | ate-system | bp-kagent | bp-cilium, bp-kyverno-policies | - | same |
 | 86 | 86-bp-kagent.yaml | bp-kagent-atelet | substrate-atelet | ate-system | bp-kagent | bp-kagent-crds | - | same |
 | 86 | 86-bp-kagent.yaml | bp-kagent | substrate | ate-system | bp-kagent | bp-kagent-atelet, bp-openbao, bp-secrets-store-csi, bp-external-secrets-stores, bp-cnpg, bp-reflector | - | same |
 | 95 | 95-bp-stalwart-sovereign.yaml | bp-stalwart-sovereign | bp-stalwart-sovereign | platform | bp-stalwart-sovereign | bp-cert-manager, storage-ready | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |

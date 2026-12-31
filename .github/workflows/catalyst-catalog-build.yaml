@@ -17,6 +17,8 @@ name: Build catalyst-catalog
 #   - core/controllers/pkg/gitea/**           (the imported Gitea client)
 #   - core/controllers/go.mod                 (replaced module)
 #   - core/controllers/go.sum                 (replaced module)
+#   - core/services/shared/{sessions,endedsessions}/** (the session check)
+#   - core/services/shared/go.mod, go.sum     (replaced module)
 #   - .github/workflows/catalyst-catalog-build.yaml (this file)
 
 on:
@@ -26,6 +28,11 @@ on:
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
+      # The session check, shared with the control-plane API (ACC-617).
+      - 'core/services/shared/sessions/**'
+      - 'core/services/shared/endedsessions/**'
+      - 'core/services/shared/go.mod'
+      - 'core/services/shared/go.sum'
       - '.github/workflows/catalyst-catalog-build.yaml'
     branches: [main]
   workflow_dispatch:
@@ -35,6 +42,11 @@ on:
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
+      # The session check, shared with the control-plane API (ACC-617).
+      - 'core/services/shared/sessions/**'
+      - 'core/services/shared/endedsessions/**'
+      - 'core/services/shared/go.mod'
+      - 'core/services/shared/go.sum'
       - '.github/workflows/catalyst-catalog-build.yaml'
 
 env:

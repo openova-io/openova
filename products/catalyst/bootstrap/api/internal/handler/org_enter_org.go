@@ -191,7 +191,7 @@ func (h *Handler) HandleEnterOrg(w http.ResponseWriter, r *http.Request) {
 		"support_session":   true,
 		"support_principal": supportPrincipal,
 		"impersonated_org":  slug,
-		"initiated_by":      claims.Email,
+		"initiated_by":      claims.Initiator(),
 	}
 	token, err := h.handoverSigner.SignCustomClaims(tokenClaims)
 	if err != nil {
@@ -207,7 +207,7 @@ func (h *Handler) HandleEnterOrg(w http.ResponseWriter, r *http.Request) {
 	// log shipping persists it. (#3378 §6 B2: "writes the audit event".)
 	h.log.Info("enter-org: support session minted",
 		"audit", auditID,
-		"initiatedBy", claims.Email,
+		"initiatedBy", claims.Initiator(),
 		"org", slug,
 		"supportPrincipal", supportPrincipal,
 		"ttlSeconds", int(enterOrgMaxTTL.Seconds()),

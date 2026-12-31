@@ -45,7 +45,10 @@
 #   P13 a namespace name that is not a DNS label fails the render;
 #   P14 the ingress admits the cutover's ownership-pivot step (namespace
 #       catalyst AND pod label cutover.openova.io/step=ownership-pivot) from
-#       any ClusterMesh cluster on 8202, and no catalyst Pod without it.
+#       any ClusterMesh cluster on 8202, and no catalyst Pod without it;
+#   P15 (SVC-638) with gitClients.enabled the ingress admits the
+#       organization-controller of any ClusterMesh cluster, and no other Pod of
+#       catalyst-system; by default no Pod of catalyst-system at all.
 #
 # Vacuity: P1's assertions run against the single-region render must fail.
 set -euo pipefail
@@ -250,6 +253,15 @@ p14=""
 [ "$(bare "$TMP/ing.yaml")" = 0 ] || p14="$p14 bare-catalyst-admitted"
 [ "$(bare "$TMP/ing-nolabel.yaml")" = 1 ] || p14="$p14 vacuous"
 [ -z "$p14" ] && pass "P14 the ingress admits the ownership-pivot step (namespace catalyst + cutover.openova.io/step=ownership-pivot) of any ClusterMesh cluster on 8202, and no catalyst Pod without the label" || { echo "  FAIL  P14:$p14"; FAIL=1; }
+# P15 (SVC-638): by default no entry names namespace catalyst-system; with the
+# Git clients on exactly one does, with the organization-controller's own label.
+helm template openbao . --namespace openbao -f "$TMP/ba.yaml.values.json" --set gitClients.enabled=true > "$TMP/git.yaml"
+awk '/^kind: CiliumNetworkPolicy/ { on = 1 } on && /^  name: openbao-allow-peer-region-ingress/ { take = 1 } /^---/ { on = 0; take = 0 } take' "$TMP/git.yaml" > "$TMP/ing-git.yaml"
+if [ "$(entries "$TMP/ing.yaml" | grep -c -F 'k8s:io.kubernetes.pod.namespace: catalyst-system')" = 0 ] \
+   && [ "$(entries "$TMP/ing-git.yaml" | grep -c -F 'k8s:io.kubernetes.pod.namespace: catalyst-system')" = 1 ] \
+   && [ "$(entries "$TMP/ing-git.yaml" | grep -c -x -F 'm|k8s:io.kubernetes.pod.namespace: catalyst-system|k8s:app.kubernetes.io/name: organization-controller|matchExpressions:|- key: io.cilium.k8s.policy.cluster|operator: Exists')" = 1 ]; then
+  pass "P15 the ingress admits no Pod of catalyst-system by default; with the Git clients on the organization-controller of any ClusterMesh cluster and no other Pod of catalyst-system"
+else echo "  FAIL  P15 the ingress entry of the organization-controller"; FAIL=1; fi
 p12=""
 man "$TMP/bs.yaml" | grep 'secrets-birth-peer\|openbao-peer-birth' >/dev/null && p12="$p12 peer-ops"
 [ "$(pl "$TMP/bs.yaml" sys/policies/acl/secrets-birth | jq -r .policy)" = "$(printf 'path "mounted/data/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["create"]\n}\npath "secret/metadata/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["read"]\n}')" ] || p12="$p12 local-policy"

@@ -1,0 +1,39 @@
+{{- /*
+agent-worker-pools.yaml - the Deployments of the agents' workers are exempt from
+probes-present and flux-managed (AIP-622). The Substrate's controller makes one
+Deployment per WorkerPool of an Organization's agent runtime (chart bp-kagent)
+and sets the pool as its controller owner. The pool is the object Flux applies;
+the Deployment is an operator's object, as the package runtimes of Crossplane
+are, and carries no label of Flux. Its one container has a readiness probe and
+no liveness probe, and a WorkerPool has no field for one (Substrate 1.0.0,
+workerpool_apply.go).
+
+Exempt are only Deployments whose controller owner is a WorkerPool of ate.dev:
+in ate-system, where the workers run, and in an Organization's namespace while
+the Deployment asks for no Pod (the pool the agents' Harness names, which has no
+worker). Every other policy still judges them. The engine honours an exception
+only in this namespace (namespace-exceptions.yaml). Suite:
+tests/agent-worker-pools-admitted, whose copy tests/agent-worker-pools-current.sh
+holds to this file.
+*/ -}}
+apiVersion: policies.kyverno.io/v1
+kind: PolicyException
+metadata:
+  name: agent-worker-pools
+  namespace: catalyst-policy-exceptions
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: policy-exceptions
+spec:
+  policyRefs:
+    - name: probes-present
+      kind: ValidatingPolicy
+    - name: flux-managed
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: scope
+      expression: >-
+        object.kind == 'Deployment' &&
+        object.metadata.?ownerReferences.orValue([]).exists(r,
+        r.?controller.orValue(false) == true && r.kind == 'WorkerPool' && r.apiVersion.startsWith('ate.dev/')) &&
+        (object.metadata.?namespace.orValue('') == 'ate-system' || object.spec.?replicas.orValue(1) == 0)

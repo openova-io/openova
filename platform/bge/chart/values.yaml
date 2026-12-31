@@ -13,9 +13,9 @@ home: false
 enabled: false
 
 # The embedding model. source is oci://<host>/<path>@sha256:<64 hex> (a model
-# image of the Sovereign's registry, README.md "Model image") or
-# hf://<owner>/<name>, which needs revision, the 40-character commit.
-# dimensions is the length of the vector; the function test asserts it.
+# image of the Sovereign's registry, README.md "Model image"; the scheme may be
+# left out) or hf://<owner>/<name>, which needs revision, the 40-character
+# commit. dimensions is the length of the vector; the function test asserts it.
 embedding:
   source: hf://ibm-granite/granite-embedding-107m-multilingual
   revision: d6cffd338414d6a1c1f5decfad5fec62eebc90d5
@@ -41,6 +41,12 @@ reranker:
 # The server image, by digest (MIT, github.com/michaelfeil/infinity).
 image: docker.io/michaelf34/infinity:0.0.78-cpu@sha256:5401a057f16f82a7a1202369f674dc15695fe37d8517f3c0263fdfb88b2e2717
 port: 7997
+
+# The pull Secret of the model images, which bp-reflector copies into every
+# namespace. A node may hold no login for the registry; after the cutover none
+# does.
+imagePullSecrets:
+  - name: ghcr-pull
 
 resources:
   requests:

@@ -386,9 +386,14 @@ func TestPlatformCollectorPlanLineFlexiAndSuspended(t *testing.T) {
 }
 
 // TestPlanStart: the plan starts at the customer's start_date when the
-// operator set one, else at the first sync.
+// operator set one, else when its Organization was created, else at the first
+// sync.
 func TestPlanStart(t *testing.T) {
 	created := time.Date(2026, 9, 7, 9, 30, 0, 0, time.UTC)
+	since := time.Date(2026, 9, 5, 8, 0, 0, 0, time.UTC)
+	if got := planStart(store.Customer{CreatedAt: created, OrgSince: &since}); !got.Equal(since) {
+		t.Fatalf("an Organization created before the first sync → %v, want %v", got, since)
+	}
 	if got := planStart(store.Customer{CreatedAt: created}); !got.Equal(created) {
 		t.Fatalf("no start_date → %v, want created_at %v", got, created)
 	}

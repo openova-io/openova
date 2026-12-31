@@ -24,8 +24,8 @@
 // and a host whose sources are gone simply drops out of the next rebuild.
 //
 // No poll: Run rebuilds once at start, then on every event of the
-// Organization objects and on every new namespace the shared informer cache
-// (package k8scache) already watches. Ensure closes the handover race on
+// Organization objects and on every new namespace and Environment the shared
+// informer cache (package k8scache) already watches. Ensure closes the handover race on
 // demand. Best-effort: a failed List of the Organization objects keeps the
 // previous index and the next event rebuilds it; out-of-cluster / CI (no
 // dynamic client) rebuilds from the records alone.
@@ -356,10 +356,12 @@ const subscriber = "org-console-index"
 
 // Run calls pass once at start (so a restart knows every Organization before
 // it serves the first handover), then once for each burst of events of the
-// Organization objects or of a new namespace, until ctx is cancelled or src
+// Organization objects or of a new namespace or Environment, until ctx is cancelled or src
 // closes the channel. An Organization that lands, changes its status or goes
 // away changes what the index and the held pipeline records read; a new
-// namespace is what the initial Applications of a held record wait for. The
+// namespace and a new Environment are what the initial Applications of a held
+// record wait for: the Environment lands after the last event of its Organization
+// when nothing else of the Organization changes any more. The
 // events queued while a pass ran are taken together by one pass, so a dropped
 // event of a full buffer is covered by the next wholesale rebuild. A nil src
 // (no informer cache) runs the first pass only. A record held without a later
@@ -369,7 +371,7 @@ func Run(ctx context.Context, src Source, pass func(context.Context)) {
 		pass(ctx)
 		return
 	}
-	ch, cancel := src.Subscribe(subscriber, map[string]struct{}{"organization": {}, "namespace": {}})
+	ch, cancel := src.Subscribe(subscriber, map[string]struct{}{"organization": {}, "namespace": {}, "environment": {}})
 	defer cancel()
 	pass(ctx)
 	for {
@@ -408,12 +410,12 @@ func drain(ch <-chan k8scache.Event) (due, open bool) {
 }
 
 // relevant is an event a pass answers: any event of an Organization object, or
-// a namespace that was added.
+// a namespace or an Environment that was added.
 func relevant(ev k8scache.Event) bool {
 	switch ev.Kind {
 	case "organization":
 		return true
-	case "namespace":
+	case "namespace", "environment":
 		return ev.Type == k8scache.EventAdded
 	}
 	return false

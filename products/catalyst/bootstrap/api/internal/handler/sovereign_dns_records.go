@@ -31,6 +31,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -73,8 +74,8 @@ var CanonicalSovereignSubdomains = []string{
 	// NEWAPI_BASE_URL=https://newapi.<sov-fqdn>/v1. Without this entry the
 	// parent zone returns NXDOMAIN — every Sandbox LLM call + the operator's
 	// newapi.<fqdn> browser walk fail even though the Gateway listener +
-	// HTTPRoute are Accepted (Refs #3263 #2737). Caught live on hw126:
-	// `dig newapi.hw126.omantel.biz` → empty while every sibling resolved.
+	// HTTPRoute are Accepted (Refs #3263 #2737). Caught live:
+	// `dig newapi.<fqdn>` → empty while every sibling resolved.
 	"newapi",
 	// pdns-admin — public URL for the PowerDNS-Admin web UI (bp-powerdns-admin,
 	// bootstrap-kit slot 11a, host pdns-admin.${SOVEREIGN_FQDN} per
@@ -98,7 +99,7 @@ var CanonicalSovereignSubdomains = []string{
 	// (products/openova-mcp/chart/templates/httproute.yaml) but — same
 	// #3263/#3225 gap class — that alone never resolves publicly: only the
 	// prefixes in THIS allowlist get an A record in the parent zone. Caught
-	// live on hw270 (2026-07-18): `dig mcp.hw270.omantel.biz` returned empty
+	// live (2026-07-18): `dig mcp.<fqdn>` returned empty
 	// for 3h+ while every sibling (registry/gitea/console) resolved, even
 	// though the HTTPRoute was Accepted and the backend healthy — blocking
 	// the entire Pillar-4 Org→MCP north star (#5206). Wildcard TLS
@@ -431,7 +432,7 @@ func (h *Handler) deleteSovereignParentZoneRecords(ctx context.Context, sovereig
 			ChangeType: "DELETE",
 		})
 	}
-	if err := h.powerdnsZoneClient.PatchRRSets(ctx, parentZone, rrsets); err != nil {
+	if err := powerdns.DeleteRRSets(ctx, h.powerdnsZoneClient, parentZone, rrsets); err != nil {
 		return fmt.Errorf("sovereign-dns-records: delete from parent zone %q: %w", parentZone, err)
 	}
 	h.log.Info("sovereign-dns-records: parent zone records deleted for wiped Sovereign",
@@ -461,28 +462,27 @@ func (h *Handler) deleteSovereignParentZoneRecords(ctx context.Context, sovereig
 // FQDN itself — the exact condition the write side uses. The retry target is
 // strictly the FQDN's own tail label (this deployment's registered parent
 // domain), so it never touches a sibling Sovereign's records or a shared /
-// mothership zone. Idempotent: DELETE on absent rrsets is a PowerDNS no-op.
+// mothership zone. Idempotent: DELETE on absent rrsets is a PowerDNS no-op, and
+// a zone that is gone (the parent, or the tail after the retry) holds none of
+// the records, so they count as released (SOV-632).
 func (h *Handler) deleteSovereignParentZoneRecordsWithFallback(ctx context.Context, sovereignFQDN, parentZone string) error {
 	err := h.deleteSovereignParentZoneRecords(ctx, sovereignFQDN, parentZone)
-	if err == nil {
-		return nil
-	}
-	if strings.Contains(err.Error(), "status 404") && parentZone == sovereignFQDN {
-		if i := strings.IndexByte(sovereignFQDN, '.'); i > 0 {
-			derivedParent := sovereignFQDN[i+1:]
-			if derivedParent != parentZone {
-				h.log.Info("sovereign-dns-records: parent zone 404 on delete — retrying with derived tail parent",
-					"sovereignFQDN", sovereignFQDN,
-					"originalParent", parentZone,
-					"derivedParent", derivedParent,
-				)
-				if err2 := h.deleteSovereignParentZoneRecords(ctx, sovereignFQDN, derivedParent); err2 == nil {
-					return nil
-				} else {
-					return fmt.Errorf("original=%w, derived-fallback=%v", err, err2)
-				}
-			}
+	_, tail, sub := strings.Cut(sovereignFQDN, ".")
+	if err != nil && sub && parentZone == sovereignFQDN && (errors.Is(err, powerdns.ErrZoneGone) || strings.Contains(err.Error(), "status 404")) {
+		h.log.Info("sovereign-dns-records: parent zone 404 on delete — retrying with derived tail parent",
+			"sovereignFQDN", sovereignFQDN,
+			"originalParent", parentZone,
+			"derivedParent", tail,
+		)
+		first := err
+		if err = h.deleteSovereignParentZoneRecords(ctx, sovereignFQDN, tail); err != nil && !errors.Is(err, powerdns.ErrZoneGone) {
+			return fmt.Errorf("original=%v, derived-fallback=%w", first, err)
 		}
+	}
+	if errors.Is(err, powerdns.ErrZoneGone) {
+		h.log.Info("sovereign-dns-records: the parent zone is gone and holds no record of the wiped Sovereign",
+			"sovereignFQDN", sovereignFQDN, "parentZone", parentZone)
+		return nil
 	}
 	return err
 }

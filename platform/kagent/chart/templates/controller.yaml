@@ -5,8 +5,9 @@ Deployment, rendered here because that chart refuses to render without a Secret
 holding the database URLs. Here the URLs are files of the ConfigMap
 kagent-database, with no password, and the credential is a Pod Certificate per
 database user (signer postgres.podcert.ate.dev/identity), checked by postgres
-against the users' names; the Substrate sees the controller by its Pod
-Certificate (signer podidentity.podcert.ate.dev/identity). No Secret is mounted
+against the users' names, or, with database.create, a client certificate of the
+Organization's own authority, mounted as files; the Substrate sees the controller by its Pod
+Certificate (signer podidentity.podcert.ate.dev/identity). No password is mounted
 and no image pull Secret is named: the images come through the platform's
 registry proxy.
 */ -}}
@@ -33,6 +34,7 @@ spec:
         checksum/configmap: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
       labels:
         {{- include "kagent.controllerSelectorLabels" . | nindent 8 }}
+        catalyst.openova.io/blueprint: bp-kagent
         policy.cilium.io/enforced: "true"
     spec:
       serviceAccountName: kagent-controller
@@ -51,6 +53,29 @@ spec:
         - name: postgres-client-certificate
           projected:
             sources:
+              {{- if .Values.database.create }}
+              - secret:
+                  name: bp-kagent-postgres-owner-client
+                  items:
+                    - key: tls.crt
+                      path: kagent_owner_user.crt
+                    - key: tls.key
+                      path: kagent_owner_user.key
+              - secret:
+                  name: bp-kagent-postgres-readwrite-client
+                  items:
+                    - key: tls.crt
+                      path: kagent_readwrite_user.crt
+                    - key: tls.key
+                      path: kagent_readwrite_user.key
+              # The operator's Secret holds the authority's private key too:
+              # its certificate alone is mounted.
+              - secret:
+                  name: bp-kagent-postgres-ca
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              {{- else }}
               - podCertificate:
                   signerName: postgres.podcert.ate.dev/identity
                   keyType: ECDSAP256
@@ -69,6 +94,7 @@ spec:
                     matchLabels:
                       podcert.ate.dev/canarying: live
                   path: trust-bundle.pem
+              {{- end }}
         - name: substrate-servicedns
           projected:
             sources:
@@ -87,7 +113,7 @@ spec:
                   credentialBundlePath: credential-bundle.pem
       containers:
         - name: controller
-          image: {{ printf "%s@%s" $img.repository $img.digest | quote }}
+          image: {{ include "kagent.image" (dict "image" $img "ctx" .) | quote }}
           imagePullPolicy: IfNotPresent
           args: ["--config=/etc/kagent/controller.yaml"]
           env:
@@ -108,12 +134,7 @@ spec:
               containerPort: 8083
               protocol: TCP
           resources:
-            limits:
-              cpu: "2"
-              memory: 512Mi
-            requests:
-              cpu: 100m
-              memory: 128Mi
+            {{- toYaml .Values.controller.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -139,7 +160,7 @@ spec:
               mountPath: /etc/kagent-database
               readOnly: true
             - name: postgres-client-certificate
-              mountPath: /run/postgres.podcert.ate.dev
+              mountPath: {{ include "kagent.databaseCertificateDir" . }}
               readOnly: true
             - name: substrate-servicedns
               mountPath: /run/substrate-servicedns

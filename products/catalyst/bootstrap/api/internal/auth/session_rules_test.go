@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openova-io/openova/core/services/shared/sessions"
 )
 
 const (
@@ -57,7 +59,7 @@ func TestValidateToken_WhatIsASession(t *testing.T) {
 	cfg := &Config{
 		LocalPublicKey: &own.PublicKey, LocalKeyID: "own-kid", LocalIssuer: testOwnIssuer,
 		RealmIssuers: []string{testRealmIssuer, "http://keycloak.keycloak.svc/realms/sovereign"},
-		ClientID:     testClient, JWKSCache: NewJWKSCache(srv.URL, time.Minute),
+		ClientID:     testClient, JWKSCache: sessions.NewJWKSCache(srv.URL, time.Minute),
 	}
 
 	now := time.Now().Unix()
@@ -149,35 +151,9 @@ func TestValidateToken_NothingConfiguredIsRefused(t *testing.T) {
 			t.Errorf("issuer %q accepted with no issuer configured", iss)
 		}
 	}
-	s := stamp{Issuer: testRealmIssuer, Kind: "Bearer", Expires: exp}
-	if err := s.realmToken([]string{testRealmIssuer}, "", time.Now()); err == nil {
-		t.Error("a realm token without a client accepted with no client configured")
-	}
 	cfg := &Config{LocalPublicKey: &key.PublicKey, LocalKeyID: "k", LocalIssuer: testOwnIssuer}
 	tok := signedJWT(t, key, `{"alg":"RS256","kid":"other"}`, `{}`)
 	if _, err := cfg.ValidateToken(context.Background(), tok); err == nil || !strings.Contains(err.Error(), "no key verifies") {
 		t.Errorf("a token of an unknown key with no key set: %v", err)
-	}
-}
-
-// TestCheckOwnSession: the OpenID provider of the API signs a person in from
-// a session only, never from an agent token.
-func TestCheckOwnSession(t *testing.T) {
-	now := time.Now().Unix()
-	base := payload{"iss": testOwnIssuer, "email": "a@b.example", "typ": "session", "iat": now, "exp": now + 60}
-	for name, c := range map[string]struct {
-		claims payload
-		ok     bool
-	}{
-		"session":              {base, true},
-		"agent token":          {base.with(payload{"typ": "agent", "aud": "catalyst-api"}), false},
-		"no kind":              {base.with(payload{"typ": nil}), false},
-		"no expiry":            {base.with(payload{"exp": nil}), false},
-		"another issuer":       {base.with(payload{"iss": "https://x.example"}), false},
-		"operator owner token": {base.with(payload{"typ": nil, "tier": "owner", "realm_access": map[string]any{"roles": []string{"catalyst-owner"}}}), true},
-	} {
-		if err := CheckOwnSession(makeJWT(t, c.claims.json(t)), testOwnIssuer); (err == nil) != c.ok {
-			t.Errorf("%s: %v, want accepted=%v", name, err, c.ok)
-		}
 	}
 }

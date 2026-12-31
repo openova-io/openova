@@ -140,6 +140,7 @@ type Deployment struct {
 
 	// wipeAskedAt is the first wipe request (docs/adr/0047); see store.Record.
 	wipeAskedAt *time.Time
+	disksLeft   bool // store.Record.DisksLeft
 
 	// kubeconfigBearerHash — hex-encoded SHA-256 of the 32-byte bearer
 	// token templated into the new Sovereign's cloud-init (issue #183).
@@ -431,6 +432,7 @@ func (d *Deployment) toRecord() store.Record {
 		KubeconfigBearerHash: d.kubeconfigBearerHash,
 		AdoptedAt:            d.AdoptedAt,
 		WipeAskedAt:          d.wipeAskedAt,
+		DisksLeft:            d.disksLeft,
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
 		RetryCallsSent:       d.retries.Sent(),
@@ -487,6 +489,7 @@ func fromRecord(rec store.Record) *Deployment {
 		kubeconfigBearerHash: bearerHashOf(rec),
 		AdoptedAt:            rec.AdoptedAt,
 		wipeAskedAt:          rec.WipeAskedAt,
+		disksLeft:            rec.DisksLeft,
 		OwnerEmail:           rec.OwnerEmail,
 		custody:              rec.Custody,
 	}
@@ -613,13 +616,13 @@ func RecordRetryCall(h *Handler, dep *Deployment, id, route, target string, r *h
 	go deliverRetryCalls(h, dep)
 }
 
-// deliverRetryCalls sends dep's retry calls to its Sovereign until it confirms them all (retrycall.Log.Deliver).
+// deliverRetryCalls sends dep's retry calls to its Sovereign until it confirms or refuses them (retrycall.Log.Deliver).
 func deliverRetryCalls(h *Handler, dep *Deployment) {
-	dep.retries.Deliver(h.store, dep.ID, func(url string, body []byte) (bool, bool) {
+	dep.retries.Deliver(h.store, h.log, dep.ID, func(round *retrycall.Round, url string, body []byte) (bool, bool) {
 		dep.mu.Lock()
-		client := parentcall.Client(retrycall.Client(), h.handoverSigner, dep.Request.SovereignFQDN, parentcall.DeploymentsImport)
+		client := parentcall.Client(round.Client(), h.handoverSigner, dep.Request.SovereignFQDN, parentcall.DeploymentsImport)
 		dep.mu.Unlock()
-		out := postHandoverExportWithRetry(client, url, body, retrycall.Attempts(h.log, dep.ID))
+		out := postHandoverExportWithRetry(client, url, body, round.Attempt)
 		return out == handoverExportSucceeded, out == handoverExportGaveUpBudget
 	}, func() { h.persistDeployment(dep) })
 }

@@ -7,63 +7,87 @@
  * keeps state. The PIN itself never enters the URL.
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight } from 'lucide-react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { z } from 'zod'
 import { AuthShell } from '@/app/layouts/AuthLayout'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { API_BASE } from '@/shared/config/urls'
 import { sanitizeNextParam } from '@/app/auth-gate'
 import { sessionEndNotice } from '@/shared/lib/sessionEnded'
+import { INVALID_ADDRESS, UNREACHABLE, isAddress, refusalText } from '@/shared/lib/signInErrors'
 
 type State = 'idle' | 'sending' | 'error'
-
-// The same rule and sentence as the other pages of this layout. The API
-// refuses a malformed address too; this only answers without a request.
-const INVALID_ADDRESS = 'Enter a valid email address'
-const addressSchema = z.string().email(INVALID_ADDRESS)
-
-// What the page says when a request fails: what happened and what to do.
-// The server's own words are for its log and are never shown.
-const UNREACHABLE =
-  'We could not reach the sign-in service. Check your connection and try again.'
-const SIGN_IN_DOWN =
-  'Sign-in is not working right now. Try again in a few minutes. If it goes on, tell your administrator.'
-const REFUSALS = new Map([
-  ['email-invalid', INVALID_ADDRESS],
-  [
-    'email-rejected',
-    'We could not send a code to this address. Check the address, or ask your administrator.',
-  ],
-  ['email-send-failed', 'We could not send the code. Try again in a few minutes.'],
-])
 
 interface IssueReply {
   ok?: boolean
   requestId?: string
+  /** false: the mail had no outcome yet when the page was answered. */
+  sent?: boolean
   error?: string
   retryAfterSec?: number
 }
 
-function refusalText(reply: IssueReply): string {
-  if (reply.error === 'pin-rate-limited') {
-    return `Please wait ${Number(reply.retryAfterSec) || 60}s before requesting another code.`
+/**
+ * The state value of the request when an application of this Sovereign sent
+ * the visitor here: the trusted return address is the platform's own
+ * authorize route. Null when none did. The value is for the server alone,
+ * which finds the application by it; it never reaches the page.
+ */
+function applicationRequest(next: string | undefined): string | null {
+  const trusted = sanitizeNextParam(next)
+  if (!trusted) return null
+  const url = new URL(trusted, window.location.origin)
+  return url.pathname === '/oidc/auth' ? (url.searchParams.get('state') ?? '') : null
+}
+
+interface Application {
+  name: string
+  /** The application's public page, the target of the way back. */
+  address: string
+}
+
+/** Plain words between single slashes: no query, no mark, nothing encoded. */
+const PUBLIC_PATH = /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/
+
+/** The address when it is a plain https page, else empty: it becomes a link. */
+function pageAddress(address: unknown): string {
+  if (typeof address !== 'string' || !address.startsWith('https://')) return ''
+  try {
+    const url = new URL(address)
+    return address === url.origin + url.pathname && PUBLIC_PATH.test(url.pathname) ? address : ''
+  } catch {
+    return ''
   }
-  return REFUSALS.get(reply.error ?? '') ?? SIGN_IN_DOWN
 }
 
 /**
- * True when an application of this Sovereign sent the visitor here: the
- * trusted return address is the platform's own authorize route. Only this
- * yes or no leaves the function; no part of the address reaches the page.
+ * The application behind a request, as it is registered at the server. Name
+ * and address are empty until it answers, when it knows none, and when it
+ * cannot be reached: the page is complete without them.
  */
-function cameFromApplication(next: string | undefined): boolean {
-  const trusted = sanitizeNextParam(next)
-  if (!trusted) return false
-  return new URL(trusted, window.location.origin).pathname === '/oidc/auth'
+function useApplication(request: string | null): Application {
+  const [application, setApplication] = useState<Application>({ name: '', address: '' })
+  useEffect(() => {
+    if (!request) return
+    const aborter = new AbortController()
+    fetch(`${API_BASE}/v1/auth/application?state=${encodeURIComponent(request)}`, {
+      signal: aborter.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { name?: unknown; address?: unknown } | null) => {
+        if (aborter.signal.aborted) return
+        setApplication({
+          name: typeof body?.name === 'string' ? body.name : '',
+          address: pageAddress(body?.address),
+        })
+      })
+      .catch(() => {})
+    return () => aborter.abort()
+  }, [request])
+  return application
 }
 
 export function LoginPage() {
@@ -71,6 +95,8 @@ export function LoginPage() {
   const search = useSearch({ strict: false }) as Record<string, string | undefined>
   const next = search['next']
   const initialError = search['error']
+  const request = applicationRequest(next)
+  const application = useApplication(request)
 
   const [email, setEmail] = useState('')
   const [state, setState] = useState<State>('idle')
@@ -79,13 +105,11 @@ export function LoginPage() {
   // 'code expired', TC-R-060 'wrong attempts'). Keep these phrases
   // verbatim — they are the user-visible contract.
   const [errorMsg, setErrorMsg] = useState<string>(
-    initialError === 'pin-expired'
-      ? 'Your sign-in code expired. Request a new one.'
-      : initialError === 'attempts-exceeded'
-        ? 'Too many wrong attempts. Request a new code.'
-        : initialError === 'flow_changed'
-          ? 'The sign-in flow has changed. Enter your email to receive a 6-digit code.'
-          : '',
+    initialError === 'pin-expired' || initialError === 'attempts-exceeded'
+      ? refusalText({ error: initialError })
+      : initialError === 'flow_changed'
+        ? 'The sign-in flow has changed. Enter your email to receive a 6-digit code.'
+        : '',
   )
   // Why the page the visitor had open came here (shared/lib/sessionEnded).
   const [endNotice] = useState(sessionEndNotice)
@@ -94,7 +118,7 @@ export function LoginPage() {
     e.preventDefault()
     const address = email.trim()
     if (!address) return
-    if (!addressSchema.safeParse(address).success) {
+    if (!isAddress(address)) {
       setErrorMsg(INVALID_ADDRESS)
       setState('error')
       return
@@ -130,6 +154,7 @@ export function LoginPage() {
       requestId: body.requestId,
     }
     if (next) params.next = next
+    if (body.sent === false) params.mail = 'pending'
     navigate({
       to: '/login/verify',
       search: params,
@@ -160,12 +185,12 @@ export function LoginPage() {
           <p className="text-[15px] text-[var(--color-text-dim)]">
             Enter your email to receive a 6-digit code.
           </p>
-          {cameFromApplication(next) && (
+          {request !== null && (
             <p
               data-testid="login-from-application"
               className="text-[15px] text-[var(--color-text-dim)]"
             >
-              After you sign in, you continue to the application you opened.
+              After you sign in, you continue to {application.name || 'the application you opened'}.
             </p>
           )}
           {/*
@@ -193,9 +218,10 @@ export function LoginPage() {
           {/*
             The return address (`next`) is never shown, in no part: anyone
             can write a link to this page, so text taken from it would be
-            text a stranger chose. It names no product either: its client_id
-            is always the platform's own identity broker. The one thing it
-            decides is whether the fixed sentence above appears.
+            text a stranger chose. It decides whether the sentence above
+            appears. The name in it and the target of the way back below are
+            the ones the application is registered with, from the server; the
+            link shows its host, because a name alone proves nothing.
           */}
         </div>
 
@@ -254,6 +280,17 @@ export function LoginPage() {
             <ArrowRight className="h-4 w-4" />
           </Button>
         </form>
+
+        {request !== null && application.address && (
+          <a
+            href={application.address}
+            referrerPolicy="no-referrer"
+            data-testid="login-back"
+            className="inline-flex min-h-6 max-w-full items-center self-center text-center text-[15px] [overflow-wrap:anywhere] text-[var(--color-text-dim)] underline underline-offset-4 hover:text-[var(--color-text-strong)]"
+          >
+            Back to {application.name || 'the application'} ({new URL(application.address).host})
+          </a>
+        )}
       </motion.div>
     </AuthShell>
   )

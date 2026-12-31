@@ -19,21 +19,23 @@ import (
 
 // fakeZones records every call; held names the zones the server holds.
 type fakeZones struct {
-	held    map[string]bool
-	exists  []string
-	patches []string // "<zone> <name> <changetype>"
+	held     map[string]bool
+	exists   []string
+	patches  []string // "<zone> <name> <changetype>"
+	patchErr error    // the answer to every deletion
+	existErr error    // the answer to every read of a zone
 }
 
 func (f *fakeZones) ZoneExists(_ context.Context, name string) (bool, error) {
 	f.exists = append(f.exists, name)
-	return f.held[name], nil
+	return f.held[name], f.existErr
 }
 
 func (f *fakeZones) PatchRRSets(_ context.Context, zone string, rrsets []powerdns.RRSet) error {
 	for _, rs := range rrsets {
 		f.patches = append(f.patches, zone+" "+rs.Name+" "+rs.ChangeType)
 	}
-	return nil
+	return f.patchErr
 }
 
 func noEmit(string, string, string) {}
@@ -82,6 +84,43 @@ func TestRelease_InternalOrganizationUsesTheWritersZone(t *testing.T) {
 		}
 		if !slices.Equal(r.Released, orgdns.RecordSetNames(org)) {
 			t.Fatalf("released = %q", r.Released)
+		}
+	}
+}
+
+// A refused deletion counts as released only when the zone is read as gone; a
+// zone that exists, or that could not be read, leaves the record set with the
+// reason (SOV-632).
+func TestRelease_ARefusedDeletionIsJudgedByWhetherTheZoneExists(t *testing.T) {
+	org := orgdns.Org{Slug: "acme", Kind: "customer", ParentDomain: "omani.homes"}
+	names := orgdns.RecordSetNames(org)
+	for name, c := range map[string]struct {
+		zones   *fakeZones
+		reasons []string // of every record set left; none = all released
+	}{
+		"gone":       {&fakeZones{patchErr: errors.New("status 404")}, nil},
+		"there":      {&fakeZones{patchErr: errors.New("status 422"), held: map[string]bool{"omani.homes": true}}, []string{"status 422"}},
+		"unreadable": {&fakeZones{patchErr: errors.New("status 404"), existErr: errors.New("connection refused")}, []string{"status 404", "connection refused"}},
+	} {
+		events := []string{}
+		r := Set{Orgs: []orgdns.Org{org}}.Release(c.zones, func(_, level, msg string) { events = append(events, level+": "+msg) })
+		if len(c.reasons) == 0 {
+			if !slices.Equal(r.Released, names) || len(r.Left) != 0 || len(r.Errors()) != 0 {
+				t.Errorf("%s: report = %+v, want every record set released and no error", name, r)
+			}
+			if len(events) != len(names) || !strings.HasPrefix(events[0], "info: ") || !strings.Contains(events[0], "is gone") {
+				t.Errorf("%s: events = %q, want one info line per record set that says the zone is gone", name, events)
+			}
+			continue
+		}
+		if len(r.Released) != 0 || len(r.Left) != len(names) || len(r.Errors()) != len(names) {
+			t.Errorf("%s: report = %+v, want every record set left", name, r)
+			continue
+		}
+		for _, reason := range c.reasons {
+			if !strings.Contains(r.Left[0].Reason, reason) {
+				t.Errorf("%s: reason = %q, want it to say %q", name, r.Left[0].Reason, reason)
+			}
 		}
 	}
 }

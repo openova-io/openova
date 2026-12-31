@@ -16,6 +16,9 @@ spec:
         app: org-billing
     spec:
       serviceAccountName: billing
+      # organizations-token is what billing shows the organizations service on
+      # its internal routes (core/services/billing/handlers/tenant_caller.go):
+      # its audience is that service, so it opens nothing else.
       # No automounted token. The one API call billing makes — the debit
       # port's TokenReview (core/services/shared/tokenreview/tokenreview.go,
       # allowed by billing-tokenreview-rbac.yaml) — uses the projected
@@ -33,6 +36,13 @@ spec:
                   items:
                     - key: ca.crt
                       path: ca.crt
+        - name: organizations-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: organizations-internal
+                  path: token
+                  expirationSeconds: 3600
       imagePullSecrets:
         - name: ghcr-pull
       containers:
@@ -44,6 +54,9 @@ spec:
           volumeMounts:
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            - name: organizations-token
+              mountPath: /var/run/secrets/openova.io/organizations
               readOnly: true
           env:
             - name: PG_USER
@@ -80,6 +93,14 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: NATS_URL
+            # The record of ended sessions (ACC-625): a request whose session
+            # ended is refused, and none is served without the record.
+            - name: VALKEY_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: VALKEY_ADDR
+            {{- include "catalyst.orgValkeyPasswordEnv" . }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:

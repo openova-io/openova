@@ -93,7 +93,7 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 		WithArgs(sqlmock.AnyArg(), "catalyst.wallet.credited.v1",
 			[]byte(`{"orderIds":["order-acme-1"],"amountMicro":14000000,"balanceAfterMicro":10000,"cause":"voucher"}`)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	body, _ := json.Marshal(checkoutRequest{
 		PlanID:    "xl",
@@ -103,6 +103,7 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withCustomerClaims(req, "user-acme-1", "ops@acme.test")
+	ownsTenant(t, h, req, "user-acme-1", "tenant-acme")
 
 	rec := httptest.NewRecorder()
 	h.Checkout(rec, req)
@@ -164,7 +165,7 @@ func TestCheckout_PreExistingCreditCoversTotal_PaidByCredit(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-acme-2", int64(-13990000), "order-payment", "order-acme-2").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	body, _ := json.Marshal(checkoutRequest{
 		PlanID:   "xl",
@@ -173,6 +174,7 @@ func TestCheckout_PreExistingCreditCoversTotal_PaidByCredit(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withCustomerClaims(req, "user-acme-2", "ops2@acme.test")
+	ownsTenant(t, h, req, "user-acme-2", "tenant-acme-2")
 
 	rec := httptest.NewRecorder()
 	h.Checkout(rec, req)
@@ -238,6 +240,7 @@ func TestCheckout_VoucherPartialCover_402RollsBackRedemption(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withCustomerClaims(req, "user-t38", "walk@t38.test")
+	ownsTenant(t, h, req, "user-t38", "tenant-t38")
 
 	rec := httptest.NewRecorder()
 	h.Checkout(rec, req)
@@ -296,9 +299,11 @@ func expectRedeem(mock sqlmock.Sqlmock, custID, code string, credit int) {
 // expectLockThenRedeem opens the checkout transaction with a voucher: BEGIN,
 // the customer row lock, then the five voucher statements.
 func expectLockThenRedeem(mock sqlmock.Sqlmock, custID, code string, credit int) {
+	expectNoOrders(mock)
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(custID))
+	expectNewCheckoutKey(mock)
 	expectTenantPaid(mock, false)
 	expectRedeem(mock, custID, code, credit)
 }
@@ -356,7 +361,7 @@ func TestCheckout_BalanceEqualToTotal_PaidLeavesZero(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-equal", int64(-13990000), "order-payment", "order-equal").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	rec := postXLCheckout(t, h, "user-equal", "cust-equal", "")
 	if rec.Code != http.StatusOK {
@@ -468,9 +473,11 @@ func TestCheckout_UsedUpVoucher_400WritesNothing(t *testing.T) {
 	h := &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t))}
 
 	expectCustomer(mock, "user-used", "cust-used", "tenant-cust-used")
+	expectNoOrders(mock)
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs("cust-used").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-used"))
+	expectNewCheckoutKey(mock)
 	expectTenantPaid(mock, false)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at")).
 		WithArgs("USEDUP").

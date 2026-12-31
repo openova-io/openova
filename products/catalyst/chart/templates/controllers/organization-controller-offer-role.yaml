@@ -9,8 +9,8 @@ keeps the one ConfigMap in an informer filtered on metadata.name, so it lists
 and watches with the field selector metadata.name=commerce-offer: the API
 server authorizes such a list or watch against resourceNames, and `get`,
 `list` and `watch` on the one named ConfigMap is the complete grant.
-Cluster-wide configmaps stay out of organization-controller-clusterrole.yaml
-(#1095 CC3 audit).
+A cluster-wide `get` or write on configmaps stays out of
+organization-controller-clusterrole.yaml (#1095 CC3 audit).
 */ -}}
 {{- if .Values.controllers.organization.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1

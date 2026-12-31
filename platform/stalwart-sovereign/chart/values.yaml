@@ -221,18 +221,27 @@ notifyDomain:
 
 # ─── DKIM / SPF / DMARC ──────────────────────────────────────────────────
 # The setup Job makes the DKIM keys of the Sovereign's own domain in the mail
-# server, publishes the three records below in the Sovereign's own name server
-# and reads them back (templates/mail-domain.yaml). It ends green only when all
-# of that is done. The private keys never leave the server's data volume.
+# server and writes the public halves into the ConfigMap of the records
+# (templates/mail-domain.yaml). The control-plane API publishes the three records
+# below in the Sovereign's own name server and writes them again when an address
+# or a key changes. The setup Job asks it how far it is and is green only when the
+# newest records are published. The private keys never leave the server's data
+# volume.
+# A value an administrator set by hand for the domain's own SPF or DMARC record is
+# overwritten: the API compares every ten minutes. The old value is kept nowhere but
+# in the logs of the API and of the setup Job. To keep a value of your own, put it
+# into dns.spf and dns.dmarc below, or set dns.publish.enabled to false.
 dns:
   dkim:
-    # Selectors of the RSA and the Ed25519 key. They name a key when it is made;
-    # a key that exists keeps the selector it has.
+    # Selectors of the RSA and the Ed25519 key. Another name makes a new key: it
+    # is published first, then the server signs with it, and the old selector
+    # stays published for seven days more. A name that had a key before gets the
+    # ending -r2, -r3 and so on.
     selectors: ["a", "b"]
   spf:
     policy: "~all"
     # The addresses mail leaves from. Empty = the egressAddresses of every
-    # region in the network registry, read by the Job when it runs.
+    # region in the network registry, followed by the control-plane API.
     sendingAddresses: []
   dmarc:
     policy: "quarantine"
@@ -241,16 +250,12 @@ dns:
     # so no mailbox of its own domain can receive one.
     rua: ""
   publish:
-    # false = no record is published; the ConfigMap below lists them.
+    # false = no record is published and the Job does not wait for one; the
+    # ConfigMap below lists them.
     enabled: true
-    nameServerAPI: "http://powerdns.powerdns.svc.cluster.local:8081/api/v1/servers/localhost"
-    nameServerNamespace: "powerdns"
-    # Copy of the API's key in the release namespace, key `api-key`; made by
-    # bp-powerdns (generatedSecrets) for the namespace `platform`.
-    credentialSecretName: "powerdns-mail-dns-api-key"
-    registry:
-      namespace: "flux-system"
-      configMapName: "sovereign-network-registry"
+    # Where the control-plane API says how far it is. It answers the
+    # ServiceAccount of the setup Job of this release in namespace platform.
+    statusURL: http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/internal/mail-domain/records-status
 
 # ─── Service exposure ────────────────────────────────────────────────────
 # SMTP (25 inbound MX), submission (587 Console relay), submissions
@@ -274,12 +279,14 @@ service:
 
 # ─── DNS-records ConfigMap ───────────────────────────────────────────────
 # `<fullname>-dns-records-required` lists the records of the mail domains, for
-# a person and for the program that publishes the notify domain.
+# a person and for the control-plane API, which publishes them.
 dnsRecords:
   enabled: true
 
 # ─── Post-install setup Job ──────────────────────────────────────────────
-# Run-once Job; its steps are listed at the top of templates/setup-job.yaml.
+# A Job that runs once per change, and a CronJob that runs the same steps again on
+# `schedule`, so that a lost mail volume is set up again without a hand. The steps
+# are listed at the top of templates/setup-job.yaml.
 # Its image is not the server's: the server image has no curl. curl 8.10.1
 # is the image the other charts of this repository use for the same kind of
 # Job; the digest is its image index on Docker Hub. `global.imageRegistry`
@@ -290,7 +297,8 @@ dnsRecords:
 # hours were measured to be too short on an installation of two regions. The
 # deadline is therefore 7 days (604800 s), and the retries outlast it, so the
 # deadline is the one bound: a run that waits for the server takes 300 to 420 s
-# (60 tries of 5 s and up to 2 s), a run that fails at once is followed by a
+# (60 tries of 5 s and up to 2 s), one that waits for the published records 100 to
+# 300 s more, a run that fails at once is followed by a
 # pause of 300 s after the first few, and 604800 / 300 = 2016, so 2100. A Job
 # that failed is never run again under the same name. The release never waits
 # for the Job.
@@ -304,6 +312,7 @@ setupJob:
     pullPolicy: IfNotPresent
   activeDeadlineSeconds: 604800
   backoffLimit: 2100
+  schedule: "*/15 * * * *"
   resources:
     requests:
       cpu: 10m
@@ -320,9 +329,10 @@ setupJob:
 # the source Secret in catalyst-system so the lookup hits a non-nil
 # value on the next Flux reconcile.
 #
-# Disable when the operator has an alternative seam (e.g. an external
-# SMTP relay in front of the Sovereign-local Stalwart, where the
-# submission credentials come from elsewhere).
+# The platform writes this Secret: a hand edit there is written over at the
+# next sync. To send mail through a relay, set MAIL_MODE to relay in the
+# Sovereign's variables document (contract C5); this chart then installs no
+# mail server and does not write the Secret.
 sovereignSMTPCredentialsMirror:
   enabled: true
   # Hard-coded by chart contract (matches bp-catalyst-platform's

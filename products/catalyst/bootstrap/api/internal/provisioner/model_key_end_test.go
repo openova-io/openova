@@ -92,6 +92,20 @@ func TestEndModelKey(t *testing.T) {
 	}
 }
 
+// The end of the bound is never read as the end of the key: the tries stop at
+// the same moment, and a key that no try could end still stands.
+func TestEndModelKeyThatStandsAtTheEndOfItsBound(t *testing.T) {
+	keepModelKeys(t)
+	SetModelKeyRevoker(func(context.Context, string, string) error { return errors.New("HTTP 503") })
+	req := Request{SovereignFQDN: "child.t1.example.org", DeploymentID: "0123456789abcdef"}
+	// The waits 1, 2, 4 and 8 end with the bound of 15, so the last try meets it.
+	for i := range 1000 {
+		if err := endModelKey(req, ModelKeyEndBounds{Total: 3 * time.Millisecond, First: 200 * time.Microsecond}); err == nil {
+			t.Fatalf("round %d: the key counts as ended, but every try was refused", i)
+		}
+	}
+}
+
 // AIP-623: a run gives the Sovereign a key; the offer goes off; a later run of
 // the same deployment writes its variables file without one. The end of the
 // deployment ends the key all the same, also when the first run ended before

@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -87,9 +85,9 @@ func TestRemoveSections_TheLastRemovalDeletesTheSection(t *testing.T) {
 	}
 }
 
-// TestRemoveSections_AnOrganizationsRemovalDeletesEverySection — gone nil is the Organization's removal: every
-// shared document that holds its section loses it, in one commit.
-func TestRemoveSections_AnOrganizationsRemovalDeletesEverySection(t *testing.T) {
+// TestRemoveSections_AnOrganizationsRemovalMarksEverySection — gone nil is the Organization's removal: in every shared
+// document that holds its section the mark of a removed Organization takes its place, in one commit.
+func TestRemoveSections_AnOrganizationsRemovalMarksEverySection(t *testing.T) {
 	w, d := removalEnv(t, sharedApp("site", "objects", selfHosted.Blueprint, "e1"), sharedApp("vault", "files", managed.Blueprint, "e1"))
 	if !holds(t, w, selfHosted.Module, "acme") || !holds(t, w, managed.Module, "acme") {
 		t.Fatal("the fixture holds no section of acme in both modules")
@@ -101,13 +99,8 @@ func TestRemoveSections_AnOrganizationsRemovalDeletesEverySection(t *testing.T) 
 	if n := len(w.Commits()) - before; n != 1 {
 		t.Fatalf("%d commits; want one", n)
 	}
-	for _, m := range []string{selfHosted.Module, managed.Module} {
-		for _, r := range sharedRegions {
-			if _, ok := sections(t, w, r, m)["acme"]; ok {
-				t.Fatalf("module %s of region %s still holds acme's section", m, r)
-			}
-		}
-	}
+	marked(t, w, selfHosted.Module, "acme")
+	marked(t, w, managed.Module, "acme")
 	if !holds(t, w, selfHosted.Module, "bravo") {
 		t.Fatal("the removal of acme took bravo's section")
 	}
@@ -135,14 +128,9 @@ func TestRemoveSections_ASectionOfALaterRegionAloneIsRemoved(t *testing.T) {
 	if r := RemoveSections(context.Background(), d, nil, "acme", nil, sharedAuthor); r != nil {
 		t.Fatalf("refusal %+v", r)
 	}
-	for _, r := range sharedRegions {
-		sec := sections(t, w, r, selfHosted.Module)
-		if _, ok := sec["acme"]; ok {
-			t.Fatalf("region %s still holds acme's section: %v", r, sec)
-		}
-		if _, ok := sec["bravo"]; !ok {
-			t.Fatalf("region %s lost bravo's section: %v", r, sec)
-		}
+	marked(t, w, selfHosted.Module, "acme")
+	if !holds(t, w, selfHosted.Module, "bravo") {
+		t.Fatal("the removal of acme took bravo's section")
 	}
 }
 
@@ -162,94 +150,9 @@ func TestRemoveSections_AFailedCommitRemovesNothing(t *testing.T) {
 	}
 }
 
-// TestRemoveBefore_TheSectionsGoBeforeTheRecord — the record of an Organization is deleted only once no region's
-// document holds a section of it; a removal that fails deletes no record and the route answers its refusal.
-func TestRemoveBefore_TheSectionsGoBeforeTheRecord(t *testing.T) {
-	ctx := context.Background()
-	same := func(org string) string { return org }
-	answered := func(http.ResponseWriter, int, any) {}
-	notKept := func(_ context.Context, org string) { t.Fatalf("the record of %s is kept for a repeat", org) }
-	w, d := removalEnv(t, sharedApp("site", "objects", selfHosted.Blueprint, "e1"))
-	deleted := false
-	del, _ := RemoveBefore(d, nil, same, sharedAuthor, func(_ context.Context, org string) error {
-		for _, r := range sharedRegions {
-			if _, ok := sections(t, w, r, selfHosted.Module)[org]; ok {
-				t.Fatalf("the record of %s is deleted while region %s still holds its section", org, r)
-			}
-		}
-		// A call that interleaves writes the Organization's section again between the removal and the delete:
-		// the rebuild that follows the delete removes it.
-		if _, err := project(t, w, []capability.Placement{selfHosted}, sharedApp("site", "objects", selfHosted.Blueprint, "e1")); err != nil {
-			t.Fatal(err)
-		}
-		deleted = true
-		return nil
-	}, notKept, answered)
-	if err := del(ctx, "acme"); err != nil || !deleted {
-		t.Fatalf("del: %v, record deleted %v", err, deleted)
-	}
-	for _, r := range sharedRegions {
-		if _, ok := sections(t, w, r, selfHosted.Module)["acme"]; ok {
-			t.Fatalf("region %s holds a section of acme after its removal finished", r)
-		}
-	}
-
-	w2, _ := removalEnv(t, sharedApp("site", "objects", selfHosted.Blueprint, "e1"))
-	del2, write2 := RemoveBefore(intent.Deps{Git: failingFleet{w2}, FQDN: sharedFQDN}, nil, same, sharedAuthor,
-		func(context.Context, string) error {
-			t.Fatal("the record is deleted although its sections were not removed")
-			return nil
-		}, notKept, answered)
-	if err := del2(ctx, "acme"); err == nil {
-		t.Fatal("a failed removal of the sections answered no error")
-	}
-	rec := httptest.NewRecorder()
-	write2(rec, http.StatusInternalServerError, nil)
-	if rec.Code != http.StatusServiceUnavailable || !holds(t, w2, selfHosted.Module, "acme") {
-		t.Fatalf("answer %d, sections held %v; want 503 and acme's section in place", rec.Code, holds(t, w2, selfHosted.Module, "acme"))
-	}
-
-	// The rebuild after the delete fails: the record is removed, kept is told so that a repeat finds it, and the
-	// route answers 503 shared-section-not-written.
-	w3, _ := removalEnv(t, sharedApp("site", "objects", selfHosted.Blueprint, "e1"))
-	after := &failAfter{Writer: w3}
-	kept := ""
-	del3, write3 := RemoveBefore(intent.Deps{Git: after, FQDN: sharedFQDN}, nil, same, sharedAuthor,
-		func(context.Context, string) error {
-			// A call that interleaves writes the section again; then the fleet repository stops answering.
-			if _, err := project(t, w3, []capability.Placement{selfHosted}, sharedApp("site", "objects", selfHosted.Blueprint, "e1")); err != nil {
-				t.Fatal(err)
-			}
-			after.fail = true
-			return nil
-		},
-		func(_ context.Context, org string) { kept = org }, answered)
-	if err := del3(ctx, "acme"); err == nil || kept != "acme" {
-		t.Fatalf("a failed rebuild: %v, kept %q; want a refusal and acme kept", err, kept)
-	}
-	rec = httptest.NewRecorder()
-	write3(rec, http.StatusNoContent, nil)
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "shared-section-not-written") {
-		t.Fatalf("answer %d %s; want 503 shared-section-not-written", rec.Code, rec.Body.String())
-	}
-}
-
-// failAfter is the fake whose commits to the fleet repository fail once fail is set.
-type failAfter struct {
-	*fake.Writer
-	fail bool
-}
-
-func (f *failAfter) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
-	if f.fail && c.Repo == compliance.FleetRepo {
-		return gitwrite.Result{}, errors.New("gitea answered 503")
-	}
-	return f.Writer.Commit(ctx, c)
-}
-
 // TestRebuild_TheSectionsFollowTheRepositoryAsItIs — the last step of a removal: an entry whose record is gone
 // (blog's, written by a call that interleaved) leaves every region, the entry of the record that stays is kept, and
-// the Organization's removal (deleted) leaves no section of it while the other Organization's stays.
+// the Organization's removal (deleted) leaves its mark alone while the other Organization's stays.
 func TestRebuild_TheSectionsFollowTheRepositoryAsItIs(t *testing.T) {
 	ctx := context.Background()
 	site := sharedApp("site", "objects", selfHosted.Blueprint, "e1")
@@ -271,12 +174,9 @@ func TestRebuild_TheSectionsFollowTheRepositoryAsItIs(t *testing.T) {
 	if r := Rebuild(ctx, d, nil, "acme", true, sharedAuthor); r != nil {
 		t.Fatalf("refusal %+v", r)
 	}
-	for _, r := range sharedRegions {
-		for _, m := range []string{selfHosted.Module, managed.Module} {
-			if _, ok := sections(t, w, r, m)["acme"]; ok {
-				t.Fatalf("region %s's document of %s holds acme after the Organization's rebuild", r, m)
-			}
-		}
+	marked(t, w, selfHosted.Module, "acme")
+	if _, ok := sections(t, w, sharedRegions[0], managed.Module)["acme"]; ok {
+		t.Fatal("a document that never named acme is given its mark")
 	}
 	if !holds(t, w, selfHosted.Module, "bravo") {
 		t.Fatal("the Organization's rebuild removed bravo's section")

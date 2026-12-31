@@ -31,7 +31,7 @@ spec:
   manifests:
     chart: bp-agents-service-management
   # The agents run on the Organization's kagent controller and read with the
-  # tools of the RemoteMCPServer ops-records.
+  # tools of the RemoteMCPServer ops-records, which this chart makes.
   depends:
     - blueprint: bp-kagent
     - blueprint: bp-ops-records

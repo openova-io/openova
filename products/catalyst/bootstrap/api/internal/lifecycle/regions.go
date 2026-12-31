@@ -172,6 +172,8 @@ var variableClasses = map[string]varClass{
 	"CLOUD_CREDENTIAL_SHARED": classCopied, "CLOUD_CREDENTIAL_FINGERPRINT": classCopied,
 	"SOVEREIGN_TIME_ZONE": classCopied, "KURED_START_TIME": classCopied, "KURED_END_TIME": classCopied,
 	"KURED_TIME_ZONE": classCopied, "RINGS_DISABLED_JSON": classCopied,
+	"CLOUD_KEY_QUIET_HOURS": classCopied, "CLOUD_KEY_DISABLED_DAYS": classCopied,
+	"CLOUD_ACCESS_KEYS_URL": classCopied, "CLOUD_CONSOLE_SIGN_IN_URL": classCopied,
 	// The region consumes its own registry with no origin: localConsume and
 	// REGISTRY_HOST.
 	"SOVEREIGN_CONSUME": classComputed, "REGISTRY_HOST": classComputed, "REGISTRY_SCHEME": classComputed,
@@ -194,6 +196,7 @@ var variableClasses = map[string]varClass{
 	"HARBOR_PROXY_MIRROR_ENDPOINT": classCopied,
 	"KEYCLOAK_OPEN_BANKING":        classCopied, "MARKETPLACE_ENABLED": classCopied,
 	"MODEL_PLANE_EMBEDDINGS": classCopied, "MODEL_PLANE_OFFER": classCopied, "MODEL_PLANE_TRANSCRIPTION": classCopied,
+	"NODE_PACKAGES_VERSION": classCopied,
 	"NOTIFY_OFFER_DOMAIN":   classCopied,
 	"OBJECT_STORAGE_BUCKET": classCopied, "ORG_DNS": classCopied, "ORG_EMAIL": classCopied,
 	"ORG_NAME": classCopied, "ORG_POOL_DOMAINS": classCopied, "PARENT_DOMAINS_FILTER": classCopied,

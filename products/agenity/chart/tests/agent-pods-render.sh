@@ -26,6 +26,8 @@ set -euo pipefail
 chart_dir="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 helm="${HELM_BIN:-helm}"
 name=agenity-bp-agenity
+# The whole name the platform's admission policy knows, for every release.
+account=bp-agenity-pods
 pods="$name-pods"
 
 fail() {
@@ -61,7 +63,7 @@ is "with the switch off by name" "$(render --set agentPods.enabled=false)" "$wit
 
 echo "[agent-pods] Case 2: on adds these objects and no other"
 got="$(comm -13 <(objects "$without") <(objects "$with") | tr '\n' ' ')"
-is "the new objects" "$got" "CiliumNetworkPolicy/$pods CiliumNetworkPolicy/$pods-and-the-workspace Deployment/$pods Role/$pods RoleBinding/$pods Service/$pods ServiceAccount/$pods "
+is "the new objects" "$got" "CiliumNetworkPolicy/$pods CiliumNetworkPolicy/$pods-and-the-workspace Deployment/$pods Role/$pods RoleBinding/$pods Service/$pods ServiceAccount/$account "
 is "the objects that are gone" "$(comm -23 <(objects "$without") <(objects "$with"))" ""
 is "the Service" "$(pick "$with" Service "$pods" '.spec')" \
   '{"type":"ClusterIP","selector":{"app.kubernetes.io/name":"bp-agenity-pods","app.kubernetes.io/instance":"agenity"},"ports":[{"name":"orders","port":9091,"targetPort":"orders"}]}'
@@ -70,17 +72,17 @@ echo "[agent-pods] Case 3: the right, and who has it"
 is "the rules of every Role" "$(yq -N -o json -I 0 'select(.kind == "Role" or .kind == "ClusterRole") | .rules' <<<"$with")" \
   '[{"apiGroups":[""],"resources":["pods"],"verbs":["create","get","list","watch","delete"]}]'
 is "every binding" "$(yq -N -o json -I 0 '.' <<<"$with" | jq -c 'select(.kind == "RoleBinding" or .kind == "ClusterRoleBinding") | [.kind, .roleRef.kind, .roleRef.name, .subjects]')" \
-  "[\"RoleBinding\",\"Role\",\"$pods\",[{\"kind\":\"ServiceAccount\",\"name\":\"$pods\",\"namespace\":\"acme\"}]]"
-is "the Pods that run as this account" "$(yq -N "select(.spec.template.spec.serviceAccountName == \"$pods\") | .kind + \"/\" + .metadata.name" <<<"$with")" "Deployment/$pods"
+  "[\"RoleBinding\",\"Role\",\"$pods\",[{\"kind\":\"ServiceAccount\",\"name\":\"$account\",\"namespace\":\"acme\"}]]"
+is "the Pods that run as this account" "$(yq -N "select(.spec.template.spec.serviceAccountName == \"$account\") | .kind + \"/\" + .metadata.name" <<<"$with")" "Deployment/$pods"
 is "the workspace's token for the Kubernetes API" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.automountServiceAccountToken')" false
-is "the token of the account itself" "$(pick "$with" ServiceAccount "$pods" '.automountServiceAccountToken')" false
+is "the token of the account itself" "$(pick "$with" ServiceAccount "$account" '.automountServiceAccountToken')" false
 
 echo "[agent-pods] Case 4: the program that creates the Pods"
 program="$(pick "$with" Deployment "$pods" '.spec.template')"
 is "its labels" "$(yq -p json -o json -I 0 '.metadata.labels' <<<"$program")" \
   '{"app.kubernetes.io/name":"bp-agenity-pods","app.kubernetes.io/instance":"agenity","catalyst.openova.io/blueprint":"bp-agenity"}'
 is "its Pod" "$(yq -p json -o json -I 0 '.spec | del(.containers) | del(.imagePullSecrets)' <<<"$program")" \
-  "{\"serviceAccountName\":\"$pods\",\"automountServiceAccountToken\":true,\"securityContext\":{\"runAsNonRoot\":true}}"
+  "{\"serviceAccountName\":\"$account\",\"automountServiceAccountToken\":true,\"securityContext\":{\"runAsNonRoot\":true}}"
 is "what it pulls its image with is the workspace's" "$(yq -p json -o json -I 0 '.spec.imagePullSecrets' <<<"$program")" \
   "$(pick "$with" StatefulSet "$name" '.spec.template.spec.imagePullSecrets')"
 is "its containers" "$(yq -p json '.spec.containers | length' <<<"$program")" 1

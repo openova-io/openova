@@ -22,6 +22,7 @@ import { AlertCircle, Check, CircleDashed, Hourglass, Loader2 } from 'lucide-rea
 import { Button } from '@/shared/ui/button'
 import { OwnerPanel } from './OwnerPanel'
 import { ReleaseHoldPanel } from './ReleaseHoldPanel'
+import { WayBackPanel } from './WayBackPanel'
 import {
   cutoverStepDef,
   cutoverStepRows,
@@ -124,7 +125,7 @@ function CutoverStepRow({
             className={`text-sm font-medium ${STEP_TEXT_CLASSES[waiting ? 'running' : rec.status]}`}
           >
             {def.label}
-            {waiting ? ' (waiting for you)' : ''}
+            {waiting ? ' (paused)' : ''}
           </p>
           {ts ? (
             <span
@@ -242,7 +243,7 @@ export function CutoverProgressCard({
           </h3>
           <p className="mt-0.5 text-xs text-[var(--color-text-dim)]">
             {waiting
-              ? 'Waiting for you. The cutover goes on by itself once this is done.'
+              ? 'Paused. The cutover goes on by itself once the act below is done.'
               : failedStep
               ? spent ? 'Cutover stopped on a failed step. Review the error and resume it after the underlying issue is fixed.' : 'A step failed. Review the error below.'
               : status.state === 'sovereign'
@@ -346,6 +347,8 @@ export function CutoverProgressCard({
           <CutoverStepRow key={rec.step} def={cutoverStepDef(rec.step)} rec={rec} waiting={rec.step === waiting} />
         ))}
       </ol>
+
+      <WayBackPanel status={status} onForward={onResume} forwarding={resuming} forwardError={resumeError} />
 
       {status.state === 'sovereign' ? (
         <SovereigntyAchievedSummary status={status} />

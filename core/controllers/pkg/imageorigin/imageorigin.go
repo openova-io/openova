@@ -213,12 +213,12 @@ func (a *Asker) Digest(ctx context.Context, host, repo, reference string) (strin
 	return d, nil
 }
 
-// do sends a request that has no body. An answer 429 or 5xx is asked again, up
+// Do sends a request that has no body, through the Transport. An answer 429 or 5xx is asked again, up
 // to attempts times, after a wait that doubles, or after the Retry-After of
 // the answer when that is longer. The last answer is returned as it is, so the
 // caller names its status. Every other answer, and a request that got none, is
 // returned at once.
-func (a *Asker) do(req *http.Request) (*http.Response, error) {
+func (a *Asker) Do(req *http.Request) (*http.Response, error) {
 	wait := a.Wait
 	for n := 1; ; n++ {
 		resp, err := a.client.Do(req) // #nosec G107 G704 -- the registry a reference names, or the realm that registry names; Transport refuses the rest
@@ -265,7 +265,7 @@ func (a *Asker) ask(ctx context.Context, u, host, token string) (*http.Response,
 	} else if login := a.Logins[host]; login != "" {
 		req.Header.Set("Authorization", "Basic "+login)
 	}
-	return a.do(req)
+	return a.Do(req)
 }
 
 func (a *Asker) token(ctx context.Context, host, challenge string) (string, error) {
@@ -300,7 +300,7 @@ func (a *Asker) token(ctx context.Context, host, challenge string) (string, erro
 	if login := a.Logins[host]; login != "" {
 		req.Header.Set("Authorization", "Basic "+login)
 	}
-	resp, err := a.do(req)
+	resp, err := a.Do(req)
 	if err != nil {
 		return "", err
 	}

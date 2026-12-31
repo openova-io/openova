@@ -92,7 +92,10 @@ nothing, Inviolable #4).
 */ -}}
 {{- define "openova-mcp.hostname" -}}
 {{- if .Values.httpRoute.hostnames -}}
-{{- index .Values.httpRoute.hostnames 0 -}}
+{{- /* One empty entry is no host. */ -}}
+{{- with index .Values.httpRoute.hostnames 0 -}}
+{{- include "openova-mcp.ownHost" (dict "host" . "value" "httpRoute.hostnames") -}}
+{{- end -}}
 {{- else if .Values.sovereignFqdn -}}
 {{- printf "mcp.%s" .Values.sovereignFqdn -}}
 {{- end -}}
@@ -108,4 +111,26 @@ openova-mcp.mcpUrl — the in-cluster MCP endpoint advertised to chepherd
 {{- else -}}
 {{- printf "http://%s.%s.svc.cluster.local:%v/mcp" (include "openova-mcp.fullname" .) .Release.Namespace .Values.service.port -}}
 {{- end -}}
+{{- end -}}
+
+{{- /*
+openova-mcp.ownHost: the host of a route of this chart, checked: a host under
+`console.` belongs to the console, a wildcard covers hosts that are not this
+Application's alone, and a host is written as the Gateway API asks. The API and the
+policy route-host-ownership say the same; who owns a host is theirs alone, a chart
+does not know the zones.
+Argument: dict host <host> value <the value that names it>.
+*/ -}}
+{{- define "openova-mcp.ownHost" -}}
+{{- $h := toString .host | trim | lower -}}
+{{- if eq (first (splitList "." (trimPrefix "*." $h))) "console" -}}
+{{- fail (printf "%s names %q: a host that begins with \"console.\" belongs to the console and only the platform serves pages there. Choose another first name." .value .host) -}}
+{{- end -}}
+{{- if hasPrefix "*" $h -}}
+{{- fail (printf "%s names %q: a wildcard covers hosts that are not this Application's alone. Name the exact host." .value .host) -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" (toString .host)) -}}
+{{- fail (printf "%s names %q: a host is written in lower case with letters, digits, dashes and dots, and without a dot at the end." .value .host) -}}
+{{- end -}}
+{{- .host -}}
 {{- end -}}

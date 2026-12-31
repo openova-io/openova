@@ -531,7 +531,7 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 		slog.Error("teardown: tenant not removed: the catalyst-api client is not configured", "slug", data.Slug)
 		return errors.New("tenant.deleted: the catalyst-api client is not configured")
 	}
-	if err := h.OrganizationAPI.deleteOrganization(ctx, data.Slug); err != nil {
+	if err := h.OrganizationAPI.deleteOrganization(ctx, data.Slug, data.ID); err != nil {
 		if transientChange(err) && time.Since(event.Timestamp) < Day2GiveUpAfter {
 			slog.Warn("teardown: catalyst-api did not delete the Organization yet; the event comes again", "slug", data.Slug, "error", err)
 			return err

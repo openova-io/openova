@@ -1,10 +1,11 @@
 # The folder that slot 06c (clusters/_template/bootstrap-kit/
 # 06c-release-sync.yaml) applies on every region's own cluster: release-sync,
 # the CronJob that copies a new release into the local registry before it
-# moves the local tag (SOV-520), and pack-push, the CronJob that fills the
-# local repository openova/provider-pack in the writer region. The image tag comes from the images entry of
-# the Kustomization release-sync (slot 06c); the variables come from its
-# substituteFrom sources.
+# moves the local tag (SOV-520), pack-push, the CronJob that fills the
+# local repository openova/provider-pack in the writer region, and
+# old-test-pods, the CronJob that deletes the test Pods an older release left
+# behind. The image tag comes from the images entry of the Kustomization
+# release-sync (slot 06c); the variables come from its substituteFrom sources.
 #
 # The SecretProviderClass sits in this folder and not in the folder of
 # bootstrap-kit: until bp-secrets-store-csi (slot 15b) has installed its kind,
@@ -15,4 +16,5 @@ resources:
   - rbac.yaml
   - secretproviderclass.yaml
   - cronjob.yaml
+  - old-test-pods.yaml
   - pack-push.yaml

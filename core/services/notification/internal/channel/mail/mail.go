@@ -122,6 +122,9 @@ func (*Channel) Carries(to notice.Recipient) bool { return strings.TrimSpace(to.
 // visible sender as the one who operates the service.
 func (c *Channel) Render(_ context.Context, m channel.Message) (channel.Rendered, error) {
 	m.Operator = c.cfg.From.Address[strings.LastIndex(c.cfg.From.Address, "@")+1:]
+	if m.Texts != nil {
+		return m.Texts.Render(c.Name(), m)
+	}
 	return c.render.Render(c.Name(), m)
 }
 
@@ -263,10 +266,11 @@ func (c *Channel) connect(ctx context.Context) (_ *smtp.Client, err error) {
 
 // compose writes the whole message. No value of a request can start a header:
 // addresses are parsed, names and the subject are cleaned and encoded. The name
-// in From is the configured one, or else the caller's.
+// in From is the configured one, or else the caller's; a product's own notice
+// always names the product.
 func (c *Channel) compose(messageID, to string, m channel.Message, r channel.Rendered) ([]byte, error) {
 	from := c.cfg.From
-	if from.Name == "" {
+	if from.Name == "" || m.Texts != nil {
 		from.Name = oneLine(m.CallerName)
 	}
 	var out bytes.Buffer

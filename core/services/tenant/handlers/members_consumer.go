@@ -21,6 +21,7 @@ type tenantDeletedPayload struct {
 // membersDeleter is the narrow slice of the store this consumer needs. An
 // interface keeps unit tests free of FerretDB.
 type membersDeleter interface {
+	GetTenant(ctx context.Context, id string) (*store.Tenant, error)
 	DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error)
 }
 
@@ -69,6 +70,10 @@ func (c *MembersCleanupConsumer) Start(ctx context.Context, consumer events.Brok
 // payload is committed past (log + nil return) so we don't wedge the
 // partition on a poison pill. A real DB error propagates so the consumer
 // redelivers and the member purge eventually succeeds.
+//
+// The event may arrive late or again, after the Organization was restored
+// (AdminUpdateStatus); the publisher writes status deleted before it publishes,
+// so any other status means that, and the members stay.
 func (c *MembersCleanupConsumer) handleTenantDeleted(ctx context.Context, event *events.Event) error {
 	var payload tenantDeletedPayload
 	if err := json.Unmarshal(event.Data, &payload); err != nil {
@@ -83,6 +88,18 @@ func (c *MembersCleanupConsumer) handleTenantDeleted(ctx context.Context, event 
 	if tenantID == "" {
 		slog.Warn("tenant-members-cleanup: missing tenant id — skipping",
 			"event_id", event.ID)
+		return nil
+	}
+
+	tenant, err := c.membersDeleter().GetTenant(ctx, tenantID)
+	if err != nil {
+		slog.Error("tenant-members-cleanup: read tenant failed",
+			"tenant_id", tenantID, "error", err)
+		return err
+	}
+	if tenant != nil && tenant.Status != "deleted" {
+		slog.Info("tenant-members-cleanup: tenant was restored, members stay",
+			"tenant_id", tenantID, "status", tenant.Status, "event_id", event.ID)
 		return nil
 	}
 

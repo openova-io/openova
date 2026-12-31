@@ -116,28 +116,9 @@ func (p *Provider) describe(ctx context.Context, client *http.Client, c credenti
 	if token != "" {
 		q.Set("NextToken", token)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.ec2(region)+"/", nil)
+	body, err := p.query(ctx, client, c, region, q)
 	if err != nil {
-		return describeAnswer{}, fmt.Errorf("build the request: %w", err)
-	}
-	req.URL.RawQuery = canonicalQuery(q.Encode())
-	if _, err := sign(req, nil, c, region, ec2Service, p.now()); err != nil {
 		return describeAnswer{}, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return describeAnswer{}, fmt.Errorf("the cloud did not answer: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
-	if err != nil {
-		return describeAnswer{}, fmt.Errorf("the answer cannot be read: %w", err)
-	}
-	switch {
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return describeAnswer{}, fmt.Errorf("rate limited by the cloud (status %d): %s", resp.StatusCode, snippet(body))
-	case resp.StatusCode != http.StatusOK:
-		return describeAnswer{}, fmt.Errorf("status %d: %s", resp.StatusCode, snippet(body))
 	}
 	var answer describeAnswer
 	if err := xml.Unmarshal(body, &answer); err != nil {
@@ -147,6 +128,35 @@ func (p *Provider) describe(ctx context.Context, client *http.Client, c credenti
 		return describeAnswer{}, errors.New("the answer cannot be read: no DescribeInstancesResponse element")
 	}
 	return answer, nil
+}
+
+// query sends one signed request of the EC2 query API and returns the body of
+// a status 200; any other answer, or none, is an error.
+func (p *Provider) query(ctx context.Context, client *http.Client, c credentials, region string, q url.Values) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.ec2(region)+"/", nil)
+	if err != nil {
+		return nil, fmt.Errorf("build the request: %w", err)
+	}
+	req.URL.RawQuery = canonicalQuery(q.Encode())
+	if _, err := sign(req, nil, c, region, ec2Service, p.now()); err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("the cloud did not answer: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	if err != nil {
+		return nil, fmt.Errorf("the answer cannot be read: %w", err)
+	}
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return nil, fmt.Errorf("rate limited by the cloud (status %d): %s", resp.StatusCode, snippet(body))
+	case resp.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, snippet(body))
+	}
+	return body, nil
 }
 
 // machineOf maps one instance to a machine of the inventory. It is false for

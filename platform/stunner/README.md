@@ -17,6 +17,8 @@ This folder ships an umbrella Helm chart at `chart/` that wraps the upstream `st
 
 **Cilium-native Gateway integration**: STUNner registers a GatewayClass and the operator dynamically materializes dataplane Deployments backing each Gateway CR. UDP port range default 30000-32767 matches the range opened at the Sovereign edge firewall (Crossplane `bp-firewall` composition).
 
+**What the admission policy `route-host-ownership` needs**: a route must name its hosts, and only the namespaces of the platform write Gateways (`platform/kyverno-policies`). A UDPRoute has no host names, so the policy refuses it in every namespace, and it refuses a Gateway in the namespace `stunner`. This Blueprint is not in the bootstrap kit. Before a Sovereign installs it, the policy needs a rule for the media Gateways: the Gateway's namespace in `platformNamespaces`, and UDPRoutes judged by the Gateway they attach to.
+
 ---
 
 ## Overview

@@ -78,13 +78,17 @@ func lcaKit(t *testing.T, side string) map[string]lcaSlot {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no kit slot files (%v)", err)
 	}
+	// The Sovereign's domain as an installation has it: Flux always
+	// substitutes it, and bp-keycloak refuses a domain that is not a host name.
+	vars := pgwVars(side)
+	vars["SOVEREIGN_FQDN"] = ftbSovereign["SOVEREIGN_FQDN"]
 	kit := map[string]lcaSlot{}
 	for _, f := range files {
 		raw, err := os.ReadFile(f) //nolint:gosec // a slot file of this repository
 		if err != nil {
 			t.Fatal(err)
 		}
-		dec := yaml.NewDecoder(strings.NewReader(pgwSubstitute(string(raw), pgwVars(side))))
+		dec := yaml.NewDecoder(strings.NewReader(pgwSubstitute(string(raw), vars)))
 		for {
 			var doc map[string]any
 			if dec.Decode(&doc) != nil {

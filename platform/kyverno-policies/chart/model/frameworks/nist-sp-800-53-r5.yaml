@@ -41,7 +41,7 @@ controls:
     checks: [vuln-critical-within-deadline, vuln-high-within-deadline]
   - id: SC-7
     title: Network boundaries limit traffic to and between workloads
-    checks: [networkpolicy-present, forbid-nodeport-service]
+    checks: [networkpolicy-present, forbid-nodeport-service, route-host-ownership]
   - id: SC-8
     title: Traffic between workloads is encrypted and authenticated
     checks: [cilium-l7-mtls]

@@ -23,6 +23,25 @@ Two choices of the step (SOV-240) that its header states without the reason:
   trusted. An added anchor changes no chain the system roots already verify,
   and the certificate renewed next may come from a staging issuer.
 
+The way back (SOV-622). The flip records in each region's variables, in the
+annotation `catalyst.openova.io/before-upstream-flip`, the values it replaces.
+`sovereign-ops upstream-flip --back` commits them again in every region and waits
+for every region, as the flip does; a region without the record is refused before
+any commit. The engine of catalyst-api runs it with the pod of this step when an
+owner asks for it (`POST /api/v1/sovereign/cutover/way-back`), then sets the node
+registries of every region to v1, removes the step Jobs and empties the step
+records. The order is the reverse of the chain: the sources leave the local
+registry before the nodes do. From the start of parent-release there is no way
+back: the parent's credentials are gone. The engine marks the begin of the flip
+and of the release (`step.<name>.beganAt`), because a restart empties the row of
+a running step, and it waits for a live Job of the chain before it changes
+anything. A way back that failed does not hold the cutover: the owner asks again,
+or starts the cutover, which withdraws the request and runs registry-pivot,
+upstream-flip and ownership-pivot again. Once the way back asked a node for its
+own registry files, harbor-prewarm runs again too: it alone asks the nodes of the
+other regions for the local files and waits for them. Before the flip,
+registry-pivot waits for the nodes of every region.
+
 ## templates/04-registry-pivot-daemonset.yaml
 
 ```text
@@ -30,7 +49,7 @@ This step is a DaemonSet, not a Job. The consumer (catalyst-api,
 issue #792) handles this via mode=daemonset-wait: when the cutover
 hits this step, it waits for the DaemonSet's
 `status.numberReady == status.desiredNumberScheduled` AND the per-node
-`node.<NODE>.registriesYaml` acks (#3671) on the cutover-status ConfigMap
+`node.<NODE>.registriesYaml` acks (#3671) on the status ConfigMap of every region
 (v2 or local-only after registry-pivot, local-only after upstream-flip, v1 on
 the way back), then treats that as step success. A node acks only what it
 checked: every operation returned success and its file is the one the ack
@@ -63,8 +82,9 @@ upstream is the local registry from first boot (bootstrap-kit slot 06), so nothi
 
 EVERY REGION (#7938). The chart runs in the primary region only. For each follower, step 03 applies
 this same DaemonSet (the define at the end of this file) with an account and a status ConfigMap of
-its own (cutover-follower-registry-pivot below) and waits for every node's ack. A rollback to v1
-reaches the primary only.
+its own (cutover-follower-registry-pivot below) and waits for every node's ack. The rollback annotation
+on the status ConfigMap reaches the primary only; the way back (SOV-622, the section on step
+upstream-flip) writes v1 in every region and waits for every node's ack.
 ```
 
 ## templates/04-registry-pivot-rbac.yaml

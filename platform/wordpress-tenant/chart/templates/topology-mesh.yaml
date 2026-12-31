@@ -98,7 +98,7 @@ metadata:
 spec:
   refreshInterval: {{ $es.refreshInterval | default "1h" | quote }}
   secretStoreRef:
-    kind: {{ $store.kind | default "ClusterSecretStore" | quote }}
+    kind: {{ $store.kind | default "SecretStore" | quote }}
     name: {{ $store.name | quote }}
   target:
     name: {{ include "bp-wordpress-tenant.replicationCASecret" . | quote }}

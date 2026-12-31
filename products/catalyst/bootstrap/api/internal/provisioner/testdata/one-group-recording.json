@@ -5,32 +5,32 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "a8de96bc103a0cc80ee81860cb1eaa24fb3f7c626ce2528f616b790541b005af"
+          "doc": "e0dbc0ebd48c4fec94d8fa9e8b7f359348cb14962e736e883e38d1a6f2899a4e"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "plan -input=false -no-color -out=tfplan",
-          "doc": "a8de96bc103a0cc80ee81860cb1eaa24fb3f7c626ce2528f616b790541b005af"
+          "doc": "e0dbc0ebd48c4fec94d8fa9e8b7f359348cb14962e736e883e38d1a6f2899a4e"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "apply -input=false -no-color -auto-approve -parallelism=2 tfplan",
-          "doc": "a8de96bc103a0cc80ee81860cb1eaa24fb3f7c626ce2528f616b790541b005af"
+          "doc": "e0dbc0ebd48c4fec94d8fa9e8b7f359348cb14962e736e883e38d1a6f2899a4e"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "output -json -no-color",
-          "doc": "a8de96bc103a0cc80ee81860cb1eaa24fb3f7c626ce2528f616b790541b005af"
+          "doc": "e0dbc0ebd48c4fec94d8fa9e8b7f359348cb14962e736e883e38d1a6f2899a4e"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "a8de96bc103a0cc80ee81860cb1eaa24fb3f7c626ce2528f616b790541b005af"
+          "doc": "e0dbc0ebd48c4fec94d8fa9e8b7f359348cb14962e736e883e38d1a6f2899a4e"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "a8de96bc103a0cc80ee81860cb1eaa24fb3f7c626ce2528f616b790541b005af"
+          "doc": "e0dbc0ebd48c4fec94d8fa9e8b7f359348cb14962e736e883e38d1a6f2899a4e"
         }
       ],
       "events": [
@@ -42,7 +42,7 @@
         "tofu-destroy|info|#3140: preserving complete provision-time tofu.auto.tfvars.json",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
-        "tofu-destroy|info|Tofu destroy complete; workdir removed"
+        "tofu-destroy|info|Tofu destroy complete"
       ],
       "result": {
         "sovereignFQDN": "acme.openova.io",
@@ -63,32 +63,32 @@
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "init -input=false -no-color",
-          "doc": "13a0d21323482e6ac9774358fac8de95e7e7470b77e84be2a960205878a561a6"
+          "doc": "f47ca407113dec7e1565e3c4a6eb62bf5b649719e2d68c7cb941373872f2b30e"
         },
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "plan -input=false -no-color -out=tfplan",
-          "doc": "13a0d21323482e6ac9774358fac8de95e7e7470b77e84be2a960205878a561a6"
+          "doc": "f47ca407113dec7e1565e3c4a6eb62bf5b649719e2d68c7cb941373872f2b30e"
         },
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "apply -input=false -no-color -auto-approve -parallelism=2 tfplan",
-          "doc": "13a0d21323482e6ac9774358fac8de95e7e7470b77e84be2a960205878a561a6"
+          "doc": "f47ca407113dec7e1565e3c4a6eb62bf5b649719e2d68c7cb941373872f2b30e"
         },
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "output -json -no-color",
-          "doc": "13a0d21323482e6ac9774358fac8de95e7e7470b77e84be2a960205878a561a6"
+          "doc": "f47ca407113dec7e1565e3c4a6eb62bf5b649719e2d68c7cb941373872f2b30e"
         },
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "init -input=false -no-color",
-          "doc": "13a0d21323482e6ac9774358fac8de95e7e7470b77e84be2a960205878a561a6"
+          "doc": "f47ca407113dec7e1565e3c4a6eb62bf5b649719e2d68c7cb941373872f2b30e"
         },
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "13a0d21323482e6ac9774358fac8de95e7e7470b77e84be2a960205878a561a6"
+          "doc": "f47ca407113dec7e1565e3c4a6eb62bf5b649719e2d68c7cb941373872f2b30e"
         }
       ],
       "events": [
@@ -100,7 +100,7 @@
         "tofu-destroy|info|#3140: preserving complete provision-time tofu.auto.tfvars.json",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
-        "tofu-destroy|info|Tofu destroy complete; workdir removed"
+        "tofu-destroy|info|Tofu destroy complete"
       ],
       "result": {
         "sovereignFQDN": "acme.openova.io",
@@ -122,32 +122,32 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "626e69b52fe9d2d7f92adf6c341aaaf116bd0af1843231e08b1122cbc5ff9c37"
+          "doc": "fc6cd0126c3f4e47c67076f75e2adc92c82de8c40c2fa6ae357c78c6c04a6f0b"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "plan -input=false -no-color -out=tfplan",
-          "doc": "626e69b52fe9d2d7f92adf6c341aaaf116bd0af1843231e08b1122cbc5ff9c37"
+          "doc": "fc6cd0126c3f4e47c67076f75e2adc92c82de8c40c2fa6ae357c78c6c04a6f0b"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "apply -input=false -no-color -auto-approve -parallelism=2 tfplan",
-          "doc": "626e69b52fe9d2d7f92adf6c341aaaf116bd0af1843231e08b1122cbc5ff9c37"
+          "doc": "fc6cd0126c3f4e47c67076f75e2adc92c82de8c40c2fa6ae357c78c6c04a6f0b"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "output -json -no-color",
-          "doc": "626e69b52fe9d2d7f92adf6c341aaaf116bd0af1843231e08b1122cbc5ff9c37"
+          "doc": "fc6cd0126c3f4e47c67076f75e2adc92c82de8c40c2fa6ae357c78c6c04a6f0b"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "626e69b52fe9d2d7f92adf6c341aaaf116bd0af1843231e08b1122cbc5ff9c37"
+          "doc": "fc6cd0126c3f4e47c67076f75e2adc92c82de8c40c2fa6ae357c78c6c04a6f0b"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "626e69b52fe9d2d7f92adf6c341aaaf116bd0af1843231e08b1122cbc5ff9c37"
+          "doc": "fc6cd0126c3f4e47c67076f75e2adc92c82de8c40c2fa6ae357c78c6c04a6f0b"
         }
       ],
       "events": [
@@ -159,7 +159,7 @@
         "tofu-destroy|info|#3140: preserving complete provision-time tofu.auto.tfvars.json",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
-        "tofu-destroy|info|Tofu destroy complete; workdir removed"
+        "tofu-destroy|info|Tofu destroy complete"
       ],
       "result": {
         "sovereignFQDN": "acme.openova.io",
@@ -180,17 +180,17 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "plan -input=false -no-color -out=tfplan",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "apply -input=false -no-color -auto-approve -parallelism=2 tfplan",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io/tofu-state/provisioner-access",
@@ -210,7 +210,7 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "output -json -no-color",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io/tofu-state/provisioner-access",
@@ -225,12 +225,12 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         }
       ],
       "events": [
@@ -244,7 +244,7 @@
         "tofu-destroy|info|Destroying bootstrap unit provisioner-access",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
-        "tofu-destroy|info|Tofu destroy complete; workdir removed"
+        "tofu-destroy|info|Tofu destroy complete"
       ],
       "result": {
         "sovereignFQDN": "acme.openova.io",
@@ -266,17 +266,17 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "plan -input=false -no-color -out=tfplan",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "apply -input=false -no-color -auto-approve -parallelism=2 tfplan",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io/tofu-state/provisioner-access",
@@ -296,7 +296,7 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "output -json -no-color",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io/tofu-state/provisioner-access",
@@ -311,12 +311,12 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         }
       ],
       "events": [
@@ -331,7 +331,7 @@
         "tofu-destroy|info|Destroying bootstrap unit provisioner-access",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
-        "tofu-destroy|info|Tofu destroy complete; workdir removed"
+        "tofu-destroy|info|Tofu destroy complete"
       ],
       "result": {
         "sovereignFQDN": "acme.openova.io",
@@ -352,17 +352,17 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "plan -input=false -no-color -out=tfplan",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "apply -input=false -no-color -auto-approve -parallelism=2 tfplan",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io/tofu-state/provisioner-access",
@@ -382,7 +382,7 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "output -json -no-color",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io/tofu-state/provisioner-access",
@@ -397,12 +397,12 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9"
+          "doc": "43248abb37b34a76e78369f7ccb258f76dfdafe09be12bd7c3b994209380e939"
         }
       ],
       "events": [
@@ -417,7 +417,7 @@
         "tofu-destroy|info|Destroying bootstrap unit provisioner-access",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
-        "tofu-destroy|info|Tofu destroy complete; workdir removed"
+        "tofu-destroy|info|Tofu destroy complete"
       ],
       "result": {
         "sovereignFQDN": "acme.openova.io",

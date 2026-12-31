@@ -50,6 +50,7 @@ initiateLoginSpy.mockResolvedValue(undefined)
 silentRefreshSpy.mockResolvedValue(null)
 loadTokensSpy.mockReturnValue(null)
 vi.mock('@/shared/lib/oidc', () => ({
+  clearTokens: () => undefined,
   loadTokens: () => loadTokensSpy(),
   isTokenExpired: () => true,
   silentRefresh: (fqdn: string) => silentRefreshSpy(fqdn),
@@ -67,6 +68,9 @@ vi.mock('@/components/RequiredActionsModal', () => ({
 }))
 vi.mock('@/shared/ui/notifications', () => ({
   NotificationBell: () => <div data-testid="sov-bell-stub" />,
+}))
+vi.mock('@/widgets/sovereignty', () => ({
+  CloudKeyNotifier: () => <div data-testid="cloud-key-notifier-stub" />,
 }))
 vi.mock('@/components/ThemeToggle', () => ({
   ThemeToggle: () => <div data-testid="sov-theme-stub" />,
@@ -173,6 +177,15 @@ describe('SovereignConsoleLayout — catalyst-zero (mothership) auth path', () =
 
     // Decisive: NO Keycloak redirect on the mothership.
     expect(initiateLoginSpy).not.toHaveBeenCalled()
+  })
+
+  it('on /whoami 503, says that sign-in is not available and does not go to the login page', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async () => new Response('{}', { status: 503 }))
+
+    render(<SovereignConsoleLayout />)
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Sign-in is not available for the moment')
+    expect(window.location.replace).not.toHaveBeenCalled()
   })
 
   it('preserves the full deep-link path including search params when redirecting', async () => {

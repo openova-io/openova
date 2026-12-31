@@ -544,7 +544,7 @@ type Handler struct {
 	// from the `org-services` namespace into catalyst-system by
 	// emberstack/reflector — see the annotation block on
 	// products/catalyst/chart/templates/org-services/org-services-secrets.yaml).
-	// Used by org_billing_vouchers.go's proxyOrgVoucher() (and any
+	// Used by org_billing_vouchers.go's ProxyOrgBilling() (and any
 	// future /api/v1/org/* proxy) to mint a short-lived HS256 token
 	// the Organization gateway (core/services/gateway/proxy.go) and downstream
 	// services (billing / catalog / tenant) will accept — they reject
@@ -953,9 +953,6 @@ func (h *Handler) GetHandoverSigner() *handoverjwt.Signer { return h.handoverSig
 // SetOpenovaKC wires the openova-realm Keycloak client (PIN auth, #688).
 // Called by main.go at startup when CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is set.
 func (h *Handler) SetOpenovaKC(kc keycloakClient) { h.openovaKC = kc }
-
-// PowerDNSZones gives the client SetPowerDNSZoneClient wired, or nil.
-func PowerDNSZones(h *Handler) powerdnsZoneClient { return h.powerdnsZoneClient }
 
 // SetPowerDNSZoneClient wires the multi-zone PowerDNS client used by the
 // runtime add-parent-zone endpoint (issue #827). Called by main.go at

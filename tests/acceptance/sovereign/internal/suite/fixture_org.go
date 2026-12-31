@@ -24,7 +24,16 @@ import (
 //
 //	POST   /api/v1/organizations        {"subdomain": slug, "admin_email": slug+"@acceptance.invalid", "kind": "internal", "plan_slug": "m"}, answers 202
 //	POST   /catalyst/v1/apps/instances  {"blueprint", "org", "environment", "name", "topology": "singleton", "placement": {"regions": [the first region]}, "values"}, answers 201 or 202 (installAccepted)
-//	DELETE /api/v1/organizations/{id}   no body, answers 2xx
+//	DELETE /api/v1/organizations/{id}   no body, answers 2xx; 202 with the status "removing" while something of the Organization stands
+//
+// A removal takes the Organization's Applications, its parts of the shared
+// buckets and databases and what is in them, which takes minutes. Until that is
+// done the name is not given again (POST answers 409 organization-removing).
+// The checks create an Organization under a name used before on purpose, so
+// both sides wait for the end of the removal: RemoveOrganization sends the
+// DELETE again until it answers that nothing stands, and EnsureOrganization
+// sends the POST again while the name is still held by a removal (of a run that
+// was stopped, for one). The next Organization of the name starts empty.
 //
 // The reads: GET /api/v1/organizations (is the slug there, and its id),
 // GET /api/v1/organizations/{id} (state done; failed ends the wait),
@@ -38,7 +47,8 @@ import (
 // products/catalyst/bootstrap/api/internal/handler/install_refs.go).
 //
 // Only an Organization whose slug starts with "gate-" is created, installed
-// into or removed. A run without a console session (cc.API nil) gets an
+// into or removed, with one exception: the Organization conformance is created
+// and installed into (fixture_conformance.go) and never removed. A run without a console session (cc.API nil) gets an
 // error: there is no other way in.
 
 // fixturePlan is the plan of a test Organization: plan m, the plan that journey
@@ -72,6 +82,15 @@ func fixtureRefuse(cc *CheckContext, slug string) error {
 	return nil
 }
 
+// fixtureRefuseWrite is fixtureRefuse for a create and an install, which the
+// Organization conformance takes too.
+func fixtureRefuseWrite(cc *CheckContext, slug string) error {
+	if slug == aipG07Org && cc != nil && cc.API != nil {
+		return nil
+	}
+	return fixtureRefuse(cc, slug)
+}
+
 // fixtureFind returns the Organization of slug that is not deleted, or nil.
 func fixtureFind(ctx context.Context, cc *CheckContext, slug string) (*fixtureOrgRow, error) {
 	var list struct {
@@ -91,11 +110,25 @@ func fixtureFind(ctx context.Context, cc *CheckContext, slug string) (*fixtureOr
 	return nil, nil
 }
 
+// fixtureRemoving reports whether res says that an Organization is still being
+// removed: the answer of a DELETE that goes on, or of a POST for its name.
+func fixtureRemoving(res *api.Response) bool {
+	var v struct {
+		Status string `json:"status"`
+		Error  string `json:"error"`
+	}
+	if res.JSON(&v) != nil {
+		return false
+	}
+	return res.Status == http.StatusAccepted && v.Status == "removing" ||
+		(res.Status == http.StatusConflict || res.Status == http.StatusServiceUnavailable) && v.Error == "organization-removing"
+}
+
 // EnsureOrganization creates the Organization slug, unless it exists, and
 // waits until its state is done. When it exists and is done, nothing is sent
 // but the list.
 func EnsureOrganization(ctx context.Context, cc *CheckContext, slug string) error {
-	if err := fixtureRefuse(cc, slug); err != nil {
+	if err := fixtureRefuseWrite(cc, slug); err != nil {
 		return err
 	}
 	row, err := fixtureFind(ctx, cc, slug)
@@ -104,9 +137,16 @@ func EnsureOrganization(ctx context.Context, cc *CheckContext, slug string) erro
 	}
 	if row == nil {
 		body := map[string]any{"subdomain": slug, "admin_email": slug + "@acceptance.invalid", "kind": "internal", "plan_slug": fixturePlan}
-		res, err := cc.API.Do(ctx, http.MethodPost, "/api/v1/organizations", body)
+		var res *api.Response
+		_, err := poll(ctx, fixtureWaits.gone, fixtureWaits.every, func() (bool, string, error) {
+			var perr error
+			if res, perr = cc.API.Do(ctx, http.MethodPost, "/api/v1/organizations", body); perr != nil {
+				return false, "", perr
+			}
+			return !fixtureRemoving(res), fmt.Sprintf("HTTP %d: %s", res.Status, trunc(string(res.Body), 300)), nil
+		})
 		if err != nil {
-			return err
+			return fmt.Errorf("POST /api/v1/organizations %s: the name is not free: %w", slug, err)
 		}
 		if res.Status != http.StatusAccepted {
 			return fmt.Errorf("POST /api/v1/organizations %s: HTTP %d (want 202): %s", slug, res.Status, trunc(string(res.Body), 300))
@@ -149,7 +189,7 @@ func InstallBlueprint(ctx context.Context, cc *CheckContext, org, blueprint, nam
 // request: one per capability the Application binds (capability, alias, mode
 // create or reuse, and the instance a reuse names). Nil sends no backing key.
 func InstallBlueprintBacked(ctx context.Context, cc *CheckContext, org, blueprint, name string, values map[string]any, backing []map[string]any) error {
-	if err := fixtureRefuse(cc, org); err != nil {
+	if err := fixtureRefuseWrite(cc, org); err != nil {
 		return err
 	}
 	switch {
@@ -191,10 +231,19 @@ func InstallBlueprintBacked(ctx context.Context, cc *CheckContext, org, blueprin
 	if err := installAccepted(res); err != nil {
 		return fmt.Errorf("POST /catalyst/v1/apps/instances %s of %s in %s: %w", name, blueprint, org, err)
 	}
-	path := "/api/v1/sovereigns/" + url.PathEscape(cc.Deploy.ID) + "/applications/" + url.PathEscape(name) + "?namespace=" + url.QueryEscape(org)
-	_, err = poll(ctx, fixtureWaits.app, fixtureWaits.every, func() (bool, string, error) {
+	return fixtureAppReady(ctx, cc, org, name)
+}
+
+// fixtureAppPath is the read of the Application name of the Organization org.
+func fixtureAppPath(cc *CheckContext, org, name string) string {
+	return "/api/v1/sovereigns/" + url.PathEscape(cc.Deploy.ID) + "/applications/" + url.PathEscape(name) + "?namespace=" + url.QueryEscape(org)
+}
+
+// fixtureAppReady waits until the Application name of org is Ready.
+func fixtureAppReady(ctx context.Context, cc *CheckContext, org, name string) error {
+	_, err := poll(ctx, fixtureWaits.app, fixtureWaits.every, func() (bool, string, error) {
 		var a appView
-		if _, err := cc.API.Get(ctx, path, &a); err != nil {
+		if _, err := cc.API.Get(ctx, fixtureAppPath(cc, org, name), &a); err != nil {
 			return false, err.Error(), nil
 		}
 		st, why := a.ready()
@@ -219,8 +268,8 @@ func installAccepted(res *api.Response) error {
 }
 
 // RemoveOrganization deletes the Organization slug, when it is listed, and
-// waits until the API no longer has it and no Application is left in its
-// namespace.
+// waits until the DELETE answers that nothing of it stands, the API no longer
+// has it and no Application is left in its namespace.
 func RemoveOrganization(ctx context.Context, cc *CheckContext, slug string) error {
 	if err := fixtureRefuse(cc, slug); err != nil {
 		return err
@@ -239,6 +288,24 @@ func RemoveOrganization(ctx context.Context, cc *CheckContext, slug string) erro
 		}
 		if res.Status < 200 || res.Status > 299 {
 			return fmt.Errorf("DELETE /api/v1/organizations/%s (%s): HTTP %d: %s", row.ID, slug, res.Status, trunc(string(res.Body), 300))
+		}
+		_, err = poll(ctx, fixtureWaits.gone, fixtureWaits.every, func() (bool, string, error) {
+			if !fixtureRemoving(res) && res.Status < http.StatusInternalServerError {
+				if res.Status > 299 && res.Status != http.StatusNotFound {
+					return false, "", fmt.Errorf("the DELETE sent again: HTTP %d: %s", res.Status, trunc(string(res.Body), 300))
+				}
+				return true, "", nil
+			}
+			last := fmt.Sprintf("HTTP %d: %s", res.Status, trunc(string(res.Body), 300))
+			next, derr := cc.API.Do(ctx, http.MethodDelete, "/api/v1/organizations/"+url.PathEscape(row.ID), nil)
+			if derr != nil {
+				return false, derr.Error(), nil
+			}
+			res = next
+			return false, last, nil
+		})
+		if err != nil {
+			return fmt.Errorf("the removal of the Organization %s does not end: %w", slug, err)
 		}
 	}
 	_, err = poll(ctx, fixtureWaits.gone, fixtureWaits.every, func() (bool, string, error) {

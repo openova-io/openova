@@ -299,7 +299,8 @@ grep -q 'allow-replication-to-replica' "$TMP/ahs-replica.yaml" || fail "ahs repl
 # The rule is UNCONDITIONAL on the replica side (a region-kill survivor may not
 # be able to re-render), so it must be present in the steady replica render AND
 # the promoted one, and the primary side's existing rule is the positive control.
-echo "[render] Case 4j: #6627 replica-side netpol carries the namespaceSelector:{} :5432 consumer rule (steady + promoted); primary-side rule = control"
+# SEC-621: the rule names the namespaces the bindings name, never every one.
+echo "[render] Case 4j: #6627 replica-side netpol carries the :5432 rule of the bound consumers (steady + promoted); primary-side rule = control"
 helm template shared-pg . -f "$TMP/ahs.values.yaml" --namespace shared-data \
   --set topology.side=secondary --set topology.promoted=true \
   --api-versions postgresql.cnpg.io/v1 > "$TMP/ahs-replica-promoted.yaml" 2>&1 \
@@ -319,12 +320,12 @@ def netpol(docs, name):
     return None
 
 def has_local_consumer_rule(np):
-    """True iff an ingress rule admits `namespaceSelector: {}` (every LOCAL
-    namespace, no podSelector) on TCP 5432 — the shape the primary side carries."""
+    """True iff an ingress rule admits the bound namespace harbor whole (no
+    podSelector) on TCP 5432, and no peer of it admits every namespace."""
     for rule in ((np or {}).get("spec") or {}).get("ingress") or []:
         froms = rule.get("from") or []
         ports = rule.get("ports") or []
-        if any(f.get("namespaceSelector") == {} and "podSelector" not in f for f in froms) \
+        if {"namespaceSelector": {"matchExpressions": [{"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["harbor"]}]}} in froms and {"namespaceSelector": {}} not in froms \
            and any(p.get("port") == 5432 and p.get("protocol", "TCP") == "TCP" for p in ports):
             return True
     return False
@@ -336,7 +337,7 @@ pri = netpol(load(primary), "shared-pg-allow-replication-to-primary")
 if pri is None:
     fails.append("CONTROL: primary render lacks shared-pg-allow-replication-to-primary")
 elif not has_local_consumer_rule(pri):
-    fails.append("CONTROL FAILED: the checker does not see the primary side's namespaceSelector:{} :5432 rule (#3577) — checker blind")
+    fails.append("CONTROL FAILED: the checker does not see the primary side's :5432 rule of the bound consumers (#3577) — checker blind")
 # CONTROL (negative) — the checker must be able to say NO: a rule-set with only
 # the DR-actor / own-cluster / operator carve-outs is NOT a consumer rule.
 without = {"spec": {"ingress": [
@@ -344,8 +345,8 @@ without = {"spec": {"ingress": [
     {"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "cnpg-system"}}}], "ports": [{"port": 8000, "protocol": "TCP"}]},
     {"from": [{"namespaceSelector": {}, "podSelector": {"matchLabels": {"x": "y"}}}], "ports": [{"port": 5432, "protocol": "TCP"}]},
 ]}}
-if has_local_consumer_rule(without):
-    fails.append("CONTROL FAILED: the checker accepts a rule-set with NO broad consumer rule")
+if has_local_consumer_rule(without) or has_local_consumer_rule({"spec": {"ingress": [{"from": [{"namespaceSelector": {}}], "ports": [{"port": 5432, "protocol": "TCP"}]}]}}):
+    fails.append("CONTROL FAILED: the checker accepts a rule-set with NO consumer rule, or one that admits every namespace (SEC-621)")
 # THE FIX — present on the replica side in BOTH the steady and the promoted render.
 for label, path in (("steady replica", steady), ("promoted replica", promoted)):
     np = netpol(load(path), "shared-pg-allow-replication-to-replica")
@@ -355,7 +356,7 @@ for label, path in (("steady replica", steady), ("promoted replica", promoted)):
     if sel.get("cnpg.io/cluster") != "shared-pg-replica":
         fails.append(f"{label}: netpol podSelector {sel} does not select the replica Cluster")
     if not has_local_consumer_rule(np):
-        fails.append(f"{label}: replica-side netpol has NO namespaceSelector:{{}} :5432 consumer rule — a promoted region's own keycloak is default-denied (hw307 region-B 5,168 restarts)")
+        fails.append(f"{label}: replica-side netpol has NO :5432 rule of the bound consumers — a promoted region's own keycloak is default-denied (hw307 region-B 5,168 restarts)")
     # The pre-existing carve-outs survive (purely additive).
     text = yaml.safe_dump(np)
     for needle in ("cnpg.io/cluster: shared-pg-replica", "kubernetes.io/metadata.name: cnpg-system"):
@@ -823,13 +824,13 @@ if grep -q 'key: openova.io/region' "$TMP/shared.yaml"; then
 fi
 
 # ── Case 5b: #6627 — sharedConsumers singleton → cross-region consumer CNP ─────
-# The singleton operator-probe netpol opens :5432 to consumers via a k8s-netpol
-# `namespaceSelector:{}`, which a k8s-NetworkPolicy resolves to LOCAL-cluster
+# The singleton operator-probe netpol opens :5432 to the bound consumers via a
+# k8s-netpol peer, which a k8s-NetworkPolicy resolves to LOCAL-cluster
 # identities only. On a 2-region Sovereign a region-B keycloak reaches THIS
 # region-A singleton primary over ClusterMesh with a REMOTE-cluster identity the
 # k8s-netpol cannot match → DROP → JDBC acquisition timeout → ~50% of per-app SSO
 # /auth 500 (measured hw304). The fix is the singleton mirror of Case 4e's #4846
-# identity CNP: admit :5432 from ANY cluster + ANY namespace by identity. Gated on
+# identity CNP: admit :5432 from ANY cluster + the BOUND namespaces by identity. Gated on
 # sharedConsumers + the cilium.io/v2 capability.
 echo "[render] Case 5b: #6627 sharedConsumers singleton + cilium.io/v2 → identity CNP admitting cross-region :5432 consumers, NO ipBlock"
 cat > "$TMP/sc.values.yaml" <<'YAML'
@@ -847,9 +848,10 @@ YAML
 helm template shared-pg . -f "$TMP/sc.values.yaml" --namespace shared-data \
   --api-versions postgresql.cnpg.io/v1 --api-versions cilium.io/v2 > "$TMP/sc.yaml" 2>&1 \
   || fail "#6627 sharedConsumers singleton render errored"
-# Exactly ONE CiliumNetworkPolicy, named -crossregion-shared-consumers.
-[ "$(grep -cE '^kind: CiliumNetworkPolicy$' "$TMP/sc.yaml")" = "1" ] \
-  || fail "#6627 expected exactly 1 CiliumNetworkPolicy on the sharedConsumers singleton"
+# Exactly TWO CiliumNetworkPolicies: -crossregion-shared-consumers and SEC-621's
+# -bound-consumers-only (tests/bound-consumers-render.sh judges the second).
+[ "$(grep -cE '^kind: CiliumNetworkPolicy$' "$TMP/sc.yaml")" = "2" ] \
+  || fail "#6627 expected exactly 2 CiliumNetworkPolicies on the sharedConsumers singleton"
 grep -qE '^  name: shared-pg-crossregion-shared-consumers$' "$TMP/sc.yaml" \
   || fail "#6627 CNP name != shared-pg-crossregion-shared-consumers"
 # It selects the singleton primary Cluster's Pods (endpointSelector).
@@ -857,8 +859,8 @@ grep -qE '^      cnpg.io/cluster: shared-pg$' "$TMP/sc.yaml" \
   || fail "#6627 CNP endpointSelector must select cnpg.io/cluster: shared-pg"
 # Identity-based admission matching BOTH the local cluster and every peer:
 # io.cilium.k8s.policy.cluster Exists (NOT an In-list — a singleton is never
-# stamped a peer ClusterMesh name), + namespace Exists to reach consumers in every
-# namespace (the cross-cluster mirror of the k8s namespaceSelector:{}).
+# stamped a peer ClusterMesh name), + the namespaces the bindings name (the
+# cross-cluster mirror of the k8s rule).
 grep -q 'key: io.cilium.k8s.policy.cluster' "$TMP/sc.yaml" \
   || fail "#6627 CNP missing the io.cilium.k8s.policy.cluster identity match"
 grep -q 'operator: Exists' "$TMP/sc.yaml" \
@@ -870,12 +872,12 @@ grep -qE '^ +- port: "5432"$' "$TMP/sc.yaml" \
 if grep -qE '^[[:space:]]*-?[[:space:]]*ipBlock:' "$TMP/sc.yaml"; then
   fail "#6627 render leaked an ipBlock rule (inert for ClusterMesh — must be identity CNP)"
 fi
-# The k8s operator-probe netpol AND its broad LOCAL :5432 carve-out remain intact
+# The k8s operator-probe netpol AND its LOCAL :5432 carve-out remain intact
 # (the CNP is purely additive — it does not replace the local half).
 grep -qE '^  name: shared-pg-allow-cnpg-operator-probe$' "$TMP/sc.yaml" \
   || fail "#6627 must not drop the CNPG-operator status-probe NetworkPolicy"
 grep -qE '^ +- port: 5432$' "$TMP/sc.yaml" \
-  || fail "#6627 must keep the local k8s namespaceSelector:{} :5432 consumer rule"
+  || fail "#6627 must keep the local k8s :5432 rule of the bound consumers"
 # VACUITY 1 — no cilium.io/v2 capability (kind CI): the CNP MUST NOT render so a
 # CRD-less cluster still installs (#2988/#3102); the k8s netpol still does.
 helm template shared-pg . -f "$TMP/sc.values.yaml" --namespace shared-data \
@@ -886,13 +888,14 @@ if grep -q 'CiliumNetworkPolicy' "$TMP/sc-nocilium.yaml"; then
 fi
 grep -qE '^  name: shared-pg-allow-cnpg-operator-probe$' "$TMP/sc-nocilium.yaml" \
   || fail "#6627 k8s operator-probe netpol must still render on a CRD-less cluster"
-# VACUITY 2 — sharedConsumers UNSET (per-Org singleton) + cilium.io/v2: NO CNP.
+# VACUITY 2 — sharedConsumers UNSET (per-Org singleton) + cilium.io/v2: NO
+# cross-region CNP.
 # The cross-region admission is for the shared-data HOST instances only; a per-Org
 # singleton keeps no broad rule (Case 5 pins the default-render side).
 helm template shared-pg . --set instance.name=shared-pg --set topology.mode=singleton \
   --namespace shared-data --api-versions postgresql.cnpg.io/v1 --api-versions cilium.io/v2 \
   > "$TMP/sc-perorg.yaml" 2>&1 || fail "#6627 per-Org singleton render errored"
-if grep -q 'CiliumNetworkPolicy' "$TMP/sc-perorg.yaml"; then
+if grep -q 'crossregion-shared-consumers' "$TMP/sc-perorg.yaml"; then
   fail "#6627 CNP rendered for a per-Org singleton (sharedConsumers=false) — must be host-instance only"
 fi
 
@@ -2375,10 +2378,10 @@ PYEOF
 # backends), so region-B's own consumers dial it in-region — and were DROPPED:
 # region-B keycloak `Trying to connect to PostgreSQL server shared-pg-mesh-rw
 # ... timeout` while region-A consumers (peer-identity CNP) reached the same
-# Pods. The replica side must carry the SAME any-namespace :5432 consumer rule
-# the primary side carries (#3577), unconditionally — a standby has to be
+# Pods. The replica side must carry the SAME :5432 rule of the bound consumers
+# the primary side carries (#3577, SEC-621), unconditionally — a standby has to be
 # consumer-reachable the instant it is promoted, not one helm render later.
-echo "[render] Case 22b: replica-side NetworkPolicy admits LOCAL consumers (any namespace, :5432) — same rule as the primary side"
+echo "[render] Case 22b: replica-side NetworkPolicy admits the bound LOCAL consumers (:5432) — same rule as the primary side"
 python3 - "$TMP/ahs.yaml" "$TMP/ahs-replica.yaml" "$TMP/ahs-replica-promoted.yaml" <<'PYEOF' || { echo "FAIL: Case 22b replica consumer-ingress assertions failed." >&2; exit 1; }
 import sys, yaml
 def docs(p): return [d for d in yaml.safe_load_all(open(p)) if isinstance(d, dict)]
@@ -2391,22 +2394,22 @@ def consumer_rules(np):
     for rule in np['spec'].get('ingress') or []:
         froms=rule.get('from') or []
         ports=[(pp.get('port'), pp.get('protocol','TCP')) for pp in rule.get('ports') or []]
-        if any(f=={'namespaceSelector': {}} for f in froms) and (5432,'TCP') in ports:
+        if {'namespaceSelector': {'matchExpressions': [{'key': 'kubernetes.io/metadata.name', 'operator': 'In', 'values': ['harbor']}]}} in froms and {'namespaceSelector': {}} not in froms and (5432,'TCP') in ports:
             out.append(rule)
     return out
 primary, replica, promoted = sys.argv[1:4]
 # control: the primary side's #3577 rule
 pn = netpol(primary, 'shared-pg-allow-replication-to-primary')
-assert consumer_rules(pn), "control: primary netpol must carry the any-namespace :5432 consumer rule (#3577)"
+assert consumer_rules(pn), "control: primary netpol must carry the :5432 rule of the bound consumers (#3577)"
 for p_ in (replica, promoted):
     rn = netpol(p_, 'shared-pg-allow-replication-to-replica')
     assert rn['spec']['podSelector']['matchLabels'].get('cnpg.io/cluster')=='shared-pg-replica', "vacuity: replica netpol must select the replica Cluster's Pods"
     assert 'Ingress' in rn['spec'].get('policyTypes', []), "vacuity: replica netpol must be an Ingress policy (it default-denies)"
     rules=consumer_rules(rn)
-    assert len(rules)==1, f"{p_}: replica netpol must carry exactly one any-namespace :5432 consumer rule, got {len(rules)} — region-B consumers are dropped by the promoted primary without it (hw307)"
+    assert len(rules)==1, f"{p_}: replica netpol must carry exactly one :5432 rule of the bound consumers, got {len(rules)} — region-B consumers are dropped by the promoted primary without it (hw307)"
     # the rule is a plain ingress allow, scoped to the one port
     assert len(rules[0]['ports'])==1, "the consumer rule must open ONE port (5432) only"
-print("  PASS (replica netpol admits any-namespace :5432 in the steady AND promoted shapes; primary control holds)")
+print("  PASS (replica netpol admits the bound consumers on :5432 in the steady AND promoted shapes; primary control holds)")
 PYEOF
 
 # ── Case 23: 0.2.33 ADR-0015 D8 — the openova.topology contract ──────────────

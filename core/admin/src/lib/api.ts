@@ -1,4 +1,5 @@
 import { API_BASE, path as routePath } from './config';
+import { endBothSessions } from './signOut';
 
 // Dispatched whenever admin auth state changes (login, logout, token
 // refresh). Components in the same tab cannot rely on the native `storage`
@@ -33,15 +34,13 @@ async function tryRefresh(): Promise<void> {
       // /auth/refresh returns { token, refresh_token, user } — admin uses
       // the same shape as the other apps so the response is interchangeable.
       setAuthTokens(data.token, data.refresh_token);
-    } else {
+    } else if (res.status === 401 || res.status === 403) {
       localStorage.removeItem('org-admin-token');
       localStorage.removeItem('org-admin-refresh-token');
       notifyAuthChanged();
     }
   } catch {
-    localStorage.removeItem('org-admin-token');
-    localStorage.removeItem('org-admin-refresh-token');
-    notifyAuthChanged();
+    // Not reached: the session is not refused, the caller reports the failure.
   }
 }
 
@@ -79,6 +78,8 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
       if (!retry.ok) throw new Error(`${retry.status}: ${await retry.text()}`);
       return retry.json();
     }
+    // The refresh was not refused, only not answered: still signed in.
+    if (localStorage.getItem('org-admin-refresh-token')) throw new Error('503: the session cannot be checked now');
     // Refresh failed — fall through to the normal 401 handling below.
     if (typeof window !== 'undefined' && !window.location.pathname.startsWith(routePath('login'))) {
       window.location.href = routePath('login');
@@ -104,16 +105,9 @@ export const getMe = async (): Promise<User> => {
   return data.user;
 };
 
-export const logout = () => {
-  const rt = localStorage.getItem('org-admin-refresh-token');
-  if (rt) {
-    fetch(`${API_BASE}/auth/logout`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: rt }),
-      keepalive: true,
-    }).catch(() => {});
-  }
+/** Ends both sessions on the server; throws, and keeps the tokens, when one was not ended. */
+export const logout = async (): Promise<void> => {
+  await endBothSessions(API_BASE, localStorage.getItem('org-admin-token'), localStorage.getItem('org-admin-refresh-token'));
   localStorage.removeItem('org-admin-token');
   localStorage.removeItem('org-admin-refresh-token');
   notifyAuthChanged();
@@ -283,8 +277,9 @@ export const listPromoCodes = () => request<PromoCode[]>('/billing/admin/promos'
 export const upsertPromoCode = (p: Partial<PromoCode>) =>
   request<PromoCode>('/billing/admin/promos', { method: 'POST', body: JSON.stringify(p) });
 export const deletePromoCode = (code: string) =>
-  request<{ ok: boolean }>(`/billing/admin/promos/${encodeURIComponent(code)}`, {
-    method: 'DELETE',
+  request<{ ok: boolean }>('/billing/vouchers/revoke', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
   });
 
 // Types

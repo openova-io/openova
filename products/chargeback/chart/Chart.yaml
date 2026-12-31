@@ -227,7 +227,21 @@ version: 0.1.105
 # The start then settles the default offer itself and publishes version 1,
 # instead of waiting for an import that only this service could have made.
 # No migration and no chart template changed.
-appVersion: 0.1.93
+# 0.1.94 (BSS-619, BSS-623): a customer record carries its Organization's own
+# identity (tenant id and object uid); a new Organization that takes a freed
+# name gets an empty record, and the earlier one is closed and stays readable
+# (POST /api/v1/customers/{id}/organization-identity answers an undecided
+# record). The deletion of the Organization sets the record's closing date, and
+# the engine erases a closed customer's person on billing's erasure request and
+# answers through its outbox; purchase records stay. Migrations: the record's
+# identity, then the erasure. No chart template changed.
+# 0.1.94 also: an agent Pod (app.kubernetes.io/component: agent-pod) is metered for
+# its Organization, not kept off its bill with the agent workspace that starts
+# it. No migration and no chart template changed.
+# 0.1.94 also (AIP-622): the agent runtime of an Organization, release bp-kagent and
+# its database, is metered as part of the platform, not as an Application of
+# the Organization. No migration and no chart template changed.
+appVersion: 0.1.94
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

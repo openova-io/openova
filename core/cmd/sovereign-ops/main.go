@@ -20,17 +20,21 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudopening"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/egressways"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/etcdsnapshotkey"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/imagehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/listenerca"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodehosts"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodepackages"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/noderegistries"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodesshtrust"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/oldtestpods"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/proof"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/registryretention"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/release"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaselogin"
@@ -39,6 +43,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/restore"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/seedrepo"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/sovereignobject"
+	storageroll "github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storageroll/command"
 )
 
 // subcommands is the dispatcher's table. A subcommand is one entry here and
@@ -60,19 +65,23 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"decommission":       restore.DecommissionMain,
 	"decommission-check": restore.CheckMain,
 	"egress-ways":        egressways.Main,
+	"etcd-snapshot-key":  etcdsnapshotkey.Main,
 	"file-place":         fileplace.Main,
 	"firstboot":          firstboot.Main,
 	"image-hosts":        imagehosts.Main,
 	"independence-begin": proof.BeginMain,
 	"independence-proof": proof.Main,
 	"listener-ca":        listenerca.Main,
+	"node-packages":      nodepackages.Main,
 	"node-registries":    noderegistries.Main,
 	"node-registry-pin":  nodehosts.Main,
 	"node-ssh-trust":     nodesshtrust.Main,
+	"old-test-pods":      oldtestpods.Main,
 	"origin-login-drop":  proof.DropMain,
 	"ownership-pivot":    pivot.Main,
 	"pack-push":          closure.PackMain,
 	"parent-release":     release.Main,
+	"registry-retention": registryretention.Main,
 	"release-build":      releasebuild.Main,
 	"release-chart":      releasebuild.ChartCheck,
 	"release-login":      releaselogin.Main,
@@ -80,6 +89,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"release-refs":       releasebuild.KitRefs,
 	"release-sync":       releasesync.Main,
 	"restore-drill":      restore.Main,
+	"roll-storage-nodes": storageroll.Main,
 	"rotate-credential":  pivot.RotateMain,
 	"seed-repo":          seedrepo.Main,
 	"sovereign-object":   sovereignobject.Main,

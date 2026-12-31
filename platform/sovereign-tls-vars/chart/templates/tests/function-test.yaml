@@ -4,10 +4,12 @@ Function test of bp-sovereign-tls-vars (docs/RUNBOOKS.md section 4.5). `helm tes
 The chart renders the ConfigMap sovereign-tls-vars in flux-system. The Flux
 Kustomization sovereign-tls substitutes its keys into the listener lists of
 the shared and the console Gateway and into the redirect of the shared
-Gateway's plain-HTTP port (postBuild.substituteFrom, optional: false). The test reads that ConfigMap through the Kubernetes API. It passes
-when each listener key the chart declares, PARENT_DOMAINS_LISTENERS_YAML and
-CONSOLE_LISTENERS_YAML, holds a non-empty listener list, a value that starts
-with [{ , and SHARED_GATEWAY_HTTP_PORT holds a port number. It reads nothing else and writes nothing.
+Gateway's plain-HTTP port (postBuild.substituteFrom, optional: false). The test
+reads that ConfigMap through the Kubernetes API. It passes when each key the
+chart declares holds its kind of value: a non-empty list of objects (the two
+listener lists, a value that starts with [{ , and the certificates of the
+firewall front), a non-empty list of names, and in SHARED_GATEWAY_HTTP_PORT a
+port number. It reads nothing else and writes nothing.
 
 A ServiceAccount, and a Role and RoleBinding in flux-system (verb get on that
 one ConfigMap), give the test Pod that right. It renders only when the chart
@@ -123,7 +125,7 @@ spec:
             - name: HOME
               value: /tmp
             - name: KEYS
-              value: "PARENT_DOMAINS_LISTENERS_YAML SHARED_GATEWAY_HTTP_PORT CONSOLE_LISTENERS_YAML"
+              value: "PARENT_DOMAINS_LISTENERS_YAML SHARED_GATEWAY_HTTP_PORT CONSOLE_LISTENERS_YAML SHARED_FRONT_SERVER_NAMES SHARED_FRONT_CERTIFICATES"
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -138,11 +140,13 @@ spec:
                   || fail "the ConfigMap flux-system/sovereign-tls-vars cannot be read: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
                 case "${key}=${value}" in
                   SHARED_GATEWAY_HTTP_PORT=|SHARED_GATEWAY_HTTP_PORT=*[!0-9]*) fail "the key ${key} holds no port: '$(printf '%s' "${value}" | cut -c1-80)'" ;;
-                  SHARED_GATEWAY_HTTP_PORT=*|*"=[{"*) ;;
-                  *) fail "the key ${key} holds no listener list: '$(printf '%s' "${value}" | cut -c1-80)'" ;;
+                  SHARED_GATEWAY_HTTP_PORT=[1-9]*) ;;
+                  *_LISTENERS_YAML="[{"* | SHARED_FRONT_CERTIFICATES="[{"*) ;;
+                  SHARED_FRONT_SERVER_NAMES="[\""*) ;;
+                  *) fail "the key ${key} does not hold its kind of value: '$(printf '%s' "${value}" | cut -c1-80)'" ;;
                 esac
               done
-              echo "FUNCTION-TEST pass {{ .Chart.Name }} every key of flux-system/sovereign-tls-vars (${KEYS}) holds its listener list or port"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} every key of flux-system/sovereign-tls-vars (${KEYS}) holds its kind of value"
       volumes:
         - name: tmp
           emptyDir: {}

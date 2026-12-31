@@ -37,8 +37,11 @@ org-services by its label app=org-provisioning: the Organization create, POST
 baseline-allow-provisioning-org-create); and the Organization gateway of
 namespace org-services by its label app=org-gateway: the state stream of an
 Organization, GET /api/v1/internal/organizations/{id}/stream (CTL-710; the
-chart's own carve-out baseline-allow-gateway-org-stream). The kubelet probes
-8080 and 8081.
+chart's own carve-out baseline-allow-gateway-org-stream); and the setup Job of
+the mail server of namespace platform by its label
+catalyst.openova.io/job=stalwart-sovereign-setup: whether the DNS records of
+the mail domain are published, GET /api/v1/internal/mail-domain/records-status
+(SVC-623). The kubelet probes 8080 and 8081.
 Out: Gitea of namespace gitea on 3000, of either region (CATALYST_GITEA_URL,
 CATALYST_GITOPS_REPO_URL, the controllers' giteaURL, the catalogue, the
 continuum controller and the Jobs); the event bus of namespace nats-system on
@@ -83,7 +86,9 @@ asks (defaultResolvers of internal/handler/parent_domains.go lines 778 to
 784, dialled at line 850; CATALYST_DNS_PROPAGATION_RESOLVERS is set by no
 chart); catalyst-api alone (its pods entry) to the access controller of
 namespace guacamole on 8081, this region's (CATALYST_ACCESS_BROKER_URL, the
-disposition of a finding of a recorded access session, ACC-204) and, where
+disposition of a finding of a recorded access session, ACC-204), to Valkey of
+namespace valkey on 6379 (CATALYST_SESSION_STORE_ADDR, the record of ended
+sign-in sessions, ACC-617; the catalog service has the same egress) and, where
 parentNotifyURL names it, to the notification service of the parent on 443
 (the sign-in codes in mail mode local, ADR-0045).
 Left denied: the parent's PowerDNS pdns.openova.io, since no workload of a
@@ -182,6 +187,8 @@ pods:
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-gateway}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: platform, catalyst.openova.io/job: stalwart-sovereign-setup}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}]
         toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
@@ -189,6 +196,8 @@ pods:
         toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: vm-migration-system, app.kubernetes.io/name: bp-vm-migration, app.kubernetes.io/component: controller}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: valkey}}]
+        toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
 {{- with .Values.parentNotifyURL }}
       - toFQDNs: [{matchName: {{ trimPrefix "https://" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
@@ -197,5 +206,9 @@ pods:
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}}]
         toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/name: catalyst-catalog}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: valkey}}]
+        toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

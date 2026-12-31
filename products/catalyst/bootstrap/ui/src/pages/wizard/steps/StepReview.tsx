@@ -56,6 +56,7 @@ import { API_BASE } from '@/shared/config/urls'
 import { useRouter } from '@tanstack/react-router'
 import { useSession } from '@/shared/lib/useSession'
 import { PinSignInModal } from '@/widgets/auth/PinSignInModal'
+import { sharedField, type SharedAnswer } from '@/shared/types/sharedAnswer'
 import { StepShell, useStepNav } from './_shared'
 import { RINGS } from './componentGroups.generated'
 import {
@@ -322,6 +323,8 @@ function maskToken(token: string): string {
   return `••••••••••••  (${token.length} chars)`
 }
 
+const SHARED_LABELS: Record<SharedAnswer, string> = { yes: 'Yes', no: 'No', unknown: 'I do not know' }
+
 function dimIfMissing(value: string | null | undefined, fallback = '— not configured —'): React.ReactNode {
   if (value === null || value === undefined || value === '') {
     return <span style={{ color: 'var(--wiz-text-hint)' }}>{fallback}</span>
@@ -412,6 +415,7 @@ export function StepReview() {
   }))
   const total = totalPrice(regionRows.flatMap(r => [{ flavor: r.cp, count: 1 }, { flavor: r.wk, count: r.workerCount }]))
   const credentials = credentialMap(store.credentials)
+  const typedKey = Object.keys(credentials).length > 0
   // #4706 admission floor (#5661) — multi-region is the BCP default; a
   // single-region prov must DECLARE itself or CreateDeployment rejects the
   // body with HTTP 400 before Validate ever runs. The operator picking a
@@ -466,6 +470,11 @@ export function StepReview() {
   // the PIN modal first; the modal's onAuthenticated callback re-runs
   // postDeployment(). Signed-in users skip the modal.
   async function onLaunch() {
+    // Reached without the credentials step, e.g. by a link to this one.
+    if (typedKey && store.credentialShared === null) {
+      alert('Go back to the credentials step and answer whether the key is used by anything else.')
+      return
+    }
     if (!session.signedIn) {
       setPinModalOpen(true)
       return
@@ -515,7 +524,10 @@ export function StepReview() {
           // operator or either then takes the operator's credentials).
           provider,
           installation: store.installation || undefined,
-          credentials:  Object.keys(credentials).length > 0 ? credentials : undefined,
+          credentials:  typedKey ? credentials : undefined,
+          // Whether something else uses that key (ADR-0060). Absent for "I do
+          // not know", which the API takes as shared, and for the operator's.
+          cloudCredentialShared: typedKey ? sharedField(store.credentialShared) : undefined,
           haEnabled:        store.haEnabled,
           // Default storage class (issue #4057). Optional — an empty
           // string lets the catalyst-api Request struct fill the default
@@ -546,7 +558,7 @@ export function StepReview() {
       })
       const data = await res.json()
       if (!res.ok) {
-        alert(`Provisioning rejected: ${data.error || 'unknown error'}`)
+        alert(`Provisioning rejected: ${[data.error, data.detail].filter(Boolean).join('. ') || 'unknown error'}`)
         setLoading(false)
         return
       }
@@ -704,7 +716,7 @@ export function StepReview() {
         {/* ── 4. Credentials ──────────────────────────────────── */}
         <Section title="Credentials" testId="review-section-credentials">
           <FieldGrid minColumnWidth={220}>
-            {Object.keys(credentials).length === 0 && (
+            {!typedKey && (
               <Field label="Source" value={profile?.credentials.source === 'user' ? dimIfMissing('') : "The operator's credentials"} />
             )}
             {/* A value is shown only for a field the profile marks not secret. */}
@@ -722,6 +734,9 @@ export function StepReview() {
                 />
               )
             })}
+            {typedKey && (
+              <Field label="Key used by anything else" value={dimIfMissing(store.credentialShared && SHARED_LABELS[store.credentialShared], '— not answered —')} />
+            )}
             <Field
               label="Credentials validated"
               value={
@@ -1098,8 +1113,8 @@ export function StepReview() {
           }}
         >
           <p style={{ fontSize: 11, color: 'var(--wiz-text-sub)', margin: 0, lineHeight: 1.5 }}>
-            Provisioning runs entirely within your cloud account. OpenOva never stores your credentials or accesses
-            your infrastructure after this session.
+            Provisioning runs entirely within your cloud account. The Sovereign takes over your credentials, and the
+            copies made during provisioning are deleted after the hand-over.
           </p>
         </div>
       </div>
@@ -1127,7 +1142,7 @@ export function StepReview() {
         }}
         initialEmail={store.orgEmail}
         title="Sign in to launch"
-        subtitle="We'll email you a 6-digit PIN. Your wizard answers stay exactly as you left them."
+        subtitle="We'll email you a 6-digit code. Your wizard answers stay exactly as you left them."
       />
     </StepShell>
   )

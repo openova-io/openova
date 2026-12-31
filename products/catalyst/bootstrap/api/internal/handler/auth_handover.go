@@ -43,9 +43,8 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jtistore"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/realmclient"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
 )
 
 // keycloakClient is the interface implemented by *keycloak.Client.
@@ -615,23 +614,11 @@ func (h *Handler) keycloakClientFor() (keycloakClient, error) {
 	if h.kc != nil {
 		return h.kc, nil
 	}
-	addr := os.Getenv("CATALYST_KC_ADDR")
-	if addr == "" {
-		addr = "http://keycloak.keycloak.svc.cluster.local:8080"
-	}
-	realm := os.Getenv("CATALYST_KC_REALM")
-	if realm == "" {
-		realm = "sovereign"
-	}
-	clientID := os.Getenv("CATALYST_KC_SA_CLIENT_ID")
-	if clientID == "" {
-		clientID = "catalyst-api-server"
-	}
-	secret, err := secretfile.ServerClientSecret()
+	kc, err := realmclient.Sovereign()
 	if err != nil {
-		return nil, fmt.Errorf("the catalyst-api-server client secret is not readable: %w", err) // unconfigured
+		return nil, err // unconfigured
 	}
-	return keycloak.New(addr, realm, clientID, secret), nil
+	return kc, nil
 }
 
 // ────────────────────────────────────────────────────────────────────────────

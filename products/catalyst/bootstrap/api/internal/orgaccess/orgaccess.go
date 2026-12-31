@@ -15,6 +15,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/client-go/dynamic"
@@ -152,4 +154,30 @@ func (a Records) ScopeOfSession(claims *auth.Claims) Scope {
 		found.TenantID, found.Namespace, found.Host = t.TenantID, strings.TrimSpace(t.OrganizationNamespace), t.Host
 	}
 	return found
+}
+
+// objectName is what the Organization CRD accepts as a name.
+var objectName = regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)
+
+// ObjectNames are the names the object of the registered Organization may have,
+// by the rule OwnersOf finds it with: its namespace (the slug of its console
+// host only while it has none), then the slug of its provisioning record.
+func (a Records) ObjectNames(tenant store.TenantRegistration) []string {
+	first, recorded := tenant.OrganizationNamespace, ""
+	if strings.TrimSpace(first) == "" {
+		first = a.SlugOfHost(tenant.Host)
+	}
+	if a.Provisioning != nil && tenant.TenantID != "" {
+		if rec, ok := a.Provisioning.Get(tenant.TenantID); ok {
+			recorded = rec.Subdomain
+		}
+	}
+	names := []string{}
+	for _, n := range []string{first, recorded} {
+		n = strings.ToLower(strings.TrimSpace(n))
+		if objectName.MatchString(n) && !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	return names
 }

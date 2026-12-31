@@ -294,6 +294,7 @@ clusterAutoscalerHcloud:
     registryProxyProjectsJson: ""
     originRegistryScheme: "https"
     originRegistryHost: ""
+    registryPathNodeArtifacts: "node-artifacts"
     originProxyEndpointsJson: ""
 
   # ─── Chart-derived HCLOUD_CLUSTER_CONFIG fallback (qa-loop Wave 5 #79) ──

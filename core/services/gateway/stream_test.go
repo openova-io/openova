@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions/endedsessionstest"
 )
 
 var streamSecret = []byte("stream-test-secret")
@@ -65,11 +68,13 @@ func (f *fakeTenant) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // fakeCatalyst is catalyst-api's internal stream: it writes the first frame,
 // flushes, and writes the second only when release is closed; it records the
-// request it was given and whether its client went away.
+// request it was given and whether its client went away. Between the two it
+// writes a heartbeat for every value of ping.
 type fakeCatalyst struct {
 	status  int
 	body    string
 	release chan struct{}
+	ping    chan struct{}
 	gone    chan struct{}
 	stall   bool
 	mu      sync.Mutex
@@ -94,12 +99,17 @@ func (f *fakeCatalyst) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(w, ": connected cluster=c kinds=organization,pod\n\ndata: {\"type\":\"ready\"}\n\n")
 	w.(http.Flusher).Flush()
-	select {
-	case <-f.release:
-		_, _ = fmt.Fprint(w, "data: {\"kind\":\"pod\",\"type\":\"ADDED\"}\n\n")
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-	case <-r.Context().Done():
+	for release := f.release; r.Context().Err() == nil; {
+		select {
+		case <-f.ping:
+			_, _ = fmt.Fprint(w, ": ping\n\n")
+			w.(http.Flusher).Flush()
+		case <-release:
+			release = nil
+			_, _ = fmt.Fprint(w, "data: {\"kind\":\"pod\",\"type\":\"ADDED\"}\n\n")
+			w.(http.Flusher).Flush()
+		case <-r.Context().Done():
+		}
 	}
 	close(f.gone)
 }
@@ -113,6 +123,7 @@ func (f *fakeCatalyst) request() *http.Request {
 type streamRig struct {
 	tenant                 *fakeTenant
 	catalyst               *fakeCatalyst
+	ended                  *endedsessionstest.Memory
 	tenantSrv, catalystSrv *httptest.Server
 	handler                *StreamHandler
 	gateway                *httptest.Server
@@ -121,8 +132,9 @@ type streamRig struct {
 func newStreamRig(t *testing.T, tokenFile string) *streamRig {
 	t.Helper()
 	rig := &streamRig{
+		ended:    endedsessionstest.NewMemory(),
 		tenant:   &fakeTenant{status: http.StatusOK, slug: "acme"},
-		catalyst: &fakeCatalyst{status: http.StatusOK, release: make(chan struct{}), gone: make(chan struct{})},
+		catalyst: &fakeCatalyst{status: http.StatusOK, release: make(chan struct{}), ping: make(chan struct{}), gone: make(chan struct{})},
 	}
 	rig.tenantSrv, rig.catalystSrv = httptest.NewServer(rig.tenant), httptest.NewServer(rig.catalyst)
 	t.Cleanup(rig.tenantSrv.Close)
@@ -133,7 +145,7 @@ func newStreamRig(t *testing.T, tokenFile string) *streamRig {
 			t.Fatal(err)
 		}
 	}
-	rig.handler = NewStreamHandler(streamSecret, rig.tenantSrv.URL+"/", rig.catalystSrv.URL, tokenFile)
+	rig.handler = NewStreamHandler(streamSecret, endedsessions.New(rig.ended), rig.tenantSrv.URL+"/", rig.catalystSrv.URL, tokenFile)
 	rig.gateway = httptest.NewServer(rig.handler)
 	t.Cleanup(rig.gateway.Close)
 	return rig
@@ -446,7 +458,7 @@ func TestStreamRelayIsBounded(t *testing.T) {
 // other path through the proxy.
 func TestRouteTable(t *testing.T) {
 	rig := newStreamRig(t, "")
-	mux := newMux(NewProxyHandler(nil, streamSecret, nil), rig.handler, NewRateLimiter(nil, 1, 1, 1, nil), "*")
+	mux := newMux(NewProxyHandler(nil, streamSecret, nil, nil), rig.handler, NewRateLimiter(nil, 1, 1, 1, nil), "*")
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	res, err := http.Get(srv.URL + streamPrefix + "t-1?access_token=" + userJWT(t, streamSecret, time.Now().Add(time.Hour)))

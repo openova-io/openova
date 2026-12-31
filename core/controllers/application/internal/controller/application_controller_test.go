@@ -323,6 +323,10 @@ func listKindMap() map[schema.GroupVersionResource]string {
 		CNPGClusterGVR: "ClusterList",
 		// ADR-0015 D7 — Serving probe reads the app's HTTPRoutes.
 		HTTPRouteGVR: "HTTPRouteList",
+		// SVC-666 — the writers of shared bindings.
+		jobGVR:              "JobList",
+		objectBucketGVR:     "ObjectBucketList",
+		postgresInstanceGVR: "PostgresInstanceList",
 	}
 }
 

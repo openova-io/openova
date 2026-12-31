@@ -178,6 +178,9 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	r.Delete("/api/v1/internal/organizations/{id}/applications/{product}", d.orgIntake.HandleApplications)
 	// CTL-207: the deletion of an Organization when its tenant is deleted.
 	r.Delete("/api/v1/internal/organizations/{id}", d.orgIntake.HandleDelete)
+	// ACC-650: whether an Organization already holds a name, asked before a
+	// new order takes it. Answers yes or no, nothing about the record.
+	r.Get("/api/v1/internal/organizations/{id}", d.orgIntake.HandleExists)
 	// Billing enforcement from the chargeback application (products/
 	// chargeback DESIGN.md §9.6, EPIC #6867) arrives as events only
 	// (CTL-195, BSS-112): suspend, resume, overage-stop and overage-resume
@@ -194,6 +197,10 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// the routes above (TokenReview + an allow-list naming its
 	// ServiceAccount), and passes them to the console and the storefront.
 	r.Get("/api/v1/internal/organizations/{id}/stream", d.orgStream.HandleStream)
+	// The mail records of the Sovereign's own domain (SVC-623). The setup Job
+	// of the mail server reads here whether SPF, DKIM and DMARC are published;
+	// its ServiceAccount is the only caller.
+	r.Get("/api/v1/internal/mail-domain/records-status", ownMailStatus.HandleStatus)
 	// Agent tokens (docs/contracts/model-contract.md section 2.2). A
 	// workload named in CATALYST_AGENT_TOKEN_CALLERS presents its projected
 	// ServiceAccount token, judged by a TokenReview like the routes above,

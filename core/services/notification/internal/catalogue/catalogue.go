@@ -64,6 +64,8 @@ func (t Type) Offers(offered []channel.Channel, to notice.Recipient) []channel.C
 type Catalogue interface {
 	channel.Renderer
 	Lookup(name string) (Type, error)
+	List() []Type
+	Schema(name string) map[string]ValueRule
 	Check(name string, values map[string]json.RawMessage) error
 }
 
@@ -218,6 +220,28 @@ func (e *Embedded) Lookup(name string) (Type, error) {
 	return one.Type, nil
 }
 
+// List returns every notice of the image by name.
+func (e *Embedded) List() []Type {
+	out := make([]Type, 0, len(e.entries))
+	for _, one := range e.entries {
+		out = append(out, one.Type)
+	}
+	slices.SortFunc(out, func(a, b Type) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// Schema returns what each value of the notice must be.
+func (e *Embedded) Schema(name string) map[string]ValueRule {
+	out := map[string]ValueRule{}
+	for value, r := range e.entries[name].values {
+		out[value] = ValueRule{Type: r.Type, Pattern: r.Pattern}
+		if r.Type == "integer" {
+			out[value] = ValueRule{Type: r.Type, Minimum: &r.Minimum, Maximum: &r.Maximum}
+		}
+	}
+	return out
+}
+
 // Check says whether the values are exactly the ones the notice needs.
 func (e *Embedded) Check(name string, values map[string]json.RawMessage) error {
 	one, ok := e.entries[name]
@@ -286,14 +310,18 @@ func (e *Embedded) Render(channelName string, m channel.Message) (channel.Render
 
 // language picks the best text: the exact tag, its main language, the default.
 func (one entry) language(want string) string {
+	return pick(want, one.DefaultLanguage, func(l string) bool { _, ok := one.subjects[l]; return ok })
+}
+
+func pick(want, otherwise string, has func(string) bool) string {
 	want = strings.ToLower(want)
 	main, _, _ := strings.Cut(want, "-")
 	for _, l := range []string{want, main} {
-		if _, ok := one.subjects[l]; ok {
+		if has(l) {
 			return l
 		}
 	}
-	return one.DefaultLanguage
+	return otherwise
 }
 
 // oneLine drops everything that could start a new line or hide text.

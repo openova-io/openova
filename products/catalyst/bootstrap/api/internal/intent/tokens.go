@@ -83,7 +83,7 @@ func (t *RobotTokens) Token(ctx context.Context, robot string) (string, error) {
 	}
 	data, err := bao.GetKVv2(ctx, "mounted", RobotTokenPath(robot))
 	if errors.Is(err, openbao.ErrSecretNotFound) {
-		return "", fmt.Errorf("intent: robot %s has no token in OpenBao at mounted/%s", robot, RobotTokenPath(robot))
+		return "", fmt.Errorf("%w: robot %s has no token in OpenBao at mounted/%s", ErrNoRobotToken, robot, RobotTokenPath(robot))
 	}
 	if err != nil {
 		return "", fmt.Errorf("intent: token of robot %s: %w", robot, err)

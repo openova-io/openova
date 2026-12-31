@@ -7,6 +7,101 @@ the order row and the subscription, and emits `order.placed`. It also owns
 vouchers (`/billing/vouchers/*`), the credit balance, Stripe webhooks, the
 billing engine's debit port and the settlement-launch reconciler (#6242).
 
+A checkout is only for an Organization the caller is owner or admin of:
+billing asks the tenant service with the caller's own bearer before it
+prices or writes anything (`handlers/caller.go`). A foreign and a nonexistent
+Organization both answer 403; an unreachable tenant service answers 502.
+
+### A repeated checkout is paid once
+
+A client delivers a checkout at least once: a double click, or a repeat after
+an answer that never arrived. Billing is the idempotent receiver. The client
+names the attempt in the header `Idempotency-Key` (1 to 255 visible ASCII
+characters; the storefront makes one per purchase,
+`core/marketplace/src/lib/checkoutAttempt.ts`), and the table `checkout_keys`
+keeps the key, a fingerprint of the content and the answer, written in the same
+PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
+
+- **Same key, same content:** 200 with the first answer, byte for byte. No
+  second order, debit, redemption, event or launch. Two at the same moment are
+  judged one after the other under the customer's row lock.
+- **Same key, other content:** 422 with the code `idempotency-key-reused`,
+  nothing is written. This answer means that the key has paid an order.
+- **A question** (`"asks_only": true` in the body, with the key): never pays. 422
+  as above when the key has paid. An order of the caller for this Organization that
+  no key answers for was paid by a billing that kept no keys: 409 `already-ordered`
+  with that order. Otherwise the key is closed and the answer is
+  409 with the code `order-not-placed`, and every later request under it gets
+  the same, also the first one when it arrives late. A question that comes
+  while the first request runs waits for it under the customer's row lock. So
+  "not placed" is final and the customer can order anew without paying twice. The
+  question is about the caller's own key, so it is answered also when the
+  Organization is gone. The storefront asks it whenever a repeat is refused.
+- **A refused or failed attempt** leaves no key: the same key may run again.
+- **Another key, the same purchase:** a second tab, a second device or a browser
+  whose storage was cleared has a key of its own, so the key alone does not
+  recognise the repeat. Under the same customer row lock billing compares the
+  request with the customer's paid orders (`store/same_purchase.go`). The same
+  plan, package, applications, add-ons, topology and overage answer is the same
+  purchase, whatever the Organization, the order of the lists or the voucher;
+  and a customer orders one Organization once. This comparison is
+  per customer. A second owner who orders an Organization that is already paid
+  is refused by the rule of one payment for each Organization
+  (`refuseSecondPaymentTx`): 409 "This order is already paid", and he pays
+  nothing. The answer to a repeat of the customer's own is 409 with the code
+  `already-ordered`, `order_id` and `tenant_id` of the newest such order the
+  customer still has, and nothing is written. An order whose Organization is
+  deleted (event `tenant.deleted`, table `deleted_organizations`) is not one he
+  still has, so an older one that lives is named instead; with none left the
+  purchase is a new one. The event says only that an Organization was deleted: it
+  may have been restored since. So before the transaction billing asks the tenant
+  service for the status of each reported Organization of the same purchase, and
+  only a confirmed deletion counts; without an answer the request gets 502 and
+  nothing is written. `older` lists the other such orders, newest first, for a
+  client that knows of a deletion before billing does. `living` names the
+  Organizations of this purchase that were reported deleted and that exist after
+  all, by the tenant service's word: a client whose own list misses one of them
+  does not take it for deleted, and sends `besides_order` only when the customer
+  asked for one more.
+- **One more on purpose:** the customer who was shown that order and wants another
+  one sends its id as `besides_order`. Only the order named in `order_id` counts,
+  so two such requests at once are one order more, not two. It is an order for another
+  Organization: one that has its order gets no second one, also not this way.
+- **Two versions side by side:** while a new release is rolled out, an instance of
+  the release before the checkout key can serve beside this one. It judges no
+  repeat, so the shared database does: this version marks the orders it judged
+  (`orders.same_purchase_judged`), and a trigger refuses any other completed order
+  for an Organization that has one, or of the same purchase within an hour. The
+  older instance rolls back and answers 500, nothing is paid. An order that it
+  placed itself has no key: a question about a key for that Organization is
+  answered `already-ordered`, never `order-not-placed`. The older instance does not
+  know `besides_order` either: one more within the hour goes through at this version.
+- **Ask before creating:** `asks_only` without `tenant_id` asks whether the caller
+  already ordered this purchase: 409 `already-ordered` as above, or 200
+  `{"already_ordered": false}`. It needs no key, writes nothing and does not count
+  as a checkout attempt. The storefront asks it before every order, also for an
+  Organization that exists, and orders nothing without an answer. A repeat from a
+  second device so leaves no unpaid Organization behind, and an older billing,
+  which refuses the question and does not recognise a repeat, gets no order.
+- A client keeps what it sent, with its key, and repeats exactly that until it
+  has an answer; it never builds the order again. The storefront does so, also over a reload
+  and a sign-out. At sign-out it drops the content of a voucher order, because a
+  code is a bearer value, and sends a question instead.
+- **Scope:** a key belongs to one customer and one Organization; the ownership
+  check runs first, also for a repeat. The comparison of purchases covers all
+  orders of the customer and holds for a checkout without a key too.
+- **What a row holds:** the customer id, the Organization id, the key, the
+  fingerprint, the order id and the answer (the priced purchase and the credit
+  left). No mail address and no voucher code.
+- **Keeping time:** 365 days, one row per paid or closed key. The customer's next
+  paid or closed key removes that customer's expired rows, and a row goes at
+  once with its order or its customer (`ON DELETE CASCADE`). A request
+  without the header is a repeat when the same customer sent the same content
+  without a header in the last 2 minutes; a client that wants two equal orders
+  at once sends two keys.
+
+A repeat counts against the checkout rate limit like any other request.
+
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
 committed-offer client. Deployed by `products/catalyst/chart/templates/org-services/billing.yaml`
@@ -239,12 +334,22 @@ Organization CR receives it as `spec.commerce.prepaidAmount`. BSS credits it
 on the Organization's first statement, so the package the checkout collected
 is never charged twice.
 
+### Calls to the organizations service
+
+Billing reads an Organization's subdomain and app values and launches a paid
+Organization at `/tenant/internal/...` of `core/services/tenant`. Those routes
+admit only billing: each call carries billing's projected ServiceAccount token
+with audience `organizations-internal` (volume `organizations-token` in
+`billing.yaml`, read at every call because the kubelet renews it), and the
+service judges it with a `TokenReview`.
+
 ### Configuration
 
 | Env | Default | Source |
 |---|---|---|
 | `COMMERCE_OFFER_URL` | `http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/commerce/offer` — catalyst-api's public offer route | set in `billing.yaml`; empty means the default |
 | `WALLET_CALLER` | `system:serviceaccount:chargeback:chargeback` — the engine, bootstrap-kit slot 13f | unset in the chart: the default is the engine |
+| `TENANT_TOKEN_FILE` | `/var/run/secrets/openova.io/organizations/token` | unset in the chart: it mounts the token at the default |
 
 The offer client reads with a 5 s timeout and keeps one copy for at most
 60 s per pod.

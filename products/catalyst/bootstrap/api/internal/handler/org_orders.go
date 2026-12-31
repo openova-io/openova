@@ -192,7 +192,7 @@ func normalizeOrderStatusBE(s string) string {
 // on a 2xx. Returns (nil, false) on any failure (unwired bridge, gateway
 // unreachable, non-2xx) so read-only callers degrade to an empty payload
 // rather than surfacing a 5xx to the operator. Shares the bridge-mint +
-// gateway-URL plumbing with proxyOrgVoucher (org_billing_vouchers.go).
+// gateway-URL plumbing with ProxyOrgBilling (org_billing_vouchers.go).
 func (h *Handler) fetchOrgBilling(r *http.Request, upstreamPath string) ([]byte, bool) {
 	bearer, _, errResp := h.mintOrgBridgeToken(r)
 	if errResp != nil {

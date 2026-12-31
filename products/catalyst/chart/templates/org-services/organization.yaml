@@ -49,6 +49,11 @@ kind: Deployment
 metadata:
   name: organizations
   namespace: org-services
+  {{- if include "catalyst.organizationsDatabase" . }}
+  annotations:
+    # OpenBao changes the password of the database's login; Reloader then replaces the pod.
+    secretproviderclass.reloader.stakater.com/reload: organizations-db
+  {{- end }}
 spec:
   # One Pod, and a roll takes the old one down before it starts the new one.
   # Both can run for the moment the old one needs to end (its grace time). That
@@ -77,10 +82,35 @@ spec:
         app: org-organizations
     spec:
       serviceAccountName: organizations
-      # The organizations service does not talk to the Kubernetes API:
-      # the Sandbox orchestrator that needed a token is gone (decision
-      # record 0023), so no token is mounted.
+      # No automounted token. The two API calls this service makes, both to
+      # judge a caller of its internal routes (the TokenReview and the list of
+      # the billing Pods, core/services/tenant/handlers/internal_caller.go,
+      # allowed by organizations-tokenreview-rbac.yaml), use the projected
+      # volume kube-api-access below: the pod's own token and the cluster CA.
       automountServiceAccountToken: false
+      volumes:
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+        {{- if include "catalyst.organizationsDatabase" . }}
+        # The login of the database's own role, not the one billing, auth and FerretDB share
+        # (organizations-database.yaml). The kubelet waits with the pod until OpenBao holds it;
+        # during an upgrade the running pod serves on until then.
+        - name: organizations-db
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: organizations-db
+        {{- end }}
       imagePullSecrets:
         - name: ghcr-pull
       containers:
@@ -89,6 +119,15 @@ spec:
           imagePullPolicy: Always
           ports:
             - containerPort: 8083
+          volumeMounts:
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- if include "catalyst.organizationsDatabase" . }}
+            - name: organizations-db
+              mountPath: /var/run/secrets/organizations-db
+              readOnly: true
+            {{- end }}
           env:
             - name: MONGODB_URI
               valueFrom:
@@ -107,6 +146,14 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: NATS_URL
+            # The record of ended sessions (ACC-625): a request whose session
+            # ended is refused, and none is served without the record.
+            - name: VALKEY_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: VALKEY_ADDR
+            {{- include "catalyst.orgValkeyPasswordEnv" . }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -136,9 +183,35 @@ spec:
             # a local Sovereign given none takes its own zone (global.sovereignFQDN), which its PowerDNS serves.
             - name: TENANT_PARENT_DOMAIN
               value: {{ .Values.orgServices.provisioning.tenantParentDomain | default (.Values.global.orgPoolDomains | default "" | splitList "," | first) | default (eq (.Values.global.orgDNS | default "central") "local" | ternary (.Values.global.sovereignFQDN | default "") "") | quote }}
+            # SEC-648: the Sovereign's own name, which no new Organization's zone is or holds.
+            - name: SOVEREIGN_FQDN
+              value: {{ .Values.global.sovereignFQDN | default "" | quote }}
             # SOV-330: the pool domains this Sovereign serves (global.orgPoolDomains), the only funnel picks honoured.
             - name: TENANT_POOL_DOMAINS
               value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary "" .Values.orgServices.provisioning.seededPoolDomains) | quote }}
+            # The name of this Sovereign's own sign-in realm, which no Organization may take
+            # (the value catalyst-api reads, api-deployment.yaml).
+            - name: CATALYST_KC_REALM
+              value: {{ .Values.keycloakHostBridge.realmName | default "sovereign" | quote }}
+            {{- with include "catalyst.organizationsDatabase" . }}
+            # The connection to the Organizations' own database (decision record 0049, step 1;
+            # organizations-database.yaml). The service does not read it yet. User and password
+            # are the files `username` and `password` of the folder, never an environment value.
+            - name: ORGANIZATIONS_DB_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: POSTGRES_HOST
+            - name: ORGANIZATIONS_DB_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: POSTGRES_PORT
+            - name: ORGANIZATIONS_DB_NAME
+              value: {{ . | quote }}
+            - name: ORGANIZATIONS_DB_CREDENTIAL_DIR
+              value: /var/run/secrets/organizations-db
+            {{- end }}
           resources:
             requests:
               cpu: 25m

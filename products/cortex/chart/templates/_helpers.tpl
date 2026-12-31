@@ -103,7 +103,7 @@ the first endpoint with a hostname, else empty (the route and the sign-on client
 {{- $eps := dig "openova" "endpoints" (list) (.Values | toJson | fromJson) -}}
 {{- range $eps -}}{{- if and (not $pick) .launchDefault .hostname -}}{{- $pick = .hostname -}}{{- end -}}{{- end -}}
 {{- range $eps -}}{{- if and (not $pick) .hostname -}}{{- $pick = .hostname -}}{{- end -}}{{- end -}}
-{{- $pick -}}
+{{- if $pick -}}{{ include "cortex.ownHost" (dict "host" $pick "value" "route.host") }}{{- end -}}
 {{- end }}
 
 {{- /* cortex.labels: argument root, component. */ -}}
@@ -196,3 +196,25 @@ capabilities:
 seccompProfile:
   type: RuntimeDefault
 {{- end }}
+
+{{- /*
+cortex.ownHost: the host of a route of this chart, checked: a host under
+`console.` belongs to the console, a wildcard covers hosts that are not this
+Application's alone, and a host is written as the Gateway API asks. The API and the
+policy route-host-ownership say the same; who owns a host is theirs alone, a chart
+does not know the zones.
+Argument: dict host <host> value <the value that names it>.
+*/ -}}
+{{- define "cortex.ownHost" -}}
+{{- $h := toString .host | trim | lower -}}
+{{- if eq (first (splitList "." (trimPrefix "*." $h))) "console" -}}
+{{- fail (printf "%s names %q: a host that begins with \"console.\" belongs to the console and only the platform serves pages there. Choose another first name." .value .host) -}}
+{{- end -}}
+{{- if hasPrefix "*" $h -}}
+{{- fail (printf "%s names %q: a wildcard covers hosts that are not this Application's alone. Name the exact host." .value .host) -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" (toString .host)) -}}
+{{- fail (printf "%s names %q: a host is written in lower case with letters, digits, dashes and dots, and without a dot at the end." .value .host) -}}
+{{- end -}}
+{{- .host -}}
+{{- end -}}

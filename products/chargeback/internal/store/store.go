@@ -314,7 +314,7 @@ CREATE TABLE IF NOT EXISTS pins (
 	// #6867 — cost analysis. Cost is computed at query time from usage_records
 	// joined to the customer's price book (no rollup table, no second source of
 	// truth); these two indexes keep month-scale explorer windows in the tens of
-	// milliseconds on the measured hw307 shape (72k rows).
+	// milliseconds on the measured shape (72k rows).
 	`CREATE INDEX IF NOT EXISTS usage_records_window_sku_idx ON usage_records (window_start, sku);`,
 	`CREATE INDEX IF NOT EXISTS usage_records_customer_kind_window_idx ON usage_records (customer_id, resource_kind, window_start);`,
 	// #6867 — budgets with thresholds. customer_id NULL = every customer.
@@ -482,7 +482,7 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	collectionsMigrationSQL,
 	// #6867 follow-up — the invoices issued BEFORE the invoicing entry ran. It
 	// mapped the customers onto charging = 'billed' but never numbered the
-	// statements already issued, so on hw307 six August invoices carried no
+	// statements already issued, so on one Sovereign six August invoices carried no
 	// number, no terms and no due date. Numbered here, continuing the
 	// per-year sequence. Appended after the ledger, at the END: migrations are positional.
 	backfillIssuedInvoicesMigrationSQL,
@@ -681,6 +681,12 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// reported (federation.go). Appended at the very END: migrations are
 	// positional. Located by content as MigrationUplink.
 	uplinkMigrationSQL,
+	// BSS-619 — the identity of the Organization a customer record belongs
+	// to (DESIGN.md §4.2). Appended at the very END: migrations are
+	// positional. Located by content as MigrationOrgIdentity.
+	orgIdentityMigrationSQL,
+	// BSS-623: the answered erasures. Located by content as MigrationErasure.
+	erasureMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

@@ -94,6 +94,26 @@ nodeSSHTrust:
   # The upgrade controller asks every planPollingInterval.
   channel: http://machine-controller-inventory.machine-ops.svc:8082/channels/machine-access
 
+# The Plan etcd-snapshot-key (ADR-0060, decision 3): control-plane node by
+# control-plane node it puts the key pair in use into the k3s file with which the
+# node uploads its etcd snapshots, proves one upload with it and marks the Node.
+# It restarts nothing. The pair comes from the region's secrets store, where only
+# the Job's own ServiceAccount may read it, and is never a Secret object. It runs
+# the image of nodeSSHTrust.
+# Only a Sovereign whose object storage signs with a credential of the cloud
+# needs it, so the provider pack's values document sets `enabled`.
+etcdSnapshotKey:
+  enabled: false
+  # Which pair the nodes must hold: the inventory controller of
+  # bp-machine-operations answers with the version sovereign-ops gave it, and with
+  # an error while no pair was ever replaced. The Plan starts no Job then.
+  channel: http://machine-controller-inventory.machine-ops.svc:8082/channels/etcd-snapshot-key
+  # The authority of the store's TLS listener, which the reflector copies into
+  # kube-system from the namespace of the store.
+  storeCA:
+    configMap: openbao-listener-ca
+    key: ca.crt
+
 # The Plan api-admission-gate, for a region that was installed before its boot
 # template turned on MutatingAdmissionPolicy: control-plane node by
 # control-plane node it writes the two API-server settings and restarts k3s,
@@ -111,3 +131,32 @@ gatewayAdmission:
   release:
     namespace: flux-system
     name: bp-cilium
+
+# The Plan node-packages (ADR-0046): the security updates of the operating
+# system on the nodes that already run, one node at a time, control-plane nodes
+# included. Each node is drained, patched, restarted when the system asks for
+# it, and given back only when it is Ready with its network agent Ready; a node
+# that does not come back stops the roll. It runs the image of nodeSSHTrust.
+nodePackages:
+  # Empty renders no Plan, so nothing is drained. A new value (a date, for
+  # example) starts one roll over every node. While a value is set, a node that
+  # joins later is drained and patched once too. Clear the value only after the
+  # roll has ended: clearing it earlier deletes the Job in hand and leaves its
+  # node cordoned. The bootstrap-kit slot reads it from the key
+  # NODE_PACKAGES_VERSION.
+  version: ""
+  # Between the reboot span of kured (01:00 to 05:00) and the window of k3s
+  # (from 23:00 on). It holds for every node, not only for the first one of a
+  # roll. A node begun inside it may be finished for one deadline after its end,
+  # so leave at least that before the next user's hours. Times are HH:MM.
+  window:
+    days: [monday, tuesday, wednesday, thursday, friday, saturday, sunday]
+    startTime: "05:30"
+    endTime: "22:00"
+    timeZone: UTC
+  # The time of one Job for one node: the wait for the others, the drain, the packages, a restart.
+  jobActiveDeadlineSeconds: 3600
+  drain:
+    # A Pod that may never be evicted ends the drain here and stops the roll.
+    timeout: 10m
+    skipWaitForDeleteTimeout: 60

@@ -65,10 +65,15 @@ describe('the credential inputs of the cloud profile', () => {
     expect(JSON.parse(post?.[1]?.body as string)).toEqual({
       provider: 'pack-a', installation: 'site-1', credentials: { api_token: 'tok-123' },
     })
+    // Nothing is assumed about the key: without an answer there is no Continue.
+    for (const a of ['yes', 'no', 'unknown']) expect((screen.getByTestId(`shared-key-${a}`) as HTMLInputElement).checked).toBe(false)
+    expect(nextDisabled()).toBe(true)
+    fireEvent.click(screen.getByTestId('shared-key-unknown'))
     await waitFor(() => expect(nextDisabled()).toBe(false))
-    // A changed value must be validated again.
+    // A changed value is another key: validated and answered for again.
     fireEvent.change(screen.getByTestId('credential-project'), { target: { value: 'p-1' } })
     expect(useWizardStore.getState().credentialValidated).toBe(false)
+    expect(useWizardStore.getState().credentialShared).toBeNull()
     await waitFor(() => expect(nextDisabled()).toBe(true))
   })
 
@@ -78,6 +83,7 @@ describe('the credential inputs of the cloud profile', () => {
     fireEvent.change(await screen.findByTestId('credential-api_token'), { target: { value: 'tok-123' } })
     fireEvent.click(screen.getByTestId('credentials-validate'))
     await waitFor(() => expect(useWizardStore.getState().credentialValidated).toBe(true))
+    fireEvent.click(screen.getByTestId('shared-key-no'))
     await waitFor(() => expect(nextDisabled()).toBe(false))
     expect(screen.queryByText(/SSH/), 'no SSH key section').toBeNull()
     expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((u) => /sshkey/.test(u))).toEqual([])
@@ -102,6 +108,7 @@ describe('the credential inputs of the cloud profile', () => {
     render(<StepCredentials />)
     await screen.findByTestId('credentials-operator')
     expect(screen.queryByTestId('credential-socket')).toBeNull()
+    expect(screen.queryByTestId('shared-key-question')).toBeNull()
     await waitFor(() => expect(nextDisabled()).toBe(false))
   })
 
@@ -110,7 +117,9 @@ describe('the credential inputs of the cloud profile', () => {
     render(<StepCredentials />)
     expect((await screen.findByTestId('credentials-section')).textContent).toContain("leave every field empty to provision with the operator's credentials")
     await waitFor(() => expect(nextDisabled()).toBe(false))
+    expect(screen.queryByTestId('shared-key-question')).toBeNull()
     fireEvent.change(screen.getByTestId('credential-api_token'), { target: { value: 'tok-123' } })
+    expect(screen.getByTestId('shared-key-question')).toBeTruthy()
     await waitFor(() => expect(nextDisabled()).toBe(true))
   })
 })

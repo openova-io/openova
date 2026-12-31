@@ -312,6 +312,9 @@ type CheckoutRequest struct {
 	OverageMode string   `json:"overage_mode"`
 	TenantID    string   `json:"tenant_id"`
 	PromoCode   string   `json:"promo_code,omitempty"`
+	// BesidesOrder names the order of the same purchase that this one is
+	// wanted besides; without it billing takes the request for a repeat.
+	BesidesOrder string `json:"besides_order,omitempty"`
 }
 
 // CheckoutResult is the part of the checkout answer the suite reads.

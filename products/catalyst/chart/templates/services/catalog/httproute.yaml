@@ -1,10 +1,9 @@
 {{- /*
 catalyst-catalog HTTPRoute (Gateway API).
 
-Per the EPIC-2 Slice L brief, catalyst-catalog runs BEHIND catalyst-api
-for auth-wiring simplicity (catalyst-api validates the Keycloak JWT
-against JWKS; catalyst-catalog parses the already-validated claims to
-compute per-Org access).
+catalyst-catalog checks every session itself, with the rules, the key and the
+record of ended sessions of catalyst-api (deployment.yaml beside this file), so
+this route and the proxy of catalyst-api give the same answer.
 
 This HTTPRoute exposes catalyst-catalog at:
 
@@ -18,11 +17,8 @@ catalyst-catalog Service. The rule is INDEPENDENT of templates/httproute.yaml
 (which routes the api hostname's catch-all to catalyst-api) and is
 attached to the same Gateway parentRef.
 
-Operators who prefer to keep the catalog endpoint behind catalyst-api
-(rather than via a standalone HTTPRoute on the api hostname) can disable
-this template via `.Values.services.catalog.httpRoute.enabled=false`
-and add a proxy rule in catalyst-api instead — that path is left open
-as a follow-up so catalyst-api can do additional auth/audit wrapping.
+`.Values.services.catalog.httpRoute.enabled=false` leaves the proxy of
+catalyst-api as the only way in.
 */ -}}
 {{- if and .Values.services.catalog.enabled
           (or (not (hasKey .Values.services.catalog "httpRoute"))

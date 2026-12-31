@@ -15,8 +15,9 @@ enabled: false
 
 # The model: a Whisper model in CTranslate2 form. source is
 # oci://<host>/<path>@sha256:<64 hex> (a model image of the Sovereign's
-# registry, README.md "Model image") or hf://<owner>/<name>, which needs
-# revision, the 40-character commit. servedName is the name a request gives
+# registry, README.md "Model image"; the scheme may be left out) or
+# hf://<owner>/<name>, which needs revision, the 40-character commit.
+# servedName is the name a request gives
 # as its model, the upstreamModel of the gateway's alias.
 model:
   source: hf://deepdml/faster-whisper-large-v3-turbo-ct2
@@ -43,6 +44,12 @@ startup:
 # is the name ubuntu, uid 1000, so the Pod names that uid.
 image: ghcr.io/speaches-ai/speaches:0.8.3-cpu@sha256:21e3df06d842fb7802ab470dd77c25f0e8c0d22950e8d8c6ae886e851af53ef8
 port: 8000
+
+# The pull Secret of the model images, which bp-reflector copies into every
+# namespace. A node may hold no login for the registry; after the cutover none
+# does.
+imagePullSecrets:
+  - name: ghcr-pull
 
 # The server's CPU threads follow limits.cpu (whole CPUs).
 resources:

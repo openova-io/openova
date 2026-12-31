@@ -209,6 +209,7 @@ spec:
       # makes the AppRegistration register BOTH /oauth2/callback AND
       # /oidc/authorized on the powerdns-admin client. bp-oidc-gate 0.1.4.
       - name: powerdns-admin
+        displayName: PowerDNS-Admin
         enabled: true
         clientId: powerdns-admin
         hostname: "pdns-admin.${SOVEREIGN_FQDN}"
@@ -244,6 +245,7 @@ spec:
       # has its own client, and the broker takes its token too
       # (--token-region-audience of bp-guacamole).
       - name: guacamole-region
+        displayName: Guacamole
         enabled: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
         perRegion: true
         clientId: "guacamole-gate-{region}"

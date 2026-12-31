@@ -19,6 +19,7 @@ type fakeRepo struct {
 	seq       int
 	customers map[string]*store.Customer   // by id
 	bySlug    map[string]string            // slug → id
+	closed    map[string]bool              // by customer id
 	sources   map[string]*store.CostSource // by id
 	creds     map[string]store.Credential  // by id
 	credEnc   map[string][]byte
@@ -280,7 +281,7 @@ func (f *fakeRepo) internalSource(projectID string) (store.CostSource, bool) {
 
 func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
-		customers: map[string]*store.Customer{}, bySlug: map[string]string{},
+		customers: map[string]*store.Customer{}, bySlug: map[string]string{}, closed: map[string]bool{},
 		sources: map[string]*store.CostSource{}, creds: map[string]store.Credential{},
 		credEnc: map[string][]byte{}, rotated: map[string]bool{}, usage: map[string]store.UsageRecord{},
 	}
@@ -314,9 +315,69 @@ func (f *fakeRepo) CreateCustomer(_ context.Context, in store.CustomerInput) (st
 		v := in.OrgSlug
 		c.OrgSlug = &v
 	}
+	c.OrgTenantID, c.OrgUID = in.Organization.TenantID, in.Organization.UID
+	for _, old := range f.customers {
+		if old.OrgFormerSlug == slug && !in.Organization.CreatedAt.IsZero() {
+			since := in.Organization.CreatedAt
+			c.OrgSince = &since
+		}
+	}
 	f.customers[id] = c
 	f.bySlug[slug] = id
 	return *c, nil
+}
+
+func (f *fakeRepo) AdoptOrganizationIdentity(_ context.Context, c store.Customer, l store.OrganizationIdentity) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	x := f.customers[c.ID]
+	if l.TenantID != "" {
+		x.OrgTenantID = l.TenantID
+	}
+	if l.UID != "" {
+		x.OrgUID = l.UID
+	}
+	x.OrgDeletedAt, x.OrgCandidateTenantID, x.OrgCandidateUID, x.OrgCandidateSince = nil, "", "", nil
+	return nil
+}
+
+func (f *fakeRepo) MarkOrganizationUndecided(_ context.Context, c store.Customer, l store.OrganizationIdentity) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	x := f.customers[c.ID]
+	x.OrgCandidateTenantID, x.OrgCandidateUID, x.OrgCandidateSince = l.TenantID, l.UID, &l.CreatedAt
+	return nil
+}
+
+func (f *fakeRepo) MarkOrganizationDeleted(_ context.Context, c store.Customer, l store.OrganizationIdentity) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c.CompareOrganization(l) != store.IdentitySame {
+		return false, nil
+	}
+	x := f.customers[c.ID]
+	now := time.Now().UTC()
+	x.Status, x.OrgDeletedAt = "suspended", &now
+	return true, nil
+}
+
+func (f *fakeRepo) CloseOrganizationCustomer(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.customers[id]
+	if !ok || c.OrgClosedAt != nil {
+		return store.ErrNotFound
+	}
+	now := time.Now().UTC()
+	delete(f.bySlug, c.Slug)
+	c.OrgFormerSlug, c.Slug, c.Kind, c.OrgSlug, c.Status, c.OrgClosedAt = c.Slug, c.Slug+"-closed-"+id, "external", nil, "suspended", &now
+	f.bySlug[c.Slug] = id
+	for _, s := range f.sources {
+		if s.CustomerID == id {
+			s.Status = store.StatusDisabled
+		}
+	}
+	return nil
 }
 
 func (f *fakeRepo) UpdateCustomer(_ context.Context, id string, p store.CustomerPatch) (store.Customer, error) {
@@ -351,6 +412,20 @@ func (f *fakeRepo) UpdateCustomer(_ context.Context, id string, p store.Customer
 func (f *fakeRepo) SetCustomerStatus(ctx context.Context, id, status string) error {
 	_, err := f.UpdateCustomer(ctx, id, store.CustomerPatch{Status: &status})
 	return err
+}
+
+func (f *fakeRepo) CloseCustomer(ctx context.Context, id string) error {
+	f.mu.Lock()
+	f.closed[id] = true
+	f.mu.Unlock()
+	return f.SetCustomerStatus(ctx, id, "suspended")
+}
+
+func (f *fakeRepo) ReopenCustomer(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.closed, id)
+	return nil
 }
 
 func (f *fakeRepo) UpsertSource(_ context.Context, customerID, kind, region, projectID string) (store.CostSource, bool, error) {

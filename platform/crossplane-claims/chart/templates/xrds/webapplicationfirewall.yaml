@@ -39,7 +39,11 @@
 # both pass, and else false with the reason: NotComposed while composed is not
 # true (the proof did not run), Unreachable when the proof could not read the
 # Gateway or reach the firewall's hosts, ProofFailed while WAF-1 or WAF-2 fails
-# or no host is in mode block. NotProvenYet names the state before the first
+# or no host is in mode block, PortsInUse while an older object of waf-coraza
+# holds the ports 443 and 80 of the same nodes: the front listener of the
+# newer one cannot bind, so what the proof would measure is the older one.
+# That is a report, not a refusal: admission accepts the second object.
+# NotProvenYet names the state before the first
 # proof.
 #
 # The second document lets Crossplane write the front listener: the composed
@@ -81,7 +85,11 @@ spec:
       schema:
         openAPIV3Schema:
           type: object
-          description: The web application firewall in front of one Gateway of the object's namespace.
+          description: >-
+            The web application firewall in front of one Gateway of the object's namespace. One object
+            of waf-coraza is served per Sovereign, because its listeners take the ports 443 and 80 of
+            the edge nodes. Admission does not refuse a second one: the hourly proof reports it, with
+            ready false and reason PortsInUse, up to an hour after it was made.
           properties:
             metadata:
               type: object
@@ -124,17 +132,24 @@ spec:
                   type: string
                   enum: [closed, open]
                   default: closed
-                  description: closed = a request the filter cannot judge is refused; open = it passes.
+                  description: >-
+                    What happens to a request when the running filter fails on it. closed = the request
+                    is refused; open = it passes. It does not cover a filter that does not start: when
+                    the filter file is missing or its rules do not load, the proxy refuses the whole
+                    listener, and nothing answers on the ports 443 and 80, with open as with closed.
                 requestBodyLimitKb:
                   type: integer
                   minimum: 1
                   maximum: 10240
                   default: 128
-                  description: The largest request body the filter reads, in KiB; a larger one is refused.
+                  description: >-
+                    The limit of a request body the filter reads, in KiB. A body of this size or larger
+                    is refused with 413 in both modes, also in detect; hostOverrides requestBody pass
+                    lifts it for one host.
                 hostOverrides:
                   type: array
                   maxItems: 8
-                  description: Another mode or level for one public host name of the Gateway, at most 8 (the slots of the Composition waf-coraza).
+                  description: Another mode, level or treatment of request bodies for one public host name of the Gateway, at most 8 (the slots of the Composition waf-coraza).
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [host]
                   items:
@@ -152,13 +167,32 @@ spec:
                         type: integer
                         minimum: 1
                         maximum: 4
+                      requestBody:
+                        type: string
+                        enum: [inspect, pass]
+                        description: >-
+                          What the filter does with the request bodies of this host. inspect, also when
+                          absent, reads them up to requestBodyLimitKb. pass lets a body of any size
+                          through unread, for a container registry, git or an object store; every rule on
+                          the address and the headers stays, but an attack in a body is not seen. A body
+                          that is read is held back until it ends, so a request that streams needs pass.
+                          gRPC (content type application/grpc) is never held back: in mode detect it passes
+                          on every host; in mode block it is refused, unless the host has pass or an
+                          exclusion of rule 920420 names its path. Where it passes, its body is not
+                          inspected, only claimed to be gRPC; the log then has a line of rule 10033, and
+                          none on what the body holds.
                     x-kubernetes-validations:
-                      - rule: has(self.mode) || has(self.level)
-                        message: a host override sets mode, level or both.
+                      - rule: has(self.mode) || has(self.level) || has(self.requestBody)
+                        message: a host override sets mode, level or requestBody.
                 exclusions:
                   type: array
                   maxItems: 8
-                  description: The waivers, each of some rules for one host and path prefix until a date, at most 8.
+                  description: >-
+                    The waivers, each of some rules for one host and path prefix until a date, at most 8.
+                    A waiver of rule 920420 does more than its name: on that path any request body, of any
+                    size, that claims the content type application/grpc passes without inspection in mode
+                    block, whatever the service behind the path is. Give it to the path of a gRPC service
+                    alone, never to a REST API.
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [id]
                   items:
@@ -210,7 +244,7 @@ spec:
                   description: true after an hourly proof in which WAF-1 and WAF-2 both passed. The proof alone writes it.
                 reason:
                   type: string
-                  enum: [NotProvenYet, NotComposed, Unreachable, ProofFailed]
+                  enum: [NotProvenYet, NotComposed, Unreachable, ProofFailed, PortsInUse]
                   description: Why ready is false. The proof alone writes it, and removes it when ready is true.
                 lastProofAt:
                   type: string

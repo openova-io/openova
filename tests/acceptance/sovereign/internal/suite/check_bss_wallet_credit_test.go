@@ -237,7 +237,7 @@ func (w *walletWorld) site(rw http.ResponseWriter, r *http.Request) {
 		}
 		w.answer(rw, 201, `{"id":"o2","slug":"g14-t1","status":"pending"}`)
 	case "POST /api/billing/checkout":
-		if in["promo_code"] != "G14CODE1" || in["tenant_id"] != "o2" {
+		if in["promo_code"] != "G14CODE1" || in["tenant_id"] != "o2" || in["besides_order"] != "ord-1" {
 			w.answer(rw, 400, `{"error":"bad checkout"}`)
 			return
 		}

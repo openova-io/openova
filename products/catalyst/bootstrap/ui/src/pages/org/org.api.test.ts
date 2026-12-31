@@ -77,6 +77,7 @@ describe('org.api — the people of the Organization', () => {
     await expect(listOrgPeople()).resolves.toEqual({
       owners: [{ email: 'owner@acme.example', role: 'owner' }],
       users: [],
+      canManage: false,
     })
   })
 })

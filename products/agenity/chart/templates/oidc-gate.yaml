@@ -86,7 +86,7 @@ data:
   client.json: |
     {
       "clientId": {{ $cid | quote }},
-      "name": {{ printf "Agenity SSO gate — %s" $cid | quote }},
+      "name": "Agenity",
       "enabled": true,
       "publicClient": false,
       "standardFlowEnabled": true,
@@ -145,8 +145,10 @@ metadata:
 spec:
   refreshInterval: {{ $g.refreshInterval | default "1h" }}
   secretStoreRef:
-    name: {{ $g.externalSecretStoreName | default "vault-region1" }}
-    kind: ClusterSecretStore
+    # The namespace's own store; bp-sso-bridge copies the bundle of this
+    # Organization's client under the namespace's prefix (SEC-632).
+    name: {{ $g.externalSecretStoreName | default "openbao" }}
+    kind: SecretStore
   target:
     name: {{ printf "%s-oidc" $gateName | quote }}
     creationPolicy: Owner
@@ -158,11 +160,11 @@ spec:
   data:
     - secretKey: client_secret
       remoteRef:
-        key: {{ printf "sso/%s/%s" $g.realm $cid | quote }}
+        key: {{ printf "openova/apps/%s/sso/%s/%s" $.Release.Namespace $g.realm $cid | quote }}
         property: client_secret
     - secretKey: cookie_secret
       remoteRef:
-        key: {{ printf "sso/%s/%s" $g.realm $cid | quote }}
+        key: {{ printf "openova/apps/%s/sso/%s/%s" $.Release.Namespace $g.realm $cid | quote }}
         property: cookie_secret
 {{- end }}
 ---

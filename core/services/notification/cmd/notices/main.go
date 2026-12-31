@@ -33,13 +33,14 @@ import (
 	"github.com/openova-io/openova/core/services/notification/internal/dispatch"
 	"github.com/openova-io/openova/core/services/notification/internal/intake"
 	"github.com/openova-io/openova/core/services/notification/internal/migrations"
+	"github.com/openova-io/openova/core/services/notification/internal/product"
 	"github.com/openova-io/openova/core/services/notification/internal/quota"
 	"github.com/openova-io/openova/core/services/notification/internal/store"
-	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 const (
@@ -197,7 +198,8 @@ func newService(database *sql.DB, p parts) *service {
 	mux.Handle("GET /readyz", ready(database, s.path))
 	intake.Routes(mux, intake.Deps{
 		Callers: p.Callers, Quota: p.Quota, Catalogue: p.Catalogue, Channels: p.Channels,
-		Vault: p.Vault, Store: notices, Signals: p.Signals, Clock: p.Clock,
+		Products: product.NewPostgres(database, p.Clock),
+		Vault:    p.Vault, Store: notices, Signals: p.Signals, Clock: p.Clock,
 	})
 	caller.Routes(mux, p.Callers, p.Registry)
 	s.handler = middleware.Chain(mux, middleware.Recovery, middleware.RequestID, middleware.Logger)

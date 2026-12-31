@@ -51,20 +51,12 @@
 //   4. Walk kubeconfigsDir + tofuDir for orphan files/dirs whose ID
 //      has no matching record in deployments/ — delete the orphan.
 //
-// By default we DO NOT call cloud-provider destroy here. The former
-// rationale for reaping failed records anyway — "either (a) the
-// operator already wiped via the wizard (Status=wiped, we just clean
-// orphans), or (b) the operator forgot and the per-cloud orphan-sweep
-// CronJob in the Sovereign chart picks the leftovers up" — was WRONG
-// for phase-1-failed provs (#5327, dep 383db23ccaf13be5): a prov
-// that failed in phase 1 has no functioning Sovereign to run that
-// CronJob, and the mothership's own cloud sweeps are log-only by
-// default, so reaping the record + tofu state converted a still-alive
-// 2-region env into an unowned orphan — unaddressable by the canonical
-// wipe endpoint (record gone → 404) and undestroyable by tofu (state
-// gone). The Step-2 reap is therefore gated on the infra actually
-// being gone (gateFailedReap), honouring the same DEBUG-BEFORE-WIPE
-// contract buildActivePrefixes already applies to `failed` infra.
+// By default we DO NOT call cloud-provider destroy here, and nothing else
+// picks up what a reaped failed record leaves (#5327): a prov that failed in
+// phase 1 runs no orphan-sweep CronJob, and without its record and state the
+// environment is unknown to the wipe endpoint and to tofu. The Step-2 reap is
+// therefore gated on the infra being gone (gateFailedReap), the same
+// DEBUG-BEFORE-WIPE contract as buildActivePrefixes for `failed` infra.
 //
 // What this janitor does NOT do
 // ==============================
@@ -457,17 +449,14 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 }
 
 // gateFailedReap decides whether a "failed-too-long" reap target may proceed
-// to reapDeployment. #5327 (dep 383db23ccaf13be5): reapDeployment
-// deletes the record json, the tofu workdir INCLUDING STATE (the only handle
-// that can ever `tofu destroy` the env), and the kubeconfigs — while
-// markPhase1Done deliberately leaves a failed prov's cloud infra ALIVE for
-// forensics/resume (DEBUG-BEFORE-WIPE). Ungated, the 24h reap stranded
-// the #5327 deployment's live 8-server 2-region env with no owner: the canonical wipe
-// endpoint 404'd (record gone), tofu could no longer destroy (state gone),
-// and teardown needed a raw Huawei-API break-glass (#5328/PR #5329).
+// to reapDeployment (#5327). The reap deletes the record, the tofu workdir
+// INCLUDING STATE (the only handle that can ever destroy the env) and the
+// kubeconfigs, while markPhase1Done leaves a failed prov's cloud infra ALIVE
+// (DEBUG-BEFORE-WIPE): ungated it left live servers without an owner.
 //
 // Contract (every ambiguity PROTECTS, mirroring cleanGhostRecords):
 //   - infra GONE → true: today's reap is correct local cleanup.
+//   - a disk left (store.Record.DisksLeft) or a wipe asked and not ended counts as ALIVE.
 //   - infra ALIVE, log-only (default) → false: ONE loud Warn; the record +
 //     tofu state (the destroy capability) are preserved and the target is
 //     re-evaluated next pass.
@@ -488,8 +477,7 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 		return true
 	}
 	dep.mu.Lock()
-	status := dep.Status
-	wipeInFlight := dep.wipeInFlight
+	status, wipeInFlight, disksLeft, wipeAsked := dep.Status, dep.wipeInFlight, dep.disksLeft, dep.wipeAskedAt != nil
 	dep.mu.Unlock()
 	if status != "failed" || wipeInFlight {
 		// Status moved since the Range snapshot (operator retry / wipe took
@@ -511,11 +499,11 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 		)
 		return false
 	}
-	if !alive {
+	if !alive && !disksLeft && !wipeAsked { // the probe asks for servers only
 		return true
 	}
 	if !janitorDestructive() {
-		h.log.Warn("[JANITOR] failed record " + id + " has LIVE cloud infra — preserving record+tofu state (destroy capability); set CATALYST_JANITOR_DESTRUCTIVE=true to destroy+reap")
+		h.log.Warn("[JANITOR] failed record "+id+" has LIVE cloud infra — preserving record+tofu state (destroy capability); ask its wipe again, or set CATALYST_JANITOR_DESTRUCTIVE=true to destroy+reap", "servers", alive, "disksLeft", disksLeft, "wipeAsked", wipeAsked)
 		return false
 	}
 
@@ -534,7 +522,14 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 	// (#5193) — a 2-region tofu destroy legitimately takes tens of minutes.
 	destroyCtx, dcancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer dcancel()
-	if derr := destroy(destroyCtx, dep, tofuWorkDir); derr != nil {
+	derr := destroy(destroyCtx, dep, tofuWorkDir)
+	dep.mu.Lock()
+	dep.disksLeft = errors.Is(derr, providergroup.ErrDisksLeft) || (dep.disksLeft && derr != nil)
+	dep.mu.Unlock()
+	if derr != nil {
+		if holdsRecord(h, dep) {
+			h.persistDeployment(dep)
+		}
 		h.log.Warn("[JANITOR] failed record cloud destroy errored — preserving record+tofu state; re-evaluating next pass",
 			"id", id,
 			"err", derr.Error(),
@@ -578,12 +573,10 @@ func (h *Handler) failedDeploymentInfraAlive(ctx context.Context, dep *Deploymen
 }
 
 // destroyFailedDeploymentInfra is the production destroy behind gateFailedReap
-// when CATALYST_JANITOR_DESTRUCTIVE=true. It dispatches the SAME canonical
-// purge sequence the wipe handler's runWipePurge dispatches — the
-// providers.CloudProvider.Wipe seam (tofu destroy against the still-present
-// workdir + provider orphan sweep + object-storage purge) — with the same
-// body-less credential resolution. Any error, including a Wipe that reports
-// per-resource errors, is surfaced so the caller preserves record + state.
+// when CATALYST_JANITOR_DESTRUCTIVE=true: the Wipe of each provider group's
+// adapter, as the wipe handler runs it, with the same body-less credentials.
+// Any error, also a per-resource one or a disk left (providergroup.ErrDisksLeft),
+// reaches the caller, which then preserves record + state.
 // Provider groups go in the reverse order of the apply; the first error stops there.
 // The model key is ended first; one that stands holds the reap, not the destroy.
 func (h *Handler) destroyFailedDeploymentInfra(ctx context.Context, dep *Deployment, tofuWorkDir string) error {

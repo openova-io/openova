@@ -10,17 +10,16 @@ shape, keyed off this data instance's Cluster names, side-gated per the
 split-side topology (a podSelector is evaluated against LOCAL endpoints, so
 each side renders only the policies selecting its own Cluster's Pods).
 
-Singleton mode renders NOTHING here — single-region instances have no
-cross-region replication path to open, so the default render is byte-identical
-to today (no NetworkPolicy object at all).
+Singleton mode opens nothing here: a single-region instance has no
+cross-region replication path (its rules: networkpolicy-singleton-operator-probe.yaml).
+The last policy of this file, `-bound-consumers-only`, renders in every mode.
 */ -}}
 {{- if and (ne (toString .Values.enabled) "false") (include "bp-postgres.activeHotStandby" .) .Values.topology.networkPolicy.enabled }}
 {{- $isReplica := include "bp-postgres.renderReplicaHalf" . }}
 {{- if not $isReplica }}
 ---
 # PRIMARY side: allow the primary Cluster's Pods to accept connections from
-# the cluster's SHARED-PG CONSUMERS (keycloak, gitea, harbor, grafana,
-# powerdns, newapi, openova-flow, catalyst-api … → <instance>-rw:5432) AND
+# the applications BOUND to the instance (→ <instance>-rw:5432, SEC-621) AND
 # the replica Cluster's Pods (delivered into this region by ClusterMesh) AND
 # their OWN cluster (instance-to-instance streaming + the multi-instance
 # pg_basebackup join — the #3322 own-cluster gap that sat >1h "Creating" on
@@ -39,24 +38,13 @@ spec:
       cnpg.io/cluster: {{ include "bp-postgres.instanceName" . }}
   policyTypes: [Ingress]
   ingress:
-    # SHARED-PG CONSUMERS (#3577): the data instance is SHARED — its consumers
-    # live in MANY namespaces (keycloak, gitea, harbor, grafana, powerdns,
-    # powerdns-admin, org-services, newapi, catalyst-system, …) and every one dials the
-    # primary's `<instance>-rw` Service on 5432. This NetworkPolicy selects ALL
-    # primary-CR Pods, so it default-denies EVERY ingress it does not list —
-    # including all of those consumer connections (live: keycloak-0 →
-    # shared-pg-rw timed out, JDBC Acquisition timeout, the whole SSO chain
-    # down). The pre-0.2.0 singleton shared-pg carried NO NetworkPolicy at all,
-    # so consumers reached 5432 unrestricted; this rule restores that reach
-    # under the platform default-deny CCNP. `namespaceSelector: {}` matches
-    # Pods in EVERY namespace (the established repo idiom — harbor/guacamole/vpa
-    # use it for the same broad in-cluster consumer reachability) so no real
-    # consumer is missed — the #3572 regression was OVER-restriction, not under.
-    # This is a data-tier engine (consumers only WRITE app SQL on 5432), so the
-    # broad allow is scoped to a single port; the replication / own-cluster /
-    # operator carve-outs below remain intact.
+    # THE BOUND CONSUMERS (SEC-621): this policy selects ALL primary-CR Pods, so
+    # it default-denies EVERY ingress it does not list, a consumer's too (#3577:
+    # keycloak timed out and the whole sign-in chain was down). The list comes
+    # from the bindings (bp-postgres.consumerPeers), so a new binding opens its
+    # own path in the render that creates its database, and nothing else does.
     - from:
-        - namespaceSelector: {}
+        {{- include "bp-postgres.consumerPeers" . | nindent 8 }}
       ports:
         - port: 5432
           protocol: TCP
@@ -117,62 +105,6 @@ spec:
       ports:
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
-{{- if gt (len (dig "networkPolicy" "crossRegionPeerClusters" (list) (.Values.topology | default dict))) 0 }}
----
-# CROSS-REGION DR (#4846): the REPLICA region's Pods (consumers + the replica
-# Cluster's pg_basebackup / WAL streaming) reach the primary's 5432 over Cilium
-# ClusterMesh. They arrive as KNOWN Cilium endpoints carrying their OWN pod
-# security identity — NOT a CIDR identity — so a k8s-NetworkPolicy `ipBlock`
-# rule NEVER admits them: Cilium assigns a CIDR identity ONLY to IPs that are
-# NOT known endpoints, so a ClusterMesh remote pod is `match none` → deny (the
-# #4847 ipBlock shipped inert; proven on a live pair). A k8s-netpol label selector is
-# ALSO implicitly local-cluster-scoped (Cilium ANDs `io.cilium.k8s.policy.
-# cluster=<local>`), so it can't match a remote endpoint either. The CORRECT
-# admission is an identity-based CiliumNetworkPolicy selecting the peer
-# cluster(s) by the `io.cilium.k8s.policy.cluster` label — this exact shape made
-# region-b→region-a pg_isready succeed + the DR replica basebackup complete on
-# a live pair. Gated on crossRegionPeerClusters (the peer ClusterMesh name(s), stamped
-# by catalyst-api at the post-mesh cnpg-pair flip); EMPTY (singleton /
-# single-region) → NO CNP → byte-identical default render.
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: {{ include "bp-postgres.instanceName" . }}-crossregion-dr-primary
-  namespace: {{ include "bp-postgres.namespace" . }}
-  labels:
-    {{- include "bp-postgres.labels" . | nindent 4 }}
-    catalyst.openova.io/cnpg-pair: {{ include "bp-postgres.instanceName" . | quote }}
-spec:
-  endpointSelector:
-    matchLabels:
-      cnpg.io/cluster: {{ include "bp-postgres.instanceName" . }}
-  ingress:
-    - fromEndpoints:
-        - matchExpressions:
-            - key: io.cilium.k8s.policy.cluster
-              operator: In
-              values:
-                {{- range (dig "networkPolicy" "crossRegionPeerClusters" (list) (.Values.topology | default dict)) }}
-                - {{ . | quote }}
-                {{- end }}
-            # ANY-NAMESPACE (#4854 row 67 L2): a namespaced CNP's fromEndpoints
-            # is implicitly ANDed with `k8s:io.kubernetes.pod.namespace=<this
-            # policy's namespace>` (proven live — the derived selector
-            # carried `namespace=shared-data`). Without this Exists expression the
-            # rule admits ONLY peer-region Pods in shared-data (the DR replica),
-            # silently denying every cross-region SHARED-PG CONSUMER in another
-            # namespace (grafana ns=grafana, keycloak, gitea, harbor, powerdns …)
-            # → `Policy denied` DROP at the primary's bpf_lxc. Referencing the
-            # namespace label here suppresses the implicit same-namespace AND, so
-            # the rule matches consumers in EVERY peer-region namespace — the
-            # cross-cluster mirror of the in-region `namespaceSelector:{}` above.
-            - key: k8s:io.kubernetes.pod.namespace
-              operator: Exists
-      toPorts:
-        - ports:
-            - port: "5432"
-              protocol: TCP
-{{- end }}
 {{- end }}
 {{- if $isReplica }}
 ---
@@ -194,25 +126,13 @@ spec:
       cnpg.io/cluster: {{ include "bp-postgres.replicaName" . }}
   policyTypes: [Ingress]
   ingress:
-    # LOCAL SHARED-PG CONSUMERS (2026-09-13, the replica-side twin of the
-    # #3577 rule above). This policy selects EVERY replica-CR Pod and so
-    # default-denies every ingress it does not list — and until now it listed
-    # no consumer at all, because in steady state region-B's consumers write
-    # through the ClusterMesh-global `-mesh-rw` alias to region A. After a
-    # #6149 promotion that same alias re-homes onto THIS cluster (#6753: the
-    # replica-side stub selects the promoted `<instance>-replica`, affinity
-    # local → REAL local backends), so region-B's own keycloak / gitea / harbor
-    # / grafana dial the promoted primary in-region on 5432 — and this policy
-    # DROPPED them. Measured on a live pair: region B held the writable primary for
-    # all three shared instances, region-B keycloak logged `Trying to connect
-    # to PostgreSQL server shared-pg-mesh-rw ... timeout`, gitea's init
-    # container never passed, every region-B consumer was down while region-A
-    # consumers (admitted by the peer-identity CNP below) reached the same
-    # Pods. Same scope as the primary side: one port, every namespace — a
-    # standby must be consumer-reachable the instant it is promoted, not one
-    # helm render later.
+    # THE BOUND CONSUMERS OF THIS REGION (the twin of the primary's rule). In
+    # steady state region B's consumers write to region A through the
+    # ClusterMesh-global `-mesh-rw` alias; after a promotion (#6149, #6753) that
+    # alias re-homes onto THIS Cluster and they dial it in-region. A standby must
+    # answer its consumers the instant it is promoted, not one helm render later.
     - from:
-        - namespaceSelector: {}
+        {{- include "bp-postgres.consumerPeers" . | nindent 8 }}
       ports:
         - port: 5432
           protocol: TCP
@@ -265,18 +185,30 @@ spec:
       ports:
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
+{{- end }}
 {{- if gt (len (dig "networkPolicy" "crossRegionPeerClusters" (list) (.Values.topology | default dict))) 0 }}
 ---
-# CROSS-REGION DR (#4846): the PRIMARY region's Pods (the primary Cluster
-# streaming to this replica + consumers reading the replica's -mesh-rw) reach
-# the replica's 5432 over ClusterMesh as KNOWN endpoints with their OWN pod
-# identity — an `ipBlock` never matches them (same inert-ipBlock root cause as
-# the primary side above). Admit them by cluster identity via a
-# CiliumNetworkPolicy selecting the peer ClusterMesh name(s). EMPTY → no CNP.
+# CROSS-REGION DR (#4846): the REPLICA region's Pods (consumers + the replica
+# Cluster's pg_basebackup / WAL streaming) reach the primary's 5432 over Cilium
+# ClusterMesh. They arrive as KNOWN Cilium endpoints carrying their OWN pod
+# security identity — NOT a CIDR identity — so a k8s-NetworkPolicy `ipBlock`
+# rule NEVER admits them: Cilium assigns a CIDR identity ONLY to IPs that are
+# NOT known endpoints, so a ClusterMesh remote pod is `match none` → deny (the
+# #4847 ipBlock shipped inert; proven on a live pair). A k8s-netpol label selector is
+# ALSO implicitly local-cluster-scoped (Cilium ANDs `io.cilium.k8s.policy.
+# cluster=<local>`), so it can't match a remote endpoint either. The CORRECT
+# admission is an identity-based CiliumNetworkPolicy selecting the peer
+# cluster(s) by the `io.cilium.k8s.policy.cluster` label — this exact shape made
+# region-b→region-a pg_isready succeed + the DR replica basebackup complete on
+# a live pair. The replica side needs the same for the primary Cluster's Pods and
+# the consumers of its -mesh-rw, so both sides share this one template, each
+# selecting its own Cluster. Gated on crossRegionPeerClusters (the peer
+# ClusterMesh name(s), stamped by catalyst-api at the post-mesh cnpg-pair flip);
+# EMPTY (singleton / single-region) → NO CNP of this kind.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ include "bp-postgres.instanceName" . }}-crossregion-dr-replica
+  name: {{ include "bp-postgres.instanceName" . }}-crossregion-dr-{{ ternary "replica" "primary" (ne $isReplica "") }}
   namespace: {{ include "bp-postgres.namespace" . }}
   labels:
     {{- include "bp-postgres.labels" . | nindent 4 }}
@@ -284,33 +216,92 @@ metadata:
 spec:
   endpointSelector:
     matchLabels:
-      cnpg.io/cluster: {{ include "bp-postgres.replicaName" . }}
+      cnpg.io/cluster: {{ if $isReplica }}{{ include "bp-postgres.replicaName" . }}{{ else }}{{ include "bp-postgres.instanceName" . }}{{ end }}
   ingress:
     - fromEndpoints:
-        - matchExpressions:
-            - key: io.cilium.k8s.policy.cluster
-              operator: In
-              values:
-                {{- range (dig "networkPolicy" "crossRegionPeerClusters" (list) (.Values.topology | default dict)) }}
-                - {{ . | quote }}
-                {{- end }}
-            # ANY-NAMESPACE (#4854 row 67 L2): a namespaced CNP's fromEndpoints
-            # is implicitly ANDed with `k8s:io.kubernetes.pod.namespace=<this
-            # policy's namespace>` (proven live — the derived selector
-            # carried `namespace=shared-data`). Without this Exists expression the
-            # rule admits ONLY peer-region Pods in shared-data (the DR replica),
-            # silently denying every cross-region SHARED-PG CONSUMER in another
-            # namespace (grafana ns=grafana, keycloak, gitea, harbor, powerdns …)
-            # → `Policy denied` DROP at the primary's bpf_lxc. Referencing the
-            # namespace label here suppresses the implicit same-namespace AND, so
-            # the rule matches consumers in EVERY peer-region namespace — the
-            # cross-cluster mirror of the in-region `namespaceSelector:{}` above.
-            - key: k8s:io.kubernetes.pod.namespace
-              operator: Exists
+        # The peer region's bound consumers and Cluster Pods (SEC-621), by name:
+        # the cross-cluster mirror of the in-region rule above. A namespaced
+        # CNP's fromEndpoints is implicitly ANDed with the policy's own namespace
+        # unless it names one (#4854), so another namespace is always named.
+        {{- $peers := dig "networkPolicy" "crossRegionPeerClusters" (list) (.Values.topology | default dict) }}
+        {{- include "bp-postgres.consumerEndpoints" (dict "root" . "clusters" (dict "operator" "In" "values" $peers)) | nindent 8 }}
       toPorts:
         - ports:
             - port: "5432"
               protocol: TCP
 {{- end }}
 {{- end }}
+{{- /*
+SEC-621: an unbound Pod of the instance's own namespace gets no connection.
+
+The rules above and those of networkpolicy-singleton-operator-probe.yaml only
+ADD the bound consumers. An Organization's namespace also holds the rule
+`allow-same-org`, which admits every Pod of the namespace to every other, and
+policies are a union. So this policy DENIES, and a Cilium deny wins over every
+allow: 5432 of both Clusters of the instance, for each Pod of this namespace
+that is no bound release, no instance of its own, no access session and no
+service account with a login of its own. A Pod of another namespace is not its
+subject: no rule of this chart admits one that no binding names. The kubelet
+and the node carry no cluster label, so they never match.
+
+enableDefaultDeny is false on both sides: the policy takes connections away and
+starts no default deny of its own. Without Cilium there is no such object and
+the Kubernetes NetworkPolicy stands alone.
+*/ -}}
+{{- if and (ne (toString .Values.enabled) "false") .Values.topology.networkPolicy.enabled (.Capabilities.APIVersions.Has "cilium.io/v2") }}
+{{- $clusters := list (include "bp-postgres.instanceName" .) (include "bp-postgres.replicaName" .) | toJson }}
+{{- $sas := include "bp-postgres.boundServiceAccounts" . | fromJsonArray }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "bp-postgres.instanceName" . }}-bound-consumers-only
+  namespace: {{ include "bp-postgres.namespace" . }}
+  labels:
+    {{- include "bp-postgres.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: cnpg.io/cluster
+        operator: In
+        values: {{ $clusters }}
+  enableDefaultDeny:
+    ingress: false
+    egress: false
+  {{- with $sas }}
+  ingress:
+    - fromEndpoints:
+        - matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: io.cilium.k8s.policy.serviceaccount
+              operator: In
+              values: {{ toJson . }}
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+  {{- end }}
+  ingressDeny:
+    - fromEndpoints:
+        - matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: app.kubernetes.io/instance
+              operator: NotIn
+              values: {{ include "bp-postgres.admittedReleases" . }}
+            - key: cnpg.io/cluster
+              operator: NotIn
+              values: {{ $clusters }}
+            - key: access.openova.io/session
+              operator: DoesNotExist
+            {{- with $sas }}
+            - key: io.cilium.k8s.policy.serviceaccount
+              operator: NotIn
+              values: {{ toJson . }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
 {{- end }}

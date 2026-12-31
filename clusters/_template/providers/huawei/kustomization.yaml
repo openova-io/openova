@@ -21,3 +21,4 @@ resources:
   - ../../bootstrap-kit/55b-bp-huawei-evs-csi.yaml
   - ../../bootstrap-kit/55c-bp-huawei-cloud-controller.yaml
   - values/provider-values-bp-machine-operations.yaml
+  - values/provider-values-bp-system-upgrade-controller.yaml

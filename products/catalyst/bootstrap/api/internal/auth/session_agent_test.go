@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openova-io/openova/core/services/shared/sessions"
 )
 
 // signedJWT signs header and payload with key, RS256.
@@ -88,7 +90,7 @@ func TestValidateToken_OtherKidUsesTheKeySet(t *testing.T) {
 			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(remote.E)).Bytes())}}})
 	}))
 	defer srv.Close()
-	cfg := &Config{LocalPublicKey: &local.PublicKey, LocalKeyID: "local-kid", JWKSCache: NewJWKSCache(srv.URL, time.Minute),
+	cfg := &Config{LocalPublicKey: &local.PublicKey, LocalKeyID: "local-kid", JWKSCache: sessions.NewJWKSCache(srv.URL, time.Minute),
 		RealmIssuers: []string{testRealmIssuer}, ClientID: testClient}
 	tok := signedJWT(t, remote, `{"alg":"RS256","typ":"JWT","kid":"kc-kid"}`,
 		payload{"iss": testRealmIssuer, "sub": "u-1", "typ": "Bearer", "azp": testClient, "exp": time.Now().Add(time.Minute).Unix()}.json(t))

@@ -49,30 +49,7 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: VALKEY_ADDR
-            {{- /* #5487 — VALKEY_PASSWORD is rendered ONLY when the operator
-                 has declared that Valkey wants a password. bp-valkey ships
-                 `auth.enabled: false` since 1.0.2 (TBD-V12 #2003), so bitnami
-                 creates no `valkey` Secret, the lookup in
-                 valkey-cross-ns-secret.yaml finds nothing, and
-                 `org-valkey-auth` never exists — verified live on hw291. The
-                 previous unconditional `optional: true` ref therefore READ as
-                 authenticated while RESOLVING to anonymous on every Sovereign.
-                 Default (auth off) now emits no env at all: the manifest says
-                 exactly what the connection does, and
-                 core/services/shared/db/valkey.go takes its no-auth path on the
-                 empty value as before. With auth on, `optional: false` makes a
-                 missing mirror a LOUD CreateContainerConfigError (kubelet
-                 retries until the mirror lands) rather than a silent
-                 anonymous connect. The `default` ACL user uses requirepass, so
-                 VALKEY_USERNAME stays empty either way. Issue #863. */}}
-            {{- if .Values.orgServices.valkey.auth.enabled }}
-            - name: VALKEY_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.orgServices.valkey.destSecretName | default "org-valkey-auth" }}
-                  key: {{ .Values.orgServices.valkey.sourcePasswordKey | default "valkey-password" }}
-                  optional: false
-            {{- end }}
+            {{- include "catalyst.orgValkeyPasswordEnv" . }}
             - name: CORS_ORIGIN
               valueFrom:
                 configMapKeyRef:
@@ -121,13 +98,12 @@ spec:
               # 429s during normal use (issue #106). 600 rpm = 10 req/s
               # per IP, still tight enough to throttle abuse.
               value: "600"
-            # Trusted-proxy allowlist: only X-Forwarded-For / X-Real-IP headers
-            # received from these CIDRs are honoured. 10.42.0.0/16 is the k3s
-            # pod CIDR, which Traefik (the only legitimate upstream) sits in.
-            # Direct callers from outside the cluster are untrusted — their
-            # XFF headers are ignored so they cannot rotate rate-limit buckets.
+            # The ranges the platform's Gateway calls this service from: the
+            # Pod ranges of every region of the installation. From there the
+            # last entry of X-Forwarded-For is the caller's address, which the
+            # limits count by; from elsewhere the header is not read.
             - name: GATEWAY_TRUSTED_PROXIES
-              value: "10.42.0.0/16"
+              value: {{ join "," .Values.orgServices.gateway.trustedProxies | quote }}
             # CTL-710 — the state stream of an Organization: catalyst-api,
             # and the token the gateway presents there (volume below).
             - name: CATALYST_API_URL

@@ -21,8 +21,9 @@
 {{- $cloudCredentials := (.Values.catalystApi.cloudCredentials | default dict).secretProviderClass }}
 {{- /* SOV-810: a mothership provisions Sovereigns, so it always mounts its
   cloud credentials; without a class named it takes the class of the
-  mothership's literal manifest. */}}
-{{- if and (not $cloudCredentials) (eq (.Values.global.sovereignMode | default "sovereign") "mothership") }}
+  mothership's literal manifest. SOV-631: so does any installation that names
+  clouds, whose class secretproviderclass-cloud-credentials.yaml renders. */}}
+{{- if and (not $cloudCredentials) (or (.Values.catalystApi.cloudCredentials | default dict).clouds (eq (.Values.global.sovereignMode | default "sovereign") "mothership")) }}
 {{- $cloudCredentials = "catalyst-api-cloud-credentials" }}
 {{- end }}
 {{- /* ADR-0045: a Sovereign with its own mail server whose parent offers its
@@ -1095,6 +1096,17 @@ spec:
             # sso-configure BAO_ADDR value in bp-openbao.
             - name: CATALYST_OPENBAO_ADDR
               value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.openbaoAddr | default (include "openova.openbao.address" .) }}{{ end }}'
+            # CATALYST_SESSION_STORE_ADDR (ACC-617) — host:port of the Valkey
+            # of this region, which holds the record of ended sign-in
+            # sessions; every authenticated request reads it, and a session
+            # it cannot be asked about is refused. Empty without a
+            # sovereignFQDN: the parent runs no bp-valkey and keeps the record
+            # in CATALYST_SESSION_STORE_DIR (ACC-625), on the volume its one
+            # replica already has.
+            - name: CATALYST_SESSION_STORE_ADDR
+              value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.sessionStoreAddr | default (printf "%s:%v" .Values.orgServices.valkey.host .Values.orgServices.valkey.port) }}{{ end }}'
+            - name: CATALYST_SESSION_STORE_DIR
+              value: '{{ if not .Values.global.sovereignFQDN }}/var/lib/catalyst/ended-sessions{{ end }}'
             # CATALYST_OPENBAO_CA_FILE (SEC-330) — the certificate authority
             # of the store's TLS listener: ca.crt of the ConfigMap
             # openbao-listener-ca that bp-openbao writes and reflects here.
@@ -2032,12 +2044,12 @@ spec:
               mountPath: /var/run/secrets/openova
               readOnly: true
             {{- end }}
-            {{- if eq (.Values.global.orgDNS | default "central") "local" }}
-            # SOV-330: the key of the Sovereign's own PowerDNS (see CATALYST_ORG_DNS).
+            # The key of the Sovereign's own PowerDNS. In every mode of
+            # CATALYST_ORG_DNS: the mail records (SVC-623) are written with it,
+            # read from this file at each use.
             - name: org-dns
               mountPath: /var/run/secrets/org-dns
               readOnly: true
-            {{- end }}
             # SEC-224: the catalyst-pin broker's client secret, the file
             # client-secret, read once at start by main.go (internal/secretfile).
             - name: pin-broker
@@ -2139,13 +2151,12 @@ spec:
             volumeAttributes:
               secretProviderClass: {{ $cloudCredentials | quote }}
         {{- end }}
-        {{- if eq (.Values.global.orgDNS | default "central") "local" }}
-        # SOV-330: the reflected copy of the key bp-powerdns generates (optional: the Pod starts first).
+        # SOV-330: the reflected copy of the key bp-powerdns generates (optional: the Pod
+        # starts first, the kubelet adds the file to the running Pod when the copy arrives).
         - name: org-dns
           secret:
             secretName: powerdns-org-dns-api-key
             optional: true
-        {{- end }}
         # SEC-224: the Secret templates/catalyst-api-pin-broker.yaml
         # materialises from the store (optional: the Pod may start first, and
         # a mothership has none; Reloader rolls the Pod when it lands).

@@ -30,7 +30,7 @@ func TestRouteTable_BillingOfferIsPublic(t *testing.T) {
 		auth: other.URL, catalog: other.URL, tenant: other.URL, provisioning: other.URL,
 		billing: billing.URL, domain: other.URL, notification: other.URL,
 	}
-	mux := newMux(NewProxyHandler(apiRoutes(u), []byte("route-table-secret"), nil), http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*")
+	mux := newMux(NewProxyHandler(apiRoutes(u), []byte("route-table-secret"), nil, nil), http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*")
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
@@ -88,7 +88,7 @@ func TestRouteTable_NoPlanOrAddOnRoutes(t *testing.T) {
 		auth: other.URL, catalog: catalog.URL, tenant: other.URL, provisioning: other.URL,
 		billing: billing.URL, domain: other.URL, notification: other.URL,
 	}
-	mux := newMux(NewProxyHandler(apiRoutes(u), []byte("route-table-secret"), nil), http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*")
+	mux := newMux(NewProxyHandler(apiRoutes(u), []byte("route-table-secret"), nil, nil), http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*")
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 

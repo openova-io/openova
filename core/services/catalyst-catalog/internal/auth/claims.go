@@ -1,21 +1,12 @@
-// Package auth extracts the caller's Keycloak claims from incoming
-// HTTP requests so per-Org access filtering in the source resolver can
-// honor the session's Group memberships.
+// Package auth decides who the caller of a catalog request is, so that the
+// source resolver can show each Organization's private entries to its own
+// members only.
 //
-// CONTRACT: catalyst-catalog is deployed behind catalyst-api (Cilium
-// Gateway HTTPRoute proxy) per the EPIC-2 Slice L brief — catalyst-api
-// validates the JWT signature against Keycloak JWKS and forwards the
-// validated request. Catalog-svc therefore extracts claims from the
-// already-validated session token without re-running JWKS validation
-// on the hot path.
-//
-// Per docs/INVIOLABLE-PRINCIPLES.md #1 we still validate the JWT
-// shape (3 base64url segments), parse claims, check `exp`, and reject
-// anonymous reads unless `CATALOG_ANONYMOUS_READS=true` is set. JWKS
-// signature verification is not done in-process — it is the proxy's
-// responsibility. A future hardening slice can add an optional
-// `CATALOG_JWKS_URL` env-var to verify in-process when not deployed
-// behind catalyst-api.
+// Every token is checked as the control-plane API checks it (session.go): the
+// signature, the issuer, the kind, the client or audience, the expiry, and the
+// record of ended sessions. The service checks it itself on every request,
+// whichever way the request came: through the API's proxy or through the
+// HTTPRoute on the API's host. Without a check it refuses the request.
 //
 // SEAM: this file mirrors the `Claims` struct from
 // products/catalyst/bootstrap/api/internal/auth/session.go (slice D2)
@@ -32,7 +23,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 )
 
 // Claims is the subset of Keycloak claims the catalog uses. Mirrors
@@ -47,14 +37,13 @@ type Claims struct {
 	RealmAccess   struct {
 		Roles []string `json:"roles,omitempty"`
 	} `json:"realm_access,omitempty"`
-	Exp int64 `json:"exp,omitempty"`
 }
 
 // ErrNoSession is returned when no session cookie / bearer header is
 // present.
 var ErrNoSession = errors.New("auth: no session token")
 
-// ErrInvalidSession wraps malformed-JWT / expired-token failures.
+// ErrInvalidSession wraps every reason for which a token is not a session.
 var ErrInvalidSession = errors.New("auth: invalid session token")
 
 // ExtractFromRequest reads the session token from (1) Authorization
@@ -93,8 +82,8 @@ func ExtractFromRequest(r *http.Request, cookieName string) (string, error) {
 	return "", ErrNoSession
 }
 
-// ParseClaims decodes the JWT payload (no signature verification — see
-// package doc) and validates `exp`.
+// ParseClaims decodes the JWT payload. It verifies nothing: SessionCheck.Session
+// calls it for a token it has verified.
 func ParseClaims(token string) (*Claims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -107,9 +96,6 @@ func ParseClaims(token string) (*Claims, error) {
 	var c Claims
 	if err := json.Unmarshal(payload, &c); err != nil {
 		return nil, fmt.Errorf("%w: parse payload: %v", ErrInvalidSession, err)
-	}
-	if c.Exp > 0 && time.Unix(c.Exp, 0).Before(time.Now()) {
-		return nil, fmt.Errorf("%w: token expired at %s", ErrInvalidSession, time.Unix(c.Exp, 0))
 	}
 	return &c, nil
 }

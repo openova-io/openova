@@ -18,8 +18,8 @@ For each entry of `buckets` the chart renders one `ObjectBucket` (`compose.openo
 definition [`objectbucket.yaml`](../crossplane-claims/chart/templates/xrds/objectbucket.yaml) of
 bp-crossplane-claims) in `catalyst-infra`:
 
-- its name is `ob-<name>-<8 hex of sha256 of namespace/name/alias>`, a DNS label of at most 63
-  characters that never names another Workspace of the namespace;
+- its name is `ob-<name>-<8 hex of sha256 of namespace/name/alias>` (the digest also takes
+  `consumer.organizationId` when the Context has it), a DNS label of at most 63 characters that never names another Workspace of the namespace;
 - its spec is the entry's `binding.path`, `versioning` and `retentionDays`, nothing else.
 
 The definition's default Composition, the one the pack of the region's cloud installs

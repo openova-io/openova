@@ -743,4 +743,15 @@ if [ "$(grep -c 'port: ' <<<"$_ax25")" != "1" ]; then
 fi
 echo "  PASS (egress TCP/3001 to the Axon Pods of every cluster)"
 
+echo "[baseline-cnp] Case 26: the setup Job of the mail server reaches catalyst-api on 8080, no other Pod of the namespace, and nothing else of namespace platform does (SVC-623)"
+# The Job asks catalyst-api whether the DNS records of the mail domain are
+# published. Without the rule the call is dropped and the Job never turns green.
+_ms26=$(yq -N -o=json -I=0 'select(.metadata.name == "baseline-default-deny") | [(.spec, .specs[]) | select((.ingress // [] | tojson) | contains("\"platform\""))] | map({"to": .endpointSelector, "in": .ingress})' "$TMP/cnp.yaml")
+_want26='[{"to":{"matchLabels":{"app.kubernetes.io/name":"catalyst-api"}},"in":[{"fromEndpoints":[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"platform","k8s:catalyst.openova.io/job":"stalwart-sovereign-setup"}}],"toPorts":[{"ports":[{"port":"8080","protocol":"TCP"}]}]}]}]'
+if [ "$_ms26" != "$_want26" ]; then
+  printf 'FAIL: the ingress of namespace platform is not the setup Job to catalyst-api on TCP/8080 alone. Rendered:\n%s\n' "$_ms26" >&2
+  exit 1
+fi
+echo "  PASS (the pods of the setup Job, TCP/8080)"
+
 echo "[baseline-cnp] All gates green."

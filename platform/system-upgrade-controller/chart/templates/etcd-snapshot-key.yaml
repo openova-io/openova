@@ -1,0 +1,152 @@
+{{- /*
+The key pair of the etcd snapshots (ADR-0060, decision 3; ADR-0036 B3). The Plan
+etcd-snapshot-key runs sovereign-ops etcd-snapshot-key on every control-plane
+node, one after the other, a node that joins later included, when sovereign-ops
+publishes another version of the pair, and again when the image's pin moves. As
+in node-ssh-trust.yaml the version is the channel's answer and the annotation
+adds the image to what the controller compares. The version holds the direction
+too, so a way back to the pair of before is a version of its own.
+
+No cordon, no drain and no window: nothing is restarted. One node at a time, so
+a node that cannot upload with the new pair stops the Plan at that node, with its
+old file back.
+
+The Job is root on the node, as the Jobs of the two Plans beside this one. Its
+ServiceAccount may request a token of itself, for the store, and read and mark
+Nodes. It dials the store's TLS listener, which serves at every stage of
+SEC-330: the key pair crosses the node's network and never does so in the clear.
+/readyz is open to every signed-in account of the cluster.
+*/ -}}
+{{- if .Values.etcdSnapshotKey.enabled }}
+{{- $k := .Values.etcdSnapshotKey }}
+{{- $t := .Values.nodeSSHTrust }}
+{{- if not (regexMatch "^[0-9a-f]{7,40}$" (toString $t.image.tag)) }}
+{{- fail (printf "nodeSSHTrust.image.tag must be the short SHA of a sovereign-ops image, not %q" (toString $t.image.tag)) }}
+{{- end }}
+{{- if not (regexMatch "^https?://[a-z0-9.-]+(:[0-9]{1,5})?/[a-z0-9/-]*[a-z0-9]$" (toString $k.channel)) }}
+{{- fail (printf "etcdSnapshotKey.channel must be the address that answers with the version of the key pair, not %q" (toString $k.channel)) }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: etcd-snapshot-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: system-upgrade-etcd-snapshot-key
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: system-upgrade-etcd-snapshot-key
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system-upgrade-etcd-snapshot-key
+subjects:
+  - kind: ServiceAccount
+    name: etcd-snapshot-key
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: system-upgrade-etcd-snapshot-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [etcd-snapshot-key]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: system-upgrade-etcd-snapshot-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: system-upgrade-etcd-snapshot-key
+subjects:
+  - kind: ServiceAccount
+    name: etcd-snapshot-key
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: upgrade.cattle.io/v1
+kind: Plan
+metadata:
+  name: etcd-snapshot-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+  annotations:
+    upgrade.cattle.io/digest: spec.upgrade.image
+spec:
+  concurrency: 1
+  {{- /* One run ends itself after 12 minutes and puts the old file back. The
+  Job's deadline covers its repetitions too, and the controller starts no other
+  Job for the same version after it, so it is six hours: a store or a bucket
+  that is away for a while needs nobody. Not without a deadline, since a Job
+  that hangs on an image nobody can pull would then hold the Job of the next
+  pin for ever. */}}
+  jobActiveDeadlineSecs: 21600
+  nodeSelector:
+    matchExpressions:
+      - key: node-role.kubernetes.io/control-plane
+        operator: In
+        values: ["true"]
+  tolerations:
+    - operator: Exists
+  serviceAccountName: etcd-snapshot-key
+  {{- with $t.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  upgrade:
+    image: "{{ $t.image.repository }}:{{ $t.image.tag }}"
+    {{- /* k3s and systemctl run in the node's root (chroot), and the file is
+    root's: root with every capability, as in node-ssh-trust.yaml. */}}
+    securityContext:
+      privileged: true
+      runAsNonRoot: false
+      runAsUser: 0
+      runAsGroup: 0
+      readOnlyRootFilesystem: true
+    envs:
+      - name: OPENBAO_CA
+        valueFrom:
+          configMapKeyRef:
+            name: {{ $k.storeCA.configMap | quote }}
+            key: {{ $k.storeCA.key | quote }}
+            optional: true
+    args:
+      - etcd-snapshot-key
+      - --host
+      - /host
+      - --node
+      - $(SYSTEM_UPGRADE_NODE_NAME)
+      - --store
+      - "https://openbao.openbao.svc.cluster.local:8202"
+      - --namespace
+      - {{ .Release.Namespace | quote }}
+      - --account
+      - etcd-snapshot-key
+  channel: {{ $k.channel | quote }}
+{{- end }}

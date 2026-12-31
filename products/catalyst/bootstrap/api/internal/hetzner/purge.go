@@ -18,6 +18,7 @@ package hetzner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -263,11 +264,11 @@ func Purge(ctx context.Context, token, sovereignFQDN string, progress func(msg s
 	// `csi.hetzner.cloud/csi-driver-name=...` plus the per-cluster
 	// label; if our canonical label was applied via Crossplane's
 	// composition (preferred path), this label sweep catches them.
-	// Otherwise the name-prefix pass below picks up only those whose
-	// names start with `catalyst-<fqdn-dashes>-`. Volumes named by the
-	// CSI driver (PVC-uid form `pvc-xxx`) are NOT caught by either pass
-	// — operator must clean those manually OR the Crossplane composition
-	// must be extended to label them. Tracked separately.
+	// Volumes named by the CSI driver (PVC-uid form `pvc-xxx`) carry the
+	// label because the wipe gives it to every volume attached to a server
+	// of the Sovereign before its destroy (LabelAttachedVolumes). One that
+	// was attached to no server at that time is caught by neither pass; the
+	// label step names it for the report of the wipe.
 	volumes, err := listResources(ctx, token, "/v1/volumes", labelSelector, "volumes")
 	if err != nil {
 		report.Errors = append(report.Errors, "list volumes: "+err.Error())
@@ -540,19 +541,17 @@ func listAllSSHKeysWithPublicKey(ctx context.Context, token string) ([]hetznerSS
 			return nil, fmt.Errorf("hetzner list-all ssh_keys: unexpected status %d: %s", resp.StatusCode, body.errMsg())
 		}
 
-		raw, ok := body.raw["ssh_keys"]
-		if ok {
-			var entries []hetznerSSHKey
-			if err := json.Unmarshal(raw, &entries); err == nil {
-				out = append(out, entries...)
-			}
+		var entries []hetznerSSHKey
+		if err := body.into("ssh_keys", &entries); err != nil {
+			return nil, fmt.Errorf("hetzner list-all ssh_keys: %w", err)
 		}
+		out = append(out, entries...)
 		if !body.hasNextPage() {
 			break
 		}
 		page++
 		if page > 50 {
-			break // sanity bound
+			return nil, errListTooLong
 		}
 	}
 	return out, nil
@@ -693,8 +692,8 @@ func purgeByNamePrefix(ctx context.Context, token, prefix string, report *PurgeR
 	// Volumes (name-prefix fallback). After all servers above are gone,
 	// volumes are unattached and DELETE succeeds. Volumes named via the
 	// CSI driver's PVC-uid scheme (`pvc-xxx`) won't match the prefix —
-	// those need the canonical label which the Crossplane composition
-	// applies (or, when the composition lags, manual operator cleanup).
+	// those need the canonical label, which the wipe gives them before its
+	// destroy (LabelAttachedVolumes).
 	volumes, err := listAllResources(ctx, token, "/v1/volumes", "volumes")
 	if err != nil {
 		report.Errors = append(report.Errors, "name-prefix list volumes: "+err.Error())
@@ -802,14 +801,17 @@ func listAllResources(ctx context.Context, token, path, listKey string) ([]hetzn
 			return nil, fmt.Errorf("hetzner list-all %s: unexpected status %d: %s", path, resp.StatusCode, body.errMsg())
 		}
 
-		entries, _ := body.list(listKey)
+		entries, err := body.list(listKey)
+		if err != nil {
+			return nil, fmt.Errorf("hetzner list %s: %w", path, err)
+		}
 		out = append(out, entries...)
 		if !body.hasNextPage() {
 			break
 		}
 		page++
 		if page > 50 {
-			break // sanity bound
+			return nil, errListTooLong
 		}
 	}
 	return out, nil
@@ -822,6 +824,8 @@ type hetznerResource struct {
 	Name string `json:"name"`
 	// Server is the server a volume is attached to; nil when detached.
 	Server *int64 `json:"server"`
+	// Labels are the labels the resource carries.
+	Labels map[string]string `json:"labels"`
 }
 
 // keepAttachedVolume reports whether volume r is attached to a server: the
@@ -868,14 +872,17 @@ func listResources(ctx context.Context, token, path, labelSelector, listKey stri
 			return nil, fmt.Errorf("hetzner list %s: unexpected status %d: %s", path, resp.StatusCode, body.errMsg())
 		}
 
-		entries, _ := body.list(listKey)
+		entries, err := body.list(listKey)
+		if err != nil {
+			return nil, fmt.Errorf("hetzner list %s: %w", path, err)
+		}
 		out = append(out, entries...)
 		if !body.hasNextPage() {
 			break
 		}
 		page++
 		if page > 50 {
-			break // sanity bound
+			return nil, errListTooLong
 		}
 	}
 	return out, nil
@@ -1013,24 +1020,35 @@ func (purgeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // logic stays readable in one place.
 type hetznerListBody struct {
 	raw map[string]json.RawMessage
+	err error // why the body could not be read whole
 }
+
+// errListTooLong: a list cut short is not a complete one, so it is no answer.
+var errListTooLong = errors.New("the list has more than 50 pages")
 
 func decodeBody(resp *http.Response) hetznerListBody {
 	body := hetznerListBody{raw: map[string]json.RawMessage{}}
-	_ = json.NewDecoder(resp.Body).Decode(&body.raw)
+	body.err = json.NewDecoder(resp.Body).Decode(&body.raw)
 	return body
 }
 
-func (b hetznerListBody) list(key string) ([]hetznerResource, error) {
+// into reads the list under key. An answer that was cut or holds no such list
+// is an error, never an empty list: a wipe would take it for "nothing there".
+func (b hetznerListBody) into(key string, entries any) error {
+	if b.err != nil {
+		return fmt.Errorf("the answer could not be read: %w", b.err)
+	}
 	raw, ok := b.raw[key]
 	if !ok {
-		return nil, nil
+		return fmt.Errorf("the answer holds no %s key", key)
 	}
+	return json.Unmarshal(raw, entries)
+}
+
+func (b hetznerListBody) list(key string) ([]hetznerResource, error) {
 	var entries []hetznerResource
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		return nil, err
-	}
-	return entries, nil
+	err := b.into(key, &entries)
+	return entries, err
 }
 
 func (b hetznerListBody) hasNextPage() bool {
@@ -1083,6 +1101,9 @@ type VerifyReport struct {
 	PrimaryIPs    []string
 	FloatingIPs   []string
 	Errors        []string
+
+	// VolumesUnknown is true when the list of the volumes could not be read.
+	VolumesUnknown bool
 }
 
 // Total returns the count of surviving catalyst-* resources across kinds.
@@ -1132,7 +1153,7 @@ func (v VerifyReport) AsMap() map[string][]string {
 // `catalyst.openova.io/sovereign=<fqdn>`. Resources with names starting
 // `bastion` are hard-excluded so the canonical break-glass infrastructure
 // (bastion-IP, mothership bastion SSH key, etc. — same protection rule as
-// the HCS port per memory feedback_hcs_kom4dc_wipe_cascade_quirks) is
+// the wipe of the Huawei provider) is
 // never flagged as a residual.
 //
 // Returns ok=true + an empty VerifyReport iff the post-wipe scan found
@@ -1180,6 +1201,7 @@ func VerifyZeroOrphans(ctx context.Context, token, sovereignFQDN string, progres
 		survivors, err := listResources(ctx, token, k.path, labelSelector, k.listKey)
 		if err != nil {
 			report.Errors = append(report.Errors, "verify list "+k.listKey+": "+err.Error())
+			report.VolumesUnknown = report.VolumesUnknown || k.listKey == "volumes"
 			continue
 		}
 		for _, r := range survivors {

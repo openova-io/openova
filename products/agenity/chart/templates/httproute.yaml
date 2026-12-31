@@ -5,8 +5,10 @@ carries the bare-root → /app/?token=<sentinel> spaTokenSeed redirect. Two
 HTTPRoutes on one hostname is undefined routing, so suppress this route then.
 It renders ONLY for a non-gated test install (oidcGate.enabled=false), serving
 the host un-gated with the chart's own bare-root → /app/ redirect (pre-#4553).
+With no host it renders nothing, as the gate does: a route that names no host
+answers for every host of the Gateway and is refused at admission (SEC-648).
 */ -}}
-{{- if and .Values.httpRoute.enabled (not (include "agenity.gateEnabled" .)) }}
+{{- if and .Values.httpRoute.enabled (not (include "agenity.gateEnabled" .)) (include "agenity.gateHostname" .) }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -17,10 +19,12 @@ spec:
   parentRefs:
     - name: {{ .Values.httpRoute.parentRef.name }}
       namespace: {{ .Values.httpRoute.parentRef.namespace }}
-  {{- if .Values.httpRoute.hostnames }}
   hostnames:
-    {{- toYaml .Values.httpRoute.hostnames | nindent 4 }}
-  {{- end }}
+    {{- range .Values.httpRoute.hostnames }}
+    - {{ include "agenity.ownHost" (dict "host" . "value" "httpRoute.hostnames") | quote }}
+    {{- else }}
+    - {{ include "agenity.gateHostname" . | quote }}
+    {{- end }}
   rules:
     {{- if .Values.httpRoute.dashboardRedirect.enabled }}
     # ── Rule 1: bare root → the dashboard SPA (#4122) ──────────────────────

@@ -7,7 +7,6 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/openova-io/openova/core/services/shared v0.0.0
 	go.mongodb.org/mongo-driver/v2 v2.1.0
-	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
@@ -16,6 +15,7 @@ require (
 	github.com/nats-io/nats.go v1.37.0 // indirect
 	github.com/nats-io/nkeys v0.4.8 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
+	github.com/valkey-io/valkey-go v1.0.47 // indirect
 	github.com/xdg-go/pbkdf2 v1.0.0 // indirect
 	github.com/xdg-go/scram v1.1.2 // indirect
 	github.com/xdg-go/stringprep v1.0.4 // indirect

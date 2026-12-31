@@ -42,3 +42,35 @@ func TestOrganizationLabelIsOneDNSLabel(t *testing.T) {
 		}
 	}
 }
+
+// TestOrganization_RefusesASignInRealmOfThePlatform: the definition of an
+// Organization refuses the name of a sign-in realm the platform owns, and
+// ReservedOrganizationSlug names it, one case per name.
+func TestOrganization_RefusesASignInRealmOfThePlatform(t *testing.T) {
+	for _, slug := range []string{"sovereign", "master", "catalyst", "openova"} {
+		t.Run(slug, func(t *testing.T) {
+			obj := readSample(t, "organization-sample-reserved-slug.yaml")
+			if err := unstructured.SetNestedField(obj.Object, slug, "spec", "slug"); err != nil {
+				t.Fatal(err)
+			}
+			errs := Validate(obj)
+			if len(errs) != 1 || !strings.Contains(errs[0].Error(), `"spec.slug" must not validate the schema (not)`) {
+				t.Fatalf("want one error, the not rule of spec.slug, got %v", errs)
+			}
+			if !ReservedOrganizationSlug(slug) {
+				t.Fatalf("ReservedOrganizationSlug(%q) = false", slug)
+			}
+		})
+	}
+}
+
+// TestReservedOrganizationSlug_TheRealmOfThisInstallation: the configured realm
+// name is refused beside the list, and an ordinary name is not.
+func TestReservedOrganizationSlug_TheRealmOfThisInstallation(t *testing.T) {
+	t.Setenv("CATALYST_KC_REALM", "north")
+	for slug, want := range map[string]bool{"north": true, "sovereign": true, "mgmt": true, "acme-co": false, "": false} {
+		if got := ReservedOrganizationSlug(slug); got != want {
+			t.Errorf("ReservedOrganizationSlug(%q) = %v, want %v", slug, got, want)
+		}
+	}
+}

@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -226,11 +227,35 @@ func (c *Client) ZoneExists(ctx context.Context, name string) (bool, error) {
 // ZoneNameServers returns the names, without the trailing dot, of the NS set at
 // the apex of the zone name; a zone that does not exist is an error (SOV-330).
 func (c *Client) ZoneNameServers(ctx context.Context, name string) ([]string, error) {
+	records, err := c.records(ctx, name, name, "NS")
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, r := range records {
+		if !r.Disabled {
+			out = append(out, strings.TrimSuffix(strings.ToLower(r.Content), "."))
+		}
+	}
+	return out, nil
+}
+
+// TXTRecords returns the TXT set of name in the zone, in zone-file form and with
+// its disabled values; a zone that does not exist is an error, a name without a
+// TXT set is not (SVC-623).
+func (c *Client) TXTRecords(ctx context.Context, zone, name string) ([]Record, error) {
+	return c.records(ctx, zone, name, "TXT")
+}
+
+// records returns the set of name and typ in the zone. A server that does not
+// know the two rrset filters answers with the whole zone.
+func (c *Client) records(ctx context.Context, zoneName, name, typ string) ([]Record, error) {
 	if c.BaseURL == "" || c.APIKey == "" {
 		return nil, errors.New("powerdns: BaseURL or APIKey not set")
 	}
-	zone := strings.TrimSuffix(strings.TrimSpace(name), ".") + "."
-	u := fmt.Sprintf("%s/api/v1/servers/%s/zones/%s", c.BaseURL, c.ServerID, zone)
+	zone := strings.TrimSuffix(strings.TrimSpace(zoneName), ".") + "."
+	name = strings.TrimSuffix(strings.TrimSpace(name), ".") + "."
+	u := fmt.Sprintf("%s/api/v1/servers/%s/zones/%s?rrset_name=%s&rrset_type=%s", c.BaseURL, c.ServerID, zone, url.QueryEscape(name), typ)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, fmt.Errorf("powerdns: build request: %w", err)
@@ -243,7 +268,7 @@ func (c *Client) ZoneNameServers(ctx context.Context, name string) ([]string, er
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("powerdns: get zone %q status %d: %s", name, resp.StatusCode, truncate(string(respBody), 256))
+		return nil, fmt.Errorf("powerdns: get zone %q status %d: %s", zoneName, resp.StatusCode, truncate(string(respBody), 256))
 	}
 	var body struct {
 		RRSets []struct {
@@ -252,16 +277,12 @@ func (c *Client) ZoneNameServers(ctx context.Context, name string) ([]string, er
 		} `json:"rrsets"`
 	}
 	if err := json.Unmarshal(respBody, &body); err != nil {
-		return nil, fmt.Errorf("powerdns: decode zone %q: %w", name, err)
+		return nil, fmt.Errorf("powerdns: decode zone %q: %w", zoneName, err)
 	}
-	out := []string{}
+	var out []Record
 	for _, rr := range body.RRSets {
-		if strings.EqualFold(rr.Name, zone) && rr.Type == "NS" {
-			for _, r := range rr.Records {
-				if !r.Disabled {
-					out = append(out, strings.TrimSuffix(strings.ToLower(r.Content), "."))
-				}
-			}
+		if strings.EqualFold(rr.Name, name) && rr.Type == typ {
+			out = append(out, rr.Records...)
 		}
 	}
 	return out, nil
@@ -307,16 +328,16 @@ func (c *Client) DeleteZone(ctx context.Context, name string) error {
 // REPLACE is idempotent: PowerDNS replaces the entire rrset with the
 // supplied records, so re-calling with the same set is a no-op.
 type RRSet struct {
-	Name       string    `json:"name"`              // e.g. "console.t110.omani.works."
-	Type       string    `json:"type"`              // "A" / "AAAA" / "CNAME" / "TXT"
-	TTL        int       `json:"ttl"`               // seconds
-	ChangeType string    `json:"changetype"`        // "REPLACE" or "DELETE"
-	Records    []Record  `json:"records,omitempty"` // omitempty so DELETE works without empty array
+	Name       string   `json:"name"`              // e.g. "console.t110.omani.works."
+	Type       string   `json:"type"`              // "A" / "AAAA" / "CNAME" / "TXT"
+	TTL        int      `json:"ttl"`               // seconds
+	ChangeType string   `json:"changetype"`        // "REPLACE" or "DELETE"
+	Records    []Record `json:"records,omitempty"` // omitempty so DELETE works without empty array
 }
 
 // Record is a single resource record inside an RRSet.
 type Record struct {
-	Content  string `json:"content"`  // e.g. "49.12.16.160"
+	Content  string `json:"content"` // e.g. "49.12.16.160"
 	Disabled bool   `json:"disabled"`
 }
 
@@ -357,6 +378,34 @@ func (c *Client) PatchRRSets(ctx context.Context, zone string, rrsets []RRSet) e
 	}
 	return fmt.Errorf("powerdns: patch zone %q status %d: %s",
 		zone, resp.StatusCode, truncate(string(respBody), 256))
+}
+
+// ErrZoneGone is what DeleteRRSets reports when the zone itself does not exist:
+// it holds none of the record sets, so there is nothing left to delete. It is
+// an error so that a caller that does not ask for it never reports a success.
+var ErrZoneGone = errors.New("powerdns: the zone does not exist")
+
+// DeleteRRSets sends the deletions rrsets to zone. When they are refused it
+// reads whether the zone exists (SOV-632): a zone that is gone is ErrZoneGone, a
+// zone that exists is the refusal itself, and a zone that could not be read is
+// the refusal with that reason too, never "gone".
+func DeleteRRSets(ctx context.Context, zones interface {
+	ZoneExists(ctx context.Context, name string) (bool, error)
+	PatchRRSets(ctx context.Context, zone string, rrsets []RRSet) error
+}, zone string, rrsets []RRSet) error {
+	err := zones.PatchRRSets(ctx, zone, rrsets)
+	if err == nil {
+		return nil
+	}
+	exists, readErr := zones.ZoneExists(ctx, zone)
+	switch {
+	case readErr != nil:
+		return fmt.Errorf("%w; whether the zone still exists could not be read: %w", err, readErr)
+	case !exists:
+		return fmt.Errorf("%w: %s", ErrZoneGone, zone)
+	default:
+		return err
+	}
 }
 
 func truncate(s string, max int) string {

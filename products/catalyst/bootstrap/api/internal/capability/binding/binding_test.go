@@ -2,6 +2,7 @@ package binding
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -82,11 +83,56 @@ func TestPlan(t *testing.T) {
 	}
 }
 
+// TestReuseRefusesAnOlderInstance — a Context for one service account is refused on an instance whose installed
+// version keeps no such binding, on the live instance and on its file, and changes neither; a shared Context is
+// taken by every version.
+func TestReuseRefusesAnOlderInstance(t *testing.T) {
+	db := func(version string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]interface{}{"metadata": map[string]interface{}{"name": "db", "namespace": "acme"},
+			"spec": map[string]interface{}{"blueprintRef": map[string]interface{}{"name": "bp-postgres", "version": version},
+				"parameters": map[string]interface{}{"replicas": int64(1)}}}}
+	}
+	entry := func(account string) map[string]interface{} {
+		return ContextEntry(&Resolved{Requirement: sqlFor(account)[0]}, "bp-wiki", "wiki", "acme", "PostgresDatabase")
+	}
+	older := func(what string, r *Refusal, target *unstructured.Unstructured, version string) {
+		t.Helper()
+		if r == nil || r.Status != 409 || r.Code != "provider-update-required" || !strings.Contains(r.Message, `"db"`) {
+			t.Errorf("%s at %q: %+v, want 409 provider-update-required that names db", what, version, r)
+		}
+		if !reflect.DeepEqual(target.Object, db(version).Object) {
+			t.Errorf("%s at %q: a refusal changed %v", what, version, target.Object)
+		}
+	}
+	for _, version := range []string{"0.2.55", "0.1.99", ""} {
+		var p Plan
+		target := db(version)
+		older("instance", p.Reuse(target, "databases", "PostgresDatabase", entry("vault")), target, version)
+		if len(p.Writes()) != 0 {
+			t.Errorf("a refused Reuse planned %+v", p.Writes())
+		}
+		if r := p.Reuse(target, "databases", "PostgresDatabase", entry("")); r != nil {
+			t.Errorf("a shared Context at %q: %+v", version, r)
+		}
+	}
+	for _, version := range []string{"0.2.56", "0.3.0", "0.10.0-rc.1", "1.0.0"} {
+		var p Plan
+		if r := p.Reuse(db(version), "databases", "PostgresDatabase", entry("vault")); r != nil {
+			t.Fatalf("instance at %q: %+v", version, r)
+		}
+		file := db("0.2.55")
+		older("file", p.Writes()[0].AppendTo(file), file, "0.2.55")
+	}
+}
+
 func TestPath(t *testing.T) {
-	if got := Path("acme", "objects", 7); got != "mounted/data/acme/shared/binding-objects/e7" {
+	if got := Path("acme", "", "objects", 7); got != "mounted/data/acme/shared/binding-objects/e7" {
 		t.Fatalf("Path = %q", got)
 	}
-	if got := PendingPath("acme", "objects", "object-storage"); got != "mounted/data/acme/shared/binding-objects/e{object-storage}" {
+	if got := Path("acme", "vault", "sql", 7); got != "mounted/data/acme/sa/vault/binding-sql/e7" {
+		t.Fatalf("Path of one service account = %q", got)
+	}
+	if got := PendingPath("acme", "", "objects", "object-storage"); got != "mounted/data/acme/shared/binding-objects/e{object-storage}" {
 		t.Fatalf("PendingPath = %q", got)
 	}
 	if got := MountPath("objects"); got != "/bindings/objects" {

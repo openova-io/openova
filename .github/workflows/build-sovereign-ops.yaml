@@ -25,6 +25,7 @@ on:
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'
       - 'core/controllers/pkg/imageorigin/**'
+      - 'core/controllers/pkg/noderoll/**'
       - 'core/controllers/pkg/release/**'
       - 'core/controllers/pkg/upstream/**'
       # provider-identity, which the image carries (SOV-420), and the
@@ -49,6 +50,7 @@ on:
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'
       - 'core/controllers/pkg/imageorigin/**'
+      - 'core/controllers/pkg/noderoll/**'
       - 'core/controllers/pkg/release/**'
       - 'core/controllers/pkg/upstream/**'
       - 'platform/harbor/chart/templates/release-sync-login-job.yaml'
@@ -67,6 +69,10 @@ on:
       - 'core/controllers/application/internal/controller/dns_items.go'
       - 'core/controllers/pkg/regionfile/**'
       - 'infra/providers/**'
+      # read by the releasebuild package for the files of a first boot and
+      # by its test of the workers' fetch (nodeartifacts_test.go).
+      - 'infra/node-content/manifest.yaml'
+      - 'platform/cluster-autoscaler-*/chart/templates/_worker-cloudinit.tpl'
       # read by the releasebuild package's test of every Blueprint's chart
       # reference (release_forms_test.go).
       - 'platform/*/blueprint.yaml'
@@ -178,7 +184,11 @@ jobs:
           out="$(docker run --rm --entrypoint provider-identity sovereign-ops:check 2>&1)" || rc=$?
           printf '%s\n' "${out}"
           test "${rc}" = 1
-          test "${out}" = 'provider-identity: usage: provider-identity <mint|rotate|revoke|probe> --provider <name>'
+          # The usage is read from this commit's source, where it stands once:
+          # a copy of it here went out of date with the first new verb.
+          want="$(sed -n 's/^const usage = "\(.*\)"$/\1/p' products/catalyst/bootstrap/api/cmd/provider-identity/main.go)"
+          test -n "${want}"
+          test "${out}" = "provider-identity: ${want}"
 
       - name: Build the image, and push it on main
         id: build

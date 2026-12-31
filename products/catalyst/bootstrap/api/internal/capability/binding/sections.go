@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -25,6 +27,17 @@ const ModeShared = "shared"
 
 // ChartVersion answers the catalogue's chart version of blueprint; an error or an empty version is a failure.
 type ChartVersion func(ctx context.Context, blueprint string) (string, error)
+
+// VersionOf is the ChartVersion of a catalogue whose entry of a Blueprint meta reads, without a caller's session.
+func VersionOf[M any](meta func(ctx context.Context, blueprint, session string) (*M, error), version func(*M) string) ChartVersion {
+	return func(ctx context.Context, blueprint string) (string, error) {
+		m, err := meta(ctx, blueprint, "")
+		if m == nil {
+			return "", err
+		}
+		return version(m), err
+	}
+}
 
 // Attach adds the binding of one resolved element of the backing list to bindings, after the chart's own rules
 // (CheckBeforeCommit): one render serves every Context of a shared section, so a Context its chart refuses would
@@ -105,6 +118,10 @@ func orgGone(org string) *Refusal {
 // SharedInstanceFull is the code of a Context its shared instance has no room for (the chart's maxContexts).
 const SharedInstanceFull = "shared-instance-full"
 
+// SharedContextRefused is the code of an add whose own Context the projection would leave out (Trusted), such as a
+// second Application of the Organization under an alias that another one's binding holds.
+const SharedContextRefused = "shared-context-refused"
+
 // ApplicationNotWritten is the code of an add whose first commit (the record and the mark) the Organization's
 // repository did not take: 503 with the repository's reason; nothing is written.
 const ApplicationNotWritten = "application-not-written"
@@ -113,9 +130,10 @@ const ApplicationNotWritten = "application-not-written"
 // dry (DryProject, the function WriteSectionsOf writes with). It builds the document each region would hold after
 // the add, apps (the Organization's Applications, read after mark) plus consumer as a commit on mark writes it
 // (Mark.AsCommitted), and answers what the write would answer: 409 shared-instance-full when a Context would be
-// left out, 422 context-refused-by-chart when the chart refuses the document, 503 when the documents cannot be
-// read. A refusal writes nothing. Add commits on exactly mark, so an add of this Organization after the read
-// fails the commit's condition and the add starts again from the read; the one case the dry run cannot hold is a
+// left out, 409 shared-context-refused when the projection does not take the consumer's own Context (Trusted; no
+// writer would ever make its binding, and the consumer would wait for it without end), 422 context-refused-by-chart
+// when the chart refuses the document, 503 when the documents cannot be read. A refusal writes nothing. Add
+// commits on exactly mark, so an add of this Organization after the read fails the commit's condition and the add starts again from the read; the one case the dry run cannot hold is a
 // commit by ANOTHER Organization to the shared document between the dry run and the second commit: the record is
 // committed, Project leaves the Context out and the route answers 409 shared-instance-full ("the Organization's
 // file is committed"). idx nil is the index the binary embeds.
@@ -133,8 +151,13 @@ func CheckAdd(ctx context.Context, d intent.Deps, idx capability.Index, org stri
 	}
 	// The record as the commit writes it: its pending binding path takes the epoch the commit gives it (Trusted
 	// drops a pending path, so the record about to be written would be missing from the document).
-	committed := mark.AsCommitted(consumer)
-	_, left, err := DryProject(ctx, d.Git, d.FQDN, org, placements, append([]*unstructured.Unstructured{committed}, apps...))
+	after := []*unstructured.Unstructured{mark.AsCommitted(consumer)}
+	for _, a := range apps {
+		if a.GetName() != consumer.GetName() { // the record the commit replaces
+			after = append(after, a)
+		}
+	}
+	_, left, refused, err := DryProject(ctx, d.Git, d.FQDN, org, placements, after)
 	switch {
 	case errors.Is(err, errNotRendered):
 		return &Refusal{Status: http.StatusUnprocessableEntity, Code: "context-refused-by-chart",
@@ -144,6 +167,12 @@ func CheckAdd(ctx context.Context, d intent.Deps, idx capability.Index, org stri
 	case len(left) > 0:
 		return &Refusal{Status: http.StatusConflict, Code: SharedInstanceFull,
 			Message: fmt.Sprintf("the shared release has no room for this add, so this Context is not added and nothing is written: %v", &FullError{Left: left})}
+	}
+	for _, f := range refused {
+		if f.Application == consumer.GetName() {
+			return &Refusal{Status: http.StatusConflict, Code: SharedContextRefused,
+				Message: fmt.Sprintf("the binding %s of %s on the shared %s would never be made, so nothing is written: %s", f.Alias, f.Application, f.Implementation, f.Reason)}
+		}
 	}
 	return nil
 }
@@ -188,7 +217,8 @@ func AddConsumer(ctx context.Context, deps intent.DepsFunc, d intent.Deps, idx c
 			if a.GetName() != consumer.GetName() {
 				continue
 			}
-			if !SameAdd(d, a, consumer) {
+			// A file of another Organization of the name is no earlier request of this one.
+			if intent.OrganizationID(a) != mark.OrganizationID() || !SameAdd(d, a, consumer) {
 				return intent.Outcome{}, otherSettings(consumer.GetName(), org)
 			}
 			if r := RewriteSections(ctx, deps, idx, org, version, author); r != nil {
@@ -268,11 +298,38 @@ func RewriteSections(ctx context.Context, deps intent.DepsFunc, idx capability.I
 	if err != nil {
 		return &Refusal{Status: http.StatusServiceUnavailable, Code: "shared-section-not-written", Message: err.Error()}
 	}
+	mark, err := intent.ReadMark(ctx, d, org)
+	if err != nil {
+		return &Refusal{Status: http.StatusServiceUnavailable, Code: "shared-section-not-written", Message: err.Error()}
+	}
+	// Only the Organization's own files name an instance: a file of an earlier Organization of the name makes none.
+	apps = slices.DeleteFunc(apps, func(a *unstructured.Unstructured) bool {
+		return intent.OrganizationID(a) != mark.OrganizationID()
+	})
 	placements, err := SharedPlacements(idx, apps)
 	if err != nil {
 		return &Refusal{Status: http.StatusInternalServerError, Code: "capability-index-invalid", Message: err.Error()}
 	}
 	return WriteSections(ctx, d, org, placements, version, "", author)
+}
+
+// RestoreSections is RewriteSections for a pass over an Organization that exists: it writes a section again that was
+// lost, or that the pass before this one committed no more, from the Organization's own files. Whose file a file is
+// decides the Organization's identity, never its name (OrgReader): the files of an earlier Organization of the name
+// are not projected, so it gives nobody anything of another Organization. An Organization whose own files bind
+// no shared implementation, and a section that is in place, commit nothing. A failure that a repeat can heal is the
+// error, so the caller repeats the pass; a refusal for good (no room, the Organization is deleted) is logged and
+// holds nothing: the catalogue's read route shows it.
+func RestoreSections(ctx context.Context, deps intent.DepsFunc, idx capability.Index, org string, version ChartVersion, author gitwrite.Identity, log *slog.Logger) error {
+	ref := RewriteSections(ctx, deps, idx, org, version, author)
+	if ref == nil {
+		return nil
+	}
+	if ref.Status < http.StatusInternalServerError {
+		log.Warn("a shared section of the Organization is refused", "slug", org, "code", ref.Code, "reason", ref.Message)
+		return nil
+	}
+	return fmt.Errorf("%s: %s", ref.Code, ref.Message)
 }
 
 // StampVersion sets spec.blueprintRef.version of obj, which the CRD requires as an exact semver: the Blueprint

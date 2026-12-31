@@ -35,7 +35,19 @@ spec:
   # user_data_worst_case.py.
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 32768}
-  identity: {mode: supplied, ownKey: {keyIdField: access_key, keySecretField: secret_key}}
+  identity:
+    mode: supplied
+    # Whether the identity address of this cloud lets a user make and end a key
+    # of its own is not measured, so the pack does not claim it.
+    ownKey: {api: none, keysPerIdentity: 2, keyIdField: access_key, keySecretField: secret_key}
+    # The console's address belongs to the installation (CLOUD_ACCESS_KEYS_URL).
+    console:
+      accessKeysURL: ""
+      signIn: none
+      steps:
+        - Sign in to the cloud's console as the user whose key this installation uses.
+        - Open "My Credentials", then "Access Keys", choose "Create Access Key" and download the file with the new key.
+        - Enter the access key ID, the secret access key and the project ID here. Leave the old key as it is until this page says that you can delete it.
   capabilities: {multiRegion: true, multiCloudRegion: false}
   # The Object Storage Service of the cloud (bp-object-bucket-managed) and its managed PostgreSQL
   # service (bp-postgres-managed; offered per the lab outcome docs/ledger/plan/spikes/SVC-315.md).

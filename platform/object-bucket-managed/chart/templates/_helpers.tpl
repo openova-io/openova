@@ -78,7 +78,10 @@ platform/object-bucket/chart says the same, field for field). */ -}}
 {{- $key := printf "%s/%s/%s" $ns $name $alias }}
 {{- if hasKey $seen $key }}{{ fail (printf "%s: the Context %s is listed twice" $at $key) }}{{ end }}
 {{- $_ := set $seen $key true }}
-{{- $object := printf "ob-%s-%s" (trunc 51 $name | trimSuffix "-") (sha256sum $key | trunc 8) }}
+{{- /* The id an Organization gets once when it is made: a second Organization of the name has another bucket. */ -}}
+{{- $digested := $key }}
+{{- with $consumer.organizationId }}{{ $digested = printf "%s/%s" $key (toString .) }}{{ end }}
+{{- $object := printf "ob-%s-%s" (trunc 51 $name | trimSuffix "-") (sha256sum $digested | trunc 8) }}
 {{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "object" $object "versioning" $versioning "retentionDays" $days) }}
 {{- end }}
 {{- if and $out (ne .Release.Namespace .Values.namespace) }}

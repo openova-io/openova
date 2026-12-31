@@ -710,7 +710,8 @@ func (r *delegationRun) end() {
 // then deletes the NS set and the glue of result's name servers from
 // decision.WrittenInto or, decided and not completed (the write may have
 // landed before a restart), from the zone ParentZone finds. Never decided for
-// delegation, or no name server: no request. A failure is returned and emitted.
+// delegation, or no name server: no request. A zone that is gone holds no
+// delegation: that is no failure. A failure is returned and emitted.
 func RemoveDelegation(ctx context.Context, zones DelegationZones, fqdn string, decision ZoneDelegation, result *Result, emit func(level, message string)) error {
 	StopDelegation(fqdn)
 	if !decision.Delegated() || result == nil || len(result.NameServers) == 0 {
@@ -742,7 +743,12 @@ func RemoveDelegation(ctx context.Context, zones DelegationZones, fqdn string, d
 	for i := range rrsets {
 		rrsets[i] = powerdns.RRSet{Name: rrsets[i].Name, Type: rrsets[i].Type, ChangeType: "DELETE"}
 	}
-	if err := zones.PatchRRSets(ctx, parent, rrsets); err != nil {
+	err := powerdns.DeleteRRSets(ctx, zones, parent, rrsets)
+	if errors.Is(err, powerdns.ErrZoneGone) {
+		emit("info", "the zone "+parent+" is gone from the parent's PowerDNS: it holds no delegation of "+fqdn+" to delete")
+		return nil
+	}
+	if err != nil {
 		return fail(fmt.Errorf("the delegation of %s is not deleted from %s: %w", fqdn, parent, err))
 	}
 	emit("info", "the delegation of "+canonicalZone(fqdn)+" is deleted from "+parent+": its NS set and the glue of "+nameServerList(result.NameServers))

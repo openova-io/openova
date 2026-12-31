@@ -2,8 +2,10 @@ package providergroup
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
@@ -109,6 +111,74 @@ func callCredentials(cp providers.CloudProvider, name string, body map[string]st
 	}
 	creds := credentials(cp, name, body, depReq, workdir, useOperator)
 	return creds, provisioner.StampRecordCloudCall(context.Background(), name, depReq.Installation, creds)
+}
+
+// WipeBody is the body of a wipe: the credentials of the deployment's clouds
+// (keys of their cloud profiles) in the form of a create, Credentials for the
+// first region's provider and CredentialsByProvider for each provider by name.
+// The two maps are its only fields that carry a credential (CLD-124).
+type WipeBody struct {
+	Credentials           map[string]string            `json:"credentials,omitempty"`
+	CredentialsByProvider map[string]map[string]string `json:"credentialsByProvider,omitempty"`
+}
+
+// Refused returns why a wipe may not start: the first cloud, in the order of
+// the calls, whose credentials did not resolve or lack a required one, or nil.
+func Refused(calls []Call, ownOnly bool) *providers.FieldError {
+	for k, c := range calls {
+		if c.Err != nil {
+			return c.Err
+		}
+		if fe := NoAccess(k, c, ownOnly); fe != nil {
+			return fe
+		}
+	}
+	return nil
+}
+
+// Bodies returns what the body of a wipe brings for each provider group of
+// req: credentials and credentialsByProvider, in the form of a create. It
+// refuses a setting of the cloud calls in either map, a provider no region
+// uses and a provider named twice, by the field's name and never by its value.
+func Bodies(req provisioner.Request, creds map[string]string, byProvider map[string]map[string]string) ([]map[string]string, *providers.FieldError) {
+	if fe := provisioner.RefuseCloudCallKeys(creds); fe != nil {
+		return nil, fe
+	}
+	for _, name := range slices.Sorted(maps.Keys(byProvider)) {
+		if fe := provisioner.RefuseCloudCallKeys(byProvider[name]); fe != nil {
+			key := strings.TrimPrefix(fe.Field, "credentials.")
+			return nil, &providers.FieldError{Field: "credentialsByProvider." + name + "." + key, Message: fe.Message}
+		}
+	}
+	bodies, err := req.CredentialsPerGroup(creds, byProvider)
+	if err != nil {
+		var fe *providers.FieldError
+		if errors.As(err, &fe) {
+			return nil, fe
+		}
+		return nil, &providers.FieldError{Field: "credentialsByProvider", Message: err.Error()}
+	}
+	return bodies, nil
+}
+
+// NoAccess is the refusal of a wipe that lacks the access to the cloud of
+// group k, c, or nil when nothing is missing. It names the cloud, the field
+// and each place that was looked in, never a value. ownOnly says that the
+// caller is below sovereign-admin, for whom the parent's own access is not used.
+func NoAccess(k int, c Call, ownOnly bool) *providers.FieldError {
+	p := c.Provider()
+	missing := MissingCredential(p, c.Request.Installation, c.Creds)
+	if missing == nil {
+		return nil
+	}
+	field := CredentialField(k, p, missing.Field)
+	mounted := "the parent's own access (the mounted file cloud-credential." + p + "." + missing.Field + ")"
+	if ownOnly {
+		mounted = "nowhere else: only a sovereign-admin may use the parent's own access"
+	}
+	return &providers.FieldError{Field: field, Message: "the wipe has no access to the cloud " + strconv.Quote(p) + ": " + missing.Message +
+		". Looked for in the request (" + field + "), the installation's record, the variables file of its work folder and " + mounted +
+		". Nothing was removed; send the field, or have the parent's own access mounted, and ask for the wipe again"}
 }
 
 // MissingCredential returns the first credential field that the cloud

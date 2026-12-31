@@ -1185,9 +1185,17 @@ if ! grep -A1 'name: FRESH_PULL_MIN_REPS_PER_REGION' "$TMP/render.yaml" | grep_q
   exit 1
 fi
 _reps_env=$(grep -A1 'name: FRESH_PULL_REPRESENTATIVE_NAMESPACES' "$TMP/render.yaml" | tail -1)
-for _ns in flux-system gitea harbor keycloak grafana; do
+for _ns in flux-system gitea harbor keycloak grafana model-serving; do
   if ! grep -q "$_ns" <<<"$_reps_env"; then
     echo "FAIL: FRESH_PULL_REPRESENTATIVE_NAMESPACES default must span $_ns (#5065)" >&2
+    exit 1
+  fi
+done
+# The public model site is closed like the other outside sites: the hold names
+# it, and the active call-home check dials it.
+for _env in UPSTREAM_HOSTS CALL_HOME_HOSTS; do
+  if ! grep -A1 "name: $_env\$" "$TMP/render.yaml" | grep_q 'huggingface.co'; then
+    echo "FAIL: step 08's $_env must name the public model site huggingface.co" >&2
     exit 1
   fi
 done
@@ -1227,6 +1235,8 @@ if [ "$3" = "-A" ]; then
       printf 'deployment kube-system hubble-ui-oauth2-proxy=quay.io/oauth2_proxy/oauth2-proxy:v7.6 \n'
       printf 'deployment catalyst some-operator=registry.t99.omani.works/openova-io/op:1.0 \n'
       printf 'deployment orgapp web=registry.t99.omani.works/proxy-dockerhub/library/nginx:1.27 \n'
+      printf 'deployment model-serving bge=registry.t99.omani.works/proxy-dockerhub/michaelf34/infinity:0.0.78-cpu \n'
+      printf 'deployment model-serving speech=registry.t99.omani.works/proxy-ghcr/speaches-ai/speaches:0.8.3-cpu \n'
       ;;
     daemonsets)
       printf 'daemonset huawei-evs-csi csi-evs-node=harbor.openova.io/proxy-swr/csi-evs:v2.1 \n'
@@ -1257,7 +1267,7 @@ _run56() { # $1 = FRESH_PULL_ROLL_SET_MODE
     export FRESH_PULL_INFRA_NAMESPACES="kube-system huawei-evs-csi catalyst"
     export FRESH_PULL_INFRA_ALLOWLIST=""
     export FRESH_PULL_MIN_REPS_PER_REGION="12"
-    export FRESH_PULL_REPRESENTATIVE_NAMESPACES="flux-system gitea harbor keycloak grafana"
+    export FRESH_PULL_REPRESENTATIVE_NAMESPACES="flux-system gitea harbor keycloak grafana model-serving"
     . "$_c56/rwo.sh"
     . "$_c56/sweep.sh"
     roll_and_check_workload() { echo "ROLLED $1 $2/$3"; return 0; }
@@ -1267,7 +1277,7 @@ _run56() { # $1 = FRESH_PULL_ROLL_SET_MODE
 # (i) minimal mode — infra excluded by RULE, representative sample rolled.
 _min_out=$(_run56 minimal)
 grep -q 'RC=0' <<<"$_min_out" || { printf 'FAIL: minimal-mode sweep did not PASS; output:\n%s\n' "$_min_out" >&2; exit 1; }
-for _want in 'ROLLED deployment gitea/gitea' 'ROLLED deployment flux-system/source-controller' 'ROLLED deployment harbor/harbor-core' 'ROLLED statefulset keycloak/keycloak' 'ROLLED deployment orgapp/web'; do
+for _want in 'ROLLED deployment gitea/gitea' 'ROLLED deployment flux-system/source-controller' 'ROLLED deployment harbor/harbor-core' 'ROLLED statefulset keycloak/keycloak' 'ROLLED deployment orgapp/web' 'ROLLED deployment model-serving/bge' 'ROLLED deployment model-serving/speech'; do
   grep -qF "$_want" <<<"$_min_out" || { printf 'FAIL: minimal mode did not roll the representative workload (%s); output:\n%s\n' "$_want" "$_min_out" >&2; exit 1; }
 done
 for _never in 'ROLLED daemonset huawei-evs-csi/csi-evs-node' 'ROLLED daemonset kube-system/hcloud-csi-node' 'ROLLED deployment kube-system/hubble-ui-oauth2-proxy' 'ROLLED deployment catalyst/some-operator' 'ROLLED daemonset falco/falco'; do
@@ -2656,9 +2666,22 @@ if [ "$c96_rules" != "$c96_want" ]; then
   exit 1
 fi
 c96_writes="$(yq 'select((.kind == "Role" or .kind == "ClusterRole") and (.metadata.name | test("^sovereign-ops"))) | .rules[] | select(.verbs[] | test("^(create|update|patch|delete|deletecollection)$")) | (.resources | join(",")) + "|" + ((.resourceNames // []) | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- | sort -u || true)"
-c96_writes_want="$(printf '%s\n' 'clusterrolebindings|parent-bootstrap|get,delete' 'configmaps|self-sovereign-cutover-status|get,patch' 'deployments|openova-mcp-bp-openova-mcp|get,patch' 'secrets|cloud-credentials,bootstrap-seed|get,update' 'secrets|parent-bootstrap-token|get,delete' 'serviceaccounts|parent-bootstrap|get,delete' | sort -u)"
+c96_writes_want="$(printf '%s\n' 'clusterrolebindings|parent-bootstrap|get,delete' 'configmaps|self-sovereign-cutover-status|get,patch' 'daemonsets|kured|get,patch' 'deployments|openova-mcp-bp-openova-mcp|get,patch' 'nodes||get,patch' 'pods/eviction||create' 'secrets|cloud-credentials,bootstrap-seed|get,update' 'secrets|parent-bootstrap-token|get,delete' 'serviceaccounts|parent-bootstrap|get,delete' | sort -u)"
 if [ "$c96_writes" != "$c96_writes_want" ]; then
-  echo "FAIL: the sovereign-ops Roles write '$c96_writes', want only the status ConfigMap, the parent's bootstrap access, the restart of the tool server and update on cloud-credentials and bootstrap-seed" >&2
+  echo "FAIL: the sovereign-ops Roles write '$c96_writes', want only the status ConfigMap, the parent's bootstrap access, the restart of the tool server, update on cloud-credentials and bootstrap-seed, and what roll-storage-nodes writes: nodes, evictions and the DaemonSet kured" >&2
+  exit 1
+fi
+# roll-storage-nodes (ADR-0060): exactly these rights, bound to the same account.
+c96_roll="$(yq 'select((.kind == "Role" or .kind == "ClusterRole") and .metadata.name == "sovereign-ops-storage-roll") | (.kind + "|" + (.metadata.namespace // "")) as $o | .rules[] | $o + "|" + (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + ((.resourceNames // []) | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- | sort || true)"
+c96_roll_want="$(printf '%s\n' 'ClusterRole|||nodes||get,patch' 'ClusterRole|||persistentvolumeclaims||list' 'ClusterRole|||pods/eviction||create' 'ClusterRole||storage.k8s.io|volumeattachments||list' 'Role|kube-system|apps|daemonsets|kured|get,patch' | sort)"
+if [ "$c96_roll" != "$c96_roll_want" ]; then
+  echo "FAIL: roll-storage-nodes has the rights '$c96_roll', want exactly '$c96_roll_want'" >&2
+  exit 1
+fi
+c96_roll_bound="$(yq 'select((.kind == "RoleBinding" or .kind == "ClusterRoleBinding") and .metadata.name == "sovereign-ops-storage-roll") | .kind + "|" + (.metadata.namespace // "") + "|" + .roleRef.kind + "|" + .roleRef.name + "|" + (.subjects | map(.kind + "/" + .namespace + "/" + .name) | join(","))' "$TMP/render.yaml" | grep -vx -- --- | sort || true)"
+c96_roll_bound_want="$(printf '%s\n' "ClusterRoleBinding||ClusterRole|sovereign-ops-storage-roll|ServiceAccount/${c96_sa_ns}/${c96_sa}" "RoleBinding|kube-system|Role|sovereign-ops-storage-roll|ServiceAccount/${c96_sa_ns}/${c96_sa}" | sort)"
+if [ "$c96_roll_bound" != "$c96_roll_bound_want" ]; then
+  echo "FAIL: the rights of roll-storage-nodes are bound as '$c96_roll_bound', want '$c96_roll_bound_want'" >&2
   exit 1
 fi
 c96_reads="$(yq 'select(.kind == "ClusterRole" and .metadata.name == "sovereign-ops-parent-release") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- || true)"
@@ -2686,7 +2709,7 @@ if [ -z "$c96_sa_ns" ] || [ "$c96_binding" != "sovereign-ops-credentials|Service
   echo "FAIL: RoleBinding flux-system/sovereign-ops-credentials is '$c96_binding', want the Role bound to ServiceAccount ${c96_sa_ns:-<none>}/${c96_sa} that runs the step (SOV-420)" >&2
   exit 1
 fi
-echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret but the peer regions' kubeconfigs and the pull login, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on object-storage and get and update on cloud-credentials and bootstrap-seed, the Secret writes of sovereign-ops, bound to ${c96_sa_ns}/${c96_sa}; the bring-up wait reads by list only)"
+echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret but the peer regions' kubeconfigs and the pull login, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on object-storage and get and update on cloud-credentials and bootstrap-seed, the Secret writes of sovereign-ops, bound to ${c96_sa_ns}/${c96_sa}; the bring-up wait reads by list only; roll-storage-nodes may get and patch nodes, create evictions, list volumeattachments and get and patch the DaemonSet kured, and no more)"
 
 echo "[cutover-contract] Case 97: every step that runs a sovereign-ops command which reaches the peer regions' APIs carries their kubeconfigs"
 # A command reaches the peers' APIs when it reads the folder of the flag

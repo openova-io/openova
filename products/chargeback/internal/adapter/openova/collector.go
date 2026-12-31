@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/openova-io/openova/products/chargeback/internal/adapter/openova/platformscope"
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 	"github.com/openova-io/openova/products/chargeback/internal/window"
@@ -115,7 +117,7 @@ func isVClusterControlPlane(labels, annotations map[string]string) bool {
 // platformStack) so the stack never eats into what the customer bought; the
 // same split applies here. The stack is overhead the Sovereign delivers, not
 // usage the customer bought, so it must not become k8s.* meter rows on the
-// customer's source. Measured on hw307 (Acme Walk, plan S, 2026-09-10):
+// customer's source. Measured on an installed Sovereign (plan S, 2026-09-10):
 // keycloak 1 CPU / 2Gi, its postgresql 500m / 512Mi, agenity 1005m / 2064Mi
 // and the oidc-gate 50m / 64Mi were all rows on the customer's source.
 //
@@ -131,12 +133,19 @@ func isVClusterControlPlane(labels, annotations map[string]string) bool {
 //     oidc-gate Deployment stamps (its pod template carries no instance label);
 //   - cnpg.io/cluster ending in -newapi-pg — the CNPG operator labels the
 //     bp-newapi database pods and PVCs with the Cluster name the chart fixes
-//     as <fullname>-newapi-pg and propagates no Helm label to them.
+//     as <fullname>-newapi-pg and propagates no Helm label to them;
+//   - the agent runtime, bp-kagent, whose release name carries the
+//     Organization's slug: catalyst.openova.io/blueprint = bp-kagent on its
+//     controller and on its database's pods, and cnpg.io/cluster =
+//     bp-kagent-postgres on the database's PVCs.
 //
 // bp-wordpress-tenant and bp-stalwart-tenant are the customer's purchase and
 // stay metered, as does anything else a customer installs from the catalog —
 // including a customer workload synced from the vCluster under a
-// -x-<org>-x-vcluster suffix. As with the control plane, the platform-overhead
+// -x-<org>-x-vcluster suffix. So does an agent Pod: the agent workspace starts
+// it under its own labels, but its component label (platformscope, the
+// definition the org-controller scopes the plan's quota by) says that it works
+// for the customer. As with the control plane, the platform-overhead
 // line is where these DO count: the Sovereign's own namespaces keep their
 // keycloak / newapi / agenity pods, so that line still reconciles to the cloud
 // total (#6850).
@@ -145,6 +154,9 @@ const (
 	nameLabel         = "app.kubernetes.io/name"
 	cnpgClusterLabel  = "cnpg.io/cluster"
 	newapiCNPGSuffix  = "-newapi-pg"
+	blueprintLabel    = "catalyst.openova.io/blueprint"
+	kagentBlueprint   = "bp-kagent"
+	kagentCNPGCluster = "bp-kagent-postgres"
 	oidcGateChartName = "bp-oidc-gate"
 )
 
@@ -165,6 +177,11 @@ func isPlatformStack(labels map[string]string) bool {
 	if platformStackReleases[labels[instanceLabel]] || platformStackCharts[labels[nameLabel]] {
 		return true
 	}
+	if labels[blueprintLabel] == kagentBlueprint || labels[cnpgClusterLabel] == kagentCNPGCluster {
+		// The labels alone would let a customer's own workload claim them.
+		_, synced := labels[vclusterManagedByLabel]
+		return !synced
+	}
 	if c := labels[cnpgClusterLabel]; c != "" && strings.HasSuffix(c, newapiCNPGSuffix) {
 		return true
 	}
@@ -173,11 +190,15 @@ func isPlatformStack(labels map[string]string) bool {
 
 // overheadExcluded decides, for a resource in a namespace attributed to org,
 // whether it is the Organization's vCluster control plane or its platform
-// stack — overhead that must stay off the customer's meters. Only customer
+// stack — overhead that must stay off the customer's meters. A component that
+// is the customer's usage inside a platform release never is. Only customer
 // Organizations exclude it; the platform-overhead line counts it. Callers hold
 // c.mu.
 func (c *PlatformCollector) overheadExcluded(org string, labels, annotations map[string]string) bool {
 	if org == c.overheadOrg {
+		return false
+	}
+	if slices.Contains(platformscope.CustomerComponents(), labels[platformscope.ComponentLabel]) {
 		return false
 	}
 	return isVClusterControlPlane(labels, annotations) || isPlatformStack(labels)
@@ -832,6 +853,11 @@ func (c *PlatformCollector) EmitOrg(ctx context.Context, org string) (int, error
 		if err != nil {
 			return 0, err
 		}
+		if cust.OrgCandidateUID != "" {
+			// Whose usage this is waits for the sovereign-admin; the windows
+			// are recomputed from the tracked lifecycles after the answer.
+			return 0, nil
+		}
 		if src, err = c.orgSource(ctx, cust); err != nil {
 			return 0, err
 		}
@@ -844,6 +870,14 @@ func (c *PlatformCollector) EmitOrg(ctx context.Context, org string) (int, error
 	from := now.Add(-platformBackfill)
 	if src.LastCollectedAt != nil && !src.LastCollectedAt.IsZero() && src.LastCollectedAt.After(from) {
 		from = src.LastCollectedAt.UTC()
+	}
+	// An Organization that took over a name starts at its own beginning: the
+	// tracked resources under the name may still be the earlier one's.
+	var since time.Time
+	if cust.OrgSince != nil {
+		if since = cust.OrgSince.UTC(); since.After(from) {
+			from = since
+		}
 	}
 
 	c.mu.Lock()
@@ -886,6 +920,9 @@ func (c *PlatformCollector) EmitOrg(ctx context.Context, org string) (int, error
 	for i, tr := range tracked {
 		if !tr.Deleted.IsZero() && tr.Deleted.Before(from.Truncate(time.Hour)) {
 			continue
+		}
+		if tr.Created.Before(since) {
+			continue // older than the Organization: a remainder of the earlier one
 		}
 		// Flavor carries the resource's billable SIZE, and Transitions the
 		// moments it changed, so window.HourSlices — the one implementation
@@ -995,14 +1032,18 @@ func billablePlan(cust store.Customer) string {
 }
 
 // planStart is the instant the plan line begins: the customer's billing
-// start_date when the operator set one, else the moment the Organization
-// was first synced (created_at). Before that the Organization did not exist
+// start_date when the operator set one, else the beginning of an Organization
+// that took over a name (org_since), else the moment the Organization was
+// first synced (created_at). Before that the Organization did not exist
 // to this ledger, and a plan cannot be owed for hours nobody was on it.
 func planStart(cust store.Customer) time.Time {
 	if cust.StartDate != nil {
 		if d, err := time.Parse("2006-01-02", *cust.StartDate); err == nil {
 			return d.UTC()
 		}
+	}
+	if cust.OrgSince != nil {
+		return cust.OrgSince.UTC()
 	}
 	return cust.CreatedAt.UTC()
 }

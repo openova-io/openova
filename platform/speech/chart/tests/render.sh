@@ -138,6 +138,7 @@ if grep -q -x 'kind: NetworkPolicy' "$TMP/nonp.yaml"; then fail "networkPolicy.e
 
 echo "[render] Case 6: an oci:// model is laid out, copied from its image and read read-only, the hub switched off"
 render "${SERVE[@]}" "${OCI[@]}" --show-only templates/deployment.yaml > "$TMP/oci.yaml"
+[ "$(yq '.spec.template.spec.imagePullSecrets[0].name' "$TMP/oci.yaml")" = "ghcr-pull" ] || fail "the Pod names no pull secret for its model images"
 SNAP="${A:0:40}"
 [ "$(yq '.spec.template.spec.initContainers | length' "$TMP/oci.yaml")" = "2" ] || fail "an oci:// render does not have two init containers"
 [ "$(yq "$i.name" "$TMP/oci.yaml")" = "model-layout" ] || fail "the first init container is not the layout"
@@ -161,6 +162,10 @@ render "${SERVE[@]}" "${OCI[@]}" --set cache.sizeGi=20 --set cache.storageClass=
 render "${SERVE[@]}" "${OCI[@]}" --set cache.sizeGi=20 --show-only templates/deployment.yaml > "$TMP/cache-dep.yaml"
 [ "$(yq '.spec.strategy.type' "$TMP/cache-dep.yaml")" = "Recreate" ] || fail "with a claim the update is not Recreate"
 [ "$(yq '.spec.template.spec.volumes[0].persistentVolumeClaim.claimName' "$TMP/cache-dep.yaml")" = "speech-bp-speech-models" ] || fail "the weights are not the claim"
+
+echo "[render] Case 6b: a model image named without the scheme renders the same Deployment"
+render "${SERVE[@]}" "${OCI[@]/oci:\/\//}" --show-only templates/deployment.yaml > "$TMP/plain.yaml"
+cmp -s "$TMP/oci.yaml" "$TMP/plain.yaml" || fail "the scheme changes the Deployment of a model image"
 
 echo "[render] Case 7: every value the configSchema refuses fails the render"
 refuses "home must be true or false" --set-string home=yes

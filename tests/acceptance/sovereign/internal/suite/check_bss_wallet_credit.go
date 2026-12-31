@@ -327,8 +327,9 @@ func (c walletCreditCheck) Run(ctx context.Context, cc *CheckContext, rec StepRe
 			st.slug = org.Slug
 		}
 		ev["new_organization"] = st.slug
+		// The onboarding's customer buys the same content once more, on purpose.
 		co, err := st.sf.Checkout(ctx, storefront.CheckoutRequest{PlanID: res.PlanID, Apps: apps, Addons: []string{}, PackageSKU: res.PackageSKU,
-			Topology: "single-region", OverageMode: "capped", TenantID: org.ID, PromoCode: v.Code})
+			Topology: "single-region", OverageMode: "capped", TenantID: org.ID, PromoCode: v.Code, BesidesOrder: res.OrderID})
 		if err != nil {
 			return err
 		}

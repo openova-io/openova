@@ -41,11 +41,11 @@ func removedEvents(p *recordingPublisher) int {
 }
 
 // TestTenantDeleted_RemovedOnlyAfterTheOrganizationIsDeleted — catalyst-api
-// down (503), then up (202): the first delivery is not acknowledged and
+// removing it still (503), then done (200): the first delivery is not acknowledged and
 // reports nothing; the redelivery deletes the Organization once and only then
 // reports the tenant removed.
 func TestTenantDeleted_RemovedOnlyAfterTheOrganizationIsDeleted(t *testing.T) {
-	a, api := sequenceClient(t, answer{http.StatusServiceUnavailable, `{"error":"intent-not-ready"}`}, answer{http.StatusAccepted, `{"changeId":"c1"}`})
+	a, api := sequenceClient(t, answer{http.StatusServiceUnavailable, `{"error":"organization-removing"}`}, answer{http.StatusOK, `{"status":"removed"}`})
 	pub := &recordingPublisher{}
 	h := &Handler{OrganizationAPI: a, Producer: pub, Provisions: &memProvisions{}}
 	ev := tenantDeletedEvent(t, time.Now())
@@ -56,14 +56,14 @@ func TestTenantDeleted_RemovedOnlyAfterTheOrganizationIsDeleted(t *testing.T) {
 		t.Fatalf("catalyst-api answered 503: %d tenant_removed, want none (the record stays)", n)
 	}
 	if err := h.handleTenantDeleted(context.Background(), ev); err != nil {
-		t.Fatalf("catalyst-api answered 202: %v", err)
+		t.Fatalf("catalyst-api answered 200: %v", err)
 	}
 	if n := removedEvents(pub); n != 1 {
 		t.Fatalf("after the deletion: %d tenant_removed, want 1", n)
 	}
 	calls := api.calls()
-	if len(calls) != 2 || calls[1].method != http.MethodDelete || calls[1].path != "/api/v1/internal/organizations/acme" {
-		t.Fatalf("calls %v, want two DELETEs of /api/v1/internal/organizations/acme", calls)
+	if len(calls) != 2 || calls[1].method != http.MethodDelete || calls[1].path != "/api/v1/internal/organizations/acme?tenant=org-a" {
+		t.Fatalf("calls %v, want two DELETEs of /api/v1/internal/organizations/acme for the tenant deleted", calls)
 	}
 }
 

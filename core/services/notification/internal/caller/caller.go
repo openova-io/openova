@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/openova-io/openova/core/services/notification/internal/clock"
 )
@@ -37,6 +38,15 @@ type Caller struct {
 	Kind        Kind
 	DisplayName string
 	Admin       bool // may register and remove callers
+}
+
+// Organization returns the slug of the Organization of a product, or "".
+func (c Caller) Organization() string {
+	if c.Kind != Organization {
+		return ""
+	}
+	slug, _, _ := strings.Cut(strings.TrimPrefix(c.ID, "organization/"), "/")
+	return slug
 }
 
 // Authenticator turns a bearer token into a caller.

@@ -109,6 +109,20 @@ func TestFixtureOrgEnsure(t *testing.T) {
 	fixtureWant(t, "calls", calls, "GET /api/v1/organizations, POST /api/v1/organizations, GET /api/v1/organizations/id-2, GET /api/v1/organizations/id-2")
 	fixtureWant(t, "bodies", bodies, `POST /api/v1/organizations {"admin_email":"gate-b@acceptance.invalid","kind":"internal","plan_slug":"m","subdomain":"gate-b"}`)
 
+	// Pass: the name is still held by a removal, so the POST is sent again.
+	removing := `409 {"error":"organization-removing","status":"409","message":"the bucket of gate-c is being emptied"}`
+	calls, _, err = fixtureRun(t, map[string][]string{fixtureList: {fixtureListed},
+		"POST /api/v1/organizations": {removing, removing, `202 {"org_tenant_id":"id-2","subdomain":"gate-c","state":"done"}`}}, ensure("gate-c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureWant(t, "calls for a name still held", calls, fixtureList+", POST /api/v1/organizations, POST /api/v1/organizations, POST /api/v1/organizations")
+	_, _, err = fixtureRun(t, map[string][]string{fixtureList: {fixtureListed}, "POST /api/v1/organizations": {removing}}, ensure("gate-c"))
+	fixtureFails(t, err, "POST /api/v1/organizations gate-c: the name is not free: timed out after 300ms")
+	calls, _, err = fixtureRun(t, map[string][]string{fixtureList: {fixtureListed}, "POST /api/v1/organizations": {`409 {"error":"organization-exists"}`}}, ensure("gate-c"))
+	fixtureFails(t, err, `POST /api/v1/organizations gate-c: HTTP 409 (want 202): {"error":"organization-exists"}`)
+	fixtureWant(t, "calls for a name in use", calls, fixtureList+", POST /api/v1/organizations")
+
 	// Pass without a call: gate-a exists and is done.
 	calls, _, err = fixtureRun(t, map[string][]string{fixtureList: {fixtureListed}}, ensure("gate-a"))
 	if err != nil {
@@ -186,6 +200,22 @@ func TestFixtureOrgRemove(t *testing.T) {
 	}
 	fixtureWant(t, "calls", calls, fixtureList+", DELETE /api/v1/organizations/id-1, "+fixtureBySlug+", "+fixtureBySlug+", "+fixtureApps+", "+fixtureBySlug+", "+fixtureApps)
 	fixtureWant(t, "bodies", bodies, "")
+
+	// Pass: something of the Organization stands, so the DELETE is sent again
+	// until nothing does; an answer 503 in between is not the end.
+	const del = "DELETE /api/v1/organizations/id-1"
+	goesOn := answers("", []string{fixtureGone}, none)
+	goesOn[del] = []string{`202 {"status":"removing","standing":["the bucket"]}`, `503 {"error":"cache-not-synced"}`, `202 {"status":"removing"}`, "204 "}
+	calls, _, err = fixtureRun(t, goesOn, remove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureWant(t, "calls of a removal that goes on", calls, fixtureList+", "+del+", "+del+", "+del+", "+del+", "+fixtureBySlug+", "+fixtureApps)
+	_, _, err = fixtureRun(t, answers(`202 {"status":"removing","standing":["the bucket"]}`, []string{fixtureGone}, none), remove)
+	fixtureFails(t, err, `the removal of the Organization gate-a does not end: timed out after 300ms; last observed: HTTP 202: {"status":"removing","standing":["the bucket"]}`)
+	goesOn[del] = []string{`202 {"status":"removing"}`, `403 {"error":"forbidden"}`}
+	_, _, err = fixtureRun(t, goesOn, remove)
+	fixtureFails(t, err, `the DELETE sent again: HTTP 403: {"error":"forbidden"}`)
 
 	// Failures.
 	_, _, err = fixtureRun(t, answers(`502 {"error":"organization-cr-delete-failed"}`, nil), remove)

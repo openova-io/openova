@@ -146,6 +146,7 @@ function seedStore(topology: TopologyTemplate, airgap = false) {
     regionWorkerCounts: Array.from({ length: regionCount }, () => 2),
     credentials: { api_token: 'tok-123' },
     credentialValidated: true,
+    credentialShared: 'no',
   })
 }
 

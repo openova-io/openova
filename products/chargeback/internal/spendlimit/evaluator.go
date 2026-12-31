@@ -150,6 +150,10 @@ func (e *Evaluator) run(ctx context.Context, only map[string]bool) (Report, erro
 			rep.unknown(cid, "read the customer: "+err.Error())
 			continue
 		}
+		if c.OrgCandidateUID != "" {
+			rep.unknown(cid, "whose record this is waits for the sovereign-admin")
+			continue
+		}
 		// partial is why the sums are only lower bounds ("" when exact): a
 		// Source at or over its limit by a lower bound is over it; any other
 		// is not known to be under it.
@@ -236,6 +240,9 @@ func (e *Evaluator) run(ctx context.Context, only map[string]bool) (Report, erro
 		if only != nil && !only[cid] {
 			continue
 		}
+		if slug == "" {
+			continue // undecided: the stop stays open and touches nobody
+		}
 		lift := !ss.Until.After(now)
 		if !lift {
 			src, still := limited[ss.SourceID]
@@ -292,7 +299,8 @@ func (e *Evaluator) run(ctx context.Context, only map[string]bool) (Report, erro
 
 // holder is the customer of a platform Source and the Organization it
 // bills: the customer's Organization slug, else the customer's own slug
-// (the platform Source of an Organization is keyed by its slug).
+// (the platform Source of an Organization is keyed by its slug). The
+// Organization is empty while a sovereign-admin decides whose record it is.
 func (e *Evaluator) holder(ctx context.Context, sourceID string) (string, string, error) {
 	src, err := e.Store.GetSource(ctx, store.OperatorScope, sourceID)
 	if err != nil {
@@ -301,6 +309,9 @@ func (e *Evaluator) holder(ctx context.Context, sourceID string) (string, string
 	c, err := e.Store.GetCustomer(ctx, store.OperatorScope, src.CustomerID)
 	if err != nil {
 		return "", "", err
+	}
+	if c.OrgCandidateUID != "" {
+		return c.ID, "", nil
 	}
 	if c.OrgSlug != nil && *c.OrgSlug != "" {
 		return c.ID, *c.OrgSlug, nil

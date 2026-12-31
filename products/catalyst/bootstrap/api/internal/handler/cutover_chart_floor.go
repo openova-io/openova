@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverready"
 )
 
 // ── Minimum cutover chart version (#5919) ───────────────────────────────────
@@ -68,10 +70,6 @@ const (
 	// derivation. Bare "MAJOR.MINOR.PATCH" — no leading "v", no pre-release.
 	cutoverMinChartVersion = "0.1.172"
 
-	// cutoverChartNameForFloor is the chart name Helm embeds in the
-	// `helm.sh/chart` label value, which is formatted "<name>-<version>".
-	cutoverChartNameForFloor = "bp-self-sovereign-cutover"
-
 	// cutoverChartLabel is the standard Helm label every resource this chart
 	// emits already carries (chart templates/_helpers.tpl, "common labels").
 	// Reusing it is deliberate: the version is ALREADY on the very step
@@ -91,7 +89,7 @@ const (
 // class this floor exists to catch.
 func chartVersionFromHelmLabel(label string) (string, bool) {
 	label = strings.TrimSpace(label)
-	prefix := cutoverChartNameForFloor + "-"
+	prefix := cutoverready.Chart + "-"
 	if !strings.HasPrefix(label, prefix) {
 		return "", false
 	}

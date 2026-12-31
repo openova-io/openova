@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -25,7 +26,9 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -44,11 +47,13 @@ import (
 	// init() time. The wipe handler resolves the adapter of a
 	// deployment with providers.Get().
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/all"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/realmclient"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sessionkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/userstanding"
 )
 
 func main() {
@@ -228,26 +233,20 @@ func main() {
 		}
 	}
 
-	// Keycloak auth config (issue #608, Phase-8b) — PKCE + HMAC session
-	// cookies for the Catalyst-Zero wizard. Wired only when
-	// CATALYST_KC_ADDR is set; Sovereign clusters and CI leave it unset
-	// and the RequireSession middleware becomes a transparent passthrough.
+	// Keycloak auth config (issue #608), wired when CATALYST_KC_ADDR is set;
+	// without it (CI) RequireSession lets every request through.
+	ended, standing := endedsessions.FromEnvironment(log), auth.NewStanding(userstanding.FromEnvironment().Refusal)
 	if kcAddr := os.Getenv("CATALYST_KC_ADDR"); kcAddr != "" {
 		authCfg, ownSigned := sessionCheck(kcAddr, h.GetHandoverSigner())
-		if ownSigned {
-			log.Info("auth: the API's own signer wired into the session check")
-		}
+		authCfg.Ended, authCfg.EndRealmSessions, authCfg.Standing = ended, endRealmSessions, standing
 		h.SetAuthConfig(authCfg)
-		log.Info("auth: Keycloak session gate enabled",
-			"addr", kcAddr,
-			"realm", authCfg.Realm,
-			"client", authCfg.ClientID,
-		)
+		go publishSessionCheck(context.Background(), log, authCfg.Verifier, jobauth.InCluster)
+		log.Info("auth: Keycloak session gate enabled", "addr", kcAddr, "realm", authCfg.Realm, "client", authCfg.ClientID, "ownSigner", ownSigned)
 	}
 
 	// PIN-auth openova-realm Keycloak client (issue #688, replaces #614 magic-link), wired
 	// when a client secret is found: the env on Catalyst-Zero, the mounted file on a Sovereign.
-	if secret, err := handler.OpenovaKCClientSecret(); err != nil {
+	if secret, err := realmclient.CodeSecret(); err != nil {
 		log.Warn("pin-auth: no openova KC client; the PIN endpoints answer 503", "error", err)
 	} else {
 		addr := env("CATALYST_OPENOVA_KC_ADDR", env("CATALYST_KC_ADDR", "http://keycloak-zero.keycloak-zero.svc.cluster.local"))
@@ -348,7 +347,7 @@ func main() {
 				"err", err,
 			)
 		} else {
-			setK8sCache(srv, log, h, k8sFactory, k8scache.NewSARCache(), env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
+			setK8sCache(srv, log, h, ended, k8sFactory, k8scache.NewSARCache(), env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
 			orgWatch = k8sFactory
 			log.Info("k8scache: data plane started",
 				"sovereigns", len(k8sFactory.Clusters()),
@@ -516,19 +515,19 @@ func main() {
 	// SSE fan-out of the audit streams, and, when CATALYST_NATS_URL is
 	// set, the publisher of the subject catalyst.audit.recorded.v1. The
 	// ring is filled from the stream at start. See newAuditBusFromEnv.
-	h.SetAuditBus(newAuditBusFromEnv(log))
+	h.SetAuditBus(startAuditBus(log))
 
 	// CATALYST_ORG_JWT_SECRET — bridge secret for /api/v1/org/* proxies
 	// (PR #1625 follow-up). The chart's api-deployment.yaml feeds this
 	// via secretKeyRef on `org-services-secrets/JWT_SECRET`, mirrored from the
 	// `org-services` namespace into `catalyst-system` by emberstack/reflector
 	// (annotation block on chart/templates/org-services/org-services-secrets.yaml).
-	// proxyOrgVoucher uses these bytes to mint a short-lived HS256
+	// ProxyOrgBilling uses these bytes to mint a short-lived HS256
 	// token the Organization gateway will accept (the operator's RS256 session
 	// is rejected by the gateway's HMAC-only validator).
 	//
 	// Empty env on a Sovereign without marketplace
-	// (ingress.marketplace.enabled=false) — proxyOrgVoucher surfaces
+	// (ingress.marketplace.enabled=false) — ProxyOrgBilling surfaces
 	// 503 `org-jwt-bridge-unwired` so the FE renders an actionable
 	// message rather than the silent 401 the pre-bridge state produced.
 	if orgSecret := os.Getenv("CATALYST_ORG_JWT_SECRET"); orgSecret != "" {
@@ -584,7 +583,7 @@ func main() {
 		}
 		clientSecret := secretfile.ReadOrWarn(secretfile.ClientSecretKey, log.Warn)
 		if signer := h.GetHandoverSigner(); signer != nil && issuerURL != "" && clientSecret != "" {
-			oidcProv = newOIDCProvider(issuerURL, clientSecret, signer, tenants, k8sFactory, log)
+			oidcProv = newOIDCProvider(issuerURL, clientSecret, signer, ended, standing, tenants, k8sFactory, log)
 			log.Info("oidc-provider: routes wired", "issuer", issuerURL)
 		} else {
 			log.Warn("oidc-provider: env set but signer / issuer / secret missing — routes NOT wired",
@@ -922,7 +921,7 @@ func decidePubkeyPublish(pubJWK, current []byte, isSovereign bool) pubkeyPublish
 }
 
 // patchHandoverSecret is the one write of the published keys: at the start of
-// the process (publishHandoverPubkey) and when the session key is renewed
+// the process (patchPublicKeys) and when the session key is renewed
 // (internal/sessionkey). It names the Secret itself, so it writes no other.
 func patchHandoverSecret(ctx context.Context, cs kubernetes.Interface, patch []byte) error {
 	ns, name, _ := sessionkey.Target()
@@ -995,6 +994,13 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 		log.Warn("handoverjwt: clientset build failed; skipping pubkey publish (#4114)", "err", err)
 		return
 	}
+	writeHandoverPubkey(ctx, log, cs, pubJWK)
+}
+
+// writeHandoverPubkey reads the Secret and sets the entries that are not
+// current, all with one write.
+func writeHandoverPubkey(ctx context.Context, log *slog.Logger, cs kubernetes.Interface, pubJWK []byte) {
+	entries := map[string][]byte{}
 	ns, name, key := sessionkey.Target()
 
 	// A Sovereign always carries SOVEREIGN_FQDN; the mothership / Catalyst-Zero
@@ -1021,21 +1027,13 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 		log.Warn("handoverjwt: could not build the published signer set; off-pod verifiers keep the single-key view (#5175)",
 			"secret", ns+"/"+name, "err", mErr)
 	} else if changed {
-		patch := fmt.Sprintf(`{"stringData":{%q:%q}}`, handoverSignersJWKSKey, string(set))
-		if pErr := patchHandoverSecret(ctx, cs, []byte(patch)); pErr != nil {
-			log.Warn("handoverjwt: publish signer-set PATCH failed; off-pod verifiers may refuse bearers this Pod signs (#5175)",
-				"secret", ns+"/"+name+"#"+handoverSignersJWKSKey, "err", pErr)
-		} else {
-			log.Info("handoverjwt: published this signer into the off-pod verify set (#5175)",
-				"secret", ns+"/"+name+"#"+handoverSignersJWKSKey)
-		}
+		entries[handoverSignersJWKSKey] = set
 	}
 
 	switch decidePubkeyPublish(pubJWK, current, isSovereign) {
 	case pubkeyPublishAlreadyCurrent:
 		// Skip the write — avoids a needless write + Reloader bounce on every restart.
 		log.Info("handoverjwt: published pubkey already current (#4114)", "secret", ns+"/"+name)
-		return
 	case pubkeyPublishPreserveInjected:
 		// #4450: preserve the mothership-injected inbound-handover key on a
 		// Sovereign — overwriting it 401's every owner-handover JWT. The local
@@ -1043,17 +1041,30 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 		// this Secret, so no consumer is regressed.
 		log.Info("handoverjwt: preserving mothership-injected handover pubkey; not publishing local signer key (#4450)",
 			"secret", ns+"/"+name)
-		return
+	default:
+		entries[key] = pubJWK
 	}
 
-	// strategic-merge patch on the stringData field — server base64-encodes it.
-	patch := fmt.Sprintf(`{"stringData":{%q:%q}}`, key, string(pubJWK))
-	if pErr := patchHandoverSecret(ctx, cs, []byte(patch)); pErr != nil {
-		log.Warn("handoverjwt: publish pubkey PATCH failed; consumers may verify against a stale key (#4114)",
-			"secret", ns+"/"+name, "err", pErr)
+	if len(entries) == 0 {
 		return
 	}
-	log.Info("handoverjwt: published runtime signer pubkey to Secret (#4114)", "secret", ns+"/"+name)
+	names := slices.Sorted(maps.Keys(entries))
+	if pErr := patchPublicKeys(ctx, cs, entries); pErr != nil {
+		log.Warn("handoverjwt: publish PATCH failed; off-pod consumers may verify against a stale key (#4114, #5175)",
+			"secret", ns+"/"+name, "entries", names, "err", pErr)
+		return
+	}
+	log.Info("handoverjwt: published this signer's public key (#4114, #5175)", "secret", ns+"/"+name, "entries", names)
+}
+
+// patchPublicKeys sets the given entries of the Secret of public keys and
+// leaves every other entry as it is.
+func patchPublicKeys(ctx context.Context, cs kubernetes.Interface, entries map[string][]byte) error {
+	patch, err := json.Marshal(map[string]any{"data": entries})
+	if err != nil {
+		return err
+	}
+	return patchHandoverSecret(ctx, cs, patch)
 }
 
 // startProcess is main's first action: configureProcess, then the reader of
@@ -1154,16 +1165,27 @@ func envInt(key string, fallback int) int {
 	return out
 }
 
+// startAuditBus returns the audit Bus of the API with its sender running: it
+// delivers the records that the stream has not confirmed yet.
+func startAuditBus(log *slog.Logger) *audit.Bus {
+	bus := newAuditBusFromEnv(log)
+	go bus.RunSender(context.Background())
+	return bus
+}
+
 // newAuditBusFromEnv builds the audit Bus of the API. The capacity of its
 // ring buffer is CATALYST_AUDIT_RING_CAPACITY (default
 // audit.DefaultRingCapacity). With a publisher (see
 // newRBACAuditPublisherFromEnv) every audit event goes to the JetStream
 // stream, and natspub.NewAuditBus fills the ring at start with the newest
 // events that the stream holds, so a restart of the Pod loses no listed
-// event. Without one the Bus runs in process only.
+// event. An event waits in the folder CATALYST_AUDIT_OUTBOX_DIR, by default
+// on the volume of the API, until the stream has confirmed it. Without a
+// publisher the Bus runs in process only.
 func newAuditBusFromEnv(log *slog.Logger) *audit.Bus {
 	ringCap := envInt("CATALYST_AUDIT_RING_CAPACITY", audit.DefaultRingCapacity)
-	return natspub.NewAuditBus(newRBACAuditPublisherFromEnv(log), ringCap, log)
+	outbox := env("CATALYST_AUDIT_OUTBOX_DIR", "/var/lib/catalyst/audit-outbox")
+	return natspub.NewAuditBus(newRBACAuditPublisherFromEnv(log), ringCap, outbox, log)
 }
 
 // auditEventSource is the `source` attribute of every audit event:
@@ -1181,11 +1203,11 @@ func auditEventSource(getenv func(string) string) string {
 
 // newRBACAuditPublisherFromEnv returns the publisher of the audit events
 // (subject catalyst.audit.recorded.v1, contract C3) when CATALYST_NATS_URL
-// is set. It returns nil when the variable is not set, or when NATS cannot
-// be reached at start; that failure is logged as an error. With nil the
-// audit Bus runs in process only: the audit listing reports the transport
-// `in-process`, and audit.Bus.PublishStrict fails until the Pod starts
-// again with NATS reachable.
+// is set, and nil when it is not. With nil the audit Bus runs in process
+// only: the audit listing reports the transport `in-process`, and
+// audit.Bus.PublishStrict fails. When NATS cannot be reached at start, the
+// publisher connects later: until then the events of Publish wait in the
+// outbox and PublishStrict fails.
 func newRBACAuditPublisherFromEnv(log *slog.Logger) *natspub.AuditPublisher {
 	url := os.Getenv("CATALYST_NATS_URL")
 	if url == "" {
@@ -1194,8 +1216,7 @@ func newRBACAuditPublisherFromEnv(log *slog.Logger) *natspub.AuditPublisher {
 	source := auditEventSource(os.Getenv)
 	p, err := natspub.NewAuditPublisher(url, source, log)
 	if err != nil {
-		log.Error("audit: NATS publisher init failed; audit events are kept in process only until the next start",
-			"url", url, "err", err)
+		log.Error("audit: NATS publisher init failed; audit events are kept in process only", "url", url, "err", err)
 		return nil
 	}
 	log.Info("audit: NATS publisher wired", "url", url, "subject", natspub.AuditSubject, "source", source)

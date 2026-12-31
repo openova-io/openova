@@ -1951,6 +1951,11 @@ spec:
     orgServices:
       provisioning:
         tenantParentDomain: ${TENANT_PARENT_DOMAIN:-}
+      # The range that holds the Pod range of every region, the one slot 01
+      # routes by: the Gateway of each region calls the service from its own.
+      gateway:
+        trustedProxies:
+          - "${CILIUM_NATIVE_ROUTING_CIDR}"
     # ─── Wildcard cert issuer environment (Fix #123, LE rate-limit) ────
     # Default-OFF (production LE issuer); flipped to true via envsubst
     # WILDCARD_CERT_USE_STAGING=true on the per-Sovereign overlay for any
@@ -2246,7 +2251,7 @@ spec:
     # hosts the platform's own agents, operations — never the Organization
     # wildcard. A Sovereign widens that list by a values commit here.
     agentTokens:
-      callers: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}, {"caller": "system:serviceaccount:ops-records:ops-records", "organizations": ["operations"], "maxTier": "developer", "agents": ["correlator", "fixer"]}]'
+      callers: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe", "correlator", "investigator", "scribe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}, {"caller": "system:serviceaccount:ops-records:ops-records", "organizations": ["operations"], "maxTier": "developer", "agents": ["correlator", "fixer"]}]'
   # SEC-224: this slot derives no Keycloak client secret, so it reads no salt
   # of the seed Secret; the catalyst-api-server and pin broker client secrets
   # are values bp-keycloak generates in the secret store.

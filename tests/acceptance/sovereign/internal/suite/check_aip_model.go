@@ -89,7 +89,7 @@ func openModelSession(ctx context.Context, cc *CheckContext, ev Evidence) (*mode
 			}
 			s.meters = append(s.meters, "http://"+addr)
 		}
-		token, err := mintAgentToken(ctx, cc, region)
+		token, err := mintAgentToken(ctx, cc, region, aipG07Agent)
 		s.client = modelcontract.Client{BaseURL: "http://" + gw + "/v1", Token: token}
 		return err
 	}()
@@ -152,9 +152,9 @@ func (s *modelSession) forward(ctx context.Context, region kube.Region, target s
 	return "", fmt.Errorf("[%s] kubectl port-forward %s/%s printed no local address: %s", region.ID, modelNS, target, strings.TrimSpace(stderr.String()))
 }
 
-// mintAgentToken mints a viewer token for agent conformance-probe of Organization conformance,
+// mintAgentToken mints a viewer token for agent of Organization conformance,
 // as check AIP-G07 does. No error holds a token.
-func mintAgentToken(ctx context.Context, cc *CheckContext, region kube.Region) (string, error) {
+func mintAgentToken(ctx context.Context, cc *CheckContext, region kube.Region, agent string) (string, error) {
 	out, err := region.Run(ctx, nil, "-n", aipG07NS, "create", "token", aipG07SA, "--duration=10m")
 	if err != nil {
 		return "", err
@@ -164,7 +164,7 @@ func mintAgentToken(ctx context.Context, cc *CheckContext, region kube.Region) (
 		client = &http.Client{Timeout: 60 * time.Second}
 	}
 	a, err := agentCall(ctx, client, cc.API.Base, http.MethodPost, aipG07Issue, strings.TrimSpace(string(out)),
-		map[string]any{"organization": aipG07Org, "agent": aipG07Agent, "tier": "viewer"})
+		map[string]any{"organization": aipG07Org, "agent": agent, "tier": "viewer"})
 	if err != nil {
 		return "", err
 	}

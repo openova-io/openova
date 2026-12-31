@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr/funcr"
+	"github.com/minio/minio-go/v7"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -500,5 +501,105 @@ func TestProbeLocks(t *testing.T) {
 	if code := probeLocks(context.Background(), []string{"--prefix", "org/acme/", "--openbao-address", "http://openbao:8200"}, io.Discard, &errOut); code != 2 ||
 		!strings.Contains(errOut.String(), `--prefix "org/acme/" is not the prefix of one session's recording`) {
 		t.Errorf("a bad prefix: %d %q", code, errOut.String())
+	}
+}
+
+// lockBucket is a versioned bucket that answers as S3 does: a delete without a
+// version adds a delete marker, a delete a lock refuses is answered 403. answer,
+// while set, takes the place of the answer to the delete of a version.
+type lockBucket struct {
+	*recordingtest.Store
+	answer func(key, id string) (error, bool)
+}
+
+func (b lockBucket) Delete(ctx context.Context, key, id string) error {
+	if id == "" {
+		b.MarkDeleted(key)
+		return nil
+	}
+	if b.answer != nil {
+		if err, ok := b.answer(key, id); ok {
+			return err
+		}
+	}
+	err := b.Store.Delete(ctx, key, id)
+	if err != nil && strings.HasPrefix(err.Error(), "AccessDenied") {
+		return minio.ErrorResponse{StatusCode: http.StatusForbidden, Code: "AccessDenied", Message: "Access Denied."}
+	}
+	return err
+}
+
+// TestProbeLockEnd: probe-lock-end ends 0 only when the store refuses both
+// versions before the end of their lock and lets them go after it; a store that
+// lets one go early, never, or only in word ends 1, and one that does not
+// answer ends 2. A recording beside the probe's objects stays.
+func TestProbeLockEnd(t *testing.T) {
+	const p, kept = "probes/1/", "platform/2026/11/20/5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11/manifest.json"
+	start := time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC)
+	denied := minio.ErrorResponse{StatusCode: http.StatusForbidden, Code: "AccessDenied", Message: "Access Denied."}
+	for _, c := range []struct {
+		name string
+		set  func(b *lockBucket, now *time.Time)
+		code int
+		err  string
+	}{
+		{"a store that keeps and ends its locks", func(*lockBucket, *time.Time) {}, 0, ""},
+		{"a store that keeps no lock", func(b *lockBucket, _ *time.Time) {
+			b.answer = func(string, string) (error, bool) { return nil, true }
+		}, 1, "before its lock ended"},
+		{"a store that lets go halfway", func(b *lockBucket, now *time.Time) {
+			b.answer = func(string, string) (error, bool) { return nil, now.Sub(start) >= 30*time.Second }
+		}, 1, "before its lock ended"},
+		{"a store that never lets go", func(b *lockBucket, _ *time.Time) {
+			b.answer = func(string, string) (error, bool) { return denied, true }
+		}, 1, "still refused"},
+		{"a store that never lets go beside a delete marker", func(b *lockBucket, _ *time.Time) {
+			b.answer = func(key, _ string) (error, bool) { return denied, key == p+"marked" }
+		}, 1, "probes/1/marked is still refused"},
+		{"a store that says deleted and keeps the version", func(b *lockBucket, now *time.Time) {
+			b.answer = func(string, string) (error, bool) { return nil, now.Sub(start) >= time.Minute }
+		}, 1, "the store lists 3 versions, want the 0"},
+		{"a store that stops to answer", func(b *lockBucket, now *time.Time) {
+			b.answer = func(string, string) (error, bool) {
+				return errors.New("dial tcp: connection refused"), now.Sub(start) >= 20*time.Second
+			}
+		}, 2, "was not answered"},
+		{"a store that is not there", func(b *lockBucket, _ *time.Time) { b.Fail = errors.New("dial tcp: connection refused") }, 2, "plain was not stored"},
+	} {
+		now := start
+		b := lockBucket{Store: &recordingtest.Store{Now: func() time.Time { return now }}}
+		if err := b.Put(t.Context(), kept, []byte("{}"), nil, start.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		c.set(&b, &now)
+		var out, errOut bytes.Buffer
+		code := tryLockEnd(t.Context(), b, p, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) }, &out, &errOut)
+		if code != c.code || !strings.Contains(errOut.String(), c.err) || (code == 0) != strings.HasSuffix(out.String(), "\ngone\n") {
+			t.Errorf("%s: %d %q %q, want %d %q", c.name, code, out.String(), errOut.String(), c.code, c.err)
+		}
+		if len(b.Versions(kept)) != 1 {
+			t.Errorf("%s: the recording beside the probe is gone", c.name)
+		}
+		if code != 0 {
+			continue
+		}
+		if keys := b.Keys(); !slices.Equal(keys, []string{kept}) {
+			t.Errorf("%s: left behind %v", c.name, keys)
+		}
+		var want []string
+		for _, round := range []string{"stored", "refused", "refused", "refused", "refused", "refused", "refused", "deleted"} {
+			want = append(want, round+" marked", round+" plain")
+		}
+		var got []string
+		for _, l := range strings.Split(strings.TrimSuffix(out.String(), "\ngone\n"), "\n") {
+			got = append(got, strings.Join(strings.Fields(l)[:2], " "))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", c.name, got, want)
+		}
+	}
+	var errOut bytes.Buffer
+	if code := probeLockEnd(t.Context(), []string{"--prefix", "org/acme/"}, io.Discard, &errOut); code != 2 || !strings.Contains(errOut.String(), "not defined: -prefix") {
+		t.Errorf("a prefix: %d %q", code, errOut.String())
 	}
 }

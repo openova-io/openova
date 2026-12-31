@@ -598,6 +598,100 @@ func editRelease(t *testing.T, r built, edit func(rel map[string]any)) {
 	write(t, p, string(out))
 }
 
+// nodeFile puts one node artifact into the fixture: into its layout and, at tags, into its
+// release.yaml. It returns the artifact's digest.
+func nodeFile(t *testing.T, r built, p string, tags ...string) string {
+	t.Helper()
+	index := filepath.Join(r.dir, "oci", "index.json")
+	b, _ := os.ReadFile(index) // #nosec G304 -- the fixture
+	var idx struct{ Manifests []descriptor }
+	if err := json.Unmarshal(b, &idx); err != nil {
+		t.Fatal(err)
+	}
+	man := `{"schemaVersion":2,"layers":[]}`
+	d := digestOf([]byte(man))
+	write(t, filepath.Join(r.dir, "oci", "blobs", "sha256", strings.TrimPrefix(d, "sha256:")), man)
+	for _, tag := range tags {
+		idx.Manifests = append(idx.Manifests, descriptor{MediaType: ociManifest, Digest: d, Size: len(man), Annotations: map[string]string{refAnnotation: p + ":" + tag}})
+	}
+	out, _ := json.Marshal(map[string]any{"schemaVersion": 2, "manifests": idx.Manifests})
+	write(t, index, string(out))
+	editRelease(t, r, func(rel map[string]any) {
+		rel["artifacts"] = append(rel["artifacts"].([]any), map[string]any{"path": p, "digest": d, "kind": "node-artifact", "tags": tags})
+	})
+	return d
+}
+
+const nodePath = "openova-io/node-artifacts/k3s-install"
+
+// TestStagePublishesTheFilesOfAFirstBoot: a node artifact goes to its own path and tag before
+// anything of the candidate, is read back without a login, and is never written twice or moved.
+func TestStagePublishesTheFilesOfAFirstBoot(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	d := nodeFile(t, r, nodePath, "v1.2.3-k3s1")
+	ref := origin + "/" + nodePath + ":v1.2.3-k3s1"
+	noLogin := "resolve " + ref + " --registry-config " + filepath.Join(r.dir, "no-login.json") + "\n"
+	code, _, errw := w.stage(r.dir)
+	want := "resolve " + ref + "\ncp --from-oci-layout " + r.dir + "/oci@" + d + " " + ref + "\nresolve " + ref + "\n" + noLogin + "resolve " + origin + "/" + candPack
+	if calls := w.calls(); code != 0 || !strings.HasPrefix(calls, want) || strings.Contains(errw, "::warning::") {
+		t.Fatalf("exit %d, oras calls:\n%s\nwant first:\n%s\nstderr: %s", code, calls, want, errw)
+	}
+	if w.tag(nodePath, "v1.2.3-k3s1") != d || w.tag(candKit, cand) != r.kit {
+		t.Fatal("the stage did not publish the node artifact and the candidate")
+	}
+	if code, _, errw := w.stage(r.dir); code != 0 || len(writes(w.calls())) != 0 {
+		t.Fatalf("exit %d, stderr %s; a second stage wrote", code, errw)
+	}
+
+	// Not readable without a login: named, and the candidate is staged all the same.
+	w = newWorld(t)
+	t.Setenv("FAILARGS", "--registry-config")
+	code, _, errw = w.stage(r.dir)
+	if code != 0 || !strings.Contains(errw, "::warning::release-publish: "+ref+" cannot be read without a login") || w.tag(candKit, cand) != r.kit {
+		t.Fatalf("exit %d, stderr %s; want the warning and the candidate", code, errw)
+	}
+}
+
+// TestStageRefusesAWrongNodeArtifact: another file at a published tag, and a release.yaml and a
+// layout that do not agree, stop the stage before anything of the candidate is pushed.
+func TestStageRefusesAWrongNodeArtifact(t *testing.T) {
+	for _, c := range []struct {
+		name, want string
+		setup      func(t *testing.T, w *world, r built)
+	}{
+		{"the tag holds another file", nodePath + ":v1 holds " + dg("f") + ", not ", func(t *testing.T, w *world, r built) {
+			nodeFile(t, r, nodePath, "v1")
+			w.manifest(nodePath, dg("f"), "v1")
+		}},
+		{"no tag", "release.yaml lists the node artifact " + nodePath + " without a tag", func(t *testing.T, w *world, r built) {
+			nodeFile(t, r, nodePath)
+		}},
+		{"not in the layout", "release.yaml lists the node artifact " + nodePath + ", which ", func(t *testing.T, w *world, r built) {
+			editRelease(t, r, func(rel map[string]any) {
+				rel["artifacts"] = append(rel["artifacts"].([]any), map[string]any{"path": nodePath, "digest": dg("c"), "kind": "node-artifact", "tags": []string{"v1"}})
+			})
+		}},
+		{"the layout holds it at another tag", "/index.json holds " + nodePath + ":v1@", func(t *testing.T, w *world, r built) {
+			nodeFile(t, r, nodePath, "v1")
+			editRelease(t, r, func(rel map[string]any) {
+				arts := rel["artifacts"].([]any)
+				arts[len(arts)-1].(map[string]any)["tags"] = []string{"v2"}
+			})
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			r := fixture(t, version, "stable")
+			c.setup(t, w, r)
+			code, _, errw := w.stage(r.dir)
+			if code != 1 || !strings.Contains(errw, c.want) || len(writes(w.calls())) != 0 {
+				t.Fatalf("exit %d, stderr %s; want the refusal %q and no write", code, errw, c.want)
+			}
+		})
+	}
+}
+
 // TestStageRefuses: each refusal of stage, named by its own text, and the pushes tried before it.
 func TestStageRefuses(t *testing.T) {
 	pack := origin + "/" + candPack + ":" + cand

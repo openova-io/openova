@@ -191,6 +191,11 @@ func (rt *Route) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if err := intent.StampOrganization(r.Context(), d, org, objs); err != nil {
+		rt.log.Warn("change proposal: read the Organization", "org", org, "err", err)
+		intent.WriteRefusal(w, err)
+		return
+	}
 	trailers := map[string]string{"Proposed-By": proposer(claims)}
 	if desc := oneLine(req.Description); desc != "" {
 		trailers["Proposal-Description"] = desc

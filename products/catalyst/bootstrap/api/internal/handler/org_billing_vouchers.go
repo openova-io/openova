@@ -15,11 +15,10 @@
 //
 // The FE bss.api.ts uses DELETE for revoke; the task spec calls out POST.
 // Both verbs are registered so either client works and the upstream
-// receives a verbatim DELETE (the Organization billing service registers
-// `DELETE /billing/vouchers/revoke/{code}` — see
-// core/services/billing/handlers/routes.go:42 and the same file's
-// vouchers.go for the canonical handler set: IssueVoucher / ListVouchers /
-// RevokeVoucher, all gated by requireVoucherIssuer which permits
+// receives `POST /billing/vouchers/revoke` with the code in the body — see
+// core/services/billing/handlers/routes.go and vouchers.go beside it for the
+// canonical handler set: IssueVoucher / ListVouchers / RevokeVoucherByBody,
+// all gated by requireVoucherIssuer which permits
 // superadmin OR sovereign-admin per docs/FRANCHISE-MODEL.md §3.
 //
 // ── Upstream ─────────────────────────────────────────────────────────
@@ -50,7 +49,7 @@
 //
 // Bridge (this file, follow-up to PR #1625):
 //  1. RequireSession installs *auth.Claims on the request context.
-//  2. proxyOrgVoucher pulls the operator's identity (sub / email)
+//  2. ProxyOrgBilling pulls the operator's identity (sub / email)
 //     + Keycloak realm-roles + tier from those claims.
 //  3. authpkg.OrgRoleFor maps the Keycloak shape onto the Organization
 //     role vocabulary (superadmin / sovereign-admin / member) the
@@ -126,7 +125,7 @@ func orgGatewayURL() string {
 	return strings.TrimRight(base, "/")
 }
 
-// proxyOrgVoucher is the shared core for every voucher hop. It rebuilds
+// ProxyOrgBilling is the shared core for every voucher hop. It rebuilds
 // the upstream URL, mints a fresh HS256 bridge token from the operator's
 // already-validated RS256 session (see Auth seam in the package doc),
 // streams the body in both directions, and surfaces the upstream status
@@ -138,9 +137,8 @@ func orgGatewayURL() string {
 // billing service (core/services/gateway/main.go:78). Method is the
 // verb to forward; for the revoke endpoint the catalyst-api accepts
 // both POST (task spec) and DELETE (FE wire) but always forwards as
-// DELETE so the billing service's
-// `DELETE /billing/vouchers/revoke/{code}` route matches.
-func (h *Handler) proxyOrgVoucher(
+// `POST /billing/vouchers/revoke`.
+func (h *Handler) ProxyOrgBilling(
 	w http.ResponseWriter,
 	r *http.Request,
 	method string,
@@ -210,7 +208,7 @@ func (h *Handler) proxyOrgVoucher(
 // `GET /billing/vouchers/list` (core/services/billing/handlers/vouchers.go
 // `ListVouchers`). Returns every voucher, revoked ones included, verbatim.
 func (h *Handler) HandleListOrgBillingVouchers(w http.ResponseWriter, r *http.Request) {
-	h.proxyOrgVoucher(w, r, http.MethodGet, "/api/billing/vouchers/list")
+	h.ProxyOrgBilling(w, r, http.MethodGet, "/api/billing/vouchers/list")
 }
 
 // HandleIssueOrgBillingVoucher — POST /api/v1/org/billing/vouchers/issue.
@@ -268,38 +266,40 @@ func (h *Handler) HandleIssueOrgBillingVoucher(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	// Re-attach the buffered body so proxyOrgVoucher can stream it upstream.
+	// Re-attach the buffered body so ProxyOrgBilling can stream it upstream.
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
-	h.proxyOrgVoucher(w, r, http.MethodPost, "/api/billing/vouchers/issue")
+	h.ProxyOrgBilling(w, r, http.MethodPost, "/api/billing/vouchers/issue")
 }
 
 // HandleRevokeOrgBillingVoucher — POST or DELETE
 // /api/v1/org/billing/vouchers/revoke/{code}.
 //
 // The FE bss.api.ts revokeVoucher uses DELETE; the task spec calls out
-// POST. Both verbs route here. The upstream call is always DELETE so
-// the billing service's
-// `DELETE /billing/vouchers/revoke/{code}` route matches (see
-// core/services/billing/handlers/routes.go:42).
-//
-// The handler URL-escapes the {code} path param because the upstream
-// expects the literal voucher code (uppercased server-side on save —
-// see vouchers.go:91 `strings.ToUpper(strings.TrimSpace(p.Code))`).
+// POST. Both verbs route here. The upstream call is always
+// `POST /billing/vouchers/revoke` with the code in the body: a code may hold
+// any character, and the Organization gateway serves no path with an encoded
+// slash. The billing service uppercases the code where it must.
 func (h *Handler) HandleRevokeOrgBillingVoucher(w http.ResponseWriter, r *http.Request) {
-	code := strings.TrimSpace(chi.URLParam(r, "code"))
-	if code == "" {
+	code := chi.URLParam(r, "code")
+	if r.URL.RawPath != "" {
+		// chi matches the escaped path then and hands the segment over as is.
+		// The server parsed RawPath already, so it always decodes; a value
+		// that did not would be empty and end as missing-code below.
+		code, _ = url.PathUnescape(code)
+	}
+	if code = strings.TrimSpace(code); code == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": "missing-code",
 		})
 		return
 	}
-	// url.PathEscape so a code with a stray slash or space cannot punch
-	// through to an unrelated upstream path. The billing service
-	// uppercases internally — pass-through preserves whatever the
-	// operator typed.
-	h.proxyOrgVoucher(w, r, http.MethodDelete,
-		"/api/billing/vouchers/revoke/"+url.PathEscape(code))
+	// A map of strings always marshals.
+	body, _ := json.Marshal(map[string]string{"code": code})
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	r.Header.Set("Content-Type", "application/json")
+	h.ProxyOrgBilling(w, r, http.MethodPost, "/api/billing/vouchers/revoke")
 }
 
 // mintOrgBridgeToken extracts the operator's Keycloak-derived

@@ -30,7 +30,9 @@ package bootstrapkit
 //     openova.io/tier, are admitted exactly by the rules of n163OrgRules (the
 //     S3 gateway of SeaweedFS on 8333, the collector of OpenTelemetry on 4317)
 //     and by nothing else of any allow object, so the filer and the master
-//     stay closed to them;
+//     stay closed to them; the inner ports of SeaweedFS (filer, master, volume
+//     servers) admit from outside its namespace only the peer region's
+//     filer.sync, by its label, and the probes of the node;
 //  4. the helper network-policies.urlEgress makes a DNS rule of a host name
 //     (also one written without a scheme), a /32 of an IPv4 address, a /128 of
 //     an IPv6 address and nothing of a cluster-internal name;
@@ -70,6 +72,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -116,8 +119,6 @@ var n163Edges = []n162Edge{
 	// Flows of the charts that the former entries did not name.
 	{from: "gitea", to: "gitea", port: 3000, peer: true},
 	{from: "gitea", to: "flux-system", port: 9292},
-	{from: "gitea", to: "seaweedfs", port: 8888},
-	{from: "gitea", to: "seaweedfs", port: 18888},
 	{from: "gitea", to: "keycloak", port: 8080, peer: true},
 	{from: "gitea", to: "dns:auth.t99.omani.works", port: 443},
 	{from: "gitea", to: "openbao", port: 8200},
@@ -139,8 +140,6 @@ var n163Edges = []n162Edge{
 	{from: "newapi", to: "external-secrets-system", port: 10250},
 	{from: "newapi", to: "dns:auth.t99.omani.works", port: 443},
 	{from: "vllm", to: "dns:huggingface.co", port: 443},
-	// PRD-208: the server of bp-bge (kit slot 42) fetches its hf:// models at its first start.
-	{from: "model-serving", to: "dns:huggingface.co", port: 443},
 	{from: "entity:host", to: "guacamole", port: 8080},
 	{from: "oidc-gate", to: "chargeback", port: 8080, peer: true},
 	{from: "chargeback", to: "catalyst-system", port: 8080, app: "catalyst-api"},
@@ -285,6 +284,36 @@ func n163Policy(t *testing.T, obj map[string]any) n164Policy {
 		t.Fatalf("the allow object %v does not read as a policy: %v", obj["metadata"], err)
 	}
 	return p
+}
+
+// n163InnerPeers reports whether an ingress rule that covers an inner port of
+// SeaweedFS names no other peer than those of the port: the pods of its own
+// namespace in this region, on the filer the filer.sync pods of the peer
+// region, and on the probed ports the node. A rule that names no peer, a range
+// or another entity names more.
+func n163InnerPeers(r n164Rule, port int) bool {
+	if len(r.FromCIDR)+len(r.FromCIDRSet) > 0 || len(r.FromEndpoints)+len(r.FromEntities) == 0 {
+		return false
+	}
+	for _, e := range r.FromEntities {
+		if e != "host" || !slices.Contains([]int{8888, 9333, 8080}, port) {
+			return false
+		}
+	}
+	for _, s := range r.FromEndpoints {
+		labels := map[string]string{}
+		for k, v := range s.MatchLabels {
+			labels[n164Key(k)] = v
+		}
+		own := len(labels) == 1 && len(s.MatchExpressions) == 0
+		sync := len(labels) == 2 && labels["app.kubernetes.io/component"] == "filer-sync" &&
+			len(s.MatchExpressions) == 1 && n164Key(s.MatchExpressions[0].Key) == n164Cluster &&
+			s.MatchExpressions[0].Operator == "Exists" && (port == 8888 || port == 18888)
+		if labels[n164NSLabel] != "seaweedfs" || (!own && !sync) {
+			return false
+		}
+	}
+	return true
 }
 
 // n163OpenTargets are the dial table's destinations that admit every source
@@ -618,6 +647,78 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		}
 		if n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", nil) {
 			t.Error("the ingress of allow-seaweedfs admits every pod of namespace guacamole on 8333; only the access controller and the frame renderer reach the S3 gateway")
+		}
+	}
+	// The inner ports of SeaweedFS answer to the pods of its own namespace, to
+	// one named workload on the filer, the filer.sync of the peer region, and to
+	// the probes of the node. Every other pod, also one of the same namespaces,
+	// reaches its buckets through the S3 gateway.
+	// The guard of these ports is the chart test
+	// platform/network-policies/chart/tests/object-store-inner-ports.sh: it
+	// compares the complete list of peers over every allow object. This block
+	// stands beside it and never replaces it.
+	if _, ok := allow["seaweedfs"]; ok {
+		store := n163Policy(t, raw["seaweedfs"])
+		filer := n164Parse(t, "seaweedfs/app.kubernetes.io/component=filer").podLabels("local")
+		mirror := n164Parse(t, "gitea/catalyst.openova.io/component=gitea-objectstorage-mirror")
+		sync := n164Parse(t, "seaweedfs/app.kubernetes.io/component=filer-sync")
+		plainGitea := n164Parse(t, "gitea/app.kubernetes.io/name=gitea")
+		for _, c := range []struct {
+			what    string
+			peer    n164End
+			cluster string
+			ports   []int
+		}{
+			{"the filer.sync of the peer region", sync, "peer", []int{8888, 18888}},
+			{"a Job of its own namespace", n164Parse(t, "seaweedfs/app.kubernetes.io/name=object-bucket"), "local", []int{8888, 18888, 9333, 19333, 8080, 18080}},
+			{"a pod of Gitea", plainGitea, "local", []int{8333}},
+		} {
+			for _, port := range c.ports {
+				if !n164Admits(store, filer, true, c.peer, c.cluster, port, "TCP") {
+					t.Errorf("allow-seaweedfs does not admit %s on %d", c.what, port)
+				}
+			}
+		}
+		for _, port := range []int{8888, 18888, 9333, 19333, 8080, 18080} {
+			for _, c := range []struct {
+				what    string
+				peer    n164End
+				cluster string
+			}{
+				{"a pod of Gitea", plainGitea, "local"},
+				{"a pod of namespace gitea with the label of the object storage mirror", mirror, "local"},
+				{"a pod of namespace gitea without a label", n164Parse(t, "gitea"), "local"},
+				{"a pod of the peer region's SeaweedFS that is not filer.sync", n164Parse(t, "seaweedfs/app.kubernetes.io/component=s3"), "peer"},
+				{"the mirror pod of the peer region's Gitea", mirror, "peer"},
+				{"a pod of namespace machine-ops", n164Parse(t, "machine-ops"), "local"},
+				{"a pod of namespace harbor", n164Parse(t, "harbor"), "local"},
+				{"a pod of namespace velero", n164Parse(t, "velero"), "local"},
+				{"a database instance of namespace shared-data", n164Parse(t, "shared-data/cnpg.io/podRole=instance"), "local"},
+			} {
+				if n164Admits(store, filer, true, c.peer, c.cluster, port, "TCP") {
+					t.Errorf("allow-seaweedfs admits %s on the inner port %d; it reaches the object store through the S3 gateway alone", c.what, port)
+				}
+			}
+			if port != 8888 && port != 18888 {
+				if n164Admits(store, filer, true, sync, "peer", port, "TCP") {
+					t.Errorf("allow-seaweedfs admits the filer.sync of the peer region, named for the filer, on the inner port %d", port)
+				}
+			}
+			for _, s := range store.all() {
+				for _, r := range s.Ingress {
+					if !n164Empty(r) && n164PortOK(r, port, "TCP") && !n163InnerPeers(r, port) {
+						t.Errorf("a rule of allow-seaweedfs admits another peer on the inner port %d than its own namespace, the peer region's filer.sync on the filer and the probes of the node: %+v", port, r)
+					}
+				}
+			}
+		}
+		git := n163Policy(t, raw["gitea"])
+		for _, port := range []int{8888, 18888} {
+			for _, pod := range []n164End{plainGitea, mirror} {
+				if n164Admits(git, pod.podLabels("local"), false, n164Parse(t, "seaweedfs"), "local", port, "TCP") {
+					t.Errorf("allow-gitea lets the pod with the labels %v out to the filer on %d", pod.labels, port)
+				}
+			}
 		}
 	}
 	// Of namespace oidc-gate only the page's own gate reaches the name
@@ -1085,11 +1186,6 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		own := map[string]string{"ingress": "fromEndpoints", "egress": "toEndpoints"}
 		for _, dir := range []string{"ingress", "egress"} {
 			known := map[string]map[string]bool{`{"` + own[dir] + `":[{"matchLabels":{"io.kubernetes.pod.namespace":"model-serving"}}]}`: nil}
-			if dir == "egress" {
-				// The model hub, where the server of bp-bge (kit slot 42, PRD-208) fetches the
-				// weights of its hf:// models, the rule of vllm.
-				known[`{"toFQDNs":[{"matchName":"huggingface.co"},{"matchPattern":"*.huggingface.co"},{"matchPattern":"**.hf.co"}]}`] = map[string]bool{"443": true}
-			}
 			if dir == "ingress" {
 				known[`{"fromEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"model-meter","io.kubernetes.pod.namespace":"model-gateway"}}]}`] = dialed
 				known[`{"fromEntities":["host"]}`] = listens
@@ -1107,7 +1203,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 					ok = ok && ports[port]
 				}
 				if !ok {
-					t.Errorf("allow-model-serving holds the %s rule %s on %v: it admits the meter on the ports the gateway dials, the kubelet on the ports the servers listen on, its own namespace and the model hub on 443, nothing else", dir, pj, n163Ports(r))
+					t.Errorf("allow-model-serving holds the %s rule %s on %v: it admits the meter on the ports the gateway dials, the kubelet on the ports the servers listen on, and its own namespace, nothing else", dir, pj, n163Ports(r))
 				}
 			}
 		}

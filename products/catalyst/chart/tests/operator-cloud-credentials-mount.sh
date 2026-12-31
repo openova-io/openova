@@ -21,7 +21,12 @@
 #      the same CSI volume, naming catalyst-api-cloud-credentials;
 #   5. the Helm render with global.sovereignMode=mothership and no class named
 #      (SOV-810): a mothership always mounts its cloud credentials, of class
-#      catalyst-api-cloud-credentials; a class named still wins.
+#      catalyst-api-cloud-credentials; a class named still wins;
+#   6. the class itself (SOV-631): with catalystApi.cloudCredentials.clouds set
+#      the chart renders it, one object for each key of each cloud from
+#      catalyst-api's own store path, never a Secret object, and mounts it by
+#      the same name; without clouds none is rendered; a cloud without an epoch
+#      or a key, or with a malformed name, does not render.
 # Every case first finds the catalyst-api container by one variable it must
 # carry, so an absent container or env list is a failure, never a pass.
 #
@@ -111,6 +116,51 @@ helm template smoke . --show-only templates/api-deployment.yaml \
   --set global.sovereignMode=mothership --set catalystApi.cloudCredentials.secretProviderClass="$SPC-x" > "$TMP/mothership-set.yaml"
 pod_spec "$TMP/mothership-set.yaml" "$TMP/mothership-set-spec.yaml"
 csi_mount "$TMP/mothership-set-spec.yaml" "mothership-set" "$SPC-x"
+
+echo "[cloud-credentials] Case 6: the class of the clouds an installation serves (SOV-631)"
+CLASS=templates/secretproviderclass-cloud-credentials.yaml
+CC=catalystApi.cloudCredentials
+TWO=(--set "$CC.clouds.huawei.epoch=2" --set "$CC.clouds.huawei.keys={access_key,secret_key}"
+  --set "$CC.clouds.hetzner.epoch=1" --set "$CC.clouds.hetzner.keys={hcloud_token}")
+helm template smoke . > "$TMP/none.yaml"
+expect "no clouds: classes $SPC" "$(yq 'select(.kind == "SecretProviderClass" and .metadata.name == "'"$SPC"'") | .metadata.name' "$TMP/none.yaml" | grep -cx "$SPC" || true)" "0"
+helm template smoke . --namespace parent-ns --show-only "$CLASS" "${TWO[@]}" --set "$CC.registryPullConfigEpoch=3" > "$TMP/class.yaml"
+expect "class name" "$(yq '.metadata.name' "$TMP/class.yaml")" "$SPC"
+expect "class namespace" "$(yq '.metadata.namespace' "$TMP/class.yaml")" "parent-ns"
+expect "class provider and role" "$(yq '.spec.provider + " " + .spec.parameters.roleName + " " + .spec.parameters.audience' "$TMP/class.yaml")" "openbao workload openbao"
+expect "class has secretObjects" "$(yq '.spec | has("secretObjects")' "$TMP/class.yaml")" "false"
+yq '.spec.parameters.objects' "$TMP/class.yaml" > "$TMP/objects.yaml"
+yq '.[] | .objectName + " " + .secretPath + " " + .secretKey' "$TMP/objects.yaml" > "$TMP/objects"
+SA_PATH=mounted/data/parent-ns/sa/catalyst-api-cutover-driver
+{
+  echo "cloud-credential.hetzner.hcloud_token $SA_PATH/cloud-credential.hetzner/e1 hcloud_token"
+  echo "cloud-credential.huawei.access_key $SA_PATH/cloud-credential.huawei/e2 access_key"
+  echo "cloud-credential.huawei.secret_key $SA_PATH/cloud-credential.huawei/e2 secret_key"
+  echo "registry-pull-config.json $SA_PATH/registry-pull-config/e3 registry-pull-config.json"
+} > "$TMP/objects-want"
+expect "class objects" "$(cat "$TMP/objects")" "$(cat "$TMP/objects-want")"
+helm template smoke . --show-only templates/api-deployment.yaml "${TWO[@]}" > "$TMP/clouds.yaml"
+pod_spec "$TMP/clouds.yaml" "$TMP/clouds-spec.yaml"
+no_env_credentials "$TMP/clouds-spec.yaml" "$TMP/clouds.yaml" "clouds"
+csi_mount "$TMP/clouds-spec.yaml" "clouds" "$SPC"
+expect "clouds: service account of the Pod" "$(yq '.serviceAccountName' "$TMP/clouds-spec.yaml")" "catalyst-api-cutover-driver"
+helm template smoke . --show-only "$CLASS" "${TWO[@]}" --set "$CC.secretProviderClass=$SPC-x" > "$TMP/class-x.yaml"
+expect "class name when one is named" "$(yq '.metadata.name' "$TMP/class-x.yaml")" "$SPC-x"
+
+# refused LABEL TEXT SET... — the render fails and says TEXT.
+refused() {
+  label="$1" text="$2"
+  shift 2
+  if helm template smoke . --show-only "$CLASS" "$@" > /dev/null 2> "$TMP/refused"; then
+    expect "$label" "rendered" "refused"
+  else
+    expect "$label: the refusal says '$text'" "$(grep -cF -- "$text" "$TMP/refused" || true)" "1"
+  fi
+}
+refused "a cloud without an epoch" "clouds.huawei.epoch must be 1 or more" --set "$CC.clouds.huawei.keys={access_key}"
+refused "a cloud without a key" "clouds.huawei.keys names no key" --set "$CC.clouds.huawei.epoch=1"
+refused "a malformed provider" "is no provider name" --set "$CC.clouds.Huawei.epoch=1" --set "$CC.clouds.Huawei.keys={access_key}"
+refused "a malformed key" "is no credential key" --set "$CC.clouds.huawei.epoch=1" --set "$CC.clouds.huawei.keys={access/key}"
 
 if [ "$fail" -ne 0 ]; then
   echo "FAIL: the operator's cloud credentials are not delivered as mounted files only (CLD-106)" >&2

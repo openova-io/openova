@@ -385,14 +385,21 @@ func modelUsageConsumer(st *store.Store) consumer {
 }
 
 // busConsumers is the list of durable consumers startBus runs: the model
-// usage consumer always, the wallet credit consumer only with the adapter on
-// (newDyn is called only then).
+// usage consumer always; the wallet credit consumer and the erasure consumer,
+// which both answer billing, only with the adapter on (newDyn is called only
+// then).
 func busConsumers(adapterOn bool, st *store.Store, settlement *settle.Registry, sel *commercial.Selector, newDyn func() (dynamic.Interface, error)) []consumer {
 	consumers := []consumer{modelUsageConsumer(st)}
 	if adapterOn {
-		consumers = append(consumers, walletCreditConsumer(walletCredit(st, settlement, sel, newDyn)))
+		consumers = append(consumers, walletCreditConsumer(walletCredit(st, settlement, sel, newDyn)), erasureConsumer(st))
 	}
 	return consumers
+}
+
+// erasureConsumer erases a customer from the engine's rows on billing's
+// request (BSS-623).
+func erasureConsumer(st *store.Store) consumer {
+	return consumer{subject: openova.ErasureRequestedSubject, durable: openova.ErasureRequestedDurable, handle: openova.ErasureRequestedHandler(st)}
 }
 
 // walletCredit wires the settlement of the open invoices a wallet credit

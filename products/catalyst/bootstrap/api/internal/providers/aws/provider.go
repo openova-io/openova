@@ -6,10 +6,11 @@
 //
 // Architectural role: adapter (Ports + Adapters). The engine and the handlers
 // speak the port of package providers; this package answers it for the AWS
-// pack. It holds the six required methods and one capability,
-// providers.InventoryLister (inventory.go), and no other. The identity mode of
-// the pack is "supplied": the sovereign-admin brings the access key, so the
-// adapter mints none and is no providers.IdentityManager.
+// pack. It holds the six required methods and three capabilities,
+// providers.InventoryLister (inventory.go), providers.KeyProber (identity.go)
+// and providers.OwnKeyManager (own_key.go). The identity mode of the pack is
+// "supplied": the sovereign-admin brings the access key, so the adapter mints
+// no identity and is no providers.IdentityManager.
 //
 // Every value of the pack comes from its cloud profile
 // (infra/providers/aws/profile.yaml): the regions, zones, flavors and their
@@ -66,12 +67,15 @@ type Provider struct {
 	destroy func(ctx context.Context, req provisioner.Request, events chan<- provisioner.Event) error
 	// client sends the signed requests. A test replaces it.
 	client *http.Client
-	// sts and ec2 return the base address of the service; a test points them
+	// sts, iam and ec2 return the base address of the service; a test points them
 	// at its own server.
 	sts func() string
+	iam func() string
 	ec2 func(region string) string
 	// now is the clock the signatures are dated with.
 	now func() time.Time
+	// wait is the pause between two reads of the disk sweep (volumes.go).
+	wait func(ctx context.Context, d time.Duration) error
 }
 
 // New returns a ready-to-use adapter. Cheap; no I/O.
@@ -82,8 +86,10 @@ func New() *Provider {
 		},
 		client: &http.Client{Timeout: 30 * time.Second},
 		sts:    func() string { return stsEndpoint },
+		iam:    func() string { return iamEndpoint },
 		ec2:    func(region string) string { return "https://ec2." + region + ".amazonaws.com" },
 		now:    time.Now,
+		wait:   waitFor,
 	}
 }
 
@@ -209,11 +215,13 @@ func credentialsOf(creds providers.ProviderCreds) (credentials, error) {
 	return c, nil
 }
 
-// Wipe runs `tofu destroy` of the deployment. The sweep of what the state
-// does not hold and the verification that nothing of the deployment is left
-// are not written yet for this pack, so the result says so in Errors and
-// VerifiedZeroOrphans stays false: the wipe handler keeps the workdir and a
-// retried wipe destroys again. An empty FQDN or deployment id is refused
+// Wipe runs `tofu destroy` of the deployment and, when that ended well,
+// deletes the disks its storage driver made, which the state does not hold
+// (volumes.go). A verification that nothing of any other kind is left is not
+// written yet for this pack, so the result says so in Errors and
+// VerifiedZeroOrphans stays false: the wipe handler keeps the workdir. A disk
+// left, or a sweep that did not read every region, sets DisksLeft: the handler
+// then keeps the record too, and a retried wipe sweeps again. An empty FQDN or deployment id is refused
 // before anything runs.
 func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress func(msg string)) (*providers.WipeResult, error) {
 	if progress == nil {
@@ -248,11 +256,12 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	close(events)
 	<-done
 	if derr != nil {
-		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error())
+		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error(), "sweep of the storage driver's disks not run: the destroy did not end well")
 	} else {
 		out.TofuDestroyed = true
+		out.DisksLeft = !p.sweepVolumes(ctx, spec, out, progress)
 	}
-	out.Errors = append(out.Errors, "sweep and verification not run: the aws adapter has no orphan sweep yet, so the workdir is kept for a retried wipe")
+	out.Errors = append(out.Errors, "verification not run: the aws adapter sweeps the storage driver's disks and reads no other kind, so the workdir is kept for a retried wipe")
 	out.WipedAt = time.Now().UTC()
 	return out, nil
 }
