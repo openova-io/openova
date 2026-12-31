@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -291,12 +292,22 @@ func TestName_TwoOrdersInTheSameMoment(t *testing.T) {
 	for name, deferred := range map[string]bool{"paid later": true, "launched at once": false} {
 		t.Run(name, func(t *testing.T) {
 			f := newStorefront(t, 200, platformFree)
-			var both sync.WaitGroup
-			both.Add(2)
+			// The first two readings of the name are one of each order: neither
+			// goes on before the other has read. The later ones look again.
+			var bothRead, bothStored sync.WaitGroup
+			bothRead.Add(2)
+			bothStored.Add(2)
+			var readings atomic.Int32
+			f.db.onFind = func(collection string, filter bson.M) {
+				if _, byName := filter["slug"]; collection == "tenants" && byName && readings.Add(1) <= 2 {
+					bothRead.Done()
+					bothRead.Wait()
+				}
+			}
 			f.db.onInsert = func(collection string) {
 				if collection == "tenants" {
-					both.Done()
-					both.Wait()
+					bothStored.Done()
+					bothStored.Wait()
 				}
 			}
 			codes := make([]int, 2)

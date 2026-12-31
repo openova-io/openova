@@ -33,6 +33,9 @@ type fakeDatabase struct {
 	collections map[string][]bson.M
 	// onInsert, when set, is told each insert after it was stored.
 	onInsert func(collection string)
+	// onFind, when set, is told each find after its answer was read and before
+	// it is sent.
+	onFind func(collection string, filter bson.M)
 }
 
 // newStore is the real store over an empty fakeDatabase.
@@ -193,6 +196,11 @@ func (db *fakeDatabase) answer(command bson.D, lists map[string][]bson.M) bson.M
 			if db.matches(d, filter) {
 				batch = append(batch, d)
 			}
+		}
+		if told := db.onFind; told != nil {
+			db.mu.Unlock()
+			told(collection, filter)
+			db.mu.Lock()
 		}
 		return cursor(batch)
 	case "aggregate":
