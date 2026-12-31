@@ -30,6 +30,9 @@ For each entry of `buckets` the chart runs one Job (`chart/files/context.sh`) in
    the old bucket is kept without a key. Raise the epoch `e<N>` of its `binding.path` in the same
    change, here and at the consumer: the consumer's Pods then roll to the new bucket's binding. At
    the same path they would read the old one until the Secrets Store driver's next hourly read.
+   The Job takes two answers about the lock of a bucket, enabled and disabled, and only where the
+   answer names that bucket. At any other answer, and when the read fails, it stops with the answer in
+   its last line, makes no key and is started again; so does the Job of a second key (below).
 3. It makes a SeaweedFS identity of the bucket's name with `Read`, `Write`, `List` and `Tagging` on
    that bucket only (with `objectLock: true` also `PutObjectRetention`, so the key may set the
    retention of its objects), with a fresh key, and writes the nine keys of the contract to the entry's

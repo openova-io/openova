@@ -288,13 +288,16 @@ s3.bucket.delete)
   [ -e "$STATE/ignore-delete" ] || rm -f "$STATE/buckets/$b" "$STATE/versioning/$b" ;;
 s3.bucket.lock)
   # As weed 4.59 (weed/shell/command_s3_bucket_lock.go): -enable locks an existing bucket too, with
-  # versioning, and never unlocks; no -enable prints the state.
+  # versioning, and never unlocks; no -enable prints the state in these lines, the same in weed 4.22.
+  # The file lock-answer replaces what the read prints; the exit code stays 0.
   b=$(flag name)
   [ -e "$STATE/buckets/$b" ] || { echo "error: lookup bucket $b: filer: no entry is found in filer store" >&2; exit 1; }
   case " $rest " in
   *" -enable "*) touch "$STATE/locks/$b" "$STATE/versioning/$b"; echo "Object Lock enabled successfully." ;;
   *)
-    echo "Bucket: $b"
+    [ -e "$STATE/lock-answer" ] && { cat "$STATE/lock-answer"; exit 0; }
+    printf 'Bucket: %s\nPath: /buckets/%s\n' "$b" "$b"
+    if [ -e "$STATE/versioning/$b" ]; then echo "Versioning: Enabled"; else echo "Versioning: Disabled"; fi
     if [ -e "$STATE/locks/$b" ]; then echo "Object Lock: Enabled"
     else printf 'Object Lock: Disabled\n\nTo enable Object Lock, run:\n  s3.bucket.lock -name %s -enable\n' "$b"; fi ;;
   esac ;;
@@ -696,6 +699,61 @@ check "S13 a second key of a bucket without a lock: two runs exit 0" \
   test "$(runs "$TMP/second-open.yaml" "$TMP/s13p.out"; echo $?) $(runs "$TMP/second-open.yaml" "$TMP/s13q.out"; echo $?)" = "0 0"
 check "S13 and the key writes under its prefix and sets no retention" \
   test "$(cut -d' ' -f1,2 "$STATE/users/$(jobenv "$TMP/second-open.yaml" USER_NAME)" | tr '\n' ',')" = "$B1 Read,List,$B1/pictures/* Write,"
+
+# S14 The lock of a bucket is what weed says in its own words about this bucket: enabled or disabled. A
+# read that fails, or that answers anything else, is neither, and the run stops before it makes a key.
+state_of() { (cd "$STATE" && cat users/* kv/acme/shared/*/* 2>/dev/null) || :; }
+reset_state
+runs "$TMP/locked.yaml" "$TMP/s14a.out" || true
+state_of >"$TMP/s14.before"
+touch "$STATE/fail-s3.bucket.lock"
+check "S14 a second key, the lock cannot be read: the run fails" fails runs "$TMP/second.yaml" "$TMP/s14b.out"
+check "S14 it names the lock and the error of weed" \
+  test "$(tail -n 1 "$TMP/s14b.out")" = "OBJECT-BUCKET fail acme/probe/pictures object lock of bucket $BL: error: stub refuses s3.bucket.lock "
+check "S14 and makes no second key and no binding" test "$(state_of)" = "$(cat "$TMP/s14.before")"
+check "S14 a kept bucket's own key, the lock cannot be read: the run fails" fails runs "$TMP/locked.yaml" "$TMP/s14c.out"
+check "S14 it names the lock and the error of weed too" \
+  test "$(tail -n 1 "$TMP/s14c.out")" = "OBJECT-BUCKET fail acme/probe/objects object lock of bucket $BL: error: stub refuses s3.bucket.lock "
+rm -f "$STATE/fail-s3.bucket.lock"
+unread() {  # unread <what> <answer>: neither run takes the answer as a lock or as no lock
+  printf '%b' "$2" >"$STATE/lock-answer"
+  local r c
+  for r in second:pictures locked:objects; do
+    c=${r#*:} r=${r%:*}
+    check "S14 the key of $c, $1: the run fails" fails runs "$TMP/$r.yaml" "$TMP/s14u-$r.out"
+    check "S14 the key of $c, $1: it says that the answer is neither, and no key or binding changes" \
+      test "$(tail -n 1 "$TMP/s14u-$r.out" | cut -d: -f1)" = "OBJECT-BUCKET fail acme/probe/$c object lock of bucket $BL" \
+      -a "$(grep -c -F 'the answer says neither enabled nor disabled' "$TMP/s14u-$r.out")" = 1 -a "$(state_of)" = "$(cat "$TMP/s14.before")"
+  done
+  rm -f "$STATE/lock-answer"
+}
+unread "an empty answer" ''
+unread "a page of a proxy" '<html><body><h1>502 Bad Gateway</h1>\nObject Lock: Enabled</body></html>\n'
+unread "an answer that stops before the lock" "Bucket: $BL\nPath: /buckets/$BL\nVersioning: Enabled\n"
+unread "another word for the state" "Bucket: $BL\nObject Lock: Suspended\n"
+unread "no word for the state" "Bucket: $BL\nObject Lock: \n"
+unread "a line that only begins with enabled" "Bucket: $BL\nObject Lock: Enabled (pending)\n"
+unread "a line that only begins with disabled" "Bucket: $BL\nObject Lock: Disabled for new objects\n"
+unread "a line that only ends with enabled" "Bucket: $BL\nDefault Object Lock: Enabled\n"
+unread "enabled in small letters" "Bucket: $BL\nobject lock: enabled\n"
+unread "both states" "Bucket: $BL\nObject Lock: Enabled\nObject Lock: Disabled\n"
+unread "the answer about another bucket" "Bucket: $BL-2\nObject Lock: Enabled\n"
+unread "an answer that names no bucket" 'Object Lock: Enabled\n'
+unread "an answer about two buckets" "Bucket: $BL-2\nObject Lock: Enabled\nBucket: $BL\nObject Lock: Disabled\n"
+check "S14 the cause is gone: the next run makes the second key with the right to set a retention" \
+  test "$(runs "$TMP/second.yaml" "$TMP/s14d.out"; echo $?) $(cut -d' ' -f1,2 "$STATE/users/$U2" | tail -n 1)" = "0 $BL/pictures/* Write,PutObjectRetention"
+
+# S15 The right on another key is not the right on this one: a kept key that holds only that gets its own.
+read -r _ _ skey ssecret <"$STATE/users/$U2" || true
+printf '%s\n' "$BL Read,List $skey $ssecret" "$BL/pictures/* Write $skey $ssecret" "$BL/other/* PutObjectRetention $skey $ssecret" >"$STATE/users/$U2"
+check "S15 a kept second key with the right under another prefix only: the run exits 0" runs "$TMP/second.yaml" "$TMP/s15a.out"
+check "S15 it gets the right under its own prefix, and what it held stays" \
+  test "$(cut -d' ' -f1,2 "$STATE/users/$U2" | tr '\n' ',')" = "$BL Read,List,$BL/pictures/* Write,PutObjectRetention,$BL/other/* PutObjectRetention,"
+read -r _ _ lkey lsecret <"$STATE/users/$BL" || true
+printf '%s\n' "$BL Read,Write,List,Tagging $lkey $lsecret" "$BL-2 PutObjectRetention $lkey $lsecret" >"$STATE/users/$BL"
+check "S15 a kept key of the bucket with the right on a bucket whose name goes on: the run exits 0" runs "$TMP/locked.yaml" "$TMP/s15b.out"
+check "S15 it gets the right on its own bucket, and what it held stays" \
+  test "$(cut -d' ' -f1,2 "$STATE/users/$BL" | tr '\n' ',')" = "$BL Read,Write,List,Tagging,PutObjectRetention,$BL-2 PutObjectRetention,"
 
 if [ "$FAIL" -ne 0 ]; then
   for o in "$TMP"/s*.out; do echo "── $(basename "$o")"; cat "$o"; done

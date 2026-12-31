@@ -83,6 +83,20 @@ bucket_exists() {
   grep -q -F -e "$(printf '  %s\t' "$BUCKET")" "$W/buckets"
 }
 
+# lock_enabled: 0 when the bucket has an object lock, 1 when it has none. weed answers with one line that
+# names the bucket and one of the two lines below; a read that fails or answers anything else says
+# neither, and the run stops.
+lock_enabled() {
+  wsh "$W/lock" s3.bucket.lock -name "$BUCKET" || fail "object lock of bucket $BUCKET: $(oneline "$W/err")"
+  case $(grep -E '^(Bucket|Object Lock):' "$W/lock") in
+  "Bucket: $BUCKET
+Object Lock: Enabled") return 0 ;;
+  "Bucket: $BUCKET
+Object Lock: Disabled") return 1 ;;
+  esac
+  fail "object lock of bucket $BUCKET: the answer says neither enabled nor disabled: $(oneline "$W/lock")"
+}
+
 # read_rule: the filer's rule of /buckets/$BUCKET/ in $W/rule, empty for none. fs.configure prints the
 # rules as indented JSON, each rule one object of plain values.
 read_rule() {
@@ -153,8 +167,7 @@ if [ -n "$WRITE_PREFIX" ]; then
   bucket_exists || fail "bucket $BUCKET is not made yet: the Context that owns it makes it"
   bucket="read, written under $WRITE_PREFIX"
   retain_on="$BUCKET/$WRITE_PREFIX*"
-  wsh "$W/lock" s3.bucket.lock -name "$BUCKET" || fail "object lock of bucket $BUCKET: $(oneline "$W/err")"
-  if grep -q '^Object Lock: Enabled' "$W/lock"; then locked=true; fi
+  if lock_enabled; then locked=true; fi
 else
   if bucket_exists; then
     bucket=kept
@@ -170,10 +183,9 @@ else
     fi
   fi
   if [ "$OBJECT_LOCK" = true ]; then
-    wsh "$W/lock" s3.bucket.lock -name "$BUCKET" || fail "object lock of bucket $BUCKET: $(oneline "$W/err")"
     # weed would lock a kept bucket in place, but the objects written before stay without a lock while
     # the bucket reads as locked: the run stops instead.
-    grep -q '^Object Lock: Enabled' "$W/lock" ||
+    lock_enabled ||
       fail "bucket $BUCKET exists without object lock: the objects in it are not locked, it must be deleted and made again"
   fi
 
