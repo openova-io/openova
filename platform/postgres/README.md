@@ -45,7 +45,7 @@ by `dependency-graph-audit`).
 | `topology.replication.mode` | `sync` | `sync` (Pillar-3) / `async` (forensic). |
 | `databases[]` | `[]` | The bindings — one entry per consumer. |
 | `rolePasswords.{registerId,epoch}` | `shared-pg-role-passwords`, `1` | The role passwords born in OpenBao (SEC-231); `epoch` names their store paths, and raising it keeps every password (the seed copies the role Secret): no rotation. |
-| `rolePasswords.namespaceStores` | `true` | Render the namespace's External Secrets reader; `false` on every other release in the same namespace (kit slots 16c, 16d). |
+| `rolePasswords.namespaceStores` | `true` | Render the namespace's External Secrets reader; `false` on every other release in the same namespace (kit slots 16c, 16d). With a peer region it stays after the owner logins retire, because the namespace's login to that region is minted with it. |
 | `secretRegions.{selfRegion,regions}` | `""` | The regions of the role passwords: the primary births and pushes them, a replica reads them. Two or more ids without `selfRegion`, or ids with an empty `selfRegion`, fail the render. |
 
 Each `databases[]` entry: `name` (isolated DB), `owner` (login role),

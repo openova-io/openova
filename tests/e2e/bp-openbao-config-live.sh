@@ -24,10 +24,15 @@
 #   L7  a payload that names AUTH_ACCESSOR_KUBERNETES is written with the
 #       accessor of the reconciler's login mount in its place;
 #   L6  peer trust A <- B: A's jwt-peer-<B> mount (configured by A's
-#       reconciler from B's REAL discovery URL); a token minted by B's identity
-#       OIDC role logs in to A; create + read + update under
-#       secret/data/openova/apps/x work; delete, metadata delete and any path
-#       outside openova/apps are denied; a token minted by A itself is refused.
+#       reconciler from B's REAL discovery URL); the eso-reader of namespace a
+#       in B mints its token at B's identity OIDC role and logs in to A;
+#       create + read + update under secret/data/openova/apps/a work; delete,
+#       metadata delete and any path outside openova/apps are denied; a token
+#       minted by A itself is refused.
+#       SEC-640: no admission policy runs here, so the refusal is A's own: the
+#       same token cannot read, write or see the metadata of namespace b's
+#       value, namespace b's token can; a token that names no namespace logs
+#       in and reaches nothing.
 #   L8  SEC-190, on A: the state key is exportable, backup-able and not
 #       deletable, token role tofu-state is an orphan, not renewable, 1h;
 #       eso-ns of namespace a creates mounted/data/a/sa/x/t once, cannot
@@ -471,32 +476,69 @@ fi
 
 # ── L6 peer trust: a B-minted token writes into A ──
 export BAO_ADDR="http://127.0.0.1:$PB" BAO_TOKEN=root
-timeout 20 bao write auth/login-jwt/role/eso-sim role_type=jwt user_claim=sub bound_audiences=openbao-live \
-  bound_subject=system:serviceaccount:external-secrets-system:external-secrets token_policies=openbao-peer-token >/dev/null
-ESO_B="$("${CURL[@]}" -X POST -d "{\"role\":\"eso-sim\",\"jwt\":\"$(mint system:serviceaccount:external-secrets-system:external-secrets)\"}" "$BAO_ADDR/v1/auth/login-jwt/login" | python3 -c 'import json,sys; print(json.load(sys.stdin)["auth"]["client_token"])')"
-PEER_JWT="$(BAO_TOKEN="$ESO_B" timeout 20 bao read -field=token identity/oidc/token/openbao-peer-push)"
-[ -n "$PEER_JWT" ] && pass "L6 B's ESO mints its push token through B's identity OIDC role" || fail "L6 B could not mint a peer token"
+# eso-sim stands in for the kubernetes login role eso-ns, with the policies the
+# render gives that role; the login's metadata names the namespace, as the
+# Kubernetes login's does.
+ESO_NS_POLICIES="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["policies"]))' "$TMP/desired-B/auth.kubernetes.role.eso-ns.json")"
+eso_sim() {  # $1 server port: the stand-in role there
+  "${CURL[@]}" -H "X-Vault-Token: root" -X POST -o /dev/null -d "{\"role_type\":\"jwt\",\"user_claim\":\"sub\",\"bound_audiences\":[\"openbao-live\"],\"claim_mappings\":{\"/kubernetes.io/namespace\":\"service_account_namespace\",\"/kubernetes.io/sa\":\"service_account_name\"},\"token_policies\":$ESO_NS_POLICIES,\"token_ttl\":\"15m\"}" \
+    "http://127.0.0.1:$1/v1/auth/login-jwt/role/eso-sim"
+}
+eso_login() {  # $1 server port, $2 namespace -> client token of its eso-reader
+  "${CURL[@]}" -X POST -d "{\"role\":\"eso-sim\",\"jwt\":\"$(mint "system:serviceaccount:$2:eso-reader")\"}" "http://127.0.0.1:$1/v1/auth/login-jwt/login" | sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p'
+}
+peer_login() {  # $1 a push token of B -> client token at A
+  "${CURL[@]}" -X POST -d "{\"role\":\"openbao-peer-push\",\"jwt\":\"$1\"}" "http://127.0.0.1:$PA/v1/auth/jwt-peer-$B/login" | sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p'
+}
+eso_sim "$PB"
+ESO_B="$(eso_login "$PB" a)"
+PEER_JWT="$(BAO_TOKEN="$ESO_B" timeout 20 bao read -field=token identity/oidc/token/openbao-peer-push || true)"
+[ -n "$PEER_JWT" ] && pass "L6 the eso-reader of namespace a mints its push token through B's identity OIDC role" || fail "L6 B could not mint a peer token"
 CLAIMS="$(printf '%s' "$PEER_JWT" | cut -d. -f2 | python3 -c 'import base64,sys; s=sys.stdin.read().strip(); print(base64.urlsafe_b64decode(s+"="*(-len(s)%4)).decode())')"
-python3 -c 'import json,sys; c=json.loads(sys.argv[1]); assert c["iss"]==sys.argv[2] and c["aud"]=="openbao-peer-push" and c["openova_region"]==sys.argv[3], c' \
-  "$CLAIMS" "http://127.0.0.1:$PB/v1/identity/oidc" "$B" && pass "L6 token claims: iss = B's discovered issuer, aud openbao-peer-push, openova_region=B" || fail "L6 token claims $CLAIMS"
+python3 -c 'import json,sys; c=json.loads(sys.argv[1]); assert c["iss"]==sys.argv[2] and c["aud"]=="openbao-peer-push" and c["openova_region"]==sys.argv[3] and c["openova_namespace"]=="a", c' \
+  "$CLAIMS" "http://127.0.0.1:$PB/v1/identity/oidc" "$B" && pass "L6 token claims: iss = B's discovered issuer, aud openbao-peer-push, openova_region=B, openova_namespace=a" || fail "L6 token claims $CLAIMS"
 
 export BAO_ADDR="http://127.0.0.1:$PA"
-PEER_TOK="$("${CURL[@]}" -X POST -d "{\"role\":\"openbao-peer-push\",\"jwt\":\"$PEER_JWT\"}" "$BAO_ADDR/v1/auth/jwt-peer-$B/login" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("auth",{}).get("client_token",""))')"
+PEER_TOK="$(peer_login "$PEER_JWT")"
 [ -n "$PEER_TOK" ] && pass "L6 B's token logs in to A at auth/jwt-peer-$B" || fail "L6 B's token was refused by A"
 P=(-H "X-Vault-Token: $PEER_TOK")
-[ "$(code "${P[@]}" -X POST -d '{"data":{"ca.crt":"x"}}' "$BAO_ADDR/v1/secret/data/openova/apps/x")" = 200 ] && pass "L6 create under secret/data/openova/apps/x" || fail "L6 create under openova/apps denied"
-[ "$(code "${P[@]}" "$BAO_ADDR/v1/secret/data/openova/apps/x")" = 200 ] && pass "L6 read under secret/data/openova/apps/x" || fail "L6 read under openova/apps denied"
-[ "$(code "${P[@]}" -X POST -d '{"data":{"ca.crt":"y"}}' "$BAO_ADDR/v1/secret/data/openova/apps/x")" = 200 ] && pass "L6 update under openova/apps" || fail "L6 update under openova/apps denied"
-[ "$(code "${P[@]}" -X DELETE "$BAO_ADDR/v1/secret/data/openova/apps/x")" = 403 ] && pass "L6 delete denied" || fail "L6 delete allowed"
-[ "$(code "${P[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/openova/apps/x")" = 403 ] && pass "L6 metadata delete denied" || fail "L6 metadata delete allowed"
+[ "$(code "${P[@]}" -X POST -d '{"data":{"ca.crt":"x"}}' "$BAO_ADDR/v1/secret/data/openova/apps/a/x")" = 200 ] && pass "L6 create under secret/data/openova/apps/a/x" || fail "L6 create under openova/apps denied"
+[ "$(code "${P[@]}" "$BAO_ADDR/v1/secret/data/openova/apps/a/x")" = 200 ] && pass "L6 read under secret/data/openova/apps/a/x" || fail "L6 read under openova/apps denied"
+[ "$(code "${P[@]}" -X POST -d '{"data":{"ca.crt":"y"}}' "$BAO_ADDR/v1/secret/data/openova/apps/a/x")" = 200 ] && pass "L6 update under openova/apps" || fail "L6 update under openova/apps denied"
+[ "$(code "${P[@]}" -X POST -d '{"custom_metadata":{"managed-by":"external-secrets"}}' "$BAO_ADDR/v1/secret/metadata/openova/apps/a/x")" = 204 ] && [ "$(code "${P[@]}" "$BAO_ADDR/v1/secret/metadata/openova/apps/a/x")" = 200 ] && pass "L6 write and read the metadata a PushSecret marks its value with" || fail "L6 metadata of the own value denied"
+[ "$(code "${P[@]}" -X DELETE "$BAO_ADDR/v1/secret/data/openova/apps/a/x")" = 403 ] && pass "L6 delete denied" || fail "L6 delete allowed"
+[ "$(code "${P[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/openova/apps/a/x")" = 403 ] && pass "L6 metadata delete denied" || fail "L6 metadata delete allowed"
 [ "$(code "${P[@]}" -X POST -d '{"data":{"k":"v"}}' "$BAO_ADDR/v1/secret/data/other/x")" = 403 ] && pass "L6 write outside openova/apps denied" || fail "L6 write outside openova/apps allowed"
 [ "$(code "${P[@]}" "$BAO_ADDR/v1/secret/data/x")" = 403 ] && pass "L6 read outside openova/apps denied" || fail "L6 read outside openova/apps allowed"
-ESO_A="$("${CURL[@]}" -X POST -d "{\"role\":\"eso-sim\",\"jwt\":\"$(mint system:serviceaccount:external-secrets-system:external-secrets)\"}" "$BAO_ADDR/v1/auth/login-jwt/login" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("auth",{}).get("client_token",""))')" || true
-if [ -z "$ESO_A" ]; then
-  BAO_TOKEN=root timeout 20 bao write auth/login-jwt/role/eso-sim role_type=jwt user_claim=sub bound_audiences=openbao-live \
-    bound_subject=system:serviceaccount:external-secrets-system:external-secrets token_policies=openbao-peer-token >/dev/null
-  ESO_A="$("${CURL[@]}" -X POST -d "{\"role\":\"eso-sim\",\"jwt\":\"$(mint system:serviceaccount:external-secrets-system:external-secrets)\"}" "$BAO_ADDR/v1/auth/login-jwt/login" | python3 -c 'import json,sys; print(json.load(sys.stdin)["auth"]["client_token"])')"
-fi
+
+# SEC-640: the limit per namespace, at A's own policy (no admission here).
+R0=(-H "X-Vault-Token: root")
+[ "$(code "${R0[@]}" -X POST -d '{"data":{"v":"of-b"}}' "$BAO_ADDR/v1/secret/data/openova/apps/b/x")" = 200 ] || fail "L6 could not write the value of namespace b"
+d=""
+for call in "GET data/openova/apps/b/x" "POST data/openova/apps/b/x" "POST data/openova/apps/b/new" "GET metadata/openova/apps/b/x" "POST metadata/openova/apps/b/x" "DELETE metadata/openova/apps/b/x" "LIST metadata/openova/apps/b" "LIST metadata/openova/apps" "GET data/openova/apps/ab/x" "POST data/openova/apps/x"; do
+  got="$(code "${P[@]}" -X "${call%% *}" -d '{"data":{"v":"of-a"}}' "$BAO_ADDR/v1/secret/${call#* }")"
+  [ "$got" = 403 ] || d="$d [$call: $got]"
+done
+[ -z "$d" ] && pass "L6 A refuses namespace a's login every path of another namespace" || fail "L6 namespace a's login reached another namespace at A:$d"
+PEER_B="$(peer_login "$(BAO_TOKEN="$(eso_login "$PB" b)" BAO_ADDR="http://127.0.0.1:$PB" timeout 20 bao read -field=token identity/oidc/token/openbao-peer-push || true)")"
+[ -n "$PEER_B" ] && [ "$(code -H "X-Vault-Token: $PEER_B" "$BAO_ADDR/v1/secret/data/openova/apps/b/x")" = 200 ] && [ "$(code -H "X-Vault-Token: $PEER_B" "$BAO_ADDR/v1/secret/data/openova/apps/a/x")" = 403 ] \
+  && pass "L6 namespace b's own login reads b's value and not a's" || fail "L6 namespace b's login at A"
+# A region that still issues the token without a namespace: B's identity role
+# as it was before, then the rendered one again.
+ROLE_B="http://127.0.0.1:$PB/v1/identity/oidc/role/openbao-peer-push"
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["template"]=json.dumps({"openova_region": sys.argv[2]}); print(json.dumps(r))' "$TMP/desired-B/identity.oidc.role.openbao-peer-push.json" "$B" > "$TMP/old-issuer.json"
+old="$(code "${R0[@]}" -X POST -d "@$TMP/old-issuer.json" "$ROLE_B")"
+BARE_TOK="$(peer_login "$(BAO_TOKEN="$ESO_B" BAO_ADDR="http://127.0.0.1:$PB" timeout 20 bao read -field=token identity/oidc/token/openbao-peer-push || true)")"
+back="$(code "${R0[@]}" -X POST -d "@$TMP/desired-B/identity.oidc.role.openbao-peer-push.json" "$ROLE_B")"
+d=""
+for p in a/x b/x x ""; do
+  got="$(code -H "X-Vault-Token: $BARE_TOK" "$BAO_ADDR/v1/secret/data/openova/apps/$p")"
+  [ "$got" = 403 ] || d="$d [$p: $got]"
+done
+case "$old$back" in 204204|200200) ;; *) d="$d [issuer role: $old $back]" ;; esac
+[ -n "$BARE_TOK" ] && [ -z "$d" ] && pass "L6 a token that names no namespace reaches nothing at A" || fail "L6 a token without a namespace: login '${BARE_TOK:+yes}'$d"
+eso_sim "$PA"
+ESO_A="$(eso_login "$PA" a)"
 SELF_JWT="$(BAO_TOKEN="$ESO_A" timeout 20 bao read -field=token identity/oidc/token/openbao-peer-push)"
 [ "$(code -X POST -d "{\"role\":\"openbao-peer-push\",\"jwt\":\"$SELF_JWT\"}" "$BAO_ADDR/v1/auth/jwt-peer-$B/login")" = 400 ] && pass "L6 a token minted by A itself is refused at jwt-peer-$B" || fail "L6 A's own token was accepted as B's"
 
