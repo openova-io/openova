@@ -1,30 +1,15 @@
-// Command flight-sweep lists what a wiped deployment left in every cloud it ran
-// in, and the DNS names of it that still answer (dns.go). It only reads.
+// Command flight-sweep lists what a wiped deployment left in its cloud
+// account, and the DNS names of it that still answer (dns.go). It only reads.
+// Usage: flight-sweep -vars <variables document>
 //
-//	flight-sweep -vars <variables document> [-vars <the next cloud's>]...
-//	flight-sweep -headroom <report>
-//	flight-sweep -value <report> -log <pre-flight log> -at <time>
-//	flight-sweep -nodes <request body>
-//
-// A document is a deployment's tofu.auto.tfvars.json; a deployment has one per
-// cloud. Its keys provider, sovereign_fqdn and deployment_id name the
-// deployment, the cloud_region of its first region the region, and every key
-// with a string value goes to the provider as a credential. The report is
-// printed as JSON on standard output:
-//
-//	{"clouds": [{"provider", "namePrefix", "leftoverCount", "kinds"}, ...],
-//	 "dns_records": {"kind", "asked", "leftovers"}}
-//
-// clouds has one report per document, in their order, and nothing adds the
-// clouds up. dns_records is counted once: a name belongs to the Sovereign and
-// to no cloud. Exit codes: 0 nothing was left; 1 leftovers were found; 2 usage
-// error, or a document cannot be read or lacks one of the three keys, or two
-// documents are of one cloud or of different Sovereigns; 3 not measured (a
-// provider is unknown, has no leftover lister, a listing failed, or a DNS name
-// could not be asked). With several clouds the worst code counts, in the order
-// 2, 3, 1, 0, and 2 and 3 print no report: a cloud that was not read is never
-// reported beside one that was.
-// The two outputs made of a report are in preflight.go, -nodes in nodes.go.
+// The document is the deployment's tofu.auto.tfvars.json. Its keys provider,
+// sovereign_fqdn and deployment_id name the deployment; every key with a
+// string value goes to the provider as a credential. The report is printed as
+// JSON on standard output; its list kinds ends with the entry dns_records, and
+// leftoverCount counts the leftovers of every kind. Exit codes: 0 nothing was
+// left; 1 leftovers were found; 2 usage error, or the document cannot be read
+// or lacks one of the three keys; 3 not measured (the provider is unknown, has
+// no leftover lister, a listing failed, or a DNS name could not be asked).
 package main
 
 import (
@@ -33,9 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -43,37 +26,8 @@ import (
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/all"
 )
 
-const usage = "usage: flight-sweep -vars <variables document>... | -headroom <report> | " +
-	"-value <report> -log <pre-flight log> -at <time> | -nodes <request body>"
-
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, providers.Get, systemAsker().countDNS))
-}
-
-// paths is a flag that may be given more than once.
-type paths []string
-
-func (p *paths) String() string     { return strings.Join(*p, " ") }
-func (p *paths) Set(v string) error { *p = append(*p, v); return nil }
-
-// document is one variables document.
-type document struct {
-	provider string
-	lister   providers.LeftoverLister
-	spec     providers.LeftoverSpec
-}
-
-// cloudReport is the listing of one cloud; report is what the program prints.
-type cloudReport struct {
-	Provider      string `json:"provider"`
-	NamePrefix    string `json:"namePrefix"`
-	LeftoverCount *int   `json:"leftoverCount"`
-	Kinds         []kind `json:"kinds"`
-}
-
-type report struct {
-	Clouds []cloudReport `json:"clouds"`
-	DNS    *dnsKind      `json:"dns_records"`
 }
 
 func run(args []string, stdout, stderr io.Writer, get func(string) (providers.CloudProvider, error),
@@ -84,122 +38,20 @@ func run(args []string, stdout, stderr io.Writer, get func(string) (providers.Cl
 	}
 	fs := flag.NewFlagSet("flight-sweep", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var vars paths
-	fs.Var(&vars, "vars", "a variables document (tofu.auto.tfvars.json) of the deployment, one per cloud")
-	headroomOf := fs.String("headroom", "", "judge the room that this report leaves in each cloud")
-	valueOf := fs.String("value", "", "print the pre-flight value of this report")
-	log := fs.String("log", "", "with -value: the log of the pre-flight script")
-	at := fs.String("at", "", "with -value: when the report was measured")
-	nodesOf := fs.String("nodes", "", "print the machines per region that this request body asks for")
+	vars := fs.String("vars", "", "the deployment's variables document (tofu.auto.tfvars.json)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	modes := 0
-	for _, given := range []bool{len(vars) > 0, *headroomOf != "", *valueOf != "", *nodesOf != ""} {
-		if given {
-			modes++
-		}
+	if *vars == "" || fs.NArg() != 0 {
+		return fail(2, "usage: flight-sweep -vars <variables document>")
 	}
-	if modes != 1 || fs.NArg() != 0 || (*valueOf != "") != (*log != "" && *at != "") {
-		return fail(2, usage)
-	}
-	switch {
-	case *headroomOf != "":
-		return headroom(*headroomOf, stdout, fail)
-	case *valueOf != "":
-		return value(*valueOf, *log, *at, stdout, fail)
-	case *nodesOf != "":
-		return nodes(*nodesOf, stdout, get, fail)
-	}
-	return list(vars, stdout, get, countDNS, fail)
-}
-
-func list(vars []string, stdout io.Writer, get func(string) (providers.CloudProvider, error),
-	countDNS func(context.Context, string) (*dnsKind, error), fail func(int, string, ...any) int) int {
-	docs := make([]document, 0, len(vars))
-	seen := map[string]bool{}
-	for _, path := range vars {
-		d, err := readDocument(path)
-		if err != nil {
-			return fail(2, "%v", err)
-		}
-		if seen[d.provider] {
-			return fail(2, "two documents are of the cloud %s", d.provider)
-		}
-		seen[d.provider] = true
-		if len(docs) > 0 && (d.spec.DeploymentID != docs[0].spec.DeploymentID || d.spec.SovereignFQDN != docs[0].spec.SovereignFQDN) {
-			return fail(2, "%s is of another deployment than %s", path, vars[0])
-		}
-		docs = append(docs, d)
-	}
-	code := 0
-	for i := range docs {
-		p, err := get(docs[i].provider)
-		if err != nil {
-			code = fail(3, "not measured: %v", err)
-			continue
-		}
-		lister, ok := p.(providers.LeftoverLister)
-		if !ok {
-			code = fail(3, "not measured: provider %q has no leftover lister", docs[i].provider)
-			continue
-		}
-		docs[i].lister = lister
-	}
-	if code != 0 {
-		return code
-	}
-	var out report
-	left := 0
-	for _, d := range docs {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		rep, err := d.lister.ListLeftovers(ctx, d.spec)
-		cancel()
-		if err != nil {
-			code = fail(3, "not measured: %s: %v", d.provider, err)
-			continue
-		}
-		n := rep.LeftoverCount()
-		left += n
-		c := cloudReport{Provider: d.provider, NamePrefix: rep.NamePrefix, LeftoverCount: &n, Kinds: []kind{}}
-		for _, k := range rep.Kinds {
-			used := k.Used
-			c.Kinds = append(c.Kinds, kind{LeftoverKind: k, Used: &used})
-		}
-		out.Clouds = append(out.Clouds, c)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	dns, err := countDNS(ctx, docs[0].spec.SovereignFQDN)
+	data, err := os.ReadFile(*vars)
 	if err != nil {
-		code = fail(3, "not measured: dns_records: %v", err)
-	}
-	if code != 0 {
-		return code
-	}
-	out.DNS = dns
-	text, _ := json.MarshalIndent(out, "", "  ")
-	_, _ = fmt.Fprintf(stdout, "%s\n", text)
-	if left+len(dns.Leftovers) > 0 {
-		return 1
-	}
-	return 0
-}
-
-// readFile reads a file that the caller names on the command line.
-func readFile(path string) ([]byte, error) {
-	return fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
-}
-
-// readDocument reads one variables document.
-func readDocument(path string) (document, error) {
-	data, err := readFile(path)
-	if err != nil {
-		return document{}, err
+		return fail(2, "%v", err)
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return document{}, fmt.Errorf("%s is not a JSON object: %v", path, err)
+		return fail(2, "%s is not a JSON object: %v", *vars, err)
 	}
 	raw := map[string]string{}
 	for k, v := range doc {
@@ -209,17 +61,41 @@ func readDocument(path string) (document, error) {
 	}
 	for _, k := range []string{"provider", "sovereign_fqdn", "deployment_id"} {
 		if strings.TrimSpace(raw[k]) == "" {
-			return document{}, fmt.Errorf("the document has no %s", k)
+			return fail(2, "the document has no %s", k)
 		}
 	}
-	region := ""
-	if regions, ok := doc["regions"].([]any); ok && len(regions) > 0 {
-		if first, ok := regions[0].(map[string]any); ok {
-			region, _ = first["cloud_region"].(string)
-		}
+	p, err := get(raw["provider"])
+	if err != nil {
+		return fail(3, "not measured: %v", err)
 	}
-	return document{provider: raw["provider"], spec: providers.LeftoverSpec{
-		DeploymentID: raw["deployment_id"], SovereignFQDN: raw["sovereign_fqdn"], CloudRegion: region,
-		Creds: providers.ProviderCreds{Raw: raw},
-	}}, nil
+	lister, ok := p.(providers.LeftoverLister)
+	if !ok {
+		return fail(3, "not measured: provider %q has no leftover lister", raw["provider"])
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	rep, err := lister.ListLeftovers(ctx, providers.LeftoverSpec{
+		DeploymentID: raw["deployment_id"], SovereignFQDN: raw["sovereign_fqdn"], Creds: providers.ProviderCreds{Raw: raw},
+	})
+	if err != nil {
+		return fail(3, "not measured: %v", err)
+	}
+	dns, err := countDNS(ctx, raw["sovereign_fqdn"])
+	if err != nil {
+		return fail(3, "not measured: dns_records: %v", err)
+	}
+	kinds := make([]any, 0, len(rep.Kinds)+1)
+	for _, k := range rep.Kinds {
+		kinds = append(kinds, k)
+	}
+	kinds = append(kinds, dns)
+	left := rep.LeftoverCount() + len(dns.Leftovers)
+	out, _ := json.MarshalIndent(map[string]any{
+		"provider": raw["provider"], "namePrefix": rep.NamePrefix, "leftoverCount": left, "kinds": kinds,
+	}, "", "  ")
+	_, _ = fmt.Fprintf(stdout, "%s\n", out)
+	if left > 0 {
+		return 1
+	}
+	return 0
 }

@@ -18,17 +18,17 @@ import (
 // region, comes from flags.
 //
 //   - provider: PROVIDER of the bootstrap variables of the first region (see
-//     sovereignVariables). Each region's own value is in regions, and it must
-//     be the provider requested for that region (providerRequested).
+//     sovereignVariables). Each region's own value is in the evidence of step
+//     D0.11, providers_reported, and it must be the provider requested for that
+//     region (providerRequested).
 //   - created_at: the earliest creation of the namespace kube-system in the
 //     regions: the birth of the environment, also after updates in place.
 //   - ready_at: when the hand-over chain ended, from the ConfigMap
 //     catalyst/self-sovereign-cutover-status of the first region:
 //     cutoverFinishedAt when cutoverComplete is "true", else
 //     step.<failedStep>.finishedAt.
-//   - regions: per region its id, the provider it reports (left out when it was
-//     not read), the nodes --nodes-requested names (0 when it names none) and
-//     the nodes that are Ready.
+//   - regions: per region its id, the nodes --nodes-requested names (0 when it
+//     names none) and the nodes that are Ready.
 //   - fresh: true only when the run names a candidate, the environment was
 //     created after that candidate was cut (the time that starts its id), and
 //     check FND-G02 passed at the start and at the end in every region. An
@@ -131,7 +131,6 @@ func measureInstallation(ctx context.Context, regions []kube.Region, requested m
 			problems = append(problems, fmt.Errorf("provider: the bootstrap variables of region %s (%s) have no PROVIDER", reg.ID, source))
 		default:
 			reported[reg.ID] = vars["PROVIDER"]
-			entry.Provider = reported[reg.ID]
 			if i == 0 {
 				inst.Provider = reported[reg.ID]
 			}
