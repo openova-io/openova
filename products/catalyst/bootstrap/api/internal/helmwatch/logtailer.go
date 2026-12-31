@@ -39,11 +39,11 @@ import (
 // in production against flux v2.4 (the version Catalyst-Zero pins):
 //
 //   - flat-string structured JSON:
-//       `... "helmrelease":"flux-system/bp-cilium" ...`
+//     `... "helmrelease":"flux-system/bp-cilium" ...`
 //   - flat-string logr/klog text:
-//       `... helmrelease="flux-system/bp-cilium" ...`
+//     `... helmrelease="flux-system/bp-cilium" ...`
 //   - NESTED-OBJECT structured JSON (live shape on otech.omani.works):
-//       `... "HelmRelease":{"name":"bp-cilium","namespace":"flux-system"}, ...`
+//     `... "HelmRelease":{"name":"bp-cilium","namespace":"flux-system"}, ...`
 //
 // The third shape is what flux v2.4's helm-controller actually emits
 // in production. The first two are still observed in legacy / debug

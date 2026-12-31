@@ -40,8 +40,7 @@ func TestSnapshotContract(t *testing.T) {
 	unitNames(c, "first back", "third to")
 
 	// What a node says while its pair is not known never counts as a pair.
-	c = newCkWorld(t)
-	c.upTo(7)
+	c = ckWorldAt(t, 7)
 	c.stuck[peerID], c.unchecked = true, true
 	c.up[peerID].cpNodes[peerID+"-cp1"] = etcdsnapshotkey.Changing
 	for i := 0; i < 20; i++ {

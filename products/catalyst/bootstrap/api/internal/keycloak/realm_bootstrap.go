@@ -105,17 +105,17 @@ var CatalogTierBootstrapPlan = []TierBootstrapStep{
 //
 // Logic (per master brief 04-T2-keycloak-realm-role-bootstrap.md):
 //
-//   1. For each tier viewer → owner:
-//      EnsureRealmRole with composite=true for non-viewer tiers and a
-//      `tier-level` attribute encoding the integer ordering.
+//  1. For each tier viewer → owner:
+//     EnsureRealmRole with composite=true for non-viewer tiers and a
+//     `tier-level` attribute encoding the integer ordering.
 //
-//   2. For each tier ≠ viewer:
-//      EnsureCompositeRealmRole(parent, child) reads the parent's
-//      current composites first; only POSTs the missing child.
+//  2. For each tier ≠ viewer:
+//     EnsureCompositeRealmRole(parent, child) reads the parent's
+//     current composites first; only POSTs the missing child.
 //
-//   3. On error, return — the caller (the goroutine in main.go) logs
-//      the error and exits without retrying within the process. The
-//      next catalyst-api restart picks up where this run failed.
+//  3. On error, return — the caller (the goroutine in main.go) logs
+//     the error and exits without retrying within the process. The
+//     next catalyst-api restart picks up where this run failed.
 //
 // Note: the `realm` parameter is informational here — the underlying
 // `Client` was constructed with its realm at New() time, so all

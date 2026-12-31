@@ -5,7 +5,8 @@
 //
 // The response is a nested tree of TreemapItems matching the TS
 // contract in
-//   products/catalyst/bootstrap/ui/src/lib/treemap.types.ts
+//
+//	products/catalyst/bootstrap/ui/src/lib/treemap.types.ts
 //
 // ── Data path ─────────────────────────────────────────────────────────
 //
@@ -28,16 +29,16 @@
 //
 // ── color_by semantics ───────────────────────────────────────────────
 //
-//   • health      — Σ Ready pods / total ×100. Pure cache data;
-//                   ships day-one. Frontend healthColor() flips so
-//                   100 → green, 0 → red.
-//   • age         — (now − min(creationTimestamp)) normalised to
-//                   [0..AGE_NORMALISE_DAYS]. Frontend ageColor() goes
-//                   blue → green → red as the value rises.
-//   • utilization — Σ pod cpu (or memory, mirroring size_by) / Σ pod
-//                   limit ×100. Reads from PodMetrics. When metrics-
-//                   server is absent the percentage is JSON null and
-//                   the UI greys the cell with a tooltip.
+//   - health      — Σ Ready pods / total ×100. Pure cache data;
+//     ships day-one. Frontend healthColor() flips so
+//     100 → green, 0 → red.
+//   - age         — (now − min(creationTimestamp)) normalised to
+//     [0..AGE_NORMALISE_DAYS]. Frontend ageColor() goes
+//     blue → green → red as the value rises.
+//   - utilization — Σ pod cpu (or memory, mirroring size_by) / Σ pod
+//     limit ×100. Reads from PodMetrics. When metrics-
+//     server is absent the percentage is JSON null and
+//     the UI greys the cell with a tooltip.
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md:
 //
@@ -328,11 +329,11 @@ func dropEphemeralRows(rows []podRow) []podRow {
 // consumed by every group_by × color_by × size_by aggregation.
 type podRow struct {
 	namespace   string
-	application string  // app.kubernetes.io/instance OR top-level ownerRef name
-	family      string  // catalyst.openova.io/family (default "other")
-	cluster     string  // cluster id (single-Sovereign per page today)
-	region      string  // openova.io/region label value (e.g. hz-hel-rtz-prod); empty on single-region
-	vcluster    string  // the vCluster block this pod belongs to: the Organization of a namespace observed to host a vCluster (per-Org, #5932); empty for host pods
+	application string // app.kubernetes.io/instance OR top-level ownerRef name
+	family      string // catalyst.openova.io/family (default "other")
+	cluster     string // cluster id (single-Sovereign per page today)
+	region      string // openova.io/region label value (e.g. hz-hel-rtz-prod); empty on single-region
+	vcluster    string // the vCluster block this pod belongs to: the Organization of a namespace observed to host a vCluster (per-Org, #5932); empty for host pods
 	// org is the owning Organization, resolved from the pod's namespace
 	// `openova.io/organization` (or `catalyst.openova.io/organization`)
 	// label — the single join key across compliance/RBAC/billing
@@ -347,17 +348,17 @@ type podRow struct {
 	// `Job`-owned pods (one-shot cutover / scan / snapshot workloads) from
 	// tenant `apps[]` so ephemeral activity never renders as consumption
 	// (#3687 fold #3677).
-	ownerKind   string
-	cpuReq      float64 // millicores summed across containers (resources.requests.cpu)
-	memReq      float64 // bytes (resources.requests.memory)
-	cpuLim      float64 // millicores summed across containers (resources.limits.cpu)
-	memLim      float64 // bytes (resources.limits.memory)
-	storageLim  float64 // bytes — sum of attached PVC requests
-	cpuUsage    float64 // from PodMetrics; 0 when absent
-	memUsage    float64 // from PodMetrics; 0 when absent
-	hasMetrics  bool    // true when PodMetrics observed for this pod
-	isReady     bool
-	createdAt   time.Time
+	ownerKind  string
+	cpuReq     float64 // millicores summed across containers (resources.requests.cpu)
+	memReq     float64 // bytes (resources.requests.memory)
+	cpuLim     float64 // millicores summed across containers (resources.limits.cpu)
+	memLim     float64 // bytes (resources.limits.memory)
+	storageLim float64 // bytes — sum of attached PVC requests
+	cpuUsage   float64 // from PodMetrics; 0 when absent
+	memUsage   float64 // from PodMetrics; 0 when absent
+	hasMetrics bool    // true when PodMetrics observed for this pod
+	isReady    bool
+	createdAt  time.Time
 }
 
 // buildPodRows projects raw cache objects into the row shape. Pods

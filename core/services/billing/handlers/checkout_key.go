@@ -131,6 +131,12 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error, living ...string) 
 			"error": "the order under this Idempotency-Key was not placed; nothing was paid",
 			"code":  "order-not-placed",
 		})
+	case store.IsCustomerErased(err):
+		slog.Info("checkout: refused, the customer is erased")
+		respond.JSON(w, http.StatusConflict, map[string]string{
+			"error": "this account was erased; nothing was ordered and nothing was paid",
+			"code":  "order-not-placed",
+		})
 	case errors.As(err, &ordered):
 		slog.Info("checkout: purchase already ordered", "order_id", ordered.OrderID)
 		body := map[string]any{

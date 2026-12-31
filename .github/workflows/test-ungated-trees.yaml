@@ -458,7 +458,8 @@ jobs:
   record-overlap:
     name: go test — tests/record-overlap (+ document database on PostgreSQL)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Above the limit of its one long step, with room for the set-up.
+    timeout-minutes: 30
     services:
       postgres:
         # The same fixed image as the ops-records job below.
@@ -492,7 +493,8 @@ jobs:
         working-directory: tests/record-overlap
         run: |
           set +e
-          go test -race -count=1 -v ./... 2>&1 | tee /tmp/out.txt
+          # Seven to ten minutes on a busy machine; a test that hangs is ended and named.
+          go test -race -count=1 -timeout 18m -v ./... 2>&1 | tee /tmp/out.txt
           rc=${PIPESTATUS[0]}
           set -e
           n=$(grep -c '^--- PASS' /tmp/out.txt || true)

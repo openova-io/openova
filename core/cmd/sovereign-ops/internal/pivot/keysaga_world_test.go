@@ -13,12 +13,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bucket"
@@ -285,17 +287,62 @@ func newCkWorld(t *testing.T) *ckWorld {
 	return c
 }
 
-var commentLine = regexp.MustCompile(`(?m)^ *#.*\n`)
+// ckPackFiles are the parts of the pack a replacement reads: the credential's
+// fields and the identity of its profile, and the lines of its module about the
+// object storage. Every run reads them several times.
+type ckPackFiles struct{ profile, storage string }
+
+var huaweiPackOnce = sync.OnceValues(func() (ckPackFiles, error) {
+	dir := filepath.Join("..", "..", "..", "..", "..", "infra", "providers", "huawei")
+	b, err := os.ReadFile(filepath.Join(dir, "profile.yaml")) // #nosec G304 -- a file of the repository
+	if err != nil {
+		return ckPackFiles{}, err
+	}
+	var prof struct {
+		Spec struct {
+			Credentials interface{} `json:"credentials"`
+			Identity    struct {
+				OwnKey map[string]interface{} `json:"ownKey"`
+			} `json:"identity"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(b, &prof); err != nil {
+		return ckPackFiles{}, err
+	}
+	if prof.Spec.Identity.OwnKey["api"] != "none" {
+		return ckPackFiles{}, errors.New("the pack's ownKey changed")
+	}
+	prof.Spec.Identity.OwnKey["api"] = ckAPIPlace
+	short, err := json.Marshal(prof)
+	if err != nil {
+		return ckPackFiles{}, err
+	}
+	b, err = os.ReadFile(filepath.Join(dir, "main.tf")) // #nosec G304 -- a file of the repository
+	if err != nil {
+		return ckPackFiles{}, err
+	}
+	var storage strings.Builder
+	for line := range strings.Lines(string(b)) {
+		if strings.Contains(line, "object_storage_") {
+			storage.WriteString(line)
+		}
+	}
+	return ckPackFiles{profile: string(short), storage: storage.String()}, nil
+})
+
+const ckAPIPlace = "the api of the test"
+
+func huaweiPack(t *testing.T) ckPackFiles {
+	t.Helper()
+	p, err := huaweiPackOnce()
+	must(t, err)
+	return p
+}
 
 // api makes the pack say that a key replaces itself, or not.
 func (c *ckWorld) api(api string) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", "huawei", "profile.yaml"))
-	must(c.t, err)
-	if !bytes.Contains(b, []byte("ownKey: {api: none,")) {
-		c.t.Fatal("the pack's ownKey line changed")
-	}
-	b = commentLine.ReplaceAll(b, nil) // every run reads the pack several times
-	c.packs = map[string]map[string]string{"huawei": {"profile.yaml": strings.Replace(string(b), "ownKey: {api: none,", "ownKey: {api: "+api+",", 1)}}
+	p := huaweiPack(c.t)
+	c.packs = map[string]map[string]string{"huawei": {"profile.yaml": strings.Replace(p.profile, ckAPIPlace, api, 1), "main.tf": p.storage}}
 }
 
 // mark writes the mark of a key into the Sovereign's variables.
@@ -528,13 +575,13 @@ func (b ckBucket) Open(_ context.Context, key string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(body)), nil
 }
 
-func wholeEtcd() []byte {
+var wholeEtcd = sync.OnceValue(func() []byte {
 	b := bytes.Repeat([]byte{7}, 1024)
 	s := sha256.Sum256(b)
 	return append(b, s[:]...)
-}
+})
 
-func wholeStore() []byte {
+var wholeStore = sync.OnceValue(func() []byte {
 	var out bytes.Buffer
 	z := gzip.NewWriter(&out)
 	t := tar.NewWriter(z)
@@ -551,7 +598,7 @@ func wholeStore() []byte {
 	add("SHA256SUMS", sums)
 	_, _ = t.Close(), z.Close()
 	return out.Bytes()
-}
+})
 
 // One run.
 

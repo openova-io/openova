@@ -19,7 +19,7 @@ import (
 func TestPinEmailMessage_HasRFC5322DateHeader(t *testing.T) {
 	msg := Message(
 		"noreply@openova.io", "user@example.com",
-		"Your OpenOva sign-in code: 123456",
+		Subject,
 		"plain body", "<p>html body</p>", "deadbeefboundary",
 	)
 
@@ -43,7 +43,7 @@ func TestMessage_IdentifiesItself(t *testing.T) {
 	for range 2 {
 		parsed, err := mail.ReadMessage(strings.NewReader(Message(
 			"noreply@sender.example.test", "user@example.com",
-			"Your OpenOva sign-in code: 123456", "plain", "<p>html</p>", "deadbeefboundary")))
+			Subject, "plain", "<p>html</p>", "deadbeefboundary")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +68,7 @@ func TestMessage_PartsMatchTheirDeclaredEncoding(t *testing.T) {
 	const link = "https://console.example.test/login"
 	plain, html := PlainText("123456", link), HTML("123456", link)
 	msg := Message("noreply@sender.example.test", "user@example.com",
-		"Your OpenOva sign-in code: 123456", plain, html, "deadbeefboundary")
+		Subject, plain, html, "deadbeefboundary")
 	for i := range len(msg) {
 		if msg[i] > 127 {
 			t.Fatalf("byte %d of the message is not ASCII", i)

@@ -36,14 +36,14 @@
 // Called from two places so a fresh prov AND a Pod restart both
 // converge:
 //
-//   1. HandleDeploymentImport — after the mother POSTs the record at
-//      handover. Closes the data-half of the contract for a fresh
-//      prov.
+//  1. HandleDeploymentImport — after the mother POSTs the record at
+//     handover. Closes the data-half of the contract for a fresh
+//     prov.
 //
-//   2. restoreFromStore — at catalyst-api startup, for every
-//      rehydrated deployment. Covers the Pod-restart case where the
-//      import already ran on a prior Pod and the on-disk record is
-//      still short of 4 entries (the situation #1907 caught on t31).
+//  2. restoreFromStore — at catalyst-api startup, for every
+//     rehydrated deployment. Covers the Pod-restart case where the
+//     import already ran on a prior Pod and the on-disk record is
+//     still short of 4 entries (the situation #1907 caught on t31).
 //
 // Mothership mode: SOVEREIGN_FQDN unset → no-op. The mother only ever
 // holds the operator-selected org-pool entry; the canonical pool is a

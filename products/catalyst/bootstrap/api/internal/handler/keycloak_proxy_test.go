@@ -33,13 +33,13 @@ type fakeKCAdminClient struct {
 	lastSearch string
 	lastLimit  int
 	// ListGroups
-	groups    []keycloak.Group
+	groups     []keycloak.Group
 	listGrpErr error
 	// CreateGroup / CreateSubGroup
-	createUUID    string
-	createErr     error
-	lastParentID  string
-	lastCreatedG  keycloak.Group
+	createUUID   string
+	createErr    error
+	lastParentID string
+	lastCreatedG keycloak.Group
 	// GetGroup
 	getGroup    keycloak.Group
 	getGroupErr error
@@ -57,13 +57,13 @@ type fakeKCAdminClient struct {
 	findByPathErr      error
 	lastFindByPathPath string
 	// ListRealmRoles
-	roles      []keycloak.RealmRole
+	roles        []keycloak.RealmRole
 	listRolesErr error
 	// GetRealmRole
 	getRole    keycloak.RealmRole
 	getRoleErr error
 	// ListRealmRoleMembers
-	roleMembers   []keycloak.User
+	roleMembers    []keycloak.User
 	roleMembersErr error
 	// ListClientRoles
 	clientRoles    []keycloak.RealmRole
@@ -519,8 +519,8 @@ func TestKeycloakGroupsCreate_SubGroup(t *testing.T) {
 // contract).
 //
 // Sequence under test:
-//   1. POST {"name":"qa-test-group"}      → 201, body {id, name, path}
-//   2. POST {"name":"qa-test-group"} again → 201, SAME id in body
+//  1. POST {"name":"qa-test-group"}      → 201, body {id, name, path}
+//  2. POST {"name":"qa-test-group"} again → 201, SAME id in body
 func TestKeycloakGroupsCreate_IdempotentTopLevel(t *testing.T) {
 	h, dep, stub := newKCProxyHandler(t)
 
