@@ -66,11 +66,13 @@ type origin struct {
 	hosts   map[string]bool
 	absent  map[string]bool
 	failing map[string]int
+	// has are the platforms of a package's index, both when it is not in it.
+	has map[string][]string
 }
 
 func newOrigin(t *testing.T) *origin {
 	t.Helper()
-	o := &origin{hosts: map[string]bool{}, absent: map[string]bool{}, failing: map[string]int{}}
+	o := &origin{hosts: map[string]bool{}, absent: map[string]bool{}, failing: map[string]int{}, has: map[string][]string{}}
 	login := "Basic " + base64.StdEncoding.EncodeToString([]byte("reader:pw"))
 	o.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/token" {
@@ -124,6 +126,15 @@ func (o *origin) deps(t *testing.T) deps {
 			return rs.Resolve(ctx, r)
 		}
 		return others(ctx, r)
+	}
+	d.platforms = func(_ context.Context, r ref, digest string) ([]string, error) {
+		if digest != r.Digest {
+			t.Errorf("the platforms of %s were asked by the digest %s", r, digest)
+		}
+		if has, ok := o.has[r.Repo]; ok {
+			return has, nil
+		}
+		return nodePlatforms, nil
 	}
 	return d
 }
@@ -180,7 +191,7 @@ func TestTofuPackagesAllAtTheOrigin(t *testing.T) {
 }
 
 // SOV-672: two packages the origin lacks refuse the build, both named with
-// version, platform and lists; the one it holds is not named.
+// version, digest and lists; the one it holds is not named.
 func TestTofuPackagesAbsentAtTheOriginAreNamed(t *testing.T) {
 	o := newOrigin(t)
 	o.absent["openova-io/tofu-providers/acme/shared"], o.absent[third] = true, true
@@ -189,9 +200,9 @@ func TestTofuPackagesAbsentAtTheOriginAreNamed(t *testing.T) {
 			t.Fatalf("error %v, want a refusal that is not transient", err)
 		}
 		for _, want := range []string{
-			"the OpenTofu provider registry.opentofu.org/acme/shared 1.0.0 linux/amd64 (" + dg("d") +
+			"the OpenTofu provider registry.opentofu.org/acme/shared 1.0.0 (" + dg("d") +
 				"), listed in infra/providers/example/tofu-providers.txt, infra/providers/other/tofu-providers.txt, opentofu-providers.yaml: the origin does not hold it",
-			"the OpenTofu provider registry.opentofu.org/other/third 0.3.0 linux/amd64 (" + dg("f") + "), listed in opentofu-providers.yaml: the origin does not hold it",
+			"the OpenTofu provider registry.opentofu.org/other/third 0.3.0 (" + dg("f") + "), listed in opentofu-providers.yaml: the origin does not hold it",
 		} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("the error does not say %q:\n%v", want, err)
@@ -215,7 +226,7 @@ func TestTofuPackagesNotReadAreNeverAPass(t *testing.T) {
 			o := newOrigin(t)
 			breakIt(o, t)
 			bothWays(t, o, func(t *testing.T, _ []string, err error, _ string) {
-				if err == nil || !strings.Contains(err.Error(), "registry.opentofu.org/other/third 0.3.0 linux/amd64") ||
+				if err == nil || !strings.Contains(err.Error(), "registry.opentofu.org/other/third 0.3.0") ||
 					!strings.Contains(err.Error(), "not read at the origin") || strings.Contains(err.Error(), "does not hold it") {
 					t.Fatalf("error:\n%v", err)
 				}
@@ -244,4 +255,74 @@ func TestTofuPackagesOfAnEmptyList(t *testing.T) {
 	if err == nil || err.Error() != usage {
 		t.Errorf("--kit-only --tofu-providers: %v", err)
 	}
+}
+
+// INF-642: a package whose index holds the zip of one platform alone refuses the
+// build and names the platform, unless a pack's list says why there is none: then
+// the evidence names the provider, the reason and the packs it matters on. A
+// reason beside a zip that is there is refused too.
+func TestTofuPackagesOfOnePlatform(t *testing.T) {
+	const second = "openova-io/tofu-providers/acme/second"
+	const why = "its authors publish linux/amd64 alone"
+	for _, c := range []struct {
+		name, line string
+		has        []string
+		want, note string
+	}{
+		{"both are there", "", nodePlatforms, "", ""},
+		{"arm64 is missing", "", []string{"linux/amd64"}, "acme/second 2.1.0 (" + dg("e") + "), listed in infra/providers/other/tofu-providers.txt, opentofu-providers.yaml: it holds no zip for linux/arm64, and no list says why", ""},
+		{"amd64 is missing", "", []string{"linux/arm64"}, "it holds no zip for linux/amd64, and no list says why", ""},
+		{"no index", "", nil, "it holds no zip for linux/arm64, and no list says why", ""},
+		{"arm64 is missing and the list says why", "  linux/arm64 none " + why + "\n", []string{"linux/amd64"}, "",
+			"no OpenTofu provider registry.opentofu.org/acme/second 2.1.0 for linux/arm64, which matters on other: " + why},
+		{"a line without a reason explains nothing", "  linux/arm64 none\n", []string{"linux/amd64"}, "it holds no zip for linux/arm64, and no list says why", ""},
+		{"the list says why and it is there", "  linux/arm64 none " + why + "\n", nodePlatforms, "it holds a zip for linux/arm64, and the list of other says there is none", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			o := newOrigin(t)
+			o.has[second] = c.has
+			dir, _ := originTree(t)
+			list := filepath.Join(dir, "infra/providers/other/tofu-providers.txt")
+			if err := os.WriteFile(list, []byte(string(readFile(list))+"  linux/amd64 11 "+dg("1")+"\n"+c.line), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			packages, err := listedPackages(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := askTofuOrigin(t.Context(), o.deps(t), packages)
+			evidence, err := tofuOriginCheck(t.Context(), dir, o.deps(t))
+			if c.want == "" {
+				if err != nil || len(a.absent)+len(a.unread) != 0 || !strings.Contains(evidence[0], "holds all 3 listed OpenTofu provider packages") {
+					t.Fatalf("%q %v", evidence, err)
+				}
+				if said := strings.Join(a.notes, "\n"); said != c.note || strings.Contains(strings.Join(evidence, "\n"), why) != (c.note != "") {
+					t.Errorf("notes %q, evidence %q, want %q", said, evidence, c.note)
+				}
+				return
+			}
+			if err == nil || errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("error %v, want %q", err, c.want)
+			}
+		})
+	}
+	dir, _ := originTree(t)
+	if err := os.WriteFile(filepath.Join(dir, "infra/providers/other/tofu-providers.txt"), []byte("  linux/arm64 none x\n"+twoList+dg("e")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listedPackages(dir); err == nil || !strings.Contains(err.Error(), "stands above every package") {
+		t.Errorf("a reason above every package: %v", err)
+	}
+}
+
+// The whole builder refuses such a package too, and names the reason of an
+// explained one in its evidence.
+func TestTheBuildJudgesThePlatformsOfTofuPackages(t *testing.T) {
+	o := newOrigin(t)
+	o.has[third] = []string{"linux/amd64"}
+	bothWays(t, o, func(t *testing.T, _ []string, err error, _ string) {
+		if err == nil || !strings.Contains(err.Error(), "other/third 0.3.0 ("+dg("f")+"), listed in opentofu-providers.yaml: it holds no zip for linux/arm64") {
+			t.Fatalf("error %v", err)
+		}
+	})
 }

@@ -94,6 +94,9 @@ func TestBuildRefusesANodeImageOfOnePlatform(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d := testDeps(reg, charts)
 			d.platforms = func(_ context.Context, r ref, digest string) ([]string, error) {
+				if strings.HasPrefix(r.Repo, tofuOriginPath) {
+					return both, nil
+				}
 				got, ok := c.has[r.String()]
 				if digest != reg[r.String()] {
 					t.Errorf("%s was asked by the digest %s", r, digest)

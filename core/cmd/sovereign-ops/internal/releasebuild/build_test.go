@@ -75,6 +75,7 @@ func testDeps(reg map[string]string, charts string) deps {
 		download: func(_ context.Context, url string) ([]byte, error) {
 			return []byte("the file at " + url + "\n"), nil
 		},
+		platforms: func(context.Context, ref, string) ([]string, error) { return nodePlatforms, nil },
 	}
 }
 

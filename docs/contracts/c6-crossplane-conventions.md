@@ -231,9 +231,17 @@ impossible.
   `infra/providers/<pack>/tofu-providers.txt`: the versions its lock file
   pins. `go run ./cmd/tofu-providers check` (in `tools/guards`) fails when a
   version a module requires, a lock file pins or a pack names is not listed.
-  On main, the workflow `mirror-tofu-providers` publishes every listed package
+- Each package holds the zip for `linux/amd64` and the one for `linux/arm64`
+  under one digest, so a machine of either kind installs it from the same
+  address. Below its line a pack's list gives, for each of the two, the size
+  and the SHA-256 its authors publish, or `none` and the reason; `check` holds
+  the digest against them. The release builder refuses a package that lacks one
+  of the two at the origin when no list says why, and names each reason with
+  the packs it concerns.
+- On main, the workflow `mirror-tofu-providers` publishes every listed package
   that is absent at the origin (a pull request only checks), and fails when a digest
-  differs from the list.
+  differs from the list. A version's tag moves in one case: the listed index
+  holds every manifest of the published one, unchanged, and adds a platform.
 
 ## Packages
 

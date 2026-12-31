@@ -17,13 +17,17 @@ name: mirror-tofu-providers
 #   regenerate and prove no diff
 #            the list is what write-list.sh writes from the packs' lists (the job name registers
 #            the generator: scripts/generator_registry.py).
-#   publish  for each listed package: the linux_amd64 zip at the download address that
-#            registry.opentofu.org gives for the version, checked against the registry's
-#            SHA-256; the layout `tofu-providers pack` builds from it; the job fails when the
-#            digest it builds differs from the list. When the tag is absent at the origin it
-#            pushes the layout with ORAS 1.3.0 using the job's token, then reads it back; when
-#            the tag exists, the job fails when its digest differs from the list. A tag is never
-#            moved. It prints PUSHED or PRESENT <address>@<digest> per package.
+#   publish  for each listed package: the zip of each platform its list names (linux/amd64 and
+#            linux/arm64), at the download address that registry.opentofu.org gives for the
+#            version, checked against the SHA-256 of the list, which must also be the one the
+#            registry gives; the one layout `tofu-providers pack` builds from them; the job fails
+#            when the digest it builds differs from the list. When the tag is absent at the origin
+#            it pushes the layout with ORAS 1.3.0 using the job's token, then reads it back. When
+#            the tag names another index, it moves the tag only if the listed index holds every
+#            manifest of that one, byte for byte, and more (`tofu-providers extends`): a platform
+#            was added, and a machine served before is served the same zip. Any other difference
+#            fails the job. The former index stays readable by its digest, by which a release cut
+#            before copies it. It prints PUSHED, EXTENDED or PRESENT <address>@<digest> per package.
 #
 # A pull request that changes the list, a pack's list, lock file or modules, the unit module the
 # offline init runs, the command or this file runs test and regenerate; the push of that change to
@@ -134,52 +138,73 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: oras login ghcr.io --username "$ACTOR" --password-stdin <<< "$TOKEN"
-      - name: Build each listed package, check its digest, push it when absent
+      - name: Build each listed package, check its digest, push what the origin lacks
         run: |
           set -euo pipefail
           yq '.data.providers' "$LIST" > "$RUNNER_TEMP/list"
+          tofu-providers zips > "$RUNNER_TEMP/zips"
+          push() { # <layout> <target> <digest>: push the layout and read the tag back
+            local have
+            oras cp --from-oci-layout "$1" "$2"
+            oras manifest fetch --descriptor "$2" > "$RUNNER_TEMP/remote.json"
+            have="$(jq -r .digest "$RUNNER_TEMP/remote.json")"
+            if [ "$have" != "$3" ]; then
+              echo "::error::${2} reads back ${have} after the push; the list holds ${3}"
+              exit 1
+            fi
+          }
           work="$RUNNER_TEMP/packages"
           count=0
           while read -r source version digest; do
             [ -n "$source" ] || continue
             path="${source#registry.opentofu.org/}"
-            meta="$(curl -fsSL --retry 3 "https://registry.opentofu.org/v1/providers/${path}/${version}/download/linux/amd64")"
-            url="$(jq -r .download_url <<< "$meta")"
-            sum="$(jq -r .shasum <<< "$meta")"
-            file="$(jq -r .filename <<< "$meta")"
-            if ! [[ $file =~ ^terraform-provider-[a-z0-9-]+_${version//./\\.}_linux_amd64\.zip$ ]]; then
-              echo "::error::${source} ${version}: the registry names the file '${file}'"
-              exit 1
-            fi
             mkdir -p "$work/$path"
-            curl -fsSL --retry 3 -o "$work/$path/$file" "$url"
-            got="$(sha256sum "$work/$path/$file")"
-            got="${got%% *}"
-            if [ "$got" != "$sum" ]; then
-              echo "::error::${source} ${version}: the zip has SHA-256 ${got}; the registry gives ${sum}"
-              exit 1
-            fi
-            built="$(tofu-providers pack -out "$work/$path/layout" -version "$version" "$work/$path/$file")"
+            files=()
+            while read -r of at platform _ sum; do
+              [ "$of $at" = "$source $version" ] || continue
+              sum="${sum#sha256:}"
+              meta="$(curl -fsSL --retry 3 "https://registry.opentofu.org/v1/providers/${path}/${version}/download/${platform}")"
+              url="$(jq -r .download_url <<< "$meta")"
+              given="$(jq -r .shasum <<< "$meta")"
+              file="$(jq -r .filename <<< "$meta")"
+              if ! [[ $file =~ ^terraform-provider-[a-z0-9-]+_${version//./\\.}_${platform/\//_}\.zip$ ]]; then
+                echo "::error::${source} ${version} ${platform}: the registry names the file '${file}'"
+                exit 1
+              fi
+              if [ "$given" != "$sum" ]; then
+                echo "::error::${source} ${version} ${platform}: the registry gives the SHA-256 ${given}; the list holds ${sum}"
+                exit 1
+              fi
+              curl -fsSL --retry 3 -o "$work/$path/$file" "$url"
+              got="$(sha256sum "$work/$path/$file")"
+              got="${got%% *}"
+              if [ "$got" != "$sum" ]; then
+                echo "::error::${source} ${version} ${platform}: the zip has SHA-256 ${got}; the list holds ${sum}"
+                exit 1
+              fi
+              files+=("$work/$path/$file")
+            done < "$RUNNER_TEMP/zips"
+            built="$(tofu-providers pack -out "$work/$path/layout" -version "$version" "${files[@]}")"
             if [ "$built" != "$digest" ]; then
               echo "::error::${source} ${version}: pack builds ${built}; the list holds ${digest}"
               exit 1
             fi
             target="${MIRROR}/${path}:${version}"
-            if oras manifest fetch --descriptor "$target" > "$RUNNER_TEMP/remote.json" 2> "$RUNNER_TEMP/remote.err"; then
-              have="$(jq -r .digest "$RUNNER_TEMP/remote.json")"
-              if [ "$have" != "$digest" ]; then
-                echo "::error::${target} is ${have}; the list holds ${digest}. A tag is never moved."
-                exit 1
+            if oras manifest fetch --output "$RUNNER_TEMP/have.json" "$target" 2> "$RUNNER_TEMP/remote.err"; then
+              have="$(sha256sum "$RUNNER_TEMP/have.json")"
+              have="sha256:${have%% *}"
+              if [ "$have" = "$digest" ]; then
+                echo "PRESENT ${target}@${digest}"
+              else
+                if ! tofu-providers extends "$RUNNER_TEMP/have.json" "$work/$path/layout/blobs/sha256/${digest#sha256:}"; then
+                  echo "::error::${target} is ${have}; the listed ${digest} does not hold all of it and more. A tag moves only to an index that adds a platform."
+                  exit 1
+                fi
+                push "$work/$path/layout:$version" "$target" "$digest"
+                echo "EXTENDED ${target}@${digest} (it was ${have})"
               fi
-              echo "PRESENT ${target}@${digest}"
             elif grep -q -i 'not found' "$RUNNER_TEMP/remote.err"; then
-              oras cp --from-oci-layout "$work/$path/layout:$version" "$target"
-              oras manifest fetch --descriptor "$target" > "$RUNNER_TEMP/remote.json"
-              have="$(jq -r .digest "$RUNNER_TEMP/remote.json")"
-              if [ "$have" != "$digest" ]; then
-                echo "::error::${target} reads back ${have} after the push; the list holds ${digest}"
-                exit 1
-              fi
+              push "$work/$path/layout:$version" "$target" "$digest"
               echo "PUSHED ${target}@${digest}"
             else
               echo "::error::${target} cannot be read: $(cat "$RUNNER_TEMP/remote.err")"

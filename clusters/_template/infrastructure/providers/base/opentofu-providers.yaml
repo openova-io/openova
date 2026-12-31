@@ -3,7 +3,9 @@
 #
 # crossplane-system/opentofu-providers (SOV-342): the OpenTofu provider packages the
 # OCI provider mirror holds, one line each: source address, version, digest of the
-# package's OCI index. The workflow mirror-tofu-providers publishes each one at
+# package's OCI index, which holds the zip for linux/amd64 and the one for linux/arm64
+# (a pack's list says why where its authors publish none for one of them).
+# The workflow mirror-tofu-providers publishes each one at
 # ghcr.io/openova-io/tofu-providers/<namespace>/<type>:<version> when the change
 # that lists it is on main, and fails when a digest it builds or finds there differs.
 # The provider pod installs providers only from that mirror (opentofu-cli-config.yaml);
@@ -17,10 +19,10 @@ metadata:
     catalyst.openova.io/component: crossplane
 data:
   providers: |
-    registry.opentofu.org/hashicorp/aws 5.100.0 sha256:6aaa674b7445408860f52bb54a6a3a14177e4118fb0c1ff5740b6ae5e686e214
-    registry.opentofu.org/hashicorp/random 3.9.1 sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e
-    registry.opentofu.org/hashicorp/time 0.14.0 sha256:d41e7944a0ad1a3615282108801f87dc1a172175329aedb6d1f6afd587dffb55
-    registry.opentofu.org/hashicorp/vault 5.14.0 sha256:e2cbee3942cfe103dc616242ea36a3b23415f03b6d2c701d172da119fb850295
-    registry.opentofu.org/hetznercloud/hcloud 1.66.0 sha256:ac0631906997e249abda883e3036a8afb51080c4ac575464461aa88f92d115ca
-    registry.opentofu.org/huaweicloud/huaweicloud 1.91.0 sha256:4a7387848bae87ce79424f047e141dda4cfd5e5ece639c0c23a6fdd4d46ae565
-    registry.opentofu.org/kreuzwerker/docker 3.9.0 sha256:fad9a407716f3c117724ffd61fd8d0a26d9b82350aaae77ac8bebf26ed2e72a2
+    registry.opentofu.org/hashicorp/aws 5.100.0 sha256:5554446238f4c43651b371403dc3bff5a952b2275413a0bec513d8ca07ce04e3
+    registry.opentofu.org/hashicorp/random 3.9.1 sha256:4950624ed16c35479163f47c5765c4e6ad28016356e28c39edff03ce81099a88
+    registry.opentofu.org/hashicorp/time 0.14.0 sha256:d398414c64554f12f696cb35733380b6a6fddf16b93705247d1379f1e2385a9e
+    registry.opentofu.org/hashicorp/vault 5.14.0 sha256:12939923e38bd2119bd7d99a4e88ab6e0409da32120c7ea32b7e553ca9b8ab2a
+    registry.opentofu.org/hetznercloud/hcloud 1.66.0 sha256:df1a672c5b071e13fbb1ec1609f515318256845a5ec3b753349ee9f88394f0c6
+    registry.opentofu.org/huaweicloud/huaweicloud 1.91.0 sha256:0471c4b0edc0607d555f69ecce7ad4e4859ceeb6f13fce4513f9866506e6fe3d
+    registry.opentofu.org/kreuzwerker/docker 3.9.0 sha256:6eb224668f4c9f4d41e6f5880423234189a4d152965786358749009939a784e6
