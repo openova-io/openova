@@ -11,9 +11,13 @@ import (
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
+// allOrganizations is store.Organizations under a name that leaves the name of
+// the method free.
+type allOrganizations = store.Organizations
+
 // failsToChange are Organizations that are read and whose change fails with err.
 type failsToChange struct {
-	store.Organizations
+	allOrganizations
 	err error
 }
 
