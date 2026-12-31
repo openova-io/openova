@@ -91,6 +91,7 @@ on:
       - 'platform/seaweedfs/chart/**'
       - 'platform/speech/chart/**'
       - 'platform/temporal/chart/**'
+      - 'platform/vllm/chart/**'
       - 'products/catalyst/bootstrap/api/cmd/api/notify_wire.go'
       - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'

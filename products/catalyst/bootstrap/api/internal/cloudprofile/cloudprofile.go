@@ -245,12 +245,15 @@ func (c Compute) MinWorkers() int {
 
 // Flavor is one machine size.
 type Flavor struct {
-	Name      string   `json:"name"`
-	VCPU      int      `json:"vcpu"`
-	MemoryGiB float64  `json:"memoryGiB"`
-	Roles     []string `json:"roles"`
-	Regions   []string `json:"regions,omitempty"`
-	Price     *Price   `json:"price,omitempty"`
+	Name      string  `json:"name"`
+	VCPU      int     `json:"vcpu"`
+	MemoryGiB float64 `json:"memoryGiB"`
+	// Accelerators is how many GPUs one machine has, 0 when the profile
+	// states none.
+	Accelerators int      `json:"accelerators,omitempty"`
+	Roles        []string `json:"roles"`
+	Regions      []string `json:"regions,omitempty"`
+	Price        *Price   `json:"price,omitempty"`
 }
 
 // RoleVirtualMachine is the flavor role of the sizes a virtual machine of an

@@ -370,8 +370,7 @@ func TestFunctionTestBound_KitHoldsTheBound(t *testing.T) {
 // model-gateway/<sovereign-fqdn>/<region-id>) or inside a list (bp-seaweedfs
 // refuses a StorageClass without a provisioner). It also switches on what an
 // installation may leave off (the database pair, the models), so that the test
-// of such a component is rendered and read too. A component the kit fixes at
-// off has no variable: ftbSwitchedOn holds it.
+// of such a component is rendered and read too.
 var ftbSovereign = map[string]string{
 	"SOVEREIGN_FQDN":                   "t1.example.org",
 	"SOVEREIGN_REGION_KEY":             "region-a",
@@ -385,6 +384,7 @@ var ftbSovereign = map[string]string{
 	"SOVEREIGN_PRIMARY_REGION":         "region-a",
 	"SOVEREIGN_REPLICA_REGION":         "region-b",
 	"CONTINUUM_ENABLED":                "true",
+	"MODEL_PLANE_CHAT":                 "true",
 	"MODEL_PLANE_EMBEDDINGS":           "true",
 	"MODEL_PLANE_TRANSCRIPTION":        "true",
 }
@@ -415,28 +415,6 @@ func TestFunctionTestBound_ModelServersHaveTimeForTheirFirstStart(t *testing.T) 
 			t.Errorf("the kit has no tested release %s", name)
 		}
 	}
-}
-
-// ftbSwitchedOn names the releases the kit installs switched off, with the
-// literal value false in the slot, and the value an overlay sets to true. The
-// chart is rendered switched on, so that its function test is read too.
-var ftbSwitchedOn = map[string]string{"bp-vllm": "enabled"}
-
-// ftbSwitchOn returns values with the switch of the release name set to true,
-// and values itself for a release that has none. It fails where the slot does
-// not hold the literal false: a switch a variable sets belongs in ftbSovereign,
-// and only while a program of the Sovereign sets that variable.
-func ftbSwitchOn(name string, values map[string]any) (map[string]any, error) {
-	key, ok := ftbSwitchedOn[name]
-	if !ok {
-		return values, nil
-	}
-	if on, isBool := values[key].(bool); !isBool || on {
-		return nil, fmt.Errorf("ftbSwitchedOn lists %s as installed switched off, but its slot sets %s: %v, not the literal false", name, key, values[key])
-	}
-	out := ftbCopy(values)
-	out[key] = true
-	return out, nil
 }
 
 // ftbSubstitute applies Flux's post-build substitution with the variables of
@@ -689,11 +667,7 @@ var ftbNoTest = map[string]bool{
 // functionTest.timeoutSeconds bound where bound is not 0.
 func ftbRender(t *testing.T, helmBin, dir string, r ftbRelease, bound int) ([]map[string]any, error) {
 	t.Helper()
-	given, err := ftbSwitchOn(r.Name, r.Values)
-	if err != nil {
-		return nil, err
-	}
-	given, err = ftbWithStandIns(ftbWithoutBareVariables(given), r.StandIns)
+	given, err := ftbWithStandIns(ftbWithoutBareVariables(r.Values), r.StandIns)
 	if err != nil {
 		return nil, err
 	}
@@ -979,20 +953,5 @@ spec:
 		t.Errorf("B5 a value that is not only a variable without a default is left out: %v", bare)
 	case withVars["parentZones"] != "${ZONES}" || ftbDig(withVars, "global", "sovereignFQDN") != "${FQDN}":
 		t.Errorf("B5 leaving out the bare variables changes the release's own values: %v", withVars)
-	}
-
-	// B5 a release the kit installs switched off: its switch is the literal
-	// false in the slot, never a variable, and only the copy is switched on.
-	off := map[string]any{"enabled": false, "n": 2}
-	if on, err := ftbSwitchOn("bp-vllm", off); err != nil || on["enabled"] != true || on["n"] != 2 || off["enabled"] != false {
-		t.Errorf("B5 a release switched off is not rendered switched on: %v %v (the slot's values: %v)", on, err, off)
-	}
-	for _, bad := range []any{"${ANY_SWITCH:=false}", "false", true, nil} {
-		if _, err := ftbSwitchOn("bp-vllm", map[string]any{"enabled": bad}); err == nil {
-			t.Errorf("B5 a slot that sets enabled: %v passes as installed switched off", bad)
-		}
-	}
-	if same, err := ftbSwitchOn("bp-other", off); err != nil || same["enabled"] != false {
-		t.Errorf("B5 a release without an entry in ftbSwitchedOn is switched on: %v %v", same, err)
 	}
 }
