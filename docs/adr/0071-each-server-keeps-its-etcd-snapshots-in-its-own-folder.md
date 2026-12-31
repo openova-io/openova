@@ -1,4 +1,4 @@
-# ADR-0067 — Each control-plane server keeps its etcd snapshots in its own folder of the bucket
+# ADR-0071 — Each control-plane server keeps its etcd snapshots in its own folder of the bucket
 
 Status: Accepted
 Date: 2026-12-31

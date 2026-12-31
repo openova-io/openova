@@ -18,7 +18,7 @@ import (
 // Check FND-G16, the etcd restore drill of decision record 0036 (B1 etcd row,
 // B3 and B4). Every control-plane server of a region uploads its own etcd
 // snapshot every 12 hours to its own folder etcd/<region>/<node>/ of the
-// bucket; a server from before decision record 0067 uploads to etcd/<region>/
+// bucket; a server from before decision record 0071 uploads to etcd/<region>/
 // itself. The drill reads both places. The endpoint, the bucket, the folder and
 // the key pair are in the k3s file /etc/rancher/k3s/config.yaml.d/etcd-s3.yaml,
 // which only root reads and which is never a Secret (B3). In every region the
@@ -66,7 +66,7 @@ const (
 var restoreEtcdName = regexp.MustCompile(`^etcd-snapshot-[^/]+-([0-9]+)$`)
 
 // restoreEtcdFolder is the folder of B1: etcd/<region>/<node>, or etcd/<region>
-// of a server from before decision record 0067. The group is the region's.
+// of a server from before decision record 0071. The group is the region's.
 var restoreEtcdFolder = regexp.MustCompile(`^(etcd/[^/]+)(/[^/]+)?$`)
 
 // restoreS3Lib is the shell of the drills that read the bucket (FND-G16 and
@@ -231,7 +231,7 @@ func (c restoreEtcdCheck) restore(ctx context.Context, region kube.Region, ns st
 	ev["folder"], ev["bucket"], ev["objects"], ev["snapshot"], ev["bytes"] = folder, v.one("bucket"), len(keys), chosen, v.one("bytes")
 	place := restoreEtcdFolder.FindStringSubmatch(folder)
 	if place == nil {
-		return restoreEtcdSnapshot{}, fmt.Errorf("the k3s file names the folder %q, not etcd/<region>/<node> of decision record 0067 nor etcd/<region> from before it", folder)
+		return restoreEtcdSnapshot{}, fmt.Errorf("the k3s file names the folder %q, not etcd/<region>/<node> of decision record 0071 nor etcd/<region> from before it", folder)
 	}
 	folder = place[1]
 	snap, ok := restoreNewestEtcd(folder, keys)

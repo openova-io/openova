@@ -341,7 +341,7 @@ func k3sMinor(version string) int {
 var etcdFolder = regexp.MustCompile(`(?m)^etcd-s3-folder: "(.+)"$`)
 
 // snapshotFolder gives this server its own folder in the object store,
-// etcd/<region>/<node> (ADR-0067). User data is the same on every server of a
+// etcd/<region>/<node> (ADR-0071). User data is the same on every server of a
 // region and names etcd/<region>. K3s keeps the newest snapshots of its folder,
 // whichever server took them: in one shared folder the servers would remove
 // each other's. A second run finds the folder in place and changes nothing.

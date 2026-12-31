@@ -360,7 +360,7 @@ func TestRestoreEtcdCheck_Fails(t *testing.T) {
 }
 
 // TestRestoreEtcdCheck_ReadsOldAndNewPlaces: a region whose bucket holds the
-// flat snapshots from before decision record 0067 and the folders of its
+// flat snapshots from before decision record 0071 and the folders of its
 // servers. The drill restores the newest of the region wherever it lies, also
 // in the folder of a server that is gone, and whichever place the file of the
 // first server names. What K3s writes under .metadata is never a snapshot.

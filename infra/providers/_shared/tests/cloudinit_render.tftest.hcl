@@ -730,7 +730,7 @@ run "golden" {
 # the Sovereign's bucket. The template writes the k3s configuration file
 # /etc/rancher/k3s/config.yaml.d/etcd-s3.yaml: the schedule, the retention,
 # the bucket and the folder etcd/<region>, and the bucket's key pair; the server
-# adds its own name to the folder before K3s starts (ADR-0067). The key
+# adds its own name to the folder before K3s starts (ADR-0071). The key
 # is in that file only, readable by root alone, and no etcd flag is on the
 # k3s command line.
 run "etcd_snapshots_go_to_the_bucket" {

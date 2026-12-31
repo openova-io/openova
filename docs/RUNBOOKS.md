@@ -1463,7 +1463,7 @@ Look at the Plan first: `kubectl -n kube-system get plans.upgrade.cattle.io etcd
 
 The next run that finds every node recorded clears the warning.
 
-**Where the etcd snapshots lie.** A control-plane server uploads its snapshots to its own folder `etcd/<region>/<node>/` of the bucket and keeps its newest five there ([ADR-0067](adr/0067-each-server-keeps-its-etcd-snapshots-in-its-own-folder.md)). First boot writes that folder, so an upgrade does not change it on a server that already stands. A server whose file names `etcd/<region>` shares that folder with the others, and together they keep five. To give the servers of a standing region their own folders, on one control-plane node after the other:
+**Where the etcd snapshots lie.** A control-plane server uploads its snapshots to its own folder `etcd/<region>/<node>/` of the bucket and keeps its newest five there ([ADR-0071](adr/0071-each-server-keeps-its-etcd-snapshots-in-its-own-folder.md)). First boot writes that folder, so an upgrade does not change it on a server that already stands. A server whose file names `etcd/<region>` shares that folder with the others, and together they keep five. To give the servers of a standing region their own folders, on one control-plane node after the other:
 
 1. In `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml` change `etcd-s3-folder: "etcd/<region>"` to `etcd-s3-folder: "etcd/<region>/<node>"`, with the node's name as `kubectl get nodes` prints it. The file stays readable by root only (mode `0600`).
 2. Restart k3s on the node and wait until the node is Ready.

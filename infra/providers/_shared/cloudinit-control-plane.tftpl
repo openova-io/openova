@@ -175,7 +175,7 @@ write_files:
   # etcd/<region>, and the server adds its own name before K3s starts: here in
   # the runcmd item of K3s, in the image form in the program's step k3s. K3s
   # keeps the newest snapshots of its FOLDER, whichever server took them: in one
-  # shared folder the servers remove each other's (ADR-0067). The key pair
+  # shared folder the servers remove each other's (ADR-0071). The key pair
   # is here, in a file only root reads: never on the k3s command line (the
   # process list shows it) and never in a Secret (each snapshot would hold the
   # key that guards it). k3s wants the endpoint as host[:port], so the scheme
@@ -1022,7 +1022,7 @@ runcmd:
     # the KUBECONFIG export below hold for every later item; each byte counts
     # against the user-data cap.
     # The first sed gives the server its own folder for its etcd snapshots
-    # (ADR-0067): it adds /<node> to the value of etcd-s3-folder in the one file
+    # (ADR-0071): it adds /<node> to the value of etcd-s3-folder in the one file
     # etcd-s3.yaml.
     sed -i "/-folder: /s|\"$|/$(hostname)&|" /etc/rancher/k3s/*/etcd*
     cd /var/lib/catalyst
