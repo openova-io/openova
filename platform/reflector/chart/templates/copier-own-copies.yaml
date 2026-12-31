@@ -20,7 +20,10 @@ copier-own-copies: what the copier's account may do.
           that source, when it carries the mark, or when it is empty: the first
           fill of a declared copy. reflects alone, which anybody may write,
           opens no object that has content of its own.
-  DELETE  an object that carries the mark and names a source other than itself.
+  DELETE  an object that names a source other than itself, when it carries the
+          mark, or when that source has its own name: it says itself that it is
+          the copy of that source, and outside the source's list the copier
+          removes it. An object without reflects is never deleted.
   A source whose list names its own namespace is thereby never changed nor
   deleted by the copier.
 
@@ -30,9 +33,11 @@ copier-mark: nobody but the copier puts the mark on an object that exists, or
   creating an object with it (a restore from a backup brings copies back).
 
 A message names the object, never a value. A refused write ends in the copier's
-log and it goes on. A refused deletion also ends its handling of Secrets until
-the running watch session ends (configuration.watcher.timeout, 120 seconds), so
-DELETE refuses no more than it must; README.md says when it happens.
+log and it goes on. A refused deletion leaves no line there, and ends its
+handling of Secrets, for every namespace, until the running watch session ends
+(configuration.watcher.timeout, 120 seconds); the next session meets it again.
+Anybody who may create a Secret in one namespace could cause it, so DELETE
+admits each deletion that the copier asks for because of a claim.
 
 Rollback: delete the two bindings first, then revert. tests/copier-rights.sh
 reads the render, copier_own_copies_test.go in
@@ -110,7 +115,8 @@ spec:
       reason: Forbidden
       messageExpression: "variables.self + ' is not a copy of this source that the copier made; it is not written over'"
     - expression: >-
-        request.operation != 'DELETE' || (variables.hasSource && variables.mark != '')
+        request.operation != 'DELETE' ||
+        (variables.hasSource && (variables.mark != '' || variables.source.endsWith('/' + request.name)))
       reason: Forbidden
       messageExpression: "variables.self + ' is not a copy that the copier made; it is not deleted'"
   {{- end }}

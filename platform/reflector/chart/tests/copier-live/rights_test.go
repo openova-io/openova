@@ -135,20 +135,16 @@ func TestL5TheCopierWritesOnlyItsOwnCopies(t *testing.T) {
 	})
 	untouched("the end of a source", taken+"/l5-login", taken+"/l5-claimed", taken+"/l5-race")
 
-	// The copier would delete a Secret of the source's name outside its list
-	// that claims to be a copy.
+	// A Secret of the source's name outside its list that claims to be a copy
+	// goes, and does not stop the copies of anybody else: both within one
+	// session.
 	putSecret(t, shut, "l5-login", theirs, claim)
 	changeSecret(t, from, "l5-login", value)
-	time.Sleep(3 * time.Second)
-	untouched("a claim outside the list", shut+"/l5-login")
-	// The refusal ends its handling of Secrets, and every session meets it
-	// again, until the claim is gone (README.md).
-	t.Logf("with the refused deletion: copy changed %t", holds(to, "l5-login", value))
-	if err := direct.CoreV1().Secrets(shut).Delete(context.Background(), "l5-login", metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	p.endSession(t)
-	within(t, atOnce, "the next session carries on", func() bool { return holds(to, "l5-login", value) })
+	within(t, atOnce, "a claim outside the list goes and the copies carry on", func() bool {
+		_, err := direct.CoreV1().Secrets(shut).Get(context.Background(), "l5-login", metav1.GetOptions{})
+		return apierrors.IsNotFound(err) && holds(to, "l5-login", value) && holds(taken, "l5-declared", value)
+	})
+	untouched("a claim outside the list", taken+"/l5-login", taken+"/l5-claimed", taken+"/l5-race")
 
 	// No value is in the log at its most talkative, in what the program answers
 	// over HTTP, or in an event.

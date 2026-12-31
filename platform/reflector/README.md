@@ -17,8 +17,13 @@ the copies' names are known only at run time. Two admission rules
 | The object that is there | How it is told apart | What the copier may do |
 |---|---|---|
 | Its own copy | `auto-reflects` (its mark) and `reflects` (the source) stand together, and the source is another object | Change it from that same source; delete it |
-| A declared copy, not filled yet | `reflects` names the source, and the object has no content | Fill it once; the mark comes with the content |
-| Anything else, also one with `reflects` and content | One of the two is missing | Nothing. The object stays as it is |
+| A declared copy, not filled yet | `reflects` names the source, and the object has no content | Fill it once; the mark comes with the content. Delete it when it has the source's name and its namespace is outside the source's list |
+| A claimed copy: content of its own | `reflects` names a source of the object's own name, and the mark is missing | Never write over it. Delete it when its namespace is outside the source's list |
+| Anything else | No `reflects`, or it names the object itself, or it names a source of another name and the mark is missing | Nothing. The object stays as it is |
+
+So nobody writes `reflects` on a Secret that has to stay: it says that the Secret is a copy, and the
+copier removes a copy that its source does not permit. A refusal would cost more: it ends the
+copier's handling of Secrets for every namespace.
 
 The mark is proof because of the second rule: no other account can put it on an existing object or
 change it. Anybody may create a new object that carries it, so a restore from a backup works.
@@ -41,12 +46,12 @@ themselves. Nothing in this guide needs a hand on them.
   is there with the table above. The copier passes over a Secret without `reflects` and says
   nothing; for one that claims to be a copy its log says `<namespace>/<name> is not a copy of this
   source that the copier made; it is not written over`.
-- `<namespace>/<name> is not a copy that the copier made; it is not deleted` needs a correction the
-  same day. A Secret there has the source's name and names it in `reflects`, was never filled, and
-  its namespace is outside the source's list. The copier does not go on after that refusal: it
-  handles no further Secret until the watch session ends, and meets the refusal again in the next
-  one. Either the source's list has to name that namespace, or the program that declares the Secret
-  has to stop declaring it.
+- `Could not update <namespace>/<name>` with `Source ... does not permit it` in the log: a Secret
+  there names a source in `reflects` whose list does not name that namespace. When it has the
+  source's name, the copier removes it. Either the source's list has to name that namespace, or the
+  program that declares the Secret has to stop declaring it.
+- A refused deletion has no line in the log. The rule admits each deletion that such a claim causes,
+  so none is expected; its sign is that no copy comes in any namespace until the next watch session.
 - No value of a Secret is in the log, in the refusals or in the status. `chart/tests/copier-live`
   searches the log at its most talkative level, the health answers and the events for known values.
 
@@ -72,8 +77,8 @@ Helm release Secrets are the largest part, so look at the size as JSON before th
 | The signup waits for an Organization's access file | 5 minutes | `vclusterKubeconfigWaitTimeout`, `core/services/provisioning/handlers/handlers.go` |
 | A declared copy may stand unfilled before the status names it | 5 minutes | `copyFillTime`, `core/controllers/organization/internal/controller/secret_copies.go` |
 
-A new copy normally comes within seconds. When the copier's handling of Secrets has stopped, which a
-refused deletion also causes, it starts again with the next session. Two sessions must fit into the
+A new copy normally comes within seconds. When the copier's handling of Secrets has stopped, it
+starts again with the next session. Two sessions must fit into the
 wait of the signup; `chart/tests/copier-rights.sh` holds that.
 
 ## Tests
