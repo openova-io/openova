@@ -234,3 +234,36 @@ func TestCallerThatLeftIsNoOutage(t *testing.T) {
 		t.Error("counted as an outage of Valkey")
 	}
 }
+
+func TestUseTellsWhatIsLeftAndCostsNothing(t *testing.T) {
+	for name, b := range map[string]*Buckets{
+		"Valkey away": New(failing{}, slow(), &fixed{now: time.Unix(1_800_000_000, 0)}),
+		"Valkey":      replica(t, slow()),
+	} {
+		id := fresh(t)
+		use := func(callerID string, credential bool) Use {
+			t.Helper()
+			u, err := b.Use(context.Background(), callerID, "mail", credential)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			return u
+		}
+		full := use(id, false)
+		if full.Remaining != full.Burst || full.Burst == 0 {
+			t.Errorf("%s: an unused bucket holds %+v", name, full)
+		}
+		take(t, b, Ask{CallerID: id, Channel: "mail"})
+		for range 3 {
+			if u := use(id, false); u.Remaining != full.Burst-1 {
+				t.Errorf("%s: %d left after one notice, want %d", name, u.Remaining, full.Burst-1)
+			}
+		}
+		if u := use(id, true); u.Remaining != u.Burst {
+			t.Errorf("%s: a notice costs %d of the sign-in bucket", name, u.Burst-u.Remaining)
+		}
+		if u := use(id+"-other", false); u.Remaining != u.Burst {
+			t.Errorf("%s: a notice costs another caller", name)
+		}
+	}
+}

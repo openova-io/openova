@@ -188,3 +188,22 @@ func TestMailboxReturnsEveryNewSignInMail(t *testing.T) {
 		t.Errorf("a refused FETCH: %v", err)
 	}
 }
+
+func TestMailboxFindsAMailByItsSender(t *testing.T) {
+	s := &imapServer{box: map[int][2]string{1: {"gate+a@mail.test", "Hello"}}}
+	for address, want := range map[string]bool{"gate+a@mail.test": true, "gate+b@mail.test": false} {
+		s.got = nil
+		got, err := s.mailbox("pw").Holds(context.Background(), address, "Gate Shop", "Notice")
+		if err != nil || got != want {
+			t.Errorf("%s: %v, %v; want %v", address, got, err, want)
+		}
+		commands := []string{`a1 LOGIN "gate" "pw"`, "a2 EXAMINE INBOX",
+			`a3 UID SEARCH TO "` + address + `" FROM "Gate Shop" SUBJECT "Notice"`, "a4 LOGOUT"}
+		if strings.Join(s.got, "\n") != strings.Join(commands, "\n") {
+			t.Errorf("commands:\n%s\nwant:\n%s", strings.Join(s.got, "\n"), strings.Join(commands, "\n"))
+		}
+	}
+	if _, err := s.mailbox("wrong").Holds(context.Background(), "gate+a@mail.test", "x", "y"); err == nil {
+		t.Error("a refused login is no answer")
+	}
+}
