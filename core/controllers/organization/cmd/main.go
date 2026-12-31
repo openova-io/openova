@@ -122,13 +122,15 @@ func main() {
 	giteaURL := mustEnv("CATALYST_GITEA_URL", log)
 	giteaToken := mustEnv("CATALYST_GITEA_TOKEN", log)
 
-	// #3084 Part 2 — per-Org Keycloak realm auto-wiring. Defaults to
-	// DISABLED (opt-in) — this path is FATAL-on-failure on the Org-creation
-	// (Pillar-1 onboarding) path, so a KC-admin-API hiccup would break Org
-	// creation. It ships dormant; an operator enables it by setting
-	// CATALYST_PER_ORG_REALM_ENABLED=true AFTER validating on a live
-	// Sovereign (hw101 + a tenant Org). See PR #3101 merge-readiness review.
+	// ADR-0050: every Organization has a realm of its own, kept by this
+	// controller with the client CATALYST_KC_REALMS_CLIENT_ID of realm master,
+	// whose secret is the mounted file CATALYST_KC_REALMS_SECRET_FILE. The chart
+	// sets all three. Without the switch no realm is made and the status says so;
+	// the client is needed all the same, because a realm made earlier is removed
+	// with its Organization.
 	perOrgRealmEnabled := envBoolDefaultFalse("CATALYST_PER_ORG_REALM_ENABLED")
+	realmsClientID := envOr("CATALYST_KC_REALMS_CLIENT_ID", "organization-realms")
+	realmsSecretFile := mustEnv("CATALYST_KC_REALMS_SECRET_FILE", log)
 
 	hostCluster := mustEnv("CATALYST_HOST_CLUSTER", log)
 	// Issue #4077 — seed values for the single region of the Environment CR
@@ -312,12 +314,13 @@ func main() {
 		log.Error(err, "the store's listener")
 		os.Exit(1)
 	}
-	iacTokens := iacbootstrap.NewOpenBaoStore(iacbootstrap.OpenBaoConfig{
+	baoCfg := iacbootstrap.OpenBaoConfig{
 		Addr:      openbaoAddr,
 		Role:      iacbootstrap.Role,
 		TokenFile: iacbootstrap.TokenFile,
 		CAFile:    envOr("OPENBAO_CA_FILE", storetls.DefaultCAFile),
-	})
+	}
+	iacTokens := iacbootstrap.NewOpenBaoStore(baoCfg)
 	// The administrator's token creates the robots; each robot mints its
 	// own token by Basic auth (Gitea refuses a token on that route).
 	iacGitea := iacbootstrap.Gitea{Client: giteaClient}
@@ -355,6 +358,8 @@ func main() {
 	}
 
 	liveKC := controller.NewLiveKeycloak(kcAddr, kcRealm, kcSAID, kcSASecret)
+	realms := controller.NewLiveOrganizationRealms(liveKC, realmsClientID, realmsSecretFile,
+		"https://auth."+sovereignFQDN, iacbootstrap.NewRegistrarStore(baoCfg))
 	r := &controller.Reconciler{
 		Client:                    mgr.GetClient(),
 		PodReader:                 mgr.GetAPIReader(),
@@ -364,6 +369,7 @@ func main() {
 		Log:                       log.WithName("reconciler"),
 		Keycloak:                  liveKC,
 		PerOrgRealmEnabled:        perOrgRealmEnabled,
+		Realms:                    realms,
 		AgentSpaceEnabled:         agentSpaceEnabled,
 		GiteaClient:               giteaClient,
 		GitWriter:                 gitWriter,
@@ -417,7 +423,7 @@ func main() {
 	// PartnerClient request in the Organization's namespace: the requester holds no credential
 	// at the sign-in service.
 	if perOrgRealmEnabled {
-		pcr := &controller.PartnerClientReconciler{Client: mgr.GetClient(), Keycloak: liveKC, Log: log.WithName("partnerclient")}
+		pcr := &controller.PartnerClientReconciler{Client: mgr.GetClient(), Keycloak: realms.Partners(), Log: log.WithName("partnerclient")}
 		if err := pcr.SetupWithManager(mgr); err != nil {
 			log.Error(err, "setup partnerclient")
 			os.Exit(1)

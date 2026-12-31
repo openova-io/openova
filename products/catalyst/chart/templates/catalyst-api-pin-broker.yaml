@@ -30,6 +30,12 @@ catalyst-api-server (key client-secret), mounted by catalyst-api as
 /var/run/secrets/catalyst-api-server/client-secret and read by the
 organization controller of this namespace.
 
+The client secret for the Organizations' realms (ADR-0050) comes the same way:
+bp-keycloak value organization-realms, reader copy
+openova/apps/catalyst-system/organization-realms/e<epoch>, Secret
+organization-realms (key client-secret), mounted only by the
+organization-controller as /var/run/secrets/organization-realms/client-secret.
+
 A mothership (global.sovereignMode mothership) has no catalyst-pin broker and
 renders nothing here; the Pod's volume is optional and stays empty.
 */ -}}

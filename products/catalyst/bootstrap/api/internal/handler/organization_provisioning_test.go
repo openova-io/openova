@@ -379,6 +379,27 @@ func TestCreateOrganization_NameOfAnotherParentDomain(t *testing.T) {
 	}
 }
 
+// TestCreateOrganization_AReservedNameIsRefusedBeforeAnythingIsMade: the
+// platform's own realms, a Gitea Org of the platform and a platform namespace
+// are no Organization's name. The answer is 422 and the store holds no record,
+// so no step of the pipeline runs for such a name.
+func TestCreateOrganization_AReservedNameIsRefusedBeforeAnythingIsMade(t *testing.T) {
+	for _, name := range []string{"sovereign", "master", "openova", "catalog-sovereign", "kube-system", " Sovereign "} {
+		h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
+			strings.NewReader(`{"subdomain":"`+name+`","admin_email":"a@b.test"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.HandleCreateOrganization(w, req)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "subdomain-taken") {
+			t.Errorf("subdomain %q: got %d %s, want 422 subdomain-taken", name, w.Code, w.Body.String())
+		}
+		if left := h.orgTenantDeps.Store.List(); len(left) != 0 {
+			t.Errorf("subdomain %q: %d records were made for a refused name", name, len(left))
+		}
+	}
+}
+
 func TestCreateOrganization_NoStoreReturns503(t *testing.T) {
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	h.SetOrganizationDeps(OrganizationDeps{}) // empty -> no store
@@ -726,10 +747,8 @@ func TestRenderOrganizationOverlay_SameRecordSameBytesAcrossASecond(t *testing.T
 }
 
 // #915 (D1) — bp-wordpress-tenant.yaml MUST emit per-tenant OIDC values
-// so the chart's post-install wp-cli Job seeds openid-connect-generic
-// against the per-tenant Keycloak realm. PR #918 registers the matching
-// `wordpress` client + Secret on the bp-keycloak side; this test pins
-// the orchestrator-side contract that consumes them.
+// so the chart's post-install wp-cli Job seeds openid-connect-generic. The
+// realm, the client and its secret come with openova.identity (ADR-0050).
 func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 	rec := store.OrganizationProvisionRecord{
 		OrganizationID:  "t-alice",
@@ -754,7 +773,6 @@ func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 	wantOIDC := []string{
 		"    oidc:",
 		"      enabled: true",
-		`      issuerURL: "https://keycloak.alice.omantel.omani.works/realms/org-alice"`,
 		"      clientId: wordpress",
 		"      clientSecretName: wordpress-oidc-client-secret",
 		"      defaultRole: subscriber",
@@ -765,23 +783,15 @@ func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 			t.Errorf("bp-wordpress-tenant oidc block missing line %q\n--- rendered ---\n%s", line, body)
 		}
 	}
-	// Legacy keycloak.* alias — chart 0.1.x back-compat. Removed in 0.3.0.
-	wantLegacy := []string{
-		"    keycloak:",
-		`      realmURL: "https://keycloak.alice.omantel.omani.works/realms/org-alice"`,
-		"      clientID: wordpress",
-		"      clientSecretName: wordpress-oidc-client-secret",
-	}
-	for _, line := range wantLegacy {
-		if !strings.Contains(body, line) {
-			t.Errorf("bp-wordpress-tenant legacy keycloak block missing line %q (back-compat)", line)
+	// Where the Organization's people sign in is openova.identity, which the
+	// application-controller adds (ADR-0050). The chart lets an issuer among
+	// the values win over it, so the overlay names none, under no key.
+	for _, key := range []string{"issuerURL:", "realmURL:", "/realms/"} {
+		for _, line := range strings.Split(body, "\n") {
+			if strings.Contains(line, key) && !strings.HasPrefix(strings.TrimSpace(line), "#") {
+				t.Errorf("bp-wordpress-tenant names a sign-in address: %q", line)
+			}
 		}
-	}
-	// Per-tenant realm URL MUST be the per-Organization Keycloak, not a shared
-	// otech-level IdP. Same guardrail as the Stalwart test.
-	bad := "https://keycloak.otech107.omani.works"
-	if strings.Contains(body, bad) {
-		t.Errorf("bp-wordpress-tenant issuerURL must be per-tenant, not otech-wide: %s", body)
 	}
 	// #3785: the WordPress public host now flows through the Cilium Gateway
 	// HTTPRoute (gateway.host: ...) instead of the dead traefik ingress block;

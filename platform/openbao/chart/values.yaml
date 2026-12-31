@@ -537,8 +537,12 @@ gitClients:
 #                 subtree of catalyst-api, which reads it there with policy
 #                 workload (CTL-126). The Organization's slug comes first in
 #                 the robot's name, so gitea-robot-* is the narrowest pattern
-#                 of the grammar that holds both. gitClients.enabled above
-#                 adds one more pattern.
+#                 of the grammar that holds both.
+#                 And the sign-in of the client that registers applications
+#                 in one Organization's realm, realm-registrar-<slug>/e1 below
+#                 the subtree of the sso-bridge reconciler, which reads it
+#                 there with policy workload (ADR-0050).
+#                 gitClients.enabled above adds one more pattern.
 #   model-upstream-key
 #                 the Job model-meter-upstream-key of bp-model-gateway
 #                 (platform/model-gateway), on a Sovereign that uses its
@@ -591,6 +595,7 @@ producers:
     namespace: catalyst-system
     paths:
       - "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"
+      - "sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*"
   - name: model-upstream-key
     serviceAccount: model-meter-upstream-key
     namespace: model-gateway

@@ -100,14 +100,12 @@ data:
 
     : "${KC_REALM:?KC_REALM must be set}"
     # SEC-224: KC_ADDR / KC_SA_CLIENT_ID are plain values; the client secret
-    # and the master admin password are FILES (KC_SA_CREDENTIAL_FILE,
-    # KC_MASTER_CREDENTIAL_FILE) that refresh_kc_credentials() reads at the
-    # start of every tick (#4437: a value read once at boot never follows a
-    # change). Default to "" under `set -u`.
+    # is a FILE (KC_SA_CREDENTIAL_FILE) that refresh_kc_credentials() reads at
+    # the start of every tick (#4437: a value read once at boot never follows
+    # a change). Default to "" under `set -u`.
     KC_ADDR="${KC_ADDR:-}"
     KC_SA_CLIENT_ID="${KC_SA_CLIENT_ID:-}"
     KC_SA_CLIENT_SECRET=""
-    KC_MASTER_ADMIN_PASSWORD=""
     : "${OPENBAO_ADDR:?OPENBAO_ADDR must be set}"
     : "${OPENBAO_KV_MOUNT:?OPENBAO_KV_MOUNT must be set}"
     : "${OPENBAO_K8S_AUTH_PATH:?OPENBAO_K8S_AUTH_PATH must be set}"
@@ -118,6 +116,9 @@ data:
     # is empty.
     OPENBAO_PRODUCER_ROLE="${OPENBAO_PRODUCER_ROLE:-}"
     OPENBAO_PRODUCER_JWT_FILE="${OPENBAO_PRODUCER_JWT_FILE:-}"
+    # ADR-0050: the role that reads this service account's own path. Only
+    # mint_kc_realm_token uses it, with the same projected token.
+    OPENBAO_WORKLOAD_ROLE="${OPENBAO_WORKLOAD_ROLE:-}"
     : "${INTERVAL_SECONDS:?INTERVAL_SECONDS must be set}"
     : "${TIMEOUT_SECONDS:?TIMEOUT_SECONDS must be set}"
     : "${SOVEREIGN_FQDN_CM_NS:?SOVEREIGN_FQDN_CM_NS must be set}"
@@ -129,16 +130,14 @@ data:
     # Platform namespaces that may register clients in KC_REALM, space-separated
     # (.Values.appRegistration.platformNamespaces).
     APP_REG_PLATFORM_NAMESPACES="${APP_REG_PLATFORM_NAMESPACES:-}"
-    # Namespaces whose HelmReleases get a client in KC_REALM, and namespaces
-    # whose ConfigMaps create an Organization's realm (.Values.appRegistration).
+    # Namespaces whose HelmReleases get a client in KC_REALM
+    # (.Values.appRegistration.releaseNamespaces).
     APP_REG_RELEASE_NAMESPACES="${APP_REG_RELEASE_NAMESPACES:-}"
-    APP_REG_REALM_NAMESPACES="${APP_REG_REALM_NAMESPACES:-}"
 
-    # SEC-224: the mounted files of the two keycloak values (Secrets
-    # catalyst-api-server and keycloak-admin of this namespace, reader copies
-    # of bp-keycloak's values).
+    # SEC-224: the mounted file of the keycloak value (Secret
+    # catalyst-api-server of this namespace, a reader copy of bp-keycloak's
+    # value).
     KC_SA_CREDENTIAL_FILE="${KC_SA_CREDENTIAL_FILE:-/var/run/secrets/catalyst-api-server/client-secret}"
-    KC_MASTER_CREDENTIAL_FILE="${KC_MASTER_CREDENTIAL_FILE:-/var/run/secrets/keycloak-admin/password}"
 
     log() { printf '%s | %s\n' "$(date -u +%FT%TZ)" "$*"; }
     warn() { log "WARN: $*" >&2; }
@@ -186,19 +185,17 @@ data:
       return 1
     }
 
-    # #4437 / SEC-224: re-read the two keycloak secret values from their
-    # mounted FILES at the start of every tick. The kubelet refreshes a
+    # #4437 / SEC-224: re-read the keycloak client secret from its
+    # mounted FILE at the start of every tick. The kubelet refreshes a
     # mounted Secret, so a changed value (a rotation, a re-birth) reaches the
     # long-lived reconciler within one interval with no Pod roll; a value
     # read once at boot never would (#4437: the reconciler kept a stale
     # value and wrote no `sso/<app>` bundle). An absent or empty file keeps
     # the value read last, so a transiently empty file never blanks it.
     refresh_kc_credentials() {
-      local csec mpass
+      local csec
       csec="$(cat "${KC_SA_CREDENTIAL_FILE}" 2>/dev/null || true)"
       [ -n "${csec}" ] && KC_SA_CLIENT_SECRET="${csec}"
-      mpass="$(cat "${KC_MASTER_CREDENTIAL_FILE}" 2>/dev/null || true)"
-      [ -n "${mpass}" ] && KC_MASTER_ADMIN_PASSWORD="${mpass}"
       return 0
     }
 
@@ -220,32 +217,63 @@ data:
       fi
     }
 
-    # G117.5-followup #2914 (2026-06-03): mint a MASTER-realm token via
-    # grant_type=password against /realms/master/...token using the
-    # bitnami-generated admin user credentials. Called by
-    # provision_org_realm before any POST /admin/realms. Returns 1 if
-    # any of the master credentials is unset (the mounted keycloak-admin
-    # file is absent until the seed Job of bp-keycloak writes this
-    # namespace's copy, SEC-224).
-    # The admin-cli client is bootstrap-created by KC at master realm
-    # init and has directAccessGrantsEnabled=true by default, so no
-    # extra client config is required. Uses scope=openid to fetch a
-    # minimal token (we only need realms admin permission).
-    mint_kc_master_admin_token() {
-      if [ -z "${KC_MASTER_REALM:-}" ] || [ -z "${KC_MASTER_ADMIN_USER:-}" ] || [ -z "${KC_MASTER_ADMIN_PASSWORD:-}" ]; then
-        warn "KC master admin credentials unset (KC_MASTER_REALM/USER or the file ${KC_MASTER_CREDENTIAL_FILE} empty)"
+    # ADR-0050: every Organization has a realm of its own, made, corrected and
+    # removed by the organization-controller. In that realm the controller
+    # keeps a client that may register applications there and nothing else,
+    # and stores its secret where only this service account reads it. The
+    # sovereign realm's token has no right in an Organization's realm:
+    # Keycloak answers it 403.
+    mint_kc_realm_token() {
+      # $1 = realm of an Organization. Sets KC_ADMIN_TOKEN of the CALLER's
+      # scope (a caller declares it local, so the sovereign token comes back
+      # when the caller returns). 1 = no token, the reason is in the warning.
+      local realm="$1" path jwt token answer code id
+      path="mounted/data/sso-bridge/sa/sso-bridge-reconciler/realm-registrar-${realm}/e1"
+      KC_ADMIN_TOKEN=""
+      if [ -z "${OPENBAO_WORKLOAD_ROLE}" ] || [ ! -r "${OPENBAO_PRODUCER_JWT_FILE}" ]; then
+        warn "realm ${realm}: no workload role or no readable token file (OPENBAO_WORKLOAD_ROLE / OPENBAO_PRODUCER_JWT_FILE)"
         return 1
       fi
-      KC_MASTER_ADMIN_TOKEN="$(curl --max-time 20 --connect-timeout 7 -fsS \
-        -X POST "${KC_ADDR%/}/realms/${KC_MASTER_REALM}/protocol/openid-connect/token" \
+      jwt="$(cat "${OPENBAO_PRODUCER_JWT_FILE}")"
+      token="$(curl --max-time 20 --connect-timeout 7 -fsS \
+        --cacert /etc/openbao-listener-ca/ca.crt \
+        -X POST "${OPENBAO_ADDR%/}/v1/auth/${OPENBAO_K8S_AUTH_PATH}/login" \
+        -H "Content-Type: application/json" \
+        -d @<(jq -nc --arg role "${OPENBAO_WORKLOAD_ROLE}" --rawfile jwt <(printf '%s' "${jwt}") '{role:$role, jwt:$jwt}') \
+        | jq -r '.auth.client_token // empty')"
+      if [ -z "${token}" ]; then
+        warn "realm ${realm}: OpenBao login as ${OPENBAO_WORKLOAD_ROLE} failed"
+        return 1
+      fi
+      answer="$(curl --max-time 20 --connect-timeout 7 -sS -w '\n%{http_code}' \
+        --cacert /etc/openbao-listener-ca/ca.crt \
+        -K <(curl_header "X-Vault-Token: ${token}") \
+        "${OPENBAO_ADDR%/}/v1/${path}" || printf '\n000')"
+      code="${answer##*$'\n'}"
+      answer="${answer%$'\n'*}"
+      if [ "${code}" = "404" ]; then
+        warn "realm ${realm}: the organization-controller has stored no registrar client for it yet"
+        return 1
+      fi
+      if [ "${code}" != "200" ]; then
+        warn "realm ${realm}: OpenBao GET ${path} failed: code=${code}"
+        return 1
+      fi
+      if ! printf '%s' "${answer}" | jq -e --arg realm "${realm}" \
+        '.data.data | .realm == $realm and (.client_id // "") != "" and (.client_secret // "") != ""' >/dev/null 2>&1; then
+        warn "realm ${realm}: ${path} does not hold the registrar client of this realm"
+        return 1
+      fi
+      id="$(printf '%s' "${answer}" | jq -r '.data.data.client_id')"
+      KC_ADMIN_TOKEN="$(curl --max-time 20 --connect-timeout 7 -fsS \
+        -X POST "${KC_ADDR%/}/realms/${realm}/protocol/openid-connect/token" \
         -H "Content-Type: application/x-www-form-urlencoded" \
-        -d "grant_type=password" \
-        -d "client_id=admin-cli" \
-        -d "username=${KC_MASTER_ADMIN_USER}" \
-        -d @<(printf 'password=%s' "${KC_MASTER_ADMIN_PASSWORD}") \
+        -d "grant_type=client_credentials" \
+        -d "client_id=${id}" \
+        -d @<(printf 'client_secret=%s' "$(printf '%s' "${answer}" | jq -r '.data.data.client_secret')") \
         | jq -r '.access_token // empty')"
-      if [ -z "${KC_MASTER_ADMIN_TOKEN}" ]; then
-        err "failed to mint Keycloak master admin token"
+      if [ -z "${KC_ADMIN_TOKEN}" ]; then
+        warn "realm ${realm}: Keycloak gives its registrar client no token"
         return 1
       fi
     }
@@ -609,338 +637,6 @@ data:
       fi
     }
 
-    # ─── G117.5 W2.C4 #2744 — per-Org realm provisioning ─────────────────
-    #
-    # Tier-3 SSO topology: bp-keycloak chart renders one ConfigMap per
-    # Org from values.tenantRealms[] (template configmap-per-org-realms.yaml),
-    # each carrying:
-    #   - label catalyst.openova.io/per-org-realm=true
-    #   - label catalyst.openova.io/org-slug=<slug>
-    #   - data.org-realm.json = complete realm-import JSON whose
-    #     identityProviders[sovereign-broker] has clientId=<slug>-broker
-    #     and NO clientSecret
-    #
-    # A ConfigMap outside APP_REG_REALM_NAMESPACES is refused before any request.
-    #
-    # On EVERY tick this function reads every per-Org ConfigMap and:
-    #   1. POSTs /admin/realms with the realm JSON (KC 409 = already
-    #      exists → swallow; first-tick 201 = created). KC's POST
-    #      /admin/realms is one-shot (refuses re-import to an existing
-    #      realm), so structural changes after first import require
-    #      operator-side manual reconcile.
-    #   2. Agrees on the secret of the `<slug>-broker` Client (ACC-641, below),
-    #      in OpenBao at kv/org/<slug>/keycloak/sovereign-broker-secret.
-    #   3. Creates or updates that Client in the sovereign realm with it.
-    #   4. Gives the same secret to the sovereign-broker identity provider
-    #      of the Org realm, also when that realm existed before.
-    #
-    # The secret (ACC-641) is random, drawn once per Organization from
-    # /dev/urandom. Nothing computes it. The Client carries the attribute
-    # BROKER_SECRET_MARK, whose value is a random number of this version of the
-    # secret (it says nothing about the secret), and the OpenBao bundle the
-    # field `generated`; a value without the mark was computed by an earlier
-    # chart and is replaced once.
-    # Which value counts:
-    #   a. the marked Client's own (both regions share one Keycloak and each
-    #      has its own OpenBao: see SEC-222 below),
-    #   b. else the generated one in OpenBao (a run that stopped after its
-    #      write there, or a Keycloak that was built again),
-    #   c. else a new one.
-    # OpenBao is written before Keycloak, and an answer that says neither
-    # "present" nor "absent" ends the tick: until then both ends keep the
-    # secret they share, so people still sign in. Keycloak masks the secret of
-    # an identity provider in every read, so the provider's config carries the
-    # version it was given, under the same name. When that is not the Client's,
-    # the next tick writes the provider again: a run that stopped between the
-    # two ends is finished there. The version is read before the secret, so a
-    # write of the other region between the two reads leaves the older version
-    # with the provider, which the next tick sees.
-    #
-    # Cross-Org isolation guarantee: each per-Org realm issues id_tokens
-    # with iss=https://auth.<sov-fqdn>/realms/<slug> so Org-A id_tokens
-    # are rejected at the OIDC discovery layer by Org-B applications
-    # whose configured issuer is different. The sovereign realm sits
-    # one hop UP — apps in Org-A never see the sovereign-realm session
-    # token directly.
-    BROKER_SECRET_MARK="bp-sso-bridge.broker-secret"
-    BROKER_SECRET_OK='^[!-~]{32,}$'
-
-    broker_secret_stored() {
-      # $1 = Organization slug. Prints the generated secret that OpenBao holds,
-      # or nothing when it holds none. Fails when the answer is neither.
-      local rep code
-      rep="$(curl --max-time 20 --connect-timeout 7 -sS -w '\n%{http_code}' \
-        --cacert /etc/openbao-listener-ca/ca.crt \
-        -K <(curl_header "X-Vault-Token: ${OPENBAO_TOKEN}") \
-        "${OPENBAO_ADDR%/}/v1/${OPENBAO_KV_MOUNT}/data/org/$1/keycloak/sovereign-broker-secret")" || return 1
-      code="${rep##*$'\n'}"
-      case "${code}" in
-        404) return 0 ;;
-        200) ;;
-        *) return 1 ;;
-      esac
-      printf '%s' "${rep%$'\n'*}" | jq -er --arg re "${BROKER_SECRET_OK}" '.data.data | if type != "object" then error("no bundle")
-        elif .generated == true and ((.client_secret // "") | test($re)) then .client_secret else "" end'
-    }
-
-    broker_secret_version() {
-      # $1 = broker Client JSON, or null. Prints the version of its generated
-      # secret, or nothing when it has none.
-      printf '%s' "$1" | jq -r --arg k "${BROKER_SECRET_MARK}" '.attributes[$k] // empty'
-    }
-
-    broker_secret_of_client() {
-      # $1 = Keycloak id of the broker Client. Prints its secret, or fails.
-      local s
-      s="$(curl --max-time 20 --connect-timeout 7 -fsS \
-        -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
-        "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients/$1/client-secret" \
-        | jq -r --arg re "${BROKER_SECRET_OK}" '.value // "" | select(test($re))')" || return 1
-      [ -n "${s}" ] || return 1
-      printf '%s' "${s}"
-    }
-
-    broker_secret_store() {
-      # $1 = Organization slug, $2 = secret, $3 = redirect URI.
-      local bundle
-      bundle="$(jq -nc \
-        --arg cid "$1-broker" \
-        --rawfile secret <(printf '%s' "$2") \
-        --arg redir "$3" \
-        --arg slug "$1" \
-        '{client_id: $cid, client_secret: $secret, redirect_uri: $redir, org_slug: $slug, generated: true}')" || return 1
-      openbao_put "org/$1/keycloak/sovereign-broker-secret" "${bundle}" || return 1
-      log "per-org-realm[$1]: broker secret persisted to OpenBao kv/org/$1/keycloak/sovereign-broker-secret"
-    }
-
-    broker_secret_to_idp() {
-      # $1 = Organization slug, $2 = secret, $3 = its version. Gives the secret
-      # to the identity provider of the Org realm unless it has this version.
-      local slug="$1" secret="$2" version="$3" url idp body
-      url="${KC_ADDR%/}/admin/realms/${slug}/identity-provider/instances/sovereign-broker"
-      idp="$(curl --max-time 20 --connect-timeout 7 -fsS \
-        -K <(curl_header "Authorization: Bearer ${KC_MASTER_ADMIN_TOKEN}") "${url}" \
-        | jq -c 'if type == "object" and .alias == "sovereign-broker" then . else error("not the provider") end')" \
-        && [ -n "${idp}" ] || {
-        warn "per-org-realm[${slug}]: read of the sovereign-broker identity provider failed; retrying next tick"
-        return 1; }
-      if [ "$(printf '%s' "${idp}" | jq -r --arg k "${BROKER_SECRET_MARK}" '.config[$k] // empty')" = "${version}" ]; then
-        return 0
-      fi
-      body="$(printf '%s' "${idp}" | jq -c --rawfile secret <(printf '%s' "${secret}") \
-        --arg k "${BROKER_SECRET_MARK}" --arg version "${version}" \
-        '.config = ((.config // {}) + {clientSecret: $secret, ($k): $version})')" || return 1
-      printf '%s' "${body}" | curl --max-time 20 --connect-timeout 7 -fsS -X PUT \
-        -K <(curl_header "Authorization: Bearer ${KC_MASTER_ADMIN_TOKEN}") \
-        -H "Content-Type: application/json" \
-        --data-binary @- "${url}" >/dev/null || {
-        warn "per-org-realm[${slug}]: PUT of the sovereign-broker identity provider failed; retrying next tick"
-        return 1; }
-      log "per-org-realm[${slug}]: sovereign-broker identity provider has the broker Client's secret"
-    }
-
-    provision_org_realm() {
-      # $1 = ConfigMap JSON (single item)
-      local cm_json="$1"
-      local slug realm_json broker_client_id
-      slug="$(printf '%s' "${cm_json}" | jq -r '.metadata.labels["catalyst.openova.io/org-slug"] // empty')"
-      if [ -z "${slug}" ]; then
-        warn "per-org-realm ConfigMap missing org-slug label; skipping"
-        return 0
-      fi
-      realm_json="$(printf '%s' "${cm_json}" | jq -r '.data["org-realm.json"] // empty')"
-      if [ -z "${realm_json}" ]; then
-        warn "per-org-realm ConfigMap for ${slug} missing data.org-realm.json; skipping"
-        return 0
-      fi
-      if ! printf '%s' "${realm_json}" | jq -e 'any(.identityProviders[]?; .alias == "sovereign-broker")' >/dev/null 2>&1; then
-        warn "per-org-realm for ${slug} has no sovereign-broker identity provider; skipping (chart misrender)"
-        return 0
-      fi
-
-      broker_client_id="${slug}-broker"
-      app_reg_realm_ok "${cm_json}" "${slug}" "${realm_json}" || return 1
-
-      # ── Step 1: ensure the Org realm exists in KC. ──────────────────
-      local realm_check
-      # G117.5-followup #2914 (2026-06-03): POST /admin/realms is a
-      # master-realm operation requiring the `create-realm` role from
-      # master.realm-management. The sovereign-realm SA token bound to
-      # KC_ADMIN_TOKEN lacks this role (sovereign realm has its own
-      # realm-management client, not master's) → KC returns 403 on
-      # every realm-creation attempt. Mint a SEPARATE token via
-      # grant_type=password against /realms/master/ using the bitnami
-      # admin user credentials (the mounted file KC_MASTER_CREDENTIAL_FILE,
-      # SEC-224). While the file is absent (first install, before the seed
-      # Job wrote this namespace's copy) the token mint fails gracefully —
-      # provision_org_realm returns 1 and the next tick retries once the
-      # file materialises.
-      if ! mint_kc_master_admin_token; then
-        warn "per-org-realm[${slug}]: KC master admin token unavailable; skipping (will retry next tick)"
-        return 1
-      fi
-      realm_check="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' \
-        -K <(curl_header "Authorization: Bearer ${KC_MASTER_ADMIN_TOKEN}") \
-        "${KC_ADDR%/}/admin/realms/${slug}" || echo 000)"
-      if [ "${realm_check}" = "200" ]; then
-        log "per-org-realm[${slug}]: already exists; skipping realm POST"
-      else
-        local realm_post
-        printf '%s' "${realm_json}" > "/tmp/${slug}-realm.json"
-        realm_post="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' -X POST \
-          -K <(curl_header "Authorization: Bearer ${KC_MASTER_ADMIN_TOKEN}") \
-          -H "Content-Type: application/json" \
-          --data-binary "@/tmp/${slug}-realm.json" \
-          "${KC_ADDR%/}/admin/realms" || echo 000)"
-        case "${realm_post}" in
-          201) log "per-org-realm[${slug}]: realm created (HTTP 201)" ;;
-          409) log "per-org-realm[${slug}]: realm already exists (HTTP 409)" ;;
-          *)
-            warn "per-org-realm[${slug}]: realm POST failed (HTTP ${realm_post})"
-            return 1
-            ;;
-        esac
-        # The admin's rights on a new realm are in tokens minted after it.
-        mint_kc_master_admin_token || return 1
-      fi
-
-      # ── Step 2: agree on the broker Client's secret. ────────────────
-      # The Client's redirectUri MUST match KC's broker callback shape:
-      # https://auth.<fqdn>/realms/<org-slug>/broker/sovereign-broker/endpoint
-      local fqdn
-      fqdn="$(sovereign_fqdn)"
-      if [ -z "${fqdn}" ]; then
-        warn "per-org-realm[${slug}]: sovereign-fqdn unknown; cannot construct broker redirectUri"
-        return 1
-      fi
-      local broker_redirect="https://auth.${fqdn}/realms/${slug}/broker/sovereign-broker/endpoint"
-
-      local existing_broker kc_id stored broker_secret="" version=""
-      existing_broker="$(app_reg_lookup "${KC_REALM}" "${broker_client_id}")" \
-        && kc_id="$(printf '%s' "${existing_broker}" | jq -r '.id // empty')" \
-        && version="$(broker_secret_version "${existing_broker}")" || {
-        warn "per-org-realm[${slug}]: read of broker Client failed; its secret stays as it is"
-        return 1; }
-      stored="$(broker_secret_stored "${slug}")" || {
-        warn "per-org-realm[${slug}]: read of the broker secret in OpenBao failed; the broker Client keeps its secret"
-        return 1; }
-      if [ -n "${version}" ]; then
-        broker_secret="$(broker_secret_of_client "${kc_id}")" || {
-          warn "per-org-realm[${slug}]: read of the broker Client's secret failed; it stays as it is"
-          return 1; }
-      elif [ -n "${stored}" ]; then
-        broker_secret="${stored}"
-      else
-        broker_secret="$(random_hex 32)" || {
-          warn "per-org-realm[${slug}]: no random bytes from /dev/urandom; the broker Client keeps its secret"
-          return 1; }
-        log "per-org-realm[${slug}]: drew the broker secret"
-      fi
-      if [ "${stored}" != "${broker_secret}" ]; then
-        broker_secret_store "${slug}" "${broker_secret}" "${broker_redirect}" || {
-          warn "per-org-realm[${slug}]: OpenBao PUT failed; Keycloak keeps the broker secret it has"
-          return 1; }
-        version=""
-      fi
-      # A secret that is new to this OpenBao or to the Client is a new version,
-      # so the identity provider is written again.
-      [ -n "${version}" ] || version="$(random_hex 8)" || return 1
-
-      # ── Step 3: ensure the <slug>-broker Client exists in SOVEREIGN realm. ──
-      local broker_client_json
-      broker_client_json="$(jq -nc \
-        --arg cid "${broker_client_id}" \
-        --rawfile secret <(printf '%s' "${broker_secret}") \
-        --arg redir "${broker_redirect}" \
-        --arg mark "${BROKER_SECRET_MARK}" \
-        --arg version "${version}" \
-        '{
-          clientId: $cid,
-          name: ($cid + " (auto by bp-sso-bridge for Org-realm federation)"),
-          description: "G117.5 W2.C4 sovereign-broker Client. The matching Org realm IdP uses this clientId+secret to federate into the sovereign realm.",
-          enabled: true,
-          publicClient: false,
-          standardFlowEnabled: true,
-          directAccessGrantsEnabled: false,
-          implicitFlowEnabled: false,
-          serviceAccountsEnabled: false,
-          secret: $secret,
-          redirectUris: [$redir],
-          webOrigins: [],
-          defaultClientScopes: ["web-origins","acr","profile","roles","email","groups"],
-          optionalClientScopes: ["address","phone","offline_access","microprofile-jwt"],
-          attributes: {
-            "access.token.lifespan": "900",
-            ($mark): $version
-          }
-        }')" || return 1
-
-      if [ -n "${kc_id}" ]; then
-        # What the Client already has wins over the template, but for the
-        # secret and its version: those two are written together.
-        local updated
-        updated="$(jq -sc --arg mark "${BROKER_SECRET_MARK}" --arg version "${version}" \
-          '(.[0] * .[1]) + {secret: .[0].secret} | .attributes[$mark] = $version' \
-          <(printf '%s' "${broker_client_json}") <(printf '%s' "${existing_broker}"))" || return 1
-        printf '%s' "${updated}" | curl --max-time 20 --connect-timeout 7 -fsS -X PUT \
-          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
-          -H "Content-Type: application/json" \
-          --data-binary @- \
-          "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients/${kc_id}" >/dev/null || {
-          warn "per-org-realm[${slug}]: broker Client PUT failed; retrying next tick"
-          return 1; }
-        log "per-org-realm[${slug}]: broker Client updated (kc_id=${kc_id})"
-      else
-        local broker_post
-        broker_post="$(printf '%s' "${broker_client_json}" | curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' -X POST \
-          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
-          -H "Content-Type: application/json" \
-          --data-binary @- \
-          "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients" || echo 000)"
-        case "${broker_post}" in
-          201) log "per-org-realm[${slug}]: broker Client created (HTTP 201)" ;;
-          409) log "per-org-realm[${slug}]: broker Client already exists (HTTP 409)" ;;
-          *)
-            warn "per-org-realm[${slug}]: broker Client POST failed (HTTP ${broker_post}); retrying next tick"
-            return 1
-            ;;
-        esac
-      fi
-
-      # ── Step 4: the Org realm's identity provider gets what Keycloak kept. ──
-      # The other region may have written its own value at the same moment.
-      local kept
-      existing_broker="$(app_reg_lookup "${KC_REALM}" "${broker_client_id}")" \
-        && kc_id="$(printf '%s' "${existing_broker}" | jq -r '.id // empty')" \
-        && version="$(broker_secret_version "${existing_broker}")" \
-        && [ -n "${version}" ] && kept="$(broker_secret_of_client "${kc_id}")" || {
-        warn "per-org-realm[${slug}]: read back of the broker Client's secret failed; retrying next tick"
-        return 1; }
-      if [ "${kept}" != "${broker_secret}" ]; then
-        broker_secret_store "${slug}" "${kept}" "${broker_redirect}" || return 1
-      fi
-      broker_secret_to_idp "${slug}" "${kept}" "${version}"
-    }
-
-    reconcile_per_org_realms() {
-      # List every ConfigMap with label per-org-realm=true (any namespace).
-      # bp-keycloak emits them in the keycloak namespace by default but the
-      # selector is namespace-agnostic in case of overlay shifts.
-      local cms
-      cms="$(kubectl --request-timeout=15s get configmaps -A \
-        -l 'catalyst.openova.io/per-org-realm=true' \
-        -o json 2>/dev/null | jq -c '.items[]?' || true)"
-      [ -z "${cms}" ] && return 0
-      local count=0
-      while IFS= read -r cm; do
-        [ -z "${cm}" ] && continue
-        provision_org_realm "${cm}" || true
-        count=$(( count + 1 ))
-      done <<< "${cms}"
-      [ "${count}" -gt 0 ] && log "per-org-realm: processed ${count} ConfigMap(s)"
-      return 0
-    }
-
     # ─── SEC-222 — the session, cookie and crypto secrets of a client ────
     #
     # Next to its client secret, the OpenBao bundle of an app-registration
@@ -1050,9 +746,9 @@ data:
     # field NAMES the realm; app_registration_allowed decides whether the
     # ConfigMap's namespace may register there.
     #
-    # This loop runs AFTER reconcile_per_org_realms so the per-Org realms
-    # exist by the time we try to POST clients into them (KC returns 404
-    # on /admin/realms/<unknown>/clients otherwise).
+    # An Organization's realm is made by the organization-controller
+    # (ADR-0050). A registration in it waits, with the reason in the log,
+    # until that controller has stored the realm's registrar client.
     #
     # Idempotency:
     #   1. Existing client (looked up by clientId, the natural key), owned
@@ -1098,12 +794,10 @@ data:
     #   platform list, no label        KC_REALM: any client
     #   any other                      none
     #
-    # Two more requests go through the same verdict, each with its own closed
+    # One more request goes through the same verdict, with its own closed
     # list of namespaces, and never from a namespace of an Organization:
     #
     #   HelmRelease with values.sso    APP_REG_RELEASE_NAMESPACES: KC_REALM
-    #   ConfigMap of an Org realm      APP_REG_REALM_NAMESPACES: creates realm
-    #                                  <slug> and <slug>-broker in KC_REALM
     #
     # The master realm and Keycloak's built-in clients are never a target. A
     # client belongs to the namespace that registered it (APP_REG_OWNER_ATTR on
@@ -1238,13 +932,12 @@ data:
 
     app_registration_allowed() {
       # $1 = namespace, $2 = realm, $3 = clientId, $4 = client.json,
-      # $5 = the request: registration (default), release or realm.
+      # $5 = the request: registration (default) or release.
       # Returns 0 = allowed (APP_REG_BASIS says why), 1 = refused (APP_REG_DENY
       # is the reason), 2 = a read failed: nothing is known, nothing is written.
       local ns="$1" realm="$2" cid="$3" client="$4" request="${5:-registration}" nsobj org kind list
       local source="in the label sso.openova.io/app-registration"
       [ "${request}" = "registration" ] || source="of this ${request}"
-      local master="${KC_MASTER_REALM:-master}"
       APP_REG_DENY="" APP_REG_BASIS=""
       app_reg_name_ok "${ns}" || {
         APP_REG_DENY="the namespace name is not a lower-case DNS label"; return 1; }
@@ -1252,7 +945,7 @@ data:
         APP_REG_DENY="data.realm is not a lower-case DNS label"; return 1; }
       app_reg_name_ok "${cid}" || {
         APP_REG_DENY="the client id ${source} is not a lower-case DNS label"; return 1; }
-      if [ "${realm}" = "${master}" ] || [ "${realm}" = "master" ]; then
+      if [ "${realm}" = "master" ]; then
         APP_REG_DENY="the administration realm takes no registration"; return 1
       fi
       case "${cid}" in
@@ -1282,7 +975,6 @@ data:
 
       if [ "${request}" != "registration" ]; then
         list="${APP_REG_RELEASE_NAMESPACES:-}"
-        [ "${request}" = "realm" ] && list="${APP_REG_REALM_NAMESPACES:-}"
         if ! app_reg_listed "${ns}" "${list}" || [ "${realm}" != "${KC_REALM}" ] \
           || ! printf '%s' "${nsobj}" | jq -e '(.metadata.labels // {}) | has("openova.io/organization") | not' >/dev/null 2>&1; then
           APP_REG_DENY="namespace ${ns} is not a platform namespace that may request a sign-in ${request}"; return 1
@@ -1293,7 +985,7 @@ data:
 
       if printf '%s' "${nsobj}" | jq -e '(.metadata.labels // {}) | has("openova.io/organization")' >/dev/null 2>&1; then
         org="$(printf '%s' "${nsobj}" | jq -r '.metadata.labels["openova.io/organization"]')"
-        if [ "${org}" != "${ns}" ] || [ "${org}" = "${KC_REALM}" ] || [ "${org}" = "${master}" ] || [ "${org}" = "master" ]; then
+        if [ "${org}" != "${ns}" ] || [ "${org}" = "${KC_REALM}" ] || [ "${org}" = "master" ]; then
           APP_REG_DENY="namespace ${ns} is not the namespace of an Organization with a realm of its own"; return 1
         fi
         if [ "${realm}" = "${org}" ]; then
@@ -1404,31 +1096,6 @@ data:
       return 0
     }
 
-    app_reg_realm_ok() {
-      # $1 = ConfigMap JSON, $2 = Organization slug, $3 = realm JSON. True when
-      # this ConfigMap may create realm $2 and the client $2-broker in KC_REALM.
-      local cm="$1" slug="$2" realm_json="$3" name origin
-      name="$(printf '%s' "${cm}" | jq -r '.metadata.name')"
-      origin="$(printf '%s' "${cm}" | jq -r '.metadata.namespace // empty')"
-      app_registration_allowed "${origin}" "${KC_REALM}" "${slug}-broker" \
-        "$(jq -nc --arg cid "${slug}-broker" '{clientId: $cid}')" realm
-      case "$?" in
-        0) ;;
-        1) app_reg_refuse "${origin}" "${name}" "${APP_REG_DENY}"; return 1 ;;
-        *) return 1 ;;
-      esac
-      if ! app_reg_name_ok "${slug}" || app_reg_listed "${slug}" "master ${KC_MASTER_REALM:-master} ${KC_REALM}"; then
-        app_reg_refuse "${origin}" "${name}" "the label catalyst.openova.io/org-slug does not name a realm of an Organization"
-        return 1
-      fi
-      if ! printf '%s' "${realm_json}" | jq -se --arg slug "${slug}" \
-        'length == 1 and (.[0] | type == "object" and .realm == $slug)' >/dev/null 2>&1; then
-        app_reg_refuse "${origin}" "${name}" "data.org-realm.json is not the realm that the label catalyst.openova.io/org-slug names"
-        return 1
-      fi
-      return 0
-    }
-
     openbao_has() {
       # $1 = path under the KV mount. 0 = present, 1 = absent, 2 = unknown.
       # The answer's body is discarded.
@@ -1516,18 +1183,15 @@ data:
         fi
       fi
 
-      # Validate realm exists before we try to POST a client into it.
-      # KC returns 200 if the realm exists, 404 otherwise. We don't
-      # auto-create per-Org realms here — that's reconcile_per_org_realms'
-      # job and it runs first. If the realm isn't there yet, skip this
-      # tick and wait for the next one (eventual consistency).
-      local realm_check
-      realm_check="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' \
-        -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
-        "${KC_ADDR%/}/admin/realms/${realm}" || echo 000)"
-      if [ "${realm_check}" != "200" ]; then
-        warn "app-registration[${cid}]: per-Org realm '${realm}' not present yet (HTTP ${realm_check}); deferring to next tick"
-        return 0
+      # A realm of an Organization answers only its own registrar client
+      # (ADR-0050). The local declaration reaches every function called from
+      # here; the sovereign realm's token is back when this one returns.
+      if [ "${realm}" != "${KC_REALM}" ]; then
+        local KC_ADMIN_TOKEN=""
+        if ! mint_kc_realm_token "${realm}"; then
+          warn "app-registration[${cid}]: no access to realm '${realm}' yet; deferring to next tick"
+          return 0
+        fi
       fi
 
       # Look up existing Client by clientId (natural key).
@@ -1957,22 +1621,13 @@ data:
         reconcile_one "${hr}" "${op_email}" "${fqdn}" || true
       done <<< "${hrs_json}"
 
-      # G117.5 W2.C4 #2744 — per-Org realm import + sovereign-broker
-      # Client registration. Idempotent: realms with HTTP 409 are
-      # already imported; broker Clients are upserted by clientId.
-      # This runs AFTER the HR-driven app-Client loop so the sovereign
-      # KC admin token minted at tick start is still valid.
-      log "tick: phase per-org-realms"
-      reconcile_per_org_realms || true
-
       # G117.5c #2801 — Tier-3 AppRegistration ConfigMap watcher.
       # Reads every ConfigMap labelled `sso.openova.io/app-registration`,
       # upserts the matching Client in the per-Org realm specified by
       # `data.realm`, and PUTs the bundle (client_id + client_secret +
       # issuer + discovery URLs) to OpenBao at `sso/<realm>/<client-id>`
       # where the Tier-3 chart-side sso-externalsecret.yaml's remoteRef
-      # resolves it. MUST run AFTER reconcile_per_org_realms so the
-      # per-Org realms exist before we POST clients into them.
+      # resolves it. The realm is the organization-controller's (ADR-0050).
       log "tick: phase app-registrations"
       reconcile_app_registrations || sweep_ok=0
 

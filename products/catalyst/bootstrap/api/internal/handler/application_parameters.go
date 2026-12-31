@@ -495,13 +495,9 @@ func isStalwartTenantBlueprint(blueprint string) bool {
 	return b == "stalwart-tenant"
 }
 
-// stalwartTenantSharedRealm is the realm name of the shared Sovereign
-// Keycloak realm every per-Org app in this codebase falls back to when
-// per-Org realms are disabled (CATALYST_PER_ORG_REALM_ENABLED=false, the
-// Sovereign default) — see auth.go's broker-login URL builder
-// (`https://auth.<sov-fqdn>/realms/sovereign/broker/...`) and the
-// openbao_sso_init_test.go / openbao/client_test.go fixtures, which already
-// exercise this exact issuer shape.
+// stalwartTenantSharedRealm is the Sovereign's realm. bp-stalwart-tenant
+// registers no client of its own (it has no app registration), so it does not
+// use the Organization's realm (ADR-0050), where nothing would know it.
 const stalwartTenantSharedRealm = "sovereign"
 
 // stampStalwartTenantParameters populates the two parameter groups
@@ -531,10 +527,8 @@ const stalwartTenantSharedRealm = "sovereign"
 //     (console.<slug>.<pool> → <slug>.<pool>): domain.primary = <slug>.
 //     <pool>, ingress.webmail.host = mail.<slug>.<pool>.
 //   - keycloak.realmURL — falls back to the shared Sovereign realm
-//     (stalwartTenantSharedRealm) every other per-Org app in this Sovereign
-//     already authenticates against under the default
-//     CATALYST_PER_ORG_REALM_ENABLED=false posture, rather than a per-Org
-//     realm host that is NXDOMAIN by default.
+//     (stalwartTenantSharedRealm), rather than a per-Org realm host that is
+//     NXDOMAIN by default.
 //
 // Deference (same as every stampAgenity*/stampOpenovaMCP* sibling): every
 // field is set only when the caller did not already pin a non-empty value;

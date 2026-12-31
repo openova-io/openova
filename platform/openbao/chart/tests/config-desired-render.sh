@@ -40,8 +40,9 @@
 #       +/shared/binding-* for the Jobs of bp-object-bucket (object-bucket of
 #       seaweedfs), and organization-controller (CTL-126), the same on the
 #       robot tokens catalyst-system/sa/catalyst-api-cutover-driver/
-#       gitea-robot-*, and with gitClients.enabled (SVC-638, default off) a
-#       product's Git client +/sa/+/git-client-*, for
+#       gitea-robot-*, the realm registrars sso-bridge/sa/sso-bridge-reconciler/
+#       realm-registrar-* (ADR-0050), and with gitClients.enabled (SVC-638,
+#       default off) a product's Git client +/sa/+/git-client-*, for
 #       catalyst-organization-controller of
 #       catalyst-system, model-upstream-key (AIP-321), the same on
 #       model-gateway/sa/model-meter/upstream-key/e1 alone, for the Job
@@ -379,8 +380,10 @@ producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'ax
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"
 producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
 producer_text '+/shared/binding-*' > "$TMP/want-object-bucket.hcl"
-producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' > "$TMP/want-org.hcl"
-producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' '+/sa/+/git-client-*' > "$TMP/want-org-git.hcl"
+producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' \
+  'sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*' > "$TMP/want-org.hcl"
+producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' \
+  'sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*' '+/sa/+/git-client-*' > "$TMP/want-org-git.hcl"
 producer_text 'model-gateway/sa/model-meter/upstream-key/e1' > "$TMP/want-model-upstream.hcl"
 producer_text 'notification/sa/notification/mail-login/e1' > "$TMP/want-notification-mail.hcl"
 producer_text 'flux-system/sa/release-sync/registry-login/e1' > "$TMP/want-release-sync-login.hcl"
@@ -410,7 +413,7 @@ check "C8 default producer-binding (SVC-270): create + update on +/shared/bindin
   same_policy "$TMP/default.yaml" producer-binding "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-binding binds object-bucket of seaweedfs, the Jobs of bp-object-bucket, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-binding '{"audience":"openbao","bound_service_account_names":["object-bucket"],"bound_service_account_namespaces":["seaweedfs"],"max_ttl":"1h","policies":["producer-binding"],"ttl":"15m"}'
-check "C8 default producer-organization-controller (CTL-126): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree, nothing else, read + delete on their metadata, update on their destroy/, no read" \
+check "C8 default producer-organization-controller (CTL-126): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree and the realm registrars realm-registrar-* below the sso-bridge's (ADR-0050), nothing else, read + delete on their metadata, update on their destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-organization-controller "$TMP/want-org.hcl"
 check "C8 default role producer-organization-controller binds catalyst-organization-controller of catalyst-system, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-organization-controller '{"audience":"openbao","bound_service_account_names":["catalyst-organization-controller"],"bound_service_account_namespaces":["catalyst-system"],"max_ttl":"1h","policies":["producer-organization-controller"],"ttl":"15m"}'

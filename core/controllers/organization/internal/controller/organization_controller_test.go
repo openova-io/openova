@@ -68,6 +68,7 @@ type fakeKeycloak struct {
 	realms           map[string]bool // realm name -> exists
 	realmEnsureCalls int
 	realmDeleteCalls int
+	realmWant        OrganizationRealm
 	realmEnsureErr   error // when set, EnsureRealm returns it
 	realmDeleteErr   error // when set, DeleteRealm returns it
 
@@ -117,18 +118,19 @@ func (f *fakeKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p Re
 	return nil
 }
 
-func (f *fakeKeycloak) EnsureRealm(ctx context.Context, slug string) (string, error) {
+func (f *fakeKeycloak) EnsureRealm(ctx context.Context, want OrganizationRealm) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.realmEnsureCalls++
+	f.realmWant = want
 	if f.realmEnsureErr != nil {
 		return "", f.realmEnsureErr
 	}
 	if f.realms == nil {
 		f.realms = map[string]bool{}
 	}
-	f.realms[slug] = true
-	return slug, nil
+	f.realms[want.Slug] = true
+	return want.Slug, nil
 }
 
 func (f *fakeKeycloak) DeleteRealm(ctx context.Context, slug string) error {
@@ -608,6 +610,7 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 		Client:                    cl,
 		Log:                       logr.Discard(),
 		Keycloak:                  kc,
+		Realms:                    kc,
 		GiteaClient:               gitea.New(gs.URL(), "test-token"),
 		GitWriter:                 gw,
 		HostCluster:               "ct-eu-mgt-prod",
@@ -1695,6 +1698,11 @@ func TestReconcile_PerOrgRealm_ErrorFailsReconcile(t *testing.T) {
 		got.Status.Conditions[3].Type != "TLSReady" {
 		t.Errorf("expected Ready=False/PerOrgRealmFailed, got %+v", got.Status.Conditions)
 	}
+	// The consoles read the realm's own state: a failed one is not "not
+	// reported yet".
+	if got.Status.PerOrgRealm.State != "Failed" || got.Status.PerOrgRealm.LastError == "" {
+		t.Errorf("status.perOrgRealm = %+v, want Failed with its reason", got.Status.PerOrgRealm)
+	}
 }
 
 func TestReconcile_PerOrgRealm_DisabledWhenFlagOff(t *testing.T) {
@@ -1760,6 +1768,61 @@ func TestReconcile_PerOrgRealm_FinalizerTeardown(t *testing.T) {
 	}
 	if kc.realms["acme"] {
 		t.Errorf("realm should be deleted on teardown, got %v", kc.realms)
+	}
+}
+
+// TestReconcile_PerOrgRealm_RemovedWithTheSwitchOff: the realm holds people's
+// accounts, so an Organization that is deleted takes it along whatever
+// PerOrgRealmEnabled says that day, and stays, with the reason in its status,
+// for as long as Keycloak does not remove it.
+func TestReconcile_PerOrgRealm_RemovedWithTheSwitchOff(t *testing.T) {
+	t.Parallel()
+	ctx, key := context.Background(), client.ObjectKey{Name: "acme"}
+	r, _, kc := makeReconciler(t, sampleOrg())
+	r.PerOrgRealmEnabled = true
+	reconcileTwice(t, r, "acme")
+	if !kc.realms["acme"] {
+		t.Fatalf("precondition: realm should exist before delete, got %v", kc.realms)
+	}
+
+	r.PerOrgRealmEnabled = false
+	kc.realmDeleteErr = errors.New("keycloak does not answer")
+	var got orgapi.Organization
+	if err := r.Get(ctx, key, &got); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := r.Delete(ctx, &got); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	reconcile := func() {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}); err != nil {
+			t.Fatalf("delete reconcile: %v", err)
+		}
+	}
+
+	reconcile()
+	got = orgapi.Organization{}
+	if err := r.Get(ctx, key, &got); err != nil {
+		t.Fatalf("the Organization went before its realm: %v", err)
+	}
+	var said string
+	for _, c := range got.Status.Conditions {
+		if c.Type == TeardownConditionType && c.Reason == "WaitingForRealm" {
+			said = c.Message
+		}
+	}
+	if !strings.Contains(said, "keycloak does not answer") {
+		t.Errorf("the status does not say what the removal waits for: %+v", got.Status.Conditions)
+	}
+
+	kc.realmDeleteErr = nil
+	reconcile()
+	if kc.realms["acme"] {
+		t.Error("the realm stayed after its Organization was deleted")
+	}
+	if err := r.Get(ctx, key, &orgapi.Organization{}); err == nil {
+		t.Error("the Organization stayed after its realm was removed")
 	}
 }
 
