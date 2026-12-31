@@ -94,8 +94,15 @@ func TestProjectBackupNeedsAnUpdatedInstance(t *testing.T) {
 	if left := leftOf(t, err); !reflect.DeepEqual(left, []string{"shop"}) {
 		t.Fatalf("left out %v, want shop alone", left)
 	}
-	if !strings.Contains(err.Error(), "backup") {
-		t.Errorf("the reason does not name the backup: %v", err)
+	// The reason, in the answer to the order and in what the catalogue shows of it afterwards.
+	const reason = "runs a chart that writes no binding of a database's backup; update it first"
+	if !strings.Contains(err.Error(), managed.SharedInstance+" "+reason) {
+		t.Errorf("the answer to the order does not say why the backup is left out: %v", err)
+	}
+	bs, _ := Trusted("acme", SharedBindings([]*unstructured.Unstructured{site, shop, wiki}))
+	shown, err := LeftOut(context.Background(), w, sharedFQDN, "acme", managed, bs)
+	if err != nil || len(shown) != 1 || shown[0].Application != "shop" || shown[0].Reason != "the shared "+managed.SharedInstance+" "+reason {
+		t.Errorf("LeftOut %+v %v; want shop's backup alone, with the reason", shown, err)
 	}
 	if !inPlace(t, w, managed.Module, site) || !inPlace(t, w, managed.Module, wiki) || inPlace(t, w, managed.Module, shop) {
 		t.Fatal("the older instance does not hold exactly the two Contexts it can write")
@@ -107,5 +114,8 @@ func TestProjectBackupNeedsAnUpdatedInstance(t *testing.T) {
 	}
 	if !inPlace(t, w, managed.Module, site) || !inPlace(t, w, managed.Module, shop) {
 		t.Fatal("an instance of the new chart does not hold the backup's Context")
+	}
+	if shown, err := LeftOut(context.Background(), w, sharedFQDN, "acme", managed, bs); err != nil || len(shown) != 0 {
+		t.Errorf("LeftOut %+v %v of an instance of the new chart; want none", shown, err)
 	}
 }

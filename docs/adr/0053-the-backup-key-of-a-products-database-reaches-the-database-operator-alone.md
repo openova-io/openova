@@ -23,7 +23,7 @@ The title names the delivery: the platform hands the key to the database operato
 6. **An older shared instance** of the managed bucket gets every Context but the backup's, and the order is answered with the reason. Its chart would refuse the whole document and stop the Contexts of every Organization.
 7. **The end of the order.** Removing the Application removes the binding from the secret store and, with the ExternalSecret, the Secret. What happens to the key at the object store depends on the bucket:
    - *In the cluster* (`bp-object-bucket`): the key and its user are deleted, and the bucket and its objects are kept. When the Organization is removed, the bucket is deleted with its objects.
-   - *At the cloud* (`bp-object-bucket-managed`), the kind that point 5 prefers: the cloud refuses to delete a bucket that holds an object. So the bucket, its objects, its user and **its key stay, and the key stays valid** for this one bucket, to read, write and delete. It also stays in the encrypted state of the bucket's Workspace. The delete is finished once somebody has emptied the bucket; then the bucket, the key and the user go together. An empty bucket goes at once with its key and its user. The removal of the Organization changes none of this: it names the bucket as still standing until it is gone.
+   - *At the cloud* (`bp-object-bucket-managed`), the kind that point 5 prefers: **the key and its user are deleted at the cloud** in the same run as the binding, by the identifiers recorded when the module made them (SEC-662). The cloud refuses to delete a bucket that holds an object, so the bucket and its objects stay, without a key, and the bucket's Workspace says so with the cloud's words until somebody has emptied it; then the bucket goes too. An empty bucket goes at once. A key the cloud does not delete is reported in the same place and tried again. Who needs the content afterwards makes a new key for that purpose (`docs/RUNBOOKS.md` §2.38). The removal of the Organization changes none of this: it names the bucket as still standing until it is gone.
 
 An installed database keeps the archive it has. Nothing of this record moves an archive: the entry is read when an Application is created.
 
@@ -54,10 +54,9 @@ The service account of a product's Pod has no right to the Secret unless its cha
 
 ## Open
 
-Neither of these is built. Each is a task of its own.
+Not built, a task of its own:
 
-1. **End the key of a cloud bucket when its order is removed**, while the bucket and its objects stay (decision 7). Until then the key ends only with the bucket.
-2. **Fewer readers of the Secrets of an Organization's namespace**: the agent runtime's controller reads the Secrets it needs by name instead of all of them, and an admission rule refuses a Pod that names a `<release>-backup-store` Secret. Until then every reader of the table above keeps its access.
+1. **Fewer readers of the Secrets of an Organization's namespace**: the agent runtime's controller reads the Secrets it needs by name instead of all of them, and an admission rule refuses a Pod that names a `<release>-backup-store` Secret. Until then every reader of the table above keeps its access.
 
 ## Alternatives
 

@@ -142,6 +142,13 @@ jobs:
           tofu validate -no-color
           tofu test -no-color
 
+      # SEC-662: what is left of an order when the cloud refuses to delete its
+      # bucket. The module runs with its real providers against a stand-in of
+      # the cloud and of OpenBao inside the test: no cloud is called.
+      - name: the end of a bucket's order, day2/objectbucket (stand-in cloud)
+        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/objectbucket/tests/removal
+        run: go test -count=1 -timeout 10m ./...
+
       # CLD-222: the unit module day2/postgresinstance (the managed PostgreSQL
       # server, its databases and roles, and one binding per database written to
       # OpenBao) is its own root module; its tests mock the cloud and OpenBao,
