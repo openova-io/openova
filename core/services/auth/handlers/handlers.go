@@ -679,10 +679,10 @@ func (h *Handler) checkMagicRateLimit(ctx context.Context, bucket, ip string, ma
 	return nil
 }
 
-// clientIP returns the best-effort client IP from the request.
-// Prefers X-Forwarded-For (gateway sets this, first hop wins) and falls back
-// to the direct TCP peer. The gateway strips spoofed XFF before forwarding,
-// so trusting it here is safe in our topology.
+// clientIP returns the address the sign-in limits count by: the first entry of
+// X-Forwarded-For, which core/services/gateway writes itself in place of what
+// the client sent, else the direct TCP peer. No other header is read: only that
+// one entry is vouched for.
 func clientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		// First entry is the original client; remaining entries are the
@@ -691,9 +691,6 @@ func clientIP(r *http.Request) string {
 			return strings.TrimSpace(xff[:comma])
 		}
 		return strings.TrimSpace(xff)
-	}
-	if xr := r.Header.Get("X-Real-IP"); xr != "" {
-		return strings.TrimSpace(xr)
 	}
 	host := r.RemoteAddr
 	if colon := strings.LastIndexByte(host, ':'); colon > 0 {

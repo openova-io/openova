@@ -56,4 +56,12 @@ is "mounts" "$ctr.volumeMounts | to_json(0)" '[{"name":"catalyst-api-token","mou
 is "token file" "$ctr.env[] | select(.name == \"CATALYST_API_TOKEN_FILE\") | .value" "/var/run/secrets/catalyst-api/token" gw.yaml
 is "catalyst-api" "$ctr.env[] | select(.name == \"CATALYST_API_URL\") | .value" "http://catalyst-api.catalyst-system.svc.cluster.local:8080" gw.yaml
 
+echo "[gateway-org-stream] Case 6: the proxy of every region is believed about the client's address"
+# A proxy outside the list counts as the client itself: all customers behind it
+# would share one limit.
+helm template smoke "$chart_dir" --show-only templates/org-services/gateway.yaml --set ingress.marketplace.enabled=true \
+  --set 'orgServices.gateway.trustedProxies={192.0.2.0/25,192.0.2.128/25}' > "$tmp/all.yaml"
+yq 'select(.kind == "Deployment" and .metadata.name == "gateway")' "$tmp/all.yaml" > "$tmp/regions.yaml"
+is "trusted proxies" "$ctr.env[] | select(.name == \"GATEWAY_TRUSTED_PROXIES\") | .value" "192.0.2.0/25,192.0.2.128/25" regions.yaml
+
 echo "PASS: the stream's rule admits only the gateway pods of org-services to catalyst-api, on TCP 8080 only, with the token they read"

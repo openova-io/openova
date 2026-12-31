@@ -9,12 +9,12 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// TestInternalRoutesAreClosedOrDeclared: the public hosts send /api/ to this
-// API, so a new internal route is reachable from outside unless every public
-// route closes its path. Each registered route under /api/v1/internal/ needs
-// exactly one line in testdata/internal-routes.txt: `closed` (the tests of the
-// public routes then want the rule without a backend) or `outside` (who calls
-// it over a public host). A line without a route is red too.
+// TestInternalRoutesAreClosedOrDeclared: every public route closes the whole
+// prefix /api/v1/internal and opens single paths. Each registered route under
+// the prefix needs exactly one line in testdata/internal-routes.txt: `closed`
+// (called inside the cluster only) or `outside` (the tests of the public routes
+// then want this path opened on the kind of host the line names, and on no
+// other). A line without a route is red too.
 func TestInternalRoutesAreClosedOrDeclared(t *testing.T) {
 	raw, err := os.ReadFile("testdata/internal-routes.txt")
 	if err != nil {
@@ -27,8 +27,10 @@ func TestInternalRoutesAreClosedOrDeclared(t *testing.T) {
 		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
 			continue
 		}
-		if len(f) < 3 || (f[0] != "closed" && f[0] != "outside") {
-			t.Fatalf("line %q: want `closed <prefix> <caller>` or `outside <path> <caller>`", line)
+		closed := len(f) >= 3 && f[0] == "closed"
+		outside := len(f) >= 4 && f[0] == "outside" && (f[2] == "api" || f[2] == "console")
+		if !closed && !outside {
+			t.Fatalf("line %q: want `closed <prefix> <caller>` or `outside <path> <api|console> <caller>`", line)
 		}
 		if kind[f[1]] != "" {
 			t.Fatalf("%s has two lines", f[1])
@@ -47,7 +49,7 @@ func TestInternalRoutesAreClosedOrDeclared(t *testing.T) {
 			}
 		}
 		if len(lines) != 1 {
-			t.Errorf("%s %s has the lines %v in testdata/internal-routes.txt, want exactly one: an internal route is open to the internet unless the public routes close it", method, path, lines)
+			t.Errorf("%s %s has the lines %v in testdata/internal-routes.txt, want exactly one: say who calls it, and whether a public host opens it", method, path, lines)
 		}
 		return nil
 	})

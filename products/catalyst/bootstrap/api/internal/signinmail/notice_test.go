@@ -99,7 +99,14 @@ func TestSend_WayOfTheCode(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var posts atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				posts.Add(1)
+				// Send asks first and then SendStorefront, each c.posts times.
+				allowance := ""
+				if posts.Add(1) > c.posts {
+					allowance = "storefront"
+				}
+				if got := r.Header.Get("Notice-Allowance"); got != allowance {
+					t.Errorf("Notice-Allowance = %q, want %q", got, allowance)
+				}
 				body, _ := io.ReadAll(r.Body)
 				if r.Method != http.MethodPost || r.URL.Path != "/v1/notices" {
 					t.Errorf("request %s %s, want POST /v1/notices", r.Method, r.URL.Path)

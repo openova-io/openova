@@ -83,25 +83,28 @@ func quoted(text string) string {
 // query string). The login URL is shown only as informational text so
 // the operator pastes the code into the on-screen 6-box input.
 func Send(to, pin string) error {
-	return send(to, pin, LoginURL())
+	return send(to, pin, LoginURL(), "")
 }
 
 // SendStorefront sends the code of a customer who signs in at the storefront,
 // on the way Send takes. Its text names no page: the customer enters the code
-// where they asked for it, which is never the login page of the console.
+// where they asked for it, which is never the login page of the console. Its
+// codes count against the storefront's own allowance at the notification
+// service, so a crowd there leaves the console's alone.
 func SendStorefront(to, pin string) error {
-	return send(to, pin, "")
+	return send(to, pin, "", "storefront")
 }
 
 // send sends the code. loginURL is the page the mail server's text names,
-// empty for none; a notice has the text of the notification service.
-func send(to, pin, loginURL string) error {
+// empty for none; a notice has the text of the notification service and counts
+// there against allowance (sendPinNotice).
+func send(to, pin, loginURL, allowance string) error {
 	if len(pin) != 6 {
 		return errors.New("sign-in mail: pin must be 6 digits")
 	}
 	mail, notice := wayOf(context.Background(), to)
 	if notice {
-		return sendPinNotice(to, pin)
+		return sendPinNotice(to, pin, allowance)
 	}
 	if mail.Refused != nil {
 		return fmt.Errorf("sign-in mail: refused: %w", mail.Refused)

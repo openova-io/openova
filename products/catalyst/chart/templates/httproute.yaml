@@ -112,20 +112,25 @@ spec:
       backendRefs:
         - name: {{ .Values.ingress.gateway.backendServiceApi | default "catalyst-api" }}
           port: 8080
-    # CTL-205, SVC-621 — the internal routes that only a workload of this
-    # cluster calls, on catalyst-api's Service: the Organization writes, the
-    # storefront's sign-in codes and the cutover trigger. Each rule, the
-    # longest prefix that matches, has no backendRefs, so the gateway forwards
-    # nothing under it. The list of every internal route, closed or called from
-    # outside, is internal-routes.txt beside the API's route table; a new
-    # internal route without its line there fails the API's test, and a closed
-    # one without its rule here fails tests/internal-org-route-not-public.sh.
-    {{- range list "organizations" "sign-in-codes" "cutover/trigger" }}
+    # CTL-205, SVC-621, SVC-629 — the internal routes of the API are closed
+    # as a whole: the rule for their prefix has no backendRefs, so the gateway
+    # forwards nothing under it, also not a route that is added tomorrow. The
+    # Exact rule after it opens the one path that a caller behind this host
+    # needs, the tool identity of an agent workspace; its handler checks a
+    # signed token. The list of every internal route, with its caller and its
+    # host, is internal-routes.txt beside the API's route table;
+    # tests/internal-org-route-not-public.sh wants these rules to match it.
     - matches:
         - path:
             type: PathPrefix
-            value: "/api/v1/internal/{{ . }}"
-    {{- end }}
+            value: "/api/v1/internal"
+    - matches:
+        - path:
+            type: Exact
+            value: "/api/v1/internal/agent-tokens"
+      backendRefs:
+        - name: {{ .Values.ingress.gateway.backendServiceApi | default "catalyst-api" }}
+          port: 8080
     - matches:
         - path:
             type: PathPrefix
@@ -192,19 +197,22 @@ spec:
   hostnames:
     - {{ $apiHost | quote }}
   rules:
-    # CTL-205, SVC-621 — the internal routes that only a workload of this
-    # cluster calls, on catalyst-api's Service: the Organization writes, the
-    # storefront's sign-in codes and the cutover trigger. Each rule, the
-    # longest prefix that matches, has no backendRefs, so the gateway forwards
-    # nothing under it. The list of every internal route, closed or called from
-    # outside, is internal-routes.txt beside the API's route table; a new
-    # internal route without its line there fails the API's test, and a closed
-    # one without its rule here fails tests/internal-org-route-not-public.sh.
-    {{- range list "organizations" "sign-in-codes" "cutover/trigger" }}
+    # CTL-205, SVC-621, SVC-629 — closed as a whole, as on the console host.
+    # Opened here are the three calls between two installations: the parent
+    # hands a Sovereign its record and its jobs, and an old parent hands its
+    # released Sovereigns to the parent that replaces it.
     - matches:
         - path:
             type: PathPrefix
+            value: "/api/v1/internal"
+    {{- range list "deployments/import" "jobs/import" "deployments/import-released" }}
+    - matches:
+        - path:
+            type: Exact
             value: "/api/v1/internal/{{ . }}"
+      backendRefs:
+        - name: {{ $.Values.ingress.gateway.backendServiceApi | default "catalyst-api" }}
+          port: 8080
     {{- end }}
     - matches:
         - path:
