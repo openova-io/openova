@@ -28,6 +28,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/cert-manager-powerdns-webhook | bp-cert-manager-powerdns-webhook | bp-cert-manager-powerdns-webhook | unlisted | 49 |
 | platform/cilium | bp-cilium | bp-cilium | unlisted | 01 |
 | platform/cilium-policies | bp-cilium-policies | bp-cilium-policies | unlisted | - |
+| platform/cluster-autoscaler-aws | bp-cluster-autoscaler-aws | bp-cluster-autoscaler-aws | unlisted | 55f |
 | platform/cluster-autoscaler-hcloud | bp-cluster-autoscaler-hcloud | bp-cluster-autoscaler-hcloud | unlisted | 50 |
 | platform/cluster-classes | - | - | - | - |
 | platform/cnpg | bp-cnpg | bp-cnpg | unlisted | 16 |

@@ -284,21 +284,22 @@ run "server_is_the_facts_address" {
   }
 }
 
-# The wrapped module: the instance is its one resource type, so it writes no
-# security-group rule, no address and no native resource of this cloud; the
-# subnet, the region's routed table and the pool's own machines are only read
-# (the table and the machines for the route quota).
-run "instance_is_the_one_resource_type" {
+# The wrapped module writes the instances of a fixed pool, or the scaling group
+# of a pool with bounds, its template and the autoscaler's right to change it:
+# no security-group rule, no address and no other resource of this cloud. The
+# rest is only read (the table and the machines for the route quota; the image,
+# the control plane and its profile for a pool with bounds).
+run "the_resource_types_of_the_module" {
   command = plan
   variables { replicas = 0 }
 
   assert {
-    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^resource \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["aws_instance"])
-    error_message = "The module declares a resource other than aws_instance."
+    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^resource \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["aws_instance", "aws_launch_template", "aws_autoscaling_group", "aws_iam_role_policy"])
+    error_message = "The module declares a resource type other than the instance and the three of a pool with bounds."
   }
   assert {
-    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^data \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["aws_subnet", "aws_route_tables", "aws_route_table", "aws_instances"])
-    error_message = "The module reads a data source other than aws_subnet, aws_route_tables, aws_route_table and aws_instances."
+    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^data \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["aws_subnet", "aws_route_tables", "aws_route_table", "aws_instances", "aws_ami", "aws_instance", "aws_iam_instance_profile"])
+    error_message = "The module reads a data source this test does not list."
   }
 }
 

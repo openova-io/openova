@@ -39,6 +39,9 @@ type diskCloud struct {
 }
 
 func (f *diskCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if answersNoPools(w, r) {
+		return
+	}
 	f.calls++
 	region := strings.Trim(r.URL.Path, "/")
 	if err := r.ParseForm(); err != nil {
@@ -97,6 +100,7 @@ func wipeWith(t *testing.T, f *diskCloud, destroyed error, regions ...string) *p
 	defer srv.Close()
 	p := New()
 	p.client, p.ec2 = srv.Client(), func(region string) string { return srv.URL + "/" + region }
+	p.autoscaling = p.ec2
 	p.destroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error { return destroyed }
 	p.wait = func(context.Context, time.Duration) error {
 		f.waits++
@@ -116,7 +120,7 @@ func wipeWith(t *testing.T, f *diskCloud, destroyed error, regions ...string) *p
 		t.Fatal(err)
 	}
 	if res.VerifiedZeroOrphans {
-		t.Fatal("the adapter reads disks alone and still verified the wipe")
+		t.Fatal("the adapter does not read every kind and still verified the wipe")
 	}
 	return res
 }

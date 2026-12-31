@@ -307,7 +307,8 @@ type WipeResult struct {
 	VerifiedZeroOrphans bool
 
 	// DisksLeft is true when the adapter knows of a disk of the deployment
-	// that still stands after its destroy, or could not look for one. Errors
+	// that still stands after its destroy, or of a scaling group or launch
+	// template of its node pools, or could not look for one. Errors
 	// says which. The deployment's record then stays, so that a repeated wipe
 	// can finish. An adapter without a verification sets it all the same.
 	DisksLeft bool

@@ -26,3 +26,18 @@ func (*Provider) NodePoolLimits() providers.NodePoolLimits {
 		MaxReplicas:   providers.MaxNodePoolReplicas,
 	}
 }
+
+// NodePoolScaling returns the kit keys of a region that has a pool with
+// bounds, and those of a region whose last such pool is removed (CLD-205). On:
+// the autoscaler of slot 55f runs, and the cloud controller of slot 55e also
+// deletes the node of a machine that is gone. Off: the autoscaler stops, since
+// the right to read the groups went with the last pool; the cloud controller
+// keeps its list, so a machine that ends a moment later still loses its node.
+func (*Provider) NodePoolScaling() (on, off map[string]string) {
+	return map[string]string{
+			"REGION_NODE_AUTOSCALER":   "true",
+			"REGION_CLOUD_CONTROLLERS": "cloud-node,route,cloud-node-lifecycle",
+		}, map[string]string{
+			"REGION_NODE_AUTOSCALER": "false",
+		}
+}

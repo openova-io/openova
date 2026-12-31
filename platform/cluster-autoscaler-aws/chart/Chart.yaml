@@ -1,0 +1,29 @@
+apiVersion: v2
+name: bp-cluster-autoscaler-aws
+version: 1.0.0
+description: |
+  Catalyst Blueprint for the node autoscaler of a Sovereign region on AWS:
+  the upstream cluster autoscaler with its AWS provider. It takes a node pool
+  that has bounds to more machines when Pods cannot be placed, and to fewer
+  when machines stand empty, always between the bounds the pool's file sets.
+  It finds the pools by the tags of their scaling groups, so no pool is named
+  here. It works with the control plane's own cloud identity, never with a
+  static key.
+type: application
+keywords:
+  - aws
+  - cluster-autoscaler
+  - catalyst-blueprint
+maintainers:
+  - name: openova
+    url: https://openova.io
+dependencies:
+  - name: cluster-autoscaler
+    version: "9.59.0"
+    repository: https://kubernetes.github.io/autoscaler
+    condition: enabled
+annotations:
+  # Disabled by default: the chart renders nothing until slot 55f of the AWS
+  # overlay sets enabled from the region's switch REGION_NODE_AUTOSCALER.
+  # ci/nodeport-render-values.yaml renders it on.
+  catalyst.openova.io/smoke-render-mode: "default-off"
