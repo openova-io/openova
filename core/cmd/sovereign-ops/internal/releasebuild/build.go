@@ -34,7 +34,9 @@
 // ownImages);
 // every image of its Chart.yaml annotation
 // artifacthub.io/images, of the kit's plain manifests and of its image
-// overrides; every image k3s itself starts, at the version each provider pack
+// overrides. An image that a chart starts only with a capability of the Sovereign
+// on carries the switches that start it (capabilities.go), so that a cutover may
+// leave it out; every other image belongs to the base. Also listed: every image k3s itself starts, at the version each provider pack
 // installs (k3simages.go); every Crossplane package of the kit;
 // every line of each pack's tofu-providers.txt; the provider packs; and the
 // node artifacts. Each
@@ -58,9 +60,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -191,6 +195,8 @@ type chartJob struct {
 	slots []*slot
 	// onNodes are the images the DaemonSets of its renderings run (chartImages).
 	onNodes []found
+	// unlisted: no catalog shows the chart, only the kit installs it.
+	unlisted bool
 }
 
 // readValueSets reads each value set of tree; the first must set every key
@@ -262,6 +268,13 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if bps, err = withoutUnbuilt(in.tree, bps, kit.slots); err != nil {
 		return nil, err
 	}
+	if err := kit.readCapabilities(in.tree, sets); err != nil {
+		return nil, err
+	}
+	onlyKit, err := unlistedCharts(in.tree, bps)
+	if err != nil {
+		return nil, err
+	}
 	jobs := map[string]*chartJob{}
 	for _, s := range kit.slots {
 		if jobs[s.chart.String()] == nil {
@@ -273,8 +286,11 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	for _, f := range bps {
 		if r, err := parseRef(f.value); err != nil {
 			problems = append(problems, f.where+": "+err.Error())
-		} else if jobs[r.String()] == nil {
-			jobs[r.String()] = &chartJob{r: r, where: f.where}
+		} else {
+			if jobs[r.String()] == nil {
+				jobs[r.String()] = &chartJob{r: r, where: f.where}
+			}
+			jobs[r.String()].unlisted = onlyKit[f.value]
 		}
 	}
 	keys := make([]string, 0, len(jobs))
@@ -305,7 +321,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 			onNodes = append(onNodes, j.onNodes...)
 		}
 	}
-	arts, problems = resolveAll(ctx, d, m, images, m.path, release.KindImage, arts, problems)
+	arts, problems = resolveAll(ctx, d, m, joined(images), m.path, release.KindImage, arts, problems)
 	arts, problems = resolveAll(ctx, d, m, kit.xpkgs, xpkgPathOf(v), release.KindXpkg, arts, problems)
 	packages, err := listedPackages(in.tree)
 	if err != nil {
@@ -357,13 +373,17 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	count := map[string]int{}
+	count, later := map[string]int{}, 0
 	for _, a := range rel.Artifacts {
 		count[a.Kind]++
+		if len(a.Capabilities) > 0 {
+			later++
+		}
 	}
 	return append([]string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
 		fmt.Sprintf("release.yaml lists %d artifacts: %d chart, %d image, %d xpkg, %d tofu-provider, %d provider-pack, %d node-artifact", len(rel.Artifacts),
 			count[release.KindChart], count[release.KindImage], count[release.KindXpkg], count[release.KindTofuProvider], count[release.KindProviderPack], count[release.KindNodeArtifact]),
+		fmt.Sprintf("%d of the images belong to capabilities alone", later),
 		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, append(notes, kit.notListed...)...), nil
 }
 
@@ -388,7 +408,7 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	}
 	var out []found
 	for _, im := range annotated {
-		out = append(out, found{im, j.where + ": " + j.r.String() + " Chart.yaml"})
+		out = append(out, found{value: im, where: j.where + ": " + j.r.String() + " Chart.yaml"})
 	}
 	where := j.where + ": " + j.r.String() + " values.yaml"
 	defaults, err := readValues(filepath.Join(dir, "values.yaml"))
@@ -433,7 +453,7 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 		for _, im := range own {
 			if !seen[im] {
 				seen[im] = true
-				out = append(out, found{im, where})
+				out = append(out, found{value: im, where: where})
 			}
 		}
 	}
@@ -461,11 +481,18 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 			return nil, fmt.Errorf("%s: %w", t.where, err)
 		}
 		for _, im := range ims {
-			out = append(out, found{im, t.where})
+			out = append(out, found{value: im, where: t.where})
 		}
 		for _, im := range nodes {
-			j.onNodes = append(j.onNodes, found{im, t.where})
+			j.onNodes = append(j.onNodes, found{value: im, where: t.where})
 		}
+	}
+	on := j.capabilityImages(ctx, d, dir, dst)
+	for i := range out {
+		out[i].on = on[out[i].value]
+	}
+	for _, im := range slices.Sorted(maps.Keys(on)) {
+		out = append(out, found{value: im, where: j.where + " rendered with a capability on", on: on[im]})
 	}
 	return out, nil
 }
@@ -495,6 +522,7 @@ func resolveAll(ctx context.Context, d deps, m mapper, list []found, pathOf func
 		}
 		a := release.Artifact{Path: p, Digest: digest, Kind: kind}
 		if kind == release.KindImage {
+			a.Capabilities = f.on
 			a.Source = m.source(r)
 			if size, ok := release.OnDemand(r.Host + "/" + r.Repo); ok {
 				a.Source, a.Fetch, a.SizeMiB = imageorigin.Endpoint(r.Host), release.FetchOrigin, size
@@ -520,7 +548,8 @@ func place(s string, pathOf func(ref) (string, error)) (ref, string, error) {
 }
 
 // dedupe merges the artifacts with one path and digest; their tags join, and
-// of two sources, which hold the same bytes, the first by name stays.
+// of two sources, which hold the same bytes, the first by name stays. Their
+// capabilities join, unless one of them belongs to the base: so does the other.
 func dedupe(in []release.Artifact) []release.Artifact {
 	by := map[string]int{}
 	var out []release.Artifact
@@ -529,6 +558,11 @@ func dedupe(in []release.Artifact) []release.Artifact {
 			out[i].Tags = append(out[i].Tags, a.Tags...)
 			if out[i].Source == "" || (a.Source != "" && a.Source < out[i].Source) {
 				out[i].Source = a.Source
+			}
+			if len(out[i].Capabilities) == 0 || len(a.Capabilities) == 0 {
+				out[i].Capabilities = nil
+			} else {
+				out[i].Capabilities = both(out[i].Capabilities, a.Capabilities)
 			}
 			if out[i].Fetch == "" {
 				out[i].Fetch, out[i].SizeMiB = a.Fetch, a.SizeMiB

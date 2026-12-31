@@ -110,6 +110,12 @@ slots:
     # Its bundled mysql and redis bind volumes: storage-ready.
     depends_on: [bp-cilium, storage-ready]
     wave: present
+  - slot: 06d
+    name: capability-images
+    # The image gate of the capabilities (SOV-627): a Helm hook that fetches
+    # what the region's own registry lacks. Renders nothing before the cutover.
+    depends_on: [bp-flux]
+    wave: W2.K1
   - slot: 7
     name: bp-nats-jetstream
     # G92.2 #2661 (2026-06-01): MGMT vCluster placement. HR carries
@@ -649,7 +655,9 @@ slots:
   # release itself binds no volume. It keeps no database, so not bp-cnpg.
   - slot: 42
     name: bp-bge
-    depends_on: [storage-ready]
+    # capability-images dep (SOV-627): the images of a capability that is
+    # switched on after the cutover come first. No cycle: it names bp-flux only.
+    depends_on: [storage-ready, capability-images]
     wave: present
   - slot: 43
     name: bp-nemo-guardrails
@@ -986,7 +994,7 @@ slots:
   # foundation. The release itself binds no volume.
   - slot: 85
     name: bp-speech
-    depends_on: [bp-bge, storage-ready]
+    depends_on: [bp-bge, storage-ready, capability-images]
     wave: present
 
   # ---- Slot 86 — bp-kagent, the agent platform's cluster mode (AIP-204), in

@@ -133,8 +133,8 @@ func TestJudgePlatformsLeavesWhatIsNamed(t *testing.T) {
 			return nil, nil
 		},
 	}
-	named := found{"ghcr.io/corazawaf/coraza-proxy-wasm@" + dg("1"), "a"}
-	problems, notes := judgePlatforms(t.Context(), d, m, []found{named, named, {"quay.io/x/gone:1", "b"}})
+	named := found{value: "ghcr.io/corazawaf/coraza-proxy-wasm@" + dg("1"), where: "a"}
+	problems, notes := judgePlatforms(t.Context(), d, m, []found{named, named, {value: "quay.io/x/gone:1", where: "b"}})
 	if len(problems) != 0 || len(notes) != 1 || !strings.Contains(notes[0], "coraza-proxy-wasm@"+dg("1")+": the project publishes linux/amd64 alone") {
 		t.Errorf("problems %q, notes %q", problems, notes)
 	}

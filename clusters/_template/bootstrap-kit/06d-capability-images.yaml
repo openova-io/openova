@@ -1,0 +1,59 @@
+# Slot 06d — capability-images, in every region (SOV-627).
+#
+# The cutover copies the images of the platform and of the capabilities that
+# are switched on. This release makes the order for one that is switched on
+# later: its images first, then its workload. platform/capability-images runs
+# `sovereign-ops capability-images` as a Helm hook, which copies what the
+# region's own registry lacks and verifies the signature; the slots that run
+# the workload of a capability (42 and 85) name this release in their
+# dependsOn. Before the cutover, and while no capability is on, the chart
+# renders nothing and the release is Ready at once.
+#
+# `capabilities` names each switch by which the builder of a release tells which
+# image belongs to which capability: a slot that waits for this release and
+# whose Blueprint is unlisted is the workload of a capability
+# (core/cmd/sovereign-ops/internal/releasebuild/capabilities.go). Slots 06a and
+# 06c carry the same text; tests/e2e/bootstrap-kit holds the three together.
+#
+# No limit of retries: a copy that fails because the origin is away, or because
+# the medium of an installation without internet is not loaded yet, recovers by
+# itself. The service account and the registry login are those of slot 06c. The
+# image tag is written by .github/workflows/build-sovereign-ops.yaml.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: capability-images
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "06d"
+    catalyst.openova.io/ring: foundation
+spec:
+  interval: 15m
+  releaseName: capability-images
+  targetNamespace: flux-system
+  dependsOn:
+    - name: bp-flux
+  chart:
+    spec:
+      chart: bp-capability-images
+      version: 0.1.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  values:
+    consume: ${SOVEREIGN_CONSUME:=origin}
+    runningVersion: "${RELEASE_RUNNING_VERSION:=}"
+    capabilities: "MODEL_PLANE_EMBEDDINGS=${MODEL_PLANE_EMBEDDINGS:=false},MODEL_PLANE_TRANSCRIPTION=${MODEL_PLANE_TRANSCRIPTION:=false}"
+    image:
+      repository: ghcr.io/openova-io/openova/sovereign-ops
+      tag: "a502bd8"  # sovereign-ops pin
+  install:
+    timeout: 60m
+    remediation:
+      retries: -1
+  upgrade:
+    timeout: 60m
+    remediation:
+      retries: -1
