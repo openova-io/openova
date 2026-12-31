@@ -321,6 +321,21 @@ func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error
 	if facts[KeyCloudGroups], err = groupsRecord(groups); err != nil {
 		return "", nil, err
 	}
+	// Every state is judged before the first is pushed, so that a stop leaves
+	// all of them as they are, and the next run finds none half taken over.
+	for _, t := range ts {
+		local, err := bundleState(t, raws[t.key])
+		if err != nil {
+			return "", nil, err
+		}
+		remote, err := p.pull(ctx, t)
+		if err != nil {
+			return "", nil, err
+		}
+		if err := p.ownChange(t, local, remote); err != nil {
+			return "", nil, err
+		}
+	}
 	var proofs []string
 	for _, t := range ts {
 		ev, err := p.pushTarget(ctx, t, raws[t.key], facts)
@@ -336,39 +351,81 @@ func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error
 // and no resource.
 const firstState = `{"version":4,"serial":1,"lineage":"sovereign-ops-first-state","outputs":{},"resources":[]}`
 
-// wroteOn says whether the Sovereign changed remote since it was recorded as
-// was, so that a bundle at serial next may not go over it. A later serial below
-// next with the recorded resources is no change; one above next cannot be
-// written over without force. At next itself the sums decide, in pushTarget.
-func wroteOn(remote *tfstate, was State, next uint64) bool {
-	if remote.Serial > next {
-		return true
+// bundleState reads raw, the state of the custody bundle at t.
+func bundleState(t target, raw []byte) (*tfstate, error) {
+	s, err := parseState(raw)
+	if err == nil && s == nil {
+		err = errors.New("no state")
 	}
-	now, err := remote.state()
-	return remote.Serial > was.Serial && remote.Serial < next && (err != nil || now.Sum != was.Sum)
+	if err != nil {
+		return nil, fmt.Errorf("the %s of the custody bundle: %w", t.custody, err)
+	}
+	return s, nil
+}
+
+// ownChange stops a push of local, the bundle's state at t, that would lose a
+// change the Sovereign made itself since the hand-over. remote is what the
+// bucket holds, nil when it holds none. What the parent HANDED is the measure
+// and not what the bucket held at the last push: a run for another state
+// records a change of the Sovereign too, and it stays the Sovereign's.
+func (p *pivot) ownChange(t target, local, remote *tfstate) error {
+	was, handed := p.recorded(t), p.handed(t)
+	if was.Lineage != local.Lineage {
+		return nil // nothing was taken over yet
+	}
+	now, err := local.state()
+	if err != nil {
+		return fmt.Errorf("the %s of the custody bundle: %w", t.custody, err)
+	}
+	var held State
+	if remote != nil && remote.Lineage == local.Lineage {
+		if held, err = remote.state(); err != nil {
+			return fmt.Errorf("%s: %w", t.key, err)
+		}
+	}
+	if held.Lineage == "" || held.Serial < was.Serial {
+		if was.Sum != handed.Sum || (was.Sum != "" && was.Serial > now.Serial && was.Sum != now.Sum) {
+			return fmt.Errorf("the bucket no longer holds the state %s at serial %d, which the Sovereign had changed since the hand-over, and the custody bundle holds serial %d without that change: nothing is pushed in its place",
+				t.key, was.Serial, now.Serial)
+		}
+		if held.Lineage == "" {
+			return nil
+		}
+	}
+	if now.Serial <= handed.Serial || (held.Serial >= now.Serial && held.Sum == now.Sum) {
+		return nil // no newer bundle, or it is in the bucket already
+	}
+	same := held.Sum == handed.Sum
+	if handed.Sum == "" { // recorded by an older release
+		same = held.Serial == handed.Serial
+	}
+	if same && held.Serial < now.Serial {
+		return nil
+	}
+	return fmt.Errorf("the state %s was handed over at serial %d; since then the parent wrote serial %d of it and the Sovereign serial %d: each may hold a change the other lacks, and nothing is pushed over either",
+		t.key, handed.Serial, now.Serial, held.Serial)
 }
 
 // pushTarget moves raw, whole, to t's key over no state, a lower serial of
 // its lineage, or another lineage without a resource; another lineage with
 // resources stops the step, and so do other resources at the bootstrap state's
-// own serial. A bundle newer than the one taken over stops it too when the
-// Sovereign has written the state since: each copy then holds a change the
-// other lacks. It adds what the bucket then holds to facts.
+// own serial, and a change of the Sovereign the push would lose (ownChange).
+// It adds what the bucket then holds to facts, and beside it what was handed.
 //
 // A key without a state gets firstState before raw: to an s3 key without an
 // object OpenTofu writes a state under a new lineage, also with -force, and
 // keeps the lineage only over a state that is there. A run that ends between
 // the two leaves a state without a resource, which the next run pushes over.
 func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[string]string) (string, error) {
-	local, err := parseState(raw)
-	if err == nil && local == nil {
-		err = errors.New("no state")
-	}
+	local, err := bundleState(t, raw)
 	if err != nil {
-		return "", fmt.Errorf("the %s of the custody bundle: %w", t.custody, err)
+		return "", err
 	}
 	remote, err := p.pull(ctx, t)
 	if err != nil {
+		return "", err
+	}
+	if err := p.ownChange(t, local, remote); err != nil {
 		return "", err
 	}
 	empty := remote == nil
@@ -379,10 +436,6 @@ func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[
 		if remote == nil {
 			return "", fmt.Errorf("%s holds no state after a push", t.key)
 		}
-	}
-	if was := p.recorded(t); was.Lineage == local.Lineage && remote.Lineage == local.Lineage && was.Serial < local.Serial && wroteOn(remote, was, local.Serial) {
-		return "", fmt.Errorf("the state %s was taken over at serial %d; since then the parent wrote serial %d of it and the Sovereign serial %d: each may hold a change the other lacks, and nothing is pushed over either",
-			t.key, was.Serial, local.Serial, remote.Serial)
 	}
 	var ev string
 	push, force := true, false
@@ -416,11 +469,11 @@ func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", t.key, err)
 	}
+	want, err := local.sum()
+	if err != nil {
+		return "", fmt.Errorf("the %s of the custody bundle: %w", t.custody, err)
+	}
 	if remote.Serial == local.Serial {
-		want, err := local.sum()
-		if err != nil {
-			return "", fmt.Errorf("the %s of the custody bundle: %w", t.custody, err)
-		}
 		other = other || sum != want
 	}
 	if other {
@@ -431,6 +484,8 @@ func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[
 	facts[t.status+"Serial"] = strconv.FormatUint(remote.Serial, 10)
 	facts[t.status+"Lineage"] = remote.Lineage
 	facts[t.status+"Resources"] = strconv.Itoa(len(remote.Resources))
+	facts[t.status+"HandedSerial"] = strconv.FormatUint(local.Serial, 10)
+	facts[t.status+"HandedSum"] = want
 	return fmt.Sprintf("%s; %s holds lineage %s at serial %d with %d resources", ev, t.key, remote.Lineage, remote.Serial, len(remote.Resources)), nil
 }
 

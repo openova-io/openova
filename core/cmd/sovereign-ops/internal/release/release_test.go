@@ -564,7 +564,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 	}}
 	f.withFiles("terraform.tfstate")
 	f.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: t.TempDir(), peerSecret: "cutover-secondary-kubeconfigs",
-		bootSecret: bootPath, keyIDField: "access_key", repo: regionsRepo, propagateDeadline: 10 * time.Minute, propagateInterval: 30 * time.Second}
+		bootSecret: bootPath, keyIDField: "access_key", repo: regionsRepo, propagateDeadline: 10 * time.Minute, propagateInterval: 30 * time.Second, readLimit: readLimit}
 	f.d = deps{
 		git: func(_ context.Context, fqdn string) (gitwrite.Writer, string, error) {
 			f.gitCalls++

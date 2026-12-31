@@ -143,6 +143,84 @@ func TestBothWroteOn(t *testing.T) {
 	}
 }
 
+// TestTheSovereignsChangeIsNeverWrittenOver: the Sovereign changes its unit.
+// A newer bundle for ANOTHER state makes a run record the unit as it is then;
+// that is no hand-over, and each newer bundle for the unit after it stops, with
+// every state left as it is.
+func TestTheSovereignsChangeIsNeverWrittenOver(t *testing.T) {
+	for name, mine := range map[string][]byte{
+		"at a later serial":    stateDoc(unitLineageFix, 5, 1),
+		"above every bundle":   stateDoc(unitLineageFix, 20, 1),
+		"without any resource": stateDoc(unitLineageFix, 5, 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := handedWorld(t)
+			key := unitKey(unitFix)
+			w.buckets[key] = mine
+			for serial := 12; serial < 14; serial++ { // two in a row for the base
+				base := stateDoc(lineageFix, serial, 4)
+				w.addCustody(map[string][]byte{"terraform.tfstate": base})
+				_, err := w.run()
+				must(t, err)
+				if string(w.at(stateKey)) != string(base) || string(w.at(key)) != string(mine) {
+					t.Fatalf("the base at %d: the bucket holds %s and %s", serial, w.at(stateKey), w.at(key))
+				}
+			}
+			base := string(w.at(stateKey))
+			for serial := 7; serial < 10; serial++ { // three in a row for the unit
+				w.addCustody(map[string][]byte{unitCustody: stateDoc(unitLineageFix, serial, 3), "terraform.tfstate": stateDoc(lineageFix, serial+10, 5)})
+				_, err := w.run()
+				if err == nil || !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "handed over at serial 4") {
+					t.Errorf("the unit at %d: want a stop that names it, got %v", serial, err)
+				}
+				if string(w.at(key)) != string(mine) || string(w.at(stateKey)) != base {
+					t.Errorf("the unit at %d: a state was pushed: %s and %s", serial, w.at(key), w.at(stateKey))
+				}
+			}
+		})
+	}
+	t.Run("at the serial taken over", func(t *testing.T) {
+		w := handedWorld(t)
+		mine := stateDoc(unitLineageFix, 4, 1)
+		w.buckets[unitKey(unitFix)] = mine
+		w.addCustody(map[string][]byte{unitCustody: stateDoc(unitLineageFix, 7, 3)})
+		if _, err := w.run(); err == nil || !strings.Contains(err.Error(), unitKey(unitFix)) || string(w.at(unitKey(unitFix))) != string(mine) {
+			t.Errorf("%v; the bucket holds %s", err, w.at(unitKey(unitFix)))
+		}
+	})
+	t.Run("lost from the bucket", func(t *testing.T) {
+		w := handedWorld(t)
+		w.buckets[unitKey(unitFix)] = stateDoc(unitLineageFix, 5, 1)
+		w.addCustody(map[string][]byte{"terraform.tfstate": stateDoc(lineageFix, 12, 4)})
+		_, err := w.run()
+		must(t, err)
+		delete(w.buckets, unitKey(unitFix))
+		for _, serial := range []int{4, 7} { // the bundle as it was, and a newer one
+			w.addCustody(map[string][]byte{unitCustody: stateDoc(unitLineageFix, serial, 2)})
+			if _, err := w.run(); err == nil || !strings.Contains(err.Error(), "no longer holds the state "+unitKey(unitFix)) || w.at(unitKey(unitFix)) != nil {
+				t.Errorf("the bundle at %d: %v; the bucket holds %s", serial, err, w.at(unitKey(unitFix)))
+			}
+		}
+	})
+}
+
+// TestTwoNewerBundlesInARow: where the Sovereign changed nothing itself, each
+// newer bundle is taken over, also after a record without the handed state.
+func TestTwoNewerBundlesInARow(t *testing.T) {
+	w := handedWorld(t)
+	delete(w.status(), "pivot.unit."+unitFix+".stateHandedSerial")
+	delete(w.status(), "pivot.unit."+unitFix+".stateHandedSum")
+	for serial := 6; serial < 9; serial++ {
+		newer := stateDoc(unitLineageFix, serial, serial)
+		w.addCustody(map[string][]byte{unitCustody: newer})
+		_, err := w.run()
+		must(t, err)
+		if string(w.at(unitKey(unitFix))) != string(newer) {
+			t.Fatalf("at %d the bucket holds %s", serial, w.at(unitKey(unitFix)))
+		}
+	}
+}
+
 // TestAStateNobodyTakesOver: a unit's state of the bundle that the pack does
 // not list stops the run before anything is pushed.
 func TestAStateNobodyTakesOver(t *testing.T) {

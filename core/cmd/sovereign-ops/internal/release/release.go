@@ -98,6 +98,11 @@ import (
 
 const usage = "usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--peer-kubeconfigs-secret=<name>] [--key-id-field=<field>] [--git-url=<url>] [--repo=<owner>/<name>] [--git-token-secret=<namespace>/<name>/<key>] [--catalyst-api-url=<url>] --bucket-credentials-secret=<namespace>/<name> [--tree-dir=<dir>] [--tofu-cli-config=<file>] [--tofu=<binary>]"
 
+// readLimit is the share of the Job's time (parentReleaseSeconds in the
+// cutover chart's values) for the read of the states before the call: a read
+// that hangs must not leave the call, which counts once, too little time.
+const readLimit = 10 * time.Minute
+
 type config struct {
 	statusNS, statusName string
 	workdir              string
@@ -116,6 +121,7 @@ type config struct {
 	// How long and how often credential-revoke reads the bring-up drivers of
 	// every region before it revokes the bootstrap key.
 	propagateDeadline, propagateInterval time.Duration
+	readLimit                            time.Duration // how long the read of the states before the call may take
 }
 
 // deps is what the step reaches outside itself; tests replace each.
@@ -143,7 +149,7 @@ type deps struct {
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	fs := flag.NewFlagSet("parent-release", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	cfg := config{}
+	cfg := config{readLimit: readLimit}
 	fs.StringVar(&cfg.statusName, "status-configmap", "self-sovereign-cutover-status", "the status ConfigMap of the cutover")
 	fs.StringVar(&cfg.workdir, "workdir", "/work", "the working folder")
 	fs.StringVar(&cfg.openbaoAddr, "openbao-addr", "https://openbao.openbao.svc.cluster.local:8202", "the Sovereign's OpenBao")

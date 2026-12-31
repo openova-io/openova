@@ -175,9 +175,12 @@ are then kept in the store. A cloud that is not taken over stops the step with
 the name of its group, and `parent-release` does not call the parent. A custody
 bundle the parent sends after the take-over is taken over by the next run of the
 step: `state-push` compares the bucket with the bundle as well as with its own
-record, pushes a newer state and has it planned again. When the parent and the
-Sovereign both wrote a state since, the run stops and names it, and pushes over
-neither. The last
+record, pushes a newer state and has it planned again. The record keeps
+what the parent handed over (`HandedSerial`, `HandedSum`) apart from what the
+bucket held then, so a change of the Sovereign's own stays known as such however
+often the step runs. When the parent and the
+Sovereign both changed a state since, or the bucket lost a change of the
+Sovereign, the run stops and names it before any state is pushed. The last
 two sub-steps hand the base over: `base-inputs` writes the hand-over inputs once to the store, at
 `openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1`, and copies
 each cloud value named by the provider pack's `workspaces/cloud-values.yaml`

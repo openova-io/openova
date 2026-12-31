@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
@@ -40,7 +41,7 @@ func (f *fixture) bucketStates(ctx context.Context) ([]pivot.StoredState, error)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, pivot.StoredState{Key: "bucket/" + name, File: name, Held: true, State: st, Recorded: st})
+		out = append(out, pivot.StoredState{Key: "bucket/" + name, File: name, Held: true, State: st, Recorded: st, Handed: st})
 	}
 	return out, nil
 }
@@ -122,6 +123,26 @@ func TestNoReleaseCallWithoutTheStateInTheOwnBucket(t *testing.T) {
 			t.Errorf("%v, %d calls of the parent", err, f.calls)
 		}
 	})
+	t.Run("newer than what was handed, with a later one recorded", func(t *testing.T) {
+		f := allStates(t)
+		s := f.freeze(t, unitFile)
+		s.State.Serial, s.Recorded.Serial = 8, 8 // the Sovereign's own
+		f.hand(t, unitFile, "lin-1", 7)
+		if _, err := run(context.Background(), f.cfg, f.d); err == nil || f.calls != 0 || !strings.Contains(err.Error(), "bucket/"+unitFile) || f.status()[ownerwait.KeyPivotOwed] != "true" {
+			t.Errorf("%v, %d calls of the parent", err, f.calls)
+		}
+	})
+	t.Run("not read in time", func(t *testing.T) {
+		f := allStates(t)
+		f.cfg.readLimit = 10 * time.Millisecond
+		f.d.states = func(ctx context.Context) ([]pivot.StoredState, error) {
+			<-ctx.Done()
+			return nil, errors.New("signal: killed")
+		}
+		if _, err := run(context.Background(), f.cfg, f.d); err == nil || f.calls != 0 || !errors.Is(err, ops.ErrTransient) {
+			t.Errorf("%v, %d calls of the parent", err, f.calls)
+		}
+	})
 	t.Run("not readable", func(t *testing.T) {
 		f := allStates(t)
 		f.d.states = func(context.Context) ([]pivot.StoredState, error) { return nil, ops.Transient(errors.New("no answer")) }
@@ -153,7 +174,7 @@ func TestANewerBundleIsTakenOverBeforeTheRelease(t *testing.T) {
 				t.Fatalf("%s: %v, %d calls of the parent", file, err, f.calls)
 			}
 			// The pivot's next run, as pivot.TestANewerBundleIsTakenOver has it.
-			s.State.Serial, s.Recorded.Serial = 4, 4
+			s.State.Serial, s.Recorded.Serial, s.Handed.Serial = 4, 4, 4
 			if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.status()[ownerwait.KeyPivotOwed] != "" {
 				t.Fatalf("%s: after the pivot: %v, %d calls of the parent", file, err, f.calls)
 			}

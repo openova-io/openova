@@ -987,8 +987,13 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 	if _, err := r.handedOver(ctx); err != nil {
 		return "", nil, err
 	}
-	stored, err := r.d.states(ctx)
+	limited, stop := context.WithTimeout(ctx, r.cfg.readLimit)
+	defer stop()
+	stored, err := r.d.states(limited)
 	if err != nil {
+		if limited.Err() != nil && ctx.Err() == nil {
+			err = ops.Transient(fmt.Errorf("no end after %s: %w", r.cfg.readLimit, err))
+		}
 		return "", nil, fmt.Errorf("read the states in the Sovereign's own bucket: %w: the parent is not asked to erase its copy", err)
 	}
 	if err := r.login(ctx); err != nil { // a login lives 15 minutes
@@ -1352,8 +1357,8 @@ func storeHolds(stored []pivot.StoredState, handed map[string]pivot.State) error
 		if why := s.State.Behind(b); why != "" {
 			return owed("the state %s in the Sovereign's own bucket %s, which the custody bundle holds", s.Key, why)
 		}
-		if b.Serial > s.Recorded.Serial {
-			return owed("the custody bundle holds the state %s at serial %d, newer than the %d the ownership pivot took over", s.Key, b.Serial, s.Recorded.Serial)
+		if b.Serial > s.Handed.Serial {
+			return owed("the custody bundle holds the state %s at serial %d, newer than the %d the ownership pivot took over", s.Key, b.Serial, s.Handed.Serial)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(left)) {
