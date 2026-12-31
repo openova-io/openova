@@ -1637,7 +1637,8 @@ func TestBootstrapSeedUpgradeDropsTheParentsDNSKey(t *testing.T) {
 
 // formerSaltKey is the seed key of the salt that Keycloak client secrets were
 // once derived with. First boot wrote it into the seed of a Sovereign until
-// ACC-632; nothing reads it since ACC-641.
+// ACC-632. This kit does not read it; bp-keycloak of a release without ACC-641
+// does.
 const formerSaltKey = "KEYCLOAK_CLIENT_SECRET_SALT"
 
 // withoutFirstBootOnly drops the keys only first boot writes into the seed:
@@ -1661,13 +1662,14 @@ func slicesContain(l []string, s string) bool {
 	return false
 }
 
-// TestBootstrapSeedUpgradeDropsTheFormerSalt (ACC-632): every key first boot
+// TestBootstrapSeedUpgradeKeepsTheFormerSalt (ACC-632): every key first boot
 // writes into the seed is read by a manifest, and no HelmRelease of the kit
 // reads the seed itself. On a Sovereign whose seed holds the former salt, the
-// builder takes that one key out, alone or together with the parent's DNS key
-// and with a value the seed lacks; every other value stays, no log line holds
-// a value, and the next run writes nothing.
-func TestBootstrapSeedUpgradeDropsTheFormerSalt(t *testing.T) {
+// builder keeps it with its value, also in a run that removes the parent's DNS
+// key or adds a value the seed lacks: the builder runs before the kit changes,
+// and bp-keycloak of the release before still reads the salt then, and again
+// after a rollback. No log line holds a value, and the next run writes nothing.
+func TestBootstrapSeedUpgradeKeepsTheFormerSalt(t *testing.T) {
 	root := repoRoot(t)
 	seed := builtSeed(t, root)
 	refs := manifestReferences(t, root)
@@ -1711,7 +1713,7 @@ func TestBootstrapSeedUpgradeDropsTheFormerSalt(t *testing.T) {
 		lacks  string
 		writes bool
 	}{
-		{"the salt", map[string]string{formerSaltKey: made}, "", true},
+		{"the salt", map[string]string{formerSaltKey: made}, "", false},
 		{"the salt and the parent's DNS key", map[string]string{formerSaltKey: made, "POWERDNS_API_KEY": made}, "", true},
 		{"the salt, without a value that joined later", map[string]string{formerSaltKey: made}, "OBJECT_STORAGE_REGION", true},
 		{"every value and no more", nil, "", false},
@@ -1726,6 +1728,9 @@ func TestBootstrapSeedUpgradeDropsTheFormerSalt(t *testing.T) {
 		}
 		for k, v := range c.extra {
 			held[k] = v
+			if k == formerSaltKey {
+				want[k] = v
+			}
 		}
 		f := newSeedFixture(t, root)
 		f.putAll(t, upgradedBootstrapSecrets())
