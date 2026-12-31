@@ -130,7 +130,7 @@ func TestRemovedRecordStaysRemovedUnderConcurrentWriters(t *testing.T) {
 			}
 		},
 		"the janitor": func(t *testing.T, h *Handler) {
-			if err := h.reapDeployment(heldID, "wiped-bookkeeping", t.TempDir()); err != nil {
+			if err := reapNow(h, heldID, "wiped-bookkeeping", t.TempDir()); err != nil {
 				t.Error(err)
 			}
 		},
