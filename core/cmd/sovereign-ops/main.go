@@ -24,6 +24,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fluxfirst"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/imagehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/listenerca"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodehosts"
@@ -68,6 +69,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"etcd-snapshot-key":  etcdsnapshotkey.Main,
 	"file-place":         fileplace.Main,
 	"firstboot":          firstboot.Main,
+	"flux-first":         fluxfirst.Main,
 	"image-hosts":        imagehosts.Main,
 	"independence-begin": proof.BeginMain,
 	"independence-proof": proof.Main,
