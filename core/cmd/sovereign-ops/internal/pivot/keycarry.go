@@ -485,7 +485,7 @@ func (c *ckRun) restOver(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		ok, err := c.accepts(ctx, first.creds)
+		ok, err := c.acceptsOld(ctx, first.creds)
 		if err != nil {
 			return err
 		}
@@ -551,9 +551,15 @@ func (c *ckRun) quiet(ctx context.Context) error {
 	if !ok {
 		return c.foreign(ctx, "the first key is not one of the user of the new key, or is deleted")
 	}
+	// Nothing stands in for the measurement, the owner's word neither: without it
+	// nobody knows what the switch-off does or how to read its proof.
+	if why := c.pack.Measured.Why(c.now()); why != "" {
+		return &ckPause{until: hour, reason: whyUnmeasured, keyID: s.FirstKeyID,
+			detail: "the old key is not switched off and stays valid: " + why}
+	}
 	from := when(s.CountFrom)
 	late := c.now().Sub(from) >= ckLong
-	used, why := lastUse(i, k, when(s.FirstKeyUsedAt))
+	used, why := lastUse(k, when(s.FirstKeyUsedAt), c.pack.Measured.Rounding())
 	said := false
 	if why != "" {
 		if said, err = c.isListed(ctx, ckListUnused, s.FirstFingerprint); err != nil {
@@ -572,7 +578,7 @@ func (c *ckRun) quiet(ctx context.Context) error {
 	if used.After(from) {
 		from = used
 	}
-	due := from.Add(time.Duration(c.setting(ctx, keyQuietHours, quietFloor))*time.Hour + time.Duration(i.LastUse.DelaySeconds)*time.Second)
+	due := from.Add(time.Duration(c.setting(ctx, keyQuietHours, quietFloor))*time.Hour + c.pack.Measured.Delay())
 	if now := c.now(); now.Before(due) {
 		p := &ckPause{until: due, detail: "the first key was last used at " + used.UTC().Format(time.RFC3339) + "; it is switched off after a time without use"}
 		if due.After(hour) {
@@ -595,13 +601,11 @@ func (c *ckRun) quiet(ctx context.Context) error {
 }
 
 // lastUse is the latest time at which the key may have been used, or why the
-// cloud's answer is not one: known is a call this product made with the key.
-func lastUse(i ckIdentity, k ckKey, known time.Time) (time.Time, string) {
+// cloud's answer is not one: known is a call this product made with the key,
+// round how much earlier than the use the cloud's time may be.
+func lastUse(k ckKey, known time.Time, round time.Duration) (time.Time, string) {
 	used := when(k.LastUsedAt)
-	round := time.Duration(i.LastUse.RoundingSeconds) * time.Second
 	switch {
-	case !i.LastUse.Measured:
-		return used, "how late the cloud reports a use was not measured"
 	case k.LastUsedUnread != "":
 		return used, k.LastUsedUnread
 	case k.LastUsedAt == "":
@@ -823,6 +827,15 @@ func (c *ckRun) delete(ctx context.Context) error {
 	}
 	if err := c.leaveMarked(ctx); err != nil {
 		return err
+	}
+	// A key that was switched off before the measurement was asked for, or whose
+	// record is gone, works again until there is one.
+	if why := c.pack.Measured.Why(c.now()); why != "" {
+		if err := c.switchOn(ctx); err != nil {
+			return ops.Transient(fmt.Errorf("the old key is not to be ended (%s) and could not be switched on again: %w", why, err))
+		}
+		return &ckPause{until: c.now().Add(time.Hour), reason: whyUnmeasured, keyID: s.FirstKeyID,
+			detail: "the old key is switched on again and stays valid: " + why}
 	}
 	if err := c.look(ctx); err != nil {
 		return c.unhealthy(ctx, err)

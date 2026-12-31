@@ -72,6 +72,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"independence-begin": proof.BeginMain,
 	"independence-proof": proof.Main,
 	"listener-ca":        listenerca.Main,
+	"measure-cloud-key":  pivot.MeasureMain,
 	"node-packages":      nodepackages.Main,
 	"node-registries":    noderegistries.Main,
 	"node-registry-pin":  nodehosts.Main,
