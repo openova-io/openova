@@ -864,8 +864,14 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 	}
 	// CTL-180 — the Organization is a commit; until the live Organizations
 	// are adopted the route answers 503 intent-not-ready and keeps nothing.
-	if _, err := intent.OrganizationsReady(r.Context(), h.orgIntent); err != nil {
+	d, err := intent.OrganizationsReady(r.Context(), h.orgIntent)
+	if err != nil {
 		intent.WriteRefusal(w, err)
+		return
+	}
+	// A name is not given again while anything of its former Organization stands.
+	if ref := binding.NameFree(r.Context(), d, h.endpointDeps.CapabilityIndex, subdomain); ref != nil {
+		ref.Write(w)
 		return
 	}
 
@@ -1111,22 +1117,17 @@ func (h *Handler) HandleReconcileOrganization(w http.ResponseWriter, r *http.Req
 //
 // An id with no record names a storefront Organization, which has only its
 // CR: orgdelete.Unrecorded deletes it (BSS-071) through the same file delete.
-// For a recorded one, inverse pipeline: deletes the
-// Organization's file (CTL-180), which Flux prunes — firing the
-// org-controller finalizer cascade, the ONLY complete teardown (#5426) —
-// rebuilds the console index, and emits the deletion event. Every step is
-// idempotent, so the whole DELETE is safe to re-issue. Until the live
-// Organizations are adopted it answers 503 intent-not-ready.
+// Both run the one removal of every route (binding.RemoveOrganization): the
+// sections of shared Contexts, the Application files and the Organization's
+// file, whose prune fires the org-controller finalizer cascade, the ONLY
+// complete teardown (#5426). Every step is idempotent: the same DELETE sent
+// again goes on. Until the live Organizations are adopted it answers 503
+// intent-not-ready.
 //
-// The file delete is the ONE step that is NOT best-effort (#5426): when it
-// is refused the Organization is still live, so the handler answers the
-// refusal and stops rather than writing 204 over a failure. The steps after
-// it (the index and the event) stay best-effort and leave a STSDeleted
-// audit row. The answer is 204 once Flux has marked the Organization for
-// deletion within the sync wait, and 202 with the change otherwise, both
-// with Catalyst-Change-Id. No overlay is reaped first: since CTL-208 there
-// is none, the org-controller writes the Organization's Keycloak and
-// Certificate.
+// A refused removal is the answer, never a 204 over a live Organization
+// (#5426). The console index and the event after it stay best-effort and
+// leave a STSDeleted audit row. The answer is 202 with what still stands,
+// and 204 once nothing does (orgdelete.Answer), both with Catalyst-Change-Id.
 func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Request) {
 	deps := h.orgTenantDeps
 	if deps.Store == nil {
@@ -1142,37 +1143,25 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 	}
 	id := chi.URLParam(r, "id")
 	rec, ok := deps.Store.Get(id)
-	slug := func(rec store.OrganizationProvisionRecord) string {
-		return strings.ToLower(strings.TrimSpace(rec.Subdomain))
-	}
 	if !ok {
-		del, write := binding.RemoveBefore(d, h.endpointDeps.CapabilityIndex, slug, intentAuthor(r.Context()), func(ctx context.Context, rec store.OrganizationProvisionRecord) error {
-			_, err := deleteOrganizationFile(ctx, d, rec)
-			return err
-		}, func(_ context.Context, rec store.OrganizationProvisionRecord) {
-			// A record of the deletion: the same delete sent again takes the recorded path below, which rebuilds.
-			rec.State = store.STSDeleted
-			if err := deps.Store.Put(rec); err != nil {
-				h.log.Warn("org-tenant: persist deleted failed", "err", err)
-			}
-		}, writeJSON)
 		orgdelete.Unrecorded(r.Context(), w, id, func() (dynamic.Interface, error) {
 			sd, err := h.sovereignDepsFor()
 			if err != nil || sd == nil {
 				return nil, err
 			}
 			return sd.dyn, nil
-		}, del, write)
+		}, deps.Store.List(), func(ctx context.Context, rec store.OrganizationProvisionRecord) (binding.Removed, error) {
+			out, err := removeOrganization(ctx, d, h.endpointDeps.CapabilityIndex, rec)
+			if kerr := orgdelete.Keep(deps.Store, rec, out, err); kerr != nil {
+				h.log.Warn("org-tenant: persist deleted failed", "err", kerr)
+			}
+			return out, err
+		}, writeJSON)
 		return
 	}
-	// The sections of shared Contexts go first, then the Organization (#5426: its delete fires the org-controller's
-	// finalizer cascade; a refused delete is the answer, never a 204 over a live Organization).
-	if ref := binding.RemoveSections(r.Context(), d, h.endpointDeps.CapabilityIndex, slug(rec), nil, intentAuthor(r.Context())); ref != nil {
-		ref.Write(w)
-		return
-	}
-	out, err := deleteOrganizationFile(r.Context(), d, rec)
-	if err != nil {
+	again := rec.State == store.STSDeleted
+	out, err := removeOrganization(r.Context(), d, h.endpointDeps.CapabilityIndex, rec)
+	if !out.RecordGone {
 		// Persist the reason on the audit row WITHOUT stamping STSDeleted —
 		// a "deleted" row for a live Organization is the same lie one layer
 		// down (the console list would drop an Org whose namespace, vCluster
@@ -1181,41 +1170,35 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 		if perr := deps.Store.Put(rec); perr != nil {
 			h.log.Warn("org-tenant: persist delete failure failed", "err", perr)
 		}
-		intent.WriteRefusal(w, err)
+		binding.WriteRemoval(w, err)
 		return
 	}
 	// #4459 — the per-Org DNS records are deleted by the organization-controller's
 	// teardown (teardownTenantDNS) when the Organization the delete above removes
 	// goes, the one writer of those records since CTL-202.
-
 	rec.State = store.STSDeleted
 	rec.LastError = ""
-	if err := deps.Store.Put(rec); err != nil {
-		h.log.Warn("org-tenant: persist deleted failed", "err", err)
+	if perr := deps.Store.Put(rec); perr != nil {
+		h.log.Warn("org-tenant: persist deleted failed", "err", perr)
 	}
 	// The record at deleted drops the console host from the index at once,
 	// though Flux has yet to prune the Organization object.
-	if _, _, err := h.tenants.Rebuild(r.Context(), h.tenantSources()); err != nil {
-		h.log.Warn("org-tenant: console index rebuild after delete failed", "err", err)
+	if _, _, rerr := h.tenants.Rebuild(r.Context(), h.tenantSources()); rerr != nil {
+		h.log.Warn("org-tenant: console index rebuild after delete failed", "err", rerr)
 	}
-	if deps.Events != nil {
-		if err := deps.Events.EmitOrganizationDeleted(r.Context(), rec); err != nil {
-			h.log.Warn("org-tenant: nats emit deleted failed", "err", err)
+	if deps.Events != nil && !again {
+		if eerr := deps.Events.EmitOrganizationDeleted(r.Context(), rec); eerr != nil {
+			h.log.Warn("org-tenant: nats emit deleted failed", "err", eerr)
 		}
 	}
-	// Last, the sections are rebuilt from the repository as it is now: binding.Rebuild says why and how it fails.
-	if ref := binding.Rebuild(r.Context(), d, h.endpointDeps.CapabilityIndex, slug(rec), true, intentAuthor(r.Context())); ref != nil {
-		ref.Write(w)
+	if kerr := orgdelete.Keep(deps.Store, rec, out, err); kerr != nil {
+		h.log.Warn("org-tenant: persist deleted failed", "err", kerr)
+	}
+	if err != nil {
+		binding.WriteRemoval(w, err)
 		return
 	}
-	if out.State != "" {
-		intent.Answer(w, out, intent.OfferRepo, 0, nil)
-		return
-	}
-	if out.ChangeID != "" {
-		w.Header().Set("Catalyst-Change-Id", out.ChangeID)
-	}
-	w.WriteHeader(http.StatusNoContent)
+	orgdelete.Answer(w, rec.Subdomain, out)
 }
 
 /* ── pipeline ───────────────────────────────────────────────────── */
@@ -1405,8 +1388,8 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		// highest NON-terminal state, meaning exactly "every side effect
 		// the orchestrator owns is committed; the substrate has not been
 		// confirmed". The console index pass (orgconsole.Run, then
-		// orgpromote) re-runs this step on each Organization or namespace
-		// event while the Org's CR exists; both finalisers above are
+		// orgpromote) re-runs this step on each Organization, namespace or
+		// Environment event while the Org's CR exists; both finalisers above are
 		// idempotent, so each pass simply re-ensures them.
 		phase, ready, vclusterReady := h.observeOrgBoundary(ctx, rec)
 		rec.BoundaryPhase = phase
@@ -1428,7 +1411,7 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		if !appsReady {
 			apps, appsErr := h.InstallInitialApplications(ctx, appsRec, orgintake.InitialApplicationsOf)
 			appsReady = errors.Is(appsErr, errNoInitialApplicationRenderer) || (appsErr == nil && apps.Complete())
-			h.log.Info("org-tenant: initial Applications pass", "slug", rec.Subdomain, "ready", appsReady, "refused", apps.Refused, "err", appsErr)
+			h.log.Info("org-tenant: initial Applications pass", "slug", rec.Subdomain, "ready", appsReady, "waiting", apps.Waiting, "refused", apps.Refused, "err", appsErr)
 		}
 		// NET-632 — the Applications are asked for as soon as the vCluster is
 		// up; done waits for the whole boundary, the certificate of the

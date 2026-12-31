@@ -31,8 +31,15 @@ buckets: []
 # The Organizations' Contexts on this shared instance: <Organization> -> <consumer namespace> ->
 # list of entries of the shape above. The catalogue route writes each Organization's section to the
 # flux-system ConfigMap the release reads under this key (valuesFrom, optional); an entry's
-# consumer.namespace is its section's namespace. The chart concatenates it after buckets.
+# consumer.namespace is its section's namespace. The chart concatenates it after buckets. An empty map
+# (<Organization>: {}) says that the Organization was removed: its buckets are deleted with their
+# objects, those kept from an uninstalled Application too (templates/jobs.yaml). An Organization with no
+# key at all has no Context and keeps its buckets.
 organizationContexts: {}
+
+# For chart/tests only: the data of ConfigMap <release>-contexts as the cluster would hold it. Empty: the
+# chart reads the cluster.
+previousContexts: {}
 
 seaweedfs:
   # The release must run in this namespace when it has a Context: its Jobs reach the master and

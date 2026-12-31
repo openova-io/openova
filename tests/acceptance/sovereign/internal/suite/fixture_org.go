@@ -24,7 +24,16 @@ import (
 //
 //	POST   /api/v1/organizations        {"subdomain": slug, "admin_email": slug+"@acceptance.invalid", "kind": "internal", "plan_slug": "m"}, answers 202
 //	POST   /catalyst/v1/apps/instances  {"blueprint", "org", "environment", "name", "topology": "singleton", "placement": {"regions": [the first region]}, "values"}, answers 201 or 202 (installAccepted)
-//	DELETE /api/v1/organizations/{id}   no body, answers 2xx
+//	DELETE /api/v1/organizations/{id}   no body, answers 2xx; 202 with the status "removing" while something of the Organization stands
+//
+// A removal takes the Organization's Applications, its parts of the shared
+// buckets and databases and what is in them, which takes minutes. Until that is
+// done the name is not given again (POST answers 409 organization-removing).
+// The checks create an Organization under a name used before on purpose, so
+// both sides wait for the end of the removal: RemoveOrganization sends the
+// DELETE again until it answers that nothing stands, and EnsureOrganization
+// sends the POST again while the name is still held by a removal (of a run that
+// was stopped, for one). The next Organization of the name starts empty.
 //
 // The reads: GET /api/v1/organizations (is the slug there, and its id),
 // GET /api/v1/organizations/{id} (state done; failed ends the wait),
@@ -91,6 +100,20 @@ func fixtureFind(ctx context.Context, cc *CheckContext, slug string) (*fixtureOr
 	return nil, nil
 }
 
+// fixtureRemoving reports whether res says that an Organization is still being
+// removed: the answer of a DELETE that goes on, or of a POST for its name.
+func fixtureRemoving(res *api.Response) bool {
+	var v struct {
+		Status string `json:"status"`
+		Error  string `json:"error"`
+	}
+	if res.JSON(&v) != nil {
+		return false
+	}
+	return res.Status == http.StatusAccepted && v.Status == "removing" ||
+		(res.Status == http.StatusConflict || res.Status == http.StatusServiceUnavailable) && v.Error == "organization-removing"
+}
+
 // EnsureOrganization creates the Organization slug, unless it exists, and
 // waits until its state is done. When it exists and is done, nothing is sent
 // but the list.
@@ -104,9 +127,16 @@ func EnsureOrganization(ctx context.Context, cc *CheckContext, slug string) erro
 	}
 	if row == nil {
 		body := map[string]any{"subdomain": slug, "admin_email": slug + "@acceptance.invalid", "kind": "internal", "plan_slug": fixturePlan}
-		res, err := cc.API.Do(ctx, http.MethodPost, "/api/v1/organizations", body)
+		var res *api.Response
+		_, err := poll(ctx, fixtureWaits.gone, fixtureWaits.every, func() (bool, string, error) {
+			var perr error
+			if res, perr = cc.API.Do(ctx, http.MethodPost, "/api/v1/organizations", body); perr != nil {
+				return false, "", perr
+			}
+			return !fixtureRemoving(res), fmt.Sprintf("HTTP %d: %s", res.Status, trunc(string(res.Body), 300)), nil
+		})
 		if err != nil {
-			return err
+			return fmt.Errorf("POST /api/v1/organizations %s: the name is not free: %w", slug, err)
 		}
 		if res.Status != http.StatusAccepted {
 			return fmt.Errorf("POST /api/v1/organizations %s: HTTP %d (want 202): %s", slug, res.Status, trunc(string(res.Body), 300))
@@ -219,8 +249,8 @@ func installAccepted(res *api.Response) error {
 }
 
 // RemoveOrganization deletes the Organization slug, when it is listed, and
-// waits until the API no longer has it and no Application is left in its
-// namespace.
+// waits until the DELETE answers that nothing of it stands, the API no longer
+// has it and no Application is left in its namespace.
 func RemoveOrganization(ctx context.Context, cc *CheckContext, slug string) error {
 	if err := fixtureRefuse(cc, slug); err != nil {
 		return err
@@ -239,6 +269,24 @@ func RemoveOrganization(ctx context.Context, cc *CheckContext, slug string) erro
 		}
 		if res.Status < 200 || res.Status > 299 {
 			return fmt.Errorf("DELETE /api/v1/organizations/%s (%s): HTTP %d: %s", row.ID, slug, res.Status, trunc(string(res.Body), 300))
+		}
+		_, err = poll(ctx, fixtureWaits.gone, fixtureWaits.every, func() (bool, string, error) {
+			if !fixtureRemoving(res) && res.Status < http.StatusInternalServerError {
+				if res.Status > 299 && res.Status != http.StatusNotFound {
+					return false, "", fmt.Errorf("the DELETE sent again: HTTP %d: %s", res.Status, trunc(string(res.Body), 300))
+				}
+				return true, "", nil
+			}
+			last := fmt.Sprintf("HTTP %d: %s", res.Status, trunc(string(res.Body), 300))
+			next, derr := cc.API.Do(ctx, http.MethodDelete, "/api/v1/organizations/"+url.PathEscape(row.ID), nil)
+			if derr != nil {
+				return false, derr.Error(), nil
+			}
+			res = next
+			return false, last, nil
+		})
+		if err != nil {
+			return fmt.Errorf("the removal of the Organization %s does not end: %w", slug, err)
 		}
 	}
 	_, err = poll(ctx, fixtureWaits.gone, fixtureWaits.every, func() (bool, string, error) {

@@ -66,6 +66,33 @@ func (c nsCache) Get(id, kind, ns, name string) *unstructured.Unstructured {
 	return o
 }
 
+// intakeGit is the Git server of the removal and of an order's name: the fleet
+// repository of the Organization sim and the Organizations' own repositories
+// of the Application sim.
+type intakeGit struct {
+	sectionsSim
+	app *fluxSim
+}
+
+func (g intakeGit) of(r gitwrite.Repo) gitwrite.Writer {
+	if r == intent.OfferRepo {
+		return g.sectionsSim
+	}
+	return g.app
+}
+
+func (g intakeGit) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
+	return g.of(c.Repo).Commit(ctx, c)
+}
+
+func (g intakeGit) Read(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, p string) ([]byte, string, error) {
+	return g.of(r).Read(ctx, s, r, p)
+}
+
+func (g intakeGit) List(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, dir string) ([]gitwrite.Entry, error) {
+	return g.of(r).List(ctx, s, r, dir)
+}
+
 // intakeFixture is the route over a Handler whose cluster holds the
 // Blueprints of the initial Applications and the Organization acme.
 type intakeFixture struct {
@@ -96,6 +123,7 @@ func newIntakeFixture(t *testing.T) *intakeFixture {
 	installTokenReviewReactor(t, f.core, orgintake.ProvisioningServiceAccount)
 	orgs := func(ctx context.Context) (intent.Deps, error) {
 		d, err := f.org.deps(ctx)
+		d.Git = intakeGit{sectionsSim: sectionsSim{orgFluxSim: f.org}, app: f.app}
 		d.Cache = nsCache{ObjectCache: d.Cache, cluster: dyn}
 		return d, err
 	}

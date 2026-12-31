@@ -112,17 +112,17 @@ rules:
   # #5513 shipped that observation for CNPG Clusters WITHOUT this grant, so on
   # every Sovereign the List returned Forbidden, the code skipped the error,
   # and the guard could not fail no matter how dead the database was. Measured
-  # on hw292 2026-08-09:
+  # on 2026-08-09:
   #
-  #   kubectl auth can-i list clusters.postgresql.cnpg.io -n hw292-omani-works \
+  #   kubectl auth can-i list clusters.postgresql.cnpg.io -n <organization> \
   #     --as=system:serviceaccount:catalyst-system:catalyst-application-controller
   #   -> no
   #   # control, same impersonation, kind the controller DOES observe:
-  #   kubectl auth can-i list helmreleases.helm.toolkit.fluxcd.io -n hw292-omani-works \
+  #   kubectl auth can-i list helmreleases.helm.toolkit.fluxcd.io -n <organization> \
   #     --as=system:serviceaccount:catalyst-system:catalyst-application-controller
   #   -> yes
   #
-  # Application hw292-omani-works/uat-ahs-pg was therefore Ready=True over a
+  # Application uat-ahs-pg was therefore Ready=True over a
   # CNPG Cluster whose own status.conditions[Ready] was False with
   # status.readyInstances absent — on 2 of 2 per-Org Postgres clusters.
   #
@@ -144,4 +144,12 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "list"]
+  # SVC-666: an Application on a shared bucket or database waits for its binding, which the writer
+  # reports on its Job (bp-object-bucket), ObjectBucket or PostgresInstance. Read only.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["list"]
+  - apiGroups: ["compose.openova.io"]
+    resources: ["objectbuckets", "postgresinstances"]
+    verbs: ["list"]
 {{- end }}

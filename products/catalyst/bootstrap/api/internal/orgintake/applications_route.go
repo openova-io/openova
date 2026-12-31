@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
@@ -21,6 +22,9 @@ import (
 // commit path of package intent, with the Application dependencies deps: the
 // Application's file is deleted as the console deletes one (a live
 // Application without a file is adopted first), and Flux prunes the object.
+// Its sections of shared Contexts are rebuilt without it before and once more
+// after, as the console does (package binding, remove.go); an uninstall sent
+// again for an Application already gone rebuilds them too.
 // With legacy, the earlier pipeline's WordPress of org is removed first, in
 // its own one commit (removeLegacy). present is false when neither the
 // earlier pipeline's files, nor the Application's file, nor its object is
@@ -49,6 +53,9 @@ func remove(ctx context.Context, deps intent.DepsFunc, org, name string, legacy 
 		}
 	}
 	if rerr != nil && live == nil {
+		if ref := binding.Rebuild(ctx, d, nil, org, false, gitwrite.Identity{}); ref != nil {
+			return removedLegacy, legacyOut, ref
+		}
 		return removedLegacy, legacyOut, nil
 	}
 	if live != nil {
@@ -56,8 +63,17 @@ func remove(ctx context.Context, deps intent.DepsFunc, org, name string, legacy 
 			return removedLegacy, intent.Outcome{}, err
 		}
 	}
+	if ref := binding.RemoveSections(ctx, d, nil, org, []string{name}, gitwrite.Identity{}); ref != nil {
+		return removedLegacy, intent.Outcome{}, ref
+	}
 	out, err := intent.DeleteApplication(ctx, d, org, name, gitwrite.Identity{}, gitwrite.ViaEvent)
-	return true, out, err
+	if err != nil {
+		return true, out, err
+	}
+	if ref := binding.Rebuild(ctx, d, nil, org, false, gitwrite.Identity{}); ref != nil {
+		return true, out, ref
+	}
+	return true, out, nil
 }
 
 // legacyInstalled refuses, 409 LegacyInstallRefusal, the install of
@@ -200,7 +216,7 @@ func (rt *Route) uninstall(w http.ResponseWriter, ctx context.Context, slug, pro
 		return
 	}
 	if err != nil {
-		intent.WriteRefusal(w, err)
+		refused(w, err)
 		return
 	}
 	if !present {

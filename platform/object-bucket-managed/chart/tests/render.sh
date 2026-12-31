@@ -58,6 +58,9 @@ check "R1 no field of it, at any depth, is a selector or a reference to a Compos
 
 render "$TMP/two.yaml" "[$(ctx acme probe objects),$(ctx beta probe objects)]"
 O2=$(expected_object beta probe objects)
+render "$TMP/id.yaml" "[$(ctx acme probe objects | sed 's/"mode":"shared"/"mode":"shared","organizationId":"second"/')]"
+check "R2 an Organization's id is in the name: a second Organization of the name has another bucket" \
+  test "$(q '.metadata.name' "$TMP/id.yaml")" = "$(expected_object acme probe objects/second)"
 check "R2 two Contexts of one name in two namespaces render two ObjectBuckets of two names" \
   test "$(q '.metadata.name' "$TMP/two.yaml" | sort | tr '\n' ' ')" = "$(printf '%s\n%s\n' "$O1" "$O2" | sort | tr '\n' ' ')"
 render "$TMP/e2.yaml" "[$(ctx acme probe objects | sed 's#/e1"#/e2"#')]"

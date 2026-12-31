@@ -1258,6 +1258,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			Values:           merged,
 			SourceNamespace:  r.Cfg.SourceNamespace,
 			IntervalSeconds:  r.Cfg.HelmReleaseIntervalSeconds,
+			TimeoutSeconds:   r.Cfg.HelmReleaseTimeoutSeconds,
+			InstallRetries:   r.Cfg.HelmReleaseInstallRetries,
+			UpgradeRetries:   r.Cfg.HelmReleaseUpgradeRetries,
 			OwnerAppUID:      string(app.GetUID()),
 			OwnerAppGen:      app.GetGeneration(),
 			DisableWait:      bpDisableWait,
@@ -1455,7 +1458,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	case PhaseDegraded:
 		finalReady = "False"
 		finalReason = hrReason
-		finalMessage = hrMessage
+		finalMessage = hrMessage + r.awaitSharedBindings(ctx, app, fanoutHRRefs)
 	case PhaseProvisioning:
 		// ADR-0015 D7 — Provisioning means the downstream HelmRelease(s)
 		// have not reported Ready yet. Before D7 this published Ready=True
@@ -1465,7 +1468,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		finalReady = "Unknown"
 		finalReason = ReasonProgressing
 		finalMessage = fmt.Sprintf("Application %s/%s committed into %d region(s); waiting for the downstream HelmRelease(s) to report Ready",
-			app.GetNamespace(), app.GetName(), effectiveRegions)
+			app.GetNamespace(), app.GetName(), effectiveRegions) + r.awaitSharedBindings(ctx, app, fanoutHRRefs)
 	case PhaseReady:
 		finalReady = "True"
 		finalReason = ReasonReconciled

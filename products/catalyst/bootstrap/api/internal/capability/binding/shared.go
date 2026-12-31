@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -71,7 +72,9 @@ type SharedBinding struct {
 	Context        map[string]interface{} `json:"-"`
 }
 
-// SharedBindings returns every binding of apps that holds a Context, Applications and aliases by name.
+// SharedBindings returns every binding of apps that holds a Context, Applications and aliases by name. The Context
+// carries the identity of its record's Organization (consumer.organizationId, absent for an Organization without one),
+// which the charts take into the name of a bucket: a second Organization of a name never gets the first one's.
 func SharedBindings(apps []*unstructured.Unstructured) []SharedBinding {
 	var out []SharedBinding
 	for _, app := range apps {
@@ -87,6 +90,11 @@ func SharedBindings(apps []*unstructured.Unstructured) []SharedBinding {
 			ctxEntry, _ := b["context"].(map[string]interface{})
 			if impl == "" || ctxEntry == nil {
 				continue
+			}
+			ctxEntry = runtime.DeepCopyJSON(ctxEntry)
+			unstructured.RemoveNestedField(ctxEntry, "consumer", "organizationId")
+			if id := intent.OrganizationID(app); id != "" {
+				_ = unstructured.SetNestedField(ctxEntry, id, "consumer", "organizationId")
 			}
 			ns, _, _ := unstructured.NestedString(ctxEntry, "consumer", "namespace")
 			capName, _ := b["capability"].(string)
@@ -228,10 +236,14 @@ func InstanceRelease(p capability.Placement, version string) *unstructured.Unstr
 }
 
 // OrgState is what a Reader answers of an Organization at the moment it is asked: whether it is alive (its record
-// exists and is not being deleted) and its Application records.
+// exists and is not being deleted) and its own Application records. Removed: the call that asks removes the
+// Organization, so its section becomes the mark of a removed Organization. Foreign names the records of its repository
+// that carry another identity than the Organization's, with the reason: they are never projected.
 type OrgState struct {
-	Alive bool
-	Apps  []*unstructured.Unstructured
+	Alive   bool
+	Removed bool
+	Apps    []*unstructured.Unstructured
+	Foreign []string
 }
 
 // Reader answers an Organization's state fresh at each call, from the repository as it is then (OrgReader).
@@ -245,8 +257,8 @@ var ErrOrganizationGone = errors.New("the Organization does not exist or is bein
 // errChanged is the failure of an attempt whose Reader answered differently after its commit than before it.
 var errChanged = errors.New("the Organization's records changed while its section was written")
 
-// Gone is the Reader of a removed Organization: not alive, no Application.
-func Gone(context.Context) (OrgState, error) { return OrgState{}, nil }
+// Gone is the Reader of an Organization that the caller removes: not alive, no Application.
+func Gone(context.Context) (OrgState, error) { return OrgState{Removed: true}, nil }
 
 // Fixed is the Reader of an alive Organization whose Application records are apps, whatever the repository holds:
 // for a caller that holds no repository of the Organization (tests and the dry run's callers).
@@ -256,14 +268,16 @@ func Fixed(apps []*unstructured.Unstructured) Reader {
 
 // OrgReader is the Reader of Organization org in d: not alive when its record in the offer repository is absent or
 // the live object is being deleted; otherwise its Application records (intent.Applications) without those named in
-// gone (the first step of a removal, which runs before the record is deleted). Each call reads the repository again.
+// gone (the first step of a removal, which runs before the record is deleted) and without those that do not carry the
+// Organization's own identity (intent.OrganizationID): the repository of a name outlives its Organization, and a file
+// of an earlier one is never the present one's. Each call reads the repository again.
 func OrgReader(d intent.Deps, org string, gone []string) Reader {
 	drop := map[string]bool{}
 	for _, n := range gone {
 		drop[n] = true
 	}
 	return func(ctx context.Context) (OrgState, error) {
-		_, _, err := d.Git.Read(ctx, gitwrite.FleetIntent(d.FQDN), intent.OfferRepo, intent.OrganizationPath(d.FQDN, org))
+		raw, _, err := d.Git.Read(ctx, gitwrite.FleetIntent(d.FQDN), intent.OfferRepo, intent.OrganizationPath(d.FQDN, org))
 		if errors.Is(err, gitwrite.ErrNotFound) {
 			return OrgState{}, nil
 		}
@@ -279,9 +293,17 @@ func OrgReader(d intent.Deps, org string, gone []string) Reader {
 		if err != nil {
 			return OrgState{}, err
 		}
-		st := OrgState{Alive: true}
+		var record unstructured.Unstructured
+		if err := yaml.Unmarshal(raw, &record.Object); err != nil {
+			return OrgState{}, fmt.Errorf("the record of Organization %s: %w", org, err)
+		}
+		st, id := OrgState{Alive: true}, intent.OrganizationID(&record)
 		for _, a := range all {
-			if !drop[a.GetName()] {
+			switch {
+			case drop[a.GetName()]:
+			case intent.OrganizationID(a) != id:
+				st.Foreign = append(st.Foreign, a.GetName())
+			default:
 				st.Apps = append(st.Apps, a)
 			}
 		}
@@ -296,7 +318,7 @@ func stateKey(s OrgState) string {
 	for _, b := range SharedBindings(s.Apps) {
 		rows = append(rows, []interface{}{b.Application, b.Alias, b.Capability, b.Implementation, b.Path, b.Namespace, b.Context})
 	}
-	raw, _ := json.Marshal(map[string]interface{}{"alive": s.Alive, "bindings": rows})
+	raw, _ := json.Marshal(map[string]interface{}{"alive": s.Alive, "removed": s.Removed, "bindings": rows})
 	return string(raw)
 }
 
@@ -314,7 +336,9 @@ func stateKey(s OrgState) string {
 //   - ProjectAttempts attempts in all; then the last failure is answered and the caller answers 503
 //     shared-section-not-written.
 //
-// An empty section removes the Organization's key. A placement with InstanceInModule also gets InstanceFile,
+// An empty section removes the Organization's key, but in a removal (OrgState.Removed): there it becomes an empty map,
+// the mark on which a chart deletes what it keeps for an uninstalled Application, a bucket with its objects. Only
+// the removal sets the mark; it stays until an Organization of the name is alive again. A placement with InstanceInModule also gets InstanceFile,
 // written only when the Organization is alive and the first region has none, with the chart version
 // versions[blueprint]. A section equal to the one in Git keeps its change identifier, so an unchanged call
 // commits nothing. Placements must be Shared. Only the Contexts Trusted accepts are projected; each one it
@@ -347,6 +371,10 @@ func Project(ctx context.Context, w gitwrite.Writer, fqdn, org string, placement
 		for _, r := range append(refused, left...) {
 			slog.Warn("a Context is left out of its Organization's shared section", "organization", org,
 				"application", r.Application, "alias", r.Alias, "reason", r.Reason)
+		}
+		for _, name := range st.Foreign {
+			slog.Warn("an Application file of the Organization's repository carries another identity than the Organization's: its Contexts are not placed",
+				"organization", org, "application", name, "annotation", intent.OrganizationIDAnnotation)
 		}
 		switch {
 		case !st.Alive:
@@ -552,15 +580,20 @@ func readDocs(ctx context.Context, w gitwrite.Writer, fqdn string, placements []
 
 // place admits and places org's section of the trusted bindings bs in every document read and checks the whole
 // document with the chart's rules (CheckDocument: a document the chart refuses answers errNotRendered and
-// gitwrite.ErrInvalid). It writes nothing.
-func (b *built) place(org string, bs []SharedBinding) error {
+// gitwrite.ErrInvalid). st is the state bs was read with: it decides what an empty section becomes (Project). It
+// writes nothing.
+func (b *built) place(org string, st OrgState, bs []SharedBinding) error {
 	for i := range b.docs {
 		bd := &b.docs[i]
 		in, left := admit(bd.p, bd.doc, org, bs)
 		b.left = append(b.left, left...)
-		if sec := Section(in, bd.p.Blueprint); len(sec) > 0 {
+		held, _ := bd.doc.sections[org].(map[string]interface{})
+		switch sec := Section(in, bd.p.Blueprint); {
+		case len(sec) > 0:
 			bd.doc.sections[org] = sec
-		} else {
+		case st.Removed:
+			bd.doc.sections[org] = map[string]interface{}{}
+		case st.Alive || len(held) > 0:
 			delete(bd.doc.sections, org)
 		}
 		if err := CheckDocument(bd.p.Blueprint, bd.p.Namespace, nil, bd.doc.sections); err != nil {
@@ -572,24 +605,25 @@ func (b *built) place(org string, bs []SharedBinding) error {
 
 // DryProject is Project run dry: with readDocs and place, the functions Project writes with, it answers by module
 // the document each region would hold after the projection of apps (Organization org's repository as it would be)
-// and the Contexts it would leave out. It writes nothing. A document the chart refuses answers errNotRendered.
-func DryProject(ctx context.Context, w gitwrite.Writer, fqdn, org string, placements []capability.Placement, apps []*unstructured.Unstructured) (map[string]map[string]interface{}, []Refused, error) {
+// the Contexts it would leave out for want of room (left) and those Trusted refuses (refused). It writes nothing.
+// A document the chart refuses answers errNotRendered.
+func DryProject(ctx context.Context, w gitwrite.Writer, fqdn, org string, placements []capability.Placement, apps []*unstructured.Unstructured) (docs map[string]map[string]interface{}, left, refused []Refused, err error) {
 	if len(placements) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	b, err := readDocs(ctx, w, fqdn, placements)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	bs, _ := Trusted(org, SharedBindings(apps))
-	if err := b.place(org, bs); err != nil {
-		return nil, nil, err
+	bs, refused := Trusted(org, SharedBindings(apps))
+	if err := b.place(org, OrgState{Alive: true}, bs); err != nil {
+		return nil, nil, nil, err
 	}
-	docs := map[string]map[string]interface{}{}
+	docs = map[string]map[string]interface{}{}
 	for _, d := range b.docs {
 		docs[d.p.Module] = d.doc.sections
 	}
-	return docs, b.left, nil
+	return docs, b.left, refused, nil
 }
 
 // projectOnce is one attempt of Project: the documents and their blobs first (readDocs), then the Organization as
@@ -610,7 +644,7 @@ func projectOnce(ctx context.Context, w gitwrite.Writer, fqdn, org string, place
 	if st.Alive {
 		bs, refused = Trusted(org, SharedBindings(st.Apps))
 	}
-	if err := b.place(org, bs); err != nil {
+	if err := b.place(org, st, bs); err != nil {
 		return gitwrite.Result{}, st, nil, nil, err
 	}
 	changeID := gitwrite.NewChangeID()

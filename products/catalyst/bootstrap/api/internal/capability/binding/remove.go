@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -26,8 +27,8 @@ import (
 
 // RemoveSections rebuilds Organization org's section of every shared document that holds it, without the
 // Applications named in gone: the document of every module of a shared implementation of idx (nil: the index the
-// binary embeds) whose first region holds a section of org. gone nil removes the Organization: every such section
-// is deleted. An Application delete whose Applications bind no shared implementation has nothing to rebuild.
+// binary embeds) that holds the key org in any region. gone nil removes the Organization: every such section becomes
+// the mark of a removed Organization (Project). An Application delete whose Applications bind no shared implementation has nothing to rebuild.
 func RemoveSections(ctx context.Context, d intent.Deps, idx capability.Index, org string, gone []string, author gitwrite.Identity) *Refusal {
 	notRemoved := func(err error) *Refusal {
 		return &Refusal{Status: http.StatusServiceUnavailable, Code: "shared-section-not-written",
@@ -56,7 +57,7 @@ func RemoveSections(ctx context.Context, d intent.Deps, idx capability.Index, or
 		}
 		read = OrgReader(d, org, gone)
 	}
-	placements, err := holding(ctx, d, idx, org)
+	placements, err := holding(ctx, d, idx, org, gone == nil)
 	if err != nil {
 		return notRemoved(err)
 	}
@@ -85,7 +86,7 @@ func removalWritten(err error) bool {
 // Rebuild rebuilds Organization org's sections from its repository as it is now, the last step of a removal after
 // the delete of its record: every module whose document holds a section of org or that a shared binding of the
 // Organization's Applications names, under compare-and-swap with the bounded retry of Project. deleted is the
-// removal of the Organization itself: it has no Application and every section of it goes. A failure answers 503
+// removal of the Organization itself: it has no Application and no section, only the mark. A failure answers 503
 // shared-section-not-written: the record is removed, and the same delete sent again rebuilds the sections.
 func Rebuild(ctx context.Context, d intent.Deps, idx capability.Index, org string, deleted bool, author gitwrite.Identity) *Refusal {
 	notRebuilt := func(err error) *Refusal {
@@ -108,7 +109,7 @@ func Rebuild(ctx context.Context, d intent.Deps, idx capability.Index, org strin
 	} else if err != nil {
 		return notRebuilt(err)
 	}
-	placements, err := holding(ctx, d, idx, org)
+	placements, err := holding(ctx, d, idx, org, deleted)
 	if err != nil {
 		return notRebuilt(err)
 	}
@@ -136,82 +137,38 @@ func Rebuild(ctx context.Context, d intent.Deps, idx capability.Index, org strin
 	return nil
 }
 
-// holding returns the placement of every module of a shared implementation of idx whose document in any region
-// (by name) holds a section of org, one per module; the shared instance is never written by a removal. A fleet
-// repository without a region folder holds no section.
-func holding(ctx context.Context, d intent.Deps, idx capability.Index, org string) ([]capability.Placement, error) {
-	if idx == nil {
-		var err error
-		if idx, err = embeddedIndex(); err != nil {
-			return nil, err
-		}
-	}
-	regions, err := compliance.Regions(ctx, d.Git, d.FQDN)
-	if errors.Is(err, compliance.ErrNoRegion) || errors.Is(err, gitwrite.ErrNotFound) {
-		return nil, nil
-	}
+// holding returns the placement of every module of a shared implementation of idx whose document in any region holds
+// the key org, one per module; the shared instance is never written by a removal. The removal of an Organization
+// (removed) also takes the modules whose instance still holds something for it without a section: what an uninstalled
+// Application left. A region that cannot answer that does not hold the removal back here: Standing names it.
+func holding(ctx context.Context, d intent.Deps, idx capability.Index, org string, removed bool) ([]capability.Placement, error) {
+	docs, err := sectionsOf(ctx, d, idx, org)
 	if err != nil {
 		return nil, err
 	}
 	var out []capability.Placement
 	seen := map[string]bool{}
-	for _, c := range idx.Capabilities() {
-		for _, p := range idx.Placements(c) {
-			if !p.Shared() || p.Module == "" || p.SharedInstance == "" || seen[p.Module] {
-				continue
-			}
+	add := func(p capability.Placement) {
+		if !seen[p.Module] {
 			seen[p.Module] = true
-			scope := gitwrite.RegionPlatform(d.FQDN, []string{p.Module}, regions)
-			for _, r := range regions {
-				raw, _, err := d.Git.Read(ctx, scope, compliance.FleetRepo, regionFile(d.FQDN, r, p.Module, ContextsFile))
-				if errors.Is(err, gitwrite.ErrNotFound) {
-					continue
-				}
-				if err != nil {
-					return nil, err
-				}
-				doc, err := readContexts(raw)
-				if err != nil {
-					return nil, fmt.Errorf("%s of module %s in region %s: %w", ContextsFile, p.Module, r, err)
-				}
-				if _, ok := doc.sections[org]; ok {
-					p.InstanceInModule = false
-					out = append(out, p)
-					break
-				}
-			}
+			p.InstanceInModule = false
+			out = append(out, p)
 		}
 	}
+	for _, s := range docs {
+		add(s.p)
+	}
+	if !removed {
+		return out, nil
+	}
+	held, err := heldByWriters(d, idx, org)
+	if err != nil {
+		slog.Warn("what the shared instances hold for a removed Organization cannot be read yet", "organization", org, "err", err)
+	}
+	for _, h := range held {
+		add(h.p)
+	}
 	return out, nil
-}
-
-// RemoveBefore wraps del, the delete of an Organization's record, and write, the writer of its route's answers, so
-// that del first removes the sections of the Organization org names (RemoveSections), then deletes the record, then
-// rebuilds the sections from the repository as it is then (Rebuild), and writes the refusal of a removal or rebuild
-// that fails instead of the answer the route gives to a failed del. kept is called with a record removed whose
-// sections are not rebuilt, so that the same delete sent again finds it. Both are made per request.
-func RemoveBefore[R any](d intent.Deps, idx capability.Index, org func(R) string, author gitwrite.Identity,
-	del func(context.Context, R) error, kept func(context.Context, R), write func(http.ResponseWriter, int, any)) (func(context.Context, R) error, func(http.ResponseWriter, int, any)) {
-	var refused *Refusal
-	return func(ctx context.Context, rec R) error {
-			if refused = RemoveSections(ctx, d, idx, org(rec), nil, author); refused != nil {
-				return refused
-			}
-			if err := del(ctx, rec); err != nil {
-				return err
-			}
-			if refused = Rebuild(ctx, d, idx, org(rec), true, author); refused != nil {
-				kept(ctx, rec)
-				return refused
-			}
-			return nil
-		}, func(w http.ResponseWriter, status int, body any) {
-			if refused != nil {
-				refused.Write(w)
-				return
-			}
-			write(w, status, body)
-		}
 }
 
 // DeleteApplication deletes Application name, the object app, from the repository of Organization app's namespace

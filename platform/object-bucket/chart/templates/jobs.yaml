@@ -7,12 +7,22 @@ goes away needs nobody (README, "A Job that does not succeed"). A chart before t
 after 4 tries; "until-done" in the digest gives each Context a new name here, so Flux's upgrade
 replaces such a Failed Job by one that runs.
 
-ConfigMap <release>-contexts lists the Contexts of the revision, one key per bucket. On an upgrade
-the chart reads that list as the cluster holds it (lookup): a Context in it that is gone from
-.Values.buckets gets a pre-upgrade Job with MODE=remove, which deletes its key and its binding and
-keeps the bucket. A failed removal fails the upgrade before the list changes, so the next attempt,
-which kit slot 63 makes without an end (upgrade.remediation.retries -1), renders it again. helm template has no
-cluster: it renders no removal.
+ConfigMap <release>-contexts lists the buckets this release holds, one key per bucket. On an upgrade
+the chart reads that list as the cluster holds it (lookup, or .Values.previousContexts in a test) and
+answers for each bucket in it whose Context is gone (objectBucket.gone):
+
+- the Organization still exists (an Application was uninstalled): a pre-upgrade Job with MODE=remove
+  deletes the key and the binding and keeps the bucket; the entry stays in the list with "kept": true,
+  so that the bucket is known when the Organization goes. A kept entry gets no second Job.
+- the Organization was removed, which its section says by an empty map (organizationContexts.<org>: {}):
+  the Job also deletes the bucket with its objects, and the entry leaves the list. A bucket with an
+  object lock is never deleted here: it stays in the list.
+
+A failed removal fails the upgrade before the list changes, so the next attempt, which kit slot 63
+makes without an end (upgrade.remediation.retries -1), renders it again. helm template has no cluster:
+it renders a removal only from .Values.previousContexts. The annotation names the consumer namespaces of
+the list: the API reads them to say what a removed Organization still has (its cache holds no data of a
+ConfigMap).
 */ -}}
 {{- $contexts := include "objectBucket.contexts" . | fromJsonArray }}
 {{- $script := .Files.Get "files/context.sh" }}
@@ -25,6 +35,15 @@ cluster: it renders no removal.
 {{ include "objectBucket.job" (dict "root" $ "ctx" $ctx "mode" "create" "hook" ""
   "name" (printf "%s-%s" $release (sha256sum (printf "%s|%s|%s|until-done" (toJson $ctx) $settings $script) | trunc 16))) }}
 {{- end }}
+{{- $gone := include "objectBucket.gone" (dict "root" . "current" $current) | fromJsonArray }}
+{{- $held := deepCopy $current }}
+{{- range $g := $gone }}
+{{- if $g.stays }}{{ $_ := set $held $g.old.bucket (toJson $g.old) }}{{ end }}
+{{- end }}
+{{- $namespaces := dict }}
+{{- range $bucket, $raw := $held }}
+{{- $_ := set $namespaces (fromJson $raw).namespace true }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -33,19 +52,16 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "objectBucket.labels" . | nindent 4 }}
+  annotations:
+    catalyst.openova.io/context-namespaces: {{ keys $namespaces | sortAlpha | join "," | quote }}
 data:
-  {{- range $bucket, $raw := $current }}
+  {{- range $bucket, $raw := $held }}
   {{ $bucket }}: {{ $raw | quote }}
   {{- end }}
-{{- $previous := lookup "v1" "ConfigMap" .Release.Namespace (printf "%s-contexts" .Release.Name) }}
-{{- range $bucket, $raw := ($previous.data | default dict) }}
-{{- if not (hasKey $current $bucket) }}
-{{- $old := fromJson $raw }}
-{{- if or (ne (toString $old.bucket) $bucket) (not $old.path) (not $old.key) }}
-{{- fail (printf "bp-object-bucket: ConfigMap %s-contexts holds a Context %s that is not a Context of this chart" $.Release.Name $bucket) }}
-{{- end }}
+{{- range $g := $gone }}
+{{- if $g.job }}
 ---
-{{ include "objectBucket.job" (dict "root" $ "ctx" $old "mode" "remove" "hook" "pre-upgrade"
-  "name" (printf "%s-rm-%s" (trunc 27 $.Release.Name | trimSuffix "-") (sha256sum (printf "%s|%s|%s" $raw $settings $script) | trunc 16))) }}
+{{ include "objectBucket.job" (dict "root" $ "ctx" $g.old "mode" "remove" "hook" "pre-upgrade" "deleteBucket" $g.delete
+  "name" (printf "%s-rm-%s" (trunc 27 $.Release.Name | trimSuffix "-") (sha256sum (printf "%s|%v|%s|%s" $g.raw $g.delete $settings $script) | trunc 16))) }}
 {{- end }}
 {{- end }}

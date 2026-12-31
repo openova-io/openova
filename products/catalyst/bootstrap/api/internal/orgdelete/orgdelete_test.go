@@ -18,6 +18,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -107,7 +108,7 @@ func TestUnrecorded(t *testing.T) {
 		{name: "deletes the CR the tenant id names", id: "t-1", dyn: fakeDyn(orgCR("acme", "t-1"), orgCR("other", "t-2")),
 			status: http.StatusNoContent, deleted: []store.OrganizationProvisionRecord{{OrganizationID: "t-1", Subdomain: "acme"}}},
 		{name: "deletes the CR the slug names", id: "other", dyn: fakeDyn(orgCR("acme", "t-1"), orgCR("other", "t-2")),
-			status: http.StatusNoContent, deleted: []store.OrganizationProvisionRecord{{OrganizationID: "other", Subdomain: "other"}}},
+			status: http.StatusNoContent, deleted: []store.OrganizationProvisionRecord{{OrganizationID: "t-2", Subdomain: "other"}}},
 		{name: "no CR is named", id: "t-9", dyn: fakeDyn(orgCR("acme", "t-1")), status: http.StatusNotFound, errField: "org-tenant-not-found"},
 		{name: "no in-cluster client", id: "t-1", clientErr: errors.New("in-cluster config unavailable"), status: http.StatusNotFound, errField: "org-tenant-not-found"},
 		{name: "the Sovereign's own Organization is not named", id: "hw292-omani-works", dyn: fakeDyn(platformCR("hw292-omani-works", "")),
@@ -121,13 +122,13 @@ func TestUnrecorded(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var deleted []store.OrganizationProvisionRecord
-			del := func(_ context.Context, rec store.OrganizationProvisionRecord) error {
+			del := func(_ context.Context, rec store.OrganizationProvisionRecord) (binding.Removed, error) {
 				deleted = append(deleted, rec)
-				return c.delErr
+				return binding.Removed{}, c.delErr
 			}
 			client := func() (dynamic.Interface, error) { return c.dyn, c.clientErr }
 			w := httptest.NewRecorder()
-			Unrecorded(context.Background(), w, c.id, client, del, writeJSON)
+			Unrecorded(context.Background(), w, c.id, client, nil, del, writeJSON)
 			if w.Code != c.status {
 				t.Fatalf("status %d, want %d (body %s)", w.Code, c.status, w.Body.String())
 			}
@@ -151,5 +152,48 @@ func TestUnrecorded(t *testing.T) {
 				t.Fatalf("detail %q, want the apiserver's text %q", body["detail"], c.detail)
 			}
 		})
+	}
+}
+
+// TestUnrecorded_ARemovalGoesOnUntilNothingStands — while something of the Organization stands the route answers 202
+// and names it, and the store keeps the id, so the same delete, by id or by slug, finds the Organization although its
+// CR is gone; once nothing stands it answers 204 and the store holds no trace of the name.
+func TestUnrecorded_ARemovalGoesOnUntilNothingStands(t *testing.T) {
+	st, err := store.NewOrganizationProvisionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	standing := []string{"the database a_db"}
+	del := func(_ context.Context, rec store.OrganizationProvisionRecord) (binding.Removed, error) {
+		out := binding.Removed{RecordGone: true, Standing: standing}
+		return out, Keep(st, rec, out, nil)
+	}
+	call := func(id string, objs ...runtime.Object) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		client := func() (dynamic.Interface, error) { return fakeDyn(objs...), nil }
+		Unrecorded(context.Background(), w, id, client, st.List(), del, writeJSON)
+		return w
+	}
+	w := call("t-1", orgCR("acme", "t-1"))
+	var body struct {
+		Status, Organization string
+		Standing             []string
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusAccepted || body.Status != "removing" ||
+		body.Organization != "acme" || !reflect.DeepEqual(body.Standing, standing) {
+		t.Fatalf("%d %s (%v); want 202 with what stands", w.Code, w.Body.String(), err)
+	}
+	if rec, ok := st.Get("t-1"); !ok || !Unfinished(rec) {
+		t.Fatalf("the store holds %+v (%v); want the unfinished removal", rec, ok)
+	}
+	if w := call("acme"); w.Code != http.StatusAccepted {
+		t.Fatalf("the same delete by slug, the CR gone: %d %s; want 202", w.Code, w.Body.String())
+	}
+	standing = nil
+	if w := call("acme"); w.Code != http.StatusNoContent {
+		t.Fatalf("the last delete: %d %s; want 204", w.Code, w.Body.String())
+	}
+	if _, ok := st.Get("t-1"); ok {
+		t.Fatal("the store keeps the finished removal of an Organization it had no record of")
 	}
 }

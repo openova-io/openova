@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -174,7 +175,13 @@ func newIntentDeps(f *k8scache.Factory, clusterID string, getenv func(string) st
 	if err != nil {
 		return intent.Deps{}, err
 	}
+	// The API's own Git access reads an Organization's repository whose robot is gone; it commits nothing.
+	own, err := intent.OwnGitFromEnv(getenv)
+	if err != nil {
+		return intent.Deps{}, err
+	}
 	return intent.Deps{
+		OwnGit:    own,
 		Git:       w,
 		Cache:     newIntentCache(f),
 		ClusterID: clusterID,
@@ -182,7 +189,56 @@ func newIntentDeps(f *k8scache.Factory, clusterID string, getenv func(string) st
 		SyncWait:  wait,
 		// The flavors a virtual machine may take are the cloud profile's of role virtual-machine.
 		MachineFlavors: providersapi.New(cloudprofile.DefaultDir, providersapi.FromCluster(jobauth.InCluster)).MachineFlavors,
+		Everywhere:     everywhere(f, clusterID),
 	}, nil
+}
+
+// everywhere is intent.Deps.Everywhere over the caches of f: the cluster clusterID and its regions, which the cache
+// names <clusterID>-<region>. A region whose cache has not synced the kind is an error, never an empty answer. A
+// cluster that has no definition of an optional kind holds none of it; the cached definitions say whether it has one.
+func everywhere(f *k8scache.Factory, clusterID string) func(kind, namespace string) ([]*unstructured.Unstructured, error) {
+	return func(kind, namespace string) ([]*unstructured.Unstructured, error) {
+		name, definition := k8scache.CanonicalKindName(kind), ""
+		if k, ok := f.Registry().Get(kind); ok {
+			name = k8scache.CanonicalKindName(k.Name)
+			if k.Optional {
+				definition = k.GVR.Resource + "." + k.GVR.Group
+			}
+		}
+		synced, found := f.Synced(), false
+		var out []*unstructured.Unstructured
+		for _, id := range f.Clusters() {
+			if id != clusterID && !strings.HasPrefix(id, clusterID+"-") {
+				continue
+			}
+			found = true
+			if !synced[id][name] {
+				if definition != "" && synced[id][k8scache.KindCustomResourceDefinition] {
+					defs, _, err := f.List(id, k8scache.KindCustomResourceDefinition, nil)
+					if err != nil {
+						return nil, err
+					}
+					if !slices.ContainsFunc(defs, func(o *unstructured.Unstructured) bool { return o.GetName() == definition }) {
+						continue
+					}
+				}
+				return nil, fmt.Errorf("the informer cache of %s has not synced %s", id, name)
+			}
+			items, _, err := f.List(id, kind, nil)
+			if err != nil {
+				return nil, err
+			}
+			for _, it := range items {
+				if it.GetNamespace() == namespace {
+					out = append(out, it)
+				}
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("the informer cache holds no cluster %s", clusterID)
+		}
+		return out, nil
+	}
 }
 
 // entitlementRedeliver is how long a decision event that is not committed
