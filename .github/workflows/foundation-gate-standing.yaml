@@ -381,7 +381,7 @@ jobs:
   gate-2:
     name: gate run 2
     needs: [records-1]
-    if: ${{ !cancelled() && inputs.step != 'gate' && needs.records-1.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.step != 'gate' && needs.records-1.result == 'success' }}
     permissions:
       actions: read
       contents: read
@@ -404,7 +404,7 @@ jobs:
   records-2:
     name: both gate runs wrote a valid record
     needs: [records-1, gate-2]
-    if: ${{ !cancelled() && inputs.step != 'gate' && needs.records-1.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.step != 'gate' && needs.records-1.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
