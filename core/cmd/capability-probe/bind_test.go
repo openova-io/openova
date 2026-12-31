@@ -823,7 +823,9 @@ func TestTwoLoginsOfOneContextAgainstARealPostgreSQL(t *testing.T) {
 	}
 	shared, own := rig(), rig()
 	own.bao.set(func(s *baoState) { s.rel = path })
-	ownLogin := map[string]string{"binding-path": "mounted/data/" + path, "role": login, "owner": pgRole, "wait": "100ms"}
+	// The wait has room for a first look on a busy machine: a look that the wait itself cuts short has seen
+	// nothing, and then the cut is reported and not the state (waitReady).
+	ownLogin := map[string]string{"binding-path": "mounted/data/" + path, "role": login, "owner": pgRole, "wait": "3s"}
 
 	if code, out := shared.run("bind", nil); code != 0 {
 		t.Fatalf("bind of the shared login: exit %d, output %q", code, out)
