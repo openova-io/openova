@@ -438,7 +438,7 @@ while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
   if grep -q -x -F "$old $u" "$tmp/units"; then stop_unit "$old" "$u"; fi
   rm -f "$h/.done"
   # shellcheck disable=SC2046 # the workflow names are words
-  if start_run "$m" "$prio" "$pr" "$sha" $(sed -n '1,2p' "$h/.again"); then
+  if start_run "$m" "$prio" "$pr" "$sha" $(sed -n '1,2p' "$h/.again" | tr -cd 'A-Za-z0-9._+ \n-'); then
     echo "$m" > "$h/.machine"
     mv "$h/.again" "$h/.again-started"
     log "pull request $pr ($ref): its second round starts on $m: $(sed -n 2p "$h/.again-started")"

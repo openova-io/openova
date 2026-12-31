@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The lab: a repository with a main, the runner's mirror of it, and a GitHub that merges as the real
@@ -29,6 +30,8 @@ type mergeLab struct {
 	inMerge     func()         // happens on GitHub in the moment of a merge
 	branches    map[int]string // of the pull requests
 	reads       int            // reads of the statuses
+	inPass      func()         // happens while a pass judges: at its read of the statuses
+	noLabel     bool           // the repository has no label "hold"
 	clock       int64
 }
 
@@ -81,7 +84,7 @@ func (l *mergeLab) open(n int, branch string, files map[string]string, workflows
 	l.t.Helper()
 	base := l.main()
 	l.git("branch", branch, "main")
-	p := &pull{Number: n, Title: "fix: change " + branch, Body: "Repair-Task: T-1\n\nwhy"}
+	p := &pull{Number: n, State: "open", Update: time.Now().UTC().Format(time.RFC3339), Title: "fix: change " + branch, Body: "Repair-Task: T-1\n\nwhy"}
 	p.Head.SHA = l.commit(branch, "work", files)
 	p.Head.Ref, p.Base.Ref, p.Head.Repo.FullName = branch, "main", "o/r"
 	l.git("checkout", "-q", "main")
@@ -165,13 +168,25 @@ func (l *mergeLab) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if sha, ok := strings.CutPrefix(path, "/commits/"); ok {
 		l.reads++
+		if l.inPass != nil {
+			l.inPass()
+		}
 		state := l.gate[strings.TrimSuffix(sha, "/status")]
 		if state == "" {
 			state = "success"
 		}
 		return answer(200, map[string]any{"total_count": 1, "statuses": []commitStatus{{Context: "ci-gate", State: state}}})
 	}
+	if path == "/labels/hold" {
+		if l.noLabel {
+			return answer(404, map[string]string{"message": "Not Found"})
+		}
+		return answer(200, map[string]string{"name": "hold"})
+	}
 	var n int
+	if _, err := fmt.Sscanf(path, "/pulls/%d", &n); err == nil && r.Method == http.MethodGet {
+		return answer(200, l.pulls[slices.IndexFunc(l.pulls, func(p *pull) bool { return p.Number == n })])
+	}
 	if _, err := fmt.Sscanf(path, "/pulls/%d/merge", &n); err != nil || r.Method != http.MethodPut {
 		return answer(404, nil)
 	}
@@ -332,7 +347,15 @@ func TestWhatIsNotMerged(t *testing.T) {
 		"a fork":               func(_ *mergeLab, p *pull) { p.Head.Repo.FullName = "x/r" },
 		"another base":         func(_ *mergeLab, p *pull) { p.Base.Ref = "rc" },
 		"a branch of a person": func(_ *mergeLab, p *pull) { p.Head.Ref = "wrong/x" },
-		"a release cut":        func(l *mergeLab, _ *pull) { l.q.cutRuns = func() bool { return true } },
+		"a closed one":         func(_ *mergeLab, p *pull) { p.State = "closed" },
+		"one the poll leaves out for its age": func(_ *mergeLab, p *pull) {
+			p.Update = time.Now().Add(-updatedWithin - time.Hour).UTC().Format(time.RFC3339)
+		},
+		"a repository without the label": func(l *mergeLab, _ *pull) { l.noLabel = true },
+		"an unreadable record": func(l *mergeLab, p *pull) {
+			writeFiles(l.t, l.dir, map[string]string{"tested/" + p.Head.SHA + ".tsv": "x"})
+		},
+		"a release cut": func(l *mergeLab, _ *pull) { l.q.cutRuns = func() bool { return true } },
 		"the file that stops the queue": func(l *mergeLab, _ *pull) {
 			writeFiles(l.t, l.dir, map[string]string{"queue/merge.hold": ""})
 		},
@@ -349,6 +372,118 @@ func TestWhatIsNotMerged(t *testing.T) {
 				t.Errorf("a second round was asked for: %+v", a)
 			}
 		})
+	}
+}
+
+// What is set while a pass judges holds too: the look at the start of the pass is not the last one.
+func TestAHoldDuringThePassHolds(t *testing.T) {
+	for name, set := range map[string]func(l *mergeLab, p *pull){
+		"the label": func(_ *mergeLab, p *pull) { label(p, "hold") },
+		"the draft": func(_ *mergeLab, p *pull) { p.Draft = true },
+		"the file": func(l *mergeLab, _ *pull) {
+			writeFiles(l.t, l.dir, map[string]string{"queue/merge.hold": ""})
+		},
+		"a release cut": func(l *mergeLab, _ *pull) { l.q.cutRuns = func() bool { return true } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newMergeLab(t)
+			p := l.open(1, "fix/a", map[string]string{"a/x": "2\n"}, "a.yaml", "tree.yaml")
+			l.inPass = func() { l.inPass = nil; set(l, p) }
+			l.run()
+			l.merged()
+		})
+	}
+}
+
+// Main moves between the fetch and the merge: seen before the merge, not after it.
+func TestAMainThatMovesDuringThePass(t *testing.T) {
+	l := newMergeLab(t)
+	p := l.open(1, "fix/a", map[string]string{"a/x": "2\n"}, "a.yaml", "tree.yaml")
+	l.inPass = func() { l.inPass = nil; l.commit("main", "by hand", map[string]string{"b/x": "2\n"}) }
+	l.run()
+	l.merged()
+	if a := l.asked(p); a == nil || a.Base != l.main() {
+		t.Errorf("the second round is %+v", a)
+	}
+}
+
+// 1 breaks a workflow, so the round of 2, which had 1 in front of it, is red as well. 1 leaves: 2 is tested
+// without it, though its gate is red, and lands.
+func TestOneThatWasRedBehindARedOneIsFreed(t *testing.T) {
+	l := newMergeLab(t)
+	one := l.open(1, "wp/one", map[string]string{"a/1": "1\n"}, "a.yaml", "tree.yaml")
+	two := l.open(2, "wp/two", map[string]string{"b/2": "1\n"}, "b.yaml", "tree.yaml")
+	main := l.commit("main", "by hand", map[string]string{"other": "1\n"})
+	l.run()
+	l.secondRound(two, "red")
+	l.run() // 1 still runs: whose fault it is shows when 1 has ended
+	if a := l.asked(two); a.Base != main+"+"+one.Head.SHA {
+		t.Fatalf("2: %+v", a)
+	}
+	l.secondRound(one, "red")
+	l.run()
+	if a := l.asked(two); a.Base != main || !slices.Equal(a.Workflows, []string{"tree.yaml"}) {
+		t.Fatalf("2: %+v, want its round on main alone\n%s", a, l.out.String())
+	}
+	l.secondRound(two, "green")
+	l.run()
+	l.merged(2)
+}
+
+// The one in front landed: the red one behind it is red on this very main, and is not run again.
+func TestOneThatIsRedBehindOneThatLandedStaysRed(t *testing.T) {
+	l := newMergeLab(t)
+	one := l.open(1, "wp/one", map[string]string{"a/1": "1\n"}, "a.yaml", "tree.yaml")
+	two := l.open(2, "wp/two", map[string]string{"b/2": "1\n"}, "b.yaml", "tree.yaml")
+	main := l.commit("main", "by hand", map[string]string{"other": "1\n"})
+	l.run()
+	l.secondRound(two, "red")
+	l.secondRound(one, "green")
+	l.run()
+	l.merged(1)
+	if a := l.asked(two); a.Base != main+"+"+one.Head.SHA {
+		t.Errorf("2 was asked for again: %+v", a)
+	}
+	if !strings.Contains(l.out.String(), "2 (wp/two) is red by itself: tree.yaml") {
+		t.Errorf("the log does not name it:\n%s", l.out.String())
+	}
+}
+
+// 2 had a round on main, then one behind 1, and 1 leaves: the new round on main is not the first one, also
+// while its statuses are not pending yet. It is asked for once.
+func TestASecondRoundOnAMainThatHadOneRunsOnce(t *testing.T) {
+	l := newMergeLab(t)
+	one := l.open(1, "wp/one", map[string]string{"a/1": "1\n"}, "a.yaml", "tree.yaml")
+	main := l.commit("main", "by hand", map[string]string{"other": "1\n"})
+	two := l.open(2, "wp/two", map[string]string{"b/2": "1\n"}, "b.yaml", "tree.yaml")
+	l.run()
+	l.secondRound(two, "green")
+	l.secondRound(one, "red")
+	l.run()
+	if a := l.asked(two); a == nil || a.Base != main {
+		t.Fatalf("2: %+v", a)
+	}
+	l.starts(two)
+	l.gate[two.Head.SHA] = "success"
+	l.run()
+	if _, err := os.Stat(l.head(two, ".again")); err == nil {
+		t.Error("the round that runs is asked for once more: the next poll stops it")
+	}
+	l.secondRoundEnds(two, "green")
+	l.run()
+	l.merged(2)
+}
+
+// The dry mode shows what a queue that is stopped would do.
+func TestTheDryModeLooksPastTheFileThatStopsTheQueue(t *testing.T) {
+	l := newMergeLab(t)
+	l.open(1, "fix/a", map[string]string{"a/x": "2\n"}, "a.yaml", "tree.yaml")
+	writeFiles(t, l.dir, map[string]string{"queue/merge.hold": ""})
+	l.q.dry = true
+	l.run()
+	l.merged()
+	if !strings.Contains(l.out.String(), "would merge 1 ") {
+		t.Error(l.out.String())
 	}
 }
 

@@ -303,11 +303,15 @@ reads them.
 a train of up to 8: the first member is tested on main, the next on main with the first merged into it, all at
 the same time (`OWNCI_ON`, the file `.again` in the head's folder, started by the next poll), and they land
 in that order. Nobody lands in front of a train. A second round starts over only when a member in front goes red, gets a new
-head or is held, or when something else writes to main: a merge by hand, a release cut.
+head or is held, or when something else writes to main: a merge by hand, a release cut. A round that went red behind a
+member that then left without landing is not held against the pull request: it is tested once more without that member.
 
-**To hold one:** the label `hold` (or `hold/<why>`), for example while a second reader is at work. **To hold
+**To hold one:** the label `hold` (or `hold/<why>`), for example while a second reader is at work. The queue looks
+at it, at the draft flag and at the file below once more right before the merge. The label must exist: a repository
+without it merges nothing (`merge.log` says so). Once, before the first deploy:
+`gh label create hold --description "The runner does not merge this pull request"`, then set it on what is being read. **To hold
 all:** the file `/var/lib/ci/queue/merge.hold`. Nothing merges while a release cut runs. `ownci merge -dry`
-prints what would happen.
+prints what would happen, also while that file stands.
 
 **When it does not merge.** A pull request that GitHub refuses three times, or whose second round ended three times
 without a result, is left until it has a new head (`.not-merged` in the head's folder says why; removing the file

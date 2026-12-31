@@ -167,6 +167,10 @@ func runTested(args []string) error {
 		if rows, err = readTested(string(b)); err != nil {
 			return err
 		}
+		// The queue compares these times with its own, so they are this machine's.
+		for i := range rows {
+			rows[i].At = time.Now().UnixNano()
+		}
 	} else {
 		selected, err := readSelection(*selPath)
 		if err != nil {

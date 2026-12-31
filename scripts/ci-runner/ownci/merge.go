@@ -47,6 +47,11 @@ const (
 	refusedLimit = 3
 	// passLimit bounds how often one call looks again because main moved under it.
 	passLimit = 10
+	// heldLabel must exist in the repository: without it nobody can hold a pull request, so nothing merges.
+	heldLabel = "hold"
+	// updatedWithin is poll.sh's OWNCI_MAX_AGE_DAYS: it starts no round of an older pull request, so a second
+	// round of one would never run and hold up the train.
+	updatedWithin = 3 * 24 * time.Hour
 )
 
 // notJudged are files that timers write to main every few minutes and no pull request check reads: a
@@ -64,6 +69,8 @@ var (
 	draftLabel   = regexp.MustCompile(`draft|wip`)
 	draftTitle   = regexp.MustCompile(`^\s*\[?(draft|wip)\b`)
 	holdLabel    = regexp.MustCompile(`^hold(/|$)`)
+	// workflowName: the names go into a command line on the machine that runs the round.
+	workflowName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
 
 // pull is an open pull request as GitHub lists it.
@@ -72,6 +79,8 @@ type pull struct {
 	Title  string `json:"title"`
 	Body   string `json:"body"`
 	Draft  bool   `json:"draft"`
+	State  string `json:"state"`
+	Update string `json:"updated_at"`
 	Labels []struct {
 		Name string `json:"name"`
 	} `json:"labels"`
@@ -90,7 +99,7 @@ type pull struct {
 // mayMerge: the runner merges what it tests and nobody holds. Branches wrong/ and release-key-rotation/
 // are tested too, and are merged by hand only.
 func (p pull) mayMerge(repo string) bool {
-	if p.Head.Repo.FullName != repo || p.Base.Ref != "main" || !mergedBranch.MatchString(p.Head.Ref) ||
+	if p.State != "open" || p.Head.Repo.FullName != repo || p.Base.Ref != "main" || !mergedBranch.MatchString(p.Head.Ref) ||
 		p.Draft || draftTitle.MatchString(strings.ToLower(p.Title)) {
 		return false
 	}
@@ -109,10 +118,11 @@ type secondRound struct {
 	Workflows []string
 	At        int64 // when the pull request joined the train: its place
 	Died      int   // how many asked rounds ended without a record
+	Asked     int64 // when this round was asked for: only a record after it is this round's
 }
 
 func (a secondRound) text() string {
-	return fmt.Sprintf("%s\n%s\n%d %d\n", a.Base, strings.Join(a.Workflows, " "), a.At, a.Died)
+	return fmt.Sprintf("%s\n%s\n%d %d %d\n", a.Base, strings.Join(a.Workflows, " "), a.At, a.Died, a.Asked)
 }
 
 func readAsk(path string) (*secondRound, error) {
@@ -129,7 +139,7 @@ func readAsk(path string) (*secondRound, error) {
 		return nil, fmt.Errorf("%s is no second round", path)
 	}
 	a.Base, a.Workflows = l[0], strings.Fields(l[1])
-	if _, err := fmt.Sscanf(l[2], "%d %d", &a.At, &a.Died); err != nil {
+	if _, err := fmt.Sscanf(l[2], "%d %d %d", &a.At, &a.Died, &a.Asked); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return a, nil
@@ -139,14 +149,15 @@ func readAsk(path string) (*secondRound, error) {
 type candidate struct {
 	pull
 	rows   map[string]testedRow
-	ended  map[string]bool // by base
+	ended  map[string]int64 // when the last round on a base ended, by base
 	asked  *secondRound
 	begun  bool // the asked round was started
 	urgent int  // place in the priority file; 0: not in it
 }
 
-// waits is true while the round that was asked for has not ended.
-func (c candidate) waits() bool { return c.asked != nil && !c.ended[c.asked.Base] }
+// waits is true while the round that was asked for has not ended. An earlier round on the same main is not
+// that one.
+func (c candidate) waits() bool { return c.asked != nil && c.ended[c.asked.Base] <= c.asked.Asked }
 
 type mergeQueue struct {
 	repo, ci, tokenFile string
@@ -294,28 +305,36 @@ func (q *mergeQueue) selects(file string, raw []byte, paths []string) (bool, err
 	return slices.ContainsFunc(sels, func(s selection) bool { return s.Decision == "run" && s.Mode != "none" }), nil
 }
 
+// verdict is what the results of a candidate say about the tree that would land.
+type verdict struct {
+	stale, red []string
+	freed      bool // a stale one was red behind a head that left
+}
+
 // judge compares what was tested of a candidate with what would land: the head merged into on. stale
 // are the workflows that have no result of it: never run, or run on a tree that differs in a path of
-// theirs. red is true when one that is needed ended red. The round that was asked for and has not ended
+// theirs. red are the needed ones that ended red. A red one counts on whatever main it ran, unless a head was
+// in front of it that is there no more: then the fault may be that head's, and the workflow is stale (freed).
+// The round that was asked for and has not ended
 // counts as if it were green: is it a round of the right tree?
-func (q *mergeQueue) judge(c candidate, on, landing string) (stale []string, red bool, err error) {
+func (q *mergeQueue) judge(c candidate, base, on, landing string) (v verdict, err error) {
 	mb, err := q.gitLine("merge-base", on, c.Head.SHA)
 	if err != nil {
-		return nil, false, err
+		return v, err
 	}
 	changed, err := q.names(mb, c.Head.SHA)
 	if err != nil {
-		return nil, false, err
+		return v, err
 	}
 	wfs, err := q.workflowsAt(landing)
 	if err != nil {
-		return nil, false, err
+		return v, err
 	}
 	moved := map[string][]string{} // by the base of a result
 	for _, file := range sortedFiles(wfs) {
 		need, err := q.selects(file, wfs[file], changed)
 		if err != nil {
-			return nil, false, err
+			return v, err
 		}
 		if !need {
 			continue
@@ -325,7 +344,11 @@ func (q *mergeQueue) judge(c candidate, on, landing string) (stale []string, red
 			r, ok = testedRow{State: "green", Base: c.asked.Base}, true
 		}
 		if ok && r.State != "green" {
-			red = true
+			if q.frontLeft(r.Base, base) {
+				v.stale, v.freed = append(v.stale, file), true
+			} else {
+				v.red = append(v.red, file)
+			}
 			continue
 		}
 		if ok {
@@ -335,11 +358,11 @@ func (q *mergeQueue) judge(c candidate, on, landing string) (stale []string, red
 				if err != nil {
 					// A tree that cannot be made again proves nothing: the workflow runs once more.
 					q.log("%d: the tree its round ran on cannot be made again: %v", c.Number, err)
-					stale = append(stale, file)
+					v.stale = append(v.stale, file)
 					continue
 				}
 				if m, err = q.moved(was, landing); err != nil {
-					return nil, false, err
+					return v, err
 				}
 				moved[r.Base] = m
 			}
@@ -348,15 +371,36 @@ func (q *mergeQueue) judge(c candidate, on, landing string) (stale []string, red
 			}
 			hit, err := q.selects(file, wfs[file], m)
 			if err != nil {
-				return nil, false, err
+				return v, err
 			}
 			if !hit && !slices.Contains(m, ".github/workflows/"+file) { // another workflow is another check
 				continue
 			}
 		}
-		stale = append(stale, file)
+		v.stale = append(v.stale, file)
 	}
-	return stale, red, nil
+	return v, nil
+}
+
+// frontLeft tells whether a round on the base was had a head in front of it that is not in front on the base
+// now and did not land either.
+func (q *mergeQueue) frontLeft(was, now string) bool {
+	front := strings.Split(now, "+")
+	return slices.ContainsFunc(strings.Split(was, "+")[1:], func(h string) bool {
+		return !slices.Contains(front, h) && !q.landed(front[0], h)
+	})
+}
+
+// landed: main holds what the head changes (a squash merge leaves no other trace of the head), so merging it
+// again changes nothing. A head that cannot be merged or found any more counts as not landed: that costs one
+// round, the other answer would leave a pull request red for a fault it has not.
+func (q *mergeQueue) landed(main, head string) bool {
+	with, err := q.fold(main + "+" + head)
+	if err != nil {
+		return false
+	}
+	d, err := q.names(main, with)
+	return err == nil && len(d) == 0
 }
 
 func sortedFiles(m map[string][]byte) []string {
@@ -449,21 +493,25 @@ func (q *mergeQueue) candidates() ([]candidate, error) {
 		if !p.mayMerge(q.repo) || !baseShape.MatchString(p.Head.SHA) {
 			continue
 		}
-		c := candidate{pull: p, rows: map[string]testedRow{}, ended: map[string]bool{}, urgent: 1 + slices.Index(prio, strconv.Itoa(p.Number))}
+		c := candidate{pull: p, rows: map[string]testedRow{}, ended: map[string]int64{}, urgent: 1 + slices.Index(prio, strconv.Itoa(p.Number))}
+		if at, err := time.Parse(time.RFC3339, p.Update); c.urgent == 0 && (err != nil || time.Since(at) > updatedWithin) {
+			continue
+		}
 		b, err := os.ReadFile(filepath.Join(q.ci, "tested", p.Head.SHA+".tsv"))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err != nil {
-			return nil, err
+		var rows []testedRow
+		if err == nil {
+			rows, err = readTested(string(b))
 		}
-		rows, err := readTested(string(b))
-		if err != nil {
-			return nil, err
+		if err != nil { // its own fault, not that of the others
+			q.log("%d (%s) is passed over: %v", c.Number, c.Head.Ref, err)
+			continue
 		}
 		for _, r := range rows {
 			if r.Workflow == "-" {
-				c.ended[r.Base] = true
+				c.ended[r.Base] = r.At
 			} else {
 				c.rows[r.Workflow] = r
 			}
@@ -472,14 +520,14 @@ func (q *mergeQueue) candidates() ([]candidate, error) {
 			q.log("%d is left to a new head: %s", c.Number, strings.TrimSpace(string(why)))
 			continue
 		}
-		if c.asked, err = readAsk(filepath.Join(q.folder(c), ".again")); err != nil {
-			return nil, err
-		}
-		if c.asked == nil {
+		c.asked, err = readAsk(filepath.Join(q.folder(c), ".again"))
+		if err == nil && c.asked == nil {
 			c.begun = true
-			if c.asked, err = readAsk(filepath.Join(q.folder(c), ".again-started")); err != nil {
-				return nil, err
-			}
+			c.asked, err = readAsk(filepath.Join(q.folder(c), ".again-started"))
+		}
+		if err != nil {
+			q.log("%d (%s) is passed over: %v", c.Number, c.Head.Ref, err)
+			continue
 		}
 		out = append(out, c)
 	}
@@ -502,20 +550,24 @@ func (q *mergeQueue) candidates() ([]candidate, error) {
 	return out, nil
 }
 
-// green reads the gate of a head from GitHub: what it says now, not what the record remembers.
-func (q *mergeQueue) green(sha string) (bool, error) {
+// gate reads the ci-gate of a head from GitHub: what it says now, not what the record remembers.
+func (q *mergeQueue) gate(sha string) (string, error) {
 	p := newPoster(q.repo, sha, q.tokenFile, q.dry)
 	p.client, p.maxWait = q.client, 0
 	all, err := p.latest()
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return slices.ContainsFunc(all, func(s commitStatus) bool { return s.Context == "ci-gate" && s.State == "success" }), nil
+	if i := slices.IndexFunc(all, func(s commitStatus) bool { return s.Context == "ci-gate" }); i >= 0 {
+		return all[i].State, nil
+	}
+	return "pending", nil
 }
 
 // askFor asks for the second round of a candidate on a base.
 func (q *mergeQueue) askFor(c candidate, base string, workflows []string) error {
-	a := secondRound{Base: base, Workflows: workflows, At: q.now()}
+	now := q.now()
+	a := secondRound{Base: base, Workflows: workflows, At: now, Asked: now}
 	if c.asked != nil {
 		a.At = c.asked.At
 		if c.waits() {
@@ -573,6 +625,19 @@ func (q *mergeQueue) refused(c candidate, why string) (again bool, err error) {
 	return false, os.WriteFile(path, append(had, '.'), 0o600)
 }
 
+// stopped says why nothing merges at all.
+func (q *mergeQueue) stopped() string {
+	if _, err := os.Stat(filepath.Join(q.ci, "queue", "merge.hold")); err == nil {
+		return "the file queue/merge.hold stands"
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err.Error()
+	}
+	if q.cutRuns() {
+		return "a release cut runs"
+	}
+	return ""
+}
+
 // land merges the first of the train into main, which is main as the round tested it. again is true when
 // main moved or the merge happened: the pass begins anew from what is there then.
 func (q *mergeQueue) land(c candidate, main string) (again bool, err error) {
@@ -587,12 +652,29 @@ func (q *mergeQueue) land(c candidate, main string) (again bool, err error) {
 		q.log("would merge %d (%s) at %.12s into main %.12s", c.Number, c.Head.Ref, c.Head.SHA, main)
 		return false, nil
 	}
+	// The pass read all of this at its start, and fetching and judging take time: a hold that was set
+	// meanwhile holds. What costs a call to GitHub is asked first, what lies on this machine last.
+	var p pull
+	code, msg, err := q.call(http.MethodGet, fmt.Sprintf("/pulls/%d", c.Number), nil, &p)
+	if err != nil {
+		return false, err
+	}
+	if code != http.StatusOK {
+		return false, fmt.Errorf("the last look at %d: HTTP %d %s", c.Number, code, msg)
+	}
+	if !p.mayMerge(q.repo) || p.Head.SHA != c.Head.SHA {
+		q.log("%d (%s) was held or changed since this pass began", c.Number, c.Head.Ref)
+		return true, nil
+	}
+	if q.stopped() != "" {
+		return true, nil // the next pass says why
+	}
 	// sha: GitHub refuses the merge when the pull request has another head by now. The body carries the
 	// task lines that the books read from main.
 	var done struct {
 		SHA string `json:"sha"`
 	}
-	code, msg, err := q.call(http.MethodPut, fmt.Sprintf("/pulls/%d/merge", c.Number), map[string]string{
+	code, msg, err = q.call(http.MethodPut, fmt.Sprintf("/pulls/%d/merge", c.Number), map[string]string{
 		"sha": c.Head.SHA, "merge_method": "squash",
 		"commit_title": fmt.Sprintf("%s (#%d)", c.Title, c.Number), "commit_message": c.Body}, &done)
 	if err != nil {
@@ -625,12 +707,12 @@ func (q *mergeQueue) land(c candidate, main string) (again bool, err error) {
 		if err != nil {
 			return false, err
 		}
-		stale, _, err := q.judge(c, parent, on)
+		v, err := q.judge(c, parent, parent, on)
 		if err != nil {
 			return false, err
 		}
-		if len(stale) > 0 {
-			return false, fmt.Errorf("%d landed on main %.12s, pushed in the second of its merge: %s did not run on that main", c.Number, parent, strings.Join(stale, " "))
+		if len(v.stale) > 0 {
+			return false, fmt.Errorf("%d landed on main %.12s, pushed in the second of its merge: %s did not run on that main", c.Number, parent, strings.Join(v.stale, " "))
 		}
 	}
 	return true, nil
@@ -638,13 +720,24 @@ func (q *mergeQueue) land(c candidate, main string) (again bool, err error) {
 
 // pass goes through the train once.
 func (q *mergeQueue) pass() (again bool, err error) {
-	if _, err := os.Stat(filepath.Join(q.ci, "queue", "merge.hold")); err == nil {
-		q.log("nothing merges: the file queue/merge.hold stands")
-		return false, nil
+	why := q.stopped()
+	if why == "" {
+		var l struct{}
+		code, msg, err := q.call(http.MethodGet, "/labels/"+heldLabel, nil, &l)
+		switch {
+		case err != nil:
+			return false, err
+		case code == http.StatusNotFound:
+			why = "the repository has no label " + heldLabel + ", so no pull request can be held (README.md, The merge)"
+		case code != http.StatusOK:
+			return false, fmt.Errorf("the label %s: HTTP %d %s", heldLabel, code, msg)
+		}
 	}
-	if q.cutRuns() {
-		q.log("nothing merges while a release cut runs; the next poll looks again")
-		return false, nil
+	if why != "" {
+		q.log("nothing merges: %s", why)
+		if !q.dry {
+			return false, nil
+		}
 	}
 	cands, err := q.candidates()
 	if err != nil || len(cands) == 0 {
@@ -670,11 +763,20 @@ func (q *mergeQueue) pass() (again bool, err error) {
 			q.log("%d (%s) is passed over: %v", c.Number, c.Head.Ref, err) // for example a head pushed after the list
 			continue
 		}
-		stale, red, err := q.judge(c, on, landing)
-		if err != nil {
-			return false, err
+		v, err := q.judge(c, base, on, landing)
+		if err != nil { // for example a workflow of its own that cannot be read
+			q.log("%d (%s) is passed over: %v", c.Number, c.Head.Ref, err)
+			continue
 		}
-		if red {
+		if len(v.red) > 0 {
+			q.log("%d (%s) is red by itself: %s", c.Number, c.Head.Ref, strings.Join(v.red, " "))
+			continue
+		}
+		stale := v.stale
+		if i := slices.IndexFunc(stale, func(f string) bool { return !workflowName.MatchString(f) }); i >= 0 {
+			if err := q.leave(c, fmt.Sprintf("the workflow file %q has a name the runner does not take", stale[i])); err != nil {
+				return false, err
+			}
 			continue
 		}
 		if c.waits() {
@@ -698,11 +800,13 @@ func (q *mergeQueue) pass() (again bool, err error) {
 				}
 			}
 		} else {
-			ok, err := q.green(c.Head.SHA)
+			state, err := q.gate(c.Head.SHA)
 			if err != nil {
 				return false, err
 			}
-			if !ok {
+			// One that was red behind a head that left has a red gate, and its second round is what clears
+			// it. A pending gate belongs to a round that runs.
+			if state != "success" && (!v.freed || state == "pending") {
 				continue
 			}
 			if len(stale) == 0 && ahead == 0 {

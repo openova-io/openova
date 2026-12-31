@@ -229,7 +229,7 @@ verdict "8 any other 403 stays a fault" $?
 
 main=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 # asks <main>: the queue asks for a second round of 11.
-asks() { printf '%s\n%s\n%s\n' "$1" "a.yaml tree.yaml" "1 0" > "$LAB/ci/11/bbbbbbbbbbb1/.again"; }
+asks() { printf '%s\n%s\n%s\n' "$1" "a.yaml tree.yaml" "1 0 1" > "$LAB/ci/11/bbbbbbbbbbb1/.again"; }
 round="start ownci-run-11-bbbbbbbbbbb1;"
 fresh
 old 11 bbbbbbbbbbb1
@@ -251,7 +251,10 @@ poll
 list ""
 verdict "9 ... once" $?
 asks "$main"
+sed -i 's/tree.yaml/tree.yaml;x/' "$LAB/ci/11/bbbbbbbbbbb1/.again"
 poll
+grep -q -e "run-pr.sh 11 a.yaml tree.yamlx$" "$LAB/runs"
+verdict "9 a workflow name brings no command with it" $?
 list "stop ownci-run-11-bbbbbbbbbbb1;$round" && grep -q -e "OWNCI_ON=$main /bin/sh" "$LAB/runs"
 verdict "9 the one on another main is stopped, and it starts on the new one" $?
 : > "$LAB/units"
