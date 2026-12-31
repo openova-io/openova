@@ -437,18 +437,18 @@ func withoutNotificationEgress(t *testing.T, out map[string][]byte) map[string][
 	return cp
 }
 
-// provisioningSecretRead is the right of the provisioning service in the
-// Organization's namespace, one Secret by name; provisioningSecretReadBefore is
+// provisioningRule is the right of the provisioning service in the
+// Organization's namespace, one Secret by name; provisioningRuleBefore is
 // the text that the digests below were taken with.
 const (
-	provisioningSecretRead = `    # The one Secret the funnel reads here: it waits, by get, until the
+	provisioningRule = `    # The one Secret the funnel reads here: it waits, by get, until the
     # vCluster has written its kubeconfig (region_local.go, its only
     # producer). It writes no Secret through the API.
     resources: ["secrets"]
     resourceNames: ["tenant-SLUG-kubeconfig"]
     verbs: ["get"]
 `
-	provisioningSecretReadBefore = `    # Read only. The funnel writes no Secret through the API: it only waits
+	provisioningRuleBefore = `    # Read only. The funnel writes no Secret through the API: it only waits
     # for tenant-<slug>-kubeconfig (written by the vCluster, region_local.go,
     # its only producer). The funnel's own copy of this Role (provisioning
     # gitops.go) grants the same verbs.
@@ -499,11 +499,11 @@ func withoutNamedSecretReads(t *testing.T, out map[string][]byte) map[string][]b
 	cp := make(map[string][]byte, len(out))
 	named, mirror := 0, 0
 	slug := string(regexp.MustCompile(`tenant-([a-z0-9-]+)-kubeconfig`).FindSubmatch(out["vcluster/"+kubeconfigMirrorDoc])[1])
-	role, copied := strings.ReplaceAll(provisioningSecretRead, "SLUG", slug), strings.ReplaceAll(provisioningMirrorRead, "SLUG", slug)
+	role, copied := strings.ReplaceAll(provisioningRule, "SLUG", slug), strings.ReplaceAll(provisioningMirrorRead, "SLUG", slug)
 	for k, v := range out {
 		named += strings.Count(string(v), role)
 		mirror += strings.Count(string(v), copied)
-		cp[k] = []byte(strings.ReplaceAll(strings.ReplaceAll(string(v), role, provisioningSecretReadBefore), copied, ""))
+		cp[k] = []byte(strings.ReplaceAll(strings.ReplaceAll(string(v), role, provisioningRuleBefore), copied, ""))
 	}
 	if named == 0 || mirror != 1 {
 		t.Fatalf("the right to the kubeconfig by name stands %d times in the Organization's namespace and %d times in flux-system", named, mirror)

@@ -27,7 +27,7 @@ func allowedSecretPaths(t *testing.T, slug string) map[string]bool {
 	t.Helper()
 	allowed := map[string]bool{}
 	for namespace, source := range secretRightSources {
-		raw, err := os.ReadFile(source)
+		raw, err := os.ReadFile(source) // #nosec G304 -- one of the two files above
 		if err != nil {
 			t.Fatal(err)
 		}
