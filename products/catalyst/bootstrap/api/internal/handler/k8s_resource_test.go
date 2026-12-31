@@ -1,6 +1,6 @@
 // k8s_resource_test.go — coverage for the EPIC-4 Slice R (#1099)
-// resource browser endpoints: GET / DELETE / scale / restart / dry-run
-// / apply / tree / metrics.
+// resource browser endpoints that write: DELETE / scale / restart / dry-run
+// / apply. The reads are tested in internal/clusterread.
 //
 // Test strategy: spin up a real k8scache.Factory pointed at a fake
 // dynamic client seeded with realistic objects, then route through chi
@@ -223,51 +223,6 @@ func newBlueprintObj(name string) *unstructured.Unstructured {
 			"card":    map[string]any{"title": "Alloy"},
 		},
 	}}
-}
-
-// ── GET single resource ─────────────────────────────────────────────
-
-func TestHandleK8sResourceGet_ReturnsLiveObject(t *testing.T) {
-	pod := newPodObj("default", "wp-1")
-	rig := newResourceRig(t, pod)
-	defer rig.stop()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/alpha/k8s/pod/default/wp-1", nil)
-	rec := httptest.NewRecorder()
-	rig.router().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: got %d want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	var got map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	meta := got["metadata"].(map[string]any)
-	if meta["name"] != "wp-1" {
-		t.Fatalf("name: got %q want %q", meta["name"], "wp-1")
-	}
-}
-
-func TestHandleK8sResourceGet_404OnMissing(t *testing.T) {
-	rig := newResourceRig(t)
-	defer rig.stop()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/alpha/k8s/pod/default/nope", nil)
-	rec := httptest.NewRecorder()
-	rig.router().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status: got %d want 404; body=%s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestHandleK8sResourceGet_404OnUnknownKind(t *testing.T) {
-	rig := newResourceRig(t)
-	defer rig.stop()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/alpha/k8s/madeup/default/x", nil)
-	rec := httptest.NewRecorder()
-	rig.router().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status: got %d want 404; body=%s", rec.Code, rec.Body.String())
-	}
 }
 
 // ── Scale ───────────────────────────────────────────────────────────
@@ -789,132 +744,5 @@ func TestHandleK8sResourceApply_EmptyYAMLRejected(t *testing.T) {
 	rig.router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status: got %d want 400; body=%s", rec.Code, rec.Body.String())
-	}
-}
-
-// ── Tree ────────────────────────────────────────────────────────────
-
-func TestHandleK8sResourceTree_DeploymentChainWalksDown(t *testing.T) {
-	dep := newDeploymentObj("default", "wp", 2)
-	rs := newReplicaSetWithOwner("default", "wp-67", "Deployment", "wp", map[string]string{"app": "wp"})
-	pod := newPodWithRSOwner("default", "wp-67-abc", "wp-67", map[string]string{"app": "wp"})
-	rig := newResourceRig(t, dep, rs, pod)
-	defer rig.stop()
-	// Wait for EVERY indexer the tree walks — the deployment alone is not
-	// enough: on a loaded runner the ReplicaSet and Pod informers can sync
-	// after the deployment's, and the walk then finds no children (the
-	// 2026-10-10 flake on #6987, "expected at least one child, got []").
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		synced := true
-		for _, kind := range []string{"deployment", "replicaset", "pod"} {
-			items, _, _ := rig.h.k8sCache.List("alpha", kind, labels.Everything())
-			if len(items) != 1 {
-				synced = false
-				break
-			}
-		}
-		if synced {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/alpha/k8s/deployment/default/wp/tree", nil)
-	rec := httptest.NewRecorder()
-	rig.router().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: got %d want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	var node resourceTreeNode
-	if err := json.Unmarshal(rec.Body.Bytes(), &node); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if node.Name != "wp" || node.Kind != "deployment" {
-		t.Fatalf("root node mismatch: %+v", node)
-	}
-	if len(node.Children) == 0 {
-		t.Fatalf("expected at least one child, got %v", node.Children)
-	}
-}
-
-func newReplicaSetWithOwner(ns, name, ownerKind, ownerName string, matchLabels map[string]string) *unstructured.Unstructured {
-	owners := []any{
-		map[string]any{
-			"apiVersion": "apps/v1",
-			"kind":       ownerKind,
-			"name":       ownerName,
-			"uid":        "uid-" + ownerName,
-		},
-	}
-	matchLabelsAny := map[string]any{}
-	for k, v := range matchLabels {
-		matchLabelsAny[k] = v
-	}
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "apps/v1",
-		"kind":       "ReplicaSet",
-		"metadata": map[string]any{
-			"namespace":       ns,
-			"name":            name,
-			"uid":             "uid-rs-" + name,
-			"ownerReferences": owners,
-			"labels":          matchLabelsAny,
-		},
-		"spec": map[string]any{
-			"selector": map[string]any{
-				"matchLabels": matchLabelsAny,
-			},
-		},
-	}}
-}
-
-func newPodWithRSOwner(ns, name, ownerName string, lbls map[string]string) *unstructured.Unstructured {
-	owners := []any{
-		map[string]any{
-			"apiVersion": "apps/v1",
-			"kind":       "ReplicaSet",
-			"name":       ownerName,
-			"uid":        "uid-rs-" + ownerName,
-		},
-	}
-	lblsAny := map[string]any{}
-	for k, v := range lbls {
-		lblsAny[k] = v
-	}
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Pod",
-		"metadata": map[string]any{
-			"namespace":       ns,
-			"name":            name,
-			"uid":             "uid-pod-" + name,
-			"ownerReferences": owners,
-			"labels":          lblsAny,
-		},
-		"spec": map[string]any{},
-		"status": map[string]any{
-			"phase": "Running",
-		},
-	}}
-}
-
-// ── Metrics ─────────────────────────────────────────────────────────
-
-func TestHandleK8sResourceMetrics_ReturnsUnavailableWhenPodMetricsAbsent(t *testing.T) {
-	pod := newPodObj("default", "wp-1")
-	rig := newResourceRig(t, pod)
-	defer rig.stop()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/alpha/k8s/metrics/pod/default/wp-1", nil)
-	rec := httptest.NewRecorder()
-	rig.router().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: got %d want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	var resp metricsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.Source != "unavailable" {
-		t.Fatalf("expected unavailable source on cluster without podmetrics, got %q", resp.Source)
 	}
 }

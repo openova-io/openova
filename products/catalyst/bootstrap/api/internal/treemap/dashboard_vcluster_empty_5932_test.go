@@ -1,4 +1,4 @@
-package handler
+package treemap
 
 import (
 	"testing"
@@ -11,7 +11,7 @@ import (
 // writes `vcluster.loft.sh/managed-by` on the workloads it mirrors DOWN from
 // the virtual cluster, never on the control plane that does the mirroring.
 //
-// The label set here is the one measured live on hw292 region A (read-only,
+// The label set here is the one measured live on region A of a Sovereign (read-only,
 // `kubectl get pod -n uatco -l app=vcluster -o jsonpath='{...labels}'`):
 //
 //	{"app":"vcluster","apps.kubernetes.io/pod-index":"0",

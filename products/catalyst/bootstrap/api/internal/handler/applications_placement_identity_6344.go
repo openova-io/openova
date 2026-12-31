@@ -69,6 +69,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/treemap"
 )
 
 // spineAdoptsHelmReleaseLabel names the EXISTING bootstrap HelmRelease a spine
@@ -86,7 +88,7 @@ const spineAdoptsHelmReleaseLabel = "catalyst.openova.io/adopts-helmrelease"
 //
 //   - `route` holds what the CALLER said (`componentNameCandidates`). Nothing
 //     guarantees a chart stamped it anywhere, so it keeps the historical
-//     three-way match — applicationKey, app.kubernetes.io/name, and the loft
+//     three-way match — treemap.ApplicationKey, app.kubernetes.io/name, and the loft
 //     display-name PREFIX.
 //   - `release` holds Helm release names read off a live Application CR /
 //     HelmRelease. Here the Helm chart-helpers contract (#1928) DOES guarantee
@@ -196,7 +198,7 @@ func podBelongsToIdentity(p *unstructured.Unstructured, id componentWorkloadIden
 	// nil ReplicaSet index: this join has no cache handle, so a Pod owned by a
 	// ReplicaSet keeps the ReplicaSet name (pre-#5485 behavior). The
 	// instance/name labels below carry the match in the cases this is called for.
-	appKey := applicationKey(p, nil)
+	appKey := treemap.ApplicationKey(p, nil)
 	chartName := p.GetLabels()["app.kubernetes.io/name"]
 	// The de-mangled in-vCluster object name (loft annotation), e.g. a host Pod
 	// `grafana-…-x-grafana-x-mgmt-vcluster` carries object-name `grafana-…`.

@@ -1,4 +1,4 @@
-// k8s_logs.go — WebSocket Pod-log streaming surface (EPIC-4 X1, #1099).
+// logs.go — WebSocket Pod-log streaming surface (EPIC-4 X1, #1099).
 //
 // Route:
 //
@@ -35,7 +35,7 @@
 // — the catalyst-api authenticates to the apiserver as the cluster's
 // pre-registered ServiceAccount (the same identity used by the
 // k8scache.Factory). No browser-side kubeconfig.
-package handler
+package clusterread
 
 import (
 	"bufio"
@@ -68,7 +68,7 @@ var k8sLogsUpgrader = websocket.Upgrader{
 	HandshakeTimeout: 10 * time.Second,
 }
 
-// HandleK8sLogs streams a Pod's container log over a WebSocket.
+// Logs streams a Pod's container log over a WebSocket.
 //
 // Path params: id (Sovereign), ns, pod, container.
 // Query params:
@@ -83,8 +83,8 @@ var k8sLogsUpgrader = websocket.Upgrader{
 // elements) the handler returns the appropriate HTTP status BEFORE
 // upgrading. Once the WebSocket is open, all errors are signalled via
 // close frame.
-func (h *Handler) HandleK8sLogs(w http.ResponseWriter, r *http.Request) {
-	if h.k8sCache == nil {
+func (a *API) Logs(w http.ResponseWriter, r *http.Request) {
+	if a.Cache == nil {
 		http.Error(w, "k8scache disabled", http.StatusServiceUnavailable)
 		return
 	}
@@ -96,7 +96,7 @@ func (h *Handler) HandleK8sLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing path parameters", http.StatusBadRequest)
 		return
 	}
-	clusterID = h.resolveChrootClusterID(clusterID)
+	clusterID = a.Resolve(clusterID)
 
 	// Auth gate. RequireSession's middleware has already validated
 	// the session cookie + injected Claims into the context for
@@ -109,7 +109,7 @@ func (h *Handler) HandleK8sLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	core := h.k8sCache.CoreClient(clusterID)
+	core := a.Cache.CoreClient(clusterID)
 	if core == nil {
 		http.Error(w, fmt.Sprintf("sovereign %q not registered", clusterID), http.StatusNotFound)
 		return
@@ -136,7 +136,7 @@ func (h *Handler) HandleK8sLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
-	pumpKubeletToWS(r.Context(), conn, stream, h.log)
+	pumpKubeletToWS(r.Context(), conn, stream, a.Log)
 }
 
 // parseLogOptions extracts the query params and constructs a typed
@@ -184,7 +184,7 @@ func parseLogOptions(q map[string][]string, container string) (*corev1.PodLogOpt
 }
 
 // openLogStream opens the kubelet log subresource via the apiserver.
-// Pulled out of HandleK8sLogs so tests can inject a fake CoreClient
+// Pulled out of Logs so tests can inject a fake CoreClient
 // and exercise the streaming pump without standing up a kubelet.
 func openLogStream(ctx context.Context, core kubernetes.Interface, ns, pod string, opts *corev1.PodLogOptions) (io.ReadCloser, error) {
 	req := core.CoreV1().Pods(ns).GetLogs(pod, opts)
@@ -263,8 +263,8 @@ func viewerTierAllowsLogs(_ *catauth.Claims, _ string) bool {
 	return true
 }
 
-// logger is the narrow logging surface this file needs. The Handler's
-// log field satisfies it without forcing a hard dependency on slog.
+// logger is the narrow logging surface this file needs. The API's
+// Log field satisfies it without forcing a hard dependency on slog.
 type logger interface {
 	Warn(msg string, args ...any)
 }

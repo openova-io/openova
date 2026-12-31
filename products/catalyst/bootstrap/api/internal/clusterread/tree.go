@@ -1,4 +1,4 @@
-// Package handler — k8s_resource_tree.go: EPIC-4 Slice R2 (#1099)
+// Package clusterread — tree.go: EPIC-4 Slice R2 (#1099)
 // resource-tree fan-out endpoint.
 //
 // REST surface added by this slice:
@@ -23,7 +23,7 @@
 // The handler walks UP via ownerReferences and DOWN via label selectors
 // + ownerReferences, with depth caps to keep the response bounded
 // regardless of tree size.
-package handler
+package clusterread
 
 import (
 	"fmt"
@@ -34,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
 
@@ -162,25 +163,25 @@ func isPassiveKind(name string) bool {
 	return !isActive
 }
 
-// HandleK8sResourceTree — GET
+// Tree — GET
 //
 //	/api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/tree
 //
 // Walks the in-process Indexer to build the upward (owners) and
 // downward (children) view of the focused resource.
-func (h *Handler) HandleK8sResourceTree(w http.ResponseWriter, r *http.Request) {
-	if h.k8sCache == nil {
+func (a *API) Tree(w http.ResponseWriter, r *http.Request) {
+	if a.Cache == nil {
 		http.Error(w, "k8scache disabled", http.StatusServiceUnavailable)
 		return
 	}
-	clusterID, kindName, ns, name, ok := h.parseResourceParams(w, r)
+	clusterID, kindName, ns, name, ok := a.Params(w, r)
 	if !ok {
 		return
 	}
 
-	dyn, kind, err := h.resolveResourceClient(clusterID, kindName)
+	dyn, kind, err := a.ResourceClient(clusterID, kindName)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		httpanswer.JSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error":  "cluster-unavailable",
 			"detail": err.Error(),
 		})
@@ -191,7 +192,7 @@ func (h *Handler) HandleK8sResourceTree(w http.ResponseWriter, r *http.Request) 
 	var fetchErr error
 	if kind.Namespaced {
 		if ns == "" {
-			writeBadRequest(w, "namespace-required",
+			httpanswer.BadRequest(w, "namespace-required",
 				fmt.Sprintf("kind %q is namespace-scoped; ns must be supplied", kindName))
 			return
 		}
@@ -201,13 +202,13 @@ func (h *Handler) HandleK8sResourceTree(w http.ResponseWriter, r *http.Request) 
 	}
 	if fetchErr != nil {
 		if apierrors.IsNotFound(fetchErr) {
-			writeJSON(w, http.StatusNotFound, map[string]string{
+			httpanswer.JSON(w, http.StatusNotFound, map[string]string{
 				"error":  "resource-not-found",
 				"detail": fmt.Sprintf("%s %q not found", kindName, qualifiedName(ns, name)),
 			})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
+		httpanswer.JSON(w, http.StatusInternalServerError, map[string]string{
 			"error":  "resource-get-failed",
 			"detail": fetchErr.Error(),
 		})
@@ -215,14 +216,14 @@ func (h *Handler) HandleK8sResourceTree(w http.ResponseWriter, r *http.Request) 
 	}
 
 	visited := map[string]bool{}
-	tree := h.buildResourceTreeNode(clusterID, kind, focus, 0, visited)
-	writeJSON(w, http.StatusOK, tree)
+	tree := a.buildResourceTreeNode(clusterID, kind, focus, 0, visited)
+	httpanswer.JSON(w, http.StatusOK, tree)
 }
 
 // buildResourceTreeNode constructs the (owners, children) view rooted at
 // the supplied object. Visited tracks UIDs across the recursion so a
 // cycle (e.g. CRD owning itself by accident) doesn't blow the stack.
-func (h *Handler) buildResourceTreeNode(
+func (a *API) buildResourceTreeNode(
 	clusterID string,
 	kind k8scache.Kind,
 	obj *unstructured.Unstructured,
@@ -246,26 +247,26 @@ func (h *Handler) buildResourceTreeNode(
 
 	// ── Walk UP: ownerReferences → fetch each via the Indexer ─────
 	for _, ref := range obj.GetOwnerReferences() {
-		ownerKind := canonicalKindByRefKind(h.k8sCache.Registry(), ref.Kind)
+		ownerKind := canonicalKindByRefKind(a.Cache.Registry(), ref.Kind)
 		if ownerKind == "" {
 			continue
 		}
-		ownerKindObj, _ := h.k8sCache.Registry().Get(ownerKind)
-		ownerObjs, _ := h.k8sCache.GetResourcesByOwner(clusterID, "self-anchor-not-used", "", "")
+		ownerKindObj, _ := a.Cache.Registry().Get(ownerKind)
+		ownerObjs, _ := a.Cache.GetResourcesByOwner(clusterID, "self-anchor-not-used", "", "")
 		_ = ownerObjs
 		// Direct list lookup: GetResourcesByOwner walks every object's
 		// ownerReferences — that's the inverse direction. For the
 		// upward walk we want a specific named owner. Use the indexer
 		// list filtered by name.
-		owner := h.findIndexerObject(clusterID, ownerKind, obj.GetNamespace(), ref.Name)
+		owner := a.findIndexerObject(clusterID, ownerKind, obj.GetNamespace(), ref.Name)
 		if owner == nil {
 			// Cluster-scoped owner — try without namespace.
-			owner = h.findIndexerObject(clusterID, ownerKind, "", ref.Name)
+			owner = a.findIndexerObject(clusterID, ownerKind, "", ref.Name)
 		}
 		if owner == nil {
 			continue
 		}
-		child := h.buildResourceTreeNode(clusterID, ownerKindObj, owner, depth+1, visited)
+		child := a.buildResourceTreeNode(clusterID, ownerKindObj, owner, depth+1, visited)
 		node.Owners = append(node.Owners, child)
 		if len(node.Owners) >= resourceTreeMaxFanout {
 			break
@@ -273,15 +274,15 @@ func (h *Handler) buildResourceTreeNode(
 	}
 
 	// ── Walk DOWN: ownerReferences pointing AT us ─────────────────
-	owned, _ := h.k8sCache.GetResourcesByOwner(clusterID, kind.Name, obj.GetNamespace(), obj.GetName())
+	owned, _ := a.Cache.GetResourcesByOwner(clusterID, kind.Name, obj.GetNamespace(), obj.GetName())
 	for _, child := range owned {
 		childKindName := strings.ToLower(child.GetKind())
-		childKind, ok := h.k8sCache.Registry().Get(childKindName)
+		childKind, ok := a.Cache.Registry().Get(childKindName)
 		if !ok {
 			continue
 		}
 		node.Children = append(node.Children,
-			h.buildResourceTreeNode(clusterID, childKind, child, depth+1, visited))
+			a.buildResourceTreeNode(clusterID, childKind, child, depth+1, visited))
 		if len(node.Children) >= resourceTreeMaxFanout {
 			break
 		}
@@ -289,14 +290,14 @@ func (h *Handler) buildResourceTreeNode(
 
 	// ── Walk DOWN: label-selector resolution (Service → Pod, etc.) ─
 	for _, sel := range deriveDownwardSelectors(kind, obj) {
-		matched, _ := h.k8sCache.GetResourcesBySelector(clusterID, sel.targetKind, obj.GetNamespace(), sel.selector)
+		matched, _ := a.Cache.GetResourcesBySelector(clusterID, sel.targetKind, obj.GetNamespace(), sel.selector)
 		for _, m := range matched {
 			if uid := string(m.GetUID()); uid != "" && visited[uid] {
 				continue
 			}
-			targetKind, _ := h.k8sCache.Registry().Get(sel.targetKind)
+			targetKind, _ := a.Cache.Registry().Get(sel.targetKind)
 			node.Children = append(node.Children,
-				h.buildResourceTreeNode(clusterID, targetKind, m, depth+1, visited))
+				a.buildResourceTreeNode(clusterID, targetKind, m, depth+1, visited))
 			if len(node.Children) >= resourceTreeMaxFanout {
 				break
 			}
@@ -410,12 +411,12 @@ func canonicalKindByRefKind(reg *k8scache.Registry, refKind string) string {
 // (ns, name). O(N) — fine for typical indexer cardinality (a few
 // hundred objects per kind). The indexer cache is the source of truth;
 // no apiserver call.
-func (h *Handler) findIndexerObject(clusterID, kindName, ns, name string) *unstructured.Unstructured {
-	if h.k8sCache == nil {
+func (a *API) findIndexerObject(clusterID, kindName, ns, name string) *unstructured.Unstructured {
+	if a.Cache == nil {
 		return nil
 	}
 	// Use the Factory's List() — already-redacted, indexer-only path.
-	items, _, err := h.k8sCache.List(clusterID, kindName, nil)
+	items, _, err := a.Cache.List(clusterID, kindName, nil)
 	if err != nil {
 		return nil
 	}

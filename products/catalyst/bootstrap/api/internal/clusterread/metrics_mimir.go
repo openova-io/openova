@@ -1,7 +1,7 @@
-// Package handler — k8s_resource_metrics_mimir.go: mimir-backed Pod
+// Package clusterread — metrics_mimir.go: mimir-backed Pod
 // sparkline (issue #1753, slice G3b).
 //
-// The legacy metrics-server path (k8s_resource_metrics.go) returns a
+// The legacy metrics-server path (metrics.go) returns a
 // single point-in-time CPU+memory snapshot. Operators want a short
 // time-series so the Pod detail panel can render a sparkline that
 // distinguishes "spiky but healthy" from "steady saturation". Mimir
@@ -29,11 +29,11 @@
 //	}
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the base URL
-// is configuration: CATALYST_MIMIR_URL → Handler.mimirURL. Empty URL
+// is configuration: CATALYST_MIMIR_URL → API.MimirURL. Empty URL
 // causes the caller to fall back to the metrics-server single-point
 // path; an HTTP error from the upstream mimir does the same so a
 // transient query-frontend hiccup never blanks the panel.
-package handler
+package clusterread
 
 import (
 	"context"
@@ -88,8 +88,8 @@ const (
 // the wired Mimir query-frontend and returns the merged per-bucket
 // series. Returns (nil, err) on any upstream failure so the caller
 // falls back to the metrics-server single-point path.
-func (h *Handler) fetchPodSparkline(ctx context.Context, ns, name string) ([]mimirPodSeries, error) {
-	if h.mimirURL == "" {
+func (a *API) fetchPodSparkline(ctx context.Context, ns, name string) ([]mimirPodSeries, error) {
+	if a.MimirURL == "" {
 		return nil, fmt.Errorf("mimir url not wired")
 	}
 	end := time.Now().UTC()
@@ -98,11 +98,11 @@ func (h *Handler) fetchPodSparkline(ctx context.Context, ns, name string) ([]mim
 	cpuQ := fmt.Sprintf(`rate(container_cpu_usage_seconds_total{pod=%q,namespace=%q}[1m])`, name, ns)
 	memQ := fmt.Sprintf(`container_memory_working_set_bytes{pod=%q,namespace=%q}`, name, ns)
 
-	cpuMatrix, err := h.mimirQueryRange(ctx, cpuQ, start, end, mimirSparklineStep)
+	cpuMatrix, err := a.mimirQueryRange(ctx, cpuQ, start, end, mimirSparklineStep)
 	if err != nil {
 		return nil, fmt.Errorf("mimir cpu: %w", err)
 	}
-	memMatrix, err := h.mimirQueryRange(ctx, memQ, start, end, mimirSparklineStep)
+	memMatrix, err := a.mimirQueryRange(ctx, memQ, start, end, mimirSparklineStep)
 	if err != nil {
 		return nil, fmt.Errorf("mimir mem: %w", err)
 	}
@@ -136,8 +136,8 @@ func (h *Handler) fetchPodSparkline(ctx context.Context, ns, name string) ([]mim
 // mimirQueryRange issues a single query_range and decodes the matrix
 // response. Returns the decoded series slice so the caller can sum
 // across containers.
-func (h *Handler) mimirQueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) (*promRangeResponse, error) {
-	base := strings.TrimRight(h.mimirURL, "/")
+func (a *API) mimirQueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) (*promRangeResponse, error) {
+	base := strings.TrimRight(a.MimirURL, "/")
 	u, err := url.Parse(base + "/prometheus/api/v1/query_range")
 	if err != nil {
 		return nil, fmt.Errorf("parse mimir url: %w", err)
@@ -161,7 +161,7 @@ func (h *Handler) mimirQueryRange(ctx context.Context, query string, start, end 
 	// (no API change here).
 	req.Header.Set("X-Scope-OrgID", "catalyst")
 
-	client := h.mimirHTTPClient
+	client := a.MimirHTTP
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
