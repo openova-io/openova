@@ -7,7 +7,7 @@
   "required": ["erasureId", "service", "removed", "kept"],
   "properties": {
     "erasureId": {"type": "string", "format": "uuid", "description": "The identifier of the erasure from the request."},
-    "service": {"type": "string", "enum": ["auth", "billing", "chargeback", "organization"], "description": "The service that answers."},
+    "service": {"type": "string", "enum": ["auth", "billing", "chargeback", "notification", "organization"], "description": "The service that answers."},
     "removed": {
       "type": "array",
       "items": {

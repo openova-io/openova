@@ -138,3 +138,19 @@ func TestMembersHandleTenantDeleted_UnreadStatusPurgesNothing(t *testing.T) {
 		t.Errorf("purged %v without knowing the status", fake.calls)
 	}
 }
+
+// The Organization controller announces the same deletion with the slug as the
+// id, on every pass of it. There is no record of that id, and the members are
+// asked for by it alone: a member row names the record's uuid, so none is found.
+func TestMembersHandleTenantDeleted_TheControllersEventAsksByItsIDAlone(t *testing.T) {
+	fake := &fakeMembersDeleter{}
+	c := &MembersCleanupConsumer{deleter: fake}
+	for range 2 {
+		if err := c.handleTenantDeleted(context.Background(), mkMembersTenantDeletedEvent("acme", "acme")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(fake.calls) != 2 || fake.calls[0] != "acme" || fake.calls[1] != "acme" {
+		t.Fatalf("asked for the members of %v, want the event's id alone, twice", fake.calls)
+	}
+}

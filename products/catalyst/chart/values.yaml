@@ -1527,7 +1527,7 @@ catalystApi:
   # `nats://nats-jetstream.nats-system.svc.cluster.local:4222`. Override
   # at Sovereign level only when running an out-of-cluster NATS
   # (uncommon; the bp-nats-jetstream Blueprint deploys an in-cluster
-  # broker by default).
+  # broker by default). The organization-controller takes the same address.
   natsURL: ""
   # ACC-204 — the internal listener of the access broker that the finding
   # disposition route forwards to (CATALYST_ACCESS_BROKER_URL). Empty = the
