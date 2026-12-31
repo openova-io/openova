@@ -74,6 +74,16 @@ func (s *standIn) must(err error) {
 	}
 }
 
+// unreadable makes a file one that nobody can read: a link to itself. A mode
+// of 0 stops an ordinary user only, and the program runs as root, as the
+// tests do where they run in a container.
+func (s *standIn) unreadable(p string) {
+	s.t.Helper()
+	full := filepath.Join(s.root, p)
+	s.must(os.Remove(full))
+	s.must(os.Symlink(filepath.Base(full), full))
+}
+
 func (s *standIn) addDisk(name, kernel, dev string, gibs int64) {
 	s.must(os.MkdirAll(filepath.Join(s.root, "/dev/disk/by-id"), 0o750))
 	s.put("/dev/"+kernel, "")
@@ -733,7 +743,7 @@ func TestEveryUnfitStateIsRefusedAndNothingChanges(t *testing.T) {
 		"routes cannot be read": {"networks", "cannot be read", func(s *standIn, _ *machinePlan) {
 			s.broken["ip -4 -o route show table all"] = true
 		}},
-		"mount table unreadable": {"mount-table", "cannot be read", func(s *standIn, _ *machinePlan) { s.must(os.Chmod(filepath.Join(s.root, "/etc/fstab"), 0)) }},
+		"mount table unreadable": {"mount-table", "cannot be read", func(s *standIn, _ *machinePlan) { s.unreadable("/etc/fstab") }},
 		"the owner's mount at a data folder": {"mount-table", "/dev/sdq1 is mounted there", func(s *standIn, _ *machinePlan) {
 			s.must(os.MkdirAll(filepath.Join(s.root, rancherDir), 0o750)) // empty: no trace of a cluster
 			s.addMount("8:77", rancherDir, "/dev/sdq1")
