@@ -7,7 +7,8 @@
 #   sh testdata/s3-server.sh stop                 remove the container
 #
 # <dir> receives: binding/ (the nine keys of object-storage v1 for an identity that may act on the
-# buckets probe-bucket and probe-versioned only, ca.crt included), admin/ (an identity with Admin,
+# buckets probe-bucket, probe-versioned and probe-locked only, ca.crt included; on probe-locked it has
+# the actions bp-object-bucket gives a Context with an object lock), admin/ (an identity with Admin,
 # with which the test creates the buckets) and certs/. Every key is made fresh by this run.
 # CONTAINER_ENGINE (default docker) names the container engine; locally podman works the same.
 set -eu
@@ -43,7 +44,9 @@ cat >"$dir/certs/s3.json" <<EOF
   {"name": "admin", "credentials": [{"accessKey": "$admin_key", "secretKey": "$admin_secret"}], "actions": ["Admin"]},
   {"name": "probe", "credentials": [{"accessKey": "$probe_key", "secretKey": "$probe_secret"}],
    "actions": ["Read:probe-bucket", "Write:probe-bucket", "List:probe-bucket", "Tagging:probe-bucket",
-               "Read:probe-versioned", "Write:probe-versioned", "List:probe-versioned", "Tagging:probe-versioned"]}
+               "Read:probe-versioned", "Write:probe-versioned", "List:probe-versioned", "Tagging:probe-versioned",
+               "Read:probe-locked", "Write:probe-locked", "List:probe-locked", "Tagging:probe-locked",
+               "PutObjectRetention:probe-locked"]}
 ]}
 EOF
 # The server runs as user 1000 of the image and reads these files.

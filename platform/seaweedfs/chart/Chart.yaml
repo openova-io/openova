@@ -63,6 +63,10 @@ type: application
 #   copied. s3.lancePort is 0, so the gateway serves the same
 #   ports as before. The version label changes, so every SeaweedFS Pod restarts
 #   once. README.md "Moving to another version" holds the order and the way back.
+#   A pre-upgrade Job gives the key of each bucket with an object lock the
+#   action PutObjectRetention before a component changes
+#   (templates/retention-action-hook.yaml), and the master reports no usage
+#   statistics (master.extraArgs). tests/retention-action.sh.
 version: 1.3.12
 appVersion: "4.59"
 keywords: [catalyst, blueprint, seaweedfs, s3, object-storage, storage]

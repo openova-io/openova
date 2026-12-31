@@ -304,12 +304,19 @@ s3.bucket.versioning)
     rm -f "$STATE/versioning/$b" ;;
   *) if [ -e "$STATE/versioning/$b" ]; then echo "Versioning: Enabled"; else echo "Versioning: Unconfigured"; fi ;;
   esac ;;
-s3.user.show) [ -e "$STATE/users/$(flag name)" ] || { echo "error: rpc error: code = NotFound desc = not found" >&2; exit 1; }; echo '{"name":"x"}' ;;
+s3.user.show) [ -e "$STATE/users/$(flag name)" ] || { echo "error: rpc error: code = NotFound desc = not found" >&2; exit 1; }
+  read -r ub ua _ <"$STATE/users/$(flag name)"
+  printf '{"name":"x","actions":["%s:%s"]}\n' "${ua//,/:$ub\",\"}" "$ub" ;;
 s3.configure)
   u=$(flag user)
   case " $rest " in
   *" -delete "*) rm -f "$STATE/users/$u" ;;
-  *) printf '%s %s %s %s\n' "$(flag buckets)" "$(flag actions)" "$(flag access_key)" "$(flag secret_key)" >>"$STATE/users/$u" ;;
+  *" -access_key="*) printf '%s %s %s %s\n' "$(flag buckets)" "$(flag actions)" "$(flag access_key)" "$(flag secret_key)" >>"$STATE/users/$u" ;;
+  *)
+    # As weed 4.59 (weed/shell/command_s3_configure.go): without a key the actions join the identity's own.
+    [ -e "$STATE/drop-actions" ] && exit 0
+    read -r ub ua uk us <"$STATE/users/$u"
+    printf '%s %s,%s %s %s\n' "$ub" "$ua" "$(flag actions)" "$uk" "$us" >"$STATE/users/$u" ;;
   esac ;;
 *) echo "unknown command: $cmd" >&2; exit 1 ;;
 esac
@@ -429,10 +436,30 @@ check "S12 objectLock true: the run exits 0" runs "$TMP/locked.yaml" "$TMP/s12.o
 check "S12 the bucket is made with its lock and versioning, before the key and the binding" \
   test -e "$STATE/locks/$BL" -a -e "$STATE/versioning/$BL" -a -e "$KV" \
   -a "$(grep -E '^s3\.(bucket\.(create|lock)|configure)' "$STATE/weed.log" | cut -d' ' -f1-4 | tr '\n' ',')" \
-  = "s3.bucket.create -name $BL -withLock,s3.bucket.lock -name $BL -enable,s3.bucket.lock -name $BL,s3.configure -user=$BL -buckets=$BL -actions=Read,Write,List,Tagging,"
+  = "s3.bucket.create -name $BL -withLock,s3.bucket.lock -name $BL -enable,s3.bucket.lock -name $BL,s3.configure -user=$BL -buckets=$BL -actions=Read,Write,List,Tagging,PutObjectRetention,"
+lactions='' lkey='' lsecret=''
+read -r _ lactions lkey lsecret <"$STATE/users/$BL" || true
+check "S12 the key of a locked bucket may set the retention of its objects" test "$lactions" = Read,Write,List,Tagging,PutObjectRetention
 check "S12 a second run keeps the locked bucket and its key" runs "$TMP/locked.yaml" "$TMP/s12b.out"
 check "S12 and says so, with no second lock" \
   test "$(tail -n 1 "$TMP/s12b.out") $(grep -c -e '-enable' "$STATE/weed.log")" = "OBJECT-BUCKET pass acme/probe/objects bucket $BL kept, key of $BL kept, binding $P 1"
+check "S12 and writes the identity no second time" test "$(grep -c '^s3.configure ' "$STATE/weed.log")" = 1
+# A key made before the action was given: the binding and the key stay, the action is added.
+echo "$BL Read,Write,List,Tagging $lkey $lsecret" >"$STATE/users/$BL"
+cp "$KV" "$TMP/binding.before"
+check "S12 a kept key without the action: the run exits 0" runs "$TMP/locked.yaml" "$TMP/s12k.out"
+check "S12 the key gets the action and stays the key of the binding" \
+  test "$(cat "$STATE/users/$BL")" = "$BL Read,Write,List,Tagging,PutObjectRetention $lkey $lsecret" -a "$(cat "$KV")" = "$(cat "$TMP/binding.before")"
+check "S12 its last line says so, and no key value is printed" \
+  test "$(tail -n 1 "$TMP/s12k.out") $(grep -c -F -e "$lkey" -e "$lsecret" "$TMP/s12k.out")" = "OBJECT-BUCKET pass acme/probe/objects bucket $BL kept, key of $BL kept and given PutObjectRetention, binding $P 0"
+echo "$BL Read,Write,List,Tagging $lkey $lsecret" >"$STATE/users/$BL"
+touch "$STATE/drop-actions"
+check "S12 an action that is not there after it was given: the run fails" fails runs "$TMP/locked.yaml" "$TMP/s12l.out"
+rm -f "$STATE/drop-actions"
+touch "$STATE/fail-s3.configure"
+check "S12 an action that weed refuses: the run fails" fails runs "$TMP/locked.yaml" "$TMP/s12m.out"
+check "S12 it names the action" \
+  test "$(tail -n 1 "$TMP/s12m.out")" = "OBJECT-BUCKET fail acme/probe/objects give user $BL the action PutObjectRetention: error: stub refuses s3.configure "
 reset_state
 runs "$TMP/one.yaml" "$TMP/s12c.out" VERSIONING=true || true
 check "S12 a bucket without a lock takes none: no Context but one with objectLock gets it" test -e "$STATE/buckets/$B1" -a ! -e "$STATE/locks/$B1"

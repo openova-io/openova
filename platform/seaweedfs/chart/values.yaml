@@ -78,6 +78,8 @@ seaweedfs:
     ipBind: "0.0.0.0"
     volumePreallocate: false
     volumeSizeLimitMB: 30000
+    # The master sends no usage statistics to its publisher.
+    extraArgs: ["-telemetry=false"]
     loggingOverrideLevel: null
     # Disk type — per-Sovereign overlays MAY set "ssd" or "hdd".
     data:

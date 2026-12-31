@@ -24,8 +24,9 @@
 # consumer, so that the consumer's Pods roll to the new bucket's binding and do not go on with the
 # old one until the Secrets Store driver's next hourly read. The Job reads the lock back and fails when
 # the bucket does not hold it; it never locks a bucket it finds, as the objects already in it would
-# hold no lock. The key of the Context needs no further action: Write
-# covers the retention of a put. No default retention is set; the writer sends it with each object.
+# hold no lock. The key of such a Context may also set the retention of its objects (action
+# PutObjectRetention); a key made before gets that action at the next run and stays the same key.
+# No default retention is set; the writer sends it with each object.
 buckets: []
 
 # The Organizations' Contexts on this shared instance: <Organization> -> <consumer namespace> ->
