@@ -114,6 +114,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/wordpress-tenant | bp-wordpress-tenant | bp-wordpress-tenant | listed | - |
 | products/agenity | bp-agenity | bp-agenity | listed | - |
 | products/agents-service-management | bp-agents-service-management | bp-agents-service-management | unlisted | - |
+| products/arsvp | bp-arsvp | bp-arsvp | unlisted | - |
 | products/axon | bp-axon | bp-axon | unlisted | 82 |
 | products/catalyst | bp-catalyst-platform | bp-catalyst-platform | unlisted | 13 |
 | products/catalyst-migrator | - | - | - | - |

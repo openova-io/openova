@@ -73,6 +73,15 @@ func Statements() []string {
 		// For the order of one Organization's rows.
 		`CREATE INDEX IF NOT EXISTS event_outbox_organization_idx
 		   ON event_outbox (ce_subject, created_at) WHERE ce_subject <> ''`,
+		// The metrics exporter of the database reads as pg_monitor how old the
+		// oldest row is that has not left; payload and last_error stay closed
+		// to it. Granted once: a second start changes nothing in the catalog.
+		`DO $$ BEGIN
+			IF NOT (SELECT bool_and(has_column_privilege('pg_monitor', 'event_outbox', c, 'SELECT'))
+			        FROM unnest(ARRAY['id', 'subject', 'created_at', 'published_at']) AS c) THEN
+				GRANT SELECT (id, subject, created_at, published_at) ON event_outbox TO pg_monitor;
+			END IF;
+		END $$`,
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
+	"github.com/openova-io/openova/core/services/shared/orgroutes"
 )
 
 func main() {
@@ -31,7 +32,7 @@ func main() {
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8086")
 	cnameTarget := getEnv("CNAME_TARGET", "openova.io")
-	tenantURL := getEnv("TENANT_URL", "http://organization.org-services.svc.cluster.local:8083")
+	tenantURL := getEnv("TENANT_URL", orgroutes.DefaultURL)
 
 	// Connect to MongoDB (FerretDB).
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

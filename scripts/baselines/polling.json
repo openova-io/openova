@@ -1,6 +1,6 @@
 {
   "allow": [
-    {"count": 1, "metric": "go_timer", "owner": "SVC", "path": "core/services/shared/outbox/relay.go", "reason": "the wait between two passes of the relay over the service's own outbox table, so that a row whose sending failed goes out later; it reads no other service"},
+    {"count": 1, "metric": "go_timer", "owner": "SVC", "path": "core/services/shared/outbox/relay.go", "reason": "the wait between two passes of the relay over the service's own outbox table, moved here from billing's relay; it reads no other service"},
     {"count": 3, "metric": "go_ticker", "owner": "CTL", "path": "core/services/notification/internal/dispatch/dispatch.go", "reason": "the timer on the own outbox that covers a lost LISTEN signal, the end of notices past their time, and the hourly retention; it reads no other service"},
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/services/notification/internal/store/signals.go", "reason": "connection heartbeat, not a poll of remote state"},
     {"count": 1, "metric": "go_sleep", "owner": "INF", "path": "scripts/ci-runner/ownci/budget.go", "reason": "the wait until the hourly budget of the status API returns before one refused call is made again, in slices of a second so that a stop ends it; it reads no remote state while it waits"},
@@ -110,7 +110,6 @@
       "core/controllers/organization/internal/intentroot/intentroot.go": 1,
       "core/controllers/organization/internal/sourcehandover/handover.go": 4,
       "core/pool-domain-manager/internal/pdns/client.go": 1,
-      "core/services/billing/handlers/outbox_relay.go": 1,
       "core/services/notification/cmd/notices/main.go": 1,
       "core/services/notification/internal/dispatch/dispatch.go": 1,
       "core/services/notification/internal/intake/intake.go": 1,

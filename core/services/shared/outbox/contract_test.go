@@ -44,8 +44,8 @@ func contractEnvelopes(t *testing.T) map[string]string {
 }
 
 // TestOutboxEnvelopeMatchesC3: the relay writes each subject in the envelope
-// the contract registers for it, byte for byte the stored example, and there
-// is an example for every subject of the outbox.
+// the contract registers for it, byte for byte the stored example the readers'
+// tests read, and there is an example for every subject of the outbox.
 func TestOutboxEnvelopeMatchesC3(t *testing.T) {
 	contract := contractEnvelopes(t)
 	words := map[form]string{formCloudEvents: "cloudevents", formLegacy: "legacy"}
