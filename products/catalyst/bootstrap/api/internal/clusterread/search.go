@@ -24,11 +24,13 @@
 package clusterread
 
 import (
+	"cmp"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
@@ -132,6 +134,10 @@ func (a *API) Search(w http.ResponseWriter, r *http.Request) {
 	if len(kinds) == 0 {
 		kinds = registry.Names()
 	}
+	// The registry and the index are maps: both are read in an order that
+	// changes from call to call. The limit cuts the hits in the order of the
+	// answer, (kind, namespace, name), so the same question gets the same hits.
+	slices.Sort(kinds)
 
 	user := a.User(r)
 
@@ -141,11 +147,13 @@ func (a *API) Search(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
+		items = slices.DeleteFunc(items, func(it *unstructured.Unstructured) bool {
+			return !strings.Contains(strings.ToLower(it.GetName()), q)
+		})
+		slices.SortFunc(items, func(a, b *unstructured.Unstructured) int {
+			return cmp.Or(cmp.Compare(a.GetNamespace(), b.GetNamespace()), cmp.Compare(a.GetName(), b.GetName()))
+		})
 		for _, it := range items {
-			name := it.GetName()
-			if !strings.Contains(strings.ToLower(name), q) {
-				continue
-			}
 			ns := it.GetNamespace()
 			// SAR gate per (user, kind, namespace) — REUSE the canonical
 			// seam from List. Anonymous (empty user) callers
@@ -157,7 +165,7 @@ func (a *API) Search(w http.ResponseWriter, r *http.Request) {
 			}
 			hits = append(hits, k8sSearchHit{
 				Kind:      kindName,
-				Name:      name,
+				Name:      it.GetName(),
 				Namespace: ns,
 			})
 			if len(hits) >= limit {
@@ -168,18 +176,6 @@ func (a *API) Search(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-
-	// Stable ordering by (kind, namespace, name) so the response is
-	// deterministic for repeat queries.
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].Kind != hits[j].Kind {
-			return hits[i].Kind < hits[j].Kind
-		}
-		if hits[i].Namespace != hits[j].Namespace {
-			return hits[i].Namespace < hits[j].Namespace
-		}
-		return hits[i].Name < hits[j].Name
-	})
 
 	httpanswer.JSON(w, http.StatusOK, k8sSearchResponse{
 		Kind:          "search",
