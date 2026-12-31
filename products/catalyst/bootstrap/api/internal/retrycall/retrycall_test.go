@@ -171,7 +171,7 @@ func TestDeliver(t *testing.T) {
 	posts := 0
 	deliver := func(post func() (bool, bool)) {
 		posts = 0
-		l.Deliver(st, "dep", func(string, []byte) (bool, bool) { posts++; return post() }, save)
+		l.Deliver(st, nil, "dep", func(*Round, string, []byte) (bool, bool) { posts++; return post() }, save)
 	}
 
 	deliver(func() (bool, bool) { return false, false }) // a 4xx
@@ -193,7 +193,10 @@ func TestDeliver(t *testing.T) {
 		if posts == 1 {
 			l.Add(RouteJob, "job a: c", "op")
 			save()
-			l.Deliver(st, "dep", func(string, []byte) (bool, bool) { t.Error("a second round ran during a round"); return false, false }, save)
+			l.Deliver(st, nil, "dep", func(*Round, string, []byte) (bool, bool) {
+				t.Error("a second round ran during a round")
+				return false, false
+			}, save)
 		}
 		return true, false
 	})

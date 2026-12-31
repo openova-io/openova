@@ -24,11 +24,12 @@
 // the Sovereign holds and changes nothing else. Delivery is durable: the parent
 // counts the entries the Sovereign confirmed (Record.RetryCallsSent) and sends
 // the list again until it confirms them all (Log.Deliver), after a restart of
-// the engine too. The Sovereign appends its own calls to the same list.
+// the engine too. A Sovereign that answers with an error of its own ends the
+// sending with that reason in the log (Round). The Sovereign appends its own
+// calls to the same list.
 package retrycall
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -119,14 +120,17 @@ func (l *Log) Sent() int {
 // reports whether the Sovereign took it (2xx) and, when not, whether to try
 // again: the export budget ran out while the Sovereign was unreachable. One
 // round runs at a time; a call recorded during a round is sent by the next.
-// A 4xx, a record Forward does not send, or a wiped Sovereign end the rounds;
-// what stays unconfirmed is sent by the next call or the next start.
-func (l *Log) Deliver(st *store.Store, id string, post func(url string, body []byte) (took, again bool), save func()) {
+// A 4xx, a budget that ends on an error of the Sovereign itself (Round), a
+// record Forward does not send, or a wiped Sovereign end the rounds; what stays
+// unconfirmed is sent by the next call or the next start.
+func (l *Log) Deliver(st *store.Store, log *slog.Logger, id string, post func(round *Round, url string, body []byte) (took, again bool), save func()) {
 	for l.begin() {
 		url, body, n, ok := Forward(st, id)
 		took, again := false, false
 		if ok {
-			took, again = post(url, body)
+			round := &Round{log: log, id: id}
+			took, again = post(round, url, body)
+			again = !round.refused() && again
 		}
 		l.mu.Lock()
 		if took {
@@ -249,31 +253,4 @@ func Forward(st *store.Store, id string) (url string, body []byte, n int, ok boo
 		return "", nil, 0, false
 	}
 	return ChildImportURL(fqdn) + "?" + OnlyParam + "=true", body, len(rec.RetryCalls), true
-}
-
-// Client is the HTTP client of a forward, the client of the hand-over
-// exports: the Sovereign's certificate may still be the one of its first
-// minutes.
-func Client() *http.Client {
-	return &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // same reason as the hand-over exports: the child's certificate may lag the hand-over
-		},
-	}
-}
-
-// Attempts logs the attempts of the forward of the record id, in the shape
-// the hand-over export retry calls back with.
-func Attempts(log *slog.Logger, id string) func(attempt int, kind string, status int, err error) {
-	return func(attempt int, kind string, status int, err error) {
-		if log == nil {
-			return
-		}
-		if kind == "ok" {
-			log.Info("retry calls: sent to the Sovereign", "id", id, "attempt", attempt)
-			return
-		}
-		log.Warn("retry calls: send to the Sovereign", "id", id, "attempt", attempt, "outcome", kind, "status", status, "err", err)
-	}
 }

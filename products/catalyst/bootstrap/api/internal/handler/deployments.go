@@ -613,13 +613,13 @@ func RecordRetryCall(h *Handler, dep *Deployment, id, route, target string, r *h
 	go deliverRetryCalls(h, dep)
 }
 
-// deliverRetryCalls sends dep's retry calls to its Sovereign until it confirms them all (retrycall.Log.Deliver).
+// deliverRetryCalls sends dep's retry calls to its Sovereign until it confirms or refuses them (retrycall.Log.Deliver).
 func deliverRetryCalls(h *Handler, dep *Deployment) {
-	dep.retries.Deliver(h.store, dep.ID, func(url string, body []byte) (bool, bool) {
+	dep.retries.Deliver(h.store, h.log, dep.ID, func(round *retrycall.Round, url string, body []byte) (bool, bool) {
 		dep.mu.Lock()
-		client := parentcall.Client(retrycall.Client(), h.handoverSigner, dep.Request.SovereignFQDN, parentcall.DeploymentsImport)
+		client := parentcall.Client(round.Client(), h.handoverSigner, dep.Request.SovereignFQDN, parentcall.DeploymentsImport)
 		dep.mu.Unlock()
-		out := postHandoverExportWithRetry(client, url, body, retrycall.Attempts(h.log, dep.ID))
+		out := postHandoverExportWithRetry(client, url, body, round.Attempt)
 		return out == handoverExportSucceeded, out == handoverExportGaveUpBudget
 	}, func() { h.persistDeployment(dep) })
 }
