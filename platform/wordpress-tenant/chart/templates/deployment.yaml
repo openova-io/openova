@@ -487,7 +487,73 @@ spec:
                     return $new;
                   },
                 );
+                /* openova-sign-in-settings: every setting plugin 3.11.3 reads is
+                   given here. A constant of the plugin wins over its option; the
+                   settings without one are given whenever the option is read, and
+                   no other key of it is. The client secret alone comes from the
+                   option, which only the oidc-config hook (wp-cli) writes. */
+                {{- $issuer := include "bp-wordpress-tenant.oidcIssuerURL" . | trimSuffix "/" }}
+                define('OIDC_LOGIN_TYPE', 'auto');
+                define('OIDC_CLIENT_ID', '{{ include "bp-wordpress-tenant.oidcClientId" . }}');
+                define('OIDC_CLIENT_SCOPE', 'openid email profile');
+                define('OIDC_ISSUER', '{{ $issuer }}');
+                define('OIDC_ENDPOINT_LOGIN_URL', '{{ $issuer }}/protocol/openid-connect/auth');
+                define('OIDC_ENDPOINT_USERINFO_URL', '{{ $issuer }}/protocol/openid-connect/userinfo');
+                define('OIDC_ENDPOINT_TOKEN_URL', '{{ $issuer }}/protocol/openid-connect/token');
+                define('OIDC_ENDPOINT_LOGOUT_URL', '{{ $issuer }}/protocol/openid-connect/logout');
+                define('OIDC_ENDPOINT_JWKS_URL', '{{ $issuer }}/protocol/openid-connect/certs');
+                define('OIDC_ACR_VALUES', '');
                 define('OIDC_LINK_EXISTING_USERS', 0);
+                define('OIDC_CREATE_IF_DOES_NOT_EXIST', 1);
+                define('OIDC_ENFORCE_PRIVACY', 0);
+                define('OIDC_REDIRECT_USER_BACK', 1);
+                define('OIDC_REDIRECT_ON_LOGOUT', 1);
+                define('OIDC_ENABLE_LOGGING', 0);
+                define('OIDC_LOG_LIMIT', 1000);
+                $GLOBALS['wp_filter']['option_openid_connect_generic_settings'][PHP_INT_MAX]['openova_sign_in_settings'] = array(
+                  'accepted_args' => 1,
+                  'function' => function ($stored) {
+                    return array(
+                      'client_id' => OIDC_CLIENT_ID,
+                      'client_secret' => $stored['client_secret'] ?? '',
+                      'login_button_text' => '',
+                      'jwks_cache_ttl' => 3600,
+                      'no_sslverify' => 0,
+                      'http_request_timeout' => 5,
+                      'allow_internal_idp' => 0,
+                      'identity_key' => '{{ .Values.oidc.identityKey }}',
+                      'nickname_key' => 'preferred_username',
+                      'email_format' => '{email}',
+                      'displayname_format' => '',
+                      'identify_with_username' => 0,
+                      'state_time_limit' => 180,
+                      'alternate_redirect_uri' => 0,
+                      'token_refresh_enable' => 1,
+                    );
+                  },
+                );
+                $GLOBALS['wp_filter']['pre_update_option_openid_connect_generic_settings'][PHP_INT_MAX]['openova_sign_in_settings'] = array(
+                  'accepted_args' => 2,
+                  'function' => function ($new, $old) {
+                    return defined('WP_CLI') ? $new : $old;
+                  },
+                );
+                /* Its settings page would show them, the secret too: the plugin has
+                   just registered page and form (`init` 10), both are taken back. */
+                $GLOBALS['wp_filter']['init'][11]['openova_no_settings_page'] = array(
+                  'accepted_args' => 0,
+                  'function' => function () {
+                    foreach (array('admin_menu', 'admin_init') as $tag) {
+                      foreach ($GLOBALS['wp_filter'][$tag]->callbacks ?? array() as $priority => $callbacks) {
+                        foreach ($callbacks as $callback) {
+                          if (is_array($callback['function']) && $callback['function'][0] instanceof OpenID_Connect_Generic_Settings_Page) {
+                            remove_action($tag, $callback['function'], $priority);
+                          }
+                        }
+                      }
+                    }
+                  },
+                );
                 /* openova-realm-only: a password of the site signs nobody in
                    (login page, XML-RPC), and application passwords are off.
                    The answer is the same for a right and a wrong password.

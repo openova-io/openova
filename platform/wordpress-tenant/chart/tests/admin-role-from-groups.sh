@@ -10,7 +10,8 @@
 #   3. no other sign-in stands beside the realm: a password of the site and an
 #      application password are refused;
 #   4. each open session is renewed at the realm by itself and ends when the
-#      realm refuses it; a site user is found by the realm's account only.
+#      realm refuses it; a site user is found by the realm's account only;
+#   5. the settings of the sign-in come from this chart, not from the site.
 # With the Sovereign's realm (it carries an idpHint), with the Organization's
 # own Keycloak, without an identity and with sign-in off, those groups are not
 # kept, so nothing reads them, the admin-user Job stays and so do passwords.
@@ -33,6 +34,7 @@ HOOK="\$GLOBALS['wp_filter']['openid-connect-generic-update-user-using-current-c
 PASSWORD="\$GLOBALS['wp_filter']['authenticate'][PHP_INT_MAX]['openova_realm_only']"
 APPLICATION="\$GLOBALS['wp_filter']['wp_is_application_passwords_available'][PHP_INT_MAX]['openova_realm_only']"
 SESSION="\$GLOBALS['wp_filter']['init'][11]['openova_session_from_realm']"
+SETTINGS="\$GLOBALS['wp_filter']['option_openid_connect_generic_settings'][PHP_INT_MAX]['openova_sign_in_settings']"
 door() {  # $1 = variant, $2 = groups | job, $3 = what, $4 = the code that closes it
   local want=open got=open
   if [ "$2" = groups ]; then want=closed; fi
@@ -55,6 +57,7 @@ check() {  # $1 = name, $2 = groups | job, the rest: helm flags
   door "$n" "$want" "password of the site" "$PASSWORD"
   door "$n" "$want" "application passwords" "$APPLICATION"
   door "$n" "$want" "a session the realm does not renew" "$SESSION"
+  door "$n" "$want" "the settings of the sign-in" "$SETTINGS"
 }
 
 OWN=(--set openova.identity.realm=acme --set openova.identity.issuerURL=https://auth.example.test/realms/acme)
@@ -265,6 +268,7 @@ PHP
   site "and stays out"                                "visitor" "$IN"' unset($people["owner"]); later(900); page("A"); page("A");'
   site "a realm that does not answer ends it"         "out $H/wp-admin/" "$IN"' $broken = true; later(900); page("A");'
   site "a session without a refresh token is out"     "$LOGIN" 'sign_in("A", "owner"); $sessions[1]["s-A"] = array(); page("A");'
+  site "and the realm is not asked without one"       "0" 'sign_in("A", "owner"); $sessions[1]["s-A"] = array(); $meanwhile = function () { $GLOBALS["mails"]++; }; page("A"); show($mails);'
   site "a first renewal refused does not go round"    "$LOGIN" 'sign_in("A", "owner"); realm_ends("A"); page("A");'
   site "a removed owner's form goes to the sign-in"   "$LOGIN" "$IN"' realm_ends("A"); later(900); page("A", "/wp-admin/", "POST");'
   site "a background call goes there too"             "$LOGIN" "$IN"' realm_ends("A"); later(900); page("A", "/wp-admin/", "GET", true);'
@@ -294,6 +298,17 @@ PHP
   site "nobody is written to about the address"       "0" "$IN $NEXT"' show($mails);'
   site "an unproven address stays with its user"      '["owner@example.test",""]' "$IN"' account("next", "sub-2", "owner@example.test", array(), false); sign_in("N", "next"); show(array_column($users, "mail"));'
   site "the same account finds its site user again"   "1" "$TWO"' $people["owner"]["mail"] = "new@example.test"; sign_in("C", "owner"); show(count($users));'
+  # no setting of the sign-in is the site's to change: every key plugin 3.11.3 reads
+  KEYS='$keys = explode(" ", "login_type login_button_text client_id client_secret scope endpoint_login endpoint_userinfo endpoint_token endpoint_end_session endpoint_jwks issuer jwks_cache_ttl acr_values no_sslverify http_request_timeout allow_internal_idp identity_key nickname_key email_format displayname_format identify_with_username state_time_limit enforce_privacy alternate_redirect_uri token_refresh_enable link_existing_users create_if_does_not_exist redirect_user_back redirect_on_logout enable_logging log_limit ep_login ep_token ep_userinfo"); $new = array_fill_keys($keys, "changed"); $changed = function () use ($keys) { return implode(" ", array_filter($keys, function ($k) { return setting($k) === "changed"; })); };'
+  site "a form changes no setting"                    "" "$KEYS"' update_option("openid_connect_generic_settings", $new); show($changed());'
+  site "a changed option changes only the secret"     "client_secret" "$KEYS"' $options["openid_connect_generic_settings"] = $new; show($changed());'
+  site "wp-cli still writes the secret"               "client_secret" "$KEYS"' define("WP_CLI", true); update_option("openid_connect_generic_settings", $new); show($changed());'
+  site "the gate still finds its client"              "wordpress s3cret" '$o = get_option("openid_connect_generic_settings"); show("$o[client_id] $o[client_secret]");'
+  site "a site the hook has not set up stays closed"  "false" 'unset($options["openid_connect_generic_settings"]); show(get_option("openid_connect_generic_settings"));'
+  R='https://auth.example.test/realms/acme' P='https://auth.example.test/realms/acme/protocol/openid-connect'
+  site "the sign-in goes to the realm" "$(printf '%s\n' "$R" "$P/auth" "$P/userinfo" "$P/token" "$P/logout" "$P/certs" wordpress 'openid email profile' auto s3cret preferred_username '{email}')" 'show(implode("\n", array_map("Site\setting", array("issuer", "endpoint_login", "endpoint_userinfo", "endpoint_token", "endpoint_end_session", "endpoint_jwks", "client_id", "scope", "login_type", "client_secret", "identity_key", "email_format"))));'
+  site "the switches of the sign-in" '[0,0,"",1,1,1,0,1000,1,0,0,0,0,"","preferred_username","",3600,5,180]' 'show(array_map("Site\setting", array("link_existing_users", "enforce_privacy", "acr_values", "create_if_does_not_exist", "redirect_user_back", "redirect_on_logout", "enable_logging", "log_limit", "token_refresh_enable", "alternate_redirect_uri", "no_sslverify", "allow_internal_idp", "identify_with_username", "login_button_text", "nickname_key", "displayname_format", "jwks_cache_ttl", "http_request_timeout", "state_time_limit")));'
+  site "the settings page is gone, others stay" '{"admin_menu":["other"],"admin_init":["other"]}' '$p = new OpenID_Connect_Generic_Settings_Page(); foreach (array("admin_menu", "admin_init") as $t) { $wp_filter[$t] = (object) array("callbacks" => array(10 => array(array("function" => array($p, $t)), array("function" => "other")))); } page("A"); show(array_map(function ($h) { return array_column($h->callbacks[10], "function"); }, array_intersect_key($wp_filter, array("admin_menu" => 1, "admin_init" => 1))));'
   A='["administrator"]' S='["subscriber"]' E='["editor"]'
   run "an owner becomes administrator"           "$A" subscriber    "$S" '{"groups":["org-admins"]}'
   run "an owner stays administrator"             "$A" subscriber    "$A" '{"groups":["other","org-admins"]}'
