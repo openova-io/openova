@@ -10,6 +10,9 @@
 #       ScheduledBackup at the defaults of record 0036 (02:00 daily, 30 days).
 #   B3  A bucket on a replica half: the replica Cluster archives under its
 #       own name and its region's path, and the ScheduledBackup targets it.
+#   B3c An upgrade brings a database that never archived to its archive: its
+#       primary restarts in place, because a switchover waits for an upload
+#       that the old Pod cannot do. One that archives switches over.
 #   B4  A bucket with any one required value empty fails the render and
 #       names that value.
 #   B5  The schedule and the retention are values an installation may change.
@@ -167,6 +170,38 @@ swap _helpers.tpl "$LIVE" '(dict "spec" (dict "backup" (dict "barmanObjectStore"
 got="$(lives "$TMP/chart" "$TMP/plain.yaml")"
 want "B3b an archive without a serverName" "shared-pg" "${got%% *}"
 pass "B3b a new life gets a new archive in every object, a Cluster that stands keeps its own, and the record keeps the earlier names"
+
+# ── B3c ─────────────────────────────────────────────────────────────────────
+# The primary with followers, rendered over a Cluster in each state it can stand in.
+cat > "$TMP/primary.values.yaml" <<'YAML'
+topology:
+  mode: active-hot-standby
+  side: primary
+  instances: 3
+  primary: { region: region-a }
+  replica: { region: region-b }
+YAML
+METHOD_LIVE='lookup "postgresql.cnpg.io/v1" "Cluster" $namespace $cluster'
+method() { # <the Cluster that stands, a template expression> [helm flag...]: how the primary is updated, and whether the archive is set
+  rm -rf "$TMP/chart"; cp -r . "$TMP/chart"
+  swap _helpers.tpl "$METHOD_LIVE" "$1"
+  swap _helpers.tpl "$LIVE" "$1"
+  helm template shared-pg "$TMP/chart" --namespace shared-data "${API[@]}" -f "$TMP/on.values.yaml" -f "$TMP/primary.values.yaml" "${@:2}" \
+    | yq -N 'select(.kind == "Cluster") | [.metadata.name, .spec.instances, .spec.primaryUpdateMethod, (.spec.backup != null)] | join(" ")' | sed '/^$/d'
+}
+standing() { # <spec> <status of ContinuousArchiving, or none>
+  local conditions='(list (dict "type" "Ready" "status" "True"))'
+  [ "$2" = none ] || conditions="(list (dict \"type\" \"Ready\" \"status\" \"True\") (dict \"type\" \"ContinuousArchiving\" \"status\" \"$2\"))"
+  echo "(dict \"spec\" $1 \"status\" (dict \"conditions\" $conditions))"
+}
+WITH='(dict "backup" (dict "barmanObjectStore" (dict "serverName" "shared-pg")))'
+want "B3c an archive that never worked" "shared-pg 3 restart true" "$(method "$(standing "$WITH" False)")"
+want "B3c an archive the operator says nothing of" "shared-pg 3 restart true" "$(method "$(standing "$WITH" none)")"
+want "B3c no archive before, and the operator reports True" "shared-pg 3 restart true" "$(method "$(standing '(dict "instances" 1)' True)")"
+want "B3c an archive that works" "shared-pg 3 switchover true" "$(method "$(standing "$WITH" True)")"
+want "B3c a new database" "shared-pg 3 switchover true" "$(method '(dict)')"
+want "B3c no bucket" "shared-pg 3 switchover false" "$(method "$(standing '(dict "instances" 3)' True)" --set-string backup.objectStore.bucket=)"
+pass "B3c the primary of a database that does not archive restarts in place at the upgrade, one that archives switches over"
 
 # ── B4 ────────────────────────────────────────────────────────────────────
 for k in objectStore.endpoint objectStore.secretName region; do

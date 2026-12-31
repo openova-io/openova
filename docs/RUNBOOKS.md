@@ -1522,8 +1522,15 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
    kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}{"\n"}{.spec.backup.barmanObjectStore}{"\n"}'
    kubectl -n <namespace> logs <primary> -c postgres --since=15m | grep -i "archive" | tail -20
    ```
+   A release that carries the setting for the archive brings it to a database that never archived by itself: the followers restart, then the primary restarts where it is (it is away once, some minutes), and the kept segments go to the archive. Act only where the alert stays after the upgrade.
 2. Access refused, unknown host, missing Secret or missing key in it: repair the object store's Secret, its reflection into the namespace, or the network path. Never change the archive name for this.
-   - The log says `cache miss`: the instance started before its login was there and does not read it again. After the repair restart the database: `kubectl -n <namespace> annotate cluster <cluster> kubectl.kubernetes.io/restartedAt=$(date -u +%FT%TZ) --overwrite`.
+   - The log says `cache miss`: the login came after the instance had started. The instance reads it again at any change of its Cluster, so after the repair touch the Cluster with an annotation that means nothing to the operator. Nothing restarts, and PostgreSQL tries the segment again by itself:
+     ```
+     kubectl -n <namespace> annotate cluster <cluster> catalyst.openova.io/archive-login-read=$(date -u +%FT%TZ) --overwrite
+     ```
+     Never use `kubectl.kubernetes.io/restartedAt` for this: it restarts every instance.
+   - Archiving works again, and `kubectl -n <namespace> get backups` still shows a backup in the phase `walArchivingFailing`: the operator holds it for running and starts no other one while the instance runs. Delete that one object, `kubectl -n <namespace> delete backup <backup>`. The schedule makes the next one within some minutes where a scheduled time has passed meanwhile, and otherwise at the next scheduled time. After a restart of the instance the operator ends that backup itself.
+   - After an upgrade one instance that is not the primary never gets ready, and its log repeats `while ensuring all WAL files are archived`: it was the primary until a switchover and still runs with the old setting. Wait until `ContinuousArchiving` is `True`, then delete that one Pod, `kubectl -n <namespace> delete pod <pod>`: it comes back with the new setting and follows. The primary is not touched.
    - The database does not start at all, and `kubectl -n <namespace> describe pod <pod>` shows `FailedMount` with the name of the login Secret: the Secret or the key it names is missing. The instance waits for it on purpose and starts by itself when it comes.
 3. `Expected empty archive`: the Cluster was made again under the name of an earlier archive, without a render of its release (a rollback, or drift correction). Give this life its own archive, a name later than the present one, then force the release:
    ```
@@ -1536,6 +1543,8 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 5. The proof: `ContinuousArchiving` is `True`, the alert ends, and `kubectl -n <namespace> get backups` shows a completed backup of the new life.
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
+
+**To prove the removal of old backups on an object store**, use a database made for the test, with `backup.retentionPolicy: 1d` in its release. The removal runs after each base backup. List the folder `database/<region>/<namespace>/<archive>/base/` in the bucket once there are two backups; more than a day after the second one take a third (`kubectl cnpg backup <cluster> -n <namespace>`, or wait for the schedule) and list it again. Proven is: the folder of the first backup is gone, the second is still there (the time to restore to may lie between it and the third), the Cluster carries no event `RetentionPolicyFailed`, and a Cluster restored from the second backup answers. An object store that refuses the delete request leaves the first folder and that event.
 
 ### 2.31 The hours before the parent lets go (`releaseAfterHours`)
 
