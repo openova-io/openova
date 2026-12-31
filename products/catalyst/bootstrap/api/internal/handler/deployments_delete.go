@@ -162,7 +162,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	// First the in-memory row: background work that still holds it reads
 	// that it is gone and writes no file again after Step 2.
 	h.deployments.Delete(id)
-	h.loops.Wake(id) // its standing loops end now
+	h.Loops.Wake(id) // its standing loops end now
 	notifyRegistrar(h).Remove(id)
 
 	// Step 1 — the kubeconfigs of ALL its regions, then its cached clusters (the

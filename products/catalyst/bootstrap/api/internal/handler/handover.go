@@ -76,7 +76,7 @@ func (c custodyChildren) Child(id string) (lifecycle.Child, bool) {
 		}
 	}
 	dep.mu.Unlock()
-	child.StandingLoops = append(child.StandingLoops, c.h.loops.Standing(id)...)
+	child.StandingLoops = append(child.StandingLoops, c.h.Loops.Standing(id)...)
 	if f := c.h.K8sCache(); f != nil {
 		for _, cl := range f.Clusters() {
 			if cl == id || strings.HasPrefix(cl, id+"-") {
@@ -163,7 +163,7 @@ func (c custodyChildren) Unwatch(id string) {
 				w.Cancel()
 			}
 		}
-		c.h.loops.Wake(id)
+		c.h.Loops.Wake(id)
 	}
 }
 
@@ -177,7 +177,7 @@ func (c custodyChildren) Forget(id string) {
 	if f := c.h.K8sCache(); f != nil {
 		f.RemoveDeployment(id)
 	}
-	c.h.loops.Wake(id) // the way in is gone: a loop that still waits ends now
+	c.h.Loops.Wake(id) // the way in is gone: a loop that still waits ends now
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
 	red := store.Redact(dep.Request)

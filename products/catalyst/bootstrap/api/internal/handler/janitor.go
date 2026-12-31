@@ -428,16 +428,17 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 		}
 	}
 
+	// The in-memory record goes before the one on disk: a standing loop that
+	// still saves sees that it is gone and leaves no file behind. A crash
+	// between the two leaves the file, and restoreFromStore brings it back.
+	h.deployments.Delete(id)
+	h.Loops.Wake(id) // its standing loops end now
+	notifyRegistrar(h).Remove(id)
+
 	// On-disk record.
 	if h.store != nil {
 		addErr("store delete", h.store.Delete(id))
 	}
-
-	// In-memory cache. Evict only after the on-disk pieces are gone so
-	// a crash mid-reap leaves the deployment recoverable via restoreFromStore.
-	h.deployments.Delete(id)
-	h.loops.Wake(id) // its standing loops end now
-	notifyRegistrar(h).Remove(id)
 
 	// Eject the clients of every region from k8scache.Factory so
 	// helmwatch.Bridge stops connecting to a kubeconfig that no longer exists.

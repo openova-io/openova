@@ -158,7 +158,6 @@ func TestRunAutoEstablishClusterMesh_CensusFailedRecordSurvivesRetry6040(t *test
 
 	fx.handler.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	fx.handler.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	fx.handler.clusterMeshRetryBudget = 20 * time.Second
 	fx.handler.clusterMeshAttemptTimeout = 5 * time.Second
 	fx.handler.clusterMeshSteadyStateInterval = 20 * time.Millisecond
 
@@ -316,8 +315,8 @@ func TestRestoreFromStore_KicksClusterMeshOnComponentCensusFailure6040(t *testin
 	h := &Handler{log: silentLogger(), kubeconfigsDir: dir, store: st}
 	h.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	h.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	h.clusterMeshRetryBudget = 20 * time.Second
 	h.clusterMeshAttemptTimeout = 5 * time.Second
+	endLoopsWithTest(t, h, depID)
 
 	h.restoreFromStore()
 
