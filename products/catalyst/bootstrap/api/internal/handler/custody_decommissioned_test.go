@@ -21,7 +21,8 @@ import (
 
 // CTL-634: the key of a released Sovereign is refused to the next one until
 // its owner reports it as decommissioned, and is taken after it. A report of
-// somebody else, and one that is not saved, change nothing.
+// somebody else, one of another Sovereign and one that is not saved change
+// nothing.
 func TestCreateTakesTheKeyOfADecommissionedSovereignAfterTheReport(t *testing.T) {
 	t.Setenv("CATALYST_EGRESS_CIDRS", "192.0.2.10/32")
 	t.Setenv("DYNADOT_MANAGED_DOMAINS", "")
@@ -52,13 +53,15 @@ func TestCreateTakesTheKeyOfADecommissionedSovereignAfterTheReport(t *testing.T)
 			t.Fatalf("%s: the key is not refused: %d %s", when, code, raw)
 		}
 	}
-	report := func(email string) *httptest.ResponseRecorder {
+	reportOf := func(fqdn, email string) *httptest.ResponseRecorder {
 		r := f.router()
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+relID+"/decommissioned", strings.NewReader("{}"))
+		req.Header.Set(lifecycle.ConfirmFQDNHeader, fqdn)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{Email: email})))
 		return w
 	}
+	report := func(email string) *httptest.ResponseRecorder { return reportOf(relFQDN, email) }
 
 	taken("before the release")
 	if got := report("owner@example.org"); got.Code != http.StatusConflict {
@@ -72,6 +75,15 @@ func TestCreateTakesTheKeyOfADecommissionedSovereignAfterTheReport(t *testing.T)
 		t.Fatalf("the tombstone: %+v %v", old, err)
 	}
 	taken("after the release")
+	// The lifecycle script compares this field with the FQDN it was given before
+	// it destroys anything.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+relID, nil)
+	read := httptest.NewRecorder()
+	f.router().ServeHTTP(read, req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{Email: "owner@example.org"})))
+	var record struct{ SovereignFQDN string }
+	if err := json.Unmarshal(read.Body.Bytes(), &record); err != nil || record.SovereignFQDN != relFQDN {
+		t.Fatalf("the released record does not name its Sovereign: %d %s", read.Code, read.Body)
+	}
 	if _, raw := create("next.acme.io"); !strings.Contains(raw, "/api/v1/deployments/{id}/decommissioned") {
 		t.Errorf("the refusal does not name the way to free the key: %s", raw)
 	}
@@ -79,6 +91,10 @@ func TestCreateTakesTheKeyOfADecommissionedSovereignAfterTheReport(t *testing.T)
 		t.Fatalf("a stranger: %d %s", got.Code, got.Body)
 	}
 	taken("after a stranger's report")
+	if got := reportOf("other.omani.works", "owner@example.org"); got.Code != http.StatusPreconditionFailed {
+		t.Fatalf("the report of another Sovereign under this id: %d %s", got.Code, got.Body)
+	}
+	taken("after the report of another Sovereign")
 
 	// A directory where the record's file is: no save succeeds, also not as root.
 	file, aside := filepath.Join(f.st.Dir(), relID+".json"), filepath.Join(t.TempDir(), "record")

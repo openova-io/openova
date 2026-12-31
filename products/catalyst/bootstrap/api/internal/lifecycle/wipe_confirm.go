@@ -58,9 +58,14 @@ func WipeConfirmed(fqdn, header string, stamps ...*time.Time) bool {
 	if !HandedOver(stamps...) {
 		return true
 	}
+	return namesFQDN(fqdn, header)
+}
+
+// namesFQDN reports whether the value of ConfirmFQDNHeader names the
+// Sovereign fqdn, compared as WipeConfirmed says.
+func namesFQDN(fqdn, header string) bool {
 	want := strings.TrimSpace(fqdn)
-	got := strings.TrimSpace(header)
-	return want != "" && strings.EqualFold(got, want)
+	return want != "" && strings.EqualFold(strings.TrimSpace(header), want)
 }
 
 // RefuseUnconfirmedWipe answers 412 and returns true when the wipe of the

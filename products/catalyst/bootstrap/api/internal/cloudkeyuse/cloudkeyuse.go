@@ -180,7 +180,7 @@ func refusal(h Holder, named bool) *Refusal {
 	switch h.Status {
 	case store.StatusReleased:
 		r.Detail = "This cloud key belongs to " + whose + " that this parent has released and that may replace it. Use a key of its own for the new Sovereign. " +
-			"If the released Sovereign is gone, its owner or a sovereign-admin of this parent frees the key with the report of its decommission: POST /api/v1/deployments/{id}/decommissioned."
+			"If the released Sovereign is gone, its owner or a sovereign-admin of this parent frees the key with the report of its decommission: POST /api/v1/deployments/{id}/decommissioned with the header X-Confirm-Sovereign-FQDN set to its FQDN."
 	case StatusDeleted:
 		r.Detail = "This cloud key belongs to " + whose + " whose record was deleted here without a wipe, so it may still run and may replace the key. Use a key of its own for the new Sovereign."
 	}

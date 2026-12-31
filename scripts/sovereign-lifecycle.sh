@@ -140,16 +140,18 @@ sweep() {
   done
 }
 
-# decommissioned <id> — tells the parent that the released Sovereign <id> is gone, so that its cloud key is free for the
+# decommissioned <id> <fqdn> — tells the parent that the released Sovereign <fqdn> is gone, so that its key is free for the
 # next one (POST /decommissioned, ADR-0060). wipe calls it after a decommission that ended well; by hand it is for a
 # Sovereign that was removed in another way, or whose report was not taken. Send it only when nothing of that Sovereign
-# runs any more: the next Sovereign may replace and end the key. A repeat changes nothing. Exit 0: the parent counts the
-# key as free. 1: it does not (its answer is printed). 2: usage.
+# runs any more: the next Sovereign may replace and end the key, and a report cannot be taken back. <fqdn> is the Sovereign
+# that is gone (header X-Confirm-Sovereign-FQDN): the parent frees nothing (412) when its record <id> is of another one. A
+# repeat changes nothing. Exit 0: the parent counts the key as free. 1: it does not (its answer is printed). 2: usage.
 decommissioned() {
-  local id="${1:-}" ans code
-  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 decommissioned <deployment id>"; return 2 ;; esac
+  local id="${1:-}" fqdn="${2:-}" ans code
+  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 decommissioned <deployment id> <fqdn of the Sovereign that is gone>"; return 2 ;; esac
+  case "$fqdn" in ''|*[!A-Za-z0-9.-]*) echo "usage: $0 decommissioned <deployment id> <fqdn of the Sovereign that is gone>"; return 2 ;; esac
   ans="$(mktemp)"
-  code=$(http -o "$ans" -X POST -H "Authorization: Bearer $(_tok)" -H "Content-Type: application/json" -d '{}' "${API}/${id}/decommissioned")
+  code=$(http -o "$ans" -X POST -H "Authorization: Bearer $(_tok)" -H "Content-Type: application/json" -H "X-Confirm-Sovereign-FQDN: ${fqdn}" -d '{}' "${API}/${id}/decommissioned")
   cat "$ans" 2>/dev/null; echo; rm -f "$ans"
   if [ "$code" = 200 ]; then echo "KEY FREED ${id}: the parent counts its cloud key as free"; return 0; fi
   echo "!! KEY NOT FREED ${id}: HTTP ${code}: the parent still counts its cloud key as taken"; return 1
@@ -167,10 +169,11 @@ decommissioned() {
 # A released Sovereign (409 {"error":"released"}: its parent holds no credential of it) is destroyed by its owner, here
 # on the owner's machine: sovereign-ops decommission (SOVEREIGN_OPS, default on the PATH) with the flags after the fqdn
 # (the offline key backup, the bucket, the module, the inputs; docs/RUNBOOKS.md) and --confirm-fqdn <fqdn> LAST, as the
-# last value of a flag wins and a --confirm-fqdn among the flags must not name another Sovereign. 5: it destroyed
+# last value of a flag wins and a --confirm-fqdn among the flags must not name another Sovereign. It runs only when the
+# parent's record <id> is of the Sovereign <fqdn>; of another one, or not to be read, is exit 1. 5: it destroyed
 # every state of the bucket, and the parent took the report of it (decommissioned); wipe-result does not apply, the
 # parent records no wipe of it. 6: it refused or stopped (above), and the parent is told nothing. 7: it destroyed every
-# state, but the parent did not take the report: its cloud key stays taken until `decommissioned <id>` ends with 0.
+# state, but the parent did not take the report: its cloud key stays taken until `decommissioned <id> <fqdn>` ends with 0.
 # A wipe without a kept variables document still goes on (a teardown by hand), with the warning that its sweep
 # and a fire after it will refuse; a flight keeps the document before the wipe (`preflight`) and stops without it.
 wipe() {
@@ -184,10 +187,16 @@ wipe() {
   cat "${FLIGHT_DIR}/${id}-wipe.json" 2>/dev/null; echo
   if [ "$code" = 202 ]; then echo "wipe submitted: $id"; return 0; fi
   if [ "$code" = 409 ] && [ "$(jq -r '.error // ""' "${FLIGHT_DIR}/${id}-wipe.json" 2>/dev/null)" = released ]; then
+    # The parent answers `released` whatever FQDN the wipe names. The id and the FQDN must be of one Sovereign before
+    # anything is destroyed: the flags alone say what the decommission destroys, and the report is about the id.
+    out="$(mktemp)"; c=$(get "/${id}" "$out"); st=""
+    [ "$c" = 200 ] && st="$(jq -r '.sovereignFQDN // ""' "$out" 2>/dev/null)"; rm -f "$out"
+    if [ -z "$st" ]; then echo "!! DECOMMISSION NOT STARTED ${id}: the parent's record of it names no Sovereign (HTTP ${c}): nothing was destroyed"; return 1; fi
+    if [ "${st,,}" != "${fqdn,,}" ]; then echo "!! DECOMMISSION NOT STARTED ${id}: it is the Sovereign ${st}, not '${fqdn}': nothing was destroyed"; return 1; fi
     echo "== ${id} is released: the owner's decommission =="
     if "${SOVEREIGN_OPS:-sovereign-ops}" decommission "${@:3}" --confirm-fqdn "$fqdn"; then
-      echo "DECOMMISSIONED ${id}"; decommissioned "$id" && return 5
-      echo "!! ${id} is destroyed; repeat the report alone: $0 decommissioned ${id}"; return 7
+      echo "DECOMMISSIONED ${id}"; decommissioned "$id" "$fqdn" && return 5
+      echo "!! ${id} is destroyed; repeat the report alone: $0 decommissioned ${id} ${fqdn}"; return 7
     fi
     echo "!! DECOMMISSION NOT DONE ${id}: sovereign-ops names where it stopped (above)"; return 6
   fi
@@ -876,7 +885,7 @@ self_test() {
   local d failed=0 got
   d="$(mktemp -d)" || return 1
   mkdir -p "$d/bin"
-  printf '%s\n' '#!/bin/sh' 'o=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && { o="$2"; shift; }; [ "$1" = -d ] && { printf "%s" "$2" > "$STUB_PLAN.data"; shift; }; u="$1"; shift; done; echo "$u" >> "$STUB_PLAN.urls"' \
+  printf '%s\n' '#!/bin/sh' 'o=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && { o="$2"; shift; }; [ "$1" = -d ] && { printf "%s" "$2" > "$STUB_PLAN.data"; shift; }; case "$1" in X-Confirm-*) echo "${1#*: }" >> "$STUB_PLAN.fqdn" ;; esac; u="$1"; shift; done; echo "$u" >> "$STUB_PLAN.urls"' \
     'n=$(( $(cat "$STUB_PLAN.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_PLAN.n"' \
     'l=$(sed -n "${n}p" "$STUB_PLAN"); [ -n "$l" ] || l=$(tail -n 1 "$STUB_PLAN")' \
     '[ -n "$o" ] && cat "${l#* }" > "$o" 2>/dev/null; printf "%s" "${l%% *}"; [ "${l%% *}" != 000 ] || exit 7' > "$d/bin/curl"
@@ -939,7 +948,7 @@ self_test() {
   printf 'clusters:\n- cluster:\n    certificate-authority-data: QUFB\n    server: https://192.0.2.1:6443\n' > "$d/ka"
   sed 's/QUFB/QkJC/; s/192.0.2.1/192.0.2.2/' "$d/ka" > "$d/kb"
   case_() { # case_ <name> <wanted exit> <plan lines, ';' between> <command...>
-    local name="$1" want="$2"; printf '%s\n' "$3" | tr ';' '\n' | sed "s|@|$d/|" > "$d/plan"; rm -f "$d/plan.n" "$d/plan.urls"; shift 3
+    local name="$1" want="$2"; printf '%s\n' "$3" | tr ';' '\n' | sed "s|@|$d/|" > "$d/plan"; rm -f "$d/plan.n" "$d/plan.urls" "$d/plan.fqdn"; shift 3
     PATH="$d/bin:$PATH" STUB_PLAN="$d/plan" WIPE_INTERVAL=0 READY_INTERVAL=0 "$@" > "$d/out" 2>&1; got=$?
     if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: exit $got, want $want: $(tr '\n' ' ' < "$d/out")"; failed=1; fi
   }
@@ -979,20 +988,29 @@ self_test() {
   EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a cloud-init log that is not measured sends no wipe" 1 "502 @none;202 @none" wipe aa11 t1.omani.works
   if grep -q -F "${API}/aa11/wipe" "$d/plan.urls"; then echo "FAIL wipe: the POST was sent without the cloud-init log"; failed=1; else echo "ok   wipe: no POST is sent without the cloud-init log"; fi
   printf '{"error":"released"}\n' > "$d/released"; printf '{"error":"other"}\n' > "$d/other409"; printf '{"credentialFreedAt":"2026-12-31T00:00:00Z"}\n' > "$d/freed"
-  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a released Sovereign is destroyed by the owner's decommission" 5 "404 @nolog;409 @released;200 @freed" wipe aa11 t1.omani.works --key-backup /k
+  printf '{"status":"released","sovereignFQDN":"T1.omani.works"}\n' > "$d/record"
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a released Sovereign is destroyed by the owner's decommission" 5 "404 @nolog;409 @released;200 @record;200 @freed" wipe aa11 t1.omani.works --key-backup /k
   is "wipe: after the decommission the parent is told, once and last" "$(grep -c '/decommissioned$' "$d/plan.urls") $(tail -n 1 "$d/plan.urls")" "1 ${API}/aa11/decommissioned"
+  is "wipe: the report names the Sovereign that was destroyed" "$(tr '\n' ' ' < "$d/plan.fqdn")" "t1.omani.works t1.omani.works "
   [ "$(cat "$d/plan.ops")" = "decommission --key-backup /k --confirm-fqdn t1.omani.works" ] && echo "ok   wipe: decommission gets the fqdn and the flags after it" || { echo "FAIL wipe: decommission got: $(cat "$d/plan.ops")"; failed=1; }
-  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a --confirm-fqdn among the flags runs the decommission" 5 "404 @nolog;409 @released;200 @freed" wipe aa11 t1.omani.works --confirm-fqdn t2.omani.works
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a --confirm-fqdn among the flags runs the decommission" 5 "404 @nolog;409 @released;200 @record;200 @freed" wipe aa11 t1.omani.works --confirm-fqdn t2.omani.works
   [ "$(cat "$d/plan.ops")" = "decommission --confirm-fqdn t2.omani.works --confirm-fqdn t1.omani.works" ] && echo "ok   wipe: the fqdn of the wipe comes after a --confirm-fqdn among the flags" || { echo "FAIL wipe: decommission got: $(cat "$d/plan.ops")"; failed=1; }
-  SOVEREIGN_OPS="$d/bin/sovereign-ops" STUB_OPS=1 EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a decommission that stops is not done" 6 "404 @nolog;409 @released;200 @freed" wipe aa11 t1.omani.works
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" STUB_OPS=1 EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a decommission that stops is not done" 6 "404 @nolog;409 @released;200 @record;200 @freed" wipe aa11 t1.omani.works
   is "wipe: a decommission that stops tells the parent nothing" "$(grep -c '/decommissioned$' "$d/plan.urls")" 0
-  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a report the parent does not take is not hidden" 7 "404 @nolog;409 @released;500 @none" wipe aa11 t1.omani.works
-  is "wipe: it says that the Sovereign is destroyed and how to repeat the report" "$(grep -c -e '^DECOMMISSIONED aa11$' -e 'KEY NOT FREED aa11: HTTP 500' -e 'decommissioned aa11$' "$d/out")" 3
-  case_ "decommissioned: a report by hand that the parent takes" 0 "200 @freed" decommissioned aa11
-  is "decommissioned: by hand it calls the parent's route and nothing else" "$(cat "$d/plan.urls")" "${API}/aa11/decommissioned"
-  case_ "decommissioned: a refusal frees nothing" 1 "409 @other409" decommissioned aa11
-  case_ "decommissioned: no answer frees nothing" 1 "000 @none" decommissioned aa11
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a report the parent does not take is not hidden" 7 "404 @nolog;409 @released;200 @record;500 @none" wipe aa11 t1.omani.works
+  is "wipe: it says that the Sovereign is destroyed and how to repeat the report" "$(grep -c -e '^DECOMMISSIONED aa11$' -e 'KEY NOT FREED aa11: HTTP 500' -e 'decommissioned aa11 t1.omani.works$' "$d/out")" 3
+  for c in "of another Sovereign|t2.omani.works|200 @record" "that cannot be read|t1.omani.works|000 @none" "without an FQDN|t1.omani.works|200 @released" "and a wipe without an FQDN||200 @record"; do
+    rm -f "$d/plan.ops"; f="${c#*|}"
+    SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a released record ${c%%|*} is refused" 1 "404 @nolog;409 @released;${c##*|};200 @freed" wipe aa11 "${f%%|*}" --inputs /other
+    is "wipe: a released record ${c%%|*}: nothing is destroyed and nothing is reported" "$([ -e "$d/plan.ops" ] && echo destroyed) $(grep -c '/decommissioned$' "$d/plan.urls")" " 0"
+  done
+  case_ "decommissioned: a report by hand that the parent takes" 0 "200 @freed" decommissioned aa11 t1.omani.works
+  is "decommissioned: by hand it calls the parent's route and nothing else, with the FQDN" "$(cat "$d/plan.urls" "$d/plan.fqdn" | tr '\n' ' ')" "${API}/aa11/decommissioned t1.omani.works "
+  case_ "decommissioned: a refusal frees nothing" 1 "409 @other409" decommissioned aa11 t1.omani.works
+  case_ "decommissioned: no answer frees nothing" 1 "000 @none" decommissioned aa11 t1.omani.works
   case_ "decommissioned: no id is a usage error" 2 "200 @freed" decommissioned
+  case_ "decommissioned: no FQDN is a usage error" 2 "200 @freed" decommissioned aa11
+  is "decommissioned: without an FQDN the parent is not called" "$([ -e "$d/plan.urls" ] && echo called)" ""
   rm -f "$d/plan.ops"; SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a 409 other than released runs no decommission" 1 "404 @nolog;409 @other409;200 @ready" wipe aa11 t1.omani.works
   [ ! -e "$d/plan.ops" ] && echo "ok   wipe: no decommission for a 409 other than released" || { echo "FAIL wipe: decommission ran for another 409"; failed=1; }
   FIRE_REQUEST='[1]' case_ "request body: a FIRE_REQUEST that is no JSON object is refused" 1 "200 @none" request_body t1 omani.works
@@ -1442,7 +1460,7 @@ case "${1:-}" in
   unseal)       shift; unseal_file "$@" ;;
   owner-env)    owner_env ;;
   --self-test) self_test ;;
-  *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | decommissioned <id> | capture <id> | sweep <id>"
+  *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | decommissioned <id> <fqdn> | capture <id> | sweep <id>"
      echo "          | standing | wipe-result <id> | wait-ready <id> | kubeconfig <id> a|b | kubeconfig-match <id> <a> <b> | --self-test"
      echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file> | requested <id>"
      echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"

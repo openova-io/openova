@@ -22,10 +22,14 @@ const AuditTypeDecommissionReported = "decommission-reported"
 // report that a released Sovereign is gone (ADR-0060, decision 4). The parent
 // cannot see that itself: it holds nothing of a released child. It takes the
 // fingerprint of the child's cloud key off the tombstone and writes when, so a
-// new Sovereign may have the key.
+// new Sovereign may have the key. The header ConfirmFQDNHeader carries the FQDN
+// of the Sovereign that is gone: under the id of another one the report would
+// free the key of a Sovereign that runs.
 //
 //	404 unknown-deployment  an unknown id, or a session that is neither the
 //	                        owner of the record nor a sovereign-admin
+//	412 confirm-fqdn-required  the header is missing or names another Sovereign
+//	                        than the record; nothing is freed
 //	409 not-released        the parent still has the child: its wipe frees the key
 //	500 not-freed           the record was not saved; the key stays taken
 //	200                     {"deploymentId":"<id>","credentialFreedAt":"<time>"}
@@ -49,6 +53,11 @@ func (c *Custody) Decommissioned(w http.ResponseWriter, r *http.Request) {
 	defer LockRelease(id)()
 	child, _ = c.child(id)
 	rec := child.Record
+	if !namesFQDN(rec.Request.SovereignFQDN, r.Header.Get(ConfirmFQDNHeader)) {
+		c.record(r, id, "denied", "refused: the report does not name the Sovereign of this record")
+		refuse(w, http.StatusPreconditionFailed, ErrConfirmFQDNRequired, "nothing was freed: the header "+ConfirmFQDNHeader+" must be the FQDN of the Sovereign that is gone, and it is not the one of deployment "+id)
+		return
+	}
 	if rec.Status != StatusReleased {
 		c.record(r, id, "denied", "refused: the Sovereign is not released")
 		refuse(w, http.StatusConflict, "not-released", "this Sovereign is not released, so nothing was freed: the parent's wipe removes it and frees its cloud key")

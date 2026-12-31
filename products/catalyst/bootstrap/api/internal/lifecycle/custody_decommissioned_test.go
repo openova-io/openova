@@ -40,9 +40,17 @@ func newGone(t *testing.T, released bool) *goneFixture {
 }
 
 func (f *goneFixture) report(id string, claims *auth.Claims) *httptest.ResponseRecorder {
+	return f.reportOf(id, custFQDN, claims)
+}
+
+// reportOf is the report that the Sovereign fqdn is gone, under id.
+func (f *goneFixture) reportOf(id, fqdn string, claims *auth.Claims) *httptest.ResponseRecorder {
 	r := chi.NewRouter()
 	r.Post("/api/v1/deployments/{id}/decommissioned", f.c.Decommissioned)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+id+"/decommissioned", strings.NewReader("{}"))
+	if fqdn != "" {
+		req.Header.Set(ConfirmFQDNHeader, fqdn)
+	}
 	if claims != nil {
 		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims))
 	}
@@ -160,6 +168,42 @@ func TestTheReportOfADecommissionRefusesEveryOtherCaller(t *testing.T) {
 		}
 		if e := f.events("denied")[0]; e.SovereignID != "" {
 			t.Errorf("the event %+v", e)
+		}
+	})
+}
+
+// A report that names no Sovereign, or another one than the record, frees
+// nothing: also for a sovereign-admin, whose session passes for every record.
+func TestTheReportOfADecommissionOfAnotherSovereignFreesNothing(t *testing.T) {
+	admin := &auth.Claims{Email: "admin@omani.homes", Tier: "admin"}
+	for name, fqdn := range map[string]string{
+		"no FQDN":               "",
+		"an empty FQDN":         " ",
+		"another Sovereign":     "other.omani.works",
+		"a part of the FQDN":    "omani.works",
+		"a name below the FQDN": "x." + custFQDN,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGone(t, true)
+			if got := f.reportOf(custID, fqdn, admin); got.Code != http.StatusPreconditionFailed || !strings.Contains(got.Body.String(), ErrConfirmFQDNRequired) {
+				t.Errorf("%d %s", got.Code, got.Body)
+			}
+			f.taken(name)
+			f.events("denied")
+		})
+	}
+	t.Run("a record without an FQDN", func(t *testing.T) {
+		f := newGone(t, true)
+		f.st.rec.Request.SovereignFQDN = ""
+		if got := f.reportOf(custID, "", admin); got.Code != http.StatusPreconditionFailed {
+			t.Errorf("%d %s", got.Code, got.Body)
+		}
+		f.taken("no FQDN on the record")
+	})
+	t.Run("letter case and spaces are not compared", func(t *testing.T) {
+		f := newGone(t, true)
+		if got := f.reportOf(custID, " "+strings.ToUpper(custFQDN)+" ", admin); got.Code != http.StatusOK || f.st.rec.Custody.CredentialFreedAt == nil {
+			t.Errorf("%d %s", got.Code, got.Body)
 		}
 	})
 }
