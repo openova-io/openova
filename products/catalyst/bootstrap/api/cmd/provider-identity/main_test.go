@@ -16,6 +16,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound/outboundtest"
 )
 
 // The secrets of the tests: inSecret is the secret of the input,
@@ -408,6 +409,7 @@ func TestLocalPackThroughTheCommand(t *testing.T) {
 	srv := httptest.NewServer(d)
 	defer srv.Close()
 	socket := "tcp://" + strings.TrimPrefix(srv.URL, "http://")
+	outboundtest.StandIns(t)
 	cmd := func(stdin string, args ...string) result { return runWith(providers.Get, stdin, args...) }
 	type key struct {
 		Identity    string            `json:"identity"`

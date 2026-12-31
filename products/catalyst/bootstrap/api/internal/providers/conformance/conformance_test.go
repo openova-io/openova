@@ -1986,7 +1986,9 @@ func TestProviderPacks(t *testing.T) {
 				if profile.Spec.Identity.Mode != "supplied" {
 					return
 				}
-				if own.KeySecretField == "" || console == nil {
+				// given-server is a machine and no cloud: it has no cloud key
+				// and names none (cloudprofile, TestOwnKeyFields).
+				if noKey := name == "given-server"; (own.KeySecretField == "") != noKey || console == nil {
 					t.Fatal("a pack of identity mode supplied sets spec.identity.ownKey and spec.identity.console")
 				}
 				fields := map[string]bool{"": true}

@@ -73,7 +73,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 29 | 29-vpa.yaml | bp-vpa | vpa | vpa | bp-vpa | - | - | same |
 | 30 | 30-trivy.yaml | bp-trivy | trivy | trivy-system | bp-trivy | bp-cert-manager | - | same |
 | 31 | 31-falco.yaml | bp-falco | falco | falco | bp-falco | bp-cilium | - | same |
-| 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | - | same |
+| 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | `suspend=${BACKUP_HR_SUSPEND:=false}` | same |
 | 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | storage-ready | `values.enabled=false` | same |
 | 42 | 42-bp-bge.yaml | bp-bge | bge | model-serving | bp-bge | storage-ready | `values.enabled=${MODEL_PLANE_EMBEDDINGS:=false}` | same |
 | 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager, bp-powerdns | - | same |
@@ -114,6 +114,8 @@ The kit does not apply these files. Flux applies none of them but the release pa
 | 55d-bp-aws-ebs-csi.yaml | bp-aws-ebs-csi |
 | 55e-bp-aws-cloud-controller-source.yaml | (none) |
 | 55e-bp-aws-cloud-controller.yaml | bp-aws-cloud-controller |
+| 55f-bp-lvm-localpv-source.yaml | (none) |
+| 55f-bp-lvm-localpv.yaml | lvm-localpv |
 
 ## Declared without a slot file
 

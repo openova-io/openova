@@ -159,6 +159,12 @@ func k3sArgs(v Values) string {
 	} else if v.Bool("k3s_edge_role") {
 		a = append(a, "--node-label="+nodeRoleLabel+"=edge")
 	}
+	// A machine that carries more Pods than the constant max-pods=220 of the
+	// k3s step: the kubelet takes the last of the two words, and these stand
+	// later on the line. The default range of a node, a /24, has 254 addresses.
+	if n := v.Str("k3s_max_pods"); n != "" {
+		a = append(a, "--kubelet-arg=max-pods="+n, "--kube-controller-manager-arg=node-cidr-mask-size=22")
+	}
 	return strings.Join(a, " ")
 }
 

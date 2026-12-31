@@ -124,6 +124,9 @@ var n165Edges = []n164Edge{
 	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "dns:registry." + n164FQDN, port: 443},
 	// The module of a Workspace of source Remote (SOV-716).
 	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "gitea", port: 3000},
+	// The state of the Workspaces, where the object store is the S3 gateway
+	// of SeaweedFS.
+	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "seaweedfs", port: 8333},
 	// external-secrets-system: the webhook, the stores of both regions.
 	{from: "entity:kube-apiserver", to: "external-secrets-system", port: 10250},
 	{from: "entity:remote-node", to: "external-secrets-system", port: 10250},
@@ -197,6 +200,10 @@ var n165Edges = []n164Edge{
 	{from: "openbao/app.kubernetes.io/name=openbao-listener-ca", to: "entity:host", port: 443},
 	{from: "openbao/app.kubernetes.io/name=openbao-listener-ca", to: "entity:remote-node", port: 443},
 	{from: "openbao/app.kubernetes.io/name=openbao-listener-ca", to: "dns:bao-b." + n164FQDN, port: 443},
+	// The snapshot and the drill that reads one back, where the object store
+	// is the S3 gateway of SeaweedFS.
+	{from: "openbao/app.kubernetes.io/name=openbao-backup", to: "seaweedfs", port: 8333},
+	{from: "openbao/app.kubernetes.io/name=openbao-restore-drill", to: "seaweedfs", port: 8333},
 	// flux-system: probes, the vClusters of the Organizations, the local
 	// registry after the cutover.
 	{from: "entity:host", to: "flux-system", port: 9440},

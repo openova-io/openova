@@ -1,0 +1,65 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-lvm-localpv
+  annotations:
+    catalyst.openova.io/provider: given-server
+spec:
+  version: 1.0.0
+  card:
+    title: Storage on a machine's own disks
+    summary: |
+      The storage of a Sovereign on a machine of its own, with no cloud to ask
+      for a volume: the upstream OpenEBS LVM LocalPV driver and the cluster's
+      default StorageClass, one thin logical volume per claim in a volume group
+      of the machine, created on the machine of the first consumer. The driver
+      asks no cloud and reads no key. Bootstrap-kit slot 55f, listed only by the
+      overlay of the provider pack given-server, installs it.
+    documentation: ./README.md
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  configSchema:
+    type: object
+    properties:
+      enabled:
+        type: boolean
+        default: false
+        description: Master gate. Default off; the release of bootstrap-kit slot 55f sets it true for the provider pack given-server only.
+      defaultStorageClass:
+        type: boolean
+        default: false
+        description: Mark the first class of catalystStorageClasses as the cluster's default. Slot 55f sets it true.
+      catalystStorageClasses:
+        type: array
+        default: []
+        description: The StorageClasses the chart renders (name, reclaimPolicy, volumeBindingMode, allowVolumeExpansion, parameters). The first is named by the cloud profile (storage.defaultClass); its parameters are storage lvm, the volume group kube-data, ext4 and thinProvision "yes".
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+    minRegions: 1
+    maxRegions: 1
+  manifests:
+    chart: ./chart
+  depends: []
+  upgrades:
+    from: ["0.x"]
+  topology:
+    supported:
+      - singleton
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters:
+            - A
+          roles:
+            A: singleton
+  multiInstance:
+    enabled: false

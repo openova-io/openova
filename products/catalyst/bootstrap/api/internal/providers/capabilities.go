@@ -136,6 +136,33 @@ type KeptVariables interface {
 	RegionVariable() string
 }
 
+// KeptVolumes marks an adapter whose cluster stands on a machine that belongs
+// to somebody else: its volumes are that owner's and a wipe leaves them where
+// they are. The engine then deletes nothing inside the cluster before the
+// adapter's Wipe, neither a volume claim nor a Service: the drain is there to
+// make a cloud give back disks, balancers and addresses, and here is none. An
+// adapter without it is drained before its destroy (providergroup.Wipe).
+type KeptVolumes interface {
+	VolumesStay()
+}
+
+// AddressNamer marks an adapter that connects to an address which the caller
+// names in a credential field, and to no API of a cloud. The route that tries
+// credentials asks for a signed-in session before it lets such an adapter
+// connect (providers/tryroute), and the adapter opens every connection through
+// providers/outbound.
+type AddressNamer interface {
+	AddressFields() []string
+}
+
+// MachineNamer marks an adapter whose deployment stands on one given machine.
+// MachineFields are the credential fields that say which one. A call for an
+// existing deployment that gives another value than its record is refused
+// before anything is touched (providergroup.CallCredentials).
+type MachineNamer interface {
+	MachineFields() []string
+}
+
 // ShortNamer gives the short name of the cloud that its error texts and its
 // operators use. The engine puts it in a message that sends a person to that
 // cloud's quotas; without it the message says "the cloud".

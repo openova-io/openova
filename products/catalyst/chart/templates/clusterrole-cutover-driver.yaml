@@ -199,6 +199,11 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
     verbs: ["get", "list", "watch"]
+  # The ranges of this cluster's Services: with the nodes above they say which
+  # addresses are this installation's own (internal/providers/outbound).
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["servicecidrs"]
+    verbs: ["get", "list"]
   # NetworkPolicy (networking.k8s.io) — TBD-A14 (t24 zero-touch, 2026-05-18,
   # issue #1843). Without these read verbs the chroot in-cluster fallback
   # (k8sCache.Factory reflector + the /networking-policies aggregator) gets
