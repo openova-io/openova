@@ -1,6 +1,7 @@
 # Runs of the unit module objectbucket of the Huawei pack, against mocks of the
 # cloud and of OpenBao: no bucket, user or key is made, no binding is written
-# and no endpoint is called. Run from the module directory:
+# and no endpoint is called. What a mock cannot show, a delete the cloud refuses,
+# is tests/removal. Run from the module directory:
 #   tofu init -backend=false && tofu test
 
 mock_provider "huaweicloud" {
@@ -57,11 +58,11 @@ run "bucket_key_and_binding" {
     error_message = "The bucket is not private, not refused to delete while it holds an object, or versioned or expiring by default."
   }
   assert {
-    condition     = huaweicloud_obs_bucket.this.policy_format == "obs" && jsondecode(huaweicloud_obs_bucket.this.policy).Statement[0].Principal == { ID = ["domain/domain0123:user/user0123"] } && jsondecode(huaweicloud_obs_bucket.this.policy).Statement[0].Resource == ["catalyst-t01-omani-works-0123abcd-region-a-shop-media-54ac6b0b", "catalyst-t01-omani-works-0123abcd-region-a-shop-media-54ac6b0b/*"] && length(jsondecode(huaweicloud_obs_bucket.this.policy).Statement) == 1
+    condition     = huaweicloud_obs_bucket_policy.this.bucket == output.bucket && huaweicloud_obs_bucket_policy.this.policy_format == "obs" && jsondecode(huaweicloud_obs_bucket_policy.this.policy).Statement[0].Principal == { ID = ["domain/domain0123:user/user0123"] } && jsondecode(huaweicloud_obs_bucket_policy.this.policy).Statement[0].Resource == ["catalyst-t01-omani-works-0123abcd-region-a-shop-media-54ac6b0b", "catalyst-t01-omani-works-0123abcd-region-a-shop-media-54ac6b0b/*"] && length(jsondecode(huaweicloud_obs_bucket_policy.this.policy).Statement) == 1
     error_message = "The bucket's policy does not grant exactly the bucket and its objects to exactly the binding's user."
   }
   assert {
-    condition     = !anytrue([for a in jsondecode(huaweicloud_obs_bucket.this.policy).Statement[0].Action : strcontains(a, "*") || strcontains(a, "Policy") || strcontains(a, "Acl") || a == "DeleteBucket"])
+    condition     = !anytrue([for a in jsondecode(huaweicloud_obs_bucket_policy.this.policy).Statement[0].Action : strcontains(a, "*") || strcontains(a, "Policy") || strcontains(a, "Acl") || a == "DeleteBucket"])
     error_message = "The bucket's policy grants a wildcard, the bucket's policy or ACL, or the bucket's delete to the binding's user."
   }
   assert {

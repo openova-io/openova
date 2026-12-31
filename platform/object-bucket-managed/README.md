@@ -42,9 +42,10 @@ the API server: a `retentionDays` above 255, and `versioning` true with a `reten
 
 - **One instance.** The objects live in `catalyst-infra`, the namespace of the pack's variable
   files; one instance serves every consumer.
-- **Removing an entry** deletes its ObjectBucket: the module deletes the binding, then the bucket,
-  its key and its user. The cloud refuses to delete a bucket that holds an object, and the
-  Workspace stays until the bucket is emptied.
+- **Removing an entry** deletes its ObjectBucket: the module deletes the binding, then the key with
+  its user, and the bucket. The cloud refuses to delete a bucket that holds an object: the key has
+  ended all the same, and the bucket and its Workspace stay until the bucket is emptied. How to read
+  or empty such a bucket: `docs/RUNBOOKS.md` §2.38.
 - **Regions.** The bucket is made by the pack of the region whose cluster holds the ObjectBucket.
 - **The flux label.** Helm writes `app.kubernetes.io/managed-by: Helm` on what it renders; Flux
   adds `helm.toolkit.fluxcd.io/name`. The pack template's label `managed-by: flux` and annotation
