@@ -180,10 +180,12 @@ func TestJanitor_KeepsTheRecordOfADiskLeft(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// The record as a restart reads it, in the handler that restored nothing:
+				// a new one would watch its own copy of the record, whose ClusterMesh
+				// loop no wipe of dep ends.
 				dep = fromRecord(rec)
 				dep.reapAfter = time.Millisecond
 				dep.Request.Credentials = map[string]string{"token": "fixture-not-a-secret"}
-				h = NewWithStoreAndKubeconfigsDir(silentLogger(), &fakePDM{}, st, filepath.Dir(kubeconfig))
 				h.deployments.Store(dep.ID, dep)
 			}
 			dep.mu.Lock()
