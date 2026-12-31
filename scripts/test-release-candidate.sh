@@ -363,6 +363,18 @@ content "sha256:$(printf 'a%.0s' {1..64})" v1
 RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair set, the dry cut passes" cut --dry-run
 RC_COHERENCE_CMD=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair set, a commit given passes" cut --dry-run --commit "$(ref main)"
 
+# An image older than its code: a commit given is refused, and passes once the pin names the new build.
+mkdir -p "$W/seed/.github/workflows" "$W/seed/app" "$W/seed/infra"
+printf 'on:\n  push:\n    paths: [app/**]\nenv:\n  IMAGE: ghcr.io/openova-io/app\njobs:\n  build:\n    permissions:\n      packages: write\n    steps:\n      - uses: docker/build-push-action@v6\n' > "$W/seed/.github/workflows/build-app.yaml"
+apppin() { printf 'image: ghcr.io/openova-io/app:%s\n' "$(git -C "$W/seed" rev-parse --short=7 HEAD)" > "$W/seed/infra/app.yaml"; commit "$1"; }
+echo one > "$W/seed/app/main.go"; commit "images: the first code"; apppin "images: its build"
+RC_COHERENCE_CMD=true RC_CUT_TIME=29990402T000001Z run 0 "images: a commit whose image is fresh passes" cut --dry-run --commit "$(ref main)"
+echo two > "$W/seed/app/main.go"; commit "images: later code"
+RC_COHERENCE_CMD=true run 1 "images: a commit whose image is older than its code is refused" cut --dry-run --commit "$(ref main)"
+says "images: the refusal names the image" "older               openova-io/app"
+says "images: the refusal names the change it lacks" "images: later code (app/main.go)"
+apppin "images: the later build"
+
 # The step "Cut, dry run" of .github/workflows/cut-release-candidate.yaml runs this cut with the
 # registry and nothing else: no signing key or its password, no release writer's key, no git
 # identity, no API token. Each of those once stopped the dry cut before it read the registry

@@ -115,7 +115,8 @@ trap cleanup EXIT
 # delete the entry of the work tree that the cut or the coherence check adds next.
 fetch() {
   git -c maintenance.auto=false fetch --quiet --prune origin '+refs/heads/main:refs/remotes/origin/main' \
-    '+refs/heads/rc/*:refs/remotes/origin/rc/*'
+    '+refs/heads/rc/*:refs/remotes/origin/rc/*' \
+    '+refs/heads/release/pending*:refs/remotes/origin/release/pending*' # the held pins (release-cut images)
 }
 
 # Candidate ids known on origin, oldest first. Refs under rc/ of another shape are ignored.
@@ -247,12 +248,13 @@ batch() {
   return "$rc"
 }
 
-# node_content <commit>: the node content of a commit given with --commit (batch judges its own).
-node_content() {
+# judged <subcommand> <commit>: a judgment of release-cut (node-content, images) on a commit given
+# with --commit; a cut that makes its commit judges it itself (batch, CUT_GUARDS).
+judged() {
   local bin rc=0
   bin="$(mktemp -d)"
   (cd "$HERE/../tools/guards" && go build -o "$bin/release-cut" ./cmd/release-cut) >&2 || rc=2
-  [ "$rc" -ne 0 ] || "$bin/release-cut" node-content -repo "$ROOT" -commit "$1" || rc=$?
+  [ "$rc" -ne 0 ] || "$bin/release-cut" "$1" -repo "$ROOT" -commit "$2" >&2 || rc=$?
   rm -rf "$bin"
   return "$rc"
 }
@@ -266,6 +268,7 @@ node_content() {
 # callers set up the Go of tools/guards, and sovereign-ops names a newer one.
 # shellcheck disable=SC2016
 CUT_GUARDS='cd tools/guards && go run ./cmd/sovereign-ops-pin
+cd tools/guards && go run ./cmd/release-cut images >&2
 cd tools/guards && go run ./cmd/release-push
 bash scripts/check-train-coherent.sh --no-ghcr --no-fetch >&2
 cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit HEAD --version 0.0.0 --tofu-providers >&2
@@ -286,9 +289,12 @@ cmd_cut() {
   fetch || die "git fetch origin failed"
   if [ -n "$commit" ]; then
     sha="$(git rev-parse --verify --quiet "${commit}^{commit}")" || die "cannot resolve $commit"
-    rc=0; node_content "$sha" || rc=$?
+    rc=0; judged node-content "$sha" || rc=$?
     if [ "$rc" -eq 1 ]; then say "refused: the node content of $sha (named above); nothing was cut"; exit 1; fi
     [ "$rc" -eq 0 ] || die "the node content of $sha could not be judged (exit $rc)"
+    rc=0; judged images "$sha" || rc=$?
+    if [ "$rc" -eq 1 ]; then say "refused: the images of $sha (named above); nothing was cut"; exit 1; fi
+    [ "$rc" -eq 0 ] || die "the images of $sha could not be judged (exit $rc)"
   else
     rc=0; sha="$(batch "$t" "$dry")" || rc=$?
     if [ "$rc" -eq 1 ]; then say "refused: the cut's commit (named above); nothing reached main"; exit 1; fi

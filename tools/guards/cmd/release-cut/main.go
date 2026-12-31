@@ -70,13 +70,23 @@
 //
 // judges the node content of one commit as batch does (release-candidate.sh cut --commit).
 //
+//	cd tools/guards && go run ./cmd/release-cut images [-repo <dir>] [-commit <commit>] [-pending <ref>] [-held]
+//
+// says for every image of ours that a workflow builds whether the commit names a build of its newest
+// code (images.go): fresh, older with the changes it lacks, not judged with the reason, or not in the
+// release. It reads Git alone and writes nothing. The cut runs it on the commit it cuts (CUT_GUARDS
+// of scripts/release-candidate.sh, and cut --commit) and refuses while one is older or not judged.
+// -held counts the pins held on release/pending: what the next cut of a commit of main would name.
+//
 //	cd tools/guards && go run ./cmd/release-cut hold -repo <dir> -message <subject> [-remote origin] [-source HEAD] [-time <RFC 3339>] [-attempts 5] <path>...
 //
 // is the writer of deploy-bump: the image pins it moved in the paths (the work tree against HEAD;
 // only a value of a line may move) are appended to pins.jsonl of release/pending by a
 // compare-and-swap push (fetch, append, push; a refused push reads and appends again; no merge of
 // main, ever). A pin of a direct-pin manifest of the kit is not held: it is written to main at
-// once, signed, as P4 allows. Prints `<commit> <ref>` per branch written.
+// once, signed, as P4 allows. When no line moved and the message names the digest a line pins
+// already, that line is held again with the new source (builtAgain). Prints `<commit> <ref>` per
+// branch written.
 //
 //	cd tools/guards && go run ./cmd/release-cut push-check -repo <dir> -actor <login> [-since <sha>] -before <sha> -after <sha>
 //
@@ -126,7 +136,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		say(stderr, "usage: release-cut since-candidate|batch|node-content|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
+		say(stderr, "usage: release-cut since-candidate|batch|node-content|images|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
 		return 2
 	}
 	switch args[0] {
@@ -136,6 +146,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runBatch(args[1:], stdout, stderr)
 	case "node-content":
 		return runNodeContent(args[1:], stderr)
+	case "images":
+		return runImages(args[1:], stdout, stderr)
 	case "push-check":
 		return runPushCheck(args[1:], stdout, stderr)
 	case "pending-pins":
@@ -149,7 +161,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "sites":
 		return runSites(stdout)
 	}
-	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
+	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, images, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
 	return 2
 }
 
