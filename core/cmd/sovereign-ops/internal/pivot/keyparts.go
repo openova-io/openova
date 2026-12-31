@@ -124,7 +124,8 @@ func heldParts(provider string, fields []keyField, doc map[string]interface{}) (
 // before the first sub-step, so such a bundle stops the cutover before a key is
 // stored, a cloud is asked or a state is moved.
 func (p *pivot) archiveKeys(ctx context.Context) error {
-	if err := p.readCustody(ctx); err != nil {
+	// The first cloud's variables are always there, and with them the bundle is read.
+	if _, err := p.custodyFile(ctx, varsName); err != nil {
 		return err
 	}
 	dir, err := p.fetchTree(ctx)

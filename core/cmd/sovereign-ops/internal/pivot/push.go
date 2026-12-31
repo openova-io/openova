@@ -29,44 +29,36 @@ const custodyPath = custodybundle.Path
 
 // custodyFile returns one file of the custody bundle.
 func (p *pivot) custodyFile(ctx context.Context, name string) ([]byte, error) {
-	if err := p.readCustody(ctx); err != nil {
-		return nil, err
+	if p.custody == nil {
+		rec, err := p.kv.get(ctx, custodyPath)
+		if err != nil {
+			return nil, fmt.Errorf("read the custody bundle %s/%s: %w", kvMount, custodyPath, err)
+		}
+		if rec == nil {
+			return nil, fmt.Errorf("the custody bundle %s/%s holds no value: the parent stores it at the hand-over, before this step", kvMount, custodyPath)
+		}
+		if id, _ := rec["deploymentId"].(string); id != p.kit.deploymentID {
+			return nil, fmt.Errorf("the custody bundle is of deployment %q and this Sovereign of deployment %q", id, p.kit.deploymentID)
+		}
+		enc, err := custodybundle.Files(ctx, rec, p.kv.get)
+		if err != nil {
+			return nil, err
+		}
+		custody := make(map[string][]byte, len(enc))
+		for rel, v := range enc {
+			b, err := base64.StdEncoding.DecodeString(v)
+			if err != nil {
+				return nil, fmt.Errorf("the file %s of the custody bundle is not base64: %w", rel, err)
+			}
+			custody[rel] = b
+		}
+		p.custody = custody
 	}
 	b, ok := p.custody[name]
 	if !ok || len(bytes.TrimSpace(b)) == 0 {
 		return nil, fmt.Errorf("the custody bundle holds no file %s", name)
 	}
 	return b, nil
-}
-
-// readCustody reads the files of the custody bundle once per run.
-func (p *pivot) readCustody(ctx context.Context) error {
-	if p.custody == nil {
-		rec, err := p.kv.get(ctx, custodyPath)
-		if err != nil {
-			return fmt.Errorf("read the custody bundle %s/%s: %w", kvMount, custodyPath, err)
-		}
-		if rec == nil {
-			return fmt.Errorf("the custody bundle %s/%s holds no value: the parent stores it at the hand-over, before this step", kvMount, custodyPath)
-		}
-		if id, _ := rec["deploymentId"].(string); id != p.kit.deploymentID {
-			return fmt.Errorf("the custody bundle is of deployment %q and this Sovereign of deployment %q", id, p.kit.deploymentID)
-		}
-		enc, err := custodybundle.Files(ctx, rec, p.kv.get)
-		if err != nil {
-			return err
-		}
-		custody := make(map[string][]byte, len(enc))
-		for rel, v := range enc {
-			b, err := base64.StdEncoding.DecodeString(v)
-			if err != nil {
-				return fmt.Errorf("the file %s of the custody bundle is not base64: %w", rel, err)
-			}
-			custody[rel] = b
-		}
-		p.custody = custody
-	}
-	return nil
 }
 
 // tfstate is what a run reads of a state.
