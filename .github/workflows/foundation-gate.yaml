@@ -261,6 +261,7 @@ on:
       - 'scripts/flight-sweep.sh'
       - 'scripts/prov-preflight.sh'
       - '.github/workflows/release-flight.yaml'
+      - '.github/workflows/foundation-gate-standing.yaml' # gate-parent-job.sh --self-test reads its checkouts
       - 'products/catalyst/bootstrap/ui/e2e/gate/**'
       # gate-parent-job.sh --self-test compares the Playwright release of the browser image with this lock file.
       - 'products/catalyst/bootstrap/ui/package-lock.json'
@@ -553,6 +554,7 @@ jobs:
         with:
           ref: ${{ needs.candidate.outputs.commit || github.sha }}
           path: candidate
+          fetch-depth: 0 # the images carry the part of the history that FND-G21 reads
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
@@ -580,6 +582,7 @@ jobs:
           bash scripts/gate-parent-job.sh image --candidate candidate --commit "$COMMIT" --output "$RUNNER_TEMP/images"
           cat "$RUNNER_TEMP/images" >> "$GITHUB_OUTPUT"
           { echo '### Images of the Job'; echo; echo '```'; cat "$RUNNER_TEMP/images"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/gate-parent-job.sh prune-images "$COMMIT"
       # In a flight the logins lie in the memory of the check machine, in a folder that ownci flight expire and the end of
       # release-gate.yaml empty too: a run that is killed leaves none on the disk. Elsewhere the machine ends with the job.
       - name: Choose the folder of the logins
@@ -935,7 +938,7 @@ jobs:
             # The wait of the step before ended in a state that runs the suite, with the same inputs in
             # every state (the suite is the candidate's and may be older than this workflow).
             plan_outputs "$HOSTED_CHAIN" "$HOSTED_CHAIN_STATE" || exit 1
-            bash scripts/acceptance-sovereign.sh "$ENV_LABEL" --record | tee "$RUNNER_TEMP/acceptance.log"
+            bash scripts/acceptance-sovereign.sh "$ENV_LABEL" --record 2>&1 | bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact stream | tee "$RUNNER_TEMP/acceptance.log"
             rc=${PIPESTATUS[0]}
           fi
           set -e
@@ -983,10 +986,11 @@ jobs:
             echo "Sign-in check FND-G07: not run, $1" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           }
-          # 1. Delete every user an earlier run left: gate-<run id>@<fqdn>.
-          kc get users -r sovereign -q search=gate- --limit 1000 --fields id,username > "$d/users.json" \
+          # 1. Delete the user of this run and those that runs older than 4 hours left: gate-<run id>@<fqdn>.
+          #    The user of another run that is going on stays.
+          kc get users -r sovereign -q search=gate- --limit 1000 --fields id,username,createdTimestamp > "$d/users.json" \
             || stop "the users of the realm sovereign could not be listed"
-          ids="$(python3 -c 'import json, re, sys; p = re.compile(r"^gate-[0-9]+@" + re.escape(sys.argv[2]) + "$", re.I); print(" ".join(u["id"] for u in json.load(open(sys.argv[1])) if p.match(u.get("username", ""))))' "$d/users.json" "$fqdn")" \
+          ids="$(bash scripts/gate-parent-job.sh stale-users sso "$fqdn" < "$d/users.json")" \
             || stop "the list of users could not be read"
           for id in $ids; do
             kc delete "users/$id" -r sovereign || stop "the user $id that an earlier run left could not be deleted"
@@ -1041,7 +1045,7 @@ jobs:
           set +e
           set -uo pipefail
           # Runs whenever the step before it ran, whatever it did. It never fails the job: a user it
-          # cannot delete is deleted by the next run's first step.
+          # cannot delete is deleted by the first step of a run at least 4 hours later.
           d="$RUNNER_TEMP/sso"
           rm -f "$d/session"
           user="gate-$GATE_RUN@$ENV_LABEL.omani.works"
@@ -1054,12 +1058,12 @@ jobs:
               exec "$k" "$@" --config "$c"' sh "$@"
           }
           if ! kc get users -r sovereign -q search=gate- --limit 1000 --fields id,username > "$d/left.json"; then
-            echo "::warning::Sign-in check FND-G07: the users could not be listed; the next run deletes $user."
+            echo "::warning::Sign-in check FND-G07: the users could not be listed; a run at least 4 hours later deletes $user."
             exit 0
           fi
           ids="$(python3 -c 'import json, sys; print(" ".join(u["id"] for u in json.load(open(sys.argv[1])) if u.get("username", "").lower() == sys.argv[2].lower()))' "$d/left.json" "$user")"
           for id in $ids; do
-            kc delete "users/$id" -r sovereign || echo "::warning::Sign-in check FND-G07: $user could not be deleted; the next run deletes it."
+            kc delete "users/$id" -r sovereign || echo "::warning::Sign-in check FND-G07: $user could not be deleted; a run at least 4 hours later deletes it."
           done
           echo "Sign-in check FND-G07: the user $user is deleted." >> "$GITHUB_STEP_SUMMARY"
       - name: "Sign-in check FND-G07: add the result to the record"
@@ -1178,10 +1182,13 @@ jobs:
             printf '%s\n' "$1" > "$d/not-run"
             exit 0
           }
-          # 1. Delete every identity an earlier run left: gate-<run id>-<run|second|viewer>@<fqdn>.
-          kc get users -r sovereign -q search=gate- --limit 1000 --fields id,username --format csv --noquotes > "$d/users.csv" \
+          # 1. Delete the identities of this run and those that runs older than 4 hours left:
+          #    gate-<run id>-<run|second|viewer>@<fqdn>. Those of another run that is going on stay.
+          kc get users -r sovereign -q search=gate- --limit 1000 --fields id,username,createdTimestamp > "$d/users.json" \
             || stop "the users of the realm sovereign could not be listed"
-          for id in $(awk -F, -v f="@$fqdn" 'tolower($2) ~ /^gate-[0-9]+-(run|second|viewer)@/ && substr(tolower($2), length($2) - length(f) + 1) == tolower(f) { print $1 }' "$d/users.csv"); do
+          ids="$(bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" stale-users browser "$fqdn" < "$d/users.json")" \
+            || stop "the list of users could not be read"
+          for id in $ids; do
             kc delete "users/$id" -r sovereign || stop "the user $id that an earlier run left could not be deleted"
           done
           # 2. The three identities of this run, each in its groups; a specification asks for one by name.
@@ -1254,7 +1261,7 @@ jobs:
           set +e
           set -uo pipefail
           # Runs whenever the step before it ran, whatever it did. It never fails the job: a user it cannot
-          # delete is deleted by the next run's first step.
+          # delete is deleted by the first step of a run at least 4 hours later.
           d="$RUNNER_TEMP/console"
           rm -rf "$d/sessions"
           kc() {
@@ -1266,13 +1273,13 @@ jobs:
               exec "$k" "$@" --config "$c"' sh "$@"
           }
           if ! kc get users -r sovereign -q search=gate- --limit 1000 --fields id,username --format csv --noquotes > "$d/left.csv"; then
-            echo "::warning::Console regression: the users could not be listed; the next run deletes the users of run $GATE_RUN."
+            echo "::warning::Console regression: the users could not be listed; a run at least 4 hours later deletes the users of run $GATE_RUN."
             exit 0
           fi
           for role in run second viewer; do
             user="gate-$GATE_RUN-$role@$ENV_LABEL.omani.works"
             for id in $(awk -F, -v u="$user" 'tolower($2) == tolower(u) { print $1 }' "$d/left.csv"); do
-              kc delete "users/$id" -r sovereign || echo "::warning::Console regression: $user could not be deleted; the next run deletes it."
+              kc delete "users/$id" -r sovereign || echo "::warning::Console regression: $user could not be deleted; a run at least 4 hours later deletes it."
             done
           done
           echo "Console regression: the users of run $GATE_RUN are deleted." >> "$GITHUB_STEP_SUMMARY"
