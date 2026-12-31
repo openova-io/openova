@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """plan.py - the transition plan as data: which package is ready, and which packages may run together.
 
-It reads docs/ledger/plan.yaml and docs/ledger/gates.yaml from the checkout it is run in. Only the
-architect changes those two files. The packages are the rows of the plan file and, after them, one file per package under
-docs/ledger/plan/issues, which tools/guards/cmd/plan-issue makes from the issue of a new task. One set of rules judges both. The state of a package is derived from the repository (the merges, the
-done markers and the wrong reports on origin/main, and the remote branches wp/<ID>) and is stored nowhere.
+It reads docs/ledger/plan.yaml and docs/ledger/gates.yaml from the checkout it is run in. Only the architect changes those two
+files. A package is an entry of the plan file, or a file under docs/ledger/plan/issues that tools/guards/cmd/plan-issue made from an
+issue. The state of a package is derived from the repository (the merges, the done markers and the wrong reports on origin/main, and
+the remote branches wp/<ID>) and is stored nowhere.
 
     python3 scripts/plan.py validate                   one line per violation of the plan file and of its ticket files
     python3 scripts/plan.py state [ID]                 the state of one package, or of every package, and the proof of a merged one (Model.proof)
@@ -55,6 +55,7 @@ import argparse
 import bisect
 import datetime
 import functools
+import glob
 import graphlib
 import importlib.util
 import itertools
@@ -138,14 +139,10 @@ def glob_problem(entry):
     return None
 
 
-_GLOBS = {}
-
-
+@functools.lru_cache(maxsize=None)
 def glob_re(entry):
-    if entry not in _GLOBS:
-        wild = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}
-        _GLOBS[entry] = re.compile("^%s$" % "".join(wild.get(x) or re.escape(x) for x in re.split(r"(\*\*/|\*\*|\*)", norm(entry))))
-    return _GLOBS[entry]
+    wild = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}
+    return re.compile("^%s$" % "".join(wild.get(x) or re.escape(x) for x in re.split(r"(\*\*/|\*\*|\*)", norm(entry))))
 
 
 def prefix(entry):
@@ -258,7 +255,7 @@ def shape(plan):
         where = "packages entry %d" % (n + 1)
         if isinstance(p, dict) and isinstance(p.get("id"), str):
             where = p["id"]
-        if not _fields(v, where, p, PKG_FIELDS):
+        if not _fields(v, where, p, PKG_FIELDS, ["issue"]):         # issue: only a row under ROWS has it
             continue
         if not ID_RE.match(where):
             v.append("%s: id does not match %s" % (where, ID_RE.pattern))
@@ -764,8 +761,7 @@ class Model:
             if not rows:
                 continue
             out += ["## %s" % wave, "", "| Package | Title | State | Lane |", "|---|---|---|---|"]
-            out += ["| %s | %s | %s | %s |" % (i, self.pk[i]["title"].replace("|", "\\|"), " ".join(filter(None, (self.state(i), self.proof(i)))), self.pk[i]["lane"]) for i in rows]
-            out.append("")
+            out += ["| %s | %s | %s | %s |" % (i, self.pk[i]["title"].replace("|", "\\|"), " ".join(filter(None, (self.state(i), self.proof(i)))), self.pk[i]["lane"]) for i in rows] + [""]
         return "\n".join(out + ["## Gate verdict", "", fence + "text", verdict_text.strip("\n"), fence, ""])
 
 
@@ -905,8 +901,8 @@ def check_pr(model, change, body, author=None, branch=None):
         return [failure]
     if kind == "none":
         return []
-    out = ["rule 1: %s: only tools/guards/cmd/plan-issue adds a row, from the issue of the task, and none is deleted: a task that is given up "
-           "gets dropped: true" % f for st, f, n in change.files if st != "M" and f.startswith(ROWS + "/")]
+    out = ["rule 1: %s: only tools/guards/cmd/plan-issue adds a row, and none is deleted: a task that is given up gets dropped: true" % f
+           for st, f, n in change.files if st != "M" and f.startswith(ROWS + "/")]
     if kind == "plan":
         who = "a pull request with Work-Package: PLAN" if i else ("the body holds no line 'Work-Package: <ID>'; a pull request that changes "
                                                                    "a file of the plan is then judged as a plan change, which")
@@ -930,9 +926,8 @@ def check_pr(model, change, body, author=None, branch=None):
     if p["repeatable"]:
         if added:
             out.append("rule 5: %s is repeatable and writes no done marker" % i)
-    else:
-        if not (added and is_marker(change.new(marker), p)):
-            out.append("rule 5: the pull request must add %s with schema %s, id %s and ticket_rev %d" % (marker, DONE_SCHEMA, i, p["ticket_rev"]))
+    elif not (added and is_marker(change.new(marker), p)):
+        out.append("rule 5: the pull request must add %s with schema %s, id %s and ticket_rev %d" % (marker, DONE_SCHEMA, i, p["ticket_rev"]))
     budget = p["budget"] or model.plan["budgets"][p["size"]]
     generated, note = change.generated()
     counted = [(st, n) for st, f, n in change.files if not matches(mine, f) and f not in generated]
@@ -1102,59 +1097,31 @@ def read_text(path):
         return None
 
 
-def read_yaml(path):
-    """(data, None), or (None, why the file could not be read)."""
-    text = read_text(path)
+def read_yaml(text, rows=()):
+    """(data, None), or (None, why the text could not be read). rows: the texts of the files under ROWS; each becomes one more entry of
+    the list packages, which ends the plan file, so one set of rules judges both. "plan-issue check" judges what only such a file has."""
     try:
+        text = text and text + "".join("\n- " + row.replace("\n", "\n  ") for row in rows)
         return (None, "the file does not exist") if text is None else (yaml.load(text, Loader=LOADER), None)
     except yaml.YAMLError as e:
         return None, "the file is not valid YAML (%s)" % str(e).split("\n")[0]
 
 
-def join_rows(plan, texts):
-    """Adds the packages made from issues to a well-formed plan, in the order of their issues. texts: {path under ROWS: text}.
-    Returns one line per file that cannot be added."""
-    v, rows, places, issues = [], [], {p["id"]: PLAN for p in plan["packages"]}, {}
-    for path in sorted(texts):
-        try:
-            row = yaml.load(texts[path], Loader=LOADER)
-        except yaml.YAMLError as e:
-            v.append("%s: the file is not valid YAML (%s)" % (path, str(e).split("\n")[0]))
-            continue
-        issue = row.pop("issue", None) if isinstance(row, dict) else None
-        if not _int(issue) or issue < 1:
-            v.append("%s: issue must be the number of the issue the row was made from" % path)
-        elif path != "%s/%s.yaml" % (ROWS, row.get("id")):
-            v.append("%s: the name of the file must be the id of its row" % path)
-        elif row["id"] in places:
-            v.append("%s: %s is also in %s" % (path, row["id"], places[row["id"]]))
-        elif issue in issues:
-            v.append("%s: issue %d has a row already, %s" % (path, issue, issues[issue]))
-        else:
-            places[row["id"]] = issues[issue] = path
-            rows.append((issue, row))
-    plan["packages"] += [row for issue, row in sorted(rows, key=lambda r: r[0])]
-    return v
-
-
-def row_texts(root):
-    """The files under ROWS in this checkout."""
-    folder = os.path.join(root, ROWS)
-    names = os.listdir(folder) if os.path.isdir(folder) else []
-    return {"%s/%s" % (ROWS, n): read_text(os.path.join(folder, n)) or "" for n in names}
+def plan_here(root):
+    return read_yaml(read_text(os.path.join(root, PLAN)), map(read_text, sorted(glob.glob(os.path.join(root, ROWS, "*.yaml")))))
 
 
 def load_plan(root):
-    plan, problem = read_yaml(os.path.join(root, PLAN))
+    plan, problem = plan_here(root)
     if problem:
         die("%s: %s" % (PLAN, problem))
-    if shape(plan) or join_rows(plan, row_texts(root)) or shape(plan):
+    if shape(plan):
         die("%s is not well formed. Run: python3 scripts/plan.py validate --no-fetch" % PLAN)
     return plan
 
 
 def open_model(root):
-    return Model(load_plan(root), read_yaml(os.path.join(root, GATES))[0], real_world(root))
+    return Model(load_plan(root), read_yaml(read_text(os.path.join(root, GATES)))[0], real_world(root))
 
 
 def known(model, *ids):
@@ -1182,13 +1149,12 @@ def ticket_linter(root, plan, tool=None):
 
 
 def cmd_validate(root, a):
-    plan, problem = read_yaml(os.path.join(root, PLAN))
+    plan, problem = plan_here(root)
     if problem:
         print("%s: %s" % (PLAN, problem))
         return 1
-    faults = [] if shape(plan) else join_rows(plan, row_texts(root))
-    gates, problem = read_yaml(os.path.join(root, GATES))
-    v = faults + validate(plan, problem or gates, lambda i: os.path.exists(os.path.join(root, TICKETS, i + ".md")), ticket_linter(root, plan))
+    gates, problem = read_yaml(read_text(os.path.join(root, GATES)))
+    v = validate(plan, problem or gates, lambda i: os.path.exists(os.path.join(root, TICKETS, i + ".md")), ticket_linter(root, plan))
     v += [] if shape(plan) else unfinished(read_text(os.path.join(root, UNBOOKED)), {p["id"] for p in plan["packages"]})[1]
     print("".join(line + "\n" for line in v), end="")
     return 1 if v else 0                                       # a valid plan prints nothing: the exit code is the answer
@@ -1263,14 +1229,11 @@ def open_pr(root, a):
     """The plan, the manifest and the repository as they are at the base, what the pull request changes, and its body."""
     if not (a.base and a.head and a.body_file):
         die("give --base, --head and --body-file")
-    texts = git_read(root, a.base, [PLAN, GATES])
-    try:
-        plan, gates = yaml.load(texts.get(PLAN, ""), Loader=LOADER), yaml.load(texts.get(GATES, ""), Loader=LOADER)
-    except yaml.YAMLError:
-        die("%s or %s at %s is not valid YAML" % (PLAN, GATES, a.base))
     world = real_world(root, a.base)
-    if shape(plan) or join_rows(plan, world.read([f for f in world.files if f.startswith(ROWS + "/")])) or shape(plan):
-        die("%s at %s is missing or not well formed, or a file under %s is not" % (PLAN, a.base, ROWS))
+    texts, rows = world.read([PLAN, GATES]), world.read([f for f in world.files if matches([ROWS + "/*.yaml"], f)])
+    (plan, _), (gates, broken) = read_yaml(texts.get(PLAN), rows.values()), read_yaml(texts.get(GATES, ""))
+    if broken or shape(plan):
+        die("%s with the files under %s, or %s, at %s is missing or not well formed" % (PLAN, ROWS, GATES, a.base))
     with open(a.body_file, encoding="utf-8") as fh:
         return Model(plan, gates, world), load_change(root, a.base, a.head), fh.read()
 
@@ -1297,8 +1260,7 @@ def target(root, a):
 def cmd_check_pr(root, a):
     model, change, body = open_pr(root, a)
     lines = check_pr(model, change, body, a.author, a.branch)
-    for line in lines:
-        print(line)
+    print("".join(line + "\n" for line in lines), end="")
     if not lines:
         i, kind = pr_package(model, change, body, a.author, a.branch)[:2]
         print(NOT_JUDGED if kind == "none" else "check-pr: pass (%s, %d changed files)" % (i or "a plan change", len(change.files)))
@@ -1329,8 +1291,7 @@ def cmd_checks(root, a):
     code, lines = wait_checks(read, time.sleep, time.time, a.wait)
     if code == 3:
         die(lines[0])
-    for line in lines:
-        print(line)
+    print("".join(line + "\n" for line in lines), end="")
     print("checks on %s: %s" % (head[0][:12], {0: "every check finished green", 1: "one check finished red", 2: "not finished; a check that has not finished is not green",
                                                4: "not finished for %d minutes" % STUCK_MINUTES}[code]))
     return code
@@ -1713,15 +1674,15 @@ def test_repository(t):
         run("commit", "-q", "-m", "seed")
         run("push", "-q", "origin", "main", "main:wp/AAA-002")
         run("fetch", "-q", "origin")
-        m = Model(plan, read_yaml(os.path.join(work, GATES))[0], real_world(work))
+        m = Model(plan, read_yaml(read_text(os.path.join(work, GATES)))[0], real_world(work))
         t.ok([m.state(i) for i in m.order] == ["merged", "in_progress", "merged", "planned"] and m.proof("AAA-003") == "and proven", "repository: merged, in_progress, merged, planned; green on the pair: proven")
         t.ok(m.expand("AAA-001") == {"src/a.go"} and m.why_not("AAA-001", "AAA-003") is None, "repository: a glob is expanded over the files on main")
         put(GATE_TOOL, "import sys\nsys.exit(2)\n")
-        m = Model(plan, read_yaml(os.path.join(work, GATES))[0], real_world(work))
+        m = Model(plan, read_yaml(read_text(os.path.join(work, GATES)))[0], real_world(work))
         t.ok(m.state("AAA-004") == "planned" and m.proof("AAA-003") == "(check not yet green: AAA-G01)", "repository: a gate tool that exits with another code than 0 means not green, reported and not waited for; the rule can fail")
         os.remove(os.path.join(work, GATE_TOOL))
         t.ok(not gate_verdict(work)("AAA-G01"), "repository: without the gate tool no cloud check is green; the rule can fail")
-        v = validate(plan, read_yaml(os.path.join(work, GATES))[0], lambda i: os.path.exists(os.path.join(work, TICKETS, i + ".md")))
+        v = validate(plan, read_yaml(read_text(os.path.join(work, GATES)))[0], lambda i: os.path.exists(os.path.join(work, TICKETS, i + ".md")))
         t.ok(len(v) == 2 and all("does not exist" in x for x in v), "repository: validate asks for the ticket file of every package with a ticket; the rule can fail")
         tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ticket-lint.py")
         r = subprocess.run((sys.executable, tool, "--self-test"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

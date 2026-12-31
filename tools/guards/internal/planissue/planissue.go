@@ -12,6 +12,10 @@
 // main. So two runs at the same time never give one identifier twice, and never make two rows
 // of one issue: a row records the number of its issue.
 //
+// A row goes to main without a check round, and what is on main stays public for good. So the
+// program judges the file of a row itself, before it commits it, by the checks of the round
+// that hold confidential words out of the tree (words.go, and ownliteral in form.go).
+//
 // Every step can be repeated. A run that was cut after its push leaves an issue without its
 // identifier, and the next run writes it.
 package planissue
@@ -66,8 +70,11 @@ type Program struct {
 }
 
 // Run handles every open issue once. What fails for one issue does not hold back another; the
-// failures are returned together.
+// failures are returned together. Without the names it must hold out of main it does nothing.
 func (p Program) Run() error {
+	if _, err := partnerLines(""); err != nil {
+		return err
+	}
 	open, failed := p.fromForm()
 	if len(open) == 0 {
 		return failed
@@ -142,6 +149,14 @@ func (p Program) makeRows(open []Issue) (map[int]string, map[int][]string, error
 			if wrong == nil {
 				var id, row string
 				if id, row, wrong = pl.add(t); wrong == nil {
+					if wrong, err = refuse(row); err != nil {
+						return nil, nil, err
+					}
+					if wrong != nil {
+						pl.forget(id, i.Number)
+						faults[i.Number] = wrong
+						continue
+					}
 					files[rowsDir+"/"+id+".yaml"] = row
 					made = append(made, fmt.Sprintf("%s from issue #%d", id, i.Number))
 				}

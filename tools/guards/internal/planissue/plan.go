@@ -120,6 +120,13 @@ func (p *plan) add(t task) (id, row string, faults []string) {
 	return "", "", []string{fmt.Sprintf("The area `%s` has no free number left.", t.area)}
 }
 
+// forget takes back what add did for a task whose row is refused.
+func (p *plan) forget(id string, issue int) {
+	delete(p.taken, id)
+	delete(p.dropped, id)
+	delete(p.rows, issue)
+}
+
 // row is the text of the file: the number of the issue and the fields of a package of
 // docs/ledger/plan.yaml, as a task without a ticket has them.
 func (t task) row(id, lane string) string {

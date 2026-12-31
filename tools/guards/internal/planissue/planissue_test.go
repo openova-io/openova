@@ -192,7 +192,7 @@ func own(t *testing.T, path string) string {
 func remote2(t *testing.T, files map[string]string) (checkout, checkout) {
 	t.Helper()
 	for k, v := range map[string]string{"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t.invalid",
-		"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t.invalid", "PYTHONDONTWRITEBYTECODE": "1"} {
+		"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t.invalid", "PYTHONDONTWRITEBYTECODE": "1", "PARTNER_REDACT_REGEX": "zebra-?corp|\\bquagga\\b"} {
 		t.Setenv(k, v)
 	}
 	root := checkout{t, t.TempDir()}
@@ -351,6 +351,61 @@ func TestAFaultyIssueIsAnsweredAndMakesNoRow(t *testing.T) {
 	}
 }
 
+// A row goes to main without a round, so what redact-guard.yml and no-decision-numbers refuse is refused here.
+func TestAConfidentialWordMakesNoRow(t *testing.T) {
+	a, _ := small(t)
+	const decision = "rul" + "ing" // in two parts, so that this file holds no mention
+	start := a.must("git", "ls-remote", "origin", "main")
+	for name, c := range map[string]struct{ title, delivers, word, want string }{
+		"a decision in the text":          {"x", "By the " + decision + "\r\n 147 it is so.", "147", "below `## Delivers` cites a decision by its number"},
+		"a decision in the title":         {"As R" + decision[1:] + "s #12 says", "x", "#12", "below `## Title` cites a decision by its number"},
+		"a partner in the text":           {"x", "Seen at ZebraCorp.", "ebra", "below `## Delivers` holds a name that this public repository may not say"},
+		"a partner in the title":          {"zebra-corp wants it", "x", "ebra", "below `## Title` holds a name"},
+		"a partner at an edge, as a word": {"x", "Quagga", "uagga", "below `## Delivers` holds a name"},
+	} {
+		h := &host{issues: []Issue{issue(21, form("FND: "+c.title, "S", "nothing", c.delivers))}}
+		var log strings.Builder
+		p := a.program(h)
+		p.Log = &log
+		for range 2 {
+			if err := p.Run(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(h.comments[21]) != 1 || !strings.Contains(h.comments[21][0], c.want) || h.title(21) != "as it was opened" {
+			t.Errorf("%s: title %q, answers %q; want one with %q", name, h.title(21), h.comments[21], c.want)
+		}
+		if said := strings.Join(h.comments[21], "") + log.String(); strings.Contains(said, c.word) {
+			t.Errorf("%s: the answer or the log repeats the word: %s", name, said)
+		}
+	}
+	if a.must("git", "ls-remote", "origin", "main") != start {
+		t.Fatalf("main moved, rows %q", a.ids())
+	}
+
+	// The refused one takes no number from the next one, and the ordinary words pass.
+	a.run(&host{issues: []Issue{issue(21, form("FND: x", "S", "nothing", "zebracorp")), issue(22, form("FND: Good", "S", "nothing", "An over"+decision+" 3, a zebra, quaggas."))}})
+	if a.ids() != "FND-601" || !strings.Contains(a.rows()["FND-601"], "\nissue: 22\n") {
+		t.Errorf("rows %q, want FND-601 from issue 22", a.rows())
+	}
+}
+
+func TestWithoutTheNamesNothingRuns(t *testing.T) {
+	a, _ := small(t)
+	start := a.must("git", "ls-remote", "origin", "main")
+	for names, want := range map[string]string{"": "PARTNER_REDACT_REGEX is not set", " \n": "PARTNER_REDACT_REGEX is not set", "zebra(": "PARTNER_REDACT_REGEX failed"} {
+		t.Setenv("PARTNER_REDACT_REGEX", names)
+		h := &host{issues: []Issue{issue(11, form("FND: One", "S", "nothing", "One.")), issue(12, form("FND: x", "L", "nothing", "x"))}}
+		err := a.program(h).Run()
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "zebra") {
+			t.Errorf("%q: error %v, want one with %q and without the names", names, err, want)
+		}
+		if h.title(11) != "as it was opened" || len(h.comments) != 0 || a.must("git", "ls-remote", "origin", "main") != start {
+			t.Errorf("%q: something was written: title %q, answers %q", names, h.title(11), h.comments)
+		}
+	}
+}
+
 func TestStandingRowsKeepIDPointsAndState(t *testing.T) {
 	files := map[string]string{"scripts/plan.py": own(t, "scripts/plan.py")}
 	for _, f := range []string{planFile, "docs/ledger/gates.yaml", "docs/ledger/plan/unbooked.yaml"} {
@@ -370,7 +425,8 @@ func TestStandingRowsKeepIDPointsAndState(t *testing.T) {
 		return strings.Split(a.must("python3", "scripts/plan.py", "state", "--no-fetch"), "\n")
 	}
 	was := state()
-	h := &host{issues: []Issue{issue(31, form("FND: \"Quoted\": a # title", "M", "FND-668", "It's `{a: b}` <&> - [x] \\n é."))}}
+	const hostile = "\"Quoted\": a # title, it's `{a: b}` <&> - [x] \\n é."
+	h := &host{issues: []Issue{issue(31, form("FND: "+hostile, "M", "FND-668", hostile))}}
 	a.run(h)
 	rows := a.rows()
 	if len(rows) != 1 {
@@ -389,28 +445,52 @@ func TestStandingRowsKeepIDPointsAndState(t *testing.T) {
 	if len(was) < 100 || !reflect.DeepEqual(is, was) {
 		t.Errorf("the states of the %d standing rows changed", len(was))
 	}
-	if out := a.must("python3", "-c", "import sys; sys.path.insert(0, 'scripts'); import plan; p = plan.load_plan('.')['packages'][-1]; print(p['id'], p['size'], p['title'], p['delivers'], sep='|')"); out != id+"|M|\"Quoted\": a # title|It's `{a: b}` <&> - [x] \\n é.\n" {
-		t.Errorf("the new row reads back as %s", out)
+	a.must("python3", "scripts/plan.py", "render", "--no-fetch")
+	if want := "\n| " + id + " | " + hostile + " | planned | RAILS |\n"; !strings.Contains(a.read("docs/ledger/TRACKER.md"), want) {
+		t.Errorf("plan.py does not read the title back as it was written, want%s\nrow:\n%s", want, rows[id])
+	}
+	if !strings.Contains(rows[id], "\nsize: M\n") || !strings.HasSuffix(rows[id], "\ndelivers: "+quote(hostile)+"\n") {
+		t.Errorf("the row:\n%s", rows[id])
 	}
 }
 
-// plan.py judges the rows from both places by the same rules.
+// plan.py judges the rows from both places by the same rules, and Check what only a row file has.
 func TestThePlanToolJudgesARowFile(t *testing.T) {
 	a, _ := small(t)
 	a.run(&host{issues: []Issue{issue(11, form("FND: One", "S", "nothing", "One."))}})
 	good := a.rows()["FND-601"]
 	path := func(id string) string { return rowsDir + "/" + id + ".yaml" }
-	for name, c := range map[string]struct{ id, text, want string }{
-		"an id in both places":  {"FND-600", strings.Replace(good, "id: FND-601", "id: FND-600", 1), "FND-600 is also in " + planFile},
-		"two rows of one issue": {"FND-604", strings.Replace(good, "id: FND-601", "id: FND-604", 1), "issue 11 has a row already"},
-		"another file name":     {"FND-604", good, "the name of the file must be the id"},
-		"no issue":              {"FND-601", strings.Replace(good, "issue: 11", "issue: 0", 1), "issue must be the number"},
-		"no YAML":               {"FND-601", "a: [", "not valid YAML"},
-		"a size that is none":   {"FND-601", strings.Replace(good, "size: S", "size: L", 1), "FND-601: size"},
+	check := func(where string) (int, string) {
+		t.Helper()
+		n, faults, err := Check(where)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, strings.Join(faults, "\n")
+	}
+	if n, faults := check(a.dir); n != 1 || faults != "" {
+		t.Errorf("Check of the one row: %d files, %s", n, faults)
+	}
+	if _, faults := check(filepath.Join("..", "..", "..", "..")); faults != "" {
+		t.Errorf("Check of this repository: %s", faults)
+	}
+	for name, c := range map[string]struct{ id, text, tool, check string }{
+		"an id in both places":  {"FND-600", strings.Replace(good, "id: FND-601", "id: FND-600", 1), "FND-600: id is used more than once", "FND-600 is also in " + planFile},
+		"two rows of one issue": {"FND-604", strings.Replace(good, "id: FND-601", "id: FND-604", 1), "", "issue 11 has a row already"},
+		"another file name":     {"FND-604", good, "FND-601: id is used more than once", "the name of the file must be the id"},
+		"no issue":              {"FND-601", strings.Replace(good, "issue: 11", "issue: 0", 1), "", "one line issue:"},
+		"no YAML":               {"FND-601", "a: [", "not valid YAML", "FND-601.yaml: must hold one line id:"},
+		"a size that is none":   {"FND-601", strings.Replace(good, "size: S", "size: L", 1), "FND-601: size", ""},
+		"an unknown field":      {"FND-601", good + "extra: 1\n", "FND-601: unknown field extra", ""},
+		"dropped with a remark": {"FND-601", strings.Replace(good, "dropped: false", "dropped: true  # why", 1), "", "one line dropped:"},
+		"a name that is no id":  {"notes", "x\n", "packages entry 4", "only files <ID>.yaml"},
 	} {
 		a.write(path(c.id), c.text)
-		if out, code := a.validate(); code != 1 || !strings.Contains(out, c.want) {
-			t.Errorf("%s: exit %d, want %q in\n%s", name, code, c.want, out)
+		if out, code := a.validate(); c.tool == "" && code != 0 || c.tool != "" && (code != 1 || !strings.Contains(out, c.tool)) {
+			t.Errorf("%s: validate: exit %d, want %q in\n%s", name, code, c.tool, out)
+		}
+		if _, faults := check(a.dir); c.check == "" && faults != "" || !strings.Contains(faults, c.check) {
+			t.Errorf("%s: Check: want %q in\n%s", name, c.check, faults)
 		}
 		a.must("git", "clean", "--quiet", "--force", "docs")
 		a.must("git", "checkout", "--quiet", "--", "docs")
