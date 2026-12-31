@@ -142,7 +142,7 @@ func (c *Client) send(ctx context.Context, key string, query url.Values) (io.Rea
 	if err != nil {
 		return nil, errors.New("the bucket's address is not valid")
 	}
-	c.sign(req, path, canonicalQuery)
+	Sign(req, path, canonicalQuery, nil, c.AccessKey, c.SecretKey, c.Region, c.Now())
 	hc := *c.HTTP
 	// The signed read goes to the endpoint, or nowhere.
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -161,28 +161,29 @@ func (c *Client) send(ctx context.Context, key string, query url.Values) (io.Rea
 	return nil, err
 }
 
-// sign adds the signature (version 4) of a read with an empty body.
-func (c *Client) sign(req *http.Request, path, query string) {
+// Sign adds the signature (version 4) of a request with this body. path and
+// query are the canonical ones, as they are sent.
+func Sign(req *http.Request, path, query string, body []byte, accessKey, secretKey, region string, now time.Time) {
 	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 	mac := func(key []byte, s string) []byte {
 		m := hmac.New(sha256.New, key)
 		_, _ = m.Write([]byte(s))
 		return m.Sum(nil)
 	}
-	stamp := c.Now().UTC().Format("20060102T150405Z")
-	empty := sum("")
+	stamp := now.UTC().Format("20060102T150405Z")
+	payload := sum(string(body))
 	req.Header.Set("X-Amz-Date", stamp)
-	req.Header.Set("X-Amz-Content-Sha256", empty)
+	req.Header.Set("X-Amz-Content-Sha256", payload)
 	const signed = "host;x-amz-content-sha256;x-amz-date"
-	headers := "host:" + req.URL.Host + "\nx-amz-content-sha256:" + empty + "\nx-amz-date:" + stamp + "\n"
-	request := strings.Join([]string{req.Method, path, query, headers, signed, empty}, "\n")
-	scope := strings.Join([]string{stamp[:8], c.Region, "s3", "aws4_request"}, "/")
-	key := []byte("AWS4" + c.SecretKey)
+	headers := "host:" + req.URL.Host + "\nx-amz-content-sha256:" + payload + "\nx-amz-date:" + stamp + "\n"
+	request := strings.Join([]string{req.Method, path, query, headers, signed, payload}, "\n")
+	scope := strings.Join([]string{stamp[:8], region, "s3", "aws4_request"}, "/")
+	key := []byte("AWS4" + secretKey)
 	for _, part := range strings.Split(scope, "/") {
 		key = mac(key, part)
 	}
 	signature := mac(key, strings.Join([]string{"AWS4-HMAC-SHA256", stamp, scope, sum(request)}, "\n"))
-	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+c.AccessKey+"/"+scope+", SignedHeaders="+signed+", Signature="+hex.EncodeToString(signature))
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+accessKey+"/"+scope+", SignedHeaders="+signed+", Signature="+hex.EncodeToString(signature))
 }
 
 // ErrBroken is a backup that is not whole.

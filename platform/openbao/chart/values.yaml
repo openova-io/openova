@@ -565,6 +565,11 @@ gitClients:
 #                 platform): the login of the send-only mail user of the
 #                 notice service (bp-notification, ADR-0044), at the one path
 #                 that service mounts.
+#   agent-snapshot-key
+#                 the Job agent-snapshot-key of bp-kagent (namespace
+#                 ate-system): the key that lists and deletes in the bucket of
+#                 the agent snapshots, at the one path the Organizations'
+#                 agent-space controller mounts (SEC-660).
 producers:
   - name: catalyst-api
     serviceAccount: catalyst-api-cutover-driver
@@ -611,6 +616,11 @@ producers:
     namespace: platform
     paths:
       - "notification/sa/notification/mail-login/e1"
+  - name: agent-snapshot-key
+    serviceAccount: substrate-secrets-birth
+    namespace: ate-system
+    paths:
+      - "catalyst-system/sa/catalyst-organization-controller/agent-snapshots/e1"
 
 # ── Snapshot backup to object storage (SEC-180) ──────────────────────────
 # CronJob openbao-backup (templates/backup-snapshot.yaml) puts one raft snapshot

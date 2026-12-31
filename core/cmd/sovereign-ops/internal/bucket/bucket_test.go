@@ -157,7 +157,7 @@ func TestSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.sign(req, "/", "max-keys=2&prefix=J")
+	Sign(req, "/", "max-keys=2&prefix=J", nil, c.AccessKey, c.SecretKey, c.Region, c.Now())
 	if got := req.Header.Get("Authorization"); !strings.HasSuffix(got, "Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7") {
 		t.Error(got)
 	}

@@ -88,6 +88,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -157,6 +158,8 @@ type AgentSpaceWriter struct {
 	Transport func() (http.RoundTripper, error)
 	// SnapshotStoreURL is the S3 address of the workers' snapshots.
 	SnapshotStoreURL string
+	// SnapshotKeyDir holds the access key of that store as files.
+	SnapshotKeyDir string
 	// Reader reads without a cache (the manager's API reader).
 	Reader client.Reader
 	// Client writes.
@@ -180,6 +183,7 @@ func NewAgentSpaceWriterFromEnv(reader client.Reader, c client.Client) *AgentSpa
 		Client:    c,
 
 		SnapshotStoreURL: strings.TrimSpace(os.Getenv(AgentSnapshotStoreURLEnv)),
+		SnapshotKeyDir:   agentSnapshotKeyDir,
 	}
 }
 
@@ -318,6 +322,10 @@ func (w *AgentSpaceWriter) Teardown(ctx context.Context, org *orgapi.Organizatio
 	recorded, present := names.Data[slug]
 	switch teardownAgentSpace(recorded, present, string(org.UID)) {
 	case agentSpaceLeave:
+		if !present {
+			ctrl.LoggerFrom(ctx).Info("no record of this name: no agent space of it was written here, and nothing is removed from the agent platform or its snapshot store",
+				"organization", org.Name, "namespace", slug, "record", w.Namespace+"/"+AgentSpaceNamesConfigMap)
+		}
 		return 0, nil
 	case agentSpaceRewriteConfigs:
 		return 0, w.writeConfigs(ctx)

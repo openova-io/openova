@@ -30,6 +30,13 @@ const (
 // binary with the given --set values and returns them by name.
 func renderOrgDeployments(t *testing.T, sets ...string) map[string]map[string]any {
 	t.Helper()
+	return renderOrgKind(t, "Deployment", sets...)
+}
+
+// renderOrgKind renders the two templates and returns their objects of one kind
+// by name.
+func renderOrgKind(t *testing.T, kind string, sets ...string) map[string]map[string]any {
+	t.Helper()
 	helmBin := os.Getenv("HELM_BIN")
 	if helmBin == "" {
 		helmBin = "helm"
@@ -60,7 +67,7 @@ func renderOrgDeployments(t *testing.T, sets ...string) map[string]map[string]an
 			if derr := dec.Decode(&doc); derr != nil {
 				break
 			}
-			if doc == nil || doc["kind"] != "Deployment" {
+			if doc == nil || doc["kind"] != kind {
 				continue
 			}
 			meta, _ := doc["metadata"].(map[string]any)
@@ -390,9 +397,98 @@ func TestOrganizationAgentSpace_ClearsThePathTheHarnessNames(t *testing.T) {
 	}
 }
 
+// The controller removes snapshots with the key the Job agent-snapshot-key of
+// slot 86 writes for it, and holds no other key of the store: its whole class,
+// every variable and every volume are compared with a written list.
+func TestOrganizationAgentSpace_HoldsOnlyTheSnapshotKey(t *testing.T) {
+	as := renderOrgDeployments(t)["catalyst-organization-agent-space"]
+	if as == nil {
+		t.Fatal("catalyst-organization-agent-space not rendered by default")
+	}
+	pod := orgPodSpec(t, as)
+	ctr := k86List(pod["containers"])[0]
+
+	k := k86Load(t)
+	sub, err := k86PostRender(t, k.upstream["substrate"], k.releases["substrate"].renders)
+	if err != nil {
+		t.Fatalf("the postRenderers of slot 86 fail: %v", err)
+	}
+	written := ""
+	for _, j := range k86All(sub, "Job") {
+		if c := k86Container(j, "agent-snapshot-key"); c != nil {
+			written += k86Str(k86Get(k86Named(k86Get(c, "env"), "READER_PATH"), "value"))
+			store := k86Str(k86Get(k86Named(k86Get(c, "env"), "SNAPSHOT_STORE_URL"), "value"))
+			if got := orgEnv(pod)["CATALYST_AGENT_SNAPSHOT_STORE_URL"]; got != store {
+				t.Errorf("the controller clears %q, its key is registered at %q", got, store)
+			}
+		}
+	}
+
+	classes := renderOrgKind(t, "SecretProviderClass")
+	if len(classes) != 1 || classes["catalyst-organization-agent-space"] == nil {
+		t.Fatalf("SecretProviderClasses %v, want catalyst-organization-agent-space alone", classes)
+	}
+	class := classes["catalyst-organization-agent-space"]
+	var objects []map[string]string
+	if err := yaml.Unmarshal([]byte(k86Str(k86Get(class, "spec", "parameters", "objects"))), &objects); err != nil {
+		t.Fatal(err)
+	}
+	const path = "catalyst-system/sa/catalyst-organization-controller/agent-snapshots/e1"
+	want := []map[string]string{
+		{"objectName": "AWS_ACCESS_KEY_ID", "secretPath": "mounted/data/" + path, "secretKey": "AWS_ACCESS_KEY_ID"},
+		{"objectName": "AWS_SECRET_ACCESS_KEY", "secretPath": "mounted/data/" + path, "secretKey": "AWS_SECRET_ACCESS_KEY"},
+	}
+	if fmt.Sprint(objects) != fmt.Sprint(want) || written != path {
+		t.Errorf("the class reads %v, want %v; the Job of slot 86 writes %q", objects, want, written)
+	}
+	if k86Get(class, "spec", "secretObjects") != nil {
+		t.Error("the class makes a Secret object of the key")
+	}
+
+	src, err := os.ReadFile("../../../core/controllers/organization/internal/controller/agent_snapshots.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := regexp.MustCompile(`agentSnapshotKeyDir = "([^"]+)"`).FindSubmatch(src)
+	if dir == nil {
+		t.Fatal("agent_snapshots.go names no agentSnapshotKeyDir")
+	}
+	if got := k86Str(k86Get(k86Named(k86Get(ctr, "volumeMounts"), "agent-snapshots"), "mountPath")); got != string(dir[1]) {
+		t.Errorf("the key is mounted at %q, the controller reads %q", got, dir[1])
+	}
+
+	var vols, env []string
+	for _, v := range k86List(pod["volumes"]) {
+		s := k86Str(k86Get(v, "name"))
+		if c := k86Get(v, "csi", "volumeAttributes", "secretProviderClass"); c != nil {
+			s += "=" + k86Str(c)
+		}
+		if k86Get(v, "secret") != nil {
+			s += "=secret"
+		}
+		vols = append(vols, s)
+	}
+	for _, e := range k86List(k86Get(ctr, "env")) {
+		s := k86Str(k86Get(e, "name"))
+		if k86Get(e, "valueFrom") != nil {
+			s += "=valueFrom"
+		}
+		env = append(env, s)
+	}
+	if got, want := strings.Join(vols, " "), "podidentity servicedns-ca agent-snapshots=catalyst-organization-agent-space"; got != want {
+		t.Errorf("volumes %q, want %q", got, want)
+	}
+	if got, want := strings.Join(env, " "), "CATALYST_AGENT_SPACE_API_URL CATALYST_AGENT_SNAPSHOT_STORE_URL"; got != want || k86Get(ctr, "envFrom") != nil {
+		t.Errorf("environment %q, want %q and no envFrom", got, want)
+	}
+}
+
 func TestOrganizationAgentSpace_RendersOnlyWhenEnabled(t *testing.T) {
 	if deps := renderOrgDeployments(t, "controllers.organization.agentSpace.enabled=false"); deps["catalyst-organization-agent-space"] != nil {
 		t.Errorf("catalyst-organization-agent-space rendered with agentSpace.enabled=false")
+	}
+	if c := renderOrgKind(t, "SecretProviderClass", "controllers.organization.agentSpace.enabled=false"); len(c) != 0 {
+		t.Errorf("SecretProviderClasses %v rendered with agentSpace.enabled=false", c)
 	}
 	deps := renderOrgDeployments(t)
 	as, ok := deps["catalyst-organization-agent-space"]

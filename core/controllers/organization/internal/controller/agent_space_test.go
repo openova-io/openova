@@ -687,7 +687,6 @@ func newAgentSpaceFixture(t *testing.T, objs ...client.Object) *agentSpaceFixtur
 			Data: map[string]string{"config.yaml": routerBase(testOrgControllerID)}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "k8s-credential-provider-namespace-policy"},
 			Data: map[string]string{"namespace-policy.yaml": injectorPolicyBase}},
-		snapshotStoreKey(),
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(base, objs...)...).Build()
 	sub := newFakeSubstrate()
@@ -702,6 +701,7 @@ func newAgentSpaceFixture(t *testing.T, objs ...client.Object) *agentSpaceFixtur
 			Client:    c,
 
 			SnapshotStoreURL: storeURL,
+			SnapshotKeyDir:   snapshotKeyDir(t, "test-id", "test-only"),
 		},
 		sub:       sub,
 		snapshots: snapshots,
@@ -1217,7 +1217,7 @@ func TestAgentSpaceWriterFromEnvAndFinalizer(t *testing.T) {
 	t.Setenv(AgentSpaceAPIURLEnv, "https://api.ate-system.svc:443")
 	t.Setenv(AgentSnapshotStoreURLEnv, "http://rustfs.ate-system.svc:9000")
 	w := NewAgentSpaceWriterFromEnv(nil, nil)
-	if w == nil || w.SnapshotStoreURL != "http://rustfs.ate-system.svc:9000" || w.APIURL != "https://api.ate-system.svc:443" || w.Namespace != "ate-system" || w.Transport == nil {
+	if w == nil || w.SnapshotStoreURL != "http://rustfs.ate-system.svc:9000" || w.SnapshotKeyDir != "/var/run/secrets/openova/agent-snapshots" || w.APIURL != "https://api.ate-system.svc:443" || w.Namespace != "ate-system" || w.Transport == nil {
 		t.Errorf("writer = %+v", w)
 	}
 
@@ -1245,7 +1245,6 @@ func agentSpaceReconciler(t *testing.T, refuse bool, org *orgapi.Organization) (
 			Data: map[string]string{"namespace-policy.yaml": injectorPolicyBase}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: AgentSpaceNamesConfigMap},
 			Data: map[string]string{org.Spec.Slug: string(org.UID)}},
-		snapshotStoreKey(),
 	).WithInterceptorFuncs(interceptor.Funcs{
 		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			if _, rb := obj.(*rbacv1.RoleBinding); rb && refuse {

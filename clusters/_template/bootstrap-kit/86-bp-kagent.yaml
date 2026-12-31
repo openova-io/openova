@@ -38,8 +38,7 @@
 # The chart writes three Secrets from OpenBao, all in the register of Secret
 # objects: egress-mitm-ca-pool, which upstream's controller reads through the
 # Kubernetes API, kagent-rustfs-credentials, which its readers take from the
-# environment (the Organizations' agent-space controller reads it through the
-# Kubernetes API when it clears a removed Organization's snapshots), and
+# environment, and
 # substrate-postgres-client-ca, the client authority the database operator
 # takes only as a Secret. A fourth, object-storage, is the
 # reflected copy the database's backup reads.
