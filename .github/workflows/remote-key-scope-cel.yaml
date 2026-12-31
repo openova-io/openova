@@ -59,7 +59,8 @@
 # route_being_deleted_test.go (SEC-648) evaluates the match conditions of the
 # policy route-host-ownership of bp-kyverno-policies
 # (platform/kyverno-policies/chart) on updates of a route that is being deleted;
-# dns_name_being_deleted_test.go (SEC-659) the ones of dns-name-ownership.
+# dns_name_being_deleted_test.go (SEC-659) the ones of dns-name-ownership, and
+# (SEC-669) which writes that policy judges.
 #
 # The job evaluate also runs agentadmission (AIP-622): the two rules of the
 # agent platform that bp-kyverno-policies (platform/kyverno-policies/chart)

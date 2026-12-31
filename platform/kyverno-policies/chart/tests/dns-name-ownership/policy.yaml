@@ -16,7 +16,7 @@ metadata:
       The names that a Service or an HTTPRoute states for the DNS publisher
       belong to its namespace: an Organization states names below its own zone,
       and the platform's names are stated in the platform's namespaces only.
-    catalyst.openova.io/reports-read-checksum: "0a6e9e930b715f2f"
+    catalyst.openova.io/reports-read-checksum: "6bcfde74b9be2bd3"
 spec:
   # HARDCODED Deny — NOT the bootstrap-window helper. See the header comment.
   validationActions: [Deny]
@@ -28,7 +28,7 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["services"]
+        resources: ["services", "services/status"]
       - apiGroups: ["gateway.networking.k8s.io"]
         apiVersions: ["v1", "v1beta1"]
         operations: ["CREATE", "UPDATE"]
@@ -36,8 +36,9 @@ spec:
   matchConditions:
     - name: states-a-dns-name
       expression: >-
-        object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/hostname'].orValue('') != '' ||
-        object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/internal-hostname'].orValue('') != ''
+        ['external-dns.alpha.kubernetes.io/hostname', 'external-dns.alpha.kubernetes.io/internal-hostname'].exists(a,
+        object.kind == 'HTTPRoute' ? object.metadata.?annotations[?a].hasValue() :
+        object.metadata.?annotations[?a].orValue('') != '')
     # Without an old object the API server gives null and the engine an empty
     # one; the background scan reports nothing of an object being deleted.
     - name: not-only-being-deleted
@@ -45,18 +46,21 @@ spec:
         !has(object.metadata.deletionTimestamp) ||
         (oldObject != null && has(oldObject.metadata) &&
         ['external-dns.alpha.kubernetes.io/hostname', 'external-dns.alpha.kubernetes.io/internal-hostname'].exists(a,
-        object.metadata.?annotations[?a].orValue('') != oldObject.metadata.?annotations[?a].orValue('')))
+        object.metadata.?annotations[?a] != oldObject.metadata.?annotations[?a]))
   variables:
     - name: ns
       expression: "object.metadata.?namespace.orValue('')"
     - name: platform
-      expression: "variables.ns in ['catalyst-system', 'chargeback', 'gitea', 'grafana', 'harbor', 'keycloak', 'kube-system', 'model-gateway', 'notification', 'oidc-gate', 'openbao', 'powerdns', 'powerdns-admin']"
-    # The names as the publisher reads them.
-    - name: names
+      expression: "variables.ns in ['catalyst-system', 'chargeback', 'gitea', 'grafana', 'harbor', 'keycloak', 'kube-system', 'model-gateway', 'notification', 'oidc-gate', 'openbao', 'powerdns', 'powerdns-admin', 'platform']"
+    # The entries as the publisher reads them; an empty one is no name.
+    - name: entries
       expression: >-
-        (object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/hostname'].orValue('') + ',' +
-        object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/internal-hostname'].orValue(''))
-        .replace(' ', '').split(',').filter(n, n != '')
+        ['external-dns.alpha.kubernetes.io/hostname', 'external-dns.alpha.kubernetes.io/internal-hostname'].filter(a,
+        object.kind == 'HTTPRoute' ? object.metadata.?annotations[?a].hasValue() :
+        object.metadata.?annotations[?a].orValue('') != '')
+        .map(a, object.metadata.annotations[a]).join(',').replace(' ', '').split(',')
+    - name: names
+      expression: "variables.entries.filter(n, n != '')"
     - name: gateways
       expression: >-
         dyn(resource.List("gateway.networking.k8s.io/v1", "gateways", "kube-system").items)
@@ -95,14 +99,22 @@ spec:
         !variables.ownZones.exists(zones, zones.exists(z, n.endsWith('.' + z))))
     - name: malformedNames
       expression: >-
-        variables.names.filter(n, !n.matches(r'^(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'))
+        variables.names.filter(n, size(n) > 253 ||
+        !n.matches(r'^(\*\.)?[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$'))
   validations:
+    - expression: "!('' in variables.entries)"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: an entry of its list of DNS names is empty' +
+        (object.kind == 'HTTPRoute' ? ', and an empty name of a route stands for every host of its listener' : '') +
+        '. Take out the comma without a name, or take the annotation off when no name is meant.'
+      message: An entry of a list of DNS names is empty.
     - expression: "size(variables.malformedNames) == 0"
       messageExpression: >-
         object.kind + ' ' + variables.ns + '/' + object.metadata.name +
-        ' is refused: a DNS name is not written as a host name, in lower case, without a trailing dot and without an underscore: "' +
+        ' is refused: a DNS name is not written as a host name, in lower case, without a trailing dot, a port and an underscore: "' +
         variables.malformedNames.join('", "') + '".'
-      message: A DNS name is written as a host name, in lower case, without a trailing dot and without an underscore.
+      message: A DNS name is written as a host name, in lower case, without a trailing dot, a port and an underscore.
     - expression: "variables.platform || size(variables.gateways) > 0"
       message: >-
         The object is refused: the platform's Gateways could not be found, so the

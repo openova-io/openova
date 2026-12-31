@@ -1712,7 +1712,7 @@ The proof after the upgrade: the check `route-host-ownership` on the compliance 
 ```
 kubectl get services,httproutes.gateway.networking.k8s.io -A -o custom-columns=KIND:.kind,NS:.metadata.namespace,NAME:.metadata.name,'NAMES:.metadata.annotations.external-dns\.alpha\.kubernetes\.io/hostname','INTERNAL:.metadata.annotations.external-dns\.alpha\.kubernetes\.io/internal-hostname' | grep -vE '<none> +<none>$'
 ```
-Compare each name with read 2: outside `compliancePolicies.routeHostOwnership.platformNamespaces` it lies below the zone of the listener that names the namespace, and it is neither `console.<zone>` nor a wildcard; inside that list it lies below no Organization's zone. Correct the annotation, or take it off when nothing uses the name, before the upgrade.
+Compare each name with read 2: outside `compliancePolicies.routeHostOwnership.platformNamespaces` and `compliancePolicies.dnsNameOwnership.furtherPlatformNamespaces` it lies below the zone of the listener that names the namespace, and it is neither `console.<zone>` nor a wildcard; inside these lists it lies below no Organization's zone. No list of names has an empty entry, such as a comma at its end, and no route carries the annotation without a name: the read shows it as a line with an empty column. Correct the annotation, or take it off when nothing uses the name, before the upgrade.
 
 With the same upgrade ExternalDNS reads Services and HTTPRoutes alone and takes back the records it wrote for an Ingress. `kubectl get ingresses.networking.k8s.io -A` lists none on a Sovereign, whose hosts are routes; where it lists one with a host under a parent zone, give that host a route first.
 

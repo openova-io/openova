@@ -543,8 +543,14 @@ compliancePolicies:
   # only when its namespace owns each name. The owner is read as in
   # routeHostOwnership above, with the same gatewayNamespace and
   # platformNamespaces. The action is a fixed Deny (the template reads none).
+  # furtherPlatformNamespaces: the namespaces of the kit that publish a name of
+  # the platform and own no route, so they stay out of platformNamespaces.
+  # `platform` is the one of the Sovereign's own mail Service (bootstrap-kit
+  # 95-bp-stalwart-sovereign.yaml); no Organization can take that name.
   dnsNameOwnership:
     enabled: true
+    furtherPlatformNamespaces:
+      - platform
 
   # G98 (Refs #2644, 2026-06-01) — MUTATE policy that auto-stamps
   # `catalyst.openova.io/application` label on Pods cluster-wide.

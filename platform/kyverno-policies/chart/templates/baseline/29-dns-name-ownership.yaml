@@ -14,6 +14,12 @@ each a list, separated by commas, in which spaces do not count. This policy
 reads them the same way. The names of spec.hostnames of a route are held by
 28-route-host-ownership.yaml.
 
+EVERY WRITE THAT CAN STATE A NAME is judged by the object it results in: a
+create, an update, a patch, a server-side apply, and a write of the status of a
+Service, which keeps the annotations it carries. The resource rules name
+services/status for that. A write of the status of an HTTPRoute, a custom
+resource, keeps the annotations that stand.
+
 WHO OWNS A NAME is read where policy 28 reads the owner of a host: from the
 listeners of the platform's Gateways, which only the platform writes
 (bp-kyverno-policies.listenerVariables in _helpers.tpl; the values are the ones
@@ -21,7 +27,7 @@ of compliancePolicies.routeHostOwnership). The listener console-https-<label>
 carries *.<zone> of one Organization and its allowedRoutes names the
 Organization's namespace.
 
-ANY NAMESPACE outside platformNamespaces states only names below its own zone,
+ANY NAMESPACE outside the platform's states only names below its own zone,
 as <name>.<zone>. Refused is a name of another Organization, a name of the
 platform, a name of any other domain, the zone itself, a name that begins with
 console. (the console of an Organization is the platform's) and a wildcard. A
@@ -30,12 +36,21 @@ that is being created gets its zone with its listener. Without any Gateway to
 read the policy refuses: it cannot tell an owner.
 
 A NAMESPACE OF THE PLATFORM states no name of an Organization's zone, the zone
-itself included.
+itself included. The platform's namespaces are platformNamespaces of
+routeHostOwnership and furtherPlatformNamespaces of dnsNameOwnership; the second
+list holds the namespaces that publish a name and own no route.
 
 THE FORM OF A NAME is the one of a host name: lower case, no trailing dot, no
 underscore. The names that begin with an underscore prove a domain to a mail
 receiver or to a certificate authority, and the platform writes them in its zones
-itself. Two spellings of one name never have two owners.
+itself. A name of another alphabet is written in its xn-- form. A label has at
+most 63 characters and a name 253. Two spellings of one name never have two
+owners, so names are compared as they stand, from label to label.
+
+AN EMPTY ENTRY is refused, also for a namespace of the platform: a comma too many,
+or on a route an annotation without a name. The publisher reads an empty name of a
+route as every host of its listener, and that is a wildcard. A Service whose
+annotation is empty as a whole states no name.
 
 WHY THE ACTION IS A FIXED Deny (NOT the bootstrap-window helper). The owner of a
 name does not depend on the age of the Sovereign, and no object of the kit
@@ -44,7 +59,7 @@ states a name in these annotations. The template reads no action.
 AN OBJECT WITHOUT THE TWO ANNOTATIONS is not judged and needs no lookup, so an
 ordinary Service does not wait for the Gateways.
 
-AN OBJECT THAT IS BEING DELETED is judged when the names it states change. Any
+AN OBJECT THAT IS BEING DELETED is judged when the two annotations change. Any
 other update passes, so its finalizers can go.
 
 AN OBJECT THAT STANDS ALREADY is not removed. The background scan reports it as a
@@ -54,7 +69,10 @@ dns-name-ownership").
 
 tests/dns-name-ownership holds the suite, tests/dns-name-ownership-sovereign-name
 the one of an Organization named like the Sovereign and
-tests/dns-name-ownership-no-gateway the one of a cluster without a Gateway.
+tests/dns-name-ownership-no-gateway the one of a cluster without a Gateway. Which
+writes are judged is proved with the API server's own matcher in
+core/cmd/cert-manager-dynadot-webhook/remotekeyscope: `kyverno test` passes a
+write that the resource rules leave out.
 Reading the Gateways needs templates/rbac-gateway-read.yaml.
 */}}
 {{- if .Values.compliancePolicies.dnsNameOwnership.enabled -}}
@@ -89,7 +107,7 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["services"]
+        resources: ["services", "services/status"]
       - apiGroups: ["gateway.networking.k8s.io"]
         apiVersions: ["v1", "v1beta1"]
         operations: ["CREATE", "UPDATE"]
@@ -97,8 +115,9 @@ spec:
   matchConditions:
     - name: states-a-dns-name
       expression: >-
-        object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/hostname'].orValue('') != '' ||
-        object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/internal-hostname'].orValue('') != ''
+        ['external-dns.alpha.kubernetes.io/hostname', 'external-dns.alpha.kubernetes.io/internal-hostname'].exists(a,
+        object.kind == 'HTTPRoute' ? object.metadata.?annotations[?a].hasValue() :
+        object.metadata.?annotations[?a].orValue('') != '')
     # Without an old object the API server gives null and the engine an empty
     # one; the background scan reports nothing of an object being deleted.
     - name: not-only-being-deleted
@@ -106,18 +125,21 @@ spec:
         !has(object.metadata.deletionTimestamp) ||
         (oldObject != null && has(oldObject.metadata) &&
         ['external-dns.alpha.kubernetes.io/hostname', 'external-dns.alpha.kubernetes.io/internal-hostname'].exists(a,
-        object.metadata.?annotations[?a].orValue('') != oldObject.metadata.?annotations[?a].orValue('')))
+        object.metadata.?annotations[?a] != oldObject.metadata.?annotations[?a]))
   variables:
     - name: ns
       expression: "object.metadata.?namespace.orValue('')"
     - name: platform
-      expression: "variables.ns in [{{ range $i, $ns := .platformNamespaces }}{{ if $i }}, {{ end }}'{{ $ns }}'{{ end }}]"
-    # The names as the publisher reads them.
-    - name: names
+      expression: "variables.ns in [{{ range $i, $ns := concat .platformNamespaces $.Values.compliancePolicies.dnsNameOwnership.furtherPlatformNamespaces }}{{ if $i }}, {{ end }}'{{ $ns }}'{{ end }}]"
+    # The entries as the publisher reads them; an empty one is no name.
+    - name: entries
       expression: >-
-        (object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/hostname'].orValue('') + ',' +
-        object.metadata.?annotations[?'external-dns.alpha.kubernetes.io/internal-hostname'].orValue(''))
-        .replace(' ', '').split(',').filter(n, n != '')
+        ['external-dns.alpha.kubernetes.io/hostname', 'external-dns.alpha.kubernetes.io/internal-hostname'].filter(a,
+        object.kind == 'HTTPRoute' ? object.metadata.?annotations[?a].hasValue() :
+        object.metadata.?annotations[?a].orValue('') != '')
+        .map(a, object.metadata.annotations[a]).join(',').replace(' ', '').split(',')
+    - name: names
+      expression: "variables.entries.filter(n, n != '')"
     {{- include "bp-kyverno-policies.listenerVariables" .gatewayNamespace | nindent 4 }}
     # The zones of this namespace: those of the listeners that admit it.
     - name: ownZones
@@ -141,14 +163,22 @@ spec:
         !variables.ownZones.exists(zones, zones.exists(z, n.endsWith('.' + z))))
     - name: malformedNames
       expression: >-
-        variables.names.filter(n, !n.matches(r'^(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'))
+        variables.names.filter(n, size(n) > 253 ||
+        !n.matches(r'^(\*\.)?[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$'))
   validations:
+    - expression: "!('' in variables.entries)"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: an entry of its list of DNS names is empty' +
+        (object.kind == 'HTTPRoute' ? ', and an empty name of a route stands for every host of its listener' : '') +
+        '. Take out the comma without a name, or take the annotation off when no name is meant.'
+      message: An entry of a list of DNS names is empty.
     - expression: "size(variables.malformedNames) == 0"
       messageExpression: >-
         object.kind + ' ' + variables.ns + '/' + object.metadata.name +
-        ' is refused: a DNS name is not written as a host name, in lower case, without a trailing dot and without an underscore: "' +
+        ' is refused: a DNS name is not written as a host name, in lower case, without a trailing dot, a port and an underscore: "' +
         variables.malformedNames.join('", "') + '".'
-      message: A DNS name is written as a host name, in lower case, without a trailing dot and without an underscore.
+      message: A DNS name is written as a host name, in lower case, without a trailing dot, a port and an underscore.
     - expression: "variables.platform || size(variables.gateways) > 0"
       message: >-
         The object is refused: the platform's Gateways could not be found, so the

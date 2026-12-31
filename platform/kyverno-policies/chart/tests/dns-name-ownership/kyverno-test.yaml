@@ -35,6 +35,9 @@ results:
       - gamma/label-is-not-the-namespace
       - powerdns/platform-name
       - catalyst-system/platform-name-of-the-parent-zone
+      - acme/own-name-in-its-xn-form
+      - acme/label-of-63
+      - platform/mail-server
     result: pass
   - policy: dns-name-ownership
     isValidatingPolicy: true
@@ -68,6 +71,16 @@ results:
       - powerdns/platform-names-acme
       - powerdns/platform-names-the-zone-of-acme
       - powerdns/platform-wildcard-over-acme
+      - platform/mail-server-names-acme
+      - acme/comma-too-many
+      - acme/comma-at-the-end
+      - acme/only-a-space
+      - powerdns/platform-comma-at-the-end
+      - acme/name-with-a-port
+      - acme/name-of-beta-in-other-letters
+      - acme/zone-that-looks-like-its-own
+      - acme/label-of-64
+      - acme/name-longer-than-253
     result: fail
   - policy: dns-name-ownership
     isValidatingPolicy: true
@@ -90,6 +103,11 @@ results:
     resources:
       - acme/own-host-and-the-console
       - acme/own-host-and-a-name-of-beta
+      - acme/route-empty-name
+      - acme/route-only-a-space
+      - acme/route-comma-at-the-end
+      - acme/route-comma-too-many
+      - powerdns/route-platform-empty-name
     result: fail
   - policy: dns-name-ownership
     isValidatingPolicy: true
