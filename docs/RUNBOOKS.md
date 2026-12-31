@@ -4224,6 +4224,12 @@ anything is. Run it again after a run that broke off.
   tokens and values of the first boot are deleted before the first zero is written.
   The removal takes the program's own file away too, so a later preparation needs
   the program laid onto the machine again.
+- **No removal erases the volume group `kube-data`, also not with `--erase-data`.** You
+  made it by hand on a disk that is not in the plan (16.1), so the program neither
+  looks at that disk nor names it. The volumes the storage driver made for the
+  Applications are still on it. When nothing on it is needed any more, take the group
+  away yourself: `vgremove kube-data`, then `pvremove` for each of its disks. That
+  does not write zeros over the data.
 - The last line says "nothing of the cluster is left" only when that is so. A
   finding `left` names what this program did not take away or put back: your own
   files in root's home and the SSH trust (both below), a disk
