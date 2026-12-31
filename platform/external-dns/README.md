@@ -8,7 +8,9 @@ DNS synchronization (registers/deletes records via the PowerDNS REST API and ext
 
 ## Overview
 
-ExternalDNS synchronizes Kubernetes resources (Gateway, Service, Ingress) with external DNS providers, enabling automatic DNS record management.
+ExternalDNS synchronizes the names of Kubernetes Services and HTTPRoutes with DNS providers, enabling automatic DNS record management.
+
+**Whose names it publishes.** It reads two kinds, `Service` and `HTTPRoute` (`external-dns.sources` in `chart/values.yaml`), and an admission rule of `platform/kyverno-policies` says for each who owns a name: `route-host-ownership` for the hosts of a route, `dns-name-ownership` for the names in the annotations `external-dns.alpha.kubernetes.io/hostname` and `internal-hostname`. An Organization's names lie below its own zone, and the platform's names are stated in the platform's namespaces alone. A further source is added only together with a rule that holds its names.
 
 ---
 
@@ -69,9 +71,8 @@ spec:
         - name: external-dns
           image: registry.k8s.io/external-dns/external-dns:v0.14.0
           args:
-            - --source=gateway-httproute
-            - --source=gateway-grpcroute
             - --source=service
+            - --source=gateway-httproute
             - --provider=cloudflare
             - --cloudflare-proxied
             - --txt-owner-id=openova

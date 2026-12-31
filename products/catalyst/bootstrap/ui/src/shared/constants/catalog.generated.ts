@@ -1066,7 +1066,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-external-dns",
     "slug": "external-dns",
     "title": "ExternalDNS",
-    "summary": "Synchronises Kubernetes Ingress/HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.",
+    "summary": "Synchronises Kubernetes HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.",
     "icon": "external-dns.svg",
     "tagline": null,
     "tags": [],

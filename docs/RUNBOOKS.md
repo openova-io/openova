@@ -1681,7 +1681,7 @@ The alert `AuditRecordWaiting` says that the control-plane API holds at least on
 
 Never remove a waiting file to end the alert: it is the only record of its change. The proof of the repair is `catalyst_audit_records_waiting` at 0, the log line `waiting records reached the stream`, and the records in the audit listing, each once.
 
-### 2.35 Before an upgrade that brings route-host-ownership
+### 2.35 Before an upgrade that brings route-host-ownership or dns-name-ownership
 
 The admission policy `route-host-ownership` (`platform/kyverno-policies`) admits a route of the platform's Gateways only when its namespace owns every host the route names (`docs/SECURITY.md`). A route that stands already keeps serving and nothing deletes it, but every further create or update of it is refused, also one that changes nothing.
 
@@ -1713,6 +1713,14 @@ A route of a namespace outside `compliancePolicies.routeHostOwnership.platformNa
 An Organization of read 3 whose `NAME.PARENT` is the Sovereign's own name has no zone of its own: every host there is the platform's. The Organization keeps running and can be changed, a new one of that name is refused, and the routes of its Applications under that zone are refused as above. Give those Applications hosts of a domain of its own before the upgrade.
 
 The proof after the upgrade: the check `route-host-ownership` on the compliance page of the console lists no route. Each line it lists names the route, the host and the owner of the host.
+
+**dns-name-ownership.** The policy admits a Service or a route that states names for ExternalDNS only when its namespace owns each name. No object of the kit and no chart of the platform states one. This read finds the others, in each region, and changes nothing:
+```
+kubectl get services,httproutes.gateway.networking.k8s.io -A -o custom-columns=KIND:.kind,NS:.metadata.namespace,NAME:.metadata.name,'NAMES:.metadata.annotations.external-dns\.alpha\.kubernetes\.io/hostname','INTERNAL:.metadata.annotations.external-dns\.alpha\.kubernetes\.io/internal-hostname' | grep -vE '<none> +<none>$'
+```
+Compare each name with read 2: outside `compliancePolicies.routeHostOwnership.platformNamespaces` it lies below the zone of the listener that names the namespace, and it is neither `console.<zone>` nor a wildcard; inside that list it lies below no Organization's zone. Correct the annotation, or take it off when nothing uses the name, before the upgrade.
+
+With the same upgrade ExternalDNS reads Services and HTTPRoutes alone and takes back the records it wrote for an Ingress. `kubectl get ingresses.networking.k8s.io -A` lists none on a Sovereign, whose hosts are routes; where it lists one with a host under a parent zone, give that host a route first.
 
 ### 2.36 The web application firewall in front of the gateway
 

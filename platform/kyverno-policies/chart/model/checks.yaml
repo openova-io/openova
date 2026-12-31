@@ -389,6 +389,24 @@ checks:
       Name in spec.hostnames only hosts under the zone of the Organization, such
       as shop.<zone>, and never console.<zone>; or delete the route when nothing
       uses it.
+  - id: dns-name-ownership
+    title: A published DNS name belongs to the namespace that states it
+    source: kyverno
+    axis: exposure
+    severity: critical
+    mandatory: true
+    ownerSide: organization
+    valuesKey: dnsNameOwnership
+    description: >-
+      A DNS name belongs to one owner. A Service or an HTTPRoute that states
+      names for the DNS publisher is admitted only when its namespace owns each
+      one: an Organization states names below its own zone, and the platform's
+      names are stated in the platform's namespaces only. An object that stood
+      before the rule is reported here until it is changed.
+    remediation: >-
+      State in the annotation external-dns.alpha.kubernetes.io/hostname only
+      names below the zone of the Organization, such as mail.<zone>; or take the
+      annotation off when nothing uses the name.
   # vulnerabilities (security; CMP-091, rule V: one finding per workload,
   # from the scanner's vulnerability reports and the deadlines of
   # model.yaml vulnerability)

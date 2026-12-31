@@ -1,0 +1,99 @@
+# Suite of the policy dns-name-ownership
+# (templates/baseline/29-dns-name-ownership.yaml), SEC-659: an object that states
+# names for the DNS publisher is admitted only when its namespace owns each one,
+# read from the listeners of the two Gateways in cluster-resources.yaml:
+#   acme   the Organization of the namespace acme, zone acme.orgs.example
+#   beta   its neighbour, zone beta.orgs.example
+#   gamma  the namespace differs from the label: zone shop.orgs.example
+# fresh has no listener yet. The Sovereign is cloud.example, its parent zone for
+# Organizations orgs.example.
+#
+# policy.yaml is the render of the template with the chart defaults;
+# tests/suites-current.sh fails when it is not the current render.
+# Run: kyverno test platform/kyverno-policies/chart/tests/dns-name-ownership
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: dns-name-ownership-test
+clusterResources:
+  - cluster-resources.yaml
+policies:
+  - policy.yaml
+resources:
+  - resources.yaml
+results:
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: Service
+    resources:
+      - acme/own-name
+      - acme/own-name-two-labels
+      - acme/own-name-of-a-balancer
+      - acme/own-name-of-a-headless-service
+      - acme/own-names-with-spaces
+      - acme/own-internal-name
+      - gamma/label-is-not-the-namespace
+      - powerdns/platform-name
+      - catalyst-system/platform-name-of-the-parent-zone
+    result: pass
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: Service
+    resources:
+      - acme/name-of-beta
+      - acme/name-of-beta-after-its-own
+      - acme/internal-name-of-beta
+      - acme/name-of-beta-of-a-balancer
+      - acme/name-of-beta-of-a-headless-service
+      - acme/zone-of-beta
+      - acme/platform-sign-in
+      - acme/platform-zone
+      - acme/name-of-the-parent-zone
+      - acme/parent-zone
+      - acme/mail-proof-of-the-parent-zone
+      - acme/name-ends-like-its-zone
+      - acme/other-domain
+      - acme/own-zone-itself
+      - acme/own-console
+      - acme/wildcard-of-its-own-zone
+      - gamma/zone-of-its-namespace-name
+      - fresh/before-its-listener
+      - cnpg-system/namespace-outside-the-list
+      - acme/upper-case
+      - acme/trailing-dot
+      - acme/name-of-beta-trailing-dot
+      - acme/underscore
+      - acme/tab-in-the-list
+      - powerdns/platform-name-upper-case
+      - powerdns/platform-names-acme
+      - powerdns/platform-names-the-zone-of-acme
+      - powerdns/platform-wildcard-over-acme
+    result: fail
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: Service
+    resources:
+      - acme/no-name
+      - acme/another-annotation
+      - acme/empty-name
+      - acme/being-deleted
+    result: skip
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - acme/own-name
+    result: pass
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - acme/own-host-and-the-console
+      - acme/own-host-and-a-name-of-beta
+    result: fail
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - acme/no-name
+    result: skip

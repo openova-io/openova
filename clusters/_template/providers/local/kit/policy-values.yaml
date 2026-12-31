@@ -12,8 +12,9 @@
 # chart default is Enforce at Audit, as on a Sovereign before its hand-over. The NodePort ban,
 # base-workspace-maintenance-window (also a fixed Deny; the pack writes its base Workspace
 # observed, so it refuses nothing of the pack), route-host-ownership (a fixed Deny; every
-# route of the kit names its own hosts) and ci-job-privilege (a fixed Deny; the pack runs no
-# pipeline job) are the policies that enforce here.
+# route of the kit names its own hosts), ci-job-privilege (a fixed Deny; the pack runs no
+# pipeline job) and dns-name-ownership (a fixed Deny; no object of the kit states a name for the
+# DNS publisher) are the policies that enforce here.
 #
 # forbid-local-path-storage is left out: the pack's only storage class is local-path
 # (local-path.yaml), and that policy denies every claim, class and volume of it.
