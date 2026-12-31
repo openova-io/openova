@@ -212,7 +212,7 @@ func adapter(t *testing.T, s *server) (*Channel, *fakeClock) {
 	}
 	now := &fakeClock{now: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)}
 	c := New(Config{Host: host, Port: port, From: netmail.Address{Address: from}, BounceDomain: bounce, UserFile: user, PasswordFile: password},
-		fixedText{Subject: "subject"}, now)
+		fixedText{Subject: "subject"}, &products{}, now)
 	c.roots = s.roots
 	return c, now
 }
@@ -617,7 +617,7 @@ func TestRenderNamesTheDomainOfTheVisibleSender(t *testing.T) {
 	c := New(Config{
 		From:         netmail.Address{Address: "no-reply@notify.example.com"},
 		BounceDomain: "bounce.example.com",
-	}, operatorText{}, nil)
+	}, operatorText{}, nil, nil)
 	got, err := c.Render(context.Background(), message())
 	if err != nil || got.Text != "notify.example.com" {
 		t.Fatalf("got %q, %v", got.Text, err)

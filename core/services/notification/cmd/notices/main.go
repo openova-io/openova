@@ -36,6 +36,7 @@ import (
 	"github.com/openova-io/openova/core/services/notification/internal/product"
 	"github.com/openova-io/openova/core/services/notification/internal/quota"
 	"github.com/openova-io/openova/core/services/notification/internal/report"
+	"github.com/openova-io/openova/core/services/notification/internal/senderdomain"
 	"github.com/openova-io/openova/core/services/notification/internal/store"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
@@ -115,7 +116,8 @@ func run(ctx context.Context, getenv func(string) string) error {
 	if err != nil {
 		return fmt.Errorf("catalogue: %w", err)
 	}
-	limits, channels := quota.New(limiter, cfg.Limits, system), newChannels(cfg, texts, system)
+	domains := senderdomain.New(database, product.NewPostgres(database, system), keys, senderdomain.SystemDNS(), system, cfg.Reserved)
+	limits, channels := quota.New(limiter, cfg.Limits, system), newChannels(cfg, texts, domains, system)
 	s := newService(database, parts{
 		Callers:   caller.NewTokens(cfg.Caller, reviewer, registry, system),
 		Registry:  registry,
@@ -123,6 +125,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 		Catalogue: texts,
 		Vault:     keys,
 		Channels:  channels,
+		Domains:   domains,
 		Events:    outgoing,
 		Signals:   signals,
 		Clock:     system,
@@ -163,7 +166,7 @@ func sayWhatBouncesLose(log *slog.Logger, cfg config) {
 
 // newChannels returns the one way out of this Sovereign's mode, or none where
 // the Sovereign has no mail server to send through.
-func newChannels(cfg config, texts channel.Renderer, c clock.Clock) []channel.Channel {
+func newChannels(cfg config, texts channel.Renderer, senders mail.Senders, c clock.Clock) []channel.Channel {
 	if cfg.Mode == modeParent {
 		client := &http.Client{
 			Timeout: attemptTimeout,
@@ -176,7 +179,7 @@ func newChannels(cfg config, texts channel.Renderer, c clock.Clock) []channel.Ch
 	if cfg.Mail.Host == "" {
 		return nil
 	}
-	return []channel.Channel{mail.New(cfg.Mail, texts, c)}
+	return []channel.Channel{mail.New(cfg.Mail, texts, senders, c)}
 }
 
 // parts are the ports the service is put together from.
@@ -187,6 +190,7 @@ type parts struct {
 	Catalogue catalogue.Catalogue
 	Vault     credential.Vault
 	Channels  []channel.Channel
+	Domains   *senderdomain.Registry
 	Events    dispatch.Publisher
 	Signals   store.Signals
 	Clock     clock.Clock
@@ -198,6 +202,7 @@ type service struct {
 	handler    http.Handler
 	dispatcher *dispatch.Dispatcher
 	path       *path
+	domains    *senderdomain.Registry
 	follow     func(context.Context) // consumes events until its context ends; nil: none
 	reports    *report.Receiver
 	// reportsFrom is the mail server's way in; nil: no report arrives.
@@ -207,7 +212,7 @@ type service struct {
 func newService(database *sql.DB, p parts) *service {
 	notices := store.NewPostgres(database, p.Clock).WithSource(p.Source)
 	s := &service{
-		path:    newPath(p.Channels),
+		path: newPath(p.Channels), domains: p.Domains,
 		reports: report.New(p.Bounces, notices, slog.Default()),
 		dispatcher: dispatch.New(dispatch.Deps{
 			Store: notices, Signals: p.Signals, Channels: p.Channels, Catalogue: p.Catalogue,
@@ -219,8 +224,8 @@ func newService(database *sql.DB, p parts) *service {
 	mux.Handle("GET /readyz", ready(database, s.path))
 	intake.Routes(mux, intake.Deps{
 		Callers: p.Callers, Quota: p.Quota, Catalogue: p.Catalogue, Channels: p.Channels,
-		Products: product.NewPostgres(database, p.Clock),
-		Vault:    p.Vault, Store: notices, Signals: p.Signals, Clock: p.Clock,
+		Products: product.NewPostgres(database, p.Clock), SenderDomains: p.Domains,
+		Vault: p.Vault, Store: notices, Signals: p.Signals, Clock: p.Clock,
 		Follow: follower(p.Channels, notices),
 	})
 	caller.Routes(mux, p.Callers, p.Registry)
@@ -253,7 +258,7 @@ func (s *service) serve(ctx context.Context, l net.Listener) error {
 	}
 	var work sync.WaitGroup
 	failed := make(chan error, 3)
-	work.Add(2)
+	work.Add(3)
 	go func() {
 		defer work.Done()
 		if err := s.dispatcher.Run(working); err != nil && working.Err() == nil {
@@ -280,6 +285,10 @@ func (s *service) serve(ctx context.Context, l net.Listener) error {
 			}
 		}()
 	}
+	go func() {
+		defer work.Done()
+		s.domains.Run(working)
+	}()
 	go func() {
 		if err := server.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 			failed <- fmt.Errorf("server: %w", err)

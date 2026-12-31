@@ -116,6 +116,14 @@ carries its notice in the envelope, and the mail server is one of the cluster. *
 {{- printf "%s@%s" (include "notification.pivotImage" (dict "repo" .Values.image.repository "tag" "" "root" .)) .Values.image.digest -}}
 {{- end -}}
 
+{{/* The names no product may send from, by commas. The service adds the domains
+     it sends from itself (offer.domain). */}}
+{{- define "notification.reservedDomains" -}}
+{{- $names := list .Values.global.sovereignFQDN -}}
+{{- range .Values.parentDomains -}}{{- $names = append $names .name -}}{{- end -}}
+{{- concat $names .Values.senderDomains.reserved | uniq | join "," -}}
+{{- end -}}
+
 {{/* What the chart refuses. Called by the Deployment, which always renders. */}}
 {{- define "notification.validate" -}}
 {{- $v := .Values -}}
@@ -132,6 +140,15 @@ carries its notice in the envelope, and the mail server is one of the cluster. *
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" $v.offer.domain) }}{{ fail "offer.domain must be a domain name" }}{{ end -}}
 {{- if not $v.mail.host }}{{ fail "mail.host is required when offer.domain is set" }}{{ end -}}
 {{- if not (has $v.mail.envelopeSender (list "notice" "sender")) }}{{ fail (printf "mail.envelopeSender must be notice or sender, not %q" ($v.mail.envelopeSender | toString)) }}{{ end -}}
+{{- end -}}
+{{- if and $v.offer.domain (not $v.parentDomains) }}{{ fail "parentDomains is required when offer.domain is set: it names the domains below which the Sovereign gives names to Organizations, and no product may send from those" }}{{ end -}}
+{{- range $domain := $v.parentDomains -}}
+{{- $name := "" -}}
+{{- if kindIs "map" $domain }}{{ $name = $domain.name | default "" | toString }}{{ end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" $name) }}{{ fail (printf "parentDomains: each entry needs a name that is a domain name, not %q" $name) }}{{ end -}}
+{{- end -}}
+{{- range $domain := $v.senderDomains.reserved -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" ($domain | toString)) }}{{ fail (printf "senderDomains.reserved: %q is no domain name" ($domain | toString)) }}{{ end -}}
 {{- end -}}
 {{- if not $v.adminSubjects }}{{ fail "adminSubjects must name at least one identity" }}{{ end -}}
 {{- if not (has $v.vaultKeys.current $v.vaultKeys.ids) }}{{ fail "vaultKeys.current must be one of vaultKeys.ids" }}{{ end -}}

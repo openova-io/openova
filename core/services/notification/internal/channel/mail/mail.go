@@ -26,6 +26,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/notification/internal/channel"
 	"github.com/openova-io/openova/core/services/notification/internal/clock"
+	"github.com/openova-io/openova/core/services/notification/internal/dkim"
 	"github.com/openova-io/openova/core/services/notification/internal/notice"
 )
 
@@ -89,6 +90,11 @@ func (c Config) domain() string {
 	return c.From.Address[strings.LastIndex(c.From.Address, "@")+1:]
 }
 
+// Domains are the domains this service itself sends as.
+func (c Config) Domains() []string {
+	return []string{c.From.Address[strings.LastIndex(c.From.Address, "@")+1:], c.domain()}
+}
+
 // envelopeSender is the address a bounce of this message goes to.
 func (c Config) envelopeSender(messageID string) string {
 	if c.BounceDomain != "" {
@@ -97,10 +103,18 @@ func (c Config) envelopeSender(messageID string) string {
 	return c.From.Address
 }
 
+// Senders knows which products send from a domain of their own.
+type Senders interface {
+	// Sender returns that domain with its key, or nil: the mail then leaves
+	// from the sender of the configuration.
+	Sender(ctx context.Context, callerID string) (*dkim.Signer, error)
+}
+
 // Channel is the adapter.
 type Channel struct {
 	cfg     Config
 	render  channel.Renderer
+	senders Senders
 	clock   clock.Clock
 	breaker *breaker
 	roots   *x509.CertPool // nil = the system's; set by the tests
@@ -109,8 +123,8 @@ type Channel struct {
 var _ channel.Channel = (*Channel)(nil)
 
 // New returns the adapter.
-func New(cfg Config, render channel.Renderer, c clock.Clock) *Channel {
-	return &Channel{cfg: cfg, render: render, clock: c, breaker: &breaker{clock: c}}
+func New(cfg Config, render channel.Renderer, senders Senders, c clock.Clock) *Channel {
+	return &Channel{cfg: cfg, render: render, senders: senders, clock: c, breaker: &breaker{clock: c}}
 }
 
 // Name is "mail".
@@ -141,8 +155,18 @@ func (c *Channel) Send(ctx context.Context, m channel.Message, r channel.Rendere
 	if _, ok := bareAddress(c.cfg.From.Address); !ok {
 		return channel.Result{}, errors.New("mail: the sender address in the configuration is not an address")
 	}
+	// Only a product's own notice may carry a product's domain. The envelope
+	// sender and the Message-ID stay the service's own, so a bounce comes back
+	// here; the signature is what ties the mail to the domain in From.
+	var signer *dkim.Signer
+	if m.Texts != nil {
+		var err error
+		if signer, err = c.senders.Sender(ctx, m.CallerID); err != nil {
+			return channel.Result{}, fmt.Errorf("mail: the sender domain of the product cannot be read: %w", err)
+		}
+	}
 	messageID := m.NoticeID + "@" + c.cfg.domain()
-	body, err := c.compose(messageID, to, m, r)
+	body, err := c.compose(messageID, to, m, r, signer)
 	if err != nil {
 		return channel.Result{}, err
 	}
@@ -306,9 +330,12 @@ func (c *Channel) connect(ctx context.Context) (_ *smtp.Client, err error) {
 // compose writes the whole message. No value of a request can start a header:
 // addresses are parsed, names and the subject are cleaned and encoded. The name
 // in From is the configured one, or else the caller's; a product's own notice
-// always names the product.
-func (c *Channel) compose(messageID, to string, m channel.Message, r channel.Rendered) ([]byte, error) {
-	from := c.cfg.From
+// always names the product, and with a signer it leaves from the product's domain.
+func (c *Channel) compose(messageID, to string, m channel.Message, r channel.Rendered, signer *dkim.Signer) ([]byte, error) {
+	from, now := c.cfg.From, c.clock.Now().UTC()
+	if signer != nil {
+		from.Address = from.Address[:strings.LastIndex(from.Address, "@")+1] + signer.Domain
+	}
 	if from.Name == "" || m.Texts != nil {
 		from.Name = oneLine(m.CallerName)
 	}
@@ -318,7 +345,7 @@ func (c *Channel) compose(messageID, to string, m channel.Message, r channel.Ren
 	header("From", from.String())
 	header("To", (&netmail.Address{Address: to}).String())
 	header("Subject", mime.QEncoding.Encode("utf-8", oneLine(r.Subject)))
-	header("Date", c.clock.Now().UTC().Format(time.RFC1123Z))
+	header("Date", now.Format(time.RFC1123Z))
 	header("Message-ID", "<"+messageID+">")
 	header("Auto-Submitted", "auto-generated")
 	header("MIME-Version", "1.0")
@@ -346,6 +373,9 @@ func (c *Channel) compose(messageID, to string, m channel.Message, r channel.Ren
 	}
 	if err := parts.Close(); err != nil {
 		return nil, fmt.Errorf("mail: %w", err)
+	}
+	if signer != nil {
+		return signer.Sign(out.Bytes(), now)
 	}
 	return out.Bytes(), nil
 }

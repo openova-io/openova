@@ -55,16 +55,17 @@ type Problem struct {
 
 // Deps are the ports intake needs.
 type Deps struct {
-	Callers   caller.Authenticator
-	Quota     quota.Limiter
-	Catalogue catalogue.Catalogue
-	Products  Products
-	Channels  []channel.Channel
-	Vault     credential.Vault
-	Store     store.Store
-	Signals   store.Signals
-	Clock     clock.Clock
-	Follow    Follower // nil: the reports come to this service itself
+	Callers       caller.Authenticator
+	Quota         quota.Limiter
+	Catalogue     catalogue.Catalogue
+	Products      Products
+	SenderDomains SenderDomains
+	Channels      []channel.Channel
+	Vault         credential.Vault
+	Store         store.Store
+	Signals       store.Signals
+	Clock         clock.Clock
+	Follow        Follower // nil: the reports come to this service itself
 }
 
 // Follower stores the newer state of a notice that another service sends.
@@ -97,6 +98,9 @@ func Routes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("PUT /v1/notice-types/{name}", serve(h, http.StatusNoContent, h.putType))
 	mux.HandleFunc("DELETE /v1/notice-types/{name}", serve(h, http.StatusNoContent, h.removeType))
 	mux.HandleFunc("PUT /v1/caller", serve(h, http.StatusNoContent, h.rename))
+	mux.HandleFunc("GET /v1/sender-domain", serve(h, http.StatusOK, h.domain))
+	mux.HandleFunc("PUT /v1/sender-domain", serve(h, http.StatusOK, h.putDomain))
+	mux.HandleFunc("DELETE /v1/sender-domain", serve(h, http.StatusNoContent, h.removeDomain))
 	mux.HandleFunc("GET /v1/quota", serve(h, http.StatusOK, h.quota))
 }
 

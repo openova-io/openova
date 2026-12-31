@@ -89,6 +89,20 @@ parent:
 adminSubjects:
   - system:serviceaccount:catalyst-system:catalyst-api-cutover-driver
 
+# A product may send its own notices from a domain of its own, once it has
+# published the records the service asks for.
+senderDomains:
+  # More names that no product gets, nor a name above or below them. The
+  # Sovereign's own name, offer.domain and every parent domain are always in.
+  reserved: []
+
+# The parent domains of the Sovereign, a list of maps with the key name (kit key
+# PARENT_DOMAINS_YAML, `[{name: <apex>, role: <primary|org-pool>}]`, the list
+# the other charts of the kit read). The Sovereign gives Organizations their
+# names below them, so no product may send from one, nor from a name above or
+# below. Required with offer.domain.
+parentDomains: []
+
 valkey:
   address: valkey-primary.valkey.svc.cluster.local:6379
 nats:
@@ -99,7 +113,8 @@ nats:
 # generatedSecrets.notification-vault-<id> and the id here, the second, when
 # every replica has the new key, names it as current. In one rollout an old
 # replica would take a notice it cannot open. The old id leaves when no
-# notice sealed with it is kept any more.
+# notice sealed with it is kept any more, and two hours after "current" changed:
+# by then the keys of the sender domains are sealed with the new one.
 vaultKeys:
   current: k1
   ids:

@@ -43,7 +43,8 @@ fi
 
 APIS=(--api-versions apps/v1/Deployment --api-versions postgresql.cnpg.io/v1 --api-versions cilium.io/v2 --api-versions gateway.networking.k8s.io/v1)
 BASE=(--set global.sovereignFQDN=t01.example.org --set global.registryMirror=registry.example.org)
-OFFER=("${BASE[@]}" --set offer.domain=notify.example.org)
+POOLS=(--set "parentDomains[0].name=example.org" --set "parentDomains[0].role=primary" --set "parentDomains[1].name=homes.example.net" --set "parentDomains[1].role=org-pool")
+OFFER=("${BASE[@]}" "${POOLS[@]}" --set offer.domain=notify.example.org)
 PARENT=("${BASE[@]}" --set mailMode=parent --set parent.url=https://notification.parent.example.org --set parent.callerId=d-0123)
 
 render() { helm template notification "$CHART_DIR" --namespace notification "${APIS[@]}" "$@"; }
@@ -67,6 +68,7 @@ out closed "${BASE[@]}"
 out parent "${PARENT[@]}"
 out unpublished "${OFFER[@]}" --set offer.publicRoute=false
 out pivoted "${OFFER[@]}" --set global.imageRegistry=local.example.org
+out reserved "${OFFER[@]}" --set "senderDomains.reserved={homes.example.net,rest.example.com}"
 out defaults
 
 echo "R1  mode own with an offer"
@@ -83,6 +85,8 @@ is "the command is the new program" "$(get offer Deployment notification '.spec.
 is "the credentials are mounted files" \
   "$(get offer Deployment notification '.spec.template.spec.volumes[] | select(.csi) | .csi.volumeAttributes.secretProviderClass' | flat)" \
   "notification notification-keys notification-mail"
+is "no product sends from the Sovereign's name or a parent domain" "$(envof offer NOTIFICATION_RESERVED_DOMAINS)" t01.example.org,example.org,homes.example.net
+is "senderDomains.reserved adds to them, each name once" "$(envof reserved NOTIFICATION_RESERVED_DOMAINS)" t01.example.org,example.org,homes.example.net,rest.example.com
 is "the login file" "$(envof offer NOTIFICATION_MAIL_PASSWORD_FILE)" /var/run/notification/mail/password
 is "the sender" "$(envof offer NOTIFICATION_MAIL_FROM)" no-reply@notify.example.org
 is "the envelope sender of each notice" "$(envof offer NOTIFICATION_MAIL_BOUNCE_DOMAIN)" notify.example.org
@@ -180,6 +184,13 @@ refuses "a child without its name" "parent.callerId must be" "${PARENT[@]}" --se
 refuses "an offer that is no domain name" "offer.domain must be a domain name" "${BASE[@]}" --set offer.domain=notify_example
 refuses "an offer without a mail server" "mail.host is required" "${OFFER[@]}" --set mail.host=
 refuses "an unknown envelope sender" "mail.envelopeSender must be notice or sender" "${OFFER[@]}" --set mail.envelopeSender=other
+refuses "an offer without the parent domains" "parentDomains is required when offer.domain is set" "${BASE[@]}" --set offer.domain=notify.example.org
+refuses "an offer with an empty list from the kit" "parentDomains is required when offer.domain is set" "${BASE[@]}" --set offer.domain=notify.example.org --set-json 'parentDomains=[]'
+refuses "additions in place of the parent domains" "parentDomains is required when offer.domain is set" "${BASE[@]}" --set offer.domain=notify.example.org --set "senderDomains.reserved={homes.example.net}"
+refuses "a parent domain without a name" "parentDomains: each entry needs a name" "${BASE[@]}" --set-json 'parentDomains=[{"role":"primary"}]'
+refuses "a parent domain that is no map" "parentDomains: each entry needs a name" "${BASE[@]}" --set-json 'parentDomains=["example.org"]'
+refuses "a parent domain that is no domain name" "is a domain name, not \"*.example.net\"" "${BASE[@]}" --set-json 'parentDomains=[{"name":"*.example.net"}]'
+refuses "a reserved domain that is none" "senderDomains.reserved: \"*.example.net\" is no domain name" "${BASE[@]}" --set "senderDomains.reserved={*.example.net}"
 refuses "no administrator" "adminSubjects must name at least one identity" "${BASE[@]}" --set adminSubjects=null
 refuses "a current key that does not exist" "vaultKeys.current must be one of vaultKeys.ids" "${BASE[@]}" --set vaultKeys.current=k9
 refuses "a key without its generated value" "generatedSecrets.notification-vault-k2 is missing" "${BASE[@]}" --set vaultKeys.ids[0]=k1 --set vaultKeys.ids[1]=k2
