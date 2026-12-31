@@ -92,7 +92,7 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 	phase := chi.URLParam(r, "phase")
 
 	val, ok := h.deployments.Load(id)
-	if !ok {
+	if !ok || notifyRegistrar(h).RemovingRecord(id) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
@@ -270,16 +270,17 @@ func (h *Handler) retryPhase1(w http.ResponseWriter, dep *Deployment, phase stri
 // (#3153: the stamp is `omitempty` and can be lost across a mothership
 // roll while the file survives on the PVC).
 //
-// The reset mirrors PutKubeconfig's relaunch-after-kubeconfig-missing
-// branch and resumePhase1Watch: clear the previous terminal markers,
-// clear phase1Started so the at-most-once guard admits the new launch,
-// allocate a fresh eventsCh/done pair (the originals were closed when
-// the first run finished), and close them ourselves when the watch
-// returns because runProvisioning is not on this path.
+// The reset mirrors PutKubeconfig's relaunch and resumePhase1Watch: clear
+// the terminal markers and phase1Started, allocate a fresh eventsCh/done
+// pair, and close it here, because runProvisioning is not on this path.
 func (h *Handler) retryPhase1Rewatch(w http.ResponseWriter, r *http.Request, dep *Deployment, phase string) {
 	// Resolve the kubeconfig BEFORE taking dep.mu — the helper takes the
 	// lock itself and stats the file on disk.
 	kubeconfigPath, haveKubeconfig := h.resolvePrimaryKubeconfigPath(dep)
+	if !standing(h, w, dep.ID) {
+		return
+	}
+	defer removing.Unlock()
 
 	dep.mu.Lock()
 	var refuse string

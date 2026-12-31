@@ -4,6 +4,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -154,13 +155,13 @@ func TestEndHold_IsRefusedOnceTheRecordMoved(t *testing.T) {
 	dep.mu.Lock()
 	dep.Status, dep.wipeInFlight = "wiping", true
 	dep.mu.Unlock()
-	if target.endHold(h, dep) || !holdsRecord(h, dep) {
+	if !errors.Is(target.endHold(h, dep), errMoved) || !holdsRecord(h, dep) {
 		t.Error("the row was dropped under a wipe that had begun")
 	}
 	dep.mu.Lock()
 	dep.Status, dep.wipeInFlight = target.Status, false
 	dep.mu.Unlock()
-	if !target.endHold(h, dep) || holdsRecord(h, dep) {
+	if err := target.endHold(h, dep); err != nil || holdsRecord(h, dep) {
 		t.Error("the row of an unchanged record was not dropped")
 	}
 }

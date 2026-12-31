@@ -329,7 +329,10 @@ sequenceDiagram
 
 Canonical endpoints: create `POST /sovereign/api/v1/deployments` (owner session, **not** the handover JWT);
 destroy `POST .../{id}/wipe`; record-only `DELETE .../{id}`. Never call cloud CLIs directly for shared-infra
-writes.
+writes. The record-only delete also ends the right of the child to call its parent (ADR-0044). The removal is noted on
+the volume of the records before anything goes and is repeated, also after a restart, until the service has taken it and
+the kubeconfigs and the record are gone. Answer 500: something is left, the record stays, and the parent goes on by itself.
+A call for the child that is under way meanwhile (a kubeconfig, a retry) stores nothing and is refused (404 or 409). The first-boot logs stay.
 
 ---
 
