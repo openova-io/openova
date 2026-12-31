@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T17:30:07Z` |
+| Last refreshed | `2026-12-31T17:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -332,11 +332,11 @@ flowchart LR
 | 2026-12-31T17:24 | [#11885](https://github.com/openova-io/openova/pull/11885) | #7087 | fix(catalyst-api): a deployment record that was removed does |
 | 2026-12-31T13:46 | [#11884](https://github.com/openova-io/openova/pull/11884) | #7087 | fix(release): every cut passes the same release guards on th |
 | 2026-12-31T16:56 | [#11882](https://github.com/openova-io/openova/pull/11882) | #7087 | fix(catalyst): the parent's API stays up while its engine re |
+| 2026-12-31T17:42 | [#11881](https://github.com/openova-io/openova/pull/11881) | #7087 | fix(sovereign-ops): an older Sovereign's new nodes use its o |
 | 2026-12-31T13:01 | [#11880](https://github.com/openova-io/openova/pull/11880) | #7087 | fix(postgres): an upgrade alone brings a database without an |
 | 2026-12-31T13:01 | [#11879](https://github.com/openova-io/openova/pull/11879) | #7087 | fix(observability): a login that a database keeps refusing r |
 | 2026-12-31T15:54 | [#11877](https://github.com/openova-io/openova/pull/11877) | #7087 | fix(catalyst-api): a region is ready only when its cloud's C |
 | 2026-12-31T13:20 | [#11876](https://github.com/openova-io/openova/pull/11876) | #7087 | fix(catalyst-api): a Sovereign's own regions are no entries  |
-| 2026-12-31T12:42 | [#11873](https://github.com/openova-io/openova/pull/11873) | #7087 | fix(wordpress-tenant): no shared sign-in registration with t |
 
 ---
 
