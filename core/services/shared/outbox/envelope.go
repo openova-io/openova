@@ -22,6 +22,7 @@ const (
 // subjects look for the older envelope's type and tenant_id, and drop a
 // message without them as somebody else's.
 var forms = map[string]form{
+	"catalyst.erasure.answered.v1":            formCloudEvents,
 	"catalyst.erasure.requested.v1":           formCloudEvents,
 	"catalyst.wallet.credited.v1":             formCloudEvents,
 	"catalyst.tenant.created":                 formLegacy,
