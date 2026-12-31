@@ -184,7 +184,14 @@ jobs:
             manifest "$name" ',"dropped":"1"' | flux
           done
           # The old writer gives its fields back on one of the two objects.
-          $KUBECTL patch applications.apps.openova.io released -n default --type=json -p '[{"op":"test","path":"/metadata/managedFields/0/manager","value":"catalyst-api/spine-application-producer"},{"op":"remove","path":"/metadata/managedFields/0"}]'
+          # Its entry is found by name. It is not always /metadata/managedFields/0: an apply that changes
+          # no value, like the first one of flux above, gets an entry without a time, and that one sorts first.
+          $KUBECTL get applications.apps.openova.io released -n default --show-managed-fields -o 'jsonpath={.metadata.managedFields}{"\n"}'
+          line="$($KUBECTL get applications.apps.openova.io released -n default -o 'jsonpath={range .metadata.managedFields[*]}{.manager}{"\n"}{end}' | grep -n -x -F catalyst-api/spine-application-producer | cut -d: -f1)"
+          entry="/metadata/managedFields/$((line - 1))"
+          release="[{\"op\":\"test\",\"path\":\"$entry/manager\",\"value\":\"catalyst-api/spine-application-producer\"},{\"op\":\"remove\",\"path\":\"$entry\"}]"
+          echo "the patch: $release"
+          $KUBECTL patch applications.apps.openova.io released -n default --type=json -p "$release"
           for name in control released; do
             manifest "$name" '' | flux
           done
