@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # bp-agenity: the error page of the sign-in gate fits what happened.
 #
-# The gate gives 502 only when the workspace does not answer: the page says so and
-# tries again by itself. 500 is a sign-in that failed: the same address never helps,
+# The gate gives 502, 503 and 504 only when the workspace does not answer: the page says
+# so and tries again by itself. 500 is a sign-in that failed: the same address never helps,
 # so that page does not reload and offers to sign in once more. The page is a Go
 # template that the gate fills in, and so does helm here, once per status.
 # After that the older rule, "500 and above", must fail.
@@ -31,14 +31,16 @@ says() {
 # judge <page template>: prints the first fault and returns 1, or returns 0.
 judge() {
   cp "$1" "$tmp/page/templates/_page.tpl"
-  says 502 "" "The workspace does not answer yet" yes || return 1
+  for down in 502 503 504; do
+    says "$down" "" "The workspace does not answer yet" yes || return 1
+  done
   says 500 "" "Please sign in once more" no || return 1
   says 403 "You do not have permission to access this resource." "Your account has no access to this workspace" no || return 1
   says 403 "" "Please sign in once more" no || return 1
 }
 
 fault="$(judge "$chart_dir/files/gate-error.html")" || { echo "FAIL: $fault" >&2; exit 1; }
-echo "[gate-error-page-by-status] 502, 500 and 403 each have their own page"
+echo "[gate-error-page-by-status] 502 to 504, 500 and 403 each have their own page"
 
 # broken <name> <sed edit of the page> <expected fault>
 broken() {
@@ -46,6 +48,6 @@ broken() {
   if fault="$(judge "$tmp/$1.html")"; then echo "FAIL: broken page $1 passes" >&2; exit 1; fi
   case "$fault" in *"$3"*) echo "  ok: $1 fails" ;; *) echo "FAIL: $1 failed for another reason: $fault" >&2; exit 1 ;; esac
 }
-broken 500-and-above 's/eq .StatusCode 502/ge (int .StatusCode) 500/' "status 500 does not say"
-broken 500-and-above-reloads '12s/eq .StatusCode 502/ge (int .StatusCode) 500/' "status 500 reloads by itself"
+broken 500-and-above 's/eq .StatusCode 502 503 504/ge (int .StatusCode) 500/' "status 500 does not say"
+broken 500-and-above-reloads '12s/eq .StatusCode 502 503 504/ge (int .StatusCode) 500/' "status 500 reloads by itself"
 echo "[gate-error-page-by-status] PASS"
