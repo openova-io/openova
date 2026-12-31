@@ -208,6 +208,9 @@ export const CART_STRINGS = {
   reset: 'Your earlier selection is no longer offered. Please choose a package again.',
   /** The cart read at Purchase is not the one the total on the page priced. */
   changed: 'Your order changed since it was priced. Check the new total, then press Purchase again.',
+  /** The offer changed after the quote: billing refused the order at the old total. */
+  totalChanged: (from: string, to: string) =>
+    `The total of this order changed from ${from} to ${to}. The order was not placed and nothing was paid. Press again if you want to order at the new total.`,
 } as const;
 
 /** What settleCart did: the cart now names an offer package, or it was emptied. */

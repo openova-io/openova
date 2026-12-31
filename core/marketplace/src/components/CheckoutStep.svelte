@@ -7,7 +7,7 @@
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { alreadyOrdered, ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
+  import { alreadyOrdered, ATTEMPT_STRINGS, changedTotal, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
@@ -453,7 +453,7 @@
   // an answer nothing is sent, and the order stays kept.
   async function sendAgain(attempt: CheckoutAttempt) {
     if (!attempt.asksOnly) {
-      const { tenant_id, promo_code, ...content } = attempt.purchase;
+      const { tenant_id, promo_code, expected_total_baisa, ...content } = attempt.purchase;
       try {
         await askWhetherOrdered(content);
       } catch (e: any) {
@@ -543,8 +543,9 @@
   // new one, so then the order goes on by itself. An Organization that is not in
   // his list although billing knows that it exists is such a reason: a second
   // payment needs his press. "asked" is the Organization this order was for, if
-  // it had one.
-  async function showOrdered(earlier: EarlierOrder, asked?: string) {
+  // it had one; "agreed" is the total he pressed at, which the order that goes on
+  // by itself keeps: a new price needs his press too.
+  async function showOrdered(earlier: EarlierOrder, agreed: number, asked?: string) {
     const ids = [earlier.tenantId, ...earlier.olderTenantIds];
     let tenant: Tenant | undefined;
     try {
@@ -566,7 +567,7 @@
     else if (ids.some((id) => earlier.livingTenantIds.includes(id))) {
       ordered = { orderId: earlier.orderId, tenant: null, sameOrganization: false };
     }
-    else await handleCheckout(earlier.orderId);
+    else await handleCheckout(earlier.orderId, agreed);
   }
 
   async function readMyOrgs() {
@@ -613,7 +614,9 @@
   }
 
   // "besides" is the earlier order of this purchase that this one comes on top of.
-  async function handleCheckout(besides?: string) {
+  // "agreed" is the total the customer said yes to: the one on the page at his
+  // press. It is read here, before the cart below is priced again.
+  async function handleCheckout(besides?: string, agreed = quote?.amount_baisa) {
     if (!user) return;
     // The second press of a double click arrives before the button is redrawn
     // as disabled: the first one is already ordering.
@@ -621,6 +624,7 @@
     provisionError = '';
     paidOrganization = null;
     if (changedElsewhere(user.id)) return;
+    const offered = ordered; // the panel with "Order one more", if that was pressed
     ordered = null;
     const slug = derivedSlug();
     const domain = tld;
@@ -638,7 +642,8 @@
     // The total on the page priced one request; an order for any other cart
     // (another tab changed it after the quote) is not sent. The cart assigned
     // above prices again; the customer reads the new total and presses again.
-    if (JSON.stringify(quoteRequestFor(order.cart)) !== quotedKey) {
+    const pricedKey = JSON.stringify(quoteRequestFor(order.cart));
+    if (agreed === undefined || pricedKey !== quotedKey) {
       provisionError = CART_STRINGS.changed;
       return;
     }
@@ -715,7 +720,9 @@
       // the code if the user entered one, as billing stores it when the
       // preview told us.
       const trimmedPromo = voucher?.kind === 'usable' ? voucher.code : promoCode.trim();
-      const purchase: CheckoutRequest = { ...content, tenant_id: tenant.id, promo_code: trimmedPromo || undefined };
+      const purchase: CheckoutRequest = {
+        ...content, tenant_id: tenant.id, promo_code: trimmedPromo || undefined, expected_total_baisa: agreed,
+      };
       // Another tab may have ordered while this one read and created.
       if (changedElsewhere(user.id)) {
         checkoutLoading = false;
@@ -726,7 +733,7 @@
     } catch (e: any) {
       const earlier = alreadyOrdered(e);
       if (earlier && earlier.orderId !== besides) {
-        await showOrdered(earlier, askedFor);
+        await showOrdered(earlier, agreed, askedFor);
         return;
       }
       // The panel of the unanswered order says what happened and what to do.
@@ -744,6 +751,16 @@
         // code this customer already used: count it no longer.
         voucher = { kind: 'refused', problem: e.problem };
         voucherError = null;
+      }
+      const now = changedTotal(e);
+      if (now) {
+        // Nothing is ordered until the customer presses at the new total.
+        if (JSON.stringify(quoteRequestFor(cart)) === pricedKey) {
+          quote = now;
+          quotedKey = pricedKey;
+        }
+        provisionError = CART_STRINGS.totalChanged(formatOMR(agreed), formatOMR(now.amount_baisa));
+        ordered = offered;
       }
       checkoutLoading = false;
     }

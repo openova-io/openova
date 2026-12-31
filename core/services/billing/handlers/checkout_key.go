@@ -81,11 +81,14 @@ func sentCheckoutKey(r *http.Request) (string, error) {
 }
 
 // checkoutKey is the key this request is paid under. The fingerprint covers
-// every field of the body, with an absent list equal to an empty one and the
-// topology in its canonical form. The prefix keeps a key a client sends apart
+// every field of the body that says what is ordered, with an absent list equal
+// to an empty one and the topology in its canonical form. The total the customer
+// agreed to is a condition of the order and not a part of it: a release that
+// does not know the field gives the same fingerprint. The prefix keeps a key a client sends apart
 // from one made here.
 func (req checkoutRequest) checkoutKey(sent, topology string) (*store.CheckoutKey, error) {
 	req.Topology = topology
+	req.ExpectedTotalBaisa = nil
 	if req.Apps == nil {
 		req.Apps = []string{}
 	}
