@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodesshtrust"
 )
 
 // The removal: which disk it may write, what it takes away, what it says.
@@ -323,6 +325,68 @@ func TestAShimThatStaysStopsTheRemoval(t *testing.T) {
 	}
 	if d := diff(before, s.state("/proc", "/sys", catalystDir)); d != nil {
 		t.Errorf("deleted or changed: %v", d)
+	}
+}
+
+// The cluster made sshd trust its keys. The removal does not touch the owner's
+// way in, and it does not say that nothing is left.
+func TestTheSSHTrustThatStaysIsNamed(t *testing.T) {
+	const included = "Include " + nodesshtrust.DropIn + "\nPort 22\n"
+	for name, main := range map[string]string{"read by the machine's own line": "Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n", "read by the platform's line": included} {
+		t.Run(name, func(t *testing.T) {
+			s := newStandIn(t)
+			s.put(nodesshtrust.MainFile, main)
+			s.ready(testPlan(diskA))
+			s.install()
+			var places []string
+			for _, file := range nodesshtrust.Files("one", "a principal", []string{"a key"}) {
+				s.put(file.Path, string(file.Body))
+				places = append(places, file.Path)
+			}
+			if main == included {
+				s.put(nodesshtrust.KeptMain, "Port 22\n")
+				places = append(places, nodesshtrust.KeptMain, nodesshtrust.MainFile)
+			}
+			before := map[string]string{}
+			for _, p := range places {
+				before[p] = s.read(p)
+			}
+			s.cmds = nil
+			for _, erase := range []bool{false, true} {
+				out, err := s.m.remove(context.Background(), erase)
+				s.must(err)
+				text, last := strings.Join(out, "\n"), out[len(out)-1]
+				for _, p := range places {
+					if s.read(p) != before[p] || !strings.Contains(last, p) {
+						t.Errorf("%s was changed, or the last line does not name it: %s", p, last)
+					}
+				}
+				if strings.Contains(last, nothingLeft) || !strings.Contains(text, "for the logins one") || !strings.Contains(text, "sshd -t") || strings.Contains(text, "a key") {
+					t.Errorf("%s", text)
+				}
+				if strings.Contains(text, "never delete that file") != (main == included) {
+					t.Errorf("the line in %s: %s", nodesshtrust.MainFile, text)
+				}
+			}
+			if slices.ContainsFunc(s.cmds, func(l string) bool { return strings.Contains(l, "ssh") }) {
+				t.Errorf("sshd was touched: %v", s.cmds)
+			}
+		})
+	}
+}
+
+// Principals of the owner without the platform's files are not the platform's.
+func TestTheOwnersOwnSSHIsNotNamed(t *testing.T) {
+	s := newStandIn(t)
+	s.put(nodesshtrust.MainFile, "TrustedUserCAKeys /etc/ssh/of-the-owner.pub\n")
+	s.put(nodesshtrust.PrincipalsDir+"/root", "of the owner")
+	before := s.state("/proc", "/sys", "/usr/local")
+	s.ready(testPlan(diskA))
+	s.install()
+	out, err := s.m.remove(context.Background(), true)
+	s.must(err)
+	if d := diff(before, s.state("/proc", "/sys", "/usr/local")); d != nil || !strings.HasSuffix(out[len(out)-1], nothingLeft) {
+		t.Errorf("%v, %v", d, out)
 	}
 }
 

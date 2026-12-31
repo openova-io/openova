@@ -119,6 +119,7 @@ func (m *machine) removeOf(ctx context.Context, installation string, erase bool)
 		return f.lines(), err
 	}
 	m.statHome(f)
+	m.statSSH(f)
 	if len(rec.Disks) > 0 {
 		var all, names []string
 		for _, r := range rec.Disks {
