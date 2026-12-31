@@ -3,7 +3,7 @@ package writerlease
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -41,7 +41,7 @@ func jkey(r controller.Repo, p string) string {
 	}
 	return r.Branch + ":" + p
 }
-func blob(b []byte) string { return fmt.Sprintf("%x", sha1.Sum(b)) }
+func blob(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func (g *appGit) Read(_ context.Context, r controller.Repo, p string) ([]byte, string, bool, error) {
 	d, ok := g.files[jkey(r, p)]
 	if !ok {
@@ -176,7 +176,8 @@ func (w *jw) fields(on, r string) regionfile.TransitionFields {
 }
 
 func newJoint(t *testing.T, name string, auto, crAuto bool, dbIn string, maxLag int, seed int64, sum *jtally) *jw {
-	w := &jw{heal: 260, fleet: newFleet(t, auto, "fsn", "hel"), rnd: rand.New(rand.NewSource(seed)), crAuto: crAuto, person: !auto, maxLag: maxLag, app: map[string]*appGit{}, db: map[string]*jdb{},
+	rnd := rand.New(rand.NewSource(seed)) //nolint:gosec // a fixed list of test cases, no secret
+	w := &jw{heal: 260, fleet: newFleet(t, auto, "fsn", "hel"), rnd: rnd, crAuto: crAuto, person: !auto, maxLag: maxLag, app: map[string]*appGit{}, db: map[string]*jdb{},
 		ctl: map[string]*controller.Controller{}, dyn: map[string]dynamic.Interface{}, wcut: map[string]bool{}, skew: map[string]time.Duration{}, tokLog: map[string][]int{},
 		author: map[int]string{}, pinnedRow: map[int]bool{}, at: map[int]int{}, downAt: map[string][]int{}, unsaid: map[string]int{}, lostFrom: map[string]int{}, sum: sum, name: name, hits: map[string]bool{}}
 	for _, r := range w.regions {
@@ -292,7 +293,7 @@ func (w *jw) tick() {
 	w.n++
 	w.clk.Add(10 * time.Second)
 	if w.n%2 == 0 {
-		w.fleet.step() // fails the test when two regions hold the lease
+		w.step() // fails the test when two regions hold the lease
 		if w.person {
 			w.aPerson()
 		}

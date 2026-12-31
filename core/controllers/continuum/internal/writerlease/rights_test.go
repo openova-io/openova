@@ -3,6 +3,7 @@ package writerlease
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,6 +43,49 @@ func TestRights_OnlyOneOfTwoWritersGetsThrough(t *testing.T) {
 	w.down = true
 	if _, err := r.Read(ctx, "acme/wp"); err == nil {
 		t.Error("a witness that does not answer reads as a value")
+	}
+}
+
+// Both regions swap at the same moment, from the same reading: one gets through,
+// the other one is told, and the register names the first.
+func TestRights_TwoRegionsAtOnce(t *testing.T) {
+	_, clk, srv := witness(t)
+	ctx, regions := context.Background(), []string{"fsn", "hel"}
+	rights := map[string]Rights{}
+	for _, r := range regions {
+		rights[r] = (&Promoter{FQDN: fqdn, Holder: testHolder(srv, clk, r)}).Rights()
+	}
+	for round := range 50 {
+		var wg sync.WaitGroup
+		var read sync.WaitGroup
+		errs := make([]error, len(regions))
+		read.Add(len(regions))
+		for i, r := range regions {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				from, err := rights[r].Read(ctx, "acme/wp")
+				read.Done()
+				read.Wait()
+				if err == nil {
+					_, err = rights[r].Swap(ctx, "acme/wp", r, from)
+				}
+				errs[i] = err
+			}()
+		}
+		wg.Wait()
+		won := 0
+		if errs[0] != nil {
+			won = 1
+		}
+		if errs[won] != nil || !errors.Is(errs[1-won], controller.ErrConflict) {
+			t.Fatalf("round %d: %v, want one conflict", round, errs)
+		}
+		got, err := rights[regions[1-won]].Read(ctx, "acme/wp")
+		if err != nil || got.Regions != regions[won] || got.Generation != int64(round)+1 {
+			t.Fatalf("round %d: the register says %+v, %v, and %s got through", round, got, err, regions[won])
+		}
+		clk.Add(10 * time.Second)
 	}
 }
 

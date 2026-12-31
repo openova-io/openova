@@ -11,13 +11,13 @@ import (
 	"github.com/openova-io/openova/core/controllers/continuum/internal/transition"
 )
 
-// cutPeers is the link between the regions: with it cut, both of them live.
-type cutPeers struct {
+// cutLink is the link between the regions: with it cut, both of them live.
+type cutLink struct {
 	simPeers
 	cut *bool
 }
 
-func (p cutPeers) Fetch(ctx context.Context, region string, ts []observe.Target) (map[string]transition.MemberStatus, *transition.RebootStatus, error) {
+func (p cutLink) Fetch(ctx context.Context, region string, ts []observe.Target) (map[string]transition.MemberStatus, *transition.RebootStatus, error) {
 	if *p.cut {
 		return nil, nil, errors.New("the link between the regions is cut")
 	}
@@ -82,7 +82,7 @@ func TestWriterHold_WritesGoOnAfterTheLossOfTheOtherRegion(t *testing.T) {
 					}
 					return WriterHold{Region: holder}
 				}
-				cs = append(cs, &Controller{Dyn: newDyn(), Store: s.store, Local: simLocal{s, r}, Peers: cutPeers{simPeers{s}, &cut}, Region: r, GitRegion: tc.start,
+				cs = append(cs, &Controller{Dyn: newDyn(), Store: s.store, Local: simLocal{s, r}, Peers: cutLink{simPeers{s}, &cut}, Region: r, GitRegion: tc.start,
 					GitWriter: hold, Rights: rights, Now: func() time.Time { return clock }})
 			}
 			ever := false
