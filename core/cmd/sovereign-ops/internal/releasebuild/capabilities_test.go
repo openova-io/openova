@@ -210,6 +210,9 @@ func TestTheKitsCapabilitiesHoldWhatTheyStart(t *testing.T) {
 	for _, b := range base {
 		for _, name := range switches {
 			for _, value := range []string{"true", "false"} {
+				if b[name] == value {
+					continue // the set as it stands, read already
+				}
 				set := map[string]string{}
 				for k, v := range b {
 					set[k] = v
