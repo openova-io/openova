@@ -307,7 +307,7 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 	if !rep.Valid {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"error":  "invalid-parameters",
-			"detail": "parameters do not satisfy Blueprint.spec.configSchema",
+			"detail": rep.Refusal,
 			"errors": rep.Errors,
 		})
 		return
@@ -431,7 +431,7 @@ func (h *Handler) renderApplicationPreview(
 	if !rep.Valid {
 		return applicationPreviewResponse{}, http.StatusBadRequest, map[string]string{
 			"error":  "invalid-parameters",
-			"detail": "parameters do not satisfy Blueprint.spec.configSchema",
+			"detail": rep.Refusal,
 		}
 	}
 	if msg := routehosts.Refusal(body.Parameters, h.routeOwners(body.OrganizationRef)); msg != "" {

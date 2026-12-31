@@ -357,6 +357,41 @@ func withoutAgentPodNetwork(t *testing.T, out map[string][]byte) map[string][]by
 	return cp
 }
 
+// withoutPlanStorage returns a copy of out without the quota of the namespace's
+// storage (SVC-672), its line in the index, and the two texts that name it: the
+// annotation of app-storage and the note of a grow ceiling. It fails unless the
+// quota is rendered and indexed exactly once and app-storage names it.
+func withoutPlanStorage(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	const index, line = "vcluster/kustomization.yaml", "  - " + planStorageQuotaDoc + "\n"
+	if _, ok := out["vcluster/"+planStorageQuotaDoc]; !ok || strings.Count(string(out[index]), line) != 1 {
+		t.Fatalf("%s is not rendered and indexed exactly once", planStorageQuotaDoc)
+	}
+	back := strings.NewReplacer(
+		"the host namespace as a whole is counted by "+PlanStorageQuotaName,
+		"the platform stack's volumes live on the host namespace and are not counted",
+		`#   usage above the headline is billed in arrears by BSS; the namespace's
+#   storage is counted by `+PlanStorageQuotaName+"\n",
+		`#   usage above the headline is billed in arrears by BSS; no storage cap
+#   here (the platform stack's own volumes share this namespace) - the
+#   customer's application storage is capped inside the vCluster
+#   (apps/storagequota.yaml)
+`)
+	cp, named := make(map[string][]byte, len(out)), 0
+	for k, v := range out {
+		if k == "vcluster/"+planStorageQuotaDoc {
+			continue
+		}
+		named += strings.Count(string(v), "counted by "+PlanStorageQuotaName+"\"")
+		cp[k] = []byte(back.Replace(string(v)))
+	}
+	if named == 0 {
+		t.Fatalf("app-storage does not name %s", PlanStorageQuotaName)
+	}
+	cp[index] = []byte(strings.Replace(string(cp[index]), line, "", 1))
+	return cp
+}
+
 // wrapperHead is what the wrapper chart added to the virtual cluster's values:
 // the one key every value lies below.
 const wrapperHead = `    # The Blueprint chart wraps the upstream chart as its subchart
@@ -473,7 +508,8 @@ func withoutKindLabel(t *testing.T, out map[string][]byte) map[string][]byte {
 // withoutAgentPodExclusion requires it. It is taken without the two documents
 // of the agent Pod's network; withoutAgentPodNetwork requires them. It is taken
 // without the rule to the notification service (SVC-612);
-// withoutNotificationEgress requires it. Last, an Organization may have an agent
+// withoutNotificationEgress requires it. It is taken without the quota of the
+// namespace's storage (SVC-672); withoutPlanStorage requires it. Last, an Organization may have an agent
 // runtime; withoutAgentRuntime requires what that changed for one without.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
@@ -512,7 +548,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutAgentRuntime(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, a)))))))))); got != c.digest {
+		if got := renderDigest(withoutAgentRuntime(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, withoutPlanStorage(t, a))))))))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}

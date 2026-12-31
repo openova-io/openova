@@ -645,20 +645,27 @@ rule, so the request side never refuses a purchase whose limits fit. Usage above
 is billed in arrears by BSS. The ResourceQuota and LimitRange carry
 `openova.io/overage-mode` and, in grow, `openova.io/grow-ceiling`.
 
-**Disk.** The host `plan-quota` carries no storage term in either mode: the
-per-Organization platform stack's database volume (keycloak PostgreSQL)
-and the vCluster's own data volume live in the host `<slug>`
-namespace on the same StorageClass as the customer's synced claims, so a host
-cap could not tell them apart. The customer's application storage is capped
-**inside the vCluster** instead: the organization-controller renders a
-ResourceQuota `app-storage` into the apps tree (`vcluster/apps/storagequota.yaml`,
+**Disk.** The storage of the Organization's namespace is counted against its
+plan by a third host quota, `plan-storage` (`requests.storage`, without a
+scope, because Kubernetes counts storage only in a quota without one):
+the plan's disk, plus the volumes the platform runs there (the vCluster's,
+Keycloak's database, the agent workspace, and the agent runtime's database
+where it runs), plus the volumes of the website and mail server every
+Organization is given (on a pair the two further instances of the website's
+database too), each figure pinned to the chart that orders it
+(`core/controllers/organization/internal/gitops/plan_storage.go`): 84Gi on S,
+109Gi on M. What is left for what the customer orders, a larger website
+included, is the disk the plan sells. A claim above it is refused; a volume
+that exists is never touched. An Application's claims are also capped **inside
+the vCluster**: the organization-controller renders a ResourceQuota
+`app-storage` into the apps tree (`vcluster/apps/storagequota.yaml`,
 applied through the apps Kustomization's kubeConfig into the namespace every
 Application install targets) with `requests.storage` = the package disk
 (`planQuotaTable` S 25Gi / M 50Gi / L 100Gi / XL 250Gi) in `capped`, and the
 `growCeiling.diskGB` ceiling (default the XL disk, twice it on XL, clamped the
 same way) in `grow` (`gitops.QuotaDiskFor`). A customer with kube-API access
-could create a second in-vCluster namespace this quota does not cover; disk
-there is still metered by BSS from the PVC meter.
+could create a second in-vCluster namespace `app-storage` does not cover; its
+claims are synced to the host namespace, where `plan-storage` counts them.
 
 **The spend limit stops usage.** BSS evaluates the period's accrued usage above
 the package; when it reaches `spendLimitMonth` it calls the sovereign-admin

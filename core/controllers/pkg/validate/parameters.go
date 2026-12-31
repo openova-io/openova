@@ -52,6 +52,11 @@ type Report struct {
 	// Condition.message is deterministic across reconcile passes —
 	// important for idempotency, no spurious status churn).
 	Errors []string
+
+	// Refusal says the same to the person who ordered, in plain sentences:
+	// the title of each setting, its limit, and what was asked (refusal.go).
+	// Empty when Valid.
+	Refusal string
 }
 
 // Parameters compiles `schema` and validates `parameters` against it.
@@ -157,10 +162,13 @@ func Parameters(schema interface{}, parameters interface{}) (Report, error) {
 		// instance locations) into a stable, sorted list.
 		var ve *jsonschema.ValidationError
 		errs := []string{}
+		refusal := ""
 		if asValErr(err, &ve) {
 			collect(ve, &errs)
+			refusal = refusalOf(ve, schemaBytes, normalised)
 		} else {
 			errs = []string{err.Error()}
+			refusal = err.Error()
 		}
 		// Sort + dedup.
 		seen := map[string]struct{}{}
@@ -173,7 +181,7 @@ func Parameters(schema interface{}, parameters interface{}) (Report, error) {
 			out = append(out, e)
 		}
 		sort.Strings(out)
-		return Report{Valid: false, Errors: out}, nil
+		return Report{Valid: false, Errors: out, Refusal: refusal}, nil
 	}
 	return Report{Valid: true}, nil
 }

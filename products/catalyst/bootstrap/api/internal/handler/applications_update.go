@@ -528,7 +528,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 			if !rep.Valid {
 				writeJSON(w, http.StatusBadRequest, map[string]any{
 					"error":  "invalid-parameters",
-					"detail": "parameters do not satisfy Blueprint.spec.configSchema",
+					"detail": rep.Refusal,
 					"errors": rep.Errors,
 				})
 				return
@@ -565,7 +565,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 						"status":     "400",
 						"httpStatus": "400",
 						"applied":    false,
-						"detail":     "parameters do not satisfy Blueprint.spec.configSchema",
+						"detail":     rep.Refusal,
 						"errors":     rep.Errors,
 						"parameters": body.Parameters,
 						"regions":    mergeSortedRegions(stringsFromAnySlice(curRegionsRaw), regionsFromEnv()),
