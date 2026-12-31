@@ -25,6 +25,7 @@ type simGroupKC struct {
 	created   []map[string]any
 	writes    int
 	raceOn    string // a create of this e-mail answers 409: a sign-in was first
+	verified  map[string]bool
 	refuse    string // a request whose "METHOD path" starts with it answers 403
 	pagesRead int
 }
@@ -59,7 +60,7 @@ func (s *simGroupKC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("max"))
 		out := []kcUser{}
 		for i := first; i < len(s.members) && i < first+limit; i++ {
-			out = append(out, kcUser{ID: s.users[s.members[i]], Email: s.members[i]})
+			out = append(out, kcUser{ID: s.users[s.members[i]], Email: s.members[i], EmailVerified: s.verified[s.members[i]]})
 		}
 		answer(out)
 	case r.Method == http.MethodGet && path == "/users":
@@ -216,5 +217,34 @@ func TestReconcile_GroupMembersRefused(t *testing.T) {
 	ready := getAcme(t, r).Status.Conditions[0]
 	if ready.Type != "Ready" || ready.Status != "False" || ready.Reason != "KeycloakGroupMembersFailed" || ready.Message != "keycloak says no" {
 		t.Errorf("condition = %+v, want Ready=False with the refusal", ready)
+	}
+}
+
+// TestGroupMembers_AllOrAnError: the Git server's members are made equal to
+// this list, so a part of it would shut the rest out.
+func TestGroupMembers_AllOrAnError(t *testing.T) {
+	t.Parallel()
+	var people []string
+	for i := range groupMembersPage + 1 {
+		people = append(people, fmt.Sprintf("p%03d@acme.example", i))
+	}
+	last := people[len(people)-1]
+	s, kc := newSimGroupKC(t, people...)
+	s.verified = map[string]bool{last: true}
+
+	got, err := kc.GroupMembers(context.Background(), "g1")
+	if err != nil || len(got) != len(people) {
+		t.Fatalf("read %d members, %v; want %d", len(got), err, len(people))
+	}
+	if want := (GroupMember{ID: "id-" + last, Email: last, EmailVerified: true}); got[len(got)-1] != want || got[0].EmailVerified {
+		t.Errorf("first = %+v, last = %+v, want last %+v and only it verified", got[0], got[len(got)-1], want)
+	}
+
+	if got, err := kc.GroupMembers(context.Background(), " "); err == nil || got != nil {
+		t.Errorf("no group id: %v, %v; want an error", got, err)
+	}
+	s.refuse = "GET /admin/realms/sovereign/groups"
+	if got, err := kc.GroupMembers(context.Background(), "g1"); err == nil || got != nil {
+		t.Errorf("a refused read: %v, %v; want an error and no list", got, err)
 	}
 }

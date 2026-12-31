@@ -344,7 +344,7 @@ func TestReconcile_RealmProfile_NotAsked(t *testing.T) {
 
 	got := getAcme(t, r)
 	wantTypes := []string{"Ready", "IdentityProviderConfigured", "IdentityProviderClaimMappersConfigured", "IacRepoBootstrapped",
-		"PerOrgRealmProvisioned", "DNSReady", "IdentityReady", "TLSReady", "PlanKnown", OwnerGrantsReadyCondition, agentRuntimeCondition}
+		"PerOrgRealmProvisioned", "DNSReady", "IdentityReady", "TLSReady", "PlanKnown", OwnerGrantsReadyCondition, GitMembersReadyCondition, agentRuntimeCondition}
 	if types := conditionTypes(got.Status.Conditions); !reflect.DeepEqual(types, wantTypes) {
 		t.Fatalf("conditions %v, want %v", types, wantTypes)
 	}

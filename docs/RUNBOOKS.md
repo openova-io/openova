@@ -1899,6 +1899,33 @@ The organization-controller registers the product at the Git server of every reg
 - **A removed ConfigMap** takes the secret and the registration away in every region, and with the registration the grants people gave. The controller removes nothing while it cannot read the declarations of every region.
 - **A wrong declaration** is refused with an Event `GitClientRefused` on the ConfigMap that names the reason (`kubectl describe configmap <name>`). An earlier correct registration stays. The regions must declare the same client; while they differ, during an upgrade, the reason says so, and a change in either region starts the next pass. A region that cannot be read is not compared: the declaration of the regions that were read then applies in every region, and a difference is refused once that region answers. The cluster drops an Event after its usual time; the controller's log line `git client refused` keeps the reason.
 
+### 3.4c The people of an Organization at its Git server
+
+Every person of an Organization (`spec.owners`) is a member at the Git server and finds the repository `work` there. The organization-controller keeps both; there is no step by hand. A person needs no account first: the controller makes it, bound to the person's sign-in, so the first sign-in opens it as a member.
+
+| Role | Team | Code, issues, pull requests of `work` | Releases, wiki, projects of `work` |
+|---|---|---|---|
+| `owner`, `admin` | `administrators` | write | write |
+| `developer` | `developers` | write | read |
+| `viewer` | `viewers` | read | read |
+
+- **What stays closed.** `catalyst-tenant`, the repository of the desired state: people change it through the platform. Nobody gets the administrator's right on a repository, so the settings of `work` (members, protected branches, webhooks) are the platform's.
+- **A changed role** moves the person to the other team. **A person who leaves** the list is out of the Organization at the Git server, and so out of `work`, at the next pass that reaches this step; the change of the list starts one. The step comes after the identity, the desired state and the Flux steps: while the Organization reports a fault in one of them, a person who left still has access. Repair that fault first, or take the person out at the Git server. A person added by hand at the Git server is taken out too. The accounts of the platform itself are never touched. A fork or a clone a person made of `work` stays with that person.
+- **A deleted Organization.** Its people leave the Git server and `work` is deleted, in every region, before the name can be used again. **There is no way back: copy what must be kept before the deletion.** When a region does not answer, the Organization stays in deletion and its condition `Deleting` says `GitAccessNotClosed` with the region and the fault; the controller tries again by itself, at growing intervals.
+- **An empty list** removes nobody, and so does a list that cannot be read: name at least one owner.
+- **Two regions.** People work at the Git server of the region that writes. The repositories are copied to the other region; **issues and pull requests are not** ([ADR-0027](adr/0027-region-loss-contract.md)). When the first region is lost, they are lost with it. The first page of `work` says so.
+
+The condition `GitMembersReady` of the Organization says how it stands (`kubectl describe organization <name>`):
+
+| Reason | Meaning | What to do |
+|---|---|---|
+| `GitMembersSynced` | The members are the member list, and nobody else | Nothing |
+| `GitMembersIncomplete` | The message names each person who is not a member yet, or a region that does not answer | The person verifies the address, or the account that holds it at the Git server is renamed or removed by the administrator (also when the person's identity was made anew and the account is still bound to the old one). The controller looks again within ten minutes |
+| `GitMembersFailed` | A call to the Git server or to the identity service failed; the message is its answer | Repair what the message names; the controller tries again by itself |
+| `NoMembersNamed` | The member list is empty | Name at least one owner |
+
+A message that says the sign-in source is not there yet, long after the installation: compare the id of the source (Site Administration, Authentication Sources) with the chart value `controllers.organization.giteaSignInSourceId`, 1 by default.
+
 ### 3.5 Dependencies
 
 Hard, conditional, and reference dependencies all supported. Catalyst installs hard deps automatically; conditional deps are skipped if the predicate is false; reference deps resolve to a sibling Application in the same Environment.

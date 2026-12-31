@@ -146,6 +146,10 @@ spec:
               # EnsureRepo, blocking application-controller from creating per-Org
               # Gitea repos for any qa-fixtures-seeded Application (Fix #40).
               value: {{ .Values.controllers.organization.giteaURL | default "http://gitea-http.gitea.svc.cluster.local:3000" | quote }}
+            - name: CATALYST_GITEA_SIGNIN_SOURCE_ID
+              # The id of the single sign-on source at the Git server. The
+              # controller binds each person's account to it (git_members.go).
+              value: {{ .Values.controllers.organization.giteaSignInSourceId | default 1 | quote }}
             - name: CATALYST_GITEA_TOKEN
               valueFrom:
                 secretKeyRef:

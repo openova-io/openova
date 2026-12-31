@@ -409,6 +409,8 @@ Shared material is written by the primary region into the store of every region.
 
 **How a consent is revoked.** The person removes the application in the settings of the Git account, under Applications; its tokens end there. Removing the declaration removes the application and every grant people gave it. Switching the values off stops the reconciler and removes nothing: remove the declarations first, then switch it off.
 
+**Who is a member at the Git server.** Membership follows the Organization's member list (`spec.owners`) and nothing else. The organization-controller binds each account to the identity of the sign-in, never to a name or an address, and only for a verified address. An account that has the same name or address but another identity gets nothing. A person who leaves the list is taken out of every team, in every region that answers; a region that does not answer is named in the condition `GitMembersReady` and tried again. An empty or unreadable list removes nobody. A deleted Organization keeps its name until its people are out and its repository `work` is deleted in every region, so a later Organization of that name finds neither. Nobody holds the administrator's right on a repository, and no team of people holds the repository of the desired state. An existing local account is linked to a sign-in only with its own password. The rights of each role: [`RUNBOOKS.md`](RUNBOOKS.md) §3.4c.
+
 A stretched Raft cluster (one quorum across regions) is rejected:
 
 - A single region's network blip can cause loss of quorum if the majority of nodes are in the affected region.
