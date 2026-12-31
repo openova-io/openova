@@ -324,6 +324,42 @@ names the file by its name in the head folder, whole: a longer description is cu
 each workflow and its artifacts. act's artifact server gets a port the kernel assigns, which
 `ownci watch` holds until act ends (`ownci/port.go`).
 
+## Go's caches of a machine (`go-cache.sh`)
+
+The jobs of pull requests share Go's build cache and module cache of their machine, so a job compiles
+what its change touched and not the standard library and every dependency again. `run-workflow.sh`
+mounts `/var/lib/ci/gocache/current/{build,mod}` into each job container of a pull request's workflow and
+sets `GOCACHE` and `GOMODCACHE`; a job on the machine itself gets the variables with the machine's
+folders. Nothing is packed or uploaded at a job's end: `cache: false` stays on every `setup-go` step.
+
+- **Never for a push, a dispatch or a run on main**: what they build may be signed and released, so
+  they compile from nothing and read no file a pull request's job wrote.
+- **Every test runs.** The jobs also get `GOFLAGS=-count=1`: Go keeps no test result.
+- **Room.** The build cache holds at most `OWNCI_GO_CACHE_BUILD_MB` (30720): the entries unused the longest
+  go first, none used in the last 5 hours. The module cache over `OWNCI_GO_CACHE_MOD_MB` (15360), or a
+  cache older than `OWNCI_GO_CACHE_DAYS` (14), gives way to an empty one. Applied after a workflow, at most
+  once an hour, and by `free-disk.sh`, which empties the cache when the disk stays short.
+- **Is a red round suspected of it?** `sh /opt/ownci/src/go-cache.sh empty` on that machine: the next
+  workflows start with an empty cache, those that run keep theirs to the end, then it is deleted. `size`
+  says what it holds.
+- **Off for one machine:** `OWNCI_GO_CACHE=0` in its `/etc/ownci/machine.env`, read at each workflow's
+  start; no deploy. The workflow's output in the run folder says `uses Go's caches of <machine>`, or why not.
+
+## A bound on what one job takes (`OWNCI_JOB_CPUS`)
+
+The start limits of `queue.sh` hold back new workflows; a job that runs takes every core. With
+`OWNCI_JOB_CPUS=<n>` in a machine's `/etc/ownci/machine.env`, each job container of a pull request's workflow gets at
+most `n` processors (`--cpus`), and `GOMAXPROCS=<n>` and `VITEST_MAX_WORKERS=<n>`, because Go before 1.25 and
+vitest count the machine's cores. Unset or 0, the default, is no bound. A push, a dispatch, a run on main,
+a job on the machine itself and a service container have none. The bound is for one container: a workflow
+with two jobs at once takes twice as much. A program that asks for the machine's cores in another way still
+sees them all: `tools/guards/cmd/run-all` (tree-guards) starts one step per core, so under a small bound its
+steps are slower and nearer to their time limits. Try it on ONE machine: note how long some checks took there
+(`ran for <n>s` in the output of each workflow, and the duration in the job's status), set the line, read
+the same checks again after a few rounds, and take the line away when they are slower and no fewer turn
+red by a time limit. The time limits of the jobs were set for jobs without a bound; the task FND-704
+changes them.
+
 ## Tokens and secrets (`job-secrets.txt`)
 
 The statuses token (`/root/.config/ownci/token`) writes the statuses and is no job's token,
@@ -356,6 +392,32 @@ OWNCI_PUSH_DRY=1 sh scripts/ci-runner/run-push.sh <commit on main>   # what it w
 sh scripts/ci-runner/run-push.sh <commit on main>                    # the release chain
 sh scripts/ci-runner/run-push.sh -dispatch blueprint-release.yaml blueprint=powerdns tree=platform
 ```
+
+**A batch of merges is released without a hand.** The poller starts the chain of a batch when no
+other chain runs. A chain that built its batch green ends with the dispatch of
+`cut-release-candidate.yaml` with `base=<commit> release=true`, and the cut dispatches
+`release-train.yaml` for its candidate, which stages and signs it. The base is one fixed commit of
+main, the last one whose images are built; main goes on merging while the cut runs, the cut reaches
+main through a merge commit of the release writer (the join, `tools/guards/cmd/release-cut`), and
+what was merged meanwhile is the next batch. No cut follows a batch that changes nothing a
+Sovereign runs, or a chain started by hand.
+
+No cut is made over a commit whose images are not built. `/var/lib/ci/push/built-to` is the main
+whose images are all built, and only a chain that ended green moves it. After a chain that failed,
+died or held a refused commit, the next chain first judges and builds everything since `built-to`,
+and cuts only when that is green. So a refused commit holds every later cut: once a person has judged
+it, run the `to-rerun` of the NEWEST chain (`/var/lib/ci/push/<commit>/to-rerun`); its green end moves
+`built-to`, and the next batch is cut.
+
+A cut that failed is made again with the next batch. By hand it is
+`-dispatch cut-release-candidate.yaml base=<commit> release=true`, and it works only until the next
+batch has built an image: the cut takes every pin that is held, and refuses (nothing is published)
+when one was built from a commit that the base does not contain. Then name a later base: the content
+of `built-to`.
+
+To stop the cuts, take `--setenv=OWNCI_PUSH_CUT=1` out of `poll.sh` on the release machine: images are
+then still built, but nothing moves `built-to` past a failed chain by itself, and a cut by hand is not
+held back by it. The cut's own refusal of a later image stands with or without the switch.
 
 A commit whose message holds `[skip ci]` starts nothing, as on GitHub. `-dispatch` starts the
 chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to release a chart of
@@ -395,7 +457,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   release of `main` lists and what does not verify yet with the release key; `all=true` signs
   every row again (step 5 of a rotation of the release key, `docs/RUNBOOKS.md` 2.16). Its line
   gives it 12 hours, for a full matrix. So do `cut-release-candidate.yaml`
-  (the cut of a release candidate; `dry_run=true` checks and pushes nothing) and
+  (the cut of a release candidate; `base=<commit>` names the commit of main it is made from,
+  `release=true` starts the train of the candidate, `dry_run=true` checks and pushes nothing) and
   `build-bp-model-gateway.yaml` (`commit=<sha>`; on GitHub a `workflow_run` the runner does not
   start). So do `release-flight.yaml` (the flight: `wipe_existing=<id> candidate_id=<id>
   confirm_wipe=<the id of the deployment it wipes>` is the real flight; anything else, no

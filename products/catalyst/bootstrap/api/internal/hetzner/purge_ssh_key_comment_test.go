@@ -386,16 +386,16 @@ func TestCommentMatchesPrefix_BoundaryRules(t *testing.T) {
 		prefix  string
 		want    bool
 	}{
-		{"catalyst-t25-omantel-biz", "catalyst-t25-omantel-biz", true},   // exact match
-		{"catalyst-t25-omantel-biz-cp1", "catalyst-t25-omantel-biz", true}, // separator '-'
-		{"catalyst-t25-omantel-biz@host", "catalyst-t25-omantel-biz", true}, // separator '@'
-		{"catalyst-t25-omantel-biz host", "catalyst-t25-omantel-biz", true}, // separator ' '
-		{"catalyst-t25-omantel-biz.suffix", "catalyst-t25-omantel-biz", true}, // separator '.'
-		{"catalyst-t20-omantel-biz", "catalyst-t2-omantel-biz", false},   // digit boundary breach
-		{"catalyst-t25-omantel-bizUNRELATED", "catalyst-t25-omantel-biz", false}, // letter boundary breach
-		{"catalyst-t25", "catalyst-t2", false},                            // would-be P0
-		{"", "catalyst-t25-omantel-biz", false},                           // empty comment
-		{"catalyst-t25-omantel-biz", "", false},                           // empty prefix
+		{"catalyst-t25-omantel-biz", "catalyst-t25-omantel-biz", true},              // exact match
+		{"catalyst-t25-omantel-biz-cp1", "catalyst-t25-omantel-biz", true},          // separator '-'
+		{"catalyst-t25-omantel-biz@host", "catalyst-t25-omantel-biz", true},         // separator '@'
+		{"catalyst-t25-omantel-biz host", "catalyst-t25-omantel-biz", true},         // separator ' '
+		{"catalyst-t25-omantel-biz.suffix", "catalyst-t25-omantel-biz", true},       // separator '.'
+		{"catalyst-t20-omantel-biz", "catalyst-t2-omantel-biz", false},              // digit boundary breach
+		{"catalyst-t25-omantel-bizUNRELATED", "catalyst-t25-omantel-biz", false},    // letter boundary breach
+		{"catalyst-t25", "catalyst-t2", false},                                      // would-be P0
+		{"", "catalyst-t25-omantel-biz", false},                                     // empty comment
+		{"catalyst-t25-omantel-biz", "", false},                                     // empty prefix
 		{"otherprefix-catalyst-t25-omantel-biz", "catalyst-t25-omantel-biz", false}, // prefix not at start
 	}
 	for _, tc := range cases {

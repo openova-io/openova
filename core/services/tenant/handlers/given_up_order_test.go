@@ -18,7 +18,7 @@ import (
 func offer(t *testing.T, h *Handler, s paidStore) (code int, launched bool) {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	h.launchPaid(rec, httptest.NewRequest(http.MethodPost, "/", nil), s, "t-1", launchRequest{})
+	h.launchPaid(rec, httptest.NewRequest(http.MethodPost, "/", nil), s, "t-1", launchRequest{OrderID: "o-1"})
 	var answer struct {
 		Launched bool `json:"launched"`
 	}
@@ -154,7 +154,7 @@ func (waitingStore) LaunchTenant(ctx context.Context, _, _, _, _ string, _ store
 func TestAdminRelaunch_SaysThatAnotherChangeRuns(t *testing.T) {
 	rec := httptest.NewRecorder()
 	begun := time.Now()
-	(&Handler{}).adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), waitingStore{parkedOrder()}, "t-1", statusFailed, store.Commerce{})
+	(&Handler{}).adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), waitingStore{parkedOrder()}, "t-1", statusFailed, anOrder)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "still running, try again") {
 		t.Errorf("%d %s, want that another change runs", rec.Code, rec.Body)
 	}
@@ -193,7 +193,7 @@ func TestAWaitTheDatabaseEndedIsAnsweredLikeEveryOther(t *testing.T) {
 	}
 	relaunch := func(s answeringStore) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		(&Handler{}).adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, store.Commerce{})
+		(&Handler{}).adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, anOrder)
 		return rec
 	}
 	for name, send := range map[string]func(answeringStore) *httptest.ResponseRecorder{"change": change, "relaunch": relaunch} {

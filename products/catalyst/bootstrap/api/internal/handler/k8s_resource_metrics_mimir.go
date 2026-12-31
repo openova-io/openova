@@ -13,20 +13,20 @@
 //
 // Wire contract:
 //
-//   GET <mimirURL>/prometheus/api/v1/query_range
-//     ?query=<promql>&start=<unix>&end=<unix>&step=5s
+//	GET <mimirURL>/prometheus/api/v1/query_range
+//	  ?query=<promql>&start=<unix>&end=<unix>&step=5s
 //
 // Response shape (Prometheus matrix):
 //
-//   {
-//     status: "success",
-//     data: {
-//       resultType: "matrix",
-//       result: [
-//         { metric: {...}, values: [[ts, "val"], ...] }
-//       ]
-//     }
-//   }
+//	{
+//	  status: "success",
+//	  data: {
+//	    resultType: "matrix",
+//	    result: [
+//	      { metric: {...}, values: [[ts, "val"], ...] }
+//	    ]
+//	  }
+//	}
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the base URL
 // is configuration: CATALYST_MIMIR_URL → Handler.mimirURL. Empty URL

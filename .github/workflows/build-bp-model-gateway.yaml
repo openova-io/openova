@@ -122,6 +122,7 @@ jobs:
         if: steps.write.outputs.changed == 'true'
         uses: ./.github/actions/deploy-bump
         with:
+          source: ${{ env.BUILT_SHA }}
           paths: platform/model-gateway/chart/values.yaml
           commit-message: "deploy: bump model-meter image of bp-model-gateway to ${{ steps.digest.outputs.tag }}"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}

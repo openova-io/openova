@@ -43,6 +43,11 @@ type Tenant struct {
 	// "installing" | "uninstalling" | "failed". Absent means the app is in
 	// its steady state (installed when the ID is in Apps; gone otherwise).
 	AppStates map[string]string `bson:"app_states,omitempty" json:"app_states,omitempty"`
+	// AppRequests is the number of the last install or uninstall per app, also
+	// of an app that is gone, and AppUndos what the app was before each one
+	// whose events are not taken yet (app_requests.go).
+	AppRequests map[string]int64     `bson:"app_requests,omitempty" json:"-"`
+	AppUndos    map[string][]AppUndo `bson:"app_undos,omitempty" json:"-"`
 	// AppConfigs carries per-instance configSchema values chosen by
 	// the customer on the marketplace AppDetail surface, keyed by app
 	// SLUG (e.g. "postgres" or "wordpress"). The inner map keys are
@@ -126,28 +131,37 @@ type Tenant struct {
 	// judge a later one.
 	LaunchRun string `bson:"launch_run,omitempty" json:"-"`
 	// AnnounceBy: the launch is written and its announcement is not out yet;
-	// after this moment another caller announces it (launch_announcement.go).
+	// it is due at this moment, by the clock of the process that wrote it
+	// (launch_announcement.go).
 	AnnounceBy *time.Time `bson:"announce_by,omitempty" json:"-"`
+	// AnnounceClaim counts who had an announcement of this record; it only grows.
+	AnnounceClaim int64 `bson:"announce_claim,omitempty" json:"-"`
 	// LaunchGivenUp: the workflow that waited for the launch of this order has
 	// ended, so its launch needs a new one (GiveUpLaunch). It says nothing about
 	// a payment: only billing knows whether the order is paid. The mark ends
 	// when a launch is announced, and with every other end of the order.
 	LaunchGivenUp bool `bson:"launch_given_up,omitempty" json:"launch_given_up,omitempty"`
 	// Version counts the changes of this record (organization_change.go).
-	Version   int64     `bson:"version,omitempty" json:"-"`
-	CreatedAt time.Time `bson:"created_at" json:"created_at"`
-	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
+	Version int64 `bson:"version,omitempty" json:"-"`
+	// VersionKey is that version as a value the database holds once
+	// (closed_version.go).
+	VersionKey string    `bson:"version_key,omitempty" json:"-"`
+	CreatedAt  time.Time `bson:"created_at" json:"created_at"`
+	UpdatedAt  time.Time `bson:"updated_at" json:"updated_at"`
 }
 
 // UnmarshalBSON reads a stored record. An Organization's address is set once, at
 // its creation: a record that holds another subdomain than its slug is read with
-// its slug, and its next change stores it so.
+// its slug, and its next change stores it so. A request whose worker is gone is
+// read as taken back (app_requests.go), so every reader and every change sees
+// the record without its mark.
 func (t *Tenant) UnmarshalBSON(data []byte) error {
 	type stored Tenant
 	if err := bson.Unmarshal(data, (*stored)(t)); err != nil {
 		return err
 	}
 	t.Subdomain = t.Slug
+	t.endLostAppRequests(time.Now())
 	return nil
 }
 
@@ -163,14 +177,28 @@ type Member struct {
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.
 type Store struct {
-	db    *mongo.Database
-	locks organizationLocks
-	seen  seenClaims
+	db          *mongo.Database
+	locks       organizationLocks
+	seen        seenClaims
+	unannounced seenAnnouncements
+	clock       func() time.Time // nil: the machine's
 }
 
 // New creates a Store backed by the given database.
 func New(client *mongo.Client, dbName string) *Store {
 	return &Store{db: client.Database(dbName)}
+}
+
+// SetClock gives the store another clock than the machine's, before its first
+// use: the tests run two processes whose clocks disagree.
+func (s *Store) SetClock(now func() time.Time) { s.clock = now }
+
+// now is the time by which this process waits for others and marks its launches.
+func (s *Store) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
 
 func (s *Store) tenants() *mongo.Collection { return s.db.Collection("tenants") }
@@ -231,7 +259,7 @@ func (o *LockedOrganization) ReplaceUnpaidTenant(ctx context.Context, t *Tenant,
 	t.UpdatedAt = time.Now().UTC()
 	t.fillEmptyLists()
 	done, err := o.change(ctx, unpaidFilter(t, unpaid), func(ctx context.Context, c fencedChange) (bool, error) {
-		t.Version = c.version
+		t.Version, t.VersionKey, t.AnnounceClaim = c.version, c.key(), c.current.AnnounceClaim
 		// The workflow of the first launch stays gone, whatever is ordered now.
 		t.LaunchGivenUp, t.LaunchRun = c.current.LaunchGivenUp, c.current.LaunchRun
 		res, err := o.store.tenants().ReplaceOne(ctx, c.filter, t)
@@ -405,11 +433,11 @@ func (o *LockedOrganization) LaunchTenant(ctx context.Context, id, from, to, run
 		return nil, err
 	}
 	t, err := o.updateAndRead(ctx, launchFilter(id, from, run), func(cur *Tenant) bson.D {
-		now, mark := time.Now().UTC(), run
+		now, mark := o.store.now().UTC(), run
 		if mark == "" && cur.LaunchGivenUp {
 			mark = NewLaunchRun(now)
 		}
-		return withField(withLaunchRun(launchUpdate(c, to, now), mark), "$set", "announce_by", now.Add(AnnounceLimit))
+		return toAnnounce(withLaunchRun(launchUpdate(c, to, now), mark), cur, now)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store: launch tenant %s (%s to %s): %w", id, from, to, err)
@@ -622,13 +650,17 @@ func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit f
 	_, err := o.change(ctx, bson.D{{Key: "_id", Value: id}}, func(ctx context.Context, c fencedChange) (bool, error) {
 		t := c.current
 		if refused = edit(t); refused != nil {
-			return true, nil
+			return false, errNothingToWrite
 		}
-		t.UpdatedAt, t.Version = time.Now().UTC(), c.version
+		t.UpdatedAt, t.Version, t.VersionKey = time.Now().UTC(), c.version, c.key()
 		update := bson.D{{Key: "$set", Value: t}}
+		gone := emptiedAppFields(t)
 		if t.Status == "deleted" { // waits for no launch any more
 			t.LaunchGivenUp = false
-			update = append(update, bson.E{Key: "$unset", Value: bson.D{{Key: "launch_given_up", Value: ""}}})
+			gone = append(gone, bson.E{Key: "launch_given_up", Value: ""})
+		}
+		if len(gone) > 0 {
+			update = append(update, bson.E{Key: "$unset", Value: gone})
 		}
 		res, err := o.store.tenants().UpdateOne(ctx, c.filter, update)
 		if err != nil || res.MatchedCount == 0 {
@@ -646,6 +678,25 @@ func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit f
 		return nil, fmt.Errorf("%w: %s", ErrTenantNotFound, id)
 	}
 	return written, nil
+}
+
+// emptiedAppFields names the maps of t without an entry. $set leaves them out
+// (omitempty), so the last mark of a record would stay on it.
+func emptiedAppFields(t *Tenant) bson.D {
+	var gone bson.D
+	for _, f := range []struct {
+		name    string
+		entries int
+	}{
+		{"app_states", len(t.AppStates)},
+		{"app_requests", len(t.AppRequests)},
+		{"app_undos", len(t.AppUndos)},
+	} {
+		if f.entries == 0 {
+			gone = append(gone, bson.E{Key: f.name, Value: ""})
+		}
+	}
+	return gone
 }
 
 // AtomicAppendApps adds newAppIDs to tenant.apps and merges their app_states
@@ -832,6 +883,10 @@ func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) error 
 	if err != nil {
 		return fmt.Errorf("store: delete tenant %s: %w", id, err)
 	}
+	// A late write finds no record any more, so its version need not stay closed.
+	if _, err := o.store.tenants().DeleteMany(ctx, bson.D{{Key: "closed_for", Value: id}}); err != nil {
+		return fmt.Errorf("store: delete the closed versions of tenant %s: %w", id, err)
+	}
 	return nil
 }
 
@@ -846,7 +901,7 @@ func (s *Store) CheckSlugAvailable(ctx context.Context, slug string) (bool, erro
 
 // ListAllTenants returns a paginated list of all tenants and the total count (admin).
 func (s *Store) ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant, int64, error) {
-	total, err := s.tenants().CountDocuments(ctx, bson.D{})
+	total, err := s.tenants().CountDocuments(ctx, organizationsOnly)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: count tenants: %w", err)
 	}
@@ -855,7 +910,7 @@ func (s *Store) ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant
 		SetSort(bson.D{{Key: "created_at", Value: -1}}).
 		SetSkip(int64(offset)).
 		SetLimit(int64(limit))
-	cursor, err := s.tenants().Find(ctx, bson.D{}, opts)
+	cursor, err := s.tenants().Find(ctx, organizationsOnly, opts)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list all tenants: %w", err)
 	}

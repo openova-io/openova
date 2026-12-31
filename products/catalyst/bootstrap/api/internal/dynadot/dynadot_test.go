@@ -49,18 +49,18 @@ type dynadotFakeServer struct {
 }
 
 type recordedRequest struct {
-	Domain                  string
-	Subdomain               string
-	Command                 string
-	MainRecordType          string
-	MainRecord              string
-	SubRecordType           string
-	SubRecord               string
-	AddDNSToCurrentSetting  string
-	APIKey                  string
-	APISecret               string
-	TTL                     string
-	RawQuery                string
+	Domain                 string
+	Subdomain              string
+	Command                string
+	MainRecordType         string
+	MainRecord             string
+	SubRecordType          string
+	SubRecord              string
+	AddDNSToCurrentSetting string
+	APIKey                 string
+	APISecret              string
+	TTL                    string
+	RawQuery               string
 }
 
 func newDynadotFakeServer() (*httptest.Server, *dynadotFakeServer) {
@@ -538,11 +538,11 @@ func TestManagedDomains_TableDriven(t *testing.T) {
 		want   bool
 	}
 	cases := []struct {
-		name        string
-		envMulti    string
-		envLegacy   string
-		wantSet     []string // sorted
-		queries     []queryCase
+		name      string
+		envMulti  string
+		envLegacy string
+		wantSet   []string // sorted
+		queries   []queryCase
 	}{
 		{
 			name:     "canonical_multi_domain_env_list",
@@ -843,7 +843,7 @@ func TestBuildNSDelegationRunbook(t *testing.T) {
 		"https://api.dynadot.com/api3.json",
 		"command=set_dns2",
 		"add_dns_to_current_setting=yes",
-		"key=$DYNADOT_API_KEY",   // never embed the secret
+		"key=$DYNADOT_API_KEY", // never embed the secret
 		"domain=omani.works",
 		"subdomain0=omantel",
 		"sub_record_type0=NS",

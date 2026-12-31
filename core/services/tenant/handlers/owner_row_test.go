@@ -225,7 +225,7 @@ func TestAStrangerNeverTakesUpAnUnpaidOrder(t *testing.T) {
 	holder.ID, holder.ParentDomain = "t-1", "one.example"
 	offered := func(string) bool { return true }
 	for _, domain := range []string{"one.example", "two.example"} {
-		if got := takenSlugRefusal(holder, "u-2", domain, true, offered); got != slugTaken {
+		if got := takenSlugRefusal(holder, "u-2", domain, offered); got != slugTaken {
 			t.Errorf("asked under %q: refusal = %q, want %q", domain, got, slugTaken)
 		}
 	}
