@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T19:00:05Z` |
+| Last refreshed | `2026-12-31T19:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-31T19:02 | [#11996](https://github.com/openova-io/openova/pull/11996) | #7087 | docs(plan): 31 new tasks from the night's second readers, an |
 | 2026-12-31T18:30 | [#11985](https://github.com/openova-io/openova/pull/11985) | #7087 | fix(cortex): the chart of the AI hub passes helm lint |
 | 2026-12-31T18:46 | [#11980](https://github.com/openova-io/openova/pull/11980) | #7087 | fix(notification): remove what a deleted Organization or an  |
 | 2026-12-31T17:07 | [#11978](https://github.com/openova-io/openova/pull/11978) | #7087 | docs(plan): 32 new tasks from the evening's second readers,  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T17:24 | [#11885](https://github.com/openova-io/openova/pull/11885) | #7087 | fix(catalyst-api): a deployment record that was removed does |
 | 2026-12-31T13:46 | [#11884](https://github.com/openova-io/openova/pull/11884) | #7087 | fix(release): every cut passes the same release guards on th |
 | 2026-12-31T16:56 | [#11882](https://github.com/openova-io/openova/pull/11882) | #7087 | fix(catalyst): the parent's API stays up while its engine re |
-| 2026-12-31T17:42 | [#11881](https://github.com/openova-io/openova/pull/11881) | #7087 | fix(sovereign-ops): an older Sovereign's new nodes use its o |
 
 ---
 
