@@ -1826,7 +1826,18 @@ orgPostgres:
   # username/password from this Secret instead of the CNPG-generated
   # org-pg-app (the slot-16d hub `org-database-secret`, reflector-PUSHED
   # into ns org-services, carries the same keys). Empty = org-pg-app.
+  # Not the login of the Organizations' own database (organizationsRole).
   credentialSecret: ""
+  # The Organizations' own database on the bundled Cluster (decision record
+  # 0049), a CNPG `Database` of templates/org-services/organizations-database.yaml.
+  # Never an entry of cluster.additionalDatabases: that list acts only when the
+  # Cluster is first created. Nothing reads or writes this database yet.
+  organizationsDatabase: org_organizations
+  # The role that owns that database and nothing else: the login of the
+  # Organization service, which the server refuses at every other database.
+  # OpenBao makes and changes its password. Never cluster.owner, which the
+  # other services share: the render refuses it.
+  organizationsRole: org_organizations
   cluster:
     # false → the bundled org-pg Cluster is skipped entirely (#3370
     # shared mode: the mesh runs on shared-pg-c's sme_* Contexts).
@@ -1985,6 +1996,13 @@ orgServices:
     # wire a different NATS endpoint (e.g. a leaf-node connection) or
     # set explicitly empty to force NATS-disabled mode.
     natsURL: ""
+  gateway:
+    # The ranges the platform's Gateway calls the gateway of the Organization
+    # services from, a list of CIDRs: the Pod ranges of every region, since the
+    # Gateway of a second region calls it too. The kit sets it (slot 13). Empty:
+    # no forwarded address is read, and all callers behind one proxy share one
+    # limit.
+    trustedProxies: []
   billing:
     # #6971 — base URL of the Catalyst BSS (bp-chargeback) whose public price
     # book, GET /api/v1/public/packages, the billing service prices every

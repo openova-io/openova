@@ -670,6 +670,31 @@ imageVerification:
   registryPullSecret: ""
   excludeNamespaces: *complianceDefaultExcludes
 
+# ─── Agent Pods (native admission policy agent-pods, ADR-0051) ────────────
+#
+# What templates/agent-pod-admission.yaml holds an agent Pod to.
+#
+#   spawnerServiceAccount  the account that starts agent Pods, its whole name:
+#                          the chart of the agent workspace gives it this one
+#                          in every release (agenity.podsAccount of
+#                          products/agenity/chart). It may create and delete
+#                          agent Pods, and nothing else.
+#   images                 the repositories an agent Pod may run, at ghcr.io
+#                          and without a tag. With imageVerification.
+#                          localRegistryHost set, the copy in that registry
+#                          (proxy-ghcr) is allowed too.
+#   namespaceLabel         where an agent Pod may stand: a namespace whose
+#                          label <key> holds one of <values>, which is the
+#                          Organization's own. The Organization controller
+#                          writes the label. To move the agents, change it here.
+agentPods:
+  spawnerServiceAccount: bp-agenity-pods
+  images:
+    - ghcr.io/agenity-org/agenity-agent
+  namespaceLabel:
+    key: openova.io/tier
+    values: ["org", "corporate"]
+
 # ─── Cleanup (Kyverno DeletingPolicy, run by the cleanup controller) ──────
 #
 # replicationCaSeedOrphan (check FND-G12, journey J5.2): cert-manager writes

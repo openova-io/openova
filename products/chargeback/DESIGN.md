@@ -142,7 +142,13 @@ releases synced from the vCluster) and by `cnpg.io/cluster` ending in
 `-newapi-pg` (`collector.go`, `TestPlatformStackIsNotMetered`). The
 purchased `bp-wordpress-tenant` and `bp-stalwart-tenant`, a customer's own
 CNPG cluster, and any customer workload synced from the vCluster stay
-metered. On the platform-overhead line the stack IS counted, exactly like the
+metered. So does an agent Pod, although the agent workspace starts it under
+the labels of its own release: `app.kubernetes.io/component: agent-pod` makes
+it the customer's usage in the plan's quota and on the bill alike. Both
+programs read that from one text, `core/controllers/pkg/platformscope`, of
+which `internal/adapter/openova/platformscope` is the byte-for-byte copy
+(`TestSharedDefinitionIsOneText`); this module imports nothing of the
+platform's. On the platform-overhead line the stack IS counted, exactly like the
 control plane, so that line still reconciles to the cloud total.
 
 ### 2.0b Allocation is a report, not billing

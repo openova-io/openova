@@ -153,6 +153,38 @@ func TestCreateApplicationsRefusesAMarkItCannotRead(t *testing.T) {
 	}
 }
 
+// TestUpdateApplicationMovesBothSidesOfABindingInOneCommit — SEC-622: an update that names a new binding writes the
+// consumer and the provider with the same epoch in one commit; when the mark moved under it, both take the next one.
+func TestUpdateApplicationMovesBothSidesOfABindingInOneCommit(t *testing.T) {
+	f, _, d := newAppTest(t, nil)
+	putFile(t, f, app(t, "site"))
+	putFile(t, f, app(t, "shared-objects"))
+	f.Put(testRepo, EpochsPath, []byte("object-storage 6\n"))
+	edits := 0
+	edit := ApplicationEdit{Name: "shared-objects", Mutate: func(o *unstructured.Unstructured) error {
+		if edits++; edits == 1 {
+			f.Put(testRepo, EpochsPath, []byte("object-storage 7\n"))
+		}
+		return unstructured.SetNestedSlice(o.Object, []interface{}{map[string]interface{}{
+			"alias": "objects", "binding": map[string]interface{}{"path": pending("objects")}}}, "spec", "parameters", "buckets")
+	}}
+	bind := func(o *unstructured.Unstructured) error {
+		return unstructured.SetNestedField(o.Object, pending("objects"), "spec", "parameters", "bindings", "objects", "path")
+	}
+	if _, err := UpdateApplication(context.Background(), d, "acme", "site", "", bind, testUser, gitwrite.ViaAPI, edit); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Commits()) != 1 || edits != 2 {
+		t.Fatalf("%d commits after %d edits; want one commit, made again after the mark moved", len(f.Commits()), edits)
+	}
+	if b, c := bindingPath(t, f, "site", "objects"), contextPath(t, f, "shared-objects"); b != bound("objects", "e8") || c != b {
+		t.Fatalf("site binds %s, the Context names %s; want both e8", b, c)
+	}
+	if m := mark(t, f); m != "# commits 1\nobject-storage 8\n" {
+		t.Fatalf("mark %q; want object-storage 8", m)
+	}
+}
+
 // holder is provider Application name whose Context names capability object-storage at bound(alias, e), as
 // the install route writes it.
 func holder(t *testing.T, name, alias, e string) *unstructured.Unstructured {

@@ -3464,7 +3464,7 @@ spec:
   card:
     title: PostgreSQL
     summary: A reusable, shareable PostgreSQL data-instance. Each install is ONE CNPG Cluster — the engine — and a first-class App card. Consumers SHARE it via isolated databases + per-consumer roles (ADR-0010).
-    description: "The binding is pure declarative YAML (a CNPG Database CR + a managed.roles entry + a reflected connection Secret + a Flux dependsOn edge) reconciled by Flux + the CNPG operator. NO custom controller and NO Crossplane. topology: active-hot-standby renders the Pillar-3 synchronous-replication shape (ADR-0004)."
+    description: "The binding is pure declarative YAML (a CNPG Database CR + a managed.roles entry + a reflected connection Secret + a Flux dependsOn edge) reconciled by Flux + the CNPG operator. NO custom controller and NO Crossplane. Who may connect: the applications bound to a database of this instance, the namespaces and service accounts its bindings name, an approved access session, and the platform itself (the instances, the database operator, the secret store and the metrics collector); every other Pod gets no connection, in a pair of two regions from the other region either. topology: active-hot-standby renders the Pillar-3 synchronous-replication shape (ADR-0004)."
     icon: postgres.svg
     license: Apache-2.0
     tags: [database, postgres, sql, data, shareable, cnpg, adr-0010]

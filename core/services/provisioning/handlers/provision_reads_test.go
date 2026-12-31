@@ -15,7 +15,8 @@ import (
 )
 
 // oneProvision is a store that holds the provision p1 of the Organization org-a.
-// Of the provision records it answers only the two reads.
+// The two reads are all it answers: the embedded store is nil, so any other
+// call fails the test.
 type oneProvision struct {
 	provisionStore
 	p *store.Provision

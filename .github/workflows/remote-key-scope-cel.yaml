@@ -26,6 +26,9 @@
 # way, from core/cmd/cert-manager-dynadot-webhook/accesssessionpods: its table
 # of requests on pods, and a mutant per rule. It also judges the session pod of
 # the gate check ACC-G14 (tests/acceptance/sovereign/fixtures/access/g14).
+# It also evaluates the admission policy agent-pods of bp-kyverno-policies
+# (platform/kyverno-policies/chart, ADR-0051) from agentpods: the allowed agent
+# Pod, one Pod for each forbidden property, and every other Pod left alone.
 #
 # The job evaluate also runs workspacemodule, the module-address rule (CLD-177).
 #
@@ -67,7 +70,9 @@ on:
       - 'products/*/blueprint.yaml'
       - 'core/controllers/organization/internal/gitops/org_tenant.go'
       - 'core/cmd/cert-manager-dynadot-webhook/remotekeyscope/**'
+      - 'core/controllers/pkg/platformscope/testdata/pods.json'
       - 'core/cmd/cert-manager-dynadot-webhook/accesssessionpods/**'
+      - 'core/cmd/cert-manager-dynadot-webhook/agentpods/**'
       - 'core/cmd/cert-manager-dynadot-webhook/workspacemodule/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'core/cmd/cert-manager-dynadot-webhook/go.mod'
@@ -127,3 +132,7 @@ jobs:
       - name: Render bp-guacamole and evaluate the session-pod rule
         working-directory: core/cmd/cert-manager-dynadot-webhook
         run: go test -count=1 -v ./accesssessionpods/
+
+      - name: Render bp-kyverno-policies and evaluate the agent-pod rule
+        working-directory: core/cmd/cert-manager-dynadot-webhook
+        run: go test -count=1 -v ./agentpods/

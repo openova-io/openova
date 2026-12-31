@@ -1,0 +1,94 @@
+{{- /*
+The Organizations' own database on the bundled Cluster org-pg (decision record
+0049, step 1). Nothing uses it yet: the Organization service still keeps its
+records in the document store.
+
+A CNPG `Database`, as in platform/postgres/chart/templates/database.yaml, and
+not an entry of orgPostgres.cluster.additionalDatabases: that list is SQL of
+initdb, which runs once, when the Cluster is first created, so an installation
+that already runs would never get the database. The operator applies a
+`Database` on a new and on a running Cluster alike.
+
+It renders under the same conditions as the Cluster itself (cnpg-cluster.yaml).
+Without the bundled Cluster (orgPostgres.cluster.enabled=false) there is none,
+and the service is given no connection.
+
+The database has a login of its own (SEC-628): the role
+orgPostgres.organizationsRole owns it and nothing else on the server.
+cnpg-cluster.yaml creates the role (spec.managed.roles) and lets it log in to
+this database only (spec.postgresql.pg_hba); the operator applies both, and a
+changed owner below, to a running Cluster too. The binder of the secrets
+library sets the role up as a static role of OpenBao's database engine, which
+makes and changes the password; the SecretProviderClass gives it to the pods of
+ServiceAccount organizations as files. No Kubernetes Secret holds it.
+*/ -}}
+{{- /* The database's name where this chart renders it, otherwise nothing. */ -}}
+{{- define "catalyst.organizationsDatabase" -}}
+{{- if and .Values.ingress .Values.ingress.marketplace .Values.ingress.marketplace.enabled -}}
+{{- $enabled := true -}}
+{{- if hasKey .Values.orgPostgres.cluster "enabled" -}}
+{{- $enabled = ne (toString .Values.orgPostgres.cluster.enabled) "false" -}}
+{{- end -}}
+{{- if and $enabled (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") -}}
+{{- .Values.orgPostgres.organizationsDatabase | default "org_organizations" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* The role that owns it. The Cluster's shared owner is refused: it owns the other services' databases. */ -}}
+{{- define "catalyst.organizationsRole" -}}
+{{- $role := .Values.orgPostgres.organizationsRole | default "org_organizations" -}}
+{{- if eq $role (.Values.orgPostgres.cluster.owner | default "org") -}}
+{{- fail "orgPostgres.organizationsRole must not be orgPostgres.cluster.owner: that role owns the databases of the other services" -}}
+{{- end -}}
+{{- $role -}}
+{{- end -}}
+{{- with include "catalyst.organizationsDatabase" . }}
+{{- $cluster := $.Values.orgPostgres.cluster.name | default "org-pg" }}
+{{- $namespace := $.Values.orgPostgres.cluster.namespace | default "org-services" }}
+{{- $role := include "catalyst.organizationsRole" $ }}
+{{- $baoAddr := (($.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" $) }}
+{{- $login := printf "db/static-creds/org-services.organizations.%s" . }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  # A PostgreSQL name may hold underscores, a Kubernetes name may not.
+  name: {{ printf "%s-%s" $cluster . | replace "_" "-" | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-platform
+    catalyst.openova.io/component: org-postgres
+    app.kubernetes.io/part-of: org
+spec:
+  cluster:
+    name: {{ $cluster }}
+  name: {{ . | quote }}
+  owner: {{ $role | quote }}
+  # Removing this object never drops the data.
+  databaseReclaimPolicy: retain
+---
+# The driver logs in to OpenBao as role workload with the token of the pod's own
+# ServiceAccount (audience openbao), which may read this one login.
+# spec.secretObjects is never set: the password never becomes a Secret object.
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: organizations-db
+  namespace: org-services
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-platform
+    app.kubernetes.io/part-of: catalyst-platform
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ $baoAddr | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: username
+        secretPath: {{ $login }}
+        secretKey: username
+      - objectName: password
+        secretPath: {{ $login }}
+        secretKey: password
+{{ include "openova.dbBinder" (dict "ctx" $ "cluster" $cluster "namespace" $namespace "static" (list (dict "serviceAccount" "organizations" "database" . "role" $role "namespace" "org-services"))) }}
+{{- end }}

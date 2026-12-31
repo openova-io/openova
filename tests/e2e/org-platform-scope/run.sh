@@ -205,6 +205,8 @@ RETIRING_STAMPED=(
 # An openclaw per-user pod carries the release's labels and is the customer's.
 PER_USER=(
   'agenity-u1-x|{"app.kubernetes.io/instance":"bp-openclaw","app.kubernetes.io/component":"per-user-pod"}|10m|16Mi|10m|16Mi'
+  # So does an agent Pod, of the agent workspace that starts it.
+  'agent-u1-x|{"app.kubernetes.io/instance":"bp-agenity","app.kubernetes.io/name":"bp-agenity","app.kubernetes.io/component":"agent-pod"}|10m|16Mi|10m|16Mi'
 )
 WORDPRESS='bp-wordpress-tenant|{"app.kubernetes.io/instance":"bp-wordpress-tenant"}|100m|256Mi|100m|256Mi'
 STALWART='bp-stalwart-tenant-0|{"app.kubernetes.io/instance":"bp-stalwart-tenant"}|200m|512Mi|200m|512Mi'

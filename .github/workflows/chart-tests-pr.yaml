@@ -180,6 +180,7 @@ on:
       - 'scripts/helm-dep.sh'
       - 'scripts/netpol-render-inputs.json'
       - 'scripts/secret-guard-baselines/secret-object-register.yaml'
+      - 'tests/e2e/bootstrap-kit/**'
       - 'tests/fixtures/**'
       - 'tests/hermetic/handover/fixtures/kit/kustomization.yaml'
       - 'tools/chart-upgrade/**'
