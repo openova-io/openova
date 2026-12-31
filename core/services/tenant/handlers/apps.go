@@ -53,6 +53,17 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done := oneWait(r)
+	defer done()
+	// Read before the wait, so that a time used up by the wait is never told as
+	// a catalog that does not answer.
+	apps, err := h.Catalog.ListApps(r.Context())
+	if err != nil {
+		slog.Error("install: list catalog", "error", err)
+		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
+		return
+	}
+
 	// "Already installed" and the capacity of the plan are decided from the
 	// record as it is read here, so no other change of it comes in between.
 	org, ok := h.lockOrganization(w, r, tenantID)
@@ -62,17 +73,15 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	defer org.Release()
 
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
+	if err != nil && waitedInVain(r.Context(), err) {
+		stillChanging(w, tenantID, err)
+		return
+	}
 	if err != nil || tenant == nil {
 		respond.Error(w, http.StatusNotFound, "organization not found")
 		return
 	}
 
-	apps, err := h.Catalog.ListApps(r.Context())
-	if err != nil {
-		slog.Error("install: list catalog", "error", err)
-		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
-		return
-	}
 	byID := make(map[string]*catalog.App, len(apps))
 	bySlug := make(map[string]*catalog.App, len(apps))
 	for i := range apps {
@@ -198,6 +207,16 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done := oneWait(r)
+	defer done()
+	// Read before the wait, so that a time used up by the wait is never told as
+	// a catalog that does not answer.
+	apps, err := h.Catalog.ListApps(r.Context())
+	if err != nil {
+		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
+		return
+	}
+
 	org, ok := h.lockOrganization(w, r, tenantID)
 	if !ok {
 		return
@@ -205,16 +224,15 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	defer org.Release()
 
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
+	if err != nil && waitedInVain(r.Context(), err) {
+		stillChanging(w, tenantID, err)
+		return
+	}
 	if err != nil || tenant == nil {
 		respond.Error(w, http.StatusNotFound, "organization not found")
 		return
 	}
 
-	apps, err := h.Catalog.ListApps(r.Context())
-	if err != nil {
-		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
-		return
-	}
 	bySlug := make(map[string]*catalog.App, len(apps))
 	byID := make(map[string]*catalog.App, len(apps))
 	for i := range apps {
@@ -519,7 +537,8 @@ func rowPlanSlug(planID, packageSKU string) string {
 //     Organization: no cap, and the offer is not read;
 //   - otherwise the plan is rowPlanSlug: the package_sku "plan.<slug>" when
 //     the row has one, else the slug of plan_id;
-//   - an offer that cannot be read answers 502, never "no limit";
+//   - an offer that cannot be read answers 502, never "no limit"; when the
+//     time of the request is over it answers like every wait (stillChanging);
 //   - a plan that is not a plan package of the offer answers 409 with the
 //     reason plan-unknown and the way out (planUnknownMessage), never
 //     "no limit";
@@ -548,6 +567,10 @@ func (h *Handler) planAllows(
 		}
 		var err error
 		pkg, err = h.Offer.PlanBySlug(ctx, slug)
+		if err != nil && ctx.Err() != nil {
+			stillChanging(w, "", fmt.Errorf("read the offer for plan %q: %w", slug, err))
+			return false
+		}
 		if err != nil {
 			slog.Error("install: read offer", "error", err, "plan_id", planID, "package_sku", packageSKU)
 			respond.Error(w, http.StatusBadGateway, "failed to look up plan")

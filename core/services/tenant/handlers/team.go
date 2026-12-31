@@ -33,6 +33,10 @@ import (
 // teamChangeTimeout bounds one change of a team, with the commit it waits for.
 const teamChangeTimeout = 60 * time.Second
 
+// codeInvitationUnfinished is the reason a page reads when the Organization's
+// record did not take an invitation: sending it again finishes it.
+const codeInvitationUnfinished = "invitation-unfinished"
+
 // teamStore is what the team needs of the store.
 type teamStore interface {
 	GetTenant(ctx context.Context, id string) (*store.Tenant, error)
@@ -186,6 +190,8 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	// A closed browser does not stop the change half-way.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), teamChangeTimeout)
 	defer cancel()
+	r, done := oneWait(r)
+	defer done()
 	release, ok := h.lockTeam(w, r, id)
 	if !ok {
 		return
@@ -213,7 +219,12 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	invited := &store.Member{TenantID: id, Email: email, Role: body.Role, JoinedAt: time.Now().UTC()}
 	isNew := len(rows) == 0
 	if isNew {
-		if err := team.AddMember(ctx, invited); err != nil {
+		// Nothing is changed yet: the row waits no longer than the request.
+		if err := team.AddMember(r.Context(), invited); err != nil {
+			if waitedInVain(r.Context(), err) {
+				stillChanging(w, id, err)
+				return
+			}
 			respond.Error(w, http.StatusInternalServerError, "failed to add member")
 			return
 		}
@@ -227,7 +238,8 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 			if isNew {
 				message = "The person is on the team list but cannot sign in to the applications yet. Send the invitation again in a moment."
 			}
-			respond.Error(w, http.StatusBadGateway, message)
+			// The code tells the page to say it in its own words.
+			respond.JSON(w, http.StatusBadGateway, map[string]string{"error": message, "code": codeInvitationUnfinished})
 			return
 		}
 		if isNew {
@@ -239,8 +251,16 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The record is written; the rows get a wait of their own, and a person who
+	// is told to try again finishes the change by doing so.
+	wait, endWait := context.WithTimeout(ctx, userWait)
+	defer endWait()
 	for i := range rows {
-		if err := team.SetMemberRole(ctx, id, rows[i].ID, email, body.Role); err != nil {
+		if err := team.SetMemberRole(wait, id, rows[i].ID, email, body.Role); err != nil {
+			if waitedInVain(wait, err) {
+				stillChanging(w, id, err)
+				return
+			}
 			slog.Error("team: the row did not take the new role", "tenant_id", id, "error", err)
 			respond.Error(w, http.StatusInternalServerError, "failed to change the member's role")
 			return
@@ -265,6 +285,8 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), teamChangeTimeout)
 	defer cancel()
+	r, done := oneWait(r)
+	defer done()
 	release, ok := h.lockTeam(w, r, id)
 	if !ok {
 		return
@@ -324,8 +346,15 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// As for an invitation: the record is written, the rows wait on their own.
+	wait, endWait := context.WithTimeout(ctx, userWait)
+	defer endWait()
 	for _, m := range rows {
-		if err := team.RemoveMemberByID(ctx, id, m.ID); err != nil {
+		if err := team.RemoveMemberByID(wait, id, m.ID); err != nil {
+			if waitedInVain(wait, err) {
+				stillChanging(w, id, err)
+				return
+			}
 			slog.Error("team: a row of a removed member stays", "tenant_id", id, "error", err)
 			respond.Error(w, http.StatusInternalServerError, "failed to remove member")
 			return

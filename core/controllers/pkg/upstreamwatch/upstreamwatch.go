@@ -10,7 +10,9 @@
 //
 // A read that fails is never "absent": not synced and a document that cannot
 // be used both answer an error, and the caller writes nothing, so a restart
-// after the switch cannot write the origin's host back.
+// after the switch cannot write the origin's host back. The switch itself is
+// remembered across a restart (package switched): a document that is missing
+// after it answers an error too, not the configured host.
 package upstreamwatch
 
 import (
@@ -24,7 +26,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -34,11 +35,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/core/controllers/pkg/upstream/switched"
 )
 
-// ErrNotSynced: the document has not been read yet. It passes by itself, so a
-// caller retries and does not report it as a fault of the object.
+// ErrNotSynced: the document has not been read yet.
 var ErrNotSynced = errors.New("the variables document " + storeKey + " is not synced yet")
+
+// errRecord: the switch could not be put on record, or the record not read.
+var errRecord = errors.New("the record of the registry switch cannot be used yet")
+
+// Passes reports whether err says nothing about the object being reconciled:
+// the document has not been read yet, or it is missing after the switch. The
+// caller writes nothing, leaves the object's status as it is and retries; the
+// document enqueues every object when it arrives.
+func Passes(err error) bool {
+	return errors.Is(err, ErrNotSynced) || errors.Is(err, switched.ErrHeld) || errors.Is(err, errRecord)
+}
 
 const storeKey = upstream.Namespace + "/" + upstream.Name
 
@@ -74,10 +86,14 @@ func (s informerStore) GetByKey(key string) (interface{}, bool, error) {
 type document struct {
 	store      store
 	configured string
+	client     kubernetes.Interface
+	record     *switched.Record
 }
 
-// ImageRegistry implements Source. A cluster that has no document is not a
-// switched one: the answer is the configured host.
+// ImageRegistry implements Source. A cluster that has no document, and none of
+// whose documents this controller ever saw switched, answers the configured
+// host. The switch is on record before the first answer that follows it, so no
+// release names the Sovereign's own registry while a restart could forget it.
 func (d *document) ImageRegistry() (upstream.ImageRegistry, error) {
 	if !d.store.HasSynced() {
 		return upstream.ImageRegistry{}, ErrNotSynced
@@ -86,14 +102,27 @@ func (d *document) ImageRegistry() (upstream.ImageRegistry, error) {
 	if err != nil {
 		return upstream.ImageRegistry{}, fmt.Errorf("read the variables document %s: %w", storeKey, err)
 	}
-	if !exists {
-		return upstream.ImageRegistryOf(nil, d.configured)
+	var data map[string]string
+	if exists {
+		cm, ok := item.(*corev1.ConfigMap)
+		if !ok {
+			return upstream.ImageRegistry{}, fmt.Errorf("the variables document %s is held as %T, not a ConfigMap", storeKey, item)
+		}
+		data = cm.Data
 	}
-	cm, ok := item.(*corev1.ConfigMap)
-	if !ok {
-		return upstream.ImageRegistry{}, fmt.Errorf("the variables document %s is held as %T, not a ConfigMap", storeKey, item)
+	ctx := context.Background() // each call is bounded by switched.Timeout
+	if err := d.record.Silent(ctx, d.client, data); errors.Is(err, switched.ErrHeld) {
+		return upstream.ImageRegistry{}, err
+	} else if err != nil {
+		return upstream.ImageRegistry{}, fmt.Errorf("%w: %w", errRecord, err)
 	}
-	reg, err := upstream.ImageRegistryOf(cm.Data, d.configured)
+	// A document that says origin is rendered also when the record fails: a
+	// record left at the switch only holds the releases later, never sends
+	// them back, and the next call tries again.
+	if err := d.record.Saw(ctx, d.client, data); err != nil && upstream.Consume(data) == upstream.ConsumeLocal {
+		return upstream.ImageRegistry{}, fmt.Errorf("%w: %w", errRecord, err)
+	}
+	reg, err := upstream.ImageRegistryOf(data, d.configured)
 	if err != nil {
 		return upstream.ImageRegistry{}, fmt.Errorf("the variables document %s: %w", storeKey, err)
 	}
@@ -131,26 +160,24 @@ func (e events) handler() toolscache.ResourceEventHandlerFuncs {
 	}
 }
 
-func newInformer(cfg *rest.Config) (toolscache.SharedIndexInformer, error) {
-	cs, err := kubernetes.NewForConfig(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("client for the variables document: %w", err)
-	}
+func newInformer(cs kubernetes.Interface) toolscache.SharedIndexInformer {
 	byName := fields.OneTermEqualSelector("metadata.name", upstream.Name).String()
 	lw := toolscache.NewFilteredListWatchFromClient(cs.CoreV1().RESTClient(), "configmaps", upstream.Namespace,
 		func(o *metav1.ListOptions) { o.FieldSelector = byName })
-	return toolscache.NewSharedIndexInformer(lw, &corev1.ConfigMap{}, 0, toolscache.Indexers{}), nil
+	return toolscache.NewSharedIndexInformer(lw, &corev1.ConfigMap{}, 0, toolscache.Indexers{})
 }
 
 // Watch runs the document's informer with the manager. It returns the Source
 // and the watch to add to the controller: a change of the registry enqueues
 // every object list answers. Nothing waits for the informer to sync: until it
-// has, Source answers ErrNotSynced.
-func Watch(mgr manager.Manager, configured string, list Lister, log logr.Logger) (Source, source.Source, error) {
-	inf, err := newInformer(mgr.GetConfig())
+// has, Source answers ErrNotSynced. writer names the controller's own record of
+// the switch.
+func Watch(mgr manager.Manager, writer, configured string, list Lister, log logr.Logger) (Source, source.Source, error) {
+	cs, err := kubernetes.NewForConfig(mgr.GetConfig())
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("client for the variables document: %w", err)
 	}
+	inf := newInformer(cs)
 	ev := make(events, 1)
 	if _, err := inf.AddEventHandler(ev.handler()); err != nil {
 		return nil, nil, fmt.Errorf("watch the variables document: %w", err)
@@ -164,7 +191,7 @@ func Watch(mgr manager.Manager, configured string, list Lister, log logr.Logger)
 	}
 	retry := func() { time.AfterFunc(listRetry, ev.notify) }
 	src := source.Channel[client.Object](ev, handler.EnqueueRequestsFromMapFunc(everyObject(list, retry, log)))
-	return &document{store: informerStore{inf: inf}, configured: configured}, src, nil
+	return &document{store: informerStore{inf: inf}, configured: configured, client: cs, record: switched.New(writer)}, src, nil
 }
 
 // everyObject maps a change of the registry to every object. A failed list is

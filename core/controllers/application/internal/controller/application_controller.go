@@ -721,7 +721,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	// 2.6 — the registry the release values of this pass name. Unknown writes
 	// nothing: the origin's host would go back into Git after the cutover.
 	imageRegistry, err := r.imageRegistry()
-	if errors.Is(err, upstreamwatch.ErrNotSynced) {
+	if upstreamwatch.Passes(err) {
 		return err // passes by itself; the status stays as it is
 	}
 	if err != nil {

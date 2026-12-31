@@ -3,15 +3,6 @@
 
 export interface TeamMember { id: string; email: string; role: string }
 
-/** Which of its four states the list is in. A failed read is never the empty state. */
-export type ListState = 'loading' | 'failed' | 'empty' | 'filled';
-
-export function listState(loading: boolean, failure: string, members: readonly TeamMember[]): ListState {
-  if (failure) return 'failed';
-  if (loading) return 'loading';
-  return members.length > 0 ? 'filled' : 'empty';
-}
-
 /**
  * The words for a failed request. `request` in api.ts throws "<status>: <body>", and the body is the
  * service's own JSON error where it wrote one: the person reads those words, never the raw answer.

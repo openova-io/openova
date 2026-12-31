@@ -2,16 +2,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { failureText, listState, memberName, memberTitle, SIGN_IN_NOTE, withMember, withoutMember, type TeamMember } from './team.ts';
+import { failureText, memberName, memberTitle, SIGN_IN_NOTE, withMember, withoutMember, type TeamMember } from './team.ts';
 
 const anna = { id: '1', email: 'anna@example.com', role: 'admin' };
-
-test('a list that could not be read is never shown as an empty list', () => {
-  assert.equal(listState(false, 'The members could not be read.', []), 'failed');
-  assert.equal(listState(true, '', []), 'loading');
-  assert.equal(listState(false, '', []), 'empty');
-  assert.equal(listState(false, '', [anna]), 'filled');
-});
 
 test('a failure carries the words of the service and never the raw answer', () => {
   assert.equal(failureText('Not invited.', new Error('400: {"error":"email is required"}')), 'Not invited. The server says: email is required.');

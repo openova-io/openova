@@ -5,6 +5,7 @@
     type User, type Org, type CatalogApp, type Provision, type ProvisionStep,
     type AppRuntimeStatus,
   } from '../lib/api';
+  import { refusedChange } from '../lib/refusedChange';
   import { API_BASE, path } from '../lib/config';
   import { ADDRESS_UNKNOWN, appAddress } from '../lib/orgAddress';
   import { latest, openOrgStream } from '../lib/orgStream';
@@ -305,7 +306,7 @@
   function showToast(text: string, kind: 'ok' | 'info' | 'error' = 'info') {
     const id = ++toastId;
     toasts = [...toasts, { id, text, kind }];
-    setTimeout(() => { toasts = toasts.filter(t => t.id !== id); }, 3500);
+    setTimeout(() => { toasts = toasts.filter(t => t.id !== id); }, kind === 'error' ? 10_000 : 3500);
   }
 
   function requestAdd(app: CatalogApp) {
@@ -364,7 +365,7 @@
         modal.pending = false;
         return;
       }
-      showToast(`Install failed: ${msg}`, 'error');
+      showToast(refusedChange(e, `Install failed: ${msg}`), 'error');
       modal = null;
     }
   }
@@ -387,7 +388,7 @@
         modal.pending = false;
         return;
       }
-      showToast(`Remove failed: ${msg}`, 'error');
+      showToast(refusedChange(e, `Remove failed: ${msg}`), 'error');
       modal = null;
     }
   }
@@ -671,7 +672,7 @@
     {/if}
 
     <!-- Toasts -->
-    <div class="toast-container">
+    <div class="toast-container" role="status">
       {#each toasts as t (t.id)}
         <div class="toast {t.kind}">{t.text}</div>
       {/each}
