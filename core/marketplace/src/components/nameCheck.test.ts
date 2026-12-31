@@ -19,7 +19,7 @@ const YOURS = ADDRESS_STRINGS.yours;
 const TAKEN = 'is already taken';
 const FREE = 'is available';
 
-type Org = { id: string; slug: string; status: string; owner_id: string; members: string[] };
+type Org = { id: string; slug: string; status: string; owner_id: string; parent_domain: string; members: string[] };
 let orgs: Org[];
 let sessions: Record<string, string>; // token -> user
 let renewed: string | null; // the token a refresh gives
@@ -69,7 +69,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   sessions = { 'token-1': 'user-1' };
   renewed = null; orgsFail = false; asked = []; held = [];
-  orgs = [{ id: 'tenant-1', slug: 'demo-co', status: 'pending_payment', owner_id: 'user-1', members: ['user-1'] }];
+  orgs = [{ id: 'tenant-1', slug: 'demo-co', status: 'pending_payment', owner_id: 'user-1', parent_domain: CART.tld, members: ['user-1'] }];
   localStorage.clear();
   localStorage.setItem('org-cart', JSON.stringify(CART));
   localStorage.setItem('org-token', 'token-1');

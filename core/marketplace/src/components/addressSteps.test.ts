@@ -267,7 +267,7 @@ describe('checkout step — nothing is paid for an address that cannot be made a
 
   it('the name of an unpaid order under a domain that is gone: another name is advised, and no purchase', async () => {
     slug = ok({ available: false });
-    mine = ok([{ id: 'tenant-1', slug: 'acme', status: 'pending_payment', parent_domain: 'gone.example' }]);
+    mine = ok([{ id: 'tenant-1', slug: 'acme', status: 'pending_payment', owner_id: 'user-1', parent_domain: 'gone.example' }]);
     await render(CheckoutStep);
     await debounce();
     expect(byId('checkout-address-problem')).toContain('under a domain that is no longer offered. Choose another name.');
