@@ -165,7 +165,7 @@ ws() { printf '%s\n' "$5" >>"${TMP}/$1/state/$2/$3.$4"; }
 # with "region" then the block region-verdict, the per-region result lines.
 run() {
   local d="${TMP}/$1"
-  ( cd "${d}" && D="${d}" DURATION_SECONDS=600 FRONT_DOOR_JUDGED="" POLICY_APPLIED=yes ENFORCE_CIDR_BLOCK=true DEFAULT_DENY_EGRESS=true secondary_kubeconfig_count=0 sh -c \
+  ( cd "${d}" && D="${d}" RUN_ID=7 DURATION_SECONDS=600 FRONT_DOOR_JUDGED="" POLICY_APPLIED=yes ENFORCE_CIDR_BLOCK=true DEFAULT_DENY_EGRESS=true secondary_kubeconfig_count=0 sh -c \
     '. "$1"; . "$2"; echo before >"${D}/phase"; . "$3"; echo during >"${D}/phase"; . "$4"; [ -z "$5" ] || . "$5"' \
     sh "${TMP}/env.sh" "${TMP}/stubs.sh" "${d}/pre.sh" "${d}/window.sh" "${2:+${d}/$2.sh}" ) >"${d}/out" 2>&1
   echo $? >"${d}/rc"

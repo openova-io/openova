@@ -108,7 +108,14 @@ case "$3" in
       if [ "${UNSAID:-}" = "${r}" ] && [ "${6:-}" = --last ]; then echo '{"result":"failed","evidence":[],"error":"region '"${r}"': Cilium has not said that the hold is valid"}'; exit 1; fi
       [ ! -f "${D}/late/${r}.window" ] || mv "${D}/late/${r}.window" "${D}/late/${r}"
     done
-    echo '{"result":"success","evidence":["region '"$5"': known from the operator'"${6:-}"'"],"error":""}' ;;
+    echo '{"result":"success","evidence":["region '"$5"': no way out"],"error":""}' ;;
+  report)
+    for r in $7; do
+      s=""; [ "${r}" = primary ] || s="_${r}"
+      echo "${r}: $(cat "$9/not_proven_${r}.txt"); $(cat "$9/baseline_hr${s}.txt"); $(grep "^${r} (" "$9/ws_not_measured.txt"); door=${11}" >>"${D}/report"
+    done
+    [ -z "${UNREPORTED:-}" ] || { echo '{"result":"failed","evidence":[],"error":"no list"}'; exit 1; }
+    echo '{"result":"success","evidence":[],"error":""}' ;;
 esac
 EOF
 chmod +x "${TMP}/kubectl" "${TMP}/sovereign-ops"
@@ -268,20 +275,26 @@ for r in primary second; do
   unset UNSERVED
 done
 
-echo "12. the report names its source and all that was not judged"
-start report; echo 'apps/broken=False' >"${D}/notready/second"; echo 'apps/old=False' >"${D}/notready/primary"
+# What the last check and the report write to the status is tested in Go
+# (internal/egressways/report_test.go); here, that the step asks for it, once, at
+# the end of the window, and gives it every record of the run.
+echo "12. the end of the window records its source and all that was not judged"
+start ending; echo 'apps/broken=False' >"${D}/notready/second"; echo 'apps/old=False' >"${D}/notready/primary"
 echo 'second (3 exist, 0 in the baseline)' >"${D}/work/ws_not_measured.txt"; go
 if [ "${rc}" = 0 ] && grep -qx 'new_failures=0' "${D}/out"; then pass "the window ends clean"; else fail "rc=${rc}: $(tail -4 "${D}/out")"; fi
-fresh="a fresh pull by a workload that the step did not roll before the hold (its log names each)"
-for r in primary second; do
-  says "RECORD proof.hold.${r}.knownFrom=7:region ${r}: known from the operator--last" "region ${r}: the report names the source of the last check"
-done
-says "RECORD step.egress-block-test.region.primary.notProven=7:Pods on the host network; port 53 of primary; ${fresh}; the front door (no host of it is named, or it did not answer clean before the hold); what was not Ready before the window: apps/old" "region primary: the front door and what was not Ready"
-says "RECORD step.egress-block-test.region.second.notProven=7:Pods on the host network; port 53 of second; ${fresh}; the front door as this region reaches it (it is asked from the first region alone); cloud Workspaces: 3 exist, 0 in the baseline; what was not Ready before the window: apps/broken" "region second: the front door, its Workspaces and what was not Ready"
-start judged; sed -i 's/FRONT_DOOR_JUDGED=""/FRONT_DOOR_JUDGED=yes; front_door_bad() { :; }/' "${D}/run.sh"; go
-if grep -F 'region.primary.notProven' "${D}/out" | grep -qF 'the front door'; then fail "a front door that was judged is named as not judged"; else pass "a front door that was judged is not named"; fi
-start unsaid-report; export UNSAID=second; go; unset UNSAID
-if grep -qF 'proof.hold.second.knownFrom' "${D}/out"; then fail "a hold without Cilium's word gets a source"; else pass "a hold without Cilium's word gets no source"; fi
+want="egress-ways --phase check --regions primary --last --run 7
+egress-ways --phase check --regions second --last --run 7
+egress-ways --phase report --run 7 --regions primary  second --work ${D}/work/ --front-door "
+if [ "$(grep -n -e --last -e report "${D}/ops" | cut -d: -f2-)" = "${want}" ]; then pass "each region's last check gets the run, and one report follows"; else fail "the calls: $(cat "${D}/ops")"; fi
+want="primary: Pods on the host network; port 53 of primary; apps/old=False; ; door=
+second: Pods on the host network; port 53 of second; apps/broken=False; second (3 exist, 0 in the baseline); door="
+if [ "$(cat "${D}/report")" = "${want}" ]; then pass "the report finds every record of the run"; else fail "the report: $(cat "${D}/report")"; fi
+start judged; : >"${D}/work/ws_not_measured.txt"; sed -i 's/FRONT_DOOR_JUDGED=""/FRONT_DOOR_JUDGED=yes; front_door_bad() { :; }/' "${D}/run.sh"; go
+if grep -q '^primary: .*door=yes$' "${D}/report"; then pass "the report is told that the front door was judged"; else fail "the report: $(cat "${D}/report")"; fi
+start unreported; export UNREPORTED=yes; go; unset UNREPORTED
+if [ "${rc}" = 1 ]; then pass "a report that is not known fails the step"; else fail "rc=${rc}"; fi
+says 'STEP_FAIL: SOV-695: what the run did not judge is not known: {"result":"failed","evidence":[],"error":"no list"}' "the step says why"
+released "a report that is not known"
 
 if [ "${FAILURES}" -gt 0 ]; then echo "RESULT: FAIL (${FAILURES})"; exit 1; fi
 echo "RESULT: PASS"

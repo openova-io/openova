@@ -17,6 +17,11 @@
 //     verdict on the hold some time after the apply. A refusal fails every
 //     check; a verdict that is not there yet fails only the check with --last,
 //     which the step makes once, at the end of the window.
+//     That check records from which source the hold is known to have stood
+//     (proof.hold.<region>.knownFrom).
+//   - report completes the record of what the hold does not prove
+//     (step.egress-block-test.region.<region>.notProven) at the end of the
+//     window with what the run did not judge, from the step's record files.
 //   - release deletes the hold in every region and reads back that it is gone.
 //
 // A deny cannot carry a host name (EgressDenyRule has no toFQDNs), but it can
@@ -781,7 +786,7 @@ func Check(ctx context.Context, kubectl proof.Kubectl, r proof.Region, own strin
 	return fmt.Sprintf("no policy opens a way out beside the list; %d closings stand in the hold as read back from the region's API server; %s; no agent was asked what it enforces", len(live), word), nil
 }
 
-const usage = "usage: egress-ways --phase close --region <name> --manifest <file> --fqdn <fqdn> [--secondary-kubeconfigs <dir>] | --phase check --fqdn <fqdn> [--last] [--regions <names>] [--secondary-kubeconfigs <dir>] | --phase release [--applied <names>] [--regions <names>] [--secondary-kubeconfigs <dir>]"
+const usage = "usage: egress-ways --phase close --region <name> --manifest <file> --fqdn <fqdn> [--secondary-kubeconfigs <dir>] | --phase check --fqdn <fqdn> [--last --run <id>] [--regions <names>] [--secondary-kubeconfigs <dir>] | --phase report --run <id> --work <dir> [--front-door <judged>] [--regions <names>] [--secondary-kubeconfigs <dir>] | --phase release [--applied <names>] [--regions <names>] [--secondary-kubeconfigs <dir>]; check --last and report write to [--status-namespace <ns>] [--status-configmap <name>]"
 
 // Main is the subcommand egress-ways.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -789,8 +794,9 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 }
 
 func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kubectl) ([]string, error) {
-	var phase, region, regions, manifest, own, dir, applied string
+	var phase, region, regions, manifest, own, dir, applied, work, frontDoor string
 	var last bool
+	status := recorder{kubectl: kubectl, log: stderr}
 	fs := flag.NewFlagSet("egress-ways", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&phase, "phase", "", "")
@@ -799,11 +805,20 @@ func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kub
 	fs.StringVar(&manifest, "manifest", "", "")
 	fs.StringVar(&applied, "applied", "", "")
 	fs.BoolVar(&last, "last", false, "")
+	fs.StringVar(&work, "work", "", "")
+	fs.StringVar(&frontDoor, "front-door", "", "")
+	fs.StringVar(&status.run, "run", "", "")
+	fs.StringVar(&status.namespace, "status-namespace", os.Getenv("CUTOVER_NAMESPACE"), "")
+	fs.StringVar(&status.name, "status-configmap", os.Getenv("STATUS_CONFIGMAP"), "")
 	fs.StringVar(&own, "fqdn", os.Getenv("SOVEREIGN_FQDN"), "")
 	fs.StringVar(&dir, "secondary-kubeconfigs", "/secondary-kubeconfigs", "")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (own == "" && phase != "release") ||
-		!slices.Contains([]string{"close", "check", "release"}, phase) || (phase == "close") != (region != "" && manifest != "") ||
-		(last && phase != "check") || (applied != "" && phase != "release") {
+	err := fs.Parse(args)
+	records := last || phase == "report"
+	if err != nil || fs.NArg() != 0 || (own == "" && (phase == "close" || phase == "check")) ||
+		!slices.Contains([]string{"close", "check", "report", "release"}, phase) || (phase == "close") != (region != "" && manifest != "") ||
+		(last && phase != "check") || (applied != "" && phase != "release") ||
+		records != (status.run != "") || (records && (status.namespace == "" || status.name == "")) ||
+		(phase == "report") != (work != "") || (frontDoor != "" && phase != "report") {
 		return nil, errors.New(usage)
 	}
 	own = normal(own)
@@ -833,8 +848,11 @@ func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kub
 		}
 	}
 	judge := func(r proof.Region) (string, error) {
-		if phase == "release" {
+		switch phase {
+		case "release":
 			return "the hold is gone", Release(ctx, kubectl, r, slices.Contains(strings.Fields(applied), r.Name))
+		case "report":
+			return notJudged(work, r.Name, frontDoor != "")
 		}
 		return Check(ctx, patient(kubectl), r, own, last)
 	}
@@ -852,9 +870,20 @@ func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kub
 				said[i], bad[i] = "", fmt.Errorf("region %s: %w", n, err)
 				return
 			}
-			said[i] = "region " + n + ": " + said[i]
+			if phase != "report" {
+				said[i] = "region " + n + ": " + said[i]
+			}
 		})
 	}
 	all.Wait()
+	for i, n := range names {
+		switch {
+		case bad[i] != nil:
+		case last:
+			status.record(ctx, "at the end of the window", "proof.hold."+n+".knownFrom", said[i])
+		case phase == "report":
+			status.record(ctx, "region "+n+": not judged", "step.egress-block-test.region."+n+".notProven", said[i])
+		}
+	}
 	return slices.DeleteFunc(said, func(s string) bool { return s == "" }), errors.Join(bad...)
 }

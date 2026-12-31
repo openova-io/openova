@@ -66,10 +66,10 @@ func call(t *testing.T, text, command, want string, vars map[string]string) []st
 		}
 		return v
 	})
-	// Fields would cut a variable with several words, so it goes in afterwards.
-	out := strings.Fields(args)
+	// An argument in quotes stays one, also with several words in it or in its variable.
+	out := regexp.MustCompile(`"[^"]*"|\S+`).FindAllString(args, -1)
 	for i, a := range out {
-		if !strings.HasPrefix(a, `"$`) {
+		if !strings.HasPrefix(a, `"`) || !strings.Contains(a, "$") {
 			continue
 		}
 		v, ok := vars[strings.Trim(a, `"`)]
@@ -87,6 +87,7 @@ const kubectlStub = `#!/bin/sh
 region=primary
 if [ "$1" = --kubeconfig ]; then region=$(basename "$2" .yaml); shift 2; fi
 if [ "$1" = -n ]; then shift 2; fi
+if [ "$1" = patch ]; then printf '%s %s\n' "$3" "$6" >>"$CLUSTER/$region/patches"; exit 0; fi
 if [ "$1" = delete ]; then rm -f "$CLUSTER/$region/$2 $3"; exit 0; fi
 [ "$1" = get ] || { echo "unexpected: $*" >&2; exit 1; }
 case "$3" in -*) f="$2" ;; *) f="$2 $3" ;; esac
@@ -255,6 +256,10 @@ func TestTheStepsOwnCommands(t *testing.T) {
 				if err != nil {
 					t.Fatalf("region %s: %v", region, err)
 				}
+				// The step keeps the second evidence for its report.
+				if err := os.WriteFile(filepath.Join(work, "not_proven_"+region+".txt"), []byte(ev[1]+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 				if len(ev) != 4 || !strings.HasSuffix(ev[0], " port-53-everywhere") || !strings.HasPrefix(ev[1], "Pods on the host network") || !strings.HasPrefix(ev[2], "closed for the hold: ") {
 					t.Errorf("region %s: %q, want its list, what it does not prove and two closings", region, ev)
 				}
@@ -282,6 +287,17 @@ func TestTheStepsOwnCommands(t *testing.T) {
 				_, err = ops(egressways.Main, "egress-ways", "--phase check", check)
 				if err == nil || !strings.Contains(err.Error(), "region "+region+": CiliumClusterwideNetworkPolicy late opens a way out to ") {
 					t.Errorf("region %s: a policy that came later: %v", region, err)
+				}
+			}
+
+			report := map[string]string{"${RUN_ID}": "7", "primary ${SECONDARY_POLICY_APPLIED}": "primary  second", "${FRONT_DOOR_JUDGED}": ""}
+			if ev, err := ops(egressways.Main, "egress-ways", "--phase report", report); err != nil || len(ev) != 2 {
+				t.Errorf("report: %q, %v", ev, err)
+			}
+			patches, _ := os.ReadFile(filepath.Join(root, "primary", "patches")) //nolint:gosec // G304: a file of this test
+			for _, want := range []string{"region.primary.notProven", "region.second.notProven"} {
+				if !strings.Contains(string(patches), `status {"data":{"step.egress-block-test.`+want+`":"7:Pods on the host network`) {
+					t.Errorf("the status has no %s of this run: %s", want, patches)
 				}
 			}
 

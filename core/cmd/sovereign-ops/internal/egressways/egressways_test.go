@@ -653,7 +653,7 @@ func TestTheLastCheckNeedsCiliumsWord(t *testing.T) {
 			t.Run(name+" in "+n, func(t *testing.T) {
 				regions := map[string]cluster{".": says(valid), second: says(valid)}
 				regions[bad] = says(tc.conditions)
-				for want, args := range map[*string][]string{&tc.before: nil, &tc.last: {"--last"}} {
+				for want, args := range map[*string][]string{&tc.before: nil, &tc.last: {"--last", "--run", "7", "--status-namespace", "catalyst", "--status-configmap", "status"}} {
 					_, err := check(t, regions, args...)
 					if (*want == "" && err != nil) || (*want != "" && (err == nil || err.Error() != "region "+n+": "+*want)) {
 						t.Errorf("check %q: %v, want %q", args, err, *want)
@@ -962,8 +962,13 @@ func TestCoversReadsAPatternAsCilium(t *testing.T) {
 
 func TestUsage(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "")
+	t.Setenv("CUTOVER_NAMESPACE", "")
+	t.Setenv("STATUS_CONFIGMAP", "")
 	for _, args := range [][]string{nil, {"--phase", "check"}, {"--phase", "close", "--fqdn", own}, {"--phase", "check", "--fqdn", own, "--region", "primary", "--manifest", "x"}, {"--phase", "open", "--fqdn", own},
-		{"--phase", "release", "--last"}, {"--phase", "check", "--fqdn", own, "--applied", "primary"}} {
+		{"--phase", "release", "--last"}, {"--phase", "check", "--fqdn", own, "--last"}, {"--phase", "check", "--fqdn", own, "--last", "--run", "7"},
+		{"--phase", "check", "--fqdn", own, "--run", "7"}, {"--phase", "report", "--run", "7", "--status-namespace", "n", "--status-configmap", "s"},
+		{"--phase", "report", "--work", "w", "--status-namespace", "n", "--status-configmap", "s"}, {"--phase", "check", "--fqdn", own, "--front-door", "yes"},
+		{"--phase", "check", "--fqdn", own, "--applied", "primary"}} {
 		if _, err := run(context.Background(), args, &strings.Builder{}, kubectl(nil)); err == nil || err.Error() != usage {
 			t.Errorf("%q: %v", args, err)
 		}
