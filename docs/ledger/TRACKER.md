@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T03:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-31T03:45:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -318,6 +318,7 @@ flowchart LR
 | 2026-12-30T20:12 | [#11855](https://github.com/openova-io/openova/pull/11855) | #7087 | feat(cutover): the owner sees whether the parent is out of t |
 | 2026-12-30T20:46 | [#11854](https://github.com/openova-io/openova/pull/11854) | #7087 | fix(release): the release train starts on a runner that hold |
 | 2026-12-30T18:12 | [#11853](https://github.com/openova-io/openova/pull/11853) | #7087 | fix(ci): the race parts of the acceptance suite hold on a bu |
+| 2026-12-31T03:35 | [#11852](https://github.com/openova-io/openova/pull/11852) | #7087 | docs(plan): the delivery pipeline on Kubernetes, rows FND-67 |
 | 2026-12-30T20:22 | [#11851](https://github.com/openova-io/openova/pull/11851) | #7087 | docs(adr): the delivery pipeline runs as Gitea Actions jobs, |
 | 2026-12-31T01:52 | [#11850](https://github.com/openova-io/openova/pull/11850) | fix(organization): an Organization's listeners and applicati |  |
 | 2026-12-30T16:30 | [#11845](https://github.com/openova-io/openova/pull/11845) | #7087 | docs(plan): the self-cut release stays open after the repair |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T20:41 | [#11820](https://github.com/openova-io/openova/pull/11820) | #7087 | fix(ci): the guards of the tree are found from the tree and  |
 | 2026-12-31T01:45 | [#11819](https://github.com/openova-io/openova/pull/11819) | #7087 | fix(bss): a wrong checkout code says what is left, one mail  |
 | 2026-12-30T15:11 | [#11817](https://github.com/openova-io/openova/pull/11817) | #7087 | fix(closure): the copy's tests count its tries in pauses, no |
-| 2026-12-30T16:43 | [#11814](https://github.com/openova-io/openova/pull/11814) | #7087 | fix(guards): a count below its baseline passes, so two chang |
 
 ---
 
