@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
 
 // fakeGitea is an in-memory Gitea client that records every call so
@@ -254,6 +255,7 @@ func TestBootstrap_HappyPath_FirstRun(t *testing.T) {
 
 	wantCalls := []string{
 		"EnsureOrg/acme",
+		"AddCollaborator/acme/catalyst-tenant/catalyst-continuum-bot",
 		"DeleteAdminUser/acme-iac-bot",
 		"CreateAdminUser/acme-iac-bot",
 		"AddCollaborator/acme/catalyst-tenant/acme-iac-bot",
@@ -266,8 +268,8 @@ func TestBootstrap_HappyPath_FirstRun(t *testing.T) {
 		t.Errorf("Bootstrap made repository state: repos=%v files=%d branchProtections=%v",
 			gc.repos, len(gc.files), gc.branchProtections)
 	}
-	if len(gc.collaborators) != 1 || gc.collaborators["acme/catalyst-tenant/acme-iac-bot"] != "write" {
-		t.Errorf("collaborators: got %v, want only acme/catalyst-tenant/acme-iac-bot with write", gc.collaborators)
+	if len(gc.collaborators) != 2 || gc.collaborators["acme/catalyst-tenant/acme-iac-bot"] != "write" || gc.collaborators["acme/catalyst-tenant/catalyst-continuum-bot"] != "write" {
+		t.Errorf("collaborators: got %v, want only acme-iac-bot and catalyst-continuum-bot on acme/catalyst-tenant with write", gc.collaborators)
 	}
 	if u, ok := gc.users["acme-iac-bot"]; !ok || u.Email != "acme-iac-bot@gitea.t01.omani.works" {
 		t.Errorf("robot user: got %+v (present=%v), want email acme-iac-bot@gitea.t01.omani.works", u, ok)
@@ -304,7 +306,7 @@ func TestBootstrap_Idempotent_SecondRun(t *testing.T) {
 	}
 	// Second run verifies the Org and the robot and MUST NOT mint a
 	// fresh token (token already in store).
-	wantCalls := []string{"EnsureOrg/acme", "CreateAdminUser/acme-iac-bot", "AddCollaborator/acme/catalyst-tenant/acme-iac-bot"}
+	wantCalls := []string{"EnsureOrg/acme", "AddCollaborator/acme/catalyst-tenant/catalyst-continuum-bot", "CreateAdminUser/acme-iac-bot", "AddCollaborator/acme/catalyst-tenant/acme-iac-bot"}
 	if !sliceEq(gc.calls, wantCalls) {
 		t.Errorf("second-run Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
 	}
@@ -332,6 +334,7 @@ func TestBootstrap_ExistingRobotWithoutAStoredToken(t *testing.T) {
 	}
 	wantCalls := []string{
 		"EnsureOrg/acme",
+		"AddCollaborator/acme/catalyst-tenant/catalyst-continuum-bot",
 		"DeleteAdminUser/acme-iac-bot",
 		"CreateAdminUser/acme-iac-bot",
 		"AddCollaborator/acme/catalyst-tenant/acme-iac-bot",
@@ -416,6 +419,7 @@ func TestEnsureFleetRobot(t *testing.T) {
 		t.Fatalf("EnsureFleetRobot: %v", err)
 	}
 	wantCalls := []string{
+		"AddCollaborator/openova/sovereign-regions/catalyst-continuum-bot",
 		"DeleteAdminUser/catalyst-fleet-bot",
 		"CreateAdminUser/catalyst-fleet-bot",
 		"AddCollaborator/openova/sovereign-regions/catalyst-fleet-bot",
@@ -424,8 +428,8 @@ func TestEnsureFleetRobot(t *testing.T) {
 	if !sliceEq(gc.calls, wantCalls) {
 		t.Errorf("Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
 	}
-	if len(gc.collaborators) != 1 || gc.collaborators["openova/sovereign-regions/catalyst-fleet-bot"] != "write" {
-		t.Errorf("collaborators: got %v, want only openova/sovereign-regions/catalyst-fleet-bot with write", gc.collaborators)
+	if len(gc.collaborators) != 2 || gc.collaborators["openova/sovereign-regions/catalyst-fleet-bot"] != "write" || gc.collaborators["openova/sovereign-regions/catalyst-continuum-bot"] != "write" {
+		t.Errorf("collaborators: got %v, want only catalyst-fleet-bot and catalyst-continuum-bot on openova/sovereign-regions with write", gc.collaborators)
 	}
 	if u := gc.users["catalyst-fleet-bot"]; u.Email != "catalyst-fleet-bot@gitea.t01.omani.works" {
 		t.Errorf("fleet robot user: got %+v", u)
@@ -438,8 +442,8 @@ func TestEnsureFleetRobot(t *testing.T) {
 	if err := EnsureFleetRobot(ctx, gc, ts, "t01.omani.works", "openova", "sovereign-regions"); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
-	if !sliceEq(gc.calls, wantCalls[1:3]) {
-		t.Errorf("second-run Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls[1:3])
+	if want := []string{wantCalls[0], wantCalls[2], wantCalls[3]}; !sliceEq(gc.calls, want) {
+		t.Errorf("second-run Gitea calls:\n got  %v\n want %v", gc.calls, want)
 	}
 
 	for _, args := range [][3]string{{"", "openova", "sovereign-regions"}, {"t01.omani.works", "", "sovereign-regions"}, {"t01.omani.works", "openova", ""}} {
@@ -447,6 +451,42 @@ func TestEnsureFleetRobot(t *testing.T) {
 		if err := EnsureFleetRobot(ctx, g, newFakeTokenStore(), args[0], args[1], args[2]); err == nil || len(g.calls) != 0 {
 			t.Errorf("EnsureFleetRobot%v: error %v after Gitea calls %v; want an error before any call", args, err, g.calls)
 		}
+	}
+}
+
+// TestContinuumRobot_ItsAccessDoesNotWaitForTheTokenStore: Continuum's robot
+// gets its write access also while the token store does not answer, and
+// this package never creates or deletes that user: a user made again has lost
+// the token Continuum holds.
+func TestContinuumRobot_ItsAccessDoesNotWaitForTheTokenStore(t *testing.T) {
+	ctx := context.Background()
+	gc := newFakeGitea()
+	if _, err := Bootstrap(ctx, gc, downStore{}, Input{Slug: "acme", DisplayName: "ACME Corp", SovereignFQDN: "t01.omani.works"}); err == nil {
+		t.Error("Bootstrap without a token store: no error")
+	}
+	if err := EnsureFleetRobot(ctx, gc, downStore{}, "t01.omani.works", "openova", "sovereign-regions"); err == nil {
+		t.Error("EnsureFleetRobot without a token store: no error")
+	}
+	want := []string{"EnsureOrg/acme", "AddCollaborator/acme/catalyst-tenant/catalyst-continuum-bot", "AddCollaborator/openova/sovereign-regions/catalyst-continuum-bot"}
+	if !sliceEq(gc.calls, want) {
+		t.Errorf("Gitea calls:\n got  %v\n want %v", gc.calls, want)
+	}
+}
+
+// downStore is a token store that does not answer.
+type downStore struct{ TokenStore }
+
+func (downStore) HasToken(context.Context, string) (bool, error) {
+	return false, errors.New("store down")
+}
+
+// TestContinuumRobot_IsTheUserThePlatformChartCreates: the grants above name
+// the user the hook of the platform chart creates and mints the token of. The
+// chart's own test (products/catalyst/chart/tests/continuum-robot-token.sh)
+// holds the hook to the same name, so neither side changes it alone.
+func TestContinuumRobot_IsTheUserThePlatformChartCreates(t *testing.T) {
+	if gitwrite.ContinuumRobot != "catalyst-continuum-bot" {
+		t.Errorf("the robot is %q, the hook of the platform chart creates catalyst-continuum-bot", gitwrite.ContinuumRobot)
 	}
 }
 
@@ -534,6 +574,7 @@ func TestGitea_TheRobotMintsItsTokenByBasicAuth(t *testing.T) {
 		t.Fatalf("EnsureFleetRobot: %v", err)
 	}
 	want := []string{
+		"PUT /api/v1/repos/openova/sovereign-regions/collaborators/catalyst-continuum-bot",
 		"DELETE /api/v1/admin/users/catalyst-fleet-bot",
 		"POST /api/v1/admin/users",
 		"PUT /api/v1/repos/openova/sovereign-regions/collaborators/catalyst-fleet-bot",
