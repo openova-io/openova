@@ -174,6 +174,10 @@ type Policy struct {
 	// named at this moment ("" = it can, or there is no writer lease). Nothing
 	// is then asked of a writer's standby and nothing taken back.
 	GitUnknown string
+	// Fenced: there is a writer lease, and with it a record of which region may
+	// confirm without the other (right.go). What a plan commits then needs the
+	// right first.
+	Fenced bool
 }
 
 // mayMoveOnLoss reports whether the loss of region lost may move a group off

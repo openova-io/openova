@@ -348,6 +348,15 @@ func plan(g Group, rec *Record, v View, p Policy) Result {
 				}
 			}
 		}
+		if moveOnLoss(g, from, v, p) && from != desired {
+			if l, _ := lost(v, from, p); !l {
+				res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
+				res.Message = fmt.Sprintf("the move from %s to %s is not begun: %s does not answer; once it is lost, %s takes over without it", from, desired, from, desired)
+				return res
+			}
+			rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", from, desired, v.Now.Unix()), From: from, To: desired, StartedAt: ts(v.Now), LossMode: true}
+			break
+		}
 		// A planned move demotes the writer first. A target that does not
 		// follow the writer could then not promote with its token, and the
 		// group would have no writer: such a move is not begun.

@@ -117,6 +117,9 @@ type Controller struct {
 	// With one it is asked at every decision and again at every commit, and
 	// GitRegion counts no more.
 	GitWriter func() WriterHold
+	// Rights says which region may confirm writes without the other one. With a
+	// writer lease nothing that needs a right is committed without it.
+	Rights Rights
 	// Drill measures a declared loss of the writer region, after each tick
 	// (nil = no writer lease, so no survivor to measure).
 	Drill func(context.Context) error
@@ -127,6 +130,8 @@ type Controller struct {
 	standbys map[string]map[string]transition.StandbyClock
 	// gaps: member key → its open gap with the latest position seen.
 	gaps map[string]transition.StandbyGap
+	// covered: member key → since when both regions have every write.
+	covered map[string]coverage
 	// standing is, per group, the reason last logged why it stands still
 	// without a lease on the lease branch.
 	standing map[string]string
@@ -478,6 +483,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 	policy.RebootWait = c.RebootWait
 	policy.GitRegion, policy.SovereignRegions = c.GitRegion, c.Regions
 	if c.GitWriter != nil {
+		policy.Fenced = true
 		if policy.GitRegion = judged.Region; judged.Region == "" {
 			policy.GitUnknown = gitUnknown
 		}
@@ -549,6 +555,9 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		res = transition.PlanBlocked(g, lease.Transition, view, policy, blocked)
 	}
 	res = c.withoutLease(g, held, view, policy, res)
+	if lease.MayAct(c.Region, now) {
+		res = c.withRights(ctx, judged, g, lease.Transition, view, policy, res)
+	}
 	if res.Record == nil {
 		// A lease written for a release or a gap keeps the record it has.
 		res.Record = lease.Transition // nil = unchanged

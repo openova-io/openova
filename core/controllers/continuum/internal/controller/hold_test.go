@@ -24,35 +24,66 @@ func (p cutPeers) Fetch(ctx context.Context, region string, ts []observe.Target)
 	return p.simPeers.Fetch(ctx, region, ts)
 }
 
-// Whether a writer may wait for its peer region is asked of the region that
-// holds the writer lease now, and its commit ends the wait. GitRegion is the
-// region of the start in every case, and right in none of them by itself.
+// witness is the register of the rights in memory.
+type witness struct {
+	mu   sync.Mutex
+	now  func() time.Time
+	held map[string]Right
+	err  error
+}
+
+func newWitness(now func() time.Time) *witness { return &witness{now: now, held: map[string]Right{}} }
+
+func (w *witness) Read(_ context.Context, key string) (Right, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.held[key], w.err
+}
+
+func (w *witness) Swap(_ context.Context, key, regions string, from Right) (Right, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.err != nil {
+		return Right{}, w.err
+	}
+	if w.held[key].Generation != from.Generation {
+		return Right{}, ErrConflict
+	}
+	w.held[key] = Right{Regions: regions, Generation: from.Generation + 1, Since: w.now()}
+	return w.held[key], nil
+}
+
+// A write waits for the other region wherever the writer lease is, and the wait
+// ends only by the region that holds it. While that is the other region, writes
+// wait on: it could promote its own copy. GitRegion is the region of the start in
+// every case, and right in none of them by itself.
 func TestWriterHold_WritesGoOnAfterTheLossOfTheOtherRegion(t *testing.T) {
 	for _, tc := range []struct {
 		name, db, start, holder string
 		// cut: only the link is cut, both regions live and the holder keeps the
 		// lease at the witness. Otherwise the region without the database is lost.
 		cut bool
-		// waits: with both regions there, a write waits for the other one.
-		waits bool
 	}{
-		{"the Git writer was moved beside the database", regionB, regionA, regionB, false, true},
-		{"the Git writer was moved away from the database", regionA, regionA, regionB, false, false},
-		{"the Git writer never moved", regionA, regionA, regionA, false, true},
-		{"the link is cut and the database's region holds the lease", regionA, regionB, regionA, true, true},
-		{"the link is cut and the other region holds the lease", regionA, regionA, regionB, true, false},
+		{"the Git writer was moved beside the database", regionB, regionA, regionB, false},
+		{"the Git writer was moved away from the database", regionA, regionA, regionB, false},
+		{"the Git writer never moved", regionA, regionA, regionA, false},
+		{"the link is cut and the database's region holds the lease", regionA, regionB, regionA, true},
+		{"the link is cut and the other region holds the lease", regionA, regionA, regionB, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := pairOf(t, tc.db, tc.db)
 			clock, cut := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), false
 			var cs []*Controller
+			rights, holder := newWitness(func() time.Time { return clock }), tc.holder
 			for _, r := range []string{regionA, regionB} {
-				hold := WriterHold{Region: tc.holder}
-				if r == tc.holder {
-					hold.Term = 1
+				hold := func() WriterHold {
+					if r == holder {
+						return WriterHold{Region: r, Term: 1}
+					}
+					return WriterHold{Region: holder}
 				}
 				cs = append(cs, &Controller{Dyn: newDyn(), Store: s.store, Local: simLocal{s, r}, Peers: cutPeers{simPeers{s}, &cut}, Region: r, GitRegion: tc.start,
-					GitWriter: func() WriterHold { return hold }, Now: func() time.Time { return clock }})
+					GitWriter: hold, Rights: rights, Now: func() time.Time { return clock }})
 			}
 			ever := false
 			run := func(d time.Duration) {
@@ -68,16 +99,31 @@ func TestWriterHold_WritesGoOnAfterTheLossOfTheOtherRegion(t *testing.T) {
 			}
 			s.stream = &transition.StandbyStream{Peer: "db", Streams: transition.True}
 			run(5 * time.Minute)
-			if ever != tc.waits {
-				t.Fatalf("writes were made to wait for the other region = %t, want %t", ever, tc.waits)
+			if !ever {
+				t.Fatal("writes were never made to wait for the other region")
 			}
 			if cut = tc.cut; !cut {
 				s.down[map[string]string{regionA: regionB, regionB: regionA}[tc.db]] = true
 			}
 			s.stream = &transition.StandbyStream{Peer: "db", Streams: transition.False}
 			run(DefaultRegionLoss + time.Minute)
+			if holder != tc.db {
+				if !s.fields(tc.db).PeerStandby {
+					t.Fatal("the writer goes on alone while the other region holds the lease")
+				}
+				holder = tc.db // it took the lease that the lost region let go
+				run(time.Minute)
+			}
 			if s.fields(tc.db).PeerStandby {
 				t.Error("writes still wait for a region that nobody reaches")
+			}
+			if len(rights.held) != 1 {
+				t.Fatalf("one database, %d rights", len(rights.held))
+			}
+			for key, r := range rights.held {
+				if r.Regions != tc.db {
+					t.Errorf("%s goes on alone and the right is with %q", key, r.Regions)
+				}
 			}
 			if !s.dbs[tc.db].primary {
 				t.Error("the database is no longer the writer")
@@ -93,7 +139,7 @@ func TestWriterHold_AnUnknownHolderChangesNothing(t *testing.T) {
 	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	hold := WriterHold{Region: regionA, Term: 1}
 	c := &Controller{Dyn: newDyn(), Store: s.store, Local: simLocal{s, regionA}, Peers: simPeers{s}, Region: regionA, GitRegion: regionA,
-		GitWriter: func() WriterHold { return hold }, Now: func() time.Time { return clock }}
+		GitWriter: func() WriterHold { return hold }, Rights: newWitness(func() time.Time { return clock }), Now: func() time.Time { return clock }}
 	run := func(d time.Duration) {
 		for end := clock.Add(d); clock.Before(end); clock = clock.Add(10 * time.Second) {
 			_ = c.Reconcile(context.Background())
@@ -152,7 +198,7 @@ func TestWriterHold_ADecisionOfAnotherHoldCommitsNothing(t *testing.T) {
 			clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 			asked, at := 0, [3]WriterHold{b1, b1, b1}
 			c := &Controller{Dyn: newDyn(), Store: s.store, Local: simLocal{s, regionB}, Peers: simPeers{s}, Region: regionB, GitRegion: regionA,
-				GitWriter: func() WriterHold { h := at[min(asked, 2)]; asked++; return h }, Now: func() time.Time { return clock }}
+				GitWriter: func() WriterHold { h := at[min(asked, 2)]; asked++; return h }, Rights: newWitness(func() time.Time { return clock }), Now: func() time.Time { return clock }}
 			tick := func(with [3]WriterHold) int {
 				t.Helper()
 				n := len(s.store.commits)
@@ -193,7 +239,7 @@ func TestWriterHold_TwoControllersDecideAtOnce(t *testing.T) {
 	ca := &Controller{Dyn: newDyn(), Store: other, Local: simLocal{s, regionA}, Peers: simPeers{s}, Region: regionA, GitRegion: regionA,
 		GitWriter: func() WriterHold { return WriterHold{Region: regionB} }, Now: func() time.Time { return clock }}
 	cb := &Controller{Dyn: newDyn(), Store: s.store, Local: simLocal{s, regionB}, Peers: simPeers{s}, Region: regionB, GitRegion: regionA,
-		GitWriter: func() WriterHold { return WriterHold{Region: regionB, Term: 1} }, Now: func() time.Time { return clock }}
+		GitWriter: func() WriterHold { return WriterHold{Region: regionB, Term: 1} }, Rights: newWitness(func() time.Time { return clock }), Now: func() time.Time { return clock }}
 	for range 3 {
 		var wg sync.WaitGroup
 		for _, c := range []*Controller{ca, cb} {

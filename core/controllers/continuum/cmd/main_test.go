@@ -26,6 +26,9 @@ func TestTheControllerAsksTheLeaseWhoTheWriterIs(t *testing.T) {
 		Client: writerlease.Client{BaseURL: srv.URL, Auth: func() (string, error) { return "", nil }, HTTP: srv.Client()}}
 	c := &controller.Controller{GitRegion: "fsn"}
 	wire(c, &writerlease.Promoter{Holder: h})
+	if c.Rights == nil {
+		t.Error("the controller has no register of which region may confirm alone")
+	}
 	if got := c.GitWriter(); got.Region != "" {
 		t.Errorf("before the lease was read the writer is %+v", got)
 	}
