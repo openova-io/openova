@@ -72629,6 +72629,33 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "An installation whose object store is the kit's own can give that store the login its readers already hold, and the store's own Job makes the bucket, so databases archive, the registry stores images and the secret store keeps its snapshots there; the store's servers keep the rule that no two of them share a node, whichever Helm renders the slot."
+- id: FND-704
+  title: "The check round's time limits fit today's tests"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/build-sovereign-ops.yaml
+  - scripts/ci-runner/test-any-machine.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check round of a pull request no longer turns red because the check machine is busy, in two places. The tests of sovereign-ops may take 25 minutes per package instead of Go's default of 10, because the key replacement tests alone take 6 to 7 on a check machine. The test of the common line of all machines makes the order of its two workflows itself, instead of hoping that the first one starts first."
 - id: CTL-844
   title: "The test of a committed change's order does not depend on the speed of the machine"
   area: CTL
