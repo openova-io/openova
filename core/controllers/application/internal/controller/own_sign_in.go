@@ -5,7 +5,7 @@ package controller
 //
 // There are two such sign-ins, and an Application uses one of them:
 //   - the Organization's realm (ADR-0050), whose address this controller hands
-//     to the charts of realmCharts as openova.identity. Without it such a chart
+//     to the charts of orgsignin.RealmCharts as openova.identity. Without it such a chart
 //     refuses to render or registers at a placeholder;
 //   - the Keycloak in the Organization's namespace (orgsignin), when the
 //     settings name its address. It writes the client secrets the Application
@@ -31,18 +31,6 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 )
 
-// realmCharts are the charts that read the Organization's realm from
-// openova.identity (TestRealmChartsAreTheChartsThatReadTheRealm holds the list
-// equal to the catalog). The Blueprint's own word, spec.sso.realm, does not
-// decide: Blueprints name the Organization's realm there whose charts sign in
-// elsewhere.
-var realmCharts = map[string]bool{
-	"bp-wordpress-tenant": true,
-	"bp-librechat":        true,
-	"bp-cortex":           true,
-	"bp-fingate":          true,
-}
-
 // realmOnItsWay are the reasons without identity values that end by
 // themselves: the organization-controller writes the realm, or tries again. An
 // Organization whose realm is switched off is not among them.
@@ -56,7 +44,7 @@ var realmOnItsWay = map[string]string{
 // openova.identity: its chart reads it, and no setting names another issuer
 // or switches sign-in off (oidc.enabled: false).
 func signsInAtTheRealm(app, bp *unstructured.Unstructured, params map[string]interface{}) bool {
-	if name, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "name"); !realmCharts[name] && !realmCharts[blueprintChart(bp)] {
+	if name, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "name"); !orgsignin.RealmCharts[name] && !orgsignin.RealmCharts[blueprintChart(bp)] {
 		return false
 	}
 	defaults, _, _ := unstructured.NestedMap(bp.Object, "spec", "manifests", "values")

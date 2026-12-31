@@ -125,7 +125,7 @@ func addresses(v any) []string {
 }
 
 func TestBothBirthsHaveOneSignInAndEveryBlueprintThatAsksIsToldIt(t *testing.T) {
-	asking := blueprintsAskingForTheSignIn(t)
+	asking, _ := signInsOfTheCatalog(t)
 	for _, zone := range []struct{ name, parentDomain string }{{"a zone of the pool", "omani.homes"}, {"no zone: the Sovereign's own", ""}} {
 		t.Run(zone.name, func(t *testing.T) {
 			byOrder := bornByOrder(t, zone.parentDomain)
@@ -165,16 +165,50 @@ func TestBothBirthsHaveOneSignInAndEveryBlueprintThatAsksIsToldIt(t *testing.T) 
 	}
 }
 
+// signInCatalog is where the charts of the catalog lie.
+var signInCatalog = []string{"platform/*/chart", "products/*/chart", "products/*/charts/*"}
+
+// A pull request that changes only a chart, or only the shared rule, starts
+// the workflow that runs these tests: otherwise a new Blueprint that asks for
+// the sign-in merges green and the next change of this module turns red.
+func TestTheCatalogAndTheSignInRuleStartTheseTests(t *testing.T) {
+	b, err := os.ReadFile("../../../../../../.github/workflows/test-bootstrap-api.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, _, _ := strings.Cut(string(b), "\njobs:")
+	push, pull, ok := strings.Cut(on, "\n  pull_request:")
+	if !ok {
+		t.Fatal("vacuity: the workflow has no pull_request trigger")
+	}
+	for _, dir := range append([]string{"core/controllers/pkg/orgsignin"}, signInCatalog...) {
+		for event, paths := range map[string]string{"push": push, "pull_request": pull} {
+			if !strings.Contains(paths, "\n      - '"+dir+"/**'\n") {
+				t.Errorf("a change under %s does not start these tests on %s", dir, event)
+			}
+		}
+	}
+}
+
 var (
 	signInSecretRE = regexp.MustCompile(`clientSecretName: "([a-z0-9-]+)"`)
 	readsRealmRE   = regexp.MustCompile(`dig "openova" "identity" "(realm|issuerURL)"`)
 	chartNameRE    = regexp.MustCompile(`(?m)^name:\s*"?([a-z0-9-]+)"?`)
 )
 
-// blueprintsAskingForTheSignIn walks every chart of the catalog and names the
-// ones that read a client Secret the Organization's Keycloak writes; the value
-// says whether the chart takes the realm from openova.identity.
-func blueprintsAskingForTheSignIn(t *testing.T) map[string]bool {
+// The application controller holds an Application back for the realm only where
+// the chart reads it. A chart that starts to read it, and is not in the list,
+// is installed before its sign-in again.
+func TestRealmChartsAreTheChartsThatReadTheRealm(t *testing.T) {
+	if _, realm := signInsOfTheCatalog(t); !reflect.DeepEqual(realm, orgsignin.RealmCharts) {
+		t.Fatalf("these charts read the realm: %v; the controller waits for it for %v", realm, orgsignin.RealmCharts)
+	}
+}
+
+// signInsOfTheCatalog walks every chart of the catalog. asking are the ones
+// that read a client Secret the Organization's Keycloak writes, and whether
+// they take the realm from openova.identity; realm are all that take it.
+func signInsOfTheCatalog(t *testing.T) (asking, realm map[string]bool) {
 	t.Helper()
 	root := filepath.FromSlash("../../../../../../")
 	read := func(p string) string {
@@ -192,8 +226,8 @@ func blueprintsAskingForTheSignIn(t *testing.T) map[string]bool {
 		t.Fatalf("vacuity: the Keycloak chart names the client Secrets %v", secrets)
 	}
 	var charts []string
-	for _, glob := range []string{"platform/*/chart/Chart.yaml", "products/*/chart/Chart.yaml", "products/*/charts/*/Chart.yaml"} {
-		found, err := filepath.Glob(filepath.Join(root, glob))
+	for _, glob := range signInCatalog {
+		found, err := filepath.Glob(filepath.Join(root, glob, "Chart.yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,13 +236,13 @@ func blueprintsAskingForTheSignIn(t *testing.T) map[string]bool {
 	if len(charts) < 80 {
 		t.Fatalf("vacuity: %d charts in the catalog", len(charts))
 	}
-	out := map[string]bool{}
+	asking, realm = map[string]bool{}, map[string]bool{}
 	for _, chart := range charts {
 		name := chartNameRE.FindStringSubmatch(read(chart))
 		if name == nil || name[1] == "bp-keycloak" {
 			continue
 		}
-		dir, asks, realm := filepath.Dir(chart), false, false
+		dir, asks, reads := filepath.Dir(chart), false, false
 		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -223,7 +257,7 @@ func blueprintsAskingForTheSignIn(t *testing.T) map[string]bool {
 				return nil
 			}
 			body := read(p)
-			realm = realm || readsRealmRE.MatchString(body)
+			reads = reads || readsRealmRE.MatchString(body)
 			for _, s := range secrets {
 				asks = asks || strings.Contains(body, s)
 			}
@@ -233,13 +267,16 @@ func blueprintsAskingForTheSignIn(t *testing.T) map[string]bool {
 			t.Fatal(err)
 		}
 		if asks {
-			out[name[1]] = realm
+			asking[name[1]] = reads
+		}
+		if reads {
+			realm[name[1]] = true
 		}
 	}
 	for known, want := range map[string]bool{"bp-wordpress-tenant": true, "bp-stalwart-tenant": false} {
-		if realm, asks := out[known]; !asks || realm != want {
-			t.Fatalf("vacuity: the walk found %v; want %s with %v", out, known, want)
+		if reads, asks := asking[known]; !asks || reads != want {
+			t.Fatalf("vacuity: the walk found %v; want %s with %v", asking, known, want)
 		}
 	}
-	return out
+	return asking, realm
 }

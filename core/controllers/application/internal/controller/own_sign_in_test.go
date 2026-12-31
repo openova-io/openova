@@ -2,10 +2,7 @@ package controller
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -243,49 +240,5 @@ func TestSignInHoldOnTheRealm(t *testing.T) {
 				t.Fatalf("reason %q message %q err %v; want held %v", reason, message, err, c.held)
 			}
 		})
-	}
-}
-
-// The list of charts is the catalog's: a chart that starts to read the realm
-// from openova.identity must be waited for too.
-func TestRealmChartsAreTheChartsThatReadTheRealm(t *testing.T) {
-	reads := regexp.MustCompile(`dig "openova" "identity" "(realm|issuerURL)"`)
-	name := regexp.MustCompile(`(?m)^name:\s*"?([a-z0-9-]+)"?`)
-	got := map[string]bool{}
-	var walked int
-	for _, glob := range []string{"platform/*/chart", "products/*/chart", "products/*/charts/*"} {
-		charts, err := filepath.Glob(filepath.Join("../../../../..", filepath.FromSlash(glob), "Chart.yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, chart := range charts {
-			walked++
-			files, err := filepath.Glob(filepath.Join(filepath.Dir(chart), "templates", "*"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, f := range files {
-				if ext := filepath.Ext(f); ext != ".tpl" && ext != ".yaml" {
-					continue
-				}
-				if body, err := os.ReadFile(f); err != nil { // #nosec G304 -- a chart file of this repository
-					t.Fatal(err)
-				} else if !reads.Match(body) {
-					continue
-				}
-				body, err := os.ReadFile(chart) // #nosec G304 -- a chart file of this repository
-				if err != nil {
-					t.Fatal(err)
-				}
-				m := name.FindSubmatch(body)
-				if m == nil {
-					t.Fatalf("%s names no chart", chart)
-				}
-				got[string(m[1])] = true
-			}
-		}
-	}
-	if walked < 80 || !reflect.DeepEqual(got, realmCharts) {
-		t.Fatalf("%d charts walked; these read the realm: %v; the controller waits for it for %v", walked, got, realmCharts)
 	}
 }
