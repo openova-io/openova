@@ -44,7 +44,7 @@ func newStorefront(t *testing.T, status int, platform string) *storefront {
 	}))
 	t.Cleanup(provisioning.Close)
 	s, db := newStore(t)
-	f.db, f.h = db, &Handler{Store: s, Producer: f.sent, ProvisioningURL: provisioning.URL}
+	f.db, f.h = db, &Handler{Pool: testPool, Store: s, Producer: f.sent, ProvisioningURL: provisioning.URL}
 	f.billing = newBilling(t, f.h)
 	return f
 }
