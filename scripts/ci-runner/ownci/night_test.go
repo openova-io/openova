@@ -206,7 +206,7 @@ func TestANightFromItsStartToItsRemoval(t *testing.T) {
 		t.Fatalf("after ready: %q, state %s", l.lastStart(), l.state())
 	}
 	l.git["refs/heads/main docs/ledger/acceptance/"] = "docs/ledger/acceptance/hw9-1.json\n"
-	l.git["show refs/heads/main:docs/ledger/acceptance/hw9-1.json"] = `{"deployment_id":"` + nightNew + `","result":"PASS","finished_at":"2027-01-03T00:00:00Z","checks":[]}`
+	l.git["show refs/heads/main:docs/ledger/acceptance/hw9-1.json"] = `{"deployment_id":"` + nightNew + `","result":"PASS","finished_at":"2027-01-03T00:00:00Z","checks":[{"id":"C1","state_at_run":"required","status":"PASS"}]}`
 	l.ok(l.poll())
 	if l.lastStart() != "release-night-end.yaml night="+r.ID || l.state() != nightRemoving {
 		t.Fatalf("after a green gate: %q, state %s", l.lastStart(), l.state())
@@ -510,7 +510,7 @@ func TestTheNightCountsTheRedTestsARoundLeftOut(t *testing.T) {
 		l.ok(l.poll())
 		r, err := l.current()
 		l.ok(err)
-		if r.State != nightJudged || r.Verdict != "FAIL" || !slices.Equal(r.Count.Red, []string{"C1", "L1"}) {
+		if r.State != nightJudged || r.Verdict != "FAIL" || !slices.Equal(r.Count.Red, []string{"C1", "L1"}) || !slices.Equal(r.Count.NotRun, []string{"S"}) {
 			t.Fatalf("the record is %+v, its count %+v", r, r.Count)
 		}
 		return r.Count
@@ -521,7 +521,7 @@ func TestTheNightCountsTheRedTestsARoundLeftOut(t *testing.T) {
 	}
 	id := "n20261231-0123456789ab"
 	l.ok(writeNight(l.path("history", id+".json"), &nightRecord{ID: id, Mark: nightMarkPrefix + id, State: nightRemoved, Candidate: nightCand0,
-		CreatedAt: l.clock.Add(-48 * time.Hour), Count: &nightCount{}}))
+		CreatedAt: l.clock.Add(-48 * time.Hour), Count: &nightCount{Ran: 1}}))
 	l.git["log --format=%s 0fedcba..abcdef0"] = "fix(a): one (#11)\nMerge pull request #12 from x\nfix: reverts (#9) in words\n"
 	head := func(pr, sha, workflow, desc string) {
 		t.Helper()
@@ -543,7 +543,7 @@ func TestTheNightCountsTheRedTestsARoundLeftOut(t *testing.T) {
 	}
 	l.log.Reset()
 	l.ok(l.counts())
-	if !strings.HasSuffix(l.log.String(), "FAIL\tred=2\tleft-out=2\tunknown=0\tC1 L1\n") {
+	if !strings.HasSuffix(l.log.String(), "FAIL\tred=2\tleft-out=2\tunknown=0\tnot-run=1\tC1 L1\tS\n") {
 		t.Errorf("counts prints %q", l.log)
 	}
 	// A red night stays for whoever repairs what is red, until the next one is due.

@@ -19,11 +19,16 @@ import (
 //
 // Only a test that must be green (state required) counts: one that is not built yet is red everywhere.
 type nightCount struct {
-	Red []string `json:"red"`
+	// Ran is how many required tests gave a result, PASS or FAIL. With none, the other numbers say nothing.
+	Ran int `json:"ran"`
+	// NotRun are the required tests without one: skipped, as the run did not declare what they need or as
+	// the gate's discovery failed.
+	NotRun []string `json:"not_run,omitempty"`
+	Red    []string `json:"red"`
 	// LeftOut names, for each red test a round left out, the pull requests whose round did.
 	LeftOut map[string][]int `json:"left_out"`
 	// Unknown are the red tests no round is known to have left out, while the round of a pull
-	// request, or the list of pull requests, could not be read.
+	// request, or the list of pull requests, could not be read, or the night before did not run the test.
 	Unknown []string `json:"unknown,omitempty"`
 }
 
@@ -92,35 +97,34 @@ func (n *nights) gateRecord(r *nightRecord) (*gateRecord, error) {
 
 var mergedPR = regexp.MustCompile(`(?m)(?:\(#([0-9]+)\)$|^Merge pull request #([0-9]+) )`)
 
-// pullRequests are the pull requests that came into the release since the one of the last night that
-// was judged.
-func (n *nights) pullRequests(r *nightRecord) ([]string, error) {
+// pullRequests are the pull requests that came into the release since the one of the last night in which
+// tests ran, and the required tests that night did not run.
+func (n *nights) pullRequests(r *nightRecord) (prs, notRun []string, err error) {
 	past, err := n.history()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	base := ""
 	for _, p := range past {
-		if p.Count != nil {
-			base = p.Candidate
+		if p.Count != nil && p.Count.Ran > 0 {
+			base, notRun = p.Candidate, p.Count.NotRun
 		}
 	}
 	if base == "" {
-		return nil, errors.New("no earlier night was judged, so the pull requests of the release are not known")
+		return nil, nil, errors.New("no test ran in any earlier night, so the pull requests of the release are not known")
 	}
 	commit := func(candidate string) string { return candidate[strings.LastIndex(candidate, "-")+1:] }
 	b, err := n.git("log", "--format=%s", commit(base)+".."+commit(r.Candidate))
 	if err != nil {
-		return nil, fmt.Errorf("the commits from rc/%s to rc/%s cannot be read: %w", base, r.Candidate, err)
+		return nil, nil, fmt.Errorf("the commits from rc/%s to rc/%s cannot be read: %w", base, r.Candidate, err)
 	}
-	var out []string
 	for _, m := range mergedPR.FindAllStringSubmatch(string(b), -1) {
-		if pr := m[1] + m[2]; !slices.Contains(out, pr) {
-			out = append(out, pr)
+		if pr := m[1] + m[2]; !slices.Contains(prs, pr) {
+			prs = append(prs, pr)
 		}
 	}
-	slices.Sort(out)
-	return out, nil
+	slices.Sort(prs)
+	return prs, notRun, nil
 }
 
 // ranLocalPack says whether the round of the pull request's last head ran the local pack. known is
@@ -177,11 +181,23 @@ func (n *nights) local() (map[string]bool, error) {
 func (n *nights) count(r *nightRecord, g *gateRecord) (*nightCount, error) {
 	c := &nightCount{Red: []string{}, LeftOut: map[string][]int{}}
 	for _, k := range g.Checks {
-		if k.Status == "FAIL" && k.State == "required" && !slices.Contains(c.Red, k.ID) {
-			c.Red = append(c.Red, k.ID)
+		if k.State != "required" {
+			continue
+		}
+		switch k.Status {
+		case "FAIL":
+			c.Ran++
+			if !slices.Contains(c.Red, k.ID) {
+				c.Red = append(c.Red, k.ID)
+			}
+		case "PASS":
+			c.Ran++
+		default:
+			c.NotRun = append(c.NotRun, k.ID)
 		}
 	}
 	slices.Sort(c.Red)
+	slices.Sort(c.NotRun)
 	if len(c.Red) == 0 {
 		return c, nil
 	}
@@ -189,7 +205,7 @@ func (n *nights) count(r *nightRecord, g *gateRecord) (*nightCount, error) {
 	if err != nil {
 		return nil, err
 	}
-	prs, perr := n.pullRequests(r)
+	prs, before, perr := n.pullRequests(r)
 	if perr != nil {
 		n.say("%s: %v", r.ID, perr)
 	}
@@ -198,7 +214,7 @@ func (n *nights) count(r *nightRecord, g *gateRecord) (*nightCount, error) {
 		if !local[id] {
 			c.LeftOut[id] = []int{}
 		}
-		unread := perr != nil
+		unread := perr != nil || slices.Contains(before, id)
 		for _, pr := range prs {
 			ran, known := n.ranLocalPack(pr)
 			if local[id] && !known {

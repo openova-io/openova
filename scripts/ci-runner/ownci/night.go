@@ -64,6 +64,10 @@ const (
 
 const nightMarkPrefix = "nightly-"
 
+// nightUnknown is the verdict of a night in which no required test ran, whatever the gate's record
+// says: it is no PASS, so nothing that reads a verdict takes it for a green night.
+const nightUnknown = "UNKNOWN"
+
 // nightHold is the longest a red installation stands after its night began, with or without the
 // configuration. It is far below loginLife (flight.go), after which the key its removal needs is shredded.
 const nightHold = 24 * time.Hour
@@ -364,8 +368,12 @@ func (n *nights) ended(r *nightRecord) (*nightRecord, error) {
 			return nil, err
 		}
 		r.State, r.Verdict, r.Why = nightJudged, rec.Result, ""
-		n.say("%s judged %s: %d red tests, %d of them left out by a round of a pull request: %s", r.ID, r.Verdict,
-			len(r.Count.Red), len(r.Count.LeftOut), strings.Join(r.Count.names(), " "))
+		said := fmt.Sprintf("%d red tests, %d of them left out by a round of a pull request: %s", len(r.Count.Red), len(r.Count.LeftOut), strings.Join(r.Count.names(), " "))
+		if r.Count.Ran == 0 {
+			r.Verdict, r.Why = nightUnknown, fmt.Sprintf("no required test ran, and the gate's record says %q", rec.Result)
+			said = r.Why
+		}
+		n.say("%s judged %s: %s; %d required tests did not run: %s", r.ID, r.Verdict, said, len(r.Count.NotRun), strings.Join(r.Count.NotRun, " "))
 		return r, n.save(r)
 	}
 	return r, nil
@@ -683,7 +691,8 @@ func (n *nights) seed(id, vars string) error {
 }
 
 // counts prints one line per night that was judged: when, the candidate, the verdict, how many tests
-// were red, how many of those a round had left out, and their names.
+// were red, how many of those a round had left out, how many did not run, the names of those left out and
+// the names of those that did not run. Where no test ran, the first three numbers are not known: "-".
 func (n *nights) counts() error {
 	past, err := n.history()
 	if err != nil {
@@ -701,8 +710,12 @@ func (n *nights) counts() error {
 		if r.Count == nil {
 			continue
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\tred=%d\tleft-out=%d\tunknown=%d\t%s\n", r.CreatedAt.Format(time.DateOnly), r.Candidate, r.Verdict,
-			len(r.Count.Red), len(r.Count.LeftOut), len(r.Count.Unknown), strings.Join(r.Count.names(), " "))
+		red, out, unknown := strconv.Itoa(len(r.Count.Red)), strconv.Itoa(len(r.Count.LeftOut)), strconv.Itoa(len(r.Count.Unknown))
+		if r.Count.Ran == 0 {
+			red, out, unknown = "-", "-", "-"
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\tred=%s\tleft-out=%s\tunknown=%s\tnot-run=%d\t%s\t%s\n", r.CreatedAt.Format(time.DateOnly), r.Candidate, r.Verdict,
+			red, out, unknown, len(r.Count.NotRun), strings.Join(r.Count.names(), " "), strings.Join(r.Count.NotRun, " "))
 	}
 	return w.Flush()
 }
