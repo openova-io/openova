@@ -40,6 +40,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orderstatus"
 )
 
 // orgOrder mirrors the FE Order shape in bss.api.ts so the payload
@@ -54,6 +56,8 @@ type orgOrder struct {
 	UpdatedAt  string `json:"updatedAt"`
 	TotalCents int64  `json:"totalCents"`
 	Currency   string `json:"currency"`
+	// LaunchWaits: paid, and its Organization is not launched yet.
+	LaunchWaits bool `json:"launchWaits"`
 }
 
 type orgOrdersResponse struct {
@@ -75,6 +79,7 @@ type billingOrder struct {
 	Status      string          `json:"status"`
 	CreatedAt   time.Time       `json:"created_at"`
 	PromoCode   string          `json:"promo_code"`
+	LaunchWaits bool            `json:"launch_waits"`
 }
 
 // HandleListOrgOrders — GET /api/v1/org/orders.
@@ -104,14 +109,15 @@ func (h *Handler) HandleListOrgOrders(w http.ResponseWriter, r *http.Request) {
 	orders := make([]orgOrder, 0, len(raw))
 	for _, o := range raw {
 		orders = append(orders, orgOrder{
-			ID:         o.ID,
-			TenantOrg:  o.TenantID,
-			Product:    orderProductLabel(o),
-			Status:     normalizeOrderStatusBE(o.Status),
-			CreatedAt:  rfc3339OrEmpty(o.CreatedAt),
-			UpdatedAt:  rfc3339OrEmpty(o.CreatedAt),
-			TotalCents: orderTotalCents(o),
-			Currency:   "OMR",
+			ID:          o.ID,
+			TenantOrg:   o.TenantID,
+			Product:     orderProductLabel(o),
+			Status:      orderstatus.Shown(o.Status),
+			CreatedAt:   rfc3339OrEmpty(o.CreatedAt),
+			UpdatedAt:   rfc3339OrEmpty(o.CreatedAt),
+			TotalCents:  orderTotalCents(o),
+			Currency:    "OMR",
+			LaunchWaits: o.LaunchWaits,
 		})
 	}
 	writeJSON(w, http.StatusOK, orgOrdersResponse{Orders: orders})
@@ -165,26 +171,6 @@ func jsonArrayLen(raw json.RawMessage) int {
 		return 0
 	}
 	return len(arr)
-}
-
-// normalizeOrderStatusBE collapses the billing service's order status
-// vocabulary onto the four buckets the FE OrdersPage renders
-// (pending / completed / failed / cancelled). The billing store uses
-// "paid"/"settled"/"complete" for finished orders; map those to
-// "completed" so the green pill renders.
-func normalizeOrderStatusBE(s string) string {
-	switch s {
-	case "completed", "complete", "paid", "settled", "succeeded":
-		return "completed"
-	case "failed", "error":
-		return "failed"
-	case "cancelled", "canceled", "void", "refunded":
-		return "cancelled"
-	case "pending", "processing", "open", "":
-		return "pending"
-	default:
-		return "pending"
-	}
 }
 
 // fetchOrgBilling mints the HS256 bridge token, forwards a GET to the

@@ -49,12 +49,14 @@
 // stale skip is exactly the failure being fixed. This file's job is to keep
 // OFFERING; the tenant service's job is to decide.
 //
-// WHAT IT DELIBERATELY DOES NOT DO
-// --------------------------------
-// It does not flip any order or tenant state, and it never reports a verdict
-// about an Organization. A sweep that could not reach the tenant service knows
-// only that it could not reach the tenant service — it says so and tries again
-// on the next tick, rather than recording a conclusion it did not observe.
+// WHEN AN ORDER IS CLOSED
+// -----------------------
+// An order is offered until the tenant service says that its Organization is
+// active, or that it is deleted; no age ends it (BSS-614). recordLaunch writes
+// down only what that service answered: a sweep that could not reach it knows
+// only that, and tries again on the next tick. A deleted Organization can never
+// be launched, so its payment goes back to the wallet. Until then the order is
+// marked in the sovereign-admin's list of orders.
 //
 // Refs #6242 · #4956 (the settlement gate) · #3376 · #3860.
 
@@ -68,20 +70,13 @@ import (
 	"github.com/openova-io/openova/core/services/billing/store"
 )
 
-// Settlement-launch reconciler defaults. All three are overridable by the
+// Settlement-launch reconciler defaults. Both are overridable by the
 // caller so main.go can tune them from env per Inviolable Principle #4.
 const (
 	// DefaultSettlementLaunchInterval is how often the sweep runs. A funnel
 	// customer is watching a provisioning page, so the recovery has to be
 	// measured in a minute or two, not an hour.
 	DefaultSettlementLaunchInterval = 2 * time.Minute
-
-	// DefaultSettlementLaunchLookback bounds how far back a settled order is
-	// still re-offered. Long enough to cover a tenant-service outage plus the
-	// operator noticing; short enough that an order the customer has long
-	// since abandoned becomes a support case rather than something that
-	// silently provisions weeks later.
-	DefaultSettlementLaunchLookback = 24 * time.Hour
 
 	// DefaultSettlementLaunchBatch caps one sweep so a large backlog cannot
 	// turn a recovery into a thundering herd against the tenant service.
@@ -91,7 +86,8 @@ const (
 // settlementLaunchStore is the store subset the reconciler needs. Narrow by
 // design so a test can drive the real Run loop without a database.
 type settlementLaunchStore interface {
-	ListOrdersAwaitingLaunch(ctx context.Context, lookback time.Duration, limit int) ([]store.Order, error)
+	ListOrdersAwaitingLaunch(ctx context.Context, limit int) ([]store.Order, error)
+	launchRecorder
 }
 
 // settlementLauncher is the launch leg. In production this is the Handler's own
@@ -103,11 +99,11 @@ type settlementLauncher interface {
 	// carries the order's purchase — package sku, BSS add-on SKUs, price
 	// provenance, order id (#6971 item 8) — so a reconciler-recovered launch
 	// mints the same spec.commerce as the settlement-time one.
-	launchTenant(ctx context.Context, order *store.Order) error
+	launchTenant(ctx context.Context, order *store.Order) (launchOutcome, error)
 }
 
-// SettlementLaunchReconciler re-offers the tenant launch for every settled order
-// inside the lookback window, on a ticker.
+// SettlementLaunchReconciler re-offers the tenant launch for every open order, on
+// a ticker.
 type SettlementLaunchReconciler struct {
 	// Store reads the settled orders. Required; a nil Store makes Run a no-op.
 	Store settlementLaunchStore
@@ -115,10 +111,9 @@ type SettlementLaunchReconciler struct {
 	// Launcher performs the launch call. Required; wire the billing Handler.
 	Launcher settlementLauncher
 
-	// Interval, Lookback and Batch default to the Default… constants above
+	// Interval and Batch default to the Default… constants above
 	// when left zero.
 	Interval time.Duration
-	Lookback time.Duration
 	Batch    int
 }
 
@@ -127,13 +122,6 @@ func (r *SettlementLaunchReconciler) interval() time.Duration {
 		return r.Interval
 	}
 	return DefaultSettlementLaunchInterval
-}
-
-func (r *SettlementLaunchReconciler) lookback() time.Duration {
-	if r.Lookback > 0 {
-		return r.Lookback
-	}
-	return DefaultSettlementLaunchLookback
 }
 
 func (r *SettlementLaunchReconciler) batch() int {
@@ -152,7 +140,7 @@ func (r *SettlementLaunchReconciler) Run(ctx context.Context) {
 	}
 	interval := r.interval()
 	slog.Info("settlement-launch reconciler started (#6242)",
-		"interval", interval, "lookback", r.lookback(), "batch", r.batch())
+		"interval", interval, "batch", r.batch())
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -174,15 +162,13 @@ func (r *SettlementLaunchReconciler) Run(ctx context.Context) {
 // Sweep performs exactly one pass. Exported so a test drives the real pass
 // rather than a stand-in, and so an operator surface could trigger one.
 //
-// Returns the number of orders whose launch call was accepted by the tenant
-// service this pass. That is a DELIVERY count, not a launch count — the tenant
-// service answers 200 both for "I launched it" and for "it was already
-// launched", and this side deliberately does not claim to know which.
+// Returns the number of orders the tenant service answered for this pass. That is
+// a DELIVERY count, not a launch count.
 func (r *SettlementLaunchReconciler) Sweep(ctx context.Context) int {
 	if r == nil || r.Store == nil || r.Launcher == nil {
 		return 0
 	}
-	orders, err := r.Store.ListOrdersAwaitingLaunch(ctx, r.lookback(), r.batch())
+	orders, err := r.Store.ListOrdersAwaitingLaunch(ctx, r.batch())
 	if err != nil {
 		slog.Error("settlement-launch sweep: could not read settled orders — a stranded paid Org stays stranded this pass (#6242)",
 			"error", err)
@@ -208,14 +194,11 @@ func (r *SettlementLaunchReconciler) Sweep(ctx context.Context) int {
 		// The whole row goes over, not just its TenantID: the launch body
 		// carries the order's purchase (#6971 item 8), so a recovered launch
 		// mints the same spec.commerce a first-time settlement would.
-		if err := r.Launcher.launchTenant(ctx, &o); err != nil {
-			// Not an error verdict about the Organization — only about this
-			// attempt. The next tick tries again.
-			slog.Warn("settlement-launch sweep: launch call did not land, will retry next pass (#6242)",
-				"tenant_id", o.TenantID, "order_id", o.ID, "error", err)
-			continue
+		outcome, err := r.Launcher.launchTenant(ctx, &o)
+		recordLaunch(ctx, r.Store, &o, outcome, err)
+		if err == nil {
+			delivered++
 		}
-		delivered++
 	}
 	slog.Info("settlement-launch sweep complete (#6242)",
 		"settled_orders", len(orders), "distinct_tenants", len(seen), "delivered", delivered)

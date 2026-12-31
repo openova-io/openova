@@ -194,7 +194,6 @@ func main() {
 		Store:    billingStore,
 		Launcher: h,
 		Interval: getEnvDuration("SETTLEMENT_LAUNCH_INTERVAL", handlers.DefaultSettlementLaunchInterval),
-		Lookback: getEnvDuration("SETTLEMENT_LAUNCH_LOOKBACK", handlers.DefaultSettlementLaunchLookback),
 	}
 	settlementCtx, stopSettlementLaunch := context.WithCancel(context.Background())
 	defer stopSettlementLaunch()

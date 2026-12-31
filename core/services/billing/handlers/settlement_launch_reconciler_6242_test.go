@@ -70,9 +70,15 @@ type fakeAwaitingLaunchStore struct {
 	calls  int
 }
 
-func (f *fakeAwaitingLaunchStore) ListOrdersAwaitingLaunch(context.Context, time.Duration, int) ([]store.Order, error) {
+func (f *fakeAwaitingLaunchStore) ListOrdersAwaitingLaunch(context.Context, int) ([]store.Order, error) {
 	f.calls++
 	return f.orders, f.err
+}
+
+func (*fakeAwaitingLaunchStore) NoteLaunch(context.Context, string, string) error { return nil }
+
+func (*fakeAwaitingLaunchStore) CloseDeletedOrder(context.Context, string, bool) (bool, error) {
+	return false, nil
 }
 
 // TestSettlementLaunch_RecoversAnOrgStrandedByALostLaunchCall is the whole

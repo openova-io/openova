@@ -298,6 +298,15 @@ function OrderRow({ order }: { order: Order }) {
       </td>
       <td className="orders-cell orders-cell-status">
         <StatusPill status={order.status} orderId={order.id} />
+        {order.launchWaits ? (
+          <span
+            className="orders-pill orders-pill-failed ml-2"
+            data-testid={`bss-orders-launch-waits-${order.id}`}
+            title="This order is paid and its Organization is not launched yet. The launch is offered again every few minutes; if the Organization is deleted, the payment goes back to the customer's credit."
+          >
+            Paid, not launched
+          </span>
+        ) : null}
       </td>
       <td className="orders-cell orders-cell-created" title={created.absolute}>
         <span data-testid={`bss-orders-cell-created-${order.id}`}>
@@ -348,7 +357,8 @@ const DAY_MS = 24 * 60 * 60 * 1000
  * STATUS_PRIORITY — sort pending first (operator wants in-flight work
  * surfaced), then failed (action needed), then completed, then
  * cancelled. Mirrors JobsTable's "running > pending > succeeded >
- * failed" ordering philosophy (most-actionable on top).
+ * failed" ordering philosophy (most-actionable on top). A paid order whose
+ * Organization is not launched stands above all of them.
  */
 const STATUS_PRIORITY: Record<OrderStatus, number> = {
   pending: 0,
@@ -358,6 +368,7 @@ const STATUS_PRIORITY: Record<OrderStatus, number> = {
 }
 
 function compareOrders(a: Order, b: Order): number {
+  if (a.launchWaits !== b.launchWaits) return a.launchWaits ? -1 : 1
   const pa = STATUS_PRIORITY[a.status] ?? 99
   const pb = STATUS_PRIORITY[b.status] ?? 99
   if (pa !== pb) return pa - pb

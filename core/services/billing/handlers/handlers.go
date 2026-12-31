@@ -375,8 +375,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	quote := priced.response(req.PlanID)
 
 	// The order still waits for a payment and its address is made as it is
-	// sold, or nothing is charged: the last question before the customer row,
-	// the voucher and the debit.
+	// sold, or nothing is charged: asked before the customer row is written,
+	// and again directly before the debit.
 	if !h.mayBePaid(w, r, req.TenantID) {
 		return
 	}
@@ -426,6 +426,18 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		})
 		return answer, err
 	}
+	// Asked once more directly before the debit: the questions above take their
+	// time, and the Organization can be deleted meanwhile. What is left between
+	// this answer and the debit, the open order covers: it is paid back
+	// (store.CloseDeletedOrder). A refusal because this very request was paid
+	// meanwhile, by its repeat, gets the answer of that payment.
+	if status, reason := h.paymentRefusal(ctx, req.TenantID); reason != "" {
+		if sentKey != "" && answerRepeatedCheckout(w, h.Store.FindCheckout(ctx, userID, req.TenantID, key)) {
+			return
+		}
+		respond.Error(w, status, reason)
+		return
+	}
 	balanceAfter, err := h.Store.CreditOnlyCheckout(ctx, order, key)
 	if err != nil {
 		if answerRepeatedCheckout(w, err, living...) {
@@ -458,7 +470,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusInternalServerError, "failed to complete credit-only checkout")
 		return
 	}
-	h.dispatchOrderPlaced(req.TenantID, order)
+	launch, launchErr := h.dispatchOrderPlaced(req.TenantID, order)
+	recordLaunch(context.WithoutCancel(ctx), h.Store, order, launch, launchErr)
 
 	slog.Info("checkout: settled from credit",
 		"customer_id", cust.ID, "order_id", order.ID,
@@ -1350,9 +1363,11 @@ func etagListed(header, etag string) bool {
 // field arrives empty and the manifest generator produces paths like
 // `clusters/.../tenants//namespace.yaml` that GitHub rejects with HTTP 422
 // "tree.path contains a malformed path component". Issue #105.
-func (h *Handler) dispatchOrderPlaced(tenantID string, order *store.Order) {
+//
+// It returns what came of the launch, for recordLaunch.
+func (h *Handler) dispatchOrderPlaced(tenantID string, order *store.Order) (launchOutcome, error) {
 	if h.Producer == nil {
-		return
+		return launchNotAsked, nil
 	}
 	subdomain := h.lookupTenantSubdomain(tenantID)
 	// TBD-V27 (#2042): pull the tenant's per-app configSchema values
@@ -1393,7 +1408,7 @@ func (h *Handler) dispatchOrderPlaced(tenantID string, order *store.Order) {
 	}
 	evt, err := events.NewEvent("order.placed", "billing", tenantID, payload)
 	if err != nil {
-		return
+		return launchWaits, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -1418,10 +1433,7 @@ func (h *Handler) dispatchOrderPlaced(tenantID string, order *store.Order) {
 	// purchase did not happen when it did. The recovery is the settlement-launch
 	// reconciler (settlement_launch_reconciler.go), which re-offers this same
 	// call from the durable orders table until it lands.
-	if err := h.launchTenant(context.Background(), order); err != nil {
-		slog.Error("dispatchOrderPlaced: settlement launch did not land — the reconciler will retry it (#6242)",
-			"tenant_id", tenantID, "order_id", order.ID, "error", err)
-	}
+	return h.launchTenant(context.Background(), order)
 }
 
 // launchBody is the JSON the settlement launch POSTs to core/services/tenant
@@ -1538,35 +1550,36 @@ func settlementLaunchBody(order *store.Order) launchBody {
 // body (settlementLaunchBody) so core/services/tenant persists package sku,
 // BSS add-on SKUs, price provenance and order id BEFORE it emits
 // tenant.created, and the Organization CR minted from that event carries
-// spec.commerce. An older build of that service that does not read the body
-// still launches exactly as before (it never decoded one).
-func (h *Handler) launchTenant(ctx context.Context, order *store.Order) error {
+// spec.commerce.
+//
+// The answer says what the Organization is now (readLaunchAnswer).
+func (h *Handler) launchTenant(ctx context.Context, order *store.Order) (launchOutcome, error) {
 	if h.TenantURL == "" || order == nil || order.TenantID == "" {
-		return nil
+		return launchNotAsked, nil
 	}
 	tenantID := order.TenantID
 	body, err := json.Marshal(settlementLaunchBody(order))
 	if err != nil {
-		return fmt.Errorf("marshal launch body for tenant %s: %w", tenantID, err)
+		return launchWaits, fmt.Errorf("marshal launch body for tenant %s: %w", tenantID, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	url := h.TenantURL + "/tenant/internal/tenants/" + tenantID + "/launch"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build launch request for tenant %s: %w", tenantID, err)
+		return launchWaits, fmt.Errorf("build launch request for tenant %s: %w", tenantID, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := h.callTenant(req)
 	if err != nil {
-		return fmt.Errorf("tenant launch call for %s failed: %w", tenantID, err)
+		return launchWaits, fmt.Errorf("tenant launch call for %s failed: %w", tenantID, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("tenant launch for %s returned HTTP %d", tenantID, resp.StatusCode)
+	outcome, err := readLaunchAnswer(resp)
+	if err != nil {
+		return launchWaits, fmt.Errorf("tenant launch for %s: %w", tenantID, err)
 	}
-	slog.Info("launchTenant: settlement launch dispatched", "tenant_id", tenantID)
-	return nil
+	return outcome, nil
 }
 
 // lookupTenantAppConfigs fetches the tenant's per-app configSchema values
@@ -1676,39 +1689,44 @@ func (h *Handler) lookupTenantSubdomain(tenantID string) string {
 	return address.Subdomain
 }
 
-// mayBePaid answers the checkout's last question before money moves: does the
-// order wait for a payment, and can the installation make the address it sells?
-// It writes the refusal itself and returns false when the checkout must stop:
-// also when the tenant service holds no such Organization (it was deleted in
-// another tab meanwhile, and nothing could launch it), and when that service
-// does not answer. Two payments at the same moment both pass here;
-// CreditOnlyCheckout lets one of them through.
+// mayBePaid answers the checkout's question before money moves: does the order
+// wait for a payment, and can the installation make the address it sells? It
+// writes the refusal itself and returns false when the checkout must stop: also
+// when the tenant service holds no such Organization (it was deleted in another
+// tab meanwhile, and nothing could launch it), and when that service does not
+// answer. Two payments at the same moment both pass here; CreditOnlyCheckout
+// lets one of them through.
 func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID string) bool {
-	if h.TenantURL == "" {
-		return true
+	status, reason := h.paymentRefusal(r.Context(), tenantID)
+	if reason != "" {
+		respond.Error(w, status, reason)
 	}
-	address, err := h.fetchTenantAddress(r.Context(), tenantID)
+	return reason == ""
+}
+
+// paymentRefusal is the refusal of mayBePaid, "" when there is none.
+func (h *Handler) paymentRefusal(ctx context.Context, tenantID string) (status int, reason string) {
+	if h.TenantURL == "" {
+		return 0, ""
+	}
+	address, err := h.fetchTenantAddress(ctx, tenantID)
 	switch {
 	case errors.Is(err, errTenantUnknown):
 		slog.Warn("checkout: refused, there is no such Organization — nothing charged", "tenant_id", tenantID)
-		respond.Error(w, http.StatusConflict, organizationGone)
-		return false
+		return http.StatusConflict, organizationGone
 	case err != nil:
 		slog.Error("checkout: address not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
-		respond.Error(w, http.StatusServiceUnavailable,
-			"Your address could not be confirmed just now. Nothing was charged. Please try again in a moment.")
-		return false
+		return http.StatusServiceUnavailable,
+			"Your address could not be confirmed just now. Nothing was charged. Please try again in a moment."
 	case address.PaymentRefusal != "":
 		slog.Warn("checkout: refused, nothing to pay for this Organization — nothing charged",
 			"tenant_id", tenantID, "reason", address.PaymentRefusal)
-		respond.Error(w, http.StatusConflict, address.PaymentRefusal+nothingChargedNow)
-		return false
+		return http.StatusConflict, address.PaymentRefusal + nothingChargedNow
 	case address.Refusal != "":
 		slog.Warn("checkout: refused, the address cannot be made as sold — nothing charged", "tenant_id", tenantID, "reason", address.Refusal)
-		respond.Error(w, http.StatusUnprocessableEntity, address.Refusal+" Nothing was charged.")
-		return false
+		return http.StatusUnprocessableEntity, address.Refusal + " Nothing was charged."
 	}
-	return true
+	return 0, ""
 }
 
 // The caller check of the debit port (POST /billing/metering/record). The
