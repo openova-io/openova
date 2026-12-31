@@ -99,6 +99,7 @@ func (h *Handler) RetryJob(w http.ResponseWriter, r *http.Request) {
 	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return // 404 or 409 already written
 	}
+	depID = dep.ID // the rows of a region are its Sovereign's
 
 	// RBAC: operator tier or higher, 403 otherwise; nil claims (tests) pass.
 	claims := auth.ClaimsFromContext(r.Context())

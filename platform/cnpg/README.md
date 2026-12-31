@@ -166,6 +166,9 @@ backup in the Sovereign's object store, below
 - The guard `tools/guards/cmd/cnpg-backup` stops a change that leaves a database of
   the kit without its archive. It judges the kit as one region and as each of two
   regions with the database pair on, and fails when a half of a pair is missing there.
+- A database that never archived takes the setting with an upgrade of its release:
+  while it does not archive, its primary restarts in place. A switchover would wait
+  for an upload that the old primary cannot do.
 - The databases that an Organization orders are not covered yet.
 
 ### Change the database image
