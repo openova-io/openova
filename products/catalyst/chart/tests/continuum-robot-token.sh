@@ -178,7 +178,7 @@ run upgrade kept-admin "" 201 404 || { cat "$tmp/out" >&2; fail "the mint of an 
 grep -qF 'can write held-org/catalyst-tenant' "$tmp/out" || fail "the Job does not name a repository it gave"
 ! grep -qF 'can write gone/catalyst-tenant' "$tmp/out" || fail "the Job names a repository that is not there"
 last_grant="$(grep -n '/collaborators/' "$tmp/args" | tail -n 1 | cut -d: -f1)"
-first_token="$(grep -n -e '/users/catalyst-continuum-bot/tokens' -e ' patch ' "$tmp/args" | head -n 1 | cut -d: -f1)"
+first_token="$(grep -n -m 1 -e '/users/catalyst-continuum-bot/tokens' -e ' patch ' "$tmp/args" | cut -d: -f1)"
 [ "$last_grant" -lt "$first_token" ] || fail "the token comes before the access"
 
 echo "[continuum-robot-token] Case 7: a region that takes over asks the Git server alone"
