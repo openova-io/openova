@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { RequestError, verifyMagicLink } from './api';
+import { RateLimitError, RequestError, sendMagicLink, verifyMagicLink } from './api';
 import { needsFreshCode } from './checkoutSignIn';
 
 const AUTH_SOURCE = readFileSync(join(process.cwd(), '../services/auth/handlers/handlers.go'), 'utf8');
@@ -15,16 +15,24 @@ const CONSOLE_SOURCE = readFileSync(
   'utf8',
 );
 
-/** What the customer reads when the server gives this answer. */
-async function shown(status: number, body: string): Promise<string> {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status })));
+const COMPONENT = readFileSync(join(process.cwd(), 'src/components/CheckoutStep.svelte'), 'utf8');
+
+const typeCode = () => verifyMagicLink('buyer@example.test', '000000');
+const askForCode = () => sendMagicLink('buyer@example.test');
+
+/** The error of a step when the server gives this answer. */
+async function failure(step: () => Promise<unknown>, status: number, body: string, headers?: HeadersInit): Promise<Error> {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status, headers })));
   try {
-    await verifyMagicLink('buyer@example.test', '000000');
+    await step();
   } catch (e) {
-    return (e as Error).message;
+    return e as Error;
   }
-  throw new Error('the refused code signed in');
+  throw new Error('the refused step went through');
 }
+
+/** What the customer reads when the server gives this answer to a code. */
+const shown = async (status: number, body: string) => (await failure(typeCode, status, body)).message;
 
 const wrong = (attemptsRemaining?: unknown) =>
   JSON.stringify({ error: 'pin-invalid', detail: 'code incorrect', attemptsRemaining });
@@ -77,15 +85,68 @@ describe('a code that is gone', () => {
   });
 });
 
-describe('any other answer keeps its own text', () => {
+describe('too many tries', () => {
+  // The answers of the auth service (tooMany, handlers.go) and of the gateway.
+  const wait = (seconds: number) => JSON.stringify({ error: 'too many attempts, please try again later', retry_after: seconds });
+
+  it('says how long to wait before the next code is typed', async () => {
+    const err = await failure(typeCode, 429, wait(42), { 'Retry-After': '42' });
+    expect(err.message).toBe('You have entered several sign-in codes in a short time. Wait 42 seconds, then try again.');
+    expect(err).toBeInstanceOf(RateLimitError);
+    expect((err as RateLimitError).retryAfterSec).toBe(42);
+  });
+
+  it('says how long to wait before the next code is asked for', async () => {
+    const err = await failure(askForCode, 429, wait(1));
+    expect(err.message).toBe('You have asked for several sign-in codes in a short time. Wait 1 second, then ask again.');
+  });
+
+  it('reads the wait from the header when the answer has no body', async () => {
+    expect((await failure(typeCode, 429, '', { 'Retry-After': '17' })).message).toContain('Wait 17 seconds');
+  });
+});
+
+describe('any other refusal is a sentence too', () => {
   it.each([
     [401, '{"error":"unauthorized"}'],
     [401, 'not json'],
     [401, 'null'],
+    [400, '{"error":"email and code are required"}'],
     [500, '{"error":"pin-invalid","attemptsRemaining":4}'],
     [500, '{"error":"internal error"}'],
+    [502, ''],
   ])('%i %s', async (status, body) => {
-    expect(await shown(status, body)).toBe(`${status}: ${body}`);
+    const typed = await failure(typeCode, status, body);
+    expect(typed.message).toBe('We could not check the code. Please try again in a minute.');
+    expect((typed as RequestError).status).toBe(status);
+    expect((typed as RequestError).body).toBe(body);
+    expect((await failure(askForCode, status, body)).message).toBe(
+      'We could not send the code. Please try again in a minute.',
+    );
+  });
+
+  it('says so when no answer came at all', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    await expect(typeCode()).rejects.toThrow('We could not check the code. Please try again in a minute.');
+    await expect(askForCode()).rejects.toThrow('We could not send the code. Please try again in a minute.');
+  });
+
+  it('names a refused address', async () => {
+    const body = '{"detail":"...","error":"invalid-email"}';
+    for (const step of [typeCode, askForCode]) {
+      expect((await failure(step, 400, body)).message).toBe(
+        'This is not a mail address we can use. Please write it like name@example.com.',
+      );
+    }
+  });
+
+  it('the page shows the sentence of the error, in both steps', () => {
+    for (const step of ['handleSendCode', 'handleVerify']) {
+      const start = COMPONENT.indexOf(`async function ${step}()`);
+      const body = COMPONENT.slice(start, COMPONENT.indexOf('\n  }\n', start));
+      expect(body, step).toContain('authError = e.message;');
+    }
+    expect(COMPONENT).toContain('>{authError}</p>');
   });
 });
 
@@ -96,6 +157,8 @@ describe('both sides keep the same words', () => {
       '"attemptsRemaining"',
       '"code invalidated after too many attempts"',
       '"invalid or expired code"',
+      '"invalid-email"',
+      '"retry_after"',
     ]) {
       expect(AUTH_SOURCE).toContain(word);
     }

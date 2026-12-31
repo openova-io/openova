@@ -30,31 +30,31 @@ type fakeValkey struct {
 
 // useCode does what useCodeScript does. That the two agree is shown by the same
 // tests on a real server (onEachStore).
-func (f *fakeValkey) useCode(key, attemptsKey, presented, allowed string) (codeVerdict, int) {
+func (f *fakeValkey) useCode(key, countKey, presented, allowed string) (codeVerdict, int) {
 	code, waits := f.values[key]
 	if !waits {
 		return codeNone, 0
 	}
-	if code == presented {
-		delete(f.values, key)
-		delete(f.values, attemptsKey)
-		return codeAccepted, 0
-	}
-	n := 0
-	if counted, ok := f.values[attemptsKey]; ok {
-		var err error
-		if n, err = strconv.Atoi(counted); err != nil {
-			return codeWrong, 0
+	n, err := strconv.Atoi(f.values[countKey])
+	verdict := codeWrong
+	limit, _ := strconv.Atoi(allowed)
+	switch {
+	case err != nil:
+		verdict, n = codeNone, 0
+	case code == presented:
+		verdict, n = codeAccepted, 0
+	default:
+		if n++; n >= limit {
+			verdict = codeExhausted
 		}
 	}
-	n++
-	f.values[attemptsKey] = strconv.Itoa(n)
-	if limit, _ := strconv.Atoi(allowed); n >= limit {
+	if verdict == codeWrong {
+		f.values[countKey] = strconv.Itoa(n)
+	} else {
 		delete(f.values, key)
-		delete(f.values, attemptsKey)
-		return codeExhausted, n
+		delete(f.values, countKey)
 	}
-	return codeWrong, n
+	return verdict, n
 }
 
 func (f *fakeValkey) reply(cmd []string) string {
@@ -66,19 +66,23 @@ func (f *fakeValkey) reply(cmd []string) string {
 	case "SET":
 		f.values[cmd[1]] = cmd[2]
 		return "+OK\r\n"
-	case "EVAL":
-		// EVAL script 2 code-key attempts-key code allowed life
-		if len(cmd) != 8 || cmd[1] != useCodeScript || cmd[2] != "2" {
-			return "-ERR unknown script\r\n"
-		}
-		verdict, attempts := f.useCode(cmd[3], cmd[4], cmd[5], cmd[6])
-		return fmt.Sprintf("*2\r\n:%d\r\n:%d\r\n", verdict, attempts)
-	case "INCR":
-		n, _ := strconv.Atoi(f.values[cmd[1]])
-		f.values[cmd[1]] = strconv.Itoa(n + 1)
-		return fmt.Sprintf(":%d\r\n", n+1)
-	case "EXPIRE":
+	case "DEL":
+		delete(f.values, cmd[1])
 		return ":1\r\n"
+	case "EVAL":
+		// EVAL script count-of-keys keys... arguments...
+		switch {
+		case cmd[1] == putCodeScript && len(cmd) == 7:
+			f.values[cmd[3]], f.values[cmd[4]] = cmd[5], "0"
+			return ":1\r\n"
+		case cmd[1] == useCodeScript && len(cmd) == 7:
+			verdict, attempts := f.useCode(cmd[3], cmd[4], cmd[5], cmd[6])
+			return fmt.Sprintf("*2\r\n:%d\r\n:%d\r\n", verdict, attempts)
+		case cmd[1] == countCallerScript && len(cmd) == 5:
+			n, _ := strconv.Atoi(f.values[cmd[3]])
+			f.values[cmd[3]] = strconv.Itoa(n + 1)
+			return fmt.Sprintf("*2\r\n:%d\r\n:%s\r\n", n+1, cmd[4])
+		}
 	}
 	return "-ERR unknown command\r\n"
 }
@@ -164,7 +168,9 @@ func onEachStore(t *testing.T, test func(*testing.T, valkey.Client)) {
 func waitingCode(t *testing.T, c valkey.Client) string {
 	t.Helper()
 	email := uuid.NewString() + "@example.test"
-	set(t, c, "magic:"+email, "123456")
+	if err := putCode(context.Background(), c, email, "123456", time.Minute); err != nil {
+		t.Fatal(err)
+	}
 	return email
 }
 
@@ -217,17 +223,27 @@ func TestAWrongCodeSaysHowManyAttemptsAreLeft(t *testing.T) {
 	})
 }
 
-func TestAnUncountedWrongCodeCarriesNoNumber(t *testing.T) {
+// A wrong code that cannot be counted would be free: without a usable count the
+// code itself is taken away, also from the one who knows it.
+func TestACodeWithoutItsCountIsNoCode(t *testing.T) {
 	onEachStore(t, func(t *testing.T, c valkey.Client) {
-		h, email := &Handler{Valkey: c}, waitingCode(t, c)
-		set(t, c, "magic:"+email+":attempts", "not a number")
-
-		got := refusalOf(t, present(h, email, "000000"))
-		if got["error"] != "pin-invalid" {
-			t.Fatalf("answer %v, want pin-invalid", got)
-		}
-		if n, ok := got["attemptsRemaining"]; ok {
-			t.Fatalf("an attempt that was not counted answered with %v left", n)
+		for name, spoil := range map[string]func(string){
+			"the count is missing": func(email string) {
+				if err := c.Do(context.Background(), c.B().Del().Key(attemptsKey(email)).Build()).Error(); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"the count is no number": func(email string) { set(t, c, attemptsKey(email), "not a number") },
+		} {
+			for _, first := range []string{"000000", "123456"} {
+				h, email := &Handler{Valkey: c}, waitingCode(t, c)
+				spoil(email)
+				for _, code := range []string{first, "123456"} {
+					if got := refusalOf(t, present(h, email, code)); got["error"] != "invalid or expired code" {
+						t.Errorf("%s: %s answered %v", name, code, got)
+					}
+				}
+			}
 		}
 	})
 }
