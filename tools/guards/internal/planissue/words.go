@@ -22,7 +22,7 @@ var errNoNames = errors.New(partnerNames + " is not set: without it a row that n
 
 // refuse judges the file of a row before it is committed, as a check round judges the tree:
 // a commit on main cannot be taken back. It returns one fault per check and heading. A fault
-// is public, so it names the heading and never the word.
+// stays inside the program (see refusal); even so it names the heading and never the word.
 func refuse(row string) ([]string, error) {
 	var faults []string
 	fault := func(line int, says string) {

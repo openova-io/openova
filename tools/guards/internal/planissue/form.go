@@ -70,9 +70,8 @@ func usesForm(body string) bool {
 	return len(count) >= 2
 }
 
-// parse reads the task from the body of an issue, or says what is wrong with it. No
-// fault repeats what the issue says, except an identifier: an answer is public, and a
-// name in it would notify a person.
+// parse reads the task from the body of an issue, or says what is wrong with it. A fault
+// stays inside the program (see refusal), and repeats nothing of the issue but an identifier.
 func parse(issue int, body string) (task, []string) {
 	text, count := sections(body)
 	t, faults := task{issue: issue}, []string(nil)

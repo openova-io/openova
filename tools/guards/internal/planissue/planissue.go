@@ -56,6 +56,12 @@ const (
 	attempts = 10
 	// mark begins every answer, so that the program finds its own.
 	mark = "<!-- plan-issue -->"
+	// refusal is the one answer, whatever is wrong. The issue and its earlier texts are public,
+	// so an answer that gives a reason would tell a stranger that a confidential word stands
+	// there, and so would one that gives the reason for every other fault.
+	refusal = mark + "\nNo row of the plan could be made from the text of this issue as it stands.\n\n" +
+		"The hints in the form \"New task\" say what belongs below each heading. If the text follows them, ask the maintainers of this repository. " +
+		"The next run reads the issue again."
 )
 
 // Program makes the rows. Dir is a checkout with the whole history of main; its work tree and
@@ -79,7 +85,7 @@ func (p Program) Run() error {
 	if len(open) == 0 {
 		return failed
 	}
-	rows, faults, err := p.makeRows(open)
+	rows, _, err := p.makeRows(open) // the reasons stay in here: the log of a run can be public too
 	if err != nil {
 		return errors.Join(failed, err)
 	}
@@ -87,7 +93,7 @@ func (p Program) Run() error {
 		if id := rows[i.Number]; id != "" {
 			err = p.name(i, id)
 		} else {
-			err = p.answer(i, faults[i.Number])
+			err = p.answer(i)
 		}
 		failed = errors.Join(failed, err)
 	}
@@ -251,24 +257,22 @@ func (p Program) name(i Issue, id string) error {
 	return p.Host.SetTitle(i.Number, id+" "+title)
 }
 
-// answer says on the issue what is wrong, once: not when the newest answer says the same.
-func (p Program) answer(i Issue, faults []string) error {
-	text := mark + "\nThis issue has no row in the plan yet:\n\n- " + strings.Join(faults, "\n- ") +
-		"\n\nCorrect the text of the issue. The next run reads it again and makes the row."
+// answer says on the issue that it has no row, once.
+func (p Program) answer(i Issue) error {
 	comments, err := p.Host.Comments(i.Number)
 	if err != nil {
 		return err
 	}
 	for n := len(comments) - 1; n >= 0; n-- {
 		if last := strings.TrimSpace(strings.ReplaceAll(comments[n], "\r\n", "\n")); strings.HasPrefix(last, mark) {
-			if last == text {
+			if last == refusal {
 				return nil
 			}
 			break
 		}
 	}
-	p.say("issue #%d: %s", i.Number, strings.Join(faults, " "))
-	return p.Host.Comment(i.Number, text)
+	p.say("issue #%d: no row could be made from its text", i.Number)
+	return p.Host.Comment(i.Number, refusal)
 }
 
 func (p Program) say(format string, args ...any) { _, _ = fmt.Fprintf(p.Log, format+"\n", args...) }

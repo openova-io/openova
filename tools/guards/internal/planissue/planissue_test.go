@@ -127,6 +127,16 @@ func (c checkout) pull() {
 	c.must("git", "pull", "--quiet", "--ff-only", "origin", "main")
 }
 
+// reason is what the program finds wrong with the only issue of the host. It is told to nobody.
+func (c checkout) reason(h *host) string {
+	c.t.Helper()
+	_, faults, err := c.program(h).makeRows(h.issues)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return strings.Join(faults[h.issues[0].Number], "\n")
+}
+
 // rows brings the checkout to main and returns the rows made from issues, by identifier.
 func (c checkout) rows() map[string]string {
 	c.t.Helper()
@@ -317,10 +327,13 @@ func TestAFaultyIssueIsAnsweredAndMakesNoRow(t *testing.T) {
 		"the name of installation": {form("FND: x", "S", "nothing", "seen on "+installation), "names an installation"},
 	} {
 		h := &host{issues: []Issue{issue(21, c.body)}}
+		if got := a.reason(h); !strings.Contains(got, c.want) {
+			t.Errorf("%s: refused for %q, want %q", name, got, c.want)
+		}
 		a.run(h)
 		a.run(h)
-		if len(h.comments[21]) != 1 || !strings.Contains(h.comments[21][0], c.want) || h.title(21) != "as it was opened" {
-			t.Errorf("%s: title %q, answers %q; want one with %q", name, h.title(21), h.comments[21], c.want)
+		if len(h.comments[21]) != 1 || h.title(21) != "as it was opened" {
+			t.Errorf("%s: title %q, answers %q; want one", name, h.title(21), h.comments[21])
 		}
 		for _, text := range h.comments[21] {
 			if strings.Contains(text, "@") || strings.Contains(text, installation) {
@@ -332,7 +345,7 @@ func TestAFaultyIssueIsAnsweredAndMakesNoRow(t *testing.T) {
 		t.Fatalf("rows %q, want none", a.ids())
 	}
 
-	// A faulty issue does not hold back another one; corrected, it gets its row; another fault gets another answer.
+	// A faulty issue does not hold back another one; corrected, it gets its row; another fault gets no second answer.
 	h := &host{readers: []string{"visitor"}, issues: []Issue{
 		issue(22, form("FND: x", "L", "nothing", "x")), issue(23, form("FND: Good", "S", "nothing", "x")),
 		{Number: 24, Title: "from outside", Body: form("FND: x", "S", "nothing", "x"), Author: "visitor"},
@@ -343,7 +356,7 @@ func TestAFaultyIssueIsAnsweredAndMakesNoRow(t *testing.T) {
 	a.run(h)
 	h.issues[0].Body = form("FND: Corrected", "S", "FND-601", "x")
 	a.run(h)
-	if a.ids() != "FND-601 FND-603" || len(h.comments[22]) != 2 || h.title(22) != "FND-603 Corrected" {
+	if a.ids() != "FND-601 FND-603" || len(h.comments[22]) != 1 || h.title(22) != "FND-603 Corrected" {
 		t.Errorf("rows %q, title %q, answers %q", a.ids(), h.title(22), h.comments[22])
 	}
 	if h.title(24) != "from outside" || h.title(25) != "no task" || len(h.comments) != 1 {
@@ -372,8 +385,11 @@ func TestAConfidentialWordMakesNoRow(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if len(h.comments[21]) != 1 || !strings.Contains(h.comments[21][0], c.want) || h.title(21) != "as it was opened" {
-			t.Errorf("%s: title %q, answers %q; want one with %q", name, h.title(21), h.comments[21], c.want)
+		if len(h.comments[21]) != 1 || h.title(21) != "as it was opened" {
+			t.Errorf("%s: title %q, answers %q; want one", name, h.title(21), h.comments[21])
+		}
+		if got := a.reason(h); !strings.Contains(got, c.want) || strings.Contains(got, c.word) {
+			t.Errorf("%s: refused for %q, want %q", name, got, c.want)
 		}
 		if said := strings.Join(h.comments[21], "") + log.String(); strings.Contains(said, c.word) {
 			t.Errorf("%s: the answer or the log repeats the word: %s", name, said)
@@ -387,6 +403,44 @@ func TestAConfidentialWordMakesNoRow(t *testing.T) {
 	a.run(&host{issues: []Issue{issue(21, form("FND: x", "S", "nothing", "zebracorp")), issue(22, form("FND: Good", "S", "nothing", "An over"+decision+" 3, a zebra, quaggas."))}})
 	if a.ids() != "FND-601" || !strings.Contains(a.rows()["FND-601"], "\nissue: 22\n") {
 		t.Errorf("rows %q, want FND-601 from issue 22", a.rows())
+	}
+}
+
+// Whoever reads the issue or the log of the run learns that there is no row, and not why.
+func TestEveryRefusalSaysTheSame(t *testing.T) {
+	a, _ := small(t)
+	first, from := "", ""
+	for _, c := range []struct{ name, body string }{
+		{"a malformed form", "## Title\nFND: x\n## Delivers\nx\n"},
+		{"a size that is none", form("FND: x", "L", "nothing", "x")},
+		{"an unknown task", form("FND: x", "S", "FND-999", "x")},
+		{"a partner", form("FND: x", "S", "nothing", "Seen at ZebraCorp.")},
+		{"a partner in the title", form("FND: zebra-corp", "S", "nothing", "x")},
+		{"a decision", form("FND: x", "S", "nothing", "By rul"+"ing 147.")},
+		{"an installation", form("FND: x", "S", "nothing", "seen on \x68w307")},
+	} {
+		h := &host{issues: []Issue{issue(21, c.body)}}
+		var log strings.Builder
+		p := a.program(h)
+		p.Log = &log
+		if err := p.Run(); err != nil {
+			t.Fatal(err)
+		}
+		said := strings.Join(h.comments[21], "\n--\n") + "\nlog: " + log.String()
+		if len(h.comments[21]) != 1 {
+			t.Errorf("%s: %d answers, want one", c.name, len(h.comments[21]))
+		}
+		if first == "" {
+			first, from = said, c.name
+		}
+		if said != first {
+			t.Errorf("%s is told apart from %s:\n%s\n%s", c.name, from, said, first)
+		}
+	}
+	for _, hint := range []string{"confidential", "partner", "public", "name", "decision", "word", "secret"} {
+		if strings.Contains(strings.ToLower(first), hint) {
+			t.Errorf("the answer or the log says %q: %s", hint, first)
+		}
 	}
 }
 
