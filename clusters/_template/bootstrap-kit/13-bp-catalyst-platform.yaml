@@ -1737,6 +1737,8 @@ spec:
     # chart default (443/80) always wins and the console Gateway collides with
     # the PRIMARY gateway's node:443 → 404 on every console host (a test Sovereign, #4715
     # regression: the substitute was emitted but never consumed here).
+    # Behind a firewall of its own the Gateway has 8445/8082 and the firewall's
+    # front keeps 8443/8080 (ADR-0050, point 12).
     consoleGateway:
       httpsPort: ${CONSOLE_GATEWAY_HTTPS_PORT:=443}
       httpPort: ${CONSOLE_GATEWAY_HTTP_PORT:=80}

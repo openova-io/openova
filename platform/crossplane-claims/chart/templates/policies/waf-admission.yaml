@@ -15,10 +15,13 @@
 #      180 days ahead. An exclusion the update leaves as it was is not judged
 #      again, so an object whose waiver has lapsed can still be edited; the
 #      lapsed waiver is removed by its owner, the filter keeps applying it.
-#   4. waf-coraza is accepted only for the shared Gateway kube-system/
-#      cilium-gateway and only under that Gateway's name (ADR-0050). Its front
-#      listener holds the one HTTPS port of the region's edge nodes, so a
-#      region has one; Kubernetes allows one object of a name, so a second is
+#   4. waf-coraza is accepted only for the two Gateways of kube-system and only
+#      under one name each (ADR-0050): cilium-gateway for the shared Gateway
+#      cilium-gateway, cilium-gate-bee0b646 for the console's own Gateway
+#      cilium-gateway-console, the name the console gives it (its first 11
+#      characters and 8 digits of its SHA-256). The front listener holds the
+#      public ports of its Gateway on the region's edge nodes, so a Gateway has
+#      one; Kubernetes allows one object of a name, so a second is
 #      refused here and is never reported ready. waf-native runs no listener
 #      of ours and is not judged. An object without a compositionRef gets the
 #      default (defaults.waf), and one with a compositionSelector may get
@@ -102,8 +105,9 @@ spec:
     - expression: >-
         !variables.front ||
         (object.metadata.namespace == 'kube-system' && object.metadata.name == 'cilium-gateway' && object.spec.gatewayRef.name == 'cilium-gateway') ||
+        (object.metadata.namespace == 'kube-system' && object.metadata.name == 'cilium-gate-bee0b646' && object.spec.gatewayRef.name == 'cilium-gateway-console') ||
         (variables.oldFront && oldObject.spec.gatewayRef.name == object.spec.gatewayRef.name)
-      message: "waf-coraza holds the one HTTPS port of the region's edge nodes: a region has one such firewall, named cilium-gateway in kube-system, for the Gateway cilium-gateway"
+      message: "waf-coraza holds the public ports of its Gateway on the region's edge nodes: a region has one such firewall for each of two Gateways, in kube-system, named cilium-gateway for the Gateway cilium-gateway and cilium-gate-bee0b646 for the Gateway cilium-gateway-console"
       reason: Invalid
 ---
 apiVersion: admissionregistration.k8s.io/v1

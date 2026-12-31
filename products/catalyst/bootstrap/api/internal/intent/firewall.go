@@ -52,16 +52,23 @@ const (
 	firewallNameMax = 20
 	// FirewallFrontLabel marks the firewall that holds the public ports of its
 	// Gateway: the kit's object (clusters/_template/sovereign-firewall/) and
-	// the file made from it. The Gateway behind it listens on inner ports, so
+	// the file made from it. Its value is "true" for the shared Gateway and the
+	// Gateway's name for the console's own: the kit's Kustomization of each
+	// Gateway selects its own object by it. The Gateway behind it listens on inner ports, so
 	// without this listener nothing reaches it.
 	FirewallFrontLabel = "catalyst.openova.io/gateway-front"
+	// consoleGateway is the console's own Gateway. Where it listens on the
+	// nodes, its public ports are 8443 and 8080.
+	consoleGateway = "cilium-gateway-console"
 	// firewallFrontImplementation is the one implementation that has a
 	// listener of its own.
 	firewallFrontImplementation = "coraza"
 )
 
 // firewallFields are the fields of spec a file takes over from the kit's
-// object. spec.crossplane is Crossplane's own but for the Composition's name.
+// object. spec.crossplane is Crossplane's own but for the Composition's name,
+// and spec.organizationHosts the organization controller's: a file that named
+// it would take it away from its writer.
 var firewallFields = []string{"gatewayRef", "ruleSet", "failureMode", "requestBodyLimitKb", "hostOverrides", "exclusions"}
 
 var (
@@ -302,10 +309,10 @@ func SetFirewall(ctx context.Context, d Deps, namespace, gateway string, c Firew
 
 // inFront: the firewall holds the public ports of its Gateway.
 func inFront(o *unstructured.Unstructured) bool {
-	return o != nil && o.GetLabels()[FirewallFrontLabel] == "true"
+	return o != nil && o.GetLabels()[FirewallFrontLabel] != ""
 }
 
-// gatewayHoldsPublicPorts: every listener of the Gateway is on 443 or 80, so
+// gatewayHoldsPublicPorts: every listener of the Gateway is on a public port, so
 // nothing is lost with the firewall in front of it. A Gateway that is not known
 // holds nothing.
 func gatewayHoldsPublicPorts(d Deps, namespace, gateway string) bool {
@@ -317,9 +324,13 @@ func gatewayHoldsPublicPorts(d Deps, namespace, gateway string) bool {
 	if err != nil || len(listeners) == 0 {
 		return false
 	}
+	public := map[int64]bool{443: true, 80: true}
+	if gateway == consoleGateway {
+		public[8443], public[8080] = true, true
+	}
 	for _, l := range listeners {
 		m, _ := l.(map[string]interface{})
-		if port, _, err := unstructured.NestedInt64(m, "port"); err != nil || (port != 443 && port != 80) {
+		if port, _, err := unstructured.NestedInt64(m, "port"); err != nil || !public[port] {
 			return false
 		}
 	}
@@ -339,7 +350,7 @@ func takeOver(file, live *unstructured.Unstructured) {
 		}
 	}
 	file.Object["spec"] = spec
-	file.SetLabels(map[string]string{FirewallFrontLabel: "true"})
+	file.SetLabels(map[string]string{FirewallFrontLabel: live.GetLabels()[FirewallFrontLabel]})
 }
 
 // writtenByHand: a firewall object that is not the kit's and lacks the marks
@@ -353,7 +364,7 @@ func writtenByHand(o *unstructured.Unstructured) bool {
 // DeleteFirewall deletes the firewall file of Gateway namespace/gateway whose
 // blob is ifMatch; Flux prunes the object and Crossplane what it composed. A
 // firewall written by hand that runs without a file is ErrFirewallNotInGit, one
-// in front of a Gateway that does not hold 443 and 80 itself is
+// in front of a Gateway that does not hold its public ports itself is
 // ErrFirewallInFront. No
 // file and an ifMatch of "" or gitwrite.AbsentSHA commits nothing: applied, or
 // committed while the cache still shows the object of an earlier removal; no

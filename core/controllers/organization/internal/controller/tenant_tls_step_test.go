@@ -249,7 +249,7 @@ func tlsFixture(t *testing.T, c tlsCell) (*Reconciler, *orgapi.Organization, cli
 		if err := r.Create(ctx, bridge); err != nil {
 			t.Fatalf("seed kubeconfig bridge: %v", err)
 		}
-		peer = newRegionCluster(t, regionGatewayListeners(9443, 9080))
+		peer = newRegionCluster(t, regionGatewayListeners(443, 80))
 		r.RegionClientBuilder = func([]byte) (client.Client, error) { return peer, nil }
 	}
 	return r, org, peer
@@ -453,7 +453,7 @@ func TestTLSStep_AdoptsWhatCatalystAPIWrote(t *testing.T) {
 				Data: map[string][]byte{secondaryRegionKey + ".yaml": []byte(fixtureRegionKubeconfig(secondaryRegionKey))}}); err != nil {
 				t.Fatalf("seed bridge: %v", err)
 			}
-			peer := newRegionCluster(t, regionGatewayListeners(9443, 9080))
+			peer := newRegionCluster(t, regionGatewayListeners(443, 80))
 			if tc.secret != "" {
 				cp := issuedSecret(names, tc.secret, "KEY")
 				cp.Labels = map[string]string{"catalyst.openova.io/managed-by": "catalyst-api"}

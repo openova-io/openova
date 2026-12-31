@@ -11,9 +11,10 @@
 # intent-root in flux-system with no data) at its start-up
 # (core/controllers/organization/internal/intentroot); it is never deleted.
 #
-# The firewall in front of the shared Gateway is not applied here: the
-# Kustomization sovereign-firewall-intent of bp-sovereign-tls-vars applies its
-# file in every region while the firewall is switched on (ADR-0050, point 8).
+# The firewalls in front of the shared Gateway and of the console Gateway are not
+# applied here: the Kustomizations sovereign-firewall-intent and
+# sovereign-console-firewall-intent of bp-sovereign-tls-vars apply their files in
+# every region while the firewall is switched on (ADR-0050, points 8 and 12).
 #
 # prune: deleting an intent file removes its object. wait: false: one broken
 # intent object must not hold the others.
@@ -34,7 +35,7 @@ spec:
     name: sovereign-region
   patches:
     - target:
-        labelSelector: catalyst.openova.io/gateway-front=true
+        labelSelector: catalyst.openova.io/gateway-front
       patch: |
         apiVersion: v1
         kind: any

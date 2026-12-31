@@ -18,6 +18,24 @@
 #   <name>-http   port 80: the same three filters on
 #                 <namespace>/cilium-gateway-<gateway>/listener-insecure.
 #
+# The console's own Gateway, cilium-gateway-console, has a front of its own
+# (NET-634). It is the same listener on the public ports of that Gateway, 8443
+# and 8080 (the load balancer of the console sends 443 and 80 there), with the
+# names and the certificate of the console, its API and the storefront
+# (CONSOLE_FRONT_SERVER_NAMES and CONSOLE_FRONT_CERTIFICATES). Two objects, one a
+# Gateway, claim different ports. The hosts of the Organizations are served by
+# the same Gateway and come and go while the Sovereign runs, so the
+# organization controller writes them into the object from the Gateway's
+# listeners (spec.organizationHosts):
+#   serverNames, certificates   a second filter chain with the same filters and
+#                               routes. The hosts of the console and those of the
+#                               Organizations are two chains, so that a new
+#                               Organization cuts no connection of the console
+#   passthrough, gatewayPort    a third chain without a filter: TLS ends at the
+#                               Organization's own server, so nothing here can
+#                               read it. Its bytes go to the Gateway's own
+#                               listener on this node
+#
 # Both carry the annotation cec.cilium.io/use-original-source-address "false"
 # (WF2), so the router dials the Gateway's backends from the node, as the
 # Gateway does. The routes stay the Gateway's: HTTPRoutes remain their only
@@ -69,13 +87,17 @@
 #          prefix, then ctl:ruleRemoveById for each of its rules
 #   47-54  spec.hostOverrides[0..7]: tx.request_body, inspect or pass, of one
 #          host
-#   55     tx.request_body pass: the filter does not read this request's body,
+#   55-56  an Organization's host on the console's Gateway, where the object names
+#          any: its body passes unread unless a host override says otherwise. An
+#          Organization's application decides the size of its own uploads, and
+#          an override has room for eight hosts only
+#   57     tx.request_body pass: the filter does not read this request's body,
 #          so requestBodyLimitKb does not hold for it, and rules 911100 and
 #          920420, which admit only the methods and the content types of a
 #          form, do not judge it
-#   56-57  and rule 930130, which refuses every address with .git/ in it, does
+#   58-59  and rule 930130, which refuses every address with .git/ in it, does
 #          not judge the addresses of git's own HTTP protocol
-#   58     a request of content type application/grpc: the filter does not read
+#   60     a request of content type application/grpc: the filter does not read
 #          its body, for a body it reads it holds back until the end, and a
 #          gRPC stream has none: both sides would wait. In mode block rule 920420
 #          refuses that content type (403, for a gRPC client status 7,
@@ -84,15 +106,15 @@
 #          exclusion of 920420, any body that claims the content type passes
 #          unread, whatever the service behind it is; in mode detect it passes
 #          on every host. The rule leaves a line in the log each time
-#   59     PUT, PATCH and DELETE are ordinary methods on every host, as a browser
+#   61     PUT, PATCH and DELETE are ordinary methods on every host, as a browser
 #          application saves and deletes with them
-#   60-68  the credentials a person or a program sends to the sign-in server
+#   62-70  the credentials a person or a program sends to the sign-in server
 #          are neither judged nor written to the log: the fields of its forms
 #          (/realms/, POST, unless the address names one of them as well:
 #          then everything is judged), the credential values of its admin API
 #          (/admin/realms/, POST and PUT), and the body of a whole realm's
 #          import (POST /admin/realms). Every other field is judged
-#   69-71  the addresses a sign-in returns to: rules 931100 and 934110, which
+#   71-73  the addresses a sign-in returns to: rules 931100 and 934110, which
 #          refuse a loopback address, do not judge the field redirect_uri under
 #          /realms/, nor rootUrl, baseUrl and the first 20 entries of
 #          redirectUris and webOrigins of a client that the admin API saves.
@@ -100,7 +122,7 @@
 #          compares the address with the client's list. Every other rule judges
 #          these fields. The list is long because this filter knows no pattern
 #          in the name of a field
-#   72     the Core Rule Set
+#   74     the Core Rule Set
 #
 # One entry holds one directive, a rule of a chain included.
 #
@@ -155,8 +177,8 @@ spec:
           - name: filter
             patches:
               - {type: FromCompositeFieldPath, fromFieldPath: spec.mode, toFieldPath: 'metadata.annotations[compose.openova.io/mode]'}
-              - {type: FromCompositeFieldPath, fromFieldPath: spec.failureMode, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[1].typedConfig.config.failurePolicy', transforms: [{type: map, map: {closed: FAIL_CLOSED, open: FAIL_OPEN}}]}
-              - {type: FromEnvironmentFieldPath, fromFieldPath: coraza, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[1].typedConfig.config.configuration.value', transforms: [{type: string, string: {type: Convert, convert: ToJson}}], policy: {fromFieldPath: Required}}
+              - {type: FromCompositeFieldPath, fromFieldPath: spec.failureMode, toFieldPath: 'spec.resources[0].filterChains[*].filters[0].typedConfig.httpFilters[1].typedConfig.config.failurePolicy', transforms: [{type: map, map: {closed: FAIL_CLOSED, open: FAIL_OPEN}}]}
+              - {type: FromEnvironmentFieldPath, fromFieldPath: coraza, toFieldPath: 'spec.resources[0].filterChains[*].filters[0].typedConfig.httpFilters[1].typedConfig.config.configuration.value', transforms: [{type: string, string: {type: Convert, convert: ToJson}}], policy: {fromFieldPath: Required}}
         environment:
           patches:
             - type: FromCompositeFieldPath
@@ -226,6 +248,8 @@ spec:
                           - '# host override 5, request body'
                           - '# host override 6, request body'
                           - '# host override 7, request body'
+                          - '# Organization hosts, request body unset'
+                          - '# Organization hosts, request body'
                           - 'SecRule TX:request_body "@streq pass" "id:10031,phase:1,pass,t:none,nolog,ctl:requestBodyAccess=Off,ctl:ruleRemoveById=911100,ctl:ruleRemoveById=920420"'
                           - 'SecRule TX:request_body "@streq pass" "id:10032,phase:1,pass,t:none,nolog,chain"'
                           - 'SecRule REQUEST_FILENAME "@rx [.]git/(info/refs|git-upload-pack|git-receive-pack|info/lfs/[a-z0-9/-]+)$" "t:none,ctl:ruleRemoveById=930130"'
@@ -294,6 +318,120 @@ spec:
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[5].host'}, {fromFieldPath: 'spec.hostOverrides[5].requestBody'}], strategy: string, string: {fmt: '%s" "id:10135,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.request_body=%s"'}}, toFieldPath: 'coraza.directives_map.default[52]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[6].host'}, {fromFieldPath: 'spec.hostOverrides[6].requestBody'}], strategy: string, string: {fmt: '%s" "id:10136,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.request_body=%s"'}}, toFieldPath: 'coraza.directives_map.default[53]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[7].host'}, {fromFieldPath: 'spec.hostOverrides[7].requestBody'}], strategy: string, string: {fmt: '%s" "id:10137,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.request_body=%s"'}}, toFieldPath: 'coraza.directives_map.default[54]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+            # The console's own Gateway (NET-634): its ports, names and
+            # certificates. Any other Gateway leaves the shared ones of the base.
+            - type: FromCompositeFieldPath
+              fromFieldPath: spec.gatewayRef.name
+              toFieldPath: console
+              transforms:
+                - type: match
+                  match:
+                    patterns:
+                      - type: literal
+                        literal: cilium-gateway-console
+                        result:
+                          httpsPort: 8443
+                          httpPort: 8080
+                          serverNames: ${CONSOLE_FRONT_SERVER_NAMES}
+                          certificates: ${CONSOLE_FRONT_CERTIFICATES}
+                    fallbackValue: {}
+            - {type: FromCompositeFieldPath, fromFieldPath: 'spec.organizationHosts.serverNames[0]', toFieldPath: 'coraza.directives_map.default[55]', transforms: [{type: match, match: {patterns: [{type: regexp, regexp: '^$', result: ''}], fallbackValue: 'SecRule &TX:request_body "@eq 0" "id:10050,phase:1,pass,t:none,nolog,chain"'}}]}
+            - {type: FromCompositeFieldPath, fromFieldPath: 'spec.organizationHosts.serverNames[0]', toFieldPath: 'coraza.directives_map.default[56]', transforms: [{type: match, match: {patterns: [{type: regexp, regexp: '^$', result: ''}], fallbackValue: 'SecRule SERVER_NAME "!@rx ^[^.]+[.]${SOVEREIGN_FQDN}$" "t:none,t:lowercase,setvar:tx.request_body=pass"'}}]}
+            # The Gateway's own route configuration, for every chain that has one.
+            - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: metadata.namespace}, {fromFieldPath: spec.gatewayRef.name}], strategy: string, string: {fmt: '%s/cilium-gateway-%s/listener-secure'}}, toFieldPath: routes}
+            # The hosts of the Organizations: a second filter chain, there only
+            # while the object names one. The function has no other way to add an
+            # element, so the chain stands here a second time; the chart test holds
+            # it equal to the first.
+            - type: FromCompositeFieldPath
+              fromFieldPath: 'spec.organizationHosts.serverNames[0]'
+              toFieldPath: organizationChain
+              transforms:
+                - type: match
+                  match:
+                    patterns: [{type: regexp, regexp: '^$', result: {}}]
+                    fallbackValue:
+                      filterChainMatch:
+                        transportProtocol: tls
+                      transportSocket:
+                        name: envoy.transport_sockets.tls
+                        typedConfig:
+                          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+                          commonTlsContext:
+                            alpnProtocols: [h2, http/1.1]
+                      filters:
+                        - name: envoy.filters.network.http_connection_manager
+                          typedConfig:
+                            '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                            statPrefix: front-https
+                            useRemoteAddress: true
+                            streamIdleTimeout: 3600s
+                            upgradeConfigs: [{upgradeType: websocket}]
+                            httpFilters:
+                              - name: envoy.filters.http.rbac
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                                  rules:
+                                    action: ALLOW
+                                    policies:
+                                      well-formed-host:
+                                        principals: [{any: true}]
+                                        permissions:
+                                          - {header: {name: ':authority', stringMatch: {safeRegex: {regex: '[A-Za-z0-9._-]+(:[0-9]*)?'}}}}
+                              - name: envoy.filters.http.wasm
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+                                  config:
+                                    name: coraza-filter
+                                    rootId: ""
+                                    failurePolicy: FAIL_CLOSED
+                                    vmConfig: {runtime: envoy.wasm.runtime.v8, vmId: coraza, code: {local: {filename: /var/lib/openova/coraza-filter/coraza-proxy-wasm-0.6.0.wasm}}}
+                                    configuration:
+                                      '@type': type.googleapis.com/google.protobuf.StringValue
+                                      value: ''
+                              - name: envoy.filters.http.router
+                                typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
+                            rds: {routeConfigName: ""}
+            - {type: FromCompositeFieldPath, fromFieldPath: spec.organizationHosts.serverNames, toFieldPath: organizationChain.filterChainMatch.serverNames}
+            - {type: FromCompositeFieldPath, fromFieldPath: spec.organizationHosts.certificates, toFieldPath: organizationChain.transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs}
+            # The names whose TLS ends at the Organization's own server: the bytes
+            # go on to the Gateway's inner port on the same node, unread.
+            - type: FromCompositeFieldPath
+              fromFieldPath: 'spec.organizationHosts.passthrough[0]'
+              toFieldPath: passthroughChain
+              transforms:
+                - type: match
+                  match:
+                    patterns: [{type: regexp, regexp: '^$', result: {}}]
+                    fallbackValue:
+                      filterChainMatch:
+                        transportProtocol: tls
+                      filters:
+                        - name: envoy.filters.network.tcp_proxy
+                          typedConfig:
+                            '@type': type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
+                            statPrefix: front-passthrough
+                            cluster: gateway-inner-port
+                            idleTimeout: 3600s
+            - {type: FromCompositeFieldPath, fromFieldPath: spec.organizationHosts.passthrough, toFieldPath: passthroughChain.filterChainMatch.serverNames}
+            - type: FromCompositeFieldPath
+              fromFieldPath: 'spec.organizationHosts.passthrough[0]'
+              toFieldPath: innerPort
+              transforms:
+                - type: match
+                  match:
+                    patterns: [{type: regexp, regexp: '^$', result: {}}]
+                    fallbackValue:
+                      '@type': type.googleapis.com/envoy.config.cluster.v3.Cluster
+                      name: gateway-inner-port
+                      type: STATIC
+                      connectTimeout: 5s
+                      loadAssignment:
+                        clusterName: gateway-inner-port
+                        endpoints:
+                          - lbEndpoints:
+                              - endpoint: {address: {socketAddress: {address: 127.0.0.1, portValue: 8445}}}
+            - {type: FromCompositeFieldPath, fromFieldPath: spec.organizationHosts.gatewayPort, toFieldPath: 'innerPort.loadAssignment.endpoints[0].lbEndpoints[0].endpoint.address.socketAddress.portValue'}
         resources:
           - name: front-https
             base:
@@ -362,14 +500,23 @@ spec:
                                       vmConfig: {runtime: envoy.wasm.runtime.v8, vmId: coraza, code: {local: {filename: /var/lib/openova/coraza-filter/coraza-proxy-wasm-0.6.0.wasm}}}
                                       configuration:
                                         '@type': type.googleapis.com/google.protobuf.StringValue
+                                        value: ''
                                 - name: envoy.filters.http.router
                                   typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
                               rds: {routeConfigName: ""}
             patches:
+              - {type: FromEnvironmentFieldPath, fromFieldPath: console.httpsPort, toFieldPath: 'spec.resources[0].address.socketAddress.portValue'}
+              - {type: FromEnvironmentFieldPath, fromFieldPath: console.serverNames, toFieldPath: 'spec.resources[0].filterChains[0].filterChainMatch.serverNames'}
+              - {type: FromEnvironmentFieldPath, fromFieldPath: console.certificates, toFieldPath: 'spec.resources[0].filterChains[0].transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs'}
+              # Before the patches on filterChains[*], which write into both chains.
+              - {type: FromEnvironmentFieldPath, fromFieldPath: organizationChain, toFieldPath: 'spec.resources[0].filterChains[1]'}
               - {type: PatchSet, patchSetName: filter}
               - {type: FromCompositeFieldPath, fromFieldPath: metadata.name, toFieldPath: metadata.name, transforms: [{type: string, string: {type: Format, fmt: '%s-https'}}]}
               - {type: FromCompositeFieldPath, fromFieldPath: metadata.namespace, toFieldPath: 'spec.resources[0].filterChains[0].transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs[0].name', transforms: [{type: string, string: {type: Format, fmt: 'cilium-secrets/%s-sovereign-wildcard-tls-${SOVEREIGN_FQDN_DASHED}'}}]}
-              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: metadata.namespace}, {fromFieldPath: spec.gatewayRef.name}], strategy: string, string: {fmt: '%s/cilium-gateway-%s/listener-secure'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.rds.routeConfigName'}
+              - {type: FromEnvironmentFieldPath, fromFieldPath: routes, toFieldPath: 'spec.resources[0].filterChains[*].filters[0].typedConfig.rds.routeConfigName'}
+              # After them: this chain has no filter and no routes.
+              - {type: FromEnvironmentFieldPath, fromFieldPath: passthroughChain, toFieldPath: 'spec.resources[0].filterChains[2]'}
+              - {type: FromEnvironmentFieldPath, fromFieldPath: innerPort, toFieldPath: 'spec.resources[1]'}
               - {type: ToCompositeFieldPath, fromFieldPath: 'metadata.labels[compose.openova.io/implementation]', toFieldPath: status.implementation}
               - {type: ToCompositeFieldPath, fromFieldPath: 'metadata.annotations[compose.openova.io/mode]', toFieldPath: status.effectiveMode}
               - {type: ToCompositeFieldPath, fromFieldPath: metadata.uid, toFieldPath: status.composed, transforms: [{type: match, match: {patterns: [{type: regexp, regexp: '.+', result: true}], fallbackValue: false}}]}
@@ -429,10 +576,12 @@ spec:
                                       vmConfig: {runtime: envoy.wasm.runtime.v8, vmId: coraza, code: {local: {filename: /var/lib/openova/coraza-filter/coraza-proxy-wasm-0.6.0.wasm}}}
                                       configuration:
                                         '@type': type.googleapis.com/google.protobuf.StringValue
+                                        value: ''
                                 - name: envoy.filters.http.router
                                   typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
                               rds: {routeConfigName: ""}
             patches:
+              - {type: FromEnvironmentFieldPath, fromFieldPath: console.httpPort, toFieldPath: 'spec.resources[0].address.socketAddress.portValue'}
               - {type: PatchSet, patchSetName: filter}
               - {type: FromCompositeFieldPath, fromFieldPath: metadata.name, toFieldPath: metadata.name, transforms: [{type: string, string: {type: Format, fmt: '%s-http'}}]}
               - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: metadata.namespace}, {fromFieldPath: spec.gatewayRef.name}], strategy: string, string: {fmt: '%s/cilium-gateway-%s/listener-insecure'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.rds.routeConfigName'}

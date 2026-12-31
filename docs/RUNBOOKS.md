@@ -1699,11 +1699,11 @@ The proof after the upgrade: the check `route-host-ownership` on the compliance 
 
 ### 2.36 The web application firewall in front of the gateway
 
-A `WebApplicationFirewall` object puts the front listener of the Composition `waf-coraza` on the ports 443 and 80 of the edge nodes; the shared Gateway listens behind it on 8444 (TLS) and 8081. Without an object nothing of this exists.
+A `WebApplicationFirewall` object puts the front listener of the Composition `waf-coraza` on the public ports of its Gateway on the edge nodes. For the shared Gateway these are 443 and 80, and it listens behind the front on 8444 (TLS) and 8081. For the console Gateway they are 8443 and 8080, and it listens on 8445 and 8082 (§16): read the points below with those ports for it. Without an object nothing of this exists.
 
 - **Nothing answers on 443 and 80.** The front did not start. `failureMode` does not help here: it says what happens to a request when the running filter fails on it. When the filter file is missing on the node or its rules do not load, the proxy refuses the whole listener, with `open` as with `closed`. The reason stands in the proxy's log: `kubectl -n kube-system logs -l k8s-app=cilium-envoy --prefix --tail=-1 --since=15m | grep -iE "wasm|coraza|listener"`.
 - **The serving probe is green on 8444 or 8081.** That proves that the Gateway behind the front listens and routes. It does not prove the front: not that 443 and 80 are bound, not that the filter loaded, not that the front has the certificates. Only a request to 443 and 80 of an edge node proves that.
-- **A second object** of `waf-coraza` is not refused when it is made. Its listener cannot take the ports the first one holds, and the hourly proof reports it with `ready: false` and reason `PortsInUse`, so up to an hour later. Delete it: one object carries all hosts, with `hostOverrides`.
+- **A second object** of `waf-coraza` for the same Gateway is refused when it is made: each of the two Gateways has one name for its object. Where one stands all the same, its listener cannot take the ports the first one holds, and the hourly proof reports it with `ready: false` and reason `PortsInUse`. Delete it: one object carries all hosts of its Gateway, with `hostOverrides`. The objects of the two Gateways hold different ports and do not hinder each other.
 - **Uploads get 413**, also in mode `detect`: the body is as large as `requestBodyLimitKb` or larger. For a container registry, git or an object store set `requestBody: pass` in the `hostOverrides` entry of that host. An attack inside a body is then not seen on that host.
 - **A request that streams hangs.** The filter holds a body back until it ends. gRPC (content type `application/grpc`) is never held back; any other client that sends and reads at the same time needs `requestBody: pass` for its host.
 - **gRPC gets status 7, permission denied, in mode `block`.** Rule 920420 refuses the content type. Give the object an exclusion of rule 920420 for the host with the path of the gRPC service (`/<package>.<Service>/`) as `pathPrefix`. On that path the filter then inspects no body that claims to be gRPC: whoever sends the content type `application/grpc` gets a body of any size through unread, whatever the service behind the path is. So never give this exclusion to a REST API, only to the path of a gRPC service; the address and the headers there, bodies of other content types, and the other paths of the host are judged as before.
@@ -2325,7 +2325,7 @@ under hostNetwork they cannot both bind `node:443`:
 
 | Gateway | Hostnames | Node host port | Public front door |
 |---|---|---|---|
-| `cilium-gateway-console` (#4053) | `console.` `api.` `marketplace.` | **`8443`** (HTTP `8080`) | the dedicated console ELB/EIP on public `:443` |
+| `cilium-gateway-console` (#4053) | `console.` `api.` `marketplace.` | **`8443`** (HTTP `8080`); behind its firewall `8445` and `8082`, and the firewall holds `8443` and `8080` (§16) | the dedicated console ELB/EIP on public `:443` |
 | `cilium-gateway` (shared) | `auth.` `gitea.` `harbor.` `grafana.` `openbao.` `powerdns.` `newapi.` … | **`443`** (HTTP `80`) | the wildcard `*.<fqdn>` gateway ELB on public `:443` |
 
 Ports are canon in `infra/providers/_shared/cloudinit-control-plane.tftpl`
@@ -4195,11 +4195,11 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 
 ---
 
-## §16 — The web application firewall in front of the shared Gateway
+## §16 — The web application firewall in front of the public Gateways
 
 ### What it covers
 
-Off by default ([ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)). Not proven on an installation yet. The statements below come from the code and from runs of the proxy by itself; the first installation that switches it on proves them.
+Off by default ([ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)). Not proven on an installation yet. The statements below come from the code and from runs of the proxy by itself; the first installation that switches it on proves them. This section describes the firewall of the shared Gateway; [the last but one part](#the-console-gateways-own-firewall) says what is different for the console Gateway's.
 
 | Hosts | Switched on |
 |---|---|
@@ -4207,7 +4207,7 @@ Off by default ([ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-o
 | every other host of the shared Gateway, for example Grafana | an attack is passed on and written to the log. **A request body of 128 KiB or more is refused with 413**, although the host is only watched, unless the host has `requestBody: pass` |
 | the registry, Git, OpenBao, Grafana, `models.<fqdn>` and `mcp.<fqdn>` | the same for an attack in the address or a header; a body of any size passes and is not read (`requestBody: pass`) |
 | a request whose `Host` is not a well-formed name: letters, digits, dots, hyphens and underscores, then at most one port of digits | refused by the proxy itself on every host and both ports, mostly with 403 (`RBAC: access denied`), whatever state the filter is in. This includes an IPv6 address, for which no route exists |
-| `console.<fqdn>`, `api.<fqdn>`, `marketplace.<fqdn>` and every host of an Organization | **not covered**: they use the console Gateway. An installation without that second Gateway has them on the shared one: there they are watched like every other host, and the 413 above reaches their uploads |
+| `console.<fqdn>`, `api.<fqdn>`, `marketplace.<fqdn>` and every host of an Organization | **not covered by this firewall**: they use the console Gateway, which has a firewall of its own with its own switch ([below](#the-console-gateways-own-firewall)). An installation without that second Gateway has them on the shared one: there they are watched like every other host, and the 413 above reaches their uploads |
 
 What the firewall does not judge, on purpose:
 
@@ -4260,7 +4260,46 @@ The console refuses to delete this firewall (409) while the Gateway is on its in
 | A rule the filter cannot read | the listener is refused | **the same** | as above; the log names the rule |
 | The file goes away under a running listener | the listener goes on | the same | nothing, until the proxy restarts or the listener changes |
 
-So `open` is no answer to a dark port 443. That answer is to switch off, above. The console and the hosts of Organizations are not affected by any row.
+So `open` is no answer to a dark port 443. That answer is to switch off, above. The table holds for each of the two firewalls by itself: a dark port 443 of the shared Gateway leaves the console, the storefront and the hosts of Organizations up, and a dark port 8443 of the console Gateway leaves the shared hosts up. A damaged or missing file reaches both.
+
+### The console Gateway's own firewall
+
+The console Gateway carries the first pages a customer sees: the storefront, the sign-up, the console, and every host of an Organization. Its firewall is a second object, `cilium-gate-bee0b646` in `kube-system`, off by default, with two keys of its own (ADR-0050, point 12). Either firewall can be on without the other. The packs `aws`, `huawei` and `local` have it; on Hetzner there is none.
+
+| Hosts | Switched on |
+|---|---|
+| `marketplace.<fqdn>`, the storefront with the sign-up and the voucher page | an attack is refused with 403, a body of 128 KiB or more with 413 |
+| `console.<fqdn>` and `api.<fqdn>` | an attack in the address or a header is passed on and written to the log; a body of any size passes and is not read |
+| the hosts of the Organizations | the same as the console. The organization controller writes their names into the object (`spec.organizationHosts`) when an Organization comes or goes. Never write that field by hand: the next pass overwrites it |
+| an Organization's host whose TLS ends at its own server | passed on unread. The firewall cannot see into it |
+
+**Switching it on.** As above, with these differences:
+
+1. The two keys are `CONSOLE_GATEWAY_HTTPS_PORT: "8445"` and `CONSOLE_GATEWAY_HTTP_PORT: "8082"`, both together, one region after the other. The chart refuses the shared Gateway's ports and every port from 30000 on.
+2. The Kustomizations are `sovereign-firewall-gate` (one for both firewalls), `sovereign-console-firewall` and `sovereign-console-firewall-intent`.
+3. `kubectl -n kube-system get webapplicationfirewall cilium-gate-bee0b646` shows `Ready`. Compare the names in its `spec.organizationHosts` with the listeners `console-https-*` of the Gateway: each Organization must be there.
+
+**On a running installation the console, the storefront and every host of an Organization in that region do not answer between the moment the Gateway leaves its ports and the moment the firewall takes them.** Not measured; the estimate is the one above. A customer cannot buy and an Organization's applications cannot be reached in that time. The creation of an Organization waits for its certificate and its name on the front, and repeats the step until both are there.
+
+**Switching it off.** Set both keys back to `"8443"` and `"8080"`, or remove them. The Gateway takes the ports first, the firewall leaves after it. The file `kube-system.cilium-gateway-console` in the fleet intent folder stays, as above.
+
+What to know when it is on:
+
+- **Before `console.<fqdn>` goes to `block`:** the shell into a Pod, which the console offers to the sovereign-admin, opens with `/bin/sh` in its address. Two rules (932160, 932250) refuse that with 403. In `detect`, as shipped, it works. Give the object this exclusion first; its end date is at most 180 days away and has to be renewed:
+
+  ```yaml
+  exclusions:
+    - id: pod-shell
+      ruleIds: [932160, 932250]
+      host: console.<fqdn>
+      pathPrefix: /api/v1/sovereigns/
+      reason: the console's shell into a Pod names the shell in its address
+      approvedBy: "<sovereign-admin>"
+      expires: "<YYYY-MM-DD>"
+  ```
+
+- **A new Organization ends the open connections of the others.** The proxy takes the changed list of names as a new listener for the Organizations' hosts and lets the old connections run out. A page with a live feed connects again by itself; a long upload or download can break. The console and the storefront are not touched.
+- **A page that holds a connection open** (a live feed, a WebSocket) keeps it through the firewall in both modes; without any byte for an hour it is closed.
 
 ### Edge nodes
 

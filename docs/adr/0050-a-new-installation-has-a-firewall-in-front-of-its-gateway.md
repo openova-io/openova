@@ -50,7 +50,7 @@ two regions, the reference cloud, HTTP/2, a wildcard host, the filter with `fail
    replaced at once, a front that fails closed would refuse the pull that repairs it.
 4. *Uploads.* The same limit holds for every host, so an ordinary file upload to an Application above 128 KiB would be refused.
    Step 1 measured it: it happens in mode `detect` too. `requestBody: pass` in `hostOverrides` lifts it for one host.
-5. *A second object.* Two objects make two fronts for the same ports of the same nodes. Envoy rejects one of them, and nothing says so at admission.
+5. *A second object.* Two objects for one Gateway make two fronts for the same ports of the same nodes. Envoy rejects one of them, and nothing says so at admission.
 6. *Region proof.* The hourly proof finds hosts by DNS, so it may measure another region's front. An object
    in mode `detect` gets the reason `ProofFailed` although it does what it should.
 7. *The gate inside the installation.* The conformance image holds no copy of `tests/waf/corpus`, so NET-G15 fails there before its first request.
@@ -60,7 +60,7 @@ two regions, the reference cloud, HTTP/2, a wildcard host, the filter with `fail
 | Gateway | Reached at | What attaches to it | Behind this firewall |
 |---|---|---|---|
 | `kube-system/cilium-gateway`, the shared one | 443 and 80 of the edge nodes | The installation's own hosts from the kit's namespaces: sign-in, registry, Git, Grafana, secrets, DNS API, notifications, `mcp.<fqdn>`, the published model endpoint, the usage report, and the console's redirect on port 80 | yes |
-| `kube-system/cilium-gateway-console` | its own public address | `console`, `api` and `marketplace` of the installation, and **every host of an Organization**: its console, its applications, its webmail, its agent workspace. The API adds one listener and one certificate for each Organization while the installation runs | **no** |
+| `kube-system/cilium-gateway-console` | its own public address | `console`, `api` and `marketplace` of the installation, and **every host of an Organization**: its console, its applications, its webmail, its agent workspace. The organization controller adds one listener and one certificate for each Organization while the installation runs | by its own front, with its own switch (point 12) |
 | the model gateway's own Gateway | inside the cluster only (`ClusterIP`) | the model routes; from outside only through a route on the shared Gateway | through the shared Gateway |
 
 Mail (SMTP, IMAP), DNS and the link between regions have public ports of their own. They are no Gateways, and no HTTP firewall applies.
@@ -112,7 +112,7 @@ What it promises, a setting for each host or path, the contract already gives: `
 3. **Detect first, with one host that blocks.** `mode` is `detect` at level 1. The sign-in host blocks from the first day through
    `hostOverrides`: it is the most attacked host. The test `tests/waf/front` sends it what an ordinary user and an administrator send: a save, a
    delete, passwords with punctuation signs, and the sign-in of `kubectl` and `bao`, which returns to `localhost`. All other hosts **of the shared Gateway** are watched and not yet protected. The hosts of
-   the console Gateway, those of the Organizations included, are neither watched nor protected. The sovereign-admin turns a host to `block` by commit once its log shows no false match.
+   the console Gateway, those of the Organizations included, are neither watched nor protected by this front; point 12 gives them their own. The sovereign-admin turns a host to `block` by commit once its log shows no false match.
 4. **Fail closed.** `failureMode` stays `closed`, and a change is a commit of the sovereign-admin.
    *Only a well-formed host gets as far as the rules.* The route table and the firewall's rules both decide by the request's host, and they read it differently: Cilium gives each
    route the names `<host>` and `<host>:*`, so a route also takes a host with anything behind the colon, while a rule for one host asks for the exact name. A host that only the route
@@ -130,8 +130,8 @@ What it promises, a setting for each host or path, the contract already gives: `
    An installation whose console and Organizations use the shared Gateway (one public address) has more such hosts than the eight entries hold; it does not switch the firewall on before that is settled.
 6. **The front answers for exactly the zones the Gateway answers for.** Its names and certificates are rendered from the same zone list
    as the Gateway's listeners (`bp-sovereign-tls-vars`), never from a second list.
-7. **One front for the edge ports of a region, held at admission.** An object with `waf-coraza` is accepted only for the
-   shared Gateway and only under that Gateway's name. Kubernetes allows one object of a name, so a second one is refused and is never reported ready.
+7. **One front for each public Gateway of a region, held at admission.** An object with `waf-coraza` is accepted only for the
+   shared Gateway and for the console Gateway, and for each only under one name. Kubernetes allows one object of a name, so a second one is refused and is never reported ready.
 8. **One owner of the object.** The kit creates the object only where none exists. A file in the fleet intent folder takes it over,
    and that file is applied in every region, no longer in the writer region alone. Deleting the file brings the default back; removing the firewall is the change of ports in point 2.
    The console refuses to change this firewall to `waf-native`, and to remove it while the Gateway is on its inner ports: it holds the public ports then,
@@ -149,6 +149,21 @@ What it promises, a setting for each host or path, the contract already gives: `
    front selects that label. A new edge node without the file has no front and no traffic of its own listener. That the proof asks every edge node and counts such a one as red is NET-630.
 11. **A pack without host ports gets no firewall by default.** On Hetzner the gateway first moves to host ports of edge nodes (ADR-0026, CLD-184).
    Until then an object there would report a front that no traffic passes, so none is created and NET-G15 stays red there.
+12. **The console Gateway has a front of its own, behind a switch of its own** (NET-634). Points 1 to 10 hold for it, with these differences:
+   - *Ports.* Its public ports are 8443 and 8080 on the edge nodes, where its load balancer sends 443 and 80. With `CONSOLE_GATEWAY_HTTPS_PORT` 8445 and
+     `CONSOLE_GATEWAY_HTTP_PORT` 8082 the Gateway leaves them and its front takes them. The two fronts claim different ports, so both are ready side by side,
+     and each is switched without the other. The console Gateway stays a bulkhead: its front, its object and its Kustomizations are not shared with the other one.
+   - *The object* is `kube-system/cilium-gate-bee0b646`, the name the console derives from that Gateway's name. Admission accepts these two names, each for its own Gateway, and no third.
+   - *Names of the installation.* The console, its API and the storefront are fixed: the kit renders names and certificate from the same values as the Gateway's listeners.
+   - *Names of the Organizations* come and go while the installation runs. The organization controller, which writes their listeners, derives `spec.organizationHosts` of the object from
+     the live Gateway, in every region. No file and no person writes that field. These hosts are a second filter chain with the same filter and the same routes.
+     A host whose TLS ends at the Organization's own server cannot be read here: a third chain hands its bytes to the Gateway unread.
+   - *Mode.* The storefront blocks from the first day: strangers reach it, and its requests are short. The console, its API and every host of an Organization are watched, and their bodies
+     pass unread, so no upload is refused for its size and no application of an Organization for what is in a body.
+   - *Long connections.* A server-sent event stream and a WebSocket stay open through the front in both modes (`tests/waf/front/console_test.go`, measured in the proxy alone).
+   - *Limits.* When an Organization is added or removed, Envoy drains the Organizations' chain: their open connections end within its drain time and the pages connect again. The console's chain is another one
+     and is not touched. The second chain costs the 27 to 53 MiB of step 1 on each edge node. On a standing installation the console, the storefront and the Organizations' hosts do not answer
+     between the moment the Gateway leaves its ports and the moment the front takes them. On Hetzner there is no front (point 11).
 
 **Condition of the acceptance.** The default for new installations comes on only in the last step of the build plan (step 10), and only
 after the step that measures on an installation (step 9) is green. Until then nothing changes on any installation, new or standing.
@@ -166,14 +181,15 @@ Organization would meet the refusal before anyone had read a single log line of 
 everywhere.** Then nothing is protected, and NET-G15 rightly stays red.
 
 **Patterns.** A gateway filter in the shared proxy, not a second hop. Desired state in Git, one writer for each object. Bulkhead: the
-console Gateway stays a separate path. Fail closed at the trust boundary. Progressive enforcement, host by host.
+console Gateway stays a separate path, with a front of its own. Fail closed at the trust boundary. Progressive enforcement, host by host.
 
 ## Consequences
 
 - **The blast radius is a region's shared Gateway.** If the front is broken, every host of the shared Gateway in that region is dark: sign-in,
   Grafana, the registry, Git and more (point 4). The console, its API, the marketplace and every host of an Organization stay up in both cases, because they have their own Gateway.
-- **For the same reason they are not covered.** This front does not fit that Gateway as it is: it has its own address and ports, exact host names, and one listener and
-  certificate for each Organization that the API adds while the installation runs, so a front would have to be written again at each change. It is a task of its own, with a change of point 7.
+- **For the same reason this front does not cover them.** That Gateway has its own address and ports, exact host names, and one listener and
+  certificate for each Organization that come while the installation runs. It has a front of its own (point 12). Where that one is broken, the console, its API, the storefront and
+  every host of an Organization in that region are dark, and the shared hosts stay up.
 - **Port 443 is dark until the front stands.** The Gateway is on its inner ports from slot 01, the front follows slot 14. That nothing needs a shared
   host in between is inferred: certificates are issued by DNS and the console has its own path. Step 9 proves it, before the default is on.
   On a standing installation that switches on, the same gap opens between the Gateway leaving the ports and the front taking them. How long is an estimate, about five minutes, until

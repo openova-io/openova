@@ -1,8 +1,9 @@
 package bootstrapkit
 
-// The switch of the firewall in front of the shared Gateway in both
-// directions (NET-626, ADR-0050 point 8): on, changed by the console, off, on
-// again, in the writer region and in a follower region.
+// The switch of the firewall in front of the shared Gateway, and of the one in
+// front of the console's own (NET-634), in both directions (NET-626, ADR-0050
+// point 8): on, changed by the console, off, on again, in the writer region and
+// in a follower region.
 //
 // The chart bp-sovereign-tls-vars is rendered as the helm-controller renders
 // it, its lookup answered by a small API server, and the Kustomizations it
@@ -34,21 +35,34 @@ import (
 const (
 	fsFQDN     = "sovereign.example"
 	fsAPI      = "kustomize.toolkit.fluxcd.io/v1"
-	fsFront    = "WebApplicationFirewall kube-system/cilium-gateway"
 	fsConsole  = "changed by the console"
 	fsIntent   = "clusters/_template/sovereign-region/base/intent-kustomization.yaml"
 	fsPlainMap = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: intent-root, namespace: flux-system}\n"
 )
 
-// fsFile is the firewall's file in Git after one change by the console.
-const fsFile = `apiVersion: compose.openova.io/v1alpha1
+// fsSide is one of the two Gateways a firewall can stand in front of.
+type fsSide struct {
+	gateway, object, label string // names of the Gateway and its firewall, value of the front label
+	value, names           string // the ports in the chart's values, the front's host names in the ConfigMap
+	public, inner          [2]int64
+}
+
+var (
+	fsShared = fsSide{"cilium-gateway", "cilium-gateway", "true", "sharedGateway", "SHARED_FRONT_SERVER_NAMES", [2]int64{443, 80}, [2]int64{8444, 8081}}
+	fsOwn    = fsSide{"cilium-gateway-console", "cilium-gate-bee0b646", "cilium-gateway-console", "consoleGateway", "CONSOLE_FRONT_SERVER_NAMES", [2]int64{8443, 8080}, [2]int64{8445, 8082}}
+)
+
+// file is the firewall's file in Git after one change by the console.
+func (s fsSide) file() string {
+	return `apiVersion: compose.openova.io/v1alpha1
 kind: WebApplicationFirewall
 metadata:
-  name: cilium-gateway
+  name: ` + s.object + `
   namespace: kube-system
-  labels: {catalyst.openova.io/gateway-front: "true"}
+  labels: {catalyst.openova.io/gateway-front: "` + s.label + `"}
   annotations: {note: ` + fsConsole + `}
 `
+}
 
 // fsObject is one object of the modelled region with the Kustomization that
 // applied it last.
@@ -70,14 +84,19 @@ type fsRegion struct {
 	intent    map[string]string // files of the fleet intent folder
 	vars      map[string]any    // data of the ConfigMap sovereign-tls-vars
 	noFile    bool              // no edge node holds the filter file yet
+	side      fsSide            // the Gateway that release, gateway and want speak of
+	ports     map[string][2]int64
 }
 
 func fsNew(t *testing.T, chart string, writer bool) *fsRegion {
 	r := &fsRegion{t: t, chart: chart, writer: writer, ks: map[string]map[string]any{}, objects: map[string]fsObject{},
-		inventory: map[string][]string{}, ready: map[string]bool{}, intent: map[string]string{"intent-root.yaml": fsPlainMap}}
+		inventory: map[string][]string{}, ready: map[string]bool{}, intent: map[string]string{"intent-root.yaml": fsPlainMap},
+		side: fsShared, ports: map[string][2]int64{fsShared.value: fsShared.public, fsOwn.value: fsOwn.public}}
 	r.api = httptest.NewServer(http.HandlerFunc(r.serve))
 	t.Cleanup(r.api.Close)
-	r.gateway(443, 80)
+	for _, r.side = range []fsSide{fsOwn, fsShared} {
+		r.gateway(r.side.public)
+	}
 	if writer {
 		var k map[string]any
 		if err := sigsyaml.Unmarshal([]byte(sfRead(t, fsIntent)), &k); err != nil {
@@ -119,24 +138,30 @@ func (r *fsRegion) serve(w http.ResponseWriter, q *http.Request) {
 
 // gateway sets the ports the live Gateway listens on, accepted by its
 // controller. Programmed stays False, as on nodes that serve it directly.
-func (r *fsRegion) gateway(ports ...int64) {
+func (r *fsRegion) gateway(ports [2]int64) {
 	var spec, status []any
 	for i, p := range ports {
 		spec = append(spec, map[string]any{"name": fmt.Sprint("l", i), "port": p})
 		status = append(status, map[string]any{"name": fmt.Sprint("l", i)})
 	}
-	r.objects["Gateway kube-system/cilium-gateway"] = fsObject{doc: map[string]any{
+	r.objects["Gateway kube-system/"+r.side.gateway] = fsObject{doc: map[string]any{
 		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
-		"metadata": map[string]any{"name": "cilium-gateway", "namespace": "kube-system", "generation": int64(3)},
+		"metadata": map[string]any{"name": r.side.gateway, "namespace": "kube-system", "generation": int64(3)},
 		"spec":     map[string]any{"listeners": spec},
 		"status": map[string]any{"listeners": status, "conditions": []any{
 			map[string]any{"type": "Accepted", "status": "True", "observedGeneration": int64(3)},
 			map[string]any{"type": "Programmed", "status": "False", "reason": "AddressNotAssigned", "observedGeneration": int64(3)}}}}}
 }
 
-// release upgrades the release bp-sovereign-tls-vars with the two ports.
-func (r *fsRegion) release(https, http int) {
+// release upgrades the release bp-sovereign-tls-vars with the two ports; the
+// other Gateway keeps its own.
+func (r *fsRegion) release(ports [2]int64) {
 	r.t.Helper()
+	r.ports[r.side.value] = ports
+	var set []string
+	for value, p := range r.ports {
+		set = append(set, fmt.Sprintf("%s.httpsPort=%d,%s.httpPort=%d", value, p[0], value, p[1]))
+	}
 	dir := r.t.TempDir()
 	kubeconfig := filepath.Join(dir, "config")
 	text := "apiVersion: v1\nkind: Config\nclusters: [{name: x, cluster: {server: \"" + r.api.URL + "\"}}]\n" +
@@ -146,7 +171,7 @@ func (r *fsRegion) release(https, http int) {
 	}
 	cmd := exec.Command(sdHelm(r.t), "template", "sovereign-tls-vars", r.chart, "--namespace", "flux-system", "--dry-run=server", //nolint:gosec // G204: the helm of the job, the chart of the tree
 		"--kube-version", "v1.35.10", "--api-versions", fsAPI, "--set", "global.sovereignFQDN="+fsFQDN,
-		"--set", fmt.Sprintf("sharedGateway.httpsPort=%d,sharedGateway.httpPort=%d", https, http))
+		"--set", strings.Join(set, ","))
 	cmd.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig, "HELM_CACHE_HOME="+dir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -313,7 +338,7 @@ func (r *fsRegion) build(k map[string]any) []map[string]any {
 
 // front says which form of the firewall object the region holds.
 func (r *fsRegion) front() string {
-	o, ok := r.objects[fsFront]
+	o, ok := r.objects["WebApplicationFirewall kube-system/"+r.side.object]
 	switch {
 	case !ok:
 		return "absent"
@@ -369,78 +394,111 @@ func fsChart(t *testing.T) string {
 
 func TestFirewallSwitchesOnOffAndOnAgain(t *testing.T) {
 	chart := fsChart(t)
-	for _, region := range []struct {
-		name   string
-		writer bool
-	}{{"writer", true}, {"follower", false}} {
-		for _, changed := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/changed-by-the-console=%t", region.name, changed), func(t *testing.T) {
-				r := fsNew(t, chart, region.writer)
+	for i := range 8 {
+		side, writer, changed := []fsSide{fsShared, fsOwn}[i/4], i%4 < 2, i%2 == 1
+		t.Run(fmt.Sprintf("%s/writer=%t/changed-by-the-console=%t", side.gateway, writer, changed), func(t *testing.T) {
+			r := fsNew(t, chart, writer)
+			r.side = side
 
-				r.release(443, 80)
-				r.reconcile()
-				r.want("never switched on", "absent")
-				if len(r.fromChart) != 0 {
-					t.Errorf("never switched on: the chart renders %v", r.fromChart)
-				}
+			r.release(r.side.public)
+			r.reconcile()
+			r.want("never switched on", "absent")
+			if len(r.fromChart) != 0 {
+				t.Errorf("never switched on: the chart renders %v", r.fromChart)
+			}
 
-				r.release(8444, 8081)
-				r.gateway(8444, 8081)
+			r.release(r.side.inner)
+			r.gateway(r.side.inner)
+			r.reconcile()
+			form := "the first form"
+			r.want("on", form)
+			if changed {
+				form = fsConsole
+				r.intent["firewall.yaml"] = side.file()
 				r.reconcile()
-				form := "the first form"
-				r.want("on", form)
-				if changed {
-					form = fsConsole
-					r.intent["firewall.yaml"] = fsFile
-					r.reconcile()
-					r.want("on, after a change by the console", form)
-				}
+				r.want("on, after a change by the console", form)
+			}
 
-				// Off. The front stays until the Gateway holds both public
-				// ports again, whatever part of it moved first.
-				r.release(443, 80)
-				for _, ports := range [][]int64{{8444, 8081}, {443, 8081}, {8444, 80}} {
-					r.gateway(ports...)
-					r.reconcile()
-					r.want(fmt.Sprintf("switched off, the Gateway on %v", ports), form)
-				}
-				if r.vars["SHARED_FRONT_SERVER_NAMES"] == nil {
-					t.Error("switched off, the front still stands: the chart dropped the names of its certificates")
-				}
-				r.gateway(443, 80)
+			// Off. The front stays until the Gateway holds both public
+			// ports again, whatever part of it moved first.
+			r.release(r.side.public)
+			for _, ports := range [][2]int64{side.inner, {side.public[0], side.inner[1]}, {side.inner[0], side.public[1]}} {
+				r.gateway(ports)
 				r.reconcile()
-				r.want("switched off, the Gateway has its ports back", "absent")
-				r.release(443, 80)
-				r.reconcile()
-				r.want("off, the release upgraded once more", "absent")
+				r.want(fmt.Sprintf("switched off, the Gateway on %v", ports), form)
+			}
+			if r.vars[side.names] == nil {
+				t.Error("switched off, the front still stands: the chart dropped the names of its certificates")
+			}
+			r.gateway(r.side.public)
+			r.reconcile()
+			r.want("switched off, the Gateway has its ports back", "absent")
+			r.release(r.side.public)
+			r.reconcile()
+			r.want("off, the release upgraded once more", "absent")
 
-				r.release(8444, 8081)
-				r.gateway(8444, 8081)
-				r.reconcile()
-				r.want("on again", form)
+			r.release(r.side.inner)
+			r.gateway(r.side.inner)
+			r.reconcile()
+			r.want("on again", form)
 
-				r.release(443, 80)
-				r.gateway(443, 80)
-				r.reconcile()
-				r.want("off again", "absent")
-				for key, o := range r.objects {
-					if o.owner == "" && regexp.MustCompile("Firewall").MatchString(key) {
-						t.Errorf("%s has no owner", key)
-					}
+			r.release(r.side.public)
+			r.gateway(r.side.public)
+			r.reconcile()
+			r.want("off again", "absent")
+			for key, o := range r.objects {
+				if o.owner == "" && regexp.MustCompile("Firewall").MatchString(key) {
+					t.Errorf("%s has no owner", key)
 				}
-			})
+			}
+		})
+	}
+}
+
+// Each Gateway's firewall goes and comes alone: the other one keeps its object
+// and the form the console gave it.
+func TestTheTwoFirewallsSwitchAlone(t *testing.T) {
+	chart := fsChart(t)
+	for i, sides := range [][2]fsSide{{fsShared, fsOwn}, {fsOwn, fsShared}} {
+		r := fsNew(t, chart, i == 0)
+		switchTo := func(s fsSide, ports [2]int64) {
+			r.side = s
+			r.release(ports)
+			r.gateway(ports)
+			r.reconcile()
 		}
+		both := func(moment, first, second string) {
+			t.Helper()
+			for j, form := range []string{first, second} {
+				r.side = sides[j]
+				r.want(moment+": "+sides[j].gateway, form)
+			}
+		}
+		switchTo(sides[0], sides[0].inner)
+		both("one on", "the first form", "absent")
+		switchTo(sides[1], sides[1].inner)
+		both("both on", "the first form", "the first form")
+		r.intent["one.yaml"] = sides[1].file()
+		r.reconcile()
+		both("one file", "the first form", fsConsole)
+		r.intent["two.yaml"] = sides[0].file()
+		r.reconcile()
+		both("two files", fsConsole, fsConsole)
+		switchTo(sides[0], sides[0].public)
+		both("one off", "absent", fsConsole)
+		switchTo(sides[1], sides[1].public)
+		both("both off", "absent", "absent")
 	}
 }
 
 // A Gateway its controller has not taken over yet does not end the front.
 func TestFirewallStaysUntilTheGatewayIsAccepted(t *testing.T) {
 	r := fsNew(t, fsChart(t), true)
-	r.release(8444, 8081)
-	r.gateway(8444, 8081)
+	r.release(r.side.inner)
+	r.gateway(r.side.inner)
 	r.reconcile()
-	r.release(443, 80)
-	r.gateway(443, 80)
+	r.release(r.side.public)
+	r.gateway(r.side.public)
 	gw := r.objects["Gateway kube-system/cilium-gateway"].doc
 	accepted := ftbDig(gw, "status", "conditions").([]any)[0].(map[string]any)
 	for _, c := range []struct{ field, was, is any }{

@@ -1,11 +1,15 @@
-{{- /* The web application firewall in front of the shared Gateway (ADR-0050,
-       points 1, 4 and 8), as Flux Kustomizations of this region. The one
-       switch is the pair sharedGateway.httpsPort / httpPort; the helper
-       sovereign-tls-vars.firewall reads it and gives one of three states.
+{{- /* The web application firewalls in front of the shared Gateway and of the
+       console Gateway (ADR-0050, points 1, 4, 8 and 12), as Flux Kustomizations
+       of this region. Each has one switch, the pair of its Gateway's ports
+       (sharedGateway, consoleGateway); the helper sovereign-tls-vars.firewalls
+       reads them and gives each one of three states. The names below are those
+       of the shared Gateway; the console Gateway's begin with
+       sovereign-console-firewall. sovereign-firewall-gate is one for both: it
+       is about the nodes.
 
-       "" (443 and 80, never switched on): nothing is rendered.
+       "" (the public ports, never switched on): nothing is rendered.
 
-       "on" (two inner ports): the front must hold 443 and 80.
+       "on" (two inner ports): the front must hold the public ports.
        - sovereign-firewall-gate marks each edge node that holds the filter
          file, and is ready once one does. Envoy refuses the whole listener
          without the file, so the front takes only marked nodes.
@@ -15,12 +19,13 @@
          deletes the file of the firewall in Git.
        - sovereign-firewall-intent applies that file, once the console wrote
          one, from the fleet intent folder: every region has its own front and
-         one file sets them all. It drops every object without the label
-         catalyst.openova.io/gateway-front. sovereign-intent drops exactly
-         those with it, so the front has the same owners in every region and
-         its life hangs on this chart alone.
+         one file sets them all. It drops every object whose label
+         catalyst.openova.io/gateway-front does not name its own Gateway.
+         sovereign-intent drops exactly those with such a label, so the front
+         has the same owners in every region and its life hangs on this chart
+         alone.
 
-       "off" (443 and 80 again, after it was on):
+       "off" (the public ports again, after it was on):
        - sovereign-firewall-off is ready once the Gateway carries its public
          listeners again and its controller accepted them.
        - sovereign-firewall and sovereign-firewall-intent wait for that and
@@ -29,13 +34,16 @@
          The front binds the wildcard address of the other family, so both
          can be bound in between and no connection is refused.
        The file in Git stays and is applied again when the switch is on again. */}}
-{{- $state := include "sovereign-tls-vars.firewall" . }}
-{{- if $state }}
+{{- $firewalls := include "sovereign-tls-vars.firewalls" . | fromJsonArray }}
 {{- $fqdn := .Values.global.sovereignFQDN }}
+{{- $gate := false }}
+{{- range $firewalls }}{{ if eq .state "on" }}{{ $gate = true }}{{ end }}{{ end }}
+{{- if $gate }}
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
-  name: sovereign-firewall-{{ ternary "gate" "off" (eq $state "on") }}
+  name: sovereign-firewall-gate
   namespace: flux-system
   labels:
     catalyst.openova.io/component: sovereign-firewall
@@ -48,7 +56,6 @@ spec:
   sourceRef:
     kind: OCIRepository
     name: catalog
-{{- if eq $state "on" }}
   path: ./clusters/_template/sovereign-firewall/gate
   postBuild:
     substitute:
@@ -67,13 +74,33 @@ spec:
       current: >-
         has(status.observedGeneration) && status.observedGeneration == metadata.generation &&
         has(status.numberReady) && status.numberReady > 0
-{{- else }}
+{{- end }}
+{{- range $f := $firewalls }}
+{{- $state := $f.state }}
+{{- if eq $state "off" }}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: {{ $f.prefix }}-off
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  prune: true
+  wait: false
+  sourceRef:
+    kind: OCIRepository
+    name: catalog
   path: ./clusters/_template/sovereign-firewall/off
   nameSuffix: -gateway
   healthChecks:
     - apiVersion: gateway.networking.k8s.io/v1
       kind: Gateway
-      name: cilium-gateway
+      name: {{ $f.gateway }}
       namespace: kube-system
   healthCheckExprs:
     # Not the condition Programmed: it stays False (AddressNotAssigned) where
@@ -81,22 +108,23 @@ spec:
     - apiVersion: gateway.networking.k8s.io/v1
       kind: Gateway
       current: >-
-        spec.listeners.all(l, l.port == 443 || l.port == 80) &&
+        spec.listeners.all(l, l.port == {{ $f.https }} || l.port == {{ $f.http }}) &&
         has(status.listeners) && size(status.listeners) == size(spec.listeners) &&
         status.conditions.exists(c, c.type == 'Accepted' && c.status == 'True' &&
         c.observedGeneration == metadata.generation)
 {{- end }}
+{{- if $state }}
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
-  name: sovereign-firewall
+  name: {{ $f.prefix }}
   namespace: flux-system
   labels:
     catalyst.openova.io/component: sovereign-firewall
 spec:
   dependsOn:
-    - name: sovereign-firewall-{{ ternary "gate" "off" (eq $state "on") }}
+    - name: {{ ternary "sovereign-firewall-gate" (printf "%s-off" $f.prefix) (eq $state "on") }}
   interval: 1m
   retryInterval: 1m
   timeout: 3m
@@ -106,7 +134,7 @@ spec:
     kind: OCIRepository
     name: catalog
 {{- if eq $state "on" }}
-  path: ./clusters/_template/sovereign-firewall
+  path: {{ $f.path }}
   postBuild:
     substitute:
       SOVEREIGN_FQDN: {{ $fqdn | quote }}
@@ -118,13 +146,13 @@ spec:
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
-  name: sovereign-firewall-intent
+  name: {{ $f.prefix }}-intent
   namespace: flux-system
   labels:
     catalyst.openova.io/component: sovereign-firewall
 spec:
   dependsOn:
-    - name: sovereign-firewall-{{ ternary "gate" "off" (eq $state "on") }}
+    - name: {{ ternary "sovereign-firewall-gate" (printf "%s-off" $f.prefix) (eq $state "on") }}
   interval: 10m
   retryInterval: 1m
   timeout: 3m
@@ -137,7 +165,7 @@ spec:
     name: sovereign-region
   patches:
     - target:
-        labelSelector: catalyst.openova.io/gateway-front!=true
+        labelSelector: catalyst.openova.io/gateway-front!={{ $f.front }}
       patch: |
         apiVersion: v1
         kind: any
@@ -150,5 +178,6 @@ spec:
   sourceRef:
     kind: OCIRepository
     name: catalog
+{{- end }}
 {{- end }}
 {{- end }}

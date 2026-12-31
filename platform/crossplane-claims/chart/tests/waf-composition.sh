@@ -13,7 +13,7 @@
 #      a StringValue (NET-633). Every directive slot a patch writes exists in
 #      that list and no two patches write one slot; every '#' placeholder is
 #      written by exactly one patch and no patch writes over a fixed
-#      directive; in every pack slots 1, 22 and 55 to 72 read, word for word,
+#      directive; in every pack slots 1, 22 and 57 to 74 read, word for word,
 #      the engine on, the detect switch, the request-body switch, the gRPC
 #      switch, the ordinary methods, the sign-in server's credentials, the
 #      addresses a sign-in returns to and the
@@ -28,12 +28,15 @@
 #      WF3); in every pack both connection managers accept the websocket
 #      upgrade, and the HTTPS front takes host names and certificates from the
 #      variables of bp-sovereign-tls-vars and offers h2 and http/1.1
-#      (NET-633); both bind [::] with ipv4Compat, 443 and 80, and check the
+#      (NET-633); the front of the console's own Gateway has its ports, names
+#      and certificates, and its Organizations' chain is the first chain over
+#      again (NET-634); both bind [::] with ipv4Compat, 443 and 80, and check the
 #      form of the host before the filter reads the request (ADR-0050).
 #   5. The admission policy renders waf.ruleSetVersions into its version rule
 #      (judged only when the version changes), refuses pathPrefix "/" and an
 #      exclusion expiring in the past or more than 180 days ahead, admits
-#      waf-coraza for the shared Gateway only (ADR-0050), and its binding
+#      waf-coraza for the shared Gateway and the console's own only (ADR-0050),
+#      and its binding
 #      denies (WF4).
 #   6. waf-native turns mode and level into vars[2] protection_mode and
 #      vars[3] level by string Replace (detect = log; the level as text, 4 =
@@ -133,13 +136,13 @@ if [ "$uses" != 2 ]; then
 fi
 config=typedConfig.httpFilters[1].typedConfig.config.configuration
 handover="$(yq '.spec.pipeline[0].input.patchSets[] | select(.name == "filter") | .patches[] | select(.type == "FromEnvironmentFieldPath") | .fromFieldPath + " > " + .toFieldPath + ": " + ([.transforms[] | .string.type + "=" + .string.convert] | join(" ")) + ", " + .policy.fromFieldPath' "$CORAZA")"
-if [ "$handover" != "coraza > spec.resources[0].filterChains[0].filters[0].$config.value: Convert=ToJson, Required" ]; then
+if [ "$handover" != "coraza > spec.resources[0].filterChains[*].filters[0].$config.value: Convert=ToJson, Required" ]; then
   echo "FAIL: the patch set filter hands the directive list over as: $handover" >&2
   exit 1
 fi
 types="$(yq '.. | select(has("configuration")) | .configuration["@type"]' "$CORAZA" | sort | uniq -c | tr -s ' ' | sed 's/^ //')"
-if [ "$types" != "2 type.googleapis.com/google.protobuf.StringValue" ]; then
-  echo "FAIL: the filter's configuration in the two listeners has the types: $types" >&2
+if [ "$types" != "3 type.googleapis.com/google.protobuf.StringValue" ]; then
+  echo "FAIL: the filter's configuration in the two listeners and the chain of the Organizations has the types: $types" >&2
   exit 1
 fi
 # A '#' entry is a placeholder slot: every one is written by exactly one patch,
@@ -182,15 +185,15 @@ fixed_want="$(printf '%s\n' \
   'SecRule REQUEST_METHOD "@within POST PUT" "t:none,ctl:ruleRemoveTargetById=931100;ARGS:json.rootUrl,ctl:ruleRemoveTargetById=934110;ARGS:json.rootUrl,ctl:ruleRemoveTargetById=931100;ARGS:json.baseUrl,ctl:ruleRemoveTargetById=934110;ARGS:json.baseUrl,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.0,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.0,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.1,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.1,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.2,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.2,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.3,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.3,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.4,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.4,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.5,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.5,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.6,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.6,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.7,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.7,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.8,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.8,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.9,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.9,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.10,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.10,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.11,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.11,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.12,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.12,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.13,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.13,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.14,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.14,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.15,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.15,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.16,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.16,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.17,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.17,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.18,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.18,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.19,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.19,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.0,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.0,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.1,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.1,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.2,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.2,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.3,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.3,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.4,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.4,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.5,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.5,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.6,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.6,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.7,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.7,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.8,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.8,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.9,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.9,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.10,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.10,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.11,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.11,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.12,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.12,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.13,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.13,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.14,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.14,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.15,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.15,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.16,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.16,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.17,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.17,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.18,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.18,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.19,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.19"' \
   'Include @owasp_crs/*.conf')"
 for pack in $CORAZA_PACKS; do
-  fixed_got="$(yq '[.. | select(has("directives_map")) | .directives_map.default] | .[0] | [.[1], .[22]] + .[55:73] | .[]' "$PACKS/$pack/compositions/waf-coraza.yaml")"
+  fixed_got="$(yq '[.. | select(has("directives_map")) | .directives_map.default] | .[0] | [.[1], .[22]] + .[57:75] | .[]' "$PACKS/$pack/compositions/waf-coraza.yaml")"
   if [ "$fixed_got" != "$fixed_want" ]; then
-    echo "FAIL: $pack waf-coraza: slots 1, 22 and 55 to 72 read:" >&2
+    echo "FAIL: $pack waf-coraza: slots 1, 22 and 57 to 74 read:" >&2
     printf '%s\n' "$fixed_got" >&2
     exit 1
   fi
 done
-if [ "$SLOTS" != 73 ]; then
-  echo "FAIL: the directive list has $SLOTS slots; the Core Rule Set, slot 72, must be the last" >&2
+if [ "$SLOTS" != 75 ]; then
+  echo "FAIL: the directive list has $SLOTS slots; the Core Rule Set, slot 74, must be the last" >&2
   exit 1
 fi
 # One entry, one directive: with several in one entry the filter's memory was
@@ -260,8 +263,8 @@ fi
 # The check of the host stands before the filter that judges by the host.
 hosts_first="$(yq '.. | select(has("httpFilters")) | .statPrefix + " " + ([.httpFilters[].name | sub("envoy.filters.http.", "")] | join(" ")) + " " + .httpFilters[0].typedConfig.rules.action + " " + .httpFilters[0].typedConfig.rules.policies.well-formed-host.permissions[0].header.name + " " + .httpFilters[0].typedConfig.rules.policies.well-formed-host.permissions[0].header.stringMatch.safeRegex.regex' "$CORAZA")"
 form='rbac wasm router ALLOW :authority [A-Za-z0-9._-]+(:[0-9]*)?'
-if [ "$hosts_first" != "$(printf '%s\n' "front-https $form" "front-http $form")" ]; then
-  echo "FAIL: the HTTP filters of the two listeners read:" >&2
+if [ "$hosts_first" != "$(printf '%s\n' "front-https $form" "front-https $form" "front-http $form")" ]; then
+  echo "FAIL: the HTTP filters of the Organizations' chain and the two listeners read:" >&2
   printf '%s\n' "$hosts_first" >&2
   exit 1
 fi
@@ -270,9 +273,10 @@ if ! grep -qE '^ *catalyst\.openova\.io/node-role: edge$' <<<"$filter_nodes"; th
   echo "FAIL: platform/cilium coraza-filter.yaml no longer places the filter file on catalyst.openova.io/node-role=edge" >&2
   exit 1
 fi
-# Both connection managers accept the websocket upgrade, as the Gateway's own
-# listeners do; without it Envoy answers 403 to every Upgrade request.
-ws_want="$(printf '%s\n' 'front-https 1 websocket' 'front-http 1 websocket')"
+# Every connection manager accepts the websocket upgrade, as the Gateway's own
+# listeners do; without it Envoy answers 403 to every Upgrade request. The chain
+# that hands TLS on unread has no connection manager.
+ws_want="$(printf '%s\n' 'front-https 1 websocket' 'front-passthrough 0 ' 'front-https 1 websocket' 'front-http 1 websocket')"
 for pack in $CORAZA_PACKS; do
   ws_got="$(yq '.. | select(has("statPrefix")) | .statPrefix + " " + ((.upgradeConfigs // []) | length | tostring) + " " + ([(.upgradeConfigs // [])[] | .upgradeType] | join(","))' "$PACKS/$pack/compositions/waf-coraza.yaml")"
   if [ "$ws_got" != "$ws_want" ]; then
@@ -294,8 +298,24 @@ for pack in $CORAZA_PACKS; do
     exit 1
   fi
 done
+# The firewall of the console's own Gateway (NET-634): the ports that Gateway has
+# where it listens on the nodes, and its names and certificates.
+console="$(yq -o=json -I=0 '[.spec.pipeline[0].input.environment.patches[] | select(.toFieldPath == "console") | .transforms[0].match.patterns[] | [.literal, .result.httpsPort, .result.httpPort, .result.serverNames, .result.certificates]]' "$CORAZA")"
+if [ "$console" != '[["cilium-gateway-console",8443,8080,"${CONSOLE_FRONT_SERVER_NAMES}","${CONSOLE_FRONT_CERTIFICATES}"]]' ]; then
+  echo "FAIL: the front of the console's own Gateway reads: $console" >&2
+  exit 1
+fi
+# The hosts of Organizations get the first chain over again: the same filters,
+# limits and protocols, other names and certificates.
+chain_got="$(yq -o=json '.spec.pipeline[0].input.environment.patches[] | select(.toFieldPath == "organizationChain") | .transforms[0].match.fallbackValue | sort_keys(..)' "$CORAZA")"
+chain_want="$(yq -o=json '.spec.pipeline[0].input.resources[] | select(.name == "front-https") | .base.spec.resources[0].filterChains[0] | del(.filterChainMatch.serverNames) | del(.transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs) | sort_keys(..)' "$CORAZA")"
+if [ -z "$chain_got" ] || [ "$chain_got" != "$chain_want" ]; then
+  echo "FAIL: the filter chain of the Organizations' hosts differs from the front's first one:" >&2
+  diff <(printf '%s\n' "$chain_want") <(printf '%s\n' "$chain_got") >&2 || true
+  exit 1
+fi
 VARS="$REPO/platform/sovereign-tls-vars/chart/templates/configmap.yaml"
-for name in SHARED_FRONT_SERVER_NAMES SHARED_FRONT_CERTIFICATES; do
+for name in SHARED_FRONT_SERVER_NAMES SHARED_FRONT_CERTIFICATES CONSOLE_FRONT_SERVER_NAMES CONSOLE_FRONT_CERTIFICATES; do
   if ! grep -qE "^  $name: " "$VARS"; then
     echo "FAIL: $VARS does not write $name" >&2
     exit 1
@@ -311,7 +331,7 @@ echo "  PASS ($kinds listeners, on edge nodes that hold the filter, on [::], the
 echo "[waf-composition] Case 5: the admission policy renders the rules of WF4"
 helm template smoke-cp . --skip-tests --show-only templates/policies/waf-admission.yaml > "$TMP/vap.yaml"
 yq 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations[].expression' "$TMP/vap.yaml" > "$TMP/rules.txt"
-for want_rule in 'object.spec.ruleSet.version in ["4.14.0"]' 'oldObject.spec.ruleSet.version == object.spec.ruleSet.version' "e.pathPrefix == '/'" '>= variables.today' "duration('4320h')" "object.spec.gatewayRef.name == 'cilium-gateway'"; do
+for want_rule in "object.metadata.name == 'cilium-gate-bee0b646' && object.spec.gatewayRef.name == 'cilium-gateway-console'" 'object.spec.ruleSet.version in ["4.14.0"]' 'oldObject.spec.ruleSet.version == object.spec.ruleSet.version' "e.pathPrefix == '/'" '>= variables.today' "duration('4320h')" "object.spec.gatewayRef.name == 'cilium-gateway'"; do
   if ! grep -qF "$want_rule" "$TMP/rules.txt"; then
     echo "FAIL: no validation of the admission policy holds: $want_rule" >&2
     exit 1

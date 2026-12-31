@@ -1,6 +1,7 @@
 package bootstrapkit
 
-// The firewall in front of the shared Gateway (ADR-0050, NET-626). The folders
+// The firewalls in front of the shared Gateway (ADR-0050, NET-626) and of the
+// console's own (NET-634). The folders
 // are built as Flux builds them; the pattern that keeps only the firewall files
 // of the fleet intent folder is read from the chart that ships it.
 
@@ -94,16 +95,61 @@ func TestSovereignFirewallFolderHoldsTheOneFirewall(t *testing.T) {
 	}
 }
 
-// The front has the same owner in every region: sovereign-firewall-intent
-// applies the front's file alone, sovereign-intent everything but it.
+// The console's own Gateway has a firewall of its own, under the name the
+// console gives the firewall of that Gateway.
+func TestSovereignFirewallFolderHoldsTheConsolesFirewall(t *testing.T) {
+	const folder = sfFolder + "/console"
+	docs := sfBuild(t, map[string]string{
+		"kustomization.yaml": sfRead(t, folder+"/kustomization.yaml"),
+		"firewall.yaml":      sfRead(t, folder+"/firewall.yaml"),
+	})
+	if len(docs) != 1 || docs[0]["kind"] != "WebApplicationFirewall" {
+		t.Fatalf("%s builds to %v, want one WebApplicationFirewall", folder, docs)
+	}
+	d := docs[0]
+	for _, w := range [][]string{
+		{fsOwn.object, "metadata", "name"},
+		{"kube-system", "metadata", "namespace"},
+		{"IfNotPresent", "metadata", "annotations", "kustomize.toolkit.fluxcd.io/ssa"},
+		{fsOwn.label, "metadata", "labels", "catalyst.openova.io/gateway-front"},
+		{fsOwn.gateway, "spec", "gatewayRef", "name"},
+		{"detect", "spec", "mode"},
+		{"closed", "spec", "failureMode"},
+	} {
+		want, field := w[0], w[1:]
+		if got := ftbDig(d, field...); got != want {
+			t.Errorf("%s is %v, want %s", strings.Join(field, "."), got, want)
+		}
+	}
+	if h := ftbDig(d, "spec", "organizationHosts"); h != nil {
+		t.Errorf("the kit names the hosts of Organizations, which the organization controller writes: %v", h)
+	}
+	hosts, _ := ftbDig(d, "spec", "hostOverrides").([]any)
+	got := map[any]map[string]any{}
+	for _, raw := range hosts {
+		h := raw.(map[string]any)
+		got[h["host"]] = h
+	}
+	if h := got["marketplace.${SOVEREIGN_FQDN}"]; h["mode"] != "block" || h["requestBody"] != nil {
+		t.Errorf("the storefront reads %v, want mode block with its bodies judged", h)
+	}
+	for _, name := range []string{"console", "api"} {
+		if h := got[name+".${SOVEREIGN_FQDN}"]; h["mode"] != nil || h["requestBody"] != "pass" {
+			t.Errorf("the host %s reads %v, want a host whose bodies pass and nothing else changed", name, h)
+		}
+	}
+}
+
+// Each front has the same owner in every region: the Kustomization of its
+// Gateway applies that front's file alone, sovereign-intent everything but both.
 func TestTheFrontHasOneOwnerInTheIntentFolder(t *testing.T) {
-	kustomization := func(from string, resources ...string) string {
+	kustomization := func(from, front string, resources ...string) string {
 		m := regexp.MustCompile(`(?m)^  patches:\n(?:    .*\n?)+`).FindAllString(sfRead(t, from), -1)
 		if len(m) != 1 {
 			t.Fatalf("%s holds %d lists of patches, want one", from, len(m))
 		}
 		return "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [" +
-			strings.Join(resources, ", ") + "]\n" + regexp.MustCompile(`(?m)^  `).ReplaceAllString(m[0], "")
+			strings.Join(resources, ", ") + "]\n" + regexp.MustCompile(`(?m)^  `).ReplaceAllString(strings.ReplaceAll(m[0], "{{ $f.front }}", front), "")
 	}
 	object := func(api, kind string) string {
 		return "apiVersion: " + api + "\nkind: " + kind + "\nmetadata: {name: x}\n"
@@ -114,26 +160,28 @@ func TestTheFrontHasOneOwnerInTheIntentFolder(t *testing.T) {
 		object("compose.openova.io/v1alpha1", "WorkloadPool"), object("compose.openova.io/v1alpha1", "Web"),
 		object("compose.openova.io/v1alpha1", "WebApplicationFirewall"),
 	}
-	files := map[string]string{"others.yaml": strings.Join(others, "---\n"), "firewall.yaml": fsFile}
+	files := map[string]string{"others.yaml": strings.Join(others, "---\n"), "firewall.yaml": fsShared.file(), "console.yaml": fsOwn.file()}
 
-	files["kustomization.yaml"] = kustomization(sfTemplate, "others.yaml", "firewall.yaml")
+	for _, side := range []fsSide{fsShared, fsOwn} {
+		files["kustomization.yaml"] = kustomization(sfTemplate, side.label, "others.yaml", "firewall.yaml", "console.yaml")
+		docs := sfBuild(t, files)
+		if len(docs) != 1 || ftbDig(docs[0], "metadata", "name") != side.object {
+			t.Errorf("the intent Kustomization of %s applies %v, want its front alone", side.gateway, docs)
+		}
+		// Before anybody changes the firewall the folder holds none.
+		files["kustomization.yaml"] = kustomization(sfTemplate, side.label, "others.yaml")
+		if docs := sfBuild(t, files); len(docs) != 0 {
+			t.Errorf("without a front's file the intent Kustomization of %s applies %v, want nothing", side.gateway, docs)
+		}
+	}
+	files["kustomization.yaml"] = kustomization(fsIntent, "", "others.yaml", "firewall.yaml", "console.yaml")
 	docs := sfBuild(t, files)
-	if len(docs) != 1 || ftbDig(docs[0], "metadata", "name") != "cilium-gateway" {
-		t.Errorf("sovereign-firewall-intent applies %v, want the front alone", docs)
-	}
-	// Before anybody changes the firewall the folder holds none.
-	files["kustomization.yaml"] = kustomization(sfTemplate, "others.yaml")
-	if docs := sfBuild(t, files); len(docs) != 0 {
-		t.Errorf("without a front's file sovereign-firewall-intent applies %v, want nothing", docs)
-	}
-	files["kustomization.yaml"] = kustomization(fsIntent, "others.yaml", "firewall.yaml")
-	docs = sfBuild(t, files)
 	if len(docs) != len(others) {
-		t.Errorf("sovereign-intent applies %d objects, want the %d that are not the front", len(docs), len(others))
+		t.Errorf("sovereign-intent applies %d objects, want the %d that are no front", len(docs), len(others))
 	}
 	for _, d := range docs {
-		if ftbDig(d, "metadata", "name") == "cilium-gateway" {
-			t.Error("sovereign-intent applies the front too")
+		if ftbDig(d, "metadata", "labels", "catalyst.openova.io/gateway-front") != nil {
+			t.Errorf("sovereign-intent applies the front %v too", ftbDig(d, "metadata", "name"))
 		}
 	}
 }

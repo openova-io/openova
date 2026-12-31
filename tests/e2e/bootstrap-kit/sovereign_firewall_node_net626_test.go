@@ -136,8 +136,8 @@ func TestFirewallListenerSelectsNodesThatHoldTheFilterFile(t *testing.T) {
 func TestFirewallWaitsForTheFilterFile(t *testing.T) {
 	r := fsNew(t, fsChart(t), true)
 	r.noFile = true
-	r.release(8444, 8081)
-	r.gateway(8444, 8081)
+	r.release(r.side.inner)
+	r.gateway(r.side.inner)
 	r.reconcile()
 	r.want("no node holds the file", "absent")
 

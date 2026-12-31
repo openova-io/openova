@@ -129,7 +129,7 @@ spec:
             - name: HOME
               value: /tmp
             - name: KEYS
-              value: "PARENT_DOMAINS_LISTENERS_YAML SHARED_GATEWAY_HTTP_PORT CONSOLE_LISTENERS_YAML SHARED_FRONT_SERVER_NAMES SHARED_FRONT_CERTIFICATES"
+              value: "PARENT_DOMAINS_LISTENERS_YAML SHARED_GATEWAY_HTTP_PORT CONSOLE_LISTENERS_YAML SHARED_FRONT_SERVER_NAMES SHARED_FRONT_CERTIFICATES CONSOLE_FRONT_SERVER_NAMES CONSOLE_FRONT_CERTIFICATES"
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -145,8 +145,8 @@ spec:
                 case "${key}=${value}" in
                   SHARED_GATEWAY_HTTP_PORT=|SHARED_GATEWAY_HTTP_PORT=*[!0-9]*) fail "the key ${key} holds no port: '$(printf '%s' "${value}" | cut -c1-80)'" ;;
                   SHARED_GATEWAY_HTTP_PORT=[1-9]*) ;;
-                  *_LISTENERS_YAML="[{"* | SHARED_FRONT_CERTIFICATES="[{"*) ;;
-                  SHARED_FRONT_SERVER_NAMES="[\""*) ;;
+                  *_LISTENERS_YAML="[{"* | *_FRONT_CERTIFICATES="[{"*) ;;
+                  *_FRONT_SERVER_NAMES="[\""*) ;;
                   *) fail "the key ${key} does not hold its kind of value: '$(printf '%s' "${value}" | cut -c1-80)'" ;;
                 esac
               done
