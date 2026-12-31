@@ -782,7 +782,11 @@ func (s *Store) LoadAll(onErr func(path string, err error)) ([]Record, error) {
 func (s *Store) Load(id string) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.load(id)
+}
 
+// load is Load for a caller that holds s.mu.
+func (s *Store) load(id string) (Record, error) {
 	final, err := s.path(id)
 	if err != nil {
 		return Record{}, err

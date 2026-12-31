@@ -1,11 +1,9 @@
 package store
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"slices"
 )
 
@@ -41,20 +39,12 @@ func (c Custody) Owed() []string {
 func (s *Store) Strike(id, done string) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	path, err := s.path(id)
-	if err != nil {
-		return Record{}, err
-	}
-	raw, err := os.ReadFile(path)
+	before, err := s.load(id)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Record{}, ErrNotHeld
 	}
 	if err != nil {
 		return Record{}, err
-	}
-	var before Record
-	if err := json.Unmarshal(raw, &before); err != nil {
-		return Record{}, fmt.Errorf("store: decode %q: %w", path, err)
 	}
 	if before.Status != StatusReleased {
 		return Record{}, fmt.Errorf("store: deployment %q is %q, not released: it has no note of what is to be removed", id, before.Status)
