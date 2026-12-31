@@ -25,26 +25,26 @@ spec:
       # containers, never into the workspace container where the agent runs.
       serviceAccountName: {{ .Values.toolIdentity.serviceAccount }}
       automountServiceAccountToken: false
-      {{- if .Values.podSecurityContext.runAsNonRoot }}
       # ── Run the chepherd daemon + forked agents as ONE uid (#4111) ──────────
-      # chepherd's BareExec spawner runs the daemon as the container uid but
-      # forks each claude-code agent after DROPPING to a non-root uid (it sets a
-      # syscall.Credential). When the daemon runs as root it creates the
-      # per-session dir (…/sessions/<name>) mode 0700 OWNED BY ROOT, so the
-      # non-root agent gets EACCES reading its own --mcp-config .mcp.json and
-      # exits code 1 ("Invalid MCP configuration: EACCES"). Pinning the whole
-      # pod to runAsUser:1000 (the chepherd user the agent forks to) makes the
+      # chepherd's BareExec spawner starts each agent as the uid of the daemon.
+      # An earlier daemon that ran as root started them as a non-root uid: it
+      # created the per-session dir (…/sessions/<name>) mode 0700 OWNED BY ROOT,
+      # so the agent got EACCES reading its own --mcp-config .mcp.json and
+      # exited code 1 ("Invalid MCP configuration: EACCES"). Pinning the whole
+      # pod to runAsUser:1000 (the image's user chepherd) makes the
       # daemon, the session dirs, and the agent all the same uid — the agent can
       # read its .mcp.json and stays alive to service chat. fsGroup:1000 makes
       # the CSI state/repo PVCs group-writable so the non-root daemon can still
       # persist runtime state. Verified live on agenity-demo: as root the agent
       # exits at 113 B; as uid 1000 it reaches 1000+ B and stays live=true.
+      # No value changes it: the image and the files on the volumes know this
+      # one user. fsGroup is also what lets it open files that an older
+      # workspace wrote as root.
       securityContext:
         runAsNonRoot: true
-        runAsUser: {{ .Values.podSecurityContext.runAsUser }}
-        runAsGroup: {{ .Values.podSecurityContext.runAsGroup }}
-        fsGroup: {{ .Values.podSecurityContext.fsGroup }}
-      {{- end }}
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
       {{- if .Values.agent.forceLocalSpawner }}
       # Images before 0.9.17 gave every agent the address
       # ws://host.containers.internal:9090 for its own tools, a name that only
@@ -349,13 +349,22 @@ spec:
             {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          # No added capability, no host path and no Unconfined seccomp
-          # profile, so the Pod passes the baseline pod-security level
-          # (chart/tests/baseline-pod-security.sh). An agent session starts
-          # as a child process of this container: the runtime's local
-          # spawner finds no agent image for a container runtime in the Pod
-          # and forks the agent directly (BareExec), which needs none of the
-          # three.
+          # The restricted pod-security level: what an agent starts here has
+          # no capability and gains none through a setuid program. An agent
+          # session starts as a child process of this container with the same
+          # user: the runtime's local spawner finds no agent image for a
+          # container runtime in the Pod and forks the agent directly
+          # (BareExec), which needs no right. The root filesystem stays
+          # writable for the user's own home, where the agents keep files.
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
           readinessProbe:
             httpGet:
               path: /healthz
