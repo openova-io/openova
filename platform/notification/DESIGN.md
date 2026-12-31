@@ -44,14 +44,23 @@ limit for each child, and an open relay after one mistake).
   earliest and when no notice needs it any more. The name of a caller without a type goes when
   another caller needs the room. Neither holds a recipient or a value.
 - When an Organization is deleted (`catalyst.tenant.deleted`), the notices, types and names of its
-  callers and their counters go with it. Only the event of the organization-controller counts: the
+  callers and their counters go with it. The controller sends the event twice, as the removal
+  begins and once the Organization's namespace is gone: what a product registered in between goes
+  with the second. Both wait in the controller's outbox while the bus is away. Only the event of the organization-controller counts: the
   tenant service sends the same type for an order, which can have the name of an Organization that
   is not its own. Only what is older than the deletion goes, so an
   Organization that takes the name later keeps what it sends and registers itself.
 - When a person is erased (`catalyst.erasure.requested.v1`), every notice to the address goes, with
-  its hash, and the service answers what it removed. The request carries a digest, never the
+  its hash, and the service answers what it removed. The request carries digests, never the
   address: it finds a person to whom a notice of the last 7 days went. Older notices alone hold
-  only a keyed hash, which the digest cannot name, and go after 90 days. The answer names the
+  only a keyed hash, which the digest cannot name, and go after 90 days. A notice to a telephone
+  number alone goes when the number stands beside the address in another notice of these 7 days,
+  or when the request names it.
+- A notice to somebody else can name the erased person in its values. Where the values hold the
+  address, or a number or a name the request names, they are deleted and the notice stays. A notice
+  that is not sent yet keeps them, since it cannot leave without; the answer says how many and until
+  when. The values of a credential are sealed and are not searched: they go when it is sent, after
+  15 minutes at the latest. The answer names the
   copies a parent Sovereign still holds; passing the erasure on to the parent is not built yet.
 - An event that has not left yet outlives its notice. It names ids and states, no person.
 

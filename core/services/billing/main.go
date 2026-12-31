@@ -64,6 +64,12 @@ func main() {
 		walletReviewer = kr
 	}
 
+	erasureOptional, err := handlers.ParseOptionalServices(getEnv("ERASURE_OPTIONAL_SERVICES", ""))
+	if err != nil {
+		slog.Error("ERASURE_OPTIONAL_SERVICES is not readable", "error", err)
+		os.Exit(1)
+	}
+
 	pg := db.MustConnect(databaseURL)
 	defer pg.Close()
 	slog.Info("connected to PostgreSQL")
@@ -137,6 +143,8 @@ func main() {
 		// The debit port's caller check (shared/tokenreview).
 		WalletReviewer: walletReviewer,
 		WalletCaller:   walletCaller,
+		// Whose answer to an erasure is awaited follows what is installed.
+		ErasureOptional: erasureOptional,
 	}
 
 	// Tenant-events consumer drives the billing-side cascade on
