@@ -2369,6 +2369,45 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-lvm-localpv",
+    "slug": "lvm-localpv",
+    "title": "Storage on a machine's own disks",
+    "summary": "The storage of a Sovereign on a machine of its own, with no cloud to ask\nfor a volume: the upstream OpenEBS LVM LocalPV driver and the cluster's\ndefault StorageClass, one thin logical volume per claim in a volume group\nof the machine, created on the machine of the first consumer. The driver\nasks no cloud and reads no key. Bootstrap-kit slot 55f, listed only by the\noverlay of the provider pack given-server, installs it.\n",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "1.0.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-machine-operations",
     "slug": "machine-operations",
     "title": "Machine operations",
@@ -4557,6 +4596,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/litmus/blueprint.yaml",
   "platform/livekit/blueprint.yaml",
   "platform/loki/blueprint.yaml",
+  "platform/lvm-localpv/blueprint.yaml",
   "platform/machine-operations/blueprint.yaml",
   "platform/matrix/blueprint.yaml",
   "platform/mimir/blueprint.yaml",

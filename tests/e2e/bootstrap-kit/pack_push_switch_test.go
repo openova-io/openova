@@ -2,9 +2,10 @@ package bootstrapkit
 
 // The CronJob pack-push fills the repository openova/provider-pack, from which
 // the Workspaces of a cloud take their OpenTofu module (admission rule
-// workspace-module: git::<repository>//infra/providers/<pack>/day2/<unit>). A
-// pack without such a module may switch the CronJob off: nobody reads the
-// repository there. A pack with a module keeps it on.
+// workspace-module: git::<repository>//infra/providers/<pack>/day2/<unit>). The
+// pack of given machines has no such module, so nobody reads the repository
+// there, and a run could only fail or write what nobody reads: the pack
+// switches the CronJob off. A pack with a module keeps it on.
 
 import (
 	"os"
@@ -30,7 +31,7 @@ func packModuleReaders(tree fstest.MapFS, pack string) []string {
 	return readers
 }
 
-func TestPackPushSwitch_APackWithAModuleKeepsItOn(t *testing.T) {
+func TestPackPushSwitch_OnlyThePackWithoutAModuleSwitchesItOff(t *testing.T) {
 	tree := ppRead(t)
 	withModule := 0
 	for _, name := range stPacks(tree) {
@@ -47,8 +48,11 @@ func TestPackPushSwitch_APackWithAModuleKeepsItOn(t *testing.T) {
 			t.Errorf("%s: %v name a module, infra/providers/%s has no folder day2", name, readers, name)
 		}
 		value, set := porRead(t, name).data[packPushSwitchKey]
+		if set != (name == "given-server") || set && value != "true" {
+			t.Errorf("%s: %s is %q (set: %t), want \"true\" in the pack given-server and no key elsewhere", name, packPushSwitchKey, value, set)
+		}
 		if set && (hasModule || len(readers) > 0) {
-			t.Errorf("%s: %s is %q, but the pack has a module (day2: %t, readers: %v)", name, packPushSwitchKey, value, hasModule, readers)
+			t.Errorf("%s: %s is set, but the pack has a module (day2: %t, readers: %v)", name, packPushSwitchKey, hasModule, readers)
 		}
 	}
 	if withModule == 0 {

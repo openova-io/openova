@@ -67,7 +67,7 @@ func TestStoreLogin_TheStoreTakesTheLoginOfItsReaders(t *testing.T) {
 		}
 	}
 
-	// It is the installation's word, by whether it has another store: no
+	// It is the installation's word, by whether its owner names a store: no
 	// overlay may fix it.
 	for _, name := range stPacks(tree) {
 		if v, set := porRead(t, name).data[storeLoginKey]; set {

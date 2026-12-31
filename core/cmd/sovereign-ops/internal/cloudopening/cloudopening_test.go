@@ -56,6 +56,18 @@ var packs = map[string]region{
 			"a-balancer.elb.eu-west-1.amazonaws.com:443", "ec2.eu-west-1.amazonaws.com:80", "169.254.169.254:443",
 		},
 	},
+	// No cloud: the one machine asks no API. The region below has an object
+	// store outside the machine for its backups, which its owner named; the
+	// hold leaves that store open and nothing else. Without one the endpoint
+	// is the store inside the cluster, as for local.
+	"given-server": {
+		vars: map[string]string{
+			"SOVEREIGN_REGION_KEY": "site-1", "PROVIDER_API_CIDRS_YAML": "[]",
+			"OBJECT_STORAGE_REGION": "store-region", "OBJECT_STORAGE_ENDPOINT": "https://store.example.test",
+		},
+		open: []string{"store.example.test:443", "a-bucket.store.example.test:443"},
+		shut: []string{"store.example.test:80", "other.example.test:443", metadata},
+	},
 	"hetzner": {
 		vars: map[string]string{
 			"SOVEREIGN_REGION_KEY": "fsn1", "PROVIDER_API_CIDRS_YAML": "[]",

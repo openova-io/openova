@@ -1,0 +1,17 @@
+# Provider pack declaration (contract C2). The schema is
+# infra/providers/_contract/pack.schema.json. The pack given-server makes no
+# machine: its owner gives the address of one that exists already, a login to it
+# and its empty disks, and the whole Sovereign runs on it. No cloud account.
+apiVersion: catalyst.openova.io/v1alpha1
+kind: ProviderPack
+metadata:
+  name: given-server
+spec:
+  contractVersion: "1"
+  module: infra/providers/given-server
+  overlay: clusters/_template/providers/given-server
+  adapter: products/catalyst/bootstrap/api/internal/providers/given-server
+  charts: [lvm-localpv]
+  tofuProviders:
+    - source: registry.opentofu.org/hashicorp/random
+  leakTokens: [given-server]
