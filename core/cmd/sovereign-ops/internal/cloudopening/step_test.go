@@ -35,7 +35,8 @@ func step(t *testing.T) string {
 
 // call returns the arguments with which the step calls a subcommand, its Helm
 // values from values.yaml and its shell variables from vars. want is a part of
-// the call that tells two calls of one subcommand apart.
+// the call that tells two calls of one subcommand apart. The answer goes into a
+// variable, or through the step's `long` into a file.
 func call(t *testing.T, text, command, want string, vars map[string]string) []string {
 	t.Helper()
 	var values struct {
@@ -51,7 +52,7 @@ func call(t *testing.T, text, command, want string, vars map[string]string) []st
 		t.Fatal(err)
 	}
 	var found []string
-	for _, m := range regexp.MustCompile(`\$\(/ops/sovereign-ops `+command+`((?: [^)\n]*)?)\)`).FindAllStringSubmatch(text, -1) {
+	for _, m := range regexp.MustCompile(`(?:\$\(|long )/ops/sovereign-ops `+command+`((?: [^)>\n]*)?)(?:\)| >/work/)`).FindAllStringSubmatch(text, -1) {
 		if strings.Contains(m[1], want) {
 			found = append(found, m[1])
 		}

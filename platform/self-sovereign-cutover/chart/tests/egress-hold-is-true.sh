@@ -29,19 +29,20 @@ yq -r '.data.podSpec' "${TMP}/render.yaml" >"${TMP}/pod.yaml" || exit 1
 yq -r '.containers[] | select(.name == "egress-block-test") | .args[0]' "${TMP}/pod.yaml" >"${TMP}/step.sh" || exit 1
 S="${TMP}/step.sh"
 {
-  awk '/^hold_release\(\) \{$/ {f=1} f {print} f && /^\}$/ {exit}' "${S}"
+  awk '/^(hold_release|not_ready)\(\) \{$/ {f=1} f {print} f && /^\}$/ {f=0}' "${S}"
   awk '/# hold-guard BEGIN/ {f=1} f {print} /# hold-guard END/ {exit}' "${S}"
   awk '/# egress-ways BEGIN/ {f=1} f {print} /# egress-ways END/ {exit}' "${S}"
   awk '/# cloud-opening-primary BEGIN/ || /^  if \[ -f \/work\/egress-deny\.yaml \]; then$/ {f=1} f && /^else$/ {exit} f {print}' "${S}"
   awk '/# secondary-hold BEGIN/ {f=1} f && /# region-verdict BEGIN/ {exit} f {print}' "${S}"
 } >"${TMP}/blocks.raw"
-for want in "trap 'hold_release || exit 1' EXIT" 'apply -f /work/egress-deny.yaml' 'extending the deny-egress hold' 'window complete' 'the hold is removed in every region'; do
+for want in "trap 'hold_release || exit 1; wait' EXIT" 'apply -f /work/egress-deny.yaml' 'extending the deny-egress hold' 'window complete' 'the hold is removed in every region'; do
   grep -qF -- "${want}" "${TMP}/blocks.raw" || { echo "the blocks of the step do not hold '${want}'"; exit 1; }
 done
 
 # kubectl keeps each region's hold in live/<region>. FAIL_APPLY=<region>: the
 # answer of that apply is lost, the object is there. TERM_APPLY=<region>: the
 # Pod is ended in that apply. FAIL_DELETE=<region>: its API refuses every delete.
+# SLOW_APPLY=<region>: the object is there and the call takes 40 s.
 # An object over 262144 bytes does not fit the annotation of a client-side apply.
 cat >"${TMP}/kubectl" <<'EOF'
 #!/usr/bin/env bash
@@ -66,6 +67,7 @@ case "${verb}" in
     echo "apply ${region}" >>"${D}/order"
     [ "${side}" = server ] || [ "$(wc -c <"${file}")" -le 262144 ] || { echo "metadata.annotations: Too long: may not be more than 262144 bytes" >&2; exit 1; }
     cp "${file}" "${D}/live/${region}"; echo "${region}" >>"${D}/applied"
+    [ "${SLOW_APPLY:-}" != "${region}" ] || exec sleep 40
     [ "${TERM_APPLY:-}" != "${region}" ] || kill -TERM "$(cat "${D}/pid")"
     [ "${FAIL_APPLY:-}" != "${region}" ] || { echo "connection lost" >&2; exit 1; } ;;
 esac
@@ -76,9 +78,17 @@ EOF
 # (late/<region>.window). UNSAID=<region>: Cilium has not said that its hold is
 # valid, which only --last asks for. UNSERVED=<region>: its API server does not
 # know the hold's kind, which is a release only for a region without --applied.
+# The probes of the proof (PROOF_ARGS) take 40 s; asked to stop they clean up for
+# 3 s and end with the file cleaned.
 cat >"${TMP}/sovereign-ops" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"${D}/ops"
+case "$*" in
+  *'--phase hold '*) echo '{"evidence":["2"],"error":""}'; exit 0 ;;
+  *'--phase probes '*)
+    trap 'kill $!; sleep 3; : >"${D}/cleaned"; exit 1' TERM
+    echo probes >>"${D}/order"; sleep 40 & wait $! ;;
+esac
 [ "$1" = egress-ways ] || { echo '{"evidence":["600"],"error":""}'; exit 0; }
 case "$3" in
   release)
@@ -120,7 +130,7 @@ ws_regressed() { :; }
 getent() { :; }
 ENFORCE_CIDR_BLOCK=true; DEFAULT_DENY_EGRESS=true; POLICY_APPLIED=""; RUN_ID=7
 SECONDARY_EXTRA_ALLOW_CIDRS=""; SOVEREIGN_FQDN=alpha.example.org; LOCAL_REGISTRY_HOST=registry.alpha.example.org
-PROOF_ARGS=""; FRONT_DOOR_JUDGED=""; FRONT_DOOR_HOSTS=""; STATUS_CONFIGMAP=status
+PROOF_ARGS="${PROOF:-}"; FRONT_DOOR_JUDGED=""; FRONT_DOOR_HOSTS=""; STATUS_CONFIGMAP=status
 EOF
 
 # start <case>: a fresh folder for the case.
@@ -143,6 +153,13 @@ go() {
     local i=0
     until grep -q 'entering .* survival window' "${D}/out" || [ "${i}" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
     sleep 1; began=${SECONDS}; kill -TERM "${step}"
+  fi
+  if [ -n "${TERM_AFTER:-}" ]; then
+    local i=0
+    until grep -qxF "${TERM_AFTER}" "${D}/order" || [ "${i}" -ge 200 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 1; began=${SECONDS}; kill -TERM "${step}"
+    until [ -z "$(ls "${D}/live")" ] || [ $((SECONDS - began)) -ge 60 ]; do sleep 0.1; done
+    opened=$((SECONDS - began)); [ ! -f "${D}/cleaned" ] || opened="${opened}, after the program's own clean-up"
   fi
   wait "${step}"; rc=$?
 }
@@ -206,6 +223,20 @@ if [ "${rc}" = 143 ] && [ $((SECONDS - began)) -lt 10 ]; then pass "in the windo
 released "in the window"
 
 POLL=1; DURATION=2
+# The grace period of the Pod is 120 s, a program of the step may take longer
+# than that: here it takes 40 s, and the network is open within 10.
+soon() {
+  if [ "${rc}" = 143 ] && [ "${opened%%,*}" -lt 10 ]; then pass "$1: every region is open after ${opened} s"
+  else fail "$1: rc=${rc}, every region is open only after ${opened} s"; fi
+}
+for r in primary second; do
+  start "long-apply-${r}"; export SLOW_APPLY=${r}; TERM_AFTER="apply ${r}"; go; unset SLOW_APPLY TERM_AFTER
+  soon "in a long apply of region ${r}"; released "in a long apply of region ${r}"
+done
+start long-probes; export PROOF=--on; TERM_AFTER=probes; go; unset PROOF TERM_AFTER
+soon "in the probes"; released "in the probes"
+if [ -f "${D}/cleaned" ] && [ "${opened}" = "${opened%%,*}" ]; then pass "in the probes: they clean up after the network is open, and the step waits for them"
+else fail "in the probes: cleaned: $(ls "${D}/cleaned" 2>&1), open after ${opened}"; fi
 
 echo "7. a region that refuses the delete"
 # still <words>: the refused region is closed, and the step ends red with its name.
