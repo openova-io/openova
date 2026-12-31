@@ -728,6 +728,7 @@ export interface Tenant {
   plan_id: string;
   apps: string[];
   status: string;
+  owner_id?: string;
   // #4176 — server-authoritative console host: `console.<slug>.<parentDomain>`
   // (e.g. console.demo.omani.works). Derived server-side from the Org's chosen
   // pool parent domain; the client MUST use this for the post-checkout redirect

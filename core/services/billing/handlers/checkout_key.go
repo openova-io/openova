@@ -39,8 +39,9 @@ import (
 //     storage was cleared do not know the key of the first sending. 409 with the
 //     code already-ordered, the newest order whose Organization is not deleted
 //     and that Organization, and the older ones; nothing written. A customer who
-//     wants one more sends besides_order with the order named here. Whether an
-//     Organization that was reported as deleted still is, the tenant service
+//     wants one more sends besides_order with the order named here. The same
+//     answer when another of its people already ordered the Organization. Whether
+//     an Organization that was reported as deleted still is, the tenant service
 //     says (goneOrganizations); while it cannot, 502 and nothing written. The
 //     answer names in living the reported ones that exist after all, so that a
 //     client whose own list misses one does not take it for deleted
@@ -131,7 +132,7 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error, living ...string) 
 	case errors.As(err, &ordered):
 		slog.Info("checkout: purchase already ordered", "order_id", ordered.OrderID)
 		body := map[string]any{
-			"error":     "you already ordered this; nothing was paid again",
+			"error":     "this is already ordered; nothing was paid again",
 			"code":      "already-ordered",
 			"order_id":  ordered.OrderID,
 			"tenant_id": ordered.TenantID,

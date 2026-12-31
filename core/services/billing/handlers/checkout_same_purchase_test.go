@@ -120,6 +120,102 @@ func TestSamePurchase_OneOrganizationIsOrderedOnce(t *testing.T) {
 	s.paid(1)
 }
 
+// colleague makes a second person with credit of his own an owner of org-a, of
+// which the customer is an owner too, and of org-d, which is his alone.
+func (s *keyShop) colleague() string {
+	s.Helper()
+	srv, launches := tenantStandIn(s.T, map[string]map[string]string{
+		"org-a": {s.user: "owner", s.stranger: "owner"},
+		"org-b": {s.user: "owner"},
+		"org-d": {s.stranger: "owner"},
+	})
+	s.h.TenantURL, s.launches = srv.URL, launches
+	s.exec(`INSERT INTO customers (user_id, tenant_id, email) VALUES ($1, 'org-d', $2)`, s.stranger, s.stranger+"@example.com")
+	s.exec(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason)
+	        SELECT id, 100, 100000000, 'test-credit' FROM customers WHERE user_id = $1`, s.stranger)
+	return s.stranger
+}
+
+func (s *keyShop) postAs(user, key string, req checkoutRequest) *httptest.ResponseRecorder {
+	s.Helper()
+	rec := httptest.NewRecorder()
+	s.h.Checkout(rec, s.request(key, user, req))
+	return rec
+}
+
+// An Organization is paid once, whoever of its people orders: the second member
+// is shown the first one's order, whatever his own cart holds, and pays nothing.
+func TestSamePurchase_SecondMember_OrganizationIsPaidOnce(t *testing.T) {
+	s := newKeyShop(t)
+	other := s.colleague()
+	s.post("k1", xlFor("org-a"))
+	var placed string
+	s.scan(&placed, `SELECT id FROM orders`)
+
+	if seen := s.saysOrdered(s.postAs(other, "k2", xlFor("org-a")), "org-a"); seen != placed {
+		t.Errorf("the second member is shown order %s, want %s", seen, placed)
+	}
+	differs := xlFor("org-a")
+	differs.Apps, differs.BesidesOrder = []string{"app-1"}, placed
+	s.saysOrdered(s.postAs(other, "k3", differs), "org-a")
+	s.paid(1)
+}
+
+// Two members who order for one Organization within the same second hold two
+// different customer rows; the Organization makes the second wait for the first.
+func TestSamePurchase_TwoMembersAtOnce_OneOrderOneDebit(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	users := []string{s.user, s.colleague()}
+	recs := s.atOnce(20, func(i int) *http.Request {
+		return s.request(fmt.Sprintf("member-%d", i), users[i%2], xlFor("org-a"))
+	})
+	n := map[int]int{}
+	for _, r := range recs {
+		n[r.Code]++
+	}
+	s.paid(1)
+	if n[http.StatusOK] != 1 || n[http.StatusConflict] != 19 {
+		t.Errorf("statuses %v, want one 200 and nineteen 409", n)
+	}
+}
+
+// What a colleague bought for other Organizations is his own: it is not named,
+// and it does not stand in the way of the same purchase for another Organization.
+func TestSamePurchase_AColleaguesOtherOrdersAreHisOwn(t *testing.T) {
+	s := newKeyShop(t)
+	other := s.colleague()
+	if rec := s.postAs(other, "k1", xlFor("org-d")); rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body)
+	}
+	s.saysNew(s.post("", asked("")))
+	if rec := s.post("k2", xlFor("org-a")); rec.Code != http.StatusOK {
+		t.Fatalf("the same purchase for another Organization: %d %s", rec.Code, rec.Body)
+	}
+	s.paid(2)
+	var theirs string
+	s.scan(&theirs, `SELECT id FROM orders WHERE tenant_id = 'org-d'`)
+	refused := s.post("k3", xlFor("org-a"))
+	s.saysOrdered(refused, "org-a")
+	if strings.Contains(refused.Body.String(), theirs) || strings.Contains(refused.Body.String(), "org-d") {
+		t.Errorf("the answer names the colleague's other order: %s", refused.Body)
+	}
+}
+
+// The second member who wants the purchase for an Organization of his own gets
+// it, also after he was shown the first member's order.
+func TestSamePurchase_SecondMemberOrdersForHisOwnOrganization(t *testing.T) {
+	s := newKeyShop(t)
+	other := s.colleague()
+	s.post("k1", xlFor("org-a"))
+	own := xlFor("org-d")
+	own.BesidesOrder = s.saysOrdered(s.postAs(other, "k2", xlFor("org-a")), "org-a")
+	if rec := s.postAs(other, "k3", own); rec.Code != http.StatusOK {
+		t.Fatalf("a wanted purchase: %d %s", rec.Code, rec.Body)
+	}
+	s.paid(2)
+}
+
 // asked is the question a client sends before it creates an Organization.
 func asked(besides string) checkoutRequest {
 	return checkoutRequest{PlanID: "xl", AsksOnly: true, BesidesOrder: besides}
@@ -157,6 +253,17 @@ func TestSamePurchase_IsAskedBeforeAnOrganizationExists(t *testing.T) {
 	if customers != 1 || keys != 1 {
 		t.Errorf("customers %d, keys %d after the questions, want 1 and 1", customers, keys)
 	}
+}
+
+// An order without an Organization is only its own customer's: another one who
+// asks before he has an Organization is not told of it.
+func TestSamePurchase_NoOrganizationIsNotACommonOne(t *testing.T) {
+	s := newKeyShop(t)
+	other := s.colleague()
+	s.postAs(other, "k1", xlFor("org-d"))
+	s.exec(`UPDATE orders SET tenant_id = ''`)
+	s.paid(1)
+	s.saysNew(s.post("", asked("")))
 }
 
 // The refusal keeps the voucher and the key: nothing is written.
