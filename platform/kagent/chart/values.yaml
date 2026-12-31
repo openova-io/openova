@@ -359,7 +359,9 @@ namespaceAdmission:
   ownRegistryHost: ""
   # Digests of earlier worker images. When workerPool.image.digest moves, the one
   # before it is written here until every Organization's release runs the new one:
-  # without it a worker of the old one is not started again.
+  # without it a worker of the old one is not started again. The guard
+  # tools/guards/cmd/worker-image-moves holds it. A digest leaves the list in a
+  # change that does not move the image.
   previousWorkerDigests: []
   # The database operator (bp-cnpg): the account that writes the database's Pods
   # and Jobs, and its image, which their init container runs.
