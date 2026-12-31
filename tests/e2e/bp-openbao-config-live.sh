@@ -135,9 +135,14 @@
 #       two listings and two ops): the third op is sent once more with a new
 #       login and the pass converges;
 #   L17 an op that the role may not do is sent once, reported with its cause, and
-#       asks for no new login.
+#       asks for no new login;
+#   L18 SEC-661, right after L6: a third region on a real server of its own,
+#       configured by its own render. A refuses the account of namespace a
+#       there at B's mount and has no mount for that region; it refuses a token
+#       of the third region that names region B (the key), and a token that B
+#       signed and that names the third region (bound_claims of the peer role).
 #
-# The ONLY stand-ins (L1 to L10, L12 to L17): the reconciler and the B-side ESO log in through a
+# The ONLY stand-ins (L1 to L10, L12 to L18): the reconciler and the B-side ESO log in through a
 # `jwt` mount (`login-jwt`) instead of Kubernetes TokenReview (there is no
 # apiserver here; the login request shape is identical). For L8, L9, L13 and L14 a
 # stand-in role per generic role carries the same policies and maps the token's
@@ -216,8 +221,8 @@ wait_up() {  # $1 port $2 what
 }
 code() { "${CURL[@]}" -o /dev/null -w '%{http_code}' "$@"; }   # HTTP status only
 
-A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
-read -r PA PB PE PK PP < <(freeports 5)   # PE, PE+1: etcd; PK: kube-apiserver (L11); PP: dev server C (L12)
+A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"; C="hw-me-east-215-c-rtz-prod"   # C: no peer of A (L18)
+read -r PA PB PE PK PP PT < <(freeports 6)   # PE, PE+1: etcd; PK: kube-apiserver (L11); PP: dev server C (L12); PT: the third region (L18)
 
 # ── render the chart once per region ──────────────────────────────────────
 # The addresses of the desired state (the peer issuers and the probes of their
@@ -541,6 +546,55 @@ eso_sim "$PA"
 ESO_A="$(eso_login "$PA" a)"
 SELF_JWT="$(BAO_TOKEN="$ESO_A" timeout 20 bao read -field=token identity/oidc/token/openbao-peer-push)"
 [ "$(code -X POST -d "{\"role\":\"openbao-peer-push\",\"jwt\":\"$SELF_JWT\"}" "$BAO_ADDR/v1/auth/jwt-peer-$B/login")" = 400 ] && pass "L6 a token minted by A itself is refused at jwt-peer-$B" || fail "L6 A's own token was accepted as B's"
+
+# ── L18 SEC-661: a region that is not the peer, on its own real server ──
+# One tick of B first: it writes B's rendered identity role again, with the
+# accessor of the login mount in it.
+run_reconciler "$PB" "$TMP/desired-B" || fail "L18 B did not converge"
+jq -n --arg s "$C" --arg r "$(jq -cn '[$ARGS.positional[] | {cloudRegion: .}]' --args "$A" "$B" "$C")" --arg l "$STAGE" \
+  '{baoAddress: "http://x", listenerStage: $l, peerTrust: {selfRegion: $s, regions: $r}}' > "$TMP/vC.json"
+helm template openbao "$CHART" --namespace openbao -f "$TMP/vC.json" > "$TMP/render-C.yaml"
+yq -o json 'select(.kind == "ConfigMap" and .metadata.name == "openbao-config-desired") | .data' "$TMP/render-C.yaml" > "$TMP/desired-C.json"
+mkdir "$TMP/desired-C"
+while read -r k; do
+  jq -j --arg k "$k" '.[$k]' "$TMP/desired-C.json" | sed -e "s|http://openbao-$A.openbao.svc.cluster.local:8200|http://127.0.0.1:$PA|g" \
+    -e "s|http://openbao-$B.openbao.svc.cluster.local:8200|http://127.0.0.1:$PB|g" -e "s|http://openbao-$C.openbao.svc.cluster.local:8200|http://127.0.0.1:$PT|g" > "$TMP/desired-C/$k"
+done < <(jq -r 'keys[]' "$TMP/desired-C.json")
+bao server -dev -dev-no-store-token -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PT" > "$TMP/devT.log" 2>&1 & PIDS+=($!)
+wait_up "$PT" "dev server of the third region"
+setup_server "$PT"
+run_reconciler "$PT" "$TMP/desired-C" || { fail "L18 the third region did not converge"; tail -n 15 "$TMP/reconcile-$PT.log"; }
+eso_sim "$PT"
+push_token() {  # $1 server port -> the push token of the eso-reader of namespace a there
+  "${CURL[@]}" -H "X-Vault-Token: $(eso_login "$1" a)" "http://127.0.0.1:$1/v1/identity/oidc/token/openbao-peer-push" | jq -r '.data.token // empty'
+}
+names() {  # $1 token -> "<region> <namespace> <server that signed it>"
+  jq -rn --arg t "$1" '$t | split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | "\(.openova_region) \(.openova_namespace) \(.iss)"' || true
+}
+issue_as() {  # $1 server port, $2 its region, $3 the region its tokens name from now on -> HTTP status
+  "${CURL[@]}" -H "X-Vault-Token: root" "http://127.0.0.1:$1/v1/identity/oidc/role/openbao-peer-push" \
+    | jq --arg o "$2" --arg n "$3" '.data | {key, client_id, ttl, template: (.template | sub($o; $n))}' > "$TMP/issue.json"
+  code -H "X-Vault-Token: root" -X POST -d "@$TMP/issue.json" "http://127.0.0.1:$1/v1/identity/oidc/role/openbao-peer-push"
+}
+at_a() { code -X POST -d "{\"role\":\"openbao-peer-push\",\"jwt\":\"$2\"}" "http://127.0.0.1:$PA/v1/auth/jwt-peer-$1/login"; }   # $1 mount's region, $2 token -> HTTP status
+T="$(push_token "$PB")"
+[ "$(names "$T")" = "$B a http://127.0.0.1:$PB/v1/identity/oidc" ] && [ "$(at_a "$B" "$T")" = 200 ] \
+  && pass "L18 the account of namespace a in B logs in to A" || fail "L18 B's own account: names '$(names "$T")', login $(at_a "$B" "$T")"
+T="$(push_token "$PT")"
+[ "$(names "$T")" = "$C a http://127.0.0.1:$PT/v1/identity/oidc" ] && [ "$(at_a "$B" "$T")" = 400 ] && [ "$(at_a "$C" "$T")" = 403 ] \
+  && pass "L18 A refuses the account of the same namespace in a third region: at the peer's mount, and it has no mount for that region" \
+  || fail "L18 the third region's account: names '$(names "$T")', login at B's mount $(at_a "$B" "$T"), at its own $(at_a "$C" "$T")"
+# Each of the two things that refuse it, alone: the key that signed the token,
+# then the region the token names.
+s="$(issue_as "$PT" "$C" "$B")"; T="$(push_token "$PT")"
+case "$s" in 200 | 204) ;; *) fail "L18 could not change the third region's identity role: $s" ;; esac
+[ "$(names "$T")" = "$B a http://127.0.0.1:$PT/v1/identity/oidc" ] && [ "$(at_a "$B" "$T")" = 400 ] \
+  && pass "L18 a token of the third region that names region B is refused: B did not sign it" || fail "L18 a token signed by the third region: names '$(names "$T")', login $(at_a "$B" "$T")"
+s="$(issue_as "$PB" "$B" "$C")"; T="$(push_token "$PB")"
+case "$s" in 200 | 204) ;; *) fail "L18 could not change B's identity role: $s" ;; esac
+[ "$(names "$T")" = "$C a http://127.0.0.1:$PB/v1/identity/oidc" ] && [ "$(at_a "$B" "$T")" = 400 ] \
+  && pass "L18 a token that B signed and that names the third region is refused" || fail "L18 a token of B that names the third region: names '$(names "$T")', login $(at_a "$B" "$T")"
+run_reconciler "$PB" "$TMP/desired-B" && [ "$(at_a "$B" "$(push_token "$PB")")" = 200 ] || fail "L18 B's identity role did not come back"
 
 # ── L8 SEC-190: mounts, templated policies, generic roles, state key (on A) ──
 export BAO_ADDR="http://127.0.0.1:$PA" BAO_TOKEN=root
@@ -1143,4 +1197,4 @@ SELF_PJ="$(BAO_TOKEN="$SAA" timeout 20 bao read -field=token identity/oidc/token
   && pass "L11 a token that A minted itself is refused at jwt-peer-$B" || fail "L11 A's own org-birth token was accepted as B's"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao live config / peer trust"; exit 1; fi
-echo "PASS: bp-openbao against real OpenBao $("$BAO_BIN" version | awk '{print $2}') — reconciler converges + no-op round 2, config-admin scoped, peer trust A<-B, mounts, generic roles, the state key, the producer identities, the hand-over identity, the Organization namespaces by label on Kubernetes $ENVTEST_K8S, and the partner client certificate by namespace and service account with no other name, and the listed signing key, signed with by its own service account only, its public keys read in every region"
+echo "PASS: bp-openbao against real OpenBao $("$BAO_BIN" version | awk '{print $2}') — reconciler converges + no-op round 2, config-admin scoped, peer trust A<-B and no third region, mounts, generic roles, the state key, the producer identities, the hand-over identity, the Organization namespaces by label on Kubernetes $ENVTEST_K8S, and the partner client certificate by namespace and service account with no other name, and the listed signing key, signed with by its own service account only, its public keys read in every region"

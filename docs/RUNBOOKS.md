@@ -1783,6 +1783,38 @@ kubectl -n <namespace> exec <cluster>-1 -c postgres -- env PGPASSWORD=wrong psql
 
 Within a minute or two the query above shows the role `login-check`, with 1 or 2: a client that prefers TLS tries once more without it. No alert follows.
 
+### 2.40 Upgrading two regions to the login per namespace
+
+From the release that brings it on, the store of a region takes a shared value from another region only with a token that names the namespace it comes from (`docs/SECURITY.md` section 5.5). A region of an earlier release sends a token without that name. So the order decides whether the shared values keep flowing during the upgrade:
+
+| Which region has the release | What happens to a push of the region that writes |
+|---|---|
+| The writing region alone | It goes on: a store of the earlier release takes the new token |
+| The other region alone | It is refused and External Secrets repeats it. The values that are there stay readable, but a value that changes meanwhile does not arrive |
+| Both | It goes on, each namespace to its own values |
+
+The region that writes first is the primary region: the one whose `SOVEREIGN_REGION_ROLE` is `primary` and whose shared databases take the writes. While a failover stands, those are two regions: end it first (§6).
+
+1. **Upgrade the region that writes first.** Name it in the request: `"region": "primary"` in the candidate form of `PUT /api/v1/sovereign/release`. Without `region` that form moves the other regions first, which is the wrong order here. The version form moves every region in one commit and has no order: the pushes then wait until both regions have the release and go on by themselves.
+2. **Wait until its namespaces have their login.** In that region:
+   ```
+   kubectl -n flux-system get helmreleases bp-openbao bp-external-secrets-stores
+   kubectl get clusterexternalsecrets openbao-peer-push-token -o jsonpath='{.status.conditions}{"\n"}{.status.failedNamespaces}{"\n"}'
+   kubectl get externalsecrets -A --field-selector metadata.name=openbao-peer-push-token
+   ```
+   Both releases are Ready, no namespace is listed as failed, and each line of the last read is Ready.
+3. **Upgrade the other region**, with its name as `region`. Its store applies the new rule within some minutes of its release `bp-openbao` being Ready. Until it has the release, the few entries that this region itself writes into the first one (its `db-region-view`) are refused there; they follow by themselves.
+4. **Read every shared entry.** In both regions:
+   ```
+   kubectl get pushsecrets -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,STORES:.spec.secretStoreRefs[*].name,READY:.status.conditions[?(@.type=="Ready")].status,REFRESHED:.status.refreshTime'
+   kubectl get externalsecrets -A
+   ```
+   An entry is shared when `STORES` names a `vault-<other region>`. Each one is `True` **and** its `REFRESHED` is later than the end of step 3: an entry refreshes once an hour, and until then `True` still speaks of the push before the upgrade. Every ExternalSecret of both regions is Ready.
+
+**No failover until both regions have the release and every shared entry is ready.** Do not start a planned move of a primary between step 1 and the end of step 4: the region that takes over would begin to write with the earlier token into a store that refuses it, and a value that has not arrived yet would be missing there. When the writing region is lost in that time, the other one takes over with the values it holds; bring it to the release before the lost region returns.
+
+**An entry that stays not Ready.** `kubectl -n <namespace> describe pushsecret <name>` gives the store's words. `permission denied` in the hour after the upgrade: the region that writes does not have the release yet, or the login there is from before it; it is renewed every 15 minutes. When the Secret `openbao-peer-push-token` is missing in the namespace, the namespace is neither one of an Organization (label `openova.io/organization`) nor listed in `peerStores.pushNamespaces` of `bp-external-secrets-stores`. An empty list there serves the namespaces of the Organizations alone.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
