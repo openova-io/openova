@@ -26,7 +26,7 @@
 #       (no realm import Job, no keycloak-sso-clients), reads the value and
 #       copies it below mounted/ with a Job that has no deadline and waits for
 #       the Secret; its Keycloak pods mount it through the post-render too.
-#   M6  the password has no reader outside this chart (ADR-0050 took the
+#   M6  the password has no reader outside this chart (ADR-0069 took the
 #       sso-bridge's copy away); configmap-sovereign-realm.yaml, the
 #       host bridge of bp-catalyst-platform and crossregion/inputs.go of
 #       catalyst-api no longer read it.
@@ -261,7 +261,7 @@ printf "secretRegions:\n  selfRegion: me-east-215-b\n  regions: '%s'\n  regionRo
 render "$TMP/a.yaml" "${ANN[@]}" -f "$TMP/pri.yaml" || die "the primary's render failed: $(cat "$TMP/a.yaml.err")"
 render "$TMP/b.yaml" "${ANN[@]}" -f "$TMP/sec.yaml" || die "the secondary's render failed: $(cat "$TMP/b.yaml.err")"
 # The lines of keycloak-admin: the plans hold the pin broker's and
-# catalyst-api-server's too (SEC-224), and organization-realms' (ADR-0050). The
+# catalyst-api-server's too (SEC-224), and organization-realms' (ADR-0069). The
 # secondary's seed Job seeds no value of its own.
 pa="$(yq 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .data.plan' "$TMP/a.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
 sb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .data.plan' "$TMP/b.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
@@ -320,7 +320,7 @@ jq -r '.spec.target.template.data | keys[]' "$TMP/es.json" | sort >"$TMP/keys"
 key_of() { # FILE LOOKUP KEYPATTERN: the key a reader takes from Secret keycloak-admin
   if grep -q -F -- "$2" "$1"; then grep -o -- "$3" "$1" | sed 's/.*"\(.*\)"/\1/' | sort -u; fi
 }
-# Since ADR-0050 the sso-bridge holds no copy of it; since SEC-224 the realm template, the host bridge and catalyst-api's copy to the followers
+# Since ADR-0069 the sso-bridge holds no copy of it; since SEC-224 the realm template, the host bridge and catalyst-api's copy to the followers
 # (crossregion/inputs.go) no longer read Secret keycloak-admin.
 realm="$(key_of "$CHART_DIR/templates/configmap-sovereign-realm.yaml" 'lookup "v1" "Secret" .Release.Namespace "keycloak-admin"' 'index \$stableAdmin\.data "[^"]*"')"
 bridge="$(key_of "$REPO/products/catalyst/chart/templates/catalyst-keycloak-credentials-host-bridge.yaml" 'lookup "v1" "Secret" $stableNs "keycloak-admin"' 'index \$stable\.data "[^"]*"')"

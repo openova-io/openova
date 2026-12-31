@@ -207,7 +207,7 @@ oidc:
   # Per-Org realm name — defaults to the Org slug. The audit (bp-matrix.md
   # §Per-Org realm) locks each Org to its own KC realm named after the
   # slug; the organization-controller makes that realm for every
-  # Organization (ADR-0050).
+  # Organization (ADR-0069).
   realm: ""                             # operator-supplied or = .Values.org.slug
   clientId: "matrix-synapse"
   scopes: ["openid", "profile", "email", "groups"]

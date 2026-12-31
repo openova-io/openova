@@ -756,7 +756,7 @@ curl -s -u "emrahbaysal:${TOKEN}" -o /dev/null -w "ghcr.io/v2/ HTTP %{http_code}
 
 ### 2.13 SSO operations — 3-hop Tier-3 silent chain (per-Org realm → sovereign realm → catalyst-pin)
 
-Every Organization has a Keycloak realm of its own, named after its slug. The organization-controller makes it, puts every piece back that differs, removes it with the Organization, and reports it in `status.perOrgRealm` and in the condition `PerOrgRealmProvisioned` ([ADR-0050](adr/0050-every-organization-has-a-realm-of-its-own-kept-by-the-organization-controller.md)). The realm federates to the central `sovereign` realm via a `sovereign-broker` `keycloak-oidc` IdP, and the sovereign realm itself federates to `catalyst-pin` per G113 #2725. Result: a person of the Organization (its `spec.owners`) with a PIN-verified Catalyst session lands silently in every application of that Organization, with no username/password form anywhere in the chain. Anybody else gets an error page: a realm makes no account at sign-in.
+Every Organization has a Keycloak realm of its own, named after its slug. The organization-controller makes it, puts every piece back that differs, removes it with the Organization, and reports it in `status.perOrgRealm` and in the condition `PerOrgRealmProvisioned` ([ADR-0069](adr/0069-every-organization-has-a-realm-of-its-own-kept-by-the-organization-controller.md)). The realm federates to the central `sovereign` realm via a `sovereign-broker` `keycloak-oidc` IdP, and the sovereign realm itself federates to `catalyst-pin` per G113 #2725. Result: a person of the Organization (its `spec.owners`) with a PIN-verified Catalyst session lands silently in every application of that Organization, with no username/password form anywhere in the chain. Anybody else gets an error page: a realm makes no account at sign-in.
 
 #### Architecture
 
@@ -902,7 +902,7 @@ An access token that an application already holds is not called back by the swit
 
 #### Before an upgrade: what a sovereign-admin looks at
 
-Applies to a Sovereign that ran before the organization-controller kept the realms (ADR-0050).
+Applies to a Sovereign that ran before the organization-controller kept the realms (ADR-0069).
 
 - **Organizations without an owner.** `kubectl get organizations -o json | jq -r '.items[] | select((.spec.owners // []) | length == 0) | .metadata.name'` lists them. Name an owner for each one; without one the Organization is not Ready.
 - **Organizations with one of the twelve reserved names** (the last twelve of the list `not.enum` of `spec.slug` in `products/catalyst/chart/crds/organization.yaml`). Look at what runs in the namespace of that name before anything is deleted: it may be the platform's own. Only an Organization called `sovereign` or `master` is made again under another name.
@@ -915,7 +915,7 @@ Applies to a Sovereign that ran before the organization-controller kept the real
 
 #### After an upgrade: the three cases where a person must act
 
-A Sovereign that ran before the organization-controller kept the realms (ADR-0050) needs a hand in three cases. Everything else comes by itself.
+A Sovereign that ran before the organization-controller kept the realms (ADR-0069) needs a hand in three cases. Everything else comes by itself.
 
 1. **A realm of the Organization's name was made by hand or by the earlier path.** `PerOrgRealmProvisioned` is `RealmFailed` with "the realm exists and was made by another administrator" and stays so; the controller never takes over a realm it did not make.
    - Nobody needs an account or a client in it: remove the realm in Keycloak's administration, and the controller, which tries a failure again every 30 seconds, makes the right one. The accounts of the people come from `spec.owners`; clients of applications are registered again.
@@ -929,7 +929,7 @@ A Sovereign that ran before the organization-controller kept the realms (ADR-005
    - Both are the same person: the sovereign-admin ends the account's sessions and turns "Email verified" on, only after the person has shown that the mailbox is theirs.
    - It is done when the list is empty. An account that a company's sign-in service brought is no exception: the company does not prove the address, the person does. The owners concerned get their access at the next pass, 30 seconds later at most.
 
-Reference: ADR-0050; G117.5 W2.C4 #2744.
+Reference: ADR-0069; G117.5 W2.C4 #2744.
 
 ### 2.15 Leaked Organization database passwords (2026-05)
 

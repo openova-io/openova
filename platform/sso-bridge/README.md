@@ -187,7 +187,7 @@ namespaces, and never from the namespace of an Organization:
   client ids of these releases are reserved: no Organization registers them.
 
 The realm of an Organization is not made here: the organization-controller makes,
-corrects and removes it (ADR-0050). This bridge registers applications in it with
+corrects and removes it (ADR-0069). This bridge registers applications in it with
 the client `application-registrar` of that realm. Its secret lies in OpenBao at
 `sso-bridge/sa/sso-bridge-reconciler/realm-registrar-<realm>/e1`, readable by this
 service account alone, and no registration takes that client id. Until it is there, a registration waits for the next tick

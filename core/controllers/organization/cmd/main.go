@@ -122,7 +122,7 @@ func main() {
 	giteaURL := mustEnv("CATALYST_GITEA_URL", log)
 	giteaToken := mustEnv("CATALYST_GITEA_TOKEN", log)
 
-	// ADR-0050: every Organization has a realm of its own, kept by this
+	// ADR-0069: every Organization has a realm of its own, kept by this
 	// controller with the client CATALYST_KC_REALMS_CLIENT_ID of realm master,
 	// whose secret is the mounted file CATALYST_KC_REALMS_SECRET_FILE. The chart
 	// sets all three. Without the switch no realm is made and the status says so;

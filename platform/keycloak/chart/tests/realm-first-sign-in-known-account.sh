@@ -4,7 +4,7 @@
 # Every sign-in service of the realm `sovereign` other than the mail one names
 # the flow "first broker login known account". It must find an existing
 # account, ask the person and take a proof of that account. It must never make
-# an account and never join one without the proof (ADR-0050).
+# an account and never join one without the proof (ADR-0069).
 #
 # The realm itself must not name a flow for the first sign-in: the import makes
 # the realm before its flows, and Keycloak refuses a realm that names a flow it

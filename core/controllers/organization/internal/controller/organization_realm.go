@@ -1,6 +1,6 @@
 package controller
 
-// The realm of an Organization (ADR-0050).
+// The realm of an Organization (ADR-0069).
 //
 // Every Organization has a Keycloak realm of its own, named after its slug.
 // The applications the Organization buys sign their users in there, and the

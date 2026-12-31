@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# organization-realms-secret-file.sh (ADR-0050): the organization-controller
+# organization-realms-secret-file.sh (ADR-0069): the organization-controller
 # keeps a Keycloak realm for every Organization with a client of the master
 # realm. This test holds the seam between the two charts and the controller:
 #   1. the switch is on by default, and off on a mothership;

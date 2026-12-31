@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # organization-realms-client.sh: the one account that makes an Organization's
-# realm has the right to do that and no other (ADR-0050).
+# realm has the right to do that and no other (ADR-0069).
 #
 # Keycloak lets nobody make a realm but an account of realm master. The chart
 # imports one client into realm master, organization-realms, whose service
@@ -53,7 +53,7 @@ names() { # RENDER: kind and name of every object
   yq -N 'select(.kind != null) | .kind + " " + .metadata.name' "$1"
 }
 
-echo "=== ADR-0050: the client that makes the Organizations' realms (bp-keycloak) ==="
+echo "=== ADR-0069: the client that makes the Organizations' realms (bp-keycloak) ==="
 
 # 1. one region
 render "$TMP/one.yaml" || fail "1: the render failed: $(cat "$TMP/one.yaml.err")"

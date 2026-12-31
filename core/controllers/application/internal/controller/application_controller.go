@@ -3618,7 +3618,7 @@ var wordpressTenantBlueprints = map[string]bool{
 // orgDomain (the Org's public hostname) and adminUser.{email,displayName}
 // (the Org owner identity) — from the parent Organization CR (#4936). It names
 // no issuer: where the Organization's people sign in is openova.identity alone
-// (resolveOrgIdentity, ADR-0050).
+// (resolveOrgIdentity, ADR-0069).
 //
 // It is a no-op unless the Blueprint is the per-Org WordPress chart, and it
 // never overwrites a value the operator supplied explicitly (operator

@@ -1,5 +1,5 @@
 // per_org_realm.go - the step of the Organization's reconcile that keeps the
-// Organization's own Keycloak realm (ADR-0050) and reports it on the status.
+// Organization's own Keycloak realm (ADR-0069) and reports it on the status.
 //
 // The group /<slug> of the SOVEREIGN realm (EnsureGroup) says who belongs to
 // the Organization at the platform. The realm <slug> is what the applications

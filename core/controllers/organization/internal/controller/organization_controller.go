@@ -155,7 +155,7 @@ type Reconciler struct {
 	// pre-#5364 behavior. Interface for testability + nil-safety.
 	TenantEventPublisher TenantEventPublisher
 
-	// PerOrgRealmEnabled turns the Organization's own realm on (ADR-0050):
+	// PerOrgRealmEnabled turns the Organization's own realm on (ADR-0069):
 	// Reconcile then keeps the realm named after the slug through Realms, and
 	// the finalizer erases it when the Organization is deleted. When false the
 	// controller surfaces status.perOrgRealm.state=Disabled, and an
@@ -772,7 +772,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		groupErr = r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org))
 	}
 
-	// 1b. The Organization's own realm (ADR-0050), after the members above:
+	// 1b. The Organization's own realm (ADR-0069), after the members above:
 	// EnsureGroupMembers has created every person of the roster in the
 	// Sovereign realm, whose verified address the realm's sign-in links to.
 	// Applications sign in with the realm, so a failure fails the reconcile,

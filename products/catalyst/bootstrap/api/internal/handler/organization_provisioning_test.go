@@ -748,7 +748,7 @@ func TestRenderOrganizationOverlay_SameRecordSameBytesAcrossASecond(t *testing.T
 
 // #915 (D1) — bp-wordpress-tenant.yaml MUST emit per-tenant OIDC values
 // so the chart's post-install wp-cli Job seeds openid-connect-generic. The
-// realm, the client and its secret come with openova.identity (ADR-0050).
+// realm, the client and its secret come with openova.identity (ADR-0069).
 func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 	rec := store.OrganizationProvisionRecord{
 		OrganizationID:  "t-alice",
@@ -784,7 +784,7 @@ func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 		}
 	}
 	// Where the Organization's people sign in is openova.identity, which the
-	// application-controller adds (ADR-0050). The chart lets an issuer among
+	// application-controller adds (ADR-0069). The chart lets an issuer among
 	// the values win over it, so the overlay names none, under no key.
 	for _, key := range []string{"issuerURL:", "realmURL:", "/realms/"} {
 		for _, line := range strings.Split(body, "\n") {

@@ -1046,7 +1046,7 @@ role and no identity role of it is rendered. */ -}}
 {{- $producers = append $producers (dict "name" $n "sa" (toString .serviceAccount) "ns" (toString .namespace) "paths" $paths) -}}
 {{- end -}}
 
-{{- /* ADR-0050: with peers, the organization-controller also writes the
+{{- /* ADR-0069: with peers, the organization-controller also writes the
 registrar of each Organization's realm into their stores. */ -}}
 {{- $registrar := and $pt.peers (hasKey $seen "organization-controller") -}}
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
@@ -1221,7 +1221,7 @@ region the way pki/ is: its own intermediate, which the root signs. */ -}}
 {{- end -}}
 {{- /* SVC-638: what the organization-controller of a peer region may write
 here: the id and secret of a product's Git client, never read back. */ -}}
-{{- /* ADR-0050: and the sign-in of the client that registers applications in an
+{{- /* ADR-0069: and the sign-in of the client that registers applications in an
 Organization's realm, which this region's sso-bridge reads. */ -}}
 {{- if $registrar -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/realm-registrar-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list "sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*"))))) -}}
@@ -1381,7 +1381,7 @@ names the caller's own namespace (the identity template, unquoted: OpenBao
 quotes a string it puts into a JSON template) and this region. Only policy
 org-birth reads it. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-org-birth" "payload" (dict "key" $aud "client_id" "openbao-peer-org-birth" "ttl" "15m" "template" (printf "{\"openova_namespace\":%s,\"openova_region\":%s}" $idNs (toJson $self)))) -}}
-{{- /* ADR-0050, SVC-638: the identity roles of the organization-controller, one
+{{- /* ADR-0069, SVC-638: the identity roles of the organization-controller, one
 per kind of value; the token names this region, and only policy
 producer-organization-controller reads it. */ -}}
 {{- if $registrar -}}
@@ -1428,7 +1428,7 @@ transit keys here (alias metadata openova_namespace, openova_service_account). *
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/transit-keys" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-transit-keys") "user_claim" "sub" "bound_claims" (dict "openova_region" .) "claim_mappings" (dict "openova_namespace" "openova_namespace" "openova_service_account" "openova_service_account") "token_policies" (list (printf "transit-keys-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
 {{- end -}}
 {{- $peer := . -}}
-{{- /* ADR-0050: the organization-controller of that peer region writes the
+{{- /* ADR-0069: the organization-controller of that peer region writes the
 registrar of each Organization's realm here. */ -}}
 {{- if $registrar -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/realm-registrar" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-realm-registrar") "user_claim" "sub" "bound_claims" (dict "openova_region" $peer) "token_policies" (list "realm-registrar-peer") "token_ttl" "15m" "token_max_ttl" "1h")) -}}

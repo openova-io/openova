@@ -33,7 +33,7 @@ export function failureText(what: string, err: unknown): string {
 
 /**
  * An application of the Organization signs people in with the Organization's own realm, and that realm holds
- * the people of the Organization's owners list only (docs/adr/0050). An invitation on this page changes this
+ * the people of the Organization's owners list only (docs/adr/0069). An invitation on this page changes this
  * list and not that one, so the page says it before a colleague is sent to a door that stays closed.
  */
 export const SIGN_IN_NOTE =

@@ -3,7 +3,7 @@ organization-controller Deployment.
 
 Reconciles Organization.orgs.openova.io/v1 CRs:
   - Makes, keeps and removes the Keycloak realm of each Organization
-    (ADR-0050, via the in-cluster Keycloak Admin API)
+    (ADR-0069, via the in-cluster Keycloak Admin API)
   - Creates/updates the per-Org Gitea Org slug (via Gitea API)
   - Maintains the per-Org owner UserAccess CR
   - Surfaces ready/error state via .status.conditions
@@ -214,7 +214,7 @@ spec:
             # products/catalyst/chart/templates/qa-fixtures/useraccess-qa-user1.yaml.
             - name: CATALYST_USERACCESS_NAMESPACE
               value: {{ .Values.controllers.organization.userAccessNamespace | default "catalyst-system" | quote }}
-            # ADR-0050: the controller keeps a Keycloak realm for every
+            # ADR-0069: the controller keeps a Keycloak realm for every
             # Organization. The client that may do so lives in Keycloak's
             # master realm and holds only the right to create realms; its
             # secret is a file (volume organization-realms below), read at each
@@ -401,13 +401,13 @@ spec:
             name: openbao-listener-ca
             optional: true
         # The listener CA of every region, for the peer region's OpenBao that keeps
-        # the registrar of each Organization's realm (ADR-0050) and the Git clients
+        # the registrar of each Organization's realm (ADR-0069) and the Git clients
         # of that region (SVC-638). Optional: one region has none.
         - name: openbao-listener-peer-ca
           configMap:
             name: openbao-listener-peer-ca
             optional: true
-        # ADR-0050: the client secret for the Organizations' realms (optional:
+        # ADR-0069: the client secret for the Organizations' realms (optional:
         # the Pod starts before the copy lands; until then the realm step
         # fails and says so, and it is tried again).
         - name: organization-realms

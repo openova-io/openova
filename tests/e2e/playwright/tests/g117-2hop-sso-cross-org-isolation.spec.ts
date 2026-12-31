@@ -19,7 +19,7 @@
 // SKIPPED when SOV_FQDN env is not set — PR-time CI doesn't have a
 // live multi-Org Sovereign to probe. The realm itself is covered against a
 // real Keycloak by TestIntegrationOrganizationRealm of the
-// organization-controller (ADR-0050); this spec covers
+// organization-controller (ADR-0069); this spec covers
 // live-cluster behavior once two Orgs are provisioned on a Sovereign.
 //
 // REQUIRED env (set on hw86 or any Sovereign with the chart-version

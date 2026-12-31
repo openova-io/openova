@@ -102,7 +102,7 @@ spec:
 #     admitted;
 #   - the organization-controller of any region (namespace catalyst-system):
 #     it writes the registrar of each Organization's realm into EVERY
-#     region's OpenBao (ADR-0050) and, with gitClients.enabled, the id and
+#     region's OpenBao (ADR-0069) and, with gitClients.enabled, the id and
 #     secret of a product's Git client into that of the region whose Git
 #     server issued them (SVC-638).
 # enableDefaultDeny false (#7901): these two policies only ADD their allow.

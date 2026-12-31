@@ -497,7 +497,7 @@ func isStalwartTenantBlueprint(blueprint string) bool {
 
 // stalwartTenantSharedRealm is the Sovereign's realm. bp-stalwart-tenant
 // registers no client of its own (it has no app registration), so it does not
-// use the Organization's realm (ADR-0050), where nothing would know it.
+// use the Organization's realm (ADR-0069), where nothing would know it.
 const stalwartTenantSharedRealm = "sovereign"
 
 // stampStalwartTenantParameters populates the two parameter groups

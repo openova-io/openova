@@ -309,7 +309,7 @@ spec:
     orgDomain: {{if .IsBYO}}{{yaml .BYODomain}}{{else}}{{yaml (printf "%s.%s" .Subdomain .ParentDomain)}}{{end}}
     # Canonical OIDC block (chart >= 0.2.0). No issuer is named here: the
     # application-controller gives the chart the Organization's realm
-    # (openova.identity, ADR-0050), and an issuer among these values would win
+    # (openova.identity, ADR-0069), and an issuer among these values would win
     # over it.
     oidc:
       enabled: true

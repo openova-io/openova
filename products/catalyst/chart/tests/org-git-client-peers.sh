@@ -3,7 +3,7 @@
 # products declare and keep their secrets in the OpenBao of every region (SVC-638),
 # and only where controllers.organization.gitClients.enabled is true. The way to
 # the OpenBao of every region is always open to it: it keeps the registrar of
-# each Organization's realm there (ADR-0050).
+# each Organization's realm there (ADR-0069).
 #
 #   0. The default render has the reconciler off (CATALYST_GIT_CLIENTS_ENABLED,
 #      which cmd/main.go reads) and no configmaps rule in the ClusterRole. Cases

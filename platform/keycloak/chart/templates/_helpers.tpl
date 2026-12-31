@@ -1,7 +1,7 @@
 {{/*
 _helpers.tpl — named templates shared across this chart's templates.
 
-No client secret is derived here (SEC-224, ADR-0050): those of identity provider
+No client secret is derived here (SEC-224, ADR-0069): those of identity provider
 catalyst-pin and of the service accounts catalyst-api-server and
 organization-realms are the store values of generatedSecrets (values.yaml), read
 by the realm import as files and by their other readers through the library's

@@ -407,7 +407,7 @@ type OrganizationStatus struct {
 }
 
 // PerOrgRealmStatus surfaces the Organization's own Keycloak realm
-// (ADR-0050), which its applications sign in with; it is not the group in the
+// (ADR-0069), which its applications sign in with; it is not the group in the
 // Sovereign realm (KeycloakGroupStatus). Ready means that the controller read
 // the whole realm back as it should be. Failed carries the piece that could
 // not be brought there in `lastError` and is tried again. Disabled means the

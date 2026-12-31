@@ -116,7 +116,7 @@ data:
     # is empty.
     OPENBAO_PRODUCER_ROLE="${OPENBAO_PRODUCER_ROLE:-}"
     OPENBAO_PRODUCER_JWT_FILE="${OPENBAO_PRODUCER_JWT_FILE:-}"
-    # ADR-0050: the role that reads this service account's own path. Only
+    # ADR-0069: the role that reads this service account's own path. Only
     # mint_kc_realm_token uses it, with the same projected token.
     OPENBAO_WORKLOAD_ROLE="${OPENBAO_WORKLOAD_ROLE:-}"
     : "${INTERVAL_SECONDS:?INTERVAL_SECONDS must be set}"
@@ -217,7 +217,7 @@ data:
       fi
     }
 
-    # ADR-0050: every Organization has a realm of its own, made, corrected and
+    # ADR-0069: every Organization has a realm of its own, made, corrected and
     # removed by the organization-controller. In that realm the controller
     # keeps a client that may register applications there and nothing else,
     # and stores its secret where only this service account reads it. The
@@ -747,7 +747,7 @@ data:
     # ConfigMap's namespace may register there.
     #
     # An Organization's realm is made by the organization-controller
-    # (ADR-0050). A registration in it waits, with the reason in the log,
+    # (ADR-0069). A registration in it waits, with the reason in the log,
     # until that controller has stored the realm's registrar client.
     #
     # Idempotency:
@@ -1002,7 +1002,7 @@ data:
         account|account-console|admin-cli|broker|realm-management|security-admin-console)
           APP_REG_DENY="client id ${cid} is built into Keycloak"; return 1 ;;
         application-registrar)
-          APP_REG_DENY="client id ${cid} is the platform's own in the realm of every Organization (ADR-0050)"; return 1 ;;
+          APP_REG_DENY="client id ${cid} is the platform's own in the realm of every Organization (ADR-0069)"; return 1 ;;
       esac
       printf '%s' "${client}" | jq -se --arg cid "${cid}" \
         'length == 1 and (.[0] | type == "object" and .clientId == $cid and ((.attributes // {}) | type == "object"))' >/dev/null 2>&1 || {
@@ -1239,7 +1239,7 @@ data:
       fi
 
       # A realm of an Organization answers only its own registrar client
-      # (ADR-0050). The local declaration reaches every function called from
+      # (ADR-0069). The local declaration reaches every function called from
       # here; the sovereign realm's token is back when this one returns.
       if [ "${realm}" != "${KC_REALM}" ]; then
         local KC_ADMIN_TOKEN=""
@@ -1688,7 +1688,7 @@ data:
       # `data.realm`, and PUTs the bundle (client_id + client_secret +
       # issuer + discovery URLs) to OpenBao at `sso/<realm>/<client-id>`
       # where the Tier-3 chart-side sso-externalsecret.yaml's remoteRef
-      # resolves it. The realm is the organization-controller's (ADR-0050).
+      # resolves it. The realm is the organization-controller's (ADR-0069).
       log "tick: phase app-registrations"
       reconcile_app_registrations || sweep_ok=0
 

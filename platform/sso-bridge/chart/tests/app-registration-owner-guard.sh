@@ -25,7 +25,7 @@
 #  (10) a HelmRelease gets a client only from a namespace of the platform's
 #       releases, and the ids of these releases are reserved;
 #  (11) a registration in an Organization's realm uses that realm's own token
-#       (ADR-0050), never the sovereign realm's, and waits without a write
+#       (ADR-0069), never the sovereign realm's, and waits without a write
 #       while the realm's client or its token is not to be had;
 #  (12) every client of a registration is sent with fullScopeAllowed false: new,
 #       adopted, and an owned one on the next tick; a registration may state

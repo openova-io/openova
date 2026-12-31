@@ -1,4 +1,4 @@
-# ADR-0050 — Every Organization has a Keycloak realm of its own, kept by the organization-controller
+# ADR-0069 — Every Organization has a Keycloak realm of its own, kept by the organization-controller
 
 Status: Accepted
 Date: 2026-12-27

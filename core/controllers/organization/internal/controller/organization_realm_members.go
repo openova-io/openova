@@ -1,6 +1,6 @@
 package controller
 
-// The accounts of an Organization's realm (ADR-0050).
+// The accounts of an Organization's realm (ADR-0069).
 //
 // A realm holds two kinds of people. The members are the Organization's
 // roster: this controller makes their accounts, places them and removes them.

@@ -78,7 +78,7 @@ cat >"${TMP}/bin/curl" <<'EOF'
 # POST stores its body; ${T_DIR}/puts gets one line per PUT, its body source.
 # KC_GET=fail fails the read of the client by id; KC_PUT=fail fails every PUT;
 # KC_PUT=drop answers a PUT and keeps nothing. OpenBao holds the registrar client
-# of the realm acme, and Keycloak gives that client a token (ADR-0050).
+# of the realm acme, and Keycloak gives that client a token (ADR-0069).
 method=GET; data=""; wfmt=""; u=""
 while [ $# -gt 0 ]; do
   case "$1" in

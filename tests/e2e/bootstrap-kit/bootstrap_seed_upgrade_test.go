@@ -1642,12 +1642,12 @@ func TestBootstrapSeedUpgradeDropsTheParentsDNSKey(t *testing.T) {
 // clusters/_template/bootstrap-secrets renders them. KEYCLOAK_CLIENT_SECRET_SALT
 // was the salt of the derived Keycloak client secrets. First boot still writes
 // it, and no kit slot reads it: no chart derives a client secret any more
-// (ADR-0050).
+// (ADR-0069).
 var firstBootOnlySeedKeys = []string{"KEYCLOAK_CLIENT_SECRET_SALT"}
 
 // seedSaltNonReaders are the kit slots that read the salt once and must not
 // read it again: bp-keycloak generates every client secret in the secret store
-// (ADR-0050), and bp-catalyst-platform reads those it needs as files (SEC-224).
+// (ADR-0069), and bp-catalyst-platform reads those it needs as files (SEC-224).
 var seedSaltNonReaders = []string{
 	"clusters/_template/bootstrap-kit/09-keycloak.yaml",
 	"clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml",
@@ -1696,7 +1696,7 @@ func seedValuesFrom(t *testing.T, file string) map[string]map[string]any {
 // TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling (SEC-060): a key that
 // only first boot writes into the seed is in the first-boot seed file, is
 // written by no builder entry and rendered by no manifest, and the HelmReleases
-// that read the salt once do not read it (SEC-224, ADR-0050). A Sovereign
+// that read the salt once do not read it (SEC-224, ADR-0069). A Sovereign
 // installed before the key existed has a seed without it: a release that needs
 // it would stop there.
 func TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling(t *testing.T) {
@@ -1717,7 +1717,7 @@ func TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling(t *testing.T) {
 	}
 	for _, f := range seedSaltNonReaders {
 		if _, ok := seedValuesFrom(t, filepath.Join(root, f))["KEYCLOAK_CLIENT_SECRET_SALT"]; ok {
-			t.Errorf("%s: reads KEYCLOAK_CLIENT_SECRET_SALT, but no chart derives a Keycloak client secret (ADR-0050)", f)
+			t.Errorf("%s: reads KEYCLOAK_CLIENT_SECRET_SALT, but no chart derives a Keycloak client secret (ADR-0069)", f)
 		}
 	}
 }

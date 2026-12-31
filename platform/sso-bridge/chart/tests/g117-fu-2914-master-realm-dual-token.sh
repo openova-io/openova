@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# bp-sso-bridge — no right in Keycloak's administration realm (#2914, ADR-0050).
+# bp-sso-bridge — no right in Keycloak's administration realm (#2914, ADR-0069).
 #
 # #2914 gave this reconciler the password of Keycloak's administrator, so that it
-# could create the realm of an Organization. ADR-0050 gives that work to the
+# could create the realm of an Organization. ADR-0069 gives that work to the
 # organization-controller. This test holds what replaces the password:
 #
 #   1. nothing in the render names the administrator's credential, a password
