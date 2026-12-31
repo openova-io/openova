@@ -27,6 +27,7 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
 - [§14 — Trust-root migration of an existing cluster](#14--trust-root-migration-of-an-existing-cluster)
 - [§15 — Virtual-machine migration](#15--virtual-machine-migration)
+- [§17 — An image for a bare-metal server](#17--an-image-for-a-bare-metal-server)
 
 ---
 
@@ -4155,6 +4156,29 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 - **After the end.** The landed server is not taken over into the machines that the Sovereign manages (MIG-G08), nothing removes the source, and no route deletes a `Migration`, so its plan, maps and source object cannot be deleted through the API.
 
 **No measured run**, from [`docs/ledger/gates.yaml`](ledger/gates.yaml): MIG-G01, MIG-G02, MIG-G09 and MIG-G10 have a test and are `expected-fail`; MIG-G03 to MIG-G08 and MIG-G11 are `not-built`. No copy speed, no downtime and no rollback time has been measured, so promise none to an Organization.
+
+---
+
+## §17 — An image for a bare-metal server
+
+For the owner of a cloud account who wants to order a bare-metal server and finds that the cloud has no image that knows the server's storage card. The recipe is [`infra/machine-images`](../infra/machine-images/README.md); its README says what is in the image and why. Nobody publishes an image: you make it, check it and give it to your cloud.
+
+1. **Take the packages of today, if the lock is old.** `infra/machine-images/lock.sh > new.lock`, compare it with `packages.lock` and put it in its place by a pull request. Its check round makes the image and starts it.
+2. **Make the image:** `infra/machine-images/build.sh out`. The build ends red when a package has another sum than the lock or no signature of the distribution.
+3. **Start it without a cloud:** `infra/machine-images/trial.sh out/image.qcow2`. Each line is `PASS` or `FAIL`; go on only after `TRIALS OK`. The sum in that line is the sum of the image you give away.
+4. **Give it to the cloud** as a bare-metal image: arm64, UEFI, `qcow2`. Where the service takes only `raw`, `qemu-img convert -O raw` makes it.
+5. **Order the server with a key pair.** Without one nobody can enter: the image has no password, and start-up data cannot switch a login by password on.
+6. **Enter:** `ssh openeuler@<address>`, then `sudo -i`. Compare the fingerprint of the host key with the one that cloud-init writes to the server's console.
+
+**The server does not answer.** Read its console first.
+
+| On the console | What it means | What to do |
+|---|---|---|
+| `THIS MACHINE DID NOT START`, `The root disk ... was NOT FOUND` | the start-up image runs and sees no root disk; the report lists the disks and each storage card with its driver | a card with `NO DRIVER`: the image needs its driver (`steps/storage-driver`). A driver and no disk: the card has no volume, make one in the cloud's RAID settings |
+| a login prompt, and no answer from outside | the server started | the journal of `machine-start-network` says which cards were set and which entry of the cloud's description was left out; the reason can also be the security group |
+| the firmware's own message, no line of Linux | the firmware found no disk to start from; nothing of the image has run | the RAID volume, the order of start in the firmware, or an image that was not written as UEFI |
+
+**Not shown yet:** no bare-metal server has started from this image. The trials run on emulated servers, with other cards than a real one has.
 
 ---
 
