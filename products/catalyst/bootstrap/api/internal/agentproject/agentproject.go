@@ -312,6 +312,17 @@ func (g *Gate) confine(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// OutsideEnvironment says why an agent whose token names an Environment does
+// not change an Application of environment, or "" when it is the token's own, or
+// when the token names none: such a token has no Environment to leave, and its
+// proposals wait for a person.
+func OutsideEnvironment(claims *auth.Claims, environment string) string {
+	if claims.Environment == "" {
+		return ""
+	}
+	return environmentRefusal(claims, environment)
+}
+
 // environmentRefusal says why the agent changes nothing in environment, or "".
 func environmentRefusal(claims *auth.Claims, environment string) string {
 	switch claims.Environment {
@@ -526,7 +537,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 
 // refuse answers 403 and logs who was refused what.
 func (g *Gate) refuse(w http.ResponseWriter, claims *auth.Claims, name, code, detail string) {
-	g.log.Info("agent project: refused a change", "code", code, "organization", claims.Org, "agent", claims.Agent, "project", claims.Project.Name, "application", name)
+	g.log.Info("agent project: refused a change", "code", code, "organization", claims.Org, "agent", claims.Agent, "tokenId", claims.TokenID, "project", claims.Project.Name, "application", name)
 	writeError(w, http.StatusForbidden, code, detail)
 }
 

@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,6 +61,73 @@ func newSessionCheck(t *testing.T) *auth.SessionCheck {
 	file := filepath.Join(t.TempDir(), "session-check.json")
 	writeDocument(t, file, "http://127.0.0.1:1/certs")
 	return auth.NewSessionCheck(file, endedsessions.New(endedsessionstest.NewMemory()))
+}
+
+// TestAnAgentIsAskedForItsPersonAtEveryRequest: the same agent token is good
+// until the person's role is taken away, and refused at the next request.
+func TestAnAgentIsAskedForItsPersonAtEveryRequest(t *testing.T) {
+	fake := newFakeGitea()
+	fake.AddFile("acme", "shared-blueprints", "bp-acme/blueprint.yaml", blueprintYAML("bp-acme", "1.0.0", "ACME"))
+	h, done := newTestHandler(t, fake, false)
+	defer done()
+	var log strings.Builder
+	h.Logger = slog.New(slog.NewTextHandler(&log, nil))
+
+	status, body, asked, bearer := http.StatusOK, `{"stands":true}`, 0, ""
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != auth.StandingPath {
+			t.Errorf("asked %s %s", r.Method, r.URL.Path)
+		}
+		asked, bearer = asked+1, r.Header.Get("Authorization")
+		w.Header().Set("Location", "/elsewhere")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer api.Close()
+	agent := map[string]interface{}{"typ": "agent", "aud": []string{"catalyst-api"}, "org": "acme", "jti": "token-0001"}
+	alone := signJWT(t, ownKey, "own-kid", agent)
+	agent["acting_person"] = map[string]string{"email": "ana@acme.example", "tier": "admin"}
+	forPerson := signJWT(t, ownKey, "own-kid", agent)
+	call := func(what, token string, code int) {
+		t.Helper()
+		for _, route := range []string{"?org=acme", "/bp-acme", "/bp-acme/versions", "/bp-acme/versions/1.0.0"} {
+			if got, answer := doRequest(t, h, http.MethodGet, "/api/v1/catalog"+route, token); got != code {
+				t.Errorf("%s, %s: %d %s; want %d", what, route, got, answer, code)
+			}
+		}
+	}
+
+	call("nobody to ask", forPerson, http.StatusServiceUnavailable)
+	h.Sessions.Standing = auth.URLStanding(api.Client(), api.URL+"/")
+	call("the person has the role", forPerson, http.StatusOK)
+	if asked != 4 || bearer != "Bearer "+forPerson {
+		t.Errorf("asked %d times with the token itself = %v; want once at each of 4 requests", asked, bearer == "Bearer "+forPerson)
+	}
+	log.Reset()
+	status, body = http.StatusForbidden, `{"error":"acting-person-not-admin"}`
+	call("the role was taken away", forPerson, http.StatusForbidden)
+	if n := strings.Count(log.String(), "tokenId=token-0001"); n != 4 || strings.Contains(log.String(), forPerson) {
+		t.Errorf("4 refusals left %d lines with the token's identifier:\n%s", n, log.String())
+	}
+	for what, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"the role cannot be read":   {http.StatusServiceUnavailable, `{"error":"organization-read-failed"}`},
+		"a redirect":                {http.StatusFound, `{"stands":true}`},
+		"200 without a word":        {http.StatusOK, `{}`},
+		"an API without this route": {http.StatusNotFound, ``},
+	} {
+		status, body = answer.status, answer.body
+		call(what, forPerson, http.StatusServiceUnavailable)
+	}
+	asked = 0
+	call("an agent without a person", alone, http.StatusOK)
+	if asked != 0 {
+		t.Errorf("a token without a person was asked about %d times", asked)
+	}
+	api.Close()
+	call("nobody answers", forPerson, http.StatusServiceUnavailable)
 }
 
 // makeJWT is a session of the control-plane API with claims on top.

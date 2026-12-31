@@ -63,6 +63,10 @@ type Config struct {
 	// Until it exists every request with a session is refused.
 	SessionCheckFile string
 
+	// CatalystAPIURL is the address of the control-plane API, which says at
+	// every request whether the person of an agent token still has the role.
+	CatalystAPIURL string
+
 	// AnonymousReads — when true, callers without a session can list the
 	// public + sovereign-curated catalog (no per-Org private). Default
 	// false (closed by default per docs/INVIOLABLE-PRINCIPLES.md #1).
@@ -82,6 +86,7 @@ func Load() (Config, error) {
 		SovereignFQDN:        os.Getenv("SOVEREIGN_FQDN"),
 		SessionCookieName:    envDefault("CATALOG_SESSION_COOKIE", "catalyst_session"),
 		SessionCheckFile:     envDefault("CATALOG_SESSION_CHECK_FILE", "/etc/catalyst/session-check/session-check.json"),
+		CatalystAPIURL:       envDefault("CATALYST_API_URL", "http://catalyst-api.catalyst-system.svc.cluster.local:8080"),
 		AnonymousReads:       parseBool(os.Getenv("CATALOG_ANONYMOUS_READS")),
 	}
 

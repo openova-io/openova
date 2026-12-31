@@ -157,7 +157,8 @@ func buildRouter(d routeDeps) chi.Router {
 		// confines the token to its own Organization. It reads the role of
 		// the person an agent acts for at every request, and writes the
 		// agent into the audit trail.
-		rg.Use(agenttoken.Restrict(orgroster.InCluster, h.AuditBus(), h.SelfDeploymentID))
+		rg.Use(agenttoken.Restrict(orgroster.InCluster, h.AuditBus(), h.SelfDeploymentID, log))
+		rg.Get(agenttoken.StandingPath, agenttoken.HandleStanding)
 
 		registerSessionWhoami(rg, d)
 		registerSessionSovereigns(rg, d)

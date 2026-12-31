@@ -29,7 +29,8 @@ version it does not know. A released migration is never changed; a change is a n
 
 Program: `ops-records` (or `ops-records serve`) applies the migrations, marks the judgements a
 stopped run left undecided, serves `GET /healthz`, `GET /readyz` (ready when the database
-answers) and the tool endpoint `POST /mcp` (agent tokens only; rules at the top of
+answers) and the tool endpoint `POST /mcp` (agent tokens only; a token that acts for a person
+only while catalyst-api says at that call that the person still has the role; rules at the top of
 `internal/mcp/server.go`), serves the console routes `/api/v1/ops/*` on a second address for
 catalyst-api only (rules at the top of `internal/api/api.go`), and decides the batches of
 pending signals (`cmd/ops-records/decide.go`); with the judge `fixer` in the policy it asks the
@@ -45,7 +46,8 @@ applies the migrations and exits; `ops-records version` prints the version. Conf
 - `OPS_RECORDS_CONSOLE_LISTEN`: the address of the console routes, default `:8081`; the chart
   opens it to catalyst-api pods only, because the routes trust the identity headers.
 - `OPS_RECORDS_CATALYST_API_URL`, `OPS_RECORDS_TOKEN_ISSUER` and `OPS_RECORDS_JUDGE_POLICY`
-  (required to serve): catalyst-api's base address (agent tokens and key set), the `iss` of
+  (required to serve): catalyst-api's base address (agent tokens, key set and
+  the question about the person behind a token), the `iss` of
   every agent token, and the file of the judge policy (`internal/judge/policy.go`).
 
 Tests: `go vet ./... && go test ./...` in this folder. The PostgreSQL tests need a database

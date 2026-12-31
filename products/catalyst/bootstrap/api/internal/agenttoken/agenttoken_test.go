@@ -331,7 +331,7 @@ func TestKeySet(t *testing.T) {
 // restrictBy is Restrict that reads the Organization objects of dyn and
 // records in bus.
 func restrictBy(dyn dynamic.Interface, bus *audit.Bus) func(http.Handler) http.Handler {
-	return Restrict(organizationsOf(dyn), bus, func(*http.Request) string { return "dep" })
+	return Restrict(organizationsOf(dyn), bus, func(*http.Request) string { return "dep" }, nil)
 }
 
 // restricted runs Restrict for a request carrying claims (nil: none) and

@@ -1,6 +1,7 @@
 package agenttoken
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,7 +78,7 @@ func TestAnAgentHasNoMoreThanItsPersonNow(t *testing.T) {
 		{"no client", actingFor("acme", "ana@acme.example"), func() (dynamic.Interface, error) { return nil, errors.New("not in a cluster") }, 503, 503, failed},
 		{"nothing reads Organizations", actingFor("acme", "ana@acme.example"), nil, 503, 503, failed},
 	} {
-		mw := Restrict(c.orgs, nil, func(*http.Request) string { return "dep" })
+		mw := Restrict(c.orgs, nil, func(*http.Request) string { return "dep" }, nil)
 		for method, want := range map[string]int{http.MethodGet: c.read, http.MethodPost: c.change} {
 			code, out, reached := ask(mw, c.claims, method, orgApplications, http.StatusOK)
 			if code != want || reached != (want == 200) || (want != 200 && out["error"] != c.code) {
@@ -221,5 +222,90 @@ func TestEnvironmentOfTheIssuedToken(t *testing.T) {
 	})
 	if code, out := issue(t, newActingFixture(t, dyn).tokens, "projected", acting); code != http.StatusBadGateway || out["error"] != "organization-read-failed" {
 		t.Errorf("the Environments cannot be read: %d %v, want 502 organization-read-failed", code, out)
+	}
+}
+
+// TestStandingFollowsThePerson: the question a service asks with the agent's
+// own token, through the chain of the routes. One token, valid for its whole
+// life; the Organization's record at each question decides, and every refusal
+// is one line in the log with the token's identifier, never the token.
+func TestStandingFollowsThePerson(t *testing.T) {
+	dyn := acmeRoster()
+	fails := false
+	dyn.PrependReactor("get", "organizations", func(clienttesting.Action) (bool, k8sruntime.Object, error) {
+		return fails, nil, errors.New("connection refused")
+	})
+	f := newActingFixture(t, dyn)
+	_, out := issue(t, f.tokens, "projected", actingBody("ana@acme.example"))
+	jti, _ := segment(t, out["token"], 1)["jti"].(string)
+	pub, _ := f.signer.PublicRSAKey()
+	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID(), LocalIssuer: "https://console." + testFQDN}
+	var lines bytes.Buffer
+	restrict := Restrict(organizationsOf(dyn), nil, func(*http.Request) string { return "dep" }, slog.New(slog.NewTextHandler(&lines, nil)))
+	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(restrict(http.HandlerFunc(HandleStanding))))
+	for _, step := range []struct {
+		name   string
+		people []string
+		fails  bool
+		status int
+		code   string
+	}{
+		{"an admin", []string{"ana@acme.example", "admin"}, false, 200, ""},
+		{"lowered to developer", []string{"ana@acme.example", "developer"}, false, 403, "acting-person-not-admin"},
+		{"an owner", []string{"ana@acme.example", "owner"}, false, 200, ""},
+		{"the record cannot be read", nil, true, 503, "organization-read-failed"},
+		{"removed", []string{"olu@acme.example", "owner"}, false, 403, "acting-person-not-admin"},
+	} {
+		fails = step.fails
+		if step.people != nil {
+			if _, err := dyn.Resource(orgroster.Resource).Update(context.Background(), organization("acme", step.people...), metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lines.Reset()
+		req := httptest.NewRequest(http.MethodGet, StandingPath, nil)
+		req.Header.Set("Authorization", "Bearer "+out["token"])
+		rec := httptest.NewRecorder()
+		chain.ServeHTTP(rec, req)
+		if rec.Code != step.status || !strings.Contains(rec.Body.String(), step.code) || (step.status == 200) != strings.Contains(rec.Body.String(), `"stands":true`) {
+			t.Errorf("%s: %d %s, want %d %s", step.name, rec.Code, rec.Body, step.status, step.code)
+		}
+		log := lines.String()
+		if step.status == 200 {
+			if log != "" {
+				t.Errorf("%s: the log %q, want none", step.name, log)
+			}
+			continue
+		}
+		if strings.Count(log, "\n") != 1 || jti == "" || !strings.Contains(log, "tokenId="+jti) || !strings.Contains(log, "code="+step.code) ||
+			!strings.Contains(log, "actingPerson=ana@acme.example") || strings.Contains(log, out["token"]) {
+			t.Errorf("%s: the log %q, want one line with the token's identifier", step.name, log)
+		}
+	}
+}
+
+// TestStandingIsOfAgentTokensOnly: a token without a person stands, a person's
+// session has no standing.
+func TestStandingIsOfAgentTokensOnly(t *testing.T) {
+	alone := actingFor("acme", "")
+	alone.ActingPerson = nil
+	for _, c := range []struct {
+		name   string
+		claims *auth.Claims
+		status int
+	}{
+		{"an agent without a person", alone, 200},
+		{"a person's session", &auth.Claims{Sub: "ana", Org: "acme", Tier: "admin"}, 403},
+		{"no session", nil, 403},
+	} {
+		req := httptest.NewRequest(http.MethodGet, StandingPath, nil)
+		if c.claims != nil {
+			req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, c.claims))
+		}
+		rec := httptest.NewRecorder()
+		restrictBy(acmeRoster(), nil)(http.HandlerFunc(HandleStanding)).ServeHTTP(rec, req)
+		if rec.Code != c.status {
+			t.Errorf("%s: %d %s, want %d", c.name, rec.Code, rec.Body, c.status)
+		}
 	}
 }

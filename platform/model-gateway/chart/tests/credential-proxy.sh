@@ -23,6 +23,22 @@
 #       application; (b) a valid agent token of this Sovereign, (c) the key of
 #       an ordinary Organization (registered for llm, not for children) and
 #       (d) no Authorization header are each 401 and reach no back end
+#   P6  the person behind a token (AIP-636), with the rule extAuth of the
+#       render: (a) a token of a person is asked about with GET at the path the
+#       chart names, the token as Bearer and no identity header of the caller,
+#       and passes; (b) the very same token, after the person's role was
+#       lowered, is refused at the next request with the answer of catalyst-api
+#       and reaches no back end; (c) while catalyst-api does not answer it is
+#       403 and reaches no back end; (d) a token without a person and (e) a
+#       virtual key are never asked about and pass in each of the three states;
+#       the proxy's log line of (b) and of (c) carries the token's identifier
+#
+# catalyst-api's part in P6 is a second proxy process, which answers the
+# question 200 or 403 and logs what it was asked; it is started again with the
+# other answer between two calls and then stopped. That catalyst-api itself
+# gives the other answer as soon as the role changes is proven where the role is
+# read (products/catalyst/bootstrap/api/internal/agenttoken,
+# TestStandingFollowsThePerson).
 #
 # The back end is a second listener of the same proxy that answers 200 itself
 # and writes one access-log line per request it gets, with the identity
@@ -42,7 +58,7 @@
 # copy the binary out of the image values.yaml pins by digest and set
 # AGENTGATEWAY_BIN, so a green job has run the rules. Outside CI a missing
 # binary prints SKIP and passes. It needs helm, yq (only plain selections and index access, for the yq
-# v4.44.3 of the release), openssl and curl, and binds six free ports of
+# v4.44.3 of the release), openssl and curl, and binds ten free ports of
 # 127.0.0.1 only.
 set -euo pipefail
 
@@ -63,8 +79,11 @@ SLOT="$(cd "$CHART_DIR/../../.." && pwd)/clusters/_template/bootstrap-kit/81-bp-
 [ -f "$SLOT" ] || { echo "FAIL: the slot file $SLOT must exist" >&2; exit 1; }
 TMP="$(mktemp -d)"
 PID=""
+API_PID=""
+stop() { [ -z "$1" ] || { kill "$1" 2> /dev/null || true; wait "$1" 2> /dev/null || true; }; }
 cleanup() {
-  if [ -n "$PID" ]; then kill "$PID" 2> /dev/null || true; wait "$PID" 2> /dev/null || true; fi
+  stop "$PID"
+  stop "$API_PID"
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -91,6 +110,16 @@ yq 'select(.kind == "AgentgatewayPolicy" and .metadata.name == "model-auth")' "$
 ISSUER="$(yq '.spec.traffic.jwtAuthentication.providers[0].issuer' "$TMP/auth.yaml")"
 AUDIENCE="$(yq '.spec.traffic.jwtAuthentication.providers[0].audiences[0]' "$TMP/auth.yaml")"
 echo "  the render: token mode $(yq '.spec.traffic.jwtAuthentication.mode' "$TMP/auth.yaml"), key mode $(yq '.spec.traffic.apiKeyAuthentication.mode' "$TMP/auth.yaml"), issuer $ISSUER, audience $AUDIENCE"
+# The question about the person behind a token: one rule, its address split into host and path.
+[ "$(yq '.spec.traffic.extAuth.conditional | length' "$TMP/auth.yaml")" = 1 ] || die "model-auth must ask about the person behind a token by one rule (extAuth.conditional)"
+STANDING_URL="$(yq '.spec.traffic.extAuth.conditional[0].policy.url' "$TMP/auth.yaml")"
+STANDING_HOST="${STANDING_URL#http://}"; STANDING_PATH="/${STANDING_HOST#*/}"; STANDING_HOST="${STANDING_HOST%%/*}"
+JWKS_HOST="$(yq '.spec.traffic.jwtAuthentication.providers[0].jwks.remote.backendRef | .name + "." + .namespace + ".svc.cluster.local:" + (.port | tostring)' "$TMP/auth.yaml")"
+[ "$STANDING_HOST" = "$JWKS_HOST" ] || die "the question goes to $STANDING_HOST, the keys come from $JWKS_HOST"
+API_SOURCE="$CHART_DIR/../../../products/catalyst/bootstrap/api/internal/agenttoken/standing.go"
+grep -q -x -F "const StandingPath = \"$STANDING_PATH\"" "$API_SOURCE" || die "catalyst-api does not serve $STANDING_PATH ($API_SOURCE)"
+[ "$(yq '.spec.traffic.extAuth.conditional[0].policy | has("cache")' "$TMP/auth.yaml")" = false ] || die "an answer about a person must not be kept"
+echo "  the person behind a token is asked about at $STANDING_URL when $(yq '.spec.traffic.extAuth.conditional[0].condition' "$TMP/auth.yaml")"
 # The listener children's policy, from the render with the route on.
 helm template model-gateway "$CHART_DIR" --namespace model-gateway -f "$TMP/v.yaml" --set publish.enabled=true > "$TMP/gw-pub.yaml"
 yq 'select(.kind == "AgentgatewayPolicy" and .metadata.name == "model-auth-children")' "$TMP/gw-pub.yaml" > "$TMP/children.yaml"
@@ -114,6 +143,8 @@ token() {
 now="$(date +%s)"
 claims() { printf '{"iss":"%s","aud":["%s","platform-tools"],"sub":"agent:acme/correlator","typ":"agent","org_id":"acme","agent":"correlator","iat":%s,"exp":%s}' "$ISSUER" "$AUDIENCE" "$((now - 60))" "$1"; }
 GOOD="$(token "$TMP/signer.pem" "$(claims $((now + 1800)))")"
+person_claims() { claims "$1" | sed 's|}$|,"jti":"person-token-0001","acting_person":{"email":"person@example.org","tier":"admin"}}|'; }
+PERSON="$(token "$TMP/signer.pem" "$(person_claims $((now + 1800)))")"
 FORGED="$(token "$TMP/other.pem" "$(claims $((now + 1800)))")"
 EXPIRED="$(token "$TMP/signer.pem" "$(claims $((now - 600)))")"
 KEY="ovk_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH"
@@ -144,16 +175,17 @@ selected() {
 selected "$TMP/auth.yaml" "$TMP/keys.json"
 selected "$TMP/children.yaml" "$TMP/children-keys.json"
 
-# Six free ports: the gateway, the back end, admin, readiness, stats, and one spare.
+# Ten free ports: the gateway, the back end, admin, readiness, stats, the listener children, and
+# four of catalyst-api's stand-in: its listener, admin, readiness, stats.
 free() { ! (exec 3<> "/dev/tcp/127.0.0.1/$1") 2> /dev/null; }
 ok=0
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  base=$((20000 + RANDOM % 2000 * 6))
-  ok=1; for p in 0 1 2 3 4 5; do free $((base + p)) || ok=0; done
+  base=$((20000 + RANDOM % 1200 * 10))
+  ok=1; for p in 0 1 2 3 4 5 6 7 8 9; do free $((base + p)) || ok=0; done
   [ "$ok" = 0 ] || break
 done
-[ "$ok" = 1 ] || die "found no six free ports"
-GW=$base BACK=$((base + 1)) READY=$((base + 3)) CHILD=$((base + 5))
+[ "$ok" = 1 ] || die "found no ten free ports"
+GW=$base BACK=$((base + 1)) READY=$((base + 3)) CHILD=$((base + 5)) API=$((base + 6))
 
 # The proxy's configuration: the route llm with the rendered policy, its back end the
 # second listener, which answers 200 itself (directResponse) and logs what it got.
@@ -168,10 +200,23 @@ yq -n '{"config": {"adminAddr": strenv(ADMIN), "readinessAddr": strenv(READINESS
     "authz": "\"authorization\" in request.headers ? \"present\" : \"absent\""}}},
   "binds": [
     {"port": env(GW), "listeners": [{"protocol": "HTTP", "routes": [{"name": "llm", "backends": [{"host": strenv(BACKEND)}], "policies": {}}]}]},
-    {"port": env(BACK), "listeners": [{"protocol": "HTTP", "routes": [{"name": "meter", "policies": {"directResponse": {"status": 200, "body": "metered"}}}]}]}]}' > "$TMP/base.yaml"
+    {"port": env(BACK), "listeners": [{"protocol": "HTTP", "routes": [{"name": "meter", "policies": {"directResponse": {"status": 200, "body": "metered"}}}]}]}]}' > "$TMP/log.yaml"
+# What the chart adds to the proxy's log line.
+doc="$TMP/access-log.yaml"
+yq 'select(.kind == "AgentgatewayPolicy" and .metadata.name == "model-access-log")' "$TMP/gw.yaml" > "$doc"
+[ -s "$doc" ] || die "the render has no AgentgatewayPolicy model-access-log"
+yq '.spec.frontend.accessLog.attributes.add | map({"key": .name, "value": .expression}) | from_entries' "$doc" > "$TMP/log-add.yaml"
+LOG_ADD="$TMP/log-add.yaml" yq '.frontendPolicies.accessLog.add *= load(strenv(LOG_ADD))' "$TMP/log.yaml" > "$TMP/base.yaml"
 # The policy part, from the render: modes in the lower case of the proxy's own file.
+# The address of the question becomes the stand-in's; failureMode Allow or Deny as the controller
+# maps FailOpen and FailClosed.
+export STANDING_PATH STANDIN="127.0.0.1:$API" UNANSWERED=deny
+[ "$(yq '.spec.traffic.extAuth.conditional[0].policy.failureMode // "FailClosed"' "$TMP/auth.yaml")" = FailClosed ] || UNANSWERED=allow
 KEYS="$TMP/keys.json" yq '{
-  "jwtAuth": {"mode": (.spec.traffic.jwtAuthentication.mode | downcase), "issuer": .spec.traffic.jwtAuthentication.providers[0].issuer,
+  "extAuthz": {"conditional": [{"condition": .spec.traffic.extAuth.conditional[0].condition, "host": strenv(STANDIN),
+    "failureMode": strenv(UNANSWERED),
+    "protocol": {"http": {"path": "\"" + strenv(STANDING_PATH) + "\"", "addRequestHeaders": (.spec.traffic.extAuth.conditional[0].policy.http.addRequestHeaders // {})}}}]},
+  "jwtAuth": {"mode": (.spec.traffic.jwtAuthentication.mode | downcase), "preserveToken": (.spec.traffic.jwtAuthentication.preserveToken // false), "issuer": .spec.traffic.jwtAuthentication.providers[0].issuer,
     "audiences": .spec.traffic.jwtAuthentication.providers[0].audiences, "jwks": {"file": strenv(JWKS)}},
   "apiKey": {"mode": (.spec.traffic.apiKeyAuthentication.mode | downcase), "location": .spec.traffic.apiKeyAuthentication.location,
     "keys": load(strenv(KEYS))},
@@ -189,15 +234,37 @@ POLICIES="$TMP/policies.yaml" CPOLICIES="$TMP/children-policies.yaml" yq '.binds
 [ "$(yq '.binds[0].listeners[0].routes[0].policies.apiKey.location.expression' "$TMP/config.yaml")" = "$(yq '.spec.traffic.apiKeyAuthentication.location.expression' "$TMP/auth.yaml")" ] \
   || die "the proxy configuration does not carry the rendered location expression"
 
+# api <status> <body>: catalyst-api's stand-in, started again with this answer to a GET of the path;
+# anything else is 404. Each line of its log is one question.
+export API API_ADMIN="127.0.0.1:$((API + 1))" API_READY="127.0.0.1:$((API + 2))" API_STATS="127.0.0.1:$((API + 3))"
+api() {
+  stop "$API_PID"; API_PID=""
+  STATUS="$1" BODY="$2" yq -n '{"config": {"adminAddr": strenv(API_ADMIN), "readinessAddr": strenv(API_READY), "statsAddr": strenv(API_STATS)},
+    "frontendPolicies": {"accessLog": {"add": {
+      "bearer": "default(request.headers[\"authorization\"], \"\")",
+      "forged": "\"x-openova-organization\" in request.headers ? \"present\" : \"absent\""}}},
+    "binds": [{"port": env(API), "listeners": [{"protocol": "HTTP", "routes": [{"name": "standing",
+      "matches": [{"path": {"exact": strenv(STANDING_PATH)}, "method": "GET"}],
+      "policies": {"directResponse": {"status": env(STATUS), "body": strenv(BODY)}}}]}]}]}' > "$TMP/api.yaml"
+  SESSION_KEY="$(openssl rand -hex 32)" "$BIN" -f "$TMP/api.yaml" >> "$TMP/api.log" 2>&1 &
+  API_PID=$!
+  ready_at "$API_READY" "$API_PID" "$TMP/api.log"
+}
+# ready_at <readiness address> <pid> <log>: waits until that proxy is ready.
+ready_at() {
+  local _
+  for _ in $(seq 1 100); do
+    ! curl -fsS -o /dev/null "http://$1/healthz/ready" 2> /dev/null || return 0
+    kill -0 "$2" 2> /dev/null || break
+    sleep 0.1
+  done
+  cat "$3" >&2; die "a proxy did not get ready"
+}
+api 200 '{"stands":true}'
+
 SESSION_KEY="$(openssl rand -hex 32)" "$BIN" -f "$TMP/config.yaml" > "$TMP/agw.log" 2>&1 &
 PID=$!
-ready=0
-for _ in $(seq 1 100); do
-  if curl -fsS -o /dev/null "http://$READINESS/healthz/ready" 2> /dev/null; then ready=1; break; fi
-  kill -0 "$PID" 2> /dev/null || break
-  sleep 0.1
-done
-[ "$ready" = 1 ] || { cat "$TMP/agw.log" >&2; die "the proxy did not get ready"; }
+ready_at "$READINESS" "$PID" "$TMP/agw.log"
 
 # call <case id> [<Authorization value>|-] [<port>]: one POST through the gateway (the route llm,
 # or the one on <port>) with forged identity headers and the request id cred-<case id>-0001;
@@ -223,10 +290,19 @@ call c1 "Bearer $CHILD_KEY" "$CHILD"
 call c2 "Bearer $GOOD" "$CHILD"
 call c3 "Bearer $KEY" "$CHILD"
 call c4 - "$CHILD"
+# P6: one token of a person, one without and a key, while the person has the role, after the role
+# was lowered, and while catalyst-api does not answer.
+call s1 "Bearer $PERSON"
+api 403 '{"error":"acting-person-not-admin"}'
+call s2 "Bearer $PERSON"
+call s2t "Bearer $GOOD"
+call s2k "Bearer $KEY"
+stop "$API_PID"; API_PID=""
+call s3 "Bearer $PERSON"
+call s3t "Bearer $GOOD"
+call s3k "Bearer $KEY"
 # The log is read after the proxy stopped, so every line of it is written.
-kill "$PID" 2> /dev/null || true
-wait "$PID" 2> /dev/null || true
-PID=""
+stop "$PID"; PID=""
 grep -F 'route=default/meter' "$TMP/agw.log" > "$TMP/meter.log" || true
 seen() { grep -F "rid=\"cred-$1-0001\"" "$TMP/meter.log" || true; }
 field() { printf '%s\n' "$1" | grep -o " $2=\"[^\"]*\"" | sed -e "s/^ $2=\"//" -e 's/"$//'; }
@@ -267,11 +343,38 @@ accepted c1 "P5 (a) a child Sovereign's key" "$CHILD_ORG" child-sovereign applic
 refused c2 "P5 (b) a valid agent token of this Sovereign"
 refused c3 "P5 (c) the key of an ordinary Organization"
 refused c4 "P5 (d) no Authorization header"
+
+echo "[bp-model-gateway] P6: a token of a person holds as long as the person's role, at each request"
+# lowered <case> <what> <text of the answer>: 403 with that text, no back end reached, and one line
+# of the proxy's log with the status and the token's identifier.
+lowered() {
+  local status
+  status="$(cat "$TMP/status-$1")"
+  if [ "$status" != 403 ]; then fail "$2: answered $status, want 403"
+  elif ! grep -q -F "$3" "$TMP/body-$1"; then fail "$2: answered '$(head -c 80 "$TMP/body-$1")', want '$3'"
+  elif [ -n "$(seen "$1")" ]; then fail "$2: answered 403 and reached the back end"
+  else pass "$2: 403 '$(head -c 80 "$TMP/body-$1")', no back end reached"; fi
+}
+accepted s1 "(a) a token of a person who has the role" acme correlator agent
+lowered s2 "(b) the same token after the role was lowered" acting-person-not-admin
+lowered s3 "(c) the same token while catalyst-api does not answer" "authorization failed"
+accepted s2t "(d) a token without a person, role lowered" acme correlator agent
+accepted s3t "(d) a token without a person, no catalyst-api" acme correlator agent
+accepted s2k "(e) a virtual key, role lowered" acme-apps cortex application
+accepted s3k "(e) a virtual key, no catalyst-api" acme-apps cortex application
+asked="$(grep -F 'route=default/standing' "$TMP/api.log" | grep -c . || true)"
+right="$(grep -F 'route=default/standing' "$TMP/api.log" | grep -F "bearer=\"Bearer $PERSON\"" | grep -F 'forged="absent"' | grep -c -F "http.method=GET" || true)"
+if [ "$asked $right" = "2 2" ] && [ "$(grep -c 'http.path=' "$TMP/api.log" || true)" = 2 ]; then pass "catalyst-api was asked twice, for the requests (a) and (b): GET $STANDING_PATH with the token as Bearer, without the caller's identity headers"
+else fail "catalyst-api was asked $asked times, $right of them right, want 2 and 2: $(grep 'http.path=' "$TMP/api.log" | cut -c 1-300)"; fi
+logged="$(grep -F 'route=default/llm' "$TMP/agw.log" | grep -F 'http.status=403' | grep -c -F 'tokenId="person-token-0001"' || true)"
+if [ "$logged" = 2 ]; then pass "the proxy's log has one line for each of the two refusals, with the token's identifier"
+else fail "the proxy's log has $logged lines of a refusal with the token's identifier, want 2"; fi
 n="$(grep -c . "$TMP/meter.log" || true)"
-if [ "$n" = 4 ]; then pass "the back end got 4 requests, the accepted ones"; else fail "the back end got $n requests, want 4 (P1 to P3, P5 (a))"; fi
+if [ "$n" = 9 ]; then pass "the back end got 9 requests, the accepted ones"; else fail "the back end got $n requests, want 9 (P1 to P3, P5 (a), P6 (a), (d) and (e))"; fi
 
 if [ "$FAIL" != 0 ]; then
   echo "--- the proxy's log"; cat "$TMP/agw.log"
+  echo "--- the log of catalyst-api's stand-in"; cat "$TMP/api.log"
   echo "FAIL: credential-proxy"
   exit 1
 fi

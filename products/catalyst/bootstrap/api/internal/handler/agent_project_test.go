@@ -101,7 +101,7 @@ func newProjectRig(t *testing.T) *projectRig {
 	r := chi.NewRouter()
 	rig.setRole("acme", "ana@acme.example", "admin")
 	rig.setRole("globex", "ana@globex.example", "admin")
-	r.Use(agenttoken.Restrict(func() (dynamic.Interface, error) { return rig.roster, nil }, rig.bus, h.SelfDeploymentID))
+	r.Use(agenttoken.Restrict(func() (dynamic.Interface, error) { return rig.roster, nil }, rig.bus, h.SelfDeploymentID, nil))
 	r.Post("/api/v1/org/applications", gate.Create(func(w http.ResponseWriter, r *http.Request) {
 		if rig.between != nil {
 			rig.between()
