@@ -195,6 +195,8 @@ func TestClassifyApplyError_Matrix(t *testing.T) {
 			Addresses: []string{"control_plane[0]", "worker[\"me-east-215-a-3\"]"}, StopOnRepeat: true}},
 		{"CollectInfoTask-fail: Sub job fail!", providers.ApplyErrorClass{Retryable: true, Reason: "HCS Common.0021 (CollectInfoTask-fail)"}},
 		{"error allocating EIP: conflict in the request", providers.ApplyErrorClass{Retryable: true, Reason: "HCS EIP-conflict (quota / propagation)"}},
+		{"error allocating EIP: No more IP addresses available on network", providers.ApplyErrorClass{Retryable: true, Reason: "HCS EIP-conflict (quota / propagation)"}},
+		{"error allocating EIP: rules forbid this action", providers.ApplyErrorClass{}},
 		{"error creating VPC: conflict in the request", providers.ApplyErrorClass{Retryable: true, Reason: "HCS VPC-conflict (quota / propagation)"}},
 		{"error creating NAT gateway: conflict in the request", providers.ApplyErrorClass{Retryable: true, Reason: "HCS resource-conflict (quota / propagation)"}},
 		{"VPC.2030 EIP not found", providers.ApplyErrorClass{Retryable: true, Reason: "HCS Common.0021 (CollectInfoTask-fail)"}},
