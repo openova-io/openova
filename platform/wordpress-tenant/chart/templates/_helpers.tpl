@@ -649,7 +649,7 @@ configmap-tenant-realm.yaml), so this chart uses that client and its secret.
 {{- end -}}
 
 {{/*
-"true" when people sign in at the Organization's own realm (ADR-0050): the
+"true" when people sign in at the Organization's own realm (ADR-0069): the
 Organization controller keeps the groups of that realm equal to the
 Organization's record, so the claim `groups` decides who administers the site
 (deployment.yaml, openova-role-from-groups). The Sovereign's realm carries an

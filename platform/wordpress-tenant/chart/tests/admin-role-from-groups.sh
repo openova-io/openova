@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # bp-wordpress-tenant: who administers the site is read from the
-# Organization's record at every sign-in through its realm (ACC-621).
+# Organization's record at every sign-in through its realm, and again at every
+# renewal of the open session there (ACC-621).
 #
 # The Organization's own realm puts its owners and admins into the group
 # org-admins and sends the claim `groups`. With that realm
 #   1. the rendered wp-config code sets the role at each sign-in;
 #   2. no Job names an administrator beside it;
 #   3. no other sign-in stands beside the realm: a password of the site and an
-#      application password are refused.
+#      application password are refused;
+#   4. an open session ends when the realm no longer renews it.
 # With the Sovereign's realm (it carries an idpHint), with the Organization's
 # own Keycloak, without an identity and with sign-in off, those groups are not
 # kept, so nothing reads them, the admin-user Job stays and so do passwords.
@@ -29,6 +31,7 @@ fail() { echo "  FAIL  $1"; failures=$((failures + 1)); }
 HOOK="\$GLOBALS['wp_filter']['openid-connect-generic-update-user-using-current-claim'][10]['openova_role_from_groups']"
 PASSWORD="\$GLOBALS['wp_filter']['authenticate'][PHP_INT_MAX]['openova_realm_only']"
 APPLICATION="\$GLOBALS['wp_filter']['wp_is_application_passwords_available'][PHP_INT_MAX]['openova_realm_only']"
+SESSION="\$GLOBALS['wp_filter']['init'][11]['openova_session_from_realm']"
 door() {  # $1 = variant, $2 = groups | job, $3 = what, $4 = the code that closes it
   local want=open got=open
   if [ "$2" = groups ]; then want=closed; fi
@@ -50,6 +53,7 @@ check() {  # $1 = name, $2 = groups | job, the rest: helm flags
   esac
   door "$n" "$want" "password of the site" "$PASSWORD"
   door "$n" "$want" "application passwords" "$APPLICATION"
+  door "$n" "$want" "a session the realm does not renew" "$SESSION"
 }
 
 OWN=(--set openova.identity.realm=acme --set openova.identity.issuerURL=https://auth.example.test/realms/acme)
@@ -105,6 +109,72 @@ PHP
   try "an open session goes on"                  "signed in" authenticate '["person","",""]'
   try "no session and no password gives nothing" "null"      authenticate '[null,"",""]'
   try "application passwords are off"            "false"     wp_is_application_passwords_available '[true]'
+  cat >"$TMP/session.php" <<'PHP'
+<?php
+# One request of an open session. $renew = what the realm answers to the
+# plugin's renewal: an ID token's claims, "refused", or "none" (a session
+# without a refresh token: the plugin returns without a word).
+[$me, $file, $case] = $argv;
+$case = json_decode($case, true) + array('uri' => '/wp-admin/', 'method' => 'GET', 'page' => 'index.php', 'ajax' => false, 'in' => true);
+$_SERVER['REQUEST_METHOD'] = $case['method'];
+$_SERVER['REQUEST_URI'] = $case['uri'];
+$GLOBALS['pagenow'] = $case['page'];
+function token($claims) { return 'h.' . rtrim(strtr(base64_encode(json_encode($claims)), '+/', '-_'), '=') . '.s'; }
+class WP_User {
+  public $roles = array('administrator');
+  function set_role($role) { $this->roles = array($role); }
+}
+$user = new WP_User();
+$tokens = $case['stored'] === null ? false : array('expires_in' => 900, 'time' => time() - $case['age'], 'id_token' => token($case['stored']));
+$redirect = array();
+$out = false;
+function get_option($name) { return $name === 'default_role' ? 'subscriber' : false; }
+function get_user_option($name) { global $tokens; return $name === 'openid-connect-generic-last-token-response' ? $tokens : false; }
+function is_user_logged_in() { global $case, $out; return $case['in'] && !$out; }
+function wp_get_current_user() { global $user; return $user; }
+function wp_doing_ajax() { global $case; return $case['ajax']; }
+function wp_login_url() { return 'https://site/wp-login.php'; }
+function wp_logout() { global $out; $out = true; }
+function add_filter($tag, $f) { global $redirect; if ($tag === 'wp_redirect') { $redirect[] = $f; } }
+function remove_filter($tag, $f) { global $redirect; $redirect = array(); }
+function wp_redirect($to) { global $redirect; foreach ($redirect as $f) { $to = $f($to); } echo $to, ' '; }
+class OpenID_Connect_Generic {
+  public $client_wrapper;
+  static function instance() { $me = new self(); $me->client_wrapper = $me; return $me; }
+  function ensure_tokens_still_fresh() {
+    global $tokens, $case;
+    if ($tokens && time() < $tokens['time'] + $tokens['expires_in']) { return; }
+    if ($case['renew'] === 'none') { return; }
+    if ($case['renew'] === 'refused') { wp_logout(); wp_redirect(wp_login_url() . '?login-error=invalid_grant'); exit; }
+    $tokens = array('expires_in' => 900, 'time' => time(), 'id_token' => token($case['renew']));
+  }
+}
+register_shutdown_function(function () {
+  global $out, $user, $redirect;
+  echo $out ? 'signed out' : 'signed in ' . implode(',', $user->roles) . ($redirect ? ' filter left' : '');
+});
+eval(file_get_contents($file));
+$cb = $GLOBALS['wp_filter']['init'][11]['openova_session_from_realm'];
+($cb['function'])();
+PHP
+  open() {  # label, wanted answer, the case
+    local got; got="$(php "$TMP/session.php" "$TMP/own-realm.txt" "$3" 2>&1)"
+    if [ "$got" = "$2" ]; then pass "session: $1"; else fail "session: $1: $got"; fi
+  }
+  O='{"groups":["org-admins"],"name":"??????"}' V='{"groups":["org-viewers"]}'
+  H='https://wordpress.org.local'  # the chart's default host
+  open "an owner with fresh tokens goes on"          "signed in administrator" "{\"stored\":$O,\"age\":10,\"renew\":\"refused\"}"
+  open "an owner is renewed and goes on"             "signed in administrator" "{\"stored\":$O,\"age\":901,\"renew\":$O}"
+  open "a former owner loses it at the renewal"      "signed in subscriber"    "{\"stored\":$O,\"age\":901,\"renew\":$V}"
+  open "a renewal without the claim loses it"        "signed in subscriber"    "{\"stored\":$O,\"age\":901,\"renew\":{}}"
+  open "a removed owner is out"                      "$H/wp-admin/ signed out" "{\"stored\":$O,\"age\":901,\"renew\":\"refused\"}"
+  open "a session without a renewal is out"          "$H/wp-admin/ signed out" "{\"stored\":$O,\"age\":901,\"renew\":\"none\"}"
+  open "a session that never had tokens is out"      "$H/wp-admin/ signed out" "{\"stored\":null,\"renew\":\"none\"}"
+  open "a removed owner's form goes to the sign-in"  "https://site/wp-login.php?login-error=invalid_grant signed out" "{\"stored\":$O,\"age\":901,\"renew\":\"refused\",\"method\":\"POST\"}"
+  open "a background call goes there too"            "https://site/wp-login.php?login-error=invalid_grant signed out" "{\"stored\":$O,\"age\":901,\"renew\":\"refused\",\"ajax\":true}"
+  open "the sign-out page leads to the site"         "$H/ signed out"          "{\"stored\":$O,\"age\":901,\"renew\":\"refused\",\"page\":\"wp-login.php\",\"uri\":\"/wp-login.php?action=logout\"}"
+  open "the way back never leaves the site"          "$H//other.example.test/ signed out" "{\"stored\":$O,\"age\":901,\"renew\":\"refused\",\"uri\":\"//other.example.test/\"}"
+  open "a visitor without a session is let be"       "signed in administrator" "{\"stored\":null,\"renew\":\"none\",\"in\":false}"
   A='["administrator"]' S='["subscriber"]' E='["editor"]'
   run "an owner becomes administrator"           "$A" subscriber    "$S" '{"groups":["org-admins"]}'
   run "an owner stays administrator"             "$A" subscriber    "$A" '{"groups":["other","org-admins"]}'

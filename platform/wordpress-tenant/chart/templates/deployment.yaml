@@ -380,24 +380,62 @@ spec:
                 }
                 {{- end }}
                 {{- if include "bp-wordpress-tenant.rolesFromIdentity" . }}
-                /* openova-role-from-groups: at every sign-in through the
-                   Organization's realm, before the session exists, the role
-                   follows the Organization's record. Between two sign-ins the
-                   site keeps the stored role; openova-realm-only below makes
-                   that realm the only sign-in.
+                /* openova-role-from-groups: the role follows the
+                   Organization's record, at every sign-in through the
+                   Organization's realm, before the session exists, and at
+                   every request of an open session (openova-session-from-realm).
                    Its realm puts owners and admins into org-admins. Anyone
-                   else, also a sign-in without the claim, is no
+                   else, also a token without the claim, is no
                    administrator. Other roles are the site's own to give. */
+                $openova_role = function ($user, $claim) {
+                  $groups = is_array($claim) ? ($claim['groups'] ?? null) : null;
+                  $admin = is_array($groups) && in_array('org-admins', $groups, true);
+                  if ($admin === in_array('administrator', (array) $user->roles, true)) {
+                    return;
+                  }
+                  $default = (string) get_option('default_role');
+                  $user->set_role($admin ? 'administrator' : ($default === 'administrator' ? 'subscriber' : $default));
+                };
                 $GLOBALS['wp_filter']['openid-connect-generic-update-user-using-current-claim'][10]['openova_role_from_groups'] = array(
                   'accepted_args' => 2,
-                  'function' => function ($user, $claim) {
-                    $groups = is_array($claim) ? ($claim['groups'] ?? null) : null;
-                    $admin = is_array($groups) && in_array('org-admins', $groups, true);
-                    if ($admin === in_array('administrator', (array) $user->roles, true)) {
+                  'function' => $openova_role,
+                );
+                /* openova-session-from-realm: a session lives as long as the
+                   realm renews it. The plugin adds its token renewal to `init`
+                   while that same priority runs, and WordPress does not call a
+                   function added there, so it is called here, one priority
+                   later. The realm refuses the renewal for an account it no
+                   longer has; a session whose tokens stay expired ends. The
+                   renewed ID token comes straight from the realm over TLS and
+                   carries the groups of that moment.
+                   Whoever still has a session at the realm comes back to the
+                   same page without a question. */
+                $GLOBALS['wp_filter']['init'][11]['openova_session_from_realm'] = array(
+                  'accepted_args' => 0,
+                  'function' => function () use ($openova_role) {
+                    if (defined('WP_CLI') || !is_user_logged_in()) {
                       return;
                     }
-                    $default = (string) get_option('default_role');
-                    $user->set_role($admin ? 'administrator' : ($default === 'administrator' ? 'subscriber' : $default));
+                    $back = function ($to) {
+                      if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || wp_doing_ajax()) {
+                        return $to;
+                      }
+                      return WP_HOME . (($GLOBALS['pagenow'] ?? '') === 'wp-login.php' ? '/' : ($_SERVER['REQUEST_URI'] ?? '/'));
+                    };
+                    if (class_exists('OpenID_Connect_Generic')) {
+                      add_filter('wp_redirect', $back);
+                      OpenID_Connect_Generic::instance()->client_wrapper->ensure_tokens_still_fresh();
+                      remove_filter('wp_redirect', $back);
+                    }
+                    $tokens = get_user_option('openid-connect-generic-last-token-response');
+                    $tokens = is_array($tokens) ? $tokens : array();
+                    if (time() >= (int) ($tokens['time'] ?? 0) + (int) ($tokens['expires_in'] ?? 0)) {
+                      wp_logout();
+                      wp_redirect($back(wp_login_url()));
+                      exit;
+                    }
+                    $part = explode('.', (string) ($tokens['id_token'] ?? ''))[1] ?? '';
+                    $openova_role(wp_get_current_user(), json_decode((string) base64_decode(strtr($part, '-_', '+/')), true));
                   },
                 );
                 /* openova-realm-only: a password of the site signs nobody in
