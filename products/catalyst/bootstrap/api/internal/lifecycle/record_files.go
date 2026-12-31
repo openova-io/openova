@@ -59,10 +59,10 @@ func workFolders(root, id string) ([]string, error) {
 	return out, err
 }
 
-// standing reads the OpenTofu state of one work folder: its machines and the
+// standingIn reads the OpenTofu state of one work folder: its machines and the
 // number of its other managed cloud resources. A folder without a state has
 // none.
-func standing(dir string) (machines []StandingMachine, others int, err error) {
+func standingIn(dir string) (machines []StandingMachine, others int, err error) {
 	raw, err := fs.ReadFile(os.DirFS(dir), "terraform.tfstate")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, 0, nil
@@ -186,7 +186,7 @@ func RemoveRecordFiles(p Places, id string, wiped bool, removeRecord func(left [
 	if strings.TrimSpace(p.Tofu) != "" {
 		folders, _ := workFolders(p.Tofu, id) // the sweep names the fault
 		for _, name := range folders {
-			machines, n, err := standing(filepath.Join(p.Tofu, name))
+			machines, n, err := standingIn(filepath.Join(p.Tofu, name))
 			if err != nil {
 				notes = append(notes, "The state in "+name+" could not be read ("+reason(err)+"): whether its machines still exist is not known.")
 			}
