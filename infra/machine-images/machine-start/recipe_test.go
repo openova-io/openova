@@ -75,36 +75,50 @@ func write(t *testing.T, file string, content []byte) {
 // leaves etc/modprobe.d out of a start-up image that is made for other machines.
 func TestNoDriverWritesFirmwareByItself(t *testing.T) {
 	const (
-		index = `depmod -b "$ROOT" 6.6.0`
+		index = `depmod -b "$ROOT" "$KERNEL"`
 		// SETTINGS is a pattern: every folder that it names counts.
-		ask  = `for d in $SETTINGS; do c+=(-C "$d"); done; modprobe "${c[@]}" -d "$ROOT" -S 6.6.0 -n -v "$NAME"`
+		ask  = `for d in $SETTINGS; do c+=(-C "$d"); done; modprobe "${c[@]}" -d "$ROOT" -S "$KERNEL" -n -v "$NAME"`
 		ours = "*/root/usr/lib/modprobe.d"
+		// In the later kernel cxgb4 too names a driver to be loaded first.
+		pinned, later = "6.6.0", "6.6.1"
 	)
 	root, none := t.TempDir(), t.TempDir()
-	for name, driver := range firmwareWriters {
-		write(t, filepath.Join(root, "lib/modules/6.6.0/kernel", name+".ko"), module(t, driver.modinfo))
-	}
 	t.Setenv("ROOT", root)
-	run(t, exec.Command("bash", "-c", index))
-	loads := func(settings, name, driver string) (bool, string) {
+	for _, kernel := range []string{pinned, later} {
+		folder := filepath.Join(root, "lib/modules", kernel, "kernel")
+		for name, driver := range firmwareWriters {
+			info := driver.modinfo
+			if kernel == later && name == "cxgb4" {
+				info = append([]string{"softdep=pre: ptp"}, info...)
+			}
+			write(t, filepath.Join(folder, name+".ko"), module(t, info))
+		}
+		write(t, filepath.Join(folder, "ptp.ko"), module(t, []string{"license=GPL"}))
+		t.Setenv("KERNEL", kernel)
+		run(t, exec.Command("bash", "-c", index))
+	}
+	loads := func(kernel, settings, name, driver string) (bool, string) {
+		t.Setenv("KERNEL", kernel)
 		t.Setenv("SETTINGS", settings)
 		t.Setenv("NAME", name)
 		out := run(t, exec.Command("bash", "-c", ask))
 		return strings.Contains(out, "/"+driver+".ko"), out
 	}
-	for name, driver := range firmwareWriters {
-		if yes, out := loads(none, driver.card, name); !yes {
-			t.Fatalf("this test shows nothing: without any settings the card of %s does not get it: %q", name, out)
-		}
-		if yes, out := loads(ours, driver.card, name); yes {
-			t.Errorf("a card gets the driver %s:\n%s", name, out)
+	for _, kernel := range []string{pinned, later} {
+		for name, driver := range firmwareWriters {
+			if yes, out := loads(kernel, none, driver.card, name); !yes {
+				t.Fatalf("this test shows nothing: kernel %s: without any settings the card of %s does not get it: %q", kernel, name, out)
+			}
+			if yes, out := loads(kernel, ours, driver.card, name); yes {
+				t.Errorf("kernel %s: a card gets the driver %s:\n%s", kernel, name, out)
+			}
 		}
 	}
 	// A driver that asks for another one: csiostor, asked for by its name, brings cxgb4 along.
-	if yes, _ := loads(none, "csiostor", "cxgb4"); !yes {
+	if yes, _ := loads(pinned, none, "csiostor", "cxgb4"); !yes {
 		t.Fatal("this test shows nothing: csiostor does not ask for cxgb4")
 	}
-	if yes, out := loads(ours, "csiostor", "cxgb4"); yes {
+	if yes, out := loads(pinned, ours, "csiostor", "cxgb4"); yes {
 		t.Errorf("cxgb4 is loaded when another driver asks for it:\n%s", out)
 	}
 }

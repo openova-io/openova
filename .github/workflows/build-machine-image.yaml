@@ -40,6 +40,12 @@ jobs:
         with:
           go-version-file: infra/machine-images/machine-start/go.mod
           cache: false
+      # The test of the refused drivers asks the real depmod and modprobe; without them it is red.
+      - name: Install kmod
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends kmod
       - name: Vet and test
         run: |
           set -euo pipefail
