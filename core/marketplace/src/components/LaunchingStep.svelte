@@ -61,11 +61,12 @@
   // /healthz against the per-Org host, with no browser CORS/opaque-response
   // restriction in the way at all.
 
-  import { API_BASE } from '../lib/config';
-  import { getProvisionByTenant, refreshSession } from '../lib/api';
+  import { ACTIVE_CONSOLE_HOST_KEY, API_BASE } from '../lib/config';
+  import { RequestError, getProvisionByTenant, refreshSession } from '../lib/api';
   import { handoverToken } from '../lib/handoverToken';
   import { latest, openOrgStream } from '../lib/orgStream';
   import ProvisioningTimeline from './ProvisioningTimeline.svelte';
+  import LaunchSignIn from './LaunchSignIn.svelte';
   import type { ProvisionStep } from '../lib/api';
 
   type Phase = 'provisioning' | 'forwarding' | 'error' | 'failed';
@@ -86,6 +87,14 @@
   // wait and shows WHICH stage failed.
   let stages = $state<ProvisionStep[]>([]);
   let provisionStatus = $state<string>('');
+  // The status the last read of the launch was refused with (401, 403), or 0:
+  // the page is not following the launch, says so and offers the sign-in.
+  let refused = $state(0);
+  // The refusal is one of the renewal only, for a moment: the storefront still
+  // holds its session, and the page reads again by itself after RENEW_WAIT_MS.
+  let renewing = $state(false);
+  const RENEW_WAIT_MS = 30_000;
+  let renewTimer: ReturnType<typeof setTimeout> | null = null;
   // CTL-710 — the status is read again when the state stream of the
   // Organization says that the Organization, an Application, a HelmRelease or
   // a pod of it changed, not every 2 seconds (lib/orgStream.ts).
@@ -233,10 +242,12 @@
   //
   // The record is for members of the Organization. The storefront's own session
   // is renewed by the shared client when it ends during a long launch; without
-  // one the read carries the token this page was handed.
+  // one the read carries the token this page was handed, which nothing renews:
+  // a refused read shows LaunchSignIn until a read is answered again.
   const statusRead = latest();
   async function readStatus(id: string, p: LaunchParams) {
     if (cancelled || terminated) return;
+    if (renewTimer) { clearTimeout(renewTimer); renewTimer = null; }
     const current = statusRead();
     try {
       let data: { status?: string; steps?: ProvisionStep[] } | null = null;
@@ -248,9 +259,12 @@
           { method: 'GET', cache: 'no-store', headers: { Authorization: `Bearer ${p.token}` } },
         );
         if (res.ok) data = await res.json().catch(() => null);
+        else throw new RequestError('', res.status, '');
       }
       if (data) {
         if (!current() || cancelled || terminated) return;
+        refused = 0;
+        renewing = false;
         if (Array.isArray(data.steps)) stages = data.steps;
         if (typeof data.status === 'string') provisionStatus = data.status;
         if (data.status === 'failed') {
@@ -260,18 +274,37 @@
           return;
         }
       }
-    } catch {
-      // Swallow — keep last-known stages and read again on the next change.
+    } catch (e) {
+      // Keep the last-known stages and read again on the next change.
+      const status = e instanceof RequestError ? e.status : 0;
+      if (!current() || cancelled || terminated || (status !== 401 && status !== 403)) return;
+      refused = status;
+      renewing = status === 401 && storedToken() !== '' && stored('org-refresh-token') !== '';
+      if (renewing) {
+        renewTimer = setTimeout(() => { void readStatus(id, p); }, RENEW_WAIT_MS);
+      }
     }
   }
 
-  // The session the storefront holds, or '' (none, or the storage is blocked).
-  function storedToken(): string {
+  // A value the storefront holds, or '' (none, or the storage is blocked).
+  function stored(key: string): string {
     try {
-      return (localStorage.getItem('org-token') || '').trim();
+      return (localStorage.getItem(key) || '').trim();
     } catch {
       return '';
     }
+  }
+  const storedToken = () => stored('org-token');
+
+  // Signed in again, here or in another tab: follow the launch at once.
+  function resume() {
+    if (refused && params && phase === 'provisioning') follow(params);
+  }
+
+  // Another tab signed in: a session where there was none. A mere renewal is
+  // left to the next read; it must not make two pages wake each other in turn.
+  function onStorage(e: StorageEvent) {
+    if (e.key === 'org-token' && !e.oldValue && e.newValue) resume();
   }
 
   // The stream's token: the session the storefront holds, else the one this
@@ -280,17 +313,31 @@
     return storedToken() || p.token || null;
   }
 
+  // Whether this is the console the server named for the active Organization
+  // (setActiveOrgConsoleHost). The storefront's own session goes to no other
+  // address: the host of this page comes from its link.
+  function isNamedConsole(p: LaunchParams): boolean {
+    const named = stored(ACTIVE_CONSOLE_HOST_KEY).toLowerCase();
+    return named !== '' && p.host === `https://${named}`;
+  }
+
   async function forward(p: LaunchParams) {
     // A probe or a status read still under way must not start the wait again.
     terminated = true;
     phase = 'forwarding';
     cleanup();
-    const token = await handoverToken(p.token, () => localStorage.getItem('org-token'), renewSession)
+    const own = isNamedConsole(p);
+    const token = await handoverToken(
+      p.token,
+      () => (own ? localStorage.getItem('org-token') : null),
+      () => (own ? renewSession() : Promise.resolve()),
+    )
       .catch(() => null);
     if (cancelled) return;
     if (!token) {
-      // The session ended during the wait and cannot be renewed: an expired
-      // token would only meet a refusal, so the console asks for a sign-in.
+      // The handed token ended during the wait and there is no session to hand
+      // on in its place: an expired token would only meet a refusal, so the
+      // console asks for a sign-in.
       window.location.replace(`${p.host}/login`);
       return;
     }
@@ -329,6 +376,7 @@
   function cleanup() {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    if (renewTimer) { clearTimeout(renewTimer); renewTimer = null; }
     if (closeStream) { closeStream(); closeStream = null; }
   }
 
@@ -349,16 +397,21 @@
     // Read the provisioning-stage timeline in parallel with the host-readiness
     // probe, and again on each change of the Organization. Only when we know
     // which Org to read.
-    if (orgId) {
-      const id = orgId;
-      closeStream = openOrgStream({
-        apiBase: API_BASE,
-        orgId: id,
-        kinds: STREAM_KINDS,
-        token: () => streamToken(p),
-        onChange: () => { void readStatus(id, p); },
-      });
-    }
+    follow(p);
+  }
+
+  function follow(p: LaunchParams) {
+    closeStream?.();
+    closeStream = null;
+    if (!orgId) return;
+    const id = orgId;
+    closeStream = openOrgStream({
+      apiBase: API_BASE,
+      orgId: id,
+      kinds: STREAM_KINDS,
+      token: () => streamToken(p),
+      onChange: () => { void readStatus(id, p); },
+    });
   }
 
   function retry() {
@@ -368,7 +421,12 @@
 
   $effect(() => {
     start();
-    return () => { cancelled = true; cleanup(); };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      cancelled = true;
+      cleanup();
+      window.removeEventListener('storage', onStorage);
+    };
   });
 
   const elapsedLabel = $derived.by(() => {
@@ -493,6 +551,9 @@
       >
         Back to checkout
       </a>
+    {/if}
+    {#if refused && phase === 'provisioning'}
+      <LaunchSignIn {refused} {renewing} onSignedIn={resume} />
     {/if}
   </div>
 </div>

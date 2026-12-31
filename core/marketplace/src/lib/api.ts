@@ -86,7 +86,7 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, { ...opts, headers });
   if (res.status === 401 && token && path !== '/auth/refresh') {
     // Try to refresh the token once, then retry the original request.
-    await refreshSession();
+    await refreshSession(token);
     const newToken = localStorage.getItem('org-token');
     if (newToken && newToken !== token) {
       const retryHeaders: Record<string, string> = {
@@ -257,14 +257,37 @@ function clearAuthTokens(): void {
 
 /**
  * Renew the session with the stored refresh token; callers at the same time
- * share one renewal, because the server spends the refresh token on use. Never
- * throws: read `org-token` afterwards.
+ * share one renewal, because the server spends the refresh token on use.
+ * `refused` is the token that is no longer good. Never throws: read
+ * `org-token` afterwards.
  */
-export function refreshSession(): Promise<void> {
+export function refreshSession(refused: string | null = localStorage.getItem('org-token')): Promise<void> {
   if (!refreshing) {
-    refreshing = tryRefresh().finally(() => { refreshing = null; });
+    refreshing = renewSession(refused).finally(() => { refreshing = null; });
   }
   return refreshing;
+}
+
+// Every page of the storefront shares one stored session, and the server
+// accepts a refresh token once. So one page renews at a time (ACC-642): the
+// others wait for the browser's lock and then find the session renewed, or
+// ended, by the page before them. A browser without Web Locks renews without
+// waiting; tryRefresh then still never ends a session that another page
+// renewed meanwhile.
+async function renewSession(refused: string | null): Promise<void> {
+  const renew = async () => {
+    const stored = localStorage.getItem('org-token');
+    if (stored && stored !== refused) return;
+    await tryRefresh();
+  };
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks) return renew();
+  try {
+    await locks.request('org-session-renewal', renew);
+  } catch {
+    // The browser gave no lock: the session stays as it is, as after a
+    // renewal that did not get through.
+  }
 }
 
 async function tryRefresh(): Promise<void> {
@@ -282,7 +305,7 @@ async function tryRefresh(): Promise<void> {
     if (res.ok) {
       const data = await res.json();
       setAuthTokens(data.token, data.refresh_token);
-    } else if (isAuthRejection(res.status)) {
+    } else if (isAuthRejection(res.status) && localStorage.getItem('org-refresh-token') === rt) {
       clearAuthTokens();
     }
     // Any other status (429, 5xx) is transient: keep the session and let the
