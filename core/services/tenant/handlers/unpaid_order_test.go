@@ -44,10 +44,13 @@ func TestTakenSlugRefusal(t *testing.T) {
 		t.Fatalf("a changed domain: refusal = %q, want the domain he holds", got)
 	}
 	// A domain the pool no longer offers is no advice, nor is an empty one.
-	for _, domain := range []string{"gone.example", ""} {
+	for domain, want := range map[string]string{
+		"gone.example": `You already hold "acme" from an order that is not paid yet, under a domain that is no longer offered. Choose another name.`,
+		"":             `You already hold "acme" from an order that is not paid yet and names no domain. Choose another name.`,
+	} {
 		got := takenSlugRefusal(with(func(c *store.Tenant) { c.ParentDomain = domain }), "u-1", "two.example", true, offered)
-		if !strings.Contains(got, "Choose another name.") || strings.Contains(got, "gone.example") || strings.Contains(got, `""`) {
-			t.Errorf("held under %q: refusal = %q, want the advice of another name alone", domain, got)
+		if got != want {
+			t.Errorf("held under %q: refusal = %q, want %q", domain, got, want)
 		}
 	}
 }

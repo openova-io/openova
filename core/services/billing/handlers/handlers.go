@@ -1641,7 +1641,7 @@ func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string) (tena
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		h.TenantURL+"/tenant/internal/tenants/"+url.PathEscape(tenantID)+"/subdomain", nil)
+		h.tenantBase()+"/tenant/internal/tenants/"+url.PathEscape(tenantID)+"/subdomain", nil)
 	if err != nil {
 		return address, err
 	}
@@ -1681,13 +1681,14 @@ func (h *Handler) lookupTenantSubdomain(tenantID string) string {
 // It writes the refusal itself and returns false when the checkout must stop:
 // also when the tenant service holds no such Organization (it was deleted in
 // another tab meanwhile, and nothing could launch it), and when that service
-// does not answer. Two payments at the same moment both pass here;
+// does not answer or its answer names no address: an Organization without one
+// cannot be set up after it is paid. Two payments at the same moment both pass here;
 // CreditOnlyCheckout lets one of them through.
 func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID string) bool {
-	if h.TenantURL == "" {
-		return true
-	}
 	address, err := h.fetchTenantAddress(r.Context(), tenantID)
+	if err == nil && address.Subdomain == "" {
+		err = errors.New("the tenant service's answer names no address")
+	}
 	switch {
 	case errors.Is(err, errTenantUnknown):
 		slog.Warn("checkout: refused, there is no such Organization — nothing charged", "tenant_id", tenantID)

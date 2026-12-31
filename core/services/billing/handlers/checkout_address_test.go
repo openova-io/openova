@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,6 +63,13 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 			wantText:   []string{"This Organization does not exist any more. Nothing was charged."},
 		},
 		{
+			// Not the answer about an Organization: nothing could be set up.
+			name:       "the answer names no address",
+			answer:     func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) },
+			wantStatus: http.StatusServiceUnavailable,
+			wantText:   []string{"could not be confirmed", "Nothing was charged."},
+		},
+		{
 			name:       "the tenant service hangs up",
 			answer:     func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
 			wantStatus: http.StatusServiceUnavailable,
@@ -114,6 +122,21 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 				t.Error(err)
 			}
 		})
+	}
+}
+
+// TestMayBePaid_AlwaysAsks: a billing service that was given no address of the
+// tenant service asks at the default one, as its owner check does; it never
+// takes the payment unasked. The request is over already, so nothing is dialled.
+func TestMayBePaid_AlwaysAsks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rec := httptest.NewRecorder()
+	if (&Handler{}).mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil).WithContext(ctx), "org-a") {
+		t.Fatal("an order was let through to its payment without a question to the tenant service")
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status %d, want 503; body %s", rec.Code, rec.Body.String())
 	}
 }
 
