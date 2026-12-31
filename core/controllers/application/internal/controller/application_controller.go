@@ -69,6 +69,7 @@ import (
 	bpv1alpha1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/projectmark"
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
 	"github.com/openova-io/openova/core/controllers/pkg/regionlocal"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
@@ -1052,7 +1053,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				InstallRetries: &fanoutInstallRetries,
 				UpgradeRetries: &fanoutUpgradeRetries,
 				DisableWait:    fanoutDisableWait,
-				OwnerLabels:    fanoutOwnerLabels(envSpec, app),
+				// An agent may have named this Application, so its release
+				// takes over nothing that stands.
+				DisableTakeOwnership: projectmark.Marked(app),
+				OwnerLabels:          fanoutOwnerLabels(envSpec, app),
 				// #4589 — per-Org params (httpRoute.hostnames, sovereignFqdn,
 				// oidcGate, …) merged OVER the Blueprint manifests.values,
 				// mirroring the non-fanout path so the fan-out HR is
@@ -1264,6 +1268,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			OwnerAppUID:      string(app.GetUID()),
 			OwnerAppGen:      app.GetGeneration(),
 			DisableWait:      bpDisableWait,
+
+			DisableTakeOwnership: projectmark.Marked(app),
 		})
 		if err != nil {
 			return r.markDegraded(ctx, app, ReasonRenderError,

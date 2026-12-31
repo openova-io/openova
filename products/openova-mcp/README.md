@@ -70,6 +70,16 @@ ships:
      `handler.Test_ApplicationInstall_VersionIsRequiredAndNeverDefaulted`, so
      the two sides cannot drift apart silently.
 
+   - `update_application` — changes the version or the parameters of an
+     Application of the agent's own project, through
+     `PUT /api/v1/org/applications/{name}`. Offered only to an agent whose
+     token is limited to a project (see "Agent tokens"). The parameters given
+     are merged into those the Application's file in Git holds, on condition
+     that the file has not moved since. The catalyst-api lets such an agent set
+     only numbers, booleans, fixed choices and what the Blueprint marks
+     `x-catalyst-agent-settable`; its refusal lists them. Nothing uninstalls an
+     Application.
+
 ## How the thin-facade + RBAC parity holds
 
 - The server holds **no privileged token**. Every backing call forwards the
@@ -112,6 +122,15 @@ the token is issued) takes its tier, admin, from that claim, so only an agent
 acting for such a person sees `create_application`; any other value of the
 claim refuses the token. It never takes the `/whoami` fallback; agents use an
 instance in organization mode.
+
+A token that carries the claim `project` works for that one project: besides
+the read tools it sees `create_application` and `update_application` (when it
+acts for a person of tier admin), each naming the project in its description,
+and neither `propose_change` nor `request_machine_test`. A claim that names no
+project leaves the read tools. The catalyst-api holds the limit whatever this
+server offers: it installs only a listed Blueprint with
+`spec.agentInstallable: true`, at the version the Blueprint in the cluster has,
+and a refusal names those.
 
 ## Tool answers are fitted and inert
 

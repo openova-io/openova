@@ -1845,6 +1845,27 @@ spec:
 
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
 
+An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets only parameters that this schema declares by name under `properties` as a number, a boolean, an `enum` or a `const`. A text, a list or an object opens to it with the extension key on that very property:
+
+```yaml
+properties:
+  siteTitle:
+    type: string
+    x-catalyst-agent-settable: true
+```
+
+Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value: the agent writes into it whatever the schema allows. `x-catalyst-agent-settable: false` closes a number, a boolean or a choice to it. A property called `enabled` is closed to it everywhere, whatever the schema says. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
+
+Such an agent installs only a Blueprint that opens itself to it, and only while it is listed:
+
+```yaml
+spec:
+  visibility: listed
+  agentInstallable: true
+```
+
+Set the field only when every object of the chart lies in the release's own namespace and is called after the Application (its name, or its name and a hyphen first), and when the chart holds no Namespace, no cluster-wide role, no resource definition, no webhook, no Pod with access to its host, no `NodePort` or `LoadBalancer` Service and no route without a host. Flux gives a release every live object of a name it renders, and removes it with the release. The releases of an Application that carries the mark of a project set `disableTakeOwnership` and fail instead; that does not cover the objects of a chart's hooks, so the names stay the first condition. The proof is a test of the chart, `chart/tests/agent-installable.sh`, that runs `scripts/check-agent-installable.sh` with the values catalyst-api sets for an install; without it, with one Application per Organization, or with a public address that is not `{{.AppName}}.`, the tests of catalyst-api refuse the field. Write it into the Blueprint and into the catalog seed. It holds for the version the Blueprint in the cluster carries: the agent installs no other version that the catalog serves.
+
 ### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
 
 The application-controller fences the releases of one Organization from each other. A release reaches only the databases it owns, and CNPG labels a database pod with the Cluster name, not with the release. So the Blueprint states how its chart names its Clusters, in `spec.manifests.databaseClusters`:

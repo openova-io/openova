@@ -406,7 +406,9 @@ version: 0.5.50
 # readable on two screens of different size, and a page whose sign-in has ended has a
 # button to sign in again.
 # 0.9.20 (SOV-719): the embedded openova-mcp follows a renewed signer key.
-appVersion: "0.9.20"
+# 0.9.21: the image carries the tool server 0.2.17; the agenity source is unchanged. With
+# toolIdentity.project the tools of the agents change only the Applications of that project.
+appVersion: "0.9.21"
 keywords:
   - agenity
   - agent-runtime
