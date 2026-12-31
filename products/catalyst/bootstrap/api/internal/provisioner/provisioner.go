@@ -3205,10 +3205,19 @@ func tofuCLIConfigEnv(own upstream.Variables, found bool, dir string) (string, e
 	return "TF_CLI_CONFIG_FILE=" + path, nil
 }
 
+// tofuStopTime is how long an interrupted tofu command has to finish the calls
+// under way and to write its state; a variable only so a test need not wait.
+var tofuStopTime = 5 * time.Minute
+
 // runTofu executes `tofu <args>` in deployDir, streaming stdout/stderr lines
 // as Events to the wizard.
 func (p *Provisioner) runTofu(ctx context.Context, deployDir string, args []string, emit func(string, string, string)) error {
 	cmd := exec.CommandContext(ctx, "tofu", args...)
+	// CLD-605: when ctx ends (a wipe, the deadline), OpenTofu gets an interrupt:
+	// it starts nothing new and writes what it created to the state, which the
+	// wipe destroys by. One that has not ended after tofuStopTime is killed.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = tofuStopTime
 	cmd.Dir = deployDir
 	cmd.Env = append(os.Environ(),
 		// HCLOUD_TOKEN must be in the environment for the hcloud provider —

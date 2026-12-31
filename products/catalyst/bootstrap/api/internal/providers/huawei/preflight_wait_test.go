@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,12 @@ import (
 // noAddressAnswer is the answer measured for a project whose EIP quota is in
 // use (SOV-750).
 const noAddressAnswer = `{"code":"VPC.0521","message":"Quota exceeded for resources: ['floatingip']"}`
+
+// soldOutAnswer is the cloud's answer when its address pool is empty.
+const soldOutAnswer = `{"code":"VPC.0532","message":"The EIP pool has been sold out and no more ip addresses can be allocated."}`
+
+// unknownAnswer reads like the two above and is neither.
+const unknownAnswer = `{"code":"VPC.0599","message":"no public address is left"}`
 
 // recordPauses replaces the wait between two draws and returns the pauses.
 func recordPauses(t *testing.T, end func() error) *[]time.Duration {
@@ -175,5 +182,115 @@ func TestChooseNATAddresses_AnEndedWaitReleasesTheChosen(t *testing.T) {
 	}
 	if len(c.eips) != 1 {
 		t.Errorf("%d EIPs left; want only the bastion's", len(c.eips))
+	}
+}
+
+// CLD-605: the cloud's sold-out answer is waited for whatever status carries
+// it: the same address is asked for again and none of the chosen is released.
+func TestPreflight_WaitsWhileThePoolIsSoldOut(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			c := newNATCloud(t, "203.0.113.24", "203.0.113.25", "203.0.113.26", "203.0.113.27")
+			c.refuse = func(i int) (int, string) {
+				if i >= 4 && i <= 6 {
+					return status, soldOutAnswer
+				}
+				return 0, ""
+			}
+			pauses := recordPauses(t, noEnd)
+			got, msgs, err := preflightOn(t, c)
+			if err != nil || len(got) != 4 || len(c.asked) != 7 || len(*pauses) != 3 || len(c.released) != 0 {
+				t.Errorf("%d imports, %v, %d requests, pauses %v, released %q; want 4, nil, 7, three, none (progress %q)",
+					len(got), err, len(c.asked), *pauses, c.released, msgs)
+			}
+			if text := strings.Join(msgs, "\n"); strings.Count(text, "VPC.0532") != 3 {
+				t.Errorf("the progress names the cloud's answer other than three times: %q", msgs)
+			}
+		})
+	}
+}
+
+// An answer that is neither of the two known ones is not waited for, however it
+// reads: the choice ends at once and the page shows the cloud's own words.
+func TestPreflight_AnUnknownAnswerIsShownAndNotWaitedFor(t *testing.T) {
+	c := newNATCloud(t, "203.0.113.24")
+	c.refuse = func(i int) (int, string) { return http.StatusConflict, unknownAnswer }
+	pauses := recordPauses(t, noEnd)
+	got, msgs, err := preflightOn(t, c)
+	if err != nil || len(got) != 0 || len(c.asked) != 1 || len(*pauses) != 0 {
+		t.Fatalf("imports %q, %v, %d requests, pauses %v; want one request and no wait", got, err, len(c.asked), *pauses)
+	}
+	if m := msgs[len(msgs)-1]; !strings.HasPrefix(m, "NAT EIP pre-flight failed (non-fatal") || !strings.Contains(m, unknownAnswer) {
+		t.Errorf("last line %q; want the failure with the cloud's words", m)
+	}
+}
+
+// CLD-605: an address of anyone else is neither chosen nor released, also when
+// its name begins as this installation's does up to the id or the region.
+func TestPreflight_AForeignAddressIsLeftAlone(t *testing.T) {
+	region := natSpec.Regions[0].Code
+	foreign := map[string]string{
+		"f1": "someone-elses-bw",
+		"f2": natPrefix[:len(natPrefix)-8] + "deadbeef-" + region + "-cp1-preflight-1", // another installation of the platform
+		"f3": natPrefix + "-" + region + "x-cp1-preflight-1",                           // a region whose code goes on
+		"f4": "x" + natPrefix + "-" + region + "-cp1-preflight-1",
+	}
+	for _, never := range []bool{false, true} { // the fourth address comes, or never
+		c := newNATCloud(t, "203.0.113.24", "203.0.113.25", "203.0.113.26", "203.0.113.27")
+		for id, name := range foreign {
+			c.eips[id] = rawPublicIP{ID: id, Address: "198.51.100." + id[1:], Status: "DOWN", BandwidthName: name}
+			c.order = append(c.order, id)
+		}
+		c.refuse = func(i int) (int, string) {
+			if i >= 4 && (never || i < 6) {
+				return http.StatusBadRequest, soldOutAnswer
+			}
+			return 0, ""
+		}
+		recordPauses(t, noEnd)
+		got, _, err := preflightOn(t, c)
+		if (err != nil) != never {
+			t.Fatalf("never=%v: imports %q, %v", never, got, err)
+		}
+		if text := strings.Join(got, "\n"); strings.Contains(text, "198.51.100.") {
+			t.Errorf("never=%v: a foreign address was chosen: %q", never, got)
+		}
+		for id := range foreign {
+			if _, ok := c.eips[id]; !ok {
+				t.Errorf("never=%v: %s (%s) was released", never, id, foreign[id])
+			}
+		}
+		if _, ok := c.eips["eip-bastion"]; !ok {
+			t.Errorf("never=%v: the bastion's address was released", never)
+		}
+	}
+}
+
+// CLD-605: a run that ends during the wait asks for nothing more, releases what
+// it chose and does not go on to OpenTofu, also when the pause itself ended in
+// time.
+func TestPreflight_ARunThatEndedAsksForNothingMore(t *testing.T) {
+	c := newNATCloud(t, "203.0.113.24", "203.0.113.25", "203.0.113.26", "203.0.113.27")
+	c.refuse = func(i int) (int, string) {
+		if i == 4 {
+			return http.StatusBadRequest, soldOutAnswer
+		}
+		return 0, ""
+	}
+	serveNAT(t, c)
+	origQuota := vpcQuota
+	t.Cleanup(func() { vpcQuota = origQuota })
+	vpcQuota = func(*Provider, context.Context, hwCreds, string) (int, int, error) { return 0, 5, nil }
+	run, end := context.WithCancel(context.Background())
+	defer end()
+	recordPauses(t, func() error { end(); return nil })
+	in := preflightInput(nil, 0, func(string) {})
+	in.Spec = natSpec
+	res, err := New().Preflight(run, in)
+	if !errors.Is(err, context.Canceled) || len(res.Imports) != 0 {
+		t.Fatalf("imports %v, %v; want the ended run", res.Imports, err)
+	}
+	if len(c.asked) != 4 || len(c.released) != 3 || len(c.eips) != 1 {
+		t.Errorf("%d requests, released %q, %d EIPs left; want 4, the three chosen and the bastion's", len(c.asked), c.released, len(c.eips))
 	}
 }

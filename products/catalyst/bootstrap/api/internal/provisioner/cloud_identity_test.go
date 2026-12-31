@@ -196,7 +196,7 @@ func TestCloudIdentity_EveryFailureAfterTheMintRevokes(t *testing.T) {
 		{name: "the guard", env: acctSK, want: "the environment of tofu hold the account credential object_storage_secret_key in mode minted"},
 		{name: "init", fail: "init", want: "tofu init: tofu init -input=false -no-color failed: exit status 1 | stderr: Error: refused [redacted] [redacted]"},
 		{name: "plan", fail: "plan", want: "tofu plan: tofu plan"}, {name: "apply", fail: "apply", want: "tofu apply: tofu apply"},
-		{name: "output", fail: "output", want: "read tofu outputs: exit status 1"}, {name: "the context ends", hang: "apply", want: "signal: killed"},
+		{name: "output", fail: "output", want: "read tofu outputs: exit status 1"}, {name: "the context ends", hang: "apply", want: "signal: interrupt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeTofuEnv(t)

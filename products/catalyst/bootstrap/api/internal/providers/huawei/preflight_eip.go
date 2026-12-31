@@ -158,9 +158,10 @@ const (
 // ones are released first and none is held after that. At the end of the
 // schedule the error is a *noAddressError with the cloud's answer (CLD-605).
 //
-// On any other failed cloud call, and at the end of the schedule, every EIP this
-// call allocated is released and the error returned: no address is left that no
-// state knows.
+// On any other failed cloud call, at the end of the schedule and when ctx ends
+// (a wipe ended the run), every EIP this call allocated is released and the
+// error returned: no address is left that no state knows. After ctx ended no
+// address is asked for and no import returned.
 func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inState map[string]bool, progress func(msg string)) ([]providers.StateImport, error) {
 	if progress == nil {
 		progress = func(string) {}
@@ -231,7 +232,7 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 	gaveUp := 0 // the held EIPs that sit in the room of an EIP left to OpenTofu
 	release := func(list []rawPublicIP) {
 		for _, e := range list {
-			if err := deleteEIP(ctx, client, hw, region, e.ID); err != nil {
+			if err := deleteEIP(context.WithoutCancel(ctx), client, hw, region, e.ID); err != nil {
 				progress(fmt.Sprintf("NAT EIP pre-flight: could not release %s (%s): %v — the wipe's name-prefix purge removes it", e.Address, e.BandwidthName, err))
 			}
 		}
@@ -259,6 +260,9 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 	tried := 0 // the draws the cloud refused for want of an address
 	draw := func(t eipTarget, n int) (rawPublicIP, error) {
 		for {
+			if err := ctx.Err(); err != nil {
+				return rawPublicIP{}, fmt.Errorf("egress EIP %s: the run ended: %w", t.resource(), err)
+			}
 			e, err := allocateNATEIP(client, hw, region, fmt.Sprintf("%s-%s-%s-preflight-%d", prefix, t.code, t.bw, n))
 			var none *noAddressError
 			if !errors.As(err, &none) {
@@ -311,6 +315,10 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 		}
 	}
 	letGo()
+	if err := ctx.Err(); err != nil {
+		release(chosen)
+		return nil, fmt.Errorf("egress EIPs: the run ended: %w", err)
+	}
 	return imports, nil
 }
 
@@ -326,11 +334,25 @@ func (e *noAddressError) Error() string {
 }
 
 // noAddressFree reports whether the cloud's answer to an EIP request says that
-// it has no address to give: the project's EIP quota is in use (VPC.0521,
-// OverQuota floatingip, measured by SOV-750 as a 409), or the address pool has
-// no address left (the network service's own text).
+// it has no address to give. It is the one place that knows this answer: the
+// pre-flight and ClassifyApplyError both ask it. The status is not judged, since
+// the code decides:
+//   - the project's EIP quota is in use: VPC.0521, OverQuota floatingip,
+//     measured as a 409 (docs/ledger/plan/spikes/SOV-750.md);
+//   - the cloud's address pool is sold out (poolSoldOut).
+//
+// Any other answer, also one that reads alike, is a failure with the cloud's
+// own words and is not waited for.
 func noAddressFree(answer string) bool {
-	return strings.Contains(answer, "VPC.0521") || strings.Contains(answer, "No more IP addresses available")
+	return strings.Contains(answer, "VPC.0521") || poolSoldOut(answer)
+}
+
+// poolSoldOut reports the cloud's answer that no address of its pool is left:
+// VPC.0532, "The EIP pool has been sold out and no more ip addresses can be
+// allocated." (also read by scripts/prov-preflight.sh). The sentence counts
+// alone, because OpenTofu's provider may print it without the code.
+func poolSoldOut(answer string) bool {
+	return strings.Contains(answer, "VPC.0532") || strings.Contains(answer, "EIP pool has been sold out")
 }
 
 // reusableNATEIP returns the EIP of target t that this deployment already

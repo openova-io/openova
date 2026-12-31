@@ -34,9 +34,9 @@ var (
 // region, the NAT's and the primary control plane's (chooseNATAddresses, Wave
 // 5.93 #2445), returned as imports for the engine. When the cloud has no public
 // address to give up to the end of the wait, the prov ends with the cloud's own
-// answer (CLD-605). Any other failed choice is reported and does not fail the
-// prov: OpenTofu then allocates those EIPs itself, as it did before the choice
-// existed.
+// answer (CLD-605), and a run that ended (a wipe) ends here too. Any other failed
+// choice is reported and does not fail the prov: OpenTofu then allocates those
+// EIPs itself, as it did before the choice existed.
 func (p *Provider) Preflight(ctx context.Context, in providers.PreflightInput) (providers.PreflightResult, error) {
 	progress := in.Progress
 	if progress == nil {
@@ -47,7 +47,7 @@ func (p *Provider) Preflight(ctx context.Context, in providers.PreflightInput) (
 	}
 	imports, err := chooseNAT(ctx, in.Spec, in.InState, progress)
 	var none *noAddressError
-	if errors.As(err, &none) {
+	if errors.As(err, &none) || (err != nil && ctx.Err() != nil) {
 		return providers.PreflightResult{}, err
 	}
 	if err != nil {
@@ -131,6 +131,8 @@ func (p *Provider) ClassifyApplyError(stderr string) providers.ApplyErrorClass {
 	}
 	reason := "HCS Common.0021 (CollectInfoTask-fail)"
 	switch {
+	case noAddress && poolSoldOut(stderr):
+		reason = "HCS EIP pool sold out"
 	case has("error allocating EIP"):
 		reason = "HCS EIP-conflict (quota / propagation)"
 	case has("error creating VPC"):

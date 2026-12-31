@@ -173,6 +173,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	h.Provisioning.End(id) // a run that still writes its end
 	// First the in-memory row: background work that still holds it reads
 	// that it is gone and writes no file again after Step 2.
 	h.deployments.Delete(id)
