@@ -84,7 +84,7 @@ const k86ControllerRules = `[
 const k86IngressRule = `{"from":[
  {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},
   "podSelector":{"matchLabels":{"app.kubernetes.io/name":"organization-agent-space-controller"}}},
- {"namespaceSelector":{"matchLabels":{"openova.io/tier":"org"}},
+ {"namespaceSelector":{"matchExpressions":[{"key":"openova.io/tier","operator":"In","values":["org","corporate"]}]},
   "podSelector":{"matchLabels":{"app.kubernetes.io/name":"kagent","app.kubernetes.io/component":"controller"}}}],
  "ports":[{"protocol":"TCP","port":443}]}`
 
@@ -335,6 +335,18 @@ func k86Findings(sub, up, atelet, docs []map[string]any) []string {
 		}
 	}
 
+	// workers-home: in ate-system the Substrate controller holds the writes of
+	// the Deployments of the Organizations' workers (AIP-622), by one binding of
+	// the slot to that one role and that one ServiceAccount.
+	home := k86Find(docs, "RoleBinding", "ate-controller-agent-space")
+	if home == nil || k86Str(k86Get(home, "metadata", "namespace")) != k86NS ||
+		k86Str(k86Get(home, "roleRef", "name")) != "ate-controller-agent-space-writer" ||
+		len(k86List(k86Get(home, "subjects"))) != 1 ||
+		k86Str(k86Get(k86List(k86Get(home, "subjects"))[0], "name")) != "ate-controller" ||
+		k86Str(k86Get(k86List(k86Get(home, "subjects"))[0], "namespace")) != k86NS {
+		add("workers-home", "the slot holds no RoleBinding ate-controller-agent-space in %s of the ServiceAccount ate-controller alone", k86NS)
+	}
+
 	// controller-rules: exactly the narrowed rules.
 	var rules any
 	_ = json.Unmarshal([]byte(k86ControllerRules), &rules)
@@ -552,6 +564,38 @@ func k86Result(t *testing.T, k *k86Kit, releases map[string]k86Release) ([]strin
 		return nil, fmt.Errorf("substrate-atelet: %v", err)
 	}
 	return k86Findings(sub, k.upstream["substrate"], atelet, k.docs), nil
+}
+
+// TestKagentSlot86_PoliciesStandFirst: every release of the slot comes after
+// bp-kyverno-policies, whose admission policies judge the agent objects and the
+// workers (AIP-622), so none of them is written before the policies stand.
+func TestKagentSlot86_PoliciesStandFirst(t *testing.T) {
+	const policies = "bp-kyverno-policies"
+	kit := lcaKit(t, "primary")
+	if kit[policies].hr == nil {
+		t.Fatalf("the kit has no release %s", policies)
+	}
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), k86SlotFile)) // #nosec G304 -- the slot of the tree
+	if err != nil {
+		t.Fatal(err)
+	}
+	releases := 0
+	for _, d := range k86Docs(t, raw) {
+		if d["kind"] != "HelmRelease" {
+			continue
+		}
+		releases++
+		if name := k86Str(k86Get(d, "metadata", "name")); !lcaReaches(kit, name, policies) {
+			t.Errorf("%s does not wait for %s", name, policies)
+		}
+	}
+	if releases == 0 {
+		t.Fatalf("%s holds no HelmRelease", k86SlotFile)
+	}
+	delete(kit["bp-kagent-crds"].hr["spec"].(map[string]any), "dependsOn")
+	if lcaReaches(kit, "bp-kagent-crds", policies) {
+		t.Error("without its dependsOn the release of the definitions still waits for the policies: the test asserts nothing")
+	}
 }
 
 func TestKagentSlot86_PostRenderResult(t *testing.T) {

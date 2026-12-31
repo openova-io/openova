@@ -124,6 +124,11 @@ type Reconciler struct {
 	// no name is claimed (tests).
 	DNSItemsReader client.Reader
 
+	// agentPlatform tells the watch of the WorkerPools that this installation
+	// has the agent platform (agent_workers_watch.go). SetupWithManager sets it;
+	// nil has no watch to tell.
+	agentPlatform *platformSeen
+
 	// ControllerServiceAccount / ControllerNamespace are this controller's own
 	// ServiceAccount, bound per Org namespace for that read (empty = the
 	// chart defaults, gitops.DefaultControllerServiceAccount / Namespace).
@@ -486,7 +491,8 @@ type httpDoer interface {
 // catalyst-system/commerce-offer, whose change enqueues every Organization
 // (offer_source.go, BSS-103). So does a change of the image registry in
 // flux-system/sovereign-variables (image_registry.go) and one of the DNS items
-// (tenant_dns_items.go, CTL-824).
+// (tenant_dns_items.go, CTL-824), and a change of an Organization's agent
+// workers enqueues that Organization (agent_workers_watch.go).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -504,7 +510,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if b, err = r.watchDNSItems(mgr, b); err != nil {
 		return err
 	}
-	return b.Complete(r)
+	r.agentPlatform = newPlatformSeen()
+	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).Complete(r)
 }
 
 // Reconcile is the controller-runtime entry point. It is called for
@@ -883,9 +890,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		msg := "the image registry is unknown, nothing written: " + err.Error()
 		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
 	}
+	// The agent runtime in the version the installation itself runs. An absent
+	// agent platform holds nothing back: the condition says so (runtime.cond).
+	// A read that failed is not an absent one: nothing is written, and the work
+	// queue retries.
+	runtime, err := r.readAgentRuntime(ctx)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("agent runtime version unknown, nothing written: %w", err)
+	}
 	manifests, err := gitops.Render(gitops.Inputs{
 		Offer:                     committed,
 		OrgTenant:                 tenantInputs,
+		AgentRuntime:              runtime.inputs,
 		ClasslessPlatformCredit:   credit,
 		CreditUnknown:             !creditKnown,
 		LivePlanQuotaHard:         liveHard,
@@ -1251,6 +1267,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		conds = append(conds, ownCond)
 	}
 	conds = append(conds, routeConds...)
+	runtimeCond, runtimeErr := r.agentRuntimeReadyCondition(ctx, org.Spec.Slug, runtime)
+	conds = append(conds, runtimeCond)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1269,6 +1287,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if err := r.patchStatus(ctx, &org, desired); err != nil {
 		return ctrl.Result{}, fmt.Errorf("patch status: %w", err)
+	}
+	if runtimeErr != nil {
+		return ctrl.Result{}, runtimeErr
 	}
 
 	log.Info("reconcile ok",

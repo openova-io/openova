@@ -477,6 +477,20 @@ window, then every MachineRun of the policy by its own name; it lists the runs
 again, 10 seconds apart, until a list taken after such a wait shows none, at most
 5 lists, so a run the controller starts after a list is deleted too.
 
+The model checks and the agent checks work in the Organization `conformance`.
+A run in the cloud prepares it once, right before the first of these checks
+(`internal/suite/fixture_conformance.go`), in four recorded steps: CONF.1
+creates the Organization (plan m, kind internal); CONF.2 waits for the condition
+`AgentRuntimeReady` of its object; CONF.3 installs `bp-agents-service-management`
+on the model alias `conformance-echo`; CONF.4 waits until the Agents
+`conformance-probe`, `correlator`, `investigator` and `scribe` are Ready. The
+writes go through the console API. Each step reads first and writes only what is
+missing, and the Organization is kept, so a later run changes nothing. The steps
+are not judged themselves: when one fails, the checks that need the Organization
+fail by their own steps, and the record says there why. On an installation
+without the agent platform CONF.2 fails at once with the condition's reason
+`NoAgentPlatform`.
+
 BSS-G01 writes through the console API and the storefront, never with
 `kubectl`. A sovereign-admin issues one voucher
 (`POST /api/v1/org/billing/vouchers/issue`). Then a new customer of

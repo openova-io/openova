@@ -8,10 +8,30 @@ description: |
   for one Organization, the kagent controller in that Organization's namespace,
   with its database by Pod Certificate, its model aliases through the model
   gateway and its tool server, the platform's bp-openova-mcp. The Organization
-  release renders no Secret object. See README.md.
+  release renders no Secret object; with database.create cert-manager and the
+  database operator make the certificates of its database. See README.md.
 type: application
 version: 0.1.8
 appVersion: "1.0.1"
+
+# The images only an Organization's release runs. The kit renders the cluster
+# part alone, so no rendering names them; a release copies them into a
+# Sovereign's own registry from this list. tests/render.sh holds it to
+# values.yaml.
+annotations:
+  artifacthub.io/images: |
+    - name: controller
+      image: ghcr.io/kagent-dev/kagent/controller@sha256:5d1c898971de419384144894c5406faaf88bcb34fdfd7698d071e9a757136318
+    - name: harness-kagent
+      image: ghcr.io/kagent-dev/kagent/golang-adk@sha256:d3b1151d39c529a6f921a58a995ff699963012001d2e5075f69bf613abebc24d
+    - name: harness-claude
+      image: ghcr.io/kagent-dev/kagent/claude-harness@sha256:111d28bc8552469b028d91ecd2352c9d44811aba07be12b1e6868db7948f904e
+    - name: harness-codex
+      image: ghcr.io/kagent-dev/kagent/codex-harness@sha256:6885f229b4ee70c9babf37f89ef5d93438eab049875e5bc129799fef6e4cfd19
+    - name: worker
+      image: ghcr.io/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+    - name: database
+      image: ghcr.io/cloudnative-pg/postgresql:16.4
 
 # The upstream charts at the versions lab AIP-030 measured
 # (docs/ledger/plan/spikes/AIP-030.md), with the values of lab AIP-031
@@ -36,7 +56,8 @@ appVersion: "1.0.1"
 # tests/render.sh checks it offline. Helm builds every
 # object of a release against the API server before it creates any, so a
 # release that renders the CRDs cannot also render an object of their kinds:
-# the substrate chart renders the cluster-wide gVisor configuration gvisor-default.
+# the release substrate renders the cluster-wide gVisor configurations
+# gvisor-default (upstream's) and gvisor-platform (templates/gvisor-archive.yaml).
 # With cluster true the CRDs and the Substrate render by default (a render, an
 # upgrade of a cluster that has the CRDs); a first install splits them, as
 # bp-model-gateway splits its CRDs from its objects. clusterCRDs is read by

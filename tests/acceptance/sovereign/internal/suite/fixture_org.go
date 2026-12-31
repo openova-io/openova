@@ -47,7 +47,8 @@ import (
 // products/catalyst/bootstrap/api/internal/handler/install_refs.go).
 //
 // Only an Organization whose slug starts with "gate-" is created, installed
-// into or removed. A run without a console session (cc.API nil) gets an
+// into or removed, with one exception: the Organization conformance is created
+// and installed into (fixture_conformance.go) and never removed. A run without a console session (cc.API nil) gets an
 // error: there is no other way in.
 
 // fixturePlan is the plan of a test Organization: plan m, the plan that journey
@@ -79,6 +80,15 @@ func fixtureRefuse(cc *CheckContext, slug string) error {
 		return fmt.Errorf("the slug %q is not a slug of the gate: it starts with gate- and is a DNS label", slug)
 	}
 	return nil
+}
+
+// fixtureRefuseWrite is fixtureRefuse for a create and an install, which the
+// Organization conformance takes too.
+func fixtureRefuseWrite(cc *CheckContext, slug string) error {
+	if slug == aipG07Org && cc != nil && cc.API != nil {
+		return nil
+	}
+	return fixtureRefuse(cc, slug)
 }
 
 // fixtureFind returns the Organization of slug that is not deleted, or nil.
@@ -118,7 +128,7 @@ func fixtureRemoving(res *api.Response) bool {
 // waits until its state is done. When it exists and is done, nothing is sent
 // but the list.
 func EnsureOrganization(ctx context.Context, cc *CheckContext, slug string) error {
-	if err := fixtureRefuse(cc, slug); err != nil {
+	if err := fixtureRefuseWrite(cc, slug); err != nil {
 		return err
 	}
 	row, err := fixtureFind(ctx, cc, slug)
@@ -179,7 +189,7 @@ func InstallBlueprint(ctx context.Context, cc *CheckContext, org, blueprint, nam
 // request: one per capability the Application binds (capability, alias, mode
 // create or reuse, and the instance a reuse names). Nil sends no backing key.
 func InstallBlueprintBacked(ctx context.Context, cc *CheckContext, org, blueprint, name string, values map[string]any, backing []map[string]any) error {
-	if err := fixtureRefuse(cc, org); err != nil {
+	if err := fixtureRefuseWrite(cc, org); err != nil {
 		return err
 	}
 	switch {
@@ -221,10 +231,19 @@ func InstallBlueprintBacked(ctx context.Context, cc *CheckContext, org, blueprin
 	if err := installAccepted(res); err != nil {
 		return fmt.Errorf("POST /catalyst/v1/apps/instances %s of %s in %s: %w", name, blueprint, org, err)
 	}
-	path := "/api/v1/sovereigns/" + url.PathEscape(cc.Deploy.ID) + "/applications/" + url.PathEscape(name) + "?namespace=" + url.QueryEscape(org)
-	_, err = poll(ctx, fixtureWaits.app, fixtureWaits.every, func() (bool, string, error) {
+	return fixtureAppReady(ctx, cc, org, name)
+}
+
+// fixtureAppPath is the read of the Application name of the Organization org.
+func fixtureAppPath(cc *CheckContext, org, name string) string {
+	return "/api/v1/sovereigns/" + url.PathEscape(cc.Deploy.ID) + "/applications/" + url.PathEscape(name) + "?namespace=" + url.QueryEscape(org)
+}
+
+// fixtureAppReady waits until the Application name of org is Ready.
+func fixtureAppReady(ctx context.Context, cc *CheckContext, org, name string) error {
+	_, err := poll(ctx, fixtureWaits.app, fixtureWaits.every, func() (bool, string, error) {
 		var a appView
-		if _, err := cc.API.Get(ctx, path, &a); err != nil {
+		if _, err := cc.API.Get(ctx, fixtureAppPath(cc, org, name), &a); err != nil {
 			return false, err.Error(), nil
 		}
 		st, why := a.ready()

@@ -59,6 +59,11 @@
 # route_being_deleted_test.go (SEC-648) evaluates the match conditions of the
 # policy route-host-ownership of bp-kyverno-policies
 # (platform/kyverno-policies/chart) on updates of a route that is being deleted.
+#
+# The job evaluate also runs agentadmission (AIP-622): the two rules of the
+# agent platform that bp-kyverno-policies (platform/kyverno-policies/chart)
+# renders, agent-destinations-own-organization and
+# agent-worker-deployments-bounded, with a mutant per rule.
 name: remote-key-scope-cel
 
 on:
@@ -74,6 +79,8 @@ on:
       - 'core/cmd/cert-manager-dynadot-webhook/accesssessionpods/**'
       - 'core/cmd/cert-manager-dynadot-webhook/agentpods/**'
       - 'core/cmd/cert-manager-dynadot-webhook/workspacemodule/**'
+      - 'platform/kyverno-policies/chart/**'
+      - 'core/cmd/cert-manager-dynadot-webhook/agentadmission/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'core/cmd/cert-manager-dynadot-webhook/go.mod'
       - 'core/cmd/cert-manager-dynadot-webhook/go.sum'
@@ -112,6 +119,10 @@ jobs:
       - name: Evaluate the module-address rule of the kit layer
         working-directory: core/cmd/cert-manager-dynadot-webhook
         run: go test -count=1 -v ./workspacemodule/
+
+      - name: Render bp-kyverno-policies and evaluate the rules of the agent platform
+        working-directory: core/cmd/cert-manager-dynadot-webhook
+        run: go test -count=1 -v ./agentadmission/
 
   session-pods:
     name: session-pod rule on the admission CEL evaluator

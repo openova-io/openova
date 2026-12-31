@@ -211,7 +211,8 @@ accepted:
       ./cmd/chart-suites, which imports the standard library and
       ./internal/pathscan only, so tools/guards/cmd/chart-suites/**,
       tools/guards/internal/pathscan/** and tools/guards/go.mod are in the
-      trigger instead
+      trigger instead; the last step of the workflow runs ./cmd/published-pins,
+      which imports the standard library only and is in the trigger too
   - workflow: .github/workflows/test-bootstrap-api.yaml
     path: docs/contracts
     reason: a folder prefix, not a read of every file under it; the test joins
@@ -490,6 +491,21 @@ ignore:
     path: docs/PRINCIPLES.md
     reason: a document that a message or a comment names; no step reads it
       (named by platform/k8s-ws-proxy/chart/tests/mtls-render.sh:119)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: scripts/ci/push-version-tag.sh
+    reason: a name published-pins looks for in the text of the build workflows;
+      no step reads the file (named by
+      tools/guards/cmd/published-pins/images.go:14)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: .github/workflows/warmup-bastion-harbor.yaml
+    reason: a name published-pins looks for in the text of the build workflows,
+      and in its judge mode only; no step reads the file (named by
+      tools/guards/cmd/published-pins/copies.go:23)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: .github/actions/deploy-bump/**
+    reason: a name published-pins looks for in the text of the build workflows,
+      and in its judge mode only; no step reads the files (named by
+      tools/guards/cmd/published-pins/main.go:81)
   - workflow: .github/workflows/check-chart-annotations.yaml
     path: docs/RUNBOOKS.md
     reason: a document that a message or a comment names; no step reads it

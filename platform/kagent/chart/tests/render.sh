@@ -47,6 +47,12 @@
 #       offline); each has the keep annotation once; a definition that lost it,
 #       or that has two top-level annotation blocks, is refused by
 #       templates/crds.yaml. No row prints a vendored file.
+#   R9  The Organization release as the organization controller installs it
+#       (workerPool.namespace ate-system, database.create true): its objects in
+#       ate-system carry the Organization's name and two Organizations share
+#       none; the workers reach DNS and the Substrate's egress gateway alone;
+#       port 8083 is denied to the Pods of the Organization's namespace; the
+#       database is the Organization's own and knows its own authority alone.
 #
 # Run: bash platform/kagent/chart/tests/render.sh [chart dir]. CI runs every
 # chart/tests/*.sh as `bash <script> <chart dir>` under yq v4.44.3, which has no
@@ -292,6 +298,16 @@ refuses "auth.trustedProxy with auth.mode insecure" 'auth.trustedProxy applies t
 refuses "auth.trustedProxy without labels" 'auth.trustedProxy must name the verifier as {namespace, podLabels} with a namespace name and at least one label, not {"namespace":"proxy"}' org "$NS" --set auth.trustedProxy.namespace=proxy
 refuses "auth.trustedProxy with a bad namespace" 'auth.trustedProxy must name the verifier as {namespace, podLabels}' org "$NS" --set auth.trustedProxy.namespace=Bad_Ns --set auth.trustedProxy.podLabels.app=verifier
 refuses "auth.trustedProxy with another field" 'auth.trustedProxy: ports is not a field of the verifier (namespace, podLabels)' org "$NS" -f "$(edited '.auth.trustedProxy = {"namespace": "proxy", "podLabels": {"app": "verifier"}, "ports": [8083]}')"
+refuses "database.create a word" 'database.create must be true or false, not "yes"' org "$NS" --set-string database.create=yes
+refuses "database.create with a namespace" "database.create makes the database in the Organization's namespace on port 5432" org "$NS" --set database.create=true --set database.namespace=db
+refuses "database.create with another port" "database.create makes the database in the Organization's namespace on port 5432" org "$NS" --set database.create=true --set database.port=6432
+refuses "database.cluster.image without a path" 'database.cluster.image must be {repository, tag} with a path under the registry and a tag, not' org "$NS" --set database.cluster.image.repository=postgresql
+refuses "database.cluster.image with a registry" 'database.cluster.image must be {repository, tag} with a path under the registry and a tag, not' org "$NS" --set database.cluster.image.repository=registry.example/a/b
+refuses "global.imageRegistry with a path" 'global.imageRegistry must be a registry host or empty, not' org "$NS" --set global.imageRegistry=registry.example/x
+refuses "database.cluster.instances 0" 'database.cluster.instances must be a whole number from 1 to 9, not "0"' org "$NS" --set database.cluster.instances=0
+refuses "database.cluster.storage without a unit" 'database.cluster.storage must be a size such as 5Gi, not "5"' org "$NS" --set-string database.cluster.storage=5
+refuses "controller.resources empty" 'controller.resources must state the requests of the container' org "$NS" -f "$(edited '.controller.resources = null')"
+refuses "workerPool.namespace another namespace" "workerPool.namespace must be empty (the Organization's namespace) or ate-system, not \"other\"" org "$NS" --set workerPool.namespace=other
 refuses "workerPool.replicas 0" 'workerPool.replicas must be a whole number from 1 to 10, not "0"' org "$NS" --set workerPool.replicas=0
 refuses "workerPool.replicas 11" 'workerPool.replicas must be a whole number from 1 to 10, not "11"' org "$NS" --set workerPool.replicas=11
 refuses "workerPool.replicas a fraction" 'workerPool.replicas must be a whole number from 1 to 10, not "1.5"' org "$NS" --set workerPool.replicas=1.5
@@ -354,7 +370,7 @@ is "every mount of the controller is read-only" "$(pod '.containers[0].volumeMou
 is "the controller runs as non-root with no privilege" "$(pod '.securityContext.runAsNonRoot') $(pod '.containers[0].securityContext.allowPrivilegeEscalation') $(pod '.containers[0].securityContext.readOnlyRootFilesystem') $(pod '.containers[0].securityContext.capabilities.drop[0]')" "true false true ALL"
 is "the controller's ServiceAccount is kagent-controller" "$(pod '.serviceAccountName')" "kagent-controller"
 is "the Service selects the controller's Pods" "$(get "$O" Service kagent-controller '.spec.selector | to_entries | .[] | .key + "=" + .value' | tr '\n' ' ')" \
-  "$(get "$O" Deployment kagent-controller '.spec.template.metadata.labels | to_entries | .[] | select(.key != "policy.cilium.io/enforced") | .key + "=" + .value' | tr '\n' ' ')"
+  "$(get "$O" Deployment kagent-controller '.spec.template.metadata.labels | to_entries | .[] | select(.key != "policy.cilium.io/enforced" and .key != "catalyst.openova.io/blueprint") | .key + "=" + .value' | tr '\n' ' ')"
 is "the Service is ClusterIP on 8083 alone" "$(get "$O" Service kagent-controller '.spec.type + " " + (.spec.ports | length | tostring) + " " + (.spec.ports[0].port | tostring)')" "ClusterIP 1 8083"
 is "one ModelConfig per alias, of the same name" "$(names "$O" ModelConfig)" "$(yq -N '.aliases[]' "$V" | sort | tr '\n' ' ')"
 is "every ModelConfig names its alias, on the model gateway, with the caller's token" \
@@ -437,6 +453,63 @@ is "the bound Roles are the release's" "$(yq -N 'select(.kind == "RoleBinding") 
 accepts "workerPool.replicas 10" org "$NS" --set workerPool.replicas=10
 is "workerPool.replicas reaches the WorkerPool" "$(get "$TMP/accepted.yaml" WorkerPool kagent-default '.spec.replicas')" "10"
 
+echo "R9 the release an Organization of the platform gets: its own database, its workers in the Substrate's namespace"
+HOSTED=(--set workerPool.namespace=ate-system --set database.create=true)
+accepts "the workers in ate-system, the database created" bp-kagent-acme "$NS" "${HOSTED[@]}"
+H="$TMP/hosted.yaml"; cp "$TMP/accepted.yaml" "$H"
+accepts "the same for another Organization" bp-kagent-other other "${HOSTED[@]}"
+OTHER="$TMP/other.yaml"; cp "$TMP/accepted.yaml" "$OTHER"
+accepts "the registry of the installation" bp-kagent-acme "$NS" "${HOSTED[@]}" --set global.imageRegistry=registry.example
+{ images "$TMP/accepted.yaml"
+  yq -N 'select(.kind == "WorkerPool") | .spec.workerImage' "$TMP/accepted.yaml"
+  yq -N 'select(.kind == "Cluster") | .spec.imageName' "$TMP/accepted.yaml"
+  yq -N 'select(.kind == "ConfigMap") | .data[]' "$TMP/accepted.yaml" | grep -E '^ *(claude|codex|kagent): .*@sha256:' | sed 's/^ *[a-z]*: //'
+} | sort -u > "$TMP/registry-images.txt"
+is "with global.imageRegistry every image is on that registry, and the images Chart.yaml lists for a release are these" \
+  "$(sed 's/^registry\.example\/proxy-ghcr\//ghcr.io\//' "$TMP/registry-images.txt" | tr '\n' ' ')" \
+  "$(yq -N '.annotations["artifacthub.io/images"] | from_yaml | .[].image' "$CHART_DIR/Chart.yaml" | sort -u | tr '\n' ' ')"
+is "what is in ate-system is the Organization's pool, its identity and its fence, and each name carries the Organization" \
+  "$(yq -N 'select(.metadata.namespace == "ate-system") | .kind + "/" + .metadata.name' "$H" | sort | tr '\n' ' ')" \
+  "CiliumNetworkPolicy/kagent-workers-acme ServiceAccount/agents-acme WorkerPool/agents-acme "
+is "two Organizations share no object" "$(for f in "$H" "$OTHER"; do yq -N 'select(.kind != null) | .kind + "/" + .metadata.namespace + "/" + .metadata.name' "$f"; done | sort | uniq -d | tr '\n' ' ')" ""
+is "the pool the Harness names has no worker and no placement label" \
+  "$(get "$H" WorkerPool kagent-default '(.spec.replicas | tostring) + "/" + ([.metadata.labels | keys | .[] | select(test("^kagent.dev/"))] | length | tostring)')" "0/0"
+is "the pool in ate-system takes the agents of this Organization alone" \
+  "$(get "$H" WorkerPool agents-acme '.spec.replicas, .metadata.labels["kagent.dev/worker-pool-namespace"], .metadata.labels["kagent.dev/worker-pool-name"], .spec.template.serviceAccountName, .spec.template.labels["policy.cilium.io/enforced"]' | tr '\n' ' ')" \
+  "1 acme kagent-default agents-acme true "
+is "the workers' identity holds no token and no Role names it" \
+  "$(get "$H" ServiceAccount agents-acme '.automountServiceAccountToken')/$(yq -N 'select(.kind == "RoleBinding") | .subjects[].name' "$H" | grep -c -x agents-acme || true)" "false/0"
+is "the fence in ate-system selects this Organization's workers alone" "$(cnp "$H" kagent-workers-acme '.spec.endpointSelector | (.matchLabels["ate.dev/worker-pool"] + "/" + (.matchLabels | length | tostring) + "/" + (has("matchExpressions") | tostring))')" "agents-acme/1/false"
+is "the workers admit the router on 8443 alone" "$(cnp "$H" kagent-workers-acme '.spec.ingress[] | .fromEndpoints[].matchLabels["k8s:app"] + ":" + .toPorts[].ports[].port' | tr '\n' ' ')" "atenet-router:8443 "
+is "the workers dial DNS and the egress gateway alone: no controller, no other Organization" \
+  "$(cnp "$H" kagent-workers-acme '.spec.egress[] | (.toEndpoints[0].matchLabels["k8s:app"] // .toEndpoints[0].matchLabels["k8s:k8s-app"]) + ":" + ([.toPorts[].ports[].port] | join(","))' | tr '\n' ' ')" \
+  "kube-dns:53,53 atenet-egress:8443 "
+is "port 8083 admits the Substrate's egress gateway and no worker" "$(admits "$H")" "k8s:io.kubernetes.pod.namespace=ate-system k8s:app=atenet-egress "
+is "port 8083 is denied to the ingress gateway, the other nodes and every Pod of the Organization's namespace, whatever another policy admits" \
+  "$(cnp "$H" kagent-controller '.spec.ingressDeny[] | ((.fromEntities // []) + ([.fromEndpoints[]?.matchLabels["k8s:io.kubernetes.pod.namespace"]]) | join(",")) + ":" + ([.toPorts[].ports[].port] | join(","))' | tr '\n' ' ')" \
+  "ingress,remote-node:8083 acme:8083 "
+is "the release with its workers beside it denies nothing" "$(cnp "$O" kagent-controller '.spec | has("ingressDeny")')" "false"
+is "the database is this Organization's own, of one instance" "$(get "$H" Cluster bp-kagent-postgres '.metadata.namespace + "/" + (.spec.instances | tostring) + "/" + .spec.bootstrap.initdb.database')" "acme/1/kagent"
+is "the database admits two users by certificate and refuses every other login" "$(get "$H" Cluster bp-kagent-postgres '.spec.postgresql.pg_hba | join(";")')" \
+  "hostssl kagent kagent_owner_user,kagent_readwrite_user all cert;host all all all reject"
+is "the database's ports are open to its controller, its operator and the platform's collector, each to one" \
+  "$(get "$H" NetworkPolicy bp-kagent-postgres '.spec.ingress[] | (.from[0].podSelector.matchLabels["app.kubernetes.io/component"] // .from[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"]) + ":" + ([.ports[].port] | join(","))' | tr '\n' ' ')" \
+  "controller:5432 cnpg-system:8000 opentelemetry:9187 "
+is "the database knows the Organization's own authority alone" \
+  "$(get "$H" Cluster bp-kagent-postgres '.spec.certificates.clientCASecret')/$(get "$H" Issuer bp-kagent-postgres-client-ca '.metadata.namespace + "/" + .spec.ca.secretName')" \
+  "bp-kagent-postgres-client-ca/acme/bp-kagent-postgres-client-ca"
+is "each certificate names its one user" "$(yq -N 'select(.kind == "Certificate" and .spec.isCA != true) | .spec.secretName + "=" + .spec.commonName + "@" + .spec.issuerRef.name' "$H" | sort | tr '\n' ' ')" \
+  "bp-kagent-postgres-owner-client=kagent_owner_user@bp-kagent-postgres-client-ca bp-kagent-postgres-readwrite-client=kagent_readwrite_user@bp-kagent-postgres-client-ca bp-kagent-postgres-replication-client=streaming_replica@bp-kagent-postgres-client-ca "
+is "the controller mounts its two sign-ins and the server authority's certificate, never an authority's key" \
+  "$(get "$H" Deployment kagent-controller '.spec.template.spec.volumes[] | select(.name == "postgres-client-certificate") | .projected.sources[] | .secret | .name + "=" + ([.items[].key] | join(","))' | tr '\n' ' ')" \
+  "bp-kagent-postgres-owner-client=tls.crt,tls.key bp-kagent-postgres-readwrite-client=tls.crt,tls.key bp-kagent-postgres-ca=ca.crt "
+is "the database URLs carry no password and read the mounted files" "$(get "$H" ConfigMap kagent-database '.data["owner-url"]')" \
+  "postgres://kagent_owner_user@bp-kagent-postgres-rw.acme.svc.cluster.local:5432/kagent?sslmode=verify-full&sslcert=/run/kagent-database/kagent_owner_user.crt&sslkey=/run/kagent-database/kagent_owner_user.key&sslrootcert=/run/kagent-database/ca.crt"
+is "the certificates are mounted where the URLs read them" "$(get "$H" Deployment kagent-controller '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "postgres-client-certificate") | .mountPath')" "/run/kagent-database"
+is "the Organization's database release renders no Secret, Namespace or route" "$(kinds "$H" | tr ' ' '\n' | grep -c -x -E 'Secret|Namespace|Ingress|HTTPRoute|Gateway' || true)" "0"
+is "the platform's own workloads carry the runtime's label: the controller's Pods and, by the operator, the database's" \
+  "$(get "$H" Deployment kagent-controller '.spec.template.metadata.labels["catalyst.openova.io/blueprint"]')/$(get "$H" Cluster bp-kagent-postgres '.spec.inheritedMetadata.labels["catalyst.openova.io/blueprint"]')" "bp-kagent/bp-kagent"
+
 echo "R6 the cluster release"
 S="$TMP/sub.yaml"
 owners="$(grep -h -o -- '--authz-bootstrap-owners=[^"]*' "$S" "$TMP/both.yaml" || true)"
@@ -507,7 +580,35 @@ for f in sub both; do
   is "R6 $f: the issuer of the callers' tokens" "$(get "$F" ConfigMap ate-api-authentication '.data["authentication.yaml"]' | yq -N '.jwtProviders[].issuer')" "https://kubernetes.default.svc.cluster.local"
 done
 refuses "an issuer that is not https" 'apiAuthentication.issuer must be the https URL' substrate ate-system "${CL[@]}" --set clusterCRDs=false --set apiAuthentication.issuer=http://kubernetes.default.svc
+
+# The archive of gVisor: from the public store as upstream names it, from the
+# installation's own copy once it consumes its own registry, and never from a
+# copy nobody named.
+gvisor_urls() { get "$1" SandboxConfig gvisor-platform '.spec.versions[].assets[].gvisor.url' | tr '\n' ' '; }
+default_version() { get "$S" SandboxConfig "$1" '.spec.defaultVersion as $d | .spec.versions[] | select(.name == $d) | .name + " " + .assets.amd64.gvisor.url + " " + .assets.amd64.gvisor.sha256 + " " + .assets.arm64.gvisor.url + " " + .assets.arm64.gvisor.sha256'; }
+is "R6 the workers run upstream's default version of gVisor, by its address and its sums" "$(default_version gvisor-platform)" "$(default_version gvisor-default)"
+is "R6 the version of new workers is one of gVisor with an archive for both architectures" "$(get "$S" SandboxConfig gvisor-platform '.spec.sandboxClass + " " + ([.spec.versions[] | .assets | keys | .[]] | join(","))')" "gvisor amd64,arm64"
+is "R6 upstream's configuration stays the class default, the only one" "$(yq -N 'select(.kind == "SandboxConfig" and .metadata.annotations["sandboxconfig.ate.dev/is-class-default"] == "true") | .metadata.name' "$S" | grep -c -x -F gvisor-platform || true)" "0"
+is "R6 the pools of an Organization name that configuration" "$(yq -N 'select(.kind == "WorkerPool") | .spec.sandboxClasses[].configRef.name' "$O" "$H" | sort -u | tr '\n' ' ')" "gvisor-platform "
+OWN=s3://ate-assets/gvisor/releases/release
+SUB=(substrate ate-system "${CL[@]}" --set clusterCRDs=false --set gvisor.archive.ownRegistryHost=registry.example)
+PUBLIC_URLS="$(gvisor_urls "$S")"
+accepts "an own source before the installation serves itself" "${SUB[@]}" --set gvisor.archive.ownSource="$OWN" --set gvisor.archive.registryHost=ghcr.io
+is "R6 before the installation serves itself the archive comes from the public store" "$(gvisor_urls "$TMP/accepted.yaml")" "$PUBLIC_URLS"
+accepts "an own source once the installation serves itself" "${SUB[@]}" --set gvisor.archive.ownSource="$OWN" --set gvisor.archive.registryHost=registry.example
+is "R6 an installation that serves itself fetches the archive from its own store" "$(gvisor_urls "$TMP/accepted.yaml")" "$OWN/20261102.0/x86_64/gvisor.tar.zstd $OWN/20261102.0/aarch64/gvisor.tar.zstd "
+accepts "an installation that serves itself without a copy" "${SUB[@]}" --set gvisor.archive.registryHost=registry.example
+is "R6 without a copy of its own the archive comes from the public store" "$(gvisor_urls "$TMP/accepted.yaml")" "$PUBLIC_URLS"
+accepts "no host known" substrate ate-system "${CL[@]}" --set clusterCRDs=false --set gvisor.archive.ownSource="$OWN"
+is "R6 two empty hosts are not an installation that serves itself" "$(gvisor_urls "$TMP/accepted.yaml")" "$PUBLIC_URLS"
+accepts "another store" substrate ate-system "${CL[@]}" --set clusterCRDs=false --set gvisor.archive.source=s3://mirror/gvisor
+is "R6 the address follows gvisor.archive.source" "$(gvisor_urls "$TMP/accepted.yaml")" "s3://mirror/gvisor/20261102.0/x86_64/gvisor.tar.zstd s3://mirror/gvisor/20261102.0/aarch64/gvisor.tar.zstd "
+refuses "an archive over https" 'gvisor.archive.source must be a gs:// or s3:// address' substrate ate-system "${CL[@]}" --set clusterCRDs=false --set gvisor.archive.source=https://storage.example/gvisor
+for own in gs://gvisor/releases/release s3://ate-assets/gvisor/ s3://ate-snapshots s3://ate-snapshots/gvisor; do
+  refuses "the own source $own" 'gvisor.archive.ownSource must be empty or an s3:// address' substrate ate-system "${CL[@]}" --set clusterCRDs=false --set gvisor.archive.ownSource="$own"
+done
 for r in org crds atelet; do
+  is "R6 $r: no gVisor configuration" "$(count "$TMP/$r.yaml" SandboxConfig)" "0"
   is "R6 $r: nothing of the actors' pools or the database and no Secret from the store" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/$r.yaml" | grep -c -E '^(Job/actor-pools|Job/postgres-client-ca|Cluster/|NetworkPolicy/substrate-postgres|SecretProviderClass/|ExternalSecret/|PushSecret/|SecretStore/|ConfigMap/ate-api-authentication)' || true)" "0"
   is "R6 $r: no Job of the CA pools" "$(names "$TMP/$r.yaml" Job | grep -c podcert-ca-pools || true)" "0"
 done

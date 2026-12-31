@@ -38,19 +38,25 @@
 // when the ate-target-actor of a request names a space other than the
 // caller's own.
 //
-// Whether a user bearer from a worker can be refused. No. The agent
-// controller accepts the bearer of a signed-in User on its A2A port 8083 and
-// cannot tell whether the request came from the console or from a worker of
-// the same Organization; nothing verifies the caller in front of it.
+// What an agent can say to its own Organization's agent controller. The
+// controller serves A2A and MCP on port 8083 and believes the bearer it is
+// given. Towards its own controller the Substrate's egress gateway puts the
+// agent's own signed token in place of the Authorization header, so an agent
+// arrives there as itself and cannot state a User.
 //
-// What the workers' entry is bounded to, and what remains. The bound is at
-// layer 4: the namespace policy of bp-kagent admits the workers of an
-// Organization to TCP 8083 of that Organization's own agent controller and
-// nothing else. No method or path bound exists. What remains: a worker that
-// holds a User's bearer of its own Organization can call any A2A method of
-// its own Organization's agent controller as that User. It cannot reach
-// another Organization: the space grant, the router rule and the namespace
-// policies all stop at the Organization's own space.
+// What holds an agent off another Organization's controller. The workers run in
+// ate-system, and each Organization's policy there lets its own workers reach
+// cluster DNS and the egress gateway and nothing else. That gateway is ONE for
+// all Organizations, every controller's port 8083 admits it, and towards any
+// address but the agent's own controller it leaves the Authorization header as
+// it is. So the network does not separate the Organizations there, the list of
+// destinations does: the gateway lets an agent reach only the hosts and ports
+// that its own controller compiled from the objects of its Organization, and
+// resolves each host itself. The admission policy
+// agent-destinations-own-organization (platform/kyverno-policies), which the API
+// server judges itself, refuses an object that names the controller of another
+// Organization, or port 8083 of anything but the own one, and endpoints written
+// by hand that would lead to one. No verifier stands in front of port 8083.
 package controller
 
 import (

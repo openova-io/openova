@@ -106,7 +106,8 @@ func TestChartCheckLeavesAChartTheReleaseDoesNotHold(t *testing.T) {
 }
 
 func TestChartCheckUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"--tree", "x"}, {"--chart", "x"}, {"--tree", "x", "--chart", "y", "z"}} {
+	for _, args := range [][]string{nil, {"--tree", "x"}, {"--chart", "x"}, {"--tree", "x", "--chart", "y", "z"},
+		{"--tree", "x", "--chart", "y", "--base", "HEAD"}, {"--tree", "x", "--chart", "y", "--base", "", "--builds", "z"}} {
 		if _, err := chartCheck(t.Context(), args, io.Discard, deps{}); err == nil || err.Error() != chartUsage {
 			t.Errorf("%v: %v", args, err)
 		}
@@ -114,15 +115,19 @@ func TestChartCheckUsage(t *testing.T) {
 }
 
 // The pull request check runs the command over the chart of each job, after
-// the pending image pins and the chart's dependencies are in the tree.
+// the pending image pins and the chart's dependencies are in the tree. For a
+// pull request alone it gives the base, which its checkout holds.
 func TestThePullRequestCheckRunsTheBuilder(t *testing.T) {
 	text := string(readFile("../../../../../.github/workflows/chart-tests-pr.yaml"))
 	last := -1
 	for _, want := range []string{
+		`(?m)^  chart-tests:$`,
+		`fetch-depth: 2`,
 		`pending-pins -repo "\$GITHUB_WORKSPACE"`,
 		`scripts/helm-dep\.sh build "\$chart_dir"`,
 		`docker login ghcr\.io`,
-		`sovereign-ops" release-chart --tree "\$GITHUB_WORKSPACE" --chart "\$\{\{ matrix\.path \}\}/chart"`,
+		`(?m)^ +raised=\(\)\n +if \[ "\$\{\{ github\.event_name \}\}" = pull_request \]; then\n +\(cd \S+ && go run \./cmd/published-pins --images > "\$RUNNER_TEMP/builds"\)\n +raised=\(--base 'HEAD\^1' --builds "\$RUNNER_TEMP/builds"\)\n +fi$`,
+		`sovereign-ops" release-chart --tree "\$GITHUB_WORKSPACE" --chart "\$\{\{ matrix\.path \}\}/chart" "\$\{raised\[@\]\}"`,
 	} {
 		at := regexp.MustCompile(want).FindStringIndex(text)
 		if at == nil || at[0] < last {

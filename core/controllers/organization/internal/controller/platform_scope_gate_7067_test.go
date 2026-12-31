@@ -396,6 +396,11 @@ func TestReconcile_7067_ClasslessCredit_UnwedgesAcmewalk307(t *testing.T) {
 // not landed yet — the first render after an upgrade).
 type failingReader struct{ client.Reader }
 
+// Get finds nothing: this cluster has no agent platform.
+func (f failingReader) Get(_ context.Context, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	return apierrors.NewNotFound(schema.GroupResource{Resource: "helmreleases"}, key.Name)
+}
+
 func (f failingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("RBAC: pods is forbidden"))
 }

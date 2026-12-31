@@ -238,6 +238,9 @@ version: 0.1.104
 # 0.1.94 also: an agent Pod (app.kubernetes.io/component: agent-pod) is metered for
 # its Organization, not kept off its bill with the agent workspace that starts
 # it. No migration and no chart template changed.
+# 0.1.94 also (AIP-622): the agent runtime of an Organization, release bp-kagent and
+# its database, is metered as part of the platform, not as an Application of
+# the Organization. No migration and no chart template changed.
 appVersion: 0.1.94
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer

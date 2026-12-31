@@ -28,7 +28,7 @@ const (
 	aipG10TestPolicy = `{"operationsOrganization":"operations","agentRuntime":{"urlTemplate":"http://kagent-controller.{organization}.svc.cluster.local:8083/agents/{organization}/{agent}"},` +
 		`"judges":{"correlator":{"agent":"correlator","lane":"deciding","deadlineSeconds":120,"urgentDeadlineSeconds":30,"tokenTier":"developer","tokenTTLSeconds":300}},` +
 		`"lanes":{"deciding":1},"batchSeconds":60,"urgentBatchSeconds":10,"turnBudget":{"turns":200,"windowSeconds":3600}}`
-	aipG10TestCallers = `[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, ` +
+	aipG10TestCallers = `[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe", "correlator", "investigator", "scribe"]}, ` +
 		`{"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}, ` +
 		`{"caller": "system:serviceaccount:ops-records:ops-records", "organizations": ["operations"], "maxTier": "developer", "agents": ["correlator"]}]`
 	aipG10Joined = "INC-7JOINED0000000000000000000"

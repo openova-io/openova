@@ -17,7 +17,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
-const chartUsage = "usage: release-chart --tree <folder> --chart <chart folder> [--values <file>[+<file>]] (repeatable)"
+const chartUsage = "usage: release-chart --tree <folder> --chart <chart folder> [--values <file>[+<file>]] (repeatable) [--base <commit> --builds <file>]"
 
 // ChartCheck runs release-chart: it judges one chart folder of a source tree
 // as release-build will judge the chart once it is published. It renders the
@@ -26,6 +26,11 @@ const chartUsage = "usage: release-chart --tree <folder> --chart <chart folder> 
 // and of its Chart.yaml. The chart itself is asked from no registry: a pull
 // request's chart is published after its merge only. Its dependencies must be
 // in charts/ (scripts/helm-dep.sh build).
+//
+// An image no registry holds is a problem, as it is for release-build. With
+// --base, which the check of a pull request alone gives, an image that the
+// change since that commit raises to a new version and that a workflow of the
+// tree builds after the merge is named and passes (raised.go).
 func ChartCheck(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	return chartCheck(ctx, args, stderr, deps{resolve: newResolver().Resolve, render: helmTemplate("helm")})
 }
@@ -37,7 +42,9 @@ func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([
 	dir := fs.String("chart", "", "the folder of the chart, with its dependencies built (required)")
 	var sets multiFlag
 	fs.Var(&sets, "values", "a value set: files of the tree joined by + (repeatable; default the sets of release-build)")
-	if err := fs.Parse(args); err != nil || *tree == "" || *dir == "" || fs.NArg() != 0 {
+	base := fs.String("base", "", "the commit a pull request is judged against: an image the change raises passes when it is built after the merge (with --builds)")
+	builds := fs.String("builds", "", "the images the workflows of the tree build: the output of published-pins --images (with --base)")
+	if err := fs.Parse(args); err != nil || *tree == "" || *dir == "" || (*base == "") != (*builds == "") || fs.NArg() != 0 {
 		return nil, errors.New(chartUsage)
 	}
 	if len(sets) == 0 {
@@ -66,6 +73,13 @@ func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([
 	if err != nil {
 		return nil, err
 	}
+	var raised raise
+	if *base != "" {
+		if raised, err = newRaise(ctx, *tree, *dir, *base, *builds); err != nil {
+			return nil, err
+		}
+		d.resolve = raised.resolve(d.resolve)
+	}
 	var images []found
 	if j != nil {
 		j.r.Tag, j.r.Digest = chart.Version, ""
@@ -91,7 +105,7 @@ func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([
 	if len(j.slots) == 0 {
 		how = "its defaults"
 	}
-	return []string{fmt.Sprintf("%s: rendered with %s, %d image(s), each with a digest at its registry", chart.Name, how, len(arts))}, nil
+	return append([]string{fmt.Sprintf("%s: rendered with %s, %d image(s), each with a digest at its registry", chart.Name, how, len(arts)-len(raised.later))}, raised.later...), nil
 }
 
 // jobOf returns the job release-build makes of the chart name: every slot that

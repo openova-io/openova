@@ -40,6 +40,8 @@ SHELL_TESTS=(
   base-workspace-window-now.sh
   route-host-ownership-namespaces.sh
   route-host-ownership-table.sh
+  agent-worker-pools-current.sh
+  agent-admission-render.sh
 )
 
 # step <label> <command...>

@@ -21,6 +21,10 @@ helm.sh/chart: {{ printf "%s-%s" .ctx.Chart.Name .ctx.Chart.Version }}
 {{- if not (regexMatch "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$" (toString $v.language)) }}
 {{- fail "language must be a BCP 47 language tag, for example en or de-CH" }}
 {{- end }}
+{{- /* The host is pinned to the Service of the operations records: every caller's own token is sent there (tokenPassthrough), and a freely chosen address could be the agent controller of another Organization. */}}
+{{- if not (regexMatch "^https?://ops-records\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?\\.svc\\.cluster\\.local(:[0-9]{1,5})?/[A-Za-z0-9/_.-]*$" (toString $v.opsRecords.url)) }}
+{{- fail "opsRecords.url must be the tool endpoint of the operations records, http(s)://ops-records.<namespace>.svc.cluster.local[:<port>]/<path>, with no credentials and no query: the agents send the caller's own token there, so no other host is accepted" }}
+{{- end }}
 {{- if not (kindIs "string" $v.organizationName) }}
 {{- fail "organizationName must be a string" }}
 {{- end }}

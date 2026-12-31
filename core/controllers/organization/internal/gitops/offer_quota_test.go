@@ -228,6 +228,51 @@ func withoutListenerTLS(t *testing.T, out map[string][]byte) map[string][]byte {
 	return cp
 }
 
+// agentRuntimeEdits are the edits the agent runtime's own release (AIP-622)
+// made to the bytes of an Organization without one, each a pair of the text the
+// render carries now and the text it carried before: the callers rule admits
+// the Substrate's egress gateway instead of all of ate-system, and the platform
+// class recognises the runtime's pods.
+var agentRuntimeEdits = [][2]string{
+	{"    # only: catalyst-api, ops-records, and the Substrate's egress gateway in\n" +
+		"    # ate-system, through which the agents call. The workers of every\n" +
+		"    # Organization run in ate-system too and are not admitted. The install's\n",
+		"    # only: catalyst-api, ops-records, and the agent substrate in ate-system,\n" +
+			"    # the callers rule measured by test T10 of that spike. The install's\n"},
+	{"            k8s:io.kubernetes.pod.namespace: ate-system\n            k8s:app: atenet-egress\n",
+		"            k8s:io.kubernetes.pod.namespace: ate-system\n"},
+	{"  bp-openclaw, bp-agenity, bp-kagent, oidc-gate and their Helm hook Jobs).\n" +
+		"  Scopes the Organization namespace's platform-quota; plan-quota carries every\n" +
+		"  other pod.\n",
+		"  bp-openclaw, bp-agenity, oidc-gate and their Helm hook Jobs). Scopes the\n" +
+			"  Organization namespace's platform-quota; plan-quota carries every other pod.\n"},
+	{", 'bp-kagent']", "]"},
+	{"\n        variables.labels[?'cnpg.io/cluster'].orValue('').endsWith('bp-kagent-postgres') ||", ""},
+}
+
+// withoutAgentRuntime returns a copy of out with agentRuntimeEdits undone. It
+// fails when an edit is not in the render.
+func withoutAgentRuntime(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	for k, v := range out {
+		cp[k] = v
+	}
+	for _, e := range agentRuntimeEdits {
+		n := 0
+		for k, v := range cp {
+			if c := strings.Count(string(v), e[0]); c > 0 {
+				n += c
+				cp[k] = []byte(strings.ReplaceAll(string(v), e[0], e[1]))
+			}
+		}
+		if n == 0 {
+			t.Fatalf("the render does not carry %q", e[0])
+		}
+	}
+	return cp
+}
+
 // clusterDNSPeers are the lines that bind the DNS egress rule of the
 // Organization's NetworkPolicy to the DNS pods; the older rule was the bare
 // port list with the comment dnsAnyAddress.
@@ -426,9 +471,10 @@ func withoutKindLabel(t *testing.T, out map[string][]byte) map[string][]byte {
 // without the label of the Organization's kind; withoutKindLabel requires it.
 // It is taken without the exclusion of the agent Pods from the platform scope;
 // withoutAgentPodExclusion requires it. It is taken without the two documents
-// of the agent Pod's network; withoutAgentPodNetwork requires them. Last, it is
-// taken without the rule to the notification service (SVC-612);
-// withoutNotificationEgress requires it.
+// of the agent Pod's network; withoutAgentPodNetwork requires them. It is taken
+// without the rule to the notification service (SVC-612);
+// withoutNotificationEgress requires it. Last, an Organization may have an agent
+// runtime; withoutAgentRuntime requires what that changed for one without.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
 	committed, err := offer.Parse(offer.Default().Raw)
@@ -466,7 +512,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, a))))))))); got != c.digest {
+		if got := renderDigest(withoutAgentRuntime(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, a)))))))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}

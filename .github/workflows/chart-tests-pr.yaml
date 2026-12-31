@@ -191,6 +191,7 @@ on:
       - 'tools/guards/cmd/agent-eval/problem_manager.go'
       - 'tools/guards/cmd/agent-eval/scribe.go'
       - 'tools/guards/cmd/chart-suites/**'
+      - 'tools/guards/cmd/published-pins/**'
       - 'tools/guards/cmd/release-cut/**'
       - 'tools/guards/internal/pathscan/**'
       - 'tools/guards/go.mod'
@@ -276,8 +277,12 @@ jobs:
       max-parallel: 4
       matrix: ${{ fromJSON(needs.detect.outputs.matrix) }}
     steps:
+      # The merge commit and its parents: HEAD^1 is the main the change is
+      # merged onto, the --base of release-chart below.
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       # FND-143 (C1, C4): between two cuts main's image pins name images older than main's
       # code; the newer pins wait on release/pending and the cut releases with them. The gate
@@ -472,6 +477,11 @@ jobs:
       # every image, as release-train.yaml does over the published charts. A
       # chart the release cannot take is found here, not at the cut. Its Go
       # comes after the suite, which runs with the versions set up above.
+      #
+      # The image of a version that the pull request raises is built from main
+      # after the merge. With --base the command names such an image and takes
+      # it, when published-pins lists a workflow that builds it; an image that
+      # main names already must stand at its registry, as at the cut.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: core/cmd/sovereign-ops/go.mod
@@ -487,4 +497,9 @@ jobs:
           fi
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
           (cd core/cmd/sovereign-ops && go build -o "$RUNNER_TEMP/sovereign-ops" .)
-          "$RUNNER_TEMP/sovereign-ops" release-chart --tree "$GITHUB_WORKSPACE" --chart "${{ matrix.path }}/chart"
+          raised=()
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            (cd tools/guards && go run ./cmd/published-pins --images > "$RUNNER_TEMP/builds")
+            raised=(--base 'HEAD^1' --builds "$RUNNER_TEMP/builds")
+          fi
+          "$RUNNER_TEMP/sovereign-ops" release-chart --tree "$GITHUB_WORKSPACE" --chart "${{ matrix.path }}/chart" "${raised[@]}"
