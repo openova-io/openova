@@ -6,7 +6,7 @@ service (8080) and the chart's Jobs (the Gitea token, the catalogue and the
 Organization repositories, the Flux credentials, the secrets birth); the
 tool server of bp-openova-mcp (slot 13d, 8080); the WebSocket proxy of
 bp-k8s-ws-proxy (slot 51, 8080); the continuum controller of bp-continuum
-(slot 62: health 8081, the peers' observations 8082). The projector of
+(slot 62: health 8081, the peers' observations 8082, metrics 9090). The projector of
 services/ is off. Written from the charts and the code, not yet from a
 measured flow report: the 24-hour audit run is its proof
 (platform/network-policies/audit/README.md).
@@ -21,7 +21,9 @@ prometheus/catalyst-api); the model gateway of namespace model-gateway (the
 signer key set, jwksURL of slot 81); the pods of the Organizations, by their
 namespace label openova.io/tier and of either region, to catalyst-api and
 the tool server (agentPlaneServices of the Organization controller). On 8082
-the continuum controller of the peer region (PEER_URL_TEMPLATE). On 8443, to
+the continuum controller of the peer region (PEER_URL_TEMPLATE). On 9090, to
+the continuum controller alone (the list pods), the collector of namespace
+opentelemetry (its receiver prometheus/continuum). On 8443, to
 the WebSocket proxy's pods alone (the list pods, by their label
 app.kubernetes.io/instance k8s-ws-proxy), its access leg, the session pods of
 the access plane by their label access.openova.io/session alone, of any
@@ -203,6 +205,9 @@ pods:
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end }}
   - matchLabels: {app.kubernetes.io/name: continuum-controller}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+        toPorts: [{ports: [{port: "9090", protocol: TCP}]}]
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}}]
         toPorts: [{ports: [{port: "9187", protocol: TCP}]}]

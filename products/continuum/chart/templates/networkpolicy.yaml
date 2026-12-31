@@ -1,7 +1,7 @@
 {{- /*
 NetworkPolicy for continuum-controller — ADR-0015 D8.
 
-Ingress: metrics (monitoring), health (kubelet), observations (the other
+Ingress: metrics (the collector), health (kubelet), observations (the other
 regions' Continuum over ClusterMesh — read-only native status, so the port is
 open to any peer; the source is a pod in another cluster of the mesh, which a
 namespace/pod selector does not reliably match across clusters).
@@ -33,7 +33,7 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: monitoring
+              kubernetes.io/metadata.name: opentelemetry
       ports:
         - port: metrics
           protocol: TCP

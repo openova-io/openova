@@ -300,6 +300,7 @@ on:
       - 'platform/capability-probe/chart/**'
       - 'clusters/_template/**'
       - 'core/cmd/sovereign-ops/**'
+      - 'core/controllers/continuum/internal/controller/regionloss.go'
       - 'core/controllers/pkg/offer/default-offer.json'
       - 'infra/providers/_contract/**'
       - 'infra/providers/_shared/**'

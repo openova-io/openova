@@ -480,4 +480,7 @@ type Result struct {
 	// StandbyWaiting names every writer whose writes may have been waiting for
 	// a standby for longer than StandbyHold, and what for ("" = none).
 	StandbyWaiting string
+	// RegionLoss says of every member with a database in two regions whether
+	// the loss of its writer's region is covered.
+	RegionLoss map[string]RegionLoss
 }
