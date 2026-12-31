@@ -167,8 +167,8 @@ func main() {
 	}
 }
 
-// routes is the service's handler: /healthz and the tenant routes, in the
-// global middleware chain.
+// routes is the service's handler: /healthz, the tenant routes and the
+// Organization routes, in the global middleware chain.
 func routes(h *handlers.Handler, jwtSecret []byte, ended *endedsessions.Record, corsOrigin string, ready *atomic.Bool) http.Handler {
 	mux := http.NewServeMux()
 
@@ -205,6 +205,13 @@ func routes(h *handlers.Handler, jwtSecret []byte, ended *endedsessions.Record, 
 	// Service to service, no session; the gateway forwards no such path, and
 	// the route admits only billing (handlers/internal_caller.go).
 	mux.Handle("GET /internal/users/", tenantRoutes)
+
+	// The canonical Organization routes (docs/contracts/C9-mutating-routes.yaml),
+	// which the per-Organization console calls through the gateway's
+	// /api/organizations. No path below them is public: all behind the JWT.
+	organizationRoutes := jwtMiddleware(tenantRoutes)
+	mux.Handle("/organizations", organizationRoutes)
+	mux.Handle("/organizations/", organizationRoutes)
 
 	// Apply global middleware chain.
 	return middleware.Chain(

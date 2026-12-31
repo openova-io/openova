@@ -1,8 +1,8 @@
 // Package orgroutes names the routes of the tenant service that another
 // service asks, so the caller and the tenant service's own router are held to
-// the same paths. The tenant service's main.go mounts only /healthz and
-// /tenant/ (core/services/tenant/main.go routes); its router
-// (core/services/tenant/handlers/routes.go) serves these two under /tenant/.
+// the same paths. The tenant service's router
+// (core/services/tenant/handlers/routes.go) serves these two under /tenant/,
+// which its main.go mounts (core/services/tenant/main.go routes).
 // A test of the tenant service, orgroutes_test.go
 // TestOrgRoutes_AreMountedByTheTenantService, drives its real routes() at each
 // path named here, so a path that the tenant service does not serve fails there.
