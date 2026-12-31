@@ -405,6 +405,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		}
 	}
 	emit("wipe", "info", "Wipe initiated for "+dep.Request.SovereignFQDN+" (was: "+prevStatus+")")
+	if h.Provisioning.End(id) { // CLD-605: a run that still waits or applies ends before anything is removed
+		emit("wipe", "info", "the running installation was stopped before the wipe removes anything")
+	}
 	// Step 0 — read the Organizations from the LIVE Sovereign before anything is destroyed; release their record sets (orgrecords).
 	orgSets := orgrecords.Read(h.k8sCache, id)
 	orgSets.Release(h.powerdnsZoneClient, emit)

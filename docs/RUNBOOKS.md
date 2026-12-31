@@ -54,7 +54,7 @@ Production was deleted TWICE by automation (#4614 on 2026-06-28; #4675 on 2026-0
 |---|---|---|---|
 | VPC | **5 total** (hard project limit) | **2 per 2-region prov** | ≥2 free before fire; at 3+ used with a live prod present, wipe-first is MANDATORY |
 | EVS | **400 volumes** | hw244 wedged at 332 (#5028: `413 VolumeLimitExceeded`) | ≥100 headroom before fire |
-| EIP | pool-limited | shared with any coexisting env | wipe the old env BEFORE fire (hw182 lesson) |
+| EIP | pool-limited | shared with any coexisting env | wipe the old env BEFORE fire (hw182 lesson). An installation that finds no address free keeps the ones it has and asks for it up to 6 times within 46.5 minutes; its page shows the cloud's answer and the time of the next try. A wipe ends that wait before it removes anything |
 | Wipe-release lag | **~15 min** | quota frees AFTER the wipe returns | **poll-until-headroom — never fire on assumed headroom** (hw96/97) |
 
 ### 0.3 Pre-fire sequence (mandatory, in order)

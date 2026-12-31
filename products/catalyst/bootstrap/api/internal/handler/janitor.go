@@ -433,6 +433,7 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 		}
 	}
 
+	h.Provisioning.End(id) // no run of it is left when its state goes
 	// Tofu workdir, then the directories of any further provider groups.
 	addErr("remove tofu workdir", os.RemoveAll(filepath.Join(tofuWorkDir, id)))
 	groups := provisioner.ProviderGroups(&req)

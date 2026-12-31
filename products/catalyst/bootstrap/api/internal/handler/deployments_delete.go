@@ -183,6 +183,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, code, out)
 		return
 	}
+	h.Provisioning.End(id)                          // only now: before the hold is ended this may be a retry's run, which a refused removal leaves alone
 	out.PDMReleased, out.Note = releasePool(h, dep) // while the record stands, so an interrupted one is asked again
 	files, note, err := removeDeployment(h, id)
 	out.RecordFiles, out.Note = files, noteAppend(out.Note, note)
