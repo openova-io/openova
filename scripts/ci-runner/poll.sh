@@ -456,6 +456,9 @@ done < "$tmp/queue.tsv"
 # (/var/lib/ci/push/<commit>/.pushed: the release commits a chain makes and runs itself).
 # /var/lib/ci/push/last-main holds the main the last chain started from.
 # A chain that built its batch green cuts a release of it (OWNCI_PUSH_CUT=1; run-push.sh, item 5).
+# /var/lib/ci/push/built-to holds the main whose images are all built; only a chain that ended green
+# moves it. It is there before last-main moves, so a chain that is refused, fails or dies in any way
+# leaves the gap between the two on record, and no release is cut over it.
 LAST_MAIN="$CI/push/last-main"
 main_head="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2> /dev/null | cut -f 1)"
 last_main="$(cat "$LAST_MAIN" 2> /dev/null || true)"
@@ -490,6 +493,7 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
       log "main moved to $main_head: no push since the last chain starts a workflow"
     else
       u="ownci-push-$(printf '%.8s' "$target")-auto"
+      [ -s "$CI/push/built-to" ] || echo "$last_main" > "$CI/push/built-to"
       systemctl reset-failed "$u" > /dev/null 2>&1 || true
       if systemd-run --quiet --unit="$u" --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
         --property=StandardOutput="append:$CI/push/chain-auto.log" --property=StandardError="append:$CI/push/chain-auto.log" \

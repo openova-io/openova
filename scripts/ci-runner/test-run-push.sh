@@ -22,7 +22,9 @@
 #   (g) with OWNCI_PUSH_CUT=1 a green chain cuts one release of its batch, from the commit whose
 #       images it built and not from what main merged since, and starts the release train of the
 #       candidate; a failed or refused chain, a batch that ships nothing and a chain by hand cut
-#       none; what a failed chain left unbuilt is built before the next cut.
+#       none; what a chain left unbuilt that failed, was refused or died (GitHub did not answer one
+#       fetch) is judged and built before the next cut. A refused commit holds the cuts until the
+#       newest to-rerun ran green.
 # Needs git, jq, yq, flock and a POSIX shell; reaches no network and runs no workflow.
 # Usage: OWNCI_BIN=<ownci> sh scripts/ci-runner/test-run-push.sh
 set -u
@@ -69,7 +71,10 @@ if [ "$wf" = cut-release-candidate.yaml ]; then
   printf '%s\n' workflow run release-train.yaml --ref main -f candidate_id=20270101T000000Z-1234567 > "$run/dispatch/1.args"
 fi
 [ "$wf" = check-release-owned-lines.yaml ] || exit 0
-cp "$TEST_DIR/verdicts.tsv" "$run/dispatch/push-check.tsv"
+# Of the verdicts, those of the commits of this push, as the check gives them.
+sed -n 's/^commit //p' "$run/range.log" > "$run/commits"
+grep -F -f "$run/commits" "$TEST_DIR/verdicts.tsv" > "$run/dispatch/push-check.tsv"
+grep -q -E "$(printf '\t')(refused|unanswered)$(printf '\t')" "$run/dispatch/push-check.tsv" || exit 0
 exit "$(cat "$TEST_DIR/check-rc")"
 EOF
 cat > "$t/bin/curl" << 'EOF'
@@ -301,6 +306,8 @@ g -C "$gh" add -A
 g -C "$gh" commit -q -m "the workflow of the release train"
 g0="$(git -C "$gh" rev-parse HEAD)"
 g -C "$gh" branch rc/20260101T000000Z-aaaaaaa "$g0"
+echo "$g0" > "$ci/push/built-to" # poll.sh writes it before the first chain
+built() { want "$1 built-to" "$2" "$(cat "$ci/push/built-to")"; }
 auto() {
   : > "$t/cuts.txt"
   OWNCI_PUSH_CUT=1
@@ -330,6 +337,7 @@ verdicts "$g1" pass "$g1t" pass
 check 0
 auto "$g0" "$g1"
 released "(g) green" "$g1t"
+built "(g) green" "$g1"
 g -C "$gh" branch rc/20260102T000000Z-bbbbbbb "$g1t"
 shown
 
@@ -339,7 +347,7 @@ echo services-build.yaml > "$t/breaks"
 auto "$g1t" "$g2"
 want "(g) failed exit" 1 "$got"
 want "(g) failed cuts" "" "$(cat "$t/cuts.txt")"
-want "(g) failed keeps" "$g1t" "$(cat "$ci/push/unbuilt-from" 2> /dev/null)"
+built "(g) failed" "$g1"
 shown
 rm "$t/breaks"
 merge products/catalyst/bootstrap/api/g3.go
@@ -347,7 +355,7 @@ g3="$last"
 auto "$g2" "$g3"
 released "(g) after a failure" "$g3"
 want "(g) after a failure ran" "$(runs "$g3" check-release-owned-lines.yaml catalyst-build.yaml check-release-owned-lines.yaml catalyst-build.yaml services-build.yaml cut-release-candidate.yaml release-train.yaml)" "$(ran)"
-gone "(g) after a failure" "$ci/push/unbuilt-from"
+built "(g) after a failure" "$g3"
 g -C "$gh" branch rc/20260103T000000Z-ccccccc "$g3"
 shown
 
@@ -371,6 +379,81 @@ check 1
 auto "$g5" "$g6"
 want "(g) refused exit and cuts" "1 " "$got $(cat "$t/cuts.txt")"
 has "(g) refused" "no release is cut"
+built "(g) refused" "$g5"
+shown
+
+# The next batch is green, but nobody has judged the refused commit under it: no release.
+merge core/services/catalog/g7.go
+g7="$last"
+auto "$g6" "$g7"
+want "(g) refused, then a green batch: exit and cuts" "1 " "$got $(cat "$t/cuts.txt")"
+want "(g) refused, then a green batch ran" "$(runs "$g7" check-release-owned-lines.yaml services-build.yaml check-release-owned-lines.yaml services-build.yaml)" "$(ran)"
+built "(g) refused, then a green batch" "$g5"
+shown
+# A person has judged it and runs the to-rerun of the newest chain.
+rerun() {
+  : > "$t/ran.txt"
+  got=0
+  env OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 sh -c "$(cat "$ci/push/$1/to-rerun")" > "$t/log" 2>&1 || got=$?
+}
+check 0
+rerun "$g7"
+want "(g) to-rerun exit and ran" "0 $(runs "$g7" catalyst-build.yaml)" "$got $(ran)"
+built "(g) to-rerun" "$g7"
+shown
+merge core/services/catalog/g8.go
+g8="$last"
+verdicts "$g8" pass
+auto "$g7" "$g8"
+released "(g) after the to-rerun" "$g8"
+g -C "$gh" branch rc/20260104T000000Z-ddddddd "$g8"
+shown
+
+# A to-rerun closes no gap when the chain that wrote it also failed to build something else.
+hand products/catalyst/chart/g9.yaml
+change core/services/catalog/g9.go
+g9="$(git -C "$gh" rev-parse HEAD)"
+verdicts "$g9" pass "$last" refused
+check 1
+echo services-build.yaml > "$t/breaks"
+auto "$g8" "$g9"
+rm "$t/breaks"
+check 0
+rerun "$g9"
+want "(g) to-rerun of a failed chain exit and ran" "0 $(runs "$g9" catalyst-build.yaml)" "$got $(ran)"
+built "(g) to-rerun of a failed chain" "$g8"
+shown
+
+merge core/services/catalog/h0.go
+h0="$last"
+verdicts "$h0" pass
+auto "$g9" "$h0"
+released "(g) after the failed chain" "$h0"
+built "(g) after the failed chain" "$h0"
+g -C "$gh" branch rc/20260105T000000Z-eeeeeee "$h0"
+shown
+
+# GitHub does not answer one fetch: the chain dies with no word and its image is not built. The
+# next batch builds it before it cuts.
+merge products/catalyst/bootstrap/api/h1.go
+h1="$last"
+cat > "$t/merges-check-release-owned-lines.yaml" << EOF
+rm "$t/merges-check-release-owned-lines.yaml"
+mv "$gh" "$gh.away"
+EOF
+verdicts "$h1" pass
+auto "$h0" "$h1"
+mv "$gh.away" "$gh"
+[ "$got" != 0 ] || fail "(g) dead: the chain ended green"
+want "(g) dead ran and cuts" "$(runs "$h1" check-release-owned-lines.yaml) " "$(ran) $(cat "$t/cuts.txt")"
+shown
+merge core/services/catalog/h2.go
+h2="$last"
+verdicts "$h2" pass
+auto "$h1" "$h2"
+released "(g) after a dead chain" "$h2"
+want "(g) after a dead chain ran" "$(runs "$h2" check-release-owned-lines.yaml services-build.yaml check-release-owned-lines.yaml catalyst-build.yaml services-build.yaml cut-release-candidate.yaml release-train.yaml)" "$(ran)"
+built "(g) after a dead chain" "$h2"
 shown
 
 rm -rf "$t"

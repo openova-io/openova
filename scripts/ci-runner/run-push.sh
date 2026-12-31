@@ -31,8 +31,12 @@
 #      batch, without a hand: the dispatch of cut-release-candidate.yaml with base=<the commit the
 #      images were built from> and release=true, whose own dispatch of release-train.yaml stages
 #      and signs the candidate. Main goes on merging meanwhile: the cut reads that one commit. A
-#      batch that changes nothing a Sovereign runs since the newest candidate is not cut. What a
-#      failed chain left unbuilt is built first, by the next green one ($CI/push/unbuilt-from).
+#      batch that changes nothing a Sovereign runs since the newest candidate is not cut.
+#      $CI/push/built-to is the main whose images are all built. Only a green end moves it, so a
+#      chain that was refused, failed or died leaves its pushes behind it, and the next chain judges
+#      and builds everything since built-to before it cuts. A refused commit so holds every later
+#      cut until a person has judged it and the newest to-rerun ran green, which moves built-to.
+#      The cut itself refuses an image built from a commit that its base does not contain.
 # A commit whose message holds [skip ci] (or [ci skip], [no ci], [skip actions], [actions skip])
 # starts no other workflow, as on GitHub; check-release-owned-lines.yaml runs for it all the same
 # (FND-143: a hand push cannot hide from the check with [skip ci]). With -dispatch the chain starts with that workflow as a
@@ -104,6 +108,8 @@ else
     exit 1
   }
   echo "push $start" > "$chain"
+  # What an earlier chain of this push said is void: this one says it anew (end_of_batch).
+  if [ "$DRY" != 1 ] && [ "${OWNCI_PUSH_CUT:-0}" = 1 ]; then rm -f "$CI/push/$start/rest-built"; fi
 fi
 done_items=0
 failed=""
@@ -191,28 +197,51 @@ skips() {
   return 1
 }
 
-# The main a failed chain started from, while a workflow of its push has not run green since.
-UNBUILT="$CI/push/unbuilt-from"
-retried=0
+# Every image of main up to this commit is built (header item 5). A chain moves it at its green end
+# and nowhere else: one that is refused, fails, or dies without a word leaves it where it was.
+BUILT="$CI/push/built-to"
+from="${OWNCI_PUSH_BEFORE:-}" # what this chain builds: the pushes since this commit, up to $start
 cut=0
-# end_of_batch: what a green chain of the poller does last (header item 5), one item at a time.
+contains() { git -C "$CI/repo.git" merge-base --is-ancestor "$2" "$1" 2> /dev/null; }
+# all_built: the chain ran green and leaves no workflow of the pushes $from..$start unrun. A chain
+# by hand that names workflows does so only as the to-rerun of a chain that built the rest.
+all_built() {
+  [ -n "$only" ] || return 0
+  [ "$(cat "$CI/push/$start/rest-built" 2> /dev/null)" = "$from" ] &&
+    [ "$(cat "$CI/push/$start/to-rerun" 2> /dev/null)" = "OWNCI_PUSH_BEFORE=$from sh $here/run-push.sh $start $only" ]
+}
+# end_of_batch: what a chain does last (header item 5), one item at a time.
 # A chain that only judged [skip ci] commits built nothing and cuts nothing: a cut that failed is
 # tried again with the next batch, not with every commit of the ledger's timer.
 end_of_batch() {
-  [ "${OWNCI_PUSH_CUT:-0}" = 1 ] && [ "$DRY" != 1 ] && [ "$first" != -dispatch ] || return 0
-  if skips "$start"; then return 0; fi
+  [ "$DRY" != 1 ] && [ "$first" != -dispatch ] && [ -n "$from" ] && [ "$cut" = 0 ] || return 0
+  auto=0
+  [ "${OWNCI_PUSH_CUT:-0}" != 1 ] || auto=1
   if [ -n "$refused$again" ]; then
+    [ "$auto" = 1 ] || return 0
+    # Everything but what the refusal withheld is built: a green to-rerun closes the gap.
+    [ -n "$again" ] || echo "$from" > "$CI/push/$start/rest-built"
     log "no release is cut: not every commit of the push passed $OWNED_CHECK"
     return 0
   fi
-  [ "$cut" = 0 ] || return 0
-  if [ "$retried" = 0 ] && [ -s "$UNBUILT" ]; then
-    retried=1
-    echo "push $start $(cat "$UNBUILT")" >> "$chain"
-    log "an earlier chain failed: what it left unbuilt since $(cat "$UNBUILT") is built before a release is cut"
+  built="$(cat "$BUILT" 2> /dev/null || true)"
+  if [ -z "$built" ]; then
+    log "no release is cut: $BUILT does not say which images are built"
     return 0
   fi
-  rm -f "$UNBUILT"
+  if ! contains "$built" "$from"; then
+    if [ "$auto" = 0 ] || skips "$start"; then return 0; fi
+    from="$built"
+    echo "push $start $built" >> "$chain"
+    log "an earlier chain left images unbuilt: everything since $built is judged and built before a release is cut"
+    return 0
+  fi
+  all_built || return 0
+  if contains "$start" "$built"; then
+    echo "$start" > "$BUILT.new"
+    mv "$BUILT.new" "$BUILT"
+  fi
+  if [ "$auto" = 0 ] || skips "$start"; then return 0; fi
   cut=1
   fetch_main
   # The commits right behind the batch that start no workflow (the release writer's own, the
@@ -429,7 +458,6 @@ fi
 if [ -n "$failed" ]; then
   log "STOPPED at the first failure: $failed"
   log "not started: $(wc -l < "$chain") item(s): $(tr '\n' ';' < "$chain")"
-  if [ "${OWNCI_PUSH_CUT:-0}" = 1 ] && [ "$event" = push ] && [ ! -s "$UNBUILT" ]; then echo "$before" > "$UNBUILT"; fi
   exit 1
 fi
 [ -z "$refused$again" ] || exit 1

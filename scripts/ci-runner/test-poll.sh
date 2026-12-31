@@ -237,6 +237,13 @@ poll
 grep -F -e "--unit=ownci-push-00000000-auto" "$LAB/started" | grep -F -e "--setenv=OWNCI_PUSH_CUT=1" |
   grep -q -F "run-push.sh $(printf '%040d' 2)"
 verdict "9 the chain of a batch is started with the cut of its release" $?
+[ "$(cat "$LAB/ci/push/built-to")" = "$(printf '%040d' 1)" ] && [ "$(cat "$LAB/ci/push/last-main")" = "$(printf '%040d' 2)" ]
+verdict "9 ... and its batch stays on record as not built, whatever becomes of the chain" $?
+printf '%040d\n' 1 > "$LAB/ci/push/last-main"
+printf '%040d\n' 9 > "$LAB/ci/push/built-to"
+poll
+[ "$(cat "$LAB/ci/push/built-to")" = "$(printf '%040d' 9)" ] && [ "$(cat "$LAB/ci/push/last-main")" = "$(printf '%040d' 2)" ]
+verdict "9 ... and a gap that an earlier chain left is not forgotten" $?
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

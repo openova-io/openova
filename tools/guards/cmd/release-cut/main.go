@@ -60,6 +60,8 @@
 //	    main (join.go): as a fast forward while main is at H, else as the second parent of a merge
 //	    commit on main's head, signed too, with the trailer `Candidate-Joined: <the cut's commit>`.
 //	    Nothing is judged or published again; the candidate is the cut's commit, not the join.
+//	A cut is refused when an image it would pin was built from a commit that H does not contain
+//	    (builtFromBase in join.go): each pin names its source.
 //	(e) the entries the cut applied are dropped from pins.jsonl by a compare-and-swap push; the
 //	    entries held since stay for the next cut, and one not dropped is applied again and moves
 //	    nothing.
@@ -79,7 +81,8 @@
 // only a value of a line may move) are appended to pins.jsonl of release/pending by a
 // compare-and-swap push (fetch, append, push; a refused push reads and appends again; no merge of
 // main, ever). A pin of a direct-pin manifest of the kit is not held: it is written to main at
-// once, signed, as P4 allows. Prints `<commit> <ref>` per branch written.
+// once, signed, as P4 allows, with the trailer `Built-From: <source>`. -source is the commit the
+// image was built from, which the checkout's HEAD need not be. Prints `<commit> <ref>` per branch written.
 //
 //	cd tools/guards && go run ./cmd/release-cut push-check -repo <dir> -actor <login> [-since <sha>] -before <sha> -after <sha>
 //

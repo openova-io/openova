@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -268,6 +269,20 @@ func TestPushCheckJudgesAJoin(t *testing.T) {
 	}
 }
 
+// directPinned is the image writer (release-cut hold) moving the kit's direct pin to tag, an image
+// built from source, while the checkout is at main's head; the writer's commit on main.
+func (f *fixture) directPinned(t *testing.T, tag, source string) string {
+	t.Helper()
+	writeFile(t, f.work, kitSync, directManifest(tag))
+	var out, errb bytes.Buffer
+	if got := run([]string{"hold", "-repo", f.work, "-message", "deploy: sync " + tag + " [skip ci]", "-source", source, "--", kitSync}, &out, &errb); got != 0 {
+		t.Fatalf("hold = %d\n%s", got, errb.String())
+	}
+	mustGit(t, f.work, "fetch", "--quiet", "origin", "main")
+	mustGit(t, f.work, "reset", "--hard", "--quiet", "FETCH_HEAD")
+	return mustGit(t, f.work, "rev-parse", "HEAD")
+}
+
 // A cut with a base holds the batch that was built and not what main merged after it; a direct pin
 // of the batch, which its build wrote to main behind that merge, is in the cut.
 func TestCutIsMadeFromTheGivenBase(t *testing.T) {
@@ -276,11 +291,7 @@ func TestCutIsMadeFromTheGivenBase(t *testing.T) {
 	f.onMain(t, "a manifest of the kit", map[string]string{kitSync: directManifest("1.0.0")})
 	base := mustGit(t, f.work, "rev-parse", "main")
 	f.onMain(t, "merged while the images were built", map[string]string{"core/x.go": "package x\n", "platform/late/x.yaml": "image: ghcr.io/openova-io/openova/late:9\n"})
-	writeFile(t, f.work, kitSync, directManifest("1.0.1"))
-	commitAll(t, f.work, "deploy: sync 1.0.1") // not signed: replaced by the release writer's
-	mustGit(t, f.work, "commit", "--quiet", "--amend", "--no-edit", "-S")
-	mustGit(t, f.work, "push", "--quiet", "origin", "main")
-	now := mustGit(t, f.work, "rev-parse", "main")
+	now := f.directPinned(t, "1.0.1", base)
 
 	o := f.signed(t)
 	o.base = base
@@ -326,5 +337,63 @@ func TestCutRefusesABaseThatForgetsARelease(t *testing.T) {
 	refused("before the newest candidate", f.p, "is on main and not in the base")
 	if len(f.reg.order) != order {
 		t.Errorf("a refused cut published %v", f.reg.order[order:])
+	}
+}
+
+// A cut takes no image built from a commit its base does not contain, held or direct: the cut of
+// batch 1 repeated by hand after batch 2 was built would publish the charts of the first with the
+// images of the second. The same pins are cut from a base that holds their commit.
+func TestCutRefusesAnImageBuiltAfterItsBase(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		pin  func(t *testing.T, f *fixture, batch2 string)
+	}{
+		{"a held pin", func(t *testing.T, f *fixture, _ string) {
+			f.pushPending(t, "2.0.0", "2026-12-18T12:00:00Z")
+		}},
+		{"a direct pin", func(t *testing.T, f *fixture, batch2 string) { f.directPinned(t, "2.0.0", batch2) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := cutFixture(t, appPR, "1.0.0")
+			f.writer(t)
+			f.onMain(t, "a manifest of the kit", map[string]string{kitSync: directManifest("1.0.0")})
+			base := mustGit(t, f.work, "rev-parse", "main")
+			f.onMain(t, "batch 2", map[string]string{"core/x.go": "package x\n"})
+			batch2 := mustGit(t, f.work, "rev-parse", "main")
+			c.pin(t, f, batch2)
+			held, main := len(f.pins(t)), f.ref(t, "main")
+
+			o := f.signed(t)
+			o.base = base
+			_, err := cut(o)
+			if want := "was built from " + short(batch2) + ", which the base " + short(base) + " does not contain"; err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("cut from the old base = %v, want %q", err, want)
+			}
+			if len(f.reg.order) != 0 || len(f.pins(t)) != held || f.ref(t, "main") != main {
+				t.Errorf("the refused cut published %v, left %d of %d pins, main %s -> %s", f.reg.order, len(f.pins(t)), held, main, f.ref(t, "main"))
+			}
+			o = f.signed(t)
+			o.base = batch2
+			if _, err := cut(o); err != nil {
+				t.Errorf("cut from the commit the image was built from: %v", err)
+			}
+		})
+	}
+}
+
+// A pin that cannot name its source on main is refused as well, unless a newer one of its line does.
+func TestCutRefusesAnImageOfNoKnownCommit(t *testing.T) {
+	f := cutFixture(t, appPR, "1.0.0")
+	g := gitRepo{dir: f.work}
+	at := func(source, when string) pin {
+		return pin{Site: "a.yaml", Key: "tag:", Value: "tag: " + when, Source: source, Time: when}
+	}
+	for source, want := range map[string]string{"": "does not say which commit", strings.Repeat("d", 40): "does not contain"} {
+		if err := builtFromBase(g, f.p, []pin{at(source, "2026-12-18T00:00:00Z")}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("source %q: %v, want %q", source, err, want)
+		}
+		if err := builtFromBase(g, f.p, []pin{at(source, "2026-12-18T00:00:00Z"), at(f.c0, "2026-12-18T00:01:00Z")}); err != nil {
+			t.Errorf("source %q under a newer pin of the line: %v", source, err)
+		}
 	}
 }

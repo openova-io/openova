@@ -18,6 +18,10 @@ import (
 // no cut, and the candidate is the cut's own commit.
 const joinTrailer = "Candidate-Joined"
 
+// sourceTrailer names, on the writer's commit of a direct pin, the commit the image was built from
+// (the Source of a held pin).
+const sourceTrailer = "Built-From"
+
 // pushTries is how often a cut joins and pushes: a join takes seconds and merges land minutes apart,
 // so a push that loses this many times in a row is not lost to them.
 const pushTries = 10
@@ -94,7 +98,7 @@ func noCutSince(g gitRepo, base, main string) error {
 // directSince is the moves of direct pins that the release writer put on main after base. An image
 // build writes them to main at once (writeDirect), so those of the images built from the base land
 // behind whatever main merged during the build; the cut takes them, or its kit would name the images
-// of the batch before. One push chain runs at a time, so they are the batch's own.
+// of the batch before. Whether they are the batch's own is builtFromBase's to say.
 func directSince(g gitRepo, base, main string) ([]pin, error) {
 	out, err := g.run("rev-list", "--first-parent", "--reverse", base+".."+main)
 	if err != nil {
@@ -118,11 +122,46 @@ func directSince(g gitRepo, base, main string) ([]pin, error) {
 		if err != nil {
 			return nil, err
 		}
-		if direct {
-			list = append(list, moved...)
+		if !direct {
+			continue
 		}
+		msg, err := g.run("log", "-1", "--format=%B", c)
+		if err != nil {
+			return nil, err
+		}
+		for i := range moved {
+			moved[i].Source = trailer(msg, sourceTrailer)
+		}
+		list = append(list, moved...)
 	}
 	return list, nil
+}
+
+// builtFromBase is THE RULE of a cut: it is allowed only when every image it pins was built FROM a
+// commit that its base contains. An image of a later commit under the charts and the kit of the base
+// is a release nobody merged. The cut reads this from the pins it is about to apply, each of which
+// names its source; what a runner remembers of its chains is no answer.
+func builtFromBase(g gitRepo, base string, pins []pin) error {
+	held := map[string]bool{}
+	for _, p := range newestPins(pins) {
+		if p.Source == "" {
+			return refuse("%s: %q does not say which commit its image was built from (%s); build it again from main", p.Site, strings.TrimSpace(p.Value), sourceTrailer)
+		}
+		in, seen := held[p.Source]
+		if !seen {
+			// A commit this checkout does not know is in no commit of it.
+			if _, err := g.line("rev-parse", "--verify", "--quiet", p.Source+"^{commit}"); err == nil {
+				if in, err = ancestor(g, p.Source, base); err != nil {
+					return err
+				}
+			}
+			held[p.Source] = in
+		}
+		if !in {
+			return refuse("%s: %q was built from %s, which the base %s does not contain: cut from a commit of main that holds it", p.Site, strings.TrimSpace(p.Value), short(p.Source), short(base))
+		}
+	}
+	return nil
 }
 
 // directMoves is the moved lines of a commit, and whether it moves direct pins only (directMove).

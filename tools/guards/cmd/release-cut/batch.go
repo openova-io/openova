@@ -367,6 +367,11 @@ func makeCut(o cutOptions) (string, error) {
 		}
 	}
 
+	images := append(behind, read...)
+	if err := builtFromBase(g, head, images); err != nil {
+		return "", err
+	}
+
 	tmp, err := os.MkdirTemp("", "release-cut-")
 	if err != nil {
 		return "", err
@@ -387,7 +392,7 @@ func makeCut(o cutOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	applied, skipped, err := applyPins(wt, append(behind, read...))
+	applied, skipped, err := applyPins(wt, images)
 	if err != nil {
 		return "", err
 	}
