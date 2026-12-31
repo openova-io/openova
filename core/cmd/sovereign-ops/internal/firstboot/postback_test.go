@@ -167,16 +167,20 @@ func TestPostBackOnlyFromTheRegionsPrimaryNode(t *testing.T) {
 	}
 }
 
+// The kubeconfig never leaves over a connection whose certificate is not
+// known, also when the values carry the option that once switched the check off.
 func TestPostBackTLS(t *testing.T) {
-	for _, insecure := range []bool{false, true} {
+	for _, old := range []bool{false, true} {
 		srv := newPostServer(t, true, nil)
 		v := postValues(srv.URL)
-		v["kubeconfig_retries"], v["kubeconfig_channel"], v["kubeconfig_insecure_tls"] = "0", "", insecure
+		v["kubeconfig_retries"], v["kubeconfig_channel"] = "0", ""
+		if old {
+			v["kubeconfig_insecure_tls"] = true
+		}
 		b, log, _ := postBoot(t, v)
 		b.postBack(context.Background(), []byte(parentKC), nil)
-		want := map[bool]string{false: "PUT-back -> HTTP 000", true: "PUT-back -> HTTP 200"}[insecure]
-		if !strings.Contains(log.String(), want) {
-			t.Errorf("insecure=%v: log lacks %q:\n%s", insecure, want, log)
+		if !strings.Contains(log.String(), "PUT-back -> HTTP 000") || len(srv.reqs) != 0 {
+			t.Errorf("old option %v: %d requests passed a wrong certificate:\n%s", old, len(srv.reqs), log)
 		}
 	}
 }

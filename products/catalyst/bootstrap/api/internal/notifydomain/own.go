@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 )
@@ -55,6 +56,9 @@ type OwnStatus struct {
 	State  string
 	Reason string
 	Zone   string
+	// DKIM: the zone holds every DKIM key of this version, also where State is
+	// Waiting for another record. The mail server may sign with them.
+	DKIM bool
 	// Version is the version of the records ConfigMap this outcome belongs to.
 	Version string
 	// Replaced names each value someone else had published and this one took
@@ -92,7 +96,7 @@ func (p OwnPublisher) Publish(ctx context.Context, domain string) (string, error
 	st := OwnStatus{State: OwnPublished, Version: src.Version}
 	wrote := false
 	if err == nil {
-		st.Zone, wrote, st.Replaced, err = p.publish(bounded, src, domain)
+		wrote, err = p.publish(bounded, src, domain, &st)
 	}
 	for _, r := range st.Replaced {
 		p.Log.Warn("a mail record of someone else was replaced", "domain", domain, "record", r)
@@ -112,37 +116,46 @@ func (p OwnPublisher) Publish(ctx context.Context, domain string) (string, error
 	return st.Zone, nil
 }
 
-func (p OwnPublisher) publish(ctx context.Context, src OwnSources, domain string) (zone string, wrote bool, replaced []string, err error) {
-	want, missing := OwnRecords(src.Records, src.Registry, domain)
+// publish does the comparison and fills in Zone, DKIM and Replaced of st.
+func (p OwnPublisher) publish(ctx context.Context, src OwnSources, domain string, st *OwnStatus) (wrote bool, err error) {
+	want, missing := OwnRecords(src.Records, src.Registry, domain, time.Now())
 	if len(want) == 0 {
-		return "", false, nil, missing
+		return false, missing
 	}
-	if zone, err = closestZone(ctx, p.DNS, domain); err != nil {
-		return "", false, nil, err
+	if st.Zone, err = closestZone(ctx, p.DNS, domain); err != nil {
+		return false, err
 	}
-	stale, lost, err := p.stale(ctx, zone, domain, want)
-	if err != nil || len(stale) == 0 {
-		return zone, false, nil, errors.Join(err, missing)
+	stale, lost, err := p.stale(ctx, st.Zone, domain, want)
+	if err == nil && len(stale) > 0 {
+		if err := p.DNS.PatchRRSets(ctx, st.Zone, stale); err != nil {
+			return false, err
+		}
+		wrote, st.Replaced = true, lost
+		if stale, _, err = p.stale(ctx, st.Zone, domain, want); err == nil && len(stale) > 0 {
+			err = fmt.Errorf("the name server does not give %s back as written", stale[0].Name)
+		}
 	}
-	if err := p.DNS.PatchRRSets(ctx, zone, stale); err != nil {
-		return zone, false, nil, err
-	}
-	if stale, _, err = p.stale(ctx, zone, domain, want); err == nil && len(stale) > 0 {
-		err = fmt.Errorf("the name server does not give %s back as written", stale[0].Name)
-	}
-	return zone, true, lost, errors.Join(err, missing)
+	st.DKIM = err == nil
+	return wrote, errors.Join(err, missing)
 }
 
 // stale gives the sets of want that the zone does not hold, and the values that
 // writing them removes. At the domain itself a value of another kind stays: only
 // one of the same version tag (v=spf1) is replaced. The names of DKIM and DMARC
-// hold our value alone, because a receiver ignores a name that holds two.
+// hold our value alone, because a receiver ignores a name that holds two. A name
+// to delete is stale while it holds anything.
 func (p OwnPublisher) stale(ctx context.Context, zone, domain string, want []powerdns.RRSet) (out []powerdns.RRSet, lost []string, err error) {
 	for _, w := range want {
 		name := strings.TrimSuffix(w.Name, ".")
 		have, err := p.DNS.TXTRecords(ctx, zone, name)
 		if err != nil {
 			return nil, nil, err
+		}
+		if w.ChangeType == "DELETE" {
+			if len(have) > 0 {
+				out = append(out, w)
+			}
+			continue
 		}
 		value := unquote(w.Records[0].Content)
 		merged, right := w.Records, 0
@@ -190,8 +203,10 @@ type ownDoc struct {
 }
 
 // OwnRecords gives the DMARC, DKIM and SPF sets of domain. Where only the address
-// for SPF is missing it gives the others together with the error.
-func OwnRecords(data map[string]string, registry, domain string) ([]powerdns.RRSet, error) {
+// for SPF is missing it gives the others together with the error. While the key
+// changes, the document names the old and the new selectors: all are published,
+// and an old one is deleted when its time of retirement has come.
+func OwnRecords(data map[string]string, registry, domain string, now time.Time) ([]powerdns.RRSet, error) {
 	if strings.TrimSpace(data[KeyOwn]) == "" {
 		return nil, ErrOwnNotOffered
 	}
@@ -216,15 +231,30 @@ func OwnRecords(data map[string]string, registry, domain string) ([]powerdns.RRS
 	if err := json.Unmarshal([]byte(data[KeyOwnDKIM]), &k); err != nil {
 		return nil, fmt.Errorf("notifydomain: %s: %w", KeyOwnDKIM, err)
 	}
-	// The server signs with an RSA and an Ed25519 key, each under its own name.
-	if k.Domain != domain || len(k.Records) != 2 || k.Records[0].Selector == k.Records[1].Selector {
+	if k.Domain != domain {
 		return nil, ErrNotReady
 	}
+	seen := map[string]bool{}
+	var rsa, ed25519 bool
 	for _, r := range k.Records {
+		if seen[r.Selector] {
+			return nil, fmt.Errorf("notifydomain: %s: selector %q stands there twice", KeyOwnDKIM, r.Selector)
+		}
+		seen[r.Selector] = true
 		if !hostName.MatchString(r.Selector+".x") || !dkimValue.MatchString(r.Value) {
 			return nil, fmt.Errorf("notifydomain: %s: selector %q holds no DKIM key record", KeyOwnDKIM, r.Selector)
 		}
-		sets = append(sets, set(r.Selector+"._domainkey."+domain, "TXT", quote(r.Value)))
+		s := set(r.Selector+"._domainkey."+domain, "TXT", quote(r.Value))
+		if r.Retire != 0 && r.Retire <= now.Unix() {
+			s.ChangeType, s.Records = "DELETE", nil
+		}
+		sets = append(sets, s)
+		rsa = rsa || r.Retire == 0 && strings.Contains(r.Value, " k=rsa;")
+		ed25519 = ed25519 || r.Retire == 0 && strings.Contains(r.Value, " k=ed25519;")
+	}
+	// The server signs with an RSA and an Ed25519 key, each under its own name.
+	if !rsa || !ed25519 {
+		return nil, ErrNotReady
 	}
 	spf, err := ownSPF(d.SPF.Value, registry)
 	if err != nil {
@@ -235,7 +265,8 @@ func OwnRecords(data map[string]string, registry, domain string) ([]powerdns.RRS
 
 // ownSPF gives the SPF value of the document. Where the chart names no address
 // it leaves a text in angle brackets, and the egress addresses of every region
-// in the network registry take its place.
+// in the network registry take its place, as far as they are routed on the
+// internet: a receiver never sees any other address as the sender of a mail.
 func ownSPF(value, registry string) (string, error) {
 	if !txtValue.MatchString(value) || !strings.HasPrefix(value, "v=spf1 ") {
 		return "", fmt.Errorf("notifydomain: %s: spf is not a v=spf1 record", KeyOwn)
@@ -251,7 +282,7 @@ func ownSPF(value, registry string) (string, error) {
 	if err := json.Unmarshal([]byte(registry), &reg); err != nil {
 		return "", fmt.Errorf("notifydomain: network registry: %w", err)
 	}
-	var from []string
+	var from, unseen []string
 	for _, r := range reg.Regions {
 		for _, a := range r.EgressAddresses {
 			addr, err := netip.ParseAddr(strings.TrimSpace(a))
@@ -259,12 +290,18 @@ func ownSPF(value, registry string) (string, error) {
 				return "", fmt.Errorf("notifydomain: network registry: egress address %q is no IP address", a)
 			}
 			addr = addr.Unmap()
-			if addr.Is4() {
+			switch {
+			case !routed(addr):
+				unseen = append(unseen, addr.String())
+			case addr.Is4():
 				from = append(from, "ip4:"+addr.String())
-			} else {
+			default:
 				from = append(from, "ip6:"+addr.String())
 			}
 		}
+	}
+	if len(from) == 0 && len(unseen) > 0 {
+		return "", fmt.Errorf("notifydomain: no egress address in the network registry is routed on the internet: %s", strings.Join(unseen, ", "))
 	}
 	if len(from) == 0 {
 		return "", errors.New("notifydomain: the network registry names no egress address")
@@ -272,4 +309,28 @@ func ownSPF(value, registry string) (string, error) {
 	slices.Sort(from)
 	policy := value[strings.LastIndex(value, " ")+1:]
 	return "v=spf1 " + strings.Join(slices.Compact(from), " ") + " " + policy, nil
+}
+
+// ipv6Global is the only part of IPv6 that is given out for the internet.
+var ipv6Global = netip.MustParsePrefix("2000::/3")
+
+// ipv4Unrouted lists the IPv4 ranges that no network on the internet routes and
+// that netip has no question for (RFC 6890).
+var ipv4Unrouted = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"), // shared by the customers of a provider
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+// routed says whether addr can be the source of a connection on the internet.
+// The documentation ranges count as routed: no machine has such an address, and
+// the examples and tests use them in the place of a public one.
+func routed(addr netip.Addr) bool {
+	if addr.Is6() {
+		return ipv6Global.Contains(addr)
+	}
+	return addr.IsGlobalUnicast() && !addr.IsPrivate() &&
+		!slices.ContainsFunc(ipv4Unrouted, func(p netip.Prefix) bool { return p.Contains(addr) })
 }

@@ -11,28 +11,43 @@ the domain it sends from:
   mailDomainSignStep  step 7 of the setup Job's script
   mailDomainPublishedStep  step 9 of it, only with publishEnabled
 
-Step 7 makes the two DKIM signatures rsa-<domain> and ed25519-<domain>. The
-server makes the key pairs itself, and its own rule signs the mail of a local
-domain with exactly these two ids (config-configmap.yaml); without them it
-sends unsigned and only logs it. A signature that exists stays as it is: the
-server refuses the second one, so no run rotates a key. No private key is asked
-for, read or printed. Then it gives the submission account the two role
-addresses of a mail domain, postmaster (RFC 5321) and abuse (RFC 2142).
+Step 7 makes two DKIM keys, one RSA and one Ed25519, each under its own
+selector. The server makes the key pairs itself and signs nothing with them yet:
+its own rule asks for the ids rsa-<domain> and ed25519-<domain>, and a key made
+here is called <type>-<selector>-<domain>. sign_with_keys then writes the rule
+that names the two keys in use. A key that exists is used again, so a run
+without a change makes no key. No private key is asked for, read or printed.
+Then step 7 gives the submission account the two role addresses of a mail
+domain, postmaster (RFC 5321) and abuse (RFC 2142).
+
+A change of a key (another name in dns.dkim.selectors, or a lost mail volume)
+loses no mail:
+  1. The new key is made under a selector that no earlier key had (<name>, or
+     <name>-r2 and so on) and is published beside the old one.
+  2. The server signs with it only when the name server of the Sovereign answers
+     with it (step 9). Until then it signs with the old key; when that one is
+     lost, mail leaves unsigned.
+  3. The old selector stays published for seven days more, longer than a server
+     keeps trying to deliver a mail (five days). dkim.json holds that moment as
+     "retire", and the API removes the record after it. The entry stays in
+     dkim.json, so that its selector is never used again.
+Without dns.publish.enabled nobody here can see what the name servers answer:
+the server then signs at once, and who publishes the records by hand does so
+before a name in dns.dkim.selectors is changed.
 
 The Job writes the public keys, as the server lists them, into the records
 ConfigMap (dns-records-configmap.yaml, key dkim.json). It holds no key of the
 name server and has no way to it. The control-plane API publishes the records
 (products/catalyst/bootstrap/api, internal/notifydomain): it follows that
 ConfigMap and the network registry, writes SPF, DKIM and DMARC into the
-Sovereign's own name server when they differ, and reads them back. After a
-lost mail volume the next run of the Job makes new keys and writes them into
-the ConfigMap, and the records follow.
+Sovereign's own name server when they differ, and reads them back.
 
 The API says how far it is at dns.publish.statusURL: state, reason, zone,
-observedResourceVersion and replaced (a value of another hand it took away). It
-answers the ServiceAccount of the setup Job alone. Step 9 asks it and ends the
+observedResourceVersion, dkim ("Published" once every DKIM key is answered, also
+when another record is still missing) and replaced (a value of another hand it
+took away). It answers the ServiceAccount of the setup Job alone. Step 9 asks it and ends the
 run with exit 1 until it says Published for the version of the records ConfigMap
-that is there now. It also prints the values of replaced: DNS records are
+that is there now; the signing key changes on the way. It also prints the values of replaced: DNS records are
 public, and the API drops the list at the next replacement or restart.
 
 A failure of step 7 or 9 ends the run with exit 1: a green Job means a domain
@@ -123,39 +138,137 @@ sign() {
   fi
 }
 
-# 7a. Two DKIM signatures of the domain.
-sign Rsa "${SOVEREIGN_FQDN}" "rsa-${SOVEREIGN_FQDN}" "${DKIM_SELECTOR_RSA}"
-sign Ed25519 "${SOVEREIGN_FQDN}" "ed25519-${SOVEREIGN_FQDN}" "${DKIM_SELECTOR_ED25519}"
-admin GET /api/reload
-if [ "${code}" != "200" ] || [ "${a}" != "data" ]; then
-  log "the mail server did not load the DKIM signatures (HTTP ${code}, ${a}); the Job retries"
-  exit 1
-fi
-
-# 7b. The public halves, read back from the server's own record list. The
-# selector is the one the server names: a signature made earlier keeps its own.
-admin GET "/api/dns/records/${SOVEREIGN_FQDN}"
-if [ "${code}" != "200" ] || [ "${a}" != "data" ]; then
-  log "the mail server gave no record list of ${SOVEREIGN_FQDN} (HTTP ${code}, ${a}); the Job retries"
-  exit 1
-fi
+# list_keys: the public keys the server holds for the domain, from its own record
+# list, in DKIM_KEYS, one line per key: <selector> <value>.
 domain_re="$(printf '%s' "${SOVEREIGN_FQDN}" | sed 's/\./\\./g')"
-# One line per key: <selector> <value>.
-DKIM_KEYS="$(tr '{' '\n' < /tmp/answer.json \
-  | sed -n "s/.*\"name\":\"\([a-z0-9-]*\)\._domainkey\.${domain_re}\.\".*\"content\":\"\(v=DKIM1;[A-Za-z0-9+/=; ]*\)\".*/\1 \2/p")"
-for kind in rsa ed25519; do
-  if ! printf '%s\n' "${DKIM_KEYS}" | grep -q "k=${kind};"; then
-    log "the mail server lists no DKIM key of type ${kind} for ${SOVEREIGN_FQDN}; the Job retries"
+list_keys() {
+  admin GET "/api/dns/records/${SOVEREIGN_FQDN}"
+  if [ "${code}" != "200" ] || [ "${a}" != "data" ]; then
+    log "the mail server gave no record list of ${SOVEREIGN_FQDN} (HTTP ${code}, ${a}); the Job retries"
     exit 1
   fi
-done
-if [ "${RECORDS_ENABLED}" = "true" ]; then
-  list="$(printf '%s\n' "${DKIM_KEYS}" | sed 's/^\([^ ]*\) \(.*\)$/{\\"selector\\":\\"\1\\",\\"value\\":\\"\2\\"}/' | tr '\n' ',' | sed 's/,$//')"
+  DKIM_KEYS="$(tr '{' '\n' < /tmp/answer.json \
+    | sed -n "s/.*\"name\":\"\([a-z0-9-]*\)\._domainkey\.${domain_re}\.\".*\"content\":\"\(v=DKIM1;[A-Za-z0-9+/=; ]*\)\".*/\1 \2/p")"
+}
+# line_of <lines> <selector>: the rest of the line of that selector.
+line_of() { printf '%s\n' "$1" | sed -n "s/^$2 //p"; }
+# choose <rsa|ed25519> <algorithm> <name>: the selector of the key in use, in
+# SELECTOR. A selector that was published with another key, or is being retired,
+# is passed over: a receiver may still hold its old value.
+choose() {
+  SELECTOR="$3"
+  round=1
+  while :; do
+    key="$(line_of "${DKIM_KEYS}" "${SELECTOR}")"
+    known="$(line_of "${DKIM_RECORDS}" "${SELECTOR}")"
+    if [ -z "${key}${known}" ]; then
+      sign "$2" "${SOVEREIGN_FQDN}" "$1-${SELECTOR}-${SOVEREIGN_FQDN}" "${SELECTOR}"
+      list_keys
+      key="$(line_of "${DKIM_KEYS}" "${SELECTOR}")"
+      if ! printf '%s\n' "${key}" | grep -q "k=$1;"; then
+        log "the mail server lists no DKIM key of type $1 for ${SOVEREIGN_FQDN}; the Job retries"
+        exit 1
+      fi
+    fi
+    if printf '%s\n' "${key}" | grep -q "k=$1;"; then
+      if [ -z "${known}" ] || [ "${known}" = "0 ${key}" ]; then return 0; fi
+    fi
+    round=$((round + 1))
+    SELECTOR="$3-r${round}"
+  done
+}
+# store_dkim: DKIM_RECORDS, one line per key: <selector> <retire or 0> <value>,
+# into the key dkim.json of the records ConfigMap.
+store_dkim() {
+  list="$(printf '%s\n' "${DKIM_RECORDS}" \
+    | sed 's/^\([^ ]*\) \([0-9]*\) \(.*\)$/{\\"selector\\":\\"\1\\",\\"value\\":\\"\3\\",\\"retire\\":\2}/; s/,\\"retire\\":0}$/}/' \
+    | tr '\n' ',' | sed 's/,$//')"
   printf '{"data":{"dkim.json":"{\\"domain\\":\\"%s\\",\\"records\\":[%s]}"}}' "${SOVEREIGN_FQDN}" "${list}" > /tmp/dkim.json
   patch_records
   if [ "${code}" != "200" ]; then log "DKIM records of ${SOVEREIGN_FQDN} not stored (HTTP ${code}); the Job retries"; exit 1; fi
+}
+# key_id <rsa|ed25519> <selector>: the id under which the server holds the key;
+# <type>-<domain> is a key made before a selector was part of the id.
+key_id() {
+  for id in "$1-$2-${SOVEREIGN_FQDN}" "$1-${SOVEREIGN_FQDN}"; do
+    if tr '{' '\n' < /tmp/answer.json | grep -F "\"_id\":\"${id}\"" | grep -qF "\"selector\":\"$2\""; then
+      printf '%s' "${id}"
+      return 0
+    fi
+  done
+}
+# sign_with_keys: the server signs the domain's mail with the two keys in use;
+# every other local domain keeps the server's own rule. Only then does the
+# retirement of the keys it signed with before begin.
+sign_with_keys() {
+  admin GET "/api/settings/group?prefix=signature&suffix=selector&field=selector"
+  rsa_id="$(key_id rsa "${USE_RSA}")"
+  ed25519_id="$(key_id ed25519 "${USE_ED25519}")"
+  if [ "${code}" != "200" ] || [ -z "${rsa_id}" ] || [ -z "${ed25519_id}" ]; then
+    log "the mail server does not name the DKIM keys ${USE_RSA} and ${USE_ED25519} of ${SOVEREIGN_FQDN} (HTTP ${code}, ${a}); the Job retries"
+    exit 1
+  fi
+  {
+    printf '[{"type":"insert","prefix":null,"assert_empty":false,"values":['
+    printf '["auth.dkim.sign.0.if","sender_domain == \047%s\047"],' "${SOVEREIGN_FQDN}"
+    printf '["auth.dkim.sign.0.then","[\047%s\047, \047%s\047]"],' "${rsa_id}" "${ed25519_id}"
+    printf '["auth.dkim.sign.1.if","is_local_domain(\047*\047, sender_domain)"],'
+    printf '["auth.dkim.sign.1.then","[\047rsa-\047 + sender_domain, \047ed25519-\047 + sender_domain]"],'
+    printf '["auth.dkim.sign.2.else","false"]]}]'
+  } > /tmp/principal.json
+  admin POST /api/settings /tmp/principal.json
+  rm -f /tmp/principal.json
+  if [ "${code}" != "200" ] || [ "${a}" != "data" ]; then
+    log "the mail server did not take the signing rule of ${SOVEREIGN_FQDN} (HTTP ${code}, ${a}); the Job retries"
+    exit 1
+  fi
+  admin GET /api/reload
+  if [ "${code}" != "200" ] || [ "${a}" != "data" ]; then
+    log "the mail server did not load the DKIM signatures (HTTP ${code}, ${a}); the Job retries"
+    exit 1
+  fi
+  log "mail of ${SOVEREIGN_FQDN} is signed with the selectors ${USE_RSA} and ${USE_ED25519}"
+  if [ "${RECORDS_ENABLED}" = "true" ]; then
+    before="${DKIM_RECORDS}"
+    retire="$(($(date +%s) + 604800))"
+    DKIM_RECORDS="$(printf '%s\n' "${before}" | sed -e "/^${USE_RSA} /b" -e "/^${USE_ED25519} /b" -e "s/^\([^ ]*\) 0 /\1 ${retire} /")"
+    if [ "${DKIM_RECORDS}" != "${before}" ]; then store_dkim; fi
+  fi
+}
+
+# 7a. The keys the domain had until now, as they were published.
+DKIM_RECORDS=""
+if [ "${RECORDS_ENABLED}" = "true" ]; then
+  code="$(api_login | curl -sS -m 10 -K - --cacert "${CACERT}" -o /tmp/answer.json -w '%{http_code}' "${RECORDS}")" || code=000
+  if [ "${code}" != "200" ]; then
+    log "the DKIM records of ${SOVEREIGN_FQDN} cannot be read (HTTP ${code}); the Job retries"
+    exit 1
+  fi
+  stored="$(sed "s/\\\\\"/'/g" /tmp/answer.json | sed -n 's/.*"dkim\.json": *"\([^"]*\)".*/\1/p')"
+  case "${stored}" in
+    *"'domain':'${SOVEREIGN_FQDN}'"*)
+      DKIM_RECORDS="$(printf '%s\n' "${stored}" | tr '{' '\n' \
+        | sed -n "s#^'selector':'\([a-z0-9-]*\)','value':'\(v=DKIM1;[A-Za-z0-9+/=; ]*\)'\(,'retire':\([0-9]*\)\)*}.*#\1 \4 \2#p" \
+        | sed 's/^\([^ ]*\)  /\1 0 /')" ;;
+  esac
 fi
-log "mail of ${SOVEREIGN_FQDN} is signed"
+
+# 7b. One RSA and one Ed25519 key in use, and their public halves published
+# beside those of the keys before them.
+list_keys
+choose rsa Rsa "${DKIM_SELECTOR_RSA}"
+USE_RSA="${SELECTOR}"
+choose ed25519 Ed25519 "${DKIM_SELECTOR_ED25519}"
+USE_ED25519="${SELECTOR}"
+if [ "${RECORDS_ENABLED}" = "true" ]; then
+  DKIM_RECORDS="$(printf '%s 0 %s\n' "${USE_RSA}" "$(line_of "${DKIM_KEYS}" "${USE_RSA}")" \
+      "${USE_ED25519}" "$(line_of "${DKIM_KEYS}" "${USE_ED25519}")"
+    printf '%s\n' "${DKIM_RECORDS}" | sed "/^${USE_RSA} /d;/^${USE_ED25519} /d;/^$/d")"
+  store_dkim
+fi
+{{- if not (include "bp-stalwart-sovereign.publishEnabled" .) }}
+sign_with_keys
+{{- end }}
 
 # 7c. The role addresses are addresses of the submission account: the one
 # account every Sovereign has, and step 3 never rewrites its addresses.
@@ -183,7 +296,8 @@ log "addresses postmaster and abuse of ${SOVEREIGN_FQDN} present"
 
 # 9. The control-plane API has published the records of the domain. Step 7
 # defines api_login and RECORDS. At most 20 looks of at most 15 s each: with the
-# 420 s of step 1 a run stays below the deadline of the CronJob's runs.
+# 420 s of step 1 a run stays below the deadline of the CronJob's runs. The mail
+# server signs with the keys in use as soon as the name server answers with them.
 look() { # <url>: its answer in /tmp/answer.json; sets code
   code="$(api_login | curl -sS -m 5 -K - --cacert "${CACERT}" -o /tmp/answer.json -w '%{http_code}' "$1")" || code=000
 }
@@ -191,6 +305,7 @@ value() { # <key>: its string value in /tmp/answer.json
   grep -oE "\"$1\": *\"([^\"\\\\]|\\\\.)*\"" /tmp/answer.json | head -1 | sed 's/^"[^"]*": *"//; s/"$//'
 }
 published=0
+switched=0
 replaced=""
 why="the control-plane API has reported nothing yet"
 for i in $(seq 1 20); do
@@ -202,6 +317,12 @@ for i in $(seq 1 20); do
     look {{ .Values.dns.publish.statusURL | squote }}
     state="$(value state)"
     if [ "${code}" = "200" ]; then replaced="$(value replaced)"; fi
+    if [ "${switched}" = "0" ] && [ "${code}" = "200" ] && [ "$(value observedResourceVersion)" = "${wanted}" ] \
+      && { [ "${state}" = "Published" ] || [ "$(value dkim)" = "Published" ]; }; then
+      switched=1
+      sign_with_keys
+      continue
+    fi
     if [ "${code}" != "200" ]; then
       why="the control-plane API does not say how far it is (HTTP ${code})"
     elif [ -z "${state}" ]; then

@@ -181,14 +181,19 @@ prelude_senders() {
 
 # prelude_sends <main.tf> — render the real prelude of that provider through
 # tofu, run its uploader item with a stub curl and a sleep that does not wait,
-# and print how many times it sent the log. A shell the node refuses prints 0:
-# the uploader's own message goes to /dev/null there, so only a run shows it.
+# and print four numbers: how many times it sent the log, how many calls showed
+# the token in their arguments, switched the certificate check off or had no
+# header file to read, how many header files were left behind at the end, and
+# how many lines in the node's log say that the parent refused it (the stub
+# answers every call with HTTP 401, so that is one line).
+# A shell the node refuses sends 0 times: the uploader's own message goes to
+# /dev/null there, so only a run shows it.
 prelude_sends() {
   local work
   work="$(mktemp -d)"
   # shellcheck disable=SC2064
   trap "rm -rf '${work}'" RETURN
-  mkdir "${work}/bin"
+  mkdir "${work}/bin" "${work}/state"
   {
     cat <<'HCL'
 variable "deployment_id" { default = "6339cafe6339cafe" }
@@ -215,14 +220,26 @@ HCL
     /^- / { done_item(); take = ($0 == "- |"); next }
     take  { item = item $0 "\n" }
     END   { done_item(); if (found != 1) exit 1; printf "%s\nwait\n", loop }
-  ' "${work}/prelude" > "${work}/uploader.sh" ||
+  ' "${work}/prelude" > "${work}/item.sh" ||
     die "the rendered prelude does not hold exactly one uploader item"
-  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "${work}/sent" > "${work}/bin/curl"
+  sed "s#/var/lib/catalyst/#${work}/state/#g; s#/var/log/#${work}/#g" "${work}/item.sh" > "${work}/uploader.sh"
+  {
+    printf '#!/bin/sh\n'
+    printf 'printf "%%s\\n" "$*" >> "%s"\n' "${work}/sent"
+    printf 'grep -q bearerFIXTURE0001 "%s" || echo "no header file" >> "%s"\n' "${work}/state/push.header" "${work}/sent"
+    printf 'echo HTTP 401\n'
+  } > "${work}/bin/curl"
   printf '#!/bin/sh\nexit 0\n' > "${work}/bin/sleep"
-  chmod +x "${work}/bin/curl" "${work}/bin/sleep"
+  cp "${work}/bin/sleep" "${work}/bin/cloud-init"
+  chmod +x "${work}/bin/curl" "${work}/bin/sleep" "${work}/bin/cloud-init"
   : > "${work}/sent"
+  : > "${work}/cloud-init-output.log"
   PATH="${work}/bin:${PATH}" sh "${work}/uploader.sh" > /dev/null 2>&1
-  grep -c -F "/cloudinit-log?node=$(hostname)" "${work}/sent" || true
+  printf '%s %s %s %s\n' \
+    "$(grep -c -F "/cloudinit-log?node=$(hostname)" "${work}/sent")" \
+    "$(grep -c -E 'bearerFIXTURE0001|--insecure|(^| )-[a-zA-Z]*k|^no header file$' "${work}/sent")" \
+    "$(find "${work}/state" -type f -name push.header | wc -l)" \
+    "$(grep -c -x -F 'log push: HTTP 401' "${work}/cloud-init-output.log")"
 }
 
 # section <rendered> <region-key> — the rendered text for one region.
@@ -295,23 +312,38 @@ run_checks() {
   # Without this the fail-loud line above lands in a file the other region
   # overwrites 30 seconds later, and the guard would be pinning a message
   # nobody can ever read.
-  file_has "provider prelude uploader is per-node (?node=)" \
-    "${root}/${HUAWEI_TF}" 'cloudinit-log?node=$(hostname)" >/dev/null 2>&1 || true'
-  file_has "fail-loud 'mark' pusher (the fail_mark_cmd helper of the provider prelude) is per-node (?node=)" \
-    "${root}/${HUAWEI_TF}" "cloudinit-log?node=\$(hostname)\" >/dev/null 2>&1'"
+  local prelude="${root}/${HUAWEI_TF}"
+  file_has "the prelude's one log sender is per-node (?node=)" \
+    "${prelude}" "cloudinit-log?node=\$(hostname)\" -o /dev/null -w \"HTTP %%{http_code}\\n\" 2>&1 | sed "
+  file_has "the prelude uploader uses that sender" \
+    "${prelude}" 'e=$(sh /var/lib/catalyst/push)'
+  file_has "fail-loud 'mark' pusher (the fail_mark_cmd helper of the provider prelude) uses that sender" \
+    "${prelude}" "'sleep 1' 'sh /var/lib/catalyst/push'"
   file_has "catalyst-api keeps a per-node capture alongside the shared one" \
     "${root}/${LOG_HANDLER}" 'id+"-cloudinit-"+node+".log"'
 
   # The texts above can all be there in a loop the shell refuses: run it.
-  local sends sender senders
+  local sends shown left said sender senders
   senders="$(prelude_senders "${root}")"
   [ -n "${senders}" ] || fail "no provider prelude holds a log uploader any more"
   for sender in ${senders}; do
     sends="$(prelude_sends "${root}/${sender}")" || return 2
+    read -r sends shown left said <<<"${sends}"
     if [ "${sends}" -gt 1 ]; then
       pass "the prelude uploader runs under sh and sends the log again and again (${sends} times, ${sender})"
     else
       fail "the prelude uploader sent the log ${sends} times: this region's log never reaches the parent (${sender})"
+      continue
+    fi
+    if [ "${shown}" -eq 0 ] && [ "${left}" -eq 0 ]; then
+      pass "the prelude uploader checks the certificate, reads its right from a file and removes that file (${sender})"
+    else
+      fail "the prelude uploader made ${shown} calls with the token in the arguments, no certificate check or no header file, and left ${left} header files (${sender})"
+    fi
+    if [ "${said}" -eq 1 ]; then
+      pass "the prelude uploader says once in the node's log that the parent refused the report (${sender})"
+    else
+      fail "the prelude uploader wrote ${said} lines about ${sends} refused reports, not 1 (${sender})"
     fi
   done
 
@@ -414,15 +446,15 @@ PY
 import sys
 p, q = sys.argv[1], sys.argv[2]
 s = open(p).read()
-# The prelude uploader and the fail-loud helper of the prelude (CLD-132).
-if s.count("cloudinit-log?node=$(hostname)") != 2:
-    sys.exit("self-test mutation 3 found %d per-node pushers, not 2 — a per-node uploader moved" % s.count("cloudinit-log?node=$(hostname)"))
+# The one sender of the prelude, for its uploader and its fail-loud helper (INF-628).
+if s.count("cloudinit-log?node=$(hostname)") != 1:
+    sys.exit("self-test mutation 3 found %d per-node senders, not 1 — the per-node sender moved" % s.count("cloudinit-log?node=$(hostname)"))
 open(p, "w").write(s.replace("cloudinit-log?node=$(hostname)", "cloudinit-log"))
 # Mutation 3b, in the second copy: only the uploader loses ?node=; the helper keeps it.
-up = 'cloudinit-log?node=$(hostname)" >/dev/null 2>&1 || true'
+up = "e=$(sh /var/lib/catalyst/push)"
 if s.count(up) != 1:
     sys.exit("self-test mutation 3b found %d prelude uploaders, not 1" % s.count(up))
-open(q, "w").write(s.replace(up, 'cloudinit-log" >/dev/null 2>&1 || true'))
+open(q, "w").write(s.replace(up, 'e=$(sed "s/?node=.*)//" /var/lib/catalyst/push | sh)'))
 PY
   [ $? -eq 0 ] || { fail "self-test: could not apply the single-key-log mutation"; st_fail=1; }
   FAILURES=0
@@ -464,6 +496,50 @@ PY
     st_fail=1
   fi
   rm -rf "${tmp}"
+
+  # Regression 5 — the sender skips the certificate check again, and in a second
+  # copy the header file stays behind when the sender has ended. Exactly the
+  # check of the sender's right has to be the red one, both times.
+  local change
+  for change in 's/curl -4 -sS -X PUT/curl -4 -skS -X PUT/' '/rm -f .*push.header/d'; do
+    tmp="$(mktemp -d)"
+    cp -r "${ROOT}/infra" "${ROOT}/products" "${ROOT}/scripts" "${tmp}/" 2>/dev/null
+    sed "${change}" "${ROOT}/${sender}" > "${tmp}/${sender}"
+    if cmp -s "${ROOT}/${sender}" "${tmp}/${sender}"; then
+      fail "self-test: could not apply the mutation of the sender's right (${change})"; st_fail=1
+    fi
+    FAILURES=0
+    run_checks "${tmp}" >"${tmp}/out" 2>&1
+    rc=$?
+    if [ "${rc}" -eq 1 ] && [ "${FAILURES}" -eq 1 ] && grep -F "the prelude uploader made" "${tmp}/out" >/dev/null; then
+      pass "self-test: RED when the sender's right is open again (${change})"
+    else
+      fail "self-test: guard PASSED a sender whose right is open again (${change})"
+      st_fail=1
+    fi
+    rm -rf "${tmp}"
+  done
+
+  # Regression 6 — the uploader throws the parent's answer away again, and in a
+  # second copy it repeats the same line at every send.
+  for change in '/echo "$e" >>/d' 's/^\( *\)p=$e$/\1p=/'; do
+    tmp="$(mktemp -d)"
+    cp -r "${ROOT}/infra" "${ROOT}/products" "${ROOT}/scripts" "${tmp}/" 2>/dev/null
+    sed "${change}" "${ROOT}/${sender}" > "${tmp}/${sender}"
+    if cmp -s "${ROOT}/${sender}" "${tmp}/${sender}"; then
+      fail "self-test: could not apply the mutation of the refusal's line (${change})"; st_fail=1
+    fi
+    FAILURES=0
+    run_checks "${tmp}" >"${tmp}/out" 2>&1
+    rc=$?
+    if [ "${rc}" -eq 1 ] && [ "${FAILURES}" -eq 1 ] && grep -F "refused reports, not 1" "${tmp}/out" >/dev/null; then
+      pass "self-test: RED when the uploader does not say once that it was refused (${change})"
+    else
+      fail "self-test: guard PASSED an uploader that does not say once that it was refused (${change})"
+      st_fail=1
+    fi
+    rm -rf "${tmp}"
+  done
 
   if [ "${st_fail}" -eq 0 ]; then
     printf '\n[self-test] PASS — cluster-free; every regression above was watched RED.\n'

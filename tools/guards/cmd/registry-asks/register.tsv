@@ -30,6 +30,7 @@ origin	2	.github/workflows/build-vm-migration.yaml	reads the digest of the image
 origin	1	.github/workflows/chart-tests-pr.yaml	pulls one tool image from its registry
 origin	1	.github/workflows/cortex-ci.yaml	pulls the database of its test
 origin	2	.github/workflows/dod.yaml	verifies the signature of this repository's image at ghcr.io
+origin	3	.github/workflows/mirror-model-images.yaml	publishes the model images of the kit at ghcr.io and reads their digest there
 origin	3	.github/workflows/mirror-tofu-providers.yaml	publishes the OpenTofu provider packages at ghcr.io
 origin	2	.github/workflows/preflight-cilium-httproute.yaml	pulls this repository's chart from ghcr.io
 origin	2	.github/workflows/services-build.yaml	reads the digest of the image it just pushed to ghcr.io
@@ -38,6 +39,7 @@ origin	1	products/catalyst/bootstrap/ui/e2e/gate/applications/catalog.spec.ts	HE
 origin	2	scripts/ci-runner/run-push.sh	pulls this repository's published charts from ghcr.io
 origin	8	scripts/ci-runner/shims/sign-and-attest.action.yaml	the same action for this repository's own runner
 origin	1	scripts/gate-parent-job.sh	reads the digest of the image it builds, at the repository it pushes to
+origin	1	tools/guards/cmd/model-images/pack.go	reads one layer of the public busybox image, by digest, at docker.io
 origin	2	tools/guards/cmd/release-cut/registry.go	reads this repository's published charts at ghcr.io
 origin	1	tools/guards/cmd/release-key-resign/main.go	pulls a chart of its matrix to sign it, at the name the matrix gives
 origin	3	tools/guards/cmd/release-publish/main.go	publishes a release at ghcr.io and reads it back

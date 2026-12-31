@@ -51,8 +51,12 @@ func (rt *StatusRoute) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	rt.mu.Lock()
 	s := rt.last
 	rt.mu.Unlock()
+	dkim := ""
+	if s.DKIM {
+		dkim = OwnPublished
+	}
 	answer(w, http.StatusOK, map[string]string{
-		"state": s.State, "reason": s.Reason, "zone": s.Zone,
+		"dkim": dkim, "state": s.State, "reason": s.Reason, "zone": s.Zone,
 		"observedResourceVersion": s.Version, "replaced": strings.Join(s.Replaced, "\n"),
 	})
 }

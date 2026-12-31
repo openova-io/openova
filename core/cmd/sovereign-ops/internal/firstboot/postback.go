@@ -3,7 +3,6 @@ package firstboot
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	_ "embed" // the account manifest
 	"encoding/json"
 	"fmt"
@@ -67,7 +66,7 @@ func (b *boot) postBack(ctx context.Context, parent, peer []byte) {
 	if n, err := strconv.Atoi(v.Str("kubeconfig_retry_seconds")); err == nil && n >= 0 {
 		wait = time.Duration(n) * time.Second
 	}
-	c := postClient(v.Bool("kubeconfig_insecure_tls"))
+	c := postClient()
 	token := v.Str("kubeconfig_bearer_token")
 	putFailed := false
 	if put := v.Str("kubeconfig_put_url"); put != "" {
@@ -159,12 +158,9 @@ func sendOnce(ctx context.Context, c *http.Client, method, url, ctype string, bo
 	return resp.StatusCode, nil
 }
 
-// postClient is the client of the post-back; insecure skips the check of
-// the server certificate, as the packs that ask for it did with curl -k.
-func postClient(insecure bool) *http.Client {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if insecure {
-		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true} // #nosec G402 -- the values ask for it: the catalyst-api certificate is not trusted by a fresh node in that layout
-	}
-	return &http.Client{Transport: tr}
+// postClient is the client of the post-back. It checks the certificate of the
+// server, and no value can switch that off: the kubeconfig and the token
+// travel over this connection.
+func postClient() *http.Client {
+	return &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 }

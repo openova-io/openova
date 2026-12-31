@@ -233,8 +233,10 @@ notifyDomain:
 # into dns.spf and dns.dmarc below, or set dns.publish.enabled to false.
 dns:
   dkim:
-    # Selectors of the RSA and the Ed25519 key. They name a key when it is made;
-    # a key that exists keeps the selector it has.
+    # Selectors of the RSA and the Ed25519 key. Another name makes a new key: it
+    # is published first, then the server signs with it, and the old selector
+    # stays published for seven days more. A name that had a key before gets the
+    # ending -r2, -r3 and so on.
     selectors: ["a", "b"]
   spf:
     policy: "~all"
@@ -327,9 +329,10 @@ setupJob:
 # the source Secret in catalyst-system so the lookup hits a non-nil
 # value on the next Flux reconcile.
 #
-# Disable when the operator has an alternative seam (e.g. an external
-# SMTP relay in front of the Sovereign-local Stalwart, where the
-# submission credentials come from elsewhere).
+# The platform writes this Secret: a hand edit there is written over at the
+# next sync. To send mail through a relay, set MAIL_MODE to relay in the
+# Sovereign's variables document (contract C5); this chart then installs no
+# mail server and does not write the Secret.
 sovereignSMTPCredentialsMirror:
   enabled: true
   # Hard-coded by chart contract (matches bp-catalyst-platform's

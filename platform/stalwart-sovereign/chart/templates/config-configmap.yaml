@@ -91,7 +91,9 @@ data:
     # ─── DKIM signing ─────────────────────────────────────────────────
     # No [auth.dkim] override: the server's own rule signs mail of a
     # local domain with the signatures rsa-<domain> and ed25519-<domain>
-    # once they exist. The earlier override called is_local_domain with
+    # once they exist, and the setup Job writes the rule for the Sovereign's
+    # own domain over the admin API once its keys are published
+    # (mail-domain.yaml). The earlier override called is_local_domain with
     # one argument, which the server refuses to parse at every start.
 
     # Per-recipient-domain TLS — default profile only at install time.

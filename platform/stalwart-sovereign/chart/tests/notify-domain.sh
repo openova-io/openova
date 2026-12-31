@@ -175,6 +175,9 @@ else
       else code=403; answer '{"errors":["denied"]}'; fi ;;
     "POST /v1/mounted/data/notification/sa/notification/mail-login/e1")
       if [ "$token" = 1 ]; then body > "$FAKE/stored"; else code=403; fi ;;
+    "GET /api/settings/group?prefix=signature&"*)
+      answer '{"data":{"total":2,"items":[{"_id":"rsa-sov.example.org","selector":"a"},{"_id":"ed25519-sov.example.org","selector":"b"}]}}' ;;
+    "POST /api/settings") answer '{"data":null}' ;;
     "GET /healthz/ready"|"GET /api/settings/group"*) answer '{"public-key":"QUJD"}' ;;
     *) code=500; answer '{"error":"other"}' ;;
   esac

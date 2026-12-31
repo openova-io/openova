@@ -1,10 +1,16 @@
 {
-  "holds": "Item 4b judges the parent against the ref the fire installs (stand-in kubectl and git)",
+  "holds": "Item 4b judges the parent against the ref the fire installs (stand-in kubectl and git); item 2c refuses a parent whose public address a new machine could not verify",
   "steps": [
     {
       "name": "check",
       "run": [
         "bash scripts/tests/test-prov-preflight-ref.sh"
+      ]
+    },
+    {
+      "name": "Item 2c refuses a parent whose public address a new machine could not verify (real TLS server on this host)",
+      "run": [
+        "bash scripts/tests/test-prov-preflight-parent-address.sh"
       ]
     }
   ]

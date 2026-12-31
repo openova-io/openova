@@ -12,11 +12,15 @@
 #     every region). Empty, or every node already at it with no Plan yet (a
 #     new Sovereign at its install pin): the chart renders no Plan, so nothing
 #     is drained;
-#   - SOVEREIGN_TIME_ZONE, the time zone of the upgrade window (UTC when the
+#   - SOVEREIGN_TIME_ZONE, the time zone of both windows (UTC when the
 #     document has none). The window, 23:00 to 00:30 on every day, ends before
 #     kured's default reboot span starts (slot 04b);
 #   - K3S_UPGRADE_CONCURRENCY, the number of agent nodes upgraded at once
-#     (default 1). The chart reads it as a number.
+#     (default 1). The chart reads it as a number;
+#   - NODE_PACKAGES_VERSION, any new short name (a date), a setting of the
+#     sovereign-admin. A new value starts one roll of the operating system's
+#     security updates over every node of the region, one drained node at a
+#     time (ADR-0046). Empty: no such Plan, nothing is drained.
 #
 # dependsOn bp-cilium: the controller talks to the API server and its Jobs
 # drain nodes; both need the CNI. The chart comes through the HelmRepository
@@ -62,6 +66,10 @@ spec:
     # node ports.
     gatewayAdmission:
       enabled: ${CILIUM_GATEWAY_HOSTNETWORK_ENABLED:=false}
+    nodePackages:
+      version: "${NODE_PACKAGES_VERSION:=}"
+      window:
+        timeZone: "${SOVEREIGN_TIME_ZONE:=UTC}"
   install:
     timeout: 15m
     disableWait: true

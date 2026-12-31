@@ -104,6 +104,7 @@ if grep -q -x 'kind: NetworkPolicy' "$TMP/nonp.yaml"; then fail "networkPolicy.e
 
 echo "[render] Case 6: oci:// models are copied from their images and read read-only, the hub switched off"
 render "${SERVE[@]}" "${OCI[@]}" --show-only templates/deployment.yaml > "$TMP/oci.yaml"
+[ "$(yq '.spec.template.spec.imagePullSecrets[0].name' "$TMP/oci.yaml")" = "ghcr-pull" ] || fail "the Pod names no pull secret for its model images"
 [ "$(yq '.spec.template.spec.initContainers[0].image' "$TMP/oci.yaml")" = "registry.example/models/embed@sha256:$A" ] || fail "the embedding model image is not pulled by digest"
 [ "$(yq '.spec.template.spec.initContainers[1].image' "$TMP/oci.yaml")" = "registry.example/models/rerank@sha256:$B" ] || fail "the reranker image is not pulled by digest"
 [ "$(yq -o=json -I=0 '.spec.template.spec.initContainers[0].command' "$TMP/oci.yaml")" = '["/bin/cp","-R","/model/.","/models/embedding"]' ] || fail "the embedding copy command changed"
@@ -122,6 +123,10 @@ render "${SERVE[@]}" "${OCI[@]}" --set cache.sizeGi=20 --set cache.storageClass=
 render "${SERVE[@]}" "${OCI[@]}" --set cache.sizeGi=20 --show-only templates/deployment.yaml > "$TMP/cache-dep.yaml"
 [ "$(yq '.spec.strategy.type' "$TMP/cache-dep.yaml")" = "Recreate" ] || fail "with a claim the update is not Recreate"
 [ "$(yq '.spec.template.spec.volumes[0].persistentVolumeClaim.claimName' "$TMP/cache-dep.yaml")" = "bge-bp-bge-models" ] || fail "the weights are not the claim"
+
+echo "[render] Case 6b: a model image named without the scheme renders the same Deployment"
+render "${SERVE[@]}" "${OCI[@]/oci:\/\//}" --show-only templates/deployment.yaml > "$TMP/plain.yaml"
+cmp -s "$TMP/oci.yaml" "$TMP/plain.yaml" || fail "the scheme changes the Deployment of a model image"
 
 echo "[render] Case 7: one embedding model and no reranker"
 render "${SERVE[@]}" --set networkPolicy.hubEgress=true --set reranker=null --show-only templates/deployment.yaml > "$TMP/one.yaml"
