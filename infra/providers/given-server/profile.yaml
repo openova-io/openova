@@ -60,6 +60,8 @@ spec:
   identity:
     mode: supplied
     ownKey: {api: none, keysPerIdentity: 0, keyIdField: "", keySecretField: ""}
+    # The object store is the owner's: he makes its key, and no call ends it.
+    objectStorageKey: {source: owner, keyIdField: object_storage_access_key, keySecretField: object_storage_secret_key}
     console:
       accessKeysURL: ""
       signIn: none

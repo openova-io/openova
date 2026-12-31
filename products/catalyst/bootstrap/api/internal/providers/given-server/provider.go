@@ -24,6 +24,7 @@ package givenserver
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +69,8 @@ type Provider struct {
 	destroy func(ctx context.Context, req provisioner.Request, events chan<- provisioner.Event) error
 	content func() (*content, error)
 	profile func(installation string) (*cloudprofile.Profile, error)
+	// storeTLS is the trust of the owner's object store; nil is the system's.
+	storeTLS *tls.Config
 }
 
 // New returns a ready-to-use adapter. Cheap; no I/O.
