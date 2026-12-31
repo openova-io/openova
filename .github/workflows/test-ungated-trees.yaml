@@ -66,6 +66,9 @@ on:
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
+      # the console's Organization calls, which the gateway's and the tenant
+      # service's organization_calls_test.go hold their routes to
+      - 'core/console/src/lib/organization-calls.json'
       - 'products/catalyst/bootstrap/ui/**'
       - 'products/catalyst/chart/**'
       - 'products/fingate/**'
@@ -104,6 +107,9 @@ on:
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
+      # the console's Organization calls, which the gateway's and the tenant
+      # service's organization_calls_test.go hold their routes to
+      - 'core/console/src/lib/organization-calls.json'
       - 'products/catalyst/bootstrap/ui/**'
       - 'products/catalyst/chart/**'
       - 'products/fingate/**'

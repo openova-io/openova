@@ -34,12 +34,25 @@ var (
 	dbSeq  atomic.Int64
 )
 
-// onUpdate is the key of a func() in a caller's context: it is called when an
-// update of that caller starts on its way to the database.
-type onUpdate struct{}
+// onUpdate and onInsert are keys of a func() in a caller's context: it is called
+// when an update, or an insert, of that caller starts on its way to the
+// database, and the command waits for its end.
+type (
+	onUpdate struct{}
+	onInsert struct{}
+)
 
 func tellTheCaller(ctx context.Context, e *event.CommandStartedEvent) {
-	if f, ok := ctx.Value(onUpdate{}).(func()); ok && e.CommandName == "update" {
+	var key any
+	switch e.CommandName {
+	case "update":
+		key = onUpdate{}
+	case "insert":
+		key = onInsert{}
+	default:
+		return
+	}
+	if f, ok := ctx.Value(key).(func()); ok {
 		f()
 	}
 }

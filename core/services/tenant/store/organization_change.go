@@ -229,6 +229,16 @@ func (o *LockedOrganization) claimAndWrite(ctx context.Context, c fencedChange,
 	return done, nil
 }
 
+// asRead says under the claim whether the record still is the one the change
+// read. A write of the record itself names c.filter and needs no question; one
+// that also changes rows of another collection asks before the first of them,
+// because those rows carry no version. While the claim stands nobody else
+// changes the record, so the answer holds until the write ends.
+func (o *LockedOrganization) asRead(ctx context.Context, c fencedChange) (bool, error) {
+	t, err := o.read(ctx, c.filter)
+	return t != nil, err
+}
+
 // read returns the record that fulfils filter, nil when none does.
 func (o *LockedOrganization) read(ctx context.Context, filter bson.D) (*Tenant, error) {
 	ctx, cancel := context.WithTimeout(ctx, readLimit)
