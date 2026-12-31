@@ -26,7 +26,8 @@ import (
 //
 //   - status.composed is not true: ready false, reason NotComposed; the proof
 //     does not run and lastProofAt keeps the time of the last proof.
-//   - an older composed firewall of waf-coraza is there: ready false, reason
+//   - an older composed firewall of waf-coraza holds the same ports: ready
+//     false, reason
 //     PortsInUse; the proof does not run and lastProofAt keeps the time of the
 //     last proof (portsHeldBy).
 //   - the Gateways or HTTPRoutes cannot be read, or the Gateway of gatewayRef
@@ -45,6 +46,10 @@ const (
 	wafUnreachable = "Unreachable"
 	wafProofFailed = "ProofFailed"
 	wafPortsInUse  = "PortsInUse"
+
+	// wafConsoleGateway is the console's own Gateway, whose front has the ports
+	// 8443 and 8080 of the nodes. The front of any other Gateway has 443 and 80.
+	wafConsoleGateway = "cilium-gateway-console"
 )
 
 // wafEmbedded is a copy of the corpus folder tests/waf/corpus, which the
@@ -110,7 +115,7 @@ func (c wafCheck) prove(ctx context.Context, region kube.Region, corpus []wafEnt
 		var detail error
 		if holder := portsHeldBy(list, o); holder != nil {
 			status = map[string]any{"ready": false, "reason": wafPortsInUse}
-			detail = fmt.Errorf("the older firewall %s/%s holds the ports 443 and 80 of the same nodes: the proof did not run", holder.Namespace(), holder.Name())
+			detail = fmt.Errorf("the older firewall %s/%s holds the ports %s of the same nodes: the proof did not run", holder.Namespace(), holder.Name(), frontPorts(holder))
 		} else {
 			status, detail = c.proveOne(ctx, region, client, o, corpus, func(i, j int) string {
 				return fmt.Sprintf("waf-proof=%s-%d-%d-%d-", run, k+1, i+1, j+1)
@@ -134,8 +139,9 @@ func (c wafCheck) prove(ctx context.Context, region kube.Region, corpus []wafEnt
 }
 
 // portsHeldBy returns the firewall of list that holds the ports of o's front,
-// or nil. Every front of waf-coraza listens on the ports 443 and 80 of the same
-// nodes, and Envoy binds a port once: of two such firewalls one front answers
+// or nil. A front of waf-coraza listens on the ports of its Gateway
+// (frontPorts) on the edge nodes, and Envoy binds a port once: of two firewalls
+// with the same ports one front answers
 // for both, and a proof of the other would measure the first one's hosts or
 // none. The oldest composed one holds the ports (creationTimestamp, then
 // namespace and name, so that every run names the same one). A firewall that is
@@ -155,11 +161,20 @@ func portsHeldBy(list []kube.Object, o kube.Object) kube.Object {
 	}
 	var holder kube.Object
 	for _, f := range list {
-		if front(f) && age(f) < age(o) && (holder == nil || age(f) < age(holder)) {
+		if front(f) && frontPorts(f) == frontPorts(o) && age(f) < age(o) && (holder == nil || age(f) < age(holder)) {
 			holder = f
 		}
 	}
 	return holder
+}
+
+// frontPorts names the ports the Composition waf-coraza gives the front of the
+// firewall f, from the Gateway it names.
+func frontPorts(f kube.Object) string {
+	if f.Str("spec", "gatewayRef", "name") == wafConsoleGateway {
+		return "8443 and 8080"
+	}
+	return "443 and 80"
 }
 
 // proveOne runs WAF-1 and WAF-2 for the firewall o and returns the status to

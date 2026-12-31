@@ -187,7 +187,7 @@ func start(t *testing.T, waf object, missing map[string]bool, change func([]any)
 		if change == nil {
 			return
 		}
-		at := "filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value"
+		at := "filterChains[0].filters[0].typedConfig.httpFilters[1].typedConfig.config.configuration.value"
 		value, _ := get(l, at)
 		coraza := decode(t, value.(string)).(object)
 		directives, _ := get(coraza, "directives_map.default")
@@ -205,6 +205,9 @@ func startWith(t *testing.T, waf object, missing map[string]bool, edit func(obje
 			echo(w, r)
 			return
 		}
+		if longLived(w, r) {
+			return
+		}
 		n, _ := io.Copy(io.Discard, r.Body)
 		w.Header().Set("X-Backend-Host", r.Host)
 		_, _ = fmt.Fprintf(w, "read %d", n)
@@ -216,25 +219,36 @@ func startWith(t *testing.T, waf object, missing map[string]bool, edit func(obje
 			sds.certs["cilium-secrets/kube-system-sovereign-wildcard-tls-"+secret] = certificate(t, zone)
 		}
 	}
+	if !missing[organization] {
+		sds.certs[organizationCert] = certificate(t, organization)
+	}
 	sdsServer := httptest.NewServer(sds)
 	t.Cleanup(sdsServer.Close)
 
 	f := &front{https: freePort(t), http: freePort(t), log: &logs{}}
-	listeners := compose(t, waf)
+	listeners := composeAll(t, waf)
+	clusters := []any{cluster("backend", backend.Listener.Addr().String()), cluster("certificates", sdsServer.Listener.Addr().String())}
 	var static []any
 	for name, port := range map[string]int{"front-https": f.https, "front-http": f.http} {
-		l := listeners[name]
+		l := listeners[name][0].(object)
+		for _, raw := range listeners[name][1:] {
+			extra := raw.(object)
+			delete(extra, "@type")
+			clusters = append(clusters, extra)
+		}
 		edit(l)
-		set(t, l, "address.socketAddress.address", "127.0.0.1")
-		set(t, l, "address.socketAddress.portValue", port)
+		set(t, l, "address.socketAddress", object{"address": "127.0.0.1", "portValue": port})
 		for _, raw := range list(l, "filterChains") {
 			chain := raw.(object)
 			cfg, _ := get(chain, "filters[0].typedConfig")
 			hcm := cfg.(object)
+			if _, routed := hcm["rds"]; !routed {
+				continue // the chain that hands the bytes on
+			}
 			delete(hcm, "rds")
 			hcm["routeConfig"] = object{"name": name, "virtualHosts": []any{object{"name": "all", "domains": []any{"*"},
 				"routes": []any{object{"match": object{"prefix": "/"}, "route": object{"cluster": "backend", "timeout": "60s"}}}}}}
-			set(t, hcm, "httpFilters[0].typedConfig.config.vmConfig.code.local.filename", input("filter.wasm"))
+			set(t, hcm, "httpFilters[1].typedConfig.config.vmConfig.code.local.filename", input("filter.wasm"))
 			certs, ok := get(chain, "transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs")
 			if !ok {
 				continue
@@ -248,9 +262,8 @@ func startWith(t *testing.T, waf object, missing map[string]bool, edit func(obje
 		static = append(static, l)
 	}
 	cfg := object{
-		"node": object{"id": "front-test", "cluster": "front-test"},
-		"static_resources": object{"listeners": static, "clusters": []any{
-			cluster("backend", backend.Listener.Addr().String()), cluster("certificates", sdsServer.Listener.Addr().String())}},
+		"node":             object{"id": "front-test", "cluster": "front-test"},
+		"static_resources": object{"listeners": static, "clusters": clusters},
 	}
 	b, err := json.Marshal(cfg)
 	if err != nil {
