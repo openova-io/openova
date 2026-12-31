@@ -116,9 +116,13 @@ workload (`platform_releases.go`, `TestBillReadsThePlatformsReleases`):
    DNS server: its pod must match image and size the platform wrote into the
    vCluster's release, and at most two count at one time (it and its successor).
 3. Everything else belongs to the release whose `status.inventory` holds the
-   object that owns it. A release is the platform's when its name and its chart
-   are a pair of `platformReleases`; the release of an ordered Application is
-   named `<application>-<cluster>`, also when it uses the same chart.
+   object that owns it. A release is the platform's by its chart and the source
+   of that chart (`platformCharts`), whatever the release is called. A chart the
+   platform gives as an Application (the agent workspace) counts for one
+   Application of the namespace, the oldest; a second one, and any other chart
+   ordered as an Application (its release carries the Application's name in the
+   label `catalyst.openova.io/app`), is the customer's
+   (`TestEveryReleaseThePlatformGives`, `TestOrderedReleaseIsTheCustomers`).
 4. An inventory holds no Helm hook, nothing made at run time and nothing before
    the first install ends. For those the owner's name is compared with the
    names of all releases of the namespace and their objects; the longest wins,

@@ -2,7 +2,9 @@ package openova
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,13 +37,15 @@ func ownedBy[T metav1.Object](obj T, owner string) T {
 	return obj
 }
 
-// helmRelease is a HelmRelease of the acme namespace with the objects
-// ("<name>_<group>_<Kind>") helm-controller recorded for it.
+// helmRelease is a HelmRelease of the acme namespace with its chart from the
+// platform's source, and the objects ("<name>_<group>_<Kind>") helm-controller
+// recorded for it.
 func helmRelease(name, chart string, inventory ...string) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
 		"metadata": map[string]any{"name": name, "namespace": "acme"},
-		"spec":     map[string]any{"chart": map[string]any{"spec": map[string]any{"chart": chart}}},
+		"spec": map[string]any{"chart": map[string]any{"spec": map[string]any{"chart": chart,
+			"sourceRef": map[string]any{"kind": "HelmRepository", "name": "openova-catalog", "namespace": "flux-system"}}}},
 	}}
 	var entries []any
 	for _, id := range inventory {
@@ -50,6 +54,14 @@ func helmRelease(name, chart string, inventory ...string) *unstructured.Unstruct
 	if entries != nil {
 		_ = unstructured.SetNestedSlice(u.Object, entries, "status", "inventory", "entries")
 	}
+	return u
+}
+
+// ordered is a release as the application-controller renders it from the
+// Application app, created the given minutes after testNoon.
+func ordered(u *unstructured.Unstructured, app string, minute int) *unstructured.Unstructured {
+	u.SetLabels(map[string]string{"catalyst.openova.io/app": app})
+	u.SetCreationTimestamp(metav1.NewTime(testNoon.Add(time.Duration(minute) * time.Minute)))
 	return u
 }
 
@@ -72,12 +84,12 @@ func orgReleases() []*unstructured.Unstructured {
 		withField(helmRelease("vcluster", "vcluster", "vcluster_apps_StatefulSet"), dns,
 			"spec", "values", "vcluster", "controlPlane", "coredns", "deployment"),
 		helmRelease("bp-keycloak", "bp-keycloak", "bp-keycloak_apps_StatefulSet", "bp-keycloak-postgresql_apps_StatefulSet"),
-		helmRelease("bp-agenity", "bp-agenity", "bp-agenity_apps_StatefulSet", "bp-agenity-pods_apps_Deployment", "oidc-gate-agenity-acme_apps_Deployment", "bp-agenity-notes__PersistentVolumeClaim"),
+		ordered(helmRelease("agenity-rtz-a", "bp-agenity", "agenity-rtz-a-bp-agenity_apps_StatefulSet", "agenity-rtz-a-bp-agenity-pods_apps_Deployment", "oidc-gate-agenity-acme_apps_Deployment", "agent-notes__PersistentVolumeClaim"), "agenity", 0),
 		withField(helmRelease("bp-kagent", "bp-kagent", "kagent-controller_apps_Deployment", "bp-kagent-postgres_postgresql.cnpg.io_Cluster"),
 			"bp-kagent-acme", "spec", "releaseName"),
-		helmRelease("blog-rtz-a", "bp-wordpress-tenant", "blog_apps_Deployment", "blog-pg_postgresql.cnpg.io_Cluster", "blog-files__PersistentVolumeClaim"),
-		helmRelease("sso-rtz-a", "bp-keycloak", "sso-rtz-a-keycloak_apps_StatefulSet"),
-		helmRelease("odd-rtz-a", "bp-shop", "bp-keycloak-mine_apps_StatefulSet", "kagent-controller-mine_apps_Deployment", "vcluster-report_batch_CronJob"),
+		ordered(helmRelease("blog-rtz-a", "bp-wordpress-tenant", "blog_apps_Deployment", "blog-pg_postgresql.cnpg.io_Cluster", "blog-files__PersistentVolumeClaim"), "blog", 1),
+		ordered(helmRelease("sso-rtz-a", "bp-keycloak", "sso-rtz-a-keycloak_apps_StatefulSet"), "sso", 2),
+		ordered(helmRelease("odd-rtz-a", "bp-shop", "bp-keycloak-mine_apps_StatefulSet", "kagent-controller-mine_apps_Deployment", "vcluster-report_batch_CronJob"), "odd", 3),
 	}
 }
 
@@ -93,9 +105,9 @@ var platformWorkloads = []workload{
 	{"sign-in service", "bp-keycloak-0", "apps/v1/StatefulSet/bp-keycloak", false},
 	{"sign-in database", "bp-keycloak-postgresql-0", "apps/v1/StatefulSet/bp-keycloak-postgresql", false},
 	{"sign-in database's volume", "data-bp-keycloak-postgresql-0", "", true},
-	{"agent workspace", "bp-agenity-0", "apps/v1/StatefulSet/bp-agenity", false},
-	{"agent workspace's volume", "home-bp-agenity-0", "", true},
-	{"agent spawner", "bp-agenity-pods-6f7d-x2", "apps/v1/ReplicaSet/bp-agenity-pods-6f7d", false},
+	{"agent workspace", "agenity-rtz-a-bp-agenity-0", "apps/v1/StatefulSet/agenity-rtz-a-bp-agenity", false},
+	{"agent workspace's volume", "state-agenity-rtz-a-bp-agenity-0", "", true},
+	{"agent spawner", "agenity-rtz-a-bp-agenity-pods-6f7d-x2", "apps/v1/ReplicaSet/agenity-rtz-a-bp-agenity-pods-6f7d", false},
 	{"gate", "oidc-gate-agenity-acme-5d8-q2", "apps/v1/ReplicaSet/oidc-gate-agenity-acme-5d8", false},
 	{"agent runtime", "kagent-controller-7c9-aa", "apps/v1/ReplicaSet/kagent-controller-7c9", false},
 	{"runtime database", "bp-kagent-postgres-1", "postgresql.cnpg.io/v1/Cluster/bp-kagent-postgres", false},
@@ -105,7 +117,7 @@ var platformWorkloads = []workload{
 }
 
 // recordedPlatformVolume is found in an inventory alone.
-var recordedPlatformVolume = workload{"a recorded volume", "bp-agenity-notes", "", true}
+var recordedPlatformVolume = workload{"a recorded volume", "agent-notes", "", true}
 
 var customerWorkloads = []workload{
 	{"website", "blog-7d4-k2", "apps/v1/ReplicaSet/blog-7d4", false},
@@ -209,7 +221,7 @@ func TestBillReadsThePlatformsReleases(t *testing.T) {
 func TestReleaseWithoutAnInventory(t *testing.T) {
 	var releases []*unstructured.Unstructured
 	for _, r := range orgReleases() {
-		if platformReleases[r.GetName()].charts != nil {
+		if r.GetLabels()[orderedLabel] == "" || r.GetName() == "agenity-rtz-a" {
 			unstructured.RemoveNestedField(r.Object, "status")
 		}
 		releases = append(releases, r)
@@ -230,29 +242,163 @@ func TestReleaseWithoutAnInventory(t *testing.T) {
 	}
 }
 
-// TestReleaseIsThePlatformsByNameAndChart: a chart of the platform's list
-// ordered from the catalog, or a release that only has the name, is the
-// customer's; a release that installs into the virtual cluster says nothing
-// about the namespace.
-func TestReleaseIsThePlatformsByNameAndChart(t *testing.T) {
-	kc := workload{"sign-in service", "bp-keycloak-0", "apps/v1/StatefulSet/bp-keycloak", false}
-	inv := "bp-keycloak_apps_StatefulSet"
+// TestEveryReleaseThePlatformGives: one row for each release the platform puts
+// into an Organization's namespace, under every name it writes or has written.
+// Its workloads are off the bill, before and after the inventory is recorded.
+func TestEveryReleaseThePlatformGives(t *testing.T) {
+	set := func(name string) workload { return workload{name, name + "-0", "apps/v1/StatefulSet/" + name, false} }
+	deploy := func(name string) workload {
+		return workload{name, name + "-6f7d-x2", "apps/v1/ReplicaSet/" + name + "-6f7d", false}
+	}
+	volume := func(name string) workload { return workload{name, name, "", true} }
+	db := func(name string) workload {
+		return workload{name, name + "-1", "postgresql.cnpg.io/v1/Cluster/" + name, false}
+	}
+	workspace := func(full string) []workload {
+		return []workload{set(full), deploy(full + "-pods"), deploy("oidc-gate-agenity-acme"), volume("state-" + full + "-0"), volume("repo-" + full + "-0")}
+	}
+	const long = "an-application-with-a-name-so-long-that-its-release-is-shor-1a2b3"
+	for _, row := range []struct {
+		release, chart, app string
+		workloads           []workload
+	}{
+		{"vcluster", "vcluster", "", []workload{set("vcluster"), volume("data-vcluster-0")}},
+		{"vcluster", "bp-vcluster", "", []workload{set("vcluster"), volume("data-vcluster-0")}},
+		{"bp-keycloak", "bp-keycloak", "", []workload{set("bp-keycloak"), set("bp-keycloak-postgresql"), volume("data-bp-keycloak-postgresql-0")}},
+		{"bp-kagent", "bp-kagent", "", []workload{deploy("kagent-controller"), db("bp-kagent-postgres")}},
+		{"bp-agenity", "bp-agenity", "", workspace("bp-agenity")},
+		{"agenity-rtz-a", "bp-agenity", "agenity", workspace("agenity-rtz-a-bp-agenity")},
+		{"agenity-rtz-b", "bp-agenity", "agenity", workspace("agenity-rtz-b-bp-agenity")},
+		{"agenity-mgmt-a", "bp-agenity", "agenity", workspace("agenity-mgmt-a-bp-agenity")},
+		{"agenity-dmz-b", "bp-agenity", "agenity", workspace("agenity-dmz-b-bp-agenity")},
+		{"agenity", "bp-agenity", "agenity", workspace("agenity-bp-agenity")},
+		{long, "bp-agenity", "an-application", workspace(long)},
+		{"bp-newapi", "bp-newapi", "", []workload{deploy("bp-newapi"), db("bp-newapi-newapi-pg")}},
+		{"newapi-rtz-a", "bp-newapi", "newapi", []workload{deploy("newapi-rtz-a-bp-newapi"), db("newapi-rtz-a-newapi-pg")}},
+		{"bp-openclaw", "bp-openclaw", "", []workload{deploy("bp-openclaw")}},
+		{"openclaw-rtz-a", "bp-openclaw", "openclaw", []workload{deploy("openclaw-rtz-a-bp-openclaw")}},
+	} {
+		var inventory []string
+		for _, w := range row.workloads {
+			switch {
+			case strings.Contains(w.owner, "/StatefulSet/"):
+				inventory = append(inventory, w.what+"_apps_StatefulSet")
+			case strings.Contains(w.owner, "/ReplicaSet/"):
+				inventory = append(inventory, w.what+"_apps_Deployment")
+			case strings.Contains(w.owner, "/Cluster/"):
+				inventory = append(inventory, w.what+"_postgresql.cnpg.io_Cluster")
+			}
+		}
+		for state, recorded := range map[string][]string{"installing": nil, "installed": inventory} {
+			t.Run(row.release+" of "+row.chart+" "+state, func(t *testing.T) {
+				u := helmRelease(row.release, row.chart, recorded...)
+				if row.app != "" {
+					ordered(u, row.app, 0)
+				}
+				c, _ := releaseCollector(u, ordered(helmRelease("blog-rtz-a", "bp-wordpress-tenant", "blog_apps_Deployment"), "blog", 1))
+				for _, w := range row.workloads {
+					if observe(c, "acme", w, nil) {
+						t.Errorf("%s is the platform's and is metered for the customer", w.name)
+					}
+				}
+				if !observe(c, "acme", customerWorkloads[0], nil) {
+					t.Error("the customer's website is not metered")
+				}
+			})
+		}
+	}
+}
+
+// TestInventoryNamesTheOwner: an object whose name says nothing is found in
+// the inventory of the release that made it.
+func TestInventoryNamesTheOwner(t *testing.T) {
+	c, _ := releaseCollector(
+		helmRelease("bp-keycloak", "bp-keycloak", "directory_apps_Deployment"),
+		ordered(helmRelease("odd-rtz-a", "bp-shop", "directory-6f7d_apps_StatefulSet"), "odd", 1))
+	if observe(c, "acme", workload{"directory", "directory-6f7d-x2", "apps/v1/ReplicaSet/directory-6f7d", false}, nil) {
+		t.Error("a Deployment in the platform's inventory is metered for the customer")
+	}
+}
+
+// workspacePod is the workspace of a release of bp-agenity.
+func workspacePod(release string) workload {
+	full := release + "-bp-agenity"
+	return workload{release, full + "-0", "apps/v1/StatefulSet/" + full, false}
+}
+
+// TestOrderedReleaseIsTheCustomers: a chart the platform gives does not make a
+// customer's own order free, nor does a chart of the same name from elsewhere.
+func TestOrderedReleaseIsTheCustomers(t *testing.T) {
+	source := func(u *unstructured.Unstructured, kind, namespace string) *unstructured.Unstructured {
+		withField(u, kind, "spec", "chart", "spec", "sourceRef", "kind")
+		return withField(u, namespace, "spec", "chart", "spec", "sourceRef", "namespace")
+	}
+	pod := func(name string) workload { return workload{name, name + "-0", "apps/v1/StatefulSet/" + name, false} }
+	byRegion := helmRelease("sso", "bp-keycloak", "sso_apps_StatefulSet")
+	byRegion.SetLabels(map[string]string{"catalyst.openova.io/application": "sso"})
 	for name, tc := range map[string]struct {
 		release *unstructured.Unstructured
+		w       workload
 		billed  bool
 	}{
-		"name and chart":               {helmRelease("bp-keycloak", "bp-keycloak", inv), false},
-		"another chart":                {helmRelease("bp-keycloak", "bp-shop", inv), true},
-		"another name":                 {helmRelease("bp-keycloak-rtz-a", "bp-keycloak", inv), true},
-		"inside the virtual cluster":   {withField(helmRelease("bp-keycloak", "bp-keycloak", inv), map[string]any{"secretRef": map[string]any{"name": "k"}}, "spec", "kubeConfig"), true},
-		"objects of another namespace": {withField(helmRelease("bp-shop", "bp-shop"), []any{map[string]any{"id": "other_" + inv}}, "status", "inventory", "entries"), true},
+		"the platform's":                           {helmRelease("bp-keycloak", "bp-keycloak"), pod("bp-keycloak"), false},
+		"another chart under a platform's name":    {helmRelease("bp-keycloak", "bp-shop"), pod("bp-keycloak"), true},
+		"an ordered sign-in service":               {ordered(helmRelease("sso-rtz-a", "bp-keycloak"), "sso", 0), pod("sso-rtz-a"), true},
+		"one without a topology":                   {byRegion, pod("sso"), true},
+		"one named like the platform's":            {ordered(helmRelease("bp-keycloak", "bp-keycloak"), "bp-keycloak", 0), pod("bp-keycloak"), true},
+		"an ordered agent runtime":                 {ordered(helmRelease("kagent-rtz-a", "bp-kagent"), "kagent", 0), pod("kagent-rtz-a"), true},
+		"an ordered virtual cluster":               {ordered(helmRelease("vcluster", "vcluster"), "vcluster", 0), pod("vcluster"), true},
+		"a workspace chart of the Organization":    {source(ordered(helmRelease("agenity-rtz-a", "bp-agenity"), "agenity", 0), "HelmRepository", "acme"), workspacePod("agenity-rtz-a"), true},
+		"a workspace chart of no named source":     {source(ordered(helmRelease("agenity-rtz-a", "bp-agenity"), "agenity", 0), "HelmRepository", ""), workspacePod("agenity-rtz-a"), true},
+		"a workspace chart in a Git repository":    {source(ordered(helmRelease("agenity-rtz-a", "bp-agenity"), "agenity", 0), "GitRepository", "flux-system"), workspacePod("agenity-rtz-a"), true},
+		"a release inside the virtual cluster":     {withField(helmRelease("bp-keycloak", "bp-keycloak"), map[string]any{"secretRef": map[string]any{"name": "k"}}, "spec", "kubeConfig"), pod("bp-keycloak"), true},
+		"objects recorded for another namespace":   {withField(helmRelease("bp-newapi", "bp-newapi"), []any{map[string]any{"id": "other_shop_apps_StatefulSet"}}, "status", "inventory", "entries"), pod("shop"), true},
+		"the platform's runtime from its own repo": {source(helmRelease("bp-kagent", "bp-kagent"), "GitRepository", "flux-system"), pod("bp-kagent"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, _ := releaseCollector(tc.release)
-			if got := observe(c, "acme", kc, nil); got != tc.billed {
+			if got := observe(c, "acme", tc.w, nil); got != tc.billed {
 				t.Errorf("metered = %v, want %v", got, tc.billed)
 			}
 		})
+	}
+}
+
+// TestOneWorkspaceIsThePlatforms: of several Applications of the workspace
+// chart the oldest is the platform's, in all its regions and in whatever order
+// the releases are read.
+func TestOneWorkspaceIsThePlatforms(t *testing.T) {
+	mine := func(name, app string, minute int) *unstructured.Unstructured {
+		return ordered(helmRelease(name, "bp-agenity", name+"-bp-agenity_apps_StatefulSet"), app, minute)
+	}
+	a, b := mine("agenity-rtz-a", "agenity", 0), mine("agenity-rtz-b", "agenity", 9)
+	second, third := mine("second-rtz-a", "second", 5), mine("third-rtz-a", "third", 5)
+	for _, order := range [][]*unstructured.Unstructured{{a, b, second, third}, {third, second, b, a}, {b, third, a, second}} {
+		c, _ := releaseCollector(order...)
+		sides := func(want map[string]bool) {
+			t.Helper()
+			for release, billed := range want {
+				if got := observe(c, "acme", workspacePod(release), nil); got != billed {
+					t.Errorf("%s: metered = %v, want %v", release, got, billed)
+				}
+			}
+		}
+		sides(map[string]bool{"agenity-rtz-a": false, "agenity-rtz-b": false, "second-rtz-a": true, "third-rtz-a": true})
+		for _, r := range order {
+			if c.ObserveRelease(r) {
+				t.Errorf("%s: the same release read again changed the record", r.GetName())
+			}
+		}
+
+		// The platform's is uninstalled: its last pod stays off the bill and
+		// one other takes its place, of two equally old always the same.
+		if c.ObserveReleaseDeleted(a) {
+			t.Error("the platform's lost its place with a release left in another region")
+		}
+		if !c.ObserveReleaseDeleted(b) {
+			t.Error("no release changed sides when the place became free")
+		}
+		sides(map[string]bool{"agenity-rtz-a": false, "agenity-rtz-b": false, "second-rtz-a": false, "third-rtz-a": true})
 	}
 }
 
@@ -385,21 +531,29 @@ func TestVirtualMachineIsTheCustomers(t *testing.T) {
 }
 
 // TestReleasesAreReadBeforeAnythingIsWritten: the real informer path. The
-// releases answer late: until then nothing is written and no source is
+// releases are refused at first: until they are read nothing is written and no source is
 // stamped; afterwards the customer's pod is billed from its creation and the
-// platform's never. A release that arrives later takes its pod off the meters.
+// platform's never. A release that arrives later takes its pod off the meters,
+// and so does one that takes the place of a deleted one.
 func TestReleasesAreReadBeforeAnythingIsWritten(t *testing.T) {
 	created := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Hour)
 	kc := ownedBy(testPod("acme", "bp-keycloak-0", "kc", created, "1", "2Gi"), "apps/v1/StatefulSet/bp-keycloak")
 	late := ownedBy(testPod("acme", "bp-openclaw-1-a", "late", created, "1", "2Gi"), "apps/v1/ReplicaSet/bp-openclaw-1")
-	client := k8sfake.NewSimpleClientset(orgNamespace("acme"), kc, late, testPod("acme", "web-0", "web", created, "1", "2Gi"))
+	second := ownedBy(testPod("acme", "second-rtz-a-bp-agenity-0", "second", created, "1", "2Gi"), "apps/v1/StatefulSet/second-rtz-a-bp-agenity")
+	client := k8sfake.NewSimpleClientset(orgNamespace("acme"), kc, late, second, testPod("acme", "web-0", "web", created, "1", "2Gi"))
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{vmGVR: "VirtualMachineList", helmReleaseGVR: "HelmReleaseList"},
 		withField(helmRelease("bp-keycloak", "bp-keycloak", "bp-keycloak_apps_StatefulSet"), "value", "spec", "values", "smtp"))
-	open := make(chan struct{})
+	// An error, not a wait: a reactor that waits holds the client's lock, and
+	// the list of the virtual machines would wait with it.
+	var open atomic.Bool
+	var refused atomic.Int32
 	dyn.PrependReactor("list", "helmreleases", func(clienttesting.Action) (bool, runtime.Object, error) {
-		<-open
-		return false, nil, nil
+		if open.Load() {
+			return false, nil, nil
+		}
+		refused.Add(1)
+		return true, nil, errors.New("the releases cannot be read yet")
 	})
 	repo := newFakeRepo()
 	cust := repo.addActiveCustomer("acme")
@@ -408,11 +562,12 @@ func TestReleasesAreReadBeforeAnythingIsWritten(t *testing.T) {
 	defer cancel()
 	go c.Run(ctx)
 
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, 20*time.Second, "a refused list", func() bool { return refused.Load() > 0 })
+	time.Sleep(time.Second)
 	if n := len(repo.sourcesOf(cust.ID)); n != 0 {
 		t.Fatalf("%d sources written before the releases were read", n)
 	}
-	close(open)
+	open.Store(true)
 	first := func() map[string]time.Time {
 		out := map[string]time.Time{}
 		for _, src := range repo.sourcesOf(cust.ID) {
@@ -424,7 +579,7 @@ func TestReleasesAreReadBeforeAnythingIsWritten(t *testing.T) {
 		}
 		return out
 	}
-	waitFor(t, 10*time.Second, "usage after the releases were read", func() bool { return len(first()) > 0 })
+	waitFor(t, 60*time.Second, "usage after the releases were read", func() bool { return len(first()) > 0 })
 	got := first()
 	if at := got["pod/web"]; !at.Equal(created) {
 		t.Errorf("the customer's pod is billed from %v, want its creation %v", at, created)
@@ -446,13 +601,31 @@ func TestReleasesAreReadBeforeAnythingIsWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, 10*time.Second, "the pod to leave the meters", func() bool { return !tracked("pod/late") })
+
+	for i, app := range []string{"agenity", "second"} {
+		if _, err := dyn.Resource(helmReleaseGVR).Namespace("acme").Create(ctx, ordered(helmRelease(app+"-rtz-a", "bp-agenity"), app, i), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, 10*time.Second, "both workspaces to be read", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.releases["acme"]["second-rtz-a"] != nil
+	})
+	if !tracked("pod/second") {
+		t.Fatal("the second workspace is not metered")
+	}
+	if err := dyn.Resource(helmReleaseGVR).Namespace("acme").Delete(ctx, "agenity-rtz-a", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, "the remaining workspace to leave the meters", func() bool { return !tracked("pod/second") })
 }
 
 // TestTrimReleaseKeepsNoValues: the values of the releases stay out of memory,
 // but for the vCluster's, whose DNS server is read from them.
 func TestTrimReleaseKeepsNoValues(t *testing.T) {
 	for _, r := range orgReleases() {
-		if r.GetName() != vclusterRelease {
+		if r.GetName() != "vcluster" {
 			withField(r, "x", "spec", "values", "secret")
 		}
 		want := readRelease(r.DeepCopy())
@@ -461,10 +634,10 @@ func TestTrimReleaseKeepsNoValues(t *testing.T) {
 			t.Fatal(err)
 		}
 		u := out.(*unstructured.Unstructured)
-		if _, kept, _ := unstructured.NestedMap(u.Object, "spec", "values"); kept != (u.GetName() == vclusterRelease) {
+		if _, kept, _ := unstructured.NestedMap(u.Object, "spec", "values"); kept != (u.GetName() == "vcluster") {
 			t.Errorf("%s: values kept = %v", u.GetName(), kept)
 		}
-		if got := readRelease(u); len(got.names) != len(want.names) || got.platform != want.platform || (got.dns == nil) != (want.dns == nil) {
+		if got := readRelease(u); len(got.names) != len(want.names) || got.chart != want.chart || got.application != want.application || (got.dns == nil) != (want.dns == nil) {
 			t.Errorf("%s: read %+v after the trim, want %+v", u.GetName(), got, want)
 		}
 	}

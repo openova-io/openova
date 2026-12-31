@@ -22,8 +22,8 @@ import (
 // ─── What the platform runs for an Organization is not its usage ────────────
 //
 // The platform delivers every Organization with releases nobody chose from the
-// catalog: its vCluster, its Keycloak, its agent workspace, its agent runtime
-// and, where they still run, the retired gateway and workspace controller.
+// catalog: its vCluster, its Keycloak, its agent runtime, its agent workspace
+// and, where they still run, the retired gateway and proxy shell.
 // They stand in the Organization's own host namespace beside the releases the
 // customer ordered. The org-controller keeps them out of the plan's quota
 // (core/controllers/organization/internal/gitops/platform_scope.go) and the
@@ -34,9 +34,16 @@ import (
 // Which side an object is on is read from the platform's own records, the
 // HelmReleases of the namespace, never from a label or a name on the workload:
 //
-//   - a release is the platform's when its name AND its chart are a pair of
-//     platformReleases. A customer writes Applications, never a HelmRelease,
-//     and the release of an Application is named `<application>-<cluster>`;
+//   - a release is the platform's by its chart and by where that chart comes
+//     from (platformCharts), whatever the release is called: the agent
+//     workspace is `bp-agenity` in an older Organization and `agenity-rtz-a`
+//     in one made today. Every HelmRelease is written by the platform; a
+//     customer writes Applications;
+//   - the application-controller labels the release of an Application with the
+//     Application's name. A chart the platform gives as an Application is then
+//     the platform's for ONE Application of the namespace, the oldest by the
+//     API server's own time. A second one, and any other chart ordered as an
+//     Application, is the customer's;
 //   - helm-controller records in status.inventory every object it installed. A
 //     pod or volume belongs to the release that recorded the object that owns
 //     it;
@@ -55,7 +62,13 @@ const (
 	vclusterNamespaceLabel      = "vcluster.loft.sh/namespace"
 	vclusterObjectNamespaceAnno = "vcluster.loft.sh/object-namespace"
 	vclusterSystemNamespace     = "kube-system"
-	vclusterRelease             = "vcluster"
+
+	// orderedLabel names the Application a release was rendered from;
+	// orderedLabelByRegion is the same on a release of the renderer without a
+	// topology (core/controllers/application/internal/render, pkg/render).
+	orderedLabel         = "catalyst.openova.io/app"
+	orderedLabelByRegion = "catalyst.openova.io/application"
+
 	// ownDNSPods is how many pods of a namespace may be the vCluster's own DNS
 	// server at one time: the one it runs, and the one replacing it.
 	ownDNSPods = 2
@@ -69,29 +82,70 @@ const (
 
 var helmReleaseGVR = schema.GroupVersionResource{Group: "helm.toolkit.fluxcd.io", Version: "v2", Resource: "helmreleases"}
 
-// platformRelease is one release the platform writes for every Organization:
-// its charts, and the names its chart fixes that do not begin with the
-// release's own.
-type platformRelease struct {
-	charts, fixed []string
+// platformChart is a chart the platform installs for every Organization.
+type platformChart struct {
+	// application: the platform gives it as an Application too.
+	application bool
+	// dns: its values hold the vCluster's own DNS server.
+	dns bool
+	// fixed are the names the chart gives that do not begin with the release's.
+	fixed []string
 }
 
-var platformReleases = map[string]platformRelease{
-	vclusterRelease: {charts: []string{"vcluster", "bp-vcluster"}},
-	"bp-keycloak":   {charts: []string{"bp-keycloak"}},
-	"bp-agenity":    {charts: []string{"bp-agenity"}, fixed: []string{"oidc-gate-agenity"}},
-	"bp-kagent":     {charts: []string{"bp-kagent"}, fixed: []string{"kagent-controller", "bp-kagent-postgres"}},
-	"bp-newapi":     {charts: []string{"bp-newapi"}},
-	"bp-openclaw":   {charts: []string{"bp-openclaw"}},
+var platformCharts = map[string]platformChart{
+	"vcluster":    {dns: true},
+	"bp-vcluster": {dns: true},
+	"bp-keycloak": {},
+	"bp-kagent":   {fixed: []string{"kagent-controller", "bp-kagent-postgres"}},
+	"bp-agenity":  {application: true, fixed: []string{"oidc-gate-agenity"}},
+	"bp-newapi":   {application: true},
+	"bp-openclaw": {application: true},
+}
+
+// platformChartOf is the chart of a release when it is one of platformCharts
+// from a source of the platform, else "". A source in the Organization's own
+// namespace is not the platform's, and neither is a Git repository an
+// Application's Blueprint names: only the platform writes a HelmRepository.
+func platformChartOf(u *unstructured.Unstructured) string {
+	at := func(path ...string) string {
+		v, _, _ := unstructured.NestedString(u.Object, append([]string{"spec", "chart", "spec"}, path...)...)
+		return v
+	}
+	chart, from := at("chart"), at("sourceRef", "namespace")
+	if _, listed := platformCharts[chart]; !listed || from == "" || from == u.GetNamespace() {
+		return ""
+	}
+	if orderedAs(u) != "" && at("sourceRef", "kind") != "HelmRepository" {
+		return ""
+	}
+	return chart
+}
+
+// orderedAs is the Application a release was rendered from, "" for a release
+// the platform wrote itself.
+func orderedAs(u *unstructured.Unstructured) string {
+	if app := u.GetLabels()[orderedLabel]; app != "" {
+		return app
+	}
+	return u.GetLabels()[orderedLabelByRegion]
+}
+
+// holdsDNS reports whether u is the Organization's own vCluster release.
+func holdsDNS(u *unstructured.Unstructured) bool {
+	return platformCharts[platformChartOf(u)].dns && orderedAs(u) == ""
 }
 
 // releaseRecord is what one HelmRelease says about its namespace.
 type releaseRecord struct {
-	platform bool
-	names    []string        // the release's name, its chart's fixed names, its objects'
-	objects  map[string]bool // objectKey of every object in the inventory
-	sets     []string        // the StatefulSets among them
-	dns      *corev1.Container
+	chart       string // platformChartOf
+	application string // orderedAs
+	created     int64
+	gone        bool            // the HelmRelease was deleted
+	platform    bool            // set by settleSides
+	names       []string        // the release's name and its objects'
+	objects     map[string]bool // objectKey of every object in the inventory
+	sets        []string        // the StatefulSets among them
+	dns         *corev1.Container
 }
 
 func objectKey(group, kind, name string) string { return group + "/" + kind + "/" + name }
@@ -102,17 +156,15 @@ func readRelease(u *unstructured.Unstructured) *releaseRecord {
 	if _, remote, _ := unstructured.NestedMap(u.Object, "spec", "kubeConfig"); remote {
 		return nil
 	}
-	chart, _, _ := unstructured.NestedString(u.Object, "spec", "chart", "spec", "chart")
-	own, listed := platformReleases[u.GetName()]
-	r := &releaseRecord{platform: listed && slices.Contains(own.charts, chart), objects: map[string]bool{}}
+	r := &releaseRecord{
+		chart: platformChartOf(u), application: orderedAs(u), created: u.GetCreationTimestamp().Unix(),
+		objects: map[string]bool{},
+	}
 	name, _, _ := unstructured.NestedString(u.Object, "spec", "releaseName")
 	if name == "" {
 		name = u.GetName()
 	}
 	r.names = append(r.names, name)
-	if r.platform {
-		r.names = append(r.names, own.fixed...)
-	}
 	entries, _, _ := unstructured.NestedSlice(u.Object, "status", "inventory", "entries")
 	for _, e := range entries {
 		m, _ := e.(map[string]any)
@@ -128,10 +180,58 @@ func readRelease(u *unstructured.Unstructured) *releaseRecord {
 			r.sets = append(r.sets, p[1])
 		}
 	}
-	if r.platform && u.GetName() == vclusterRelease {
+	if holdsDNS(u) {
 		r.dns = recordedDNS(u)
 	}
 	return r
+}
+
+// called are the names a workload of the release may begin with.
+func (r *releaseRecord) called() []string {
+	if !r.platform {
+		return r.names
+	}
+	return append(slices.Clone(platformCharts[r.chart].fixed), r.names...)
+}
+
+// settleSides decides which releases of a namespace are the platform's and
+// reports whether that changed for one of them. An Application is as old as its
+// oldest release, also a deleted one. When its last release is deleted, the
+// next Application takes the place; a deleted release keeps its own side for
+// the pods it leaves behind.
+func settleSides(releases map[string]*releaseRecord) (changed bool) {
+	age := func(r *releaseRecord) int64 {
+		oldest := r.created
+		for _, o := range releases {
+			if o.chart == r.chart && o.application == r.application {
+				oldest = min(oldest, o.created)
+			}
+		}
+		return oldest
+	}
+	first := map[string]*releaseRecord{} // by chart
+	for _, r := range releases {
+		if r.application == "" || r.gone || !platformCharts[r.chart].application {
+			continue
+		}
+		f := first[r.chart]
+		if f == nil || age(r) < age(f) || age(r) == age(f) && r.application < f.application {
+			first[r.chart] = r
+		}
+	}
+	for _, r := range releases {
+		if r.gone {
+			continue
+		}
+		platform := r.chart != ""
+		if platform && r.application != "" {
+			f := first[r.chart]
+			platform = f != nil && f.application == r.application
+		}
+		changed = changed || platform != r.platform
+		r.platform = platform
+	}
+	return changed
 }
 
 // recordedDNS is the DNS server's container as the platform wrote it into the
@@ -170,16 +270,32 @@ func (c *PlatformCollector) ObserveRelease(u *unstructured.Unstructured) (change
 	prev := c.releases[ns][u.GetName()]
 	if r == nil {
 		delete(c.releases[ns], u.GetName())
-		return prev != nil
+		return settleSides(c.releases[ns]) || prev != nil
 	}
-	if prev != nil && prev.platform == r.platform && len(r.objects) == 0 {
-		r.names, r.objects, r.sets = prev.names, prev.objects, prev.sets
+	if prev != nil {
+		r.platform = prev.platform
+		if prev.chart == r.chart && prev.application == r.application && len(r.objects) == 0 {
+			r.names, r.objects, r.sets = prev.names, prev.objects, prev.sets
+		}
 	}
 	if c.releases[ns] == nil {
 		c.releases[ns] = map[string]*releaseRecord{}
 	}
 	c.releases[ns][u.GetName()] = r
-	return !reflect.DeepEqual(prev, r)
+	return settleSides(c.releases[ns]) || !reflect.DeepEqual(prev, r)
+}
+
+// ObserveReleaseDeleted keeps the record of a deleted HelmRelease and reports
+// whether another release of its namespace changed sides.
+func (c *PlatformCollector) ObserveReleaseDeleted(u *unstructured.Unstructured) (changed bool) {
+	c.init()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	releases := c.releases[u.GetNamespace()]
+	if r := releases[u.GetName()]; r != nil {
+		r.gone = true
+	}
+	return settleSides(releases)
 }
 
 // overheadExcluded decides, for a pod or volume in a namespace attributed to
@@ -217,7 +333,7 @@ func (c *PlatformCollector) overheadExcluded(org string, obj metav1.Object) bool
 			return side == platformSide
 		}
 		return releaseOf(releases, func(r *releaseRecord) int {
-			return longest(r.names, func(n string) bool { return strings.Contains("-"+obj.GetName()+"-", "-"+n+"-") })
+			return longest(r.called(), func(n string) bool { return strings.Contains("-"+obj.GetName()+"-", "-"+n+"-") })
 		}) == platformSide
 	}
 	keys := ownerKeys(owner)
@@ -230,7 +346,7 @@ func (c *PlatformCollector) overheadExcluded(org string, obj metav1.Object) bool
 		return side == platformSide
 	}
 	return releaseOf(releases, func(r *releaseRecord) int {
-		return longest(r.names, func(n string) bool { return strings.HasPrefix(owner.Name+"-", n+"-") })
+		return longest(r.called(), func(n string) bool { return strings.HasPrefix(owner.Name+"-", n+"-") })
 	}) == platformSide
 }
 
@@ -291,15 +407,19 @@ func longest(names []string, match func(string) bool) (n int) {
 // than the recorded size, and no more than ownDNSPods of them. Callers hold
 // c.mu.
 func (c *PlatformCollector) ownDNS(pod *corev1.Pod) bool {
-	rec := c.releases[pod.Namespace][vclusterRelease]
 	if pod.Labels[vclusterNamespaceLabel] != vclusterSystemNamespace && pod.Annotations[vclusterObjectNamespaceAnno] != vclusterSystemNamespace {
 		return false
 	}
-	if rec == nil || rec.dns == nil || len(pod.Spec.Containers) != 1 || len(pod.Spec.InitContainers) != 0 {
+	if len(pod.Spec.Containers) != 1 || len(pod.Spec.InitContainers) != 0 {
 		return false
 	}
 	ct := pod.Spec.Containers[0]
-	if ct.Image != rec.dns.Image || !within(ct.Resources.Requests, rec.dns.Resources.Requests) || !within(ct.Resources.Limits, rec.dns.Resources.Limits) {
+	recorded := false
+	for _, r := range c.releases[pod.Namespace] {
+		recorded = recorded || r.platform && r.dns != nil && ct.Image == r.dns.Image &&
+			within(ct.Resources.Requests, r.dns.Resources.Requests) && within(ct.Resources.Limits, r.dns.Resources.Limits)
+	}
+	if !recorded {
 		return false
 	}
 	key := resourceKey("pod", pod.Namespace, pod.Name, string(pod.UID))
@@ -353,6 +473,14 @@ func (c *PlatformCollector) releaseInformer(rescan func(namespace string)) (fact
 	reg, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    event,
 		UpdateFunc: func(_, obj any) { event(obj) },
+		DeleteFunc: func(obj any) {
+			if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				obj = d.Obj
+			}
+			if u, ok := obj.(*unstructured.Unstructured); ok && c.ObserveReleaseDeleted(u) {
+				rescan(u.GetNamespace())
+			}
+		},
 	})
 	if err != nil {
 		slog.Error("openova adapter: release handler not added; no usage is written", "error", err)
@@ -370,7 +498,7 @@ func trimRelease(obj any) (any, error) {
 	}
 	u.SetManagedFields(nil)
 	u.SetAnnotations(nil)
-	if u.GetName() != vclusterRelease {
+	if !holdsDNS(u) {
 		unstructured.RemoveNestedField(u.Object, "spec", "values")
 	}
 	unstructured.RemoveNestedField(u.Object, "status", "history")
