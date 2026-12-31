@@ -90,6 +90,10 @@ func destroyedTerminalStatus(s string) bool {
 func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
+	// A release that runs would save its tombstone after the removal: wait for it. Only a known id takes the lock (Finalise).
+	if _, known := h.deployments.Load(id); known {
+		defer lifecycle.LockRelease(id)()
+	}
 	val, ok := h.deployments.Load(id)
 	if !ok {
 		// Per issue #689 "not found" and "exists but not yours" read
@@ -159,8 +163,8 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// First the in-memory row: background work that still holds it reads
-	// that it is gone and writes no file again after Step 2.
+	// First the in-memory row: background work that still holds it saves
+	// no record again after Step 2 (saveHeld).
 	h.deployments.Delete(id)
 	h.loops.Wake(id) // its standing loops end now
 	notifyRegistrar(h).Remove(id)

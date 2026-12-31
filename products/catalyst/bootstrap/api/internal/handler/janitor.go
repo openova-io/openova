@@ -428,14 +428,12 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 		}
 	}
 
-	// On-disk record.
+	// First the in-memory row, then the on-disk record: a writer that still
+	// holds the deployment saves nothing after the Delete (saveHeld).
+	h.deployments.Delete(id)
 	if h.store != nil {
 		addErr("store delete", h.store.Delete(id))
 	}
-
-	// In-memory cache. Evict only after the on-disk pieces are gone so
-	// a crash mid-reap leaves the deployment recoverable via restoreFromStore.
-	h.deployments.Delete(id)
 	h.loops.Wake(id) // its standing loops end now
 	notifyRegistrar(h).Remove(id)
 

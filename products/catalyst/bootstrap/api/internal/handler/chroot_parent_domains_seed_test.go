@@ -104,6 +104,7 @@ func TestChrootEnsureOrgPoolSeed_TopsUpPartialPool(t *testing.T) {
 		},
 	}
 
+	h.deployments.Store(dep.ID, dep) // both callers hold the deployment
 	added := h.chrootEnsureOrgPoolSeed(dep)
 	// 4 canonical TLDs minus 1 already-present org-pool entry
 	// (omani.homes) = 3 appends. The primary's omani.works row does
