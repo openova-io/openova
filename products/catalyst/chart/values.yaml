@@ -1471,16 +1471,25 @@ catalystApi:
   hpa:
     enabled: false
   # The request is what a worker must have free before the API starts, not what
-  # the API may use: the limit stays 2000m. The strategy is Recreate, so a
+  # the API may use: that is the limit. The strategy is Recreate, so a
   # request that no worker has free leaves the Sovereign without its API after
   # a roll. The smallest worker offered has 2 vCPU, and the pods of every node
   # run on it too: the request stays within a quarter of it
   # (tests/api-single-writer-dr-contract.sh reads the size from
   # infra/providers/*/profile.yaml). Slot 13 sets it from
   # CATALYST_API_CPU_REQUEST.
+  # The limits are shared by the API and the engine it starts (tofu and one
+  # provider program per cloud run in the API's own container). They have to
+  # leave the API room while the engine works on two clouds, or it stops
+  # answering its health check (SOV-699). The literal manifest
+  # api-deployment-kustomize.yaml carries the same figures
+  # (tests/api-stays-up-while-the-engine-works.sh).
   resources:
     requests:
       cpu: 250m
+    limits:
+      cpu: 4000m
+      memory: 6Gi
   # OpenBao address for the bare-URL SSO shim (#3374). Rendered into
   # CATALYST_OPENBAO_ADDR on Sovereign installs only (gated on
   # global.sovereignFQDN in api-deployment.yaml). Empty = the address of
