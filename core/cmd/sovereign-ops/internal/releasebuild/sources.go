@@ -44,11 +44,14 @@ type kitSources struct {
 	problems      []string
 	layerProblems []string
 	repos         map[string]string
-	overridden    map[string]bool
-	plain         []found
-	bySlot        map[string]*slot
-	valueSet      int
-	configMaps    []map[string][]map[string]string
+	// overridden is the reference an image override gives, by the name it replaces.
+	overridden map[string]string
+	plain      []found
+	// onNodes are the images that DaemonSets of the plain manifests run.
+	onNodes    []found
+	bySlot     map[string]*slot
+	valueSet   int
+	configMaps []map[string][]map[string]string
 	// packDocs counts the ConfigMaps of each provider pack, by layerKey and
 	// pack: a file under clusters/_template/providers/<pack>/ belongs to that
 	// pack, which only a Sovereign of that pack applies.
@@ -93,6 +96,15 @@ func (o imageOverride) ref() string {
 	return s
 }
 
+// nameOf is an image without its tag and digest, as an image override names it.
+func nameOf(image string) string {
+	name, _, _ := strings.Cut(image, "@")
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i]
+	}
+	return name
+}
+
 // files returns the regular files under dir of tree whose name matches keep,
 // as slash paths relative to tree, sorted.
 func files(tree, dir string, keep func(name string) bool) ([]string, error) {
@@ -125,7 +137,7 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 	if err != nil {
 		return nil, err
 	}
-	k := &kitSources{repos: map[string]string{}, overridden: map[string]bool{}, bySlot: map[string]*slot{}, packDocs: map[string]map[string]int{},
+	k := &kitSources{repos: map[string]string{}, overridden: map[string]string{}, bySlot: map[string]*slot{}, packDocs: map[string]map[string]int{},
 		patchFiles: patched, patches: map[string]*patch{}}
 	for si, vars := range sets {
 		k.valueSet = si
@@ -172,12 +184,13 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 	// An image of a plain manifest whose name an image override names is
 	// rewritten by that override, which is listed instead.
 	for _, f := range k.plain {
-		name := strings.SplitN(f.value, "@", 2)[0]
-		if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
-			name = name[:i]
-		}
-		if !k.overridden[name] {
+		if k.overridden[nameOf(f.value)] == "" {
 			k.images = append(k.images, f)
+		}
+	}
+	for i, f := range k.onNodes {
+		if to := k.overridden[nameOf(f.value)]; to != "" {
+			k.onNodes[i].value = to
 		}
 	}
 	own, problems, err := k3sImages(tree)
@@ -279,7 +292,7 @@ func (k *kitSources) read(name string, doc []byte) error {
 			return err
 		}
 		for _, im := range append(o.Images, o.Spec.Images...) {
-			k.overridden[im.Name] = true
+			k.overridden[im.Name] = im.ref()
 			k.images = append(k.images, found{im.ref(), where})
 		}
 	case group == "pkg.crossplane.io" && (h.Kind == "Provider" || h.Kind == "Function" || h.Kind == "Configuration"):
@@ -311,6 +324,13 @@ func (k *kitSources) read(name string, doc []byte) error {
 		ims, err := imagesIn(doc)
 		for _, im := range ims {
 			k.plain = append(k.plain, found{im, where})
+		}
+		if err != nil {
+			return err
+		}
+		nodes, err := nodeImages(doc)
+		for _, im := range nodes {
+			k.onNodes = append(k.onNodes, found{im, where})
 		}
 		return err
 	}
