@@ -38,7 +38,7 @@ verdict() {
 }
 
 pin="$(yq e '.dependencies[] | select(.name == "reflector") | .version' "$chart_dir/Chart.yaml")"
-lowest="$(printf '%s\n' "$floor" "$pin" | sort -V | head -n 1)"
+lowest="$(printf '%s\n' "$floor" "$pin" | sort -V | sed -n 1p)"
 verdict "V1 the lower of the pin $pin and the floor" "$floor" "$lowest"
 
 opened="$(grep -o 'fromEntities: \[host\]' "$policy" | wc -l)"

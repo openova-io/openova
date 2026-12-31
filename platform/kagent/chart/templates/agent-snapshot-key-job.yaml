@@ -23,13 +23,14 @@ image, a path or an address changes, as a Job is immutable.
 */ -}}
 {{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
 {{- $image := printf "%s/%s:%s" (index .Values "substrate-podcert").image.registry .Values.podcertCAPools.image.repository .Values.podcertCAPools.image.tag }}
-{{- $bao := include "openova.openbao.address" . }}
 {{- $sa := printf "%s-secrets-birth" .Release.Name }}
 {{- $ca := printf "%s-openbao-ca" $sa }}
 {{- $key := index .Values.generatedSecrets "kagent-rustfs-credentials" }}
 {{- $root := printf "%s/sa/%s/kagent-rustfs-credentials/e%d" .Release.Namespace $sa (int $key.epoch) }}
 {{- $reader := "catalyst-system/sa/catalyst-organization-controller/agent-snapshots/e1" }}
 {{- $store := printf "http://rustfs.%s.svc:9000" .Release.Namespace }}
+{{- $bao := include "openova.openbao.address" . }}
+{{- /* A name: made of addresses, paths and versions, of no value that OpenBao holds. */}}
 {{- $hash := printf "agent-snapshot-key|%s|%s|%s|%s|%s|%s" .Release.Namespace $image $bao $reader $root .Chart.Version | sha256sum | trunc 8 }}
 apiVersion: batch/v1
 kind: Job
