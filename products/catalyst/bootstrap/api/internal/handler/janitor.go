@@ -433,6 +433,7 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 		}
 	}
 
+	h.Provisioning.End(id) // no run of it is left when its state goes
 	// Kubeconfigs (primary + multi-region secondaries).
 	addErr("remove kubeconfigs", lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()))
 

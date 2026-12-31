@@ -190,7 +190,8 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, out)
 		return
 	}
-	h.loops.Wake(id) // its standing loops end now
+	h.Provisioning.End(id) // only now: before the hold is ended this may be a retry's run, which a refused removal leaves alone
+	h.loops.Wake(id)       // its standing loops end now
 	notifyRegistrar(h).Remove(id)
 
 	// Step 1 — the kubeconfigs of ALL its regions, then its cached clusters (the
