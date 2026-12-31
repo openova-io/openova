@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
 // The erasure of a customer (BSS-623) is a saga by choreography. Billing
@@ -235,13 +237,7 @@ func (s *Store) RequestErasure(ctx context.Context, userID, requestedBy string) 
 	if err != nil {
 		return nil, fmt.Errorf("store: erasure: marshal request: %w", err)
 	}
-	eventID, err := newOutboxID(time.Now())
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO event_outbox (id, subject, payload) VALUES ($1, $2, $3)`,
-		eventID, ErasureRequestedSubject, payload); err != nil {
+	if _, err := outbox.InsertTx(ctx, tx, ErasureRequestedSubject, payload); err != nil {
 		return nil, fmt.Errorf("store: erasure: write outbox: %w", err)
 	}
 	report, err := s.erasureReport(ctx, tx, req.ErasureID)

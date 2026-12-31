@@ -32,7 +32,7 @@ type Handler struct {
 	// be registered under.
 	Pool orgpool.Pool
 	// TenantURL is the internal base URL for the tenant service
-	// (e.g., http://tenant.org-services.svc.cluster.local:8083). Used for cross-service
+	// (e.g., http://organizations.org-services.svc.cluster.local:8083). Used for cross-service
 	// membership checks. When empty, authorization helpers fall back to
 	// deny-by-default so we never IDOR silently.
 	TenantURL string

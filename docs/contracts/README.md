@@ -38,6 +38,10 @@ C7, the gate manifest, is checked on every pull request by the workflow
 
 C3 is checked on every pull request by the workflow `check-contracts-ctl`. Its
 rules are written at the head of `scripts/check-event-subjects.py`.
+`docs/contracts/C3-examples/` holds one stored example of each event that goes
+through the outbox (`core/services/shared/outbox`): the relay's test
+`TestOutboxEnvelopeMatchesC3` and the consumers' tests
+`TestReadsOrganizationEvents` read the same files.
 
 C9 is checked on every pull request by the workflow `tree-guards`,
 and on every change to catalyst-api by the test `TestMutatingRoutesContract`.

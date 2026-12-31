@@ -580,17 +580,36 @@ The time is when the numbers were read: after the wipe and before the fire.
 A kind is a lower-case name and is given once. `used` is how many resources
 of the kind the account held, `allowed` how many it may hold, and `left` how
 many the wiped deployment left. Each is a whole number of 0 or more, or `-`
-when it was not measured. Nothing is ever written that was not measured. The
-numbers come from the two tools of the flight checklist:
+when it was not measured. Nothing is ever written that was not measured.
+
+That is the form for a Sovereign on one cloud. For a Sovereign on more than one
+cloud every kind names its cloud, and is given once per cloud:
+
+```
+<UTC time>;<provider>/<kind>=<used>/<allowed>/<left>,...,dns_records=-/-/<left>
+```
+
+`<provider>` is the name that the regions of that cloud report. `dns_records` is
+in no cloud and names none in either form; any other mix of the two forms stops
+the run. Check FND-G13 judges each cloud alone, adds nothing up, and fails when
+the clouds of the value are not exactly those of the record's regions
+(`provision.regions[].provider`), also when a Sovereign on two clouds is given
+the form for one. Each cloud has an `allowed` number of `networks` and one of
+`volumes` or `addresses`.
+
+`scripts/sovereign-lifecycle.sh` writes the value in both forms. The numbers
+come from the two tools of the flight checklist:
 
 - `used` and `left` of a kind of the cloud account: the report that
-  `scripts/flight-sweep.sh` printed in its last listing before the fire. Each
-  entry of its list `kinds` holds `kind`, `used` and the list `leftovers`;
+  `scripts/flight-sweep.sh` printed in its last listing before the fire. Its
+  list `clouds` holds one report per cloud, with its `provider`. Each entry of
+  the list `kinds` of a cloud holds `kind`, `used` and the list `leftovers`;
   `left` is the length of that list. Every kind of the report is given.
 - `allowed`: the limit that the pre-flight gate `scripts/prov-preflight.sh`
   printed after the used count in its checks 3c (`networks`), 3d (`volumes`)
-  and 3e (`buckets`). A kind whose limit no tool printed gets `-`.
-- `dns_records`: `left` is the length of the list `leftovers` of the entry
+  and 3e (`buckets`) for the first cloud of the report, else the `limit` that
+  the kind has in the report. A kind whose limit no tool printed gets `-`.
+- `dns_records`: `left` is the length of the list `leftovers` of the object
   `dns_records` of the same report: the names of the wiped deployment that the
   authoritative servers of its parent domain still answer. That entry has no
   `used`; `used` and `allowed` are `-`. Check FND-G13 never assumes 0: a run

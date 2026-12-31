@@ -28,8 +28,10 @@ verdict          Applies the pass rule to the records in
                  exits 0 if it is green, 1 if not. Without --check it exits 0
                  when the list was printed.
                  There is no mode that opens the gate and no way around it.
-validate-record  Checks one version 2 record against the schema. Exit 0 valid,
-                 1 not valid.
+validate-record  Checks one version 2 record against the schema, and that a
+                 record with result PASS names every required check that its
+                 run owes (pass rule 5: a check that is absent did not pass).
+                 Exit 0 valid, 1 not valid.
 export           Prints the manifest as JSON (the suite reads JSON).
 merge-check      Adds to a version 2 record the result of a check that is
                  proven outside the suite (a script under scripts/). The
@@ -184,7 +186,7 @@ RECORD = {
                         "run_id": (False, "str"), "run_attempt": (False, "int"),
                         "job": (False, {"namespace": (True, "str"), "name": (True, "str"), "uid": (True, "str")})}),
     "provision": (False, {"provider": (True, "str"), "created_at": (True, "time"), "ready_at": (True, "time"),
-                          "regions": (True, ("list", {"id": (True, "str"), "nodes_requested": (True, "int"),
+                          "regions": (True, ("list", {"id": (True, "str"), "provider": (False, "str"), "nodes_requested": (True, "int"),
                                                       "nodes_ready": (True, "int")})),
                           "fresh": (True, "bool"),
                           # The wipe that the fire follows. The suite writes them from its flags; check FND-G13 reads them.
@@ -193,7 +195,7 @@ RECORD = {
                           # account held, how many it may hold, how many the wiped deployment left. A number that
                           # was not measured is left out. The suite writes it from --preflight; check FND-G13 reads it.
                           "preflight": (False, {"measured_at": (True, "time"),
-                                                "kinds": (True, ("list", {"kind": (True, "str"), "used": (False, "int"),
+                                                "kinds": (True, ("list", {"kind": (True, "str"), "provider": (False, "str"), "used": (False, "int"),
                                                                           "allowed": (False, "int"),
                                                                           "leftovers": (False, "int")}))}),
                           # The region separation that every region's Sovereign object states, and the summary line
@@ -774,6 +776,18 @@ def check_value(v, kind, where, out):
             out.append(f"{where}: must be 40 hexadecimal characters")
 
 
+def owed(c, run_in):
+    """Whether a run in run_in owes the record an entry for the required check c.
+
+    A run in the cloud collects every check: the suite writes its own, and merge-check adds those of a script
+    and of the browser. The runs in local and self write the checks of the Go suite alone (SelectChecks in
+    tests/acceptance/sovereign/internal/suite/registry.go): any other check of theirs is a job of its own."""
+    if c["state"] != "required" or run_in not in c["runs_in"] or (run_in == "self" and c["destructive"]):
+        return False
+    impl = str(c.get("implementation") or "")
+    return run_in == "cloud" or (impl.startswith("tests/acceptance/sovereign/internal/suite/") and impl.endswith(".go"))
+
+
 def validate_record(rec, m):
     """Failure lines for one version 2 record. m is the manifest: it gives the `needs` of each check."""
     out = []
@@ -806,11 +820,11 @@ def validate_record(rec, m):
         kinds = provision["preflight"]["kinds"]
         if not kinds:
             out.append("provision.preflight.kinds: must not be empty")
-        names = [k["kind"] for k in kinds]
+        names = [(k.get("provider"), k["kind"]) for k in kinds]
         for i, k in enumerate(kinds):
             if not k["kind"]:
                 out.append(f"provision.preflight.kinds[{i}].kind: must not be empty")
-            elif names.index(k["kind"]) != i:
+            elif names.index((k.get("provider"), k["kind"])) != i:
                 out.append(f"provision.preflight.kinds[{i}].kind: {k['kind']} is listed twice")
             for n in ("used", "allowed", "leftovers"):
                 if k.get(n, 0) < 0:
@@ -863,6 +877,9 @@ def validate_record(rec, m):
             unmet = e["id"] in needs and not set(needs[e["id"]]) <= set(rec["capabilities"])
             if not (e["status"] == "SKIP" and unmet):
                 out.append(f"result: is PASS, but required check {e['id']} has status {e['status']}")
+        for c in m["checks"]:
+            if c["id"] not in seen and owed(c, rec["run_in"]):
+                out.append(f"result: is PASS, but required check {c['id']} is not in the record")
     return out
 
 
@@ -1141,7 +1158,7 @@ def self_test():
              "producer": {"kind": "workflow", "workflow": "foundation-gate.yaml", "run_id": "1", "run_attempt": 1},
              "provision": {"provider": "huawei", "created_at": f"2026-11-{day:02d}T08:00:00Z",
                            "ready_at": f"2026-11-{day:02d}T09:30:00Z",
-                           "regions": [{"id": "region-a", "nodes_requested": 3, "nodes_ready": 3}], "fresh": True},
+                           "regions": [{"id": "region-a", "provider": "cloud-a", "nodes_requested": 3, "nodes_ready": 3}], "fresh": True},
              "artifacts": {"charts": [{"region": "region-a", "namespace": "flux-system", "release": "bp-cilium",
                                        "chart": "bp-cilium", "version": "1.4.20", "pinned": "1.4.20"}],
                            "images": [{"region": "region-a", "ref": "ghcr.io/openova-io/openova/catalyst-api:aaaaaaa",
@@ -1343,10 +1360,26 @@ def self_test():
     r = validate_record(dict(skipped, result="PASS"), mv)
     check("rule 5: result PASS with a required check skipped although it applied is refused", has(r, "has status SKIP"), r)
     unmet = dict(valid, result="PASS")
-    unmet["checks"] = [e for e in valid["checks"] if e["id"] != "FND-G05"] + [
+    unmet["checks"] = with_check(valid, "FND-G05", "PASS")["checks"] + [
+        {"id": "FND-G09", "state_at_run": "required", "status": "PASS"},
         {"id": "FND-G14", "state_at_run": "required", "status": "SKIP", "reason": "needs upgrade-path"}]
     r = validate_record(unmet, mv)
     check("CONTROL: result PASS with a required check skipped for unmet needs is valid", r == [], r)
+    absent = dict(unmet, checks=[e for e in unmet["checks"] if e["id"] != "FND-G05"])
+    r = validate_record(absent, mv)
+    check("rule 5: result PASS with a required check that is not in the record is refused",
+          r == ["result: is PASS, but required check FND-G05 is not in the record"], r)
+    r = validate_record(dict(absent, result="FAIL"), mv)
+    check("CONTROL: a record with result FAIL need not name every required check", r == [], r)
+    suite = "tests/acceptance/sovereign/internal/suite/check_a.go"
+    lanes = [("a check of the cloud alone is not owed by a local run", ["cloud"], suite, False, "local", False),
+             ("a script's check is owed in the cloud", ["cloud"], "scripts/a.sh", False, "cloud", True),
+             ("a script's check is not owed by a local run, its own job proves it", ["local"], "scripts/a.sh", False, "local", False),
+             ("a check of the suite is owed by a local run", ["local"], suite, False, "local", True),
+             ("a destructive check is not owed by a run in self", ["cloud", "self"], suite, True, "self", False)]
+    for name, runs_in, impl, destructive, lane, want in lanes:
+        c = {"id": "FND-G01", "state": "required", "runs_in": runs_in, "implementation": impl, "destructive": destructive}
+        check("rule 5: " + name, owed(c, lane) is want, owed(c, lane))
     r = validate_record(dict(valid, not_a_field=1), mv)
     check("record: a field that is not in the schema is refused", has(r, "not_a_field: unknown field"), r)
     r = validate_record(dict(valid, part="one"), mv)
@@ -1370,13 +1403,13 @@ def self_test():
 
     def flown(kinds, at="2026-11-20T05:55:00Z"):
         return dict(wiped, provision=dict(wiped["provision"], preflight={"measured_at": at, "kinds": kinds}))
-    counted = [{"kind": "networks", "used": 1, "allowed": 5, "leftovers": 0}, {"kind": "dns_records", "leftovers": 0}, {"kind": "servers"}]
+    counted = [{"kind": "networks", "provider": p, "used": 1, "allowed": 5, "leftovers": 0} for p in ("cloud-a", "cloud-b")] + [{"kind": "dns_records"}]
     r = validate_record(flown(counted), mv)
-    check("CONTROL: a record with the numbers of the flight checklist is valid", r == [], r)
+    check("CONTROL: a record with the numbers of the flight checklist, one kind in two clouds, is valid", r == [], r)
     r = validate_record(flown([]), mv)
     check("record: pre-flight numbers of no kind are refused", has(r, "provision.preflight.kinds: must not be empty"), r)
-    r = validate_record(flown(counted + [{"kind": "networks", "leftovers": 0}]), mv)
-    check("record: a kind listed twice in the pre-flight numbers is refused",
+    r = validate_record(flown(counted + [{"kind": "networks", "provider": "cloud-b", "leftovers": 0}]), mv)
+    check("record: a kind listed twice for one cloud in the pre-flight numbers is refused",
           has(r, "provision.preflight.kinds[3].kind: networks is listed twice"), r)
     r = validate_record(flown([{"kind": "", "leftovers": 0}]), mv)
     check("record: a pre-flight kind without a name is refused", has(r, "provision.preflight.kinds[0].kind: must not be empty"), r)
