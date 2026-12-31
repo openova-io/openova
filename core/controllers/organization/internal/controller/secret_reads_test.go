@@ -31,13 +31,11 @@ import (
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 )
 
-const controllerChartDir = "../../../../../products/catalyst/chart/templates/controllers/"
-
 // controllerRoleFiles are the chart's files with a right of this controller.
 var controllerRoleFiles = []string{
-	"organization-controller-clusterrole.yaml",
-	"organization-controller-console-tls-secret-role.yaml",
-	"organization-controller-secrets-role.yaml",
+	"../../../../../products/catalyst/chart/templates/controllers/organization-controller-clusterrole.yaml",
+	"../../../../../products/catalyst/chart/templates/controllers/organization-controller-console-tls-secret-role.yaml",
+	"../../../../../products/catalyst/chart/templates/controllers/organization-controller-secrets-role.yaml",
 }
 
 // receiverFile names the token Secret of the Receiver sovereign-gitea.
@@ -84,7 +82,7 @@ func chartSecretRules(t *testing.T, federationNamespace string) []chartSecretRul
 	}
 	var rules []chartSecretRule
 	for _, name := range controllerRoleFiles {
-		raw, err := os.ReadFile(filepath.FromSlash(controllerChartDir + name))
+		raw, err := os.ReadFile(filepath.FromSlash(name))
 		if err != nil {
 			t.Fatal(err)
 		}

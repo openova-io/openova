@@ -165,7 +165,7 @@ images "$TMP/org.yaml" > "$TMP/org-images.txt"
 get "$TMP/org.yaml" WorkerPool kagent-default '.spec.workerImage' >> "$TMP/org-images.txt"
 yq -N '.harnessImages.kagent, .harnessImages.claude, .harnessImages.codex' "$TMP/harness.yaml" >> "$TMP/org-images.txt"
 # The platform's own image goes by the tag of its pin, as in the release substrate.
-own_image="harbor.openova.io/$(yq -N '.podcertCAPools.image | .repository + ":" + .tag' "$V")"
+own_image="$(yq -N '."substrate-podcert".image.registry + "/" + .podcertCAPools.image.repository + ":" + .podcertCAPools.image.tag' "$V")"
 is "every image of the Organization release is by digest, but the platform's own" \
   "$(grep -v -E '^harbor\.openova\.io/[^@:]+@sha256:[0-9a-f]{64}$' "$TMP/org-images.txt" | tr '\n' ' ')/$(grep -c . "$TMP/org-images.txt" || true)" "$own_image /6"
 if grep -q -E 'secretKeyRef|secretRef|apiKeySecret|secretName|^ *secret:|SecretRef' "$TMP/org.yaml"; then
@@ -483,9 +483,9 @@ accepts "the registry of the installation" bp-kagent-acme "$NS" "${HOSTED[@]}" -
 } | sort -u > "$TMP/registry-images.txt"
 # The platform's own image is not in that list: the release substrate runs the
 # same pin, so a release copies it with the kit's images.
-is "the platform's own image is on that registry too" "$(grep -c -x -F "registry.example/${own_image#harbor.openova.io/}" "$TMP/registry-images.txt")" "1"
+is "the platform's own image is on that registry too" "$(grep -c -x -F "registry.example/${own_image#*/}" "$TMP/registry-images.txt")" "1"
 is "with global.imageRegistry every image is on that registry, and the images Chart.yaml lists for a release are these" \
-  "$(grep -v -x -F "registry.example/${own_image#harbor.openova.io/}" "$TMP/registry-images.txt" | sed 's/^registry\.example\/proxy-ghcr\//ghcr.io\//' | tr '\n' ' ')" \
+  "$(grep -v -x -F "registry.example/${own_image#*/}" "$TMP/registry-images.txt" | sed 's/^registry\.example\/proxy-ghcr\//ghcr.io\//' | tr '\n' ' ')" \
   "$(yq -N '.annotations["artifacthub.io/images"] | from_yaml | .[].image' "$CHART_DIR/Chart.yaml" | sort -u | tr '\n' ' ')"
 is "what is in ate-system is the Organization's pool, its identity and its fence, and each name carries the Organization" \
   "$(yq -N 'select(.metadata.namespace == "ate-system") | .kind + "/" + .metadata.name' "$H" | sort | tr '\n' ' ')" \

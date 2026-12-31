@@ -242,10 +242,10 @@ helm template smoke-rbac . \
   --set global.sovereignFQDN=hw293.omantel.biz \
   --show-only "$CR_TEMPLATE" > "$TMP/clusterrole.yaml"
 helm template smoke-rbac . \
-  --set global.sovereignFQDN=hw293.omantel.biz \
+  --set global.sovereignFQDN=sovereign.example.org \
   --show-only templates/controllers/organization-controller-secrets-role.yaml > "$TMP/secrets-role.yaml"
 helm template smoke-rbac . \
-  --set global.sovereignFQDN=hw293.omantel.biz \
+  --set global.sovereignFQDN=sovereign.example.org \
   --set controllers.organization.federationSecretNamespace=org-federation \
   --show-only templates/controllers/organization-controller-secrets-role.yaml > "$TMP/secrets-role-federation.yaml"
 
@@ -308,7 +308,7 @@ PY
 grep -q "CATALYST_FEDERATION_SECRET_NAMESPACE" "$TMP/org.yaml" && {
   echo "FAIL: the Deployment names a federation namespace while the value is empty" >&2; exit 1; }
 helm template smoke-rbac . \
-  --set global.sovereignFQDN=hw293.omantel.biz \
+  --set global.sovereignFQDN=sovereign.example.org \
   --set controllers.organization.federationSecretNamespace=org-federation \
   --show-only templates/controllers/organization-controller-deployment.yaml > "$TMP/org-federation.yaml"
 got="$(yq '.spec.template.spec.containers[0].env[] | select(.name == "CATALYST_FEDERATION_SECRET_NAMESPACE") | .value' "$TMP/org-federation.yaml")"
