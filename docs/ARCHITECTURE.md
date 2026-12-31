@@ -208,7 +208,7 @@ Components are categorized by where they run:
 |---|---|---|
 | **Catalyst control plane** | Host namespaces of the region clusters. `bp-catalyst-platform`, which carries the API, the console and most controllers, runs in the primary region only (§10.7). A region is one cluster, with no separate management cluster ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md)) | console, marketplace, admin, projector, catalog-svc, provisioning, environment-controller, blueprint-controller, useraccess-controller, organization-controller, application-controller, continuum-controller, billing, gitea, nats-jetstream, openbao, keycloak, observability (Grafana stack) |
 | **Per-host-cluster infrastructure** | Every region's cluster, one host namespace per component ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md)) | cilium, external-dns, powerdns, coraza, flux, crossplane, opentofu (Phase-0 only), sealed-secrets (Phase-0 only), cert-manager, external-secrets, kyverno, trivy, falco, sigstore, syft-grype, vpa, keda, reloader, seaweedfs, velero, harbor |
-| **Application Blueprints** | Inside per-Org vClusters | cnpg, cnpg-pair, ferretdb, valkey, clickhouse, opensearch, stalwart, livekit, matrix, stunner, guacamole, milvus, vllm, kserve, knative, librechat, bge, llm-gateway, anthropic-adapter, langfuse, nemo-guardrails, temporal, flink, debezium, iceberg, openmeter, litmus |
+| **Application Blueprints** | Inside per-Org vClusters | cnpg, cnpg-pair, ferretdb, valkey, valkey-instance, clickhouse, opensearch, stalwart, livekit, matrix, stunner, guacamole, milvus, vllm, kserve, knative, librechat, bge, llm-gateway, anthropic-adapter, langfuse, nemo-guardrails, temporal, flink, debezium, iceberg, openmeter, litmus |
 
 The **same upstream technology** can serve in multiple categories. For example: Valkey is **not** part of the control plane (JetStream KV replaces it there) but **is** available as an Application Blueprint when a User wants Redis-compatible caching. Similarly, NATS JetStream is the event spine of the control plane, and a product that needs events gets its own instance of `bp-nats-jetstream` in its own namespace, never the platform's ([ADR-0041](adr/0041-product-events-on-an-own-jetstream-instance.md); target, not built: SVC-372).
 
@@ -1063,6 +1063,7 @@ Optional and à la carte. Users install them as Applications when they need them
 | `bp-cnpg-pair` | **Active-hot-standby PG pair** — primary in region A, ReplicaCluster in region B over Cilium ClusterMesh. **Synchronous `remote_apply`** for zero-tx-loss multi-region (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards added by PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Orchestrated by `bp-continuum` | Synchronous |
 | `bp-ferretdb` | MongoDB wire protocol on PostgreSQL | Via CNPG WAL streaming |
 | `bp-valkey` | Redis-compatible cache | REPLICAOF |
+| `bp-valkey-instance` | An Organization's own Valkey server, ordered from the catalog: profile `cache` or `durable`, password as a mounted file | None: one server in one region |
 | `bp-clickhouse` | OLAP analytics | ReplicatedMergeTree |
 | `bp-opensearch` | Search + hot SIEM backend | Cross-cluster replication |
 
