@@ -178,6 +178,66 @@ func TestAMachineOfAnotherInstallationIsLeftAlone(t *testing.T) {
 	}
 }
 
+// A caller whose variable is not set asked for the guard: it is no call without one.
+func TestAnEmptyInstallationIsRefused(t *testing.T) {
+	for _, installation := range []string{"one", ""} {
+		for _, args := range [][]string{{"--installation="}, {"--installation", ""}, {"--installation= "}} {
+			for _, more := range [][]string{nil, {"--erase-data"}} {
+				s := newStandIn(t)
+				p := testPlan(diskA)
+				p.Installation = installation
+				s.ready(p)
+				before := s.state()
+				call := slices.Concat([]string{"machine-remove", "--root=" + s.root}, args, more)
+				if _, err := Main(context.Background(), call, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--installation is empty, so nothing was removed") {
+					t.Fatalf("%q: %v", call, err)
+				}
+				if d := diff(before, s.state()); d != nil {
+					t.Fatalf("%q changed: %v", call, d)
+				}
+			}
+		}
+	}
+	if _, err := Main(context.Background(), []string{"machine-check", "--installation=", "--plan=x"}, &bytes.Buffer{}); err == nil || err.Error() != machineUsage {
+		t.Errorf("another action takes it: %v", err)
+	}
+}
+
+// The data of an installation that has a name is erased only by its name, and
+// the refusal gives the call that does it.
+func TestDataIsErasedOnlyByTheInstallationsName(t *testing.T) {
+	s := newStandIn(t)
+	p := testPlan(diskA)
+	p.Installation = "one"
+	s.ready(p)
+	s.install()
+	refused := func() {
+		t.Helper()
+		before := s.state()
+		s.cmds = nil
+		out, err := s.m.remove(context.Background(), true)
+		if err == nil || !strings.Contains(err.Error(), `"one"`) || !strings.Contains(strings.Join(out, ""), `machine-remove --installation=\"one\" --erase-data`) {
+			t.Fatalf("%v, %v", out, err)
+		}
+		if d := diff(before, s.state()); d != nil || s.cmds != nil {
+			t.Fatalf("changed: %v, ran: %v", d, s.cmds)
+		}
+	}
+	refused()
+	out, err := s.m.remove(context.Background(), false)
+	s.must(err)
+	if !strings.Contains(out[0], `"check":"installation"`) || !strings.Contains(out[0], `"subject":"one"`) {
+		t.Errorf("the first finding does not name what is removed: %s", out[0])
+	}
+	refused() // also when only the data is left
+	if _, err := s.m.prepare(context.Background(), p); err == nil || !strings.Contains(err.Error(), `machine-remove --installation="one" --erase-data`) {
+		t.Errorf("the way out is not the one that works: %v", err)
+	}
+	if out, err := s.m.removeOf(context.Background(), "one", true); err != nil || s.m.exists(machineRecord) || !strings.Contains(out[0], `"subject":"one"`) {
+		t.Errorf("%v, %v", out, err)
+	}
+}
+
 func TestContentArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"machine-content"},

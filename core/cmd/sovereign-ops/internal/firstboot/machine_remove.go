@@ -62,6 +62,14 @@ func (m *machine) remove(ctx context.Context, erase bool) ([]string, error) {
 	return m.removeOf(ctx, "", erase)
 }
 
+// eraseCall is the call that erases the data of the record's installation.
+func (r *record) eraseCall() string {
+	if r.Installation == "" {
+		return "machine-remove --erase-data"
+	}
+	return fmt.Sprintf("machine-remove --installation=%q --erase-data", r.Installation)
+}
+
 // removeOf is remove, only when the machine is the named installation's.
 func (m *machine) removeOf(ctx context.Context, installation string, erase bool) ([]string, error) {
 	unlock, err := m.lock()
@@ -84,6 +92,14 @@ func (m *machine) removeOf(ctx context.Context, installation string, erase bool)
 	if fault := m.foreign(rec); fault != "" {
 		f.add("record", findingRefused, "", fault+": nothing was removed", foreignRepair)
 		return f.lines(), errors.New(fault + ", so nothing was removed")
+	}
+	if rec.Installation != "" {
+		if erase && installation == "" {
+			f.add("installation", findingRefused, rec.Installation, "the machine carries this installation, and its data is erased only by a call that names it: nothing was removed",
+				"when it is the one you mean: "+rec.eraseCall())
+			return f.lines(), fmt.Errorf("the machine carries the installation %q and the call names none, so nothing was removed", rec.Installation)
+		}
+		f.add("installation", findingStated, rec.Installation, "this is the installation that is removed", "")
 	}
 	if !rec.Kept {
 		rec.Ready, rec.Removing = false, true
@@ -118,10 +134,10 @@ func (m *machine) removeOf(ctx context.Context, installation string, erase bool)
 		if names == nil { // the owner erased every one himself
 			last = "the cluster is gone, and its disks are empty"
 			f.add("data", findingStated, strings.Join(all, " "), "nothing is on the disks of the installation any more, and the record "+machineRecord+" still names them",
-				"machine-remove --erase-data ends it: it deletes the record and the key of the secret store ("+sealDir+")")
+				rec.eraseCall()+" ends it: it deletes the record and the key of the secret store ("+sealDir+")")
 		} else {
 			f.add("data", findingStated, strings.Join(names, " "), "the data of the Applications' volumes is still there (file system kube-volumes), and the record "+machineRecord+" names it"+seal,
-				"when it is not needed any more: machine-remove --erase-data")
+				"when it is not needed any more: "+rec.eraseCall())
 		}
 		if err := m.keepOnly(&record{Machine: rec.Machine, NodeIP: rec.NodeIP, Installation: rec.Installation, Before: rec.Before, Disks: rec.Disks, Kept: true}, true); err != nil {
 			return f.lines(), err

@@ -644,7 +644,7 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 	root := fs.String("root", "/", "the root folder of the machine")
 	plan := fs.String("plan", "", "the plan: what the owner says about the machine; - reads it from the standard input")
 	erase := fs.Bool("erase-data", false, "machine-remove: write the data disks with zeros too")
-	owner := fs.String("installation", "", "machine-remove: only when the machine is this installation's")
+	owner := fs.String("installation", "", "machine-remove: only when the machine is this installation's; demanded with --erase-data when the machine names one")
 	want := fs.String("want", "", "machine-content: the version of the node content")
 	layerSum := fs.String("layer-sha256", "", "machine-content: the sum of the content's layer, which comes on the standard input")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
@@ -656,8 +656,14 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 	ctx, stop := hangUp(ctx)
 	defer stop()
 	m := newMachine(*root, stderr)
-	if *owner != "" && action != "machine-remove" {
+	guarded := false
+	fs.Visit(func(f *flag.Flag) { guarded = guarded || f.Name == "installation" })
+	if guarded && action != "machine-remove" {
 		return nil, errors.New(machineUsage)
+	}
+	// A caller whose variable is not set asked for the guard and gave none.
+	if guarded && strings.TrimSpace(*owner) == "" {
+		return nil, errors.New("--installation is empty, so nothing was removed: name the installation that may be removed")
 	}
 	if action == machineContent {
 		if *plan != "" || *erase {

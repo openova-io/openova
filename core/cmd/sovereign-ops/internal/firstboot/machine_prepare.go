@@ -322,7 +322,7 @@ func (m *machine) prepareDisks(ctx context.Context, p machinePlan, rec *record) 
 				_, use = m.partsFault(ctx, d, *r)
 			}
 			if use != "" {
-				next := "run machine-remove --erase-data (it erases every disk of the installation)"
+				next := "run " + rec.eraseCall() + " (it erases every disk of the installation)"
 				if r.Hardware == "" { // the removal cannot tell it, empty, from another empty disk
 					next = "move the folder " + catalystDir + " away (what this program changed on the system disk then stays)"
 				}

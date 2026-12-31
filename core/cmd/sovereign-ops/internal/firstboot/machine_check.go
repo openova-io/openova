@@ -73,7 +73,7 @@ func (m *machine) checkEarlier(f *findings, p machinePlan, rec *record) {
 		return
 	case rec != nil && rec.Kept:
 		f.add(c, findingRefused, "", "an installation was removed from this machine and its data was kept on the disks",
-			"save what you need from the disks, then run machine-remove --erase-data")
+			"save what you need from the disks, then run "+rec.eraseCall())
 		return
 	case rec != nil && rec.Installation != p.Installation:
 		f.add(c, findingRefused, rec.Installation, "the machine was made fit for another installation, which may run on it",
