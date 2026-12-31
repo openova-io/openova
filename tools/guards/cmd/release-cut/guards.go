@@ -9,7 +9,7 @@ import (
 
 // judge runs the guards on commit, the commit that is released, checked out in w. Every cut comes
 // through here before it publishes anything, whichever way it was started: batch with the commit it
-// makes or, with nothing to write, with main's head, and runGuards with a commit that is given. A
+// makes or, with nothing to write, with its base, and runGuards with a commit that is given. A
 // guard that refuses and one that could not run stop the cut alike. base is the commit the cut
 // starts from.
 func judge(w gitRepo, stderr io.Writer, guards []string, commit, base string) error {
@@ -63,6 +63,6 @@ func judgeGiven(repo, commit string, guards []string, stderr io.Writer) error {
 		return err
 	}
 	defer func() { _, _ = g.run("worktree", "remove", "--force", wt) }()
-	// The cut starts from the commit given, as a cut with nothing to write starts from main's head.
+	// The cut starts from the commit given, as a cut with nothing to write does from its base.
 	return judge(gitRepo{dir: wt}, stderr, guards, sha, sha)
 }

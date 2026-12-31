@@ -11,10 +11,11 @@
 # A Pod IP (`${POD_IP}` or a literal) or a name nothing in the render serves
 # (a peer region that is not configured) fails.
 #
-# Why: the S3 gateway of SeaweedFS 4.22 adds every filer the master names to
-# its filer list and never removes one (weed/wdclient/filer_client.go:382-383).
-# Upstream announces the filer as ${POD_IP}; after the filer Pod moved, each
-# gateway kept the dead IP and, on every lookup of a key that does not exist
+# Why: SeaweedFS 4.22's S3 gateway added every filer the master names to its
+# filer list and never removed one; 4.59 drops a filer the master no longer
+# names (weed/wdclient/filer_client.go:605-679), but dials a dead address
+# until then. Upstream announces the filer as ${POD_IP}; after the filer Pod
+# moved, each gateway kept the dead IP and, on every lookup of a key that does not exist
 # yet (every upload), dialled it and waited ~20 s for the TCP timeout
 # (hw307, 16-17 Nov 2026: `dial tcp 10.42.1.131:18888: i/o timeout`, journey
 # J2 upload 21 s instead of ~1 s).
@@ -27,7 +28,7 @@
 #      of that Service;
 #   3. the S3 gateway Pod template carries checksum/filer-advertise = sha256 of
 #      the filer's announced form, so a change of that form restarts the
-#      gateways (they never forget an address);
+#      gateways and none keeps the address of before;
 #   4. no NodePort.
 # Then the checker is run on two broken copies (filer announced as ${POD_IP};
 # filer.sync pointed at a region the render does not serve) and must refuse

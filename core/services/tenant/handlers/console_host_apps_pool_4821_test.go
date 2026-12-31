@@ -39,17 +39,18 @@ func TestConsoleHost_FollowsTheChosenDomain(t *testing.T) {
 // reason, before the store is asked (the Handler has none), so nothing is
 // written and nothing is paid.
 func TestCreateOrg_RefusesADomainOutsideThePool(t *testing.T) {
-	const body = `{"slug":"acme","name":"Acme","parent_domain":".works.example"}`
 	for _, tc := range []struct {
-		name string
-		pool orgpool.Pool
-		want string
+		name   string
+		pool   orgpool.Pool
+		chosen string
+		want   string
 	}{
-		{"other domains are offered", testPool, `Addresses under "works.example" cannot be made here. Choose one of: homes.example, rest.example.`},
-		{"no domain is offered", orgpool.New(""), `Addresses under "works.example" cannot be made here: this installation offers no domains.`},
+		{"other domains are offered", testPool, ".works.example", `Addresses under "works.example" cannot be made here. Choose one of: homes.example, rest.example.`},
+		{"no domain is offered", orgpool.New(""), ".works.example", `Addresses under "works.example" cannot be made here: this installation offers no domains.`},
+		{"no domain is offered and none was chosen", orgpool.New(""), "", "An address cannot be made here: this installation offers no domains."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := createOrgWith(t, &Handler{Pool: tc.pool}, body)
+			rec := createOrgWith(t, &Handler{Pool: tc.pool}, `{"slug":"acme","name":"Acme","parent_domain":"`+tc.chosen+`"}`)
 			if rec.Code != http.StatusUnprocessableEntity {
 				t.Fatalf("status %d, want 422; body %s", rec.Code, rec.Body.String())
 			}
@@ -96,5 +97,8 @@ func TestAddressRefusal_OnlyBeforeThePayment(t *testing.T) {
 		if (got != "") != tc.refused {
 			t.Errorf("status %q, %q under %q: refusal %q, want refused=%v", tc.status, tc.slug, tc.domain, got, tc.refused)
 		}
+	}
+	if got := (&Handler{}).addressRefusal(&store.Tenant{Status: statusPendingPayment, Slug: "acme"}); got == "" {
+		t.Error("an unpaid order without a domain, where none is offered, can be paid")
 	}
 }

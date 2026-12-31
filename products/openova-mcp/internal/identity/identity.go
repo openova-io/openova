@@ -132,6 +132,13 @@ type Identity struct {
 	// the agent acting in OrgID. Empty for every other token. Echoed by whoami.
 	Agent string
 
+	// ProjectLimited says that the agent token carries the claim `project`:
+	// the agent may create and change only the Applications of one project.
+	// Project is that project's name, or empty when the claim names none; the
+	// agent then changes nothing. Both echoed by whoami.
+	ProjectLimited bool
+	Project        string
+
 	// RawBearer is the compact JWT the caller presented, retained so the
 	// thin-facade tool handlers can forward the caller's IDENTITY verbatim
 	// to the real catalyst-api endpoint (the endpoint's own authz is the
@@ -198,7 +205,7 @@ type Resolver struct {
 	// builds a CANDIDATE list (#4101 — "the keyfunc tries the mounted key
 	// first, then the local one") after a single pinned key rejected every
 	// Enter-org token with `crypto/rsa: verification error`. #5175 filed the
-	// same option for the MCP; UAT rows 212/213 on hw293 are what it costs
+	// same option for the MCP; UAT rows 212/213 are what it costs
 	// unimplemented — an Org-scoped bearer the same catalyst-api accepts
 	// (whoami 200, orgScoped:true) refused here 3/3.
 	//
@@ -411,11 +418,13 @@ func (r *Resolver) Resolve(rawBearer string) (*Identity, error) {
 }
 
 // tokenClaims is the claim set Resolve parses: the shared contract plus the
-// claims `agent` and `acting_person`, which only an agent token carries.
+// claims `agent`, `acting_person` and `project`, which only an agent token
+// carries.
 type tokenClaims struct {
 	sharedauth.Claims
 	Agent        string        `json:"agent,omitempty"`
 	ActingPerson *actingPerson `json:"acting_person,omitempty"`
+	Project      projectClaim  `json:"project"`
 }
 
 // actingPerson is the claim `acting_person` of an agent token: the person of
@@ -468,7 +477,8 @@ func KeyID(pub *rsa.PublicKey) string {
 // The tier is the claim `tier` alone, capped at developer: role, groups and
 // capabilities are not read. A token with the claim `acting_person` takes its
 // tier from that claim, which must name an email and the tier admin, so only
-// an agent acting for a person of tier admin sees create_application.
+// an agent acting for a person of tier admin sees create_application. The
+// claim `project` is carried onto the Identity; the tools read it there.
 func (r *Resolver) fromAgentClaims(claims *tokenClaims, verifiedBy *rsa.PublicKey, kid string) (*Identity, error) {
 	if r.mode != VerifyRS256PublicKey || verifiedBy == nil {
 		return nil, errors.New("identity: agent token refused: only an RS256 resolver with a key set accepts agent tokens")
@@ -512,6 +522,7 @@ func (r *Resolver) fromAgentClaims(claims *tokenClaims, verifiedBy *rsa.PublicKe
 		return nil, err
 	}
 	id.Agent = claims.Agent
+	id.ProjectLimited, id.Project = claims.Project.set, claims.Project.name
 	return id, nil
 }
 
@@ -554,7 +565,7 @@ func (r *Resolver) scope(claims *sharedauth.Claims, tier Tier) (*Identity, error
 		// (requireDeployment + the deployment-addressed route table), which
 		// the endpoint's OWN OrgScopeGuard then 403s — an opaque
 		// "org-scoped-forbidden" surfacing far from its actual cause (the
-		// live hw270 symptom: an Org-admin token hit the only deployed
+		// live symptom: an Org-admin token hit the only deployed
 		// instance, mode=sovereign, and list_applications 403'd). Reject up
 		// front with a clear, actionable identity error instead.
 		if r.pinnedCtx == ContextSovereign && id.Context == ContextOrganization {
@@ -570,7 +581,7 @@ func (r *Resolver) scope(claims *sharedauth.Claims, tier Tier) (*Identity, error
 		// the check whose message promised admin-only, and reached the
 		// Sovereign-wide tool surface.
 		//
-		// MEASURED on hw299 with exactly such a session: list_applications
+		// MEASURED live with exactly such a session: list_applications
 		// returned 11 applications across 6 namespaces including another
 		// Organization's; get_application read that Org's app in full; and
 		// create_application CREATED an Application inside it (HTTP 201).

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/services/billing/store"
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -178,10 +180,43 @@ func (h *Handler) answerQuestion(w http.ResponseWriter, r *http.Request, req che
 	}
 }
 
+// findSamePurchase says whether the caller already ordered this purchase, or
+// anything for its Organization: an AlreadyOrderedError, or nil. It writes
+// nothing. living are the Organizations of the purchase that were reported
+// deleted and exist.
+func (h *Handler) findSamePurchase(ctx context.Context, order *store.Order, besides string) (living []string, err error) {
+	cust, err := h.Store.GetCustomerByUserID(ctx, middleware.UserIDFromContext(ctx))
+	if err != nil || cust == nil {
+		return nil, err
+	}
+	order.CustomerID = cust.ID
+	gone, living, err := h.goneOrganizations(ctx, order)
+	if err != nil {
+		return nil, err
+	}
+	return living, h.Store.FindSamePurchase(ctx, order, besides, gone)
+}
+
+// answerSamePurchase answers what findSamePurchase found or why it could not
+// look. false: there is no such order, and nothing was answered.
+func answerSamePurchase(w http.ResponseWriter, err error, living []string) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, errTenantUnavailable):
+		slog.Error("checkout: look for the same purchase", "error", err)
+		respond.Error(w, http.StatusBadGateway, msgTenantUnavailable)
+	case !answerRepeatedCheckout(w, err, living...):
+		slog.Error("checkout: look for the same purchase", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to look up your orders")
+	}
+	return true
+}
+
 // answerWhetherOrdered says whether the caller already ordered this purchase, and
 // writes nothing. It is priced like the order it stands for, so both compare the
 // same normalised content and refuse the same purchases.
-func (h *Handler) answerWhetherOrdered(w http.ResponseWriter, r *http.Request, req checkoutRequest, userID string) {
+func (h *Handler) answerWhetherOrdered(w http.ResponseWriter, r *http.Request, req checkoutRequest) {
 	ctx := r.Context()
 	topology, err := normalizeTopology(req.Topology)
 	if err != nil {
@@ -195,22 +230,8 @@ func (h *Handler) answerWhetherOrdered(w http.ResponseWriter, r *http.Request, r
 		respond.JSON(w, status, body)
 		return
 	}
-	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
-	var gone, living []string
-	if err == nil && cust != nil {
-		order := req.order(cust.ID, topology, priced)
-		if gone, living, err = h.goneOrganizations(ctx, order); err == nil {
-			err = h.Store.FindSamePurchase(ctx, order, req.BesidesOrder, gone)
-		}
-	}
-	switch {
-	case err == nil:
+	living, err := h.findSamePurchase(ctx, req.order("", topology, priced), req.BesidesOrder)
+	if !answerSamePurchase(w, err, living) {
 		respond.JSON(w, http.StatusOK, map[string]bool{"already_ordered": false})
-	case errors.Is(err, errTenantUnavailable):
-		slog.Error("checkout: look for the same purchase", "error", err)
-		respond.Error(w, http.StatusBadGateway, msgTenantUnavailable)
-	case !answerRepeatedCheckout(w, err, living...):
-		slog.Error("checkout: look for the same purchase", "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to look up your orders")
 	}
 }

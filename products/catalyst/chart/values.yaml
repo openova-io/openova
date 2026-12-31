@@ -69,8 +69,9 @@ global:
   # credentials or open a deployment record without an owner. Empty = nobody.
   parentAdminEmails: ""
   # orgPoolDomains (ORG_POOL_DOMAINS): the pool domains this Sovereign serves,
-  # comma-separated; empty serves the apps pool only on a local Sovereign, and
-  # orgServices.provisioning.seededPoolDomains on a central one recorded before.
+  # comma-separated; empty serves the org-pool entry of the create
+  # (orgServices.provisioning.tenantParentDomain), else the own zone on a local
+  # Sovereign, else none (templates/org-services/_org-pool-helpers.tpl).
   orgPoolDomains: ""
   # defaultStorageClass — the storage class of this Sovereign (CLD-030).
   # The bootstrap-kit slot 13 sets it from the kit key
@@ -1192,7 +1193,9 @@ services:
 # section 2.2), as a JSON list in one string. Each entry has exactly the
 # keys caller (the TokenReview user name of the workload), organizations
 # (["*"] or a list of slugs), maxTier (viewer or developer) and agents
-# (["*"] or a list of agent names). An entry of the own-Organization form,
+# (["*"] or a list of agent names), and may have the key project: every
+# token of that caller then creates and changes the Applications of that one
+# project only, whatever the caller asks for. An entry of the own-Organization form,
 # caller system:serviceaccount:{organization}:<name> with organizations
 # ["{organization}"], admits the ServiceAccount <name> of every namespace
 # of an Organization (label openova.io/organization), for that Organization
@@ -1515,7 +1518,7 @@ catalystApi:
   # `nats://nats-jetstream.nats-system.svc.cluster.local:4222`. Override
   # at Sovereign level only when running an out-of-cluster NATS
   # (uncommon; the bp-nats-jetstream Blueprint deploys an in-cluster
-  # broker by default).
+  # broker by default). The organization-controller takes the same address.
   natsURL: ""
   # ACC-204 — the internal listener of the access broker that the finding
   # disposition route forwards to (CATALYST_ACCESS_BROKER_URL). Empty = the
@@ -2256,13 +2259,11 @@ orgServices:
     # (the funnel-terminal failure on every prior env; first root-caused on
     # walkorg/hw167). Domains-canon default is `omani.homes`; set per-Sovereign
     # via the bootstrap-kit postBuild substitute (the same pool TLD the
-    # marketplace wizard offers). Empty preserves Catalyst-Zero/contabo (no
-    # per-Org public route).
-    tenantParentDomain: ""
-    # seededPoolDomains (SOV-330): the pool domains the parent seeds (global.orgPoolDomains).
+    # marketplace wizard offers). Empty takes the first of global.orgPoolDomains.
     # The tenant, provisioning and domain services read one pool; the storefront
-    # offers exactly that pool and an order outside it is refused.
-    seededPoolDomains: omani.homes,omani.rest,omani.trade,omani.works
+    # offers exactly that pool and an order outside it is refused, also when the
+    # installation was given no domain at all.
+    tenantParentDomain: ""
 
 # ─── Catalog (qa-loop iter-16 Fix #65) ─────────────────────────────────
 # `openova-catalog` Flux HelmRepository — the named source ref every

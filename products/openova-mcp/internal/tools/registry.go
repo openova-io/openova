@@ -58,6 +58,10 @@ type Tool struct {
 	// default to TierViewer.
 	MinTier identity.Tier `json:"-"`
 
+	// Project — what the tool is to an agent that is limited to a project.
+	// The zero value does not offer it to such an agent.
+	Project ProjectUse `json:"-"`
+
 	// Handler runs the tool.
 	Handler HandlerFunc `json:"-"`
 }
@@ -97,7 +101,7 @@ func (r *Registry) visible(t Tool, id *identity.Identity) bool {
 	if id == nil {
 		return false
 	}
-	if !id.Tier.AtLeast(t.MinTier) {
+	if !id.Tier.AtLeast(t.MinTier) || !t.Project.offeredTo(id) {
 		return false
 	}
 	if t.RequiredContext == "" {
@@ -117,12 +121,14 @@ func (r *Registry) visible(t Tool, id *identity.Identity) bool {
 	}
 }
 
-// List returns the tools visible to id, sorted by name (layer 1).
+// List returns the tools visible to id, sorted by name (layer 1). For an agent
+// that is limited to a project the description of a tool that changes something
+// names the project.
 func (r *Registry) List(id *identity.Identity) []Tool {
 	out := make([]Tool, 0, len(r.tools))
 	for _, t := range r.tools {
 		if r.visible(t, id) {
-			out = append(out, t)
+			out = append(out, describedFor(t, id))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -144,6 +150,10 @@ func (r *Registry) Call(ctx context.Context, id *identity.Identity, name string,
 	if !r.visible(t, id) {
 		// Identical gate to layer 1 → identical forbidden semantics the
 		// UI endpoint would return for an out-of-scope user.
+		if id.ProjectLimited {
+			return nil, fmt.Errorf("%w: tool %q is not offered to an agent limited to the project %q (context=%s tier=%s)",
+				ErrForbidden, name, id.Project, id.Context, id.Tier)
+		}
 		return nil, fmt.Errorf("%w: tool %q not authorized for context=%s tier=%s",
 			ErrForbidden, name, id.Context, id.Tier)
 	}

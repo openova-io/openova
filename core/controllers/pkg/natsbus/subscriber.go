@@ -83,15 +83,10 @@ const (
 	// SubjectTenantDeleted is the canonical NATS subject the
 	// organization-controller PUBLISHES on when an Organization CR is being
 	// finalized (#5364). It mirrors the subject core/services/shared/events
-	// derives for the `tenant.deleted` event type (CanonicalSubject) so the
-	// provisioning service's `tenant.deleted` consumer — subscribed to the same
-	// CATALYST_ORG stream — runs the SECOND half of Org teardown (prune the
-	// `org-tenants` gitops dir: the <slug> Namespace manifest + tenant
-	// HelmReleases). The org-controller's own finalizer runs only the FIRST half
-	// (per-Org vCluster Flux + tenant-networking); before #5364 a raw
-	// `kubectl delete organization` never emitted this event (only the
-	// tenant-service's DELETE /api/organizations/{id} route did), so the
-	// org-tenants Kustomization perpetually recreated the ns + HRs.
+	// derives for the `tenant.deleted` event type (CanonicalSubject). Its id is
+	// the slug: the notification service removes what it keeps of the
+	// Organization on it; the provisioning service acts only on the
+	// tenant-service's event, whose id is the Organization's record.
 	SubjectTenantDeleted = "catalyst.tenant.deleted"
 )
 
@@ -171,6 +166,11 @@ type SubscribeOptions struct {
 	// NakBackoff is the backoff inserted before redelivery when the
 	// Handler returns a non-nil error. Defaults to 5 seconds.
 	NakBackoff time.Duration
+	// NewOnly starts a consumer that does not exist yet at the messages
+	// published from then on. Without it the consumer begins with everything
+	// the stream still keeps, 14 days on CATALYST_ORG. A consumer that exists
+	// goes on where it stopped either way.
+	NewOnly bool
 }
 
 // Subscribe attaches a durable consumer to subject on options.Stream
@@ -219,13 +219,18 @@ func (s *Subscriber) Subscribe(
 		nakBackoff = 5 * time.Second
 	}
 
+	deliver := jetstream.DeliverAllPolicy
+	if opts.NewOnly {
+		deliver = jetstream.DeliverNewPolicy
+	}
+
 	cons, err := s.js.CreateOrUpdateConsumer(ctx, stream, jetstream.ConsumerConfig{
 		Durable:       durable,
 		Description:   fmt.Sprintf("controllers natsbus %s on %s", durable, subject),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       ackWait,
 		FilterSubject: subject,
-		DeliverPolicy: jetstream.DeliverAllPolicy,
+		DeliverPolicy: deliver,
 		MaxDeliver:    -1,
 	})
 	if err != nil {
