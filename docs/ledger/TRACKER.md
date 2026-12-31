@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T23:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-31T23:45:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-31T22:51 | [#12026](https://github.com/openova-io/openova/pull/12026) | #7087 | fix(catalyst-api): a wipe is refused for another account tha |
 | 2026-12-31T21:57 | [#12025](https://github.com/openova-io/openova/pull/12025) | #7087 | docs(protocol): the work is cut by area, read once and joine |
 | 2026-12-31T22:44 | [#12022](https://github.com/openova-io/openova/pull/12022) | #7087 | fix(tenant): a person whose change has to wait reads a plain |
+| 2026-12-31T23:39 | [#12013](https://github.com/openova-io/openova/pull/12013) | #7087 | test(aws): the object-storage key keeps its place on the way |
 | 2026-12-31T21:16 | [#12012](https://github.com/openova-io/openova/pull/12012) | #7087 | fix(ci-runner): ci-gate waits for every selected job, and a  |
 | 2026-12-31T21:56 | [#12005](https://github.com/openova-io/openova/pull/12005) | #7087 | fix(acceptance): part two of the gate judges its aged checks |
 | 2026-12-31T20:56 | [#12002](https://github.com/openova-io/openova/pull/12002) | #7087 | fix(catalyst-api): a wipe refuses the installation it runs o |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T15:39 | [#11959](https://github.com/openova-io/openova/pull/11959) | #7087 | docs(plan): the merged repair NET-632 carries its merge comm |
 | 2026-12-31T16:48 | [#11955](https://github.com/openova-io/openova/pull/11955) | #7087 | docs(plan): the gate manifest holds CLD-G20, one region on H |
 | 2026-12-31T15:13 | [#11954](https://github.com/openova-io/openova/pull/11954) | #7087 | docs(plan): 33 new tasks, one cut in parts, decision record  |
-| 2026-12-31T14:37 | [#11951](https://github.com/openova-io/openova/pull/11951) | #7087 | docs(plan): rows FND-704, FND-705 and FND-706, three repairs |
 
 ---
 
