@@ -64,7 +64,7 @@ func expectCustomer(mock sqlmock.Sqlmock, userID, custID, tenantID string) {
 
 func postCheckout(t *testing.T, h *Handler, req checkoutRequest, userID string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, _ := json.Marshal(req)
+	body, _ := json.Marshal(atShownTotal(h, req))
 	r := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r = withCustomerClaims(r, userID, "ops@t99.omani.works")

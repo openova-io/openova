@@ -13,7 +13,7 @@
 // without a voucher order's content, see forgetVoucherCodes); it is offered to
 // the customer who sent it and to nobody else.
 
-import type { CheckoutRequest } from './api';
+import type { CheckoutRequest, QuoteResponse } from './api';
 
 const STORE_PREFIX = 'org-checkout-attempt:'; // + the customer's id
 
@@ -165,6 +165,16 @@ export function alreadyOrdered(e: Refusal): EarlierOrder | null {
   if (e?.status !== 409 || codeOf(e) !== 'already-ordered') return null;
   const { order_id: orderId, tenant_id: tenantId, older, living } = JSON.parse(e.body ?? '');
   return { orderId, tenantId, olderTenantIds: (older ?? []).map((o: { tenant_id: string }) => o.tenant_id), livingTenantIds: living ?? [] };
+}
+
+/**
+ * What the order costs now, if billing refused it because that is not the total
+ * the page showed. Nothing was paid; the customer has to agree to this one.
+ */
+export function changedTotal(e: Refusal): QuoteResponse | null {
+  if (e?.status !== 409 || codeOf(e) !== 'total-changed') return null;
+  const { quote } = JSON.parse(e.body ?? '');
+  return typeof quote?.amount_baisa === 'number' ? quote : null;
 }
 
 export const ATTEMPT_STRINGS = {

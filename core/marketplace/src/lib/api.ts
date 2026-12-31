@@ -761,10 +761,14 @@ export interface CheckoutRequest {
   // The customer's own order of this same purchase that he was shown and wants
   // one more beside. Without it billing refuses the purchase as already ordered.
   besides_order?: string;
+  // The total the page showed when the customer pressed. Billing takes the order
+  // only at it, else it refuses with the new quote (changedTotal in
+  // lib/checkoutAttempt.ts).
+  expected_total_baisa?: number;
 }
 
-/** What is bought, without the Organization it is bought for. */
-export type PurchaseContent = Omit<CheckoutRequest, 'tenant_id' | 'promo_code'>;
+/** What is bought, without the Organization it is bought for and the total agreed to. */
+export type PurchaseContent = Omit<CheckoutRequest, 'tenant_id' | 'promo_code' | 'expected_total_baisa'>;
 
 /** A grow ceiling on the wire: each ≥ the package's allowance, ≤ its grow ceiling. */
 export interface GrowCeilingBody {

@@ -186,6 +186,8 @@ order is charged.
 | no `package_sku`, and a `plan_id` that is not a plan of the offer | 409 | `{"error": "this plan is not in the published offer; choose a package", "code": "offer_package_required"}` |
 | no `plan_id` and no `package_sku` | 400 | `{"error": "plan_id or package_sku is required"}` |
 | overage fields break a rule (see "Overage mode" below) | 400 | `{"error": "<sentence>"}` |
+| checkout: `expected_total_baisa` is not the total billing works out now | 409 | `{"error": "<sentence>", "code": "total-changed", "quote": <the quote of this order now>}` |
+| checkout: no `expected_total_baisa` | 409 | the same with the code `total-required` |
 
 A copy past its 60 s is never used, so an offer that cannot be read is
 visible within a minute. Pricing runs BEFORE the voucher is redeemed and
@@ -200,6 +202,21 @@ marketplace `/review` page renders its total before the customer signs in.
 `/review` and `/checkout` take every figure from this answer
 (`core/marketplace/src/lib/quote.ts`) and sum no money themselves — the
 table, the review, the checkout and the receipt therefore show one number.
+
+### An order is taken only at the total the customer saw
+
+`POST /billing/checkout` carries `expected_total_baisa`: the `amount_baisa` of
+the quote the page showed when the customer pressed. Billing works the price
+out itself and only compares. When the two differ, because the offer changed
+after the quote, the answer is the 409 above and nothing is written: no
+customer row, no order, no debit, and the voucher is not redeemed. The page
+shows the total of the `quote` in the answer and the customer orders again, or
+not (`core/marketplace/src/components/CheckoutStep.svelte`).
+
+A request without the field is refused as well: what its customer saw is not
+known. The field is not part of the content an `Idempotency-Key` stands for, and
+the key is looked up first, so a repeat of a paid order gets the first answer
+also after the price changed.
 
 ### Amounts on the row
 

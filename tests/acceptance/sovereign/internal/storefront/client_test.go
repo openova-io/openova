@@ -32,7 +32,13 @@ func shop(t *testing.T, seen *[]string) *Client {
 				return
 			}
 			_, _ = io.WriteString(w, `{"user":{"email":"a@b.test","role":"member"}}`)
+		case "/api/billing/quote":
+			_, _ = io.WriteString(w, `{"amount_baisa":4490}`)
 		case "/api/billing/checkout":
+			if !strings.Contains(string(b), `"expected_total_baisa":4490`) {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 			w.WriteHeader(http.StatusPaymentRequired)
 			_, _ = io.WriteString(w, `{"error":"insufficient credit"}`)
 		default:
