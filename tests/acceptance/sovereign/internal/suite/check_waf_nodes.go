@@ -15,7 +15,8 @@ import (
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
-// The part of check NET-G15 that asks each edge node by itself. WAF-1 to WAF-3
+// Step WAF-7 of check NET-G15 asks each edge node by itself for every host. WAF-6
+// (waf_nodes.go) measures whether the filter runs there, in every worker. WAF-1 to WAF-3
 // ask a host by its name, so one node of one region answers: a node whose front
 // lacks a host, or never started, stays unseen until a user meets it. Here a
 // kubectl port-forward to the cilium-envoy Pod of each edge node, which runs in
@@ -88,7 +89,7 @@ func (c wafCheck) edgeFronts(ctx context.Context, region kube.Region, o kube.Obj
 
 // edgeFront asks the front on the node of pod for each of hosts.
 func (c wafCheck) edgeFront(ctx context.Context, region kube.Region, pod kube.Object, port int, hosts []string, modes map[string]string, probe wafEntry, mark func(host int) string) (bad []string) {
-	address, stop, err := c.forward(ctx, region, pod.Namespace(), "pod/"+pod.Name(), port)
+	address, stop, err := c.everyHost(ctx, region, pod.Namespace(), "pod/"+pod.Name(), port)
 	if err != nil {
 		return []string{err.Error()}
 	}

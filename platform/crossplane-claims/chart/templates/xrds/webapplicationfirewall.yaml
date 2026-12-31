@@ -38,12 +38,14 @@
 # that is what the proof measures), and implementation and effectiveMode. The
 # hourly proof of bp-conformance (the CronJob conformance-waf-proof, which runs
 # WAF-1 and WAF-2 of journey WAF of WF7) alone writes status.ready,
-# status.reason and status.lastProofAt, through the status subresource: ready
-# is absent until the first proof, true after a proof in which WAF-1 and WAF-2
-# both pass, and else false with the reason: NotComposed while composed is not
-# true (the proof did not run), Unreachable when the proof could not read the
-# Gateway or reach the firewall's hosts, ProofFailed while WAF-1 or WAF-2 fails
-# or no host is in mode block, PortsInUse while an older object of waf-coraza
+# status.reason, status.lastProofAt and status.nodes, through the status
+# subresource: ready is absent until the first proof, true after a proof in
+# which WAF-1 and WAF-2 both pass and the filter runs on every edge node, and
+# else false with the reason: NotComposed while composed is not true (the proof
+# did not run), Unreachable when the proof could not read the Gateway or reach
+# the firewall's hosts or an edge node, ProofFailed while WAF-1 or WAF-2 fails,
+# by the public name or on an edge node, or no host is in mode block,
+# PortsInUse while an older object of waf-coraza
 # holds the ports of the same Gateway: the front listener of the
 # newer one cannot bind, so what the proof would measure is the older one.
 # Admission refuses such a second object; the report is for one that stood
@@ -300,7 +302,7 @@ spec:
                   description: true once the composed front listener or firewall exists. The Composition writes it.
                 ready:
                   type: boolean
-                  description: true after an hourly proof in which WAF-1 and WAF-2 both passed. The proof alone writes it.
+                  description: true after an hourly proof in which WAF-1 and WAF-2 both passed and the filter ran on every edge node. The proof alone writes it.
                 reason:
                   type: string
                   enum: [NotProvenYet, NotComposed, Unreachable, ProofFailed, PortsInUse]
@@ -309,6 +311,28 @@ spec:
                   type: string
                   format: date-time
                   description: When the proof last ran WAF-1 and WAF-2 against the firewall. The proof alone writes it.
+                nodes:
+                  type: array
+                  maxItems: 500
+                  description: What the last proof measured on each edge node of the implementation coraza. The proof alone writes it, whole, and removes it when it measured no node.
+                  items:
+                    type: object
+                    required: [name, state, traffic]
+                    properties:
+                      name:
+                        type: string
+                        description: The name of the Node.
+                      state:
+                        type: string
+                        enum: [Running, NotRunning, NoAnswer]
+                        description: Running when the filter refused an attack on every connection to the node; NotRunning when a connection was answered without the filter; NoAnswer when the front does not answer on the node.
+                      traffic:
+                        type: string
+                        enum: [Judged, Passed, Refused]
+                        description: What happens to requests that enter by the node. Judged by the filter, Passed without it, or Refused.
+                      detail:
+                        type: string
+                        description: What was counted, and what the Node says about it.
                 implementation:
                   type: string
                   enum: [coraza, native]

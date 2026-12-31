@@ -400,7 +400,7 @@ echo "[waf-composition] Case 7: one writer per status field (NET-258)"
 # The Compositions write status.composed; status.ready, reason and lastProofAt
 # are the hourly proof's alone (bp-conformance CronJob conformance-waf-proof).
 for file in "$PACKS"/*/compositions/waf-*.yaml; do
-  owned="$(yq '[.. | select(has("toFieldPath")) | .toFieldPath | select(test("^status\.(ready|reason|lastProofAt)$"))] | join(" ")' "$file")"
+  owned="$(yq '[.. | select(has("toFieldPath")) | .toFieldPath | select(test("^status\.(ready|reason|lastProofAt|nodes)$"))] | join(" ")' "$file")"
   if [ -n "$owned" ]; then
     echo "FAIL: $file patches $owned; only the hourly proof writes it" >&2
     exit 1
@@ -411,11 +411,11 @@ for file in "$PACKS"/*/compositions/waf-*.yaml; do
     exit 1
   fi
 done
-status="$(yq -o=json -I=0 '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties | {"composed": .composed.type, "ready": .ready.type, "reason": .reason.enum, "lastProofAt": (.lastProofAt.type + " " + .lastProofAt.format)}' "$TMP/xrd.yaml")"
-if [ "$status" != '{"composed":"boolean","ready":"boolean","reason":["NotProvenYet","NotComposed","Unreachable","ProofFailed","PortsInUse"],"lastProofAt":"string date-time"}' ]; then
-  echo "FAIL: the XRD status of composed, ready, reason and lastProofAt is $status" >&2
+status="$(yq -o=json -I=0 '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties | {"composed": .composed.type, "ready": .ready.type, "reason": .reason.enum, "lastProofAt": (.lastProofAt.type + " " + .lastProofAt.format), "nodes": [.nodes.items.properties.state.enum, .nodes.items.properties.traffic.enum]}' "$TMP/xrd.yaml")"
+if [ "$status" != '{"composed":"boolean","ready":"boolean","reason":["NotProvenYet","NotComposed","Unreachable","ProofFailed","PortsInUse"],"lastProofAt":"string date-time","nodes":[["Running","NotRunning","NoAnswer"],["Judged","Passed","Refused"]]}' ]; then
+  echo "FAIL: the XRD status of composed, ready, reason, lastProofAt and nodes is $status" >&2
   exit 1
 fi
-echo "  PASS (every pack: status.composed from the Composition, no patch of ready, reason or lastProofAt; the XRD defines all four)"
+echo "  PASS (every pack: status.composed from the Composition, no patch of ready, reason, lastProofAt or nodes; the XRD defines all five)"
 
 echo "[waf-composition] all cases passed"

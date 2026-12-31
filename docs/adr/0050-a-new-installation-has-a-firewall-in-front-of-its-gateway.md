@@ -149,7 +149,7 @@ What it promises, a setting for each host or path, the contract already gives: `
    do not judge `redirect_uri` on the sign-in server's own paths, nor the address fields of a client that its admin API saves. The sign-in server compares `redirect_uri` with the client's list and does not call it.
    The address it does call, a client's `adminUrl`, stays judged. The runbook names what stays refused.
 10. **An edge node takes the front only when it holds the filter file.** A DaemonSet checks the file on its own node and labels the node, and the
-   front selects that label. A new edge node without the file has no front and no traffic of its own listener. That the proof asks every edge node and counts such a one as red is NET-630.
+   front selects that label. A new edge node without the file has no front and no traffic of its own listener. The hourly proof and NET-G15 ask every edge node and count such a one as red (NET-630).
 11. **A pack without host ports gets no firewall by default.** On Hetzner the gateway first moves to host ports of edge nodes (ADR-0026, CLD-184).
    Until then an object there would report a front that no traffic passes, so none is created and NET-G15 stays red there.
 12. **The console Gateway has a front of its own, behind a switch of its own** (NET-634). Points 1 to 10 hold for it, with these differences:
@@ -224,13 +224,14 @@ The report is [NET-626](../ledger/plan/spikes/NET-626.md), measured on a build h
 Open until step 9, on an installation:
 
 - The way through the Cilium agent, and memory on the edge nodes.
-- That the filter loads its rules in every worker at every start, in each region. A proof that asks every
-  edge node over a connection of its own, and fails when a node's Envoy logged `proxy_on_configure failed`, is NET-630.
+- That the filter loads its rules in every worker at every start, in each region. The hourly proof (first region) and NET-G15 (every region) measure it: they send an attack to every
+  edge node on as many new connections as meet every worker, and name each node with its state (NET-630). They read no old log line as today's fault. The cause of the failed starts is still not known;
+  with lists of one and of several directives an entry it did not come back on a build host (`tests/waf/front/starts_test.go` starts the gateway 24 times).
 - That Cilium moves the front to a node when the node gets the label, and that both listeners load at the same time through its agent as they do in Envoy alone.
 
 ## Build plan
 
-Steps 1 to 8 change no running or new installation, because the default ports stay 443 and 80 until step 10. They are built, parts of 2, 4, 5 and 6 with NET-623 and NET-633; open in step 5 is the proof on each edge node (NET-630).
+Steps 1 to 8 change no running or new installation, because the default ports stay 443 and 80 until step 10. They are built, parts of 2, 4, 5 and 6 with NET-623 and NET-633 and the proof on each edge node with NET-630.
 Step 10 is the last one and starts only when step 9 is green: this is the condition under which the record was accepted.
 
 | # | Step | Files | Test |

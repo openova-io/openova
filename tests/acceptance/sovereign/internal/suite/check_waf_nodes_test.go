@@ -71,7 +71,7 @@ func (f *edgeFake) kubectl(_ kube.Region, _ context.Context, _ io.Reader, args .
 // hosts, and a fault of the second node alone, which a request by name can miss,
 // fails it with the node's name. The node of another role is not asked.
 func TestEveryEdgeNodeIsAsked(t *testing.T) {
-	if newWAFCheck().forward == nil {
+	if newWAFCheck().everyHost == nil {
 		t.Error("the check of the run asks no node by itself")
 	}
 	corpus := []wafEntry{{Rule: 1, Method: "POST", Target: "/", Body: "x"}, {Rule: 930100, Method: "GET", Target: "/get?a=/../"}}
@@ -104,7 +104,7 @@ func TestEveryEdgeNodeIsAsked(t *testing.T) {
 					s.Close()
 				}
 			}
-			check := wafCheck{kubectl: f.kubectl, transport: transport, now: time.Now, forward: func(_ context.Context, _ kube.Region, ns, target string, port int) (string, func(), error) {
+			check := wafCheck{kubectl: f.kubectl, transport: transport, now: time.Now, everyHost: func(_ context.Context, _ kube.Region, ns, target string, port int) (string, func(), error) {
 				f.ports = append(f.ports, port)
 				if at[target] == "" || ns != "kube-system" {
 					return "", nil, errors.New("unexpected forward to " + ns + " " + target)
