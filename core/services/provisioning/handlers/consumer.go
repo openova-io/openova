@@ -77,27 +77,32 @@ const staleProvisionTimeout = 30 * time.Minute
 func (h *Handler) StartConsumer(ctx context.Context, consumer events.BrokerSubscriber) error {
 	slog.Info("starting provisioning event consumer")
 	return consumer.Subscribe(ctx, func(event *events.Event) error {
-		switch event.Type {
-		case "order.placed":
-			return h.handleOrderPlaced(ctx, event)
-		case "tenant.created":
-			// TBD-C16 (#1722): voucher-accept → Organization CR.
-			// organization-controller fans out vCluster + Keycloak
-			// group + Gitea org + UserAccess from the CR. Closes the
-			// D29 zero-touch convergence gap that left orgs in a
-			// stuck "tenant row exists, no controller artefacts" state.
-			return h.handleTenantCreated(ctx, event)
-		case "tenant.app_install_requested":
-			return h.handleAppInstallRequested(ctx, event)
-		case "tenant.app_uninstall_requested":
-			return h.handleAppUninstallRequested(ctx, event)
-		case "tenant.deleted":
-			return h.handleTenantDeleted(ctx, event)
-		default:
-			slog.Debug("ignoring event", "type", event.Type)
-		}
-		return nil
+		return h.consume(ctx, event, h.dispatch)
 	})
+}
+
+// dispatch hands a received event to its handler.
+func (h *Handler) dispatch(ctx context.Context, event *events.Event) error {
+	switch event.Type {
+	case "order.placed":
+		return h.handleOrderPlaced(ctx, event)
+	case "tenant.created":
+		// TBD-C16 (#1722): voucher-accept → Organization CR.
+		// organization-controller fans out vCluster + Keycloak
+		// group + Gitea org + UserAccess from the CR. Closes the
+		// D29 zero-touch convergence gap that left orgs in a
+		// stuck "tenant row exists, no controller artefacts" state.
+		return h.handleTenantCreated(ctx, event)
+	case "tenant.app_install_requested":
+		return h.handleAppInstallRequested(ctx, event)
+	case "tenant.app_uninstall_requested":
+		return h.handleAppUninstallRequested(ctx, event)
+	case "tenant.deleted":
+		return h.handleTenantDeleted(ctx, event)
+	default:
+		slog.Debug("ignoring event", "type", event.Type)
+	}
+	return nil
 }
 
 // day-2 events share a small shape; keeping them in one struct.
@@ -197,11 +202,10 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 		}
 		reason = fmt.Sprintf("catalyst-api did not commit the change in the %v after it was asked for; its last answer: %s", Day2GiveUpAfter, reason)
 	}
-	h.markJobStep(ctx, job, 0, "failed", reason)
-	h.finalizeJob(ctx, job, "failed", reason)
+	setJobStep(job, 0, "failed", reason)
+	endJob(job, "failed", reason)
 	failed["error"] = reason
-	h.publishEvent(ctx, "provision.app_failed", data.TenantID, failed)
-	return nil
+	return h.publishEvent(ctx, "provision.app_failed", data.TenantID, failed, endOfJob(job))
 }
 
 // runInstallJob is the shared implementation used by both the event consumer
@@ -267,27 +271,32 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 				return
 			}
 			slog.Error("day-2 install: pod not ready", "tenant", data.TenantSlug, "app", slug, "error", err)
-			h.markJobStep(ctx, job, 1, "failed", err.Error())
-			h.finalizeJob(ctx, job, "failed", err.Error())
-			h.publishEvent(ctx, "provision.app_failed", data.TenantID, map[string]any{
+			setJobStep(job, 1, "failed", err.Error())
+			endJob(job, "failed", err.Error())
+			failed := map[string]any{
 				"app_slug":   slug,
 				"app_id":     data.AppID,
 				"deploy_ids": data.DeployIDs,
 				"action":     "install",
 				"error":      err.Error(),
+			}
+			persist("install "+job.ID, func() error {
+				return h.publishEvent(ctx, "provision.app_failed", data.TenantID, failed, endOfJob(job))
 			})
 			return
 		}
 	}
-	h.markJobStep(ctx, job, 1, "completed", "ok")
-	h.markJobStep(ctx, job, 2, "completed", "ok")
-	job.Status = "succeeded"
-	h.finalizeJob(ctx, job, "succeeded", "")
-	h.publishEvent(ctx, "provision.app_ready", data.TenantID, map[string]any{
+	setJobStep(job, 1, "completed", "ok")
+	setJobStep(job, 2, "completed", "ok")
+	endJob(job, "succeeded", "")
+	ready := map[string]any{
 		"app_slug":   data.AppSlug,
 		"app_id":     data.AppID,
 		"deploy_ids": data.DeployIDs,
 		"action":     "install",
+	}
+	persist("install "+job.ID, func() error {
+		return h.publishEvent(ctx, "provision.app_ready", data.TenantID, ready, endOfJob(job))
 	})
 
 	slog.Info("day-2 install completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
@@ -368,13 +377,15 @@ func (h *Handler) waitAndFinalizeUninstall(ctx context.Context, data appChangeDa
 	} else {
 		h.markJobStep(ctx, job, 1, "completed", "ok")
 	}
-	h.markJobStep(ctx, job, 2, "completed", "ok")
-	job.Status = "succeeded"
-	h.finalizeJob(ctx, job, "succeeded", "")
-	h.publishEvent(ctx, "provision.app_removed", data.TenantID, map[string]any{
+	setJobStep(job, 2, "completed", "ok")
+	endJob(job, "succeeded", "")
+	removed := map[string]any{
 		"app_slug": data.AppSlug,
 		"app_id":   data.AppID,
 		"action":   "uninstall",
+	}
+	persist("uninstall "+job.ID, func() error {
+		return h.publishEvent(ctx, "provision.app_removed", data.TenantID, removed, endOfJob(job))
 	})
 	slog.Info("day-2 uninstall completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
 }
@@ -496,10 +507,16 @@ type tenantDeletedData struct {
 // until Day2GiveUpAfter has passed since the deletion was asked for. A final
 // refusal, or the bound reached, keeps the record and logs the reason; no
 // tenant_removed is emitted for an Organization that is still there.
+//
+// The event also comes again while the broker refuses tenant_removed. Then the
+// deletion is done already and is not asked for a second time (answered).
 func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) error {
 	var data tenantDeletedData
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		slog.Error("failed to unmarshal tenant.deleted data", "error", err)
+		return err
+	}
+	if done, err := h.answered(ctx, "provision.tenant_removed"); err != nil || done {
 		return err
 	}
 	if !validTenantSlug(data.Slug) {
@@ -544,12 +561,11 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 		return nil
 	}
 
-	h.publishEvent(ctx, "provision.tenant_removed", data.ID, map[string]string{
+	slog.Info("teardown: tenant removed", "slug", data.Slug)
+	return h.publishEvent(ctx, "provision.tenant_removed", data.ID, map[string]string{
 		"id":   data.ID,
 		"slug": data.Slug,
 	})
-	slog.Info("teardown: tenant removed", "slug", data.Slug)
-	return nil
 }
 
 // namesItsOwn: the id and the slug of a deletion belong to one Organization. The
@@ -580,11 +596,11 @@ func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) er
 		slog.Error("order.placed rejected — invalid subdomain",
 			"tenant_id", data.TenantID, "subdomain", data.Subdomain,
 			"expected", "[a-z][a-z0-9-]{2,30}")
-		h.publishEvent(ctx, "provision.tenant_failed", data.TenantID, map[string]string{
+		// Acked once this is out; redelivery won't help a bad payload.
+		return h.publishEvent(ctx, "provision.tenant_failed", data.TenantID, map[string]string{
 			"tenant_id": data.TenantID,
 			"error":     "invalid subdomain: must match [a-z][a-z0-9-]{2,30}",
 		})
-		return nil // Acked; redelivery won't help a bad payload.
 	}
 	slog.Info("received order.placed event",
 		"tenant_id", data.TenantID,
@@ -703,10 +719,13 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 		return provision, err
 	}
 
-	h.publishEvent(ctx, "provision.started", tenantID, map[string]string{
+	if err := h.publishEvent(ctx, "provision.started", tenantID, map[string]string{
 		"provision_id": provision.ID,
 		"plan_id":      planID,
-	})
+	}, named("started|"+provision.ID)); err != nil {
+		h.unstarted.Store(provision.ID, true)
+		return nil, err
+	}
 
 	go h.runProvisioningWorkflow(provision.ID, tenantID, subdomain, depSlugs, appSlugs, len(provision.Steps))
 
@@ -996,12 +1015,15 @@ func (h *Handler) completeStepWithMessage(ctx context.Context, provisionID, tena
 		progress := (completed * 100) / totalSteps
 		h.updateProgress(ctx, provisionID, progress)
 
-		h.publishEvent(ctx, "provision.step", tenantID, map[string]string{
+		// A step that is not kept is only logged: the row holds the progress too.
+		if err := h.publishEvent(ctx, "provision.step", tenantID, map[string]string{
 			"provision_id": provisionID,
 			"step_index":   fmt.Sprintf("%d", idx),
 			"step_name":    name,
 			"progress":     fmt.Sprintf("%d", progress),
-		})
+		}); err != nil {
+			slog.Error("a step is not announced", "provision_id", provisionID, "step", name, "error", err)
+		}
 
 		slog.Info("provisioning step completed",
 			"provision_id", provisionID,
@@ -1033,33 +1055,24 @@ func (h *Handler) failStep(ctx context.Context, provisionID, tenantID string, id
 	slog.Error("provisioning step failed", "provision_id", provisionID, "step", name, "error", message)
 }
 
-// failProvision marks a provision and its current step as failed, publishes
-// provision.failed so downstream services can react.
+// failProvision marks a provision and its current step as failed and publishes
+// provision.failed so downstream services can react. When the launch was refused
+// or replaced its owner already has the reason, and a second one would replace
+// the true cause with a timeout: then nothing is said (writeEnd).
 func (h *Handler) failProvision(ctx context.Context, provisionID, tenantID string, stepIndex int, message string) {
-	p, err := h.provisions().GetProvision(ctx, provisionID)
-	if err != nil || p == nil {
-		slog.Error("failed to get provision for failure", "error", err)
-		return
-	}
-
-	markProvisionFailed(p, stepIndex, message)
-	ended, err := h.provisions().EndProvision(ctx, provisionID, p)
-	if err != nil {
-		slog.Error("failed to mark provision as failed", "error", err)
-	} else if !ended {
-		// The launch was refused or replaced: its owner already has the reason,
-		// and a second one would replace the true cause with a timeout.
-		slog.Info("provision failed after its end — not announced", "provision_id", provisionID, "error", message)
-		return
-	}
-	if h.overruled(ctx, p) {
-		slog.Info("provision failed for a launch that was refused or replaced — not announced", "provision_id", provisionID, "error", message)
-		return
-	}
-
-	h.publishEvent(ctx, "provision.failed", tenantID, endOfLaunch(p, map[string]string{"error": message}))
-
 	slog.Error("provisioning failed", "provision_id", provisionID, "step", stepIndex, "error", message)
+	persist("provision "+provisionID, func() error {
+		p, err := h.provisions().GetProvision(ctx, provisionID)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			slog.Error("the failed provision has no record", "provision_id", provisionID)
+			return nil
+		}
+		markProvisionFailed(p, stepIndex, message)
+		return h.publishEvent(ctx, "provision.failed", tenantID, endOfLaunch(p, map[string]string{"error": message}), endOf(p))
+	})
 }
 
 // completedStepProgress returns the percent of steps that are in the terminal
@@ -1086,17 +1099,16 @@ func (h *Handler) updateProgress(ctx context.Context, provisionID string, progre
 	}
 }
 
-func (h *Handler) publishEvent(_ context.Context, eventType, tenantID string, data any) {
+// publishEvent keeps the event in the outbox and sends it as soon as the broker
+// takes it (outbox.go). An error means that it was not kept: the caller must not
+// go on as if it were said. tells names what the event tells, when that is not
+// the answer to the received event being handled.
+func (h *Handler) publishEvent(ctx context.Context, eventType, tenantID string, data any, tells ...ending) error {
 	event, err := events.NewEvent(eventType, "provisioning", tenantID, data)
 	if err != nil {
-		slog.Error("failed to create event", "type", eventType, "error", err)
-		return
+		return fmt.Errorf("create %s: %w", eventType, err)
 	}
-	pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := h.Producer.Publish(pubCtx, topicProvisionEvents, event); err != nil {
-		slog.Error("failed to publish event", "type", eventType, "error", err)
-	}
+	return h.record(ctx, event, tells)
 }
 
 // buildProvisionSteps returns the provisioning timeline exactly as the funnel

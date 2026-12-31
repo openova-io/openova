@@ -51,6 +51,8 @@ type Handler struct {
 	// (launch.go) and the two provision reads read (provision_reads.go); nil
 	// means Store.
 	Provisions provisionStore
+	// Outbox keeps the events that have to leave (outbox.go); nil means Store.
+	Outbox outboxStore
 
 	// TenantURL is the tenant service, which says who may change an
 	// Organization (caller.go). Empty: DefaultTenantURL.
@@ -68,6 +70,10 @@ type Handler struct {
 	// workflow did not start because the database failed (launch.go). Zero
 	// value is ready to use.
 	unstarted sync.Map
+
+	// sending holds one lock per Organization, so that its events leave in their
+	// order (outbox.go). Zero value is ready to use.
+	sending sync.Map
 }
 
 // startRequest is the JSON body of a start: the order the caller has paid.

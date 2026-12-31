@@ -104,8 +104,13 @@ func main() {
 		slog.Error("failed to create provision indexes", "error", err)
 		os.Exit(1)
 	}
+	if err := provisionStore.EnsureOutboxIndexes(idxCtx); err != nil {
+		idxCancel()
+		slog.Error("failed to create the outbox index", "error", err)
+		os.Exit(1)
+	}
 	idxCancel()
-	slog.Info("provisioning job + provision indexes ensured")
+	slog.Info("provisioning job, provision and outbox indexes ensured")
 
 	h := &handlers.Handler{
 		Store:         provisionStore,
@@ -149,6 +154,8 @@ func main() {
 
 	consumerCtx, consumerCancel := context.WithCancel(context.Background())
 	defer consumerCancel()
+	// The events an earlier process left, and those the broker refuses.
+	go h.RunOutbox(consumerCtx)
 	go func() {
 		if err := h.StartConsumer(consumerCtx, subscriber); err != nil {
 			slog.Error("event consumer stopped", "error", err)

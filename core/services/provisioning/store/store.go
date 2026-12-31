@@ -44,7 +44,10 @@ type Provision struct {
 	LaunchKey string `bson:"launch_key,omitempty" json:"-"`
 	// Refused is set when the Organization of this launch was refused, so
 	// nothing is left to watch for it.
-	Refused   bool      `bson:"refused,omitempty" json:"refused,omitempty"`
+	Refused bool `bson:"refused,omitempty" json:"refused,omitempty"`
+	// EndedBy is the id of the event that tells this end (outbox.go). Empty for
+	// an end that is nobody's news.
+	EndedBy   string    `bson:"ended_by,omitempty" json:"-"`
 	CreatedAt time.Time `bson:"created_at" json:"created_at"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
 }

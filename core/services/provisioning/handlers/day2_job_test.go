@@ -146,7 +146,7 @@ type day2Rig struct {
 func newDay2Rig(t *testing.T, answers ...answer) *day2Rig {
 	a, api := sequenceClient(t, answers...)
 	r := &day2Rig{a: a, api: api, jobs: newMemJobs(), pub: &recordingPublisher{}}
-	r.h = &Handler{OrganizationAPI: a, Jobs: r.jobs, Producer: r.pub}
+	r.h = &Handler{OrganizationAPI: a, Jobs: r.jobs, Outbox: &memOutbox{}, Producer: r.pub}
 	return r
 }
 

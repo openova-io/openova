@@ -73,7 +73,7 @@ func TestStart_OnlyThePaidOrderOfTheCaller(t *testing.T) {
 					rows.add(&store.Provision{TenantID: id, OrderID: order, Status: "failed", Refused: true})
 				}
 			}
-			h := &Handler{Provisions: rows, Producer: &recordingPublisher{}, TenantURL: tenant.URL}
+			h := &Handler{Provisions: rows, Outbox: &memOutbox{}, Producer: &recordingPublisher{}, TenantURL: tenant.URL}
 			h.BillingURL = billingFake(t, c.billing, paidOrderOfOrgA).URL
 			body, _ := json.Marshal(c.body)
 			req := httptest.NewRequest(http.MethodPost, "/provisioning/start", bytes.NewReader(body))

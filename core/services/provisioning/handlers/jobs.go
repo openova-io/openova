@@ -161,8 +161,19 @@ func (h *Handler) newUninstallJob(ctx context.Context, data appChangeData, purge
 // terminal is true the whole job's top-level Status is set to the same value
 // (succeeded / failed).
 func (h *Handler) markJobStep(ctx context.Context, job *store.Job, idx int, status, message string) {
-	if job == nil || job.ID == "" || idx < 0 || idx >= len(job.Steps) {
+	if !setJobStep(job, idx, status, message) {
 		return
+	}
+	if err := h.jobs().UpdateJobStep(ctx, job.ID, idx, job.Steps[idx]); err != nil {
+		slog.Error("update job step", "job_id", job.ID, "idx", idx, "error", err)
+	}
+}
+
+// setJobStep is the change markJobStep makes, on the caller's record only. The
+// steps of a Job's end are set this way: they are stored with the end.
+func setJobStep(job *store.Job, idx int, status, message string) bool {
+	if job == nil || job.ID == "" || idx < 0 || idx >= len(job.Steps) {
+		return false
 	}
 	step := store.JobStep{
 		Name:    job.Steps[idx].Name,
@@ -179,18 +190,25 @@ func (h *Handler) markJobStep(ctx context.Context, job *store.Job, idx int, stat
 		step.DoneAt = time.Now().UTC()
 	}
 	job.Steps[idx] = step
-	if err := h.jobs().UpdateJobStep(ctx, job.ID, idx, step); err != nil {
-		slog.Error("update job step", "job_id", job.ID, "idx", idx, "error", err)
-	}
+	return true
 }
 
-// finalizeJob sets the job-level Status and Progress in a single write. Pass
-// "succeeded" or "failed". The caller is responsible for marking all step
-// rows before calling this.
+// finalizeJob stores the end of a Job that nobody is told about (endJob). An end
+// that an event tells is stored with the event (endOfJob).
 func (h *Handler) finalizeJob(ctx context.Context, job *store.Job, status, message string) {
 	if job == nil || job.ID == "" {
 		return
 	}
+	endJob(job, status, message)
+	if err := h.jobs().UpdateJob(ctx, job.ID, job); err != nil {
+		slog.Error("update job", "job_id", job.ID, "error", err)
+	}
+}
+
+// endJob sets the job-level Status and Progress on the caller's record. Pass
+// "succeeded" or "failed". The caller is responsible for setting all steps
+// before calling this.
+func endJob(job *store.Job, status, message string) {
 	job.Status = status
 	job.Progress = 100
 	if status == "failed" {
@@ -208,9 +226,6 @@ func (h *Handler) finalizeJob(ctx context.Context, job *store.Job, status, messa
 				break
 			}
 		}
-	}
-	if err := h.jobs().UpdateJob(ctx, job.ID, job); err != nil {
-		slog.Error("update job", "job_id", job.ID, "error", err)
 	}
 }
 

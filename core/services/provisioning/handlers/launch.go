@@ -264,29 +264,21 @@ func (h *Handler) takeUnstarted(rows []store.Provision, orderID, run string) *st
 }
 
 // completeProvision ends a provision as completed and says so. A row that has
-// already ended says nothing.
+// already ended, or whose launch was refused or replaced, says nothing (writeEnd).
 func (h *Handler) completeProvision(ctx context.Context, provisionID, tenantID, subdomain string) {
-	p, err := h.provisions().GetProvision(ctx, provisionID)
-	if err != nil || p == nil {
-		slog.Error("failed to get provision for completion", "error", err)
-		return
-	}
-	p.Status = "completed"
-	p.Progress = 100
-	ended, err := h.provisions().EndProvision(ctx, provisionID, p)
-	if err != nil {
-		slog.Error("failed to mark provision as completed", "error", err)
-		return
-	}
-	if !ended {
-		slog.Info("provision completed after its end — not announced", "provision_id", provisionID, "tenant", subdomain)
-		return
-	}
-	if h.overruled(ctx, p) {
-		slog.Info("provision completed for a launch that was refused or replaced — not announced", "provision_id", provisionID, "tenant", subdomain)
-		return
-	}
-	h.publishEvent(ctx, "provision.completed", tenantID, endOfLaunch(p, nil))
+	persist("provision "+provisionID, func() error {
+		p, err := h.provisions().GetProvision(ctx, provisionID)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			slog.Error("the completed provision has no record", "provision_id", provisionID)
+			return nil
+		}
+		p.Status = "completed"
+		p.Progress = 100
+		return h.publishEvent(ctx, "provision.completed", tenantID, endOfLaunch(p, nil), endOf(p))
+	})
 	slog.Info("provisioning completed", "provision_id", provisionID, "tenant", subdomain)
 }
 
