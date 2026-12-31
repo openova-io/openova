@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T04:00:09Z` |
+| Last refreshed | `2026-12-31T04:15:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-31T04:08 | [#11866](https://github.com/openova-io/openova/pull/11866) | #7087 | docs(plan): the object store's move to its newest version is |
 | 2026-12-30T21:31 | [#11865](https://github.com/openova-io/openova/pull/11865) | #11768 | fix(node-content): a new content version for the first-boot  |
 | 2026-12-30T21:59 | [#11864](https://github.com/openova-io/openova/pull/11864) | #7087 | fix(ci-runner): a check that waits for a lock of its machine |
 | 2026-12-30T22:15 | [#11863](https://github.com/openova-io/openova/pull/11863) | #7087 | fix(ci-runner): the poller's own status calls do not wait fo |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T12:51 | [#11825](https://github.com/openova-io/openova/pull/11825) | #7087 | docs(protocol): the summary of the delivery process is its o |
 | 2026-12-30T12:20 | [#11821](https://github.com/openova-io/openova/pull/11821) | #7087 | docs(protocol): the delivery process in one page, at the hea |
 | 2026-12-30T20:41 | [#11820](https://github.com/openova-io/openova/pull/11820) | #7087 | fix(ci): the guards of the tree are found from the tree and  |
-| 2026-12-31T01:45 | [#11819](https://github.com/openova-io/openova/pull/11819) | #7087 | fix(bss): a wrong checkout code says what is left, one mail  |
 
 ---
 
