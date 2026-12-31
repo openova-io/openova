@@ -37,6 +37,7 @@ var everyRecordFile = []string{"two-regions", "two-regions~r1", "two-regions.yam
 // alone. held says whether the record is still in memory afterwards.
 func recordDelete(t *testing.T, change func(h *Handler, dep *Deployment, kube2 string)) (code int, held bool, out deleteDeploymentResponse, left []string) {
 	t.Helper()
+	t.Cleanup(func() { waitForRegistrations(t) }) // the end of a removal is told after the answer
 	tofu, kube, kube2 := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("CATALYST_TOFU_WORKDIR", tofu)
 	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", kube2)

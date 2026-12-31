@@ -59,17 +59,21 @@ func Running(run *store.Removal) string {
 // means that nobody can tell whether a removal runs: the caller removes nothing.
 // Without a store there is no other process to meet.
 func Lock(st *store.Store, id string) (release func(), err error) {
-	return lock(st, id, syscall.LOCK_NB)
+	return lock(st, id, false)
 }
 
 // Wait is Lock for a start that goes on with a removal: while another process
 // still holds it, Wait returns once that one gave it back or ended.
 func Wait(st *store.Store, id string) (release func(), err error) {
-	return lock(st, id, 0)
+	return lock(st, id, true)
 }
 
-// here are the locks this process holds, by holding.
-var here sync.Map
+// here are the locks this process holds. hereMu is held from the taking of a lock
+// until it stands in here: Elsewhere never takes one of this process for another's.
+var (
+	hereMu sync.Mutex
+	here   = map[holding]bool{}
+)
 
 type holding struct {
 	st *store.Store
@@ -82,18 +86,21 @@ func Elsewhere(st *store.Store, id string) bool {
 	if st == nil {
 		return false
 	}
+	hereMu.Lock()
+	defer hereMu.Unlock()
+	if here[holding{st, id}] {
+		return false
+	}
 	// The file is there only while a removal runs, or after one was cut off.
 	f, err := os.Open(filepath.Join(st.Dir(), "."+filepath.Base(id)+".removal"))
 	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	held := errors.Is(flock(f, syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
-	_, own := here.Load(holding{st, id})
-	return held && !own
+	return errors.Is(flock(f, syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
 }
 
-func lock(st *store.Store, id string, how int) (release func(), err error) {
+func lock(st *store.Store, id string, wait bool) (release func(), err error) {
 	if st == nil {
 		return func() {}, nil
 	}
@@ -106,24 +113,56 @@ func lock(st *store.Store, id string, how int) (release func(), err error) {
 		if err != nil {
 			return nil, fmt.Errorf("the removal lock: %w", err)
 		}
-		switch err := flock(f, syscall.LOCK_EX|how); {
-		case errors.Is(err, syscall.EWOULDBLOCK):
-			_ = f.Close()
-			rec, _ := st.Load(id) // unreadable: the answer names no one
-			return nil, fmt.Errorf("%w: %s", ErrRuns, Running(rec.Removal))
-		case err != nil:
-			_ = f.Close()
-			return nil, fmt.Errorf("the removal lock: %w", err)
+		if wait {
+			err = flock(f, syscall.LOCK_EX)
 		}
-		// The holder before took the file away: a lock on that one is nobody's.
-		if held, err := f.Stat(); err == nil {
-			if now, err := os.Stat(path); err == nil && os.SameFile(held, now) {
-				here.Store(holding{st, id}, true)
-				return func() { _ = os.Remove(path); _ = f.Close(); here.Delete(holding{st, id}) }, nil
-			}
+		mine := false
+		if err == nil {
+			mine, err = take(f, path, holding{st, id})
+		}
+		if mine {
+			return func() {
+				hereMu.Lock()
+				defer hereMu.Unlock()
+				_ = os.Remove(path)
+				_ = f.Close()
+				delete(here, holding{st, id})
+			}, nil
+		}
+		// A shared lock is another's look (Elsewhere), over at once: only a removal keeps a look out as well.
+		runs := errors.Is(err, syscall.EWOULDBLOCK)
+		if runs && flock(f, syscall.LOCK_SH|syscall.LOCK_NB) == nil {
+			runs, err = false, nil
 		}
 		_ = f.Close()
+		if runs {
+			rec, _ := st.Load(id) // unreadable: the answer names no one
+			return nil, fmt.Errorf("%w: %s", ErrRuns, Running(rec.Removal))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the removal lock: %w", err)
+		}
 	}
+}
+
+// take takes the lock on f without waiting and notes it in here. It is false for
+// a file that the holder before took away: a lock on that one is nobody's.
+func take(f *os.File, path string, as holding) (mine bool, err error) {
+	hereMu.Lock()
+	defer hereMu.Unlock()
+	if err := flock(f, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return false, err
+	}
+	held, err := f.Stat()
+	if err != nil {
+		return false, nil
+	}
+	now, err := os.Stat(path)
+	if err != nil || !os.SameFile(held, now) {
+		return false, nil
+	}
+	here[as] = true
+	return true, nil
 }
 
 func flock(f *os.File, how int) error {

@@ -178,53 +178,53 @@ func TestMeshProgress_RacesTheRemovalAndTheRecordStaysGone(t *testing.T) {
 // The row goes before the file, so an event that is still being saved sees that
 // the record is gone. The race above meets the other order only by chance; here
 // the store is held, and the removal must have dropped the row before it waits.
+// Its two callers, the reap and the delete, read the record under the removal
+// lock first, so the step they share is called.
 func TestMeshRecord_TheRowGoesBeforeTheFile(t *testing.T) {
-	for how, remove := range meshRecordGone {
-		t.Run(how, func(t *testing.T) {
-			h, _ := sov340Handler(t, t.TempDir())
-			st := retryCallStore(t, h)
-			id := "recordorder" + how
-			dep := &Deployment{ID: id, Status: "ready", OwnerEmail: "owner@example.com", StartedAt: time.Now()}
-			h.deployments.Store(id, dep)
-			h.persistDeployment(dep)
-			wantRecordOnDisk(t, h, id, true)
+	h, _ := sov340Handler(t, t.TempDir())
+	st := retryCallStore(t, h)
+	id := "recordorder"
+	dep := &Deployment{ID: id, Status: "ready", OwnerEmail: "owner@example.com", StartedAt: time.Now()}
+	h.deployments.Store(id, dep)
+	h.persistDeployment(dep)
+	wantRecordOnDisk(t, h, id, true)
 
-			// LoadAll reports an unreadable file while it holds the store.
-			if err := os.WriteFile(filepath.Join(st.Dir(), "unreadable.json"), []byte("{"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			held, release := make(chan struct{}), make(chan struct{})
-			loaded, removed := make(chan struct{}), make(chan struct{})
-			go func() {
-				defer close(loaded)
-				if _, err := st.LoadAll(func(string, error) { close(held); <-release }); err != nil {
-					t.Errorf("LoadAll: %v", err)
-				}
-			}()
-			<-held
-			go func() {
-				defer close(removed)
-				remove(t, h, id)
-			}()
-
-			rowGone := false
-			for deadline := time.Now().Add(5 * time.Second); !rowGone && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-				_, there := h.deployments.Load(id)
-				rowGone = !there
-			}
-			_, onDisk := os.Stat(filepath.Join(st.Dir(), id+".json"))
-			close(release)
-			<-loaded
-			<-removed
-			if !rowGone {
-				t.Error("the removal waits for the file while the row still stands")
-			}
-			if onDisk != nil {
-				t.Errorf("the file went while the store was held: %v", onDisk)
-			}
-			wantRecordOnDisk(t, h, id, false)
-		})
+	// LoadAll reports an unreadable file while it holds the store.
+	if err := os.WriteFile(filepath.Join(st.Dir(), "unreadable.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	held, release := make(chan struct{}), make(chan struct{})
+	loaded, removed := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(loaded)
+		if _, err := st.LoadAll(func(string, error) { close(held); <-release }); err != nil {
+			t.Errorf("LoadAll: %v", err)
+		}
+	}()
+	<-held
+	go func() {
+		defer close(removed)
+		if _, _, err := removeDeployment(h, id); err != nil {
+			t.Errorf("the removal: %v", err)
+		}
+	}()
+
+	rowGone := false
+	for deadline := time.Now().Add(5 * time.Second); !rowGone && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		_, there := h.deployments.Load(id)
+		rowGone = !there
+	}
+	_, onDisk := os.Stat(filepath.Join(st.Dir(), id+".json"))
+	close(release)
+	<-loaded
+	<-removed
+	if !rowGone {
+		t.Error("the removal waits for the file while the row still stands")
+	}
+	if onDisk != nil {
+		t.Errorf("the file went while the store was held: %v", onDisk)
+	}
+	wantRecordOnDisk(t, h, id, false)
 }
 
 // A region without its login fails each attempt with the same events: at the

@@ -246,6 +246,44 @@ func TestWait_AndElsewhere(t *testing.T) {
 	}
 }
 
+// A look at the lock (each save of a record asks for one) is no removal: it never
+// makes a removal wait or refuses it, and this process never takes a lock of its
+// own for another's.
+func TestElsewhere_IsOnlyALook(t *testing.T) {
+	dir, id := t.TempDir(), "looked-at"
+	one, two := open(t, dir), open(t, dir)
+	stop := make(chan struct{})
+	var looks sync.WaitGroup
+	for range 4 {
+		looks.Add(1)
+		go func() {
+			defer looks.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				Elsewhere(two, id)
+				if Elsewhere(one, id) {
+					t.Error("a removal of this process is taken for another's")
+					return
+				}
+			}
+		}()
+	}
+	for range 5000 {
+		release, err := Lock(one, id)
+		if err != nil {
+			t.Errorf("a look keeps a removal out: %v", err)
+			break
+		}
+		release()
+	}
+	close(stop)
+	looks.Wait()
+}
+
 func TestRefuse_SaysWhy(t *testing.T) {
 	for _, c := range []struct {
 		err  error
