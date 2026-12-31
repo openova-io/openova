@@ -70,6 +70,7 @@ func (h *Handler) Routes() http.Handler {
 	// Admin — revenue + orders.
 	mux.HandleFunc("GET /billing/admin/revenue", h.AdminRevenue)
 	mux.HandleFunc("GET /billing/admin/orders", h.AdminOrders)
+	mux.HandleFunc("GET /billing/admin/orders/{id}/pay-back", h.LookAtPayBack)
 	mux.HandleFunc("POST /billing/admin/orders/{id}/pay-back", h.PayBackOrder)
 
 	// The debit port (BSS-124): the engine debits the wallet of the order

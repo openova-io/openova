@@ -17,6 +17,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 func main() {
@@ -118,6 +119,13 @@ func main() {
 		// The tenant service says who may change an Organization (caller.go).
 		TenantURL:  getEnv("TENANT_URL", handlers.DefaultTenantURL),
 		BillingURL: getEnv("BILLING_URL", handlers.DefaultBillingURL),
+	}
+	// The internal route judges its caller with the pod's own token and the
+	// cluster CA. Without the CA it answers 401 to every call.
+	if api, err := tokenreview.NewInClusterTokenReviewer(handlers.InternalAudience); err != nil {
+		slog.Error("no in-cluster token review: every call of /provisioning/internal/ answers 401", "error", err)
+	} else {
+		h.InternalReviewer = api
 	}
 	slog.Info("catalyst-api client wired (CTL-205)", "url", catalystAPIURL, "token_file", catalystAPITokenFile)
 

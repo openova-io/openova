@@ -27,28 +27,40 @@ var (
 	setupFailed = answers(http.StatusOK, `{"launched":false,"status":"failed"}`)
 	isClosed    = answers(http.StatusOK, `{"status":"deleted"}`)
 	itRuns      = answers(http.StatusConflict, `{"error":"it runs","status":"active"}`)
+	isUsed      = answers(http.StatusConflict, `{"error":"it has ready ones","status":"failed","applications":["nextcloud","wordpress"]}`)
+
+	// What the organizations service shows before the confirmation.
+	looksFailed = answers(http.StatusOK, `{"name":"Acme GmbH","slug":"acme","status":"failed","applications":[],"closes":true}`)
+	looksUsed   = answers(http.StatusOK, `{"name":"Acme GmbH","slug":"acme","status":"failed","applications":["nextcloud","wordpress"],"closes":false}`)
+	looksActive = answers(http.StatusOK, `{"name":"Acme GmbH","slug":"acme","status":"active","applications":[],"closes":false}`)
+	noRecord    = answers(http.StatusNotFound, `{"error":"tenant not found"}`)
 )
 
 // payBackShop is a launchShop whose organizations service answers the closure
-// with `closes`.
+// with `closes` and shows the Organization with `looks`.
 type payBackShop struct {
 	*launchShop
 	mu       sync.Mutex
 	closes   http.HandlerFunc
+	looks    http.HandlerFunc
 	closings int
 	order    string
 }
 
 func newPayBackShop(t *testing.T, launch, closes http.HandlerFunc) *payBackShop {
-	s := &payBackShop{launchShop: newLaunchShop(t, launch), closes: closes}
+	s := &payBackShop{launchShop: newLaunchShop(t, launch), closes: closes, looks: looksFailed}
 	rest, err := url.Parse(s.h.TenantURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(rest)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/tenant/internal/tenants/org-a/close-unlaunched" {
+		if r.URL.Path != "/tenant/internal/tenants/org-a/close-unlaunched" {
 			proxy.ServeHTTP(w, r)
+			return
+		}
+		if r.Method == http.MethodGet {
+			s.looks(w, r)
 			return
 		}
 		s.mu.Lock()
@@ -70,9 +82,21 @@ func (s *payBackShop) answerClosures(closes http.HandlerFunc) {
 }
 
 // ask is the sovereign-admin's request.
-func (s *payBackShop) ask() (int, store.PayBack, string) {
-	w := erasureCall(s.h, "sovereign-admin", http.MethodPost, "/billing/admin/orders/"+s.order+"/pay-back", `{"reason":"the setup failed twice"}`)
+func (s *payBackShop) ask() (int, store.PayBack, string) { return s.askFor("Acme GmbH") }
+
+// askFor is his request with the name he typed.
+func (s *payBackShop) askFor(organization string) (int, store.PayBack, string) {
+	w := erasureCall(s.h, "sovereign-admin", http.MethodPost, "/billing/admin/orders/"+s.order+"/pay-back",
+		fmt.Sprintf(`{"reason":"the setup failed twice","organization":%q}`, organization))
 	var p store.PayBack
+	_ = json.Unmarshal(w.Body.Bytes(), &p)
+	return w.Code, p, w.Body.String()
+}
+
+// look is what the page reads before the confirmation.
+func (s *payBackShop) look() (int, payBackPreview, string) {
+	w := erasureCall(s.h, "sovereign-admin", http.MethodGet, "/billing/admin/orders/"+s.order+"/pay-back", "")
+	var p payBackPreview
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
 	return w.Code, p, w.Body.String()
 }
@@ -114,6 +138,9 @@ func TestPayBack_OnlyTheSovereignAdminMayAskAndSaysWhy(t *testing.T) {
 	for _, role := range []string{"", "customer", "org-admin"} {
 		if w := erasureCall(h, role, http.MethodPost, path, `{"reason":"x"}`); w.Code != http.StatusForbidden {
 			t.Errorf("role %q: %d, want 403", role, w.Code)
+		}
+		if w := erasureCall(h, role, http.MethodGet, path, ""); w.Code != http.StatusForbidden {
+			t.Errorf("role %q looks: %d, want 403", role, w.Code)
 		}
 	}
 	for _, body := range []string{``, `{}`, `{"reason":"  "}`, `{"reason":"` + strings.Repeat("x", 501) + `"}`, `{"reason":"x","amount":5}`} {
@@ -164,13 +191,17 @@ func TestPayBack_AFailedLaunchIsPaidBackOnce(t *testing.T) {
 // Its Organization was deleted after a launch of it was taken: until now nobody
 // could act on that mark.
 func TestPayBack_AnOrganizationDeletedAfterItsLaunch(t *testing.T) {
-	s := newPayBackShop(t, setupFailed, answers(http.StatusNotFound, `{"error":"tenant not found"}`))
+	s := newPayBackShop(t, setupFailed, noRecord)
+	s.looks = noRecord
 	s.reportedDeleted("org-a")
 	s.launch = answers(http.StatusOK, `{"launched":false,"status":"deleted"}`)
 	s.sweep()
 	s.ended = true
 	s.is("deleted", "completed", false, afterXL)
-	if code, _, body := s.ask(); code != http.StatusOK {
+	if code, p, body := s.look(); code != http.StatusOK || p.Refused != "" || p.Deletes || p.LaunchStartedAt == nil {
+		t.Errorf("%d %s; want nothing left to delete, and when a launch was taken", code, body)
+	}
+	if code, _, body := s.askFor(""); code != http.StatusOK {
 		t.Fatalf("%d %s", code, body)
 	}
 	s.ended = false
@@ -408,6 +439,99 @@ func TestPayBack_WhatIsNotOneToPayBack(t *testing.T) {
 		if code, _, body := s.ask(); code != http.StatusNotFound {
 			t.Errorf("%s: %d %s, want 404", s.order, code, body)
 		}
+	}
+}
+
+// The pay-back deletes the Organization for good, so the request carries its name,
+// compared on the server with the name of this moment.
+func TestPayBack_TheNameIsTyped(t *testing.T) {
+	s := newPayBackShop(t, setupFailed, isClosed)
+	code, p, body := s.look()
+	if code != http.StatusOK || !p.Deletes || p.Refused != "" || p.Organization == nil || p.Organization.Name != "Acme GmbH" ||
+		p.Organization.Slug != "acme" || p.OrderID != s.order || p.LaunchStartedAt == nil {
+		t.Errorf("%d %s; want the Organization that is deleted", code, body)
+	}
+	for _, typed := range []string{"", "Acme", "acme", "ACME GMBH", "Acme GmbH and more"} {
+		if code, _, body := s.askFor(typed); code != http.StatusBadRequest || !strings.Contains(body, "nothing was paid back") {
+			t.Errorf("typed %q: %d %s, want 400", typed, code, body)
+		}
+	}
+	s.notPaidBack("not confirmed", 0)
+	// It got another name after the page was read: the one that was typed is not
+	// the one that would be deleted.
+	s.looks = answers(http.StatusOK, `{"name":"Other GmbH","slug":"acme","status":"failed","applications":[],"closes":true}`)
+	if code, _, body := s.ask(); code != http.StatusBadRequest {
+		t.Errorf("renamed: %d %s, want 400", code, body)
+	}
+	if s.closings != 0 {
+		t.Errorf("%d closures without a confirmation, want none", s.closings)
+	}
+	s.notPaidBack("renamed", 0)
+	s.looks = looksFailed
+	if code, _, body := s.askFor(" Acme GmbH "); code != http.StatusOK {
+		t.Fatalf("%d %s, want 200", code, body)
+	}
+	s.paidBackOnce("confirmed")
+	if code, p, body := s.look(); code != http.StatusOK || !strings.Contains(p.Refused, "already paid back") || p.Deletes {
+		t.Errorf("after the end: %d %s", code, body)
+	}
+}
+
+// A setup is marked failed when one Application takes over ten minutes. When the
+// customer uses the Organization, nothing begins; when an Application comes up
+// between the look and the closure, the closure is refused and the pay-back is
+// withdrawn.
+func TestPayBack_AnOrganizationInUseIsKept(t *testing.T) {
+	for name, tc := range map[string]struct {
+		looks, closes http.HandlerFunc
+		why           string
+		closings      int
+	}{
+		"in use":                {looksUsed, isClosed, "nextcloud, wordpress", 0},
+		"active":                {looksActive, isClosed, `\"active\"`, 0},
+		"it came up at the end": {looksFailed, isUsed, "nextcloud, wordpress", 1},
+		"no record of it":       {noRecord, isClosed, "not known that it was deleted", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newPayBackShop(t, setupFailed, tc.closes)
+			s.looks = tc.looks
+			code, _, body := s.ask()
+			if code != http.StatusConflict || !strings.Contains(body, tc.why) || !strings.Contains(body, "nothing was paid back") || s.closings != tc.closings {
+				t.Errorf("%d %s after %d closures; want 409, %q and %d", code, body, s.closings, tc.why, tc.closings)
+			}
+			s.notPaidBack("kept", 0)
+			if code, p, body := s.look(); tc.closings == 0 && (code != http.StatusOK || p.Refused == "" || p.Deletes) {
+				t.Errorf("before the confirmation: %d %s; want the reason", code, body)
+			}
+			s.is("kept", "completed", true, afterXL)
+		})
+	}
+}
+
+// Nobody knows what would be deleted: nothing begins.
+func TestPayBack_AnUnreadOrganizationBeginsNothing(t *testing.T) {
+	for name, looks := range map[string]http.HandlerFunc{
+		"503":                         answers(http.StatusServiceUnavailable, `{"error":"the Applications of the Organization cannot be read, try again"}`),
+		"a release without the route": answers(http.StatusMethodNotAllowed, "Method Not Allowed"),
+		"an answer without a name":    answers(http.StatusOK, `{"status":"failed","closes":true}`),
+		"an answer without a verdict": answers(http.StatusOK, `{"name":"Acme GmbH","status":"failed"}`),
+		"no answer":                   func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newPayBackShop(t, setupFailed, isClosed)
+			s.looks = looks
+			began := time.Now()
+			if code, _, body := s.ask(); code != http.StatusServiceUnavailable || !strings.Contains(body, "nothing was paid back") || s.closings != 0 {
+				t.Errorf("%d %s after %d closures, want 503 and none", code, body, s.closings)
+			}
+			if took := time.Since(began); took > 3*time.Second {
+				t.Errorf("answered after %s; the console waits 3 seconds", took)
+			}
+			if code, _, body := s.look(); code != http.StatusServiceUnavailable {
+				t.Errorf("before the confirmation: %d %s, want 503", code, body)
+			}
+			s.notPaidBack("not read", 0)
+		})
 	}
 }
 

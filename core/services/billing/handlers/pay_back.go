@@ -27,16 +27,108 @@ const maxPayBackReason = 500
 const payBackAnswer = 2 * time.Second
 
 // organizationRuns: the organizations service keeps the Organization, because
-// it runs or is being set up. The order stays paid.
-type organizationRuns struct{ status string }
+// it runs, is being set up or has ready Applications. The order stays paid.
+type organizationRuns struct {
+	status       string
+	applications []string
+}
 
 func (e *organizationRuns) Error() string {
+	if len(e.applications) > 0 {
+		return "the Organization is in use, these Applications of it are ready: " + strings.Join(e.applications, ", ")
+	}
 	return fmt.Sprintf("the Organization is %q", e.status)
 }
 
+// payBackPreview says what a pay-back of the order would do at this moment.
+// Deletes: the Organization and its data are deleted for good. Refused: nothing
+// would be paid back, and why.
+type payBackPreview struct {
+	OrderID         string           `json:"order_id"`
+	Organization    *organizationNow `json:"organization"`
+	LaunchStartedAt *time.Time       `json:"launch_started_at"`
+	Deletes         bool             `json:"deletes"`
+	Refused         string           `json:"refused"`
+}
+
+// organizationNow is the Organization as the organizations service sees it at
+// the moment of the answer: its record, and what of it is ready in the cluster.
+type organizationNow struct {
+	Name         string   `json:"name"`
+	Slug         string   `json:"slug"`
+	Status       string   `json:"status"`
+	Applications []string `json:"applications"`
+	closes       bool
+}
+
+const organizationIsDeleted = "deleted"
+
+// LookAtPayBack serves GET /billing/admin/orders/{id}/pay-back: what a
+// sovereign-admin reads before he confirms. It changes nothing. 503 = the
+// Organization cannot be read, so nobody knows what would be deleted.
+func (h *Handler) LookAtPayBack(w http.ResponseWriter, r *http.Request) {
+	if err := requireVoucherIssuer(r); err != nil {
+		respond.Error(w, http.StatusForbidden, err.Error())
+		return
+	}
+	order, ok := h.checkPayBack(w, r)
+	if !ok {
+		return
+	}
+	answer := payBackPreview{OrderID: r.PathValue("id"), LaunchStartedAt: order.LaunchStartedAt, Refused: order.Refused}
+	if order.Record != nil && answer.Refused == "" {
+		answer.Refused = "it is already being paid back"
+	}
+	if answer.Refused == "" {
+		soon, cancel := context.WithTimeout(r.Context(), payBackAnswer)
+		defer cancel()
+		now, refused, ok := h.organizationOf(soon, w, order.TenantID)
+		if !ok {
+			return
+		}
+		answer.Organization, answer.Refused = now, refused
+		answer.Deletes = refused == "" && now.Status != organizationIsDeleted
+	}
+	respond.OK(w, answer)
+}
+
+// checkPayBack reads the order of the path. false = answered.
+func (h *Handler) checkPayBack(w http.ResponseWriter, r *http.Request) (*store.PayBackCheck, bool) {
+	order, err := h.Store.CheckPayBack(r.Context(), r.PathValue("id"))
+	switch {
+	case errors.Is(err, store.ErrUnknownOrder):
+		respond.Error(w, http.StatusNotFound, "order not found")
+	case err != nil:
+		slog.Error("pay back: the order is not read", "order_id", r.PathValue("id"), "error", err)
+		respond.Error(w, http.StatusInternalServerError, "the pay-back did not begin; send the request again")
+	default:
+		return order, true
+	}
+	return nil, false
+}
+
+// organizationOf reads the Organization and says why its order is not paid back,
+// "" when it can be. false = it cannot be read, which is answered.
+func (h *Handler) organizationOf(ctx context.Context, w http.ResponseWriter, tenantID string) (now *organizationNow, refused string, ok bool) {
+	now, err := h.lookAtOrganization(ctx, tenantID)
+	switch {
+	case err != nil:
+		slog.Error("pay back: the Organization is not read, nothing begins", "tenant_id", tenantID, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable, "the Organization cannot be read; nothing was paid back, try again")
+		return nil, "", false
+	case now == nil:
+		return nil, "there is no record of its Organization, and it is not known that it was deleted", true
+	case !now.closes:
+		return now, (&organizationRuns{status: now.Status, applications: now.Applications}).Error(), true
+	}
+	return now, "", true
+}
+
 // PayBackOrder serves POST /billing/admin/orders/{id}/pay-back with the body
-// {"reason": "..."}: a sovereign-admin pays an order back whose launch failed
-// for good. 200 = the money is back, with the record; a repeat gets the same
+// {"reason": "...", "organization": "..."}: a sovereign-admin pays an order back
+// whose launch failed for good. The Organization and its data are deleted with
+// it, so organization is its name as he typed it, compared with the name of this
+// moment; only for one that is deleted already is it not needed. 200 = the money is back, with the record; a repeat gets the same
 // record and moves no money. 202 = it began and is taken up again by itself.
 // 409 = nothing is paid back, and why.
 func (h *Handler) PayBackOrder(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +137,8 @@ func (h *Handler) PayBackOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Reason string `json:"reason"`
+		Reason       string `json:"reason"`
+		Organization string `json:"organization"`
 	}
 	if err := decodeErasureBody(w, r, &in); err != nil {
 		respond.Error(w, http.StatusBadRequest, "invalid request body")
@@ -62,6 +155,28 @@ func (h *Handler) PayBackOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	soon, cancel := context.WithTimeout(r.Context(), payBackAnswer)
+	defer cancel()
+	order, ok := h.checkPayBack(w, r)
+	if !ok {
+		return
+	}
+	// One that began was confirmed already: the repeat goes on with it.
+	if order.Record == nil && order.Refused == "" {
+		now, refused, ok := h.organizationOf(soon, w, order.TenantID)
+		switch {
+		case !ok:
+			return
+		case refused != "":
+			respond.Error(w, http.StatusConflict, refused+"; nothing was paid back")
+			return
+		case now.Status != organizationIsDeleted && strings.TrimSpace(in.Organization) != strings.TrimSpace(now.Name):
+			respond.Error(w, http.StatusBadRequest, fmt.Sprintf(
+				"the Organization and all its data are deleted for good: organization must be its name, %q; nothing was paid back", now.Name))
+			return
+		}
+	}
+
 	begun, err := h.Store.BeginPayBack(r.Context(), r.PathValue("id"), by, in.Reason)
 	var refused *store.PayBackRefusedError
 	switch {
@@ -76,13 +191,11 @@ func (h *Handler) PayBackOrder(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusInternalServerError, "the pay-back did not begin; send the request again")
 		return
 	}
-	soon, cancel := context.WithTimeout(r.Context(), payBackAnswer)
-	defer cancel()
 	paid, err := h.finishPayBack(soon, begun)
 	var runs *organizationRuns
 	switch {
 	case errors.As(err, &runs):
-		respond.Error(w, http.StatusConflict, runs.Error()+" and is kept; nothing was paid back")
+		respond.Error(w, http.StatusConflict, runs.Error()+"; it is kept and nothing was paid back")
 	case errors.Is(err, errWithdrawn):
 		respond.Error(w, http.StatusConflict, err.Error()+"; nothing was paid back")
 	case err != nil:
@@ -118,7 +231,7 @@ func (h *Handler) finishPayBack(ctx context.Context, p *store.PayBack) (*store.P
 			return nil, err
 		}
 		slog.Warn("pay back: withdrawn, the Organization is kept", "order_id", p.OrderID, "tenant_id", p.TenantID,
-			"status", runs.status, "requested_by", p.RequestedBy)
+			"status", runs.status, "applications", runs.applications, "requested_by", p.RequestedBy)
 		if ended, err := h.endedPayBack(ctx, p.OrderID); err == nil {
 			return ended, nil // another attempt was told of the closure and paid
 		}
@@ -160,34 +273,16 @@ func (h *Handler) endedPayBack(ctx context.Context, orderID string) (*store.PayB
 // for good. nil = it is closed. A lost answer is an error: the question is
 // asked again, and a repeat is safe there.
 func (h *Handler) closeOrganization(ctx context.Context, tenantID string) error {
-	if h.TenantURL == "" {
-		return errors.New("no address of the organizations service")
-	}
-	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(wait, http.MethodPost,
-		h.TenantURL+"/tenant/internal/tenants/"+url.PathEscape(tenantID)+"/close-unlaunched", nil)
+	answer, code, err := h.askUnlaunched(ctx, http.MethodPost, tenantID)
 	if err != nil {
-		return fmt.Errorf("close Organization %s: %w", tenantID, err)
-	}
-	resp, err := h.callTenant(req)
-	if err != nil {
-		return fmt.Errorf("close Organization %s: %w", tenantID, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	var answer struct {
-		Status string `json:"status"`
-		Error  string `json:"error"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer); err != nil {
-		return fmt.Errorf("close Organization %s: the answer %d is not read: %w", tenantID, resp.StatusCode, err)
+		return err
 	}
 	switch {
-	case resp.StatusCode == http.StatusOK && answer.Status == "deleted":
+	case code == http.StatusOK && answer.Status == organizationIsDeleted:
 		return nil
-	case resp.StatusCode == http.StatusConflict && answer.Status != "":
-		return &organizationRuns{status: answer.Status}
-	case resp.StatusCode == http.StatusNotFound && answer.Error != "":
+	case code == http.StatusConflict && answer.Status != "":
+		return &organizationRuns{status: answer.Status, applications: answer.Applications}
+	case code == http.StatusNotFound && answer.Error != "":
 		// No record alone does not say that it was deleted; the deletion
 		// billing was told of does (as in CloseDeletedOrder).
 		deleted, err := h.Store.OrganizationDeleted(ctx, tenantID)
@@ -196,7 +291,62 @@ func (h *Handler) closeOrganization(ctx context.Context, tenantID string) error 
 		}
 		return err
 	}
-	return fmt.Errorf("close Organization %s: the organizations service answered %d", tenantID, resp.StatusCode)
+	return fmt.Errorf("close Organization %s: the organizations service answered %d", tenantID, code)
+}
+
+// lookAtOrganization reads the Organization as it is now. nil without an error:
+// there is no record of it, and none of its deletion.
+func (h *Handler) lookAtOrganization(ctx context.Context, tenantID string) (*organizationNow, error) {
+	answer, code, err := h.askUnlaunched(ctx, http.MethodGet, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case code == http.StatusOK && answer.Status != "" && answer.Name != "" && answer.Closes != nil:
+		return &organizationNow{Name: answer.Name, Slug: answer.Slug, Status: answer.Status,
+			Applications: append([]string{}, answer.Applications...), closes: *answer.Closes}, nil
+	case code == http.StatusNotFound && answer.Error != "":
+		deleted, err := h.Store.OrganizationDeleted(ctx, tenantID)
+		if err != nil || !deleted {
+			return nil, err
+		}
+		return &organizationNow{Status: organizationIsDeleted, Applications: []string{}, closes: true}, nil
+	}
+	return nil, fmt.Errorf("look at Organization %s: the organizations service answered %d", tenantID, code)
+}
+
+// unlaunchedAnswer is what the organizations service says about an Organization
+// that may be closed.
+type unlaunchedAnswer struct {
+	Name         string   `json:"name"`
+	Slug         string   `json:"slug"`
+	Status       string   `json:"status"`
+	Applications []string `json:"applications"`
+	Closes       *bool    `json:"closes"`
+	Error        string   `json:"error"`
+}
+
+// askUnlaunched looks at the Organization (GET) or closes it (POST).
+func (h *Handler) askUnlaunched(ctx context.Context, method, tenantID string) (answer unlaunchedAnswer, code int, err error) {
+	if h.TenantURL == "" {
+		return answer, 0, errors.New("no address of the organizations service")
+	}
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(wait, method,
+		h.TenantURL+"/tenant/internal/tenants/"+url.PathEscape(tenantID)+"/close-unlaunched", nil)
+	if err != nil {
+		return answer, 0, fmt.Errorf("%s Organization %s: %w", method, tenantID, err)
+	}
+	resp, err := h.callTenant(req)
+	if err != nil {
+		return answer, 0, fmt.Errorf("%s Organization %s: %w", method, tenantID, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer); err != nil {
+		return answer, 0, fmt.Errorf("%s Organization %s: the answer %d is not read: %w", method, tenantID, resp.StatusCode, err)
+	}
+	return answer, resp.StatusCode, nil
 }
 
 // payBackResumer takes up the pay-backs that began and did not end.

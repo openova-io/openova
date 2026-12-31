@@ -15,14 +15,17 @@ func TestPayBackForwardsToBilling(t *testing.T) {
 	p := &Routes{Forward: func(_ http.ResponseWriter, _ *http.Request, method, path string) { got = method + " " + path }}
 	r := chi.NewRouter()
 	r.Post("/orders/{id}/pay-back", p.PayBack)
+	r.Get("/orders/{id}/pay-back", p.Look)
 	for path, want := range map[string]string{
-		"/orders/o-1/pay-back":   "POST /api/billing/admin/orders/o-1/pay-back",
-		"/orders/a%3Fb/pay-back": "POST /api/billing/admin/orders/a%3Fb/pay-back",
+		"/orders/o-1/pay-back":   " /api/billing/admin/orders/o-1/pay-back",
+		"/orders/a%3Fb/pay-back": " /api/billing/admin/orders/a%3Fb/pay-back",
 	} {
-		got = ""
-		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, path, nil))
-		if got != want {
-			t.Errorf("%s reached %q, want %q", path, got, want)
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			got = ""
+			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, path, nil))
+			if got != method+want {
+				t.Errorf("%s %s reached %q, want %q", method, path, got, method+want)
+			}
 		}
 	}
 }

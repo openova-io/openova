@@ -100,27 +100,19 @@ func (s *Store) BeginPayBack(ctx context.Context, orderID, by, reason string) (*
 	if err := lockCustomerOfOrder(ctx, tx, orderID); err != nil {
 		return nil, err
 	}
-	var status, tenantID, launch string
-	var price, paid int64
-	var recorded bool
-	err = tx.QueryRowContext(ctx,
-		`SELECT o.status, o.tenant_id, o.launch_state, o.amount_baisa * 1000, (`+orderPaidMicro+`),
-		        EXISTS (SELECT 1 FROM order_pay_backs b WHERE b.order_id = o.id)
-		   FROM orders o WHERE o.id = $1::text::uuid`, orderID).Scan(&status, &tenantID, &launch, &price, &paid, &recorded)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrUnknownOrder
-	}
+	order, err := checkPayBack(ctx, tx, orderID)
 	if err != nil {
-		return nil, fmt.Errorf("store: begin to pay order %s back: %w", orderID, err)
+		return nil, err
 	}
-	if !recorded {
-		if refused := payBackRefusal(status, tenantID, launch, price, paid); refused != "" {
-			return nil, &PayBackRefusedError{Reason: refused}
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO order_pay_backs (order_id, requested_by, reason) VALUES ($1, $2, $3)`, orderID, by, reason); err != nil {
-			return nil, fmt.Errorf("store: begin to pay order %s back: %w", orderID, err)
-		}
+	if order.Record != nil {
+		return order.Record, nil
+	}
+	if order.Refused != "" {
+		return nil, &PayBackRefusedError{Reason: order.Refused}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO order_pay_backs (order_id, requested_by, reason) VALUES ($1, $2, $3)`, orderID, by, reason); err != nil {
+		return nil, fmt.Errorf("store: begin to pay order %s back: %w", orderID, err)
 	}
 	p, err := payBackOf(ctx, tx, orderID)
 	if err != nil {
@@ -133,6 +125,42 @@ func (s *Store) BeginPayBack(ctx context.Context, orderID, by, reason string) (*
 		return nil, fmt.Errorf("store: begin to pay order %s back: %w", orderID, err)
 	}
 	return p, nil
+}
+
+// PayBackCheck is an order as a pay-back finds it. Refused says why it is not one
+// to pay back, "" when it is. Record is its pay-back, nil when none began.
+// LaunchStartedAt is when a launch of it was first taken.
+type PayBackCheck struct {
+	TenantID        string
+	LaunchStartedAt *time.Time
+	Refused         string
+	Record          *PayBack
+}
+
+// CheckPayBack reads what BeginPayBack would decide now, and writes nothing.
+func (s *Store) CheckPayBack(ctx context.Context, orderID string) (*PayBackCheck, error) {
+	if !orderIDPattern.MatchString(orderID) {
+		return nil, ErrUnknownOrder
+	}
+	return checkPayBack(ctx, s.db, strings.ToLower(orderID))
+}
+
+func checkPayBack(ctx context.Context, q oneRow, orderID string) (*PayBackCheck, error) {
+	var status, launch string
+	var price, paid int64
+	var c PayBackCheck
+	err := q.QueryRowContext(ctx,
+		`SELECT o.status, o.tenant_id, o.launch_state, o.launch_started_at, o.amount_baisa * 1000, (`+orderPaidMicro+`)
+		   FROM orders o WHERE o.id = $1::text::uuid`, orderID).Scan(&status, &c.TenantID, &launch, &c.LaunchStartedAt, &price, &paid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUnknownOrder
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: may order %s be paid back: %w", orderID, err)
+	}
+	c.Refused = payBackRefusal(status, c.TenantID, launch, price, paid)
+	c.Record, err = payBackOf(ctx, q, orderID)
+	return &c, err
 }
 
 func payBackRefusal(status, tenantID, launch string, price, paid int64) string {
@@ -164,10 +192,13 @@ func lockCustomerOfOrder(ctx context.Context, tx *sql.Tx, orderID string) error 
 	return nil
 }
 
-// payBackOf reads the record of the order, nil when it has none.
-func payBackOf(ctx context.Context, q interface {
+// oneRow is a database or a transaction to read one row from.
+type oneRow interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, orderID string) (*PayBack, error) {
+}
+
+// payBackOf reads the record of the order, nil when it has none.
+func payBackOf(ctx context.Context, q oneRow, orderID string) (*PayBack, error) {
 	var p PayBack
 	err := q.QueryRowContext(ctx,
 		`SELECT b.order_id, o.tenant_id, b.requested_by, b.reason, b.requested_at, b.paid_at, b.amount_micro_omr, b.voucher_code, b.voucher_micro_omr

@@ -140,6 +140,7 @@ func TestInternalRoutes_AdmitOnlyBilling(t *testing.T) {
 		{http.MethodGet, "/tenant/internal/tenants/t1/app-configs"},
 		{http.MethodPost, "/tenant/internal/tenants/t1/launch"},
 		{http.MethodPost, "/tenant/internal/tenants/t1/close-unlaunched"},
+		{http.MethodGet, "/tenant/internal/tenants/t1/close-unlaunched"},
 		{http.MethodGet, "/internal/users/u1/organizations"},
 	}
 	// 500: the call reached the handler, which has no store here, and

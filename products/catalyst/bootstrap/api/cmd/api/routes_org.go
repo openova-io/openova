@@ -145,7 +145,9 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// projection lands with the marketplace/billing wire.
 	rg.Get("/api/v1/org/orders", h.HandleListOrgOrders)
 	// A paid order that cannot be launched is paid back (BSS-629).
-	rg.Post("/api/v1/org/orders/{id}/pay-back", (&orgpayback.Routes{Forward: h.ProxyOrgBilling}).PayBack)
+	payBack := &orgpayback.Routes{Forward: h.ProxyOrgBilling}
+	rg.Get("/api/v1/org/orders/{id}/pay-back", payBack.Look)
+	rg.Post("/api/v1/org/orders/{id}/pay-back", payBack.PayBack)
 	// naming-guard: alias — legacy Organization path, one-release deprecation.
 
 	// BSS Revenue rollup (Wave 6 PR 4). Read-only feed for the

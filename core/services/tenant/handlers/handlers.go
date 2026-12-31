@@ -126,6 +126,9 @@ type Handler struct {
 	// it directly for day-2 install/uninstall so the pipeline works even
 	// when the event bus is unavailable.
 	ProvisioningURL string
+	// ProvisioningTokenFile is this service's projected token for the internal
+	// route of provisioning (applicationsReady). It is read at every call.
+	ProvisioningTokenFile string
 	// BillingURL is the internal base URL of billing, which alone knows whether
 	// an order is paid (paidOrder). Empty: billing inside the cluster.
 	BillingURL string
