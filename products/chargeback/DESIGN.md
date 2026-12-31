@@ -154,7 +154,9 @@ standbys it adds to a database over two regions (ADR-0054). The chart marks
 that CNPG cluster with `openova.io/platform-standbys: "true"`, and
 `addedStandby` meters its primary alone, one instance and one volume per
 region; when the role moves, the hour splits at the change
-(`TestAddedStandbysAreNotMetered`).
+(`TestAddedStandbysAreNotMetered`). The chart caps what it adds at three
+instances per region; a database ordered with three or more carries no such
+label and is metered whole.
 On the platform-overhead line the stack IS counted, exactly like the
 control plane, so that line still reconciles to the cloud total.
 

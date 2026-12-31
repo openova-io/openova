@@ -266,6 +266,9 @@ database:
     # loses no confirmed write and writes go on. A larger
     # database.cluster.instances wins. 1 = no local standby; 2 = the fence from
     # before the rule. In one region database.cluster.instances alone counts.
+    # At most 3: the customer is not billed for the instances this adds, so
+    # the chart adds no more, and the Blueprint refuses a larger number. More
+    # than three are ordered with database.cluster.instances and are billed.
     haInstances: 3
     # #5623 — WHO PROMOTES A STANDBY WHEN THE PRIMARY REGION DIES? REQUIRED
     # for a multi-region contract; empty FAILS the render. `continuum`

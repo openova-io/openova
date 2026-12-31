@@ -222,6 +222,8 @@ cont r13-standby "${TB[@]}" "${MARK[@]}"
 cont r13-one "${TA[@]}" --set database.topology.haInstances=1
 cont r13-one-marked "${TA[@]}" "${MARK[@]}" --set database.topology.haInstances=1
 cont r13-two "${TA[@]}" "${MARK[@]}" --set database.topology.haInstances=2
+cont r13-nine "${TA[@]}" --set database.topology.haInstances=9
+cont r13-ordered "${TA[@]}" --set database.cluster.instances=5 --set database.topology.haInstances=6
 cont r13-async "${TA[@]}" "${MARK[@]}" --set database.topology.replication.mode=async
 # The fence of the one Cluster in a render, its commit level, the rule annotation,
 # the instances, and whether the name it waits for is the one Continuum checks.
@@ -244,6 +246,8 @@ fence r13-lost       "$own"                 '"remote_apply"' '"true"' 3
 fence r13-one        null                   null             '"true"' 1
 fence r13-one-marked "$peer"                '"on"'           '"true"' 1
 fence r13-two        "$peer"                '"remote_apply"' null     2
+fence r13-nine       "$own"                 '"remote_apply"' '"true"' 3
+fence r13-ordered    "$own"                 '"remote_apply"' '"true"' 5
 fence r13-async      null                   null             null     1
 fence r13-standby    null                   null             '"true"' 3
 fence legacy         null                   null             null     1
@@ -260,8 +264,20 @@ marker r13-marked  '"true"'
 marker r13-standby '"true"'
 marker r13-two     '"true"'
 marker r13-one     null
+marker r13-nine    '"true"'
+marker r13-ordered null
 marker r13-async   null
 marker legacy      null
+
+echo "[topology] R14 an install that asks for more added standbys than the chart gives is refused"
+# The Blueprint and the copy of it that is seeded into the cluster, whose
+# configSchema an install is checked against. The copy is a chart template.
+awk '/^---/ {p=0; d=""} {d=d $0 "\n"} /^  name: bp-wordpress-tenant$/ {p=1} p {printf "%s", d; d=""}' \
+  ../../../products/catalyst/chart/templates/catalog-seed/blueprints.yaml | grep -v '{{' > "$TMP/seed.yaml"
+for f in ../blueprint.yaml "$TMP/seed.yaml"; do
+  got="$(yq -o=json -I=0 '.spec.configSchema.properties.database.properties.topology.properties.haInstances' "$f" | jq -c '[.type, .minimum, .maximum]')"
+  if [ "$got" = '["integer",1,3]' ]; then echo "  PASS  R14 ${f##*/}"; else echo "  FAIL  R14 ${f##*/}: got $got, want an integer of 1 to 3"; fails=$((fails+1)); fi
+done
 
 echo "[topology] fail-closed"
 must_fail() {  # label, grep-pattern, helm args...

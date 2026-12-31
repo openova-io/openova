@@ -432,7 +432,10 @@ Otherwise the render is the one from before the rule.
 
   peerRuleBase  the conditions but the number of instances
   dbInstances   instances of one region: database.topology.haInstances where
-                peerRuleBase holds, else database.cluster.instances
+                peerRuleBase holds, else database.cluster.instances. The
+                platform tops up to three and no further: nobody is billed
+                for what it adds, and the plan's quota is credited for two.
+                More come from database.cluster.instances, all metered
   peerRule      the whole rule; stamped as openova.io/peer-standby-rule
   peerStandby   a write waits for the peer region: the mark
                 database.topology.peerStandby, written by Continuum alone.
@@ -447,7 +450,7 @@ Otherwise the render is the one from before the rule.
 {{- define "bp-wordpress-tenant.dbInstances" -}}
 {{- $n := int (.Values.database.cluster.instances | default 1) -}}
 {{- if (include "bp-wordpress-tenant.peerRuleBase" .) -}}
-{{- max $n (int (dig "topology" "haInstances" 3 (.Values.database | toJson | fromJson))) -}}
+{{- max $n (min 3 (int (dig "topology" "haInstances" 3 (.Values.database | toJson | fromJson)))) -}}
 {{- else -}}{{- $n -}}{{- end -}}
 {{- end -}}
 {{- define "bp-wordpress-tenant.peerRule" -}}

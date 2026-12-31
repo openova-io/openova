@@ -5202,6 +5202,18 @@ spec:
           email:
             type: string
             description: Admin email (must match Keycloak realm email claim).
+      database:
+        type: object
+        properties:
+          topology:
+            type: object
+            properties:
+              haInstances:
+                type: integer
+                default: 3
+                minimum: 1
+                maximum: 3
+                description: Database instances per region of a pair that the platform keeps. More are ordered with database.cluster.instances.
   placementSchema:
     modes: [single-region, singleton, active-passive, active-hot-standby]
     default: single-region
