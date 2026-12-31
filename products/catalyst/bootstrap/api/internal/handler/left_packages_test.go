@@ -21,7 +21,7 @@ const (
 // leftPackages reads the list of the packages that hold code which left this
 // folder, from the folder internal.
 func leftPackages(internal string) ([]string, error) {
-	raw, err := os.ReadFile(filepath.Join(internal, "handler", leftPackagesFile))
+	raw, err := fs.ReadFile(os.DirFS(internal), "handler/"+leftPackagesFile)
 	if err != nil {
 		return nil, err
 	}
