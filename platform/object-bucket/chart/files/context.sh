@@ -6,9 +6,11 @@
 #   MODE=create  make the bucket if it is absent, set its storage rule (read back until the filer
 #                holds it) and versioning, and its object lock when the Context asks for one (only
 #                on a bucket this run makes: a kept bucket without the lock fails the run), make a key
-#                that may act on this bucket only, and write the nine keys of object-storage v1 to
+#                that may act on this bucket only (with an object lock it may also set the retention of
+#                its objects), and write the nine keys of object-storage v1 to
 #                BINDING_PATH as the OpenBao producer. A key whose binding exists is kept, so a
-#                re-run never changes the key a running consumer holds. The binding is only created
+#                re-run never changes the key a running consumer holds; it only gets the action of
+#                the lock when it does not hold it yet. The binding is only created
 #                where none is: the run reads the path's metadata (never its data) and writes with
 #                cas 0, so the store refuses a write on a path that already holds a binding, and
 #                nothing is overwritten. The install route gives each provider Application a path of
@@ -17,7 +19,8 @@
 #                DELETE_BUCKET=true (the Organization was removed) the bucket is deleted with its
 #                objects and its storage rule, and the run ends only when it is gone.
 #
-# weed shell exits 0 even when its command fails; its line "error: ..." on stderr is the failure.
+# A command of weed shell that fails prints a line "error: ..." on stderr; weed 4.59 then exits 1, earlier
+# versions exit 0. The line is the failure in both; an exit code without the line is a shell that did not run.
 # No key value is ever printed. The last line is "OBJECT-BUCKET <pass|fail> <context> <what>".
 set -eu
 umask 077
@@ -31,10 +34,10 @@ oneline() { tr '\n' ' ' <"$1" | cut -c1-300; }
 wsh() {
   out=$1
   shift
-  if ! printf '%s\n' "$*" | timeout 120 weed shell -master="$SEAWEEDFS_MASTER" -filer="$SEAWEEDFS_FILER" >"$out" 2>"$W/err"; then
-    fail "weed shell $1 did not finish: $(oneline "$W/err")"
-  fi
-  ! grep -q -E '^(error|unknown command):' "$W/err"
+  rc=0
+  printf '%s\n' "$*" | timeout 120 weed shell -master="$SEAWEEDFS_MASTER" -filer="$SEAWEEDFS_FILER" >"$out" 2>"$W/err" || rc=$?
+  if grep -q -E '^(error|unknown command):' "$W/err"; then return 1; fi
+  [ "$rc" -eq 0 ] || fail "weed shell $1 did not finish: $(oneline "$W/err")"
 }
 
 # bao <method> <path> [body file]: one call to OpenBao with the token of the login; prints the HTTP code.
@@ -67,6 +70,9 @@ user_exists() {
   grep -q NotFound "$W/err" || fail "show user $USER_NAME: $(oneline "$W/err")"
   return 1
 }
+
+# may_retain: 0 when the identity user_exists has read may set the retention of the bucket's objects.
+may_retain() { grep -q -F "\"PutObjectRetention:$BUCKET\"" "$W/user"; }
 
 # bucket_exists: 0 when SeaweedFS lists the bucket, 1 when it does not.
 bucket_exists() {
@@ -157,7 +163,7 @@ fi
 
 # One volume per growth: a new bucket otherwise takes 7 of the kit's 30 volume slots at its first
 # write, and the sixth bucket cannot be written (spike SVC-250, item 7). The bucket's collection is
-# its name: weed 4.22 refuses -collection on a /buckets/ prefix.
+# its name: weed 4.59 refuses -collection on a /buckets/ prefix.
 # fs.configure reads the whole of /etc/seaweedfs/filer.conf, changes it and writes it back with no
 # lock, so the Job of another Context running at the same time can write over this rule and neither
 # sees an error. The rule is read back after a pause and written again until the filer holds it.
@@ -199,6 +205,14 @@ esac
 
 if [ "$has_user" = yes ] && [ "$has_binding" = yes ]; then
   key=kept
+  # A key made before the action was given gets it now. Without a key argument s3.configure adds the
+  # action to the identity and leaves its access key and secret.
+  if [ "$OBJECT_LOCK" = true ] && ! may_retain; then
+    wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$BUCKET" -actions=PutObjectRetention -apply ||
+      fail "give user $USER_NAME the action PutObjectRetention: $(oneline "$W/err")"
+    if ! user_exists || ! may_retain; then fail "user $USER_NAME does not hold the action PutObjectRetention after it was given"; fi
+    key="kept and given PutObjectRetention"
+  fi
 elif [ "$has_binding" = yes ]; then
   fail "binding $BINDING_PATH exists but user $USER_NAME does not: a binding is never written over, a new key needs a new binding path"
 else
@@ -207,7 +221,9 @@ else
   fi
   ak=$(tr -dc 'A-Z0-9' </dev/urandom | head -c 20)
   sk=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40)
-  wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$BUCKET" -actions=Read,Write,List,Tagging \
+  actions=Read,Write,List,Tagging
+  [ "$OBJECT_LOCK" = false ] || actions=$actions,PutObjectRetention
+  wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$BUCKET" -actions="$actions" \
     -access_key="$ak" -secret_key="$sk" -apply || fail "make the key of user $USER_NAME: $(oneline "$W/err")"
   printf '{"data":{"type":"s3","provider":%s,"endpoint":%s,"region":%s,"bucket":"%s","path-style":"true","access-key-id":"%s","secret-access-key":"%s","ca.crt":%s},"options":{"cas":0}}' \
     "$PROVIDER_JSON" "$ENDPOINT_JSON" "$REGION_JSON" "$BUCKET" "$ak" "$sk" "$CA_JSON" >"$W/binding.json"

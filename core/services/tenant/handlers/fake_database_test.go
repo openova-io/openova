@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,8 @@ import (
 type fakeDatabase struct {
 	mu   sync.Mutex
 	docs map[string][]bson.M
+	// ahead is how far the store's clock runs before the machine's.
+	ahead atomic.Int64
 }
 
 // storeOver is the real store over db.
@@ -55,7 +58,9 @@ func storeOver(t *testing.T, db *fakeDatabase) *store.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
-	return store.New(client, "tenants")
+	s := store.New(client, "tenants")
+	s.SetClock(func() time.Time { return time.Now().Add(time.Duration(db.ahead.Load())) })
+	return s
 }
 
 // put stores v in the collection.

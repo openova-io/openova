@@ -8,6 +8,7 @@ package render
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/internal/clusterregistry"
 	bpv1alpha1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
+	"github.com/openova-io/openova/core/controllers/pkg/releasename"
 )
 
 func TestFanoutHRs_ActiveHotStandby_TwoClusters(t *testing.T) {
@@ -1078,6 +1080,19 @@ func TestHRNameFor_FirstInstallNames(t *testing.T) {
 	for _, c := range []struct{ cluster, want string }{{"mgmt-B", "obs-prod-mgmt-b"}, {"dmz-A", "obs-prod-dmz-a"}, {"x", "obs-prod-x"}} {
 		if got := HRNameFor("obs-prod", c.cluster); got != c.want {
 			t.Errorf("HRNameFor(obs-prod, %q) = %q, want %q", c.cluster, got, c.want)
+		}
+	}
+	// catalyst-api asks releasename.All whether a new Application would take
+	// a sibling's release: every name the fan-out gives is in it.
+	for _, app := range []string{"obs-prod", seedCleanupLongApp} {
+		all := releasename.All(app)
+		for _, cluster := range []string{"A", "B", "Z", "rtz-A", "mgmt-B", "dmz-Z"} {
+			if got := HRNameFor(app, cluster); !slices.Contains(all, got) {
+				t.Errorf("releasename.All(%q) lacks %q", app, got)
+			}
+		}
+		if all[0] != app || len(all) != 1+3*26 {
+			t.Errorf("releasename.All(%q): %d names, the first %q; want 79, first the Application's own", app, len(all), all[0])
 		}
 	}
 }

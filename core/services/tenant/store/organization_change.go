@@ -25,11 +25,10 @@ import (
 // change that read long ago and claims a number that was used and tidied away
 // meanwhile finds another version in the record and reads again.
 //
-// The times below hold it together. A change writes for at most writeLimit
-// after it began to claim, and a claim is respected for claimLife after THIS
-// process saw it first, so a claim is only passed over when its owner has long
-// given up. Both times are measured by one clock each, the clocks of two
-// machines are never compared: At is for the reader of the row.
+// A claim whose owner ended is passed over after claimLife. That its write no
+// longer comes is not a matter of time: the database refuses it from then on
+// (closed_version.go). The times below only say how long one waits for another,
+// each measured by one clock; At is for the reader of the row.
 const (
 	// writeLimit bounds everything from the claim to the answer of the write.
 	writeLimit = 5 * time.Second
@@ -45,6 +44,10 @@ const (
 // ErrAnotherChange says that the caller's time ended while another change of the
 // same Organization had not. Nothing was written.
 var ErrAnotherChange = errors.New("store: another change of the organization has not ended")
+
+// errNothingToWrite is the answer of a write that decided to leave the record
+// as it is. The change ends there, without an error.
+var errNothingToWrite = errors.New("store: nothing to write")
 
 // claim is one row of tenant_changes: somebody writes version N of the tenant.
 type claim struct {
@@ -103,9 +106,12 @@ type fencedChange struct {
 	version int64   // the version the write leaves in the record
 }
 
+// key is the version_key of the write.
+func (c fencedChange) key() string { return versionKey(c.current.ID, c.version) }
+
 // raise adds the new version to an update.
 func (c fencedChange) raise(update bson.D) bson.D {
-	return withField(update, "$set", "version", c.version)
+	return withField(withField(update, "$set", "version", c.version), "$set", "version_key", c.key())
 }
 
 // withField returns the update with one field added to its operator op. The
@@ -140,7 +146,8 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 // otherwise leave a write behind that nobody waits for and nobody announces.
 //
 // An error therefore does not say that nothing was written. The claim then
-// stays, and holds the next change off until a late write can no longer come.
+// stays, and holds the next change off for a while; that one then closes the
+// version, so a write that comes later still is refused.
 func (o *LockedOrganization) change(ctx context.Context, filter bson.D,
 	write func(context.Context, fencedChange) (bool, error)) (bool, error) {
 	pause, began, told, waiting := firstPause, time.Now(), false, o.waited
@@ -193,7 +200,7 @@ func (o *LockedOrganization) claimAndWrite(ctx context.Context, c fencedChange,
 	ctx, cancel := detached(ctx)
 	defer cancel()
 	_, err := o.store.changes().InsertOne(ctx, claim{
-		ID:       fmt.Sprintf("%s|%d", o.id, c.version),
+		ID:       versionKey(o.id, c.version),
 		TenantID: o.id, N: c.version, At: time.Now().UTC(),
 	})
 	if mongo.IsDuplicateKeyError(err) {
@@ -203,6 +210,12 @@ func (o *LockedOrganization) claimAndWrite(ctx context.Context, c fencedChange,
 		return false, fmt.Errorf("store: claim a change of organization %s: %w", o.id, err)
 	}
 	done, err := write(ctx, c)
+	if errors.Is(err, errNothingToWrite) {
+		// The record keeps its version, so a claim that was passed over is
+		// still needed: it says that its version is closed.
+		_, _ = o.store.changes().DeleteOne(ctx, bson.D{{Key: "_id", Value: versionKey(o.id, c.version)}})
+		return true, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -232,7 +245,8 @@ func (o *LockedOrganization) read(ctx context.Context, filter bson.D) (*Tenant, 
 }
 
 // nextVersion is the number a change of the record at version has to claim.
-// busy: another change has claimed one and may still write.
+// busy: another change has claimed one and may still write, or has just written.
+// Every claim it passes over is closed first.
 func (o *LockedOrganization) nextVersion(ctx context.Context, version int64) (next int64, busy bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
@@ -247,13 +261,19 @@ func (o *LockedOrganization) nextVersion(ctx context.Context, version int64) (ne
 	if err := cur.All(ctx, &claims); err != nil {
 		return 0, false, fmt.Errorf("store: read the changes of organization %s: %w", o.id, err)
 	}
-	now := time.Now()
+	now := o.store.now()
 	next, busy = nextClaim(version, claims, o.store.seen.note(o.id, claims, now), now)
-	if len(claims) > 0 && !busy {
-		slog.Warn("store: a change of this organization was claimed and never finished; passing over it",
-			"tenant_id", o.id, "version", version, "claims", len(claims))
+	if len(claims) == 0 || busy {
+		return next, busy, nil
 	}
-	return next, busy, nil
+	for _, c := range claims {
+		if closed, err := o.closeVersion(ctx, c.N); err != nil || !closed {
+			return 0, true, err
+		}
+	}
+	slog.Warn("store: a change of this organization was claimed and never finished; passing over it",
+		"tenant_id", o.id, "version", version, "claims", len(claims))
+	return next, false, nil
 }
 
 // nextClaim decides on the claims above version; seen[i] is when this process
@@ -271,10 +291,14 @@ func nextClaim(version int64, claims []claim, seen []time.Time, now time.Time) (
 
 // fence adds the version that was read to a condition. A record nobody has
 // changed since the version exists has none.
-func fence(filter bson.D, version int64) bson.D {
-	var is any = version
-	if version == 0 {
+func fence(filter bson.D, version int64) bson.D { return withCount(filter, "version", version) }
+
+// withCount adds to a condition that the counter key stands at n; a counter
+// that never counted is absent.
+func withCount(filter bson.D, key string, n int64) bson.D {
+	var is any = n
+	if n == 0 {
 		is = bson.D{{Key: "$exists", Value: false}}
 	}
-	return append(append(bson.D{}, filter...), bson.E{Key: "version", Value: is})
+	return append(append(bson.D{}, filter...), bson.E{Key: key, Value: is})
 }

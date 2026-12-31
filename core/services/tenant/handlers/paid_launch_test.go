@@ -37,6 +37,7 @@ func (s *oneTenantStore) LaunchTenant(_ context.Context, id, from, to, run strin
 	s.t.Status, s.t.LaunchRun = to, run
 	due := time.Now().Add(store.AnnounceLimit)
 	s.t.AnnounceBy = &due
+	s.t.AnnounceClaim++
 	s.t.UpdatedAt = s.t.UpdatedAt.Add(time.Second)
 	s.write(c)
 	after := s.t
@@ -76,6 +77,13 @@ func (s *oneTenantStore) EndLaunch(ctx context.Context, id, from, run, to, reaso
 	return true, nil
 }
 
+func (s *oneTenantStore) TakeBackLaunch(ctx context.Context, t *store.Tenant, to, reason string) (bool, error) {
+	if s.t.AnnounceBy == nil || s.t.AnnounceClaim != t.AnnounceClaim {
+		return false, ctx.Err()
+	}
+	return s.EndLaunch(ctx, t.ID, t.Status, t.LaunchRun, to, reason)
+}
+
 func (s *oneTenantStore) LaunchAnnounced(ctx context.Context, id, run string) error {
 	if s.t.ID == id && s.t.LaunchRun == run {
 		s.t.AnnounceBy, s.t.LaunchGivenUp = nil, false
@@ -89,6 +97,7 @@ func (s *oneTenantStore) TakeOverAnnouncement(_ context.Context, id, launched st
 	}
 	due := time.Now().Add(store.AnnounceLimit)
 	s.t.AnnounceBy = &due
+	s.t.AnnounceClaim++
 	s.write(c)
 	after := s.t
 	return &after, nil

@@ -181,7 +181,7 @@ func ask(t *testing.T, pattern, body, record string, settled bool) (code int, an
 	db := &fakeDatabase{}
 	if record != "none" {
 		org := store.Tenant{
-			ID: "t-1", Slug: "acme", Subdomain: "acme", Name: "Acme", OwnerID: "u-1", OwnerEmail: "owner@one.example",
+			ID: "t-1", Slug: "acme", Subdomain: "acme", ParentDomain: "homes.example", Name: "Acme", OwnerID: "u-1", OwnerEmail: "owner@one.example",
 			PlanID: "s", PackageSKU: "plan.s", Apps: []string{"app-blog"}, AddOns: []string{}, CustomDomains: []string{}, Status: record,
 		}
 		if record == "never announced" {
@@ -207,6 +207,12 @@ func ask(t *testing.T, pattern, body, record string, settled bool) (code int, an
 		method, path = http.MethodPost, pattern
 	}
 	path = strings.NewReplacer("{id}", "t-1", "{slug}", "ghost", "{userId}", "u-2").Replace(path)
+	if record == "never announced" {
+		// The first request finds the announcement missing; it is taken over by
+		// one that comes when its owner had his time.
+		send(service, method, path, body)
+		db.ahead.Store(int64(store.AnnounceLimit))
+	}
 	code, answer = send(service, method, path, body)
 	return code, answer, starts.count() > 0 || provisioning() > before
 }
@@ -246,7 +252,7 @@ func serviceOver(t *testing.T, db *fakeDatabase, settled bool) (http.Handler, *s
 	t.Cleanup(platform.Close)
 	starts := &startCounter{}
 	h := &Handler{
-		Store: storeOver(t, db), Producer: starts, InternalReviewer: billingCalls{},
+		Pool: testPool, Store: storeOver(t, db), Producer: starts, InternalReviewer: billingCalls{},
 		Catalog: catalog.New(platform.URL), Offer: catalog.NewOffer(platform.URL),
 		ProvisioningURL: platform.URL, BillingURL: platform.URL,
 	}

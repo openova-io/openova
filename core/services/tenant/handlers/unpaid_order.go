@@ -15,13 +15,18 @@ const slugTaken = "slug is already taken"
 //
 // The domain of an unpaid order is never changed: its payment page may still be
 // open, and what is paid there was sold under the first address. offered says
-// whether a domain is still in the pool: one that is not is never advised.
+// whether a domain is still in the pool: one that is not is never advised, and
+// an old order may name none. The storefront says the same (heldUnder and its
+// neighbours in core/marketplace/src/lib/address.ts).
 func takenSlugRefusal(holder *store.Tenant, userID, parentDomain string, offered func(domain string) bool) string {
 	if holder == nil || holder.OwnerID != userID || holder.Status != statusPendingPayment {
 		return slugTaken
 	}
 	if holder.ParentDomain != parentDomain {
-		if holder.ParentDomain == "" || !offered(holder.ParentDomain) {
+		if holder.ParentDomain == "" {
+			return fmt.Sprintf("You already hold %q from an order that is not paid yet and names no domain. Choose another name.", holder.Slug)
+		}
+		if !offered(holder.ParentDomain) {
 			return fmt.Sprintf("You already hold %q from an order that is not paid yet, under a domain that is no longer offered. Choose another name.",
 				holder.Slug)
 		}
