@@ -250,17 +250,29 @@ func (h *Handler) requireOwnerOrAdmin(w http.ResponseWriter, r *http.Request, te
 	return role, true
 }
 
-// requireOwner checks that the calling user has the owner role in the tenant.
-func (h *Handler) requireOwner(w http.ResponseWriter, r *http.Request, tenantID string) bool {
-	role, ok := h.requireMembership(w, r, tenantID)
-	if !ok {
+// requireOwnerToDelete checks that the calling user is the owner by the stored
+// member row, also of a record that already says "deleted", where memberRole
+// gives no role: the deletion is written before it is ordered, and an order that
+// was lost is sent only by the owner's repeated deletion. The row goes once the
+// deletion is reported. For DeleteOrg alone; every other route asks memberRole.
+func (h *Handler) requireOwnerToDelete(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+	userID := middleware.UserIDFromContext(r.Context())
+	if userID == "" {
+		respond.Error(w, http.StatusUnauthorized, "missing user identity")
 		return false
 	}
-	if role != "owner" {
+	role, err := h.Store.GetMemberRole(r.Context(), tenantID, userID)
+	switch {
+	case err != nil:
+		respond.Error(w, http.StatusInternalServerError, "failed to check membership")
+	case role == "":
+		respond.Error(w, http.StatusForbidden, "not a member of this organization")
+	case role != "owner":
 		respond.Error(w, http.StatusForbidden, "owner role required")
-		return false
+	default:
+		return true
 	}
-	return true
+	return false
 }
 
 // requireSuperadmin checks that the request was made by a superadmin.
@@ -978,10 +990,11 @@ func (body orgUpdate) applyTo(t *store.Tenant, planID *string) {
 	}
 }
 
-// DeleteOrg soft-deletes an organization (owner only).
+// DeleteOrg soft-deletes an organization (owner only). Asked again, it orders
+// the deletion again.
 func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !h.requireOwner(w, r, id) {
+	if !h.requireOwnerToDelete(w, r, id) {
 		return
 	}
 
