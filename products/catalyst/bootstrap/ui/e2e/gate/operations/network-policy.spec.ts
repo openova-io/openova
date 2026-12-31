@@ -3,7 +3,8 @@
 // object that uses it (a healthy CloudNativePG Cluster, a Ready GitRepository, an answering front door).
 // One test per ledger row; the title is the row id and its clause.
 import { test, expect, consoleURL } from '../fixtures.ts'
-import { REGIONS, arr, cnpgClusters, cnpgHealthy, cond, field, helmReleases, list, orgNamespaces, ready, str, vclusterNamespaces, type Obj } from './lib.ts'
+import { admittedNamespaces } from './judge.ts'
+import { REGIONS, arr, cnpgClusters, cnpgHealthy, cond, field, helmReleases, list, ready, str, vclusterNamespaces, type Obj } from './lib.ts'
 
 /** The namespaces an ingress rule of a NetworkPolicy admits ('*' for any) and its ports ('*' for any). */
 function npIngress(np: Obj): Array<{ from: string[]; ports: string[] }> {
@@ -26,22 +27,6 @@ function admits(nps: Obj[], ns: string, port: string): boolean {
   return nps.some((np) => npIngress(np).some((r) => (r.from.includes('*') || r.from.includes(ns)) && (r.ports.includes('*') || r.ports.includes(port))))
 }
 
-/** The namespaces a CiliumNetworkPolicy's ingress admits from ('*' for the cluster or the world). */
-function cnpIngressFrom(cnp: Obj): string[] {
-  const specs = [field(cnp, 'spec'), ...arr(cnp, 'specs')].filter((s) => s && typeof s === 'object')
-  return specs.flatMap((s) => arr(s, 'ingress').flatMap((rule) => {
-    const out: string[] = []
-    for (const e of arr(rule, 'fromEntities')) if (e === 'cluster' || e === 'all' || e === 'world') out.push('*')
-    for (const ep of arr(rule, 'fromEndpoints')) {
-      const labels = (field(ep, 'matchLabels') ?? {}) as Record<string, string>
-      const ns = labels['k8s:io.kubernetes.pod.namespace'] ?? labels['io.kubernetes.pod.namespace']
-      if (ns) out.push(ns)
-      else if (Object.keys(labels).length === 0 && arr(ep, 'matchExpressions').length === 0) out.push(cnp.metadata.namespace ?? '')
-    }
-    return out
-  }))
-}
-
 const valid = (cnp: Obj) => cond(cnp, 'Valid') !== 'False'
 
 test('R6 bp-postgres NetworkPolicy admits the declared consumers (CNPG operator probe + app dials).', async () => {
@@ -58,18 +43,20 @@ test('R6 bp-postgres NetworkPolicy admits the declared consumers (CNPG operator 
   }
 })
 
-test('R7 bp-plane-isolation admits gitea ingress for its declared consumers (org-services→gitea de-vcluster gap).', async () => {
-  const hr = (await helmReleases('a')).find((h) => h.metadata.name === 'bp-plane-isolation')
-  expect(hr && ready(hr), 'bp-plane-isolation is installed and Ready').toBe('True')
+test('R7 bp-network-policies admits gitea ingress for its declared consumers (org-services→gitea de-vcluster gap).', async () => {
+  const hr = (await helmReleases('a')).find((h) => h.metadata.name === 'bp-network-policies')
+  expect(hr && ready(hr), 'bp-network-policies is installed and Ready').toBe('True')
   const repos = (await list('a', 'gitrepositories.source.toolkit.fluxcd.io')).filter((g) => /gitea[^/]*\.svc/.test(str(g, 'spec.url')))
   expect(repos.length, 'GitRepositories that pull from the in-cluster gitea').toBeGreaterThan(0)
   for (const g of repos) expect(ready(g), `${g.metadata.namespace}/${g.metadata.name} pulls from gitea`).toBe('True')
-  const consumers = new Set([...repos.map((g) => g.metadata.namespace ?? ''), ...(await orgNamespaces('a')).map((n) => n.metadata.name)])
+  // Who dials gitea on 3000 (platform/network-policies/chart/templates/allow/gitea.yaml): Flux's source controller in
+  // flux-system for every GitRepository, whatever namespace that lies in; the provisioning service; the control plane;
+  // the cutover Jobs. The namespace of an Organization dials it from no Pod of its own.
+  const consumers = ['flux-system', 'org-services', 'catalyst-system', 'catalyst']
   const cnps = await list('a', 'ciliumnetworkpolicies.cilium.io', 'gitea')
   expect(cnps.length, 'the CiliumNetworkPolicies of namespace gitea').toBeGreaterThan(0)
-  const from = new Set(cnps.flatMap(cnpIngressFrom))
-  const denied = [...consumers].filter((c) => !from.has('*') && !from.has(c))
-  expect(denied, 'declared consumers of gitea that no ingress rule of namespace gitea admits').toEqual([])
+  const from = admittedNamespaces(cnps, '3000')
+  expect(consumers.filter((c) => !from.has('*') && !from.has(c)), 'declared consumers of gitea that no ingress rule of namespace gitea admits on 3000').toEqual([])
 })
 
 test('R22 bp-plane-isolation admits apiserver-egress + gateway-ingress CNPs — CNPG admission + gateway hop succeed.', async () => {
