@@ -69,6 +69,7 @@
 //     progressPercent          "0".."100"
 //     failedStep               <stepName> | "" when no failure
 //     lastError                operator-actionable string | ""
+//     egressHoldRegionsLeft    regions the proof may still hold closed | ""
 //     step.<stepName>.startedAt
 //     step.<stepName>.finishedAt
 //     step.<stepName>.result   "success" | "failed" | "skipped"
@@ -133,6 +134,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverready"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/egresshold"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
@@ -1318,33 +1320,6 @@ func cutoverJobWatchRewatch(wctx context.Context, rewatches *int, budget int, ns
 
 // terminalJobCondition returns (Complete|Failed, true) if the Job has
 // a terminal condition with status=True; otherwise (_, false).
-// cutoverEgressBlockPolicyAbsPath is the REST path of the step-08 deny-egress
-// CiliumClusterwideNetworkPolicy (cluster-scoped CRD object; cutoverDeps only
-// carries a typed clientset, so the delete goes through the discovery
-// RESTClient rather than adding a dynamic-client dependency to every test).
-const cutoverEgressBlockPolicyAbsPath = "/apis/cilium.io/v2/ciliumclusterwidenetworkpolicies/cutover-egress-block"
-
-// reapCutoverEgressPolicy deletes the step-08 deny-egress hold policy.
-// #5014: called via defer on EVERY exit of the egress-block-test step —
-// success, Job-Failed, watch loss, deadline, engine error — so a leaked
-// cutover-egress-block CCNP can never outlive the step and freeze CSI
-// attaches cluster-wide (leaked 3x on one Sovereign, 2026-07-12: the Job's own
-// TERM/EXIT trap does not run when the pod is SIGKILLed after the
-// termination grace window, and a driver watch-loss abandons the Job
-// entirely). NotFound is success (the Job's trap usually got there first).
-// Overridable seam for unit tests (fake clientsets expose no REST client).
-var reapCutoverEgressPolicy = func(ctx context.Context, deps *cutoverDeps) error {
-	rc := deps.core.Discovery().RESTClient()
-	if rc == nil {
-		// Fake clientsets (unit tests) have no discovery REST client.
-		return nil
-	}
-	if err := rc.Delete().AbsPath(cutoverEgressBlockPolicyAbsPath).Do(ctx).Error(); err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-	return nil
-}
-
 func terminalJobCondition(job *batchv1.Job) (batchv1.JobConditionType, bool) {
 	for _, c := range job.Status.Conditions {
 		if c.Status != corev1.ConditionTrue {
@@ -2104,55 +2079,12 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cutoverStep, runEpoch int64, operatorRetry, forceRerun bool) error {
 	bus := h.cutoverBusFor()
 
-	// ── #5014: deny-egress hold backstop ────────────────────────────────
-	// Whatever way the egress-block-test step exits — success, Job Failed,
-	// watch loss, step deadline, status-patch error — the cluster-wide
-	// cutover-egress-block CCNP MUST NOT outlive it: a leaked hold policy
-	// black-holes the IaaS provider API and freezes every CSI volume
-	// attach on the Sovereign (leaked 3x live on one Sovereign, 2026-07-12). The
-	// Job's own TERM/EXIT traps cover the clean paths; this defer covers
-	// the SIGKILL/watch-loss/error paths the traps cannot. A fresh context
-	// is used deliberately: on watch-loss the step ctx is already dead —
-	// exactly the leak path this closes.
+	// #5014, SOV-694: whatever way the egress-block-test step exits, the hold
+	// of no region outlives it. The Job's own traps open the network on every
+	// path but a SIGKILL; package egresshold opens it after that one too, and
+	// goes on after a restart of the engine (StartCutoverReconciler).
 	if step.stepName == cutoverStepEgressBlockTest {
-		defer func() {
-			rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			// #6289 — an engine that YIELDED (drain / lease lost) while the
-			// hold Job is still running must not pull the policy out from
-			// under it: the successor re-attaches to that Job and its own
-			// backstop reaps on exit. Reap only when no Job is in flight.
-			if ctx.Err() != nil && findExistingRunningJobForStep(rctx, deps, step.stepName) != nil {
-				h.publishCutoverEvent(bus, cutoverEvent{
-					Time:    time.Now().UTC().Format(time.RFC3339),
-					Phase:   cutoverPhaseStepStarted,
-					Level:   "info",
-					Step:    step.stepName,
-					Message: "engine yielded while the deny-egress hold Job is still running — backstop reap deferred to the successor driver (#6289)",
-				})
-				return
-			}
-			// #5359 — reap the region-B hold policies too (best-effort;
-			// same SIGKILL/watch-loss leak class, per-secondary cluster).
-			h.reapSecondaryCutoverEgressPolicies(rctx)
-			if err := reapCutoverEgressPolicy(rctx, deps); err != nil {
-				h.publishCutoverEvent(bus, cutoverEvent{
-					Time:    time.Now().UTC().Format(time.RFC3339),
-					Phase:   cutoverPhaseStepFinished,
-					Level:   "warn",
-					Step:    step.stepName,
-					Message: fmt.Sprintf("deny-egress policy backstop reap FAILED (manual `kubectl delete ccnp cutover-egress-block` required or CSI attaches stay frozen): %v", err),
-				})
-				return
-			}
-			h.publishCutoverEvent(bus, cutoverEvent{
-				Time:    time.Now().UTC().Format(time.RFC3339),
-				Phase:   cutoverPhaseStepFinished,
-				Level:   "info",
-				Step:    step.stepName,
-				Message: "deny-egress hold policy reaped on step exit (#5014 backstop; NotFound = Job trap already cleaned)",
-			})
-		}()
+		defer func() { h.egressHold.StepEnded(ctx, h.cutoverEngineContext(), egressHoldOf(h, deps)) }()
 	}
 
 	// ── Idempotency check (TBD-V56 / #2132) ─────────────────────────────
@@ -2367,6 +2299,9 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 	}
 	if attachToExisting == nil || ended != nil {
 		begin[cutoverreconcile.OwnerWaitStepKey] = "" // only a Job that runs says whether it waits
+	}
+	if step.stepName == cutoverStepEgressBlockTest {
+		begin[egresshold.LeftKey] = h.egressHold.Begin(ctx, egressHoldOf(h, deps))
 	}
 	if err := patchCutoverStatus(ctx, deps, begin); err != nil {
 		return fmt.Errorf("status patch (start): %w", err)
