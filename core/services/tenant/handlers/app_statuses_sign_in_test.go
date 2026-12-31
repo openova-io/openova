@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,7 +19,7 @@ func TestFetchPodStatusesCarriesTheSignIn(t *testing.T) {
 			w.WriteHeader(c.code)
 			_, _ = w.Write([]byte(c.body))
 		}))
-		_, got := (&Handler{ProvisioningURL: srv.URL}).fetchPodStatuses(context.Background(), "acme", []string{"wordpress"})
+		_, got := (&Handler{ProvisioningURL: srv.URL}).fetchPodStatuses(httptest.NewRequest(http.MethodGet, "/", nil), "org-a", "acme", []string{"wordpress"})
 		srv.Close()
 		if got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)

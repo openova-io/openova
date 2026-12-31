@@ -271,7 +271,7 @@ func TestTheRegistrarIsStoredInEveryRegion(t *testing.T) {
 
 // A region without an id has no peers: its store is asked as its own.
 func TestARegionWithoutAnIDHasNoPeers(t *testing.T) {
-	l := NewLiveOrganizationRealms(nil, "c", "f", "https://auth.example.com", nil, "", []string{"region-a"})
+	l := NewLiveOrganizationRealms(NewLiveKeycloak("http://keycloak.example", "sovereign", "s", ""), "c", "f", "https://auth.example.com", nil, "", []string{"region-a"})
 	if !reflect.DeepEqual(l.regions, []string{""}) {
 		t.Errorf("regions = %q", l.regions)
 	}

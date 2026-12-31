@@ -36,14 +36,14 @@ config="$(q 'select(.kind == "ConfigMap" and .data["config.toml"] != null) | .me
 volume="$(q "select(.kind == \"StatefulSet\") | .spec.template.spec.volumes[] | select(.configMap.name == \"$config\") | .name" "$TMP/all.yaml")"
 [ -n "$volume" ] || fail "the Pod has no volume of ConfigMap $config"
 is "that ConfigMap is not optional" \
-  "$(q "select(.kind == \"StatefulSet\") | .spec.template.spec.volumes[] | select(.name == \"$volume\") | .configMap.optional // false" "$TMP/all.yaml")" "false"
+  "$(q "select(.kind == \"StatefulSet\") | .spec.template.spec.volumes[] | select(.name == \"$volume\" and .configMap.optional == true) | .name" "$TMP/all.yaml")" ""
 q "$server | .volumeMounts[] | select(.name == \"$volume\") | .mountPath" "$TMP/all.yaml" > "$TMP/mounts"
 grep -F '/opt/stalwart/etc' "$TMP/mounts" >/dev/null || fail "the configuration is not mounted where the server reads it"
 echo "  PASS  the configuration is mounted where the server reads it"
 
 password="$server | .env[] | select(.name == \"ADMIN_PASSWORD\") | .valueFrom.secretKeyRef"
 is "the administrator's password comes from its Secret" "$(q "$password | .name" "$TMP/all.yaml")" "stalwart-admin"
-is "and the server does not start without it" "$(q "$password | .optional // false" "$TMP/all.yaml")" "false"
+is "and the server does not start without it" "$(q "$password | select(.optional == true) | .name" "$TMP/all.yaml")" ""
 
 q 'select(.kind == "HTTPRoute") | .spec.rules[].backendRefs[].name' "$TMP/all.yaml" | sort -u > "$TMP/backends"
 [ -s "$TMP/backends" ] || fail "no route rendered: the test proves nothing"
