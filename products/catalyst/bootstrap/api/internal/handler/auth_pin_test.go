@@ -755,7 +755,7 @@ func TestPinVerify_RequestIDMismatch(t *testing.T) {
 // uses; if the format changes, this test is the canary.
 func TestSendPinEmail_NoMagicLinkURL(t *testing.T) {
 	pin := "372458"
-	subject := "Your OpenOva sign-in code: " + pin
+	subject := signinmail.Subject
 	spaced := strings.Join(strings.Split(pin, ""), " ")
 	body := strings.Join([]string{
 		"Your OpenOva sign-in code:",
@@ -768,8 +768,8 @@ func TestSendPinEmail_NoMagicLinkURL(t *testing.T) {
 		"If you didn't request this, you can ignore this email.",
 	}, "\r\n")
 
-	if !strings.Contains(subject, pin) {
-		t.Errorf("subject must contain literal pin %q: got %q", pin, subject)
+	if strings.ContainsAny(subject, "0123456789") {
+		t.Errorf("the subject may never hold the code (ADR-0044): got %q", subject)
 	}
 	if !strings.Contains(body, spaced) {
 		t.Errorf("body must contain spaced pin %q", spaced)

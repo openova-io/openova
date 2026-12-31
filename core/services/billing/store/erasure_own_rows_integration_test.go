@@ -38,6 +38,13 @@ var erasureColumns = map[string]map[string]string{
 	"credit_ledger": {"id": noPerson, "customer_id": noPerson, "amount_omr": noPerson, "reason": pseudonym, "order_id": noPerson,
 		"created_at": noPerson, "status": noPerson, "amount_micro_omr": noPerson, "external_ref": noPerson, "metadata": pseudonym},
 	"promo_redemptions": {"customer_id": noPerson, "code": noPerson, "created_at": noPerson},
+	// The former card checkout: only an older database has these (erasureOlderTables).
+	"subscriptions": {"id": noPerson, "customer_id": noPerson, "tenant_id": noPerson, "stripe_subscription_id": erased, "plan_id": noPerson,
+		"status": noPerson, "current_period_start": noPerson, "current_period_end": noPerson, "created_at": noPerson, "updated_at": noPerson},
+	"invoices": {"id": noPerson, "customer_id": noPerson, "tenant_id": noPerson, "stripe_invoice_id": erased, "amount_omr": noPerson,
+		"amount_baisa": noPerson, "currency": noPerson, "status": noPerson, "period_start": noPerson, "period_end": noPerson,
+		"pdf_url": erased, "created_at": noPerson},
+	"stripe_webhook_events": {"event_id": noPerson, "event_type": noPerson, "processed_at": noPerson, "status": noPerson},
 	"event_outbox": {"id": noPerson, "subject": noPerson, "ce_subject": pseudonym, "payload": pseudonym, "created_at": noPerson,
 		"published_at": noPerson, "attempts": noPerson, "last_error": pseudonym},
 	"checkout_keys": {"customer_id": erased, "tenant_id": erased, "key": erased, "fingerprint": erased, "order_id": erased,
@@ -45,12 +52,16 @@ var erasureColumns = map[string]map[string]string{
 	"deleted_organizations": {"tenant_id": noPerson, "deleted_at": noPerson},
 	"customer_erasures": {"id": noPerson, "user_id": keptUser, "address_digest": keptUser, "keep_months": noPerson,
 		"requested_by": pseudonym, "requested_at": noPerson, "completed_at": noPerson, "billing_answer": noPerson},
+	"erased_addresses":         {"erasure_id": noPerson, "address_digest": keptUser},
 	"customer_erasure_results": {"erasure_id": noPerson, "service": noPerson, "removed": noPerson, "kept": noPerson, "answered_at": noPerson},
 }
 
 func TestEraseCustomer_EveryColumnOfTheDatabaseIsJudged(t *testing.T) {
 	_, db, cleanup := freshSchema(t)
 	defer cleanup()
+	for _, table := range erasureOlderTables {
+		mustExec(t, db, table)
+	}
 	rows, err := db.Query(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()`)
 	if err != nil {
 		t.Fatal(err)
@@ -156,17 +167,9 @@ func seedPerson(t *testing.T, s *Store, db *sql.DB) *ErasureReport {
 	t.Helper()
 	ctx := context.Background()
 	c1, c2 := mkCustomer(t, s, "c1"), mkCustomer(t, s, "c2")
-	// The two tables as the former card checkout created them.
-	mustExec(t, db, `CREATE TABLE subscriptions (
-		id UUID PRIMARY KEY DEFAULT gen_random_uuid(), customer_id UUID NOT NULL REFERENCES customers(id), tenant_id TEXT NOT NULL,
-		stripe_subscription_id TEXT UNIQUE, plan_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
-		current_period_start TIMESTAMPTZ, current_period_end TIMESTAMPTZ,
-		created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`)
-	mustExec(t, db, `CREATE TABLE invoices (
-		id UUID PRIMARY KEY DEFAULT gen_random_uuid(), customer_id UUID NOT NULL REFERENCES customers(id), tenant_id TEXT NOT NULL,
-		stripe_invoice_id TEXT UNIQUE, amount_omr INT NOT NULL, amount_baisa BIGINT NOT NULL DEFAULT 0,
-		currency TEXT NOT NULL DEFAULT 'omr', status TEXT NOT NULL DEFAULT 'draft',
-		period_start TIMESTAMPTZ, period_end TIMESTAMPTZ, pdf_url TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`)
+	for _, table := range erasureOlderTables {
+		mustExec(t, db, table)
+	}
 	mustExec(t, db, `UPDATE customers SET stripe_customer_id = 'cus_' || user_id`)
 	mustExec(t, db, `INSERT INTO promo_codes (code, credit_omr, description, revoked_by) VALUES
 		('A', 5, 'for C1@Example.com, thanks', 'c1@example.com'), ('B', 5, 'for xc1@example.com', 'user-c1'),
@@ -311,7 +314,7 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 		"+ invoices of the former card checkout: 1, 2032-06-30",
 		"+ subscriptions of the former card checkout: 1, 2032-06-30",
 		"+ orders without a payment: 1, no end",
-		"+ user id on the customer's row, with the digest of the address in the request of this erasure: 1, no end",
+		"+ user id on the customer's row, with the digest of the erased address: 1, no end",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("answer:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

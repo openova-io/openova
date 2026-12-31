@@ -31,8 +31,8 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
@@ -49,13 +49,13 @@ const resourceTreeMaxFanout = 50
 
 // resourceTreeNode is the wire shape returned to the UI.
 type resourceTreeNode struct {
-	Kind     string             `json:"kind"`
-	APIGroup string             `json:"apiGroup,omitempty"`
-	Ns       string             `json:"ns,omitempty"`
-	Name     string             `json:"name"`
-	UID      string             `json:"uid,omitempty"`
-	Phase    string             `json:"phase,omitempty"`
-	Ready    bool               `json:"ready"`
+	Kind     string `json:"kind"`
+	APIGroup string `json:"apiGroup,omitempty"`
+	Ns       string `json:"ns,omitempty"`
+	Name     string `json:"name"`
+	UID      string `json:"uid,omitempty"`
+	Phase    string `json:"phase,omitempty"`
+	Ready    bool   `json:"ready"`
 	// G80 #2627: ReadinessApplicable is false for K8s kinds that have
 	// no `Ready` condition concept (Secret, ConfigMap, PolicyReport,
 	// Endpoints, ServiceAccount, Role, etc.). The UI uses this to
@@ -69,9 +69,9 @@ type resourceTreeNode struct {
 	// false case — the OMITTED side must be the common one (non-passive
 	// workload kinds). When omitted, the UI treats the kind as
 	// readiness-applicable (default behavior).
-	Passive bool `json:"passive,omitempty"`
-	Owners              []resourceTreeNode `json:"owners,omitempty"`
-	Children            []resourceTreeNode `json:"children,omitempty"`
+	Passive  bool               `json:"passive,omitempty"`
+	Owners   []resourceTreeNode `json:"owners,omitempty"`
+	Children []resourceTreeNode `json:"children,omitempty"`
 }
 
 // passiveKindNames — lower-cased k8scache.Kind.Name values for K8s
@@ -90,6 +90,7 @@ type resourceTreeNode struct {
 //   - PersistentVolume / PersistentVolumeClaim — Phase-based (Bound /
 //     Pending / Released / Failed) NOT condition-based; the resource-
 //     tree node already surfaces Phase, so don't apply the Ready badge
+//
 // G88 #2635 (2026-05-31): broader passive set per founder feedback that
 // initial G80 fix covered only a limited set. Inverted to opt-IN active
 // kinds + treat everything else as passive — the active set is small
@@ -106,24 +107,24 @@ var activeKindNames = map[string]struct{}{
 	"cronjob":               {},
 	"replicationcontroller": {},
 	// Flux source + release (status.conditions[type=Ready])
-	"helmrelease":      {},
-	"helmrepository":   {},
-	"helmchart":        {},
-	"gitrepository":    {},
-	"ocirepository":    {},
-	"bucket":           {},
-	"kustomization":    {},
-	"imagerepository":  {},
+	"helmrelease":           {},
+	"helmrepository":        {},
+	"helmchart":             {},
+	"gitrepository":         {},
+	"ocirepository":         {},
+	"bucket":                {},
+	"kustomization":         {},
+	"imagerepository":       {},
 	"imageupdateautomation": {},
-	"alert":            {},
-	"provider":         {}, // pkg.crossplane.io + flux notification
-	"receiver":         {},
+	"alert":                 {},
+	"provider":              {}, // pkg.crossplane.io + flux notification
+	"receiver":              {},
 	// Networking — Service/Ingress/Gateway have Ready/Programmed conditions
-	"service":      {},
-	"ingress":      {},
-	"gateway":      {},
-	"httproute":    {},
-	"grpcroute":    {},
+	"service":   {},
+	"ingress":   {},
+	"gateway":   {},
+	"httproute": {},
+	"grpcroute": {},
 	// Cert-Manager
 	"certificate":        {},
 	"certificaterequest": {},
@@ -132,10 +133,10 @@ var activeKindNames = map[string]struct{}{
 	"issuer":             {},
 	"clusterissuer":      {},
 	// Argo-rollouts / Karpenter / KEDA / etc — most have Ready
-	"rollout":           {},
-	"nodeclaim":         {},
-	"scaledobject":      {},
-	"scaledjob":         {},
+	"rollout":      {},
+	"nodeclaim":    {},
+	"scaledobject": {},
+	"scaledjob":    {},
 	// CNPG database CR
 	"cluster": {}, // postgresql.cnpg.io/Cluster has Ready
 	"pooler":  {},
@@ -143,7 +144,7 @@ var activeKindNames = map[string]struct{}{
 	"ciliumloadbalancerippool": {},
 	"ciliumnode":               {},
 	// Crossplane managed resources have Ready+Synced
-	"providerrevision": {},
+	"providerrevision":    {},
 	"compositionrevision": {},
 	// Application/Continuum/CnpgPair (Catalyst)
 	"application": {},
@@ -313,12 +314,12 @@ func resourceTreeNodeFor(kind k8scache.Kind, obj *unstructured.Unstructured) res
 	}
 	apiGroup := kind.GVR.Group
 	node := resourceTreeNode{
-		Kind:                kind.Name,
-		APIGroup:            apiGroup,
-		Ns:                  obj.GetNamespace(),
-		Name:                obj.GetName(),
-		UID:                 string(obj.GetUID()),
-		Passive: isPassiveKind(kind.Name),
+		Kind:     kind.Name,
+		APIGroup: apiGroup,
+		Ns:       obj.GetNamespace(),
+		Name:     obj.GetName(),
+		UID:      string(obj.GetUID()),
+		Passive:  isPassiveKind(kind.Name),
 	}
 	if phase, ok, _ := unstructured.NestedString(obj.Object, "status", "phase"); ok {
 		node.Phase = phase

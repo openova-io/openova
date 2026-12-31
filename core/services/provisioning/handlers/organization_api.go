@@ -336,7 +336,8 @@ func installableProducts() []string {
 }
 
 // changeApplications asks catalyst-api for each product of the day-2 change
-// (day2Products), in order, and stops at the first error.
+// (day2Products), in order, and stops at the first error. Before each one it
+// looks whether the request is stillWanted: a call can take minutes.
 func (h *Handler) changeApplications(ctx context.Context, data appChangeData, op string) error {
 	products, err := day2Products(data, op)
 	if err != nil {
@@ -346,6 +347,9 @@ func (h *Handler) changeApplications(ctx context.Context, data appChangeData, op
 		return fmt.Errorf("%s %s in %s: the catalyst-api client is not configured", op, data.AppSlug, data.TenantSlug)
 	}
 	for _, p := range products {
+		if err := h.stillWanted(ctx, data); err != nil {
+			return err
+		}
 		if err := h.OrganizationAPI.changeApplication(ctx, op, data.TenantSlug, p); err != nil {
 			return err
 		}

@@ -369,8 +369,8 @@ func TestListClients_PaginatesFirstPage(t *testing.T) {
 func TestLastSegment(t *testing.T) {
 	cases := map[string]string{
 		"http://kc/admin/realms/x/clients/abc-123": "abc-123",
-		"abc-123":                                  "abc-123",
-		"":                                         "",
+		"abc-123": "abc-123",
+		"":        "",
 	}
 	for in, want := range cases {
 		if got := lastSegment(in); got != want {

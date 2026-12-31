@@ -43,6 +43,11 @@ type Tenant struct {
 	// "installing" | "uninstalling" | "failed". Absent means the app is in
 	// its steady state (installed when the ID is in Apps; gone otherwise).
 	AppStates map[string]string `bson:"app_states,omitempty" json:"app_states,omitempty"`
+	// AppRequests is the number of the last install or uninstall per app, also
+	// of an app that is gone, and AppUndos what the app was before each one
+	// whose events are not taken yet (app_requests.go).
+	AppRequests map[string]int64     `bson:"app_requests,omitempty" json:"-"`
+	AppUndos    map[string][]AppUndo `bson:"app_undos,omitempty" json:"-"`
 	// AppConfigs carries per-instance configSchema values chosen by
 	// the customer on the marketplace AppDetail surface, keyed by app
 	// SLUG (e.g. "postgres" or "wordpress"). The inner map keys are
@@ -147,13 +152,16 @@ type Tenant struct {
 
 // UnmarshalBSON reads a stored record. An Organization's address is set once, at
 // its creation: a record that holds another subdomain than its slug is read with
-// its slug, and its next change stores it so.
+// its slug, and its next change stores it so. A request whose worker is gone is
+// read as taken back (app_requests.go), so every reader and every change sees
+// the record without its mark.
 func (t *Tenant) UnmarshalBSON(data []byte) error {
 	type stored Tenant
 	if err := bson.Unmarshal(data, (*stored)(t)); err != nil {
 		return err
 	}
 	t.Subdomain = t.Slug
+	t.endLostAppRequests(time.Now())
 	return nil
 }
 
@@ -646,9 +654,13 @@ func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit f
 		}
 		t.UpdatedAt, t.Version, t.VersionKey = time.Now().UTC(), c.version, c.key()
 		update := bson.D{{Key: "$set", Value: t}}
+		gone := emptiedAppFields(t)
 		if t.Status == "deleted" { // waits for no launch any more
 			t.LaunchGivenUp = false
-			update = append(update, bson.E{Key: "$unset", Value: bson.D{{Key: "launch_given_up", Value: ""}}})
+			gone = append(gone, bson.E{Key: "launch_given_up", Value: ""})
+		}
+		if len(gone) > 0 {
+			update = append(update, bson.E{Key: "$unset", Value: gone})
 		}
 		res, err := o.store.tenants().UpdateOne(ctx, c.filter, update)
 		if err != nil || res.MatchedCount == 0 {
@@ -666,6 +678,25 @@ func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit f
 		return nil, fmt.Errorf("%w: %s", ErrTenantNotFound, id)
 	}
 	return written, nil
+}
+
+// emptiedAppFields names the maps of t without an entry. $set leaves them out
+// (omitempty), so the last mark of a record would stay on it.
+func emptiedAppFields(t *Tenant) bson.D {
+	var gone bson.D
+	for _, f := range []struct {
+		name    string
+		entries int
+	}{
+		{"app_states", len(t.AppStates)},
+		{"app_requests", len(t.AppRequests)},
+		{"app_undos", len(t.AppUndos)},
+	} {
+		if f.entries == 0 {
+			gone = append(gone, bson.E{Key: f.name, Value: ""})
+		}
+	}
+	return gone
 }
 
 // AtomicAppendApps adds newAppIDs to tenant.apps and merges their app_states

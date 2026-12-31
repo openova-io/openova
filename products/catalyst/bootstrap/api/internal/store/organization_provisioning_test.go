@@ -12,7 +12,7 @@ func TestOrganizationProvisionStore_PutGetRoundtrip(t *testing.T) {
 		t.Fatalf("new: %v", err)
 	}
 	rec := OrganizationProvisionRecord{
-		OrganizationID:     "t-acme",
+		OrganizationID:  "t-acme",
 		State:           STSPending,
 		Subdomain:       "acme",
 		DomainMode:      OrganizationDomainFreeSubdomain,

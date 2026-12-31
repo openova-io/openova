@@ -176,7 +176,7 @@ func TestInternalRoutes_AdmitOnlyBilling(t *testing.T) {
 			h.CheckInternalCallersWith(fakeAPIServer(t, func() pods { return tc.billing }))
 			srv := routes(h, []byte("secret"), nil, "*", &ready)
 			for _, route := range routesUnderTest {
-				req := httptest.NewRequest(route.method, route.path, nil)
+				req := httptest.NewRequest(route.method, route.path, strings.NewReader(`{"order_id":"o-1"}`))
 				if tc.authorization != "" {
 					req.Header.Set("Authorization", tc.authorization)
 				}

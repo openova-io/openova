@@ -112,6 +112,31 @@ func (m *memJobs) ListJobsByTenant(_ context.Context, tenantID string, _ int) ([
 	return out, nil
 }
 
+func (m *memJobs) TakeAbandonedJob(_ context.Context, before time.Time) (*store.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, j := range m.byKey {
+		if j.Status == "running" && j.Steps[0].Status == "completed" && j.AppRequest > 0 && j.UpdatedAt.Before(before) {
+			j.UpdatedAt = time.Now().UTC()
+			return copyJob(j), nil
+		}
+	}
+	return nil, nil
+}
+
+func (m *memJobs) JobsBesideAppRequest(_ context.Context, tenantID string, request int64) ([]store.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []store.Job
+	for _, j := range m.byKey {
+		earlier := j.AppRequest > 0 && j.AppRequest < request && j.Steps[0].Status == "running"
+		if j.TenantID == tenantID && (j.AppRequest > request || earlier) {
+			out = append(out, *copyJob(j))
+		}
+	}
+	return out, nil
+}
+
 func (m *memJobs) get(key string) *store.Job {
 	j, _ := m.GetJobByIdempotencyKey(context.Background(), key)
 	return j

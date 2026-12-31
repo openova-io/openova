@@ -370,13 +370,13 @@ func TestFlattenK8sListItems_NodeHoistsRegion(t *testing.T) {
 func TestFlattenK8sListItems_EventV1HoistsLastTimestampAndReason(t *testing.T) {
 	v1Event := &unstructured.Unstructured{
 		Object: map[string]interface{}{
-			"apiVersion":             "events.k8s.io/v1",
-			"kind":                   "Event",
-			"metadata":               map[string]interface{}{"name": "qa-wp.evt", "namespace": "qa-omantel"},
-			"eventTime":              "2026-05-10T10:30:00.000000Z",
-			"note":                   "Successfully assigned qa-omantel/qa-wp-0 to hz-fsn-rtz-prod-1",
-			"reason":                 "Scheduled",
-			"reportingController":    "default-scheduler",
+			"apiVersion":          "events.k8s.io/v1",
+			"kind":                "Event",
+			"metadata":            map[string]interface{}{"name": "qa-wp.evt", "namespace": "qa-omantel"},
+			"eventTime":           "2026-05-10T10:30:00.000000Z",
+			"note":                "Successfully assigned qa-omantel/qa-wp-0 to hz-fsn-rtz-prod-1",
+			"reason":              "Scheduled",
+			"reportingController": "default-scheduler",
 			"regarding": map[string]interface{}{
 				"kind":      "Pod",
 				"name":      "qa-wp-0",

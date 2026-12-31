@@ -178,7 +178,9 @@ func TestProvider_Wipe_IsIdempotent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("listECSByTag: %v", err)
 			}
-			var decoded struct{ Resources []json.RawMessage `json:"resources"` }
+			var decoded struct {
+				Resources []json.RawMessage `json:"resources"`
+			}
 			_ = json.Unmarshal(servers, &decoded)
 			if len(decoded.Resources) != 0 {
 				t.Fatalf("expected 0 ECS, got %d", len(decoded.Resources))
@@ -245,8 +247,8 @@ func TestBucketNamePrefix(t *testing.T) {
 func TestDedupProviderPurge(t *testing.T) {
 	out := &providers.WipeResult{
 		ProviderPurge: map[string][]string{
-			"networks":     {"vpc-a", "vpc-a", "vpc-b"},        // vpc-a deleted on a later pass → dup
-			"nat_gateways": {"nat-1"},                          // single, unchanged
+			"networks":     {"vpc-a", "vpc-a", "vpc-b"},       // vpc-a deleted on a later pass → dup
+			"nat_gateways": {"nat-1"},                         // single, unchanged
 			"floating_ips": {"1.2.3.4", "5.6.7.8", "1.2.3.4"}, // dup, out of order
 			"empty":        {},
 		},

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -345,15 +346,24 @@ func (w *world) runWith(d deps) ([]string, error) {
 // noSecret fails the test when text holds a secret of the fixture.
 func (w *world) noSecret(text, what string) {
 	w.t.Helper()
-	for _, s := range fixtureSecrets() {
-		esc, _ := json.Marshal(s)
-		for _, form := range []string{s, base64.StdEncoding.EncodeToString([]byte(s)), string(esc[1 : len(esc)-1]), url.QueryEscape(s), url.PathEscape(s)} {
-			if strings.Contains(text, form) {
-				w.t.Fatalf("%s holds the secret %q:\n%s", what, s, text)
-			}
+	for form, s := range secretForms() {
+		if strings.Contains(text, form) {
+			w.t.Fatalf("%s holds the secret %q:\n%s", what, s, text)
 		}
 	}
 }
+
+// secretForms are the ways to write each secret of the fixture, and the secret.
+var secretForms = sync.OnceValue(func() map[string]string {
+	out := map[string]string{}
+	for _, s := range fixtureSecrets() {
+		esc, _ := json.Marshal(s)
+		for _, form := range []string{s, base64.StdEncoding.EncodeToString([]byte(s)), string(esc[1 : len(esc)-1]), url.QueryEscape(s), url.PathEscape(s)} {
+			out[form] = s
+		}
+	}
+	return out
+})
 
 func fixtureSecrets() []string {
 	out := []string{baoTokenFix, dynadotFix, seedFix, giteaFix, peerFix}
@@ -492,6 +502,9 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 		// the keys of the bootstrap cloud key from them.
 		files := map[string]string{"variables.tf": variablesFix}
 		for _, name := range []string{"main.tf", "profile.yaml"} {
+			if w.packs[provider][name] != "" {
+				continue // written below
+			}
 			b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", provider, name)) // #nosec G304 -- a file of the repository
 			must(w.t, err)
 			files[name] = string(b)
