@@ -106,7 +106,7 @@ func TestViewerReads_OnTheSovereign(t *testing.T) {
 	}
 	t.Run("live jobs", func(t *testing.T) {
 		w := httptest.NewRecorder()
-		if _, ok := h.JobsReadAccess(w, signedInRequest(http.MethodGet, "/", viewerSession()), dep.ID); !ok {
+		if _, id, ok := h.JobsReadAccess(w, signedInRequest(http.MethodGet, "/", viewerSession()), dep.ID); !ok || id != dep.ID {
 			t.Errorf("refused: %d %s", w.Code, w.Body.String())
 		}
 	})
@@ -154,7 +154,7 @@ func TestViewerReads_ParentHidesTheRecord(t *testing.T) {
 			}
 			t.Run("live jobs", func(t *testing.T) {
 				w := httptest.NewRecorder()
-				if _, ok := h.JobsReadAccess(w, signedInRequest(http.MethodGet, "/", claims), dep.ID); ok || w.Code != http.StatusNotFound {
+				if _, _, ok := h.JobsReadAccess(w, signedInRequest(http.MethodGet, "/", claims), dep.ID); ok || w.Code != http.StatusNotFound {
 					t.Errorf("the live jobs were opened (%d)", w.Code)
 				}
 			})
