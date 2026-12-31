@@ -1,0 +1,357 @@
+{{- /*
+SEC-644: the login of a server that an application uses with the server's own
+login (Secret <instance>-app) is renewed where it was handed on.
+
+Before SEC-616 the chart had that Secret copied into every namespace. Marking
+it "false" takes the copies away, but the login they carried stays valid. So an
+upgrade that still finds the mark "true" on the live Secret renews the login.
+
+What tells that a renewal is due (bp-postgres.loginRenewal) is live state, never
+a value. Any one of these is enough:
+  - The live Secret is marked "true", or the live Cluster orders that mark
+    (spec.inheritedMetadata). Due is the Secret that stands now. The Cluster
+    counts because a rollback to an earlier chart writes it at once, while the
+    operator marks the Secret a moment later: an upgrade that follows at once
+    would still read "false" on the Secret.
+  - The annotation openova.io/login-renewal on the Cluster, which cluster.yaml
+    writes in the same upgrade. It holds the uid of the Secret to replace and
+    outlives the marks, so a renewal that stopped is taken up by the next
+    upgrade, and a member that is not the writer today renews when it is. It is
+    part of the release: a rollback takes it off.
+  - The annotation openova.io/login-renewal-record on the Cluster, the same uid,
+    written by the first step. No release holds it, and Helm changes only what a
+    release holds, so a rollback leaves it, and so does a second upgrade. It
+    goes with the Cluster, and then the login it speaks of is gone too.
+Without any, nothing of this file renders: a new installation, a login that was
+never copied, and every upgrade after the renewal.
+
+Two Jobs run after the upgrade, one after the other. Each step is one plain
+command. When the Pod of a Job is replaced (its node restarts, it is evicted),
+every step of that Job runs from the first again, so each must be safe to run
+twice; "again:" says why it is.
+
+The first Job, only where the old Secret still stands:
+  record   writes the annotation openova.io/login-renewal-record, before anything
+           is changed. Again: the same value.
+  mark     the old Secret gets the marks "false" and a label with its own uid.
+           The uid is also the patch's precondition: another Secret of that name
+           is refused. Again: the same patch of the same Secret. That holds only
+           while the old Secret stands, so mark has a Job of its own: Helm starts
+           the second Job when the first is complete, and a complete Job does not
+           run again.
+The second Job:
+  copies   every copy found in the render is deleted. Again: they are gone, which
+           is no error, and none comes back, for the source is marked "false".
+  change   the Secret with that label is deleted. CloudNativePG creates it again
+           with a new password, without "true", and sets that password on the
+           role. Again: the new one has no label, so nothing is found.
+  created  waits until the new Secret is there. Again: it only reads.
+  login    logs in with the new Secret; it is tried again until the server has
+           taken the password. Again: it only reads.
+  restart  restarts the workloads of the namespace whose pod template names the
+           Secret, so that they read the new one. Again: one more rolling
+           restart, with the same login.
+  done     takes both annotations off the Cluster, in one patch. It is last:
+           whatever fails before it leaves the renewal due. Again: an annotation
+           that is gone is no error.
+
+A Job that fails, fails the upgrade. The next upgrade finishes the renewal:
+  - Stopped before "change": the old Secret still stands, so all steps run.
+  - Stopped later, not rolled back: the new Secret stands, so the steps from
+    "created" on run and the login does not change again.
+  - Rolled back by Flux: an earlier chart that hands the Secret on does so with
+    the new one too, for however short a time. So the login that stands is
+    renewed, whichever it is. After a rollback to a chart that hands nothing on,
+    or while the operator has not made the new Secret yet, the record decides,
+    as without a rollback.
+A role has one password, so there are never two valid logins, and an upgrade does
+not pass before the applications were restarted.
+
+The rights are for this one Secret name, this Cluster and those workloads, and
+in another namespace only to delete the copy that stands there. They are hook
+objects and go with the Jobs. Those of a Job that failed stay; the next renewal
+renders them again wherever they stand, also where no copy is left, and so takes
+them away. A Job that ended is removed after a day in any case: the renewal that
+follows a stopped one has no first Job, so Helm would not remove the old one.
+
+Limits: a server whose upgrade to SEC-616 ran before this file came has no mark
+left; openova.io/login-renewal-record with the uid of its Secret, set on the
+Cluster, orders the renewal. A workload that is no Deployment, StatefulSet or
+DaemonSet of this namespace is not restarted. A new Secret that the operator
+makes only after a rollback, still from the earlier chart's Cluster, may be
+copied for a moment before the next upgrade; that login is not renewed again.
+*/ -}}
+{{- $uid := include "bp-postgres.loginRenewal" . }}
+{{- $contract := eq (include "bp-postgres.contractActive" .) "true" }}
+{{- if and $uid (not (include "bp-postgres.primaryDemoted" .)) (or (not $contract) (eq (include "bp-postgres.contractIsPrimary" .) "true")) }}
+{{- $ns := include "bp-postgres.namespace" . }}
+{{- $instance := include "bp-postgres.instanceName" . }}
+{{- $secret := printf "%s-app" $instance }}
+{{- $name := printf "%s-login-renewal" (trunc 40 .Release.Name | trimSuffix "-") }}
+{{- $source := printf "%s/%s" $ns $secret }}
+{{- $live := lookup "v1" "Secret" $ns $secret | default dict }}
+{{- $old := eq (dig "metadata" "uid" "" $live) $uid }}
+{{- $copies := list }}
+{{- $places := list $ns }}
+{{- range (lookup "v1" "Namespace" "" "" | default dict).items }}
+{{- $there := .metadata.name }}
+{{- $copy := lookup "v1" "Secret" $there $secret | default dict }}
+{{- if and (ne $there $ns) (eq (dig "metadata" "annotations" "reflector.v1.k8s.emberstack.com/reflects" "" $copy) $source) }}
+{{- $copies = append $copies $there }}
+{{- $places = append $places $there }}
+{{- else if and (ne $there $ns) (lookup "rbac.authorization.k8s.io/v1" "Role" $there $name) }}
+{{- $places = append $places $there }}
+{{- end }}
+{{- end }}
+{{- $workloads := dict "deployments" list "statefulsets" list "daemonsets" list }}
+{{- $restart := list }}
+{{- $reads := printf "\"(name|secretName)\":\"%s\"" (regexQuoteMeta $secret) }}
+{{- range $kind := list "Deployment" "StatefulSet" "DaemonSet" }}
+{{- $plural := printf "%ss" (lower $kind) }}
+{{- range (lookup "apps/v1" $kind $ns "" | default dict).items }}
+{{- if regexMatch $reads (toJson .spec.template.spec) }}
+{{- $_ := set $workloads $plural (append (get $workloads $plural) .metadata.name) }}
+{{- $restart = append $restart (printf "%s/%s" (lower $kind) .metadata.name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $record := dict "name" "record" "args" (list "annotate" "clusters.postgresql.cnpg.io" $instance (printf "--namespace=%s" $ns) "--overwrite" (printf "openova.io/login-renewal-record=%s" $uid)) }}
+{{- $mark := dict "name" "mark" "args" (list "patch" "secret" $secret (printf "--namespace=%s" $ns) "--type=merge" "--patch-file=/etc/login-renewal/mark.json") }}
+{{- $steps := list }}
+{{- if $copies }}
+{{- $steps = append $steps (dict "name" "copies" "args" (list "delete" "--filename=/etc/login-renewal/copies.json" "--ignore-not-found" "--wait=false")) }}
+{{- end }}
+{{- if $old }}
+{{- $steps = append $steps (dict "name" "change" "args" (list "delete" "secrets" (printf "--namespace=%s" $ns) (printf "--field-selector=metadata.name=%s" $secret) (printf "--selector=openova.io/login-renewal=%s" $uid) "--wait=false")) }}
+{{- end }}
+{{- $steps = append $steps (dict "name" "created" "args" (list "wait" "--for=create" (printf "secret/%s" $secret) (printf "--namespace=%s" $ns) "--timeout=5m")) }}
+{{- $steps = append $steps (dict "name" "login") }}
+{{- if $restart }}
+{{- $steps = append $steps (dict "name" "restart" "args" (concat (list "rollout" "restart" (printf "--namespace=%s" $ns)) $restart)) }}
+{{- end }}
+{{- $steps = append $steps (dict "name" "done" "args" (list "annotate" "clusters.postgresql.cnpg.io" $instance (printf "--namespace=%s" $ns) "openova.io/login-renewal-" "openova.io/login-renewal-record-")) }}
+{{- $rules := list
+  (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $secret) "verbs" (list "get" "list" "patch" "delete"))
+  (dict "apiGroups" (list "postgresql.cnpg.io") "resources" (list "clusters") "resourceNames" (list $instance) "verbs" (list "get" "patch")) }}
+{{- range $plural, $names := $workloads }}
+{{- if $names }}
+{{- $rules = append $rules (dict "apiGroups" (list "apps") "resources" (list $plural) "resourceNames" $names "verbs" (list "get" "patch")) }}
+{{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-postgres.labels" . | nindent 4 }}
+  annotations:
+    {{- include "bp-postgres.loginRenewalHook" "-10" | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-postgres.labels" . | nindent 4 }}
+  annotations:
+    {{- include "bp-postgres.loginRenewalHook" "-10" | nindent 4 }}
+data:
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: here
+        cluster: {server: "https://kubernetes.default.svc", certificate-authority: /var/run/secrets/kube/ca.crt}
+    users:
+      - name: job
+        user: {tokenFile: /var/run/secrets/kube/token}
+    contexts:
+      - name: here
+        context: {cluster: here, user: job}
+    current-context: here
+  mark.json: {{ dict "metadata" (dict "uid" $uid
+    "labels" (dict "openova.io/login-renewal" $uid)
+    "annotations" (dict "reflector.v1.k8s.emberstack.com/reflection-allowed" "false" "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" "false")) | toJson | quote }}
+  {{- $items := list }}
+  {{- range $copies }}
+  {{- $items = append $items (dict "apiVersion" "v1" "kind" "Secret" "metadata" (dict "name" $secret "namespace" .)) }}
+  {{- end }}
+  copies.json: {{ dict "apiVersion" "v1" "kind" "List" "items" $items | toJson | quote }}
+{{- range $there := $places }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $there }}
+  labels:
+    {{- include "bp-postgres.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "bp-postgres.loginRenewalHook" "-9" | nindent 4 }}
+rules:
+  {{- if eq $there $ns }}
+  {{- toYaml $rules | nindent 2 }}
+  {{- else }}
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ $secret | quote }}]
+    verbs: [delete]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $there }}
+  labels:
+    {{- include "bp-postgres.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "bp-postgres.loginRenewalHook" "-8" | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- $job := dict "root" . "objects" $name "secret" $secret }}
+{{- if $old }}
+{{ include "bp-postgres.loginRenewalJob" (merge (dict "name" (printf "%s-mark" $name) "weight" "-1" "steps" (list $record $mark)) $job) }}
+{{- end }}
+{{ include "bp-postgres.loginRenewalJob" (merge (dict "name" $name "weight" "0" "steps" $steps) $job) }}
+{{- end }}
+
+{{- /* The uid of the Secret <instance>-app whose login is to be renewed; empty when none is. A
+     server with databases[] of the chart's own is not one: its owners log in with their own
+     Secrets (role-secrets.yaml, SEC-617). */ -}}
+{{- define "bp-postgres.loginRenewal" -}}
+{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (not (include "bp-postgres.isReplicaSide" .)) (not (include "bp-postgres.legacyDatabases" . | fromJsonArray)) -}}
+{{- $ns := include "bp-postgres.namespace" . -}}
+{{- $instance := include "bp-postgres.instanceName" . -}}
+{{- $secret := printf "%s-app" $instance -}}
+{{- $login := lookup "v1" "Secret" $ns $secret | default dict -}}
+{{- $cluster := lookup "postgresql.cnpg.io/v1" "Cluster" $ns $instance | default dict -}}
+{{- $handedOn := "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" -}}
+{{- $marks := list (dig "metadata" "annotations" $handedOn "" $login) (dig "spec" "inheritedMetadata" "annotations" $handedOn "" $cluster) -}}
+{{- if and $login (has "true" $marks) -}}
+{{- $login.metadata.uid -}}
+{{- else -}}
+{{- $noted := dig "metadata" "annotations" dict $cluster | default dict -}}
+{{- get $noted "openova.io/login-renewal" | default (get $noted "openova.io/login-renewal-record") -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "bp-postgres.loginRenewalHook" -}}
+helm.sh/hook: post-upgrade
+helm.sh/hook-weight: {{ . | quote }}
+helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+{{- end -}}
+
+{{- /* A Job of the renewal: its steps one after another, the last one as the container. */ -}}
+{{- define "bp-postgres.loginRenewalJob" -}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .name }}
+  namespace: {{ include "bp-postgres.namespace" .root }}
+  labels:
+    {{- include "bp-postgres.labels" .root | nindent 4 }}
+    app.kubernetes.io/component: login-renewal
+  annotations:
+    {{- include "bp-postgres.loginRenewalHook" .weight | nindent 4 }}
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 840
+  template:
+    metadata:
+      # app.kubernetes.io/instance is this release, which the server's network
+      # policies admit (bp-postgres.admittedReleases).
+      labels:
+        {{- include "bp-postgres.labels" .root | nindent 8 }}
+        app.kubernetes.io/component: login-renewal
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .objects }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with initial .steps }}
+      initContainers:
+        {{- range . }}
+        {{- include "bp-postgres.loginRenewalStep" (dict "root" $.root "step" . "secret" $.secret) | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      containers:
+        {{- include "bp-postgres.loginRenewalStep" (dict "root" .root "step" (last .steps) "secret" .secret) | nindent 8 }}
+      volumes:
+        - name: files
+          configMap:
+            name: {{ .objects }}
+        - name: cache
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: kube
+          projected:
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - {key: ca.crt, path: ca.crt}
+{{- end -}}
+
+{{- /* One container of a Job: kubectl with the step's arguments, or, for the step without
+     arguments, psql of the server's own image with the new Secret as its environment. */ -}}
+{{- define "bp-postgres.loginRenewalStep" -}}
+{{- $image := .root.Values.retireGate.image -}}
+- name: {{ .step.name }}
+  {{- if .step.args }}
+  image: {{ printf "%s:%s" $image.repository $image.tag | quote }}
+  imagePullPolicy: {{ $image.pullPolicy | default "IfNotPresent" }}
+  command: [kubectl]
+  args:
+    - --kubeconfig=/etc/login-renewal/kubeconfig
+    - --cache-dir=/work
+    {{- toYaml .step.args | nindent 4 }}
+  volumeMounts:
+    - {name: files, mountPath: /etc/login-renewal, readOnly: true}
+    - {name: kube, mountPath: /var/run/secrets/kube, readOnly: true}
+    - {name: cache, mountPath: /work}
+  {{- else }}
+  image: {{ include "bp-postgres.imageRef" .root | quote }}
+  command: [psql]
+  args: ["--no-psqlrc", "--no-password", "--set=ON_ERROR_STOP=1", "--command=SELECT current_user"]
+  env:
+    - {name: PGCONNECT_TIMEOUT, value: "10"}
+    {{- $keys := dict "PGHOST" "host" "PGPORT" "port" "PGDATABASE" "dbname" "PGUSER" "username" "PGPASSWORD" "password" }}
+    {{- range $env, $key := $keys }}
+    - name: {{ $env }}
+      valueFrom:
+        secretKeyRef: {name: {{ $.secret | quote }}, key: {{ $key }}}
+    {{- end }}
+  {{- end }}
+  # Requests equal limits: the namespace of an Organization may demand it.
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 100m, memory: 128Mi}
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+{{- end -}}
