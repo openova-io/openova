@@ -525,8 +525,7 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	obj := agentproject.Stamp(r.Context(), newApplicationUnstructured(body, sovereignFQDN, orgConsoleHost))
-	// CTL-162 — the Application is committed to the Organization's
-	// repository and Flux applies it; nothing is written to the cluster here.
+	// CTL-162 — committed to the Organization's repository; Flux applies it, nothing here writes to the cluster.
 	d, err := intent.Ready(r.Context(), h.appIntent, appNS)
 	if err == nil {
 		// The other products of the Organization that the Blueprint's card depends on.
