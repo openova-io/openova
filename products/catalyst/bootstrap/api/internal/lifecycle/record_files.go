@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
 
 // RecordFiles is what the removal of a record alone (DELETE
@@ -40,10 +41,6 @@ type StandingMachine struct {
 	ID   string `json:"id,omitempty"`
 	Type string `json:"type"` // the resource type, which names the cloud
 }
-
-// machineTypes are the resource types of the first-party modules that are, or
-// create, machines.
-var machineTypes = []string{"aws_instance", "hcloud_server", "huaweicloud_cce_node_pool", "huaweicloud_compute_instance"}
 
 // workFolders returns the names of the deployment's work folders under root,
 // one for each provider group. They are found by name, not from the record,
@@ -89,6 +86,7 @@ func standing(dir string) (machines []StandingMachine, others int, err error) {
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return nil, 0, err
 	}
+	machineTypes := providers.MachineTypes()
 	for _, r := range state.Resources {
 		switch {
 		case r.Mode != "managed":

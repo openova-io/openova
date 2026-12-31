@@ -93,20 +93,8 @@ data:
     volumes:
       - name: work
         emptyDir: {medium: Memory, sizeLimit: 16Mi}
-      - name: openbao-token
-        projected:
-          sources:
-            - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}
+      - {name: openbao-token, projected: {sources: [{serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}}]}}
       {{- /* SEC-639: made for the two routes of the console API this step calls (the audience). */}}
-      - name: catalyst-api-token
-        projected:
-          sources:
-            - serviceAccountToken:
-                audience: catalyst-parent-release
-                expirationSeconds: 3600
-                path: token
+      - {name: catalyst-api-token, projected: {sources: [{serviceAccountToken: {audience: catalyst-parent-release, expirationSeconds: 3600, path: token}}]}}
       - {name: openbao-listener-ca, configMap: {name: openbao-listener-ca, optional: true}}
-      - name: secondary-kubeconfigs
-        secret:
-          secretName: {{ .Values.secondaryRegions.kubeconfigSecretName }}
-          optional: true
+      - {name: secondary-kubeconfigs, secret: {secretName: {{ .Values.secondaryRegions.kubeconfigSecretName | quote }}, optional: true}}

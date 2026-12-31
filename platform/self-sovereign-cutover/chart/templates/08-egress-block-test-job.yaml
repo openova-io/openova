@@ -385,24 +385,17 @@ data:
            hold passed without a proof). closure-copy makes its work folder under /tmp,
            with --verify-only too (tests/closure-copy-has-a-work-folder.sh).
           */}}
-          - name: work
-            mountPath: /work
+          - {name: work, mountPath: /work}
           - {name: tmp, mountPath: /tmp}
           {{- /* SEC-639: the token the independence proof shows catalyst-api. */}}
-          - name: catalyst-api-token
-            mountPath: /var/run/secrets/catalyst-api
-            readOnly: true
+          - {name: catalyst-api-token, mountPath: /var/run/secrets/catalyst-api, readOnly: true}
           {{- /* The sovereign-ops binary of the pre-hold closure check. */}}
-          - name: ops
-            mountPath: /ops
-            readOnly: true
+          - {name: ops, mountPath: /ops, readOnly: true}
           {{- /*
            #5359 — optional secondary-region kubeconfigs (empty on a
            single-region Sovereign; the secondary hold legs no-op).
           */}}
-          - name: secondary-kubeconfigs
-            mountPath: /secondary-kubeconfigs
-            readOnly: true
+          - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
         command: ["/bin/sh", "-c"]
         args:
           - |
@@ -2346,13 +2339,7 @@ data:
             drop: ["ALL"]
     volumes:
       {{- /* SEC-639: made for /api/v1/internal/organizations alone (the audience). */}}
-      - name: catalyst-api-token
-        projected:
-          sources:
-            - serviceAccountToken:
-                audience: catalyst-organizations
-                path: token
-                expirationSeconds: 3600
+      - {name: catalyst-api-token, projected: {sources: [{serviceAccountToken: {audience: catalyst-organizations, path: token, expirationSeconds: 3600}}]}}
       {{- /*
        The two writable places of the step (volumeMounts above). The egressDeny CCNP
        is generated inline and written to /work; no ConfigMap carries it.

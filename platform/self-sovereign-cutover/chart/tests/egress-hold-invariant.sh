@@ -320,7 +320,7 @@ fi
 
 echo "Case: the proof shows catalyst-api a token made for its organization routes"
 if grep -q -- '--token-file /var/run/secrets/catalyst-api/token' "${TMP}/render.yaml" &&
-  grep -A8 -e '- name: catalyst-api-token$' "${TMP}/render.yaml" | grep -c 'audience: catalyst-organizations$' >/dev/null; then
+  grep -c -e '- {name: catalyst-api-token, projected: .*serviceAccountToken: {audience: catalyst-organizations, ' "${TMP}/render.yaml" >/dev/null; then
   pass "the step reads a projected token of the audience catalyst-organizations"
 else
   fail "the step does not read a projected token of the audience catalyst-organizations"

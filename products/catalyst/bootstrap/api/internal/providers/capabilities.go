@@ -93,6 +93,23 @@ type RegionLabeler interface {
 	RegionLabel(code, cloudRegion string) string
 }
 
+// MachineTyper names the resource types of the provider's modules that are, or
+// create, machines.
+type MachineTyper interface {
+	MachineTypes() []string
+}
+
+// MachineTypes are the machine resource types of every registered adapter.
+func MachineTypes() []string {
+	var out []string
+	for _, name := range Names() {
+		if t, ok, _ := As[MachineTyper](name); ok {
+			out = append(out, t.MachineTypes()...)
+		}
+	}
+	return out
+}
+
 // RegionLabelOf is the label <prefix>-<word>-rtz-prod, "" for an empty word.
 func RegionLabelOf(prefix, word string) string {
 	if strings.TrimSpace(word) == "" {
