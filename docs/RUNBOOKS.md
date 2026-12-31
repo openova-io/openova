@@ -1754,6 +1754,8 @@ Read its state in the ConfigMap `catalyst/self-sovereign-cutover-status`:
 
 **A key at the cloud that nobody recorded** (`unconfirmed-key`). A create call whose answer was lost leaves a key the Sovereign cannot prove to be its own, and it does not touch it. The notice shows its last four characters and when it was made. If nothing else uses it, delete it at the cloud and start one run as above.
 
+**The same CronJob corrects one input of an older Sovereign.** A hand-over of an earlier release left `SOVEREIGN_CONSUME` at `origin` in `platform/root/sovereign-base-inputs.yaml` of the first region (repository `openova/sovereign-regions`), so a machine made later asked the registry of the parent first. The first run after an upgrade sets that one value to `local` by a commit with the subject `base inputs: new nodes use the Sovereign's own registry`, and only when the cutover is complete and the region's own `SOVEREIGN_CONSUME` is `local`. No running machine changes. A file in which the value cannot be changed alone is left as it is: the run fails, names the file, and carries the key replacement on; set the value by a commit then.
+
 ### 2.38 Removing an Application for good
 
 An Application is the file `intent/applications/<name>.yaml` in its Organization's repository; Flux creates the object in the cluster from it. So there is one way to remove one that lasts:
