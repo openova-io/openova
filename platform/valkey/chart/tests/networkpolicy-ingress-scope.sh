@@ -153,13 +153,19 @@ PY
 # Whoever writes to Valkey can delete the record of an ended sign-in session
 # (ACC-617), so of catalyst-system the pods that check a session alone are
 # admitted: exactly one peer names it, and by exactly this selector.
+# No `//` after the `select`: the yq of the release workflow (v4.44.3) lets the
+# alternative fire once for every element the `select` dropped, a newer yq does
+# not, so the same line was green on a workstation and red in the round. A peer
+# without a pod selector leaves no entry in the list of selectors, so the peers
+# are counted too: one peer, and its selector is the wanted one.
 session_pods_only() {
-  local want='[{"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"In","values":["catalyst-api","catalyst-catalog"]}]}]' got
-  got="$(yq ea '[select(.kind == "NetworkPolicy" and .spec.podSelector.matchLabels."app.kubernetes.io/name" == "valkey")
-    | .spec.ingress[].from[] | select(.namespaceSelector | to_json(0) | contains("catalyst-system"))
-    | .podSelector // "every pod"] | to_json(0)' "$1")"
-  [ "$got" = "$want" ] && return 0
-  echo "the NetworkPolicy of valkey admits pods of catalyst-system by $got, want $want"
+  local want='[{"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"In","values":["catalyst-api","catalyst-catalog"]}]}]' got n
+  local peers='select(.kind == "NetworkPolicy" and .spec.podSelector.matchLabels."app.kubernetes.io/name" == "valkey")
+    | .spec.ingress[].from[] | select(.namespaceSelector | to_json(0) | contains("catalyst-system"))'
+  n="$(yq ea "[$peers] | length" "$1")"
+  got="$(yq ea "[$peers | .podSelector] | to_json(0)" "$1")"
+  [ "$n" = 1 ] && [ "$got" = "$want" ] && return 0
+  echo "the NetworkPolicy of valkey names catalyst-system in $n peer(s), with the pod selectors $got; want one peer with $want"
   return 1
 }
 
