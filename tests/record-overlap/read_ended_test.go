@@ -76,13 +76,13 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 	} {
 		db := newDatabase(t)
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			s := store.New(client, db)
 			h := &handlers.Handler{Store: s, Producer: &heard{}, Catalog: catalog.New(apps.URL)}
 			o := newOrganization(t, s, active)
 			for user, role := range map[string]string{"owner": "owner", "its-member": "member"} {
 				must(t, s.AddMember(t.Context(), &store.Member{TenantID: o.ID, UserID: user, Role: role}))
 			}
+			t.Parallel() // not before: a write has 5 seconds, and the cases would make their records at once
 			nth := 1
 			for ; ; nth++ {
 				answer, ended := c.whoseReadEnds(t, h, o.ID, nth)
