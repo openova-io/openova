@@ -1522,8 +1522,15 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
    kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}{"\n"}{.spec.backup.barmanObjectStore}{"\n"}'
    kubectl -n <namespace> logs <primary> -c postgres --since=15m | grep -i "archive" | tail -20
    ```
+   A release that carries the setting for the archive brings it to a database that never archived by itself: the followers restart, then the primary restarts where it is (it is away once, some minutes), and the kept segments go to the archive. Act only where the alert stays after the upgrade.
 2. Access refused, unknown host, missing Secret or missing key in it: repair the object store's Secret, its reflection into the namespace, or the network path. Never change the archive name for this.
-   - The log says `cache miss`: the instance started before its login was there and does not read it again. After the repair restart the database: `kubectl -n <namespace> annotate cluster <cluster> kubectl.kubernetes.io/restartedAt=$(date -u +%FT%TZ) --overwrite`.
+   - The log says `cache miss`: the login came after the instance had started. The instance reads it again at any change of its Cluster, so after the repair touch the Cluster with an annotation that means nothing to the operator. Nothing restarts, and PostgreSQL tries the segment again by itself:
+     ```
+     kubectl -n <namespace> annotate cluster <cluster> catalyst.openova.io/archive-login-read=$(date -u +%FT%TZ) --overwrite
+     ```
+     Never use `kubectl.kubernetes.io/restartedAt` for this: it restarts every instance.
+   - Archiving works again, and `kubectl -n <namespace> get backups` still shows a backup in the phase `walArchivingFailing`: the operator holds it for running and starts no other one while the instance runs. Delete that one object, `kubectl -n <namespace> delete backup <backup>`. The schedule makes the next one within some minutes where a scheduled time has passed meanwhile, and otherwise at the next scheduled time. After a restart of the instance the operator ends that backup itself.
+   - After an upgrade one instance that is not the primary never gets ready, and its log repeats `while ensuring all WAL files are archived`: it was the primary until a switchover and still runs with the old setting. Wait until `ContinuousArchiving` is `True`, then delete that one Pod, `kubectl -n <namespace> delete pod <pod>`: it comes back with the new setting and follows. The primary is not touched.
    - The database does not start at all, and `kubectl -n <namespace> describe pod <pod>` shows `FailedMount` with the name of the login Secret: the Secret or the key it names is missing. The instance waits for it on purpose and starts by itself when it comes.
 3. `Expected empty archive`: the Cluster was made again under the name of an earlier archive, without a render of its release (a rollback, or drift correction). Give this life its own archive, a name later than the present one, then force the release:
    ```
@@ -1536,6 +1543,8 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 5. The proof: `ContinuousArchiving` is `True`, the alert ends, and `kubectl -n <namespace> get backups` shows a completed backup of the new life.
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
+
+**To prove the removal of old backups on an object store**, use a database made for the test, with `backup.retentionPolicy: 1d` in its release. The removal runs after each base backup. List the folder `database/<region>/<namespace>/<archive>/base/` in the bucket once there are two backups; more than a day after the second one take a third (`kubectl cnpg backup <cluster> -n <namespace>`, or wait for the schedule) and list it again. Proven is: the folder of the first backup is gone, the second is still there (the time to restore to may lie between it and the third), the Cluster carries no event `RetentionPolicyFailed`, and a Cluster restored from the second backup answers. An object store that refuses the delete request leaves the first folder and that event.
 
 ### 2.31 The hours before the parent lets go (`releaseAfterHours`)
 
@@ -1734,6 +1743,34 @@ An Application is the file `intent/applications/<name>.yaml` in its Organization
 **Do not delete the object by hand** (`kubectl delete`). The intent lock answers such a delete with a sentence that names this way. While `intentLock.stages.applications` is `audit` the sentence is a warning and the delete goes through: the controller uninstalls the software, with what that does to its data, and Flux creates the Application again from its file, usually within a minute. At `deny` the delete is refused. If it has happened, and the Application should go, use the console once it is back.
 
 An Application the platform itself brings (label `apps.openova.io/bootstrap-owned`) has no file in the Organization's repository; the chart or bootstrap that brings it can create it again.
+
+### 2.39 A database refuses a login
+
+Alert `DatabaseLoginsRefused`. One role was refused again and again for ten minutes: the part of the platform that signs in with it has no data, although its release may read Ready. The alert names the namespace, the PostgreSQL cluster (`entity_name`), the role and the database. It ends about seven minutes after the last refusal. A single mistyped password does not raise it.
+
+1. **Read why, in the words of the database.** Every instance has its own log; the message never holds the password:
+   ```
+   kubectl -n <namespace> logs -l cnpg.io/cluster=<cluster> -c postgres --since=15m --tail=-1 | grep '"sql_state_code":"28' | tail -5
+   ```
+   `connection_from` is the address of the Pod that tries; `kubectl get pods -A -o wide | grep <address>` names the part.
+2. **`password authentication failed`, and `detail` says that the role does not exist:** the role was never made, or the database was restored from a time before it. Look at the state of the managed roles (it shows no password): `kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.managedRolesStatus}'`. Repair the declaration of the role; do not make it by hand.
+3. **`password authentication failed` for a role that exists:** the part and the database hold two passwords.
+   - The password changed after the part started: a Pod reads it at its start. Restart the workload, not the database.
+   - It is still refused after the restart: the database did not take the present password. `managedRolesStatus` says so under `cannotReconcile`; repair what it names.
+   - Never set a password by hand in the database or in a Secret: the next reconcile writes the declared one back. Never print one to compare it.
+4. **`is not permitted to log in`:** the role lost its right to log in; `login: true` belongs into its declaration. **`no pg_hba.conf entry`:** the way in is not allowed, by its address, its database or a missing TLS connection; the message names all three.
+5. **No part of the platform uses the role:** somebody guesses names or passwords. Find the Pod by `connection_from`, and close its way to the database in the network policy.
+6. **The database `replication`** stands for a replica that follows its primary. While it is refused, the cluster has fewer copies than it shows: look at `kubectl -n <namespace> get cluster <cluster>` and at the certificate of `streaming_replica`.
+
+The counts of all databases, in Grafana with the metric store as the source: `sum by (namespace, cluster, database, role) (database_logins_refused_total)`. A total starts again after an hour without a refusal, and when the collector of a node restarts.
+
+**To prove the count on an installation**, let the database refuse one login of a role that does not exist:
+
+```
+kubectl -n <namespace> exec <cluster>-1 -c postgres -- env PGPASSWORD=wrong psql -h 127.0.0.1 -U login-check -d postgres -c 'select 1'
+```
+
+Within a minute or two the query above shows the role `login-check`, with 1 or 2: a client that prefers TLS tries once more without it. No alert follows.
 
 ## §3 — Blueprint authoring
 

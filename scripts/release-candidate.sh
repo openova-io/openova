@@ -16,14 +16,17 @@
 #     passes the release guards in a checkout of the commit BEFORE the first chart is published,
 #     publishes and signs the charts, brings the commit to main and drops the pins it applied from release/pending. A rerun that finds a cut's
 #     commit whose release is incomplete completes it. With nothing to write it makes no commit and
-#     the cut takes origin/main. The commit carries "Candidate-Cut: <time>", and a rerun
-#     takes that time again, so it names the same rc/<id>. A refusal of that step is exit 1;
+#     the cut takes that base of main itself, once the release guards passed on it. The commit carries
+#     "Candidate-Cut: <time>", and a rerun takes that time again, so it names the same rc/<id>. A refusal of that step is exit 1;
 #     the batch command names the line or the guard on stderr and nothing reaches main.
 #     The commit is made from ONE commit of main, --base or the head of main at the start, and main
 #     goes on merging meanwhile: when it moved, the commit reaches it through a merge commit (the
 #     join) and the candidate is still the commit the guards judged. What main merged behind the
 #     base is for the next cut.
-#     With --commit no commit is made: the commit given is cut.
+#     With --commit no commit is made: the commit given is cut, once it passed the same release
+#     guards (CUT_GUARDS below) in a checkout of it, before the coherence check copies an image.
+#     A guard that refuses and one that could not run (a commit older than what a guard calls)
+#     are both exit 1, and the guard is named on stderr. A dry run runs them too.
 #     Either way a commit whose node content is not pinned (or half pinned) while a provider's
 #     profile needs it is refused (exit 1), named with the build that fills the pin.
 #     Then it runs scripts/check-train-coherent.sh in a checkout of the
@@ -90,8 +93,8 @@
 #   RC_COHERENCE_CMD  replaces the coherence command; it runs with bash -c in the checkout.
 #                     It does not replace scripts/check-chart-content-after-version.py.
 #   RC_CUT_TIME       fixes the time part of <id> (yyyymmddThhmmssZ).
-#   RC_CUT_GUARDS     replaces the release guards of the cut's commit (one a line; empty:
-#                     none).
+#   RC_CUT_GUARDS     replaces the release guards of the cut's commit, made or given (one a
+#                     line; empty: none, which only a dry run without --commit accepts).
 set -euo pipefail
 
 KERNEL_CHARTS="cilium flux crossplane openbao kyverno cnpg keycloak cert-manager"
@@ -235,31 +238,44 @@ libraries() {
   return "$bad"
 }
 
-# batch <time> <dry> [<base>]: the release writer's one commit on main (tools/guards/cmd/release-cut batch,
-# beside this tool): its commit is the only line on stdout. Its exit: 0 made (or nothing to
-# write), 1 refused, 2 could not run.
-batch() {
-  local args=(batch -repo "$ROOT" -time "$1" -content-check "$HERE/check-chart-content-after-version.py") g bin rc=0
-  [ "$2" -eq 0 ] || args+=(-dry-run)
-  [ -z "${3:-}" ] || args+=(-base "$3")
-  [ -z "${RC_REGISTRY:-}" ] || args+=(-registry "$RC_REGISTRY" -sign-key "${RC_SIGN_KEY:-}")
-  while IFS= read -r g; do [ -z "$g" ] || args+=(-guard "$g"); done <<< "${RC_CUT_GUARDS-$CUT_GUARDS}"
+# release_cut <args...>: tools/guards/cmd/release-cut, beside this tool; 2 when it does not build.
+release_cut() {
+  local bin rc=0
   # Built, not `go run`: go run turns every exit of the program into 1.
   bin="$(mktemp -d)"
   (cd "$HERE/../tools/guards" && go build -o "$bin/release-cut" ./cmd/release-cut) >&2 || rc=2
-  [ "$rc" -ne 0 ] || "$bin/release-cut" "${args[@]}" || rc=$?
+  [ "$rc" -ne 0 ] || "$bin/release-cut" "$@" || rc=$?
   rm -rf "$bin"
   return "$rc"
 }
 
+# guard_args: GUARD_ARGS, one -guard for each release guard. The one list of every cut: batch
+# gives it to the commit it makes, guards to a commit given with --commit.
+guard_args() {
+  local g
+  GUARD_ARGS=()
+  while IFS= read -r g; do [ -z "$g" ] || GUARD_ARGS+=(-guard "$g"); done <<< "${RC_CUT_GUARDS-$CUT_GUARDS}"
+}
+
+# batch <time> <dry> [<base>]: the release writer's one commit on main (tools/guards/cmd/release-cut batch,
+# beside this tool): its commit is the only line on stdout. Its exit: 0 made (or nothing to
+# write), 1 refused, 2 could not run.
+batch() {
+  local args=(batch -repo "$ROOT" -time "$1" -content-check "$HERE/check-chart-content-after-version.py")
+  [ "$2" -eq 0 ] || args+=(-dry-run)
+  [ -z "${3:-}" ] || args+=(-base "$3")
+  [ -z "${RC_REGISTRY:-}" ] || args+=(-registry "$RC_REGISTRY" -sign-key "${RC_SIGN_KEY:-}")
+  guard_args
+  release_cut "${args[@]}" "${GUARD_ARGS[@]}"
+}
+
 # node_content <commit>: the node content of a commit given with --commit (batch judges its own).
-node_content() {
-  local bin rc=0
-  bin="$(mktemp -d)"
-  (cd "$HERE/../tools/guards" && go build -o "$bin/release-cut" ./cmd/release-cut) >&2 || rc=2
-  [ "$rc" -ne 0 ] || "$bin/release-cut" node-content -repo "$ROOT" -commit "$1" || rc=$?
-  rm -rf "$bin"
-  return "$rc"
+node_content() { release_cut node-content -repo "$ROOT" -commit "$1"; }
+
+# guards <commit>: the release guards on a commit given with --commit (batch runs them itself).
+guards() {
+  guard_args
+  release_cut guards -repo "$ROOT" -commit "$1" "${GUARD_ARGS[@]}"
 }
 
 # The release guards the cut's commit passes in a checkout of it BEFORE its first chart is
@@ -305,6 +321,12 @@ cmd_cut() {
   if ! git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
     if [ -n "$commit" ] || [ "$dry" -eq 0 ]; then die "commit $sha is not on origin/main"; fi
     pushed=0
+  fi
+  # Before the coherence check, which copies absent images to the origin, and before rc/<id>.
+  if [ -n "$commit" ]; then
+    rc=0; guards "$sha" || rc=$?
+    if [ "$rc" -eq 1 ]; then say "refused: a release guard on $sha (named above); nothing was cut"; exit 1; fi
+    [ "$rc" -eq 0 ] || die "the release guards could not run on $sha (exit $rc)"
   fi
   # A commit of the cut carries its time; a rerun after a lost step gets the same id.
   cut="$(git log -1 --format='%(trailers:key=Candidate-Cut,valueonly)' "$sha")"
@@ -435,6 +457,6 @@ case "${1:-}" in
   cut) shift; cmd_cut "$@" ;;
   verify) shift; cmd_verify "$@" ;;
   prune) shift; cmd_prune "$@" ;;
-  -h|--help) sed -n '2,56p' "$0" ;;
+  -h|--help) sed -n '2,/^# Kernel components/{/^# Kernel components/!p}' "$0" ;;
   *) say "usage: release-candidate.sh cut [--commit <sha> | --base <sha>] [--dry-run] | verify <id> | prune [--dry-run]"; exit 4 ;;
 esac

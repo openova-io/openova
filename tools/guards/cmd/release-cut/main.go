@@ -66,7 +66,8 @@
 //	    entries held since stay for the next cut, and one not dropped is applied again and moves
 //	    nothing.
 //
-// Nothing to apply and nothing to release: no commit, H is printed. A commit of main that carries
+// Nothing to apply and nothing to release: no commit; the guards judge H itself, before a
+// publish that completes an earlier cut, and H is printed. A commit of main that carries
 // `Candidate-Cut:` is a cut that may have stopped after its push: each version its `Released:`
 // lines name that the registry does not hold is published from that commit's tree first, so a
 // second run completes the release and never takes an incomplete one as done.
@@ -74,6 +75,11 @@
 //	cd tools/guards && go run ./cmd/release-cut node-content [-repo <dir>] [-commit <commit>]
 //
 // judges the node content of one commit as batch does (release-candidate.sh cut --commit).
+//
+//	cd tools/guards && go run ./cmd/release-cut guards [-repo <dir>] [-commit <commit>] -guard <cmd>...
+//
+// runs the guards in a checkout of one commit as batch does (guards.go), for the same caller, which
+// gives both the same list. Without a -guard it refuses. CUT_BASE is the commit itself.
 //
 //	cd tools/guards && go run ./cmd/release-cut hold -repo <dir> -message <subject> [-remote origin] [-source HEAD] [-time <RFC 3339>] [-attempts 5] <path>...
 //
@@ -132,7 +138,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		say(stderr, "usage: release-cut since-candidate|batch|node-content|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
+		say(stderr, "usage: release-cut since-candidate|batch|node-content|guards|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
 		return 2
 	}
 	switch args[0] {
@@ -142,6 +148,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runBatch(args[1:], stdout, stderr)
 	case "node-content":
 		return runNodeContent(args[1:], stderr)
+	case "guards":
+		return runGuards(args[1:], stderr)
 	case "push-check":
 		return runPushCheck(args[1:], stdout, stderr)
 	case "pending-pins":
@@ -155,7 +163,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "sites":
 		return runSites(stdout)
 	}
-	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
+	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, guards, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
 	return 2
 }
 

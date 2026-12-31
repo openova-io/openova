@@ -432,6 +432,12 @@ func makeCut(o cutOptions) (string, error) {
 	}
 	if !changed {
 		say(o.stderr, "batch: nothing to apply and nothing to release; the cut is at %s of main\n", short(head))
+		if err := o.step("guards"); err != nil {
+			return "", err
+		}
+		if err := judge(w, o.stderr, o.guards, head, head); err != nil {
+			return "", err
+		}
 		if err := p.publish(o, w, head); err != nil {
 			return "", err
 		}
@@ -479,14 +485,8 @@ func makeCut(o cutOptions) (string, error) {
 	if err := o.step("guards"); err != nil {
 		return "", err
 	}
-	if _, err := w.run("checkout", "--quiet", "--detach", commit); err != nil {
+	if err := judge(w, o.stderr, o.guards, commit, head); err != nil {
 		return "", err
-	}
-	for _, guard := range o.guards {
-		say(o.stderr, "batch: guard on %s: %s\n", short(commit), guard)
-		if _, err := shell(wt, o.stderr, []string{"CUT_COMMIT=" + commit, "CUT_BASE=" + head}, guard); err != nil {
-			return "", refuse("the guard %q fails on the cut's commit %s (%v); nothing is published and nothing is pushed", guard, short(commit), err)
-		}
 	}
 	if err := p.publish(o, w, commit); err != nil {
 		return "", err

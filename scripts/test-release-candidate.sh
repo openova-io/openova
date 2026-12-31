@@ -24,6 +24,9 @@ printf '[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n' > "$GIT_C
 # OWNCI_DISPATCH_DIR: the runner's push mode, in which the cut first asks the job image's gh what it
 # can do; here gh is a stub (tools/guards/cmd/release-cut tests that question).
 unset RC_COHERENCE_CMD RC_CUT_TIME RC_CUT_GUARDS RC_REGISTRY RC_SIGN_KEY OWNCI_DISPATCH_DIR
+# The throwaway repository has none of the scripts the release guards call; the section "guards"
+# proves which guards a cut runs and what a refusal of one does.
+export RC_CUT_GUARDS=true
 
 FAILED=0
 PASSED=0
@@ -130,6 +133,42 @@ run 4 "an unknown command" move
 mv "$W/seed/platform/kyverno/chart/Chart.yaml" "$W/seed/platform/kyverno/chart/Chart.yml"; commit "kyverno unreadable"
 RC_COHERENCE_CMD=true run 4 "cut: a kernel version cannot be read" cut
 mv "$W/seed/platform/kyverno/chart/Chart.yml" "$W/seed/platform/kyverno/chart/Chart.yaml"; commit "kyverno back"
+
+# guards: a commit given with --commit passes the release guards before anything is published. The
+# coherence check may copy images to the origin, so it does not start after a guard's refusal.
+N="$(rcount)"
+for G in 'echo "guard says no" >&2; exit 1' 'no-such-guard'; do
+  RC_CUT_GUARDS="true"$'\n'"$G" RC_COHERENCE_CMD='echo coherence-started' run 1 "guards: the commit given is refused by: $G" cut --commit "$C2"
+  if grep -q -F "the guard \"${G//\"/\\\"}\" fails on the cut's commit ${C2:0:7}" "$W/err"; then ok "guards: the guard and the commit are named"; else bad "guards: the guard is not named"; sed 's/^/     | /' "$W/err"; fi
+  if [ "$(rcount)" = "$N" ] && [ ! -s "$W/out" ] && ! grep -q -F coherence-started "$W/err"; then ok "guards: nothing is published and no ref is created"; else bad "guards: the cut went on after the refusal"; fi
+done
+RC_CUT_GUARDS='' RC_COHERENCE_CMD=true run 1 "guards: a commit given is not cut without a guard" cut --commit "$C2"
+# shellcheck disable=SC2016
+RC_CUT_GUARDS='test "$(git rev-parse HEAD) $CUT_COMMIT $CUT_BASE" = "'"$C2 $C2 $C2"'"' RC_COHERENCE_CMD=true run 0 "guards: they run in a checkout of the commit given" cut --dry-run --commit "$C2"
+if [ "$(git -C "$W/work" worktree list | wc -l | tr -d ' ')" = 1 ]; then ok "guards: no worktree is left"; else bad "guards: a worktree is left"; fi
+
+# The list is the same in both ways: a stand-in of go "builds" a release-cut that writes down each
+# -guard it is given, so the lists compared are the tool's own (no RC_CUT_GUARDS).
+mkdir -p "$W/gostub"
+cat > "$W/gostub/recorder" <<STUB
+#!/usr/bin/env bash
+sub="\$1"
+while [ \$# -gt 0 ]; do if [ "\$1" = -guard ]; then printf '%s\n' "\$2" >> "$W/guards.\$sub"; shift; fi; shift; done
+if [ "\$sub" = batch ]; then echo "$C2"; fi
+STUB
+cat > "$W/gostub/go" <<STUB
+#!/usr/bin/env bash
+[ "\$1 \$2 \$4" = "build -o ./cmd/release-cut" ] || { echo "go stub: \$*" >&2; exit 9; }
+cp "$W/gostub/recorder" "\$3"
+STUB
+chmod +x "$W/gostub/recorder" "$W/gostub/go"
+for way in made given; do
+  args=(cut --dry-run); if [ "$way" = given ]; then args+=(--commit "$C2"); fi
+  rc=0
+  (cd "$W/work" && env -u RC_CUT_GUARDS PATH="$W/gostub:$PATH" RC_COHERENCE_CMD=true bash "$TOOL" "${args[@]}") > "$W/out" 2> "$W/err" || rc=$?
+  if [ "$rc" -eq 0 ]; then ok "guards: a cut whose commit is $way, its guards written down"; else bad "guards: a cut whose commit is $way: exit $rc"; sed 's/^/     | /' "$W/err"; fi
+done
+if [ -s "$W/guards.batch" ] && cmp "$W/guards.batch" "$W/guards.guards" >&2; then ok "guards: both ways run the same list ($(grep -c . "$W/guards.batch") guards)"; else bad "guards: the two ways do not run the same list"; fi
 
 # verify
 run 0 "verify: a candidate of main" verify "$ID1"
@@ -420,6 +459,11 @@ if ! grep -q -F "platform/app/chart 0.1.4" "$W/err"; then ok "base: what main me
 RC_COHERENCE_CMD=true run 4 "base: with --commit is refused" cut --base "$M1" --commit "$M1"
 says "base: the refusal says to give one" "give one"
 RC_COHERENCE_CMD=true run 4 "base: without a value" cut --base
+# The help is the whole usage text: its first and its last verb, and both ways to name a commit.
+run 0 "help" --help
+for WORDS in 'cut [--commit <sha> | --base <sha>] [--dry-run]' 'made from ONE commit of main, --base' 'candidate.id. Prints each deleted id. Exit 0: done.'; do
+  if grep -q -F -- "$WORDS" "$W/out"; then ok "help: says \"$WORDS\""; else bad "help: does not say \"$WORDS\""; fi
+done
 SECOND="$(git -C "$W/seed" commit-tree -p "$M1^" -m "a cut from the base" "$M1^^{tree}")"
 JOIN="$(git -C "$W/seed" commit-tree -p "$M1" -p "$SECOND" -m "join" "$M1^{tree}")"
 git -C "$W/seed" push -q "$(git -C "$W/work" remote get-url origin)" "$JOIN:refs/heads/main"
