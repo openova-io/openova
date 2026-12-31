@@ -48,7 +48,7 @@ func fakeHCSEVS(t *testing.T, listBody string, deleted *[]string) func() {
 			w.WriteHeader(http.StatusAccepted)
 		default:
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{}`))
+			_, _ = w.Write([]byte(emptyLists))
 		}
 	}))
 	host := strings.TrimPrefix(srv.URL, "https://")
@@ -281,7 +281,7 @@ func fakeHCS429EVS(t *testing.T, fail429 int, attempts *int32) func() {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{}`))
+		_, _ = w.Write([]byte(emptyLists))
 	}))
 	host := strings.TrimPrefix(srv.URL, "https://")
 	orig := endpointFor

@@ -146,6 +146,9 @@ func TestWipe_DeletesTheDisksOfTheStorageDriver(t *testing.T) {
 	if want := []string{"eu-west-1/vol-free", "eu-west-1/vol-late", "eu-central-1/vol-second"}; !slices.Equal(f.deletes, want) {
 		t.Errorf("delete calls %v, want %v", f.deletes, want)
 	}
+	if !slices.Equal(res.KindsRead, []string{sweptKind}) || !slices.Contains(res.KindsNotRead, "servers") || slices.Contains(res.KindsNotRead, sweptKind) {
+		t.Errorf("read %v, not read %v; want the disks of the storage driver alone read", res.KindsRead, res.KindsNotRead)
+	}
 	if len(res.ResidualOrphans) != 0 || res.DisksLeft {
 		t.Errorf("left %v (DisksLeft %v), want none", res.ResidualOrphans, res.DisksLeft)
 	}
@@ -194,7 +197,7 @@ func TestWipe_SaysThatADiskMayBeLeft(t *testing.T) {
 	if res := wipeWith(t, used, nil, "eu-west-1", "eu-central-1"); !res.TofuDestroyed || !res.DisksLeft {
 		t.Errorf("a disk in use: %+v", res)
 	}
-	if res := wipeWith(t, &diskCloud{broken: "eu-west-1"}, nil, "eu-west-1", "eu-central-1"); !res.TofuDestroyed || !res.DisksLeft {
+	if res := wipeWith(t, &diskCloud{broken: "eu-west-1"}, nil, "eu-west-1", "eu-central-1"); !res.TofuDestroyed || !res.DisksLeft || len(res.KindsRead) != 0 || !slices.Contains(res.KindsNotRead, sweptKind) {
 		t.Errorf("a region that cannot be read: %+v", res)
 	}
 }
