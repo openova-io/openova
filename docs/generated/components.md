@@ -123,6 +123,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | products/cortex | bp-cortex | bp-cortex | listed | - |
 | products/fingate | bp-fingate | bp-fingate | listed | - |
 | products/fingate-sandbox | bp-fingate-sandbox | bp-fingate-sandbox | listed | - |
+| products/iogrid | bp-iogrid | bp-iogrid | unlisted | - |
 | products/machine-runner | - | - | - | - |
 | products/openova-flow | - | - | - | - |
 | products/openova-mcp | bp-openova-mcp | bp-openova-mcp | unlisted | 13d |

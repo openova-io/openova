@@ -1,0 +1,35 @@
+# Read by scripts/check-no-nodeports.sh only. At its defaults this chart renders nothing, so the guard
+# renders it a second time with these values, in namespace default, and scans that render for a NodePort.
+# The same as render-values.yaml, with everything that is off there switched on.
+bindings:
+  identity: {capability: postgres, contract: v1, path: mounted/data/default/shared/binding-identity/e1, mountPath: /bindings/identity}
+  providers: {capability: postgres, contract: v1, path: mounted/data/default/shared/binding-providers/e1, mountPath: /bindings/providers}
+  workloads: {capability: postgres, contract: v1, path: mounted/data/default/shared/binding-workloads/e1, mountPath: /bindings/workloads}
+  antiabuse: {capability: postgres, contract: v1, path: mounted/data/default/shared/binding-antiabuse/e1, mountPath: /bindings/antiabuse}
+  billing: {capability: postgres, contract: v1, path: mounted/data/default/shared/binding-billing/e1, mountPath: /bindings/billing}
+  vpn: {capability: postgres, contract: v1, path: mounted/data/default/shared/binding-vpn/e1, mountPath: /bindings/vpn}
+  web: {capability: postgres, contract: v1, path: mounted/data/default/shared/binding-web/e1, mountPath: /bindings/web}
+  admin: {capability: postgres, contract: v1, path: mounted/data/default/shared/binding-admin/e1, mountPath: /bindings/admin}
+route:
+  hosts: {web: grid.acme.example.org, api: api-grid.acme.example.org, admin: admin-grid.acme.example.org}
+cache:
+  host: grid-cache-rtz-a-valkey
+  passwordClass: grid-cache-rtz-a-valkey-password
+  podLabels: {app.kubernetes.io/instance: grid-cache-rtz-a}
+  clientLabels: {grid-cache-rtz-a-valkey-client: "true"}
+events:
+  host: grid-events-rtz-a-nats
+  username: product
+  passwordClass: grid-events-rtz-a-nats-client
+  podLabels: {app.kubernetes.io/instance: grid-events-rtz-a}
+builds:
+  enabled: true
+  databaseCredential: build-database
+  storageAddress: https://objects.example.org
+  storageBucket: grid-builds
+  storageKeyIdCredential: build-storage-id
+  storageKeyCredential: build-storage-key
+  apiKeyCredential: build-key
+  workspace: 11111111-1111-4111-8111-111111111111
+  user: 22222222-2222-4222-8222-222222222222
+proxy: {enabled: true, address: "proxy.example.org:443", certificateCredential: proxy-chain, keyCredential: proxy-key}

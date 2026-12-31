@@ -47,3 +47,11 @@ unpublished:
     version: "0.1.0"
     issue: 7087
     reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"
+  # products/iogrid/chart is a new chart at 0.1.0. A new chart is published by the next cut of a release
+  # candidate, and its twelve images are not built yet either: its card says so
+  # (catalyst.openova.io/image-state: not-built), so no cut takes it before they are. Until then its seed
+  # pin has no tag behind it. Its seed entry is unlisted. The cut that publishes it deletes this row.
+  - chart: bp-iogrid
+    version: "0.1.0"
+    issue: 7087
+    reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"

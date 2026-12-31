@@ -1752,6 +1752,53 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-iogrid",
+    "slug": "iogrid",
+    "title": "ioGrid",
+    "summary": "A network of home machines that share bandwidth and compute, with a website for providers and customers. Removing it also deletes its databases when they are on the server that the cloud runs (bp-postgres-managed).",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "vpn",
+      "proxy",
+      "compute",
+      "network"
+    ],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-valkey-instance",
+      "bp-nats-jetstream"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": true
+  },
+  {
     "id": "bp-k8s-ws-proxy",
     "slug": "k8s-ws-proxy",
     "title": "k8s-ws-proxy",
@@ -4594,6 +4641,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/hcloud-csi/blueprint.yaml",
   "platform/huawei-cloud-controller/blueprint.yaml",
   "platform/huawei-evs-csi/blueprint.yaml",
+  "platform/iogrid/blueprint.yaml",
   "platform/k8s-ws-proxy/blueprint.yaml",
   "platform/kagent/blueprint.yaml",
   "platform/keycloak/blueprint.yaml",
