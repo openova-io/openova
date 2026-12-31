@@ -59,12 +59,8 @@ jobs:
         with:
           version: v3.18.4
 
-      - name: Install yq
-        run: |
-          sudo wget -qO /usr/local/bin/yq \
-            https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
-          sudo chmod +x /usr/local/bin/yq
-          yq --version
+      - name: The yq of the job image is the pinned one (scripts/ci-runner/versions.env)
+        run: yq --version | grep -wF 'v4.44.3'
 
       - name: The front serves each zone, both protocols and large uploads, and refuses the attacks
         # TestMain fetches and renders what the test needs (front-files.sh).

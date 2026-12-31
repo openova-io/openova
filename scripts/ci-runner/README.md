@@ -614,7 +614,18 @@ poller copies no script or binary and logs a machine that runs another release. 
 that runs keeps its own `run-push.sh` but runs the new release for its next workflows: deploy
 when no `ownci-push-*` unit runs, or check that chain's verdict after.
 
-**A change under `scripts/ci-runner/image/` needs `install.sh` as well, on every machine.**
+**The tools of the job image.** A check finds its tools in the image: the programs of
+`versions.env`, one version and one checksum each, and the Ubuntu packages of
+`image/packages.txt`, from Ubuntu's archive of the day `APT_SNAPSHOT`. `job-tools` in the image
+prints each version and fails when a tool is missing or another one. Where workflows pin two
+versions, the second is there as `<tool>-<version>` (`yq-v4.45.1`, `kind-v0.29.0`,
+`kyverno-v1.19.2`). A workflow whose tool is in the image checks the version in one line and
+installs nothing; a new tool is a line of these two files, never a `sudo` step.
+`build-ci-job-image.yaml` builds the image on a pull request that changes it, runs `job-tools` in
+it, and on `main` publishes it as `ghcr.io/openova-io/openova/ci-job:<short SHA>` for the job Pods
+of ADR-0064; the machines go on building their own copy with `install.sh`.
+
+**A change under `scripts/ci-runner/image/`, or of a tool in `versions.env`, needs `install.sh` as well, on every machine.**
 `deploy-runner.sh` replaces the scripts and `ownci`; it does not build the job image
 (`ownci/ubuntu:24.04`), so the light jobs go on in the old one, with the old `gh`. After the
 deploy run `sh /opt/ownci/src/install.sh` on each machine of `/etc/ownci/machines`. A program that
