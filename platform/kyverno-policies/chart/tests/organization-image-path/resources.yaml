@@ -1,0 +1,332 @@
+# Pods of the suite; kyverno-test.yaml says what becomes of each.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: own
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: own
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: own-tag-and-digest
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: own-tag-and-digest
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/web:1.2@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: own-deeper
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: own-deeper
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/shop/web_front@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: public-registry
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: public-registry
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "docker.io/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: unknown-registry
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: unknown-registry
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "evil.example.com/miner/x@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: unknown-registry-proxy-path
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: unknown-registry-proxy-path
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "evil.example.com/proxy-x/y@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: unknown-registry-own-path
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: unknown-registry-own-path
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "evil.example.com/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: no-registry
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: no-registry
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: proxy-path
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: proxy-path
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/proxy-x/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: another-organization
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: another-organization
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/globex/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: begins-alike
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: begins-alike
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme-evil/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: organization-second
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: organization-second
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/globex/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: a-port
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: a-port
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test:5000/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dot-after-the-host
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: dot-after-the-host
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test./acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-in-capitals
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: host-in-capitals
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "Registry.example.test/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: path-in-capitals
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: path-in-capitals
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/Web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: at-in-the-path
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: at-in-the-path
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/web@evil/x@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: step-up
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: step-up
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/../globex/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: tag-alone
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: tag-alone
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/web:1.2"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: second-container
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: second-container
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    - name: c-1
+      image: "docker.io/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: init-container
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: init-container
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  initContainers:
+    - name: initc-0
+      image: "docker.io/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ephemeral-container
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: ephemeral-container
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  ephemeralContainers:
+    - name: ephemeralc-0
+      image: "docker.io/library/busybox@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: no-organization
+  namespace: app-prod
+  labels:
+    app.kubernetes.io/name: no-organization
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: own-elsewhere
+  namespace: globex
+  labels:
+    app.kubernetes.io/name: own-elsewhere
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: no-staging
+  namespace: acme
+  labels:
+    app.kubernetes.io/name: no-staging
+spec:
+  containers:
+    - name: c-0
+      image: "docker.io/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

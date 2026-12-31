@@ -1,7 +1,7 @@
 # Read by scripts/check-no-nodeports.sh and chart/tests/render.sh. At its
 # defaults this chart renders nothing (there is no image), so the guard renders
 # it a second time with these values: one staged application behind its address.
-image: registry.example.test/shop/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+image: registry.example.test/acme/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 port: 8080
 openova:
   application: {name: web, namespace: acme}

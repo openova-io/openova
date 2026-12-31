@@ -1,6 +1,7 @@
-// Package agentadmission evaluates the two admission rules of the agent
-// platform (AIP-622) that bp-kyverno-policies renders as native policies:
-// agent-destinations-own-organization and agent-worker-deployments-bounded.
+// Package agentadmission evaluates the admission rules of the agent platform
+// that bp-kyverno-policies renders as native policies:
+// agent-destinations-own-organization, agent-worker-deployments-bounded
+// (AIP-622) and organization-image-path (AIP-633).
 // They are compiled and evaluated as the API server does it (k8s.io/apiserver,
 // see ../remotekeyscope), without a cluster: the match constraints, the match
 // conditions, the validations and their messages. The workflow
@@ -79,6 +80,7 @@ const (
 var templates = map[string]string{
 	destinations: "templates/agent-destinations-admission.yaml",
 	workers:      "templates/agent-worker-deployments-admission.yaml",
+	imagePath:    "templates/organization-image-path-admission.yaml",
 }
 
 var resources = map[string]schema.GroupVersionResource{
@@ -93,7 +95,11 @@ var resources = map[string]schema.GroupVersionResource{
 	"Service":             {Version: "v1", Resource: "services"},
 	"EndpointSlice":       {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"},
 	"Deployment":          {Group: "apps", Version: "v1", Resource: "deployments"},
+	"Pod":                 {Version: "v1", Resource: "pods"},
 }
+
+// organizations are the namespaces that the platform labels as an Organization's.
+var organizations = []string{"acme", "globex"}
 
 var (
 	depsOnce sync.Once
@@ -102,14 +108,14 @@ var (
 )
 
 // render returns the policy, with the defaults of the API server, and its binding.
-func render(t *testing.T, name string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
+func render(t *testing.T, name string, extra ...string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
 	t.Helper()
 	depsOnce.Do(func() { depsOut, depsErr = exec.Command("sh", helmDep, "build", chartDir).CombinedOutput() })
 	if depsErr != nil {
 		t.Fatalf("sh %s build %s: %v\n%s", helmDep, chartDir, depsErr, depsOut)
 	}
 	// #nosec G204 -- the arguments are constants of this test.
-	cmd := exec.Command("helm", "template", "kyverno-policies", chartDir, "--namespace", "kyverno", "--show-only", templates[name])
+	cmd := exec.Command("helm", append([]string{"template", "kyverno-policies", chartDir, "--namespace", "kyverno", "--show-only", templates[name]}, extra...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -224,7 +230,10 @@ var (
 )
 
 // judge returns what becomes of r and, when it is refused, the message.
-func judge(c compiled, r request) (int, string, error) {
+func judge(c compiled, r request) (int, string, error) { return judgeSub(c, r, "") }
+
+// judgeSub is judge for a write of the subresource sub.
+func judgeSub(c compiled, r request, sub string) (int, string, error) {
 	gvk := r.obj.GroupVersionKind()
 	gvr, ok := resources[gvk.Kind]
 	if !ok {
@@ -235,7 +244,7 @@ func judge(c compiled, r request) (int, string, error) {
 		op, opts, old = admission.Update, &metav1.UpdateOptions{}, r.old
 	}
 	ns := r.obj.GetNamespace()
-	attr := admission.NewAttributesRecord(r.obj, old, gvk, ns, r.obj.GetName(), gvr, "", op, opts, false, &user.DefaultInfo{Name: r.user})
+	attr := admission.NewAttributesRecord(r.obj, old, gvk, ns, r.obj.GetName(), gvr, sub, op, opts, false, &user.DefaultInfo{Name: r.user})
 	matches, _, _, err := matcher.DefinitionMatches(attr, objInterfaces, validating.NewValidatingAdmissionPolicyAccessor(c.pol))
 	if err != nil {
 		return 0, "", err
@@ -244,8 +253,12 @@ func judge(c compiled, r request) (int, string, error) {
 		return notJudged, "", nil
 	}
 	versioned := &admission.VersionedAttributes{Attributes: attr, VersionedKind: gvk, VersionedObject: r.obj, VersionedOldObject: old}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
+	if slices.Contains(organizations, ns) {
+		namespace.Labels = map[string]string{"openova.io/organization": ns}
+	}
 	res := c.validator.Validate(context.Background(), gvr, versioned, nil,
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, celconfig.RuntimeCELCostBudget, nil)
+		namespace, celconfig.RuntimeCELCostBudget, nil)
 	if len(res.Decisions) == 0 {
 		return notJudged, "", nil
 	}

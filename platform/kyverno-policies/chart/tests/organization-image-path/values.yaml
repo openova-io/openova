@@ -1,0 +1,21 @@
+# The labels of the namespaces of resources.yaml: the org-controller stamps
+# openova.io/organization on the namespace of an Organization.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Values
+namespaces:
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme
+      labels:
+        openova.io/organization: acme
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: globex
+      labels:
+        openova.io/organization: globex
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: app-prod

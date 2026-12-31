@@ -47,6 +47,7 @@ expect "no further right" "false true ALL" "$pod | .containers[0].securityContex
 expect "the default seccomp profile" RuntimeDefault "$pod | .securityContext.seccompProfile.type"
 expect "an empty folder is the only volume" "name,emptyDir" "$pod | .volumes[] | keys | join(\",\")"
 expect "the image as named" "$(yq '.image' "$VALUES")" "$pod | .containers[0].image"
+expect "the Pods are held to the Organization's images" "organization" 'select(.kind == "Deployment") | .spec.template.metadata.labels["catalyst.openova.io/image-path"]'
 expect "a Service inside the cluster" "ClusterIP" 'select(.kind == "Service") | .spec.type'
 expect "the route names the Application's address alone" "web-stage.acme.example.test" 'select(.kind == "HTTPRoute") | .spec.hostnames[]'
 

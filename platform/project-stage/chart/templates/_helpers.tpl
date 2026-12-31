@@ -32,6 +32,15 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 catalyst.openova.io/blueprint: bp-project-stage
 {{- end -}}
 
+{{- /*
+bp-project-stage.podLabels: with the label that holds the Pod to the images of its
+Organization (platform/kyverno-policies, organization-image-path). No value moves it.
+*/ -}}
+{{- define "bp-project-stage.podLabels" -}}
+{{ include "bp-project-stage.labels" . }}
+catalyst.openova.io/image-path: organization
+{{- end -}}
+
 {{- define "bp-project-stage.selectorLabels" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}
 app.kubernetes.io/instance: {{ .Release.Name }}

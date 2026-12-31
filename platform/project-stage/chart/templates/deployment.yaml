@@ -17,7 +17,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "bp-project-stage.labels" . | nindent 8 }}
+        {{- include "bp-project-stage.podLabels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ .Release.Name }}
       automountServiceAccountToken: false

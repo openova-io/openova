@@ -1,0 +1,98 @@
+{{- /*
+organization-image-path-admission.yaml - a staging runs only images of its own
+Organization (AIP-633). A native admission policy with one binding in Deny, so
+it holds while the policy engine is down.
+
+An AI agent stages a change of its project by naming the image. catalyst-api
+refuses a foreign one before it writes anything; this policy says the same of
+the Pods, however the Application came to be. It judges a Pod that carries, or
+carried, the label catalyst.openova.io/image-path: organization. The chart of a
+Blueprint with spec.agentRemovable writes that label on its Pods, and no value
+of the chart moves it (platform/project-stage). Other Pods are not judged.
+
+An image passes when it is <registry>/<Organization>/<path>@sha256:<digest>,
+with or without a tag:
+  - the registry is the Sovereign's own, imageVerification.localRegistryHost,
+    its port included. With none, no image passes;
+  - the Organization is the label openova.io/organization of the Pod's
+    namespace, which the platform writes. Without it, no image passes;
+  - all containers are held to it: containers, initContainers and
+    ephemeralContainers.
+On an update an image that the Pod already had passes, so a Pod admitted under
+another registry name can still be cleaned up.
+
+Not held: a Deployment whose Pods would be refused is admitted, and its
+ReplicaSet reports the refusal.
+
+Rollback: delete the binding first, then revert.
+Tests: tests/organization-image-path (kyverno test), and
+core/cmd/cert-manager-dynadot-webhook/agentadmission on the evaluator of the
+API server itself, updates included.
+*/ -}}
+{{- $own := .Values.imageVerification.localRegistryHost | default "" | lower -}}
+{{- if and $own (not (regexMatch "^[a-z0-9.-]+(:[0-9]+)?$" $own)) -}}
+{{- fail (printf "imageVerification.localRegistryHost %q is not a registry host (a name and an optional port)" $own) -}}
+{{- end -}}
+{{- $label := "metadata.?labels[?'catalyst.openova.io/image-path'].orValue('')" -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: organization-image-path
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: organization-image-path
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+  matchConditions:
+    - name: held-to-the-organization
+      expression: >-
+        object.?{{ $label }} == 'organization' ||
+        (oldObject != null && oldObject.?{{ $label }} == 'organization')
+  variables:
+    - name: registry
+      expression: "'{{ $own }}'"
+    - name: organization
+      expression: "namespaceObject.metadata.?labels[?'openova.io/organization'].orValue('')"
+    - name: path
+      expression: "variables.registry + '/' + variables.organization + '/'"
+    - name: images
+      expression: >-
+        object.spec.containers.map(c, c.?image.orValue('')) +
+        object.spec.?initContainers.orValue([]).map(c, c.?image.orValue('')) +
+        object.spec.?ephemeralContainers.orValue([]).map(c, c.?image.orValue(''))
+    - name: stood
+      expression: >-
+        oldObject == null ? [] :
+        oldObject.spec.containers.map(c, c.?image.orValue('')) +
+        oldObject.spec.?initContainers.orValue([]).map(c, c.?image.orValue('')) +
+        oldObject.spec.?ephemeralContainers.orValue([]).map(c, c.?image.orValue(''))
+  validations:
+    - expression: >-
+        variables.images.all(i, i in variables.stood ||
+        (variables.registry != '' && variables.organization != '' && i.startsWith(variables.path) &&
+        i.substring(variables.path.size()).matches('^[a-z0-9]+([._-]+[a-z0-9]+)*(/[a-z0-9]+([._-]+[a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?@sha256:[a-f0-9]{64}$')))
+      message: >-
+        A staging runs only images of its own Organization in the Sovereign's own
+        registry, by digest: <registry>/<Organization>/<path>@sha256:<digest>.
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: organization-image-path
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: organization-image-path
+spec:
+  policyName: organization-image-path
+  validationActions: ["Deny"]
