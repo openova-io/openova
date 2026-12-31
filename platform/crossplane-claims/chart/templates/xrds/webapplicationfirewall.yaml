@@ -25,9 +25,10 @@
 #
 # The API server enforces every rule below at admission, and the
 # ValidatingAdmissionPolicy of templates/policies/waf-admission.yaml adds the
-# three rules a schema cannot hold (WF4): the rule set version is one the
-# filter carries (waf.ruleSetVersions), no exclusion covers the path "/", and
-# no new or changed exclusion expires in the past or more than 180 days ahead.
+# four rules a schema cannot hold (WF4, ADR-0050): the rule set version is one
+# the filter carries (waf.ruleSetVersions), no exclusion covers the path "/",
+# no new or changed exclusion expires in the past or more than 180 days ahead,
+# and waf-coraza is only for the shared Gateway, under its name.
 #
 # Each status field has one writer (NET-258). The Composition writes
 # status.composed, true once the composed objects exist (not that they serve:
@@ -42,8 +43,8 @@
 # or no host is in mode block, PortsInUse while an older object of waf-coraza
 # holds the ports 443 and 80 of the same nodes: the front listener of the
 # newer one cannot bind, so what the proof would measure is the older one.
-# That is a report, not a refusal: admission accepts the second object.
-# NotProvenYet names the state before the first
+# Admission refuses such a second object; the report is for one that stood
+# before that rule. NotProvenYet names the state before the first
 # proof.
 #
 # The second document lets Crossplane write the front listener: the composed
@@ -88,8 +89,9 @@ spec:
           description: >-
             The web application firewall in front of one Gateway of the object's namespace. One object
             of waf-coraza is served per Sovereign, because its listeners take the ports 443 and 80 of
-            the edge nodes. Admission does not refuse a second one: the hourly proof reports it, with
-            ready false and reason PortsInUse, up to an hour after it was made.
+            the edge nodes: admission accepts it only in kube-system, for the Gateway cilium-gateway and
+            under that name. One that stood before this rule is reported by the hourly proof, with ready
+            false and reason PortsInUse.
           properties:
             metadata:
               type: object

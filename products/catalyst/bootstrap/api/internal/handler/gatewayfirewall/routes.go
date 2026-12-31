@@ -25,6 +25,8 @@
 //	422 schema-invalid          PUT: a value the definition does not allow; fields[].path names it
 //	404 gateway-not-found       PUT: the primary region holds no such Gateway
 //	409 firewall-not-in-git     a WebApplicationFirewall of the Gateway runs without a file (written by hand)
+//	409 firewall-in-front       DELETE, or PUT of an implementation without a listener of its own: the
+//	                            firewall holds the public ports of the Gateway (ADR-0050)
 //	428 if-match-required       DELETE of a committed file without If-Match (or with "absent"); without a
 //	                            file it commits nothing and answers the removal
 //	409 conflict                If-Match is not the blob of the committed file, a create finds a file, or a
@@ -313,6 +315,8 @@ func (rt *Routes) refuse(w http.ResponseWriter, r *http.Request, c call, err err
 	switch {
 	case errors.Is(err, intent.ErrFirewallNotInGit):
 		(&refusal{http.StatusConflict, "firewall-not-in-git", err.Error()}).write(w)
+	case errors.Is(err, intent.ErrFirewallInFront):
+		(&refusal{http.StatusConflict, "firewall-in-front", err.Error()}).write(w)
 	case errors.Is(err, intent.ErrIfMatchRequired):
 		// a removal without a base: the answer names the committed file, so
 		// that the caller can confirm the removal of what it holds

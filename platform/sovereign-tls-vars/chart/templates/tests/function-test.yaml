@@ -17,9 +17,13 @@ renders the ConfigMap (global.sovereignFQDN is set). The image is the kubectl
 image the kit already pulls (bp-cnpg's webhook gate); functionTest.image
 overrides it.
 */ -}}
+{{- /* Also the image of the DaemonSet coraza-filter-node (../firewall-kustomizations.yaml). */ -}}
+{{- define "sovereign-tls-vars.kubectlImage" -}}
+harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
+{{- end -}}
 {{- if .Values.global.sovereignFQDN }}
 {{- $ft := .Values.functionTest | default dict }}
-{{- $image := $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" }}
+{{- $image := $ft.image | default (include "sovereign-tls-vars.kubectlImage" .) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
