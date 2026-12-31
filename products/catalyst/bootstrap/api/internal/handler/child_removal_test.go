@@ -311,10 +311,10 @@ func TestARemovalThatFailsGoesOn(t *testing.T) {
 			}
 			waitForNotify(t, "the parent's own second try", func() bool { return tries.Load() > 1 })
 			unblock(t, blocked)
-			if again { // the parent's third try is a minute off
+			if again { // the parent's third try is a minute off, or was first: 404
 				w := httptest.NewRecorder()
 				routerForDelete(h).ServeHTTP(w, adminRequest(http.MethodDelete, "/api/v1/deployments/child1", nil))
-				if w.Code != http.StatusOK {
+				if w.Code != http.StatusOK && w.Code != http.StatusNotFound {
 					t.Errorf("the second request: %d %s", w.Code, w.Body)
 				}
 			}
