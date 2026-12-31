@@ -68,8 +68,7 @@ CHART_GLOBS = ("platform/*/chart", "products/*/chart", "products/*/*/chart")
 KIT = "clusters/_template/bootstrap-kit"
 FIXTURE = "tests/fixtures/variables/today.env"
 CNPG_API = "postgresql.cnpg.io/v1"
-# The one place that names the K3s of a node (FND-649).
-K3S_MANIFEST = "infra/node-content/manifest.yaml"
+K3S_MANIFEST = "infra/node-content/manifest.yaml"  # the one place that names the K3s of a node (FND-649)
 # What a Sovereign's cluster serves (NET-310): the seven kinds bp-cilium needs at v1. kube_version adds its Kubernetes.
 CLUSTER = ["--api-versions", ",".join("gateway.networking.k8s.io/v1/" + k for k in "GatewayClass Gateway HTTPRoute GRPCRoute TLSRoute ReferenceGrant BackendTLSPolicy".split())]
 HELM_TIMEOUT = int(os.environ.get("HELM_TIMEOUT", "60"))
@@ -339,8 +338,7 @@ def ensure_dependencies(chart, deps, repo_config):
 def kube_version(root):
     """The Kubernetes of a Sovereign: k3sVersion of the tree's node content, without its K3s part."""
     try:
-        with open(os.path.join(root, K3S_MANIFEST)) as f:
-            m = re.search(r"^k3sVersion: (v\d+\.\d+\.\d+)\+k3s\d+$", f.read(), re.M)
+        m = re.search(r"^k3sVersion: (v\d+\.\d+\.\d+)\+k3s\d+$", open(os.path.join(root, K3S_MANIFEST)).read(), re.M)
     except OSError as e:
         raise CannotJudge("the K3s version of a node: %s" % e)
     if m is None:
@@ -348,11 +346,10 @@ def kube_version(root):
     return m.group(1)
 
 
-def render(chart, release, namespace, values, kube, tmp):
+def render(chart, release, namespace, values, cluster, tmp):
     """The documents of one render, or the reason it failed."""
     yaml = yaml_module()
-    cmd = ["helm", "template", release, chart, "--namespace", namespace, "--kube-version", kube,
-           "--api-versions", CNPG_API] + CLUSTER
+    cmd = ["helm", "template", release, chart, "--namespace", namespace, "--api-versions", CNPG_API] + cluster
     if values:
         vf = os.path.join(tmp, "values-%d.json" % len(os.listdir(tmp)))
         with open(vf, "w") as f:
@@ -372,30 +369,25 @@ def render(chart, release, namespace, values, kube, tmp):
 
 def carries_budget_source(chart):
     """True when the chart's templates or dependency archives name a budget or a CNPG Cluster."""
-    for path in glob.glob(os.path.join(chart, "templates", "**", "*"), recursive=True):
-        if os.path.isfile(path):
-            data = open(path, "rb").read()
-            if any(m in data for m in SOURCE_MARKERS):
+    def marked(data):
+        return any(m in data for m in SOURCE_MARKERS)
+    for folder in ("templates", os.path.join("charts", "*", "templates")):
+        for path in glob.glob(os.path.join(chart, folder, "**", "*"), recursive=True):
+            if os.path.isfile(path) and marked(open(path, "rb").read()):
                 return True
     for path in glob.glob(os.path.join(chart, "charts", "*.tgz")):
         try:
             with tarfile.open(path) as t:
-                for member in t.getmembers():
-                    if member.isfile() and "/templates/" in member.name:
-                        data = t.extractfile(member).read()
-                        if any(m in data for m in SOURCE_MARKERS):
-                            return True
+                if any(m.isfile() and "/templates/" in m.name and marked(t.extractfile(m).read()) for m in t.getmembers()):
+                    return True
         except (tarfile.TarError, OSError):
-            return True
-    for path in glob.glob(os.path.join(chart, "charts", "*", "templates", "**", "*"), recursive=True):
-        if os.path.isfile(path) and any(m in open(path, "rb").read() for m in SOURCE_MARKERS):
             return True
     return False
 
 
 def sweep(root, chart_dirs, kit_dir, env, unrenderable, log=print):
     """Render and judge every chart. Returns (findings, cannot, stats)."""
-    kube = kube_version(root)
+    cluster = ["--kube-version", kube_version(root)] + CLUSTER
     releases = kit_releases(kit_dir, env)
     by_chart = {}
     for r in releases:
@@ -403,11 +395,10 @@ def sweep(root, chart_dirs, kit_dir, env, unrenderable, log=print):
     findings, cannot, stale = [], [], []
     stats = {"charts": 0, "rendered_charts": 0, "renders": 0, "failed_renders": 0, "budgets": 0, "clusters": 0,
              "library": 0}
-    tmp = tempfile.mkdtemp(prefix=ME + "-")
-    repo_config = os.path.join(tmp, "repositories.yaml")
-    with open(repo_config, "w") as f:
-        f.write("apiVersion: \"\"\ngenerated: \"0001-01-01T00:00:00Z\"\nrepositories: []\n")
-    try:
+    with tempfile.TemporaryDirectory(prefix=ME + "-") as tmp:
+        repo_config = os.path.join(tmp, "repositories.yaml")
+        with open(repo_config, "w") as f:
+            f.write("apiVersion: \"\"\ngenerated: \"0001-01-01T00:00:00Z\"\nrepositories: []\n")
         for chart in chart_dirs:
             rel = os.path.relpath(chart, root)
             if not os.path.isfile(os.path.join(chart, "Chart.yaml")):
@@ -423,7 +414,7 @@ def sweep(root, chart_dirs, kit_dir, env, unrenderable, log=print):
             failed = []
             for label, release, ns, values in plans:
                 key = "%s [%s]" % (rel, label)
-                docs, why = render(chart, release, ns, values, kube, tmp)
+                docs, why = render(chart, release, ns, values, cluster, tmp)
                 if docs is None:
                     stats["failed_renders"] += 1
                     failed.append((key, why))
@@ -455,8 +446,6 @@ def sweep(root, chart_dirs, kit_dir, env, unrenderable, log=print):
                 else:
                     cannot.append("%s does not render, and the chart carries a PodDisruptionBudget or a CNPG "
                                   "Cluster (or its dependencies are missing): %s" % (key, why))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
     for key in stale:
         log("NOTE    %s is in UNRENDERABLE but rendered: remove it from the list" % key)
     return findings, cannot, stats
@@ -470,6 +459,13 @@ def self_test():
     def expect(label, cond):
         if not cond:
             failures.append(label)
+
+    def refused(label, words, judging, *args):
+        try:
+            judging(*args)
+            expect("%s was judged" % label, False)
+        except CannotJudge as e:
+            expect("%s: the refusal does not say %r: %s" % (label, words, e), words in str(e))
 
     def dep(name, replicas, labels, kind="Deployment", namespace=None):
         d = {"apiVersion": "apps/v1", "kind": kind, "metadata": {"name": name},
@@ -510,9 +506,8 @@ def self_test():
         ("CNPG instances absent (1)", [cnpg("db")], 1),
         ("CNPG 1 instance, enablePDB true", [cnpg("db", 1, True)], 1),
         ("matchExpressions In selects the Pod",
-         [dep("w", 1, L), {"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": {"name": "p"},
-                           "spec": {"minAvailable": 1, "selector": {"matchExpressions": [
-                               {"key": "app", "operator": "In", "values": ["x"]}]}}}], 1),
+         [dep("w", 1, L), dict(pdb("p", L), spec={"minAvailable": 1, "selector": {"matchExpressions": [
+             {"key": "app", "operator": "In", "values": ["x"]}]}})], 1),
         # controls
         ("2 replicas, minAvailable 1", [dep("w", 2, L), pdb("p", L, minAvailable=1)], 0),
         ("1 replica, maxUnavailable 1", [dep("w", 1, L), pdb("p", L, maxUnavailable=1)], 0),
@@ -528,9 +523,8 @@ def self_test():
         ("CNPG 1 instance, enablePDB false", [cnpg("db", 1, False)], 0),
         ("CNPG 2 instances", [cnpg("db", 2)], 0),
         ("matchExpressions NotIn leaves the Pod out",
-         [dep("w", 1, L), {"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": {"name": "p"},
-                           "spec": {"minAvailable": 1, "selector": {"matchExpressions": [
-                               {"key": "app", "operator": "NotIn", "values": ["x"]}]}}}], 0),
+         [dep("w", 1, L), dict(pdb("p", L), spec={"minAvailable": 1, "selector": {"matchExpressions": [
+             {"key": "app", "operator": "NotIn", "values": ["x"]}]}})], 0),
     ]
     for label, docs, want in cases:
         try:
@@ -538,18 +532,10 @@ def self_test():
         except CannotJudge as e:
             got = "cannot judge: %s" % e
         expect("rule: %s: %r findings, want %d" % (label, got, want), got == want)
-    try:
-        judge([dep("w", "{{ .Values.n }}", L), pdb("p", L, minAvailable=1)], "default")
-        expect("rule: a templated replica count was judged", False)
-    except CannotJudge:
-        pass
-    except Exception as e:  # noqa: BLE001
-        expect("rule: a templated replica count raised %r" % e, False)
-    try:
-        judge([dep("w", 1, L), pdb("p", L, minAvailable="one")], "default")
-        expect("rule: a budget field that is no number was judged", False)
-    except CannotJudge:
-        pass
+    refused("rule: a templated replica count", "renders the replica count", judge,
+            [dep("w", "{{ .Values.n }}", L), pdb("p", L, minAvailable=1)], "default")
+    refused("rule: a budget field that is no number", "neither a number", judge,
+            [dep("w", 1, L), pdb("p", L, minAvailable="one")], "default")
 
     env = {"SET": "v", "EMPTY": ""}
     for text, want in [("${SET}", "v"), ("${UNSET}", ""), ("${SET:-d}", "v"), ("${EMPTY:-d}", "d"),
@@ -557,8 +543,7 @@ def self_test():
                        ("$${SET}", "${SET}"), ("${UNSET:-${SET:-x}}", "v"), ("a${SET}b", "avb")]:
         got = substitute(text, env)
         expect("substitution of %r: %r, want %r" % (text, got, want), got == want)
-    kit_tmp = tempfile.mkdtemp(prefix=ME + "-kit-")
-    try:
+    with tempfile.TemporaryDirectory(prefix=ME + "-kit-") as kit_tmp:
         open(os.path.join(kit_tmp, "01-x.yaml"), "w").write(
             "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: bp-x\n  namespace: flux-system\n"
             "spec:\n  targetNamespace: x\n  chart:\n    spec:\n      chart: bp-x\n  values:\n"
@@ -568,16 +553,13 @@ def self_test():
         want = {"end": "22:00", "on": True, "n": 3, "word": "off", "day": 8}
         expect("kit: %r %r %r %r, want bp-x x-bp-x x %r" % (chart, release, ns, values, want),
                (chart, release, ns, values) == ("bp-x", "x-bp-x", "x", want))
-    finally:
-        shutil.rmtree(kit_tmp, ignore_errors=True)
 
     # The render path, end to end: a chart whose default render is clean, whose CNPG Cluster
     # renders only with the CNPG API version, and whose release in a kit sets one replica.
     if shutil.which("helm") is None:
         failures.append("helm is not on PATH: the render path cannot be tested")
     else:
-        tmp = tempfile.mkdtemp(prefix=ME + "-self-")
-        try:
+        with tempfile.TemporaryDirectory(prefix=ME + "-self-") as tmp:
             chart = os.path.join(tmp, "repo", "platform", "fixture", "chart")
             os.makedirs(os.path.join(chart, "templates"))
             kit = os.path.join(tmp, "repo", "kit")
@@ -599,11 +581,8 @@ def self_test():
                 "  chart:\n    spec:\n      chart: bp-fixture\n      version: 0.1.0\n"
                 "  values:\n    replicas: ${FIXTURE_REPLICAS:=1}\n    instances: ${FIXTURE_INSTANCES:-1}\n")
             # A tree that names no K3s judges nothing; with one, a render sees its Kubernetes.
-            try:
-                sweep(os.path.join(tmp, "repo"), [chart], kit, {}, {}, log=lambda *_: None)
-                expect("render: a tree without the K3s version of a node is refused", False)
-            except CannotJudge as e:
-                expect("render: the refusal names the K3s version: %s" % e, "K3s version of a node" in str(e))
+            refused("render: a tree without the K3s version of a node", "K3s version of a node",
+                    sweep, os.path.join(tmp, "repo"), [chart], kit, {}, {}, lambda *_: None)
             manifest = os.path.join(tmp, "repo", K3S_MANIFEST)
             os.makedirs(os.path.dirname(manifest))
             open(manifest, "w").write("k3sVersion: v1.77.3+k3s1\n")
@@ -629,8 +608,6 @@ def self_test():
             os.remove(os.path.join(chart, "templates", "w.yaml"))
             findings, cannot, stats = sweep(os.path.join(tmp, "repo"), [chart], kit, {}, {}, log=lambda *_: None)
             expect("render: a failed render of a chart with no budget is skipped: %r" % cannot, not cannot)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
     if failures:
         for f in failures:
@@ -658,10 +635,7 @@ def main(argv):
     try:
         findings, cannot, stats = sweep(root, chart_dirs, os.path.join(root, KIT), read_env(os.path.join(root, FIXTURE)),
                                         UNRENDERABLE)
-    except CannotJudge as e:
-        print("%s: CANNOT JUDGE: %s" % (ME, e), file=sys.stderr)
-        return 2
-    except Exception as e:  # noqa: BLE001 - a crash judges nothing; it must not read as a finding (exit 1)
+    except Exception as e:  # noqa: BLE001 - CannotJudge, or a crash: a crash judges nothing; it must not read as a finding (exit 1)
         print("%s: CANNOT JUDGE: %s: %s" % (ME, type(e).__name__, e), file=sys.stderr)
         return 2
     print("%s: %d charts (%d rendered, %d library charts left to their consumers), %d renders judged "
