@@ -391,11 +391,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 			Message: msg,
 		}
 		dep.recordEvent(ev)
-		// Wave 5.135: defense-in-depth — recover from "send on
-		// closed channel" if a concurrent close raced us. The
-		// runProvisioning skip-close (deployments.go) is the
-		// primary fix; this recover handles any other reaper
-		// path that may have closed the channel.
+		// The channel may be closed at the same moment: recover from the send on it.
 		defer func() { _ = recover() }()
 		dep.mu.Lock()
 		ch := dep.eventsCh
@@ -576,10 +572,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 			report.Errors = append(report.Errors, "pdm release skipped: pool-domain-manager client is not configured")
 			emit("wipe", "warn", "PDM client not configured — pool allocation for "+subdomain+"."+poolDomain+" NOT released; on-disk record retained for retry via DELETE /release-subdomain")
 		} else {
-			// Background context — independent of the inbound HTTP request so
-			// an operator-console disconnect during the cloud purge cannot
-			// cancel the release. 90s covers up to 5 retry attempts of the
-			// 15s-timeout PDM client.
+			// 90s covers up to 5 attempts of the PDM client, whose timeout is 15s.
 			releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 90*time.Second)
 			if err := h.pdm.ReleaseWithRetry(releaseCtx, poolDomain, subdomain, pdm.CommitRetryConfig{}); err != nil {
 				pdmReleaseFailed = true
@@ -683,11 +676,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		emit("wipe", "info", "Wipe complete. Start a fresh deployment from /sovereign.")
 	}
 
-	// Close the events channel so SSE consumers get a clean EOF after
-	// replaying the purge log.
-	//
-	// Wave 5.156: the recover covers a concurrent close (runProvisioning's defer).
-	closeEvents(dep)
+	closeEvents(dep) // whoever reads the purge log sees its end
 
 	// #5193: GET /deployments/{id} answers with the report; dep.Error is its
 	// summary in plain text, empty on a clean wipe.
