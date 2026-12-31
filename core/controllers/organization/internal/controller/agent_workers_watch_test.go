@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -52,7 +53,11 @@ func TestAgentWorkersWatch(t *testing.T) {
 		certificateGVK:     &controllertest.FakeInformer{},
 		sourcehandover.GVK: &controllertest.FakeInformer{},
 		userAccessGVK:      &controllertest.FakeInformer{},
-		workerPoolGVK:      pools,
+		// Every kind the controller watches has its informer here from the
+		// start: the fake makes a missing one while the sources start, and it
+		// writes its map without a lock.
+		rbacv1.SchemeGroupVersion.WithKind("RoleBinding"): &controllertest.FakeInformer{},
+		workerPoolGVK: pools,
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{
