@@ -381,10 +381,10 @@ func (h *Handler) cancelDay2(ctx context.Context, job *store.Job) {
 // (outbox.go). A row the store refuses leaves the Job running, and the end is
 // kept at the next notice (persist); when this process is gone by then,
 // resumeLater repeats the tail. The first end that is kept stays the end.
-func (h *Handler) tellEnd(ctx context.Context, eventType string, data appChangeData, job *store.Job, outcome map[string]any) {
-	h.persist(job.Kind+" "+job.ID, func() error {
-		return h.publishEvent(ctx, eventType, data.TenantID, outcome, endOfJob(job))
-	})
+// publish names its event type itself, where the guard of the event subjects
+// reads it.
+func (h *Handler) tellEnd(job *store.Job, publish func() error) {
+	h.persist(job.Kind+" "+job.ID, publish)
 }
 
 // failInstall ends the Job because slug, a product of the install, did not
@@ -394,7 +394,9 @@ func (h *Handler) failInstall(ctx context.Context, data appChangeData, job *stor
 	failed["app_slug"], failed["error"] = slug, reason
 	setJobStep(job, 1, "failed", reason)
 	endJob(job, "failed", reason)
-	h.tellEnd(ctx, "provision.app_failed", data, job, failed)
+	h.tellEnd(job, func() error {
+		return h.publishEvent(ctx, "provision.app_failed", data.TenantID, failed, endOfJob(job))
+	})
 }
 
 // waitAndFinalizeInstall runs the async tail of an install job: wait for each
@@ -439,7 +441,9 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 	setJobStep(job, 1, "completed", "ok")
 	setJobStep(job, 2, "completed", "ok")
 	endJob(job, "succeeded", "")
-	h.tellEnd(ctx, "provision.app_ready", data, job, day2Outcome(data, "install"))
+	h.tellEnd(job, func() error {
+		return h.publishEvent(ctx, "provision.app_ready", data.TenantID, day2Outcome(data, "install"), endOfJob(job))
+	})
 
 	slog.Info("day-2 install completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
 }
@@ -514,7 +518,9 @@ func (h *Handler) endUninstall(ctx context.Context, data appChangeData, job *sto
 	setJobStep(job, 1, "completed", waited)
 	setJobStep(job, 2, "completed", "ok")
 	endJob(job, "succeeded", "")
-	h.tellEnd(ctx, "provision.app_removed", data, job, day2Outcome(data, "uninstall"))
+	h.tellEnd(job, func() error {
+		return h.publishEvent(ctx, "provision.app_removed", data.TenantID, day2Outcome(data, "uninstall"), endOfJob(job))
+	})
 	slog.Info("day-2 uninstall completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
 }
 
