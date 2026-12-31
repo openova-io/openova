@@ -123,7 +123,7 @@ func TestTheStandingWorkflowIsPlayedOnce(t *testing.T) {
 		{"workflow_dispatch", "w.yaml", 76, 4, 76},
 	} {
 		dir := t.TempDir()
-		script := "set -eu\nhere=" + dir + " run=" + dir + " wf=\"$2\" stem=w mode=light port=1 label=l uses_kind=false leak_pairs= metrics_pid=\n" +
+		script := "set -eu\nhere=" + dir + " run=" + dir + " wf=\"$2\" stem=w mode=light port=1 label=l uses_kind=false leak_pairs= GO_CACHE= metrics_pid=\n" +
 			"EVENT=" + c.event + " WF_NAME=w PR=0 HEAD_SHA=abcdefgh file=" + dir + "/w.yaml admitted_s=0 before=\n" +
 			"docker() { :; }\nyq() { :; }\nsweep_services() { :; }\nsweep_leftovers() { :; }\nremove_containers() { :; }\ncleanup() { :; }\n" +
 			"play() { echo \"$attempt\" >> \"$here/plays\"; return " + fmt.Sprint(c.code) + "; }\n" + text[i:]
