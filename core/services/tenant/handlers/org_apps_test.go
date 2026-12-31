@@ -68,7 +68,7 @@ func TestCreateOrg_JudgesTheApplications(t *testing.T) {
 			}))
 			defer provisioning.Close()
 			s, inserts := emptyStore(t)
-			body, _ := json.Marshal(createOrgRequest{Slug: "acme", Name: "Acme", DeferLaunch: true, Apps: tc.apps})
+			body, _ := json.Marshal(createOrgRequest{Slug: "acme", Name: "Acme", Apps: tc.apps})
 			req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(string(body)))
 			req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
 			req.Header.Set("Authorization", "Bearer the-caller")
@@ -155,7 +155,7 @@ func TestLaunchPaid_SaysThatItWasAnnounced(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			tc.h.launchPaid(rec, httptest.NewRequest(http.MethodPost, "/", nil), parkedOrder(), "t-1", launchRequest{})
+			tc.h.launchPaid(rec, httptest.NewRequest(http.MethodPost, "/", nil), parkedOrder(), "t-1", launchRequest{OrderID: "o-1"})
 			if got := decode(t, rec)["announced"]; rec.Code != http.StatusServiceUnavailable || got != tc.want {
 				t.Errorf("answer %d, announced %v; want 503 and %v", rec.Code, got, tc.want)
 			}

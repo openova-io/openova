@@ -1,0 +1,268 @@
+{{- /*
+The NATS server of a product (ADR-0041 K1 to K3): authentication always on, the
+client port on a ClusterIP Service, streams on a volume. It has no JetStream
+controller and no stream: the product declares its own.
+
+The nats subchart is not used for it: its Service carries the cluster and
+monitor ports, and its config reloader and toolbox have no use here. Image,
+GOMEMLIMIT and resources are read from the subchart's values, so the server
+version stands in one line for both forms.
+
+A server that is alone writes each message to the disk before it acknowledges
+it (sync_interval always): no other server holds a copy. Three servers
+acknowledge a message of a stream with three replicas once two of them have it.
+*/ -}}
+{{- if include "catalyst-nats.product" . }}
+{{- $name := include "catalyst-nats.productName" . }}
+{{- $servers := int (include "catalyst-nats.productServers" .) }}
+{{- $storage := .Values.productInstance.storage }}
+{{- $container := .Values.nats.container }}
+{{- $path := include "catalyst-nats.productCredentialPath" . }}
+{{- with lookup "apps/v1" "StatefulSet" .Release.Namespace $name }}
+{{- $was := dig "metadata" "annotations" "catalyst.openova.io/nats-servers" "" . }}
+{{- if and $was (ne $was (toString $servers)) }}{{ fail (printf "bp-nats-jetstream: this instance was installed with productInstance.servers %s and cannot change to %d: its streams would not be taken over. Install a second instance and move the streams" $was $servers) }}{{ end }}
+{{- end }}
+{{- $routes := list }}
+{{- range $i := until $servers }}
+{{- $routes = append $routes (printf `\"nats-route://route:${ROUTE_PASSWORD}@%s-%d.%s-headless.%s.svc.cluster.local:6222\"` $name $i $name $.Release.Namespace) }}
+{{- end }}
+{{- /* The server reads a variable as a piece of its configuration, so each value carries its own quotes. */ -}}
+{{- $files := dict "NATS_PASSWORD" "password" }}
+{{- $compose := list }}
+{{- if gt $servers 1 }}
+{{- $_ := set $files "ROUTE_PASSWORD" "route-password" }}
+{{- $compose = append $compose (printf `NATS_ROUTES="[%s]"` (join "," $routes)) }}
+{{- $compose = append $compose `ROUTE_PASSWORD="\"${ROUTE_PASSWORD}\""` }}
+{{- end }}
+{{- $compose = append $compose `NATS_PASSWORD="\"${NATS_PASSWORD}\""` }}
+{{- $compose = append $compose `SERVER_NAME="\"${POD_NAME}\""` }}
+{{- $config := printf "%s-config" $name }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $config }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "catalyst-nats.productLabels" . | nindent 4 }}
+data:
+  nats.conf: |
+    {{- include "catalyst-nats.productConfig" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "catalyst-nats.productLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "catalyst-nats.productSelector" . | nindent 4 }}
+  ports:
+    - name: nats
+      port: 4222
+      targetPort: nats
+      appProtocol: tcp
+---
+# The names of the single servers: the StatefulSet needs it, and with three
+# servers they find each other by it before they are ready.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-headless
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "catalyst-nats.productLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {{- include "catalyst-nats.productSelector" . | nindent 4 }}
+  ports:
+    - name: nats
+      port: 4222
+      targetPort: nats
+      appProtocol: tcp
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "catalyst-nats.productLabels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels: {{- include "catalyst-nats.productSelector" . | nindent 6 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "catalyst-nats.productLabels" . | nindent 4 }}
+  annotations:
+    catalyst.openova.io/nats-servers: {{ $servers | quote }}
+    # A server reads the credential when it starts. Reloader restarts it when
+    # the mounted value changes; a new epoch changes the Pod template below.
+    secretproviderclass.reloader.stakater.com/reload: {{ include "catalyst-nats.productServerClass" . }}
+spec:
+  replicas: {{ $servers }}
+  serviceName: {{ $name }}-headless
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {{- include "catalyst-nats.productSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "catalyst-nats.productSelector" . | nindent 8 }}
+        policy.cilium.io/enforced: "true"
+      annotations:
+        checksum/config: {{ include "catalyst-nats.productConfig" . | sha256sum }}
+        catalyst.openova.io/credential: {{ $path }}
+        {{- if gt $servers 1 }}
+        catalyst.openova.io/route-credential: {{ include "catalyst-nats.productRoutesPath" . }}
+        {{- end }}
+    spec:
+      {{- if gt $servers 1 }}
+      serviceAccountName: {{ include "catalyst-nats.productServerAccount" . }}
+      {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Longer than the drain of a server, which takes up to 40 seconds.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if gt $servers 1 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "catalyst-nats.productSelector" . | nindent 14 }}
+      {{- end }}
+      containers:
+        - name: nats
+          image: {{ printf "%s/%s:%s" (include "catalyst-nats.registry" (dict "ctx" . "image" $container.image)) $container.image.repository $container.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          {{- include "openova.envFromFiles" (dict "map" $files "compose" $compose "exec" (list "nats-server" "--config" "/etc/nats-config/nats.conf")) | nindent 10 }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: GOMEMLIMIT
+              value: {{ $container.env.GOMEMLIMIT | quote }}
+          ports:
+            - name: nats
+              containerPort: 4222
+            {{- if gt $servers 1 }}
+            - name: cluster
+              containerPort: 6222
+            {{- end }}
+            - name: monitor
+              containerPort: 8222
+          lifecycle:
+            preStop:
+              exec:
+                command: ["nats-server", "-sl=ldm=/var/run/nats/nats.pid"]
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: monitor
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 180
+          readinessProbe:
+            httpGet:
+              path: /healthz?js-server-only=true
+              port: monitor
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz?js-enabled-only=true
+              port: monitor
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources: {{- toYaml $container.merge.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nats-config
+              readOnly: true
+            - name: credential
+              mountPath: /var/run/secrets/openova
+              readOnly: true
+            - name: pid
+              mountPath: /var/run/nats
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $config }}
+        - name: credential
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "catalyst-nats.productServerClass" . }}
+        - name: pid
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $storage.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $storage.size | quote }}
+{{- end }}
+
+{{- /* catalyst-nats.productConfig: nats.conf. It names variables, never a value of the credential. */ -}}
+{{- define "catalyst-nats.productConfig" -}}
+server_name: $SERVER_NAME
+port: 4222
+http_port: 8222
+pid_file: "/var/run/nats/nats.pid"
+lame_duck_grace_period: "10s"
+lame_duck_duration: "30s"
+authorization {
+  user: {{ include "catalyst-nats.productUser" . }}
+  password: $NATS_PASSWORD
+}
+jetstream {
+  store_dir: "/data"
+  max_memory_store: 0
+  max_file_store: {{ .Values.productInstance.storage.size }}
+  {{- if eq (include "catalyst-nats.productServers" .) "1" }}
+  sync_interval: always
+  {{- end }}
+}
+{{- if ne (include "catalyst-nats.productServers" .) "1" }}
+cluster {
+  name: {{ include "catalyst-nats.productName" . | quote }}
+  port: 6222
+  no_advertise: true
+  authorization {
+    user: route
+    password: $ROUTE_PASSWORD
+  }
+  routes: $NATS_ROUTES
+}
+{{- end }}
+{{- end -}}
