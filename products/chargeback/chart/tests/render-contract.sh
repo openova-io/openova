@@ -43,7 +43,7 @@
 #  12. The daily run (BSS-639): one CronJob starts `erase-ended` once a day
 #      with the engine's image, service account, database role and Pod
 #      settings and nothing else of the engine; its Pod is no endpoint of the
-#      Service and has an egress policy of its own.
+#      Service and the engine's egress policy does not select it.
 #
 # Usage: tests/render-contract.sh [chart_dir]   (blueprint-release.yaml passes chart_dir)
 
@@ -502,7 +502,6 @@ lacks "$nourl" 'name: nats-creds' "bus: the credentials volume rendered without 
 
 # ── 12. the daily run (BSS-639) ───────────────────────────────────────────
 echo "$sov" > "$run_tmp/sov.yaml"
-echo "$(render --set networkPolicy.egress.enabled=false)" > "$run_tmp/open.yaml"
 q() { yq ea "$1" "${2:-$run_tmp/sov.yaml}"; }
 same() { [ "$2" = "$3" ] || fail "daily run: $1 is [$2], want [$3]"; }
 cj='[select(.kind == "CronJob")]'
@@ -533,11 +532,6 @@ same "requests and limits" "$(q "$pod"' | .spec.containers[0].resources | .reque
 label="$(q "$pod"' | .metadata.labels["app.kubernetes.io/name"]')"
 [ "$label" != "$(q '[select(.kind == "Service" and .metadata.name == "chargeback")] | .[0].spec.selector["app.kubernetes.io/name"]')" ] \
   || fail "daily run: its Pod is an endpoint of the engine's Service"
-cnp='[select(.kind == "CiliumNetworkPolicy" and .metadata.name == "chargeback-erase-ended")]'
-same "the Pod its policy selects" "$(q "$cnp"' | .[0].spec.endpointSelector.matchLabels["app.kubernetes.io/name"]')" "$label"
-same "the ports its policy opens" "$(q "$cnp"' | .[0].spec.egress | map(.toPorts[0].ports | map(.port) | join(",")) | join(";")')" '5432;8200,8202;53,53'
-same "the entities its policy opens" "$(q "$cnp"' | .[0].spec.egress | map(select(has("toEntities") or has("toCIDR") or has("toFQDNs"))) | length')" 0
-same "the database its policy opens" "$(q "$cnp"' | .[0].spec.egress[0].toEndpoints[0].matchLabels["cnpg.io/cluster"]')" "$(q '[select(.kind == "Cluster")] | .[0].metadata.name')"
-same "its policy with networkPolicy.egress.enabled=false" "$(q "$cnp"' | length' "$run_tmp/open.yaml")" 0
+same "the network policies of the chart that select its Pod" "$(q '[select(.kind == "CiliumNetworkPolicy" or .kind == "NetworkPolicy")] | map(select((.spec.endpointSelector.matchLabels // .spec.podSelector.matchLabels)["app.kubernetes.io/name"] == "'"$label"'")) | length')" 0
 
 echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key + bus + wallet + daily run)"

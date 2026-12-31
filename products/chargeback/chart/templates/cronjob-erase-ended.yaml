@@ -11,8 +11,9 @@ failed Job.
 
 The Job's Pods carry their own app.kubernetes.io/name: they are no endpoint of
 the engine's Service, and the engine's egress policy, which opens the internet,
-does not select them. Their own policy below admits DNS, the engine's Cluster
-and OpenBao, and no caller.
+does not select them. What they need, DNS, the database of this namespace and
+OpenBao, the platform's policy chart admits to every Pod of the namespace
+(platform/network-policies/chart/templates/allow/chargeback.yaml).
 */ -}}
 {{- $job := printf "%s-erase-ended" (include "chargeback.fullname" . | trunc 40 | trimSuffix "-") }}
 {{- $e := .Values.eraseEnded }}
@@ -110,54 +111,3 @@ spec:
               configMap:
                 name: openbao-listener-ca
                 optional: true
-{{- if and .Values.networkPolicy.enabled .Values.networkPolicy.egress.enabled (.Capabilities.APIVersions.Has "cilium.io/v2") }}
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: {{ $job }}
-  labels:
-    {{- include "chargeback.labels" . | nindent 4 }}
-    catalyst.openova.io/component: chargeback-erase-ended-netpol
-spec:
-  endpointSelector:
-    matchLabels:
-      app.kubernetes.io/name: {{ $job }}
-      app.kubernetes.io/instance: {{ .Release.Name }}
-  # Nothing calls the run.
-  ingress:
-    - {}
-  egress:
-    - toEndpoints:
-        - matchLabels:
-            cnpg.io/cluster: {{ include "chargeback.cnpgClusterName" . }}
-      toPorts:
-        - ports:
-            - port: "5432"
-              protocol: TCP
-    - toEndpoints:
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: {{ ((.Values.openova | default dict).secrets | default dict).openbaoNamespace | default "openbao" | quote }}
-            app.kubernetes.io/name: openbao
-            component: server
-      toPorts:
-        - ports:
-            - port: "8200"
-              protocol: TCP
-            - port: "8202"
-              protocol: TCP
-    # DNS: with any egress rule nothing resolves without it.
-    - toEndpoints:
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: kube-system
-            k8s-app: kube-dns
-      toPorts:
-        - ports:
-            - port: "53"
-              protocol: UDP
-            - port: "53"
-              protocol: TCP
-          rules:
-            dns:
-              - matchPattern: "*"
-{{- end }}

@@ -2,8 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net/url"
+	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/openova-io/openova/core/services/billing/store"
@@ -22,6 +27,13 @@ func runCommand(args []string, databaseURL string) int {
 		slog.Error("unknown arguments; the service starts without any", "arguments", args, "commands", eraseEndedCommand)
 		return 2
 	}
+	if dir := os.Getenv("DATABASE_LOGIN_DIR"); dir != "" {
+		var err error
+		if databaseURL, err = withLogin(databaseURL, dir); err != nil {
+			slog.Error("read the database login", "error", err)
+			return 1
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	pg, err := db.ConnectPostgres(databaseURL)
@@ -31,6 +43,28 @@ func runCommand(args []string, databaseURL string) int {
 	}
 	defer func() { _ = pg.Close() }()
 	return eraseEnded(ctx, store.New(pg))
+}
+
+// withLogin returns databaseURL with the login of the mounted files username
+// and password of dir. An error never holds a value.
+func withLogin(databaseURL, dir string) (string, error) {
+	u, err := url.Parse(databaseURL)
+	if err != nil || u.User != nil {
+		return "", errors.New("DATABASE_URL must be an address without a login when DATABASE_LOGIN_DIR is set")
+	}
+	var login [2]string
+	for i, key := range []string{"username", "password"} {
+		raw, err := os.ReadFile(filepath.Join(dir, key)) //nolint:gosec // G304: the mounted directory of the login and a fixed key
+		if err != nil {
+			return "", err
+		}
+		if len(raw) == 0 {
+			return "", fmt.Errorf("%s is empty", key)
+		}
+		login[i] = string(raw)
+	}
+	u.User = url.UserPassword(login[0], login[1])
+	return u.String(), nil
 }
 
 // eraseEnded deletes once the records an erasure kept and whose keeping time

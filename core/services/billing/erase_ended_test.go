@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +66,46 @@ func TestRunCommand_RefusesWhatItDoesNotKnow(t *testing.T) {
 	for _, args := range [][]string{{"serve"}, {"erase-ended", "now"}, {""}} {
 		if code := runCommand(args, "postgres://nobody@127.0.0.1:1/none?sslmode=disable"); code != 2 {
 			t.Errorf("%q: exit code %d, want 2", args, code)
+		}
+	}
+}
+
+// loginDir writes the two files the job mounts.
+func loginDir(t *testing.T, username, password string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for key, value := range map[string]string{"username": username, "password": password} {
+		if err := os.WriteFile(filepath.Join(dir, key), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// The login comes from the mounted files, whatever characters it holds; a
+// missing or empty file, or a second login in the address, is refused.
+func TestWithLogin(t *testing.T) {
+	const address, odd = "postgres://db:5432/org_billing?sslmode=disable", "p@ss/w:rd?#%"
+	got, err := withLogin(address, loginDir(t, "somebody", odd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pw, _ := u.User.Password(); u.User.Username() != "somebody" || pw != odd || u.Host != "db:5432" || u.Path != "/org_billing" || u.RawQuery != "sslmode=disable" {
+		t.Errorf("the address is %q", got)
+	}
+	for name, tc := range map[string]struct{ address, dir string }{
+		"no files":                  {address, t.TempDir()},
+		"an empty password":         {address, loginDir(t, "somebody", "")},
+		"an empty user":             {address, loginDir(t, "", odd)},
+		"a login in the address":    {"postgres://other@db/org_billing", loginDir(t, "somebody", odd)},
+		"an address that is no URL": {"postgres://db:port", loginDir(t, "somebody", odd)},
+	} {
+		if got, err := withLogin(tc.address, tc.dir); err == nil || got != "" || strings.Contains(err.Error(), odd) {
+			t.Errorf("%s: %q, %v; want an error without the password", name, got, err)
 		}
 	}
 }
@@ -129,6 +171,19 @@ func TestRunCommand_EraseEnded(t *testing.T) {
 	if err := st.EraseCustomer(ctx, rep.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The job's way in: an address without a login, and the login in files.
+	address := *mustParse(t, url)
+	password, _ := address.User.Password()
+	if password == "" {
+		password = "unused" // a server that trusts the connection asks for none
+	}
+	t.Setenv("DATABASE_LOGIN_DIR", t.TempDir())
+	address.User = nil
+	if code := runCommand([]string{eraseEndedCommand}, address.String()); code != 1 {
+		t.Errorf("without the login's files: exit code %d, want 1", code)
+	}
+	t.Setenv("DATABASE_LOGIN_DIR", loginDir(t, mustParse(t, url).User.Username(), password))
+	url = address.String()
 	for i, want := range []string{"deleted=1", "deleted=0"} {
 		out.Reset()
 		if code := runCommand([]string{eraseEndedCommand}, url); code != 0 || !strings.Contains(out.String(), want) {
@@ -139,6 +194,15 @@ func TestRunCommand_EraseEnded(t *testing.T) {
 	if err := pg.QueryRow(`SELECT count(*) FROM orders`).Scan(&left); err != nil || left != 0 {
 		t.Errorf("%d orders left (%v), want 0", left, err)
 	}
+}
+
+func mustParse(t *testing.T, address string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(address)
+	if err != nil {
+		t.Fatal("the test database's address is no URL")
+	}
+	return u
 }
 
 // TestMain_ReadsItsArguments starts main itself in a process of its own: it

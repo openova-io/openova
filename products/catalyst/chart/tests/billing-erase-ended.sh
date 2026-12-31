@@ -7,7 +7,8 @@
 #   1. One CronJob org-services/billing-erase-ended: once a day in UTC, no two
 #      runs at once, a missed start made up, a small history, a deadline.
 #   2. It starts `erase-ended` with the image, service account and database
-#      login of the billing Deployment, and has no other variable and no volume.
+#      login of the billing Deployment, the login as two mounted files, and has
+#      no other variable, volume or Secret.
 #   3. Its Pod is no endpoint of the billing Service.
 #   4. The container's settings, requests and limits.
 #   5. No Service of the render is of type NodePort.
@@ -35,6 +36,7 @@ render() {  # $1 = output file, the rest: helm flags
 }
 render "${tmp}/on.yaml" --set ingress.marketplace.enabled=true
 render "${tmp}/off.yaml" --set ingress.marketplace.enabled=false
+render "${tmp}/hub.yaml" --set ingress.marketplace.enabled=true --set orgPostgres.credentialSecret=another-login
 
 q() { yq ea "$1" "${2:-${tmp}/on.yaml}"; }   # one expression over every document of a render, collected
 cj='[select(.kind == "CronJob" and .metadata.name == "billing-erase-ended")]'
@@ -59,11 +61,30 @@ for path in .spec.serviceAccountName .spec.automountServiceAccountToken .spec.im
   if [ -z "${want}" ] || [ "${want}" = null ]; then fail "2 billing has no ${path} to compare with"; continue; fi
   check "2 ${path} is billing's" "$(q "${pod} | ${path} | ... comments=\"\"")" "${want}"
 done
-db='.spec.containers[0].env | map(select(.name == "PG_USER" or .name == "PG_PASSWORD" or .name == "POSTGRES_HOST" or .name == "POSTGRES_PORT" or .name == "DATABASE_URL"))'
-check "2 billing has the five database variables" "$(q "${svc} | ${db} | length")" 5
-check "2 the environment is billing's database login and nothing else" \
-  "$(q "${pod} | .spec.containers[0].env | ... comments=\"\"")" "$(q "${svc} | ${db} | ... comments=\"\"")"
-check "2 no volume" "$(q "${pod}"' | .spec.volumes // [] | length')" 0
+env='.spec.containers[0].env'
+check "2 the variables" "$(q "${pod} | ${env}"' | map(.name) | join(",")')" POSTGRES_HOST,POSTGRES_PORT,DATABASE_URL,DATABASE_LOGIN_DIR
+check "2 no variable reads a Secret" "$(q "${pod}"' | [.. | select(has("secretKeyRef") or has("secretRef"))] | length')" 0
+for name in POSTGRES_HOST POSTGRES_PORT; do
+  one="${env}[] | select(.name == \"${name}\") | ... comments=\"\""
+  want="$(q "${svc} | ${one}")"
+  if [ -z "${want}" ]; then fail "2 billing has no ${name} to compare with"; continue; fi
+  check "2 ${name} is billing's" "$(q "${pod} | ${one}")" "${want}"
+done
+url="${env}[] | select(.name == \"DATABASE_URL\") | .value"
+want="$(q "${svc} | ${url}")"
+check "2 the address is billing's without the login" "$(q "${pod} | ${url}")" "${want/'$(PG_USER):$(PG_PASSWORD)@'/}"
+case "${want}" in *'$(PG_USER):$(PG_PASSWORD)@'*) pass "2 billing's address holds the login" ;; *) fail "2 billing's address holds the login: [${want}]" ;; esac
+login() { q "${pod}"' | .spec.volumes | map(.name + "|" + .secret.secretName + "|" + (.secret.defaultMode | tostring) + "|" + (.secret.items | map(.key + ">" + .path) | join(","))) | join(";")' "$1"; }
+billing_login() { q "${svc} | ${env}"' | map(select(.name == "PG_USER" or .name == "PG_PASSWORD") | .valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key) | join(",")' "$1"; }
+for r in on:org-pg-app hub:another-login; do
+  check "2 billing reads ${r#*:}" "$(billing_login "${tmp}/${r%%:*}.yaml")" "${r#*:}/username,${r#*:}/password"
+  mode="$(login "${tmp}/${r%%:*}.yaml")"
+  check "2 the one volume is the login of ${r#*:}" "${mode/|0440|/|288|}" "database-login|${r#*:}|288|username>username,password>password"
+done
+dir="$(q "${pod} | ${env}[] | select(.name == \"DATABASE_LOGIN_DIR\") | .value")"
+check "2 the login is mounted read-only where the program reads it" \
+  "$(q "${pod}"' | .spec.containers[0].volumeMounts | map(.name + "|" + .mountPath + "|" + (.readOnly | tostring)) | join(";")')" "database-login|${dir}|true"
+check "2 the program's group reads the files" "$(q "${pod}"' | .spec.securityContext.fsGroup')" 65534
 
 selector="$(q '[select(.kind == "Service" and .metadata.name == "billing" and .metadata.namespace == "org-services")] | .[0].spec.selector.app')"
 check "3 the billing Service selects app" "${selector}" org-billing
