@@ -17,6 +17,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgroutes"
 	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
@@ -25,7 +26,7 @@ func main() {
 	jwtSecret := []byte(getEnv("JWT_SECRET", ""))
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8085")
-	tenantURL := getEnv("TENANT_URL", handlers.DefaultTenantURL)
+	tenantURL := getEnv("TENANT_URL", orgroutes.DefaultURL)
 	// NOTIFICATION_SERVICE_URL — org-notification's POST /notification/send
 	// endpoint, used by D28 (voucher-issued gifting email). Default points at
 	// the in-cluster ClusterIP DNS the chart wires per sovereign.
