@@ -72481,3 +72481,151 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "The Agenity chart installs a workspace into a namespace that it shares with other products: the gate has a name of the release, the route joins one listener, the init containers state a size, and a switch closes every way from the workspace into the cluster. Phones and invited Agenities reach a workspace past the sign-in gate on a port that answers nobody else. An agent's Pod asks the cluster for a set size, keeps a person's sign-in on a claim per account, and an install stops while the platform's admission rule for these Pods is missing. An installation brings its own model sources, their keys come as mounted files from the secret store, and helm test asks each of them through an agent."
+- id: FND-699
+  title: "The network agent's memory limit is a value of the installation"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/01-cilium.yaml
+  - core/cmd/sovereign-ops/internal/firstboot/**
+  - core/controllers/pkg/upstream/contract/c5-kit-keys.txt
+  - docs/contracts/c5-kit-keys.txt
+  - infra/providers/_shared/cloudinit-control-plane.tftpl
+  - products/catalyst/bootstrap/api/internal/lifecycle/**
+  - products/catalyst/bootstrap/api/internal/provisioner/cilium_values_parity_test.go
+  - tests/fixtures/variables/valid.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The memory limit of the network agent is a value an installation gives, read by the first boot and by the kit alike. The agent's memory grows with the processors of its node, and with the fixed limit it was ended in a loop at the first boot of a node with very many processors, so no node became Ready. Without the value the limit is the one of today."
+- id: FND-700
+  title: "The registry reaches an origin registry that stands on a node of its own cluster"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - platform/network-policies/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Where the origin registry is given by an address that is a node of the installation's own cluster, the registry's network rule admits the node as well as the range, so the registry reaches it; an origin given by name opens nothing new."
+- id: FND-701
+  title: "The telemetry collector binds no port of the node with Helm 4 either"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - platform/opentelemetry/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The collector's agent states no port of the node whichever Helm renders the chart: with the Helm of the kit the chart's empty value no longer removed the upstream's two ports."
+- id: FND-702
+  title: "Our web servers start two workers, not one per processor"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONSOLE
+  depends_on: []
+  after: []
+  touches:
+  - core/admin/Containerfile
+  - core/console/Containerfile
+  - core/marketplace/Containerfile
+  - products/catalyst/bootstrap/ui/Containerfile
+  - platform/harbor/chart/values.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The web servers of the consoles, the storefront and the admin page start two workers instead of one for each processor of the node, and the registry's web server gets a higher memory limit; on a node with many processors they were ended at their memory limit again and again."
+- id: FND-703
+  title: "The kit's own object store can take the login its readers have"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/18-seaweedfs.yaml
+  - platform/seaweedfs/**
+  - platform/network-policies/**
+  - core/controllers/pkg/upstream/contract/c5-kit-keys.txt
+  - docs/contracts/c5-kit-keys.txt
+  - products/catalyst/bootstrap/api/internal/lifecycle/**
+  - tests/e2e/bootstrap-kit/**
+  - tests/fixtures/variables/valid.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation whose object store is the kit's own can give that store the login its readers already hold, and the store's own Job makes the bucket, so databases archive, the registry stores images and the secret store keeps its snapshots there; the store's servers keep the rule that no two of them share a node, whichever Helm renders the slot."
