@@ -118,7 +118,7 @@ func TestTheJanitorKeepsTheKeyOfARecordItDeletes(t *testing.T) {
 			if broken {
 				writeFile(t, filepath.Join(dir, "deleted"), "in the way")
 			}
-			err := h.reapDeployment(dep.ID, row.reason, t.TempDir())
+			err := reapNow(h, dep.ID, row.reason, t.TempDir())
 			_, held := h.deployments.Load(dep.ID)
 			if broken && row.kept {
 				if _, lerr := h.store.Load(dep.ID); err == nil || !held || lerr != nil {
