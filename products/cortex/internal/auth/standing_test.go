@@ -25,7 +25,7 @@ func TestTwoPersonsAtOnce(t *testing.T) {
 		_, _ = io.WriteString(w, `{"stands":true}`)
 	}))
 	defer api.Close()
-	standing, err := URLStanding(api.Client(), api.URL+"/keys")
+	standing, err := URLStanding(api.Client(), api.URL+"/jwks.json")
 	if err != nil {
 		t.Fatal(err)
 	}
