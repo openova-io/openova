@@ -15,7 +15,9 @@
 # (tests/e2e/bootstrap-kit, TestVirtualMachineRules) runs next, also before
 # the lock: the API server judges each row of its refusal table. The
 # ObjectBucket definition's API-server test runs after it, on the same server,
-# and the PostgresInstance definition's after that (SVC-330). The tests reach
+# and the PostgresInstance definition's after that (SVC-330). Last,
+# intent-lock-delete.sh deletes an Application by hand and reads the lock's
+# answer, which names the console's Uninstall (CTL-621). The tests reach
 # the API server with the kubectl inside the container. No port is published
 # and no Service is created.
 name: intent-lock-apiserver
@@ -26,6 +28,7 @@ on:
       - 'products/catalyst/chart/templates/intent-lock/**'
       - 'products/catalyst/chart/values.yaml'
       - 'products/catalyst/chart/tests/intent-lock.sh'
+      - 'products/catalyst/chart/tests/intent-lock-delete.sh'
       - 'products/catalyst/chart/crds/application.yaml'
       - 'platform/crossplane-claims/chart/templates/xrds/nodepool.yaml'
       - 'platform/crossplane-claims/chart/templates/xrds/objectbucket.yaml'
@@ -164,6 +167,9 @@ jobs:
 
       - name: The chart test of the lock, render and API server
         run: bash products/catalyst/chart/tests/intent-lock.sh products/catalyst/chart --apiserver
+
+      - name: A delete of an Application by hand is answered with the right way
+        run: bash products/catalyst/chart/tests/intent-lock-delete.sh products/catalyst/chart --apiserver
 
       - name: The last log lines of k3s
         if: failure()

@@ -17,6 +17,9 @@ intentLock.stages and intentLock.resources name different stages, or when an
 action is neither audit nor deny. The audit annotation's false branch is ''
 and not null: the API server refuses a conditional of string and null
 (lab test CTL-050, docs/ledger/plan/spikes/CTL-050.md).
+A delete of an Application gets its own message: it names the console's
+Uninstall, the one way that lasts (docs/RUNBOOKS.md 2.34). The message must
+hold at audit, where the delete goes through, and at deny, where it does not.
 */ -}}
 {{- $lock := .Values.intentLock -}}
 {{- range $stage, $action := $lock.stages }}
@@ -92,7 +95,11 @@ spec:
   validations:
     - expression: "variables.isWriter || variables.isCollector || variables.specUnchanged || variables.isBreakGlass || variables.isCrossplane"
       messageExpression: >-
-        'desired state of ' + request.kind.kind + ' is owned by Git; commit the change through the Catalyst API (user ' + variables.user + ')'
+        'desired state of ' + request.kind.kind + ' is owned by Git; ' +
+        (request.operation == 'DELETE' && request.kind.kind == 'Application'
+        ? 'to remove the Application for good, use Uninstall on its Settings tab in the console, which deletes its file in Git; while that file is in Git, Flux creates a deleted Application again'
+        : 'commit the change through the Catalyst API') +
+        ' (user ' + variables.user + ')'
       reason: Forbidden
   auditAnnotations:
     - key: break-glass

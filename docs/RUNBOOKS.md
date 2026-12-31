@@ -1606,6 +1606,17 @@ The cutover step *parent-release* renews the key that signs the console's sessio
 - When a further region refuses the login in OpenBao and `handover-peer` is gone, no program of the installation can enter that region, and the step fails with "refuses". With the region's own administrator access make a short-lived token of an administrator there (`kubectl create token`), put it into the document of that region in the Secret `catalyst/cutover-secondary-kubeconfigs`, and run the step at once: it makes the logins of `region-peer` anew with it and writes them over that token.
 - `region-peer` has the rights of `cluster-admin`, as its users install and remove whole releases in the region. Its login has no end date and is the one way of the installation into that region: never delete the account or its Secret `kube-system/region-peer-token`.
 
+### 2.34 Removing an Application for good
+
+An Application is the file `intent/applications/<name>.yaml` in its Organization's repository; Flux creates the object in the cluster from it. So there is one way to remove one that lasts:
+
+1. In the console open the Application, tab **Settings**, section **Danger zone**, **Uninstall…**. Read what happens to its data, type the name and confirm. The console calls `DELETE /api/v1/sovereigns/{id}/applications/{name}`, which deletes the file; Flux then removes the object, and the application-controller removes the software from every region.
+2. The proof: the file is gone from the repository, and `kubectl -n <organization> get applications.apps.openova.io <name>` answers `NotFound`, also after the next reconciles of Flux.
+
+**Do not delete the object by hand** (`kubectl delete`). The intent lock answers such a delete with a sentence that names this way. While `intentLock.stages.applications` is `audit` the sentence is a warning and the delete goes through: the controller uninstalls the software, with what that does to its data, and Flux creates the Application again from its file, usually within a minute. At `deny` the delete is refused. If it has happened, and the Application should go, use the console once it is back.
+
+An Application the platform itself brings (label `apps.openova.io/bootstrap-owned`) has no file in the Organization's repository; the chart or bootstrap that brings it can create it again.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

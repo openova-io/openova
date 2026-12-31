@@ -732,9 +732,9 @@ func writeAlreadyDeleted(w http.ResponseWriter, name, ns, how string) {
 // HandleApplicationDelete — DELETE
 // /api/v1/sovereigns/{id}/applications/{name}
 //
-// Deletes the Application CR. The application-controller cascades the
-// removal: per-region HelmRelease deletion, Org Gitea repo cleanup,
-// finalizer removal. Requires tier-admin or higher.
+// Deletes the Application's file in Git; Flux prunes the object. Only this lasts (docs/RUNBOOKS.md 2.34): Flux
+// creates an object deleted by hand again from its file. One the platform owns has no file and is deleted in the
+// cluster. Requires tier-admin or higher.
 func (h *Handler) HandleApplicationDelete(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "id")
 	name := chi.URLParam(r, "name")

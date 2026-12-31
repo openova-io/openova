@@ -40,6 +40,23 @@ describe('UninstallDialog', () => {
     expect(screen.queryByTestId('uninstall-dialog')).toBeNull()
   })
 
+  it('says that this removal lasts and a delete by hand does not (CTL-621)', () => {
+    render(
+      withProviders(
+        <UninstallDialog
+          open
+          onClose={() => undefined}
+          sovereignId="dep-1"
+          applicationName="wp-prod"
+          disableNetwork
+        />,
+      ),
+    )
+    const text = screen.getByTestId('uninstall-dialog').textContent ?? ''
+    expect(text).toContain('removes the Application for good: from Git')
+    expect(text).toContain('Deleting it by hand in the cluster does not last')
+  })
+
   it('blocks confirm until typed name matches', () => {
     render(
       withProviders(
