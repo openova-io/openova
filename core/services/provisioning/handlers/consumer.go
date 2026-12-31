@@ -308,7 +308,9 @@ const day2ResumeAfter = day2AttemptLease + 5*time.Minute
 // sets its own timer (launchDay2Tail); nothing reads the Jobs in a loop. Two
 // processes that take the same Job in the same moment both wait and both
 // report with the same request number: the record keeps the outcome that comes
-// last, which is the same one when both waits end alike.
+// last, which is the same one when both waits end alike. A Job that is taken
+// over is only waited for and announced: catalyst-api is not asked again, so
+// two processes never carry out one change here (TakeAbandonedJob).
 func (h *Handler) ResumeDay2Jobs(ctx context.Context) {
 	h.resumeLater(ctx)
 	h.resumeAbandonedJobs(ctx)
@@ -384,8 +386,12 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 		h.failInstall(ctx, data, job, data.AppSlug, err.Error())
 		return
 	}
+	ready := h.ready
+	if ready == nil {
+		ready = h.waitForVclusterApp
+	}
 	for _, slug := range waitSlugs {
-		if err := h.waitForVclusterApp(ctx, hostNS, slug, 10*time.Minute); err != nil {
+		if err := ready(ctx, hostNS, slug, 10*time.Minute); err != nil {
 			if ctx.Err() != nil {
 				slog.Warn("day-2 install: wait canceled — tenant delete preempted",
 					"tenant", data.TenantSlug, "app", slug, "job_id", job.ID)

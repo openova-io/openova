@@ -585,8 +585,11 @@ func (s *Store) ClaimJob(ctx context.Context, id string, seen time.Time) (bool, 
 // not move since before to the caller, and moves its updated_at to now, so the
 // next caller does not get it. nil: there is none. Callers in the same moment
 // can get the same Job: the document database checks the condition and writes
-// in two steps. A Job without a request number is left out: its outcome could
-// undo a later change.
+// in two steps. That is harmless only while a caller does nothing but wait and
+// announce: a take-over that also carried out the change (step 0) could let two
+// workers run one install, and would first need a claim that one write decides
+// and a number that catalyst-api checks. A Job without a request number is left
+// out: its outcome could undo a later change.
 func (s *Store) TakeAbandonedJob(ctx context.Context, before time.Time) (*Job, error) {
 	var j Job
 	err := s.jobs().FindOneAndUpdate(ctx,

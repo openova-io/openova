@@ -49,6 +49,9 @@ type Handler struct {
 	Jobs jobStore
 	// after runs f once when d has passed (resumeLater). nil: time.AfterFunc.
 	after func(d time.Duration, f func())
+	// ready waits for the workload of one product of an install. nil:
+	// waitForVclusterApp.
+	ready func(ctx context.Context, namespace, appSlug string, timeout time.Duration) error
 	// Provisions keeps the provision records, which the launch writes
 	// (launch.go) and the two provision reads read (provision_reads.go); nil
 	// means Store.

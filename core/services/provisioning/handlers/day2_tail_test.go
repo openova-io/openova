@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -115,6 +116,59 @@ func TestDay2Tail_AnEndNobodyTookIsRepeated(t *testing.T) {
 	waitFor(t, "the Job ends", func() bool { return jobs.get("k").Status == "failed" })
 	if e := pub.byType("provision.app_failed"); e == nil || requestOf(t, e) != 7 {
 		t.Fatalf("announced %v, want the failure of request 7", e)
+	}
+}
+
+// A Job holds what its outcome says, so an install whose process ended is
+// announced as the one that was asked for, with all it brought along.
+func TestDay2Tail_ATakenOverInstallSaysWhatWasAskedFor(t *testing.T) {
+	jobs, pub := newMemJobs(), &recordingPublisher{}
+	h := &Handler{Jobs: &panickingJobs{memJobs: jobs}, Producer: pub}
+	data := appChangeData{TenantID: "t-1", TenantSlug: "acme", AppSlug: "agenity", AppID: "id-a", AppRequest: 7,
+		DeployIDs: []string{"id-w", "id-a"}, DeploySlugs: []string{"wordpress", "agenity"}, IdempotencyKey: "k"}
+	j := h.newInstallJob(context.Background(), data)
+	j.ID, j.Status, j.UpdatedAt = "job-1", "running", time.Now().Add(-2*day2AttemptLease)
+	j.Steps[0].Status = "completed"
+	jobs.put(j)
+
+	h.resumeAbandonedJobs(context.Background()) // its wait ends at once, by the panic
+	waitFor(t, "the Job ends", func() bool { return jobs.get("k").Status == "failed" })
+	e := pub.byType("provision.app_failed")
+	if e == nil {
+		t.Fatal("the end of the install is not announced")
+	}
+	var said appChangeData
+	if err := json.Unmarshal(e.Data, &said); err != nil {
+		t.Fatal(err)
+	}
+	if said.AppRequest != 7 || said.AppID != "id-a" || !slices.Equal(said.DeployIDs, data.DeployIDs) {
+		t.Fatalf("announced %s, want request 7 for id-a with %v", e.Data, data.DeployIDs)
+	}
+}
+
+// Each product of an install may take 10 minutes, so the wait of three is
+// longer than the lease. The Job moves with every product: no other process
+// takes a wait over that goes on.
+func TestDay2Tail_AWaitThatGoesOnIsNotAbandoned(t *testing.T) {
+	jobs, pub := newMemJobs(), &recordingPublisher{}
+	h := &Handler{Jobs: jobs, Producer: pub}
+	job, data := committed(jobs, "install")
+	data.DeploySlugs = []string{"agenity", "stalwart-mail", "wordpress"}
+	waited := 0
+	h.ready = func(ctx context.Context, _, slug string, _ time.Duration) error {
+		if waited++; waited > 1 {
+			if j, _ := jobs.TakeAbandonedJob(ctx, time.Now().Add(-day2AttemptLease)); j != nil {
+				t.Errorf("the wait was taken over while it waits for %s", slug)
+			}
+		}
+		j := jobs.get("k") // this product takes longer than the lease has left
+		j.UpdatedAt = time.Now().Add(-2 * day2AttemptLease)
+		jobs.put(j)
+		return nil
+	}
+	h.waitAndFinalizeInstall(context.Background(), data, job)
+	if s := jobs.get("k").Status; waited != 3 || s != "succeeded" || pub.byType("provision.app_ready") == nil {
+		t.Fatalf("%d products waited for, the Job is %s, want 3 and succeeded with its event", waited, s)
 	}
 }
 
