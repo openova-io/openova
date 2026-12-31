@@ -217,6 +217,12 @@ type Custody struct {
 	// CredentialAdopted: the child goes on with the key it was created with.
 	// No key was revoked, whatever the release body says.
 	CredentialAdopted bool `json:"credentialAdopted,omitempty"`
+	// ToRemove is the note of what the parent still has to remove of a released
+	// child (RemoveHolds, RemoveCaller). It is written with the tombstone, in one
+	// save, and each entry is struck once that removal is done (Strike); the
+	// parent goes on from it at its start. Empty: nothing is left. Nil: a
+	// tombstone that was written without the note (Owed).
+	ToRemove []string `json:"toRemove,omitzero"`
 }
 
 // RetryCall is one accepted retry call of a deployment.
