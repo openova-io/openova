@@ -88,10 +88,8 @@ func lineKeys(lines []string) []string {
 	return keys
 }
 
-// applyPins applies the newest entry of each line to the checkout dir (main's current tree). A
-// site main no longer has, a line it no longer has or holds twice, or a line main changed beyond a
-// value is skipped and reported, never a refusal: the rest of the cut goes on.
-func applyPins(dir string, pins []pin) (changed, skipped []string, err error) {
+// newestPins is the newest entry of each line: the ones that are applied.
+func newestPins(pins []pin) []pin {
 	sorted := append([]pin(nil), pins...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Time < sorted[j].Time })
 	newest := map[[2]string]int{}
@@ -105,9 +103,16 @@ func applyPins(dir string, pins []pin) (changed, skipped []string, err error) {
 		newest[k] = len(keep)
 		keep = append(keep, p)
 	}
+	return keep
+}
+
+// applyPins applies the newest entry of each line to the checkout dir (main's current tree). A
+// site main no longer has, a line it no longer has or holds twice, or a line main changed beyond a
+// value is skipped and reported, never a refusal: the rest of the cut goes on.
+func applyPins(dir string, pins []pin) (changed, skipped []string, err error) {
 	bySite := map[string][]pin{}
 	var sites []string
-	for _, p := range keep {
+	for _, p := range newestPins(pins) {
 		if bySite[p.Site] == nil {
 			sites = append(sites, p.Site)
 		}
@@ -748,7 +753,8 @@ func runHold(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err == nil && len(direct) > 0 {
-		if sha, err = writeDirect(g, *remote, direct, *message, *attempts, stderr); err == nil {
+		text := strings.TrimRight(*message, "\n") + "\n\n" + sourceTrailer + ": " + src + "\n"
+		if sha, err = writeDirect(g, *remote, direct, text, *attempts, stderr); err == nil {
 			say(stdout, "%s refs/heads/main\n", sha)
 		}
 	}

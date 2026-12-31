@@ -65,26 +65,16 @@ spec:
           configMap:
             name: marketplace-order-domains
 ---
-{{- /* The domains the storefront offers for an address: the pool the tenant and
-provisioning services judge an order by, read from the same values as their
-TENANT_PARENT_DOMAIN and TENANT_POOL_DOMAINS (organization.yaml), the default
-first. The storefront's nginx serves it as /order-domains.json. */}}
-{{- $parent := .Values.orgServices.provisioning.tenantParentDomain | default (.Values.global.orgPoolDomains | default "" | splitList "," | first) | default (eq (.Values.global.orgDNS | default "central") "local" | ternary (.Values.global.sovereignFQDN | default "") "") }}
-{{- $pool := .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary "" .Values.orgServices.provisioning.seededPoolDomains) }}
-{{- $domains := list }}
-{{- range prepend (splitList "," ($pool | default "")) $parent }}
-{{- $domain := . | trim | lower | trimPrefix "." }}
-{{- if and $domain (not (has $domain $domains)) }}
-{{- $domains = append $domains $domain }}
-{{- end }}
-{{- end }}
+{{- /* The domains the storefront offers for an address: the pool the domain,
+tenant and provisioning services judge an order by (_org-pool-helpers.tpl). The
+storefront's nginx serves it as /order-domains.json. */}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: marketplace-order-domains
   namespace: org-services
 data:
-  order-domains.json: {{ dict "domains" $domains | toJson | quote }}
+  order-domains.json: {{ include "catalyst.orgPoolDomains" . | printf "{\"domains\":%s}" | quote }}
 ---
 apiVersion: v1
 kind: Service

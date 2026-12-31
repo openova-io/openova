@@ -29,10 +29,11 @@
 //	404     — unknown deployment id (also returned on ownership mismatch
 //	          per the issue #689 anti-enumeration posture)
 //	409     — deployment is still in-flight (runProvisioning may still
-//	          Commit the row), or its record keeps the note of a model
-//	          key that may still be valid (AIP-623)
+//	          Commit the row), a wipe of it runs, a retry has just begun, or
+//	          its record names a model key that may still be valid (AIP-623)
 //	422     — deployment has been adopted by a customer; refuse so the
-//	          handover breadcrumb stays intact
+//	          handover breadcrumb stays intact; or the id is the Sovereign's
+//	          own or one of its regions'
 
 package handler
 
@@ -47,6 +48,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudkeyuse"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -90,17 +92,33 @@ func destroyedTerminalStatus(s string) bool {
 func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
-	val, ok := h.deployments.Load(id)
-	if !ok {
+	// A release that runs would save its tombstone after the removal: wait for it. Only a known id takes the lock (Finalise).
+	if _, known := h.deployments.Load(id); known {
+		defer lifecycle.LockRelease(id)()
+	}
+	val, _ := h.deployments.Load(id)
+	dep, _ := val.(*Deployment)
+	// A region has no record: who may ask about it is read from the Sovereign's.
+	ids, self := ownDeployment(h)
+	own := k8scache.BelongsTo(ids, id)
+	if dep == nil && own {
+		dep = self
+	}
+	if dep == nil {
 		// Per issue #689 "not found" and "exists but not yours" read
 		// the same, and a second DELETE is a clean 404.
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
-	dep := val.(*Deployment)
 
 	// Ownership first, so ids cannot be probed; checkOwnership writes the 404.
 	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
+		return
+	}
+	// The files under an own id are this Sovereign's access to its own regions.
+	if own || h.chrootServesDeployment(dep) {
+		writeJSON(w, http.StatusUnprocessableEntity, deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")), Mode: "record-only",
+			Note: "nothing was deleted: this id belongs to the Sovereign you are signed in to or to one of its regions, not to an installation created from it"})
 		return
 	}
 
@@ -112,41 +130,35 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	subdomain := dep.pdmSubdomain
 	domainMode := dep.Request.SovereignDomainMode
 	owner, req := dep.OwnerEmail, dep.Request
+	wiping, seen := dep.wipeInFlight, reapTarget{ID: id, Status: status, FinishedAt: dep.FinishedAt}
 	dep.mu.Unlock()
+	out := deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only"}
 
 	// Adopted deployments are customer-owned Sovereigns: the handover
 	// breadcrumb stays, the customer Sovereign's own admin surface removes it.
 	if adopted {
-		writeJSON(w, http.StatusUnprocessableEntity, deleteDeploymentResponse{
-			DeploymentID:  id,
-			SovereignFQDN: fqdn,
-			Mode:          "record-only",
-			Note:          "deployment has been adopted by a customer; the breadcrumb record is protected and cannot be deleted here",
-		})
+		out.Note = "deployment has been adopted by a customer; the breadcrumb record is protected and cannot be deleted here"
+		writeJSON(w, http.StatusUnprocessableEntity, out)
 		return
 	}
 
 	// The record is the one place that names a key that may still be valid; the janitor asks again and then removes it.
 	if req.ModelKeyStanding != "" {
-		writeJSON(w, http.StatusConflict, deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only",
-			Note: "nothing was deleted, the record goes by itself once the key is ended: " + req.ModelKeyStanding})
+		out.Note = "nothing was deleted, the record goes by itself once the key is ended: " + req.ModelKeyStanding
+		writeJSON(w, http.StatusConflict, out)
 		return
 	}
 	// runProvisioning may still Commit the row of a deployment in flight.
 	if isInFlightStatus(status) {
-		writeJSON(w, http.StatusConflict, deleteDeploymentResponse{
-			DeploymentID:  id,
-			SovereignFQDN: fqdn,
-			Mode:          "record-only",
-			Note:          "deployment is still in-flight (status=" + status + "); wait for terminal state or use POST /wipe to destroy + delete in one shot",
-		})
+		out.Note = "deployment is still in-flight (status=" + status + "); wait for terminal state or use POST /wipe to destroy + delete in one shot"
+		writeJSON(w, http.StatusConflict, out)
 		return
 	}
-
-	out := deleteDeploymentResponse{
-		DeploymentID:  id,
-		SovereignFQDN: fqdn,
-		Mode:          "record-only",
+	// The record is where a wipe writes what it could not destroy.
+	if wiping {
+		out.Note = "nothing was deleted: a wipe of this deployment is running; wait for its end"
+		writeJSON(w, http.StatusConflict, out)
+		return
 	}
 
 	// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
@@ -159,9 +171,12 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// First the in-memory row: background work that still holds it reads
-	// that it is gone and writes no file again after Step 2.
-	h.deployments.Delete(id)
+	// First the in-memory row: background work that still has the deployment saves no record after Step 2 (saveHeld).
+	if !seen.endHold(h, dep) {
+		out.Note = "nothing was deleted: a wipe or a retry of this deployment has just begun, or its state changed; read it again"
+		writeJSON(w, http.StatusConflict, out)
+		return
+	}
 	h.loops.Wake(id) // its standing loops end now
 	notifyRegistrar(h).Remove(id)
 
@@ -181,21 +196,12 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 
 	// Step 2 — on-disk record delete. Best-effort; surface a "note" but
 	// don't fail the response if the underlying file is already missing.
+	out.StoreDeleted = true
 	if h.store != nil {
-		if err := h.store.Delete(id); err != nil {
-			// A missing file is success; another error is a note.
-			if !os.IsNotExist(err) {
-				h.log.Warn("delete-deployment: store delete failed",
-					"id", id, "err", err)
-				out.Note = noteAppend(out.Note, "store delete: "+err.Error())
-			} else {
-				out.StoreDeleted = true
-			}
-		} else {
-			out.StoreDeleted = true
+		if err := h.store.Delete(id); err != nil && !os.IsNotExist(err) { // a missing file is success
+			h.log.Warn("delete-deployment: store delete failed", "id", id, "err", err)
+			out.StoreDeleted, out.Note = false, noteAppend(out.Note, "store delete: "+err.Error())
 		}
-	} else {
-		out.StoreDeleted = true
 	}
 
 	// Step 2b (Refs #3728) — release the pool subdomain ONLY when the
