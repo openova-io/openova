@@ -57,7 +57,9 @@ func Check(name string) string {
 
 // CheckAddress returns "" for a mail address an Organization's first owner may
 // have, and otherwise the sentence that tells the person what to change. It
-// takes the plain form only: no display name, no comment, no quoted part.
+// takes the plain form only: no display name, no comment, no quoted part. The
+// identity server takes every address this check takes, and refuses every one
+// it refuses but for the few testdata/addresses.txt marks as stricter.
 func CheckAddress(address string) string {
 	parsed, err := mail.ParseAddress(address)
 	if err != nil || parsed.Address != address || strings.TrimSpace(address) != address || len(address) > 254 || firstUnstorable(address) != "" ||
@@ -66,7 +68,7 @@ func CheckAddress(address string) string {
 	}
 	at := strings.LastIndexByte(address, '@')
 	local, domain := address[:at], address[at+1:]
-	if len(local) > 64 || !domainRE.MatchString(domain) {
+	if len(local) > 64 || !domainRE.MatchString(domain) || !resolves(domain) {
 		return NotAnAddress
 	}
 	return ""

@@ -49,6 +49,7 @@ func TestPinIssue_MalformedAddressIsRefusedBeforeAnythingHappens(t *testing.T) {
 		"an address literal":   "person@[192.0.2.1]",
 		"local part too long":  strings.Repeat("a", 65) + "@example.test",
 		"address too long":     "person@" + strings.Repeat("a.", 130) + "test",
+		"mixed directions":     "person@\u0645\u062b\u0627\u06441.example.test",
 	}
 	for name, address := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -75,11 +76,12 @@ func TestPinIssue_MalformedAddressIsRefusedBeforeAnythingHappens(t *testing.T) {
 // and spaces around the address are dropped as before.
 func TestPinIssue_WellFormedAddressGetsACode(t *testing.T) {
 	cases := map[string]string{
-		"person@example.test":                     "person@example.test",
-		"  person@example.test ":                  "person@example.test",
-		"First.Last+tag@mail.example.test":        "First.Last+tag@mail.example.test",
-		"o'brien_1@example-one.test":              "o'brien_1@example-one.test",
-		strings.Repeat("a", 64) + "@example.test": strings.Repeat("a", 64) + "@example.test",
+		"person@example.test":                          "person@example.test",
+		"  person@example.test ":                       "person@example.test",
+		"First.Last+tag@mail.example.test":             "First.Last+tag@mail.example.test",
+		"o'brien_1@example-one.test":                   "o'brien_1@example-one.test",
+		"person@\u0645\u062b\u0627\u0644.example.test": "person@\u0645\u062b\u0627\u0644.example.test",
+		strings.Repeat("a", 64) + "@example.test":      strings.Repeat("a", 64) + "@example.test",
 	}
 	for address, wantTo := range cases {
 		t.Run(address, func(t *testing.T) {

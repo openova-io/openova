@@ -119,6 +119,26 @@ func (s *oneTenantStore) UpdateTenant(_ context.Context, _ string, edit func(*st
 	return &t, nil
 }
 
+func (s *oneTenantStore) CorrectOwner(ctx context.Context, id, from, refused, address, to, run string) (*store.Tenant, error) {
+	if s.t.OwnerEmail != refused {
+		return nil, nil
+	}
+	if run == "" {
+		if s.t.ID != id || s.t.Status != from {
+			return nil, nil
+		}
+		s.t.OwnerEmail = address
+		after := s.t
+		return &after, nil
+	}
+	launched, err := s.LaunchTenant(ctx, id, from, to, run, store.Commerce{})
+	if err != nil || launched == nil {
+		return nil, err
+	}
+	s.t.OwnerEmail, launched.OwnerEmail = address, address
+	return launched, nil
+}
+
 func (s *oneTenantStore) GetTenant(context.Context, string) (*store.Tenant, error) {
 	t := s.t
 	return &t, nil

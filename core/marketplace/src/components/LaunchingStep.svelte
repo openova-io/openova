@@ -43,6 +43,7 @@
   //                      status anew and goes on waiting once that has happened.
   //                      No way back to checkout, where a second order under
   //                      another address would be paid a second time.
+  //   address            the form that corrects the address of the order.
   //   no console address "Back to checkout".
   //
   // #5205 — the readiness probe used to `fetch(console.<slug>.<sov>/healthz,
@@ -62,14 +63,16 @@
   // restriction in the way at all.
 
   import { ACTIVE_CONSOLE_HOST_KEY, API_BASE } from '../lib/config';
-  import { RequestError, getProvisionByTenant, refreshSession } from '../lib/api';
+  import { RequestError, correctedLaunchRun, getOrg, getProvisionByTenant, ownerEmailCorrected, refreshSession } from '../lib/api';
   import { handoverToken } from '../lib/handoverToken';
   import { latest, openOrgStream } from '../lib/orgStream';
   import ProvisioningTimeline from './ProvisioningTimeline.svelte';
+  import CorrectAddress from './CorrectAddress.svelte';
   import LaunchSignIn from './LaunchSignIn.svelte';
-  import type { ProvisionStep } from '../lib/api';
+  import type { ProvisionStep, Tenant } from '../lib/api';
 
-  type Phase = 'provisioning' | 'forwarding' | 'error' | 'failed';
+  // 'address': the order waits for another address of its owner.
+  type Phase = 'provisioning' | 'forwarding' | 'error' | 'failed' | 'address';
   let phase = $state<Phase>('provisioning');
   let elapsedMs = $state(0);
 
@@ -101,6 +104,7 @@
   const STREAM_KINDS = ['organization', 'application', 'helmrelease', 'pod'];
   let closeStream: (() => void) | null = null;
   let orgId: string | null = null;
+  let addressProblem = $state('');
 
   const failedStage = $derived(stages.find((s) => s.status === 'failed') ?? null);
 
@@ -139,6 +143,8 @@
   // resetting the whole interstitial in a loop. `terminated` mirrors
   // `cancelled` (also plain) so the guards never re-trigger the effect.
   let terminated = false;
+  // Plain for the same reason: the browser is on its way to the console.
+  let forwarded = false;
 
   interface LaunchParams {
     host: string;   // full origin, e.g. https://console.abc.omani.trade
@@ -244,13 +250,18 @@
   // is renewed by the shared client when it ends during a long launch; without
   // one the read carries the token this page was handed, which nothing renews:
   // a refused read shows LaunchSignIn until a read is answered again.
+  //
+  // An order sent again with a corrected address is a new launch, whose record
+  // carries the mark of it (`launch_run`). Until that record is there, the read
+  // gives the one of an earlier launch: usually failed, and never this one's end.
+  let correctedRun = '';
   const statusRead = latest();
   async function readStatus(id: string, p: LaunchParams) {
     if (cancelled || terminated) return;
     if (renewTimer) { clearTimeout(renewTimer); renewTimer = null; }
     const current = statusRead();
     try {
-      let data: { status?: string; steps?: ProvisionStep[] } | null = null;
+      let data: { status?: string; steps?: ProvisionStep[]; launch_run?: string } | null = null;
       if (storedToken()) {
         data = await getProvisionByTenant(encodeURIComponent(id));
       } else {
@@ -265,12 +276,14 @@
         if (!current() || cancelled || terminated) return;
         refused = 0;
         renewing = false;
+        if ((data.launch_run ?? '') < (correctedRun || correctedLaunchRun(id))) return;
         if (Array.isArray(data.steps)) stages = data.steps;
         if (typeof data.status === 'string') provisionStatus = data.status;
         if (data.status === 'failed') {
           terminated = true;
           phase = 'failed';
           cleanup();
+          void checkAddress(id);
           return;
         }
       }
@@ -298,13 +311,31 @@
 
   // Signed in again, here or in another tab: follow the launch at once.
   function resume() {
-    if (refused && params && phase === 'provisioning') follow(params);
+    if (!refused || !params || phase !== 'provisioning') return;
+    follow(params);
+    if (orgId) void checkAddress(orgId);
   }
 
   // Another tab signed in: a session where there was none. A mere renewal is
   // left to the next read; it must not make two pages wake each other in turn.
   function onStorage(e: StorageEvent) {
     if (e.key === 'org-token' && !e.oldValue && e.newValue) resume();
+  }
+
+  // Asks whether the order waits for another address of its owner, which no
+  // waiting and no retry would finish. The stored order knows it from the
+  // start, so it is read once at the start, and once more where the wait ends
+  // without a console, in case the first read failed. An answer that cannot be
+  // read changes nothing.
+  const addressRead = latest();
+  async function checkAddress(id: string) {
+    const current = addressRead();
+    const org = await getOrg(id).catch(() => null);
+    if (cancelled || forwarded || !current() || !org?.owner_email_problem) return;
+    terminated = true;
+    addressProblem = org.owner_email_problem;
+    phase = 'address';
+    cleanup();
   }
 
   // The stream's token: the session the storefront holds, else the one this
@@ -325,7 +356,14 @@
     // A probe or a status read still under way must not start the wait again.
     terminated = true;
     phase = 'forwarding';
+    forwarded = true;
     cleanup();
+    // After a correction the session names the old address, which is not in the
+    // Organization: the console's own sign-in proves the new one.
+    if (orgId && ownerEmailCorrected(orgId)) {
+      window.location.replace(`${p.host}/login`);
+      return;
+    }
     const own = isNamedConsole(p);
     const token = await handoverToken(
       p.token,
@@ -386,6 +424,7 @@
     if (!p) { phase = 'error'; return; }
     cancelled = false;
     terminated = false;
+    forwarded = false;
     phase = 'provisioning';
     startedAt = Date.now();
     elapsedMs = 0;
@@ -398,6 +437,7 @@
     // probe, and again on each change of the Organization. Only when we know
     // which Org to read.
     follow(p);
+    if (orgId) void checkAddress(orgId);
   }
 
   function follow(p: LaunchParams) {
@@ -417,6 +457,11 @@
   function retry() {
     cleanup();
     start();
+  }
+
+  function followCorrected(org: Tenant) {
+    correctedRun = org.launch_run ?? '';
+    retry();
   }
 
   $effect(() => {
@@ -445,6 +490,7 @@
   // together with its text is not read by every screen reader.
   const announcement = $derived.by(() => {
     if (phase === 'forwarding') return 'Opening your console…';
+    if (phase === 'address') return 'Your order needs another address.';
     if (phase === 'failed') return `Provisioning didn't finish. ${failure}`;
     if (takesLonger) return 'This is taking longer than usual. You can now open your console yourself.';
     return '';
@@ -499,6 +545,9 @@
           Still working… ({elapsedLabel})
         </p>
       {/if}
+    {:else if phase === 'address' && orgId}
+      <h1 class="mb-2 text-xl font-bold text-[var(--color-text-strong)]">Your order needs another address</h1>
+      <CorrectAddress {orgId} problem={addressProblem} onCorrected={followCorrected} />
     {:else if phase === 'failed'}
       <!-- Terminal backend failure (#3860). Show WHICH stage failed and STOP —
            never a premature success, never an indefinite spinner on a dead

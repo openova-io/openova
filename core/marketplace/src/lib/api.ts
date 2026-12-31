@@ -190,6 +190,27 @@ export class RequestError extends Error {
   }
 }
 
+/** The platform cannot use the address that was typed; `message` is the sentence for the customer. */
+export class AddressRefusedError extends Error {
+  readonly status = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = 'AddressRefusedError';
+  }
+}
+
+/** The sentence of a 400 `email-invalid` answer, or null when the body is anything else. */
+function addressRefusalOf(body: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const { error, detail } = (parsed ?? {}) as { error?: unknown; detail?: unknown };
+  return error === 'email-invalid' && typeof detail === 'string' && detail ? detail : null;
+}
+
 const INVALID_PROMO_PREFIX = 'invalid promo code: ';
 
 /** Why billing refused the code, from its 400 body; null when the 400 is about anything else. */
@@ -233,6 +254,8 @@ function requestError(status: number, body: string, headers?: HeaderBag): Error 
   if (missing !== null) return new InsufficientCreditError(message, missing);
   const problem = status === 400 ? voucherProblemOf(body) : null;
   if (problem !== null) return new VoucherRefusedError(message, problem);
+  const refusal = status === 400 ? addressRefusalOf(body) : null;
+  if (refusal !== null) return new AddressRefusedError(refusal);
   return new RequestError(message, status, body);
 }
 
@@ -365,6 +388,12 @@ export const sendMagicLink = (email: string) =>
     body: JSON.stringify({ email }),
   });
 
+/** What the sign-in page says when the code was not sent. */
+export function sendCodeProblem(e: unknown): string {
+  if (e instanceof RateLimitError || e instanceof AddressRefusedError) return e.message;
+  return 'We could not send the code. Please try again in a minute.';
+}
+
 // A refused code reaches the customer as a sentence; any other failure keeps its text.
 export const verifyMagicLink = async (email: string, code: string): Promise<AuthResponse> => {
   try {
@@ -440,6 +469,78 @@ export const createTenant = async (data: CreateTenantRequest): Promise<Tenant> =
 };
 
 export const getMyOrgs = () => request<Tenant[]>('/tenant/orgs');
+
+export const getOrg = (id: string) => request<Tenant>(`/tenant/orgs/${encodeURIComponent(id)}`);
+
+const BEFORE_PAYMENT = 'before-payment';
+const correctedKey = (id: string) => `org-owner-corrected:${id}`;
+
+/** The server's own sentence in the body of a refusal, else the given one. */
+function sentenceOf(body: string, otherwise: string): string {
+  let sentence: unknown;
+  try { sentence = JSON.parse(body)?.error; } catch { /* not JSON: the other sentence */ }
+  return typeof sentence === 'string' && sentence ? sentence : otherwise;
+}
+
+/**
+ * Proves the mailbox of an address with the code mailed to it, and gives the
+ * proof: a session of that address. This browser stays signed in as it is, so
+ * the call goes past `request`, which would send and renew its own session.
+ */
+export async function proveAddress(address: string, code: string): Promise<string> {
+  const post = (path: string, body: object) => fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const failed = 'The code could not be checked just now. Please try again.';
+  const res = await post('/auth/verify', { email: address, code }).catch(() => null);
+  if (!res) throw new Error(failed);
+  if (!res.ok) throw new Error(sentenceOf(await res.text(), failed));
+  const session = (await res.json()) as AuthResponse;
+  // Only the short-lived token is needed: end the rest, best-effort.
+  void post('/auth/logout', { refresh_token: session.refresh_token }).catch(() => {});
+  return session.token;
+}
+
+/**
+ * Replaces the address of an order that the sign-in does not take, with the
+ * proof of the new mailbox. The order goes on by itself, and nothing is paid
+ * again. A refusal is thrown with the server's own sentence.
+ */
+export async function correctOwnerEmail(id: string, address: string, proof: string): Promise<Tenant> {
+  let org: Tenant;
+  try {
+    org = await request<Tenant>(`/tenant/orgs/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ owner_email: address, owner_email_proof: proof }),
+    });
+  } catch (e) {
+    if (!(e instanceof RequestError)) throw e;
+    throw new Error(sentenceOf(e.body, 'The address could not be changed just now. Please try again.'));
+  }
+  // The mark of the launch the correction started. An order that still waits
+  // for its payment is launched for the first time, without a mark.
+  const mark = org.launch_run || BEFORE_PAYMENT;
+  try { localStorage.setItem(correctedKey(id), mark); } catch { /* storage blocked: the console asks for a sign-in either way */ }
+  return org;
+}
+
+/**
+ * True when the order's address was corrected here: this browser's session
+ * still names the old one, so the console is opened with its own sign-in.
+ */
+export function ownerEmailCorrected(id: string): boolean {
+  try { return localStorage.getItem(correctedKey(id)) !== null; } catch { return false; }
+}
+
+/** The mark of the launch that the correction made here started, or '' when it started none. */
+export function correctedLaunchRun(id: string): string {
+  try {
+    const mark = localStorage.getItem(correctedKey(id));
+    return mark && mark !== BEFORE_PAYMENT ? mark : '';
+  } catch { return ''; }
+}
 
 export const checkSlug = (slug: string) =>
   request<{ available: boolean }>(`/tenant/check-slug/${encodeURIComponent(slug)}`);
@@ -759,6 +860,10 @@ export interface Tenant {
   // marketplace runs on the Sovereign domain yields the wrong, unreachable host).
   console_host?: string;
   parent_domain?: string;
+  /** The sentence of an order that waits for another address of its owner (correctOwnerEmail). */
+  owner_email_problem?: string;
+  /** The mark of the launch the order is in; a later launch has a greater one, the first none. */
+  launch_run?: string;
 }
 
 export interface CheckoutRequest {
@@ -877,6 +982,8 @@ export interface Provision {
   // pending | provisioning | completed | failed (store.Provision.Status).
   status: string;
   steps: ProvisionStep[];
+  // The mark of the launch this record watches (Tenant.launch_run).
+  launch_run?: string;
   // 0-100 rollup the provisioning service stamps as steps complete
   // (store.Provision.Progress). Optional so older payloads still decode.
   progress?: number;

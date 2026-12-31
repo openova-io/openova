@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
+  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, sendCodeProblem, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
   import { ADDRESS_STRINGS as AS, checkAddress, isAlreadyPaid, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, type AddressCheck, type Pool } from '../lib/address';
   import { formatOMR } from '../lib/currency';
@@ -10,6 +10,7 @@
   import { alreadyOrdered, ATTEMPT_STRINGS, ColleaguesOrganization, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
+  import CorrectAddress from './CorrectAddress.svelte';
   import PinInput6 from './PinInput6.svelte';
 
   let cart = $state(readCart());
@@ -84,6 +85,8 @@
   let codeExpiresInSec = $state<number | null>(null);
   let checkoutLoading = $state(false);
   let provisionError = $state('');
+  // The stored order that waits for another address of its owner.
+  let refusedOrder = $state<{ id: string; problem: string } | null>(null);
   // This customer's order that was sent and has no answer yet. While there is
   // one, the page offers only to ask for its answer: any other order now could
   // be a second payment for the same purchase.
@@ -103,10 +106,11 @@
   $effect(() => {
     unanswered = user ? unansweredCheckout(user.id) : null;
     ordered = null;
+    refusedOrder = null;
   });
   let tenantId = $state('');
   // The Organization whose order turned out to be paid already.
-  type Prepared = { id: string; slug: string; parent_domain?: string; console_host?: string };
+  type Prepared = { id: string; slug: string; parent_domain?: string; console_host?: string; owner_email_problem?: string };
   let paidOrganization = $state<Prepared | null>(null);
   let orgName = $state(cart.orgName || '');
   // Subdomain is validated in AddonsStep and persisted to cart there. Trust
@@ -326,7 +330,7 @@
       codeExpiresInSec = typeof res?.expires_in_sec === 'number' ? res.expires_in_sec : null;
       authMode = 'verify';
     } catch (e: any) {
-      authError = e instanceof RateLimitError ? e.message : 'We could not send the code. Please try again in a minute.';
+      authError = sendCodeProblem(e);
     }
     authLoading = false;
   }
@@ -382,7 +386,7 @@
 
   // Creates the Organization under exactly the address on the page. A taken
   // name is refused, never replaced by a numbered one.
-  async function createOrganization(slug: string, parentDomain: string, name: string, order: { packageSku: string; planId: string }, content: PurchaseContent): Promise<{ id: string; slug: string; parent_domain?: string; console_host?: string }> {
+  async function createOrganization(slug: string, parentDomain: string, name: string, order: { packageSku: string; planId: string }, content: PurchaseContent): Promise<Prepared> {
     let t: Awaited<ReturnType<typeof createTenant>>;
     try {
       t = await createTenantFor(slug, parentDomain, name, order);
@@ -397,7 +401,7 @@
       }
       throw e;
     }
-    return { id: t.id, slug: t.slug || slug, parent_domain: t.parent_domain, console_host: t.console_host };
+    return { id: t.id, slug: t.slug || slug, parent_domain: t.parent_domain, console_host: t.console_host, owner_email_problem: t.owner_email_problem };
   }
 
   function createTenantFor(slug: string, parentDomain: string, name: string, order: { packageSku: string; planId: string }) {
@@ -640,6 +644,21 @@
     checkoutLoading = false;
   }
 
+  // Said before the payment: the order could not be finished after it.
+  function asksForAddress(org: Prepared): boolean {
+    if (!org.owner_email_problem) return false;
+    refusedOrder = { id: org.id, problem: org.owner_email_problem };
+    checkoutLoading = false;
+    return true;
+  }
+
+  // An order that was paid before goes on by itself: it is followed, never
+  // paid a second time. One that was not is paid with the Purchase button.
+  function addressCorrected(org: Tenant) {
+    refusedOrder = null;
+    if (org.status !== 'pending_payment') openOrganization(org);
+  }
+
   // "besides" is the earlier order of this purchase that this one comes on top of.
   async function handleCheckout(besides?: string) {
     if (!user) return;
@@ -650,6 +669,7 @@
     paidOrganization = null;
     if (changedElsewhere(user.id)) return;
     ordered = null;
+    refusedOrder = null;
     const slug = derivedSlug();
     const domain = tld;
     const address = `${slug}.${domain}`;
@@ -712,6 +732,7 @@
         // stop here. Creating another one would order it a second time.
         const match = (await readMyOrgs()).find(o => o.id === cachedTenantId && o.status !== 'deleted');
         if (match) {
+          if (asksForAddress(match)) return;
           tenant = { id: match.id, slug: match.slug || slug, parent_domain: match.parent_domain, console_host: match.console_host };
         } else {
           localStorage.removeItem(cartKey);
@@ -736,6 +757,7 @@
       }
       localStorage.setItem(cartKey, tenant.id);
       tenantId = askedFor = tenant.id;
+      if (asksForAddress(tenant)) return;
 
       // Step 2: Billing checkout — billing redeems the voucher into the credit
       // balance and settles the order from credit, or refuses the order and
@@ -1120,7 +1142,11 @@
           </div>
         {/if}
 
-        {#if unanswered}
+        {#if refusedOrder}
+          <div class="mb-4">
+            <CorrectAddress orgId={refusedOrder.id} problem={refusedOrder.problem} onCorrected={addressCorrected} />
+          </div>
+        {:else if unanswered}
         <button
           onclick={handleUnanswered}
           disabled={checkoutLoading}
