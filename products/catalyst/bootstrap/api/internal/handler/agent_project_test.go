@@ -36,6 +36,8 @@ type projectRig struct {
 	bus    *audit.Bus
 	router chi.Router
 	host   string
+	// catalog is what the update handler reads a Blueprint's requires from.
+	catalog *fakeCatalogClient
 	// between, when set, runs after the gate's checks and before the install or
 	// the update handler.
 	between func()
@@ -71,7 +73,9 @@ func newProjectRig(t *testing.T) *projectRig {
 		t.Fatal(err)
 	}
 	h.SetTenantIndex(reg)
-	rig := &projectRig{t: t, sim: sim, bus: audit.NewBus(audit.BusConfig{Publisher: keptEvents{}}), host: "console.acme.example.test"}
+	served := newFakeCatalog(sampleWordpressBlueprint())
+	h.SetCatalogClient(served)
+	rig := &projectRig{t: t, sim: sim, catalog: served, bus: audit.NewBus(audit.BusConfig{Publisher: keptEvents{}}), host: "console.acme.example.test"}
 	own := func(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 		tenant, ok := h.ResolveOrganization(w, r)
 		return tenant.OrganizationNamespace, h.SelfDeploymentID(r), ok
@@ -523,5 +527,90 @@ func TestAPersonDoesNotWaitForAnAgentsSync(t *testing.T) {
 	}
 	if a, p := <-agent, <-personal; a != http.StatusAccepted || p != http.StatusAccepted {
 		t.Errorf("the agent is answered %d and the person %d, want 202 twice: nothing is applied", a, p)
+	}
+}
+
+// TestAgentMovesNoBindingOfASibling: an update whose Blueprint names a service
+// account for its database moves the binding, which is written in the database's
+// file too. That entry names the consumer, so when the database is outside the
+// agent's project, live or in Git, the name check refuses the whole update and
+// nothing is written; inside the project it lands in one commit.
+func TestAgentMovesNoBindingOfASibling(t *testing.T) {
+	const old = "mounted/data/acme/shared/binding-sql/e3"
+	for name, tc := range map[string]struct {
+		live, file string // the project the database is marked with, live and in Git
+		noFile     bool
+		want       int
+	}{
+		"a database without a mark":                    {"", "", false, http.StatusForbidden},
+		"another project's database":                   {"wiki", "wiki", false, http.StatusForbidden},
+		"a database that has just left the project":    {"shop", "wiki", false, http.StatusForbidden},
+		"a database without a mark and without a file": {"", "", true, http.StatusForbidden},
+		"a database of the same project":               {"shop", "shop", false, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want := tc.want
+			rig := newProjectRig(t)
+			ctx, cluster := context.Background(), rig.sim.cluster()
+			rig.catalog.byKey["bp-wordpress@1.2.3"].Raw["spec"].(map[string]any)["requires"] = []any{map[string]any{
+				"capability": "postgres", "contract": "v1", "alias": "sql", "serviceAccount": "vault"}}
+			if _, err := cluster.Resource(blueprintCRGVR()).Create(ctx, refTestBlueprint("bp-postgres"), metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			web := makeAppCR("acme", "web", "1.2.3", "single-region", []string{"hz-fsn-rtz-prod"})
+			web.SetLabels(map[string]string{agentproject.Label: "shop"})
+			_ = unstructured.SetNestedMap(web.Object, map[string]any{"domain": "a.acme.com", "bindings": map[string]any{"sql": map[string]any{
+				"capability": "postgres", "contract": "v1", "path": old, "mountPath": "/m"}}}, "spec", "parameters")
+			db := makeAppCR("acme", "store", "1.0.0", "single-region", []string{"hz-fsn-rtz-prod"})
+			mark := func(project string) {
+				db.SetLabels(nil)
+				if project != "" {
+					db.SetLabels(map[string]string{agentproject.Label: project})
+				}
+			}
+			mark(tc.live)
+			_ = unstructured.SetNestedField(db.Object, "bp-postgres", "spec", "blueprintRef", "name")
+			_ = unstructured.SetNestedMap(db.Object, map[string]any{"databases": []any{map[string]any{
+				"name": "orders", "alias": "sql", "binding": map[string]any{"path": old},
+				"consumer": map[string]any{"namespace": "acme", "application": "web"}}}}, "spec", "parameters")
+			for _, app := range []*unstructured.Unstructured{web, db} {
+				if _, err := cluster.Resource(ApplicationGVR()).Namespace("acme").Create(ctx, app, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The database holds what it made, so its names are known to the gate.
+			release := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": helmReleaseGVR.GroupVersion().String(), "kind": "HelmRelease",
+				"metadata": map[string]any{"name": "store", "namespace": "acme"},
+				"status":   map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "acme_store__Secret", "v": "v1"}}}}}}
+			if _, err := cluster.Resource(helmReleaseGVR).Namespace("acme").Create(ctx, release, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			mark(tc.file)
+			for _, app := range []*unstructured.Unstructured{web, db} {
+				if app == db && tc.noFile {
+					continue
+				}
+				b, err := intent.Serialize(app)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rig.sim.Put(intent.TenantRepo("acme"), intent.ApplicationPath(app.GetName()), b)
+			}
+			before := len(rig.sim.Commits())
+
+			code, out := rig.call(agentOf("acme", "shop"), http.MethodPut, orgApps+"/web", `{"version":"1.2.3"}`)
+			commits := len(rig.sim.Commits()) - before
+			if want != http.StatusOK {
+				if code != want || out["error"] != "name-refused" || !strings.Contains(out["detail"].(string), "Application store outside project shop") || commits != 0 {
+					t.Fatalf("%d %v, %d commits; want %d name-refused that names store, and none", code, out, commits, want)
+				}
+				return
+			}
+			at, _, _ := unstructured.NestedString(rig.sim.fileOf(t, "acme", "web").Object, "spec", "parameters", "bindings", "sql", "path")
+			if code != want || commits != 1 || !strings.HasPrefix(at, "mounted/data/acme/sa/vault/binding-sql/e") {
+				t.Fatalf("%d %v, %d commits, web binds %q; want %d and one commit that moves it", code, out, commits, at, want)
+			}
+		})
 	}
 }

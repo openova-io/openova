@@ -16,7 +16,8 @@ import (
 // applicationFiles holds one lock per Organization, by its name: who decides
 // on what the Organization runs and commits an Application on that decision
 // has it alone (Exclusive), every other commit of an Application file, a
-// create, an adoption, an update or a delete, shares it. It is a lock of this
+// create, an adoption, an update or a delete, also that of every Application
+// of a removed Organization, shares it. It is a lock of this
 // process. That decides every request, because catalyst-api runs as one replica
 // (its volume is attached to one Pod, strategy Recreate); what a person commits
 // to the repository by hand, or by merging a proposal, passes it by. It is a

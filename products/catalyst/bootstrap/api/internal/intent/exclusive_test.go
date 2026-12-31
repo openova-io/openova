@@ -265,3 +265,29 @@ func TestWhoHasGoneLeavesTheLine(t *testing.T) {
 	_, last := exclusive(t, context.Background(), "acme", "site")
 	last()
 }
+
+// TestTheRemovalOfAnOrganizationWaitsForAChange: the one commit that deletes
+// every Application file of a removed Organization does not land between the
+// checks and the commit of another request.
+func TestTheRemovalOfAnOrganizationWaitsForAChange(t *testing.T) {
+	f, d := newOrdinary(t)
+	_, release := exclusive(t, context.Background(), "acme", "site")
+	ended := make(chan error, 1)
+	go func() { ended <- DeleteApplications(context.Background(), d, "acme", testUser, gitwrite.ViaAPI) }()
+	time.Sleep(200 * time.Millisecond)
+	if n := len(f.Commits()); n != 0 || len(ended) != 0 {
+		t.Fatalf("the removal did not wait: %d commits", n)
+	}
+	release()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(patience):
+		t.Fatal("the removal still waits after the end of the other request")
+	}
+	if left, err := ApplicationFiles(context.Background(), d, "acme"); err != nil || len(left) != 0 || len(f.Commits()) != 1 {
+		t.Errorf("files %v, %v, %d commits; want none left after one commit", left, err, len(f.Commits()))
+	}
+}
