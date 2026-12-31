@@ -22,7 +22,7 @@ Who is let in:
     service account;
   - Flux: kustomize-controller and helm-controller;
   - the node upgrade controller (bp-system-upgrade-controller) for the Jobs
-    of its own two plan accounts in kube-system, and for nothing else;
+    of its own three plan accounts in kube-system, and for nothing else;
   - the accounts handover-peer and region-peer in kube-system for a new
     token Secret of region-peer, and for nothing else: the release from the
     parent makes the installation's own login of the region with the one and
@@ -140,7 +140,7 @@ spec:
       expression: >-
         request.userInfo.username == 'system:serviceaccount:kube-system:system-upgrade' &&
         request.namespace == 'kube-system' && variables.resource == 'jobs' &&
-        variables.account in ['node-ssh-trust', 'api-admission-gate']
+        variables.account in ['node-ssh-trust', 'api-admission-gate', 'etcd-snapshot-key']
     - name: makesRegionPeer
       expression: >-
         request.operation == 'CREATE' &&

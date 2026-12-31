@@ -9,6 +9,8 @@ import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Button } from '@/shared/ui/button'
 import { API_BASE } from '@/shared/config/urls'
 import type { CutoverOwnerKeyRequest } from '@/shared/types/cutover'
+import { sharedField, type SharedAnswer } from '@/shared/types/sharedAnswer'
+import { SharedKeyQuestion } from './SharedKeyQuestion'
 
 const FIELD_LABELS: Record<string, string> = {
   access_key: 'Access key ID',
@@ -28,44 +30,72 @@ const REFUSALS: Record<string, string> = {
   'too-many-tries': 'Too many tries. Wait a minute and try again.',
   'store-unavailable': 'The secret store does not answer. Nothing was stored. Try again in a few minutes.',
   'store-failed': 'The secret store did not take the key. Try again in a few minutes.',
-  'status-unavailable': 'The state of the cutover cannot be read now. Nothing was stored. Try again in a few minutes.',
-  'not-requested': 'The cutover does not ask for a key now. Nothing was stored.',
-  'key-in-use': 'The cutover is working with the stored key right now. Nothing was stored. Try again when this step has ended.',
+  'status-unavailable': 'The state of the Sovereign cannot be read now. Nothing was stored. Try again in a few minutes.',
+  'not-requested': 'The Sovereign does not take a key now. Nothing was stored.',
+  'key-in-use': 'The cutover is working with a stored key right now. Nothing was stored. Try again when this step has ended.',
   'invalid-body': 'The key is not complete or holds a character that no key has. Check every field.',
-  'bootstrap-key': 'This is, in whole or in part, the key the Sovereign was created with. Create a new key at the cloud and enter every part of that one.',
-  'cannot-compare': 'The key cannot be compared with the bootstrap key now. Nothing was stored. Try again in a few minutes.',
+  'bootstrap-key': 'This is, in whole or in part, a key the Sovereign has already. Create a new key at the cloud and enter every part of that one.',
+  'cannot-compare': 'The key cannot be compared with the keys the Sovereign has. Nothing was stored. Try again in a few minutes.',
+  'is-current-key': 'This is the key the Sovereign works with now. It was not stored again. Create a new key at the cloud and enter that one.',
+  'is-old-key': 'This is the key that is being replaced. It was not stored again. Create a new key at the cloud and enter that one.',
+  'is-replaced-key': 'This key was replaced already, and a replaced key does not come back. Nothing was stored. Create a new key at the cloud and enter that one.',
+  'cloud-unavailable': 'The cloud of this Sovereign cannot be read now. Nothing was stored. Try again in a few minutes.',
+  'replacement-not-installed': 'This Sovereign has no job that replaces the cloud key yet. Nothing was stored. Update the Sovereign, then try again.',
+  'replacement-unavailable': 'The job that replaces the cloud key does not answer. Nothing was stored. Try again in a few minutes.',
 }
 
-async function putOwnCloudKey(credentials: Record<string, string>): Promise<string | null> {
+/** What the page says after each result that is not simply "stored". */
+const RESULTS: Record<string, string> = {
+  waiting: 'The key is stored. It waits until the old key is deleted; the Sovereign then moves to it by itself.',
+  'stored-not-started': 'The key is stored, but the work with it has not started. Press “Check now”.',
+}
+
+const STAYS_SHARED = 'This key was named before as one that something else uses, so it stays protected and the Sovereign never ends it.'
+
+interface Outcome {
+  stored: boolean
+  /** Why nothing was stored, or what the API said of the stored key. */
+  text: string
+  /** The owner said "No", and the key was named as shared before. */
+  staysShared?: boolean
+}
+
+async function putOwnCloudKey(credentials: Record<string, string>, shared: SharedAnswer): Promise<Outcome> {
   try {
-    const resp = await fetch(`${API_BASE}/v1/sovereign/cutover/own-cloud-key`, {
+    const resp = await fetch(`${API_BASE}/v1/sovereign/cloud-key`, {
       method: 'PUT',
+      credentials: 'include',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ credentials }),
+      body: JSON.stringify({ credentials, cloudCredentialShared: sharedField(shared) }),
     })
-    if (resp.ok) return null
-    const body = (await resp.json().catch(() => null)) as { error?: unknown } | null
+    const body = (await resp.json().catch(() => null)) as { error?: unknown; result?: unknown; staysShared?: unknown } | null
+    if (resp.ok) return { stored: true, text: typeof body?.result === 'string' ? body.result : '', staysShared: body?.staysShared === true }
     const code = typeof body?.error === 'string' ? body.error : ''
-    return REFUSALS[code] ?? `The key was not stored (HTTP ${resp.status}).`
+    return { stored: false, text: REFUSALS[code] ?? `The key was not stored (HTTP ${resp.status}).` }
   } catch {
-    return 'The platform did not answer. Check your connection and try again.'
+    return { stored: false, text: 'The platform did not answer. Check your connection and try again.' }
   }
 }
 
 export interface OwnCloudKeyFormProps {
   request: CutoverOwnerKeyRequest
+  /** What happens with the stored key, one sentence. */
+  next: string
   /** A key is stored already and this one takes its place. */
   replacing?: boolean
   onStored?: () => void
 }
 
-export function OwnCloudKeyForm({ request, replacing, onStored }: OwnCloudKeyFormProps) {
+export function OwnCloudKeyForm({ request, next, replacing, onStored }: OwnCloudKeyFormProps) {
   const id = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const errorRef = useRef<HTMLParagraphElement>(null)
   const [missing, setMissing] = useState<readonly string[]>([])
   const [error, setError] = useState<string | null>(null)
-  const [stored, setStored] = useState(false)
+  const [stored, setStored] = useState('')
+  const [shared, setShared] = useState<SharedAnswer | null>(null)
+  const [unanswered, setUnanswered] = useState(false)
+  const questionRef = useRef<HTMLInputElement>(null)
   const [sending, setSending] = useState(false)
 
   // The focus moves in the commit that draws the refusal. A timer could run
@@ -85,25 +115,32 @@ export function OwnCloudKeyForm({ request, replacing, onStored }: OwnCloudKeyFor
     const empty = request.fields.filter((f) => credentials[f] === '')
     setMissing(empty)
     setError(null)
-    setStored(false)
+    setStored('')
+    setUnanswered(shared === null)
     if (empty.length > 0) {
       input(empty[0]!)?.focus()
       return
     }
+    if (shared === null) {
+      questionRef.current?.focus()
+      return
+    }
     setSending(true)
-    const refusal = await putOwnCloudKey(credentials)
+    const outcome = await putOwnCloudKey(credentials, shared)
     // The secret never outlives its one use, whatever the answer was.
     for (const f of request.fields) {
       const el = input(f)
-      if (el && (refusal === null || !PLAIN_FIELDS.has(f))) el.value = ''
+      if (el && (outcome.stored || !PLAIN_FIELDS.has(f))) el.value = ''
     }
     setSending(false)
-    if (refusal === null) {
-      setStored(true)
+    if (outcome.stored) {
+      const said = RESULTS[outcome.text] ?? `The key is stored. ${next}`
+      setStored(outcome.staysShared ? `${said} ${STAYS_SHARED}` : said)
+      setShared(null) // the answer was about this key only
       onStored?.()
       return
     }
-    setError(refusal)
+    setError(outcome.text)
   }
 
   return (
@@ -120,8 +157,8 @@ export function OwnCloudKeyForm({ request, replacing, onStored }: OwnCloudKeyFor
         {replacing ? `Replace the own key at ${request.provider}` : `Your own key at ${request.provider}`}
       </h4>
       <p id={`${id}-hint`} className="mt-1">
-        All fields are required. The key goes to the secret store of this Sovereign and is not shown again. It must not
-        be the key the Sovereign was created with.
+        All fields are required. The key goes to the secret store of this Sovereign and is not shown again. It must
+        not be a key the Sovereign has or had.
       </p>
       {request.fields.map((f) => {
         const bad = missing.includes(f)
@@ -144,20 +181,31 @@ export function OwnCloudKeyForm({ request, replacing, onStored }: OwnCloudKeyFor
               className="mt-1 h-9 w-full rounded-md border border-[var(--color-text-dim)] bg-[var(--color-bg-2)] px-2 font-mono text-sm text-[var(--color-text-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-text-strong)]"
             />
             {bad ? (
-              <p id={`${id}-${f}-error`} className="mt-1 text-red-300">
+              <p id={`${id}-${f}-error`} className="mt-1 text-[var(--color-danger)]">
                 Enter the {FIELD_LABELS[f] ?? f}.
               </p>
             ) : null}
           </div>
         )
       })}
+      <SharedKeyQuestion
+        className="mt-3"
+        value={shared}
+        onChange={(answer) => {
+          setShared(answer)
+          setUnanswered(false)
+        }}
+        missing={unanswered}
+        firstRef={questionRef}
+        hint="With “No” the Sovereign may later replace this key by itself and end it. With “Yes” or “I do not know” it never ends this key."
+      />
       {error ? (
-        <p ref={errorRef} role="alert" tabIndex={-1} data-testid="own-cloud-key-error" className="mt-3 text-red-300">
+        <p ref={errorRef} role="alert" tabIndex={-1} data-testid="own-cloud-key-error" className="mt-3 text-[var(--color-danger)]">
           {error}
         </p>
       ) : null}
       <p role="status" data-testid="own-cloud-key-stored" className="mt-3 empty:hidden">
-        {stored ? 'The key is stored. The cutover goes on with it.' : ''}
+        {stored}
       </p>
       <Button type="submit" size="sm" className="mt-3" loading={sending} data-testid="own-cloud-key-submit">
         Store the key

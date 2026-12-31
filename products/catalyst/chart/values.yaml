@@ -54,7 +54,8 @@ global:
   # decided that this Sovereign's Organization names live in zones its own
   # PowerDNS serves; catalyst-api and the organization controller then write
   # every name there with the key generated in the cluster (the copy
-  # powerdns-org-dns-api-key of bp-powerdns), never to the parent. `central`:
+  # powerdns-org-dns-api-key of bp-powerdns; catalyst-api mounts it in every mode,
+  # for the mail records), never to the parent. `central`:
   # the central write of a Sovereign of two regions or created before.
   orgDNS: central
   # wildcardCertIssuer (WILDCARD_CERT_ISSUER): with orgDNS local, the issuer of
@@ -155,8 +156,15 @@ sovereign:
     # CATALYST_SMTP_HOST code default in auth.go). mail.openova.io resolves via
     # FLAKY upstream DNS ("server misbehaving") and intermittently 502s the PIN
     # send (operator console PIN-login "could not deliver code"); the in-cluster
-    # svc resolves reliably with no external hairpin. Per-Sovereign overlays may
-    # still repoint via the sovereign-smtp-credentials Secret (source-wins).
+    # svc resolves reliably with no external hairpin.
+    # To send a Sovereign's mail through a relay, set MAIL_MODE to relay in the
+    # Sovereign's variables document (contract C5, in the cluster ConfigMap
+    # flux-system/sovereign-variables), with the relay's address in
+    # MAIL_RELAY_HOST and MAIL_RELAY_PORT, the sender in MAIL_FROM, and
+    # MAIL_RELAY_SECRET naming Secret catalyst-system/sovereign-mail-relay, which
+    # holds the relay's login (keys smtp-user and smtp-pass).
+    # The mirrored Secret sovereign-smtp-credentials is written by the platform:
+    # a hand edit there is written over at the next sync.
     # Empty: on the parent the chart fills in that Service and its sender; on
     # a Sovereign it stays empty, because neither exists there.
     host: ""
@@ -710,6 +718,14 @@ controllers:
     # validates it on a live env and flips this in the per-Sovereign values
     # overlay. Stays runtime-overridable per Inviolable Principle #4.
     perOrgRealmEnabled: false
+    # SVC-638: a product's client at the Git server, registered from the
+    # ConfigMap its release declares. false = the reconciler does not run, the
+    # controller may not list ConfigMaps and has no way to a peer region's
+    # secret store. A consent gives the product the person's whole right at the
+    # Git server; docs/SECURITY.md section 5.5 names what has to exist before
+    # this is switched on. bp-openbao has the matching value gitClients.enabled.
+    gitClients:
+      enabled: false
     # PR #3700 §4.3 (deferred half of #3687) — per-Org vCluster Flux loop.
     # On Organization-CR creation the org-controller now find-or-creates a
     # host-cluster Flux GitRepository + Kustomization that reconcile the

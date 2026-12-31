@@ -1,8 +1,8 @@
 {{- /*
 The access of the controller and of its upgrade Jobs, as the upstream release
 manifest of v0.21.0 grants it. One ServiceAccount serves both: the controller
-runs as system-upgrade, and both Plans of k3s name it, so their upgrade Jobs
-run as it too. Its drain step evicts the Pods of a node (the drainer
+runs as system-upgrade, and both Plans of k3s and the Plan node-packages name
+it, so their upgrade Jobs run as it too. Its drain step evicts the Pods of a node (the drainer
 ClusterRole). The Plan node-ssh-trust has its own ServiceAccount
 (node-ssh-trust.yaml).
 */}}

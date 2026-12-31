@@ -1972,6 +1972,29 @@ func TestProviderPacks(t *testing.T) {
 					t.Errorf("profile.yaml spec.identity.mode is %q; the adapter %s, so it is %s", profile.Spec.Identity.Mode,
 						map[bool]string{true: "mints identities", false: "does not mint identities"}[mints], want)
 				}
+				// Who can end a key is told from the profile: caller exactly
+				// when the adapter has every own-key verb. Without the two
+				// fields the owner of a supplied key is shown nothing.
+				_, owns := p.(providers.OwnKeyManager)
+				own, console := profile.Spec.Identity.OwnKey, profile.Spec.Identity.Console
+				if api := map[bool]string{true: "caller", false: "none"}[owns]; own.API != api {
+					t.Errorf("profile.yaml spec.identity.ownKey.api is %q; from the adapter's own-key verbs it is %q", own.API, api)
+				}
+				if profile.Spec.Identity.Mode != "supplied" {
+					return
+				}
+				if own.KeySecretField == "" || console == nil {
+					t.Fatal("a pack of identity mode supplied sets spec.identity.ownKey and spec.identity.console")
+				}
+				fields := map[string]bool{"": true}
+				for _, f := range profile.Spec.Credentials.Fields {
+					fields[f.Key] = true
+				}
+				for _, f := range []string{own.KeyIDField, own.KeySecretField} {
+					if !fields[f] {
+						t.Errorf("spec.identity.ownKey names %q, which is no field of spec.credentials", f)
+					}
+				}
 			})
 
 			// The sub-tests adapter and overlay wait for the package that

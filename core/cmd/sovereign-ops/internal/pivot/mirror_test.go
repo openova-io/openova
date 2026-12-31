@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -211,6 +212,23 @@ func TestRealMirrorIsTheOnlySource(t *testing.T) {
 	must(t, err)
 }
 
+// replacementJob is what the console, the admission policies and the saga rely on
+// in the CronJob of the replacement: its name, a run every ten minutes, one at a
+// time, and the label on the Job and on its Pods. Without the label on the Pods
+// a Job the console starts from this template is not admitted.
+const replacementJob = `kind: CronJob
+metadata:
+  name: cloud-key-replacement
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: cloud-key-replacement
+    app.kubernetes.io/part-of: sovereign-ops
+spec:
+  schedule: "*/10 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+`
+
 // TestRotationManifest: the CronJob and the Job of the rotation pass the flags
 // of the plan and mount what they name, as the Job of the step does.
 func TestRotationManifest(t *testing.T) {
@@ -220,9 +238,10 @@ func TestRotationManifest(t *testing.T) {
 	var config string
 	for _, doc := range strings.Split(string(b), "\n---\n") {
 		var o struct {
-			Kind string
-			Data map[string]string
-			Spec struct {
+			Kind     string
+			Metadata struct{ Name string }
+			Data     map[string]string
+			Spec     struct {
 				JobTemplate jobSpec
 			}
 		}
@@ -240,10 +259,24 @@ func TestRotationManifest(t *testing.T) {
 			continue
 		}
 		seen++
+		if o.Metadata.Name == "cloud-key-replacement" {
+			tpl := o.Spec.JobTemplate
+			for what, l := range map[string]map[string]string{"Job": tpl.Metadata.Labels, "Pods": tpl.Spec.Template.Metadata.Labels} {
+				if l["app.kubernetes.io/managed-by"] != "flux" {
+					t.Errorf("the %s of the replacement carry the labels %v", what, l)
+				}
+			}
+			if args := tpl.Spec.Template.Spec.Containers[0].Args; !slices.Contains(args, "--first") || !slices.Contains(args, "--request-id=$(JOB_NAME)") {
+				t.Errorf("the replacement runs %q", args)
+			}
+		}
 		job.planFolders(t, o.Kind+" credential-rotation")
 	}
-	if seen != 2 {
-		t.Fatalf("%d Jobs in the manifest, want 2", seen)
+	if seen != 3 {
+		t.Fatalf("%d Jobs in the manifest, want 3", seen)
+	}
+	if !strings.Contains(string(b), replacementJob) {
+		t.Errorf("the CronJob the console starts a replacement from is not in the manifest as it needs it:\n%s", replacementJob)
 	}
 	path := filepath.Join(t.TempDir(), ".tofurc")
 	must(t, os.WriteFile(path, []byte(substituteHost(t, config, mirrorFix)), 0o600))

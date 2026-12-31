@@ -13,6 +13,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/openova-io/openova/core/controllers/continuum/internal/transition"
+	"github.com/openova-io/openova/core/controllers/pkg/noderoll"
 )
 
 var t0 = time.Date(2026, 11, 21, 18, 15, 0, 0, time.UTC)
@@ -175,6 +178,32 @@ func TestHold_NeverOverwritesAnotherHoldersLiveLock(t *testing.T) {
 				t.Fatalf("another holder's lock was written: %q (%d patches)", v, len(patches(dyn)))
 			}
 		})
+	}
+}
+
+// A roll of the disk driver's node Pods drains a node under a holder id that is
+// no node's name: it is a drain, never a hold a move may start under.
+func TestRead_StorageRollIsADrainAndNeverAHold(t *testing.T) {
+	run := noderoll.HolderPrefix + "roll-1/ab12"
+	read := func(created time.Time, mark string, cordoned bool) transition.RebootStatus {
+		n := node("w1", cordoned)
+		if mark != "" {
+			n.SetAnnotations(map[string]string{noderoll.Mark: mark})
+		}
+		dyn := newDyn(daemonSet(DefaultLockAnnotation, lockJSON(run, created, 5*time.Minute)), n, node("w2", false))
+		return (&Agent{Dyn: dyn, HolderID: "continuum-b"}).Read(context.Background(), t0)
+	}
+	if s := read(t0, run, true); s.Held || len(s.Draining) != 1 || s.Draining[0] != "w1" || s.Holder != run {
+		t.Errorf("a node the roll empties: %+v", s)
+	}
+	if s := read(t0, "", false); s.Held || !s.Holdable || len(s.Draining) != 0 {
+		t.Errorf("between two nodes of the roll: %+v", s)
+	}
+	if s := read(t0, noderoll.HolderPrefix+"ended/1", true); s.Held || len(s.Draining) != 0 {
+		t.Errorf("the mark of another, ended roll: %+v", s)
+	}
+	if s := read(t0.Add(-time.Hour), run, true); s.Held || s.Holder != "" || len(s.Draining) != 0 {
+		t.Errorf("a roll that died, its lock expired: %+v", s)
 	}
 }
 

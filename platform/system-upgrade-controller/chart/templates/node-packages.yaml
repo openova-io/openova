@@ -1,0 +1,103 @@
+{{- /*
+The Plan node-packages: the security updates of the operating system on the
+nodes that already run (ADR-0046). No node changes its own packages, so this
+Plan is their one writer. The program is core/cmd/sovereign-ops,
+internal/nodepackages.
+
+One node at a time, control-plane nodes included. On each node, in this order:
+  1. prepare: go on only inside the window and only when every other node is
+     Ready and not cordoned. Nothing has changed yet.
+  2. drain: cordon the node and evict its Pods.
+  3. upgrade: install the security packages in the node's root, restart the node
+     when the system asks for it, and end only when the node is Ready with its
+     network agent Ready. The controller then uncordons it.
+A Job that fails leaves its node cordoned and the controller takes no other
+node: a node that does not come back stops the roll.
+
+A new nodePackages.version starts a roll; while a version is set, a node that
+joins later is taken once too. The window lies between the reboot span of kured
+(it ends at 05:00) and the window of k3s (it starts at 23:00), and ends one
+deadline of a Job before the latter.
+
+The controller looks at spec.window only when it takes the first node of a roll,
+so the program gets the same window and looks at it for every node. A node that
+was begun inside it may be finished for one deadline after its end, never later.
+So this Plan begins nothing in the hours of the other two, and takes no node
+while one of them has a node cordoned. They do not look at this Plan: a node
+that has not come back when their hours begin is still away then.
+
+It runs as system-upgrade, as the Plans of k3s do: that account may drain a
+node and read nodes and Pods, which is all this program needs.
+*/}}
+{{- $p := .Values.nodePackages }}
+{{- if $p.version }}
+{{- $t := .Values.nodeSSHTrust }}
+{{- $version := toString $p.version }}
+{{- if not (regexMatch "^[0-9A-Za-z]([0-9A-Za-z._-]{0,48}[0-9A-Za-z])?$" $version) }}
+{{- fail (printf "nodePackages.version must be a short name such as a date, not %q" $version) }}
+{{- end }}
+{{- if not $p.window.days }}
+{{- fail "nodePackages.window.days must name a day: the controller never opens a window with an empty day list" }}
+{{- end }}
+{{- if not (regexMatch "^[0-9a-f]{7,40}$" (toString $t.image.tag)) }}
+{{- fail (printf "nodeSSHTrust.image.tag must be the short SHA of a sovereign-ops image, not %q" (toString $t.image.tag)) }}
+{{- end }}
+{{- $w := $p.window }}
+{{- range list $w.startTime $w.endTime }}
+{{- if not (regexMatch "^([01][0-9]|2[0-3]):[0-5][0-9]$" (toString .)) }}
+{{- fail (printf "nodePackages.window: a time is HH:MM, not %q" (toString .)) }}
+{{- end }}
+{{- end }}
+{{- $look := list "--days" (join "," $w.days) "--from" $w.startTime "--to" $w.endTime "--zone" (required "nodePackages.window.timeZone must name a time zone" $w.timeZone) "--finish" (printf "%ds" (int $p.jobActiveDeadlineSeconds)) }}
+{{- $image := printf "%s:%s" $t.image.repository (toString $t.image.tag) }}
+apiVersion: upgrade.cattle.io/v1
+kind: Plan
+metadata:
+  name: node-packages
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+spec:
+  concurrency: 1
+  nodeSelector:
+    matchExpressions:
+      - key: kubernetes.io/os
+        operator: In
+        values: [linux]
+  tolerations:
+    - operator: Exists
+  serviceAccountName: system-upgrade
+  {{- with $t.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  window:
+    days: {{ toJson $p.window.days }}
+    startTime: {{ $p.window.startTime | quote }}
+    endTime: {{ $p.window.endTime | quote }}
+    timeZone: {{ $p.window.timeZone | quote }}
+  jobActiveDeadlineSecs: {{ int $p.jobActiveDeadlineSeconds }}
+  prepare:
+    image: {{ $image }}
+    securityContext:
+      privileged: false
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: [ALL]
+    args: {{ toJson (concat (list "node-packages" "--check") $look) }}
+  drain:
+    force: true
+    timeout: {{ $p.drain.timeout | quote }}
+    skipWaitForDeleteTimeout: {{ int $p.drain.skipWaitForDeleteTimeout }}
+  upgrade:
+    image: {{ $image }}
+    securityContext:
+      privileged: true
+      runAsNonRoot: false
+      runAsUser: 0
+      runAsGroup: 0
+      readOnlyRootFilesystem: true
+    args: {{ toJson (concat (list "node-packages" "--host" "/host") $look) }}
+  version: {{ $version | quote }}
+{{- end }}

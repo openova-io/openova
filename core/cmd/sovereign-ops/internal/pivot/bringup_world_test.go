@@ -45,16 +45,29 @@ type upRegion struct {
 	// each node, unless firstBoot leaves the nodes as they are.
 	cpNodes   map[string]string
 	firstBoot bool
+	// The pair K3s of each node was started with, by the same mark. It follows
+	// the file, unless notRestarted.
+	loaded       map[string]string
+	notRestarted bool
+	// The ConfigMap that says which pair the nodes take, and the Workspaces of
+	// the units; nil is an API without the kind.
+	units  map[string]bool // name, and whether it is ready
+	config map[string]string
 }
 
-// nodeList is the API's list of the nodes, each with its mark.
-func nodeList(nodes map[string]string) map[string]interface{} {
+// nodeList is the API's list of the nodes, each with its marks.
+func nodeList(nodes, loaded map[string]string) map[string]interface{} {
 	items := []interface{}{}
 	for name, mark := range nodes {
 		meta := map[string]interface{}{"name": name}
+		notes := map[string]string{}
 		if mark != "" {
-			meta["annotations"] = map[string]string{"catalyst.openova.io/etcd-snapshot-key": mark}
+			notes[bringup.SnapshotMark] = mark
 		}
+		if loaded[name] != "" {
+			notes[bringup.SnapshotLoaded] = loaded[name]
+		}
+		meta["annotations"] = notes
 		items = append(items, map[string]interface{}{"metadata": meta})
 	}
 	return map[string]interface{}{"items": items}
@@ -121,7 +134,8 @@ func (u *upRegion) renderStorage() {
 		return string(b)
 	}
 	ak, sk := d("OBJECT_STORAGE_ACCESS_KEY"), d("OBJECT_STORAGE_SECRET_KEY")
-	u.data[bucketCopy] = map[string]string{"s3-access-key": ak, "s3-secret-key": sk, "access-key": ak, "secret-key": sk}
+	u.data[bucketCopy] = map[string]string{"s3-access-key": ak, "s3-secret-key": sk, "access-key": ak, "secret-key": sk,
+		"s3-endpoint": "obs.example.test", "s3-region": "r", "s3-bucket": "bucket-" + u.name}
 	u.data[registryCopy] = map[string]string{"REGISTRY_STORAGE_S3_ACCESSKEY": ak, "REGISTRY_STORAGE_S3_SECRETKEY": sk}
 	u.data[backupCopy] = map[string]string{"cloud": "[default]\naws_access_key_id=" + ak + "\naws_secret_access_key=" + sk + "\n"}
 	u.data[stateCopy], u.data[vaultCopy], u.data[databaseCopy] = u.data[bucketCopy], u.data[bucketCopy], u.data[bucketCopy]
@@ -133,6 +147,9 @@ func (u *upRegion) renderStorage() {
 	u.changed[registryCopy], u.changed[stateCopy] = *u.clock, *u.clock
 	if !u.firstBoot {
 		u.cpNodes = map[string]string{u.name + "-cp1": pairMark(map[string]string{"access_key": ak, "secret_key": sk})}
+		if !u.notRestarted {
+			u.loaded = u.cpNodes
+		}
 	}
 	if !u.registryStuck {
 		u.registryAt = u.clock.Add(time.Second)
@@ -191,7 +208,17 @@ func (u *upRegion) Get(_ context.Context, path string) (int, []byte, error) {
 	case len(parts) == 6 && parts[5] == "daemonsets":
 		out = map[string]interface{}{"items": []interface{}{}}
 	case path == "/api/v1/nodes?labelSelector=node-role.kubernetes.io%2Fcontrol-plane%3Dtrue":
-		out = nodeList(u.cpNodes)
+		out = nodeList(u.cpNodes, u.loaded)
+	case path == "/api/v1/namespaces/catalyst-infra/configmaps/etcd-snapshot-key" && u.config != nil:
+		out = map[string]interface{}{"metadata": map[string]interface{}{"name": "etcd-snapshot-key"}, "data": u.config}
+	case path == unitsPath && u.units != nil:
+		items := []interface{}{}
+		for name, ready := range u.units {
+			st := map[bool]string{true: "True", false: "False"}[ready]
+			items = append(items, map[string]interface{}{"metadata": map[string]string{"namespace": "catalyst-infra", "name": name},
+				"status": map[string]interface{}{"conditions": []map[string]string{{"type": "Synced", "status": "True"}, {"type": "Ready", "status": st}}}})
+		}
+		out = map[string]interface{}{"items": items}
 	case len(parts) == 5 && parts[4] == "pods" && (parts[3] == "harbor" || parts[3] == "crossplane-system"):
 		at := u.registryAt
 		if parts[3] == "harbor" && u.registryStuck || parts[3] != "harbor" && u.providerStuck {
@@ -207,7 +234,28 @@ func (u *upRegion) Get(_ context.Context, path string) (int, []byte, error) {
 	return http.StatusOK, b, nil
 }
 
+// Post creates the one object the regions do not have from first boot.
+func (u *upRegion) Post(_ context.Context, path string, body []byte) (int, []byte, error) {
+	if path != "/api/v1/namespaces/catalyst-infra/configmaps" || u.config != nil {
+		return http.StatusConflict, nil, nil
+	}
+	return u.putConfig(body)
+}
+
+func (u *upRegion) putConfig(body []byte) (int, []byte, error) {
+	var o struct{ Data map[string]string }
+	if err := json.Unmarshal(body, &o); err != nil {
+		return http.StatusBadRequest, nil, nil
+	}
+	u.config = o.Data
+	*u.log = append(*u.log, u.name+" etcd "+o.Data["version"])
+	return http.StatusOK, body, nil
+}
+
 func (u *upRegion) Put(_ context.Context, path string, body []byte) (int, []byte, error) {
+	if path == "/api/v1/namespaces/catalyst-infra/configmaps/etcd-snapshot-key" && u.config != nil {
+		return u.putConfig(body)
+	}
 	var o struct {
 		Metadata struct {
 			ResourceVersion string

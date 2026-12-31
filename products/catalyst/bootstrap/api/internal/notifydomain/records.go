@@ -1,7 +1,8 @@
-// Package notifydomain makes the DNS record set of the domain that the
-// notification service sends from (ADR-0044 N12). It reads what the chart of the
-// Sovereign's mail server left in its records ConfigMap and writes nothing: the
-// caller hands the set to the parent zone.
+// Package notifydomain publishes the DNS records of the domains that the
+// Sovereign's mail server sends from: the domain of the notification service
+// (ADR-0044 N12; records.go, publish.go) and the Sovereign's own domain (own.go).
+// It reads what the chart of the mail server and its setup Job left in the
+// records ConfigMap.
 package notifydomain
 
 import (
@@ -52,6 +53,9 @@ type dkimDoc struct {
 	Records []struct {
 		Selector string `json:"selector"`
 		Value    string `json:"value"`
+		// Retire is the Unix time from which nobody needs the key any more. 0:
+		// the server signs with it, or is about to.
+		Retire int64 `json:"retire,omitempty"`
 	} `json:"records"`
 }
 

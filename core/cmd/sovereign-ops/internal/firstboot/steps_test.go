@@ -373,6 +373,9 @@ func TestFailMarkIsTheProgramsPathWithoutTheCommand(t *testing.T) {
 		t.Error("no completion mark at /var/lib/catalyst/cloud-init-complete")
 	}
 	for _, s := range f.scripts {
+		if strings.Contains(s, "nohup sh -c") {
+			continue // the cloud's own log sender: it reads the completion mark, it leaves none
+		}
 		if strings.Contains(s, "FAILED") || strings.Contains(s, "cloud-init-complete") {
 			t.Errorf("a mark script ran without a mark command: %q", s)
 		}

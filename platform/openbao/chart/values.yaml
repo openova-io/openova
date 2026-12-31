@@ -305,6 +305,7 @@ listenerTLS:
     - guacamole
     - harbor
     - keycloak
+    - kube-system
     - machine-ops
     - model-gateway
     - platform
@@ -469,12 +470,18 @@ stateKey:
 #       the cloud token of the cluster autoscaler
 #   machine-ops/cloud-credential
 #       the cloud credential the machine inventory lists the cloud account with
+#   kube-system/etcd-snapshot-key
+#       the key pair the control-plane nodes upload their etcd snapshots with
+#       (ADR-0060); sovereign-ops writes it when the cloud key is replaced, not
+#       at the hand-over, and the Plan etcd-snapshot-key reads it (role
+#       etcd-snapshot-key)
 # An empty list renders policy sovereign-ops as without it, and no peer
 # object; an entry that is not <namespace>/<name>, or one listed twice,
 # fails the render.
 handoverReaders:
   - cluster-autoscaler/cloud-credential
   - machine-ops/cloud-credential
+  - kube-system/etcd-snapshot-key
 
 # ─── Signing keys of a product's process (PRD-512) ────────────────────────
 # Entries <namespace>/<service account>/<key name>. The reconciler writes key
@@ -485,6 +492,17 @@ handoverReaders:
 # the render, and so does a list without engines.transit or a value that is
 # not a list.
 transitKeys: []
+
+# SVC-638: the id and the secret of each Git client a product declares. true:
+# the producer organization-controller also writes +/sa/+/git-client-*, that is
+# git-client-<declaration>/e1 below the subtree of the declared service account,
+# in every region's OpenBao: with peers its policy mints the identity token of
+# the peers' role git-client, whose policy holds that one pattern, and the
+# ingress admits the peers' controller. false: none of it is rendered. Switch it
+# together with controllers.organization.gitClients.enabled of
+# bp-catalyst-platform, never before what docs/SECURITY.md section 5.5 asks for.
+gitClients:
+  enabled: false
 
 # ─── Producer identities (SEC-192, ADR-0018 S20) ──────────────────────────
 # A party that puts a value into another namespace's path of mounted/ gets one
@@ -519,7 +537,8 @@ transitKeys: []
 #                 subtree of catalyst-api, which reads it there with policy
 #                 workload (CTL-126). The Organization's slug comes first in
 #                 the robot's name, so gitea-robot-* is the narrowest pattern
-#                 of the grammar that holds both.
+#                 of the grammar that holds both. gitClients.enabled above
+#                 adds one more pattern.
 #   model-upstream-key
 #                 the Job model-meter-upstream-key of bp-model-gateway
 #                 (platform/model-gateway), on a Sovereign that uses its
@@ -588,7 +607,7 @@ producers:
     paths:
       - "flux-system/sa/release-sync/registry-login/e1"
   - name: notification-mail-login
-    serviceAccount: bp-stalwart-sovereign
+    serviceAccount: bp-stalwart-sovereign-setup
     namespace: platform
     paths:
       - "notification/sa/notification/mail-login/e1"

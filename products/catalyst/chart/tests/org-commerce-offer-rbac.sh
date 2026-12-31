@@ -15,7 +15,8 @@
 #   3. Vacuity: the case-1 assertion fails on a render whose resourceNames lost
 #      the name, on one without `watch`, and on one in another namespace.
 #
-# That no ClusterRole bound to the controller grants configmaps is held by
+# That no ClusterRole bound to the controller grants more on configmaps than the
+# list and watch of the declared Git clients is held by
 # org-realm-profile-rbac.sh, case 3.
 #
 # helm and yq only.

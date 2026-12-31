@@ -345,7 +345,7 @@ data:
           - name: FRESH_PULL_MIN_REPS_PER_REGION
             value: {{ .Values.egressTest.freshPullProof.minRepresentativesPerRegion | default 12 | quote }}
           - name: FRESH_PULL_REPRESENTATIVE_NAMESPACES
-            value: {{ .Values.egressTest.freshPullProof.representativeNamespaces | default (list "flux-system" "gitea" "harbor" "keycloak" "grafana") | join " " | quote }}
+            value: {{ .Values.egressTest.freshPullProof.representativeNamespaces | default (list "flux-system" "gitea" "harbor" "keycloak" "grafana" "model-serving") | join " " | quote }}
           {{- /*
            #5091 — MINIMAL-mode rule c: NEVER force-roll a stateful RWO-EVS
            singleton (gitea, keycloak-postgresql, harbor-database/redis, cnpg,

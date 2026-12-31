@@ -148,6 +148,16 @@ func TestMigrationCopy_InstallsTheReleaseCopiesTheDiskAndLeavesNothing(t *testin
 	}
 }
 
+// A function test that passed after Flux gave up leaves TestSuccess False and the
+// phase Failed on the release: its Job decides, so the check is green.
+func TestMigrationCopy_AFunctionTestThatPassedLateIsGreen(t *testing.T) {
+	c := newMigrationCluster()
+	c.releaseConditions, c.hookPhase = kubeConditions("Ready", "True", "TestSuccess", "False"), "Failed"
+	if f := failedSteps(runMigration(t, migrationCopyCheck{env: c.env()}, migrationRepo)); len(f) != 0 {
+		t.Fatalf("failed steps: %v", f)
+	}
+}
+
 func TestMigrationCopy_FailuresNameTheirCauseAndCleanUp(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -160,16 +170,18 @@ func TestMigrationCopy_FailuresNameTheirCauseAndCleanUp(t *testing.T) {
 		{"the release is stalled", func(c *migrationCluster) {
 			c.releaseConditions = kubeConditions("Ready", "False", "Stalled", "True")
 		}, "", "MIG-G01.1", "Stalled=True", "MIG-G01.2"},
-		{"the function test failed", func(c *migrationCluster) {
-			c.releaseConditions = kubeConditions("Ready", "True", "TestSuccess", "False")
-		}, "", "MIG-G01.1", "the function test of the release did not pass: TestSuccess=False", "MIG-G01.2"},
+		{"the function test failed", func(c *migrationCluster) { c.testJob = "failed" }, "", "MIG-G01.1",
+			"it is fail: function-test Job " + migrationNS + "/" + migrationFunctionTest + " failed", "MIG-G01.2"},
+		{"the function test still fails after Flux gave up", func(c *migrationCluster) { c.testJob, c.hookPhase = "running", "Failed" }, "", "MIG-G01.1",
+			"not reached within 16m0s; last state: test hook " + migrationFunctionTest + ": function-test Job", "MIG-G01.2"},
+		{"the Job of the function test is gone", func(c *migrationCluster) { c.testJob = "gone" }, "", "MIG-G01.1", "does not exist", "MIG-G01.2"},
 		{"the release never gets Ready", func(c *migrationCluster) {
 			c.releaseConditions = kubeConditions("Ready", "False")
 		}, "", "MIG-G01.1", "Ready: not reached within 16m0s; last state: Ready=False Fixture", "MIG-G01.2"},
 		{"the release records no test hook", func(c *migrationCluster) { c.noHooks = true }, "", "MIG-G01.1",
-			`records the test hook ` + migrationFunctionTest + ` as "", want Succeeded`, "MIG-G01.2"},
-		{"the test hook failed", func(c *migrationCluster) { c.hookPhase = "Failed" }, "", "MIG-G01.1",
-			`records the test hook ` + migrationFunctionTest + ` as "Failed", want Succeeded`, "MIG-G01.2"},
+			"last state: status.history holds no revision", "MIG-G01.2"},
+		{"the release records another test hook", func(c *migrationCluster) { c.hookName = "other" }, "", "MIG-G01.1",
+			"does not record the test hook " + migrationFunctionTest, "MIG-G01.2"},
 		{"a read of the release fails during the wait", func(c *migrationCluster) {
 			reads := 0
 			c.fault = func(call string) string {

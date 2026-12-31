@@ -1,7 +1,8 @@
-// identity.go: providers.KeyProber of this adapter. An access key of this
-// cloud is made and deleted by the owner of the account, so the adapter has
-// no providers.IdentityManager and the command provider-identity answers its
-// verbs mint, rotate and revoke with "not supported by this pack".
+// identity.go: providers.KeyProber of this adapter. The adapter mints no
+// identity, so it has no providers.IdentityManager and the command
+// provider-identity answers its verbs mint, rotate and revoke with "not
+// supported by this pack". The keys of the identity that is there are
+// own_key.go.
 //
 // ProbeKey sends the request ValidateCreds sends, one signed
 // GetCallerIdentity, which no policy can deny to a live key. Status 200 is

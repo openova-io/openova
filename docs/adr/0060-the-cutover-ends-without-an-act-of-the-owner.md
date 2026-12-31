@@ -276,3 +276,40 @@ Three packages, A, B and C, that can be built at the same time; each merges alon
   - *B2, the key of the etcd snapshots*: the Plan, its command, timer, channel, store role and admission rule. Until it is merged such a node is `reader-held`.
   - *B3, `roll-storage-nodes`* with its rights. Until it is merged such a node is `reader-held` too.
 - **C: decision 5**, with the routes, the notice and the question in both forms. Without B it shows nothing. Until it is merged the create form sends no mark, which reads as shared.
+
+## Amended 2026-12-30
+
+This section records where the first build of package B and of `roll-storage-nodes` differs from the text above, or settles what the text left open. The text above stays as it was decided.
+
+**The saga (decision 3, package B1).**
+
+1. SOV-G20 and SOV-G21 are written in the acceptance suite but do not stand in the gate's list yet; only a plan change can add them. The suite reads the list of the user's keys from a file named by `ACCEPT_CLOUD_KEY_LIST`.
+2. The delay and the rounding of the last use are one value of the adapter, `lastUseAccuracy`. It is empty until it is measured, and while it is empty step 9 is not reached.
+3. The record names no field of the create request for the two times and the two addresses. They have defaults and are changed in the variables document.
+4. "Each day-2 unit has reconciled once" has no reading that proves it. It is judged by the units being Synced and Ready after a fixed hour.
+5. The `local` pack is a fourth profile. It has `ownKey.api: none`.
+6. "Check now" starts a Job named `cloud-key-replacement-manual-*` from the CronJob.
+7. The address of the access key page of `huawei` is not known. Its notice has a link only where `CLOUD_ACCESS_KEYS_URL` is set.
+8. No reason stands for a missing backup. Step 8 waits for it without a notice.
+9. The way back deletes the new key that the Sovereign made unless that key was marked as shared meanwhile; then it is left with the notice `shared-key`. The mark of a key is read directly before every call that deletes it, on every path.
+10. A first key that is found marked while it is switched off, or directly after the call that switched it off, is switched on again in the same run.
+11. While the last use of the first key cannot be read (point 2), the word of the owner stands in for it: `POST /api/v1/sovereign/cloud-key/unused` with `{"key":"old"}` adds the fingerprint to the list `unused` of `sovereign-shared`, with the audit type `cloud-key-marked-unused`. It is open only under the notice `use-unreadable` and only for a key that is not marked. A use that is reported still counts, every other check of steps 8 to 10 and the seven days stand, and a mark as shared wins over it at any time. The owner is not sent to the cloud for this reason.
+12. An entered key is judged and probed before a running replacement is touched for it. One that is refused is taken out of the store with the notice `new-key-refused`, and the replacement goes on.
+13. The way back probes the first key before it moves a reader and again directly before the new key goes. Where the cloud refuses the first key and accepts the new one, the replacement turns round and every reader is moved to the new key. Where it refuses both, nothing is removed and a new reason, `no-key-accepted`, asks for another key.
+14. The record of the replacement is written by check-and-set, so a run that outlived its Lease stops at its next write.
+15. "You can delete the old key" is judged when the page is read, by the mark of the old key itself. A mark that cannot be read counts as one.
+16. A key that is left to its owner is named with the answer that was given for it: a key entered as one that something else uses is named `shared-key`, also when the replacement was taken back before any reader moved. A notice carries the fingerprint of its key. The end of a key is offered only where that key is the old key of the status; a notice of a key left earlier offers nothing.
+17. That something else uses a key is a fact about its fingerprint, and it only ever goes one way. The fingerprint goes on the lasting list `sovereign-shared` when the key is entered with that answer or with none, before the key itself is written, and again before a run judges it; so the answer outlives a key that the cloud refuses or that another one overtakes. When the same key is entered later as one that nothing else uses, it stays on the list and the owner is told in one sentence. A key that is not taken because it is in use or being replaced is listed when its owner says that something else uses it. A mark is judged anew for the fingerprint it is written beside. The word of point 11 names the old key by its whole fingerprint (`{"key":"old","fingerprint":"..."}`), which the notice carries only while it asks; it is refused with `not-the-old-key` when the old key is another one.
+18. An entered key that is the key the Sovereign was created with is not taken either. "Something else uses it" is listed for every key before any check that can refuse it.
+19. The record `sovereign-shared` has a third field, `left`: the notes of the keys that were left to their owner, by reason, end of the id, time and fingerprint. They are written there before `sovereign-minted` is removed with its versions, so a run that ends right after the removal loses none. Unlike the lists this field is written anew each time.
+
+**The key of the etcd snapshots (package B2).**
+
+1. One Job repeats for at most six hours. After that the Plan stands until there is a new version, a new image or a changed Plan.
+2. The proof of the new pair is a listing of the bucket before the rename and one upload, seen by its own name, after it.
+3. The new file is written and compared before the mark becomes `changing`; only the rename comes after.
+4. When the process dies between the rename and the proof, the old bytes are gone from the node. The next Job goes forward with the published pair. The way back needs a version with the direction `back`.
+5. The Job is root on the node. "May read that one path" is true of its right in the secret store, not of the node.
+6. The annotation `catalyst.openova.io/etcd-snapshot-key-loaded` can come up to twelve hours late. It is taken away before each change of the file, the way back included. Where it is missing nothing is known, and step 8 waits.
+
+The fingerprint in both annotations is a SHA-256 over the pair, not the HMAC of decision 4. The Job reads the pair from the secret store over TLS at every stage of the installation, and refuses an address that is not `https`.

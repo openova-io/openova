@@ -78,6 +78,9 @@ vi.mock('@/components/RequiredActionsModal', () => ({
 vi.mock('@/shared/ui/notifications', () => ({
   NotificationBell: () => <div data-testid="sov-bell-stub" />,
 }))
+vi.mock('@/widgets/sovereignty', () => ({
+  CloudKeyNotifier: () => <div data-testid="cloud-key-notifier-stub" />,
+}))
 vi.mock('@/components/ThemeToggle', () => ({
   ThemeToggle: () => <div data-testid="sov-theme-stub" />,
 }))

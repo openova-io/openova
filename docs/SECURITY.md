@@ -401,6 +401,14 @@ CronJob `openbao-backup` puts one Raft snapshot every six hours into the object-
 
 Shared material is written by the primary region into the store of every region. A Job or a store of the primary logs in to a peer with a one-hour identity token of its own OpenBao; the peer verifies the token against the primary's issuer (its mount `jwt-peer-<primary region>`) and grants create, update and read below one fixed prefix, never delete. Each region reads only its own store, so a region that takes over already holds the shared values. There is no promotion step. Leases and tokens belong to one region and are never copied.
 
+**The one exception: Git clients. Off by default.** It exists only where both values are true: `controllers.organization.gitClients.enabled` of `bp-catalyst-platform` and `gitClients.enabled` of `bp-openbao`. Both ship `false`: then no reconciler runs, the controller cannot list ConfigMaps cluster-wide, and no Git-client rule is in any policy, role or network rule of the secret store. A product's client at the Git server of a region (id and secret, [`RUNBOOKS.md`](RUNBOOKS.md) §3.4b) belongs to that region alone. The organization-controller of the writing region registers it in each region and logs in to a peer as the role `git-client`. That role is bound to the controller's identity. It writes a value and reads or deletes the metadata of a value, only at `mounted/<namespace>/sa/<account>/git-client-*`, and never reads a value. It may delete because a removed product must lose its secret in every region.
+
+**What a consent at the Git server gives.** The product that a person allows acts with that person's whole right at the Git server, writing included, and for an administrator with the administrator's right. The scopes in the declaration are checked against a closed list but limit nothing: the Git server the platform ships (Gitea 1.22.3) does not enforce them. They stay a declaration until a Git server version that enforces them is in use. So the decision to install a product with a Git client is the decision to trust it with the right of each person who allows it.
+
+**Before it is switched on anywhere**, a product must no longer need a person's right to write code: each workspace gets a machine user of its own at the Git server with write on ONE repository. The calls exist (`core/controllers/pkg/gitea/admin_users.go`: create the user, mint its scoped token, add it as a collaborator); nothing uses them for a workspace yet. Until then both values stay `false`. A declaration is accepted from any Organization's namespace with any `https` return address, and the platform registers it at the Git server that all Organizations share.
+
+**How a consent is revoked.** The person removes the application in the settings of the Git account, under Applications; its tokens end there. Removing the declaration removes the application and every grant people gave it. Switching the values off stops the reconciler and removes nothing: remove the declarations first, then switch it off.
+
 A stretched Raft cluster (one quorum across regions) is rejected:
 
 - A single region's network blip can cause loss of quorum if the majority of nodes are in the affected region.
@@ -639,7 +647,7 @@ Every Sovereign exports its audit log to a customer-specified SIEM. Default: Ope
 
 The security controls of a Sovereign are listed, with the state of each, in the generated control matrix [`docs/generated/security-controls.md`](generated/security-controls.md). Its source is [`docs/ledger/controls.yaml`](ledger/controls.yaml), and `scripts/generators/controls.py` writes it; the check `generated-docs` fails a pull request in which it is stale. A control is listed as built only when it is on by default on a new Sovereign and a gate check in the state `required` proves it. Every other control is listed as target.
 
-No node changes its own packages, and no release patches a standing node: until the Plan of `bp-system-upgrade-controller` for it is built (INF-615), a person patches one drained node at a time ([ADR-0046](adr/0046-a-node-never-changes-its-own-packages.md)).
+No node changes its own packages, and no release patches a standing node: the Plan `node-packages` of `bp-system-upgrade-controller` installs the security updates, one drained node at a time, each time the sovereign-admin gives it a new version ([ADR-0046](adr/0046-a-node-never-changes-its-own-packages.md)).
 
 ### 10.1 What an attacker obtains
 

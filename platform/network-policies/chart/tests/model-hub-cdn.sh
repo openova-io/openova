@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# bp-network-policies: a model server reaches the hosts that serve the files of
-# the Hugging Face Hub.
+# bp-network-policies: a model server that fetches its models (vllm) reaches the
+# hosts that serve the files of the Hugging Face Hub; the servers of
+# model-serving, whose models are images, reach no host outside.
 #
 # The Hub (huggingface.co) answers a request for a model file with a redirect to
 # a content network name that has several labels before hf.co, for example
@@ -59,8 +60,8 @@ helm template network-policies . --namespace catalyst-system \
   --set 'enforcedNamespaces={model-serving,vllm}' > "$TMP/rendered.yaml" || fail "the chart does not render"
 yq eval-all -o=json -I=0 'select(.kind == "CiliumClusterwideNetworkPolicy")' "$TMP/rendered.yaml" > "$TMP/policies.jsonl"
 
-echo "[model-hub-cdn] Case 2: each model namespace admits the Hub and its file hosts on 443"
-for ns in model-serving vllm; do
+echo "[model-hub-cdn] Case 2: the namespace that fetches models admits the Hub and its file hosts on 443"
+for ns in vllm; do
   names="$(jq -r --arg n "allow-$ns" 'select(.metadata.name == $n) | (.spec, .specs[]?) | .egress[]?
     | select(any(.toPorts[]?.ports[]?; .port == "443" and .protocol == "TCP"))
     | .toFQDNs[]? | .matchName // .matchPattern' "$TMP/policies.jsonl")"
@@ -82,5 +83,12 @@ admits us.aws.cdn.hf.co "$dns" || fail "the baseline's DNS rule does not cover u
 echo "[model-hub-cdn] Case 4: negative control, one * before hf.co does not admit the content network"
 old="$(printf '%s\n' huggingface.co '*.huggingface.co' '*.hf.co' '*.xethub.hf.co')"
 if admits us.aws.cdn.hf.co "$old"; then fail "the matcher lets one * cross a dot"; fi
+
+echo "[model-hub-cdn] Case 5: the model servers whose models are images send to no host outside"
+[ "$(jq -r 'select(.metadata.name == "allow-model-serving") | .metadata.name' "$TMP/policies.jsonl")" = "allow-model-serving" ] \
+  || fail "allow-model-serving is not rendered"
+out="$(jq -c 'select(.metadata.name == "allow-model-serving") | (.spec, .specs[]?) | .egress[]?
+  | select(has("toFQDNs") or has("toCIDR") or has("toCIDRSet") or has("toEntities"))' "$TMP/policies.jsonl")"
+[ -z "$out" ] || fail "model-serving may send outside: $out"
 
 echo "[model-hub-cdn] PASS"

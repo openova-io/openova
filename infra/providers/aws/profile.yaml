@@ -45,6 +45,17 @@ spec:
   # The words the pack writes into names, tag keys and node label keys this
   # cloud stores: generic. An installation may set its own.
   naming: {resourceNamePrefix: plat, tagKeyPrefix: plat}
-  identity: {mode: supplied, ownKey: {keyIdField: aws_access_key, keySecretField: aws_secret_key}}
+  identity:
+    mode: supplied
+    # The user of a supplied key makes, switches off and deletes a key of its
+    # own (README.md, the rights); this cloud lets one user hold two keys.
+    ownKey: {api: caller, keysPerIdentity: 2, keyIdField: aws_access_key, keySecretField: aws_secret_key}
+    console:
+      accessKeysURL: https://console.aws.amazon.com/iam/home#/security_credentials
+      signIn: none
+      steps:
+        - Sign in as the user whose key this installation uses.
+        - Under "Access keys", choose "Create access key" and copy the access key ID and the secret access key.
+        - Enter both here. Leave the old key as it is until this page says that you can delete it.
   capabilities: {multiRegion: true, multiCloudRegion: false}
   day2: {contracts: []}

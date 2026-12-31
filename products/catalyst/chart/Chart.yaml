@@ -5572,10 +5572,11 @@ description: |
   Fix: invert the SMTP-cred lookup precedence. SOURCE
   (sovereign-smtp-credentials) wins over the persisted target. Every
   Flux reconcile (1m cadence) re-reads the source, so as soon as A5's
-  seed completes the chart picks it up on the next tick. Operator
-  rotation: edit sovereign-smtp-credentials (the operator-facing
-  seam); the target is a chart-derived projection and never an
-  operator surface. KC fields keep the previous "existing target
+  seed completes the chart picks it up on the next tick. The
+  platform writes both Secrets, and neither is an operator surface:
+  the supported way to set a mail relay is MAIL_MODE relay in the
+  Sovereign's variables document (values.yaml, sovereign.smtp).
+  KC fields keep the previous "existing target
   wins" contract because bp-keycloak's openbao-bridge auto-rotates
   the client-secret on every Helm upgrade and we want that rotation
   to require explicit operator action (delete the target) rather

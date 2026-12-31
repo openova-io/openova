@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 )
 
 // Preflighter runs before `tofu plan`. Replaces VPCQuotaHook and VPCReclaimHook.
@@ -256,3 +257,93 @@ type IdentityOutput struct {
 	KeyID    string        // identifier of the new key
 	Creds    ProviderCreds // the new key, under the credential keys of the pack
 }
+
+// OwnKeyManager works on the keys of the identity a supplied key belongs to,
+// signed with a key of that identity. It backs the own-key verbs of the command
+// provider-identity. An adapter implements it exactly when its pack's profile
+// says spec.identity.ownKey.api: caller. It mints no identity, so the pack's
+// identity mode stays supplied.
+//
+// No method decides whether a key may be ended: the caller does, from what it
+// recorded and from the answer of InspectOwnKeys. An error that wraps an
+// *OwnKeyError is an answer of the cloud and says what it answered; after any
+// other error of MakeOwnKey the cloud may have made a key, and after any other
+// error of the three that change a key its state is not known and is read from
+// InspectOwnKeys. No error text holds a value of a credential.
+type OwnKeyManager interface {
+	KeyProber
+	// InspectOwnKeys reads whose key signs the call and every key of that
+	// identity. It changes nothing.
+	InspectOwnKeys(ctx context.Context, creds ProviderCreds) (OwnKeys, error)
+	// MakeOwnKey makes one more key of the identity. It is not idempotent:
+	// nothing in the cloud names the request, so it is never repeated on an
+	// error that is no answer.
+	MakeOwnKey(ctx context.Context, creds ProviderCreds) (IdentityOutput, error)
+	// DisableOwnKey switches the key keyID of the identity off and
+	// EnableOwnKey on again. DeleteOwnKey deletes it, which cannot be undone.
+	// DisableOwnKey and DeleteOwnKey refuse the key that signs the call.
+	DisableOwnKey(ctx context.Context, creds ProviderCreds, keyID string) error
+	EnableOwnKey(ctx context.Context, creds ProviderCreds, keyID string) error
+	DeleteOwnKey(ctx context.Context, creds ProviderCreds, keyID string) error
+}
+
+// OwnKeys is the answer of InspectOwnKeys.
+type OwnKeys struct {
+	// User is the cloud's name of the identity.
+	User string
+	Keys []OwnKey
+	// LastUse is what was measured of the times in OwnKey.LastUsedAt.
+	LastUse LastUseAccuracy
+}
+
+// OwnKey is one key of an identity.
+type OwnKey struct {
+	ID string
+	// Active is the state the cloud lists: true switched on, false switched
+	// off. A state the adapter does not know is an error, not a value.
+	Active    bool
+	CreatedAt time.Time
+	// LastUsedAt is when the cloud last saw a use of the key, as it reports it.
+	// The zero time is no reading, for the reason in LastUsedUnread; it never
+	// means that the key was not used.
+	LastUsedAt     time.Time
+	LastUsedUnread string
+}
+
+// LastUseAccuracy says how late a cloud reports a use of a key and how
+// coarsely. Neither is stated by a cloud: both are measured. While Measured is
+// false no caller may take a time of last use for proof that a key is quiet.
+type LastUseAccuracy struct {
+	Measured bool
+	Delay    time.Duration
+	Rounding time.Duration
+}
+
+// OwnKeyErrorKind is what the cloud answered to a call of OwnKeyManager.
+type OwnKeyErrorKind string
+
+// The kinds. Each says that the call changed nothing.
+const (
+	// OwnKeyRightMissing: the identity may not make the call.
+	OwnKeyRightMissing OwnKeyErrorKind = "right-missing"
+	// OwnKeyLimitReached: the identity holds as many keys as the cloud allows.
+	OwnKeyLimitReached OwnKeyErrorKind = "limit-reached"
+	// OwnKeyUnsuitable: the caller is no user with keys of its own (the root of
+	// the account, or a session of a role).
+	OwnKeyUnsuitable OwnKeyErrorKind = "unsuitable-identity"
+	// OwnKeyRefused: the cloud does not accept the key that signs the call.
+	OwnKeyRefused OwnKeyErrorKind = "key-refused"
+	// OwnKeyGone: the identity holds no key of that id.
+	OwnKeyGone OwnKeyErrorKind = "key-gone"
+	// OwnKeyNothingDone: any other refusal, a rate limit included.
+	OwnKeyNothingDone OwnKeyErrorKind = "nothing-done"
+)
+
+// OwnKeyError is an answer of the cloud that says nothing was changed.
+type OwnKeyError struct {
+	Kind OwnKeyErrorKind
+	// Said is the answer, without a value of a credential.
+	Said string
+}
+
+func (e *OwnKeyError) Error() string { return string(e.Kind) + ": " + e.Said }

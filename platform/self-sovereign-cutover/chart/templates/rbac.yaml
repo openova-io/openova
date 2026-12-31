@@ -9,17 +9,10 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
-  labels:
-    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+  labels: {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
 rules:
-  {{- /*
-   ───────────────────────────────────────────────────────────────
-   CREATE verbs — MUST be in their own Rule WITHOUT resourceNames.
-   ───────────────────────────────────────────────────────────────
-  */}}
-  - apiGroups: [""]
-    resources: ["configmaps"]   # cutover-status ConfigMap is created+updated by every step
-    verbs: ["create"]
+  {{- /* CREATE verbs: in a rule of their own, WITHOUT resourceNames. */}}
+  - {apiGroups: [""], resources: ["configmaps"], verbs: ["create"]}   # cutover-status ConfigMap is created+updated by every step
   - apiGroups: [""]
     resources: ["secrets"]   # the registry-pivot DaemonSet creates dragonfly-harbor-ca
     verbs: ["create"]
@@ -46,7 +39,7 @@ rules:
     resources: ["pods/exec"]   # #4652 (Refs #4641): registry-pivot DaemonSet execs `grep` in the Running CoreDNS pod to confirm the coredns-custom CM-volume sync completed BEFORE trusting the registry.<fqdn>->ClusterIP override (the patch-then-sync sequencing — restart races the stale mount)
     verbs: ["create", "get"]
 
-  {{- /* READ verbs, namespace-spanning per the step inventory above. */}}
+  {{- /* READ verbs. */}}
   - apiGroups: [""]
     resources: ["secrets", "configmaps"]
     verbs: ["get", "list", "watch"]
@@ -99,36 +92,22 @@ rules:
     resources: ["workspaces"]   # step 08 (SOV-344) lists the cloud Workspaces before and during the hold: one that was Ready and Synced before it and is not in it fails the proof. Read-only.
     verbs: ["get", "list"]
 
-  {{- /* UPDATE / PATCH / DELETE, separate from create per RBAC rule. */}}
+  {{- /* UPDATE, PATCH and DELETE: separate from create. */}}
   - apiGroups: [""]
     resources: ["configmaps", "secrets"]
     verbs: ["update", "patch"]   # secrets: the registry-pivot DaemonSet patches dragonfly-harbor-ca
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["delete"]   # step 08 (#3647) force-deletes ONE openova-io-imaged Pod under deny-egress
+  - {apiGroups: [""], resources: ["pods"], verbs: ["delete"]}   # step 08 (#3647) force-deletes ONE openova-io-imaged Pod under deny-egress
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["delete"]   # #4652 (Refs #4641): registry-pivot rollback (v1) deletes the dragonfly-namespace dragonfly-harbor-ca Secret it created for the dfdaemon registryMirror.cert trust anchor (best-effort, paired with the addr/cert revert)
   - apiGroups: ["apps"]
     resources: ["deployments", "daemonsets", "statefulsets"]
     verbs: ["update", "patch"]   # step 08 (#3695) rolls EVERY external-registry workload under deny-egress to prove fresh-pullability — the restart patches catalyst.openova.io/restartedAt onto the workload's pod template; AND step 04 (#4639) patches the bp-dragonfly dfdaemon DaemonSet + seed-peer StatefulSet hostAliases (registry.<fqdn> -> cilium-gateway ClusterIP) + restartedAt for the Dragonfly upstream flip
-  - apiGroups: ["helm.toolkit.fluxcd.io"]
-    resources: ["helmreleases"]
-    verbs: ["update", "patch"]   # step 03 annotates HelmReleases
+  - {apiGroups: ["helm.toolkit.fluxcd.io"], resources: ["helmreleases"], verbs: ["update", "patch"]}   # step 03 annotates HelmReleases
   {{- /*
-   #6309 — `ciliumclusterwidenetworkpolicies` was MISSING from THIS rule while
-   the create rule above already granted it. The step-11 hold IS a
-   CiliumClusterwideNetworkPolicy (cutover-egress-block), and `kubectl apply`
-   over an ALREADY-EXISTING object issues a PATCH, not a POST — so a re-run, or
-   any run following a SIGKILLed one that leaked the policy, was refused 403 on
-   the patch, POLICY_APPLIED stayed empty, and the step went on to print
-   "sovereignty proof PASSED" anyway. A verb asymmetry between the create rule
-   and the update rule is structurally invisible to tests/rbac-coverage.sh,
-   which compares RESOURCES only and never reads a verb; tests/egress-hold-
-   invariant.sh asserts the verb set directly.
-   (Helm block comment, not `#`: a `#` comment in a template is paid for twice
-   in the release Secret — once stored, once rendered — and this chart is at
-   78% of the 1048576-byte ceiling. See the 0.1.179 note in Chart.yaml.)
+   #6309: both kinds need patch here. The hold is a CiliumClusterwideNetworkPolicy, and `kubectl apply`
+   over one a killed run left behind is a PATCH, not a POST. tests/rbac-coverage.sh compares resources
+   only; tests/egress-hold-invariant.sh asserts these verbs.
   */}}
   - apiGroups: ["cilium.io"]
     resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]
@@ -139,8 +118,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
-  labels:
-    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+  labels: {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}}
 subjects: [{kind: ServiceAccount, name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}, namespace: {{ .Release.Namespace }}}]
 {{- /*
@@ -153,7 +131,7 @@ bootstrap-seed (get, update: the hand-over and each rotation write the own key
 there, package bringup; Flux renders object-storage from the seed, so a write of
 object-storage itself would be undone) in flux-system, the
 infrastructure facts in catalyst-infra, and the Gitea token, one Secret by
-name. It writes no other Secret and no other object.
+name. It writes nothing else, but for the storage roll at the end of this file.
 */}}
 {{- $pivot := .Values.ownershipPivot.serviceAccountName }}
 ---
@@ -162,8 +140,7 @@ kind: ServiceAccount
 metadata:
   name: {{ $pivot }}
   namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+  labels: {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
 {{- with .Values.imagePullSecrets }}
 imagePullSecrets:
   {{- toYaml . | nindent 2 }}
@@ -179,6 +156,8 @@ imagePullSecrets:
     (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "infrastructure-facts") "verbs" (list "get"))))
   (dict "ns" $.Values.gitRepositorySecretRef.patSourceNamespace "suffix" "gitea-token" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.gitRepositorySecretRef.patSourceSecretName) "verbs" (list "get"))))
+  (dict "ns" "kube-system" "suffix" "storage-roll" "rules" (list
+    (dict "apiGroups" (list "apps") "resources" (list "daemonsets") "resourceNames" (list "kured") "verbs" (list "get" "patch"))))
   (dict "ns" "kube-system" "suffix" "parent-access" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "serviceaccounts") "resourceNames" (list "parent-bootstrap") "verbs" (list "get" "delete"))
     (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list "parent-bootstrap-token") "verbs" (list "get" "delete")) (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "cloud-controller-status") "verbs" (list "get"))))
@@ -191,8 +170,7 @@ kind: Role
 metadata:
   name: {{ $pivot }}-{{ $r.suffix }}
   namespace: {{ $r.ns }}
-  labels:
-    {{- include "bp-self-sovereign-cutover.labels" $ | nindent 4 }}
+  labels: {{- include "bp-self-sovereign-cutover.labels" $ | nindent 4 }}
 rules:
   {{- toYaml $r.rules | nindent 2 }}
 ---
@@ -201,8 +179,7 @@ kind: RoleBinding
 metadata:
   name: {{ $pivot }}-{{ $r.suffix }}
   namespace: {{ $r.ns }}
-  labels:
-    {{- include "bp-self-sovereign-cutover.labels" $ | nindent 4 }}
+  labels: {{- include "bp-self-sovereign-cutover.labels" $ | nindent 4 }}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $pivot }}-{{ $r.suffix }}}
 subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ $.Release.Namespace }}}]
 {{- end }}
@@ -218,8 +195,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: {{ $pivot }}-parent-release
-  labels:
-    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+  labels: {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
 rules:
   - {apiGroups: ["rbac.authorization.k8s.io"], resources: ["clusterrolebindings"], resourceNames: ["parent-bootstrap"], verbs: ["get", "delete"]}
   - {apiGroups: [""], resources: ["secrets", "pods"], verbs: ["list"]}
@@ -232,7 +208,30 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: {{ $pivot }}-parent-release
-  labels:
-    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+  labels: {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $pivot }}-parent-release}
+subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ .Release.Namespace }}}]
+{{- /*
+roll-storage-nodes (ADR-0060), same ServiceAccount: marks and cordons a node, evicts the
+Pods whose claim is a volume of the driver (it cannot delete one), and holds the reboot
+agent's lock (Role storage-roll above). What it lists besides, parent-release grants.
+*/}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $pivot }}-storage-roll
+  labels: {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+rules:
+  - {apiGroups: [""], resources: ["nodes"], verbs: ["get", "patch"]}
+  - {apiGroups: [""], resources: ["pods/eviction"], verbs: ["create"]}
+  - {apiGroups: [""], resources: ["persistentvolumeclaims"], verbs: ["list"]}
+  - {apiGroups: ["storage.k8s.io"], resources: ["volumeattachments"], verbs: ["list"]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $pivot }}-storage-roll
+  labels: {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $pivot }}-storage-roll}
 subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ .Release.Namespace }}}]

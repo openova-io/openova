@@ -119,7 +119,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 			defer func() { _ = f.Close() }()
 			lines = f
 		}
-		pushLoop(ctx, logClient(v), t, filepath.Join(*root, nodeLog), *interval, *times, lines)
+		pushLoop(ctx, pushClient(), t, filepath.Join(*root, nodeLog), *interval, *times, lines)
 		return []string{"log pushed"}, nil
 	case "retry-apply":
 		if *file == "" {
@@ -190,7 +190,7 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 	target, push := newLogTarget(v, host)
 	pushNow := func() {
 		if push {
-			if err := pushLog(ctx, logClient(v), target, b.path(nodeLog)); err != nil {
+			if err := pushLog(ctx, pushClient(), target, b.path(nodeLog)); err != nil {
 				b.logf("log push: %v", err)
 			}
 		}

@@ -57,12 +57,10 @@ description: |
                              central PowerDNS for the wildcard SAN —
                              optional dependency, only when the
                              Sovereign uses DNS-01 for cert renewal).
-    - bp-powerdns           (free-subdomain mode, optional: when the
-                             orchestrator-side DNS-record registration
-                             sub-PR lands, MX/A/SPF/DMARC/DKIM-pubkey
-                             records are POSTed to PowerDNS at
-                             `<sovereignFQDN>`'s parent zone via the
-                             PDM dynadot adapter).
+    - bp-powerdns           (the Sovereign's own name server, where the
+                             control-plane API publishes the SPF, DKIM
+                             and DMARC records; this chart has no key
+                             of it and no way to it).
 
   External mail surface:
     - `mail.<sovereignFQDN>` LoadBalancer
@@ -81,9 +79,10 @@ description: |
   clean for this; tests/expression-syntax.sh enforces.
 
   The setup Job makes the DKIM keys of the Sovereign's domain and
-  publishes SPF, DKIM and DMARC in the Sovereign's own name server
-  (templates/mail-domain.yaml, `dns.publish`). The ConfigMap
-  `stalwart-sovereign-dns-records-required` lists the same records.
+  lists the public ones in the ConfigMap
+  `<fullname>-dns-records-required`. The control-plane API publishes
+  SPF, DKIM and DMARC from it in the Sovereign's own name server and
+  follows every change (templates/mail-domain.yaml, `dns.publish`).
 type: application
 keywords: [catalyst, blueprint, stalwart, mail, smtp, sovereign, console, pin, dkim, spf, dmarc]
 maintainers:

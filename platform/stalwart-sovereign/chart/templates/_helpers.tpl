@@ -45,11 +45,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
-Selector of the two Services: the selector labels and the label that only
-the server's pods carry. The setup Job's pod has the selector labels too
-(the NetworkPolicy selects it by them) but not this label, so it is never
-an endpoint of a Service. The StatefulSet's own selector stays the selector
-labels: a StatefulSet's selector cannot change.
+Selector of the two Services and of the server's NetworkPolicy: the selector
+labels and the label that only the server's pods carry. The setup Job's pod
+has the selector labels too but not this label, so it is never an endpoint of
+a Service and has a NetworkPolicy of its own. The StatefulSet's own selector
+stays the selector labels: a StatefulSet's selector cannot change.
 */}}
 {{- define "bp-stalwart-sovereign.serverSelectorLabels" -}}
 {{ include "bp-stalwart-sovereign.selectorLabels" . }}
@@ -95,6 +95,14 @@ ServiceAccount name.
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+The ServiceAccount of the setup Job and its CronJob. OpenBao's role for the
+notification login names it (bp-openbao, role notification-mail-login).
+*/}}
+{{- define "bp-stalwart-sovereign.setupServiceAccountName" -}}
+{{- printf "%s-setup" (include "bp-stalwart-sovereign.fullname" .) -}}
+{{- end -}}
 
 {{/*
 ConfigMap name (Stalwart bootstrap config.toml).

@@ -223,6 +223,9 @@ spec:
             # with a realm is the precondition for the Enter-org walk.
             - name: CATALYST_PER_ORG_REALM_ENABLED
               value: {{ .Values.controllers.organization.perOrgRealmEnabled | default false | quote }}
+            # SVC-638: the reconciler of the Git clients products declare.
+            - name: CATALYST_GIT_CLIENTS_ENABLED
+              value: {{ .Values.controllers.organization.gitClients.enabled | quote }}
             # #3760 (Refs #3376 #3754) MIRROR-EVERYTHING: the registry
             # host the per-Org vCluster images (the loft-sh/kubernetes
             # k8s-distro initContainer + the loft-sh/vcluster-oss syncer) pull
@@ -370,6 +373,9 @@ spec:
             - name: openbao-listener-ca
               mountPath: /etc/openbao-listener-ca
               readOnly: true
+            - name: openbao-listener-peer-ca
+              mountPath: /etc/openbao-listener-peer-ca
+              readOnly: true
             {{- if $orgDNSLocal }}
             - name: org-dns
               mountPath: /var/run/secrets/org-dns
@@ -387,6 +393,12 @@ spec:
         - name: openbao-listener-ca
           configMap:
             name: openbao-listener-ca
+            optional: true
+        # SVC-638: the listener CA of every region, for the peer region's OpenBao
+        # that keeps the Git clients of that region (optional: one region has none).
+        - name: openbao-listener-peer-ca
+          configMap:
+            name: openbao-listener-peer-ca
             optional: true
         {{- if $orgDNSLocal }}
         # SOV-330: the reflected copy of the key bp-powerdns generates (optional: the Pod starts first).

@@ -32,6 +32,13 @@ spec:
   timeout: 2m
   postBuild:
     substituteFrom:
+      # The host names and the certificates the front of the firewall serves
+      # (Composition waf-coraza, SHARED_FRONT_*). bp-sovereign-tls-vars writes
+      # it; until then both are empty, which only a WebApplicationFirewall
+      # object would read.
+      - kind: ConfigMap
+        name: sovereign-tls-vars
+        optional: true
       - kind: ConfigMap
         name: sovereign-variables
       # The version of the kit artifact, as provider-pack reads it (SOV-510).

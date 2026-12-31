@@ -1,7 +1,9 @@
 {{- /*
 NetworkPolicy — default-deny posture at the namespace level (per
-ADR-0001 multi-tenant isolation). Explicit allows:
+ADR-0001 multi-tenant isolation). Two policies, each only as wide as its pods
+need:
 
+<fullname>, the mail server
   Ingress:
     - SMTP/IMAP/IMAPS/submission/submissions from anywhere (public mail
       traffic via the LoadBalancer Service).
@@ -10,26 +12,43 @@ ADR-0001 multi-tenant isolation). Explicit allows:
       namespace (setup Job + ops port-forward path).
   Egress:
     - DNS (port 53 anywhere — name resolution for outbound delivery).
-    - SMTP port 25 to anywhere (outbound MX delivery).
-    - K8s API server (the setup Job's mirror-Secret writes).
-    - HTTP 8080 (admin API) to this chart's own pods. The setup Job's pod
-      carries the selector labels, so this policy selects it too; without
-      this rule it could never reach the admin API.
-    - The API of the Sovereign's own name server (8081), where the setup Job
-      publishes the mail records and reads them back.
+    - SMTP ports to anywhere (outbound MX delivery).
+    - HTTPS to anywhere (the MTA-STS policies of receiving domains).
+
+<fullname>-setup, the setup Job and its CronJob
+  Ingress: none.
+  Egress:
+    - DNS.
+    - The Kubernetes API (the mirror Secret, the records ConfigMap).
+    - HTTP 8080 (admin API) of the mail server.
+    - The control-plane API, only when it publishes the DNS records: the Job
+      asks it whether they are published.
+    - OpenBao, only when the Job stores the notification login there.
 */}}
 {{- if and (include "bp-stalwart-sovereign.active" .) .Values.networkPolicy.enabled }}
+{{- $parts := list "server" }}
+{{- if .Values.setupJob.enabled }}{{ $parts = append $parts "setup" }}{{ end }}
+{{- range $part := $parts }}
+{{- $setup := eq $part "setup" }}
+{{- with $ }}
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "bp-stalwart-sovereign.fullname" . }}
+  name: {{ include "bp-stalwart-sovereign.fullname" . }}{{ if $setup }}-setup{{ end }}
   labels:
     {{- include "bp-stalwart-sovereign.labels" . | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
+      {{- if $setup }}
       {{- include "bp-stalwart-sovereign.selectorLabels" . | nindent 6 }}
+      catalyst.openova.io/job: stalwart-sovereign-setup
+      {{- else }}
+      {{- include "bp-stalwart-sovereign.serverSelectorLabels" . | nindent 6 }}
+      {{- end }}
   policyTypes: [Ingress, Egress]
+  {{- if not $setup }}
   ingress:
     # Public mail surface — accept from anywhere (the LB Service
     # forwards external traffic into the pod's net ns).
@@ -55,6 +74,7 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+  {{- end }}
   egress:
     # DNS resolution — kube-dns / coredns and external recursive.
     - ports:
@@ -62,38 +82,33 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # Outbound SMTP delivery.
-    - ports:
-        - protocol: TCP
-          port: 25
-        - protocol: TCP
-          port: 587
-        - protocol: TCP
-          port: 465
-    # K8s API server (setup Job mirror-Secret writes).
+    {{- if $setup }}
+    # K8s API server.
     - ports:
         - protocol: TCP
           port: 443
         - protocol: TCP
           port: 6443
-    # Admin API of this chart's own server (the setup Job's calls).
+    # Admin API of this chart's own server.
     - to:
         - podSelector:
             matchLabels:
-              {{- include "bp-stalwart-sovereign.selectorLabels" . | nindent 14 }}
+              {{- include "bp-stalwart-sovereign.serverSelectorLabels" . | nindent 14 }}
       ports:
         - protocol: TCP
           port: 8080
     {{- if include "bp-stalwart-sovereign.publishEnabled" . }}
-    # The Sovereign's own name server: the setup Job publishes the mail records
-    # through its API and reads them back.
+    # The control-plane API: are the DNS records published (dns.publish.statusURL)?
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ required "dns.publish.nameServerNamespace" .Values.dns.publish.nameServerNamespace | quote }}
+              kubernetes.io/metadata.name: catalyst-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: catalyst-api
       ports:
         - protocol: TCP
-          port: 8081
+          port: 8080
     {{- end }}
     {{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
     # OpenBao: the setup Job stores the login of the notification service's
@@ -109,4 +124,20 @@ spec:
         - protocol: TCP
           port: 8200
     {{- end }}
+    {{- else }}
+    # Outbound SMTP delivery.
+    - ports:
+        - protocol: TCP
+          port: 25
+        - protocol: TCP
+          port: 587
+        - protocol: TCP
+          port: 465
+    # MTA-STS policies of the receiving domains.
+    - ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

@@ -71,6 +71,25 @@ dlist=$(curl -sf -H "$AUTH_HDR" "${CONSOLE}/deployments" 2>/dev/null)
 dfires=$(printf '%s' "$dlist" | python3 "$(dirname "$0")/preflight-domain-fires.py" --fqdn "$FQDN" 2>&1); drc=$?
 [ "$drc" = "0" ] && pass "2b. ${dfires}" || bad "2b. ${dfires:-preflight-domain-fires.py exit ${drc}, no verdict}"
 
+# 2c. The first boot of an installation reports to the parent's public address and checks its certificate: when that
+#     check fails, every report is lost and the installation stands still. So the address the running catalyst-api hands
+#     out (CATALYST_API_PUBLIC_URL; unset = the provisioner's default, this script's own address) is read ONCE from here,
+#     as a new machine would: https only, certificate checked, no credential sent, no redirect followed, no ~/.curlrc.
+#     An address that cannot be read refuses. Before the wipe too: the answer needs no wiped state.
+if ! paddr=$(kubectl -n catalyst exec deploy/catalyst-api --request-timeout=25s -- sh -c 'printf %s "${CATALYST_API_PUBLIC_URL:-}"' 2>/dev/null); then
+  bad "2c. the parent's public address could not be read from its running catalyst-api — whether the first report of an installation can arrive is unknown"
+else
+  paddr="${paddr:-${CONSOLE%/api/v1}}"; paddr="${paddr%/}"
+  pans=$(curl -q -sS --proto '=https' --max-time 20 -o /dev/null -w '\nstatus %{http_code}' "${paddr}/api/v1/version" 2>&1); prc=$?
+  pcode="${pans##*status }"; perr=$(printf '%s' "$pans" | grep -m1 '^curl:')
+  case "$prc" in
+    0) [ "$pcode" = 200 ] && pass "2c. the parent answers at ${paddr} from outside and its certificate is valid" \
+         || bad "2c. the parent's certificate at ${paddr} is valid but it answers ${pcode} instead of 200 — the first report of an installation could not arrive";;
+    60) bad "2c. the parent's certificate at ${paddr} is not accepted (${perr}) — a new machine refuses it too, so the first report of an installation could not arrive";;
+    *) bad "2c. the parent does not answer at ${paddr} over https (${perr:-curl exit ${prc}}) — the first report of an installation could not arrive";;
+  esac
+fi
+
 # 3. EIP headroom: no genuinely-orphaned EIPs (status=DOWN + no port binding).
 #    ELB-type EIPs report NO port_id even when serving a live gateway/console
 #    ELB (their binding is to the ELB, status=ELB) — a port_id-only heuristic

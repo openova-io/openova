@@ -4,23 +4,26 @@
 #
 # Verifies, in order:
 #   1. The Composition waf-coraza is one file, byte-identical in the huawei,
-#      local and hetzner packs (WF6: one writer of the front listener).
+#      aws, local and hetzner packs (WF6: one writer of the front listener).
 #   2. waf-coraza and waf-native carry the labels contract waf and
 #      implementation coraza / native (WF5), and their compositeTypeRef is
 #      the group, version and kind of the rendered XRD.
-#   3. Every directive slot a patch of waf-coraza writes exists in the base
-#      directive list and no two patches write one slot; the two listeners
-#      hold one identical list and both apply the patch set; every '#'
-#      placeholder of the list is written by exactly one patch and no patch
-#      writes over a fixed directive; in both lists of every pack slots 1, 22
-#      and 47 read, word for word, the engine on, the detect switch and the
-#      Core Rule Set include; each of the 24 rules on SERVER_NAME carries
-#      t:none,t:lowercase and its patch lower-cases the host it writes.
+#   3. waf-coraza holds one directive list, in the function's environment, and
+#      the patch set both listeners apply writes it into them as JSON text in
+#      a StringValue (NET-633). Every directive slot a patch writes exists in
+#      that list and no two patches write one slot; every '#' placeholder is
+#      written by exactly one patch and no patch writes over a fixed
+#      directive; in every pack slots 1, 22 and 55 to 59 read, word for word,
+#      the engine on, the detect switch, the request-body switch, the gRPC
+#      switch and the Core Rule Set include, the last slot; each of the 32 rules on SERVER_NAME
+#      carries t:none,t:lowercase and its patch lower-cases the host it writes.
 #   4. Both front listeners of waf-coraza carry the annotation
 #      cec.cilium.io/use-original-source-address "false" (WF2) and the
 #      spec.nodeSelector catalyst.openova.io/node-role=edge, the nodes where
 #      the filter file lies and the Gateway binds (WF2, WF3); in every pack
-#      both connection managers accept the websocket upgrade.
+#      both connection managers accept the websocket upgrade, and the HTTPS
+#      front takes host names and certificates from the variables of
+#      bp-sovereign-tls-vars and offers h2 and http/1.1 (NET-633).
 #   5. The admission policy renders waf.ruleSetVersions into its version rule
 #      (judged only when the version changes), refuses pathPrefix "/" and an
 #      exclusion expiring in the past or more than 180 days ahead, and its
@@ -40,6 +43,7 @@ set -euo pipefail
 CHART_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$CHART_DIR/../../.." && pwd)"
 PACKS="$REPO/clusters/_template/providers"
+CORAZA_PACKS="huawei aws local hetzner"
 CORAZA="$PACKS/huawei/compositions/waf-coraza.yaml"
 NATIVE="$PACKS/huawei/compositions/waf-native.yaml"
 TMP="$(mktemp -d)"
@@ -47,13 +51,13 @@ trap 'rm -rf "$TMP"' EXIT
 cd "$CHART_DIR"
 
 echo "[waf-composition] Case 1: waf-coraza is byte-identical in every pack"
-for pack in local hetzner; do
+for pack in $CORAZA_PACKS; do
   if ! cmp -s "$CORAZA" "$PACKS/$pack/compositions/waf-coraza.yaml"; then
     echo "FAIL: $PACKS/$pack/compositions/waf-coraza.yaml differs from $CORAZA" >&2
     exit 1
   fi
 done
-echo "  PASS (huawei, local, hetzner)"
+echo "  PASS (huawei, aws, local, hetzner)"
 
 echo "[waf-composition] Case 2: labels and compositeTypeRef match the rendered XRD"
 helm template smoke-cp . --skip-tests --show-only templates/xrds/webapplicationfirewall.yaml \
@@ -80,6 +84,15 @@ done
 echo "  PASS ($want; contract waf, implementation coraza and native)"
 
 echo "[waf-composition] Case 3: every directive slot a patch writes exists, once"
+# One list of directives, in the function's environment (input.environment):
+# its patches fill the slots, and the patch set filter writes the object that
+# holds it into both listeners.
+lists="$(yq '[.. | select(has("directives_map"))] | length' "$CORAZA")"
+in_env="$(yq '[.spec.pipeline[0].input.environment.patches[] | .. | select(has("directives_map"))] | length' "$CORAZA")"
+if [ "$lists" != 1 ] || [ "$in_env" != 1 ]; then
+  echo "FAIL: $CORAZA holds $lists directive lists, $in_env of them under input.environment; it must hold one, there" >&2
+  exit 1
+fi
 SLOTS="$(yq '[.. | select(has("directives_map")) | .directives_map.default | length] | .[0]' "$CORAZA")"
 if [ -z "$SLOTS" ] || [ "$SLOTS" = "null" ] || [ "$SLOTS" -lt 1 ]; then
   echo "FAIL: no base directive list found in $CORAZA" >&2
@@ -102,18 +115,24 @@ while read -r slot; do
     exit 1
   fi
 done < "$TMP/slots.txt"
-# The patch set writes the same slots into both listeners, so both lists must
-# be one list, and both resources must apply the patch set.
-lists="$(yq '[.. | select(has("directives_map"))] | length' "$CORAZA")"
-first="$(yq -o=json -I=0 '[.. | select(has("directives_map")) | .directives_map.default] | .[0]' "$CORAZA")"
-second="$(yq -o=json -I=0 '[.. | select(has("directives_map")) | .directives_map.default] | .[1]' "$CORAZA")"
-if [ "$lists" != 2 ] || [ "$first" != "$second" ]; then
-  echo "FAIL: $CORAZA holds $lists directive lists; it must hold two identical ones (front-https, front-http)" >&2
-  exit 1
-fi
+# Both listeners take the list, as one JSON text in a StringValue: Envoy hands
+# the filter the bytes of any other message, a Struct too, as protobuf, the
+# filter does not load and, failing closed, refuses every request
+# (tests/waf/front runs it in the platform's Envoy).
 uses="$(yq '[.. | select(has("patchSetName")) | select(.patchSetName == "filter")] | length' "$CORAZA")"
 if [ "$uses" != 2 ]; then
   echo "FAIL: $uses resources of $CORAZA apply the patch set filter; both listeners must" >&2
+  exit 1
+fi
+config=typedConfig.httpFilters[0].typedConfig.config.configuration
+handover="$(yq '.spec.pipeline[0].input.patchSets[] | select(.name == "filter") | .patches[] | select(.type == "FromEnvironmentFieldPath") | .fromFieldPath + " > " + .toFieldPath + ": " + ([.transforms[] | .string.type + "=" + .string.convert] | join(" ")) + ", " + .policy.fromFieldPath' "$CORAZA")"
+if [ "$handover" != "coraza > spec.resources[0].filterChains[0].filters[0].$config.value: Convert=ToJson, Required" ]; then
+  echo "FAIL: the patch set filter hands the directive list over as: $handover" >&2
+  exit 1
+fi
+types="$(yq '.. | select(has("configuration")) | .configuration["@type"]' "$CORAZA" | sort | uniq -c | tr -s ' ' | sed 's/^ //')"
+if [ "$types" != "2 type.googleapis.com/google.protobuf.StringValue" ]; then
+  echo "FAIL: the filter's configuration in the two listeners has the types: $types" >&2
   exit 1
 fi
 # A '#' entry is a placeholder slot: every one is written by exactly one patch,
@@ -126,23 +145,32 @@ if ! cmp -s "$TMP/placeholders.txt" "$TMP/slots-sorted.txt"; then
   diff "$TMP/placeholders.txt" "$TMP/slots-sorted.txt" >&2 || true
   exit 1
 fi
-# The three fixed directives, by their exact text, in both lists of every
-# pack: the engine is on, the detect switch reads detect, the Core Rule Set is
-# included.
+# The fixed directives, by their exact text, in every pack: the engine is on,
+# the detect switch reads detect, the request-body switch reads pass and lifts
+# only what an upload needs (bodies, methods, content types; .git/ for git's
+# own addresses alone), the gRPC switch lifts the reading of the body and no
+# rule (rule 920420 must go on refusing the content type in mode block), the
+# Core Rule Set is included, after all of them.
 fixed_want="$(printf '%s\n' \
   'SecRuleEngine On' \
   'SecRule TX:waf_mode "@streq detect" "id:10030,phase:1,pass,t:none,nolog,ctl:ruleEngine=DetectionOnly"' \
+  'SecRule TX:request_body "@streq pass" "id:10031,phase:1,pass,t:none,nolog,ctl:requestBodyAccess=Off,ctl:ruleRemoveById=911100,ctl:ruleRemoveById=920420"' \
+  'SecRule TX:request_body "@streq pass" "id:10032,phase:1,pass,t:none,nolog,chain"' \
+  'SecRule REQUEST_FILENAME "@rx [.]git/(info/refs|git-upload-pack|git-receive-pack|info/lfs/[a-z0-9/-]+)$" "t:none,ctl:ruleRemoveById=930130"' \
+  'SecRule REQUEST_HEADERS:Content-Type "@rx ^application/grpc" "id:10033,phase:1,pass,t:none,t:lowercase,log,msg:'\''gRPC, the request body is not inspected'\'',severity:'\''WARNING'\'',ctl:requestBodyAccess=Off"' \
   'Include @owasp_crs/*.conf')"
-for pack in huawei local hetzner; do
-  for i in 0 1; do
-    fixed_got="$(yq "[.. | select(has(\"directives_map\")) | .directives_map.default] | .[$i] | [.[1], .[22], .[47]] | .[]" "$PACKS/$pack/compositions/waf-coraza.yaml")"
-    if [ "$fixed_got" != "$fixed_want" ]; then
-      echo "FAIL: $pack waf-coraza list $i: slots 1, 22 and 47 read:" >&2
-      printf '%s\n' "$fixed_got" >&2
-      exit 1
-    fi
-  done
+for pack in $CORAZA_PACKS; do
+  fixed_got="$(yq '[.. | select(has("directives_map")) | .directives_map.default] | .[0] | [.[1], .[22], .[55], .[56], .[57], .[58], .[59]] | .[]' "$PACKS/$pack/compositions/waf-coraza.yaml")"
+  if [ "$fixed_got" != "$fixed_want" ]; then
+    echo "FAIL: $pack waf-coraza: slots 1, 22 and 55 to 59 read:" >&2
+    printf '%s\n' "$fixed_got" >&2
+    exit 1
+  fi
 done
+if [ "$SLOTS" != 60 ]; then
+  echo "FAIL: the directive list has $SLOTS slots; the Core Rule Set, slot 59, must be the last" >&2
+  exit 1
+fi
 # Envoy matches a host without regard to case. Every rule on SERVER_NAME
 # lower-cases the request's host (t:none,t:lowercase); its patch lower-cases
 # the object's host (Convert ToLower) before the one Format that writes the
@@ -151,8 +179,8 @@ done
 yq '.. | select(has("toFieldPath")) | select(.toFieldPath | test("directives_map")) | (.combine.string.fmt // "-") + " || " + ([(.transforms // [])[] | (.string.type // .type) + "=" + (.string.convert // .string.fmt // "")] | join(" >> "))' "$CORAZA" > "$TMP/directive-patches.txt"
 host_rules="$(grep -F 'SERVER_NAME' "$TMP/directive-patches.txt" || true)"
 host_count="$(grep -c . <<<"$host_rules" || true)"
-if [ "$host_count" != 24 ]; then
-  echo "FAIL: $host_count patches write a rule on SERVER_NAME; 8 host overrides x 2 and 8 exclusions are 24" >&2
+if [ "$host_count" != 32 ]; then
+  echo "FAIL: $host_count patches write a rule on SERVER_NAME; 8 host overrides x 3 and 8 exclusions are 32" >&2
   exit 1
 fi
 while IFS= read -r rule; do
@@ -171,7 +199,7 @@ if [ "$fixed_host" != 0 ]; then
   echo "FAIL: $fixed_host fixed directives match SERVER_NAME without t:none,t:lowercase" >&2
   exit 1
 fi
-echo "  PASS ($(wc -l < "$TMP/slots.txt") patched slots of $SLOTS, each placeholder once, both lists equal; 3 fixed directives in 6 lists; $host_count host rules lower-cased)"
+echo "  PASS ($(wc -l < "$TMP/slots.txt") patched slots of $SLOTS, each placeholder once, handed to both listeners as JSON text; 7 fixed directives in 4 packs; $host_count host rules lower-cased)"
 
 echo "[waf-composition] Case 4: both front listeners keep the source address off"
 n="$(yq '[.. | select(has("cec.cilium.io/use-original-source-address")) | .["cec.cilium.io/use-original-source-address"] | select(. == "false")] | length' "$CORAZA")"
@@ -196,7 +224,7 @@ fi
 # Both connection managers accept the websocket upgrade, as the Gateway's own
 # listeners do; without it Envoy answers 403 to every Upgrade request.
 ws_want="$(printf '%s\n' 'front-https 1 websocket' 'front-http 1 websocket')"
-for pack in huawei local hetzner; do
+for pack in $CORAZA_PACKS; do
   ws_got="$(yq '.. | select(has("statPrefix")) | .statPrefix + " " + ((.upgradeConfigs // []) | length | tostring) + " " + ([(.upgradeConfigs // [])[] | .upgradeType] | join(","))' "$PACKS/$pack/compositions/waf-coraza.yaml")"
   if [ "$ws_got" != "$ws_want" ]; then
     echo "FAIL: $pack waf-coraza connection managers (statPrefix, upgrades, types):" >&2
@@ -204,7 +232,32 @@ for pack in huawei local hetzner; do
     exit 1
   fi
 done
-echo "  PASS ($kinds listeners, edge nodes only, websocket upgrade on both in every pack)"
+# The HTTPS front answers for what the shared Gateway's HTTPS listeners answer
+# for: its host names and certificates are the two variables that
+# bp-sovereign-tls-vars reads from those listeners, which the Kustomization
+# provider-compositions substitutes. It offers HTTP/2 and HTTP/1.1.
+front_want="$(printf '%s\n' '${SHARED_FRONT_SERVER_NAMES}' '${SHARED_FRONT_CERTIFICATES}' 'h2 http/1.1')"
+for pack in $CORAZA_PACKS; do
+  front_got="$(yq '.spec.pipeline[0].input.resources[] | select(.name == "front-https") | .base.spec.resources[0].filterChains[0] | [.filterChainMatch.serverNames, .transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs, (.transportSocket.typedConfig.commonTlsContext.alpnProtocols | join(" "))] | .[]' "$PACKS/$pack/compositions/waf-coraza.yaml")"
+  if [ "$front_got" != "$front_want" ]; then
+    echo "FAIL: $pack waf-coraza front-https server names, certificates and protocols read:" >&2
+    printf '%s\n' "$front_got" >&2
+    exit 1
+  fi
+done
+VARS="$REPO/platform/sovereign-tls-vars/chart/templates/configmap.yaml"
+for name in SHARED_FRONT_SERVER_NAMES SHARED_FRONT_CERTIFICATES; do
+  if ! grep -qE "^  $name: " "$VARS"; then
+    echo "FAIL: $VARS does not write $name" >&2
+    exit 1
+  fi
+done
+source_got="$(yq '.spec.postBuild.substituteFrom[] | select(.name == "sovereign-tls-vars") | .kind + " " + (.optional | tostring)' "$REPO/clusters/_template/root/base-primary/provider-compositions.yaml")"
+if [ "$source_got" != "ConfigMap true" ]; then
+  echo "FAIL: provider-compositions reads sovereign-tls-vars as '$source_got', expected an optional ConfigMap" >&2
+  exit 1
+fi
+echo "  PASS ($kinds listeners, edge nodes only, websocket upgrade on both, zones and certificates of the shared Gateway, HTTP/2, in every pack)"
 
 echo "[waf-composition] Case 5: the admission policy renders the rules of WF4"
 helm template smoke-cp . --skip-tests --show-only templates/policies/waf-admission.yaml > "$TMP/vap.yaml"
@@ -277,7 +330,7 @@ for file in "$PACKS"/*/compositions/waf-*.yaml; do
   fi
 done
 status="$(yq -o=json -I=0 '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties | {"composed": .composed.type, "ready": .ready.type, "reason": .reason.enum, "lastProofAt": (.lastProofAt.type + " " + .lastProofAt.format)}' "$TMP/xrd.yaml")"
-if [ "$status" != '{"composed":"boolean","ready":"boolean","reason":["NotProvenYet","NotComposed","Unreachable","ProofFailed"],"lastProofAt":"string date-time"}' ]; then
+if [ "$status" != '{"composed":"boolean","ready":"boolean","reason":["NotProvenYet","NotComposed","Unreachable","ProofFailed","PortsInUse"],"lastProofAt":"string date-time"}' ]; then
   echo "FAIL: the XRD status of composed, ready, reason and lastProofAt is $status" >&2
   exit 1
 fi
