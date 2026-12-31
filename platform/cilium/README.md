@@ -295,8 +295,13 @@ here (upstream 300). It holds for the whole gateway: Cilium 1.20.4 translates th
 `timeouts` of an `HTTPRoute` to a total time only and has no idle time per route.
 A client must reconnect in any case, because a stream also ends when the proxy or
 the backend restarts. Where the listener of the web application firewall
-(`waf-coraza`) stands in front of the gateway, that listener decides: it offers
-HTTP/1.1 only and keeps Envoy's idle time of 5 minutes.
+(`waf-coraza`) stands in front of the gateway, a client speaks to that listener:
+it offers HTTP/2 and HTTP/1.1 too, and has the same idle time and TCP keepalive.
+`tests/waf/front` fails when its idle time is not the value set here, so change
+both together. The firewall reads a request body to its end before it passes it
+on, except on a host with `requestBody: pass` and for gRPC, which mode `block`
+refuses unless the object allows it (`requestBody` in the definition
+`WebApplicationFirewall`).
 
 `cilium-operator` reads these settings at its start, so
 `cilium.operator.rollOutPods` restarts it when they change. Neither the proxy nor

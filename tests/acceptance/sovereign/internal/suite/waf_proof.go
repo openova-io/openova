@@ -26,6 +26,9 @@ import (
 //
 //   - status.composed is not true: ready false, reason NotComposed; the proof
 //     does not run and lastProofAt keeps the time of the last proof.
+//   - an older composed firewall of waf-coraza is there: ready false, reason
+//     PortsInUse; the proof does not run and lastProofAt keeps the time of the
+//     last proof (portsHeldBy).
 //   - the Gateways or HTTPRoutes cannot be read, or the Gateway of gatewayRef
 //     has no listener (it is not there): ready false, reason Unreachable.
 //   - a request to a host got an answer that WAF-1 or WAF-2 does not allow, or
@@ -41,6 +44,7 @@ const (
 	wafNotComposed = "NotComposed"
 	wafUnreachable = "Unreachable"
 	wafProofFailed = "ProofFailed"
+	wafPortsInUse  = "PortsInUse"
 )
 
 // wafEmbedded is a copy of the corpus folder tests/waf/corpus, which the
@@ -102,9 +106,16 @@ func (c wafCheck) prove(ctx context.Context, region kube.Region, corpus []wafEnt
 	run, client := strings.ToLower(NewRunID(c.now())), c.client()
 	var failed []string
 	for k, o := range list {
-		status, detail := c.proveOne(ctx, region, client, o, corpus, func(i, j int) string {
-			return fmt.Sprintf("waf-proof=%s-%d-%d-%d-", run, k+1, i+1, j+1)
-		})
+		var status map[string]any
+		var detail error
+		if holder := portsHeldBy(list, o); holder != nil {
+			status = map[string]any{"ready": false, "reason": wafPortsInUse}
+			detail = fmt.Errorf("the older firewall %s/%s holds the ports 443 and 80 of the same nodes: the proof did not run", holder.Namespace(), holder.Name())
+		} else {
+			status, detail = c.proveOne(ctx, region, client, o, corpus, func(i, j int) string {
+				return fmt.Sprintf("waf-proof=%s-%d-%d-%d-", run, k+1, i+1, j+1)
+			})
+		}
 		body, err := json.Marshal(map[string]any{"status": status})
 		if err == nil {
 			_, err = c.kubectl(region, ctx, nil, "patch", wafKind, o.Name(), "-n", o.Namespace(), "--subresource=status", "--type=merge", "-p", string(body))
@@ -120,6 +131,35 @@ func (c wafCheck) prove(ctx context.Context, region kube.Region, corpus []wafEnt
 	}
 	_, _ = fmt.Fprintf(out, "[%s] %d firewalls proven, %d not written\n", region.ID, len(list), len(failed))
 	return joinFailures(failed)
+}
+
+// portsHeldBy returns the firewall of list that holds the ports of o's front,
+// or nil. Every front of waf-coraza listens on the ports 443 and 80 of the same
+// nodes, and Envoy binds a port once: of two such firewalls one front answers
+// for both, and a proof of the other would measure the first one's hosts or
+// none. The oldest composed one holds the ports (creationTimestamp, then
+// namespace and name, so that every run names the same one). A firewall that is
+// not composed holds nothing, and one of the cloud's own (native) needs no port
+// of a node.
+func portsHeldBy(list []kube.Object, o kube.Object) kube.Object {
+	front := func(f kube.Object) bool {
+		composed, _ := f.Get("status", "composed").(bool)
+		return composed && f.Str("status", "implementation") == "coraza"
+	}
+	// RFC 3339 in UTC, as the API server writes it, sorts as text.
+	age := func(f kube.Object) string {
+		return f.Str("metadata", "creationTimestamp") + " " + f.Namespace() + "/" + f.Name()
+	}
+	if !front(o) {
+		return nil
+	}
+	var holder kube.Object
+	for _, f := range list {
+		if front(f) && age(f) < age(o) && (holder == nil || age(f) < age(holder)) {
+			holder = f
+		}
+	}
+	return holder
 }
 
 // proveOne runs WAF-1 and WAF-2 for the firewall o and returns the status to

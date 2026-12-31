@@ -29,13 +29,19 @@ type proofFirewall struct {
 	composed any    // status.composed; nil leaves it out
 	mode     string // spec.mode; "": block
 	prior    obj    // the status before the run, beside composed
+	// created is the creationTimestamp of a front of waf-coraza; "" is a
+	// firewall of the cloud's own (native), of which many stand side by side.
+	created string
 	// faults
 	noGateway, noHosts, wildcard, patchFails bool
 }
 
 // status is the firewall's status before the run.
 func (w proofFirewall) status() obj {
-	status := obj{"implementation": "coraza"}
+	status := obj{"implementation": "native"}
+	if w.created != "" {
+		status["implementation"] = "coraza"
+	}
 	maps.Copy(status, w.prior)
 	if w.composed != nil {
 		status["composed"] = w.composed
@@ -86,7 +92,7 @@ func (f *proofFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, 
 		var items []obj
 		for _, w := range f.firewalls {
 			items = append(items, obj{"apiVersion": "compose.openova.io/v1alpha1", "kind": "WebApplicationFirewall",
-				"metadata": obj{"name": "edge", "namespace": w.ns}, "status": w.status(),
+				"metadata": obj{"name": "edge", "namespace": w.ns, "creationTimestamp": nonEmpty(w.created, "2026-11-01T00:00:00Z")}, "status": w.status(),
 				"spec": obj{"gatewayRef": obj{"name": "gw"}, "mode": nonEmpty(w.mode, "block"), "level": 1}})
 		}
 		return []byte(kubeList(items...)), nil
@@ -250,6 +256,56 @@ func TestWAFProof(t *testing.T) {
 	}
 }
 
+// TestWAFProofPortsInUse: of the fronts of waf-coraza, which all take the ports
+// 443 and 80 of the same nodes, the oldest composed one is proven; every other
+// is written PortsInUse, and no request is sent for it. One that is not composed
+// and one of the cloud's own neither hold the ports nor want them.
+func TestWAFProofPortsInUse(t *testing.T) {
+	at := proofNow.Format(time.RFC3339)
+	pass := map[string]any{"ready": true, "reason": nil, "lastProofAt": at}
+	inUse := map[string]any{"ready": false, "reason": "PortsInUse"}
+	notComposed := map[string]any{"ready": false, "reason": "NotComposed"}
+	const day1, day2, day3 = "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z", "2026-11-03T00:00:00Z"
+	for name, c := range map[string]struct {
+		firewalls []proofFirewall
+		want      map[string]map[string]any
+	}{
+		"one": {[]proofFirewall{{ns: "only", composed: true, created: day1}}, map[string]map[string]any{"only": pass}},
+		"the older one, wherever it stands in the list": {
+			[]proofFirewall{{ns: "a-newer", composed: true, created: day2, prior: obj{"ready": true, "lastProofAt": day2}},
+				{ns: "b-older", composed: true, created: day1}, {ns: "c-newest", composed: true, created: day3}},
+			map[string]map[string]any{"a-newer": inUse, "b-older": pass, "c-newest": inUse}},
+		"the same second: the first by namespace": {
+			[]proofFirewall{{ns: "b", composed: true, created: day1}, {ns: "a", composed: true, created: day1}},
+			map[string]map[string]any{"b": inUse, "a": pass}},
+		"an older one that is not composed holds nothing": {
+			[]proofFirewall{{ns: "old", composed: false, created: day1}, {ns: "new", composed: true, created: day2}},
+			map[string]map[string]any{"old": notComposed, "new": pass}},
+		"one of the cloud's own beside a front": {
+			[]proofFirewall{{ns: "cloud", composed: true}, {ns: "front", composed: true, created: day2}},
+			map[string]map[string]any{"cloud": pass, "front": pass}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &proofFake{firewalls: c.firewalls}
+			out, err := f.prove(t)
+			if err != nil {
+				t.Fatalf("the proof failed: %v\n%s", err, out)
+			}
+			if !reflect.DeepEqual(f.patches, c.want) {
+				t.Errorf("statuses %v, want %v", f.patches, c.want)
+			}
+			for ns, want := range c.want {
+				if n := f.requests["a."+ns+".example"]; (n == 0) != (want["ready"] == false) {
+					t.Errorf("%s: %d requests for the status %v", ns, n, want)
+				}
+			}
+			if name == "the same second: the first by namespace" && !strings.Contains(out, "the older firewall a/edge holds the ports 443 and 80") {
+				t.Errorf("the log does not name the firewall that holds the ports:\n%s", out)
+			}
+		})
+	}
+}
+
 // TestWAFProofList: a cluster without the kind has nothing to prove, a list
 // that fails is the run's error, and a status that is not written fails the
 // run after every other firewall was written.
@@ -313,7 +369,7 @@ func TestWAFProofCorpusCopy(t *testing.T) {
 			enum = s
 		}
 	}
-	for _, r := range []string{wafNotComposed, wafUnreachable, wafProofFailed} {
+	for _, r := range []string{wafNotComposed, wafUnreachable, wafProofFailed, wafPortsInUse} {
 		if !strings.Contains(enum, " "+r+",") && !strings.HasSuffix(enum, " "+r+"]") {
 			t.Errorf("the reason %s is not in the enum of status.reason (%q)", r, enum)
 		}

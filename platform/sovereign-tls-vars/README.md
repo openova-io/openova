@@ -13,6 +13,13 @@ Cilium Gateway's and console Gateway's listener arrays
 listeners. Those listeners admit only routes of the Gateway's own
 namespace: the redirect to https for every host.
 
+What stands in front of the shared Gateway reads its listeners too
+(NET-633): `SHARED_GATEWAY_HTTP_PORT` is the port the route
+`console-http-redirect` attaches to, and `SHARED_FRONT_SERVER_NAMES` and
+`SHARED_FRONT_CERTIFICATES` are the host names and certificates the
+Composition `waf-coraza` serves (Kustomization `provider-compositions`).
+Without a `WebApplicationFirewall` object nothing reads these two.
+
 `sovereign-tls` owns the shared Gateway: `PARENT_DOMAINS_LISTENERS_YAML` is
 its whole listener list, one https/http pair per zone, the pair of
 `*.<sovereignFQDN>` when no zone is that name, and `apex-https` for the bare
@@ -75,6 +82,12 @@ two-Helm-release-owner conflict on the same-named ConfigMap).
 | `parentZones` | `[]` | `${PARENT_DOMAINS_YAML}` cloud-init substitute |
 | `consoleGateway.httpsPort` | `443` | `${CONSOLE_GATEWAY_HTTPS_PORT:=443}` (Huawei hostNetwork sets `8443`) |
 | `consoleGateway.httpPort` | `80` | `${CONSOLE_GATEWAY_HTTP_PORT:=80}` (Huawei hostNetwork sets `8080`) |
+| `sharedGateway.httpsPort` | `443` | `${SOVEREIGN_GATEWAY_HTTPS_PORT:=443}`; `8444` behind the firewall `waf-coraza` |
+| `sharedGateway.httpPort` | `80` | `${SOVEREIGN_GATEWAY_HTTP_PORT:=80}`; `8081` behind the firewall `waf-coraza` |
+
+`8444` and `8081` are the ports the serving probe of the Applications knows
+beside the standard ones (`GatewayProbePort`, `core/controllers/pkg/serving`):
+behind other ports an Application's state reads Unknown.
 
 Empty `global.sovereignFQDN` (Catalyst-Zero / not-yet-provisioned)
 renders **zero** resources — see `chart/templates/configmap.yaml`'s
