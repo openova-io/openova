@@ -444,6 +444,15 @@ For partial-state recovery, see §2.2 and the `operator-recover-sovereign.sh` sc
 
 **Burned once on t124 (2026-05-16):** `DELETE /api/v1/deployments/{id}` is **record-only** — it does NOT destroy Hetzner resources. Use `POST /api/v1/deployments/{id}/wipe` with hcloud + S3 creds in the body — this is the canonical destructive operation (`tofu destroy` + `hetzner.Purge` + S3 delete).
 
+**While a wipe or a create runs, the parent's API is slow, not dead.** The engine runs inside the API's own container and shares its limits (4 processors, 6Gi). The liveness check allows 5 s for an answer and restarts the container only after 12 misses in a row, about two minutes without one answer. Do not restart the API by hand during that time: a restart breaks the wipe off. To see whether the container restarted, compare its restart count before and after:
+
+```bash
+kubectl -n <namespace> get pod -l app.kubernetes.io/name=catalyst-api \
+  -o custom-columns='POD:.metadata.name,RESTARTS:.status.containerStatuses[*].restartCount,LAST:.status.containerStatuses[*].lastState.terminated.reason'
+```
+
+`OOMKilled` under `LAST` means that the engine and the API together needed more memory than the limit: raise `catalystApi.resources.limits.memory` (in the literal manifest of a parent without Helm: `api-deployment-kustomize.yaml`), never the times of the check.
+
 ---
 
 ## §2 — Day-2 operations
@@ -1583,6 +1592,8 @@ A create request may ask that the Sovereign stands complete for some hours befor
 
 **When the status was emptied after *parent-release* had ended,** the engine writes `custodyHolder: self` again from the ended Job, repeats neither that step nor *ownership-pivot*, and goes on with *egress-block-test*. The console names the Sovereign as the holder of its custody as before. The other facts of the two steps (`pivot.*`, `release.*`) do not come back. One of them is needed later: a rotation of the cloud key stops with "the status holds no pivot.bootstrapSecretKeys". It holds names and no secret: a JSON object from each credential field of the provider pack to its key in the Secret `flux-system/cloud-credentials`, as the pack's `main.tf` writes them. Write it back by hand before the rotation.
 
+**When *egress-block-test* was killed while it held the network closed,** the engine opens every region itself, each with its own attempts, and goes on after a restart until each is read back as open. The key `egressHoldRegionsLeft` of the status ConfigMap names the regions that are left (`primary` is the engine's own); it is empty once all are open. While the step runs it names every region of the proof. A region that stays in it after the step has ended does not answer: look at that region's API server, the reason of each attempt is in the log of catalyst-api.
+
 ### 2.32 The gate's own mailbox, and part two of a judgment
 
 Part two of a judgment signs in as the owner with a mailed code (`tests/acceptance/sovereign/README.md`, "Part two"). It needs a mailbox that belongs to the gate alone.
@@ -1732,6 +1743,8 @@ Read its state in the ConfigMap `catalyst/self-sovereign-cutover-status`:
 **A run that waits for one node.** `cloudKey.notice` with the reason `reader-held` names it. Repair what the detail says; the next run goes on. Do not end a key at the cloud by hand while `cloudKey.replacedAt` is empty.
 
 **A key at the cloud that nobody recorded** (`unconfirmed-key`). A create call whose answer was lost leaves a key the Sovereign cannot prove to be its own, and it does not touch it. The notice shows its last four characters and when it was made. If nothing else uses it, delete it at the cloud and start one run as above.
+
+**The same CronJob corrects one input of an older Sovereign.** A hand-over of an earlier release left `SOVEREIGN_CONSUME` at `origin` in `platform/root/sovereign-base-inputs.yaml` of the first region (repository `openova/sovereign-regions`), so a machine made later asked the registry of the parent first. The first run after an upgrade sets that one value to `local` by a commit with the subject `base inputs: new nodes use the Sovereign's own registry`, and only when the cutover is complete and the region's own `SOVEREIGN_CONSUME` is `local`. No running machine changes. A file in which the value cannot be changed alone is left as it is: the run fails, names the file, and carries the key replacement on; set the value by a commit then.
 
 ### 2.38 Removing an Application for good
 

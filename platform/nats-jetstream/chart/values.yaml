@@ -144,6 +144,9 @@ nats:
       image:
         registry: harbor.openova.io
         repository: proxy-dockerhub/natsio/nats-box
+        # The subchart's own default, written here because the function test of
+        # a product's instance reads it while the subchart is off.
+        tag: 0.14.3
       merge:
         resources:
           requests: { cpu: 10m, memory: 32Mi }
@@ -264,3 +267,28 @@ nack:
   # No webhook or PodMonitor for the controller in our solo profile.
   podMonitor:
     enabled: false
+
+# ─── An instance of a product (ADR-0041) ─────────────────────────────────
+#
+# `platformInstance: false` turns this chart into the instance of one product:
+# no subchart, no JetStream controller, no stream of the platform, but the
+# server of templates/product-*.yaml with authentication on. The value is left
+# out here on purpose: without it the chart renders the platform's instance.
+# The Blueprint's spec.manifests.values sets it, with the credential source
+# below, so every installation from the catalog is an instance of a product.
+# The server image, GOMEMLIMIT and the resources are those of `nats.container`
+# above: both forms run the same server version.
+productInstance:
+  # 1, or 3 for a cluster that survives the loss of one server. Chosen at the
+  # install: a stream of one server is not taken over by a cluster.
+  servers: 1
+  storage:
+    # The volume of each server. A StatefulSet does not take another size later.
+    size: 10Gi
+    # Empty = the default class of the cluster.
+    storageClass: ""
+
+# The source of the credential, one entry `nats-client` in the form of
+# platform/secrets-lib. Empty here: the platform's instance has none, and an
+# instance of a product does not render without it.
+generatedSecrets: {}

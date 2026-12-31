@@ -1819,15 +1819,16 @@ spec:
               # stalled Pending 48+min waiting for scheduling headroom.
               # Actual steady-state usage observed at ~80-120Mi via
               # kubectl top; the 96Mi request fits comfortably with
-              # ~16Mi headroom. limit stays at 4Gi (multi-region
+              # ~16Mi headroom. The limit stays far above it (multi-region
               # helmwatch + tofu plan still need burst budget).
               #
               # 🛑 THE ~80-120Mi BASIS ABOVE NO LONGER DESCRIBES THIS BINARY
               # (measured on a test Sovereign 2026-08-04, #5642). Do not re-cite it to
-              # justify 96Mi, and do not "fix" this by raising the LIMIT.
+              # justify 96Mi, and do not "fix" this by raising the LIMIT (the
+              # limit below is sized for the engine, SOV-699, not for a leak).
               #
               # Live readings, catalyst-system/catalyst-api on a test Sovereign:
-              #   requests 96Mi / limits 4Gi, qosClass Burstable
+              #   requests 96Mi / limits 4Gi (then), qosClass Burstable
               #   restartCount 22, lastState OOMKilled exit 137
               #   kubectl top: 2678Mi   (27.9x the request)
               #   floor ~1min after a FRESH process start: 559Mi
@@ -1867,8 +1868,19 @@ spec:
               # /snapshot polls hit during phase 1. Bumped to 4Gi for
               # headroom — same machine has plenty (Hetzner CPX42 mothership
               # node is 16GB-resident).
-              cpu: 2000m
-              memory: 4Gi
+              # SOV-699: the engine (tofu and one provider program per cloud)
+              # runs as child processes INSIDE this container, so these limits
+              # are shared by the API and the engine. At 2000m / 4Gi the
+              # removal of an installation on two clouds used nearly all of
+              # the processor time and most of the memory, and the kernel held
+              # back every process of the container, the API too: no request
+              # was answered for 49 s. Now twice the processor time and 2Gi
+              # more. They are a ceiling, not a reservation: the request is
+              # unchanged. Both forms of this
+              # Deployment carry the same figures
+              # (tests/api-stays-up-while-the-engine-works.sh).
+              cpu: {{ .Values.catalystApi.resources.limits.cpu }}
+              memory: {{ .Values.catalystApi.resources.limits.memory }}
           # Liveness vs readiness — the split is REQUIRED, not cosmetic
           # (issue #530). /healthz is liveness: it returns 200 whenever
           # the catalyst-api process is up and the HTTP server is
@@ -1907,7 +1919,7 @@ spec:
           # AddCluster per region, each probing the Optional GroupVersions)
           # BEFORE it listens. With one region's API server down that boot
           # takes a probe timeout per unreachable region, and a restart then
-          # races the liveness window above (initialDelay 3 + 10 s x 3 = 33 s):
+          # raced the liveness window of that time (initialDelay 3 + 10 s x 3 = 33 s):
           # the kubelet killed it mid-boot and the region-kill drill failed on
           # the API of the surviving region. The startup probe holds liveness
           # off until /healthz answers once (same endpoint, so a hung process
@@ -1918,18 +1930,29 @@ spec:
               port: 8080
             periodSeconds: 5
             failureThreshold: 36
+          # The times allow for a BUSY container (SOV-699). With the defaults
+          # (an answer within 1 s, three misses in a row) the kubelet restarted
+          # an API that was only slow beside its engine, and the wipe it was
+          # running stood still. An answer may take 5 s, and only 12 misses in
+          # a row, about two minutes without one answer, count as a hung
+          # process: more than twice the 49 s measured. Readiness allows the
+          # same 5 s, so that a slow answer does not take the only replica out
+          # of the Service.
           livenessProbe:
             httpGet:
               path: /healthz
               port: 8080
             initialDelaySeconds: 3
             periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 12
           readinessProbe:
             httpGet:
               path: /readyz
               port: 8080
             initialDelaySeconds: 2
             periodSeconds: 5
+            timeoutSeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
             # readOnlyRootFilesystem deliberately false: the bootstrap installer
