@@ -44,11 +44,12 @@ func (p *panickingJobs) UpdateJobStep(ctx context.Context, id string, idx int, s
 	return p.memJobs.UpdateJobStep(ctx, id, idx, step)
 }
 
-// committed is a Job of request 7 whose change catalyst-api has committed.
+// committed is a Job of request 7 whose change catalyst-api has committed just
+// now, so its lease has not passed.
 func committed(jobs *memJobs, kind string) (*store.Job, appChangeData) {
 	j := day2Fresh("k")
 	j.ID, j.Kind, j.Status, j.AppRequest, j.AppID = "job-1", kind, "running", 7, "id-w"
-	j.Steps[0].Status = "completed"
+	j.Steps[0].Status, j.UpdatedAt = "completed", time.Now()
 	jobs.put(j)
 	return j, appChangeData{TenantID: "t-1", TenantSlug: "acme", AppSlug: "wordpress", AppID: "id-w", AppRequest: 7}
 }
