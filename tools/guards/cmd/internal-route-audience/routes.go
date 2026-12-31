@@ -82,6 +82,12 @@ var register = []row{
 		callers:  []place{{file: "platform/stalwart-sovereign/chart/templates/mail-domain.yaml"}},
 	},
 	{
+		paths:    []string{"/api/v1/internal/sign-in-codes"},
+		audience: "sign-in-codes",
+		server:   place{api + "signinrelay/signinrelay.go", "TokenAudience"},
+		callers:  []place{{file: "products/catalyst/chart/templates/org-services/auth.yaml"}},
+	},
+	{
 		paths:    []string{"/internal/v1/sessions"},
 		audience: "access-disposition",
 		server:   place{"core/controllers/access/internal/broker/internal.go", "DispositionAudience"},
