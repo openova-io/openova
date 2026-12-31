@@ -50,6 +50,7 @@ func newParentDomainsRouter(h *Handler) *chi.Mux {
 // path tests do.
 func seedActiveDeployment(t *testing.T, h *Handler, primaryFQDN string, orgPool ...string) *Deployment {
 	t.Helper()
+	t.Setenv("SOVEREIGN_FQDN", primaryFQDN) // the record is the Sovereign's own
 	now := time.Now().UTC()
 	pds := []provisioner.ParentDomain{}
 	for _, name := range orgPool {
@@ -322,6 +323,7 @@ func TestDeleteParentDomain_PrimaryLocked(t *testing.T) {
 // activeDeployment() picks it up.
 func TestAddParentDomain_PersistsAcrossRestart(t *testing.T) {
 	t.Setenv("CATALYST_PRIMARY_DOMAIN", "")
+	t.Setenv("SOVEREIGN_FQDN", "omani.works")
 
 	// Stub PDM — every call succeeds so the per-domain pipeline
 	// commits cleanly.
