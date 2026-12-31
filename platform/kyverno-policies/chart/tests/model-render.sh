@@ -116,6 +116,7 @@ WANT_CHECKS=(
   rbac-no-critical
   resource-limits
   resource-requests
+  route-host-ownership
   runasnonroot-readonlyrootfs
   secret-not-in-env
   stable-7d
@@ -290,7 +291,7 @@ assert_follows() {
     fi
   done < <(yq '.checks[] | select(.source == "kyverno") | .id + " " + .valuesKey' "$chart/model/checks.yaml")
   expect "6 each of the $off checks with a values block turned off alone leaves the model and the render" "${bad:-none}" "none"
-  expect "6 the checks with a values block" "$off" "22"
+  expect "6 the checks with a values block" "$off" "23"
   [ -z "$FAILED" ]
 }
 

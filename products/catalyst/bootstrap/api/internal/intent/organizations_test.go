@@ -178,6 +178,24 @@ func TestCreateOrganizationRefusesASpecItsSchemaRefuses(t *testing.T) {
 	}
 }
 
+// A name whose zone is another domain of the Sovereign is refused before the commit.
+func TestCreateOrganizationRefusesTheNameOfAnotherParentDomain(t *testing.T) {
+	f, _, d := newTest(t)
+	d.ParentDomains = []string{"orgs.example", "west.orgs.example"}
+	obj := organization("west")
+	if err := unstructured.SetNestedField(obj.Object, "orgs.example", "spec", "tenantPublic", "parentDomain"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := CreateOrganization(context.Background(), d, obj, testUser, gitwrite.ViaAPI)
+	var schema *SchemaError
+	if !errors.As(err, &schema) || !strings.Contains(err.Error(), "west.orgs.example") {
+		t.Fatalf("err %v; want a refusal that names the domain", err)
+	}
+	if n := len(f.Commits()); n != 0 {
+		t.Fatalf("%d commits; want none", n)
+	}
+}
+
 func TestUpdateOrganizationEditsTheFileAndHonoursIfMatch(t *testing.T) {
 	f, c, d := newTest(t)
 	if _, err := CreateOrganization(context.Background(), d, organization("acme"), testUser, gitwrite.ViaAPI); err != nil {
@@ -383,5 +401,33 @@ func TestOrganizationsReadyAnswersTheStateOfTheRoutes(t *testing.T) {
 	got, err := OrganizationsReady(context.Background(), func(context.Context) (Deps, error) { return d, nil })
 	if err != nil || got.Git != d.Git || got.FQDN != d.FQDN {
 		t.Fatalf("adopted: %+v, %v; want the dependencies", got, err)
+	}
+}
+
+// A slug that names the Sovereign, or a host of the platform, commits nothing;
+// one whose Organization has its file already is a conflict as every other.
+func TestCreateOrganizationRefusesANameOfThePlatform(t *testing.T) {
+	for slug, parent := range map[string]string{"example": "other.invalid", "registry": "other.invalid", "east": "invalid"} {
+		f, _, d := newTest(t)
+		if slug == "east" {
+			d.FQDN = "north.east.invalid"
+		}
+		obj := organization(slug)
+		_ = unstructured.SetNestedField(obj.Object, parent, "spec", "tenantPublic", "parentDomain")
+		_, err := CreateOrganization(context.Background(), d, obj, testUser, gitwrite.ViaAPI)
+		var schema *SchemaError
+		if !errors.As(err, &schema) || !strings.Contains(err.Error(), "spec.slug") {
+			t.Fatalf("%s: err %v; want a refusal of spec.slug", slug, err)
+		}
+		if n := len(f.Commits()); n != 0 {
+			t.Fatalf("%s: %d commits; want none", slug, n)
+		}
+	}
+	f, _, d := newTest(t)
+	putOrgFile(t, f, organization("registry"))
+	_, err := CreateOrganization(context.Background(), d, organization("registry"), testUser, gitwrite.ViaAPI)
+	var conflict *gitwrite.ConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("an Organization that has its file: err %v; want a conflict", err)
 	}
 }

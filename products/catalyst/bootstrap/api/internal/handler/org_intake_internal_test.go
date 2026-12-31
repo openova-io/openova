@@ -349,6 +349,8 @@ func TestInternalOrgCreate_RefusedBodiesCommitNothing(t *testing.T) {
 		{"a slug the platform keeps for its sign-in, master", `{"slug":"master","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "slug-taken", http.StatusUnprocessableEntity},
 		{"a slug the platform keeps for its sign-in, catalyst", `{"slug":"catalyst","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "slug-taken", http.StatusUnprocessableEntity},
 		{"a slug the platform keeps for its sign-in, openova", `{"slug":"openova","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "slug-taken", http.StatusUnprocessableEntity},
+		{"a slug that is the Sovereign's name", `{"slug":"otech","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "schema-invalid", http.StatusUnprocessableEntity},
+		{"a slug that names a host of the platform", `{"slug":"registry","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "schema-invalid", http.StatusUnprocessableEntity},
 		{"no owner", `{"slug":"zeta","planSlug":"m","tenantID":"t"}`, "invalid-owner-email", http.StatusUnprocessableEntity},
 		{"no tenant", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m"}`, "invalid-tenant-id", http.StatusUnprocessableEntity},
 		{"an event id that is not a label value", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t","eventID":"evt 1","commerce":{"packageSKU":"plan.m"}}`, "invalid-event-id", http.StatusUnprocessableEntity},

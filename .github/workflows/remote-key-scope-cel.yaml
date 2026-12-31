@@ -47,6 +47,15 @@
 # database_archive_test.go evaluates the admission rule database-archive-name
 # of bp-cnpg (platform/cnpg/chart) in the same package: a running database
 # keeps the name of its archive.
+#
+# webhook_exemption_label_test.go (SEC-648) evaluates the admission rule
+# webhook-exemption-label of bp-kyverno (platform/kyverno/chart) in the same
+# package, on the labelled objects of the render of platform/cilium/chart: who
+# writes the label that takes an object out of the policy engine's webhooks.
+#
+# route_being_deleted_test.go (SEC-648) evaluates the match conditions of the
+# policy route-host-ownership of bp-kyverno-policies
+# (platform/kyverno-policies/chart) on updates of a route that is being deleted.
 name: remote-key-scope-cel
 
 on:

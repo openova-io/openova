@@ -98,6 +98,8 @@ func main() {
 		BillingURL:      billingURL,
 		Pool:            pool,
 		SignInRealm:     os.Getenv("CATALYST_KC_REALM"),
+		// SEC-648: the Sovereign's own name is no Organization's zone.
+		SovereignFQDN: getEnv("SOVEREIGN_FQDN", ""),
 	}
 	// The internal routes judge their caller with the pod's projected token and
 	// the cluster CA (chart: organization.yaml volume kube-api-access). Without

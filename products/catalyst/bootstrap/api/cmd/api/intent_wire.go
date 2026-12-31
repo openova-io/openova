@@ -16,6 +16,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -174,12 +175,17 @@ func newIntentDeps(f *k8scache.Factory, clusterID string, getenv func(string) st
 	if err != nil {
 		return intent.Deps{}, err
 	}
+	domains := []string{}
+	for _, p := range handler.LoadOrganizationParentDomainsFromEnv() {
+		domains = append(domains, p.Name)
+	}
 	return intent.Deps{
-		Git:       w,
-		Cache:     newIntentCache(f),
-		ClusterID: clusterID,
-		FQDN:      strings.TrimSpace(getenv("SOVEREIGN_FQDN")),
-		SyncWait:  wait,
+		Git:           w,
+		Cache:         newIntentCache(f),
+		ClusterID:     clusterID,
+		ParentDomains: domains,
+		FQDN:          strings.TrimSpace(getenv("SOVEREIGN_FQDN")),
+		SyncWait:      wait,
 		// The flavors a virtual machine may take are the cloud profile's of role virtual-machine.
 		MachineFlavors: providersapi.New(cloudprofile.DefaultDir, providersapi.FromCluster(jobauth.InCluster)).MachineFlavors,
 	}, nil

@@ -20,6 +20,11 @@ This folder ships an umbrella Helm chart at `chart/` that wraps the upstream `ks
 - `kserve.controller.gateway.disableIstioVirtualHost: true` — Knative-Istio is NOT installed.
 - `bp-knative` is still installed (declared as a hard dependency in `blueprint.yaml`) so per-InferenceService annotation `serving.kserve.io/deploymentMode: Serverless` opts in to scale-to-zero on a per-Organization basis without infra changes.
 
+**What the admission policy `route-host-ownership` needs**: `createGateway: true` writes a Gateway in the namespace `kserve`, and only the namespaces of the platform write Gateways and routes for hosts of the platform (`platform/kyverno-policies`). This Blueprint is not in the bootstrap kit, so `kserve` is not one of them. Two ways to install it:
+
+- Set `kserve.controller.gateway.ingressGateway.createGateway: false` and `kserveGateway: kube-system/cilium-gateway-console`, and give each InferenceService a host under its Organization's zone. This needs no change of the policy.
+- Where the platform itself serves the models, add `kserve` to `compliancePolicies.routeHostOwnership.platformNamespaces` of `bp-kyverno-policies` and to `routeNamespaces` of `bp-sovereign-tls-vars`, the same list in both.
+
 ---
 
 ## Overview

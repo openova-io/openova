@@ -356,6 +356,24 @@ checks:
     remediation: >-
       Expose the Service directly instead: a ClusterIP Service fronted by a
       gateway route, or the cilium LB-IPAM address.
+  - id: route-host-ownership
+    title: A route names only hosts its namespace owns
+    source: kyverno
+    axis: exposure
+    severity: critical
+    mandatory: true
+    ownerSide: organization
+    valuesKey: routeHostOwnership
+    description: >-
+      On the platform's Gateways a host belongs to one owner. A route is
+      admitted only when its namespace owns every host it names. The console
+      host of an Organization and the platform's own hosts admit routes of the
+      platform's namespaces only, and a route that names no host is refused. A
+      route that stood before the rule is reported here until it is changed.
+    remediation: >-
+      Name in spec.hostnames only hosts under the zone of the Organization, such
+      as shop.<zone>, and never console.<zone>; or delete the route when nothing
+      uses it.
   # vulnerabilities (security; CMP-091, rule V: one finding per workload,
   # from the scanner's vulnerability reports and the deadlines of
   # model.yaml vulnerability)

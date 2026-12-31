@@ -1,0 +1,134 @@
+# The two Gateways of a Sovereign acme.orgs.example whose own parent zone
+# orgs.example is also the zone its Organizations get names in, with an
+# Organization acme: the listener console-https-acme names the zone of the Sovereign.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: ClusterResource
+metadata:
+  name: cluster-resources
+spec:
+  crds:
+    - ../route-host-ownership/crd-httproutes.yaml
+    - ../route-host-ownership/crd-grpcroutes.yaml
+    - ../route-host-ownership/crd-tlsroutes.yaml
+    - ../route-host-ownership/crd-tcproutes.yaml
+    - ../route-host-ownership/crd-udproutes.yaml
+    - ../route-host-ownership/crd-listenersets.yaml
+    - ../route-host-ownership/crd-gateways.yaml
+  resources:
+    - apiVersion: gateway.networking.k8s.io/v1
+      kind: Gateway
+      metadata:
+        name: cilium-gateway
+        namespace: kube-system
+      spec:
+        gatewayClassName: cilium
+        listeners:
+          - name: http
+            hostname: "*.orgs.example"
+            port: 80
+            protocol: HTTP
+            allowedRoutes: {namespaces: {from: Same}}
+          - name: https
+            hostname: "*.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - key: kubernetes.io/metadata.name
+                      operator: In
+                      values: [catalyst-system, chargeback, gitea, grafana, harbor, keycloak, kube-system, model-gateway, notification, oidc-gate, openbao, powerdns, powerdns-admin]
+          - name: https-sovereign
+            hostname: "*.acme.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - key: kubernetes.io/metadata.name
+                      operator: In
+                      values: [catalyst-system, chargeback, gitea, grafana, harbor, keycloak, kube-system, model-gateway, notification, oidc-gate, openbao, powerdns, powerdns-admin]
+    - apiVersion: gateway.networking.k8s.io/v1
+      kind: Gateway
+      metadata:
+        name: cilium-gateway-console
+        namespace: kube-system
+      spec:
+        gatewayClassName: cilium
+        listeners:
+          - name: console-https
+            hostname: "console.acme.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - key: kubernetes.io/metadata.name
+                      operator: In
+                      values: [catalyst-system, chargeback, gitea, grafana, harbor, keycloak, kube-system, model-gateway, notification, oidc-gate, openbao, powerdns, powerdns-admin]
+          - name: api-https
+            hostname: "api.acme.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - key: kubernetes.io/metadata.name
+                      operator: In
+                      values: [catalyst-system, chargeback, gitea, grafana, harbor, keycloak, kube-system, model-gateway, notification, oidc-gate, openbao, powerdns, powerdns-admin]
+          - name: marketplace-https
+            hostname: "marketplace.acme.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - key: kubernetes.io/metadata.name
+                      operator: In
+                      values: [catalyst-system, chargeback, gitea, grafana, harbor, keycloak, kube-system, model-gateway, notification, oidc-gate, openbao, powerdns, powerdns-admin]
+          - name: console-https-acme
+            hostname: "*.acme.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - key: kubernetes.io/metadata.name
+                      operator: In
+                      values: [acme, catalyst-system]
+          - name: console-https-beta
+            hostname: "*.beta.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - key: kubernetes.io/metadata.name
+                      operator: In
+                      values: [beta, catalyst-system]
+          - name: console-https-shop
+            hostname: "*.shop.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - key: kubernetes.io/metadata.name
+                      operator: In
+                      values: [gamma, catalyst-system]

@@ -1615,6 +1615,38 @@ The alert `AuditRecordWaiting` says that the control-plane API holds at least on
 3. For a file that cannot be read: keep a copy with the incident, find the change it stands for from its text and the time of the file, and note it there. Take the file out of the folder only then; the count follows at the next start of the API.
 
 Never remove a waiting file to end the alert: it is the only record of its change. The proof of the repair is `catalyst_audit_records_waiting` at 0, the log line `waiting records reached the stream`, and the records in the audit listing, each once.
+### 2.35 Before an upgrade that brings route-host-ownership
+
+The admission policy `route-host-ownership` (`platform/kyverno-policies`) admits a route of the platform's Gateways only when its namespace owns every host the route names (`docs/SECURITY.md`). A route that stands already keeps serving and nothing deletes it, but every further create or update of it is refused, also one that changes nothing.
+
+**What an owner sees when such a route is still there after the upgrade.** Flux sends every object of a Kustomization as a dry run on each pass. So the Kustomization that holds the route is not `Ready` within one interval, its condition carries the line of the refusal, and none of its other objects is updated until the route is corrected or deleted in Git. A HelmRelease that renders such a route fails at its next upgrade, that release alone. The Kustomizations of an Organization that the platform writes hold no route on the host cluster: an Application's route inside a vCluster is accepted there, only its copy on the host is refused, and the Organization's other Applications go on.
+
+**The upgrade waits for these reads**: it starts when each route and object they find is corrected. All four change nothing; the first, the second and the fourth run in each region.
+
+1. The routes and their hosts:
+   ```
+   kubectl get httproutes.gateway.networking.k8s.io,grpcroutes.gateway.networking.k8s.io,tlsroutes.gateway.networking.k8s.io -A -o custom-columns=KIND:.kind,NS:.metadata.namespace,NAME:.metadata.name,HOSTS:.spec.hostnames,'KUSTOMIZATION:.metadata.labels.kustomize\.toolkit\.fluxcd\.io/name','HELMRELEASE:.metadata.labels.helm\.toolkit\.fluxcd\.io/name'
+   ```
+   The last two columns name what applies the route, and so what stops when it is refused.
+2. The owner of each zone: a listener `console-https-<label>` carries the zone of one Organization and names its namespace; every other listener carries hosts of the platform.
+   ```
+   kubectl -n kube-system get gateways.gateway.networking.k8s.io -o jsonpath='{range .items[*].spec.listeners[*]}{.name}{"\t"}{.hostname}{"\t"}{.allowedRoutes.namespaces.selector.matchExpressions[*].values}{"\n"}{end}'
+   ```
+3. The Organizations, beside the Sovereign's own name:
+   ```
+   kubectl get organizations.orgs.openova.io -A -o custom-columns=NAME:.metadata.name,PARENT:.spec.tenantPublic.parentDomain
+   ```
+4. The objects with the label that the policy engine leaves out. The admission rule `webhook-exemption-label` (`platform/kyverno`) keeps it for the network agent's installation:
+   ```
+   kubectl get $(kubectl api-resources --verbs=list -o name | paste -sd,) -A -l app.kubernetes.io/part-of=cilium -o custom-columns=KIND:.kind,NS:.metadata.namespace,NAME:.metadata.name,'RELEASE:.metadata.annotations.meta\.helm\.sh/release-name'
+   ```
+   Outside `kube-system` and `kyverno` each one is of the release `cilium` or was made by the agent's operator in `cilium-secrets`. Take the label off any other object: from then on the policies judge it.
+
+A route of a namespace outside `compliancePolicies.routeHostOwnership.platformNamespaces` needs a change before the upgrade when it names no host, a wildcard, a host that begins with `console.`, or a host that read 2 gives to another owner. Set the host in the Application's parameters to `<name>.<zone>` of its Organization, or delete the route when nothing uses it.
+
+An Organization of read 3 whose `NAME.PARENT` is the Sovereign's own name has no zone of its own: every host there is the platform's. The Organization keeps running and can be changed, a new one of that name is refused, and the routes of its Applications under that zone are refused as above. Give those Applications hosts of a domain of its own before the upgrade.
+
+The proof after the upgrade: the check `route-host-ownership` on the compliance page of the console lists no route. Each line it lists names the route, the host and the owner of the host.
 
 ## §3 — Blueprint authoring
 

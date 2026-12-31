@@ -65,6 +65,7 @@ import (
 	"github.com/google/uuid"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/core/services/shared/orgslug"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/tenantpublic"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -848,6 +849,10 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 		// BYO domain is the canonical key), but we still validate the
 		// CNAME against any parent in the pool below at the DNS step.
 		parent = ""
+	}
+	if msg := orgslug.Refusal(subdomain, parent, otech, h.routeOwners(subdomain).Parents...); msg != "" { // SEC-648
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "subdomain-reserved", "detail": msg})
+		return
 	}
 	// CTL-180 — the Organization is a commit; until the live Organizations
 	// are adopted the route answers 503 intent-not-ready and keeps nothing.

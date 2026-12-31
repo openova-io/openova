@@ -51,6 +51,9 @@ type Deps struct {
 	ClusterID string        // the cache's identifier of the cluster that applies the intent
 	FQDN      string        // this Sovereign's FQDN
 	SyncWait  time.Duration // CATALYST_INTENT_SYNC_WAIT, default 15s
+	// ParentDomains are the domains this Sovereign serves Organizations under; no new Organization takes
+	// a name whose zone is or holds one.
+	ParentDomains []string
 	// MachineFlavors returns the flavors a virtual machine may take (the cloud profile's flavors of role
 	// virtual-machine). Nil refuses the create of a virtual machine and an edit that changes its flavor,
 	// with 503 intent-not-configured; an edit that keeps the flavor reads no profile.

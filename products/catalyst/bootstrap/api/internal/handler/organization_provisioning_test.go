@@ -329,6 +329,8 @@ func TestCreateOrganization_ValidationErrors(t *testing.T) {
 		{"address-that-cannot-be-stored", `{"subdomain":"acme","admin_email":"a${x}@b.test"}`, 400},
 		{"name-that-cannot-be-stored", `{"subdomain":"acme","admin_email":"a@b.test","company_name":"Acme ${x}"}`, 400},
 		{"bad-mode", `{"subdomain":"acme","admin_email":"a@b.test","domain_mode":"oops"}`, 400},
+		{"name-of-the-sovereign", `{"subdomain":"otech","admin_email":"a@b.test"}`, 422},
+		{"name-of-the-platform", `{"subdomain":"registry","admin_email":"a@b.test"}`, 422},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -341,6 +343,19 @@ func TestCreateOrganization_ValidationErrors(t *testing.T) {
 				t.Errorf("status: want %d got %d body=%s", tc.want, w.Code, w.Body.String())
 			}
 		})
+	}
+}
+
+// A name whose zone is another parent domain of the Sovereign is refused.
+func TestCreateOrganization_NameOfAnotherParentDomain(t *testing.T) {
+	h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+	h.orgTenantDeps.ParentDomains = []OrganizationParentDomain{
+		{Name: "orgs.example", Role: "org-pool", NSFlipReady: true}, {Name: "west.orgs.example", Role: "org-pool", NSFlipReady: true}}
+	w := httptest.NewRecorder()
+	h.HandleCreateOrganization(w, httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
+		strings.NewReader(`{"subdomain":"west","admin_email":"a@b.test","parent_domain":"orgs.example"}`)))
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "west.orgs.example") {
+		t.Errorf("status %d body %s; want 422 that names the domain", w.Code, w.Body.String())
 	}
 }
 

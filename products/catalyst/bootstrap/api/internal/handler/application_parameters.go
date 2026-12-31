@@ -1,10 +1,11 @@
 package handler
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/consolegateway"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
 
@@ -74,7 +75,7 @@ import (
 // (orgTenantBPAgenity) already resolves correctly (its httpRoute.hostnames[0]
 // = agenity.<slug>.<pool> derives console.<slug>.<pool>); this stamp closes
 // the Application-CR install door. orgConsoleHost is resolved from the tenant
-// registry (h.orgConsoleHostFor); empty ⇒ no stamp (mothership /
+// registry (h.routeOwners); empty ⇒ no stamp (mothership /
 // Catalyst-Zero / unresolvable — fail-closed, the chart's existing behaviour
 // applies), and an explicit caller value is never clobbered (same deference
 // as stampAgenitySovereignFqdn).
@@ -406,7 +407,7 @@ func stampOpenovaMCPOrgParameters(params map[string]interface{}, sovereignFQDN, 
 	setIfAbsentString(params, "mode", "organization")
 	stampOpenovaMCPSovereignFqdn(params, sovereignFQDN)
 	stampOpenovaMCPTenantHost(params, orgConsoleHost)
-	stampOpenovaMCPGateHost(params, orgConsoleHost)
+	routehosts.StampMCP(params, orgConsoleHost)
 }
 
 // stampOpenovaMCPSovereignFqdn sets `parameters.sovereignFqdn` — see
@@ -436,103 +437,17 @@ func stampOpenovaMCPTenantHost(params map[string]interface{}, orgConsoleHost str
 	params["organization"] = org
 }
 
-// stampOpenovaMCPGateHost sets `parameters.httpRoute.hostnames[0]` to the
-// Org's public MCP host (mcp.<slug>.<pool>, the exact inverse derivation of
-// stampAgenityGateHost's agenity.<slug>.<pool>) and
-// `parameters.httpRoute.parentRef` to consolegateway.ParentRef — see
-// stampOpenovaMCPOrgParameters. The parentRef stamp is independent of the
-// hostnames deference: even a caller who pinned their own hostnames still
-// needs the console-gateway parentRef corrected (the chart default parents
-// the Sovereign-wide gateway, which has no listener path a per-Org install
-// can rely on being routed the same way). No-op (whole function) when
-// orgConsoleHost is empty (mothership / unregistered tenant — fail-closed,
-// chart defaults hold).
-func stampOpenovaMCPGateHost(params map[string]interface{}, orgConsoleHost string) {
-	host := strings.ToLower(strings.TrimSpace(orgConsoleHost))
-	if host == "" {
-		return
+// routeOwners is what routehosts.Refusal decides a host by (SEC-648), and the
+// Organization's console host for the parameters the API stamps.
+func (h *Handler) routeOwners(orgRef string) routehosts.Owners {
+	o := routehosts.Owners{Namespace: orgNamespace(orgRef), Installation: cmp.Or(h.orgTenantDeps.OTECHFQDN, h.sovereignFQDN())}
+	for _, p := range append(h.poolDomainsForOrgCreate(h.orgTenantDeps), h.ParentDomainsForOrgCreate()...) {
+		o.Parents = append(o.Parents, p.Name)
 	}
-	// console.<slug>.<pool> → <slug>.<pool>; require a dotted host so a bare
-	// label can't produce a zone-less "mcp." host.
-	parts := strings.SplitN(host, ".", 2)
-	if len(parts) != 2 || parts[1] == "" {
-		return
+	if h.tenants != nil {
+		o.Register(h.tenants.List(), orgRef)
 	}
-	gateHost := "mcp." + parts[1]
-
-	hr, _ := params["httpRoute"].(map[string]interface{})
-	if hr == nil {
-		hr = map[string]interface{}{}
-	}
-	if existing, ok := hr["hostnames"].([]interface{}); !ok || len(existing) == 0 {
-		hr["hostnames"] = []interface{}{gateHost}
-	}
-	setIfAbsentMap(hr, "parentRef", consolegateway.ParentRef())
-	params["httpRoute"] = hr
-}
-
-// orgConsoleHostFor resolves the Org's public console host
-// (console.<slug>.<poolParentDomain>) for an Org ref from the tenant
-// registry — the SAME table the org-scoped install path resolves
-// X-Tenant-Host against, so the stamped tenantHost is by construction a
-// registered tenant. Returns "" when the registry is unwired (mothership /
-// CI) or holds no row for this Org (fail-closed — the caller skips the
-// stamp).
-func (h *Handler) orgConsoleHostFor(orgRef string) string {
-	if h == nil || h.tenants == nil {
-		return ""
-	}
-	return orgConsoleHostFromRegistrations(h.tenants.List(), orgRef)
-}
-
-// orgConsoleHostFromRegistrations is the pure resolver behind
-// orgConsoleHostFor. The Org ref arrives in several dialects depending on
-// the door: the real Org namespace (`org-<uuid>` or the slug — the org-scoped
-// install door forces this), a bare slug ("nstar"), or the dotted Org zone
-// ("nstar.omani.homes"). Matching, in preference order:
-//
-//  1. registration.OrganizationNamespace == orgNamespace(ref) — the exact
-//     namespace binding (covers the org-door's forced namespace and a
-//     slug-named namespace);
-//  2. the Org slug of the registration's Host (console.<slug>.<pool> →
-//     <slug>, via orgSlugFromHost) == the ref's leading DNS label (covers
-//     the sovereign-admin door's dotted Org-zone refs).
-//
-// Only tenant_kind=org rows participate. Ties resolve to the
-// lexicographically-smallest host so the result is deterministic regardless
-// of registry iteration order.
-func orgConsoleHostFromRegistrations(regs []store.TenantRegistration, orgRef string) string {
-	ref := strings.TrimSpace(orgRef)
-	if ref == "" {
-		return ""
-	}
-	ns := orgNamespace(ref)
-	slug := leadingDNSLabel(ref)
-	nsMatch, slugMatch := "", ""
-	for _, reg := range regs {
-		if reg.TenantKind != store.TenantKindOrg {
-			continue
-		}
-		host := strings.ToLower(strings.TrimSpace(reg.Host))
-		if host == "" {
-			continue
-		}
-		if regNS := strings.ToLower(strings.TrimSpace(reg.OrganizationNamespace)); regNS != "" && regNS == ns {
-			if nsMatch == "" || host < nsMatch {
-				nsMatch = host
-			}
-			continue
-		}
-		if slug != "" && orgSlugFromHost(host) == slug {
-			if slugMatch == "" || host < slugMatch {
-				slugMatch = host
-			}
-		}
-	}
-	if nsMatch != "" {
-		return nsMatch
-	}
-	return slugMatch
+	return o
 }
 
 // setIfAbsentMap sets key=val only when the destination has no non-empty
@@ -552,17 +467,6 @@ func setIfAbsentString(dst map[string]interface{}, key, val string) {
 		return
 	}
 	dst[key] = val
-}
-
-// leadingDNSLabel returns the first DNS label (everything before the first
-// dot) of an Org ref, lower-cased + trimmed. "nstar2.omani.homes" → "nstar2";
-// "acme" → "acme"; "" → "".
-func leadingDNSLabel(ref string) string {
-	r := strings.ToLower(strings.TrimSpace(ref))
-	if i := strings.IndexByte(r, '.'); i >= 0 {
-		r = r[:i]
-	}
-	return r
 }
 
 // isAgenityBlueprint reports whether the blueprint id refers to bp-agenity

@@ -1,0 +1,183 @@
+# The routes of the suite; kyverno-test.yaml says which of them the policy admits.
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sign-in-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "auth.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "api.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: registry-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "registry.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: name-nobody-serves
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: below-the-api-host
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.api.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: host-of-beta
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.beta.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sign-in-host
+  namespace: keycloak
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "auth.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: registry-host
+  namespace: harbor
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "registry.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api-host
+  namespace: catalyst-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "api.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: console-host
+  namespace: catalyst-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "console.acme.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: own-host
+  namespace: beta
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.beta.orgs.example"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: own-domain
+  namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames:
+    - "shop.example.org"
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
