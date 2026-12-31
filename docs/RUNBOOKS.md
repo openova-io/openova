@@ -4243,25 +4243,40 @@ Off by default ([ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-o
 | a request whose `Host` is not a well-formed name: letters, digits, dots, hyphens and underscores, then at most one port of digits | refused by the proxy itself on every host and both ports, mostly with 403 (`RBAC: access denied`), whatever state the filter is in. This includes an IPv6 address, for which no route exists |
 | `console.<fqdn>`, `api.<fqdn>`, `marketplace.<fqdn>` and every host of an Organization | **not covered by this firewall**: they use the console Gateway, which has a firewall of its own with its own switch ([below](#the-console-gateways-own-firewall)). An installation without that second Gateway has them on the shared one: there they are watched like every other host, and the 413 above reaches their uploads |
 
-What the firewall does not judge, on purpose:
+What the firewall does not judge, on purpose. **Each exception names the one host it was made for and holds nowhere else:**
 
-- These secrets, so that none is refused and none is written to the log:
+| Host | What passes | Which limits do not hold |
+|---|---|---|
+| `auth.<fqdn>` | the secrets listed below | no rule judges these fields; the 128 KiB limit holds |
+| `auth.<fqdn>` | `POST /admin/realms`, the import of a whole realm | no rule judges the body, and the 128 KiB limit does not hold for it |
+| `auth.<fqdn>` | a local address as the return of a sign-in, in the fields listed below | rules 931100 and 934110 for these fields |
+| `marketplace.<fqdn>` | the tagline and the description of an app or an industry that the back office saves (`POST` and `PUT` on `/api/catalog/admin/apps` and `/api/catalog/admin/industries`, and on one entry below them) | rules 932235, 932370 and 942350 for these two fields. They refuse an ordinary sentence such as "Host your mail; find any message" |
+| `marketplace.<fqdn>` | the name, the slug and the first 10 dependencies of an app saved there | rule 932260 for these fields. It refuses the name of a program, and the shipped WordPress depends on the app `mysql` |
+| a host with `requestBody: pass`, by its own entry in `hostOverrides` | every body, gRPC included, and the addresses of `git` | no rule judges a body and it has no limit; rules 911100 and 920420 (methods, content types) do not hold, nor 930130 for the addresses of `git` |
+| the hosts of the Organizations (`spec.organizationHosts`) | as in the line above | the same |
+| the host of an entry in `exclusions` | what the entry names: a path and its rules, until its end date | the rules it names, on that path |
+
+Every other rule, field, path and method of these hosts is judged. An application's own sign-in server on another host has none of these exceptions. Two rules are for every host: `PUT`, `PATCH` and `DELETE` are ordinary methods, and a gRPC body is not read (a host in `block` refuses gRPC, unless an entry of its own lets it pass).
+
+An Organization cannot write an exception. They stand in the Composition, for the functions of the platform itself, and in the object's `exclusions`, which a sovereign-admin commits; an entry without exactly one whole host name is refused.
+
+- These secrets, on `auth.<fqdn>` alone but for the last line, so that none is refused and none is written to the log:
   - on the paths under `/realms/`, in a form sent with `POST`, the fields `password`, `password-new`, `password-confirm`, `otp`, `totp`, `totpSecret`, `recoveryCodeInput`, `generatedRecoveryAuthnCodes`, `client_secret`, `client_assertion`, `token`, `refresh_token` and `subject_token`;
   - on `POST /admin/realms`, the import of a whole realm: the body;
   - on the paths under `/admin/realms/`, in JSON sent with `POST` or `PUT`: a user's password, the secret of an application, of an identity provider and of the mail server, and a directory's credential;
   - on every host with `requestBody: pass`: every body.
 
-  The list is exact: a secret under another name or on another path is judged, for example in a partial import (`/admin/realms/<realm>/partialImport`).
+  The list is exact: a secret under another name, on another path or on another host is judged, for example in a partial import (`/admin/realms/<realm>/partialImport`).
 
   An attack placed in one of them is not seen either. **Every other field is judged, a password of another application included.** Where such a value looks like an attack, the log holds the part that matched, and on a host in `block` the request is refused. So is a secret in an address, on every host. The list was measured with a stand-in behind the proxy, not with the real applications.
-- The addresses a sign-in returns to, by two rules only: 931100 and 934110, which refuse `localhost` and an address made of digits. `kubectl` and `bao login` sign in that way (`http://localhost:8000`, `http://localhost:8250/oidc/callback`). Every other rule judges these fields:
+- The addresses a sign-in returns to, on `auth.<fqdn>` alone and by two rules only: 931100 and 934110, which refuse `localhost` and an address made of digits. `kubectl` and `bao login` sign in that way (`http://localhost:8000`, `http://localhost:8250/oidc/callback`). Every other rule judges these fields:
   - on the paths under `/realms/`: `redirect_uri`, in the address and in a form;
   - when the admin console creates or saves a client (`/admin/realms/<realm>/clients`): `rootUrl`, `baseUrl` and the first 20 entries of `redirectUris` and of `webOrigins`.
 
   **Still refused on the sign-in host, with 403:** a local address in any other field, among them `post_logout_redirect_uri` (the return after a sign-out), a client's list of such addresses, its `adminUrl` and its logout address, which the sign-in server calls itself, the addresses of an identity provider, and a client that registers itself; and saving one of the built-in clients whose address holds a variable such as `${authBaseUrl}` (rules 932130 and 933135). To save one of these, set the sign-in host to `detect` in `hostOverrides` by commit, save, and set it back to `block`.
 - gRPC on a host that is only watched: its body passes, and the log has a line of rule 10033.
 
-**Before a host goes from `detect` to `block`**, read the matches in the log of `cilium-envoy` on every edge node. A host with `requestBody: pass` shows no match for its bodies: before that is taken away, know that a body of 128 KiB or more is refused from then on. A line names the path (`uri`), not the host that was asked: its field `hostname` is the server's own address.
+**Before a host goes from `detect` to `block`**, read the matches in the log of `cilium-envoy` on every edge node. The exceptions of the other hosts need no look: none of them holds for this one. A function that needs one gets an entry in `exclusions` with this host, as narrow as its path and its rule numbers. A host with `requestBody: pass` shows no match for its bodies: before that is taken away, know that a body of 128 KiB or more is refused from then on. A line names the path (`uri`), not the host that was asked: its field `hostname` is the server's own address.
 
 **An application that takes uploads on the shared Gateway** needs an entry in `hostOverrides` with `requestBody: pass`; the object takes at most eight entries, and seven are in use at the start. `requestBodyLimitKb` raises the limit for all hosts together.
 

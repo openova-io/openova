@@ -145,6 +145,9 @@ What it promises, a setting for each host or path, the contract already gives: `
    *The address a sign-in returns to may be a local one.* `kubectl` and `bao` sign in at `http://localhost`, and two rules (931100, 934110) refuse such an address in any field. These two, and no other rule,
    do not judge `redirect_uri` on the sign-in server's own paths, nor the address fields of a client that its admin API saves. The sign-in server compares `redirect_uri` with the client's list and does not call it.
    The address it does call, a client's `adminUrl`, stays judged. The runbook names what stays refused.
+   *Each exception belongs to one host* (NET-631). It names that host whole, in the first rule of its chain, as an entry of `exclusions` does; on any other host, blocking or watched, it does not exist. Those above
+   are for the sign-in host alone. The storefront's host has two of its own, for the texts and the names of the catalog that its back office saves. An Organization cannot write one: they stand in the Composition and in
+   the object, which come from Git. `tests/waf/front/exception_host_test.go` refuses one without a host.
 10. **An edge node takes the front only when it holds the filter file.** A DaemonSet checks the file on its own node and labels the node, and the
    front selects that label. A new edge node without the file has no front and no traffic of its own listener. That the proof asks every edge node and counts such a one as red is NET-630.
 11. **A pack without host ports gets no firewall by default.** On Hetzner the gateway first moves to host ports of edge nodes (ADR-0026, CLD-184).
