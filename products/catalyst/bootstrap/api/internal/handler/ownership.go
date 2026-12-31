@@ -19,7 +19,7 @@
 // at stamp time).
 //
 // SSE-stream caveat (GET /events): the helper writes the 404 body BEFORE
-// any SSE bytes are written.  Callers MUST invoke checkOwnership before
+// any SSE bytes are written.  Callers MUST invoke the check before
 // flushing any "data:" frame; once the response has been hijacked into
 // SSE mode, switching back to a JSON 404 is impossible.
 
@@ -153,10 +153,11 @@ func admitUnowned(h *Handler, w http.ResponseWriter, r *http.Request, id string)
 	return false
 }
 
-// readableHere asks the owner check for a read on a parent, which holds the
-// records of many owners. A Sovereign holds its own alone.
+// readableHere admits a read: of a Sovereign's own record whoever OrgScopeGuard
+// let through, a viewer too; of any other record, such as a child's on a parent,
+// the owner. A write, a credential or a raw machine log asks checkOwnership.
 func readableHere(h *Handler, w http.ResponseWriter, r *http.Request, dep *Deployment) bool {
-	return isChroot() || h.checkOwnership(w, r, dep)
+	return h.chrootServesDeployment(dep) || h.checkOwnership(w, r, dep)
 }
 
 // admitParentCredentials asks the admission policy whether req may be filled
@@ -193,7 +194,7 @@ func admitBearer(h *Handler, w http.ResponseWriter, r *http.Request, id, storedH
 }
 
 // administersOrReads admits a sovereign-admin and whoever readableHere admits:
-// on a Sovereign its session, elsewhere the owner of the deployment.
+// of a Sovereign's own record its session, of any other record the owner.
 func administersOrReads(h *Handler, w http.ResponseWriter, r *http.Request, dep *Deployment) bool {
 	return callerIsSovereignAdmin(r) || readableHere(h, w, r, dep)
 }

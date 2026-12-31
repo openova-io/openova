@@ -129,3 +129,16 @@ describe('ActionPill', () => {
     expect(screen.getByTestId('audit-action-pill-continuum-foo').textContent).toBe('continuum-foo')
   })
 })
+
+describe('AuditPage without a list', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('says that the role may not see it, without an empty table beside it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"error":"forbidden"}', { status: 403 })))
+    const { container } = render(withQuery(<AuditPage initialDeploymentId="dep-1" disableStream />))
+    expect((await screen.findByTestId('audit-err')).textContent).toBe('Your role may not see the RBAC audit trail.')
+    expect(container.textContent).not.toMatch(/HTTP|403|forbidden/)
+    expect(screen.queryByTestId('audit-empty')).toBeNull()
+    expect(container.querySelector('table')).toBeNull()
+  })
+})

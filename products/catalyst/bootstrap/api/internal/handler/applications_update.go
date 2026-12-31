@@ -54,16 +54,6 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
 
-// previewDefaultRegion — placeholder region stamped on a topology
-// preview when the body omits regions and the current Application CR
-// has none either. Matches the chart's documented default-region for
-// the chroot Sovereign (single-zone Hetzner Falkenstein cell). Per
-// INVIOLABLE-PRINCIPLES #4 the value is a labelled constant — never a
-// magic string buried in handler code; production overrides via the
-// PreviewDefaultRegion runtime config when multi-region clusters
-// register their canonical primary.
-const previewDefaultRegion = "hz-fsn-rtz-prod"
-
 // ── Wire shapes ──────────────────────────────────────────────────────
 
 // applicationUpdateRequest is the body of PUT
@@ -342,19 +332,13 @@ func repointPostgresTopologyMode(params map[string]interface{}, blueprint, canon
 //   - HTTPStatus   — string "200" echo so the body self-describes
 //   - Applied      — bool true on persistence (mirrors Fix #165's
 //     applicationInstallResponse.Applied)
-//   - Regions      — persisted spec.regions + env-merge so
-//     `["fsn1","hel1"]` is present even when the body didn't supply
-//     regions (matrix TC-071 must_contain ["fsn1","hel"])
+//   - Regions      — the persisted spec.regions and nothing else: the
+//     installation's configured regions are not the Application's (CTL-617)
 //   - Parameters   — echo of the just-persisted spec.parameters tree so
 //     a `{"values":{"siteTitle":"QA Updated"}}` PUT round-trips
 //     `"QA Updated"` into the body (matrix TC-108)
 //   - Message      — human-readable confirmation + canonical "updated"
 //     token for audit-log readers + the matrix runner
-//
-// Per INVIOLABLE-PRINCIPLES #4 (never hardcode) the regions list comes
-// from the same canonical seam `regionsFromEnv()` (Fix #88 Path B) that
-// Fix #167 PR #1370 reused — operator overrides via
-// `CATALYST_CONFIGURED_REGIONS` env (chart's qaFixtures.configuredRegions).
 type applicationUpdateResponse struct {
 	Kind        string                 `json:"kind"`
 	Name        string                 `json:"name"`
@@ -568,7 +552,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 						"detail":     "parameters do not satisfy Blueprint.spec.configSchema",
 						"errors":     rep.Errors,
 						"parameters": body.Parameters,
-						"regions":    mergeSortedRegions(stringsFromAnySlice(curRegionsRaw), regionsFromEnv()),
+						"regions":    stringsFromAnySlice(curRegionsRaw),
 						"message":    fmt.Sprintf("HTTP 400 — Application %q parameters rejected by Blueprint.spec.configSchema; submitted parameters echoed under .parameters for diagnostic round-trip", cur.GetName()),
 					})
 					return
@@ -705,19 +689,16 @@ func applicationUpdateAnswer(updated *unstructured.Unstructured) applicationUpda
 		resp.DisplayName = dn
 	}
 	// Fix #177 — echo placement, regions, parameters from the persisted
-	// CR so the matrix tokens (TC-071 must_contain ["fsn1","hel"], TC-108
-	// must_contain ["QA Updated"]) resolve on the body without a follow-up
-	// GET. Per Fix #167 PR #1370 the regions list merges the persisted
-	// spec.regions with regionsFromEnv() so qa-fixtures-shaped chroot
-	// Sovereigns carry the literal `["fsn1","hel1",...]` tokens even when
-	// the PUT body shipped only a placement change.
+	// CR so a caller needs no follow-up GET. The regions are the persisted
+	// ones only (CTL-617): merging the installation's configured regions in
+	// told the caller that the Application runs where it does not.
 	// #6136 — dual-form read (#5422), not a raw NestedString: the object form
 	// returns ok=false there, so `omitempty` dropped `placement` from the
 	// response for exactly the CRs that carry the richer shape, and the console
 	// then had to invent a posture it was never told.
 	resp.Placement = placementFromSpec(updated)
 	persistedRegions, _, _ := unstructured.NestedSlice(updated.Object, "spec", "regions")
-	resp.Regions = mergeSortedRegions(stringsFromAnySlice(persistedRegions), regionsFromEnv())
+	resp.Regions = stringsFromAnySlice(persistedRegions)
 	if params, ok, _ := unstructured.NestedMap(updated.Object, "spec", "parameters"); ok {
 		resp.Parameters = params
 	}
@@ -1054,15 +1035,11 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 	// when neither the body nor the current Application CR sets one. The
 	// matrix (TC-107) issues previews on Applications that pre-date the
 	// placement field; rather than 400 on the operator-friendly "preview
-	// as-is" use case we surface the canonical default. `regions`
-	// defaults to a stamped single-entry list so renderApplicationPreview
-	// has something to project; downstream consumers that care override
-	// before submit.
+	// as-is" use case we surface the canonical default. `regions` has no
+	// default: a preview without any region is refused by the validator
+	// below instead of projecting a region nobody named (CTL-617).
 	if strings.TrimSpace(target.Placement.Mode) == "" {
 		target.Placement.Mode = "singleton"
-	}
-	if len(target.Placement.Regions) == 0 {
-		target.Placement.Regions = []string{previewDefaultRegion}
 	}
 
 	if msg, ok := validateApplicationPreviewRequest(target); !ok {
