@@ -351,7 +351,8 @@ member that then left without landing is not held against the pull request: it i
 at it, at the draft flag and at the file below once more right before the merge. The label must exist: a repository
 without it merges nothing (`merge.log` says so). Once, before the first deploy:
 `gh label create hold --description "The runner does not merge this pull request"`, then set it on what is being read. **To hold
-all:** the file `/var/lib/ci/queue/merge.hold`. Nothing merges while a release cut runs. `ownci merge -dry`
+all:** the file `/var/lib/ci/queue/merge.hold`. A release cut holds nothing: it reads one fixed commit of main
+("Push mode" below), and what merges meanwhile is in the next one. `ownci merge -dry`
 prints what would happen, also while that file stands.
 
 **When it does not merge.** A pull request that GitHub refuses three times, or whose second round ended three times

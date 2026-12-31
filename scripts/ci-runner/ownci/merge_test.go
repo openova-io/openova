@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -53,7 +54,7 @@ func newMergeLab(t *testing.T) *mergeLab {
 	write(t, filepath.Join(l.dir, "host-jobs.txt"), "install.yaml install install\n", 0)
 	write(t, filepath.Join(l.dir, "not-run.txt"), "", 0)
 	l.q = &mergeQueue{repo: "o/r", ci: l.dir, tokenFile: token, client: &http.Client{Transport: l}, out: &l.out,
-		cutRuns: func() bool { return false }, now: func() int64 { l.clock++; return l.clock }}
+		now: func() int64 { l.clock++; return l.clock }}
 	if err := l.q.rules(filepath.Join(l.dir, "host-jobs.txt"), filepath.Join(l.dir, "not-run.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +356,6 @@ func TestWhatIsNotMerged(t *testing.T) {
 		"an unreadable record": func(l *mergeLab, p *pull) {
 			writeFiles(l.t, l.dir, map[string]string{"tested/" + p.Head.SHA + ".tsv": "x"})
 		},
-		"a release cut": func(l *mergeLab, _ *pull) { l.q.cutRuns = func() bool { return true } },
 		"the file that stops the queue": func(l *mergeLab, _ *pull) {
 			writeFiles(l.t, l.dir, map[string]string{"queue/merge.hold": ""})
 		},
@@ -375,6 +375,50 @@ func TestWhatIsNotMerged(t *testing.T) {
 	}
 }
 
+// A release cut takes one fixed commit of main, so it holds no merge up: here one runs on this machine,
+// under the lock of the release chains, from before the pass until after the merge.
+func TestTheQueueMergesWhileACutRuns(t *testing.T) {
+	l := newMergeLab(t)
+	l.open(1, "fix/a", map[string]string{"a/x": "2\n"}, "a.yaml", "tree.yaml")
+	writeFiles(t, l.dir, map[string]string{"run-workflow.sh": "echo runs\nread -r _ && echo ended\n"})
+	lock, err := os.Create(filepath.Join(l.dir, "push.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	cut := exec.Command("sh", filepath.Join(l.dir, "run-workflow.sh"), l.dir, "cut-release-candidate.yaml", "workflow_dispatch") //nolint:gosec // G204: the script above
+	end, err := cut.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	says, err := cut.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cut.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(says, make([]byte, len("runs\n"))); err != nil {
+		t.Fatal(err)
+	}
+	l.run()
+	l.merged(1)
+	// It ends only now, on this word: it ran the whole time.
+	if _, err := io.WriteString(end, "end\n"); err != nil {
+		t.Fatal(err)
+	}
+	last, err := io.ReadAll(says)
+	if err != nil || string(last) != "ended\n" {
+		t.Errorf("the cut did not run until after the merge: %q, %v", last, err)
+	}
+	if err := cut.Wait(); err != nil {
+		t.Error(err)
+	}
+}
+
 // What is set while a pass judges holds too: the look at the start of the pass is not the last one.
 func TestAHoldDuringThePassHolds(t *testing.T) {
 	for name, set := range map[string]func(l *mergeLab, p *pull){
@@ -383,7 +427,6 @@ func TestAHoldDuringThePassHolds(t *testing.T) {
 		"the file": func(l *mergeLab, _ *pull) {
 			writeFiles(l.t, l.dir, map[string]string{"queue/merge.hold": ""})
 		},
-		"a release cut": func(l *mergeLab, _ *pull) { l.q.cutRuns = func() bool { return true } },
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newMergeLab(t)

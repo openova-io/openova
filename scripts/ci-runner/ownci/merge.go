@@ -164,7 +164,6 @@ type mergeQueue struct {
 	dry                 bool
 	client              *http.Client
 	out                 io.Writer
-	cutRuns             func() bool
 	now                 func() int64
 
 	install, skipped map[string]bool
@@ -625,15 +624,12 @@ func (q *mergeQueue) refused(c candidate, why string) (again bool, err error) {
 	return false, os.WriteFile(path, append(had, '.'), 0o600)
 }
 
-// stopped says why nothing merges at all.
+// stopped says why nothing merges at all. A release cut is no reason: it reads one fixed commit of main.
 func (q *mergeQueue) stopped() string {
 	if _, err := os.Stat(filepath.Join(q.ci, "queue", "merge.hold")); err == nil {
 		return "the file queue/merge.hold stands"
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err.Error()
-	}
-	if q.cutRuns() {
-		return "a release cut runs"
 	}
 	return ""
 }
@@ -823,18 +819,6 @@ func (q *mergeQueue) pass() (again bool, err error) {
 	return false, nil
 }
 
-// cutRunsHere: a release cut runs on this machine (run-push.sh keeps every release here).
-func cutRunsHere() bool {
-	all, _ := filepath.Glob("/proc/[0-9]*/cmdline")
-	for _, f := range all {
-		b, _ := os.ReadFile(f) //nolint:gosec // G304: a process of this machine
-		if s := string(b); strings.Contains(s, "run-workflow.sh\x00") && strings.Contains(s, "\x00cut-release-candidate.yaml\x00") {
-			return true
-		}
-	}
-	return false
-}
-
 func runMerge(args []string) error {
 	fl := flag.NewFlagSet("merge", flag.ContinueOnError)
 	repo := fl.String("repo", "openova-io/openova", "owner/name")
@@ -855,7 +839,7 @@ func runMerge(args []string) error {
 	}
 	defer unlock()
 	q := &mergeQueue{repo: *repo, ci: *ci, tokenFile: *tokenFile, dry: *dry, client: &http.Client{Timeout: 60 * time.Second},
-		out: os.Stdout, cutRuns: cutRunsHere, now: func() int64 { return time.Now().UnixNano() }}
+		out: os.Stdout, now: func() int64 { return time.Now().UnixNano() }}
 	if err := q.rules(filepath.Join(*src, "host-jobs.txt"), filepath.Join(*src, "not-run.txt")); err != nil {
 		return err
 	}
