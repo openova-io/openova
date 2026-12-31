@@ -272,6 +272,7 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 			return out, copyTree(chart, out, "")
 		},
 		render: helmTemplate("helm"),
+		kube:   realKube(t),
 	}
 	images, err := chartImages(context.Background(), d, j, t.TempDir())
 	if err != nil {
@@ -348,6 +349,7 @@ func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
 					return out, copyTree(chart, out, "")
 				},
 				render: helmTemplate("helm"),
+				kube:   realKube(t),
 			}
 			images, err := chartImages(context.Background(), d, j, t.TempDir())
 			if err != nil {

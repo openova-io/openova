@@ -143,6 +143,7 @@ on:
       - 'docs/contracts/c5-kit-keys-settable.txt'
       - 'docs/contracts/c5-kit-keys.txt'
       - 'docs/contracts/c5-upstream-variables.schema.json'
+      - 'infra/node-content/manifest.yaml'
       - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
       - 'infra/providers/*/workspaces/cloud-values.yaml'
       - 'infra/providers/*/day2/postgresinstance/outputs.tf'

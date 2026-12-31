@@ -68,8 +68,10 @@ CHART_GLOBS = ("platform/*/chart", "products/*/chart", "products/*/*/chart")
 KIT = "clusters/_template/bootstrap-kit"
 FIXTURE = "tests/fixtures/variables/today.env"
 CNPG_API = "postgresql.cnpg.io/v1"
-# A Sovereign's cluster (NET-310): k3s v1.35.10 (Helm assumes v1.31, below bp-gateway-api's kubeVersion) and the seven kinds bp-cilium needs at v1.
-CLUSTER = ["--kube-version", "v1.35.10", "--api-versions", ",".join("gateway.networking.k8s.io/v1/" + k for k in "GatewayClass Gateway HTTPRoute GRPCRoute TLSRoute ReferenceGrant BackendTLSPolicy".split())]
+# The one place that names the K3s of a node (FND-649).
+K3S_MANIFEST = "infra/node-content/manifest.yaml"
+# What a Sovereign's cluster serves (NET-310): the seven kinds bp-cilium needs at v1. kube_version adds its Kubernetes.
+CLUSTER = ["--api-versions", ",".join("gateway.networking.k8s.io/v1/" + k for k in "GatewayClass Gateway HTTPRoute GRPCRoute TLSRoute ReferenceGrant BackendTLSPolicy".split())]
 HELM_TIMEOUT = int(os.environ.get("HELM_TIMEOUT", "60"))
 DEP_TIMEOUT = int(os.environ.get("DEP_TIMEOUT", "180"))
 SOURCE_MARKERS = (b"PodDisruptionBudget", b"postgresql.cnpg.io")
@@ -334,10 +336,23 @@ def ensure_dependencies(chart, deps, repo_config):
     return None if rc == 0 else (e.strip().splitlines() or ["rc=%d" % rc])[-1]
 
 
-def render(chart, release, namespace, values, tmp):
+def kube_version(root):
+    """The Kubernetes of a Sovereign: k3sVersion of the tree's node content, without its K3s part."""
+    try:
+        with open(os.path.join(root, K3S_MANIFEST)) as f:
+            m = re.search(r"^k3sVersion: (v\d+\.\d+\.\d+)\+k3s\d+$", f.read(), re.M)
+    except OSError as e:
+        raise CannotJudge("the K3s version of a node: %s" % e)
+    if m is None:
+        raise CannotJudge("%s names no k3sVersion such as v1.31.4+k3s1" % K3S_MANIFEST)
+    return m.group(1)
+
+
+def render(chart, release, namespace, values, kube, tmp):
     """The documents of one render, or the reason it failed."""
     yaml = yaml_module()
-    cmd = ["helm", "template", release, chart, "--namespace", namespace, "--api-versions", CNPG_API] + CLUSTER
+    cmd = ["helm", "template", release, chart, "--namespace", namespace, "--kube-version", kube,
+           "--api-versions", CNPG_API] + CLUSTER
     if values:
         vf = os.path.join(tmp, "values-%d.json" % len(os.listdir(tmp)))
         with open(vf, "w") as f:
@@ -380,6 +395,7 @@ def carries_budget_source(chart):
 
 def sweep(root, chart_dirs, kit_dir, env, unrenderable, log=print):
     """Render and judge every chart. Returns (findings, cannot, stats)."""
+    kube = kube_version(root)
     releases = kit_releases(kit_dir, env)
     by_chart = {}
     for r in releases:
@@ -407,7 +423,7 @@ def sweep(root, chart_dirs, kit_dir, env, unrenderable, log=print):
             failed = []
             for label, release, ns, values in plans:
                 key = "%s [%s]" % (rel, label)
-                docs, why = render(chart, release, ns, values, tmp)
+                docs, why = render(chart, release, ns, values, kube, tmp)
                 if docs is None:
                     stats["failed_renders"] += 1
                     failed.append((key, why))
@@ -574,7 +590,7 @@ def self_test():
                 "    spec:\n      containers: [{name: c, image: x}]\n---\n"
                 "apiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata:\n  name: w\nspec:\n  minAvailable: 1\n"
                 "  selector:\n    matchLabels: {app: w}\n"
-                "{{- if .Capabilities.APIVersions.Has \"postgresql.cnpg.io/v1\" }}\n---\n"
+                "{{- if and (eq .Capabilities.KubeVersion.Version \"v1.77.3\") (.Capabilities.APIVersions.Has \"postgresql.cnpg.io/v1\") }}\n---\n"
                 "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: db\nspec:\n"
                 "  instances: {{ .Values.instances }}\n{{- end }}\n")
             open(os.path.join(kit, "01-fixture.yaml"), "w").write(
@@ -582,6 +598,15 @@ def self_test():
                 "  namespace: flux-system\nspec:\n  releaseName: fixture\n  targetNamespace: fixture\n"
                 "  chart:\n    spec:\n      chart: bp-fixture\n      version: 0.1.0\n"
                 "  values:\n    replicas: ${FIXTURE_REPLICAS:=1}\n    instances: ${FIXTURE_INSTANCES:-1}\n")
+            # A tree that names no K3s judges nothing; with one, a render sees its Kubernetes.
+            try:
+                sweep(os.path.join(tmp, "repo"), [chart], kit, {}, {}, log=lambda *_: None)
+                expect("render: a tree without the K3s version of a node is refused", False)
+            except CannotJudge as e:
+                expect("render: the refusal names the K3s version: %s" % e, "K3s version of a node" in str(e))
+            manifest = os.path.join(tmp, "repo", K3S_MANIFEST)
+            os.makedirs(os.path.dirname(manifest))
+            open(manifest, "w").write("k3sVersion: v1.77.3+k3s1\n")
             findings, cannot, stats = sweep(os.path.join(tmp, "repo"), [chart], kit, {}, {}, log=lambda *_: None)
             want_b1 = [f for f in findings if "[kit 01-fixture.yaml] B1 PodDisruptionBudget fixture/w" in f]
             want_b2 = [f for f in findings if "[kit 01-fixture.yaml] B2 CNPG Cluster fixture/db" in f]

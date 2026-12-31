@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/tools/guards/internal/kubeversion"
 )
 
 // The cases that render and judge need helm, yq, kubectl, bash, Go and the
@@ -43,6 +45,7 @@ func needTools(t *testing.T) {
 // policy chart whose probe policy denies only after the window, and an
 // application chart with an upstream sub-chart, a test hook and a QA fixture.
 var fixture = map[string]string{
+	kubeversion.Manifest:                 "k3sVersion: v1.35.10+k3s1\n",
 	"tests/fixtures/variables/today.env": "SOVEREIGN_CONSUME=origin\nQA_FIXTURES_ENABLED=true\nOBJECT={\"quay.io\":\"proxy-quay\"}\nLIST=[\"b\", \"a\"]\nNUMBER=1.10\nVERSION=v1.10\nOFF=false\nON=true\n",
 	"platform/kyverno/chart/Chart.yaml":  "apiVersion: v2\nname: bp-kyverno\nversion: 0.1.0\nappVersion: \"v1.20.0\"\n",
 	"platform/kyverno/chart/templates/engine.yaml": `{{- range $c := list "admission-controller" "reports-controller" }}

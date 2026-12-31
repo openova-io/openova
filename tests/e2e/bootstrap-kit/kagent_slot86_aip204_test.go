@@ -189,7 +189,7 @@ func k86Helm(t *testing.T, helmBin, dir string, r k86Release) []map[string]any {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(helmBin, "template", r.name, dir, "--namespace", k86NS, "-f", vfile, //nolint:gosec // G204: the helm of the job, the chart of the tree
-		"--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2", "--kube-version", "v1.35.10",
+		"--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2", "--kube-version", kubeVersion(t),
 		"--api-versions", "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy",
 		"--skip-schema-validation")
 	out, err := cmd.Output()
