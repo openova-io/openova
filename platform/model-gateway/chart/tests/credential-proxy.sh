@@ -116,8 +116,8 @@ STANDING_URL="$(yq '.spec.traffic.extAuth.conditional[0].policy.url' "$TMP/auth.
 STANDING_HOST="${STANDING_URL#http://}"; STANDING_PATH="/${STANDING_HOST#*/}"; STANDING_HOST="${STANDING_HOST%%/*}"
 JWKS_HOST="$(yq '.spec.traffic.jwtAuthentication.providers[0].jwks.remote.backendRef | .name + "." + .namespace + ".svc.cluster.local:" + (.port | tostring)' "$TMP/auth.yaml")"
 [ "$STANDING_HOST" = "$JWKS_HOST" ] || die "the question goes to $STANDING_HOST, the keys come from $JWKS_HOST"
-API_SOURCE="$CHART_DIR/../../../products/catalyst/bootstrap/api/internal/agenttoken/standing.go"
-grep -q -x -F "const StandingPath = \"$STANDING_PATH\"" "$API_SOURCE" || die "catalyst-api does not serve $STANDING_PATH ($API_SOURCE)"
+# catalyst-api's own test holds the same path (testdata/routes.golden of its cmd/api).
+[ "$STANDING_PATH" = /api/v1/org/self/agent-standing ] || die "catalyst-api does not serve $STANDING_PATH"
 [ "$(yq '.spec.traffic.extAuth.conditional[0].policy | has("cache")' "$TMP/auth.yaml")" = false ] || die "an answer about a person must not be kept"
 echo "  the person behind a token is asked about at $STANDING_URL when $(yq '.spec.traffic.extAuth.conditional[0].condition' "$TMP/auth.yaml")"
 # The listener children's policy, from the render with the route on.
