@@ -56,6 +56,9 @@ global:
 # which holds arm64 and amd64. The node's registry mirror (registries.yaml,
 # written at first boot) serves registry.k8s.io and docker.io as for every
 # other chart of the kit that names an upstream image of those registries.
+# A registry is written without a slash at its end: upstream's own values end
+# with one, its image helper takes it off, and the release builder and the
+# image registry guard read the registry as the bare host.
 lvm-localpv:
   analytics:
     enabled: false
@@ -68,22 +71,22 @@ lvm-localpv:
       requests: { cpu: 10m, memory: 64Mi }
     resizer:
       image:
-        registry: registry.k8s.io/
+        registry: registry.k8s.io
         repository: sig-storage/csi-resizer
         tag: "v2.0.0@sha256:4a95d94e57ad82f6977cd8d4fdcfcfc0b83f02d990e4e7715b688c20970a906d"
     snapshotter:
       image:
-        registry: registry.k8s.io/
+        registry: registry.k8s.io
         repository: sig-storage/csi-snapshotter
         tag: "v8.2.0@sha256:dd788d79cf4c1b8edee6d9b80b8a1ebfc51a38a365c5be656986b129be9ac784"
     snapshotController:
       image:
-        registry: registry.k8s.io/
+        registry: registry.k8s.io
         repository: sig-storage/snapshot-controller
         tag: "v8.2.0@sha256:9dade8f2f3ab29e3919c41b343f8d77b12178ac51f25574d7ed2d45a3e3ef69d"
     provisioner:
       image:
-        registry: registry.k8s.io/
+        registry: registry.k8s.io
         repository: sig-storage/csi-provisioner
         tag: "v6.1.0@sha256:e5900dc98b0d02f317ea9572f3824983c47a2fb5d5fe2b160aedf1b99c14c9e4"
   lvmNode:
@@ -91,11 +94,11 @@ lvm-localpv:
       requests: { cpu: 10m, memory: 64Mi }
     driverRegistrar:
       image:
-        registry: registry.k8s.io/
+        registry: registry.k8s.io
         repository: sig-storage/csi-node-driver-registrar
         tag: "v2.13.0@sha256:d7138bcc3aa5f267403d45ad4292c95397e421ea17a0035888850f424c7de25d"
   lvmPlugin:
     image:
-      registry: docker.io/
+      registry: docker.io
       repository: openebs/lvm-driver
       tag: "1.10.1@sha256:41f73aba7f31eee4a033053d9c2f203e007a838c14823f3fd472c50651a98999"
