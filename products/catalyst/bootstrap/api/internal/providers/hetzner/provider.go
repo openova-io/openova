@@ -287,6 +287,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// returns empty.
 	verifyReport, verified := hcloudpurge.VerifyZeroOrphans(ctx, token, spec.SovereignFQDN, progress)
 	out.VerifiedZeroOrphans = verified
+	out.NotEmpty = !verified || len(verifyReport.Errors) > 0
 	out.DisksLeft = len(verifyReport.Volumes) > 0 || verifyReport.VolumesUnknown
 	if !verified {
 		out.ResidualOrphans = verifyReport.AsMap()

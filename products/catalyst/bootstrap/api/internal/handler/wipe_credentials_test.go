@@ -197,6 +197,9 @@ func (stubCLD111) Wipe(_ context.Context, spec providers.WipeSpec, _ func(string
 func (stubCLD111) ListServers(context.Context, string, string, providers.ProviderCreds) ([]providers.ServerInfo, error) {
 	return nil, nil
 }
+func (stubCLD111) MatchAccount(context.Context, providers.ProviderCreds, providers.Made) error {
+	return nil
+}
 func (stubCLD111) ValidateCreds(context.Context, providers.ProviderCreds) error { return nil }
 
 func init() { providers.RegisterProvider(stubCLD111Name, stubCLD111{}) }

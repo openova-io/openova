@@ -371,6 +371,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	e, err := p.engine(addr)
 	if err != nil {
 		out.Errors = append(out.Errors, "sweep and verification not run: "+err.Error())
+		out.NotEmpty = true
 		out.WipedAt = time.Now().UTC()
 		return out, nil
 	}
@@ -402,6 +403,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		out.ResidualOrphans = left.names()
 		out.Errors = append(out.Errors, fmt.Sprintf("%d object(s) of %s are still on the machine driver at %s after the wipe; see ResidualOrphans", left.count(), prefix, addr))
 	}
+	out.NotEmpty = !out.VerifiedZeroOrphans
 	out.WipedAt = time.Now().UTC()
 	return out, nil
 }

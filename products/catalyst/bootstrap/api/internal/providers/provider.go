@@ -312,6 +312,12 @@ type WipeResult struct {
 	// can finish. An adapter without a verification sets it all the same.
 	DisksLeft bool
 
+	// NotEmpty is true when the adapter read the account after its destroy and
+	// did not find it empty of the deployment: something still stands, or a kind
+	// could not be listed. The deployment's record then stays as well. An adapter
+	// that does not read the account leaves it false.
+	NotEmpty bool
+
 	// WipedAt — wall-clock timestamp the Wipe call returned.
 	WipedAt time.Time
 }

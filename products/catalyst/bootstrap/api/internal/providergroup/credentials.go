@@ -122,12 +122,15 @@ type WipeBody struct {
 	CredentialsByProvider map[string]map[string]string `json:"credentialsByProvider,omitempty"`
 }
 
+// nothingRemoved is in every refusal of a wipe.
+const nothingRemoved = "Nothing was removed"
+
 // Refused returns why a wipe may not start: the first cloud, in the order of
 // the calls, whose credentials did not resolve or lack a required one, or nil.
 func Refused(calls []Call, ownOnly bool) *providers.FieldError {
 	for k, c := range calls {
 		if c.Err != nil {
-			return c.Err
+			return &providers.FieldError{Field: c.Err.Field, Message: "the access to the cloud " + strconv.Quote(c.Provider()) + " cannot be used: " + c.Err.Message + ". " + nothingRemoved}
 		}
 		if fe := NoAccess(k, c, ownOnly); fe != nil {
 			return fe
@@ -178,7 +181,7 @@ func NoAccess(k int, c Call, ownOnly bool) *providers.FieldError {
 	}
 	return &providers.FieldError{Field: field, Message: "the wipe has no access to the cloud " + strconv.Quote(p) + ": " + missing.Message +
 		". Looked for in the request (" + field + "), the installation's record, the variables file of its work folder and " + mounted +
-		". Nothing was removed; send the field, or have the parent's own access mounted, and ask for the wipe again"}
+		". " + nothingRemoved + "; send the field, or have the parent's own access mounted, and ask for the wipe again"}
 }
 
 // MissingCredential returns the first credential field that the cloud

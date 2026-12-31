@@ -468,6 +468,8 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		}
 	}
 
+	out.NotEmpty = !out.VerifiedZeroOrphans
+
 	// Dedup ProviderPurge — across the retry passes a resource that took
 	// more than one pass to delete (listed-then-failed, then deleted on a
 	// later pass) gets appended more than once, so the success report would

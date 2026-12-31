@@ -51,7 +51,13 @@ type Report struct {
 	Groups []providergroup.Report `json:"groups,omitempty"`
 	// DisksLeft: a disk of the deployment still stands after the destroy, or could not be looked for.
 	DisksLeft bool `json:"disksLeft,omitempty"`
-	// RecordRetained: a group's tofu destroy failed or was refused, or DisksLeft, so objects may still
+	// NotEmpty: the account was read after the destroy and something of the deployment stands, or a kind
+	// of resource could not be listed.
+	NotEmpty bool `json:"notEmpty,omitempty"`
+	// AccountUnknown: the platform holds no state of an installation it made, so nothing tells which
+	// account it stands in.
+	AccountUnknown bool `json:"accountUnknown,omitempty"`
+	// RecordRetained: a group's tofu destroy failed or was refused, or one of the three above, so objects may still
 	// stand. The deployment's record stays (status "failed") and the wipe can be asked again; NextStep
 	// says so.
 	RecordRetained bool   `json:"recordRetained,omitempty"`
@@ -61,16 +67,30 @@ type Report struct {
 	ModelKeyStanding string `json:"modelKeyStanding,omitempty"`
 }
 
-// RetainRecord notes in the report that the record stays, because the destroy did not end well or,
-// after one that did, because of DisksLeft.
-func (r *Report) RetainRecord(id string) {
+// Close decides whether the record of deployment id may be closed, and notes in the report when it
+// stays: only a destroy that ended well in the installation's own account, which then was found empty, closes it.
+func (r *Report) Close(id string) {
+	if r.TofuDestroyed && !r.Left() {
+		return
+	}
 	r.RecordRetained = true
 	why := "the tofu destroy did not complete and cloud objects may still stand"
-	if r.TofuDestroyed {
+	switch {
+	case !r.TofuDestroyed:
+	case r.DisksLeft:
 		why = "the tofu destroy completed, but a disk is left or could not be looked for, and a disk costs money until it is deleted"
+	case r.NotEmpty:
+		why = "the tofu destroy completed, but the account was read and is not empty of the installation, or could not be read whole (residualOrphans and errors say what)"
+	case r.AccountUnknown:
+		r.NextStep = "the platform holds no state of this installation any more, so it cannot tell which account it stands in: the deployment record is kept. " +
+			"Look in the installation's own account; once nothing of it stands there, delete the record alone with DELETE /api/v1/deployments/" + id
+		return
 	}
 	r.NextStep = why + ": the deployment record is kept, ask for the wipe again with POST /api/v1/deployments/" + id + "/wipe"
 }
+
+// Left: something of the deployment may still stand after a destroy that ended well.
+func (r *Report) Left() bool { return r.DisksLeft || r.NotEmpty || r.AccountUnknown }
 
 // StandingKey notes that the model gateway's key stands after its end was asked for ("": none does).
 func (r *Report) StandingKey(note string) {
@@ -92,7 +112,7 @@ func PurgeTotal(p map[string][]string) int {
 // AddGroups folds the provider groups' reports into the wipe report (providergroup.Fold).
 func (r *Report) AddGroups(groups []providergroup.Report) {
 	f := providergroup.Fold(groups)
-	r.TofuDestroyed, r.VerifiedZeroOrphans, r.DisksLeft = f.TofuDestroyed, f.VerifiedZeroOrphans, f.DisksLeft
+	r.TofuDestroyed, r.VerifiedZeroOrphans, r.DisksLeft, r.NotEmpty = f.TofuDestroyed, f.VerifiedZeroOrphans, f.DisksLeft, f.NotEmpty
 	r.ProviderPurge, r.ResidualOrphans, r.S3Buckets = f.ProviderPurge, f.ResidualOrphans, f.S3Buckets
 	r.Errors = append(r.Errors, f.Errors...)
 }

@@ -192,8 +192,8 @@ type wipeResponse = wipereport.Report
 //     record stays, and this request may be sent again.
 //   - 400 Bad Request when the body cannot be parsed, when the record
 //     names no provider ("provider unknown", never defaulted), or when a
-//     cloud lacks its access or the body names a wrong one
-//     (providergroup.Refused, Bodies). Nothing is removed before that.
+//     cloud lacks its access, the body names a wrong one or the access opens
+//     another account (providergroup.Refused, Bodies, CheckAccounts). Nothing is removed before that.
 //   - 404 Not Found when the deployment id is unknown
 //   - 409 Conflict if a purge goroutine is ALREADY running for this
 //     deployment in this process (dep.wipeInFlight==true), OR (issue
@@ -272,13 +272,8 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// Issue #914 — minimum-life guard against externally-triggered
 	// wipes that destroy still-converging Sovereigns.
 	//
-	// One Sovereign (2026-05-05) was 28/40 components installed,
-	// 4 actively installing in their 15m install windows, when an
-	// external POST /wipe at T+24m destroyed it. Same shape as B2 #910
-	// (orchestrator marking deployment FAILED prematurely) but on the
-	// WIPE path. Whatever path triggered it (stale browser tab,
-	// decommission button on adjacent deployment, watchdog goroutine),
-	// the result is data destruction without warning.
+	// One Sovereign was 28/40 components installed when an external
+	// POST /wipe at T+24m (a stale tab, a watchdog) destroyed it.
 	//
 	// Guard logic: when status is `phase1-watching` AND the deployment
 	// is younger than wipeMinLifeProtection (default 30m, runtime-
@@ -340,6 +335,12 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// A kept wiped record whose name another deployment runs under now would take that one's DNS records and allocation.
 	if other := provisioner.NameHolder(holdersBeside(h, id), depFQDN); depStatus == "wiped" && other != "" {
 		http.Error(w, "this deployment is wiped and its name "+depFQDN+" belongs to deployment "+other+" now: nothing is destroyed; what its record still names is retried by itself", http.StatusConflict)
+		return
+	}
+
+	// SOV-666: the last check, the only one that asks the clouds.
+	if fe := providergroup.CheckAccounts(r.Context(), calls); fe != nil {
+		writeInvalidField(w, fe)
 		return
 	}
 
@@ -557,12 +558,11 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		},
 		Summary: func(g providergroup.Report) { emitWipeGroupSummary(emit, g) },
 	}
+	report.AccountUnknown = dep.Result != nil && prevStatus != "wiped" && providergroup.Unrecorded(calls)
 	groups := providergroup.WipeAll(tofuCtx, in, calls, emit)
 	report.AddGroups(groups)
 	// Objects may still stand: the record, its kubeconfigs and its pool name stay until a later wipe destroys them.
-	if !report.TofuDestroyed || report.DisksLeft {
-		report.RetainRecord(id)
-	}
+	report.Close(id)
 
 	// Step 2b — sovereign DNS teardown (#4732 item 7): the canonical A records the prov wrote into
 	// EVERY parent zone (upsertSovereignParentZoneRecords), else a wiped env's console.<fqdn> keeps
@@ -734,7 +734,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		dep.Status = "failed"
 	}
 	// Only a wipe that ends well takes the mark of an earlier one away.
-	dep.disksLeft = report.DisksLeft || (dep.disksLeft && report.RecordRetained)
+	dep.disksLeft = report.Left() || (dep.disksLeft && report.RecordRetained)
 	dep.FinishedAt = time.Now().UTC()
 	dep.mu.Unlock()
 

@@ -234,13 +234,16 @@ func AddArchives(archive map[string]string, root, id string, req provisioner.Req
 // credentials (Call.Creds): the server inventory scoped to the deployment
 // (ListServers), then, when that is empty, the adapter's
 // providers.LivenessProber. The first group found alive, or whose probe
-// failed, decides; a missing adapter or a failed probe reports alive=true
-// (fail-closed).
+// failed, decides; a missing adapter, a failed probe or an access that is not
+// the installation's (CheckAccounts) reports alive=true (fail-closed).
 func InfraAlive(ctx context.Context, id, fqdn string, calls []Call) (bool, error) {
 	for _, c := range calls {
 		if alive, err := groupAlive(ctx, id, fqdn, c); alive || err != nil {
 			return alive, err
 		}
+	}
+	if fe := CheckAccounts(ctx, calls); fe != nil {
+		return true, fe // empty, but another account
 	}
 	return false, nil
 }
@@ -274,9 +277,13 @@ var ErrDisksLeft = errors.New("a disk is left or could not be looked for")
 // (CloudProvider.Wipe) and its own credentials, in the reverse order of the
 // apply. The first error, including a Wipe that reports per-resource errors,
 // stops there, so the groups before it keep their infrastructure and their
-// state. protected is the ProtectedIDs of every Wipe; log receives the
+// state. An access that is not the installation's (CheckAccounts) stops all of
+// them before the first. protected is the ProtectedIDs of every Wipe; log receives the
 // adapter's progress prefixed with its provider.
 func Destroy(ctx context.Context, id, fqdn string, calls []Call, protected map[string]struct{}, log func(string)) error {
+	if fe := CheckAccounts(ctx, calls); fe != nil {
+		return fe
+	}
 	for k := len(calls) - 1; k >= 0; k-- {
 		name := calls[k].Provider()
 		cp, err := providers.Get(name)
@@ -296,8 +303,8 @@ func Destroy(ctx context.Context, id, fqdn string, calls []Call, protected map[s
 		if werr != nil {
 			return werr
 		}
-		if res != nil && len(res.Errors) > 0 {
-			return fmt.Errorf("%s wipe reported %d error(s): %s", name, len(res.Errors), strings.Join(res.Errors, "; "))
+		if res != nil && (res.NotEmpty || len(res.Errors) > 0) {
+			return fmt.Errorf("%s wipe reported %d error(s), the account not found empty: %v: %s", name, len(res.Errors), res.NotEmpty, strings.Join(res.Errors, "; "))
 		}
 	}
 	return nil
@@ -314,6 +321,7 @@ type Report struct {
 	TofuDestroyed       bool                `json:"tofuDestroyed"`
 	VerifiedZeroOrphans bool                `json:"verifiedZeroOrphans"`
 	DisksLeft           bool                `json:"disksLeft,omitempty"` // providers.WipeResult.DisksLeft
+	NotEmpty            bool                `json:"notEmpty,omitempty"`  // providers.WipeResult.NotEmpty
 	WorkdirRetained     bool                `json:"workdirRetained"`
 	ProviderPurge       map[string][]string `json:"providerPurge,omitempty"`
 	ResidualOrphans     map[string][]string `json:"residualOrphans,omitempty"`
@@ -416,9 +424,9 @@ func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Repo
 		g.TofuDestroyed = res.TofuDestroyed
 		g.ProviderPurge = res.ProviderPurge
 		g.S3Buckets = res.S3Buckets
-		g.DisksLeft = res.DisksLeft
+		g.DisksLeft, g.NotEmpty = res.DisksLeft, res.NotEmpty
 		// A repeated wipe needs the working directory, which a verified wipe removes.
-		g.VerifiedZeroOrphans = res.VerifiedZeroOrphans && !res.DisksLeft
+		g.VerifiedZeroOrphans = res.VerifiedZeroOrphans && !res.DisksLeft && !res.NotEmpty
 		g.ResidualOrphans = res.ResidualOrphans
 		g.Errors = append(g.Errors, res.Errors...)
 	}
@@ -439,7 +447,7 @@ func NotWiped(c, failed Call) Report {
 
 // Fold folds the groups' reports into one: one group's report as it is; for
 // several, the tofu destroy and the zero-orphan verification hold only when
-// they hold for every group, one group's disk left is the wipe's, the purged and
+// they hold for every group, what one group left is left by the wipe, the purged and
 // residual resources are merged per kind, and the buckets and errors follow the
 // order of the wipe.
 func Fold(groups []Report) Report {
@@ -452,6 +460,7 @@ func Fold(groups []Report) Report {
 		f.TofuDestroyed = f.TofuDestroyed && g.TofuDestroyed
 		f.VerifiedZeroOrphans = f.VerifiedZeroOrphans && g.VerifiedZeroOrphans
 		f.DisksLeft = f.DisksLeft || g.DisksLeft
+		f.NotEmpty = f.NotEmpty || g.NotEmpty
 		for kind, ids := range g.ProviderPurge {
 			f.ProviderPurge[kind] = append(f.ProviderPurge[kind], ids...)
 		}
