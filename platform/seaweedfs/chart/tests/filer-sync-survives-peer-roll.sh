@@ -5,8 +5,8 @@
 # region b's release re-created its filer; previous log `get filer 'a'
 # signature 0 error ... :18888: connect: connection refused`, exit code 0).
 #
-# The rule (templates/filer-sync.yaml header, SeaweedFS 4.22 filer_sync.go
-# lines 193-203): an exit with status 0 that the supervisor did not cause by
+# The rule (templates/filer-sync.yaml header, SeaweedFS 4.59 filer_sync.go
+# lines 214-225): an exit with status 0 that the supervisor did not cause by
 # forwarding a signal is a failed start; it waits until BOTH filers' gRPC
 # ports accept and starts the sync again. Any non-zero exit ends the
 # container with that code. No probe decides the class of an exit.
