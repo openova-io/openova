@@ -95,7 +95,13 @@
   $effect(() => {
     unanswered = user ? unansweredCheckout(user.id) : null;
     ordered = null;
+    startDelayed = null;
   });
+  // The Organization whose order is paid and whose direct start failed. While it
+  // is set, the page offers nothing but to open it: no button pays again.
+  let startDelayed = $state.raw<CheckoutAttempt['tenant'] | null>(null);
+  // The button that was pressed is gone, so the focus goes to what replaced it.
+  const takeFocus = (node: HTMLElement) => node.focus();
   let tenantId = $state('');
   // The Organization whose order turned out to be paid already.
   type Prepared = { id: string; slug: string; parent_domain?: string; console_host?: string };
@@ -511,7 +517,8 @@
     // Credit-covered: trigger provisioning directly. The order is placed and
     // paid, and billing starts the Organization from it too (order.placed),
     // so a failure here is not the order's: shown as one, it would make the
-    // customer press Purchase again and pay a second order.
+    // customer press Purchase again and pay a second order. The page says that
+    // the payment is kept and what happens next (startDelayed).
     // Not after a repeat: the order may be old, its Organization running, and
     // an app of that order removed since. A new run would wait for it and fail.
     if (!repeated) {
@@ -525,6 +532,10 @@
         });
       } catch (e) {
         console.warn('checkout: the direct start failed; the placed order starts the Organization', e);
+        clearCart();
+        checkoutLoading = false;
+        startDelayed = attempt.tenant;
+        return;
       }
     }
     openOrganization(attempt.tenant);
@@ -881,7 +892,13 @@
           </div>
         </div>
 
-        {#if unanswered}
+        {#if startDelayed}
+          <div class="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4" role="status" data-testid="checkout-start-delayed">
+            <h2 tabindex="-1" use:takeFocus class="text-sm font-medium text-[var(--color-text-strong)]">{ATTEMPT_STRINGS.startDelayedTitle}</h2>
+            <p class="mt-2 text-sm text-[var(--color-text)]">Organization: <span class="font-medium">{startDelayed.slug}</span></p>
+            <p class="mt-2 text-sm text-[var(--color-text)]">{ATTEMPT_STRINGS.startDelayedDetail}</p>
+          </div>
+        {:else if unanswered}
           <div class="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4" role="status" data-testid="checkout-unanswered">
             <p class="text-sm font-medium text-[var(--color-text-strong)]">{ATTEMPT_STRINGS.title}</p>
             <p class="mt-2 text-sm text-[var(--color-text)]">Organization: <span class="font-medium">{unanswered.tenant.slug}</span></p>
@@ -1068,7 +1085,7 @@
         {/if}
 
         {#if provisionError}
-          <p class="mb-4 text-center text-sm text-[var(--color-danger)]" data-testid="checkout-error">{provisionError}</p>
+          <p class="mb-4 text-center text-sm text-[var(--color-danger)]" role="alert" data-testid="checkout-error">{provisionError}</p>
         {/if}
         {#if paidOrganization}
           {@const paid = paidOrganization}
@@ -1082,7 +1099,15 @@
           </div>
         {/if}
 
-        {#if unanswered}
+        {#if startDelayed}
+        <button
+          type="button"
+          onclick={() => startDelayed && openOrganization(startDelayed)}
+          class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
+        >
+          {ATTEMPT_STRINGS.openOrdered}
+        </button>
+        {:else if unanswered}
         <button
           onclick={handleUnanswered}
           disabled={checkoutLoading}

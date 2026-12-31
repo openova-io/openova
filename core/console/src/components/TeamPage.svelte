@@ -1,6 +1,7 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
   import { getMembers, inviteMember, type User, type Org, type Member } from '../lib/api';
+  import { refusedChange } from '../lib/refusedChange';
 
   let members = $state<Member[]>([]);
   let inviteEmail = $state('');
@@ -16,14 +17,19 @@
     } catch { /* empty */ }
   }
 
+  let inviteError = $state('');
+
   async function handleInvite() {
     if (!inviteEmail || !orgId) return;
     inviting = true;
+    inviteError = '';
     try {
       const member = await inviteMember(orgId, inviteEmail, inviteRole);
       members = [...members, member];
       inviteEmail = '';
-    } catch { /* empty */ }
+    } catch (e) {
+      inviteError = refusedChange(e, 'The invitation did not go through. Please try again.');
+    }
     inviting = false;
   }
 </script>
@@ -60,6 +66,9 @@
           {inviting ? 'Sending...' : 'Invite'}
         </button>
       </form>
+      {#if inviteError}
+        <p class="mt-2 text-xs text-[var(--color-danger)]" role="alert">{inviteError}</p>
+      {/if}
     </div>
 
     <!-- Members List -->

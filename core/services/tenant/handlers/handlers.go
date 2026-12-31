@@ -468,6 +468,8 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 
 	if parked != nil {
 		tenant.ID, tenant.CreatedAt = parked.ID, parked.CreatedAt
+		r, done := oneWait(r)
+		defer done()
 		org, ok := h.lockOrganization(w, r, tenant.ID)
 		if !ok {
 			return
@@ -743,6 +745,8 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done := oneWait(r)
+	defer done()
 	// A refused plan answers here and the store is never written.
 	planID, ok := h.checkOrgPlan(r.Context(), w, body)
 	if !ok {
@@ -891,6 +895,8 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done := oneWait(r)
+	defer done()
 	// Soft delete: set status to "deleted".
 	existing, _ := changeOrganization(w, r, h.Store, id, "organization not found", "failed to delete organization",
 		func(t *store.Tenant) error {
@@ -987,7 +993,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	wait, cancel := personWait(r)
 	defer cancel()
 	if err := h.Store.AddMember(wait, member); err != nil {
-		if wait.Err() != nil {
+		if waitedInVain(wait, err) {
 			stillChanging(w, id, err)
 			return
 		}
@@ -1006,6 +1012,8 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done := oneWait(r)
+	defer done()
 	org, ok := h.lockOrganization(w, r, id)
 	if !ok {
 		return
@@ -1015,6 +1023,10 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	// Check the target's role — cannot remove the owner.
 	targetRole, err := org.GetMemberRole(r.Context(), id, targetUserID)
 	if err != nil {
+		if waitedInVain(r.Context(), err) {
+			stillChanging(w, id, err)
+			return
+		}
 		respond.Error(w, http.StatusInternalServerError, "failed to check member role")
 		return
 	}
@@ -1030,7 +1042,7 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	wait, cancel := personWait(r)
 	defer cancel()
 	if err := org.RemoveMember(wait, id, targetUserID); err != nil {
-		if wait.Err() != nil {
+		if waitedInVain(wait, err) {
 			stillChanging(w, id, err)
 			return
 		}
@@ -1163,6 +1175,8 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("id")
+	r, done := oneWait(r)
+	defer done()
 	// Already soft-deleted — a subsequent DELETE request should 404, not
 	// return 'deleted' status again. Caught by dod-chaos scenario8_negativeOps
 	// on 2026-04-20: a second admin delete was quietly returning 200 which
