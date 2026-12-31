@@ -149,7 +149,7 @@ func TestMain_ReadsItsArguments(t *testing.T) {
 		main()
 		return
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestMain_ReadsItsArguments$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMain_ReadsItsArguments$") //nolint:gosec // G204: the test binary itself
 	cmd.Env = append(os.Environ(), "RUN_MAIN=1", "DATABASE_URL=postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=2")
 	out, _ := cmd.CombinedOutput()
 	if code := cmd.ProcessState.ExitCode(); code != 2 || !strings.Contains(string(out), "unknown arguments") {
