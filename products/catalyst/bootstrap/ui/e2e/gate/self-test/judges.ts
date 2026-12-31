@@ -5,6 +5,7 @@
  * answer.
  */
 
+import { readFileSync } from 'node:fs'
 import { agentHomeFaults, chartRegistry, cloudRegions, isNodeRegionOf, isPlatformImage, registryLogin, tokenAddress, type AgentPod } from '../applications/judge.ts'
 import { admittedNamespaces, cloudSweepKeys, continuumFaults, helmReleaseName, isGovernedContinuum, releasesOf } from '../operations/judge.ts'
 import { orgNamespaceFaults, showsBannedWord } from '../organizations/judge.ts'
@@ -14,12 +15,13 @@ const is = (what: string, got: unknown, want: unknown) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`)
 }
 
-// M4: the public registry, the proxy project of a Sovereign's own registry, and no other registry.
-is('image of ghcr', isPlatformImage('ghcr.io/openova-io/agenity:abc'), true)
-is('image through the proxy project', isPlatformImage('registry.t10.omani.works/proxy-ghcr/openova-io/agenity:abc'), true)
-is('platform image under its own path', isPlatformImage('registry.t10.omani.works/openova-io/openova/mcp:abc'), true)
-is('image of another registry', isPlatformImage('docker.io/library/busybox:1'), false)
-is('image of another owner', isPlatformImage('ghcr.io/other/openova-io/agenity:abc'), false)
+// M4: the public registry, the proxy project of a Sovereign's own registry, and no other registry. The names are data
+// that no Pod is started from; a name in a source of the gate is an image the release has to carry
+// (tools/guards/internal/gateimages).
+interface ImageCase { what: string; ref: string; platform: boolean }
+const images = JSON.parse(readFileSync(new URL('./testdata/images.json', import.meta.url), 'utf8')) as ImageCase[]
+is('the image cases of both answers', [true, false].map((p) => images.filter((i) => i.platform === p).length), [3, 2])
+for (const i of images) is(i.what, isPlatformImage(i.ref), i.platform)
 
 // R19: the agent's home.
 const agent = (): AgentPod => ({
