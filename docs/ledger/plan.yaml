@@ -72368,3 +72368,32 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A record of its own says when the home moves, what happens with issues and links, and that the relay is deleted. Proof: The record is accepted or refused."
+- id: SEC-652
+  title: "The Git server moves to 1.27.3 and an account is made by single sign-on only"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/test-bootstrap-api-integration.yaml
+  - platform/gitea/chart/**
+  - tests/acceptance/sovereign/internal/suite/check_ctl_rebuild_from_git_test.go
+  - tests/acceptance/sovereign/internal/suite/check_restore_git_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The chart of the Git server installs Gitea 1.27.3 for the server and for the bundle job. An account is made by single sign-on only: the local registration form makes none. The start script of the upstream chart works with the configuration command of the new version, and a push mirror to a follower region is still allowed."
