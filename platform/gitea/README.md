@@ -125,6 +125,12 @@ A push mirror to a follower region forces: without a check it would replace what
 
 ---
 
+## Who makes an organization
+
+The platform alone: its account `gitea_admin` makes every organization on the Git server (the controllers, catalyst-api and the Job `platform-repos`). `admin.DISABLE_REGULAR_ORG_CREATION` (`chart/values.yaml`) refuses it to every other account. A person works in the repositories he has been given. Only a member of the group `sso.adminGroup` is an administrator of the Git server too, and Gitea does not bind an administrator by this key.
+
+---
+
 ## Gitea Actions
 
 GitHub Actions compatible CI/CD:
