@@ -149,7 +149,16 @@ not PASS fails the run.
 | SOV-G08 | The parent's custody report; the installation's report | No standing loop; in each region no call that carried the parent's valid signature since `step.parent-release.finishedAt`, one that was refused or not served counts too: the calls on record, the proof on record and the present log, all three. It shows no call with the signature this installation was born with, not that nobody tried: a parent with a renewed signing key or an expired token counts as nobody. A region that runs no API of its own passes on that word of the report, which part one held against the cluster, when another region's API could be judged | A fact of the report as said below; a call that came while the parent's key could not be read; no region that runs an API; no proof on record, or one of another release or of less than ten minutes; a present log that was not read or holds less than ten minutes |
 | FND-G04 | The HelmReleases and Pods of every region | Every release Ready, no crash loop | |
 | FND-G06 | Public HTTPS | Every front door answers with a trusted certificate, and every region serves the console at its own address | |
+| CMP-G27, from 30 hours on | The posture route; the console's lists of Pods, ReplicaSets, Jobs, Deployments, StatefulSets and DaemonSets; the metrics store, the default data source of the installation's Grafana, opened by the owner's single sign-on | The efficiency of a sample of the workloads older than 25 hours is the value recomputed from a day of their usage and their requests, and at least one has a value; a workload with less than a day has none and a reason. A store without a series of any running Pod of the region fails | |
+| INF-G11, from 30 hours on | The console's lists of Machines, MachineRuns and PolicyReports of every region | In each region a scan of the nodes has succeeded, and every node has a vulnerability report that names its database, not older than seven days | |
 | P2.1 to P2.5 | The console's API and the Application's address | An Application is installed, opened and removed | |
+
+**A check that needs an age.** A check that a fresh installation cannot answer has the method `NeedsAge`
+(`internal/suite/registry.go`). Part one never judges it, whatever the manifest says of its part; `one` and `both` are
+refused. Part one writes into its record from when on the installation is old enough for all of them (`part_two_from`),
+and part two refuses to start before that, before any mail is asked for: exit code `3` and no record. In a whole run
+the check runs with the others, and fails when the installation is too young. CMP-G27 signs in to Grafana as the owner does in a browser: the first
+such sign-in makes the owner's user there.
 
 An old login is **refused** only when the server first proves itself by the certificate authority inside that
 login and then answers HTTP 401 with a Kubernetes Status. HTTP 403 means the server still knows the login:
@@ -608,7 +617,7 @@ PASS fails the run, except a SKIP for `needs` that were not declared. An
 **The two parts of a run.** An installation with a pause before its release is judged in two
 runs of the gate (`docs/RUNBOOKS.md` section 0.9). `--part` (`ACCEPT_PART`) names the part, and the
 field `part` of an entry says which part judges the check: `one` (also when the field is absent),
-`two` or `both`. Without `--part` every selected check runs and the field changes nothing. Part one
+`two` or `both`. A check that needs an age belongs to part two without that field (above). Without `--part` every selected check runs and the field changes nothing. Part one
 writes a partial record, `<env>-<run>.partial.json`: the record's shape and `"part": "one"`.
 `scripts/acceptance-gate.py` refuses it as a record and never counts it. A value of `part` that is none of the three,
 and a part two that selects no check, stop the run with exit code `2`.

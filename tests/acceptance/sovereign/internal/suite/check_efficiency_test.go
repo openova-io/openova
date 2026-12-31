@@ -54,12 +54,126 @@ func effObjects() string {
 	}, ",") + `]}`
 }
 
+// effDomain is the installation's domain in this test; effSession the owner's
+// session, and effCode a code of the sign-in, which no text may hold.
+const (
+	effDomain  = "sovereign.test"
+	effSession = "session-of-the-owner"
+	effCode    = "code-of-the-sign-in"
+)
+
+// oneServer sends every call to the test's one server, which tells the hosts of
+// the installation apart by the Host header.
+type oneServer struct{ addr string }
+
+func (o oneServer) RoundTrip(req *http.Request) (*http.Response, error) {
+	to := req.Clone(req.Context())
+	to.Host, to.URL.Scheme, to.URL.Host = req.URL.Host, "http", o.addr
+	res, err := http.DefaultTransport.RoundTrip(to)
+	if res != nil {
+		res.Request = req
+	}
+	return res, err
+}
+
+// effRows is the console's answer for the objects of a kind. It names the kind
+// for none of them. A run of two regions also has a Pod of the first one's name in
+// the second, one hour old.
+func effRows(t *testing.T, name, fault string) map[string]any {
+	kind := ""
+	for _, k := range effKinds {
+		if k.name == name {
+			kind = k.kind
+		}
+	}
+	var list struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(effObjects()), &list); err != nil {
+		t.Error(err)
+	}
+	rows := []any{}
+	for _, o := range list.Items {
+		if o["kind"] == kind && fault != "no objects" {
+			delete(o, "kind")
+			o["cluster"] = "c1"
+			rows = append(rows, o)
+		}
+	}
+	body := map[string]any{"kind": name, "cluster": "c1", "items": rows}
+	if fault == "another cluster" {
+		body["cluster"] = "c9"
+	}
+	if strings.HasPrefix(fault, "multi") {
+		body["clusters"] = []string{"c1", "c2"}
+		if kind == "Pod" {
+			body["items"] = append(rows, map[string]any{"cluster": "c2", "metadata": map[string]any{"namespace": "app", "name": "web-abc-1",
+				"creationTimestamp": effEnd.Add(-time.Hour).Format(time.RFC3339)}, "status": map[string]any{"phase": "Running"}})
+		}
+	}
+	return body
+}
+
+// effSignOn is Grafana, the realm and the identity provider of the console's API:
+// the redirects of the owner's sign-in, and Grafana's data sources behind it.
+type effSignOn struct {
+	t     *testing.T
+	fault string
+	store http.Handler
+}
+
+func (s effSignOn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	const realm, broker = "/realms/sovereign/protocol/openid-connect/auth", "/realms/sovereign/broker/console/endpoint"
+	host := strings.TrimSuffix(r.Host, "."+effDomain)
+	session, _ := r.Cookie("catalyst_session")
+	if session != nil && host != "api" {
+		s.t.Errorf("the owner's session was sent to %s", r.Host)
+	}
+	signedIn, _ := r.Cookie("grafana_session")
+	to := func(host, path string) {
+		http.Redirect(w, r, "https://"+host+path+"?code="+effCode, http.StatusFound)
+	}
+	switch at := host + r.URL.Path; {
+	case at == "grafana/login/generic_oauth" && r.URL.RawQuery == "":
+		to("auth."+effDomain, realm)
+	case at == "auth"+realm && s.fault == "sign-in form":
+		_, _ = io.WriteString(w, "<form>")
+	case at == "auth"+realm && s.fault == "leaves the domain":
+		to("elsewhere.test", "/")
+	case at == "auth"+realm:
+		to("api."+effDomain, "/oidc/auth")
+	case at == "api/oidc/auth" && session != nil && session.Value == effSession:
+		to("auth."+effDomain, broker)
+	case at == "auth"+broker:
+		to("grafana."+effDomain, "/login/generic_oauth")
+	case at == "grafana/login/generic_oauth":
+		http.SetCookie(w, &http.Cookie{Name: "grafana_session", Value: "g", Path: "/"})
+		http.Redirect(w, r, "/", http.StatusFound)
+	case at == "grafana/":
+		_, _ = io.WriteString(w, "<html>")
+	case host == "grafana" && signedIn == nil:
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"message":"Unauthorized"}`)
+	case at == "grafana/api/user":
+		_, _ = io.WriteString(w, `{"login":"owner"}`)
+	case at == "grafana/api/datasources" && s.fault == "no data source":
+		_, _ = io.WriteString(w, `[{"uid":"u0","type":"loki","isDefault":true},{"uid":"u1","type":"prometheus"}]`)
+	case at == "grafana/api/datasources" && s.fault == "may not query":
+		w.WriteHeader(http.StatusForbidden)
+	case at == "grafana/api/datasources":
+		_, _ = io.WriteString(w, `[{"uid":"u0","type":"loki"},{"uid":"u1","type":"prometheus","isDefault":true}]`)
+	default:
+		s.store.ServeHTTP(w, r)
+	}
+}
+
 // effMimir answers the product's query: web-abc-1 has 300Mi at E-24h, 70Mi at
 // E and 50Mi at each hour between (the window of E: floor(100 * 1220 / 2400) =
 // 50, where rounding would give 51; the one before: floor(100 * 1250 / 2600) =
 // 48), young-1 the last ten hours, nightly-1-x every hour. short: web-abc-1
-// has only the last twelve hours, so neither window holds a day of it.
-type effMimir struct{ down, short bool }
+// has only the last twelve hours, so neither window holds a day of it. foreign: it
+// is the store of another region.
+type effMimir struct{ down, short, foreign bool }
 
 func (m effMimir) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -68,12 +182,15 @@ func (m effMimir) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, "no querier")
 		return
-	case r.URL.Path != effQueryPath || r.Header.Get("X-Scope-OrgID") != "anonymous" || q.Get("query") != effQuery || q.Get("step") != "3600" ||
+	case r.URL.Path != "/api/datasources/proxy/uid/u1/api/v1/query_range" || q.Get("query") != effQuery || q.Get("step") != "3600" ||
 		q.Get("start") != fmt.Sprint(effEnd.Add(-24*time.Hour).Unix()) || q.Get("end") != fmt.Sprint(effEnd.Unix()):
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	series := func(pod string, from int, at func(i int) int) map[string]any {
+		if m.foreign {
+			pod = "other-" + pod
+		}
 		var values []any
 		for i := from; i <= 24; i++ {
 			values = append(values, []any{effEnd.Add(time.Duration(i-24) * time.Hour).Unix(), fmt.Sprint(at(i) << 20)})
@@ -90,6 +207,8 @@ func (m effMimir) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // effAPI answers the posture routes and the stream; fault breaks one rule.
 type effAPI struct {
 	sync.Mutex
+	t      *testing.T
+	signOn http.Handler
 	fault  string
 	read   bool // the window was read: the Sovereign axis has a value
 	pushed chan string
@@ -100,6 +219,14 @@ func effRow(value any, subjects, notMeasured int, reason string) map[string]any 
 }
 
 func (a *effAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Host != "console."+effDomain {
+		a.signOn.ServeHTTP(w, r)
+		return
+	}
+	if kind, ok := strings.CutPrefix(r.URL.Path, "/api/v1/sovereigns/dep/k8s/"); ok {
+		_ = json.NewEncoder(w).Encode(effRows(a.t, kind, a.fault))
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/stream") {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, ": connected\n\n")
@@ -200,6 +327,13 @@ func TestEfficiencyCheck(t *testing.T) {
 		"value of none":      "the axis efficiency of the Sovereign has value 0, subjects 0",
 		"left out unsaid":    `the axis efficiency of the Sovereign has value 50, subjects 1, not measured 2, reason ""`,
 		"store down":         "HTTP 503 no querier",
+		"another store":      "the metrics store has 3 series and none of the 4 running Pods of region region-a",
+		"no data source":     "the default data source of Grafana is not a metrics store (2 data sources)",
+		"may not query":      "GET Grafana /api/datasources: HTTP 403",
+		"sign-in form":       "the owner's sign-in to Grafana ended at auth.sovereign.test/realms/sovereign/protocol/openid-connect/auth with HTTP 200 and no signed-in user",
+		"leaves the domain":  "a redirect to https://elsewhere.test, which is not an https address of the installation",
+		"another cluster":    "GET pod: the answer does not cover the cluster of the posture",
+		"no objects":         "none of the 0 workloads older than a day has a value of the axis efficiency",
 		"wrong value":        "the axis efficiency of c1/app/Deployment/web has value 49, subjects 1, not measured 0, reason \"\"; the recomputation is 50 for the window of E and 48 for the one before",
 		"none valued":        "none of the 3 workloads older than a day has a value of the axis efficiency",
 		"posture refused":    "young-1: HTTP 403",
@@ -213,34 +347,27 @@ func TestEfficiencyCheck(t *testing.T) {
 		"multi reason":       `the axis efficiency of region c2 has value null, subjects 0, not measured 3, reason "No metrics store is configured"`,
 	} {
 		t.Run("fault="+fault, func(t *testing.T) {
-			a := &effAPI{fault: fault, pushed: make(chan string, 8)}
+			a := &effAPI{t: t, fault: fault, pushed: make(chan string, 8), signOn: effSignOn{t: t, fault: fault,
+				store: effMimir{down: fault == "store down", short: fault == "none valued", foreign: fault == "another store"}}}
 			srv := httptest.NewServer(a)
 			defer srv.Close()
-			store := httptest.NewServer(effMimir{down: fault == "store down", short: fault == "none valued"})
-			defer store.Close()
-			var calls []string
-			check := efficiencyCheck{wait: 200 * time.Millisecond, now: func() time.Time { return effNow },
-				kubectl: func(r kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
-					calls = append(calls, r.ID+": "+strings.Join(args, " "))
-					return []byte(effObjects()), nil
-				},
-				forward: func(_ context.Context, r kube.Region, ns, svc string, port int) (string, func(), error) {
-					calls = append(calls, fmt.Sprintf("%s: forward %s/%s:%d", r.ID, ns, svc, port))
-					return strings.TrimPrefix(store.URL, "http://"), func() {}, nil
-				}}
+			check := efficiencyCheck{wait: 200 * time.Millisecond, now: func() time.Time { return effNow }}
 			regions := []kube.Region{{ID: "region-a"}}
 			if strings.HasPrefix(fault, "multi") {
 				regions = append(regions, kube.Region{ID: "c2"})
 			}
-			cc := &CheckContext{API: api.New(srv.URL, "session"), Deploy: &DeploymentInfo{ID: "dep"}, Regions: regions}
+			console := api.New("https://console."+effDomain, effSession)
+			console.HTTP.Transport = oneServer{strings.TrimPrefix(srv.URL, "http://")}
+			cc := &CheckContext{API: console, Deploy: &DeploymentInfo{ID: "dep"}, Regions: regions}
 			r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
 			r.runChecks(context.Background(), &Manifest{Checks: []ManifestCheck{entry(effID, StateExpectedFail)}}, []Check{check}, cc, true)
 			res := r.run.Checks[0]
 			if (want == "") != (res.Status == Pass) || !strings.Contains(res.Reason, want) {
 				t.Fatalf("status %s, reason %q; want a reason that holds %q (empty: PASS)", res.Status, res.Reason, want)
 			}
-			if want == "" && strings.Join(calls, "; ") != "region-a: get "+effKinds+" --all-namespaces -o json; region-a: forward mimir/mimir-query-frontend:8080" {
-				t.Fatalf("calls %v: the check reads the objects and the store of the first region only", calls)
+			record, err := json.Marshal(r.run)
+			if err != nil || strings.Contains(string(record), effCode) || strings.Contains(string(record), effSession) {
+				t.Fatalf("the record holds a secret of the sign-in, or cannot be written (%v)", err)
 			}
 		})
 	}

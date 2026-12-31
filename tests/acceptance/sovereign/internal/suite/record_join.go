@@ -55,10 +55,55 @@ type partialRecord struct {
 	partialFacts
 }
 
-// partialFacts is what part one reads for part two alone, by region id.
+// partialFacts is what part one reads for part two alone.
 type partialFacts struct {
-	// OrganizationNamespaces are the namespaces of Organizations.
+	// OrganizationNamespaces are the namespaces of Organizations, by region id.
 	OrganizationNamespaces map[string][]string `json:"organization_namespaces"`
+	// PartTwoFrom is the time before which part two does not start: from then on
+	// the installation has the age that the checks of part two need. It is in UTC,
+	// in whole seconds with a Z, and empty when no check needs an age.
+	PartTwoFrom string `json:"part_two_from"`
+}
+
+// partTwoFrom is PartTwoFrom for the checks of the run. The age counts from the
+// creation of the environment. When the run did not read that time it counts
+// from the start of this run, which is later: part two then waits longer than it
+// must, and never judges too early.
+func partTwoFrom(run *Run, checks []Check, out io.Writer) string {
+	age := greatestAge(checks)
+	if age == 0 {
+		return ""
+	}
+	born := run.StartedAt
+	if run.Provision != nil && run.Provision.Installation != nil && !run.Provision.CreatedAt.IsZero() {
+		born = run.Provision.CreatedAt
+	} else {
+		_, _ = fmt.Fprintln(out, "the creation time of the environment was not read: the age that part two needs counts from the start of this run")
+	}
+	from := born.Add(age).Add(time.Second - 1).Truncate(time.Second).UTC().Format(time.RFC3339)
+	_, _ = fmt.Fprintf(out, "part two judges checks that need an installation of %s: it starts from %s on\n", age, from)
+	return from
+}
+
+// oldEnough refuses a part two that begins before the installation has the age
+// that its checks need. Nothing is judged then: a check that is too young is
+// waited for.
+func (p *partialRecord) oldEnough(checks []Check, now time.Time) error {
+	age := greatestAge(checks)
+	if p.PartTwoFrom == "" {
+		if age > 0 {
+			return fmt.Errorf("%w: part two judges checks that need an installation of %s, and part one recorded no time from which it has that age", ErrJoin, age)
+		}
+		return nil
+	}
+	from, err := time.Parse(time.RFC3339, p.PartTwoFrom)
+	if err != nil {
+		return fmt.Errorf("%w: part_two_from of the partial record is %q, not a time", ErrJoin, p.PartTwoFrom)
+	}
+	if now.Before(from) {
+		return fmt.Errorf("%w: the installation is too young for the checks of part two until %s; nothing was judged, start part two from then on", ErrJoin, p.PartTwoFrom)
+	}
+	return nil
 }
 
 // partialFacts reads them. What cannot be read is left out and said: part two

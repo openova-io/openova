@@ -272,7 +272,7 @@ func executePartTwo(ctx context.Context, cfg Config, out io.Writer, deps partTwo
 		r.B = kube.Region{ID: one.Regions[1]}
 	}
 	p := &partTwo{partTwoDeps: deps, r: r, mail: mail, one: one, secrets: secrets, steps: map[string]int{}}
-	if err := joinable(one, r.run); err != nil {
+	if err := errors.Join(joinable(one, r.run), one.oldEnough(checks, now)); err != nil {
 		return nil, err
 	}
 	_, _ = fmt.Fprintf(secrets, "ACCEPTANCE part two  env=%s  run=%s  console=%s\n", cfg.Env, one.RunID, cfg.Console)
@@ -637,7 +637,9 @@ func (c partTwoCheck) Run(ctx context.Context, cc *CheckContext, _ StepRecorder)
 	return c.run(ctx, cc)
 }
 
-// adapted gives for each selected check the way part two judges it.
+// adapted gives for each selected check the way part two judges it. A check that
+// needs an age reads only what the installation's owner can read (agedCheck), so
+// part two runs it as it is.
 func (p *partTwo) adapted(checks []Check) []Check {
 	known := map[string]func(context.Context, *CheckContext) error{
 		zeroTouchHandoverID: p.handover, parentHoldsNothingID: p.parentHoldsNothing,
@@ -648,6 +650,9 @@ func (p *partTwo) adapted(checks []Check) []Check {
 	for _, c := range checks {
 		id := c.ID()
 		run := known[id]
+		if run == nil && needsAge(c) > 0 {
+			run = func(ctx context.Context, cc *CheckContext) error { return c.Run(ctx, cc, partTwoRecorder{p, id}) }
+		}
 		if run == nil {
 			run = func(context.Context, *CheckContext) error {
 				p.judge(id, "the check is judged without a login to a cluster", func(Evidence) error {
