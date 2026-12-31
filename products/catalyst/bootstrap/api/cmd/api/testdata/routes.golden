@@ -75,6 +75,8 @@ GET /api/v1/ops/stream *opsproxy.Proxy 3
 GET /api/v1/org/applications handler.(*Handler).HandleOrgApplications-fm 3
 GET /api/v1/org/applications/{name} Confine.(closure) 3
 GET /api/v1/org/applications/{name}/status Confine.(closure) 3
+GET /api/v1/org/billing/erasure-settings orgerasure.(*Routes).GetSettings-fm 3
+GET /api/v1/org/billing/erasures/{id} orgerasure.(*Routes).Report-fm 3
 GET /api/v1/org/billing/revenue handler.(*Handler).HandleGetOrgBillingRevenue-fm 3
 GET /api/v1/org/billing/vouchers/list handler.(*Handler).HandleListOrgBillingVouchers-fm 3
 GET /api/v1/org/bss/overview handler.(*Handler).HandleGetOrgBssOverview-fm 3
@@ -244,6 +246,7 @@ POST /api/v1/ops/incidents/{id}/actions *opsproxy.Proxy 3
 POST /api/v1/org/applications handler.(*Handler).HandleOrgApplicationInstall-fm 3
 POST /api/v1/org/applications/{name}/topology/preview Confine.(closure) 3
 POST /api/v1/org/applications/{name}/upgrade/preview Confine.(closure) 3
+POST /api/v1/org/billing/erasures orgerasure.(*Routes).Request-fm 3
 POST /api/v1/org/billing/purchase handler.(*Handler).HandleOrgBillingPurchase-fm 3
 POST /api/v1/org/billing/vouchers/issue handler.(*Handler).HandleIssueOrgBillingVoucher-fm 3
 POST /api/v1/org/billing/vouchers/revoke/{code} handler.(*Handler).HandleRevokeOrgBillingVoucher-fm 3
@@ -317,6 +320,7 @@ PUT /api/v1/internal/organizations/{org}/products/{product}/credentials/{name} p
 PUT /api/v1/migration/source-providers/{name}/credentials migration.(*Route).Credentials-fm 3
 PUT /api/v1/migration/{kind}/{name} migration.(*Route).Put-fm 3
 PUT /api/v1/org/applications/{name} Confine.(closure) 3
+PUT /api/v1/org/billing/erasure-settings orgerasure.(*Routes).PutSettings-fm 3
 PUT /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceUpdate-fm 3
 PUT /api/v1/organizations/{org}/applications/{app}/credentials/{name} usercredential.(*Route).Put-fm 3
 PUT /api/v1/sovereign/cutover/own-cloud-key ownerkey.(*Route).Put-fm 3

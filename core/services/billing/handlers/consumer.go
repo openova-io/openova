@@ -21,15 +21,17 @@ type tenantDeletedPayload struct {
 
 // TenantConsumer drives the `tenant.deleted` cascade in the billing service.
 //
-// Responsibility (issue #94): flip every credit-ledger entry belonging to the
-// tenant's customers to status='tenant_deleted'. Rows are NOT deleted — the
+// Responsibility: record the Organization as deleted, so that its orders no
+// longer count as a purchase the customer still has (store/same_purchase.go),
+// and (issue #94) flip every credit-ledger entry belonging to the tenant's
+// customers to status='tenant_deleted'. Rows are NOT deleted — the
 // audit trail is preserved for financial reporting and eventual
 // reconciliation. There is no card subscription to cancel and no second
 // invoice record to void: the order is the record of what was bought.
 //
-// Idempotency: once every ledger row is tagged the step is a no-op, so
-// re-delivery is safe — the at-least-once Consumer contract can replay this
-// event multiple times without drift.
+// Idempotency: once the Organization is recorded and every ledger row is tagged
+// both steps are no-ops, so re-delivery is safe — the at-least-once Consumer
+// contract can replay this event multiple times without drift.
 type TenantConsumer struct {
 	Store *store.Store
 }
@@ -50,9 +52,9 @@ func (c *TenantConsumer) Start(ctx context.Context, consumer events.BrokerSubscr
 	})
 }
 
-// handleTenantDeleted marks the tenant's credit ledger. A failure is returned
-// so the consumer does not commit the event and it is re-delivered; the
-// marker is idempotent, so the second pass is safe.
+// handleTenantDeleted records the deletion and marks the tenant's credit ledger.
+// A failure is returned so the consumer does not commit the event and it is
+// re-delivered; both writes are idempotent, so the second pass is safe.
 func (c *TenantConsumer) handleTenantDeleted(ctx context.Context, event *events.Event) error {
 	var payload tenantDeletedPayload
 	if err := json.Unmarshal(event.Data, &payload); err != nil {
@@ -77,6 +79,11 @@ func (c *TenantConsumer) handleTenantDeleted(ctx context.Context, event *events.
 	slog.Info("billing: cascading tenant.deleted",
 		"tenant_id", tenantID, "slug", payload.Slug, "event_id", event.ID)
 
+	if err := c.Store.MarkOrganizationDeleted(ctx, tenantID); err != nil {
+		slog.Error("billing: record deleted organization failed",
+			"tenant_id", tenantID, "error", err)
+		return err
+	}
 	if err := c.markCreditLedger(ctx, tenantID); err != nil {
 		slog.Error("billing: mark credit ledger failed",
 			"tenant_id", tenantID, "error", err)

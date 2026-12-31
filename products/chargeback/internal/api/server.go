@@ -521,6 +521,7 @@ func build(d Deps) (http.Handler, *routeTable) {
 	mux.HandleFunc("POST /api/v1/customers/{id}/suspend", h.suspendCustomer)
 	mux.HandleFunc("POST /api/v1/customers/{id}/resume", h.resumeCustomer)
 	mux.HandleFunc("GET /api/v1/customers/{id}/suspensions", h.listSuspensions)
+	mux.HandleFunc("POST /api/v1/customers/{id}/organization-identity", h.decideOrganizationIdentity)
 	// The gateway's OWN confirmation (DESIGN.md §9.2): unauthenticated,
 	// verified by the gateway's signature through settle.Gateway.VerifyCallback,
 	// booked through the commercial provider, idempotent on the reference.

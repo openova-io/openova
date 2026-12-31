@@ -51,7 +51,7 @@ var backingServiceSpecs = map[string]backingServiceSpec{
 	"redis":    {port: 6379, image: "valkey/valkey:8-alpine", version: "Valkey 8"},
 }
 
-// ListBackingServices handles GET /tenant/orgs/{id}/backing-services. Only
+// ListBackingServices handles GET /organizations/{id}/backing-services. Only
 // members of the tenant may call it. Returns an empty list when the tenant
 // has no service apps installed — the UI renders a "No backing services"
 // empty state on top of that.

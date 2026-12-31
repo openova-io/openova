@@ -271,6 +271,8 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 	)
 	tenant := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/tenant/orgs/"+tenantID+"/members":
+			_, _ = w.Write([]byte(`[{"user_id":"user-grow","role":"owner"}]`))
 		case strings.HasSuffix(r.URL.Path, "/subdomain"):
 			_, _ = w.Write([]byte(`{"subdomain":"grow"}`))
 		case strings.HasSuffix(r.URL.Path, "/app-configs"):
@@ -306,7 +308,7 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)")).
 		WithArgs("cust-grow", int64(-4490000), "order-payment", "order-grow").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	rec := postCheckout(t, h, checkoutRequest{
 		PlanID: "m", PackageSKU: "plan.m", TenantID: tenantID, Topology: "active-hot-standby",

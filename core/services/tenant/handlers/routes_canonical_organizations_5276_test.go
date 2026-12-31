@@ -43,7 +43,8 @@ func TestOrganizationSubResourceRoutes_CanonicalAndLegacyAliases(t *testing.T) {
 		{"legacy install app", "POST", "/tenant/orgs/o1/apps", "POST /tenant/orgs/{id}/apps"},
 		{"legacy uninstall app", "DELETE", "/tenant/orgs/o1/apps/wordpress", "DELETE /tenant/orgs/{id}/apps/{slug}"},
 		{"legacy uninstall preview", "GET", "/tenant/orgs/o1/apps/wordpress/uninstall-preview", "GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview"},
-		{"legacy backing services", "GET", "/tenant/orgs/o1/backing-services", "GET /tenant/orgs/{id}/backing-services"},
+		// The backing-services alias had no caller left and is retired (BSS-623).
+		{"retired backing services alias", "GET", "/tenant/orgs/o1/backing-services", ""},
 	}
 
 	for _, tc := range cases {

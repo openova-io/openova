@@ -26,7 +26,7 @@ func TestIntegrationPaidOrder_OnlyADebitedOrderIsPaid(t *testing.T) {
 		t.Fatalf("an order that waits for its payment reads as paid: %+v, %v", got, err)
 	}
 	paid := order("completed")
-	if _, err := s.CreditOnlyCheckout(ctx, paid); err != nil {
+	if _, err := s.CreditOnlyCheckout(ctx, paid, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.PaidOrderOfTenant(ctx, "org-one")
