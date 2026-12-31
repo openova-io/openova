@@ -429,10 +429,11 @@ func (p *Prober) removeCertificate(ctx context.Context, ns, name string) bool {
 // (mailsettings.Read): on a Sovereign with its own mail the address in
 // catalyst-system/sovereign-smtp-credentials (mail.<fqdn>:587), on one with a
 // relay the relay of the variables document. It sends the way the sender does
-// (net/smtp SendMail): it greets as localhost, starts TLS whenever the server
-// offers it, with the certificate checked against the host name the sender
-// checks, and logs in with the settings' user. A setting the sender refuses,
-// or one the reader finds incomplete, fails with the reader's reason as note.
+// (SendMail of core/services/shared/mailsettings): it greets with the domain of
+// the sender address, starts TLS whenever the server offers it, with the
+// certificate checked against the host name the sender checks, and logs in with
+// the settings' user. A setting the sender refuses, or one the reader finds
+// incomplete, fails with the reader's reason as note.
 // With MAIL_MODE parent this Sovereign has no mail server: the parent sends its
 // notices (ADR-0044), so nothing is dialed and the evidence says so.
 func (p *Prober) mail(ctx context.Context, vars map[string]string) string {
@@ -489,7 +490,7 @@ func (p *Prober) mail(ctx context.Context, vars map[string]string) string {
 		return "fail:mail-unreachable"
 	}
 	defer func() { _ = c.Close() }()
-	if err := c.Hello("localhost"); err != nil {
+	if err := c.Hello(s.From[strings.LastIndex(s.From, "@")+1:]); err != nil {
 		return "fail:mail-refused"
 	}
 	if ok, _ := c.Extension("STARTTLS"); ok {

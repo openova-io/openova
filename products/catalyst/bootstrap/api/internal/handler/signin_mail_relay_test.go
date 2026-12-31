@@ -25,6 +25,7 @@ type testRelay struct {
 	addr, user, pass string
 	mu               sync.Mutex
 	from, rcpt, data []string
+	greeted          string // the name of the last EHLO
 }
 
 func startTestRelay(t *testing.T, user, pass string) *testRelay {
@@ -62,6 +63,9 @@ func (r *testRelay) serve(conn net.Conn) {
 		upper := strings.ToUpper(cmd)
 		switch {
 		case strings.HasPrefix(upper, "EHLO"):
+			r.mu.Lock()
+			r.greeted = strings.TrimSpace(cmd[len("EHLO"):])
+			r.mu.Unlock()
 			say("250-relay.test")
 			say("250 AUTH PLAIN")
 		case strings.HasPrefix(upper, "AUTH PLAIN "):
@@ -172,6 +176,12 @@ func TestSendPinEmail_ThroughRelay(t *testing.T) {
 	}
 	if from[0] != "<noreply@t2.example.test>" || rcpt[0] != "<owner@t2.example.test>" {
 		t.Errorf("envelope from %q to %q, want MAIL_FROM to the owner", from[0], rcpt[0])
+	}
+	relay.mu.Lock()
+	greeted := relay.greeted
+	relay.mu.Unlock()
+	if greeted != "t2.example.test" {
+		t.Errorf("the relay was greeted as %q, want the domain of MAIL_FROM", greeted)
 	}
 
 	relaySovereign(t, relay.addr, "sovereign-mail-relay", "t3", "issued-for-t3")
