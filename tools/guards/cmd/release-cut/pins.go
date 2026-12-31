@@ -750,7 +750,7 @@ func runHold(args []string, stdout, stderr io.Writer) int {
 	repo := fl.String("repo", ".", "the checkout the image workflow wrote its pins in")
 	remote := fl.String("remote", "origin", "the remote that holds main and release/pending")
 	message := fl.String("message", "", "the message of the commits")
-	source := fl.String("source", "HEAD", "the commit the image was built from")
+	source := fl.String("source", "HEAD", "the commit the image was built from; a full SHA need not be in the checkout")
 	at := fl.String("time", time.Now().UTC().Format(time.RFC3339), "the time the pins are held, RFC 3339")
 	attempts := fl.Int("attempts", 5, "how often a refused push reads and writes again")
 	if err := fl.Parse(args); err != nil {

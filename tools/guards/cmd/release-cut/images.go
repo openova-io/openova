@@ -13,7 +13,7 @@ package main
 //     them (pathFilter: in their order, a later pattern wins);
 //   - the pin: every place of the commit that names the image by tag or digest (imagePins);
 //   - the commit the pin's image was built from (sourceOf): the tag when it is a commit; for a
-//     digest the source the writer recorded when it held the pin on release/pending, whose history
+//     digest the commit the writer named when it held the pin on release/pending, whose history
 //     keeps every entry, or the commit its deploy commit on main names; for a version the commit
 //     that wrote the version, because a published version is never moved.
 //
@@ -729,25 +729,44 @@ func (j *imageJudge) pendingCommits(ref string) ([]string, error) {
 	return out, nil
 }
 
+// namedCommit is the commit the subject of a hold says the image was built from.
+var namedCommit = regexp.MustCompile(`\b(?:to|built from)\s+([0-9a-f]{7,40})\b`)
+
 // heldSources is the commit each digest was built from, as its workflow recorded it when it held
 // the pin: every entry the history of release/pending ever held, the newest build of a digest first
-// in rank (two builds of the same files can end in one digest).
+// in rank (two builds of the same files can end in one digest). The commit the subject of the hold
+// names wins over the entry's source: the pin jobs that check out main recorded main's head there
+// before they passed the built commit (deploy-bump, input source).
 func heldSources(g gitRepo, at []string) (map[string]string, error) {
 	out, newest := map[string]string{}, map[string]string{}
 	if len(at) == 0 {
 		return out, nil
 	}
-	diff, err := g.run(append(append([]string{"log", "-p", "--format="}, at...), "--", pinsFile)...)
+	diff, err := g.run(append(append([]string{"log", "-p", "--format=%x1e%s"}, at...), "--", pinsFile)...)
 	if err != nil {
 		return nil, err
 	}
+	named := ""
 	for _, l := range strings.Split(diff, "\n") {
+		if subject, ok := strings.CutPrefix(l, "\x1e"); ok {
+			named = ""
+			if m := namedCommit.FindStringSubmatch(subject); m != nil {
+				named = m[1]
+			}
+			continue
+		}
 		entry, ok := strings.CutPrefix(l, "+{")
 		if !ok {
 			continue
 		}
 		p, why := readLine("{" + entry)
-		if why != "" || p.Source == "" {
+		if why != "" {
+			continue
+		}
+		if !strings.HasPrefix(p.Source, named) {
+			p.Source = named
+		}
+		if p.Source == "" {
 			continue
 		}
 		when, err := time.Parse(time.RFC3339, p.Time)

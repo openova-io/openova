@@ -124,6 +124,7 @@ jobs:
         with:
           paths: platform/model-gateway/chart/values.yaml
           commit-message: "deploy: bump model-meter image of bp-model-gateway to ${{ steps.digest.outputs.tag }}"
+          source: ${{ env.BUILT_SHA }}
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
       - name: Dispatch blueprint-release for the chart

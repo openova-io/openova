@@ -50,6 +50,15 @@ inputs:
       Message of the commits written (the first line gets [skip ci]).
       Required.
     required: true
+  source:
+    description: |
+      The commit the image was built from, recorded with each held pin:
+      `release-cut images` judges by it whether the image holds the code of
+      a release. A job that checks out main by name passes the full SHA of
+      the built commit, because main may have moved since the build.
+      Default: the commit the checkout holds.
+    required: false
+    default: ""
   max-attempts:
     description: |
       Number of refused pushes read and written again before giving up.
@@ -111,6 +120,7 @@ runs:
       env:
         DEPLOY_BUMP_PATHS: ${{ inputs.paths }}
         DEPLOY_BUMP_MESSAGE: ${{ inputs.commit-message }}
+        DEPLOY_BUMP_SOURCE: ${{ inputs.source }}
         DEPLOY_BUMP_MAX_ATTEMPTS: ${{ inputs.max-attempts }}
         DEPLOY_BUMP_USER_NAME: ${{ inputs.user-name }}
         DEPLOY_BUMP_USER_EMAIL: ${{ inputs.user-email }}
@@ -135,6 +145,7 @@ runs:
         out="${RUNNER_TEMP}/deploy-bump.out"
         rc=0
         "${RUNNER_TEMP}/release-cut" hold -repo . -message "${message}" \
+          -source "${DEPLOY_BUMP_SOURCE:-HEAD}" \
           -attempts "${DEPLOY_BUMP_MAX_ATTEMPTS:-5}" -- "${paths[@]}" > "${out}" || rc=$?
         cat "${out}"
         if [ "${rc}" -ne 0 ]; then

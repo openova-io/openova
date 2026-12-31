@@ -131,6 +131,99 @@ func TestImagesReadsTheSourceOfADigest(t *testing.T) {
 	wantImage(t, work, 1, stateOlder, "test: the app")
 }
 
+// A pin job that runs after the build checks out main as it is by then, not the commit that was
+// built (services-build.yaml, build-bp-model-gateway.yaml, build-bp-notification.yaml): the image of
+// commit A is older as soon as main holds later code, also when the job wrote its pin from there.
+func TestImagesReadsTheBuiltCommitNotTheCheckoutOfThePinJob(t *testing.T) {
+	old, now := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	for name, c := range map[string]struct {
+		message string // %s: the built commit, shortened
+		source  func(built string) []string
+	}{
+		"held before -source was passed": {"deploy: bump app image of bp-app to %s [skip ci]", func(string) []string { return nil }},
+		"held as built from":             {"deploy: pin app image " + now + " (built from %s) [skip ci]", func(string) []string { return nil }},
+		"the built commit is passed":     {"deploy: bump app image of bp-app [skip ci]", func(built string) []string { return []string{"-source", built} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work, built := imageRepo(t, "digest: "+old)
+			writeFile(t, work, "app/main.go", "package main // later\n")
+			later := commitAll(t, work, "fix: the app")
+			mustGit(t, work, "push", "--quiet", "origin", "main")
+
+			// The job's checkout holds main's head alone: the built commit is not in it.
+			job := filepath.Join(t.TempDir(), "job")
+			mustGit(t, work, "clone", "--quiet", "--depth", "1", "--branch", "main", "file://"+mustGit(t, work, "remote", "get-url", "origin"), job)
+			if head := mustGit(t, job, "rev-parse", "HEAD"); head != later {
+				t.Fatalf("the job checked out %s, want %s", head, later)
+			}
+			writeFile(t, job, imageValues, "image:\n  repository: ghcr.io/openova-io/openova/app\n  digest: "+now+"\n")
+			args := append([]string{"hold", "-repo", job, "-message", strings.ReplaceAll(c.message, "%s", built[:7]), "-time", "2026-12-18T02:00:00Z"}, c.source(built)...)
+			if code, _, errs := runBuf(append(args, "--", imageValues)...); code != 0 {
+				t.Fatalf("hold: exit %d\n%s", code, errs)
+			}
+			mustGit(t, work, "fetch", "--quiet", "origin")
+			wantImage(t, work, 1, stateOlder, "built from "+short(built)+", 1 change(s) behind", "-held")
+			wantImage(t, work, 1, stateOlder, "lacks "+short(later)+" 2026-12-01 fix: the app (app/main.go)", "-held")
+		})
+	}
+}
+
+// A commit the message names and this checkout lacks is not judged: the recorded source, the head
+// of the pin job's checkout, never stands in for it.
+func TestImagesDoesNotJudgeABuiltCommitItLacks(t *testing.T) {
+	now := "sha256:" + strings.Repeat("b", 64)
+	work, _ := imageRepo(t, "digest: sha256:"+strings.Repeat("a", 64))
+	writeFile(t, work, imageValues, "image:\n  repository: ghcr.io/openova-io/openova/app\n  digest: "+now+"\n")
+	if code, _, errs := runBuf("hold", "-repo", work, "-message", "deploy: bump app image of bp-app to 0000000 [skip ci]", "-time", "2026-12-18T02:00:00Z", "--", imageValues); code != 0 {
+		t.Fatalf("hold: exit %d\n%s", code, errs)
+	}
+	mustGit(t, work, "reset", "--quiet", "--hard")
+	mustGit(t, work, "fetch", "--quiet", "origin")
+	wantImage(t, work, 1, stateNotJudged, "the commit 0000000", "-held")
+}
+
+// Every pin job that checks out main by name says which commit its image was built from, and the
+// action hands it to the hold.
+func TestAPinJobOnMainPassesTheBuiltCommit(t *testing.T) {
+	root := repoRoot(t)
+	files, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobStart := regexp.MustCompile(`(?m)^  [\w-]+:\s*$`)
+	onMain := regexp.MustCompile(`(?m)^\s+ref: ["']?(refs/heads/)?main["']?\s*$`)
+	source := regexp.MustCompile(`(?m)^          source: \$\{\{ (github\.sha|env\.BUILT_SHA) \}\}$`)
+	jobs := 0
+	for _, file := range files {
+		data, err := os.ReadFile(filepath.Clean(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, job := range jobStart.Split(string(data), -1) {
+			steps := strings.Count(job, "uses: ./.github/actions/deploy-bump")
+			if steps == 0 || !onMain.MatchString(job) {
+				continue
+			}
+			jobs++
+			if n := len(source.FindAllString(job, -1)); n != steps {
+				t.Errorf("%s: a job checks out main and passes the built commit as source: in %d of its %d deploy-bump step(s)", filepath.Base(file), n, steps)
+			}
+		}
+	}
+	if jobs == 0 {
+		t.Error("no pin job that checks out main was found: this test reads nothing")
+	}
+	action, err := os.ReadFile(filepath.Clean(filepath.Join(root, ".github", "actions", "deploy-bump", "action.yaml")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"DEPLOY_BUMP_SOURCE: ${{ inputs.source }}", `-source "${DEPLOY_BUMP_SOURCE:-HEAD}"`} {
+		if !strings.Contains(string(action), want) {
+			t.Errorf("the action deploy-bump lacks %s", want)
+		}
+	}
+}
+
 func TestImagesJudgesAVersionByTheCommitThatWroteIt(t *testing.T) {
 	work, _ := imageRepo(t, `tag: ""`)
 	writeFile(t, work, "platform/app/chart/Chart.yaml", "name: bp-app\nappVersion: \"1.2.0\"\n")

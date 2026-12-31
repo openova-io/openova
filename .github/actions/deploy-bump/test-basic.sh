@@ -115,6 +115,25 @@ if ! grep -q '^pushed=true$' "${GITHUB_OUTPUT}"; then
   exit 1
 fi
 
+# The commit the image was built from: the checkout's own by default, and
+# the one a job on main passes, although its shallow checkout lacks it.
+if ! grep -q "\"source\":\"${MAIN_SHA}\"" <<<"${PINS}"; then
+  echo "TEST FAIL: without a source the entry does not name the checkout's commit" >&2
+  exit 1
+fi
+BUILT="1111111111222222222233333333334444444444"
+WORK_F="${WORK}/wf-f"
+git clone -b main "${WORK}/upstream.git" "${WORK_F}" >/dev/null 2>&1
+sed -i 's/tag: "0a1b2c3"/tag: "1111111"/' "${WORK_F}/values.yaml"
+( cd "${WORK_F}" && export DEPLOY_BUMP_SOURCE="${BUILT}" && eval "${ACTION_BODY}" ) || {
+  echo "TEST FAIL: a hold with the built commit exited non-zero" >&2
+  exit 1
+}
+if ! git -C "${WORK}/upstream.git" show release/pending:pins.jsonl | tail -n 1 | grep -q "\"source\":\"${BUILT}\""; then
+  echo "TEST FAIL: the entry does not record the built commit that was passed" >&2
+  exit 1
+fi
+
 # Unchanged files: no commit, no push, pushed=false.
 WORK_E="${WORK}/wf-e"
 git clone -b main "${WORK}/upstream.git" "${WORK_E}" >/dev/null 2>&1

@@ -125,6 +125,7 @@ jobs:
         with:
           paths: platform/notification/chart/values.yaml
           commit-message: "deploy: bump notification image of bp-notification to ${{ steps.digest.outputs.tag }}"
+          source: ${{ env.BUILT_SHA }}
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
       - name: Dispatch blueprint-release for the chart
