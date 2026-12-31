@@ -39,7 +39,12 @@ func readFile(p string) []byte {
 }
 
 // randomPackage is the one OpenTofu provider package the fixture lists, at its origin.
-const randomPackage = "ghcr.io/openova-io/tofu-providers-2/hashicorp/random:3.9.1@sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e"
+// randomByDigest is where the workflow publishes the same package by its digest.
+const (
+	randomDigest   = "20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e"
+	randomPackage  = "ghcr.io/openova-io/tofu-providers-2/hashicorp/random:3.9.1@sha256:" + randomDigest
+	randomByDigest = "ghcr.io/openova-io/tofu-providers/hashicorp/random:digest-" + randomDigest + "@sha256:" + randomDigest
+)
 
 // registry is the stand-in registry: every reference the fixture names, and
 // its digest.
@@ -53,7 +58,7 @@ func registry() map[string]string {
 		// The fixture names it below the parent's project of docker.io.
 		"docker.io/library/busybox:1.36":                   dg("6"),
 		"xpkg.upbound.io/upbound/provider-opentofu:v1.0.0": dg("7"),
-		randomPackage: strings.SplitN(randomPackage, "@", 2)[1],
+		randomPackage: "sha256:" + randomDigest, randomByDigest: "sha256:" + randomDigest,
 	}
 }
 

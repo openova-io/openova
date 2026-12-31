@@ -170,6 +170,7 @@ type tofuAnswer struct{ absent, unread, notes []string }
 func (p listedPackage) atDigestPath() ref {
 	r := p.origin
 	r.Repo = tofuDigestPath + strings.TrimPrefix(r.Repo, tofuOriginPath)
+	r.Tag = strings.Replace(r.Digest, "sha256:", "digest-", 1)
 	return r
 }
 

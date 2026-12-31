@@ -209,8 +209,8 @@ impossible.
 - The mirror is an OCI provider mirror (OpenTofu 1.10 and later, `oci_mirror`):
   one repository `<namespace>/<type>` per provider, the version as the tag, an
   index of artifact type `application/vnd.opentofu.provider` with one manifest
-  per platform (linux/amd64) whose single layer is the zip the origin registry
-  serves. The configuration has no `direct`, `network_mirror` or
+  per platform (linux/amd64, linux/arm64) whose single layer is the zip the
+  origin registry serves. The configuration has no `direct`, `network_mirror` or
   `filesystem_mirror` method, so a provider the mirror lacks fails `tofu init`.
 - The provider pod's configuration is the ConfigMap
   `crossplane-system/opentofu-cli-config`, key `.tofurc` (SOV-342). The

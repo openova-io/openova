@@ -223,12 +223,12 @@ func TestTofuPackagesAbsentAtTheOriginAreNamed(t *testing.T) {
 // the build, and the error names the missing address: without the first tofu init
 // finds nothing before the cutover, without the second no copy reads it.
 func TestTofuPackagesAtOnePathAlone(t *testing.T) {
-	for _, missing := range []string{third, thirdByDigest} {
+	for missing, tag := range map[string]string{third: ":0.3.0@", thirdByDigest: ":" + strings.Replace(dg("f"), "sha256:", "digest-", 1) + "@"} {
 		o := newOrigin(t)
 		o.absent[missing] = true
 		bothWays(t, o, func(t *testing.T, _ []string, err error, _ string) {
 			if err == nil || errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "other/third 0.3.0") ||
-				!strings.Contains(err.Error(), "at ghcr.io/"+missing+": ") || strings.Contains(err.Error(), "acme/") {
+				!strings.Contains(err.Error(), "at ghcr.io/"+missing+": ghcr.io/"+missing+tag) || strings.Contains(err.Error(), "acme/") {
 				t.Errorf("%s is missing: %v", missing, err)
 			}
 		})
