@@ -115,7 +115,7 @@ func TestOrgIdentity_EveryCase(t *testing.T) {
 	}
 	noKind := orgWithRealm("acme", realmStatus("Ready", "acme"))
 	delete(noKind.Object["spec"].(map[string]interface{}), "kind")
-	sovereign := map[string]interface{}{"realm": "sovereign", "issuerURL": issuerOf("sovereign"), "idpHint": "catalyst-pin"}
+	sovereign := map[string]interface{}{"realm": "sovereign", "issuerURL": issuerOf("sovereign"), "idpHint": "catalyst-pin", "memberGroup": "acme"}
 	cases := []struct {
 		name string
 		org  *unstructured.Unstructured
