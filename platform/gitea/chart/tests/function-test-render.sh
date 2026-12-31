@@ -88,7 +88,7 @@ case "$method $url" in
   "GET "*/api/v1/user) if [ -n "$login" ]; then printf '{"login":"provider-pack-reader","is_admin":%s}' "$ADMIN" > "$out"; printf 200; else printf 403; fi ;;
   "GET "*/openova/provider-pack.git/info/refs*) [ "$READS" != 200 ] || printf '003f0000 refs/heads/main\n' > "$out"; printf '%s' "$READS" ;;
   "POST "*/api/v1/orgs) printf '%s' "$ORGS" ;;
-  "DELETE "*/api/v1/orgs/function-test-organization) printf 204 ;;
+  "DELETE "*/api/v1/orgs/function-test-[0-9]*) c=$(grep -c ^DELETE "$ASKED"); [ "$c" -gt "${STUCK:-0}" ] && printf 204 || printf 500 ;;
   */api/v1/*) printf '{"message":"Only signed in user is allowed to call APIs."}' > "$out"; printf 403 ;;
   */api/healthz) printf '{\n  "status": "pass",\n  "checks": {\n    "cache:ping": [{"status": "pass"}],\n    "database:ping": [{"status": "pass"}]\n  }\n}\n' > "$out"; printf 200 ;;
   *) printf 404 ;;
@@ -99,6 +99,13 @@ printf personpassword > "$TMP/etc/password"
 sut=(ASKED="$TMP/run/asked" BORN=0 ADMIN=false READS=200 ORGS=403 HEALTH_URL=http://gitea-http:3000/api/healthz GITEA_URL=http://gitea-http:3000
   PERSON=provider-pack-reader PERSON_REPOS=openova/provider-pack)
 asked() { [ "$(cat "$TMP/run/asked")" = "$1" ] || fail "$2, the test asked: $(cat "$TMP/run/asked")"; }
+# removed <what>: the last run asked for one organization and then for the removal of that one; its name goes to $org.
+removed() {
+  org="$(sed -n 's/^.* asked for the new organization \(function-test-[0-9]*-[0-9]*\) and .*$/\1/p' "$TMP/run.out")"
+  [ -n "$org" ] || fail "$1, the last line names no organization of the run: $(tail -n 1 "$TMP/run.out")"
+  asked "POST http://gitea-http:3000/api/v1/orgs
+DELETE http://gitea-http:3000/api/v1/orgs/$org" "$1"
+}
 runs pass "the test does not pass against a Gitea that requires a sign-in, up after 20 refused connections" "${sut[@]}" REFUSE=20 SECONDS=0
 asked "POST http://gitea-http:3000/api/v1/orgs" "against a Gitea that refuses the organization"
 runs pass "the test does not wait for the person" "${sut[@]}" REFUSE=0 BORN=12 SECONDS=0
@@ -107,10 +114,17 @@ runs fail "the test passes where the person cannot sign in" "${sut[@]}" REFUSE=0
 runs fail "the test passes with an administrator" "${sut[@]}" REFUSE=0 ADMIN=true SECONDS=0
 runs fail "the test passes where the person cannot read his repository" "${sut[@]}" REFUSE=0 READS=404 SECONDS=238
 runs fail "the test passes where the new organization is not answered with a refusal" "${sut[@]}" REFUSE=0 ORGS=500 SECONDS=0
+removed "after an answer that leaves open whether the organization exists"
 runs fail "the test passes where an ordinary person makes an organization" "${sut[@]}" REFUSE=0 ORGS=201 SECONDS=0
-asked "POST http://gitea-http:3000/api/v1/orgs
-DELETE http://gitea-http:3000/api/v1/orgs/function-test-organization" "the test leaves the organization behind"
+removed "the test leaves the organization behind"
+first=$org
+runs fail "the test passes where an ordinary person makes an organization" "${sut[@]}" REFUSE=0 ORGS=201 SECONDS=0
+removed "a second run"
+[ "$org" != "$first" ] || fail "two runs asked for the same organization $org"
+runs fail "the test passes where the removal is refused twice" "${sut[@]}" REFUSE=0 ORGS=201 STUCK=2 SECONDS=0
+[ "$(grep -c ^DELETE "$TMP/run/asked")" = 3 ] || fail "the test does not ask for the removal until it is done: $(cat "$TMP/run/asked")"
 pod_script "$TMP/follower-test.yaml" > "$TMP/run.sh"
 runs pass "the test of a follower region does not end with the health answer" "${sut[@]}" REFUSE=0 BORN=1000000 SECONDS=0
+tail -n 1 "$TMP/run.out" | grep -F "a person's sign-in was not tried here" > /dev/null || fail "a follower region does not say that no person signed in: $(tail -n 1 "$TMP/run.out")"
 
 echo "function-test-render: all cases passed"

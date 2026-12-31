@@ -15,10 +15,11 @@ passes when that user
   2. reads each of those repositories as a clone does (the refs of main),
   3. is refused a new organization with 403 (values.yaml,
      admin.DISABLE_REGULAR_ORG_CREATION).
-If Gitea makes the organization after all, the test removes it and fails. The
-password is read from the mounted Secret and reaches curl in a file. A
-follower region has no such user until it takes the writes: there the test
-ends with the health answer.
+The organization's name is one of the run. On any answer but 403 the test
+removes it, since Gitea may hold it, and fails. The password is read from the
+mounted Secret and reaches curl in a file. A follower region has no such user
+until it takes the writes: there the test ends with the health answer and its
+last line says that a person's sign-in was not tried.
 
 It does not ask /api/v1/version: with service.REQUIRE_SIGNIN_VIEW (values.yaml)
 Gitea answers every /api/v1 request without a sign-in with 403. /api/healthz
@@ -147,17 +148,21 @@ spec:
                 comes "the read of ${repo} by ${PERSON}" -K /tmp/login "${GITEA_URL}/${repo}.git/info/refs?service=git-upload-pack"
                 grep -q -F 'refs/heads/main' /tmp/answer || fail "${PERSON} reads no branch main in ${repo}"
               done
-              org=function-test-organization
+              org="function-test-$(date +%s)-${RANDOM}"
               ask -K /tmp/login -H 'Content-Type: application/json' --data "{\"username\":\"${org}\"}" "${GITEA_URL}/api/v1/orgs"
               made="${code}"
-              if [ "${made}" = 201 ]; then
-                ask -K /tmp/login -X DELETE "${GITEA_URL}/api/v1/orgs/${org}"
-                fail "${PERSON}, an ordinary person, made the organization ${org}; its removal answered ${code}"
+              if [ "${made}" != 403 ]; then
+                said="$(oneline /tmp/error) $(oneline /tmp/answer)"
+                for try in 1 2 3; do
+                  ask -K /tmp/login -X DELETE "${GITEA_URL}/api/v1/orgs/${org}"
+                  case "${code}" in 204|404) break ;; esac
+                  sleep 5
+                done
+                fail "${PERSON}, an ordinary person, asked for the new organization ${org} and the answer is '${made}', not the refusal 403: ${said}; its removal answered '${code}'"
               fi
-              [ "${made}" = 403 ] || fail "${PERSON} asked for a new organization and the answer is '${made}', not the refusal 403: $(oneline /tmp/error) $(oneline /tmp/answer)"
               echo "FUNCTION-TEST pass {{ .Chart.Name }} Gitea pinged its database and its cache; ${PERSON} reads ${PERSON_REPOS} and is refused a new organization"
               {{- else }}
-              echo "FUNCTION-TEST pass {{ .Chart.Name }} GET ${HEALTH_URL} answered 200: Gitea pinged its database and its cache"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} GET ${HEALTH_URL} answered 200: Gitea pinged its database and its cache; a person's sign-in was not tried here: this region follows the writer region and has no user for it"
               {{- end }}
       volumes:
         - name: tmp

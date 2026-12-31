@@ -127,7 +127,11 @@ A push mirror to a follower region forces: without a check it would replace what
 
 ## Who makes an organization
 
-The platform alone: its account `gitea_admin` makes every organization on the Git server (the controllers, catalyst-api and the Job `platform-repos`). `admin.DISABLE_REGULAR_ORG_CREATION` (`chart/values.yaml`) refuses it to every other account. A person works in the repositories he has been given. Only a member of the group `sso.adminGroup` is an administrator of the Git server too, and Gitea does not bind an administrator by this key.
+The platform alone: its account `gitea_admin` makes every organization on the Git server. Five programs act as that account: the controllers and catalyst-api, the Job `platform-repos` (the platform's own organization), the CronJob `mirror-backfill` (each organization a follower region lacks) and the hook Job `catalog-sovereign-repo-bootstrap` of bp-catalyst-platform (the catalog's organization). `admin.DISABLE_REGULAR_ORG_CREATION` (`chart/values.yaml`) refuses it to every other account. A person works in the repositories he has been given. Only a member of the group `sso.adminGroup` is an administrator of the Git server too, and Gitea does not bind an administrator by this key.
+
+Two of them still sign in with the account's password, which they mount from the Secret `gitea-admin-secret`: the Job `platform-repos` and the CronJob `mirror-backfill`. The others hold a token in their own region (`catalyst-gitea-token`, which a hook of bp-catalyst-platform makes with that password); toward a follower region, whose Git server does not know that token, the controllers and catalyst-api use the password too. The CronJob `git-bundle` reads the repositories with the same password and makes no organization.
+
+Every Secret that a workload of this chart uses in the kit has an entry in the exception register (`scripts/secret-guard-baselines/secret-object-register.yaml` and its copy in catalyst-api). The guard `secret-register` (`tools/guards`) reads the rendered chart and is red, naming the chart and the Secret, when an entry is missing.
 
 ---
 
