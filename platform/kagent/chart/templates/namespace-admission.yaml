@@ -1,0 +1,217 @@
+{{- /*
+In ate-system, the namespace where the workers of every Organization's agents
+live, only the platform's workloads start (SEC-636). A native admission policy
+with one binding in Deny: the API server judges it itself, so it holds while the
+policy engine is down.
+
+Who starts what there, and nothing else does:
+  a worker          the Substrate controller writes the Deployment
+                    agents-<Organization>; the cluster's controllers make its
+                    ReplicaSet and its Pods;
+  a Substrate part  helm-controller writes its Deployment, DaemonSet or Job;
+                    the cluster's controllers make the rest;
+  the database      the database operator writes its Pods and its Jobs.
+A Pod, and each object that holds the template of one, is therefore judged by
+three things at once: the identity that writes it, its ServiceAccount, and the
+registry and repository of every image, a worker's also by digest. The images are
+the ones this chart installs, from its own values, so a release brings the rule
+of its images with it: the policy is in the release substrate-crds, which the kit
+installs and upgrades before the other two and before any Organization's.
+
+It stands beside agent-worker-deployments-bounded of bp-kyverno-policies, which
+bounds what the Substrate controller itself may write.
+
+The second match condition leaves alone each update that changes neither the Pod
+specification nor the label of a worker: a scaling, a status, a finalizer, a
+restart by an annotation, the end of a deletion. A change by hand to what runs
+is refused also to a sovereign-admin; the release is the way to change it.
+
+failurePolicy Fail: an expression that cannot be evaluated refuses the request.
+No parameter object, no selector, no exempting label.
+
+Limits. The policy narrows what can be started; it does not make a worker
+harmless, and it demands no other runtime class. Not judged: what already ran
+before the policy came, a deletion, exec into a running Pod, and the ConfigMaps,
+Secrets and arguments a permitted image gets. Whoever may write HelmReleases or
+admission policies stands above it. A backup tool that writes Pods or
+Deployments back into ate-system is refused: the kit makes them again.
+
+Rollback: delete the binding first, then revert.
+Test: core/cmd/cert-manager-dynadot-webhook/agentadmission, on the evaluator of
+the API server, with the workloads this chart renders.
+*/ -}}
+{{- if and .Values.cluster (ternary .Values.clusterCRDs true (hasKey .Values "clusterCRDs")) }}
+{{- $a := .Values.namespaceAdmission -}}
+{{- $own := $a.ownRegistryHost -}}
+{{- if and $own (not (regexMatch "^[A-Za-z0-9.-]+(:[0-9]+)?$" $own)) -}}
+{{- fail (printf "namespaceAdmission.ownRegistryHost must be a registry host with an optional port, not %q" $own) -}}
+{{- end -}}
+{{- $substrate := printf "%s/%s" .Values.substrate.image.registry .Values.substrate.image.repository -}}
+{{- $atelet := index .Values "substrate-atelet" "image" -}}
+{{- $podcert := index .Values "substrate-podcert" "image" -}}
+{{- $plugin := printf "%s/objectstore-plugin" $substrate -}}
+{{- $gateway := .Values.substrate.images.agentgateway -}}
+{{- /* The ServiceAccount of each part, and the images of its containers. */ -}}
+{{- $parts := dict
+  "ate-api-server" (list (printf "%s/ateapi" $substrate) $plugin)
+  "ate-controller" (list (printf "%s/atecontroller" $substrate))
+  "ate-idp-server" (list (printf "%s/ate-idp-server" $substrate))
+  "atelet" (list (printf "%s/%s/atelet" $atelet.registry $atelet.repository) (printf "%s/%s/objectstore-plugin" $atelet.registry $atelet.repository))
+  "atenet-egress" (list $gateway)
+  "atenet-router" (list $gateway)
+  "k8s-credential-provider" (list (printf "%s/kubernetes-secrets" $substrate))
+  "rustfs" (list .Values.substrate.images.rustfs .Values.substrate.images.awsCli)
+  "substrate-podcertificate-controller" (list (printf "%s/%s/podcertcontroller" $podcert.registry $podcert.repository))
+  "substrate-postgres" (list (printf "%s/%s" $podcert.registry .Values.cnpg.cluster.image.repository) (printf "%s/%s" $podcert.registry $a.databaseOperator.repository))
+  "substrate-secrets-birth" (list (printf "%s/%s" $podcert.registry .Values.podcertCAPools.image.repository)) -}}
+{{- $partImages := dict -}}
+{{- range $account, $images := $parts -}}
+{{- $list := list -}}
+{{- range $images -}}
+{{- $image := regexReplaceAll "(:[^:/@]+)?(@sha256:[0-9a-f]+)?$" . "" -}}
+{{- if not (regexMatch "^[A-Za-z0-9.-]+(:[0-9]+)?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+$" $image) -}}
+{{- fail (printf "the image %q of %s names no registry and repository" . $account) -}}
+{{- end -}}
+{{- $list = append $list $image -}}
+{{- if $own -}}{{- $list = append $list (regexReplaceAll "^[^/]+" $image $own) -}}{{- end -}}
+{{- end -}}
+{{- $_ := set $partImages $account ($list | uniq) -}}
+{{- end -}}
+{{- $worker := .Values.workerPool.image.repository -}}
+{{- if not (regexMatch "^[A-Za-z0-9.-]+(:[0-9]+)?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+$" $worker) -}}
+{{- fail (printf "workerPool.image.repository must be <registry>/<path>, with no tag or digest, not %q" $worker) -}}
+{{- end -}}
+{{- $workers := list -}}
+{{- range $d := prepend $a.previousWorkerDigests .Values.workerPool.image.digest -}}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" (toString $d)) -}}
+{{- fail (printf "the digest of a worker image must be sha256:<64 hex digits>, not %q" (toString $d)) -}}
+{{- end -}}
+{{- $workers = append $workers (printf "%s@%s" $worker $d) -}}
+{{- if $own -}}{{- $workers = append $workers (printf "%s@%s" (regexReplaceAll "^[^/]+" $worker $own) $d) -}}{{- end -}}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-worker-namespace-only
+  labels:
+    {{- include "kagent.labels" (dict "name" "agent-worker-namespace-only" "ctx" .) | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+  matchConditions:
+    - name: in-the-namespace-of-the-workers
+      expression: "request.namespace == 'ate-system'"
+    # dyn: one expression reads several kinds, and a Pod has no template.
+    - name: changes-what-runs
+      expression: >-
+        request.operation == 'CREATE' ||
+        (object.kind == 'Pod' ?
+        dyn(object).spec != dyn(oldObject).spec ||
+        dyn(object).metadata.?labels[?'ate.dev/worker-pool'] != dyn(oldObject).metadata.?labels[?'ate.dev/worker-pool'] :
+        dyn(object).spec.?template.?spec != dyn(oldObject).spec.?template.?spec ||
+        dyn(object).spec.?jobTemplate.?spec.?template.?spec != dyn(oldObject).spec.?jobTemplate.?spec.?template.?spec ||
+        dyn(object).spec.?template.?metadata.?labels[?'ate.dev/worker-pool'] != dyn(oldObject).spec.?template.?metadata.?labels[?'ate.dev/worker-pool'])
+  variables:
+    - name: template
+      expression: >-
+        object.kind == 'Pod' ? dyn(object) :
+        object.kind == 'CronJob' ? dyn(object).spec.jobTemplate.spec.template : dyn(object).spec.template
+    - name: pod
+      expression: "variables.template.spec"
+    - name: account
+      expression: "variables.pod.?serviceAccountName.orValue('default')"
+    - name: pool
+      expression: "variables.template.?metadata.?labels[?'ate.dev/worker-pool'].orValue('')"
+    - name: worker
+      expression: "variables.pool != ''"
+    - name: database
+      expression: "!variables.worker && variables.account == 'substrate-postgres'"
+    - name: containers
+      expression: >-
+        variables.pod.containers + variables.pod.?initContainers.orValue([]) +
+        variables.pod.?ephemeralContainers.orValue([])
+    - name: writer
+      expression: "request.userInfo.?username.orValue('')"
+    - name: clusterController
+      expression: >-
+        variables.writer == 'system:kube-controller-manager' ? 'any' :
+        variables.writer.startsWith('system:serviceaccount:kube-system:') ?
+        variables.writer.substring('system:serviceaccount:kube-system:'.size()) : ''
+    - name: workerImages
+      expression: "{{ $workers | toJson | replace "\"" "'" }}"
+    - name: partImages
+      expression: "{{ $partImages | toJson | replace "\"" "'" }}"
+    - name: hostPaths
+      expression: >-
+        variables.worker ? ['/var/lib/ate'] :
+        variables.account == 'atelet' ?
+        ['/var/lib/ate', '/var/lib/kubelet/plugins', '/var/lib/kubelet/device-plugins', '/dev'] : []
+  validations:
+    # 1: who writes which kind. A StatefulSet, a CronJob, a ReplicationController
+    # and a debug container have no writer here.
+    - expression: >-
+        object.kind == 'Deployment' ? variables.writer == (variables.worker ?
+        'system:serviceaccount:ate-system:ate-controller' : 'system:serviceaccount:flux-system:helm-controller') :
+        object.kind == 'DaemonSet' ? !variables.worker && variables.writer == 'system:serviceaccount:flux-system:helm-controller' :
+        object.kind == 'Job' ? !variables.worker && variables.writer == (variables.database ?
+        '{{ $a.databaseOperator.account }}' : 'system:serviceaccount:flux-system:helm-controller') :
+        object.kind == 'ReplicaSet' ? variables.clusterController in ['any', 'deployment-controller'] :
+        object.kind == 'Pod' && request.operation == 'CREATE' &&
+        (variables.clusterController in ['any', 'replicaset-controller', 'daemon-set-controller', 'job-controller'] ||
+        (variables.database && variables.writer == '{{ $a.databaseOperator.account }}'))
+      message: "in ate-system only the platform's own controllers start or change a workload: a worker comes from the WorkerPool of its Organization, everything else from the release. No Pod by hand, no debug container, no CronJob, no StatefulSet"
+      reason: Forbidden
+    # 2: a worker, known by its label.
+    - expression: >-
+        !variables.worker ||
+        (variables.pool.startsWith('agents-') && variables.account == variables.pool &&
+        variables.containers.all(c, c.image in variables.workerImages))
+      message: "a Pod with the label ate.dev/worker-pool is a worker: its label and its ServiceAccount are agents-<Organization>, and every container, an init container too, runs the worker image of the release by its digest"
+      reason: Forbidden
+    # 3: everything else is a part of the agent platform.
+    - expression: >-
+        variables.worker ||
+        (variables.account in variables.partImages &&
+        variables.containers.all(c, variables.partImages[variables.account].exists(r, c.image.startsWith(r) &&
+        c.image.substring(r.size()).matches('^(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?(@sha256:[a-f0-9]{64})?$') &&
+        !(c.image.substring(r.size()) in ['', ':latest']))))
+      message: "a Pod in ate-system that is not a worker is a part of the agent platform: it runs under the ServiceAccount of that part, and every container runs an image of that part from the platform's registry, by a fixed tag or a digest"
+      reason: Forbidden
+    # 4: the paths of the host, and no image as a volume.
+    - expression: >-
+        variables.pod.?volumes.orValue([]).all(v, !has(v.image) &&
+        (!has(v.hostPath) || v.hostPath.path in variables.hostPaths))
+      message: "a worker uses no path of the host but /var/lib/ate, only the node agent uses the four it needs, no other Pod in ate-system uses any, and none mounts an image as a volume"
+      reason: Forbidden
+    # 5: nothing of the node itself.
+    - expression: >-
+        !variables.pod.?hostNetwork.orValue(false) && !variables.pod.?hostPID.orValue(false) &&
+        !variables.pod.?hostIPC.orValue(false) &&
+        variables.containers.all(c, !c.?securityContext.?privileged.orValue(false) &&
+        c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0))
+      message: "no Pod in ate-system is privileged, shares a namespace of the node or takes a port of the node"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-worker-namespace-only
+  labels:
+    {{- include "kagent.labels" (dict "name" "agent-worker-namespace-only" "ctx" .) | nindent 4 }}
+spec:
+  policyName: agent-worker-namespace-only
+  validationActions: ["Deny"]
+{{- end }}

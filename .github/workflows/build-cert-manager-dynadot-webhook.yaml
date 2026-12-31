@@ -39,6 +39,7 @@ on:
       - 'platform/external-secrets-stores/chart/**'
       - 'platform/guacamole/chart/**'
       - 'platform/kyverno-policies/chart/**'
+      - 'platform/kagent/chart/**'
       - 'platform/kyverno/chart/**'
       - 'platform/openbao/chart/**'
       - 'products/agenity/chart/**'
