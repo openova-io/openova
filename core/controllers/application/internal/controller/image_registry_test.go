@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -10,7 +12,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/core/controllers/pkg/upstream/switched"
 	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch"
+	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch/upstreamwatchtest"
+	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch/upstreamwatchtest/running"
 )
 
 const (
@@ -123,7 +128,7 @@ func TestReconcile_ExistingApplicationFollowsTheRegistrySwitch(t *testing.T) {
 }
 
 // TestReconcile_ApplicationRegistryUnknownWritesNothing: a document that is
-// not synced is an error the queue retries, one that cannot be used is a
+// not synced, or missing after the switch, is an error the queue retries, one that cannot be used is a
 // condition on the Application, and neither writes a file.
 func TestReconcile_ApplicationRegistryUnknownWritesNothing(t *testing.T) {
 	bothPaths(t, func(t *testing.T, targets bool) {
@@ -133,9 +138,15 @@ func TestReconcile_ApplicationRegistryUnknownWritesNothing(t *testing.T) {
 			defer fg.mu.Unlock()
 			return len(fg.commits)
 		}
-		doc.err = upstreamwatch.ErrNotSynced
-		if err := r.Reconcile(context.Background(), readApp(t, r, "acme", "obs")); err == nil {
-			t.Fatal("a pass before the document is synced must fail, so that the queue tries it again")
+		before := readApp(t, r, "acme", "obs").Object["status"]
+		for _, passing := range []error{upstreamwatch.ErrNotSynced, switched.ErrHeld} {
+			doc.err = passing
+			if err := r.Reconcile(context.Background(), readApp(t, r, "acme", "obs")); err == nil {
+				t.Fatalf("%v: the pass must fail, so that the queue tries it again", passing)
+			}
+			if after := readApp(t, r, "acme", "obs").Object["status"]; !reflect.DeepEqual(after, before) {
+				t.Fatalf("%v: the status is %v, want it as it was: %v", passing, after, before)
+			}
 		}
 		doc.err = nil
 		doc.data = map[string]string{"SOVEREIGN_CONSUME": "local"}
@@ -168,4 +179,47 @@ func TestEveryApplicationIsReadAgain(t *testing.T) {
 	if len(reqs) == 0 || len(reqs) != len(apps.Items) {
 		t.Fatalf("everyApplication = %v, want one request for each of the %d Applications", reqs, len(apps.Items))
 	}
+}
+
+// TestReconcile_TheRegistrySwitchOfAnApplicationSurvivesARestart: the document
+// switches, is removed, and the controller starts again: the release stays on
+// the Sovereign's own registry and the Application's status as it is.
+func TestReconcile_TheRegistrySwitchOfAnApplicationSurvivesARestart(t *testing.T) {
+	bothPaths(t, func(t *testing.T, targets bool) {
+		const writer = "application-controller"
+		data := map[string]string{"SOVEREIGN_CONSUME": "local", "LOCAL_REGISTRY_HOST": localRegistry}
+		srv := upstreamwatchtest.Serve(t, data, data)
+		r, fg, _ := registryFixture(t, targets)
+		src, run, stop := running.Start(t, srv, writer, originRegistry)
+		r.Registry = src
+		run()
+		running.Until(t, src, "after the switch", func(host string, err error) bool { return err == nil && host == localRegistry })
+		reconcileAndApplyAll(t, r, fg, "acme", "obs")
+		_, release := releaseValues(t, r)
+		if !strings.Contains(release, localRegistry) || strings.Contains(release, originRegistry) {
+			t.Fatalf("after the switch the values must name %s alone: %s", localRegistry, release)
+		}
+		commits := func() int {
+			fg.mu.Lock()
+			defer fg.mu.Unlock()
+			return len(fg.commits)
+		}
+		status, n := readApp(t, r, "acme", "obs").Object["status"], commits()
+		stop()
+
+		srv.Remove()
+		src, run, _ = running.Start(t, srv, writer, originRegistry)
+		r.Registry = src
+		run()
+		running.Until(t, src, "the document is missing", func(_ string, err error) bool { return errors.Is(err, switched.ErrHeld) })
+		if err := r.Reconcile(context.Background(), readApp(t, r, "acme", "obs")); err == nil {
+			t.Fatal("the pass must fail, so that the queue tries it again")
+		}
+		if got := commits(); got != n {
+			t.Fatalf("%d commits while the document is missing", got-n)
+		}
+		if got := readApp(t, r, "acme", "obs").Object["status"]; !reflect.DeepEqual(got, status) {
+			t.Fatalf("the status is %v, want %v", got, status)
+		}
+	})
 }

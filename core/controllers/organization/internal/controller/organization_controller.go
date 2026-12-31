@@ -884,8 +884,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.holdStatus(ctx, &org, statusCondition("Ready", "OfferUnknown", msg))
 	}
 	// The same rule for the registry: written from a guess, the origin's host
-	// would go back into Git after the cutover.
+	// would go back into Git after the cutover. A document that has not been
+	// read yet, or that is missing after the switch, is no state of the
+	// Organization: the status stays and the queue retries.
 	imageRegistry, err := r.vclusterImageRegistry()
+	if upstreamwatch.Passes(err) {
+		return ctrl.Result{}, fmt.Errorf("the image registry is not known yet, nothing written: %w", err)
+	}
 	if err != nil {
 		msg := "the image registry is unknown, nothing written: " + err.Error()
 		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
