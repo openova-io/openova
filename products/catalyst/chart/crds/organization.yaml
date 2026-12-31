@@ -642,10 +642,15 @@ spec:
                       description: |
                         State machine. Disabled means the per-Org-realm
                         feature flag (CATALYST_PER_ORG_REALM_ENABLED) is off
-                        for this controller deployment.
+                        for this controller deployment. Ready stays when a
+                        later look at the realm fails, for example because
+                        Keycloak does not answer.
                     lastError:
                       type: string
-                      description: Most recent failure message when state=Failed.
+                      description: |
+                        Most recent failure message when state=Failed. With
+                        state=Ready: why the last look at the realm failed, or
+                        the regions whose applications cannot be registered yet.
                   x-kubernetes-preserve-unknown-fields: true
                 giteaOrg:
                   type: object

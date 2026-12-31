@@ -851,6 +851,7 @@ Where it is read: a sovereign-admin sees the sentence on the Organization's page
 | Symptom | Likely root cause | Fix |
 |---|---|---|
 | An application answers "closed" (503) and its Application has `IdentityValues=False` | The realm of the Organization is not Ready, so the application was given no sign-in address | Read `PerOrgRealmProvisioned` of the Organization: `RealmFailed` names the piece and the answer of Keycloak, `RealmDisabled` says the switch `perOrgRealmEnabled` is off |
+| The Organization is not Ready, `PerOrgRealmProvisioned` is `RealmFailed`, and `status.perOrgRealm.state` is still `Ready` | The realm was read back before and the last look at it failed, for example because Keycloak did not answer. The applications keep their sign-in values | The condition and `status.perOrgRealm.lastError` name the error. The controller looks again after 30 seconds |
 | `RealmFailed` with "is not this Organization's" or "was made by another administrator" | A realm or a `<org>-broker` client of that name exists that the controller did not make | It is left as it is on purpose. Find out whose it is, then remove or rename it |
 | Hop 2 returns 200 with an HTML login form | The realm's browser flow is not the controller's | Same condition; the next pass binds the flow again |
 | Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | The secret of the client `<org>-broker` and the one the identity provider holds differ | The next pass writes the identity provider again from the client |

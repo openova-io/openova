@@ -757,8 +757,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// nothing about the realm, so its status carries this. The applications take
 	// their sign-in values from it and would lose them with an empty one.
 	realmStatus := org.Status.PerOrgRealm
-	fail := func(reason, message string) (ctrl.Result, error) {
-		st := r.failed(&org, reason, message, append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)...)
+	fail := func(reason, message string, more ...orgapi.Condition) (ctrl.Result, error) {
+		conds := append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)
+		st := r.failed(&org, reason, message, append(conds, more...)...)
 		st.PerOrgRealm = realmStatus
 		res, err := r.failWith(ctx, &org, reason, st)
 		return requeueWithin(res, tlsRepeatIn), err
@@ -799,9 +800,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			reason = groupReason
 			message = groupErr.Error() + "; the Organization's own realm: " + message
 		}
-		// The status says Failed with the reason (realmStatus), never the Ready
-		// of an earlier pass.
-		return fail(reason, message)
+		// realmStatus keeps a realm Ready that was read so before and could not
+		// be looked at now; the condition says that this look failed, and why.
+		return fail(reason, message, realmFailedCondition(realmStatus))
 	}
 
 	// 1c. The realm profile the Organization's registration asks for

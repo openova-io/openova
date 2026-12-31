@@ -34,7 +34,9 @@ Date: 2026-12-27
 3. **Ready is what was read back.** A pass over the realm compares every piece with what is wanted and writes only what
    differs. The realm is Ready when a whole pass had nothing to write. A pass that wrote is followed by a second one, and a
    piece that still differs then is a failure that names it. The first creation and the repair of a later change are the same
-   code. A failure is on the Organization's status, and its applications stay closed.
+   code. A failure is on the Organization's status. The applications of a realm that was never Ready stay closed. A realm
+   that was read back once stays Ready when a later look at it fails, and its applications keep their sign-in: only a realm
+   that turns out to be another administrator's, or a name of the platform's own, is closed.
 4. **Only people of the Organization get in.** The controller keeps an account in the realm for each person of
    `spec.owners`, in the group of that person's role, and removes it when the person leaves the list. The first sign-in links
    the arriving identity to an account that is already there and never makes one; anybody else gets Keycloak's error page.
@@ -111,7 +113,9 @@ projection of it. Desired state with level-triggered reconciliation and read-bac
 Keycloak's administration interface behind one Go interface (dependency inversion, anti-corruption layer); asynchronous
 coupling to the application-controller by a watch on the Organization's status and to the sso-bridge by the stored secret,
 never by a call between them. Every write is idempotent, a failure is tried again after 30 seconds. Least privilege per
-workload. Consistency before availability: while Keycloak cannot be read, the last state is not reported as Ready.
+workload. Availability before consistency for applications that are delivered: while Keycloak cannot be read, a realm that was
+Ready stays Ready with the error beside it, the condition `PerOrgRealmProvisioned` is False and the Organization is not Ready.
+Consistency first for a new realm: it is Ready only after it was read back.
 
 ## Consequences
 
