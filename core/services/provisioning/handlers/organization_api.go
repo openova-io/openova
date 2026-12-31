@@ -202,6 +202,7 @@ const Day2GiveUpAfter = 6 * time.Hour
 // same request can succeed later, so the change stays open (transientChange).
 type changeError struct {
 	msg       string
+	code      string // catalyst-api's "error" code; "" when it gave none
 	transient bool
 }
 
@@ -217,13 +218,26 @@ func transientChange(err error) bool {
 	return errors.As(err, &ce) && ce.transient
 }
 
+// anotherRecord is catalyst-api's code (binding.AnotherRecord) of a refusal
+// because another record than the one the call names made the Organization.
+const anotherRecord = "organization-of-another-record"
+
+// ofAnotherRecord reports whether err is that refusal: nothing was changed.
+func ofAnotherRecord(err error) bool {
+	var ce *changeError
+	return errors.As(err, &ce) && ce.code == anotherRecord
+}
+
 // changeApplication adds (op "install") or removes (op "uninstall") the
 // Application of the catalogue product in the Organization slug through
-// catalyst-api, with one call. nil: catalyst-api committed the change, or had
-// nothing to commit (the Application was already there, or already gone).
+// catalyst-api, with one call. tenant is the id of the Organization's record:
+// catalyst-api refuses the change of an Organization another record made
+// (ofAnotherRecord), and an older one ignores the id. nil: catalyst-api
+// committed the change, or had nothing to commit (the Application was already
+// there, or already gone).
 // Any other answer, or none, is a *changeError with catalyst-api's code and
 // sentence; transientChange tells whether it is final.
-func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, product string) error {
+func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, tenant, product string) error {
 	path := internalOrganizationsPath + "/" + url.PathEscape(slug) + "/applications"
 	method := http.MethodPost
 	var body any = applicationRequest{Product: product}
@@ -234,7 +248,7 @@ func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, produ
 	default:
 		return fmt.Errorf("unknown Application change %q", op)
 	}
-	status, answer, err := a.call(ctx, method, path, body)
+	status, answer, err := a.call(ctx, method, path+"?tenant="+url.QueryEscape(tenant), body)
 	return changeAnswer(fmt.Sprintf("%s %s in %s", op, product, slug), status, answer, err)
 }
 
@@ -244,9 +258,9 @@ func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, produ
 // nil: nothing of the Organization stands any more (or it was already absent).
 // While something does the route answers 503, transient like every other 5xx,
 // so the event comes again and the name is not free before. The tenant id
-// keeps a repeat from removing a later Organization of the same name. Any
-// other answer, or none, is a *changeError classified like a day-2 change
-// (transientChange).
+// keeps a repeat from removing a later Organization of the same name: that one
+// is refused (ofAnotherRecord). Any other answer, or none, is a *changeError
+// classified like a day-2 change (transientChange).
 func (a *OrganizationAPI) deleteOrganization(ctx context.Context, slug, tenant string) error {
 	path := internalOrganizationsPath + "/" + url.PathEscape(slug) + "?tenant=" + url.QueryEscape(tenant)
 	status, answer, err := a.call(ctx, http.MethodDelete, path, nil)
@@ -267,8 +281,10 @@ func changeAnswer(what string, status int, answer map[string]any, err error) err
 		return nil
 	}
 	_, own := answer["error"]
+	code, _ := answer["error"].(string)
 	return &changeError{
-		msg: fmt.Sprintf("%s: catalyst-api answered %d %s", what, status, answerSentence(answer)),
+		msg:  fmt.Sprintf("%s: catalyst-api answered %d %s", what, status, answerSentence(answer)),
+		code: code,
 		transient: status >= 500 ||
 			((status == http.StatusNotFound || status == http.StatusMethodNotAllowed) && !own),
 	}
@@ -350,7 +366,7 @@ func (h *Handler) changeApplications(ctx context.Context, data appChangeData, op
 		if err := h.stillWanted(ctx, data); err != nil {
 			return err
 		}
-		if err := h.OrganizationAPI.changeApplication(ctx, op, data.TenantSlug, p); err != nil {
+		if err := h.OrganizationAPI.changeApplication(ctx, op, data.TenantSlug, data.TenantID, p); err != nil {
 			return err
 		}
 	}
