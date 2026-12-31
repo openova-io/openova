@@ -169,8 +169,7 @@ func UpdatePlatformApplication(ctx context.Context, d Deps, live *unstructured.U
 			if err := takeOverOldValues(ctx, d, live); err != nil {
 				return Outcome{}, err
 			}
-			old = false
-			continue // the adoption may have written the file
+			old = false // a file the adoption wrote is a conflict below, and is read again
 		}
 		if ifMatch != "" {
 			want = ifMatch

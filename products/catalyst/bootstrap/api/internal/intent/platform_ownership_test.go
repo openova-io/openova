@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,6 +34,7 @@ const (
 // serverOwners is an ApplicationOwners over objects in memory. It records what
 // it is asked, and changes the object under the first races writes.
 type serverOwners struct {
+	mu      sync.Mutex
 	objects map[string]*unstructured.Unstructured
 	races   int
 	reads   int
@@ -49,6 +51,8 @@ func ownersOf(objs ...*unstructured.Unstructured) *serverOwners {
 }
 
 func (s *serverOwners) Read(_ context.Context, namespace, name string) (*unstructured.Unstructured, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.reads++
 	if o := s.objects[namespace+"/"+name]; o != nil {
 		return o.DeepCopy(), nil
@@ -57,6 +61,8 @@ func (s *serverOwners) Read(_ context.Context, namespace, name string) (*unstruc
 }
 
 func (s *serverOwners) Replace(_ context.Context, namespace, name string, patch []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	o := s.objects[namespace+"/"+name]
 	if s.races > 0 {
 		s.races--
@@ -76,6 +82,7 @@ func (s *serverOwners) Replace(_ context.Context, namespace, name string, patch 
 	}
 	s.patches++
 	o.SetManagedFields(p.Metadata.ManagedFields)
+	o.SetResourceVersion(o.GetResourceVersion() + "1")
 	if s.onWrite != nil {
 		s.onWrite()
 	}
@@ -318,5 +325,114 @@ func TestAPIOwnersChangeOnlyTheOwners(t *testing.T) {
 	got, err := client.Resource(applicationResource).Namespace("catalyst").Get(context.Background(), "platform-openbao", metav1.GetOptions{})
 	if err != nil || oldValues(got.GetManagedFields()) >= 0 || !reflect.DeepEqual(roundTrip(t, got).Object["spec"], roundTrip(t, live).Object["spec"]) {
 		t.Fatalf("%v, err %v; want the same spec with Flux as its owner", got, err)
+	}
+}
+
+// Entries that look like the old writer's or like Flux's apply and are not.
+func TestOnlyTheOldWriterAndOnlyFluxsApply(t *testing.T) {
+	old, flux := managed(oldValueWriter, byUpdate, extraOf), managed(fluxWriter, byApply, fluxOf)
+	oldApply, oldStatus := managed(oldValueWriter, byApply, extraOf), managed(oldValueWriter, byUpdate, extraOf)
+	oldStatus.Subresource = "status"
+	fluxUpdate, fluxStatus := managed(fluxWriter, byUpdate, fluxOf), managed(fluxWriter, byApply, fluxOf)
+	fluxStatus.Subresource = "status"
+	for name, entries := range map[string][]metav1.ManagedFieldsEntry{
+		"an apply of the old writer's name": {flux, oldApply},
+		"its status":                        {flux, oldStatus},
+		"an update of Flux":                 {fluxUpdate, old},
+		"a status of Flux":                  {fluxStatus, old},
+		"a living writer of a longer name":  {flux, managed(oldValueWriter+"/organizations", byUpdate, extraOf)},
+	} {
+		if out, moved, err := moveOldValues(entries); moved || err != nil || !reflect.DeepEqual(out, entries) {
+			t.Errorf("%s: moved %v, err %v, entries %v; want nothing changed", name, moved, err, out)
+		}
+	}
+}
+
+// The cache may show an entry as the platform's own that the API server holds
+// as another's by now.
+func TestAnEntryThatIsNoLongerThePlatformsIsLeft(t *testing.T) {
+	live := withOldValues(t, "platform-openbao", true)
+	now := live.DeepCopy()
+	now.SetLabels(nil)
+	owners := ownersOf(now)
+	if err := takeOverOldValues(context.Background(), Deps{Owners: owners}, live); err != nil || owners.reads != 1 || owners.patches != 0 {
+		t.Fatalf("err %v, %d reads, %d writes; want a read and no write", err, owners.reads, owners.patches)
+	}
+}
+
+// One entry that Flux has not applied does not hold up the next.
+func TestAnEntryThatWaitsDoesNotStopTheNext(t *testing.T) {
+	_, c, d := newTest(t)
+	waits, ready := withOldValues(t, "platform-gitea", false), withOldValues(t, "platform-openbao", true)
+	c.set(waits)
+	c.set(ready)
+	owners := ownersOf(waits, ready)
+	d.Owners = owners
+	_, _, err := CommitPlatformApplications(context.Background(), d, []*unstructured.Unstructured{platformApp(t, "platform-gitea"), platformApp(t, "platform-openbao")})
+	if !errors.Is(err, ErrNotReady) || owners.patches != 1 || oldValues(owners.objects["catalyst/platform-openbao"].GetManagedFields()) >= 0 {
+		t.Fatalf("err %v, %d writes; want ErrNotReady for the first and the second given over", err, owners.patches)
+	}
+}
+
+// An update that adopts and is applied at once changes the file it adopted.
+func TestAnUpdateAdoptsAndChangesInOneCall(t *testing.T) {
+	f, c, d := newAppTest(t, replicasAtMost(5))
+	live := withOldValues(t, "platform-openbao", false)
+	c.set(live)
+	owners := ownersOf(withOldValues(t, "platform-openbao", true))
+	d.Owners = owners
+	out, err := UpdatePlatformApplication(context.Background(), d, live, "", dropExtra, testUser)
+	if err != nil || !out.Applied || owners.patches != 1 || len(f.Commits()) != 2 {
+		t.Fatalf("outcome %+v, err %v, %d writes, %d commits; want the adoption and the change", out, err, owners.patches, len(f.Commits()))
+	}
+	file, _ := platformFile(t, f, "platform-openbao")
+	if _, there, _ := unstructured.NestedString(file.Object, "spec", "parameters", "extra"); there {
+		t.Fatalf("file %v still holds the value", file)
+	}
+}
+
+// meetingOwners lets no caller write before all have read: each holds the same
+// version of the object.
+type meetingOwners struct {
+	*serverOwners
+	first sync.WaitGroup
+	left  chan struct{}
+}
+
+func (m *meetingOwners) Read(ctx context.Context, namespace, name string) (*unstructured.Unstructured, error) {
+	o, err := m.serverOwners.Read(ctx, namespace, name)
+	select {
+	case <-m.left:
+		m.first.Done()
+		m.first.Wait()
+	default: // a read after a conflict
+	}
+	return o, err
+}
+
+// The registration and updates meet on one entry: one of them moves the values,
+// the others read it again and find nothing left.
+func TestCallsThatMeetMoveTheValuesOnce(t *testing.T) {
+	const callers = 4
+	live := withOldValues(t, "platform-openbao", true)
+	owners := &meetingOwners{serverOwners: ownersOf(live), left: make(chan struct{}, callers)}
+	owners.first.Add(callers)
+	for range callers {
+		owners.left <- struct{}{}
+	}
+	errs := make(chan error, callers)
+	for range callers {
+		go func() { errs <- takeOverOldValues(context.Background(), Deps{Owners: owners}, live) }()
+	}
+	for range callers {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	got := owners.objects["catalyst/platform-openbao"]
+	want := map[string]interface{}{"kustomize-controller/Apply/": map[string]interface{}{"f:spec": map[string]interface{}{
+		"f:parameters": map[string]interface{}{"f:replicas": map[string]interface{}{}, "f:extra": map[string]interface{}{}}}}}
+	if owners.patches != 1 || owners.reads != 2*callers-1 || !reflect.DeepEqual(ownership(t, got.GetManagedFields()), want) {
+		t.Fatalf("%d writes, %d reads, entries %v; want one write", owners.patches, owners.reads, got.GetManagedFields())
 	}
 }
