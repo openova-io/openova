@@ -311,12 +311,14 @@ var tofuDestroy = func(ctx context.Context, req provisioner.Request, events chan
 // Wipe runs the canonical purge sequence:
 //
 //  0. Before it (CLD-116, wipe_before_destroy.go), by named steps, what the
-//     destroy cannot remove on this cloud: the bucket, the listeners, the
+//     destroy cannot remove on this cloud: the scaling groups of the node
+//     pools with bounds, the bucket, the listeners, the
 //     pools with their members and the NAT rules; the report names them under before_destroy_<step>.
 //  1. `tofu destroy` against the per-deployment workdir.
 //  2. Huawei-side orphan sweep — query ECS / VPC / EIP / SG by the
 //     canonical `catalyst.openova.io/deployment-id` tag and delete in
-//     dependency order (ECS → EIP → SG → VPC).
+//     dependency order (ECS → EIP → SG → VPC). Each pass first removes the
+//     scaling groups and their configurations again (FND-713).
 //  3. OBS bucket purge via the same minio-go client the Hetzner
 //     adapter uses, pointed at the HCS OBS endpoint.
 //
@@ -604,8 +606,11 @@ func wipeRetryShouldBreak(out *providers.WipeResult) bool {
 //
 // A list that failed is an error of out and never a verified wipe. A server of
 // the deployment that still stands keeps its disks, and servers that could not
-// be listed may: both are the DisksLeft of out. answered is false when the cloud
-// answered no list at all.
+// be listed may: both are the DisksLeft of out. So is a scaling group that
+// stands or could not be looked for: it starts servers by itself, so the
+// deployment's record has to stay until a later wipe finds none. The groups are
+// read before the servers: with no group left, no server comes after its list.
+// answered is false when the cloud answered no list at all.
 func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope, progress func(msg string), out *providers.WipeResult) (answered bool) {
 	progress("verifying zero orphans (G103 #2670 post-wipe gate)")
 	if out.ResidualOrphans == nil {
@@ -622,9 +627,26 @@ func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, reg
 		return err == nil
 	}
 
+	// Scaling groups and their configurations (FND-713).
+	of := beforeDestroyCloud{client: client, hw: hw, region: region, scope: scope}
+	groups, err := listScalingObjects(of, scalingGroups)
+	mayStart := !read("scaling groups", err) || len(groups) > 0
+	for _, g := range groups {
+		out.ResidualOrphans[keyScalingGroups] = append(out.ResidualOrphans[keyScalingGroups], g.Name)
+	}
+	if len(groups) > 0 {
+		out.Errors = append(out.Errors, "scaling groups still stand and start servers by themselves: "+strings.Join(out.ResidualOrphans[keyScalingGroups], ", "))
+	}
+	configurations, err := listScalingObjects(of, scalingConfigurations)
+	if read("scaling configurations", err) {
+		for _, c := range configurations {
+			out.ResidualOrphans[keyScalingConfigurations] = append(out.ResidualOrphans[keyScalingConfigurations], c.Name)
+		}
+	}
+
 	// ECS residuals.
 	servers, err := listECSByNamePrefix(ctx, client, hw, region, scope)
-	out.DisksLeft = !read("servers", err) || len(servers) > 0
+	out.DisksLeft = !read("servers", err) || len(servers) > 0 || mayStart
 	for _, s := range servers {
 		out.ResidualOrphans["servers"] = append(out.ResidualOrphans["servers"], s.Name)
 	}
@@ -970,6 +992,17 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 	//   6. Subnet ports cleanup (custom router/non-network ports)
 	//   7. Subnets
 	//   8. VPC (last — only after all subnets gone)
+
+	// 0. Scaling groups with their machines, then their configurations: a
+	// group that stands starts a new server for each one deleted below.
+	scaling, serr := removeScaling(ctx, beforeDestroyCloud{client: client, hw: hw, region: region, scope: scope}, purgeScalingWait)
+	if serr != nil {
+		out.Errors = append(out.Errors, "remove scaling groups: "+serr.Error())
+	}
+	if len(scaling) > 0 {
+		out.ProviderPurge[keyScalingGroups] = append(out.ProviderPurge[keyScalingGroups], scaling...)
+		progress(fmt.Sprintf("removed %d scaling group(s) and configuration(s): %v", len(scaling), scaling))
+	}
 
 	// 1. ECS — delete first. tag + name-prefix union for full coverage.
 	servers, err := listECSByTag(ctx, client, hw, region, deploymentID, "")

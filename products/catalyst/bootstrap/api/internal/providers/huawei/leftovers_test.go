@@ -26,17 +26,19 @@ var leftoverSpec = providers.LeftoverSpec{
 // cleanAnswers: only the bastion and another deployment (prefix ...-0123abce).
 func cleanAnswers() map[string]string {
 	return map[string]string{
-		"/cloudservers/detail": `{"count":2,"servers":[{"name":"bastion-openova"},{"name":"catalyst-t1-omani-works-0123abce-a-cp1"}]}`,
-		"/cloudvolumes/detail": `{"volumes":[{"name":"pvc-in-use","status":"in-use","attachments":[{"server_id":"s"}]}]}`,
-		"/publicips":           `{"publicips":[{"public_ip_address":"` + bastionEIPAddress + `","status":"DOWN","port_id":""},{"public_ip_address":"10.0.0.9","status":"ELB","port_id":""}]}`,
-		"/elb/loadbalancers":   `{"loadbalancers":[]}`,
-		"/nat_gateways":        `{"nat_gateways":[]}`,
-		"/vpcs":                `{"vpcs":[{"name":"bastion-vpc"}]}`,
-		"/security-groups":     `{"security_groups":[{"name":"default"}]}`,
-		"/os-keypairs":         `{"keypairs":[{"keypair":{"name":"bastion-openova-kp"}}]}`,
-		"/vpc/peerings":        `{"peerings":[]}`,
-		"/v3/users":            `{"users":[{"name":"admin"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}]}`,
-		"/":                    buckets("catalyst-t1-omani-works-0123abce"),
+		"/cloudservers/detail":   `{"count":2,"servers":[{"name":"bastion-openova"},{"name":"catalyst-t1-omani-works-0123abce-a-cp1"}]}`,
+		"/cloudvolumes/detail":   `{"volumes":[{"name":"pvc-in-use","status":"in-use","attachments":[{"server_id":"s"}]}]}`,
+		"/publicips":             `{"publicips":[{"public_ip_address":"` + bastionEIPAddress + `","status":"DOWN","port_id":""},{"public_ip_address":"10.0.0.9","status":"ELB","port_id":""}]}`,
+		"/elb/loadbalancers":     `{"loadbalancers":[]}`,
+		"/nat_gateways":          `{"nat_gateways":[]}`,
+		"/vpcs":                  `{"vpcs":[{"name":"bastion-vpc"}]}`,
+		"/security-groups":       `{"security_groups":[{"name":"default"}]}`,
+		"/os-keypairs":           `{"keypairs":[{"keypair":{"name":"bastion-openova-kp"}}]}`,
+		"/vpc/peerings":          `{"peerings":[]}`,
+		"/scaling_group":         `{"total_number":1,"scaling_groups":[{"scaling_group_id":"g1","scaling_group_name":"catalyst-t1-omani-works-0123abce-gpu-fd1b"}]}`,
+		"/scaling_configuration": `{"total_number":0,"scaling_configurations":[]}`,
+		"/v3/users":              `{"users":[{"name":"admin"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}]}`,
+		"/":                      buckets("catalyst-t1-omani-works-0123abce"),
 	}
 }
 
@@ -98,7 +100,7 @@ func TestListLeftoversCleanAccount(t *testing.T) {
 		}
 	}
 	want := []string{"servers", "volumes", "addresses", "load_balancers", "nat_gateways", "networks",
-		"security_groups", "keypairs", "peerings", "iam_users", "buckets"}
+		"security_groups", "keypairs", "peerings", "iam_users", "scaling_groups", "scaling_configurations", "buckets"}
 	if !reflect.DeepEqual(kinds, want) || used["servers"] != 2 || used["addresses"] != 2 || used["buckets"] != 1 || used["iam_users"] != 2 {
 		t.Fatalf("kinds %v, used %v; want %v, servers 2, addresses 2, buckets 1, iam_users 2", kinds, used, want)
 	}
@@ -115,6 +117,8 @@ func TestListLeftoversNamesEveryKind(t *testing.T) {
 	a["/security-groups"] = `{"security_groups":[{"name":"` + lp + `-a-sg"}]}`
 	a["/os-keypairs"] = `{"keypairs":[{"keypair":{"name":"` + lp + `-key"}}]}`
 	a["/vpc/peerings"] = `{"peerings":[{"name":"` + lp + `-peer-1"}]}`
+	a["/scaling_group"] = `{"total_number":1,"scaling_groups":[{"scaling_group_id":"g1","scaling_group_name":"` + lp + `-gpu-fd1b"}]}`
+	a["/scaling_configuration"] = `{"total_number":1,"scaling_configurations":[{"scaling_configuration_id":"c1","scaling_configuration_name":"` + lp + `-gpu-0a1b2c"}]}`
 	a["/v3/users"] = `{"users":[{"name":"catalyst-0123abcd-ob-54ac6b0bf93"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}]}`
 	a["/"] = buckets(lp, "catalyst-t1-omani-works-0123abce")
 	fakeCloud(t, a)
@@ -130,10 +134,10 @@ func TestListLeftoversNamesEveryKind(t *testing.T) {
 		"servers": {lp + "-a-cp1-abc"}, "volumes": {lp + "-disk", "pvc-left"}, "addresses": {"10.0.0.1"},
 		"load_balancers": {lp + "-elb-primary"}, "nat_gateways": {lp + "-a-nat"}, "networks": {lp + "-a-vpc"},
 		"security_groups": {lp + "-a-sg"}, "keypairs": {lp + "-key"}, "peerings": {lp + "-peer-1"}, "buckets": {lp},
-		"iam_users": {"catalyst-0123abcd-ob-54ac6b0bf93"},
+		"iam_users": {"catalyst-0123abcd-ob-54ac6b0bf93"}, "scaling_groups": {lp + "-gpu-fd1b"}, "scaling_configurations": {lp + "-gpu-0a1b2c"},
 	}
-	if !reflect.DeepEqual(got, want) || r.LeftoverCount() != 12 {
-		t.Fatalf("%d leftovers\n got %v\nwant %v (12)", r.LeftoverCount(), got, want)
+	if !reflect.DeepEqual(got, want) || r.LeftoverCount() != 14 {
+		t.Fatalf("%d leftovers\n got %v\nwant %v (14)", r.LeftoverCount(), got, want)
 	}
 	if n := r.Kinds[2].NotCounted; !reflect.DeepEqual(n, []string{"10.0.0.2 (no bandwidth name)"}) {
 		t.Errorf("addresses not counted: %v, want the unbound address that names no deployment", n)
