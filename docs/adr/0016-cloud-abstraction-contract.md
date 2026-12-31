@@ -3,6 +3,7 @@
 Status: Accepted
 Date: 2026-11-13
 Supersedes: ADR-0011 in part: where Workspace state is kept, the Crossplane version, the shape of the Workspaces and the native Hetzner definitions (the adoption seam itself stands)
+Amended by: [ADR-0066](0066-a-node-pool-of-the-reference-cloud-with-bounds-is-a-scaling-group.md) in one point: the fixed number of nodes of a pool
 
 Written by work package CLD-070. The decision was taken on 2026-11-12. The four points of ADR-0011 that it replaces are listed under "What changes in ADR-0011". The order of the hand-over steps is not decided here. Decision record 0017 (work package SOV-620) records it.
 

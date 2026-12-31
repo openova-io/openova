@@ -256,14 +256,14 @@ func bdServe(t *testing.T, cloud *bdCloud, bucket bool) *obsFakeS3 {
 	}
 	api, obs := httptest.NewTLSServer(cloud), httptest.NewTLSServer(s3.handler())
 	origAPI, origOBS, origPoll, origL, origN := endpointFor, obsEndpointFor, beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait
-	origP := beforeDestroyPoolWait
-	beforeDestroyPoolWait = 200 * time.Millisecond
+	origP, origS := beforeDestroyPoolWait, beforeDestroyScalingWait
+	beforeDestroyPoolWait, beforeDestroyScalingWait = 200*time.Millisecond, 200*time.Millisecond
 	endpointFor = func(string, string, string) string { return api.URL }
 	obsEndpointFor = func(string, string) string { return strings.TrimPrefix(obs.URL, "https://") }
 	beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait = time.Millisecond, 200*time.Millisecond, 200*time.Millisecond
 	t.Cleanup(func() {
 		endpointFor, obsEndpointFor, beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait = origAPI, origOBS, origPoll, origL, origN
-		beforeDestroyPoolWait = origP
+		beforeDestroyPoolWait, beforeDestroyScalingWait = origP, origS
 		api.Close()
 		obs.Close()
 	})
@@ -280,7 +280,7 @@ func bdRun(t *testing.T, cloud *bdCloud, bucket bool) (*providers.WipeResult, *o
 	return out, s3
 }
 
-var bdNone = map[string][]string{beforeDestroyBuckets: {}, beforeDestroyListeners: {}, beforeDestroyPools: {}, beforeDestroyNATRules: {}}
+var bdNone = map[string][]string{beforeDestroyScalingGroups: {}, beforeDestroyBuckets: {}, beforeDestroyListeners: {}, beforeDestroyPools: {}, beforeDestroyNATRules: {}}
 
 // The steps remove the bucket, the two listeners, the two pools and the three rules
 // of the deployment, and the report names each; nothing of another
@@ -288,7 +288,7 @@ var bdNone = map[string][]string{beforeDestroyBuckets: {}, beforeDestroyListener
 func TestRemoveBeforeDestroy_RemovesTheFourAndNamesThem(t *testing.T) {
 	cloud := newBDCloud(t)
 	out, s3 := bdRun(t, cloud, true)
-	want := map[string][]string{beforeDestroyBuckets: {bdBucket}, beforeDestroyListeners: {bdLB + "/l1", bdLB + "/l2"},
+	want := map[string][]string{beforeDestroyScalingGroups: {}, beforeDestroyBuckets: {bdBucket}, beforeDestroyListeners: {bdLB + "/l1", bdLB + "/l2"},
 		beforeDestroyPools:    {bdLB + "/p2", bdLB + "/p1"}, // p1 waits for its members
 		beforeDestroyNATRules: {bdNAT + "/snat_rules/s1", bdNAT + "/dnat_rules/d1", bdNAT + "/snat_rules/s2"}}
 	if !reflect.DeepEqual(out.ProviderPurge, want) || len(out.Errors) != 0 {
