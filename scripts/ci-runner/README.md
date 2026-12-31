@@ -231,12 +231,37 @@ the end of a round wait in the same way. The two calls the poll makes itself (`o
 do not wait: they are refused at once and the poll goes on. The next poll calls `ownci settle` again; a mark of an
 old head that was refused is not written again.
 
-While the budget is low, the note "running on ..." is left out (`(left out, budget low)` on standard error): the
-last answer on this machine left fewer than 2,000 calls and its reset is still to come (`/run/ownci/github-budget`,
-or the file `OWNCI_BUDGET_FILE` names; no file, or one older than its reset, means unknown, and the note is written).
-The check then stays "queued since ..." until its result. Only that note of a workflow's first try is left out, of a check that
-`ownci queue` has posted. Results, the first pending of a check (also of a matrix combination), a run again, a note
-without the ledger and `ci-gate` are always written.
+**What a round costs of that budget.** A round of 47 checks costs 95 calls, 137 before 31 December
+(`TestARoundOf47ChecksCostsAtMost100Calls` counts them and holds 100):
+
+| Calls | Before | Now |
+|---|---|---|
+| The first `pending` of each check, `ci-gate` with them | 42 | 42 |
+| A further `pending`: "running on ...", "runs once more on ..." | 36 | 0 |
+| Results, and `ci-gate` twice | 48 | 48 |
+| Reads of the head's statuses (`ownci restate`, `ownci gate`) | 8 | 2, and 6 that cost none |
+| Reads of `run-pr.sh`: the pull request (twice at most), the repository | 3 | 3 |
+
+A further `pending` is recorded in the ledger and not written at GitHub (`(recorded, stands pending)` in the
+workflow's output): the check stays "queued since ..." until its result. It is written all the same where the ledger does not
+say that a pending of this run stands: a result, or another run's try, came between; the ledger does not
+answer; the first machine has an older program. So a green never stands while a newer try runs. Of what is
+left, the note of a workflow's first try is left out too while the budget is low (`(left out, budget low)`): the last
+answer on this machine left fewer than 2,000 calls and its reset is still to come (`/run/ownci/github-budget`, or the
+file `OWNCI_BUDGET_FILE` names; no file, or one older than its reset, means unknown, and the note is written).
+
+A read of the statuses hands GitHub the tag of the last answer (`If-None-Match`); "304 not modified" costs no call. The last
+answer lies beside the budget file (`github-status-*`, three hours) and counts only after such a 304; without it the
+read is a whole one.
+
+**Which machine runs a check.** On the first machine of the machines file:
+
+```
+grep -F '<check>' /var/lib/ci/ledger/<head sha>.tsv
+```
+
+prints "running on <machine> since ..." while it runs. When it has ended, `ownci results -file <run
+folder>/results.tsv` names its log, and the log's name holds the machine; so does the status at GitHub.
 
 **A workflow that did not run.** When a workflow of a run has ended, `ownci unrun` looks for a
 result of every job it was selected for. A job without one gets the status `error` "the workflow
@@ -303,7 +328,7 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    workflow's and job's names only); one that uses kind runs alone among those and the
    clusters it leaves are deleted.
 5. `ownci watch` runs act and reads its JSON log: one log per job, a status per job — `pending`
-   when it starts (left out while GitHub's budget is low), `success` or `failure` when it ends. The context is the check name GitHub
+   when it starts (for a check that is pending already in the ledger only), `success` or `failure` when it ends. The context is the check name GitHub
    gives the job (its `name:` with the matrix values in it, or its id); the description names
    the result, the duration, the first failed step and the log on the runner. A job whose `if:`
    is false gets `success` "skipped"; a job whose needed job failed gets `failure` "not run".

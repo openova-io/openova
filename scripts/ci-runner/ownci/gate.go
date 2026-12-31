@@ -22,7 +22,8 @@ type commitStatus struct {
 }
 
 // latest reads the combined status of the poster's commit, every page: the newest status of
-// each context. A read refused because GitHub's budget is spent waits for the reset (budgetWait),
+// each context. A page that has not changed since this machine read it last costs nothing of GitHub's
+// budget (keptPage). A read refused because that budget is spent waits for the reset (budgetWait),
 // which is none of the four tries.
 func (p *poster) latest() ([]commitStatus, error) {
 	tok, err := os.ReadFile(p.tokenFile)
@@ -38,6 +39,10 @@ func (p *poster) latest() ([]commitStatus, error) {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 		req.Header.Set("User-Agent", "ownci")
+		tag, kept := keptPage(url)
+		if tag != "" {
+			req.Header.Set("If-None-Match", tag)
+		}
 		var body struct {
 			TotalCount int            `json:"total_count"`
 			Statuses   []commitStatus `json:"statuses"`
@@ -51,9 +56,16 @@ func (p *poster) latest() ([]commitStatus, error) {
 				b, _ := io.ReadAll(resp.Body)
 				_ = resp.Body.Close()
 				rememberBudget(resp.Header)
-				if resp.StatusCode == http.StatusOK {
+				unchanged := tag != "" && resp.StatusCode == http.StatusNotModified
+				if unchanged {
+					b = kept
+				}
+				if unchanged || resp.StatusCode == http.StatusOK {
 					last = json.Unmarshal(b, &body)
 					if last == nil {
+						if !unchanged {
+							keepPage(url, resp.Header.Get("ETag"), b)
+						}
 						break
 					}
 				} else {
