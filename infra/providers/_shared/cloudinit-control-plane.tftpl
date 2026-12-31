@@ -1021,12 +1021,13 @@ runcmd:
     # cloud-init writes all runcmd items into ONE shell script, so this `cd` and
     # the KUBECONFIG export below hold for every later item; each byte counts
     # against the user-data cap.
-    # The first sed gives the server its own folder for its etcd snapshots
+    # The last expression gives the server its own folder for its etcd snapshots
     # (ADR-0071): it adds /<node> to the value of etcd-s3-folder in the one file
-    # etcd-s3.yaml.
-    sed -i "/-folder: /s|\"$|/$(hostname)&|" /etc/rancher/k3s/*/etcd*
+    # etcd-s3.yaml. It stands in this one sed because a call of its own costs 13
+    # bytes more; each of the three expressions meets only the text of its own
+    # file.
     cd /var/lib/catalyst
-    sed -i "s|NODE_IP_PLACEHOLDER|$NODE_IP|g;s|A_/|container.apparmor.security.beta.kubernetes.io/|g" cilium-values.yaml flux-bootstrap.yaml
+    sed -i "s|NODE_IP_PLACEHOLDER|$NODE_IP|g;s|A_/|container.apparmor.security.beta.kubernetes.io/|g;/-folder: /s|\"$|/$(hostname)&|" cilium-values.yaml flux-bootstrap.yaml /etc/rancher/k3s/*/etcd*
     # #5042: k3s is the bootstrap foundation. Old `curl get.k3s.io | ... sh -`
     # silently no-ops on a transient DNS/CDN miss (pipe masks curl's exit; empty
     # stdin → `sh -` exit 0 → k3s never installs → healthz spins forever, hw247
@@ -1150,9 +1151,6 @@ runcmd:
   # (`helm install` would die "cannot re-use a name"). set -e exits on any
   # exhausted retry; a rollout-status failure writes the sentinel + exit 91
   # so "no CNI" is its own loud fault, never a masqueraded Flux wedge.
-  # The values file is named without its folder: the K3s item left the shell in
-  # /var/lib/catalyst. (The Crossplane apply further down keeps its full path:
-  # guard G13 knows that input by it.)
   #
   # #4752 — the cilium rollout-status wait MUST go through `rt` (the 5×/10s
   # retry helper), like every helm step above it. A single-shot
@@ -1167,7 +1165,7 @@ runcmd:
     rt(){ for i in 1 2 3 4 5;do "$@"&&return;sleep 10;done;return 1;}
     rt sh -c 'curl -sSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3|bash'
     rt helm repo add cilium https://helm.cilium.io/
-    rt helm upgrade --install cilium cilium/cilium --version 1.20.4 -n kube-system -f cilium-values.yaml
+    rt helm upgrade --install cilium cilium/cilium --version 1.20.4 -n kube-system -f /var/lib/catalyst/cilium-values.yaml
     rt kubectl -n kube-system rollout status ds/cilium --timeout=240s || { ${fail_mark_cmd}cilium-bootstrap-FAILED||true;exit 91;}
   # #4503 root cause: on
   # the IPv4-only kom4dc path a single transient failure of get-helm-3 /

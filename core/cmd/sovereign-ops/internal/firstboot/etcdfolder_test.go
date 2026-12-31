@@ -129,10 +129,16 @@ func imageForm(t *testing.T, node string) string {
 	return b.root
 }
 
-// shellForm runs the lines of the template's runcmd that touch the file.
+// shellForm runs the lines of the template's runcmd that touch the file. The
+// line edits two more files, which must keep every line but the node's address.
 func shellForm(t *testing.T, node string) string {
 	root, bin := t.TempDir(), t.TempDir()
 	put(t, root, etcdBackup, etcdFile)
+	work := filepath.Join(root, "var/lib/catalyst")
+	others := []string{"cilium-values.yaml", "flux-bootstrap.yaml"}
+	for _, name := range others {
+		put(t, work, name, "path: \"a\"\nhost: \"NODE_IP_PLACEHOLDER\"\n")
+	}
 	// #nosec G306 -- a program of the test
 	if err := os.WriteFile(filepath.Join(bin, "hostname"), []byte("#!/bin/sh\necho "+node+"\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -157,9 +163,16 @@ func shellForm(t *testing.T, node string) string {
 	}
 	script := strings.ReplaceAll(strings.Join(lines, "\n"), "/etc/", root+"/etc/")
 	cmd := exec.Command("sh", "-c", script) // #nosec G204 -- the lines of the template under test, in a folder of the test
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	cmd.Dir = work
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "NODE_IP=192.0.2.7")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s\n%v %s", script, err, out)
+	}
+	for _, name := range others {
+		data, err := os.ReadFile(filepath.Join(work, name)) // #nosec G304 -- a file of the test's own fake root
+		if want := "path: \"a\"\nhost: \"192.0.2.7\"\n"; err != nil || string(data) != want {
+			t.Errorf("%s: %q %v, want %q", name, data, err, want)
+		}
 	}
 	return root
 }
