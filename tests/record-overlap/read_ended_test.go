@@ -16,6 +16,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/handlers"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -77,7 +78,7 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 		db := newDatabase(t)
 		t.Run(name, func(t *testing.T) {
 			s := store.New(client, db)
-			h := &handlers.Handler{Store: s, Producer: &heard{}, Catalog: catalog.New(apps.URL)}
+			h := &handlers.Handler{Store: s, Producer: &heard{}, Catalog: catalog.New(apps.URL), Pool: orgpool.New("homes.example")}
 			o := newOrganization(t, s, active)
 			for user, role := range map[string]string{"owner": "owner", "its-member": "member"} {
 				must(t, s.AddMember(t.Context(), &store.Member{TenantID: o.ID, UserID: user, Role: role}))
