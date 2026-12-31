@@ -1,5 +1,6 @@
 /**
- * A paid order whose Organization is not launched is marked and stands on top.
+ * A paid order whose Organization is not launched, or was deleted after its
+ * launch, is marked and stands on top.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
@@ -13,7 +14,7 @@ import {
 import { getOrders } from '@/lib/bss.api'
 import { OrdersPage } from './OrdersPage'
 
-const order = (id: string, status: string, launchWaits?: boolean) => ({
+const order = (id: string, status: string, marks: Record<string, boolean> = {}) => ({
   id,
   tenantOrg: `org-${id}`,
   product: 'm',
@@ -22,7 +23,7 @@ const order = (id: string, status: string, launchWaits?: boolean) => ({
   updatedAt: '2026-06-20T10:00:00Z',
   totalCents: 9000,
   currency: 'OMR',
-  ...(launchWaits === undefined ? {} : { launchWaits }),
+  ...marks,
 })
 
 afterEach(() => {
@@ -30,14 +31,17 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('OrdersPage: a paid order that waits for its launch', () => {
-  it('is marked and stands above every other order', async () => {
+describe('OrdersPage: a paid order that needs a look', () => {
+  it.each([
+    ['launchWaits', 'bss-orders-launch-waits-marked', 'Paid, not launched'],
+    ['deletedAfterLaunch', 'bss-orders-deleted-after-launch-marked', 'Paid, Organization deleted'],
+  ])('%s: is marked and stands above every other order', async (field, testId, words) => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
         new Response(
           JSON.stringify({
-            orders: [order('pending', 'pending'), order('launched', 'completed'), order('waiting', 'completed', true)],
+            orders: [order('pending', 'pending'), order('launched', 'completed'), order('marked', 'completed', { [field]: true })],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),
@@ -54,9 +58,9 @@ describe('OrdersPage: a paid order that waits for its launch', () => {
         <RouterProvider router={router as never} />
       </QueryClientProvider>,
     )
-    const mark = await screen.findByTestId('bss-orders-launch-waits-waiting')
-    expect(mark.textContent).toContain('Paid, not launched')
-    expect(screen.getAllByText('Paid, not launched')).toHaveLength(1)
+    const mark = await screen.findByTestId(testId)
+    expect(mark.textContent).toContain(words)
+    expect(screen.getAllByText(words)).toHaveLength(1)
     const firstRow = document.querySelector('tbody tr')
     expect(firstRow?.contains(mark)).toBe(true)
   })

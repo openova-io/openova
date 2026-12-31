@@ -1577,7 +1577,7 @@ func (h *Handler) launchTenant(ctx context.Context, order *store.Order) (launchO
 	defer resp.Body.Close()
 	outcome, err := readLaunchAnswer(resp)
 	if err != nil {
-		return launchWaits, fmt.Errorf("tenant launch for %s: %w", tenantID, err)
+		return outcome, fmt.Errorf("tenant launch for %s: %w", tenantID, err)
 	}
 	return outcome, nil
 }

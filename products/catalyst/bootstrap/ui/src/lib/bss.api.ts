@@ -446,6 +446,8 @@ export interface Order {
   currency: string
   /** The order is paid and its Organization is not launched yet. */
   launchWaits: boolean
+  /** The order is paid and its Organization was deleted after its launch. */
+  deletedAfterLaunch: boolean
 }
 
 export interface OrdersResponse {
@@ -507,6 +509,7 @@ export async function getOrders(): Promise<OrdersResponse> {
           currency:
             typeof r.currency === 'string' && r.currency !== '' ? r.currency : 'OMR',
           launchWaits: r.launchWaits === true,
+          deletedAfterLaunch: r.deletedAfterLaunch === true,
         }
       })
       .filter((o): o is Order => o !== null)

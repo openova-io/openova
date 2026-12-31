@@ -64,6 +64,7 @@ type launchShop struct {
 	*keyShop
 	launch http.HandlerFunc
 	calls  int
+	ended  bool // the order is expected to be marked for a person to decide
 }
 
 func newLaunchShop(t *testing.T, launch http.HandlerFunc) *launchShop {
@@ -105,12 +106,16 @@ func (s *launchShop) is(when, status string, waits bool, balanceMicro int64) {
 		TenantID string `json:"tenant_id"`
 		Status   string `json:"status"`
 		Waits    bool   `json:"launch_waits"`
+		Ended    bool   `json:"deleted_after_launch"`
 	}
 	_ = json.Unmarshal(raw, &seen)
 	found := false
 	for _, o := range seen {
 		if o.TenantID == "org-a" {
 			found = true
+			if o.Ended != s.ended {
+				s.Errorf("%s: marked as deleted after its launch: %v, want %v", when, o.Ended, s.ended)
+			}
 			if o.Status != status || o.Waits != waits {
 				s.Errorf("%s: the order is %s, waits %v; want %s, %v", when, o.Status, o.Waits, status, waits)
 			}
@@ -184,12 +189,6 @@ func TestPaidOrder_OfADeletedOrganizationIsPaidBackOnce(t *testing.T) {
 			s.is("the next sweep", "refunded", false, fullWallet)
 		})
 	}
-	t.Run("deleted after its setup failed", func(t *testing.T) {
-		s := newLaunchShop(t, answers(http.StatusOK, `{"launched":true,"status":"provisioning"}`))
-		s.launch = answers(http.StatusOK, `{"launched":false,"status":"deleted"}`)
-		s.sweep()
-		s.is("deleted", "refunded", false, fullWallet)
-	})
 	t.Run("deleted after it ran: the customer had it", func(t *testing.T) {
 		s := newLaunchShop(t, answers(http.StatusOK, `{"launched":false,"status":"active"}`))
 		s.launch = answers(http.StatusOK, `{"launched":false,"status":"deleted"}`)
@@ -207,6 +206,47 @@ func TestPaidOrder_OfADeletedOrganizationIsPaidBackOnce(t *testing.T) {
 		s.sweep()
 		s.is("deleted", "completed", false, afterXL)
 	})
+}
+
+// Once a launch was taken the customer may have used the Organization, also when
+// its setup was called failed or never called finished. Deleting it moves no
+// money: the order stays marked, however old it is, and a person decides.
+func TestPaidOrder_DeletedAfterItsLaunchWasTaken_NoMoneyMoves(t *testing.T) {
+	taken := `{"launched":true,"status":"provisioning"}`
+	deleted := answers(http.StatusOK, `{"launched":false,"status":"deleted"}`)
+	for name, tc := range map[string]struct {
+		said []string // the answers to the offers, the checkout's first
+		last http.HandlerFunc
+	}{
+		"never called finished":      {[]string{taken}, deleted},
+		"its launch was not seen":    {[]string{`{"launched":false,"status":"provisioning"}`}, deleted},
+		"its setup is called failed": {[]string{taken, `{"launched":false,"status":"failed"}`}, deleted},
+		"only seen as failed":        {[]string{`{"launched":false,"status":"failed"}`}, deleted},
+		"suspended":                  {[]string{`{"launched":false,"status":"suspended"}`}, deleted},
+		"its launch was taken back":  {[]string{taken, `{"launched":false,"status":"pending_payment"}`}, deleted},
+		"its record is gone":         {[]string{taken}, answers(http.StatusNotFound, `{"error":"tenant not found"}`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newLaunchShop(t, answers(http.StatusOK, tc.said[0]))
+			for _, answer := range tc.said[1:] {
+				s.launch = answers(http.StatusOK, answer)
+				s.sweep()
+			}
+			s.exec(`UPDATE orders SET created_at = now() - interval '60 days'`)
+			s.exec(`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, amount_omr, amount_baisa, status)
+			        SELECT customer_id, 'later-' || n, plan_id, apps, addons, 0, 0, 'pending' FROM orders, generate_series(1, 60) n`)
+			s.reportedDeleted("org-a")
+			s.launch, s.ended = tc.last, true
+			s.sweep()
+			s.is("deleted", "completed", false, afterXL)
+			calls := s.calls
+			s.sweep()
+			s.is("the next sweep", "completed", false, afterXL)
+			if s.calls != calls {
+				t.Errorf("the order of a deleted Organization is offered again")
+			}
+		})
+	}
 }
 
 // Only the tenant service's own word closes an order.

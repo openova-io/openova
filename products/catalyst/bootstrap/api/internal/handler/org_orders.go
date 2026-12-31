@@ -56,8 +56,7 @@ type orgOrder struct {
 	UpdatedAt  string `json:"updatedAt"`
 	TotalCents int64  `json:"totalCents"`
 	Currency   string `json:"currency"`
-	// LaunchWaits: paid, and its Organization is not launched yet.
-	LaunchWaits bool `json:"launchWaits"`
+	orderstatus.Marks
 }
 
 type orgOrdersResponse struct {
@@ -79,7 +78,7 @@ type billingOrder struct {
 	Status      string          `json:"status"`
 	CreatedAt   time.Time       `json:"created_at"`
 	PromoCode   string          `json:"promo_code"`
-	LaunchWaits bool            `json:"launch_waits"`
+	orderstatus.BilledMarks
 }
 
 // HandleListOrgOrders — GET /api/v1/org/orders.
@@ -109,15 +108,15 @@ func (h *Handler) HandleListOrgOrders(w http.ResponseWriter, r *http.Request) {
 	orders := make([]orgOrder, 0, len(raw))
 	for _, o := range raw {
 		orders = append(orders, orgOrder{
-			ID:          o.ID,
-			TenantOrg:   o.TenantID,
-			Product:     orderProductLabel(o),
-			Status:      orderstatus.Shown(o.Status),
-			CreatedAt:   rfc3339OrEmpty(o.CreatedAt),
-			UpdatedAt:   rfc3339OrEmpty(o.CreatedAt),
-			TotalCents:  orderTotalCents(o),
-			Currency:    "OMR",
-			LaunchWaits: o.LaunchWaits,
+			ID:         o.ID,
+			TenantOrg:  o.TenantID,
+			Product:    orderProductLabel(o),
+			Status:     orderstatus.Shown(o.Status),
+			CreatedAt:  rfc3339OrEmpty(o.CreatedAt),
+			UpdatedAt:  rfc3339OrEmpty(o.CreatedAt),
+			TotalCents: orderTotalCents(o),
+			Currency:   "OMR",
+			Marks:      orderstatus.Marks(o.BilledMarks),
 		})
 	}
 	writeJSON(w, http.StatusOK, orgOrdersResponse{Orders: orders})

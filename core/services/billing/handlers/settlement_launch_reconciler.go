@@ -54,9 +54,11 @@
 // An order is offered until the tenant service says that its Organization is
 // active, or that it is deleted; no age ends it (BSS-614). recordLaunch writes
 // down only what that service answered: a sweep that could not reach it knows
-// only that, and tries again on the next tick. A deleted Organization can never
-// be launched, so its payment goes back to the wallet. Until then the order is
-// marked in the sovereign-admin's list of orders.
+// only that, and tries again on the next tick. The payment for an Organization
+// that was deleted before any launch of it was taken goes back to the wallet;
+// after a launch no money moves by itself. The order is marked in the
+// sovereign-admin's list of orders while it waits, and when a person has to
+// decide about its payment.
 //
 // Refs #6242 · #4956 (the settlement gate) · #3376 · #3860.
 

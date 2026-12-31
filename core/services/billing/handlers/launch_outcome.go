@@ -23,6 +23,9 @@ const (
 	// launchStarts: its launch was taken, by this offer or before, and it is
 	// being set up. That can still fail.
 	launchStarts
+	// launchStopped: a launch was taken and it is not active: its setup was
+	// called failed, or it is suspended. The customer may use it all the same.
+	launchStopped
 	// launchDone: it is active.
 	launchDone
 	// launchDeleted: it is deleted and can never be launched.
@@ -57,20 +60,23 @@ func readLaunchAnswer(resp *http.Response) (launchOutcome, error) {
 		return launchStarts, nil
 	case answer.Status == "deleted":
 		return launchDeleted, nil
+	case answer.Status == "" || answer.Status == "pending_payment":
+		return launchWaits, fmt.Errorf("the Organization is %q", answer.Status)
 	}
-	// It waits for its payment, or its setup failed and the sovereign-admin has
-	// to launch it again.
-	return launchWaits, fmt.Errorf("the Organization is %q", answer.Status)
+	// Every other status lies behind a launch. When the setup failed, the
+	// sovereign-admin has to launch it again.
+	return launchStopped, fmt.Errorf("the Organization is %q", answer.Status)
 }
 
 // launchRecorder keeps what came of an offer (store/awaiting_launch.go).
 type launchRecorder interface {
-	NoteLaunch(ctx context.Context, tenantID, state string) error
+	NoteLaunch(ctx context.Context, tenantID, state string, taken bool) error
 	CloseDeletedOrder(ctx context.Context, orderID string, noRecord bool) (paidBack bool, err error)
 }
 
-// recordLaunch closes the order when its Organization runs, pays it back when
-// that was deleted before it ran, and leaves it open otherwise. An open order is
+// recordLaunch closes the order when its Organization runs, and when that is
+// deleted: paid back if no launch of it was ever taken, marked for a person to
+// decide otherwise (store.CloseDeletedOrder). Else the order stays open: it is
 // offered again, and is marked in the sovereign-admin's list of orders unless its
 // Organization is being set up.
 // What cannot be written down here is found again by the next sweep.
@@ -81,16 +87,16 @@ func recordLaunch(ctx context.Context, s launchRecorder, order *store.Order, out
 	case launchNotAsked:
 		return
 	case launchDone:
-		err = s.NoteLaunch(ctx, order.TenantID, store.LaunchDone)
+		err = s.NoteLaunch(ctx, order.TenantID, store.LaunchDone, true)
 	case launchStarts:
-		err = s.NoteLaunch(ctx, order.TenantID, store.LaunchStarts)
+		err = s.NoteLaunch(ctx, order.TenantID, store.LaunchStarts, true)
 	case launchDeleted, launchNoRecord:
 		var paidBack bool
 		paidBack, err = s.CloseDeletedOrder(ctx, order.ID, outcome == launchNoRecord)
 		log.Warn("a paid order's Organization is not there to launch", "no_record", outcome == launchNoRecord, "paid_back", paidBack)
 	default:
 		log.Error("a paid order is not launched; it stays open and is offered again", "paid_at", order.CreatedAt, "error", launchErr)
-		err = s.NoteLaunch(ctx, order.TenantID, store.LaunchWaits)
+		err = s.NoteLaunch(ctx, order.TenantID, store.LaunchWaits, outcome == launchStopped)
 	}
 	if err != nil {
 		log.Error("the state of a paid order is not written down; the next sweep asks again", "error", err)

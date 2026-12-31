@@ -75,7 +75,7 @@ func (f *fakeAwaitingLaunchStore) ListOrdersAwaitingLaunch(context.Context, int)
 	return f.orders, f.err
 }
 
-func (*fakeAwaitingLaunchStore) NoteLaunch(context.Context, string, string) error { return nil }
+func (*fakeAwaitingLaunchStore) NoteLaunch(context.Context, string, string, bool) error { return nil }
 
 func (*fakeAwaitingLaunchStore) CloseDeletedOrder(context.Context, string, bool) (bool, error) {
 	return false, nil
