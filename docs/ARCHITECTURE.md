@@ -687,7 +687,11 @@ predates the field).
 Flow, order → Organization → BSS:
 
 1. The storefront sends `package_sku` + the cart's one `addons` list on both
-   `POST /tenant/orgs` (the Org shell, `defer_launch`) and `POST /billing/checkout`.
+   `POST /tenant/orgs` (the Org shell) and `POST /billing/checkout`. The first
+   starts nothing, whoever calls it: an Organization starts only when billing
+   says that its order is settled, by a payment, a voucher or a plan that costs
+   nothing (step 3, or the administrator's launch, which asks billing). The rule
+   lies in `core/services/tenant/handlers/settled_order.go`.
 2. Billing persists `package_sku` and `price_source` on the **order row**
    (`core/services/billing/store`, columns `package_sku`, `price_source`) — the
    order is the source.
