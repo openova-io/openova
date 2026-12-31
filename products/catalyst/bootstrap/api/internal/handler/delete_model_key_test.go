@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/removal"
 )
 
 // The record-only delete is the one step that closes the record of an
@@ -72,6 +73,26 @@ func TestDelete_EndsTheModelKeyBeforeItClosesTheRecord(t *testing.T) {
 				t.Error("the record was closed and the key's end was not asked for")
 			}
 		})
+	}
+}
+
+// While another process removes the record, the delete ends no key: that removal
+// may still need the record as it is.
+func TestDelete_EndsNoModelKeyWhileAnotherProcessRemovesTheRecord(t *testing.T) {
+	asked := 0
+	provisioner.SetModelKeyRevoker(func(context.Context, string, string) error { asked++; return nil })
+	t.Cleanup(func() { provisioner.SetModelKeyRevoker(noModelKey) })
+	h, dep, records := ownInstallation(t, "dep-removed-elsewhere", "", nil)
+	release, err := removal.Lock(h.store, dep.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := callDelete(h, dep.ID); w.Code != http.StatusConflict || asked != 0 || !recordStands(t, records, dep.ID) {
+		t.Errorf("the delete answered %d: %s, key asked to end %d times; want 409, 0 and the record kept", w.Code, w.Body, asked)
+	}
+	release()
+	if w := callDelete(h, dep.ID); w.Code != http.StatusOK || asked == 0 || recordStands(t, records, dep.ID) {
+		t.Errorf("after that removal the delete answered %d: %s, key asked to end %d times; want 200 and the record closed", w.Code, w.Body, asked)
 	}
 }
 
