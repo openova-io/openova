@@ -357,6 +357,18 @@ sh scripts/ci-runner/run-push.sh <commit on main>                    # the relea
 sh scripts/ci-runner/run-push.sh -dispatch blueprint-release.yaml blueprint=powerdns tree=platform
 ```
 
+**A batch of merges is released without a hand.** The poller starts the chain of a batch when no
+other chain runs. A chain that built its batch green ends with the dispatch of
+`cut-release-candidate.yaml` with `base=<commit> release=true`, and the cut dispatches
+`release-train.yaml` for its candidate, which stages and signs it. The base is one fixed commit of
+main, the last one whose images are built; main goes on merging while the cut runs, the cut reaches
+main through a merge commit of the release writer (the join, `tools/guards/cmd/release-cut`), and
+what was merged meanwhile is the next batch. No cut follows a chain that failed (the next green
+chain first builds what it left, `/var/lib/ci/push/unbuilt-from`), a push with a refused commit, a
+batch that changes nothing a Sovereign runs, or a chain started by hand. A cut that failed is made
+again with the next batch; by hand it is
+`-dispatch cut-release-candidate.yaml base=<commit> release=true`.
+
 A commit whose message holds `[skip ci]` starts nothing, as on GitHub. `-dispatch` starts the
 chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to release a chart of
 `main` again when its release commit was lost ("Start its release again: gh workflow run ...").
@@ -395,7 +407,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   release of `main` lists and what does not verify yet with the release key; `all=true` signs
   every row again (step 5 of a rotation of the release key, `docs/RUNBOOKS.md` 2.16). Its line
   gives it 12 hours, for a full matrix. So do `cut-release-candidate.yaml`
-  (the cut of a release candidate; `dry_run=true` checks and pushes nothing) and
+  (the cut of a release candidate; `base=<commit>` names the commit of main it is made from,
+  `release=true` starts the train of the candidate, `dry_run=true` checks and pushes nothing) and
   `build-bp-model-gateway.yaml` (`commit=<sha>`; on GitHub a `workflow_run` the runner does not
   start). So do `release-flight.yaml` (the flight: `wipe_existing=<id> candidate_id=<id>
   confirm_wipe=<the id of the deployment it wipes>` is the real flight; anything else, no

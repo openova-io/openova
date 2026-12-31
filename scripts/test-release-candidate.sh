@@ -410,5 +410,20 @@ else
 fi
 if [ "$(ref main)" = "$M1" ] && [ "$(ref release/pending)" = "$P1" ] && [ "$(rcount)" = "$N0" ]; then ok "batch: the dry step's cut moves no ref"; else bad "batch: the dry step's cut moved main, pending or rc"; fi
 
+# --base: the cut is made from that commit of main; what main merged behind it (the template change
+# of bp-app above) is not in it. A cut that main moved past stands on main as a second parent.
+rc=0
+(cd "$W/work" && PATH="$W/stub:$PATH" RC_REGISTRY=oci://ghcr.io/openova-io RC_COHERENCE_CMD=true RC_CUT_GUARDS=true \
+  RC_CUT_TIME=29990404T000000Z bash "$TOOL" cut --dry-run --base "$M1^") > "$W/out" 2> "$W/err" || rc=$?
+if [ "$rc" -eq 0 ]; then ok "base: a dry cut from an earlier commit of main (exit 0)"; else bad "base: exit $rc, expected 0"; sed 's/^/     | /' "$W/err"; fi
+if ! grep -q -F "platform/app/chart 0.1.4" "$W/err"; then ok "base: what main merged behind it is not released"; else bad "base: the cut releases what main merged behind its base"; fi
+RC_COHERENCE_CMD=true run 4 "base: with --commit is refused" cut --base "$M1" --commit "$M1"
+says "base: the refusal says to give one" "give one"
+RC_COHERENCE_CMD=true run 4 "base: without a value" cut --base
+SECOND="$(git -C "$W/seed" commit-tree -p "$M1^" -m "a cut from the base" "$M1^^{tree}")"
+JOIN="$(git -C "$W/seed" commit-tree -p "$M1" -p "$SECOND" -m "join" "$M1^{tree}")"
+git -C "$W/seed" push -q "$(git -C "$W/work" remote get-url origin)" "$JOIN:refs/heads/main"
+RC_COHERENCE_CMD=true RC_CUT_TIME=29990405T000000Z run 0 "base: a commit that reached main as a second parent can be a candidate" cut --dry-run --commit "$SECOND"
+
 echo "passed $PASSED, failed $FAILED"
 [ "$FAILED" -eq 0 ]

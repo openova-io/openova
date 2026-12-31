@@ -455,6 +455,7 @@ done < "$tmp/queue.tsv"
 # whose message holds [skip ci] starts nothing, and a chain marks each push it ran
 # (/var/lib/ci/push/<commit>/.pushed: the release commits a chain makes and runs itself).
 # /var/lib/ci/push/last-main holds the main the last chain started from.
+# A chain that built its batch green cuts a release of it (OWNCI_PUSH_CUT=1; run-push.sh, item 5).
 LAST_MAIN="$CI/push/last-main"
 main_head="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2> /dev/null | cut -f 1)"
 last_main="$(cat "$LAST_MAIN" 2> /dev/null || true)"
@@ -493,7 +494,7 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
       if systemd-run --quiet --unit="$u" --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
         --property=StandardOutput="append:$CI/push/chain-auto.log" --property=StandardError="append:$CI/push/chain-auto.log" \
         --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
-        --setenv=OWNCI_PUSH_BEFORE="$last_main" /bin/sh "$here/run-push.sh" "$target"; then
+        --setenv=OWNCI_PUSH_BEFORE="$last_main" --setenv=OWNCI_PUSH_CUT=1 /bin/sh "$here/run-push.sh" "$target"; then
         # The chain judges the commits up to $target; the [skip ci] commits after it are
         # judged by the next chain (FND-143), so last-main stops at $target.
         echo "$target" > "$LAST_MAIN"

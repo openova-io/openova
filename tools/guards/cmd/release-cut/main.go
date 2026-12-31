@@ -12,16 +12,20 @@
 // checkout of CI); without it the fetch is whole.
 //
 //	cd tools/guards && go run ./cmd/release-cut batch -repo <dir> [-remote origin] [-time <yyyymmddThhmmssZ>]
-//	    [-attempts 3] [-content-check <file>] [-registry oci://ghcr.io/<org> [-sign-key <key>] [-syft <program>]]
+//	    [-base <commit>] [-attempts 3] [-content-check <file>] [-registry oci://ghcr.io/<org> [-sign-key <key>] [-syft <program>]]
 //	    [-dry-run] [-guard <cmd>]...
 //
-// is the steps (a) to (c) and (e) of the cut, on the head H of main of the remote; it prints the
-// commit the candidate is cut at, the only line on stdout:
+// is the steps (a) to (c) and (e) of the cut, on ONE commit H of main of the remote: -base, or
+// main's head when the cut starts. Main goes on merging while the cut runs; what it merged after H
+// is for the next cut. H holds the newest candidate and every cut that is on main, or it is refused.
+// It prints the commit the candidate is cut at, the only line on stdout:
 //
 //	(a) the held pins of release/pending (its one file pins.jsonl, pins.go) are applied onto H's
 //	    current tree: the newest entry of each line, found by its key (the line and its parents
 //	    with the values masked). A held pin whose file or line is no longer on main is reported
 //	    in the commit's summary and skipped; nothing on release/pending is a file of main.
+//	    The direct pins of the kit that the release writer moved on main after H are applied with
+//	    them: they name the images built from H, whose build ended behind a later merge.
 //	    The node content the result pins is then judged as the API judges it (nodecontent.go): a
 //	    provider's profile that needs it and a pair of values that is empty or incomplete refuse
 //	    the cut, named with the build that fills them.
@@ -52,16 +56,15 @@
 //	    Each -guard runs as `bash -c <cmd>` in a checkout of that commit (CUT_COMMIT and CUT_BASE
 //	    in its environment) BEFORE the first chart is published; one that fails refuses the cut:
 //	    nothing is published and nothing reaches main. Then the charts are published and signed
-//	    (publish.go) in their order, each packaged from that commit, and the commit is pushed. The
-//	    push is fast-forward. If main moved only in files the cut neither reads nor writes
-//	    (carry.go lists them), the one commit is made again on the new head and the cut goes on;
-//	    after any other move it starts again there, -attempts attempts at most (a main that moved
-//	    while the guards ran is seen before the first publish).
+//	    (publish.go) in their order, each packaged from that commit, and the commit is brought to
+//	    main (join.go): as a fast forward while main is at H, else as the second parent of a merge
+//	    commit on main's head, signed too, with the trailer `Candidate-Joined: <the cut's commit>`.
+//	    Nothing is judged or published again; the candidate is the cut's commit, not the join.
 //	(e) the entries the cut applied are dropped from pins.jsonl by a compare-and-swap push; the
 //	    entries held since stay for the next cut, and one not dropped is applied again and moves
 //	    nothing.
 //
-// Nothing to apply and nothing to release: no commit, H is printed. A head of main that carries
+// Nothing to apply and nothing to release: no commit, H is printed. A commit of main that carries
 // `Candidate-Cut:` is a cut that may have stopped after its push: each version its `Released:`
 // lines name that the registry does not hold is published from that commit's tree first, so a
 // second run completes the release and never takes an incomplete one as done.
@@ -81,8 +84,8 @@
 //	cd tools/guards && go run ./cmd/release-cut push-check -repo <dir> -actor <login> [-since <sha>] -before <sha> -after <sha>
 //
 // is rule P4 (push.go): a commit pushed to main outside the merge queue passes only when it writes
-// gate records, or is a cut (trailer AND the release writer's SSH signature), or moves only image
-// pins of direct-pin manifests of the kit and is signed by the release writer.
+// gate records, or is a cut (trailer AND the release writer's SSH signature) or its signed join, or
+// moves only image pins of direct-pin manifests of the kit and is signed by the release writer.
 //
 //	cd tools/guards && go run ./cmd/release-cut pending-pins -repo <dir> [-remote origin] [-depth N]
 //
@@ -108,7 +111,7 @@
 //
 // Exit 0: done. Exit 1: refused (a guard, a line of pending, a release set that does not settle,
 // a push that is not a cut). Exit 2: cannot run (an argument, git, a command, or main moved during
-// every attempt).
+// each push of the join).
 package main
 
 import (

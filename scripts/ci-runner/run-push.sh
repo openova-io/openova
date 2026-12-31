@@ -27,6 +27,12 @@
 #      state and never waits, so push.lock is not held). The chain goes on with its later items,
 #      and ends with exit 1. push-judge runs no git: it reads the commits of the push and their
 #      paths from range.log, which git writes here.
+#   5. with OWNCI_PUSH_CUT=1 (poll.sh sets it) a chain that ran green ends with the release of its
+#      batch, without a hand: the dispatch of cut-release-candidate.yaml with base=<the commit the
+#      images were built from> and release=true, whose own dispatch of release-train.yaml stages
+#      and signs the candidate. Main goes on merging meanwhile: the cut reads that one commit. A
+#      batch that changes nothing a Sovereign runs since the newest candidate is not cut. What a
+#      failed chain left unbuilt is built first, by the next green one ($CI/push/unbuilt-from).
 # A commit whose message holds [skip ci] (or [ci skip], [no ci], [skip actions], [actions skip])
 # starts no other workflow, as on GitHub; check-release-owned-lines.yaml runs for it all the same
 # (FND-143: a hand push cannot hide from the check with [skip ci]). With -dispatch the chain starts with that workflow as a
@@ -62,6 +68,8 @@ log() { printf '%s run-push: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
 # FND-143: the check of release-owned lines, judged per commit by `ownci push-judge`.
 OWNED_CHECK=check-release-owned-lines.yaml
+# The folders a release is made of.
+SHIPPED="clusters core infra platform products"
 
 mkdir -p "$CI/push"
 if [ "$DRY" != 1 ] && [ "${OWNCI_PUSH_LOCKED:-}" != 1 ]; then
@@ -175,6 +183,54 @@ plan_dispatch() {
 }
 
 # run_item <kind> <commit or workflow> [inputs]: one item of the chain.
+# skips <commit>: its message holds [skip ci] or another of GitHub's marks, so it starts no workflow.
+skips() {
+  case "$(git -C "$CI/repo.git" log -1 --format=%B "$1")" in
+    *"[skip ci]"* | *"[ci skip]"* | *"[no ci]"* | *"[skip actions]"* | *"[actions skip]"*) return 0 ;;
+  esac
+  return 1
+}
+
+# The main a failed chain started from, while a workflow of its push has not run green since.
+UNBUILT="$CI/push/unbuilt-from"
+retried=0
+cut=0
+# end_of_batch: what a green chain of the poller does last (header item 5), one item at a time.
+# A chain that only judged [skip ci] commits built nothing and cuts nothing: a cut that failed is
+# tried again with the next batch, not with every commit of the ledger's timer.
+end_of_batch() {
+  [ "${OWNCI_PUSH_CUT:-0}" = 1 ] && [ "$DRY" != 1 ] && [ "$first" != -dispatch ] || return 0
+  if skips "$start"; then return 0; fi
+  if [ -n "$refused$again" ]; then
+    log "no release is cut: not every commit of the push passed $OWNED_CHECK"
+    return 0
+  fi
+  [ "$cut" = 0 ] || return 0
+  if [ "$retried" = 0 ] && [ -s "$UNBUILT" ]; then
+    retried=1
+    echo "push $start $(cat "$UNBUILT")" >> "$chain"
+    log "an earlier chain failed: what it left unbuilt since $(cat "$UNBUILT") is built before a release is cut"
+    return 0
+  fi
+  rm -f "$UNBUILT"
+  cut=1
+  fetch_main
+  # The commits right behind the batch that start no workflow (the release writer's own, the
+  # ledger's) leave no image unbuilt: the base goes up to the first merge the chain did not build.
+  base="$start"
+  for c in $(git -C "$CI/repo.git" rev-list --first-parent --reverse "$start..refs/heads/main"); do
+    skips "$c" || break
+    base="$c"
+  done
+  newest="$(git -C "$CI/repo.git" for-each-ref --format='%(refname)' 'refs/heads/rc/*' | sort | tail -n 1)"
+  if [ -n "$newest" ] && [ -z "$(git -C "$CI/repo.git" rev-list "$newest..$base" -- $SHIPPED)" ]; then
+    log "no release is cut: nothing a Sovereign runs changed since ${newest#refs/heads/}"
+    return 0
+  fi
+  echo "dispatch cut-release-candidate.yaml base=$base release=true" >> "$chain"
+  log "the batch is built: a release is cut from $base"
+}
+
 n=0
 while [ -s "$chain" ]; do
   item="$(head -n 1 "$chain")"
@@ -188,14 +244,12 @@ while [ -s "$chain" ]; do
   if [ "$kind" = push ]; then
     sha="$1"
     skipci=0
-    case "$(git -C "$CI/repo.git" log -1 --format=%B "$sha")" in
-      *"[skip ci]"* | *"[ci skip]"* | *"[no ci]"* | *"[skip actions]"* | *"[actions skip]"*)
-        # FND-143: skip-ci is not honoured for the check of release-owned lines, only for the rest.
-        log "push of $sha: its message holds [skip ci], so GitHub starts no workflow for it: only $OWNED_CHECK runs"
-        skipci=1
-        ;;
-    esac
-    before="$(git -C "$CI/repo.git" rev-parse "$sha^1")"
+    if skips "$sha"; then
+      # FND-143: skip-ci is not honoured for the check of release-owned lines, only for the rest.
+      log "push of $sha: its message holds [skip ci], so GitHub starts no workflow for it: only $OWNED_CHECK runs"
+      skipci=1
+    fi
+    before="${2:-$(git -C "$CI/repo.git" rev-parse "$sha^1")}"
     # The poller runs the newest of several pushes with the paths all of them changed
     # (OWNCI_PUSH_BEFORE, the main it last released): the release commits a chain makes are
     # pushes of their own (their parent).
@@ -359,6 +413,7 @@ while [ -s "$chain" ]; do
     fi
   done
   done_items=$((done_items + 1))
+  [ -s "$chain" ] || end_of_batch
 done
 
 # FND-143: the chain no longer ends by releasing the umbrella when main's
@@ -374,6 +429,7 @@ fi
 if [ -n "$failed" ]; then
   log "STOPPED at the first failure: $failed"
   log "not started: $(wc -l < "$chain") item(s): $(tr '\n' ';' < "$chain")"
+  if [ "${OWNCI_PUSH_CUT:-0}" = 1 ] && [ "$event" = push ] && [ ! -s "$UNBUILT" ]; then echo "$before" > "$UNBUILT"; fi
   exit 1
 fi
 [ -z "$refused$again" ] || exit 1
