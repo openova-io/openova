@@ -7,7 +7,7 @@ import "testing"
 // that no binding names is a reader by itself, whatever it takes in.
 func TestBuiltInAndAggregatedRolesReadSecrets(t *testing.T) {
 	const (
-		secrets = `"rules": [{"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]}]`
+		reading = `"rules": [{"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]}]`
 		subject = `"subjects": [{"kind": "ServiceAccount", "name": "reader", "namespace": "a"}]`
 	)
 	bind := func(role string) string {
@@ -21,12 +21,12 @@ func TestBuiltInAndAggregatedRolesReadSecrets(t *testing.T) {
 		"edit":          {bind("edit"), []readerLine{{"a/reader", "", "get list watch"}}},
 		"view":          {bind("view"), nil},
 		"view with a role of the installation": {
-			bind("view") + `, {"kind": "ClusterRole", "metadata": {"name": "more", "labels": {"rbac.authorization.k8s.io/aggregate-to-view": "true"}}, ` + secrets + `}`,
+			bind("view") + `, {"kind": "ClusterRole", "metadata": {"name": "more", "labels": {"rbac.authorization.k8s.io/aggregate-to-view": "true"}}, ` + reading + `}`,
 			[]readerLine{{"a/reader", "", "get"}, {"role more", "", "get"}},
 		},
 		"a role that takes in another": {
 			bind("whole") + `, {"kind": "ClusterRole", "metadata": {"name": "whole"}, "aggregationRule": {"clusterRoleSelectors": [{"matchLabels": {"part": "yes"}}]}},
-			{"kind": "ClusterRole", "metadata": {"name": "part", "labels": {"part": "yes"}}, ` + secrets + `}`,
+			{"kind": "ClusterRole", "metadata": {"name": "part", "labels": {"part": "yes"}}, ` + reading + `}`,
 			[]readerLine{{"a/reader", "", "get"}, {"role part", "", "get"}},
 		},
 	} {
