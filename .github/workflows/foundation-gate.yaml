@@ -96,6 +96,8 @@ name: foundation-gate
 # part=two runs the job part_two alone, on the machine of the job, without a login to the installation that works: the suite
 # waits as the owner for the end of the cutover, judges the checks of part two and joins both parts into ONE record,
 # which is committed only for a complete cutover and only when gate-parent-job.sh joined finds that it carries part one on.
+# Whether that record is complete is said by the program that part one's workflow judges with, which the sealed record names
+# (gate-parent-job.sh judge and complete), also when the candidate is older than the rule: then the run says so.
 # Empty: one whole run, as before.
 # The nightly record (AIP-135): the schedule runs the jobs above at 23:00 UTC on the environment that
 # the repository variable GATE_NIGHTLY_ENV names, the Sovereign that holds the sign-in of the
@@ -1560,6 +1562,8 @@ jobs:
       result: ${{ steps.one_record.outputs.result || steps.suite.outputs.plan_result || 'FAIL' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # the program that part one names is built from the history (gate-parent-job.sh judge)
       - name: Check out the commit under test
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1589,6 +1593,9 @@ jobs:
           PART="$RUNNER_TEMP/part-two"
           { echo "PART=$PART"; echo "PART_KEYS=/dev/shm/ownci-train/part-two"; } >> "$GITHUB_ENV"
           p="$(bash scripts/gate-parent-job.sh unseal --out "$PART/one" --deployment "$DEPLOYMENT_ID" --candidate "$CANDIDATE_ID" --store "$STORE" --run "$FLIGHT_RUN")"
+          # Before the wait of hours: the program that part one's workflow judges with, or nothing is judged.
+          bash scripts/gate-parent-job.sh judge --partial "$p" --candidate candidate --out "$PART/judge"
+          { echo '### The program that judges the one record'; echo; cat "$PART/judge/about"; } >> "$GITHUB_STEP_SUMMARY"
           sha="$(cat "$PART/one/partial_sha256")" # the one seal: the suite compares the bytes it reads with it
           { echo "partial=$p"; echo "sha256=$sha"; echo "born=$(jq -r '.provision.created_at // ""' "$p")"; } >> "$GITHUB_OUTPUT"
       - name: "Part two: the gate's mailbox and the logins that must be refused (never echoed)"
@@ -1675,7 +1682,8 @@ jobs:
           cp "$1" "$rec"
           echo "file=$rec" >> "$GITHUB_OUTPUT"
           python3 scripts/acceptance-gate.py validate-record "$rec" || { echo "::error::The record is not valid; it is not committed."; exit 1; }
-          "$PART/sovereign-acceptance" record-complete --manifest "$PART/gates.json" "$rec" || { echo "::error::The record does not name every check it owes; it is not committed."; exit 1; }
+          # The program of part one's workflow judges, as in a whole run, never the candidate's: that one may be older than the rule.
+          bash scripts/gate-parent-job.sh complete --judge "$PART/judge" --manifest "$PART/gates.json" "$rec" || { echo "::error::The record is not judged complete (the reason is above); it is not committed."; exit 1; }
           bash scripts/gate-parent-job.sh joined "$PARTIAL" "$rec" || { echo "::error::The record does not carry part one on; it is not committed."; exit 1; }
           bash scripts/gate-parent-job.sh plan "$CHAIN" "$rec" >> "$GITHUB_OUTPUT"
       - name: "Part two: shred the mailbox and the logins"

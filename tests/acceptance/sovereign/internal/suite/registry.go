@@ -198,6 +198,9 @@ func LoadManifest(path string) (*Manifest, error) {
 	if m.Schema != ManifestSchema {
 		return nil, fmt.Errorf("%w: %s has schema %q, want %q", ErrManifest, path, m.Schema, ManifestSchema)
 	}
+	if len(m.Checks) == 0 { // nothing would be missing in any record, and every run would be complete
+		return nil, fmt.Errorf("%w: %s names no check", ErrManifest, path)
+	}
 	return &m, nil
 }
 
