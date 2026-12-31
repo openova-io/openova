@@ -145,11 +145,11 @@ func TestComposeRevenue_BucketsAndBreakdown(t *testing.T) {
 		}
 	}
 	orders := []billingOrder{
-		mk("o1", "acme", "growth", 10000, 0),   // today
-		mk("o2", "globex", "growth", 5000, 3),  // 3 days ago
-		mk("o3", "acme", "starter", 3000, 10),  // 10 days ago
+		mk("o1", "acme", "growth", 10000, 0),    // today
+		mk("o2", "globex", "growth", 5000, 3),   // 3 days ago
+		mk("o3", "acme", "starter", 3000, 10),   // 10 days ago
 		mk("o4", "initech", "growth", 2000, 40), // OUTSIDE 30d window
-		mk("o5", "hooli", "growth", 7000, 0),   // paid back: no revenue
+		mk("o5", "hooli", "growth", 7000, 0),    // paid back: no revenue
 	}
 	orders[4].Status = "refunded" // billing's store.OrderPaidBack
 
