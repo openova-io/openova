@@ -22,8 +22,9 @@
 // openova.io/tenant-id. Git holds that file, so a restart forgets nothing. A
 // repeat of the same order commits nothing new and answers "already-accepted"
 // with the first answer's result; another order for a taken name is told so
-// with 409. A repeat also commits the initial Applications the first call
-// could not commit yet.
+// with 409, and so is the same order sent with another tenant id than the one
+// the file's label openova.io/tenant-id holds. A repeat also commits the
+// initial Applications the first call could not commit yet.
 package orgintake
 
 import (
@@ -389,6 +390,9 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 		switch {
 		case err == nil && orderOf(file) != order:
 			refuse(w, http.StatusConflict, "organization-taken", fmt.Sprintf("Organization %s exists, accepted for %s; %s is not accepted and nothing was committed", slug, orderOf(file), order))
+			return nil, ans, false
+		case err == nil && file.GetLabels()[tenantIDLabel] != obj.GetLabels()[tenantIDLabel]:
+			refuse(w, http.StatusConflict, "not-the-organization", fmt.Sprintf("Organization %s belongs to another id than the one this call names; %s is not accepted and nothing was committed", slug, order))
 			return nil, ans, false
 		case err == nil:
 			ans.Status, ans.ChangeID = "already-accepted", file.GetAnnotations()[intent.ChangeIDAnnotation]

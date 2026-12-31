@@ -78,7 +78,7 @@
   function statusColor(status: string) {
     if (status === 'active') return 'var(--color-success)';
     if (status === 'provisioning') return 'var(--color-warn)';
-    if (status === 'suspended' || status === 'failed') return 'var(--color-danger)';
+    if (status === 'suspended' || status === 'failed' || status === 'deletion_failed') return 'var(--color-danger)';
     return 'var(--color-text-dim)';
   }
 </script>

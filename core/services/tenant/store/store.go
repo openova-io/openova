@@ -115,7 +115,10 @@ type Tenant struct {
 	// Topology is the topology of the paid order ("single-region" or
 	// "active-hot-standby"), written by LaunchTenant.
 	Topology string `bson:"topology,omitempty" json:"topology,omitempty"`
-	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted
+	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted, deletion_failed
+	// StatusMessage says why, in the words the customer reads. It belongs to
+	// the status deletion_failed and has no meaning beside another one.
+	StatusMessage string `bson:"status_message,omitempty" json:"status_message,omitempty"`
 	// FailureReason says why an Organization could not be made. Set with the
 	// status failed (EndLaunch) or with LaunchGivenUp, removed by the next
 	// launch.
@@ -291,6 +294,38 @@ func (s *Store) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, erro
 		return nil, fmt.Errorf("store: get tenant by slug %s: %w", slug, err)
 	}
 	return &t, nil
+}
+
+// FailDeletion records that an ordered deletion was not carried out: the record
+// leaves the status "deleted" for "deletion_failed", so its owner sees the
+// Organization again, with the sentence that says why. Any other status is left
+// alone (the event is delivered at least once and may come late); the result
+// says whether the record changed.
+func (s *Store) FailDeletion(ctx context.Context, id, sentence string) (bool, error) {
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	defer o.Release()
+	return o.FailDeletion(ctx, id, sentence)
+}
+
+// FailDeletion is Store.FailDeletion under the held lock.
+func (o *LockedOrganization) FailDeletion(ctx context.Context, id, sentence string) (bool, error) {
+	if err := o.holds(id); err != nil {
+		return false, err
+	}
+	failed, err := o.update(ctx, statusFilter(id, "deleted"), func(*Tenant) bson.D {
+		return bson.D{{Key: "$set", Value: bson.D{
+			{Key: "status", Value: "deletion_failed"},
+			{Key: "status_message", Value: sentence},
+			{Key: "updated_at", Value: time.Now().UTC()},
+		}}}
+	})
+	if err != nil {
+		return false, fmt.Errorf("store: fail deletion of tenant %s: %w", id, err)
+	}
+	return failed, nil
 }
 
 // Commerce is the purchase billing hands this service at settlement

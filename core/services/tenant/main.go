@@ -146,6 +146,7 @@ func main() {
 			"catalyst.provision.app_removed",
 			"catalyst.provision.app_failed",
 			"catalyst.provision.tenant_removed",
+			"catalyst.provision.tenant_failed",
 		},
 		"nats_enabled", natsConn != nil,
 		"group", "tenant-service")
@@ -239,7 +240,8 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 
 	// Provision-events consumer drives the tenant state machine when
 	// provisioning publishes provision.completed / .failed / .org_create_failed
-	// / .app_ready / .app_removed / .app_failed / .tenant_removed. Listens on the
+	// / .app_ready / .app_removed / .app_failed / .tenant_removed
+	// / .tenant_failed. Listens on the
 	// canonical NATS subjects `catalyst.provision.*`.
 	var err error
 	s.prov, err = events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
@@ -253,15 +255,15 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 			"provision.app_removed",
 			"provision.app_failed",
 			"provision.tenant_removed",
+			"provision.tenant_failed",
 		},
 	}, w)
 	if err != nil {
 		return s, fmt.Errorf("provision subscriber: %w", err)
 	}
 
-	// Members-cleanup consumer — purges member rows as soon as a tenant is
-	// soft-deleted so authz checks during the teardown window don't see
-	// stale membership. Separate consumer group so offsets don't contend
+	// Members-cleanup consumer — purges member rows as soon as the Organization
+	// controller reports the deletion. Separate consumer group so offsets don't contend
 	// with the provision-events subscriber above. See issue #96.
 	s.members, err = events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
 		NATS:       natsConn,

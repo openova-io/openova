@@ -192,6 +192,30 @@ func changeOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 	return written, refused
 }
 
+// membershipReader is the narrow slice of the store memberRole needs.
+type membershipReader interface {
+	GetMemberRole(ctx context.Context, tenantID, userID string) (string, error)
+	GetTenant(ctx context.Context, id string) (*store.Tenant, error)
+}
+
+// memberRole returns the user's role in the tenant, or "" where there is none. A
+// record whose deletion is ordered gives no role: its member rows stay until the
+// deletion is reported, so that a refused deletion leaves the owner his access.
+func memberRole(ctx context.Context, s membershipReader, tenantID, userID string) (string, error) {
+	role, err := s.GetMemberRole(ctx, tenantID, userID)
+	if err != nil || role == "" {
+		return "", err
+	}
+	tenant, err := s.GetTenant(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	if tenant != nil && tenant.Status == "deleted" {
+		return "", nil
+	}
+	return role, nil
+}
+
 // requireMembership checks that the calling user is a member of the tenant
 // and returns the role. Returns empty string and writes an error response if
 // the user is not a member.
@@ -201,7 +225,7 @@ func (h *Handler) requireMembership(w http.ResponseWriter, r *http.Request, tena
 		respond.Error(w, http.StatusUnauthorized, "missing user identity")
 		return "", false
 	}
-	role, err := h.Store.GetMemberRole(r.Context(), tenantID, userID)
+	role, err := memberRole(r.Context(), h.Store, tenantID, userID)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to check membership")
 		return "", false
@@ -768,10 +792,23 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A refused plan answers here and the store is never written.
-	planID, ok := h.checkOrgPlan(r.Context(), w, body)
-	if !ok {
-		return
+	var planID *string
+	if body.PlanID != nil {
+		t, err := h.Store.GetTenant(r.Context(), id)
+		if err != nil {
+			slog.Error("update organization: read the record", "tenant_id", id, "error", err)
+			respond.Error(w, http.StatusInternalServerError, "failed to update organization")
+			return
+		}
+		// A bought plan is not looked up: updateOrganization lets it pass when it
+		// is the stored one and refuses any other.
+		if t == nil || !boughtPlan(t) {
+			// A refused plan answers here and the store is never written.
+			var ok bool
+			if planID, ok = h.checkOrgPlan(r.Context(), w, body); !ok {
+				return
+			}
+		}
 	}
 	updateOrganization(w, r, h.Store, id, body, planID)
 }
@@ -790,16 +827,19 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 			if body.Subdomain != nil && *body.Subdomain != t.Slug {
 				return errAddressIsSet
 			}
-			before := *t
-			body.applyTo(t, planID)
-			if paidContentsChanged(&before, t) {
+			if paidContentsChanged(t, body, planID) {
 				return errPaidContents
 			}
+			if msg := fixedOrgField(t, body); msg != "" {
+				return fixedField(msg)
+			}
+			body.applyTo(t, planID)
 			return nil
 		})
 	var name nameRefused
+	var fixed fixedField
 	switch {
-	case errors.Is(refused, errAddressIsSet), errors.As(refused, &name):
+	case errors.Is(refused, errAddressIsSet), errors.As(refused, &name), errors.As(refused, &fixed):
 		respond.Error(w, http.StatusBadRequest, refused.Error())
 	case refused != nil:
 		respond.Error(w, http.StatusConflict, refused.Error())
@@ -814,26 +854,38 @@ type nameRefused string
 
 func (e nameRefused) Error() string { return string(e) }
 
+// fixedField is the sentence of fixedOrgField.
+type fixedField string
+
+func (e fixedField) Error() string { return string(e) }
+
 // errAddressIsSet refuses a change of the address. An Organization's address is
 // set once, at its creation; an update that names the address it has is no
 // change.
 var errAddressIsSet = errors.New("the address of an Organization is set when it is created and cannot be changed. Nothing was changed")
 
 // errPaidContents refuses a change of what was paid for and does not run yet.
-var errPaidContents = errors.New("this Organization is paid for and does not run yet; its plan and its add-ons can be changed once it runs. Nothing was changed")
+var errPaidContents = errors.New("this Organization is paid for and does not run yet; its plan and its add-ons can be changed by an order once it runs. Nothing was changed")
 
-// paidContentsChanged: the plan or the add-ons differ, of an Organization whose
+// paidContentsChanged: the body changes the plan or the add-ons of an Organization whose
 // paid order is launched and does not run yet. Such an order can be launched
 // again, and it is launched with what was paid; a change accepted here would be
-// lost without a word.
-func paidContentsChanged(before, after *store.Tenant) bool {
-	return namesAnOrder(before) && relaunchable(before) &&
-		(before.PlanID != after.PlanID || !slices.Equal(before.AddOns, after.AddOns))
+// lost without a word. planID is the checked plan of the body, nil when it was
+// not looked up because the plan was a bought one when the request came.
+func paidContentsChanged(t *store.Tenant, body orgUpdate, planID *string) bool {
+	if planID == nil && body.PlanID != nil {
+		slug := planSlug(*body.PlanID)
+		planID = &slug
+	}
+	return namesAnOrder(t) && relaunchable(t) &&
+		(planID != nil && *planID != t.PlanID || body.AddOns != nil && !slices.Equal(body.AddOns, t.AddOns))
 }
 
 // orgUpdate is the partial body of PUT /organizations/{id}: a nil or absent
-// field is left as stored. The subdomain is read only to refuse another one than
-// the Organization has (errAddressIsSet).
+// field is left as stored. The caller may set name, org_type, industry and
+// custom_domains, and the plan of an Organization that did not buy one.
+// Subdomain, apps, addons and the plan of a bought package are decoded only so
+// that a changed value is refused aloud (errAddressIsSet, fixedOrgField).
 type orgUpdate struct {
 	Name          *string  `json:"name"`
 	OrgType       *string  `json:"org_type"`
@@ -843,6 +895,29 @@ type orgUpdate struct {
 	AddOns        []string `json:"addons"`
 	Subdomain     *string  `json:"subdomain"`
 	CustomDomains []string `json:"custom_domains"`
+}
+
+// fixedOrgField returns the sentence that refuses body when it changes a field
+// an update may not change, and "" when it changes none. A value equal to the
+// stored one passes, so a client may send the whole object back. The address has
+// its own refusal (errAddressIsSet).
+func fixedOrgField(t *store.Tenant, body orgUpdate) string {
+	switch {
+	case body.Apps != nil && !slices.Equal(body.Apps, t.Apps):
+		return "The apps of an organization are changed by installing or uninstalling an app, not by this request."
+	case body.AddOns != nil && !slices.Equal(body.AddOns, t.AddOns):
+		return "The add-ons of an organization are changed by an order, not by this request."
+	case body.PlanID != nil && boughtPlan(t) && planSlug(*body.PlanID) != planSlug(t.PlanID):
+		return "The plan of this organization was bought with an order and is changed by an order, not by this request."
+	}
+	return ""
+}
+
+// boughtPlan: the plan of the record came with a package that was launched. An
+// order that still waits for its launch is launched with what billing holds as
+// paid, whatever plan the record names meanwhile.
+func boughtPlan(t *store.Tenant) bool {
+	return t.PackageSKU != "" && t.Status != statusPendingPayment && !relaunchable(t)
 }
 
 // checkOrgPlan checks a non-empty plan_id against the committed offer BEFORE any
@@ -897,12 +972,6 @@ func (body orgUpdate) applyTo(t *store.Tenant, planID *string) {
 	}
 	if planID != nil {
 		t.PlanID = *planID
-	}
-	if body.Apps != nil {
-		t.Apps = body.Apps
-	}
-	if body.AddOns != nil {
-		t.AddOns = body.AddOns
 	}
 	if body.CustomDomains != nil {
 		t.CustomDomains = body.CustomDomains
