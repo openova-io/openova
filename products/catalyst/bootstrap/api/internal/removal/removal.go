@@ -64,7 +64,7 @@ func Lock(st *store.Store, id string) (release func(), err error) {
 	}
 	path := filepath.Join(st.Dir(), "."+id+".removal")
 	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- the id is a plain file name, checked above
 		if err != nil {
 			return nil, fmt.Errorf("the removal lock: %w", err)
 		}

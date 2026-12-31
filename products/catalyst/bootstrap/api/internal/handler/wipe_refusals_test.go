@@ -61,7 +61,7 @@ func replica(t *testing.T, st *store.Store, id string) (*Handler, *Deployment) {
 
 func recordBytes(t *testing.T, st *store.Store, id string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(st.Dir(), id+".json"))
+	raw, err := os.ReadFile(filepath.Join(st.Dir(), id+".json")) //nolint:gosec // a file of the test folder
 	if err != nil {
 		t.Fatal(err)
 	}

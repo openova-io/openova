@@ -122,7 +122,7 @@ func TestHoldInAnotherProcess(t *testing.T) {
 func TestLock_EndsWithItsProcess(t *testing.T) {
 	dir := t.TempDir()
 	st := open(t, dir)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHoldInAnotherProcess$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHoldInAnotherProcess$") //nolint:gosec // this test program itself
 	cmd.Env = append(os.Environ(), holderEnv+"="+dir)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
