@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 65
+adr_next: 70
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -61697,7 +61697,7 @@ packages:
   precondition: null
   acceptance: []
   rollback: revert
-  adr: null
+  adr: 65
   due: null
   budget: null
   repeatable: false
@@ -61797,7 +61797,7 @@ packages:
   precondition: null
   acceptance: []
   rollback: revert
-  adr: null
+  adr: 69
   due: null
   budget: null
   repeatable: false
@@ -61914,19 +61914,33 @@ packages:
   lane: RAILS
   depends_on: []
   after: []
-  touches: []
+  touches:
+  - .github/workflows/foundation-gate-standing.yaml
+  - .github/workflows/foundation-gate.yaml
+  - scripts/acceptance-gate.py
+  - scripts/gate-parent-job.sh
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c 'is not in the record' scripts/acceptance-gate.py"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && python3 scripts/acceptance-gate.py --self-test > \"$d/o\" && grep -q -F 'PASS  rule 5: result PASS with a required check that is not in the record is refused' \"$d/o\""
+  - id: A2
+    run: "d=\"$(mktemp -d)\" && bash scripts/gate-parent-job.sh --self-test > \"$d/o\" && for c in 'ok   not-run: a real failure beside a test that did not run stays a failure' 'ok   run: a runner that is killed leaves nothing: the Job deletes itself' 'ok   history: the images hold the history that FND-G21 reads' 'ok   history: a checkout without its history is refused' 'ok   prune-images: deletes the gate' 'ok   browser: the container browser gets what its harness reads and nothing else: no tool' 'ok   redact: no log of a run holds a cookie or a bearer value: not the one that is followed' 'ok   stale-users: a run deletes its own users' 'ok   browser: a Job that is stopped while it deletes its users still deletes all of them'; do grep -q -F \"$c\" \"$d/o\" || { echo \"missing: $c\"; exit 1; }; done"
+  - id: A3
+    run: "grep -q -F 'stale-users' scripts/gate-parent-job.sh && (cd tools/guards && go run ./cmd/python-shrinks --base HEAD^1)"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 4
+    lines: 900
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: "A gate run's browser step can be trusted and leaves an installation as it was. These are the points left after FND-621: a required check that is absent from the record is not noticed; a real failure beside a missing test is shown as skipped; the removal of the test users has 30 seconds at the end of the time and can be cut; two runs at once on one installation remove each other's users; a runner that is killed leaves its Secret and network rule behind; the browser container is given more secrets than it needs; two raw logs are not filtered; old image tags are never removed; the ticket describes the old rule; and FND-G21 reads the Git history, which the Job's image does not hold. Proof: a test for each point, and after a killed run nothing of it is left on the installation."
 - id: INF-626
@@ -63612,7 +63626,7 @@ packages:
   wave: W4
   size: M
   lane: CONTROL
-  depends_on: [SVC-639]
+  depends_on: [SVC-639, SVC-668]
   after: []
   touches: []
   resources: []
@@ -64237,7 +64251,7 @@ packages:
   wave: W4
   size: S
   lane: CONTROL
-  depends_on: [SVC-632]
+  depends_on: [SVC-632, SVC-668]
   after: []
   touches: []
   resources: []
@@ -64478,7 +64492,7 @@ packages:
   wave: W4
   size: S
   lane: CONTROL
-  depends_on: [SVC-632]
+  depends_on: [SVC-632, SVC-668]
   after: [SVC-646]
   touches: []
   resources: []
@@ -64568,7 +64582,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A customer can buy during every upgrade and every return to an older release. Before, the new way of ordering held only when billing was rolled out completely before the storefront, and the storefront was taken back first; a person had to keep that order. Now it holds by itself: the storefront asks billing what it can do and uses the older way until then, or the release puts the two in order in both directions. The task decides which and writes it down. Proof: a test buys with the new storefront and the older billing, and with the older storefront and the new billing; both end with one Organization and one order."
 - id: SVC-648
   title: "A registered domain is always announced, also when the message system is away"
@@ -64578,7 +64592,7 @@ packages:
   wave: W4
   size: S
   lane: CONTROL
-  depends_on: [SVC-632]
+  depends_on: [SVC-632, SVC-668]
   after: [SVC-646]
   touches: []
   resources: []
@@ -66226,7 +66240,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
   depends_on: []
   after: [SVC-639]
@@ -67033,7 +67047,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
   depends_on: []
   after: [ACC-650]
@@ -67149,7 +67163,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: []
-  after: [BSS-627]
+  after: []
   touches:
   - core/marketplace/src/**
   - core/services/billing/**
@@ -67166,7 +67180,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A customer who paid, signed out and signs in again finds his order as placed and does not pay a second time. BSS-627 brings this for the orders of today's billing service. An order that an older one had paid, and whose Organization has not started yet, was still called not placed after a new sign-in. Now the billing service answers from the payment itself, whichever version took it. Proof: a test sets up an order as the older version left it, paid and with no Organization, signs out and in, and finds it shown as placed with no way to pay again; it is red before."
+  delivers: "A customer who paid, signed out and signs in again finds his order as placed and does not pay a second time. This holds for an order of today's billing service and for one of an older service. An order that an older one had paid, and whose Organization has not started yet, was still called not placed after a new sign-in. Now the billing service answers from the payment itself, whichever version took it. Proof: a test sets up an order as the older version left it, paid and with no Organization, signs out and in, and finds it shown as placed with no way to pay again; it is red before."
 - id: SOV-660
   title: "The cutover brings every image and chart of the release into the installation's own registry"
   area: SOV
@@ -67877,7 +67891,7 @@ packages:
   precondition: null
   acceptance: []
   rollback: revert
-  adr: null
+  adr: 67
   due: null
   budget: null
   repeatable: false
@@ -68498,15 +68512,16 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
-  depends_on: []
+  depends_on: [SOV-729, SOV-731, SOV-732]
   after: [SOV-675]
   touches:
+  - core/cmd/sovereign-ops/internal/pivot/**
   - core/cmd/sovereign-ops/internal/rotation/**
-  - infra/providers/*/profile.yaml
-  - infra/providers/_contract/**
-  - products/catalyst/bootstrap/api/internal/providers/**
+  - docs/adr/**
+  - products/catalyst/bootstrap/api/internal/handler/cutover*.go
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/**
   resources: []
   flips: []
   implements: []
@@ -68520,7 +68535,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "On a cloud where the object store has a key of its own, that key too is known to no one but the Sovereign after the cutover. It follows decision record 0060, which comes with SOV-674. SOV-675 replaces the cloud key. Now a pack that names a separate key for the object store has it replaced in the same run, by the same steps and with the same proofs: the new key is made and proven, every reader in every region moves to it, and only then the first one is ended and shown to be refused. A key that is marked as shared is left alone. A pack without a separate key goes the way it went before. Proof: a test with a pack that has two keys breaks the run off at each stage and finds the first object-storage key still valid and in use, and at the end both first keys refused; it is red before. On an installation the backups and the snapshots go on with the new key. The last part needs an installation. A second reader reads the change before it merges."
+  delivers: "On a cloud where the object store has a key of its own, that key too is known to no one but the Sovereign after the cutover. It follows decision record 0060, which comes with SOV-674. SOV-675 replaces the cloud key. Now a pack that names a separate key for the object store has it replaced in the same run, by the same steps and with the same proofs: the new key is made and proven, every reader in every region moves to it, and only then the first one is ended and shown to be refused. A key that is marked as shared is left alone. A pack without a separate key goes the way it went before. Proof: a test with a pack that has two keys breaks the run off at each stage and finds the first object-storage key still valid and in use, and at the end both first keys refused; it is red before. On an installation the backups and the snapshots go on with the new key. The last part needs an installation. SOV-729, SOV-731 and SOV-732 come first: two keys side by side in the pack, the verbs for a separate key, and the nodes' own job for their snapshots. This task holds the replacement itself. Both keys stay valid until every reader of the kept state has read it with the new one, and the new key is proven first on one database archive, one snapshot of the cluster's store, one of the secret store and one image layer. Where the owner gave the key himself, it is not ended for him: the console tells him with a link what to do. A decision record says so. A second reader reads the change before it merges."
 - id: FND-645
   title: "The gate judges the ended first key on an environment that has stood for eight days"
   area: FND
@@ -68754,14 +68769,17 @@ packages:
   wave: W4
   size: M
   lane: CHARTS
-  depends_on: []
+  depends_on: [SEC-631]
   after: [SOV-648]
   touches:
+  - core/controllers/organization/internal/gitops/**
   - platform/cnpg/**
+  - platform/kagent/**
   - platform/notification/chart/**
   - platform/postgres/**
-  - platform/temporal/chart/**
-  - platform/wordpress-tenant/chart/**
+  - platform/temporal/**
+  - platform/wordpress-tenant/**
+  - products/catalyst/bootstrap/api/internal/catalog/**
   - tools/guards/cmd/cnpg-backup/**
   resources: []
   flips: []
@@ -71702,7 +71720,7 @@ packages:
   precondition: null
   acceptance: []
   rollback: revert
-  adr: null
+  adr: 68
   due: null
   budget: null
   repeatable: false
@@ -72035,7 +72053,7 @@ packages:
   precondition: null
   acceptance: []
   rollback: revert
-  adr: null
+  adr: 66
   due: null
   budget: null
   repeatable: false
@@ -72629,6 +72647,86 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "An installation whose object store is the kit's own can give that store the login its readers already hold, and the store's own Job makes the bucket, so databases archive, the registry stores images and the secret store keeps its snapshots there; the store's servers keep the rule that no two of them share a node, whichever Helm renders the slot."
+- id: FND-704
+  title: "The check round's time limits fit today's tests"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/build-sovereign-ops.yaml
+  - scripts/ci-runner/test-any-machine.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check round of a pull request no longer turns red because the check machine is busy, in two places. The tests of sovereign-ops may take 25 minutes per package instead of Go's default of 10, because the key replacement tests alone take 6 to 7 on a check machine. The test of the common line of all machines makes the order of its two workflows itself, instead of hoping that the first one starts first."
+- id: FND-705
+  title: "A check round costs half the GitHub calls it costs today"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check round of a pull request stays inside the hourly call budget of the one GitHub login that all check machines share. Measured on 31 December: one finished round of 47 checks wrote 124 statuses, 76 of them the word pending, and the budget of 5,000 calls an hour stood at zero for about twenty minutes, in which every status write waited while its job kept its place on the machine. The runner writes each check's waiting state once instead of twice, and reads the state of a round without spending that budget where it can, so that a round of about 47 checks costs about 100 calls instead of about 180."
+- id: FND-706
+  title: "A check job of a pull request compiles only what its change touched and takes a bounded share of its machine"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  - .github/workflows/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The Go jobs of a pull request's check round keep a build cache and a module cache on their check machine, shared by the pull-request jobs of that machine, so that a job compiles what its change touched instead of everything from nothing; test results are not reused, and a push run, a release cut and anything that is signed still build from nothing. A machine setting can bound the processors one job takes, so that ten jobs on one machine no longer slow each other until a test with a time limit of its own turns the round red."
 - id: CTL-844
   title: "The test of a committed change's order does not depend on the speed of the machine"
   area: CTL
@@ -72655,3 +72753,911 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "The check round of a pull request that touches the platform's API no longer turns red because the check machine is busy. The test that a committed change is noted after its commit and before the wait for the cluster gave the cluster 20 milliseconds, as long as its stand-in for Flux took to apply the change. Now each step of the test waits for the change itself to arrive. Proof: the test passes 300 of 300 times alone and 300 of 300 times on an overloaded machine, and it is red when the note is written after the wait."
+- id: SOV-729
+  title: "A cloud pack can hold two object-storage keys side by side"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches:
+  - infra/providers/aws/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The operations tool can add a second object-storage key to a running installation and take the first one away later, each with one apply of the pack. The pack keeps its keys by generation, and the generation in use is a value of the installation. An installation that changes nothing plans no change. Proof: the module's tests plan the first key alone, both, and the second alone, and find that the step from one to the next adds or removes one key and touches nothing else. A second reader reads the change before it merges."
+- id: SOV-731
+  title: "A pack names its separate object-storage key, and the platform can read, switch off and end it"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [SOV-683]
+  after: []
+  touches:
+  - infra/providers/*/profile.yaml
+  - infra/providers/_contract/**
+  - products/catalyst/bootstrap/api/cmd/provider-identity/**
+  - products/catalyst/bootstrap/api/internal/providers/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The replacement of keys knows for each cloud which key opens the object store: a separate one that the installation made, a separate one that its owner gave, or the cloud key itself. The pack's profile says which, and the adapter has the verbs to read such a key, to switch it off and to end it. A key that the owner gave has no verb that ends it. Proof: the contract test runs over every pack and is red for a pack that does not say it; the verbs are tested against a stand-in for the cloud. A second reader reads the change before it merges."
+- id: SOV-732
+  title: "Every node takes up a new key for its snapshots by itself, on each cloud that has a separate one"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: [SOV-729]
+  after: []
+  touches:
+  - clusters/_template/providers/aws/**
+  - docs/adr/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The snapshots of a cluster's store go on when their key changes. The job that brings a new snapshot key onto each control-plane node runs on every cloud whose object store has a key of its own, not only where the cloud key serves. Proof: the render of the kit holds the job for each such pack and is red without it; on an installation a snapshot is written with the new key after the change. A second reader reads the change before it merges."
+- id: SVC-668
+  title: "The shared outbox is on main and the services can use it"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/services/shared/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A service that has a database can write a change and its event in one transaction, and the shared relay sends the event, also when the message system was away. This is a correction of the plan: SVC-632 brought the decision record 0049, and the package with its relay is delivered by this task. What builds on the package waits for this one. Proof: the tests of the package stop the message system between the change and the sending, and the event arrives once it is back, in its order."
+- id: SVC-669
+  title: "A key-value store of one application takes only settings that hold"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: [SVC-366]
+  after: []
+  touches:
+  - platform/valkey-instance/**
+  - products/catalyst/bootstrap/api/internal/catalog/**
+  - products/catalyst/chart/templates/catalog-seed/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever orders a store of his own gets a strong password made by the platform and an order form that knows every field. A password that is copied from elsewhere has to meet the same strength, a field that the form does not know is refused with its name, and the page of the store says that the application which uses it has to name it as something it depends on. Proof: a test of the order form with good and wrong examples, and a render test that refuses a password that is too short."
+- id: SVC-670
+  title: "An Organization's record says that its creation was announced"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: [SVC-639]
+  touches:
+  - core/services/tenant/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A creation that was interrupted goes on however long the interruption lasted. The Organization's record keeps that its creation event went out, so the service does not judge it by the time that has passed. Proof: a test interrupts between the record and the event, waits longer than today's limit, and finds the event sent once."
+- id: SVC-671
+  title: "An order that is announced twice starts one creation"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [BSS-624]
+  after: []
+  touches:
+  - core/services/billing/**
+  - core/services/provisioning/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A customer gets one Organization and one right mail for one order, also when the message system delivers the order's event a second time. Billing and provisioning use one name for the order's number, and a second delivery is recognised by it. An event that arrives late, after a long absence of the message system, still starts the work that nothing else has started. Proof: two tests, one with a second delivery and one with a late first one; the first is red before."
+- id: SVC-672
+  title: "The order form of the website names what a customer sets, with a largest size"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: [CTL-828]
+  touches:
+  - core/controllers/organization/internal/gitops/**
+  - platform/wordpress-tenant/**
+  - products/catalyst/bootstrap/api/internal/catalog/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A customer sees on the order form of the website exactly the settings that are his: each with its limits, the storage among them. A value beyond a limit is refused at the order with a plain sentence, and settings that belong to the platform are not on the form. The storage of an Organization's namespace is counted against its plan. Proof: a test gives the form each setting at its limit and beyond; a render test finds the storage in the Organization's quota."
+- id: CTL-845
+  title: "A value removed in the console leaves a platform Application, whichever version had set it"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [CTL-650, CTL-842]
+  after: []
+  touches:
+  - .github/workflows/intent-lock-apiserver.yaml
+  - products/catalyst/bootstrap/api/internal/intent/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When a sovereign-admin removes a value of a platform Application in the console, it is gone, also when an older version of the console had once written that value straight into the cluster. The platform gives the ownership of those old values back once, only of its own old writer and only where the file in Git is applied, and a second run changes nothing. Proof: a test on a real API server sets a value the old way, removes it in the file and finds it gone; before, it stays. A list with no such value, with one and with several is covered. A second reader reads the change before it merges."
+- id: CTL-846
+  title: "The handler folder of the platform's API gives whole subjects to packages of their own"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - products/catalyst/bootstrap/api/cmd/api/**
+  - products/catalyst/bootstrap/api/internal/**
+  - scripts/baselines/api-structure.json
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A repair in the platform's API finds room. The folder of the handlers has reached the number of lines that the structure check allows, so each further line has to be saved elsewhere first. Now at least two whole subjects leave it for packages of their own, with their tests, and the handlers keep only the reading of the request and the writing of the answer. No route and no answer changes, and the number in the check goes down by what has left. Proof: every test passes unchanged in its meaning, and the check's baseline is lower by at least 6,000 lines."
+- id: CTL-847
+  title: "A wipe never meets the installation it runs on, nor a second one of the same record"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [CTL-632]
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/deployments_delete*.go
+  - products/catalyst/bootstrap/api/internal/handler/janitor*.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A sovereign-admin who starts a wipe gets a plain refusal when the record is that of the installation he works on. And while the clean-up program removes a leftover from the cloud, the record says so: a request to delete it waits or is refused with that reason, as it is during a wipe that a person began. Proof: a test sends the installation's own identifier and finds the refusal with nothing changed; a second one deletes a record while the clean-up works on it and finds one removal. A second reader reads the change before it merges."
+- id: CTL-848
+  title: "What is left to remove after a child was let go is finished also after a restart"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [CTL-632]
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/handover*.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/**
+  - products/catalyst/bootstrap/api/internal/store/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When the parent lets a Sovereign go, everything it held for it is removed, also when the parent was restarted in between. The note of what is still to be removed is written together with the record that the child was let go, and the parent goes on from that note at its start. Proof: a test stops the program between the record and the start of the removal and finds the removal done after the start; it is red before. A second reader reads the change before it merges."
+- id: FND-707
+  title: "A check round ends each test by a limit that fits a busy machine"
+  area: FND
+  epic: null
+  type: test
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/pivot/*_test.go
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A pull request is not red because the machine was busy. The guards' tests get a time limit that fits the limit of their step, the three guards that need the longest are split or made faster, and the slowest tests of the operations tool make their keys once instead of for each case. A test that hangs is still ended and named. Proof: the runner's own test plants a test that hangs and finds it ended by the new limit; two rounds under full load pass, with the time of each guard before and after in the pull request."
+- id: FND-708
+  title: "Two tests judge by what happened and not by when"
+  area: FND
+  epic: null
+  type: test
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/phase1_watch_test.go
+  - products/catalyst/bootstrap/ui/e2e/gate/self-test/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A pull request is not red because a short state was missed. The test of the first phase's in-between state reads it at the moment the step itself runs, instead of looking every millisecond. The harness's self-test that stops a run waits until the first result is written, instead of for a time. Proof: each passes 200 times in a row on a loaded machine, and each is red when the behaviour it guards is taken out."
+- id: FND-709
+  title: "The checks of a pull request read the registry with a login that can only read"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: [FND-678]
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A round of a pull request reads images and charts and can change none. The rounds get a login of their own for the registry, with the right to read, and the login that publishes stays with the builds of main. The runner's check of its own machine is red when the wrong one of the two is given to a round. Proof: that check with each of the two; a round of a pull request passes with the new login. A second reader reads the change before it merges."
+- id: FND-710
+  title: "A release that is cut from a named commit passes the same checks"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: [FND-651]
+  touches:
+  - scripts/release-candidate.sh
+  - tools/guards/cmd/release-cut/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release holds the code that its commit shows, whichever way it was cut. The check that the operations tool was built from the newest code runs also when the commit is named by hand. Proof: a test cuts a named commit with an older operations tool and finds the refusal; it is red before."
+- id: FND-711
+  title: "The gate's second part reads its two aged checks as carefully as the first part"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: GATE
+  depends_on: [FND-660]
+  after: []
+  touches:
+  - docs/RUNBOOKS.md
+  - scripts/gate-parent-job.sh
+  - tests/acceptance/sovereign/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The one record of an installation is red only for a reason of the installation. The two checks that need an age are read again once when the first reading does not come through. The check of the machines' nightly work counts from the youngest region, and holds with a region that only carries workloads. The session of the gate is made only for the owner that the installation names, and says so when that cannot be read. The mailbox file names the folder that is read. Proof: the self-test of the gate has a case for each of the five."
+- id: FND-712
+  title: "A change of a package that an image compiles starts the build of that image"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: [FND-651]
+  after: []
+  touches:
+  - .github/workflows/build-*.yaml
+  - .github/workflows/catalyst-build.yaml
+  - scripts/ci-runner/**
+  - scripts/release-candidate.sh
+  - tools/guards/cmd/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "What is merged is in the image. FND-651 names an image that is older than its code; now the builds do not let it come to that. The paths that start a build are compared with the packages the program is compiled from, for the platform's API, the operations tool, the projector and the notifications, and the check is red when one is missing. A build that is held back names its source and the workflow that writes its pin, and is refused without them. Proof: the check is red for each package that is missing today and green after; a planted package without a path is found."
+- id: CLD-605
+  title: "An installation waits and tries again when the cloud has no public address to give"
+  area: CLD
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - infra/providers/huawei/**
+  - products/catalyst/bootstrap/api/internal/provisioner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever starts an installation does not begin again because the cloud had no address free at that moment. The step that asks for addresses recognises that answer, waits and asks again with a growing pause up to a stated end, keeps what it already got, and the page says what the cloud answered and when the next try is. The address of the first control plane is asked for first. Any other refusal ends the step at once, as today. Proof: a test with a stand-in for the cloud refuses the fourth address three times and then gives it, and the installation goes on with the first three; a second one never gives it and ends with the cloud's own words."
+- id: SEC-654
+  title: "The keys given for an installation last until it has ended, also through a restart of the parent"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/deployments*.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe*.go
+  - products/catalyst/bootstrap/api/internal/provisioner/**
+  - products/catalyst/bootstrap/api/internal/store/**
+  - products/catalyst/chart/templates/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever gives the keys of his clouds for an installation or a wipe gives them once. They are kept sealed in the secret store until that work has ended, well or badly, and are then removed; the record itself holds only a mark that they are there. After a restart of the parent the work, or a second try of it, goes on with them. Proof: a test restarts the program in the middle of an installation on two clouds and of a wipe and finds both go on; another reads every file and record that was written and finds no key in it; a third finds the sealed entry gone after the end. A second reader reads the change before it merges."
+- id: BSS-635
+  title: "A customer pays the total he saw"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/marketplace/src/**
+  - core/services/billing/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An order is taken only at the total that the page showed. The storefront sends that total with the order, billing works the price out itself, and when the two differ nothing is charged: the page shows the new total and asks again. Proof: a test changes a price between the page and the order and finds nothing charged, the new total on the page and the order taken after a second yes; another finds an order without a change taken as before. A second reader reads the change before it merges."
+- id: BSS-636
+  title: "A customer reads what became of each application of his order and of his money"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONSOLE
+  depends_on: []
+  after: [BSS-614, BSS-624]
+  touches:
+  - core/marketplace/src/**
+  - core/services/billing/**
+  - core/services/provisioning/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The page of an order tells the whole story in plain words. It names each application of the cart that was left out and why, at the order and at the start. An order that was paid back shows the amount, the reason and the time, not only that it was cancelled. When the catalog does not answer, or the cart is too large, the sentence says that and nothing about a key. Proof: a browser test for each of the four, each red before."
+- id: BSS-637
+  title: "An order goes through also when a setting of an application cannot be stored"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: [BSS-624]
+  after: []
+  touches:
+  - core/services/billing/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A customer's payment does not fail because of a setting he typed for an application. A value that is too long or holds a character that the store does not take is left out of the order and named in the log, and the application starts with its own default. Proof: a test pays with such a value and finds one order and one charge; before, the payment ends with an error and nothing is charged."
+- id: BSS-638
+  title: "The bill tells the platform's own workloads from a customer's by what the platform recorded"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [CTL-828]
+  touches:
+  - products/chargeback/internal/adapter/openova/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An Organization's bill counts every workload the customer runs and none that the platform runs for him. What belongs to the platform is read from the releases that the platform itself keeps for the Organization. Proof: a test sets up a workload of each kind, with and without the names the platform uses, and finds each on the right side of the bill. A second reader reads the change before it merges."
+- id: ACC-661
+  title: "A sign-in code opens one session"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/services/auth/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A code from the mail is used up by the first sign-in, also when two requests arrive at the same moment. Reading, comparing and using up the code are one step in the store. Proof: a test sends the same code many times at once and finds one session. A second reader reads the change before it merges."
+- id: ACC-662
+  title: "Organizations on the Git server are made by the platform alone"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - platform/gitea/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The list of organizations on a Sovereign's Git server is the list of the platform. A person who signs in there works in the repositories he has been given; a new organization comes from the platform's own account. Proof: a render test finds the setting, and the chart's function test signs in as an ordinary person, is refused a new organization and still reads his repository."
+- id: ACC-663
+  title: "Every sign-in realm keeps its tokens short, and signing out reaches every application"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: [ACC-620, ACC-628]
+  after: []
+  touches:
+  - core/controllers/organization/**
+  - platform/keycloak/chart/**
+  - platform/oidc-gate/chart/**
+  - platform/sso-bridge/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever signs out is signed out everywhere, and a token never lives longer than the platform's limit, whatever a client asks for. The address by which an application learns of a sign-out is the one inside the cluster. Clients that exist already get the same settings and the same claims as new ones. Proof: a render test for both realms; on an installation a person signs out and each open application asks for a new sign-in, and an older client carries the new settings. A second reader reads the change before it merges."
+- id: AIP-635
+  title: "An agent's token follows its person's role and is found again in the audit record"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [AIP-632]
+  after: []
+  touches:
+  - products/agenity/**
+  - products/catalyst/bootstrap/api/internal/handler/**
+  - products/openova-mcp/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An agent acts with the role its person has now. A change of that role reaches the agent's token within minutes, and not only with the next token. The token names the one Environment it works in, and each audit entry carries the token's identifier, so that a sovereign-admin sees which agent did what. Proof: a test lowers a person's role and finds the agent's next change refused; another finds the identifier in the audit entry; a third asks for another Environment of the same project and is refused. A second reader reads the change before it merges."
+- id: NET-636
+  title: "The firewall lets every sign-in client be kept without a hand and judges addresses by host"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: [NET-626]
+  after: []
+  touches:
+  - clusters/_template/providers/*/compositions/waf-coraza.yaml
+  - docs/RUNBOOKS.md
+  - docs/adr/**
+  - platform/crossplane-claims/chart/tests/waf-composition.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A sovereign-admin saves a client of the sign-in service in its console, with all its addresses, while the firewall is on. The rules for addresses hold for the sign-in host alone, the field for a client's own address is no longer judged by a rule that is not made for it, and the three calls that the runbook lists as still refused go through. The runbook names the return address on the own machine in both forms. Proof: the test of the rules sends each of these calls and finds it let through, and the calls that must be refused still refused, for all four packs."
+- id: NET-637
+  title: "The firewall is measured on an installation and is then on for every new one"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: [NET-626, NET-633, NET-636]
+  after: [NET-634]
+  touches:
+  - clusters/_template/**
+  - docs/RUNBOOKS.md
+  - docs/adr/**
+  - infra/providers/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A new installation has its firewall from the first day without a hand. These are the last two steps of decision record 0050. First it is switched on on one installation, and each host of the gateway, a sign-in, a large upload and a held connection are used through it, with the times beside those without it. Then the setting for new installations is turned on; an installation that runs already is not changed. Proof: the measured table in the pull request; a fresh installation has the firewall ready and the gate's checks pass through it."
+- id: SEC-655
+  title: "The media of a website have a storage key of their own"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: [SEC-631]
+  after: []
+  touches:
+  - core/controllers/organization/internal/gitops/**
+  - platform/seaweedfs/chart/**
+  - platform/wordpress-tenant/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A website keeps its pictures with a key that is made for it and opens its own bucket alone. The key comes from the secret store as a mounted file, and a website that runs already moves to it without losing a picture. Proof: a render test finds no other key in the chart; the chart's function test writes and reads a picture with the key and is refused on another bucket. A second reader reads the change before it merges."
+- id: SEC-656
+  title: "The step that brings Flux forward has the rights it needs and leaves nothing behind"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: [CTL-833]
+  after: []
+  touches:
+  - clusters/_template/bootstrap-secrets/**
+  - core/cmd/sovereign-ops/internal/fluxfirst/**
+  - tools/guards/cmd/kit-policies/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An upgrade of an older installation runs as before, with an account that may change the parts of Flux and nothing else. The account is gone once the installation has the version it needs. A run that failed is replaced by the next one without a hand. The check of the kit's policies also renders the folder this step lies in. Proof: a test of the account's rights lists them and is red for one that is not needed; a second one lets the step fail once and finds the next run finish. A second reader reads the change before it merges."
+- id: SOV-733
+  title: "The status says at once when the independence proof cannot open a region again"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [SOV-694]
+  after: []
+  touches:
+  - docs/RUNBOOKS.md
+  - platform/self-sovereign-cutover/chart/**
+  - products/catalyst/bootstrap/api/internal/handler/cutover*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A sovereign-admin reads within minutes which region is still closed after a proof that was stopped, and why. When the Pod of the step was ended and the next one cannot start, the engine does not wait for the end of the step's time but opens the regions and says so. The names of the regions are read from the same source as their access, and a list that cannot be read counts as not measured, not as empty. The runbook's section on the hours before the release says the same. Proof: a test for each of the three; the first is red before."
