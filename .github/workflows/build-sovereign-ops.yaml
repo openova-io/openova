@@ -184,7 +184,11 @@ jobs:
           out="$(docker run --rm --entrypoint provider-identity sovereign-ops:check 2>&1)" || rc=$?
           printf '%s\n' "${out}"
           test "${rc}" = 1
-          test "${out}" = 'provider-identity: usage: provider-identity <mint|rotate|revoke|probe> --provider <name>'
+          # The usage is read from this commit's source, where it stands once:
+          # a copy of it here went out of date with the first new verb.
+          want="$(sed -n 's/^const usage = "\(.*\)"$/\1/p' products/catalyst/bootstrap/api/cmd/provider-identity/main.go)"
+          test -n "${want}"
+          test "${out}" = "provider-identity: ${want}"
 
       - name: Build the image, and push it on main
         id: build
