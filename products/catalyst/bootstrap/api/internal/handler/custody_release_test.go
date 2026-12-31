@@ -637,13 +637,18 @@ func TestReleasedRefusesActingRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/deployments/" + relID + "/admin/user-access", "{}"},
 		{http.MethodPut, "/api/v1/deployments/" + relID + "/admin/user-access/x", "{}"},
 		{http.MethodDelete, "/api/v1/deployments/" + relID + "/admin/user-access/x", ""},
-		{http.MethodPost, "/api/v1/sovereign/secondary-kubeconfig", `{"deploymentId":"` + relID + `","regionKey":"b","kubeconfigYaml":"apiVersion: v1\n"}`},
 	} {
 		got := call(r, c.method, c.path, "", c.body)
 		if got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), `"error":"released"`) ||
 			!strings.Contains(got.Body.String(), "decommissions the Sovereign") {
 			t.Errorf("%s %s on a released child: %d %s", c.method, c.path, got.Code, got.Body)
 		}
+	}
+	// This route knows its caller first, and the bearer of a released child has
+	// ended: a region of it is told nothing about the child.
+	report := `{"deploymentId":"` + relID + `","regionKey":"b","kubeconfigYaml":"apiVersion: v1\n"}`
+	if got := call(r, http.MethodPost, "/api/v1/sovereign/secondary-kubeconfig", "", report); got.Code != http.StatusUnauthorized {
+		t.Errorf("a report without a bearer for a released child: %d %s", got.Code, got.Body)
 	}
 }
 
