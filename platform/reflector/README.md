@@ -60,9 +60,9 @@ so the size of the installation sets its memory, not the number of copies. Measu
 | 428 | 22.4 MB | 94 MiB | Ended for lack of memory |
 | 809 (182 of them Helm releases) and 208 ConfigMaps | 43.7 MB | 95 MiB | Ended for lack of memory |
 
-The chart requests 128 MiB and limits at 512 MiB. Both sizes ran under that limit; larger ones are
-not measured. Helm release Secrets are the largest part, so look at the size as JSON before the
-count, and raise `reflector.resources.limits.memory` when the Pod ends with `OOMKilled`.
+The chart requests 128 MiB and limits at 512 MiB. That limit is calculated from the larger row
+(steady use plus one full listing, with about twice the room); more Secrets are not measured.
+Helm release Secrets are the largest part, so look at the size as JSON before the count, and raise `reflector.resources.limits.memory` when the Pod ends with `OOMKilled`.
 
 ## Times that belong together
 
