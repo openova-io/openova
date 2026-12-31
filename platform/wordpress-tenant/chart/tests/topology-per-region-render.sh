@@ -16,9 +16,9 @@
 #       label naming a region other than `self` (anywhere in the render);
 #   R4  spec.replica = {self: <own>, primary: <primary's cluster>, source};
 #       no legacy `replica.enabled`;
-#   R5  primary member: synchronous {dataDurability: required,
-#       standbyNamesPre: [<peer cluster>], maxStandbyNamesFromCluster: 0} +
-#       synchronous_commit remote_apply (ADR-0004); bootstrap.initdb.
+#   R5  primary member: the peer cluster AND one local instance confirm a
+#       write, level on (ADR-0054; promotion `manual` always waits for both,
+#       the case `continuum` is R13); bootstrap.initdb.
 #       replica member: NO synchronous block; bootstrap.pg_basebackup from the
 #       primary's cluster;
 #   R6  managed `<self>-mesh` service uses selectorType rw (never r, #3740);
@@ -33,7 +33,9 @@
 #       / synchronous / mesh fields), WordPress serving;
 #   R12 fail-closed: multi-region without `self`; primary not self/peer; peer
 #       == self; active-active; legacy `database.mode` / `pg.activeHotStandby`;
-#       undeclared promotion mechanism.
+#       undeclared promotion mechanism;
+#   R13 promotion `continuum`: the committed mark database.topology.peerStandby
+#       decides whether a write waits for the peer (ADR-0054).
 #
 # Every positive case runs a VACUITY twin: the same assertion body run against
 # the OTHER region's render must FAIL (a check that passes on both regions'
@@ -127,12 +129,12 @@ else:
     pg = s.get("postgresql") or {}
     sync = pg.get("synchronous")
     if is_primary:
-        ok(sync is not None, "R5 primary must render synchronous (ADR-0004)")
+        ok(sync is not None, "R5 primary must render synchronous (ADR-0054)")
         sync = sync or {}
         ok(sync.get("dataDurability") == "required", "R5 dataDurability must be required")
         ok(sync.get("standbyNamesPre") == [name(peer_r)], f"R5 standbyNamesPre {sync.get('standbyNamesPre')} != [{name(peer_r)}]")
-        ok(sync.get("maxStandbyNamesFromCluster") == 0, "R5 local pods must be excluded")
-        ok((pg.get("parameters") or {}).get("synchronous_commit") == "remote_apply", "R5 synchronous_commit remote_apply")
+        ok(sync.get("maxStandbyNamesFromCluster") == 1, "R5 one local instance must confirm too (the whole shape: R13)")
+        ok((pg.get("parameters") or {}).get("synchronous_commit") == "on", "R5 synchronous_commit on")
         ok("initdb" in (s.get("bootstrap") or {}), "R5 primary bootstraps initdb")
     else:
         ok(sync is None, "R5 replica must NOT render a synchronous fence")
@@ -205,6 +207,61 @@ expect_fail "pre-move primary assertions on the swapped A render" "$TMP/a-replic
 echo "[topology] contract absent ⇒ legacy singleton"
 expect_pass "legacy singleton unchanged" "$TMP/legacy.yaml" "-" "-" "-" legacy
 expect_fail "multi-region assertions on the legacy render" "$TMP/legacy.yaml" "$A" "$A" "$B" multi
+
+echo "[topology] R13 the mark decides whether a write waits for the peer region (ADR-0054)"
+cont() {  # $1 out, rest = the topo arguments and more
+  local out="$1"; shift
+  render "$TMP/$out.yaml" "$@" --set database.topology.promotion.mechanism=continuum
+}
+MARK=(--set database.topology.peerStandby=true)
+cont r13-first "${TA[@]}"
+cont r13-marked "${TA[@]}" "${MARK[@]}"
+cont r13-marked-b "${SB[@]}" "${MARK[@]}"
+cont r13-lost "${SB[@]}" --set database.topology.promotionToken=TOKEN-FROM-A
+cont r13-standby "${TB[@]}" "${MARK[@]}"
+cont r13-one "${TA[@]}" --set database.topology.haInstances=1
+cont r13-one-marked "${TA[@]}" "${MARK[@]}" --set database.topology.haInstances=1
+cont r13-two "${TA[@]}" "${MARK[@]}" --set database.topology.haInstances=2
+cont r13-async "${TA[@]}" "${MARK[@]}" --set database.topology.replication.mode=async
+# The fence of the one Cluster in a render, its commit level, the rule annotation,
+# the instances, and whether the name it waits for is the one Continuum checks.
+fence() { # $1 render, $2 want synchronous, $3 want synchronous_commit, $4 want annotation, $5 want instances
+  local got want
+  got="$(yq -o=json -I=0 'select(.kind == "Cluster")' "$TMP/$1.yaml" | jq -cS '.spec.replica.source as $s | .spec.postgresql as $p
+    | [$p.synchronous, $p.parameters.synchronous_commit, .metadata.annotations["openova.io/peer-standby-rule"], .spec.instances, ($p.synchronous.standbyNamesPre // [$s]) == [$s]]')"
+  want="$(jq -ncS "[$2, $3, $4, $5, true]")"
+  if [ "$got" = "$want" ]; then echo "  PASS  R13 $1"; else echo "  FAIL  R13 $1: got $got, want $want"; fails=$((fails+1)); fi
+}
+own='{method: "first", number: 1, dataDurability: "required"}'
+peer_of() { yq -o=json -I=0 'select(.kind == "Cluster")' "$TMP/$1.yaml" | jq -c '[.spec.replica.source]'; }
+both() { echo "{method: \"first\", number: 2, dataDurability: \"required\", failoverQuorum: true, maxStandbyNamesFromCluster: 1, standbyNamesPre: $(peer_of "$1")}"; }
+peer="{method: \"first\", number: 1, dataDurability: \"required\", maxStandbyNamesFromCluster: 0, standbyNamesPre: $(peer_of r13-first)}"
+fence a-primary      "$(both a-primary)"    '"on"'           '"true"' 3
+fence r13-first      "$own"                 '"remote_apply"' '"true"' 3
+fence r13-marked     "$(both r13-marked)"   '"on"'           '"true"' 3
+fence r13-marked-b   "$(both r13-marked-b)" '"on"'           '"true"' 3
+fence r13-lost       "$own"                 '"remote_apply"' '"true"' 3
+fence r13-one        null                   null             '"true"' 1
+fence r13-one-marked "$peer"                '"on"'           '"true"' 1
+fence r13-two        "$peer"                '"remote_apply"' null     2
+fence r13-async      null                   null             null     1
+fence r13-standby    null                   null             '"true"' 3
+fence legacy         null                   null             null     1
+
+# The metering keeps the standbys the platform adds off the customer's bill by a
+# label CNPG hands to each instance and volume. Without added standbys there is none.
+marker() { # $1 render, $2 want
+  local got
+  got="$(yq -o=json -I=0 'select(.kind == "Cluster")' "$TMP/$1.yaml" | jq -c '.spec.inheritedMetadata.labels["openova.io/platform-standbys"]')"
+  if [ "$got" = "$2" ]; then echo "  PASS  R13 standby label $1"; else echo "  FAIL  R13 standby label $1: got $got, want $2"; fails=$((fails+1)); fi
+}
+marker r13-first   '"true"'
+marker r13-marked  '"true"'
+marker r13-standby '"true"'
+marker r13-two     '"true"'
+marker r13-one     null
+marker r13-async   null
+marker legacy      null
 
 echo "[topology] fail-closed"
 must_fail() {  # label, grep-pattern, helm args...
