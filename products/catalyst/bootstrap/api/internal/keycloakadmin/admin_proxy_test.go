@@ -1,4 +1,4 @@
-// keycloak_admin_proxy_test.go — coverage for the qa-loop iter-1
+// admin_proxy_test.go — coverage for the qa-loop iter-1
 // Fix #104 Keycloak admin proxy handlers backing TC-124 / TC-125 /
 // TC-159 / TC-160 / TC-161 / TC-176 / TC-190 / TC-285.
 //
@@ -14,7 +14,7 @@
 // The fakeKCAdminClient stub records call arguments so the assertions
 // also cover the URL→client argument shape (e.g. role name from URL
 // reaches ListRealmRoleComposites verbatim).
-package handler
+package keycloakadmin
 
 import (
 	"errors"
@@ -32,15 +32,15 @@ import (
 // cmd/api/main.go for the Fix #104 admin proxy endpoints. Tests build
 // their own chi router so the catalyst-api auth middleware (which
 // would block unauth'd test requests) is bypassed.
-func registerKCAdminProxyRoutes(r chi.Router, h *Handler) {
-	r.Get("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/roles", h.HandleKeycloakAdminRealmRolesList)
-	r.Get("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/roles/{role}/composites", h.HandleKeycloakAdminRoleComposites)
-	r.Get("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/identity-provider/instances", h.HandleKeycloakAdminIdPList)
-	r.Post("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/identity-provider/instances", h.HandleKeycloakAdminIdPCreate)
-	r.Post("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/identity-provider/instances/{alias}/mappers", h.HandleKeycloakAdminIdPMapperCreate)
-	r.Post("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/protocol/openid-connect/token", h.HandleKeycloakAdminTokenMint)
-	r.Get("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/clients", h.HandleKeycloakAdminClientsByClientID)
-	r.Get("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/clients/{client}/service-account-user/role-mappings/realm", h.HandleKeycloakAdminClientServiceAccountRoles)
+func registerKCAdminProxyRoutes(r chi.Router, h *API) {
+	r.Get("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/roles", h.AdminRealmRolesList)
+	r.Get("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/roles/{role}/composites", h.AdminRoleComposites)
+	r.Get("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/identity-provider/instances", h.AdminIdPList)
+	r.Post("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/identity-provider/instances", h.AdminIdPCreate)
+	r.Post("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/identity-provider/instances/{alias}/mappers", h.AdminIdPMapperCreate)
+	r.Post("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/protocol/openid-connect/token", h.AdminTokenMint)
+	r.Get("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/clients", h.AdminClientsByClientID)
+	r.Get("/api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/clients/{client}/service-account-user/role-mappings/realm", h.AdminClientServiceAccountRoles)
 }
 
 // ── TC-124: GET /admin/realms/{realm}/roles ──────────────────────────
@@ -454,9 +454,8 @@ func TestKeycloakAdminClientServiceAccountRoles_ClientNotFound(t *testing.T) {
 // ── 503 unwired path (any handler) ───────────────────────────────────
 
 func TestKeycloakAdminProxy_NotConfigured503(t *testing.T) {
-	// No SetKCAdminClient call → kcAdminClientFor returns nil → 503.
-	h := NewWithPDM(silentLogger(), &fakePDM{})
-	dep := installUserAccessDeployment(t, h, "dep-kcproxy-unwired")
+	// No client can be had → 503.
+	h, dep := newUnconfiguredAPI("dep-kcproxy-unwired")
 	r := chi.NewRouter()
 	registerKCAdminProxyRoutes(r, h)
 	rec := httptest.NewRecorder()
@@ -481,7 +480,7 @@ func TestKeycloakAdminProxy_EmptyRealm400(t *testing.T) {
 	// confirm the missing-realm code path returns 400.
 	h, dep, _ := newKCProxyHandler(t)
 	r := chi.NewRouter()
-	r.Get("/empty-realm/{id}/x/admin/realms//roles", h.HandleKeycloakAdminRealmRolesList)
+	r.Get("/empty-realm/{id}/x/admin/realms//roles", h.AdminRealmRolesList)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, reqWithClaims(http.MethodGet,
 		"/empty-realm/"+dep.ID+"/x/admin/realms//roles",

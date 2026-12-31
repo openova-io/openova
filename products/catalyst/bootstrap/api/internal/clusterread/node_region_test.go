@@ -1,9 +1,12 @@
-package handler
+package clusterread
 
 import (
+	"path/filepath"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // nodeWithLabels is a Node object that carries only labels.
@@ -21,6 +24,9 @@ func nodeWithLabels(labels map[string]interface{}) *unstructured.Unstructured {
 // (spec.compute.nodeRegionLabels of the repository's hetzner profile); a node
 // with neither has no region.
 func TestFlattenK8sListItems_NodeRegionFromProfileLabels(t *testing.T) {
+	dir := provisioner.ProvidersDir
+	provisioner.ProvidersDir = filepath.Join("..", "..", "..", "..", "..", "..", "infra", "providers")
+	t.Cleanup(func() { provisioner.ProvidersDir = dir })
 	cases := []struct {
 		name   string
 		labels map[string]interface{}
@@ -42,7 +48,7 @@ func TestFlattenK8sListItems_NodeRegionFromProfileLabels(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			out := flattenK8sListItems("node", []*unstructured.Unstructured{nodeWithLabels(c.labels)})
+			out := FlattenItems("node", []*unstructured.Unstructured{nodeWithLabels(c.labels)})
 			if got := out[0].Object["region"]; got != c.want {
 				t.Fatalf("region = %v, want %v", got, c.want)
 			}

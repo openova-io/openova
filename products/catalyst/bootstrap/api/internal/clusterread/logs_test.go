@@ -1,15 +1,15 @@
-// k8s_logs_test.go — handler-level tests for EPIC-4 X1 (#1099).
+// logs_test.go — tests for EPIC-4 X1 (#1099).
 //
 // These tests exercise:
 //   - parseLogOptions: query-param parsing (follow / tailLines / since / previous)
-//   - HandleK8sLogs: 503 / 404 / 400 path errors before WebSocket upgrade
-//   - HandleK8sLogs: full WebSocket happy-path with a stub kubelet stream
+//   - Logs: 503 / 404 / 400 path errors before WebSocket upgrade
+//   - Logs: full WebSocket happy-path with a stub kubelet stream
 //
 // The streaming path uses a fake kubernetes.Interface backed by
 // k8s.io/client-go/kubernetes/fake. The fake's Pods().GetLogs()
 // returns a static response body — sufficient to exercise the
 // pump's frame layout + clean-EOF close path.
-package handler
+package clusterread
 
 import (
 	"net/http"
@@ -109,9 +109,9 @@ func TestParseLogOptions_BadSince(t *testing.T) {
 }
 
 func TestHandleK8sLogs_503WhenDisabled(t *testing.T) {
-	h := &Handler{log: quietLog()}
+	a := &API{Log: quietLog()}
 	r := chi.NewRouter()
-	r.Get("/api/v1/sovereigns/{id}/k8s/logs/{ns}/{pod}/{container}", h.HandleK8sLogs)
+	r.Get("/api/v1/sovereigns/{id}/k8s/logs/{ns}/{pod}/{container}", a.Logs)
 	req := httptest.NewRequest("GET", "/api/v1/sovereigns/alpha/k8s/logs/default/web/web", nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -121,8 +121,8 @@ func TestHandleK8sLogs_503WhenDisabled(t *testing.T) {
 }
 
 // newFactoryAndCore returns a k8scache.Factory wired with a fake
-// kubernetes.Interface — used to exercise X1's HandleK8sLogs paths.
-// Reuses the same fake-client harness pattern as k8s_test.go.
+// kubernetes.Interface — used to exercise the paths of Logs.
+// Reuses the same fake-client harness pattern as helpers_test.go.
 func newFactoryAndCore(t *testing.T) (*k8scache.Factory, *kfake.Clientset) {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -148,10 +148,9 @@ func newFactoryAndCore(t *testing.T) (*k8scache.Factory, *kfake.Clientset) {
 
 func TestHandleK8sLogs_404WhenClusterMissing(t *testing.T) {
 	f, _ := newFactoryAndCore(t)
-	h := &Handler{log: quietLog()}
-	h.SetK8sCache(f, k8scache.NewSARCache(), "X-Forwarded-User")
+	a := newAPI(f)
 	r := chi.NewRouter()
-	r.Get("/api/v1/sovereigns/{id}/k8s/logs/{ns}/{pod}/{container}", h.HandleK8sLogs)
+	r.Get("/api/v1/sovereigns/{id}/k8s/logs/{ns}/{pod}/{container}", a.Logs)
 	req := httptest.NewRequest("GET", "/api/v1/sovereigns/zeta/k8s/logs/default/web/web", nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -162,10 +161,9 @@ func TestHandleK8sLogs_404WhenClusterMissing(t *testing.T) {
 
 func TestHandleK8sLogs_400WhenBadQueryParam(t *testing.T) {
 	f, _ := newFactoryAndCore(t)
-	h := &Handler{log: quietLog()}
-	h.SetK8sCache(f, k8scache.NewSARCache(), "X-Forwarded-User")
+	a := newAPI(f)
 	r := chi.NewRouter()
-	r.Get("/api/v1/sovereigns/{id}/k8s/logs/{ns}/{pod}/{container}", h.HandleK8sLogs)
+	r.Get("/api/v1/sovereigns/{id}/k8s/logs/{ns}/{pod}/{container}", a.Logs)
 	req := httptest.NewRequest("GET", "/api/v1/sovereigns/alpha/k8s/logs/default/web/web?since=yesterday", nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -191,10 +189,9 @@ func TestHandleK8sLogs_HappyPath(t *testing.T) {
 		t.Fatalf("seed pod: %v", err)
 	}
 
-	h := &Handler{log: quietLog()}
-	h.SetK8sCache(f, k8scache.NewSARCache(), "X-Forwarded-User")
+	a := newAPI(f)
 	r := chi.NewRouter()
-	r.Get("/api/v1/sovereigns/{id}/k8s/logs/{ns}/{pod}/{container}", h.HandleK8sLogs)
+	r.Get("/api/v1/sovereigns/{id}/k8s/logs/{ns}/{pod}/{container}", a.Logs)
 
 	srv := httptest.NewServer(r)
 	defer srv.Close()

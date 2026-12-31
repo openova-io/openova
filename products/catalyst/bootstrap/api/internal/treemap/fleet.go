@@ -1,4 +1,4 @@
-// Package handler — fleet_treemap.go: skeleton mothership-side fleet
+// Package treemap — fleet.go: skeleton mothership-side fleet
 // treemap endpoint (TBD-E14).
 //
 //	GET /api/v1/fleet/treemap[?size_by=apps|deployments|age&color_by=health|age]
@@ -54,7 +54,7 @@
 //   #4 (never hardcode) — size_by + color_by tokens flow from
 //      treemap.types.ts via the URL.
 
-package handler
+package treemap
 
 import (
 	"context"
@@ -66,37 +66,38 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
 )
 
-// fleetTreemapItem — wire shape mirroring the per-Sov treemapItem
+// FleetItem — wire shape mirroring the per-Sov Item
 // (dashboard.go) so the UI's existing TreemapItem TS interface
 // consumes both endpoints with no branching.
 //
 // Kept package-private with json tags identical to the per-Sov
-// treemapItem in dashboard.go. Percentage is a pointer so a Sov
+// Item in dashboard.go. Percentage is a pointer so a Sov
 // whose health is "unknown" encodes null cleanly (rendered as a
 // greyed cell with a tooltip).
-type fleetTreemapItem struct {
-	ID         *string             `json:"id"`
-	Name       string              `json:"name"`
-	Count      int                 `json:"count"`
-	Percentage *float64            `json:"percentage"`
-	SizeValue  float64             `json:"size_value,omitempty"`
-	Children   []fleetTreemapItem  `json:"children,omitempty"`
+type FleetItem struct {
+	ID         *string     `json:"id"`
+	Name       string      `json:"name"`
+	Count      int         `json:"count"`
+	Percentage *float64    `json:"percentage"`
+	SizeValue  float64     `json:"size_value,omitempty"`
+	Children   []FleetItem `json:"children,omitempty"`
 }
 
-type fleetTreemapResponse struct {
-	Items      []fleetTreemapItem `json:"items"`
-	TotalCount int                `json:"total_count"`
+type FleetResponse struct {
+	Items      []FleetItem `json:"items"`
+	TotalCount int         `json:"total_count"`
 }
 
 // fleetTreemapSizeBy — what drives cell area at the fleet layer.
 //
-//   • apps          — total Applications installed across the Sov
-//                     (default).  Cheap, always-known proxy for
-//                     resource footprint at fleet zoom.
-//   • age           — days since createdAt; older Sovereigns render
-//                     larger so operator attention focuses on drift.
+//   - apps          — total Applications installed across the Sov
+//     (default).  Cheap, always-known proxy for
+//     resource footprint at fleet zoom.
+//   - age           — days since createdAt; older Sovereigns render
+//     larger so operator attention focuses on drift.
 //
 // More dimensions (cpu_aggregate / memory_aggregate / orgs) land when
 // strategy (b) — the rollup controller — is wired.
@@ -107,11 +108,11 @@ var fleetTreemapSizeBy = map[string]struct{}{
 
 // fleetTreemapColorBy — what drives cell color at the fleet layer.
 //
-//   • health  — vocabulary mapped from fleetSovereignSummary.Health
-//               (green=100, yellow=50, red=0). The TS renderer's
-//               healthColor() flips so 100→green.
-//   • age     — same age normalisation as the per-Sov treemap
-//               (AgeNormaliseDays from dashboard.go).
+//   - health  — vocabulary mapped from Sovereign.Health
+//     (green=100, yellow=50, red=0). The TS renderer's
+//     healthColor() flips so 100→green.
+//   - age     — same age normalisation as the per-Sov treemap
+//     (AgeNormaliseDays from dashboard.go).
 var fleetTreemapColorBy = map[string]struct{}{
 	"health": {},
 	"age":    {},
@@ -166,7 +167,7 @@ var fleetTreemapAllowedRoles = []string{
 	"mothership-admin",
 }
 
-// HandleFleetTreemap — GET /api/v1/fleet/treemap[?layers=organization|
+// Fleet — GET /api/v1/fleet/treemap[?layers=organization|
 // ?group_by=organization]
 //
 // Validates query string, then collects the cheap per-Sovereign
@@ -206,10 +207,10 @@ var fleetTreemapAllowedRoles = []string{
 //     empty `tier` claim — the previous wired-only-on-tier gate
 //     returned 401 to the front-end fetch, which the SPA then
 //     surfaced as "Unauthorised" on /dashboard/treemap.
-func (h *Handler) HandleFleetTreemap(w http.ResponseWriter, r *http.Request) {
+func (a *API) Fleet(w http.ResponseWriter, r *http.Request) {
 	claims := auth.ClaimsFromContext(r.Context())
 	if !fleetTreemapAuthorized(claims) {
-		writeJSON(w, http.StatusForbidden, map[string]string{
+		httpanswer.JSON(w, http.StatusForbidden, map[string]string{
 			"error":  "forbidden",
 			"detail": "fleet treemap requires Sovereign-owner / -admin tier or catalyst-owner realm role",
 		})
@@ -223,7 +224,7 @@ func (h *Handler) HandleFleetTreemap(w http.ResponseWriter, r *http.Request) {
 		sizeBy = "apps"
 	}
 	if _, ok := fleetTreemapSizeBy[sizeBy]; !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
+		httpanswer.JSON(w, http.StatusBadRequest, map[string]string{
 			"error":  "invalid-size-by",
 			"detail": "unsupported size metric: " + sizeBy,
 		})
@@ -235,7 +236,7 @@ func (h *Handler) HandleFleetTreemap(w http.ResponseWriter, r *http.Request) {
 		colorBy = "health"
 	}
 	if _, ok := fleetTreemapColorBy[colorBy]; !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
+		httpanswer.JSON(w, http.StatusBadRequest, map[string]string{
 			"error":  "invalid-color-by",
 			"detail": "unsupported color metric: " + colorBy,
 		})
@@ -250,22 +251,22 @@ func (h *Handler) HandleFleetTreemap(w http.ResponseWriter, r *http.Request) {
 	// posture as every other dimension on this endpoint today.
 	layers := fleetTreemapLayers(q.Get("layers"), q.Get("group_by"))
 	if len(layers) > 0 && layers[0] == "organization" {
-		items := h.collectFleetOrgItems(r.Context())
-		writeJSON(w, http.StatusOK, fleetTreemapResponse{
+		items := a.collectFleetOrgItems(r.Context())
+		httpanswer.JSON(w, http.StatusOK, FleetResponse{
 			Items:      items,
 			TotalCount: len(items),
 		})
 		return
 	}
 
-	sovs := h.collectFleetSovereigns(r.Context())
-	items := make([]fleetTreemapItem, 0, len(sovs))
+	sovs := a.Sovereigns(r.Context())
+	items := make([]FleetItem, 0, len(sovs))
 	now := time.Now()
 	for _, s := range sovs {
 		id := s.ID
 		size := fleetTreemapSizeValue(s, sizeBy)
 		pct := fleetTreemapColorValue(s, colorBy, now)
-		items = append(items, fleetTreemapItem{
+		items = append(items, FleetItem{
 			ID:         &id,
 			Name:       fleetTreemapDisplayName(s),
 			Count:      1, // 1 Sovereign per row at this layer
@@ -274,7 +275,7 @@ func (h *Handler) HandleFleetTreemap(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusOK, fleetTreemapResponse{
+	httpanswer.JSON(w, http.StatusOK, FleetResponse{
 		Items:      items,
 		TotalCount: len(items),
 	})
@@ -282,7 +283,7 @@ func (h *Handler) HandleFleetTreemap(w http.ResponseWriter, r *http.Request) {
 
 // fleetTreemapDisplayName — prefer FQDN, fall back to ID.
 // Mirrors the Sovereign-card label in DashboardPage.tsx.
-func fleetTreemapDisplayName(s fleetSovereignSummary) string {
+func fleetTreemapDisplayName(s Sovereign) string {
 	if strings.TrimSpace(s.FQDN) != "" {
 		return s.FQDN
 	}
@@ -299,7 +300,7 @@ func fleetTreemapDisplayName(s fleetSovereignSummary) string {
 // Returning a non-zero floor for `apps` keeps the recharts squarifier
 // from collapsing any cell to 0 area — the UI is more useful when
 // every Sov is at least visible.
-func fleetTreemapSizeValue(s fleetSovereignSummary, sizeBy string) float64 {
+func fleetTreemapSizeValue(s Sovereign, sizeBy string) float64 {
 	switch sizeBy {
 	case "age":
 		if s.CreatedAt == "" {
@@ -318,7 +319,7 @@ func fleetTreemapSizeValue(s fleetSovereignSummary, sizeBy string) float64 {
 		fallthrough
 	default:
 		// Day-one floor; replaced by real per-Sov app count once the
-		// fleet rollup adds it to fleetSovereignSummary.
+		// fleet rollup adds it to Sovereign.
 		return 1
 	}
 }
@@ -328,7 +329,7 @@ func fleetTreemapSizeValue(s fleetSovereignSummary, sizeBy string) float64 {
 // Returns nil when the underlying signal is missing (e.g. unknown
 // health, missing createdAt) so the UI renders the cell with the
 // neutral "no data" greyed-out variant.
-func fleetTreemapColorValue(s fleetSovereignSummary, colorBy string, now time.Time) *float64 {
+func fleetTreemapColorValue(s Sovereign, colorBy string, now time.Time) *float64 {
 	switch colorBy {
 	case "age":
 		if s.CreatedAt == "" {
@@ -404,25 +405,25 @@ func fleetTreemapLayers(layersParam, groupByParam string) []string {
 // number here traces to a live Pod's resource requests.
 //
 // A Sovereign whose cluster this catalyst-api process cannot list pods
-// for (h.k8sCache has no entry for it — a genuinely remote fleet member,
+// for (a.Cache has no entry for it — a genuinely remote fleet member,
 // per the FAN-OUT gap documented at the top of this file) degrades to a
 // single Sovereign-level cell rather than being silently dropped or
 // having Org data invented for it (Principle #2 — no fixtures). On the
 // common case — this catalyst-api's own chroot Sovereign, whose cluster
-// self-registers in h.k8sCache exactly like /dashboard/treemap already
+// self-registers in a.Cache exactly like /dashboard/treemap already
 // reads it — the full per-Org fan-out applies.
-func (h *Handler) collectFleetOrgItems(ctx context.Context) []fleetTreemapItem {
+func (a *API) collectFleetOrgItems(ctx context.Context) []FleetItem {
 	infraNamespaces := infraNamespaceSet(os.Getenv("SHOWBACK_INFRA_NAMESPACES"))
-	items := make([]fleetTreemapItem, 0)
+	items := make([]FleetItem, 0)
 
-	for _, sov := range h.collectFleetSovereigns(ctx) {
+	for _, sov := range a.Sovereigns(ctx) {
 		clusterID := sov.ID
-		if h.k8sCache != nil {
-			clusterID = h.resolveChrootClusterID(clusterID)
+		if a.Cache != nil {
+			clusterID = a.Resolve(clusterID)
 		}
-		if clusterID == "" || h.k8sCache == nil || !h.k8sCacheHasCluster(clusterID) {
+		if clusterID == "" || a.Cache == nil || !a.Has(clusterID) {
 			id := sov.ID
-			items = append(items, fleetTreemapItem{
+			items = append(items, FleetItem{
 				ID:    &id,
 				Name:  fleetTreemapDisplayName(sov),
 				Count: 1,
@@ -430,12 +431,12 @@ func (h *Handler) collectFleetOrgItems(ctx context.Context) []fleetTreemapItem {
 			continue
 		}
 
-		pods, _, _ := h.k8sCache.List(clusterID, "pod", labels.Everything())
-		pvcs, _, _ := h.k8sCache.List(clusterID, "persistentvolumeclaim", labels.Everything())
-		podMetrics, _, _ := h.k8sCache.List(clusterID, "podmetrics", labels.Everything())
-		namespaces, _, _ := h.k8sCache.List(clusterID, "namespace", labels.Everything())
-		nodes, _, _ := h.k8sCache.List(clusterID, "node", labels.Everything())
-		replicaSets, _, _ := h.k8sCache.List(clusterID, "replicaset", labels.Everything())
+		pods, _, _ := a.Cache.List(clusterID, "pod", labels.Everything())
+		pvcs, _, _ := a.Cache.List(clusterID, "persistentvolumeclaim", labels.Everything())
+		podMetrics, _, _ := a.Cache.List(clusterID, "podmetrics", labels.Everything())
+		namespaces, _, _ := a.Cache.List(clusterID, "namespace", labels.Everything())
+		nodes, _, _ := a.Cache.List(clusterID, "node", labels.Everything())
+		replicaSets, _, _ := a.Cache.List(clusterID, "replicaset", labels.Everything())
 		rows := buildPodRows(pods, pvcs, podMetrics, namespaces, nodes, replicaSets, clusterID, "")
 
 		// ADR-0015 D4 — the parent Organization is the Sovereign's FQDN; a
@@ -452,12 +453,12 @@ func (h *Handler) collectFleetOrgItems(ctx context.Context) []fleetTreemapItem {
 // shape, so the attribution math is unit-testable with no live
 // k8scache. The bucketing is org / parent / platform: the orgForRow
 // resolver, the platformOrg sentinel, and "seed the parent so the
-// estate is never blank". It emits fleetTreemapItem rows (id/name/
+// estate is never blank". It emits FleetItem rows (id/name/
 // count/percentage/size_value). SizeValue is the weighted sum of the
 // CPU, memory and storage requests (the weights at the end of this
 // file), so cell area reflects live resource footprint, never a
 // billing $ figure.
-func fleetOrgItemsForSovereign(rows []podRow, parentOrg string, infraNamespaces map[string]struct{}) []fleetTreemapItem {
+func fleetOrgItemsForSovereign(rows []podRow, parentOrg string, infraNamespaces map[string]struct{}) []FleetItem {
 	type orgTally struct {
 		count int
 		cost  float64
@@ -492,7 +493,7 @@ func fleetOrgItemsForSovereign(rows []podRow, parentOrg string, infraNamespaces 
 		total += cost
 	}
 
-	items := make([]fleetTreemapItem, 0, len(order))
+	items := make([]FleetItem, 0, len(order))
 	for _, org := range order {
 		t := tallies[org]
 		id := org
@@ -508,7 +509,7 @@ func fleetOrgItemsForSovereign(rows []podRow, parentOrg string, infraNamespaces 
 			p := round2(t.cost / total * 100)
 			pct = &p
 		}
-		items = append(items, fleetTreemapItem{
+		items = append(items, FleetItem{
 			ID:         &id,
 			Name:       name,
 			Count:      t.count,

@@ -1,13 +1,13 @@
-// k8s_resource_metrics_mimir_test.go — coverage for the mimir-backed
+// metrics_mimir_test.go — coverage for the mimir-backed
 // Pod sparkline path added in issue #1753 (slice G3b).
 //
 // Test strategy: stand up a httptest.Server that fakes Mimir's
-// `query_range` endpoint, point Handler.mimirURL at it, and assert the
+// `query_range` endpoint, point API.MimirURL at it, and assert the
 // handler returns `source=mimir` plus a multi-bucket series. A second
-// test asserts the fallback path: when mimirURL is empty (or upstream
+// test asserts the fallback path: when MimirURL is empty (or upstream
 // errors) the handler falls through to the metrics-server single-point
 // shape with source=metrics.k8s.io / unavailable.
-package handler
+package clusterread
 
 import (
 	"encoding/json"
@@ -90,7 +90,7 @@ func TestHandleK8sResourceMetrics_PodMimirSparkline(t *testing.T) {
 
 	srv := fakeMimirQueryRange(t, "default", "wp-1")
 	defer srv.Close()
-	rig.h.SetMimirURL(srv.URL)
+	rig.a.MimirURL = srv.URL
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/alpha/k8s/metrics/pod/default/wp-1", nil)
 	rec := httptest.NewRecorder()
@@ -138,7 +138,7 @@ func TestHandleK8sResourceMetrics_PodMimirFallsBackOnUpstreamError(t *testing.T)
 		http.Error(w, "mimir down", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	rig.h.SetMimirURL(srv.URL)
+	rig.a.MimirURL = srv.URL
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/alpha/k8s/metrics/pod/default/wp-1", nil)
 	rec := httptest.NewRecorder()
@@ -159,7 +159,7 @@ func TestHandleK8sResourceMetrics_PodMimirSkippedWhenUnwired(t *testing.T) {
 	pod := newPodObj("default", "wp-1")
 	rig := newResourceRig(t, pod)
 	defer rig.stop()
-	// Deliberately do NOT call SetMimirURL — the handler must skip
+	// Deliberately do NOT set MimirURL — the handler must skip
 	// the mimir attempt and fall through to the metrics-server path.
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/alpha/k8s/metrics/pod/default/wp-1", nil)
