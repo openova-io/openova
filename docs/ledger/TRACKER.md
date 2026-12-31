@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T17:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2026-12-31T18:30:10Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-31T17:07 | [#11978](https://github.com/openova-io/openova/pull/11978) | #7087 | docs(plan): 32 new tasks from the evening's second readers,  |
+| 2026-12-31T17:28 | [#11971](https://github.com/openova-io/openova/pull/11971) | #7087 | test(gate): two tests judge by what happened and not by when |
 | 2026-12-31T15:58 | [#11966](https://github.com/openova-io/openova/pull/11966) | #7087 | docs(plan): the merged tasks BSS-623 and SVC-612 carry their |
 | 2026-12-31T16:00 | [#11965](https://github.com/openova-io/openova/pull/11965) | #7087 | docs(plan): 11 new tasks from the evening's second readers,  |
 | 2026-12-31T16:29 | [#11960](https://github.com/openova-io/openova/pull/11960) | #7087 | feat(billing): a customer's erasure reaches billing's rows |
@@ -318,6 +319,7 @@ flowchart LR
 | 2026-12-31T15:39 | [#11947](https://github.com/openova-io/openova/pull/11947) | #7087 | fix(ci): the check round's time limits fit today's tests |
 | 2026-12-31T16:01 | [#11946](https://github.com/openova-io/openova/pull/11946) | #7087 | fix: 2 finished repairs joined onto today's main (agent work |
 | 2026-12-31T16:59 | [#11944](https://github.com/openova-io/openova/pull/11944) | #7087 | fix(cutover): the network the independence proof closed is o |
+| 2026-12-31T18:16 | [#11932](https://github.com/openova-io/openova/pull/11932) | #7087 | feat(nats): an own JetStream instance for a product, with a  |
 | 2026-12-31T16:17 | [#11927](https://github.com/openova-io/openova/pull/11927) | #7087 | fix(catalyst-api): the test of a committed change's order wa |
 | 2026-12-31T13:41 | [#11926](https://github.com/openova-io/openova/pull/11926) | #7087 | docs(plan): row CTL-844, a test that depends on the speed of |
 | 2026-12-31T16:49 | [#11921](https://github.com/openova-io/openova/pull/11921) | #7087 | fix: 1 finished repairs joined onto today's main (object sto |
@@ -326,17 +328,15 @@ flowchart LR
 | 2026-12-31T14:55 | [#11891](https://github.com/openova-io/openova/pull/11891) | #7087 | test(acceptance): a check judges a Sovereign of one region o |
 | 2026-12-31T17:03 | [#11890](https://github.com/openova-io/openova/pull/11890) | #7087 | fix(cutover): the end is written only when every node that e |
 | 2026-12-31T16:54 | [#11889](https://github.com/openova-io/openova/pull/11889) | #7087 | fix(catalyst-api): a parent's pages show a child only as a c |
+| 2026-12-31T18:11 | [#11888](https://github.com/openova-io/openova/pull/11888) | #7087 | fix(tenant): an Organization starts only when its order is s |
 | 2026-12-31T16:42 | [#11887](https://github.com/openova-io/openova/pull/11887) | #7087 | fix(bss): an order meets no wrong address and no wrong sente |
+| 2026-12-31T17:18 | [#11886](https://github.com/openova-io/openova/pull/11886) | #7087 | fix(cutover): the independence proof closes no more than it  |
+| 2026-12-31T17:24 | [#11885](https://github.com/openova-io/openova/pull/11885) | #7087 | fix(catalyst-api): a deployment record that was removed does |
 | 2026-12-31T13:46 | [#11884](https://github.com/openova-io/openova/pull/11884) | #7087 | fix(release): every cut passes the same release guards on th |
 | 2026-12-31T16:56 | [#11882](https://github.com/openova-io/openova/pull/11882) | #7087 | fix(catalyst): the parent's API stays up while its engine re |
+| 2026-12-31T17:42 | [#11881](https://github.com/openova-io/openova/pull/11881) | #7087 | fix(sovereign-ops): an older Sovereign's new nodes use its o |
 | 2026-12-31T13:01 | [#11880](https://github.com/openova-io/openova/pull/11880) | #7087 | fix(postgres): an upgrade alone brings a database without an |
 | 2026-12-31T13:01 | [#11879](https://github.com/openova-io/openova/pull/11879) | #7087 | fix(observability): a login that a database keeps refusing r |
-| 2026-12-31T15:54 | [#11877](https://github.com/openova-io/openova/pull/11877) | #7087 | fix(catalyst-api): a region is ready only when its cloud's C |
-| 2026-12-31T13:20 | [#11876](https://github.com/openova-io/openova/pull/11876) | #7087 | fix(catalyst-api): a Sovereign's own regions are no entries  |
-| 2026-12-31T12:42 | [#11873](https://github.com/openova-io/openova/pull/11873) | #7087 | fix(wordpress-tenant): no shared sign-in registration with t |
-| 2026-12-31T05:53 | [#11872](https://github.com/openova-io/openova/pull/11872) | #7087 | docs(plan): rows FND-699 to FND-703, five faults that a node |
-| 2026-12-31T11:43 | [#11870](https://github.com/openova-io/openova/pull/11870) | #11512 | fix(platform): the two trains of 31 December join main as on |
-| 2026-12-31T05:22 | [#11869](https://github.com/openova-io/openova/pull/11869) | #7087 | docs(plan): rows FND-698 and AIP-634, the chart check of a p |
 
 ---
 

@@ -89,6 +89,19 @@ var organizationValues = map[string][][]string{
 		"sovereignFqdn=example.works", "httpRoute.hostnames[0]=agenity.acme.example.works",
 		"oidcGate.allowedGroups[0]=acme",
 	})},
+	"bp-nats-jetstream": {
+		slices.Concat(application, natsProduct),
+		slices.Concat(application, natsProduct, []string{"productInstance.servers=3"}),
+	},
+}
+
+// natsProduct is spec.manifests.values of the Blueprint bp-nats-jetstream, which
+// every install from the catalog gets: the instance of a product (ADR-0041).
+var natsProduct = []string{
+	"platformInstance=false",
+	"generatedSecrets.nats-client.delivery=mounted", "generatedSecrets.nats-client.epoch=1",
+	"generatedSecrets.nats-client.length=32", "generatedSecrets.nats-client.scope=shared",
+	"generatedSecrets.nats-client.sharedAcrossRegions=false", "generatedSecrets.nats-client.perRelease=true",
 }
 
 // notInOrganization names the templates that hold such an object and render none
@@ -99,6 +112,9 @@ var notInOrganization = map[string]map[string]string{
 	},
 	"bp-wordpress-tenant": {
 		"templates/db-credentials.yaml": "a binder of one region in its own namespace: a Job, no store entry",
+	},
+	"bp-nats-jetstream": {
+		"templates/product-credential.yaml": "a mounted credential of one region: a Job and a mount; the chart refuses any other delivery",
 	},
 }
 
