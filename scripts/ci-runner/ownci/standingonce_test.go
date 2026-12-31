@@ -128,7 +128,12 @@ func TestTheStandingWorkflowIsPlayedOnce(t *testing.T) {
 		cmd := exec.Command("sh", filepath.Join(dir, "run.sh"), dir, c.wf, "light", "1") //nolint:gosec // G204: the end of run-workflow.sh of this tree
 		cmd.Env = append(os.Environ(), "OWNCI_DISK_REQUEUE=0")
 		out, _ := cmd.CombinedOutput()
-		plays := strings.Count(slurp(t, filepath.Join(dir, "plays")), "\n")
+		played := slurp(t, filepath.Join(dir, "plays"))
+		plays := strings.Count(played, "\n")
+		// The only play counts as the last one: else a set-up step that failed is in no result.
+		if last := strings.HasPrefix(played, "2\n"); last != (c.wf == standingWorkflow && c.event != "pull_request") {
+			t.Errorf("%s on %s: its plays are the attempts %q", c.wf, c.event, played)
+		}
 		if exit := cmd.ProcessState.ExitCode(); plays != c.plays || exit != c.exit {
 			t.Errorf("%s on %s, exit %d of the run: played %d times, exit %d, want %d and %d\n%s", c.wf, c.event, c.code, plays, exit, c.plays, c.exit, out)
 		}
