@@ -179,6 +179,87 @@ func TestOutbox_AnEndTheStoreRefusesIsKeptLater(t *testing.T) {
 	}
 }
 
+// watchedStore counts the looks at the whole outbox, and fails them while it is
+// blind. It refuses the next row when it is told to.
+type watchedStore struct {
+	outboxStore
+	looks         atomic.Int64
+	blind, refuse atomic.Bool
+}
+
+func (s *watchedStore) OrganizationsWaiting(ctx context.Context, cause string) ([]string, error) {
+	if cause == "" {
+		s.looks.Add(1)
+		if s.blind.Load() {
+			return nil, errors.New("the store does not answer")
+		}
+	}
+	return s.outboxStore.OrganizationsWaiting(ctx, cause)
+}
+
+func (s *watchedStore) AddOutgoing(ctx context.Context, o *store.Outgoing) error {
+	if s.refuse.CompareAndSwap(true, false) {
+		return errors.New("the store does not answer")
+	}
+	return s.outboxStore.AddOutgoing(ctx, o)
+}
+
+// watched runs the outbox of h until its look at the start is over.
+func watched(t *testing.T, h *Handler, blind bool) *watchedStore {
+	t.Helper()
+	s := &watchedStore{outboxStore: h.Outbox}
+	s.blind.Store(blind)
+	h.Outbox = s
+	runOutbox(t, h)
+	eventually(t, "the look at the start", func() bool { return s.looks.Load() == 1 })
+	return s
+}
+
+// While nothing is refused, an event that leaves asks for no look.
+func TestOutbox_NothingRefusedAsksForNoLook(t *testing.T) {
+	h := &Handler{Jobs: newMemJobs(), Provisions: newMemProvisions(), Outbox: &memOutbox{}, Producer: &broker{}}
+	s := watched(t, h, false)
+	for _, organization := range []string{"org-a", "org-b", "org-c"} {
+		if err := endInstall(h, openJobRow(t, h, organization, organization)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := s.looks.Load(); n != 1 {
+		t.Errorf("%d looks at the outbox, want the one at the start", n)
+	}
+}
+
+// A process starts and cannot read what an earlier one left. The next event it
+// sends brings that along.
+func TestOutbox_AnUnreadableOutboxIsReadAfterTheNextEvent(t *testing.T) {
+	jobs, provisions, rows := newMemJobs(), newMemProvisions(), &memOutbox{}
+	first := &Handler{Jobs: jobs, Provisions: provisions, Outbox: rows, Producer: &broker{refuse: all}}
+	if err := endInstall(first, openJobRow(t, first, "org-a", "a")); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{Jobs: jobs, Provisions: provisions, Outbox: rows, Producer: &broker{}}
+	s := watched(t, h, true)
+	eventually(t, "the failed look is remembered", h.held.Load)
+	s.blind.Store(false)
+	if err := endInstall(h, openJobRow(t, h, "org-b", "b")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "no event waits", func() bool { return noneWaits(t, h) })
+}
+
+// A store that refuses one row and answers at once again gives no notice of its
+// own: the end asks for the second try itself.
+func TestOutbox_AnEndRefusedOnceIsKeptWithoutANotice(t *testing.T) {
+	b := &broker{}
+	h := &Handler{Jobs: newMemJobs(), Provisions: newMemProvisions(), Outbox: &memOutbox{}, Producer: b}
+	p := openProvision(t, h, "org-a", "order-1", "")
+	s := watched(t, h, false)
+	s.refuse.Store(true)
+	h.completeProvision(context.Background(), p.ID, "org-a", "acme")
+	eventually(t, "the end is told", func() bool { return len(b.ids("provision.completed")) == 1 })
+}
+
 // Sixty events are handled at once while the broker refuses every other one,
 // and each comes again until it is acknowledged. RunOutbox looks at the same
 // rows all the while. Each answer leaves once.
