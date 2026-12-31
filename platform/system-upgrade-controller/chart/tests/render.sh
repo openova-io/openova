@@ -281,8 +281,9 @@ check "C11 the order: the check, then the drain, then the packages in the node's
 check "C11 both steps judge the Plan's own window, whatever its values" \
   test "$(q "$NP"' | (.prepare.args | .[2:] | join(" ")) + "; " + (.upgrade.args | .[3:] | join(" ")) + "; " + (.window.days | join(",")) + " " + .window.startTime + " " + .window.endTime + " " + .window.timeZone + " " + (.jobActiveDeadlineSecs | tostring)' "$TMP/other-window.yaml")" = \
   "$OTHER; $OTHER; su,mo 06:00 21:00 Asia/Tokyo 1800"
+# has(), not `//`: the yq of the release workflow (v4.44.3) lets the alternative fire for every document `select` dropped.
 check "C11 no step runs a shell, and the drain is the one way the node is cordoned" \
-  test "$(q "$NP"' | .prepare.command // .upgrade.command // .cordon // "none"' "$TMP/packages.yaml")" = none
+  test "$(q "$NP"' | (.prepare | has("command") | tostring) + " " + (.upgrade | has("command") | tostring) + " " + (has("cordon") | tostring)' "$TMP/packages.yaml")" = "false false false"
 check "C11 both steps run the image of the Plan node-ssh-trust at its pin" \
   test "$(q "$NP"' | .prepare.image + " " + .upgrade.image' "$TMP/packages.yaml")" = \
   "$(q 'select(.kind == "Plan" and .metadata.name == "node-ssh-trust") | .spec | .upgrade.image + " " + .upgrade.image' "$TMP/packages.yaml")"
