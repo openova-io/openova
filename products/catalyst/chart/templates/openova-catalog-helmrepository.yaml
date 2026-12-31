@@ -41,8 +41,8 @@ ROOT CAUSE (qa-loop iter-16 Fix #65):
 
 FIX (target-state per docs/INVIOLABLE-PRINCIPLES.md #1):
   Ship the missing piece. The chart now emits a `HelmRepository` named
-  `openova-catalog` in `flux-system` pointing at
-  `oci://ghcr.io/openova-io` (the canonical OpenOva blueprint registry
+  `openova-catalog` in `flux-system` pointing at the registry of
+  `.Values.catalog.helmRepository.url` (the canonical OpenOva registry
   every other bootstrap-kit slot already uses — see clusters/_template/
   bootstrap-kit/27-kyverno.yaml et al). The controller's default
   `CATALOG_SOURCE_REF=openova-catalog` is now a non-dangling reference
@@ -70,8 +70,8 @@ WHY `flux-system` (matches controller default `SOURCE_NAMESPACE`):
   ServiceAccount or RBAC plumbing.
 
 WHY type=oci (matches blueprint-release.yaml publish path):
-  blueprint-release.yaml pushes every chart as an OCI artifact to the
-  registry that `.Values.catalog.helmRepository.url` names. The matching
+  blueprint-release.yaml pushes every chart as an OCI artifact via
+  `helm push <chart>.tgz oci://ghcr.io/openova-io`. The matching
   HelmRepository MUST set `spec.type: oci` so Flux source-controller
   uses the OCI client; the default (`http`) would 404 on a chart pull.
 

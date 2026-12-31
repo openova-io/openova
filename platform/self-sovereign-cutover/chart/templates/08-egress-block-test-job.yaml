@@ -200,10 +200,7 @@ data:
             value: {{ include "bp-self-sovereign-cutover.excludedSubstringsInline" . | quote }}
           - name: LOCAL_REGISTRY_HOST
             value: {{ include "bp-self-sovereign-cutover.localRegistryHost" . | quote }}
-          {{- /*
-           The release the pre-hold closure check reads on the local registry:
-           the same closureCopy values step 1 (harbor-prewarm) copies by.
-          */}}
+          {{- /* What the pre-hold closure check reads on the local registry: the closureCopy values step 1 (harbor-prewarm) copies by. */}}
           - name: LOCAL_REGISTRY_SCHEME
             value: {{ .Values.closureCopy.toScheme | quote }}
           - name: LOCAL_REGISTRY_CA_B64
@@ -503,12 +500,11 @@ data:
             {{- /*
              PRE-HOLD CLOSURE CHECK. `sovereign-ops closure-copy --verify-only`
              reads the signed release on the Sovereign's own registry and checks
-             that every artifact of its closure is there and readable, but the
-             images of a capability that closureCopy.capabilities switches off,
-             which step 1 left out and names here again; it writes nothing. Step 1 (harbor-prewarm) copied that same release, so an
-             artifact missing here is a tether the hold would only surface later
-             as an ImagePullBackOff: it fails the proof now, before the hold, and
-             closure-copy names the artifacts. The release is the delivery's
+             that every artifact step 1 (harbor-prewarm) copies is there and
+             readable: all but the images of a capability that is switched off
+             (closureCopy.capabilities). It writes nothing. A missing one would
+             surface in the hold as an ImagePullBackOff: it fails the proof now,
+             and closure-copy names it. The release is the delivery's
              candidate (CANDIDATE), else closureCopy.version; the key is
              closureCopy.publicKeyB64, else the installed one
              (flux-system/release-signing-key). The login is the Harbor admin
