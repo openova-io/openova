@@ -3,7 +3,7 @@
   import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
   import { ADDRESS_STRINGS as AS, checkAddress, isAlreadyPaid, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, type AddressCheck, type Pool } from '../lib/address';
-  import { formatOMR } from '../lib/currency';
+  import { formatMoney, formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
@@ -54,8 +54,10 @@
     return () => { stale = true; };
   });
   const totalCost = $derived(quote?.amount_baisa ?? 0);
+  // A figure of the quote, in the quote's own currency.
+  const priced = (amount: number) => formatMoney(amount, quote?.currency ?? 'OMR');
   // #6971 — the grow choice as the quote echoed it (the cart's until it answers).
-  const overage = $derived(overageSummary(quote, cart, null, formatOMR));
+  const overage = $derived(overageSummary(quote, cart, null, priced));
 
   let offerReads = $state(0); // raised to read the offer again
   $effect(() => {
@@ -457,7 +459,7 @@
   // an answer nothing is sent, and the order stays kept.
   async function sendAgain(attempt: CheckoutAttempt) {
     if (!attempt.asksOnly) {
-      const { tenant_id, promo_code, expected_total_baisa, ...content } = attempt.purchase;
+      const { tenant_id, promo_code, expected_total_baisa, expected_currency, expected_offer_version, ...content } = attempt.purchase;
       try {
         await askWhetherOrdered(content);
       } catch (e: any) {
@@ -547,9 +549,9 @@
   // new one, so then the order goes on by itself. An Organization that is not in
   // his list although billing knows that it exists is such a reason: a second
   // payment needs his press. "asked" is the Organization this order was for, if
-  // it had one; "agreed" is the total he pressed at, which the order that goes on
+  // it had one; "agreed" is the quote he pressed at, which the order that goes on
   // by itself keeps: a new price needs his press too.
-  async function showOrdered(earlier: EarlierOrder, agreed: number, asked?: string) {
+  async function showOrdered(earlier: EarlierOrder, agreed: QuoteResponse, asked?: string) {
     const ids = [earlier.tenantId, ...earlier.olderTenantIds];
     let tenant: Tenant | undefined;
     try {
@@ -618,9 +620,9 @@
   }
 
   // "besides" is the earlier order of this purchase that this one comes on top of.
-  // "agreed" is the total the customer said yes to: the one on the page at his
+  // "agreed" is the quote the customer said yes to: the one on the page at his
   // press. It is read here, before the cart below is priced again.
-  async function handleCheckout(besides?: string, agreed = quote?.amount_baisa) {
+  async function handleCheckout(besides?: string, agreed = quote) {
     if (!user) return;
     // The second press of a double click arrives before the button is redrawn
     // as disabled: the first one is already ordering.
@@ -647,7 +649,7 @@
     // (another tab changed it after the quote) is not sent. The cart assigned
     // above prices again; the customer reads the new total and presses again.
     const pricedKey = JSON.stringify(quoteRequestFor(order.cart));
-    if (agreed === undefined || pricedKey !== quotedKey) {
+    if (!agreed || pricedKey !== quotedKey) {
       provisionError = CART_STRINGS.changed;
       return;
     }
@@ -725,7 +727,8 @@
       // preview told us.
       const trimmedPromo = voucher?.kind === 'usable' ? voucher.code : promoCode.trim();
       const purchase: CheckoutRequest = {
-        ...content, tenant_id: tenant.id, promo_code: trimmedPromo || undefined, expected_total_baisa: agreed,
+        ...content, tenant_id: tenant.id, promo_code: trimmedPromo || undefined,
+        expected_total_baisa: agreed.amount_baisa, expected_currency: agreed.currency, expected_offer_version: agreed.offer_version,
       };
       // Another tab may have ordered while this one read and created.
       if (changedElsewhere(user.id)) {
@@ -764,7 +767,13 @@
           quotedKey = pricedKey;
         }
         namesTotal = true;
-        provisionError = CART_STRINGS.totalChanged(formatOMR(agreed), formatOMR(now.amount_baisa));
+        const [from, to] = [agreed, now].map((q) => formatMoney(q.amount_baisa, q.currency));
+        const unitWord: Record<string, string> = PACKAGE_STRINGS.grow.unitWord;
+        const rates = now.overage_mode === 'grow' ? now.overage_rates ?? [] : [];
+        provisionError = [
+          from === to ? CART_STRINGS.offerChanged(to) : CART_STRINGS.totalChanged(from, to),
+          ...(rates.length ? [CART_STRINGS.usageRates(rates.map((r) => `${now.currency} ${r.price_month} per ${unitWord[r.key] ?? r.unit}`))] : []),
+        ].join(' ');
         ordered = offered;
       }
       checkoutLoading = false;
@@ -994,7 +1003,7 @@
           <div class="flex flex-col gap-2 text-sm">
             <div class="flex justify-between">
               <span class="text-[var(--color-text-dim)]">Plan · {selectedPackage?.name || cart.planName || '—'}</span>
-              <span class="text-[var(--color-text)]" data-testid="checkout-plan-amount">{quote ? formatOMR(quote.plan_amount_baisa) : QUOTE_STRINGS.pending}</span>
+              <span class="text-[var(--color-text)]" data-testid="checkout-plan-amount">{quote ? priced(quote.plan_amount_baisa) : QUOTE_STRINGS.pending}</span>
             </div>
             <div class="flex justify-between">
               <span class="text-[var(--color-text-dim)]">Apps ({cart.apps.length})</span>
@@ -1004,19 +1013,19 @@
               {#each quote.lines as line (line.sku)}
                 <div class="flex justify-between" data-testid="checkout-package-addon-{line.sku}">
                   <span class="text-[var(--color-text-dim)]">+ {line.name}</span>
-                  <span class="text-[var(--color-text)]">{line.redundant ? QUOTE_STRINGS.included : formatOMR(line.amount_baisa)}</span>
+                  <span class="text-[var(--color-text)]">{line.redundant ? QUOTE_STRINGS.included : priced(line.amount_baisa)}</span>
                 </div>
               {/each}
               {#if quote.topology_amount_baisa > 0}
                 <div class="flex justify-between">
                   <span class="text-[var(--color-text-dim)]">+ Active hot-standby (BCP)</span>
-                  <span class="text-[var(--color-text)]">{formatOMR(quote.topology_amount_baisa)}</span>
+                  <span class="text-[var(--color-text)]">{priced(quote.topology_amount_baisa)}</span>
                 </div>
               {/if}
             {/if}
             <div class="mt-1 flex justify-between border-t border-dashed border-[var(--color-border)] pt-2 font-semibold">
               <span class="text-[var(--color-text-strong)]">Total (monthly)</span>
-              <span class="text-[var(--color-text-strong)]" data-testid="checkout-total">{quote ? formatOMR(quote.amount_baisa) : QUOTE_STRINGS.pending}</span>
+              <span class="text-[var(--color-text-strong)]" data-testid="checkout-total">{quote ? priced(quote.amount_baisa) : QUOTE_STRINGS.pending}</span>
             </div>
             {#if quoteError}
               <p class="text-xs text-[var(--color-danger)]" data-testid="checkout-quote-error">{QUOTE_STRINGS.unavailable}</p>
@@ -1043,7 +1052,7 @@
               <div class="flex justify-between border-t border-dashed border-[var(--color-border)] pt-2 text-sm font-semibold">
                 <span class="text-[var(--color-text-strong)]">{problem && !creditCovers ? 'Still missing' : 'Due now'}</span>
                 <span class="text-[var(--color-text-strong)]">
-                  {formatOMR(Math.max(0, totalCost - creditBaisa))}
+                  {priced(Math.max(0, totalCost - creditBaisa))}
                 </span>
               </div>
               {#if creditCovers}
@@ -1088,9 +1097,10 @@
 
         {/if}
 
-        {#if provisionError}
-          <p class="mb-4 text-center text-sm text-[var(--color-danger)]" role="alert" data-testid="checkout-error">{provisionError}</p>
-        {/if}
+        <!-- The one place of a refusal. It stands here empty from the start and
+             only its text changes: a screen reader announces a change inside an
+             alert it knows, not surely an alert that arrives with its text. -->
+        <p class={[provisionError && 'mb-4', 'text-center text-sm text-[var(--color-danger)]']} role="alert" data-testid="checkout-error">{provisionError}</p>
         {#if paidOrganization}
           {@const paid = paidOrganization}
           <div class="mb-4 text-center text-sm text-[var(--color-text)]" role="status" data-testid="checkout-paid-next">
@@ -1125,7 +1135,7 @@
           disabled={!quote || creditReading || problem !== null || pool.state === 'loading' || addressProblem !== null}
           class="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] px-6 py-3.5 text-sm font-semibold text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg)] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {ATTEMPT_STRINGS.orderOneMore} · {formatOMR(totalCost)}
+          {ATTEMPT_STRINGS.orderOneMore} · {priced(totalCost)}
         </button>
         {:else}
         <button
@@ -1141,7 +1151,7 @@
           {:else if creditReading}
             Checking your credit…
           {:else if totalCost === 0 || creditCovers}
-            Launch my Organization{namesTotal ? ` · ${formatOMR(totalCost)}` : ''}
+            Launch my Organization{namesTotal ? ` · ${priced(totalCost)}` : ''}
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"/>
             </svg>
@@ -1149,7 +1159,7 @@
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/>
             </svg>
-            Purchase · {formatOMR(totalCost)}
+            Purchase · {priced(totalCost)}
           {/if}
         </button>
         <p class="mt-3 text-center text-[11px] text-[var(--color-text-dimmer)]">
