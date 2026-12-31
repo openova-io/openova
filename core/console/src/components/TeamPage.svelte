@@ -1,29 +1,55 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
   import { getMembers, inviteMember, type User, type Org, type Member } from '../lib/api';
+  import { failureText, listState, SIGN_IN_NOTE } from '../lib/team';
 
   let members = $state<Member[]>([]);
+  let loading = $state(true);
+  let loadFailure = $state('');
   let inviteEmail = $state('');
   let inviteRole = $state('member');
   let inviting = $state(false);
+  let inviteFailure = $state('');
   let orgId = $state('');
 
-  async function loadMembers(org: Org | null) {
-    if (!org) return;
-    orgId = org.id;
+  const list = $derived(listState(loading, loadFailure, members));
+
+  async function loadMembers(id: string) {
+    loading = true;
+    loadFailure = '';
     try {
-      members = await getMembers(org.id);
-    } catch { /* empty */ }
+      const read = await getMembers(id);
+      if (id === orgId) members = read ?? [];
+    } catch (err) {
+      if (id === orgId) loadFailure = failureText('The members could not be read.', err);
+    }
+    if (id === orgId) loading = false;
+  }
+
+  // The shell hands the Organization over once it has read it. An action runs after the page is drawn, where
+  // state may be written; in the template itself Svelte refuses the write, and the list was never read.
+  function membersOf(_node: HTMLElement, id: string) {
+    const read = (next: string) => {
+      if (!next || next === orgId) return;
+      orgId = next;
+      members = [];
+      loadMembers(next);
+    };
+    read(id);
+    return { update: read };
   }
 
   async function handleInvite() {
     if (!inviteEmail || !orgId) return;
     inviting = true;
+    inviteFailure = '';
     try {
       const member = await inviteMember(orgId, inviteEmail, inviteRole);
       members = [...members, member];
       inviteEmail = '';
-    } catch { /* empty */ }
+    } catch (err) {
+      inviteFailure = failureText('The invitation was not saved.', err);
+    }
     inviting = false;
   }
 </script>
@@ -32,6 +58,7 @@
   {#snippet children(user: User, org: Org | null)}
     <h1 class="text-2xl font-bold text-[var(--color-text-strong)]">Team</h1>
     <p class="mt-1 text-sm text-[var(--color-text-dim)]">Manage organization members</p>
+    <p class="mt-1 text-sm text-[var(--color-text-dim)]" data-testid="team-sign-in-note">{SIGN_IN_NOTE}</p>
 
     <!-- Invite Form -->
     <div class="mt-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
@@ -60,12 +87,15 @@
           {inviting ? 'Sending...' : 'Invite'}
         </button>
       </form>
+      {#if inviteFailure}
+        <p role="alert" class="mt-3 text-sm text-[var(--color-danger)]">{inviteFailure}</p>
+      {/if}
     </div>
 
     <!-- Members List -->
-    <div class="mt-6">
+    <div class="mt-6" use:membersOf={org?.id ?? ''}>
       <h2 class="mb-3 text-base font-semibold text-[var(--color-text-strong)]">Members</h2>
-      {#if members.length > 0}
+      {#if list === 'filled'}
         <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
           {#each members as member}
             <div class="flex items-center justify-between px-5 py-3">
@@ -79,14 +109,14 @@
             </div>
           {/each}
         </div>
+      {:else if list === 'failed'}
+        <p role="alert" class="text-sm text-[var(--color-danger)]">{loadFailure}</p>
+        <button type="button" onclick={() => loadMembers(orgId)} class="mt-2 text-sm font-semibold text-[var(--color-accent)]">Read again</button>
+      {:else if list === 'loading'}
+        <p class="text-sm text-[var(--color-text-dim)]">Reading the members...</p>
       {:else}
         <p class="text-sm text-[var(--color-text-dim)]">No members yet. Invite someone above.</p>
       {/if}
     </div>
-
-    {#if org}
-      <!-- Load members when org becomes available -->
-      {@const _ = loadMembers(org)}
-    {/if}
   {/snippet}
 </PortalShell>

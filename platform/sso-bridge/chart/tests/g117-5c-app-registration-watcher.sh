@@ -7,9 +7,8 @@
 # the correct shape:
 #
 #   1. The functions exist in the rendered ConfigMap script
-#   2. They are wired into the main reconcile tick AFTER
-#      reconcile_per_org_realms (so per-Org realms exist before we POST
-#      clients into them — wave dependency, not a sleep)
+#   2. A registration in an Organization's realm takes that realm's own
+#      registrar token before its first request there (ADR-0050)
 #   3. The ConfigMap selector matches the canonical label
 #      `sso.openova.io/app-registration` (Tier-3 charts emit this)
 #   4. Client upsert hits the per-Org realm KC Admin API endpoint
@@ -20,8 +19,8 @@
 #      chart-side sso-externalsecret.yaml resolves via remoteRef)
 #   8. Missing-input guards (no label, no realm, no client.json)
 #   9. No theatre — no `sleep N # KC ready` substitutes for real probes;
-#      realm-exists probe is GET /admin/realms/<realm> with HTTP-code
-#      branching, not a fixed sleep
+#      the probe is the realm's own token, and without it the
+#      registration waits for the next tick
 #  10. bash -n syntax-clean
 #
 # This is a shape-only test — actual end-to-end is verified on a live
@@ -96,22 +95,19 @@ assert_contains 'reconcile_app_registrations' \
   "main loop must invoke reconcile_app_registrations each tick"
 echo "  PASS"
 
-echo "[g117-5c-app-registration-watcher] Case 3: app-registration runs AFTER per-org-realms"
-# The per-Org realms must exist before we try to POST a client into
-# them — so reconcile_per_org_realms must be invoked BEFORE
-# reconcile_app_registrations in the main loop. We extract main-loop
-# line numbers and assert ordering.
-realm_line="$(grep -n '^[[:space:]]*reconcile_per_org_realms[[:space:]]*||' "$TMP/reconcile.sh" | sed -n 1p | cut -d: -f1 || true)"
-app_line="$(grep -n '^[[:space:]]*reconcile_app_registrations[[:space:]]*||' "$TMP/reconcile.sh" | sed -n 1p | cut -d: -f1 || true)"
-if [ -z "$realm_line" ] || [ -z "$app_line" ]; then
-  echo "FAIL: could not locate main-loop invocations of reconcile_per_org_realms / reconcile_app_registrations" >&2
+echo "[g117-5c-app-registration-watcher] Case 3: the realm's own token comes before the first request to it"
+# ADR-0050: Keycloak answers the sovereign realm's token 403 in the realm of an
+# Organization. app-registration-owner-guard.sh executes this; here is the order.
+grep -E '^[[:space:]]*reconcile_app_registrations[[:space:]]*\|\|' "$TMP/reconcile.sh" >/dev/null \
+  || { echo "FAIL: the main loop does not call reconcile_app_registrations" >&2; exit 1; }
+sed -n '/^upsert_per_org_client() {/,/^}/p' "$TMP/reconcile.sh" >"$TMP/upsert.sh"
+mint_line="$(grep -n 'mint_kc_realm_token "' "$TMP/upsert.sh" | sed -n 1p | cut -d: -f1 || true)"
+lookup_line="$(grep -n 'app_reg_lookup "' "$TMP/upsert.sh" | sed -n 1p | cut -d: -f1 || true)"
+if [ -z "$mint_line" ] || [ -z "$lookup_line" ] || [ "$mint_line" -ge "$lookup_line" ]; then
+  echo "FAIL: upsert_per_org_client must take the realm's token (line ${mint_line:-none}) before it looks up the client (line ${lookup_line:-none})" >&2
   exit 1
 fi
-if [ "$realm_line" -ge "$app_line" ]; then
-  echo "FAIL: reconcile_per_org_realms (line ${realm_line}) must precede reconcile_app_registrations (line ${app_line}) in the main loop" >&2
-  exit 1
-fi
-echo "  PASS (realm-line=${realm_line} < app-line=${app_line})"
+echo "  PASS (token line=${mint_line} < lookup line=${lookup_line})"
 
 echo "[g117-5c-app-registration-watcher] Case 4: ConfigMap selector via app-registration label"
 assert_contains "sso.openova.io/app-registration" \
@@ -159,23 +155,14 @@ assert_contains 'missing data.client.json; skipping' \
   "must guard against ConfigMap missing data.client.json"
 echo "  PASS"
 
-echo "[g117-5c-app-registration-watcher] Case 10: anti-theater — realm-exists probe is real (not sleep)"
-# Per memory feedback_g113_sso_idr_defaultprovider_fix anti-pattern
-# catalog: replacing real readiness probes with sleep is visible theater.
-# We require a real probe (curl -w '%{http_code}') against
-# /admin/realms/<realm> before we POST the client.
+echo "[g117-5c-app-registration-watcher] Case 10: no sleep stands in for a probe"
 assert_not_contains 'sleep[[:space:]]+[0-9]+[[:space:]]*#.*KC.*ready' \
   "sleep-as-readiness-probe is a flagged theater pattern"
-assert_contains "admin/realms/\\\$\\{realm\\}\"" \
-  "must use GET /admin/realms/<realm> as the realm-exists probe"
 echo "  PASS"
 
-echo "[g117-5c-app-registration-watcher] Case 11: realm not present yet defers (does not error)"
-# When the per-Org realm hasn't been provisioned yet (eventual
-# consistency between reconcile_per_org_realms and us), we MUST defer
-# to the next tick — not fall through to a 404-POST.
-assert_contains 'not present yet.*deferring to next tick' \
-  "must defer when per-Org realm is not yet present (eventual consistency)"
+echo "[g117-5c-app-registration-watcher] Case 11: a realm that is not there yet defers (does not error)"
+assert_contains 'no access to realm .*deferring to next tick' \
+  "must defer while the Organization's realm gives no token yet"
 echo "  PASS"
 
 echo "[g117-5c-app-registration-watcher] Case 12: bundle shape includes issuer + discovery URLs"

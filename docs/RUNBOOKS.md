@@ -756,7 +756,7 @@ curl -s -u "emrahbaysal:${TOKEN}" -o /dev/null -w "ghcr.io/v2/ HTTP %{http_code}
 
 ### 2.13 SSO operations — 3-hop Tier-3 silent chain (per-Org realm → sovereign realm → catalyst-pin)
 
-For Sovereigns hosting multiple Organizations with per-Org Keycloak realms (G117.5 W2.C4 #2744). Each per-Org realm federates to the central `sovereign` realm via a `sovereign-broker` `keycloak-oidc` IdP, and the sovereign realm itself federates to `catalyst-pin` per G113 #2725. Result: a user who has a PIN-verified Catalyst session lands silently into every Tier-3 app under their Org with NO username/password form anywhere in the chain.
+Every Organization has a Keycloak realm of its own, named after its slug. The organization-controller makes it, puts every piece back that differs, removes it with the Organization, and reports it in `status.perOrgRealm` and in the condition `PerOrgRealmProvisioned` ([ADR-0050](adr/0050-every-organization-has-a-realm-of-its-own-kept-by-the-organization-controller.md)). The realm federates to the central `sovereign` realm via a `sovereign-broker` `keycloak-oidc` IdP, and the sovereign realm itself federates to `catalyst-pin` per G113 #2725. Result: a person of the Organization (its `spec.owners`) with a PIN-verified Catalyst session lands silently in every application of that Organization, with no username/password form anywhere in the chain. Anybody else gets an error page: a realm makes no account at sign-in.
 
 #### Architecture
 
@@ -764,7 +764,7 @@ For Sovereigns hosting multiple Organizations with per-Org Keycloak realms (G117
 |---|---|---|
 | 0 (app start) | `https://<app>.<org>.<sov-fqdn>/<sso-login-path>` | App's OIDC-redirect; configured per-app at chart level |
 | 1 (into Org realm) | `https://auth.<sov-fqdn>/realms/<org>/protocol/openid-connect/auth?client_id=<app>&…` | App's OIDC discovery URL specifies `iss=https://auth.<sov>/realms/<org>` |
-| 2 (Org IDR → broker) | `https://auth.<sov-fqdn>/realms/<org>/broker/sovereign-broker/login?session_code=…&client_id=…&tab_id=…` | Org realm's IDR auto-303s here because `defaultProvider=sovereign-broker` (bp-keycloak 1.4.12 baked) |
+| 2 (Org IDR → broker) | `https://auth.<sov-fqdn>/realms/<org>/broker/sovereign-broker/login?session_code=…&client_id=…&tab_id=…` | Org realm's IDR auto-303s here because `defaultProvider=sovereign-broker` (the flow `organization sign-in`, set by the organization-controller) |
 | 3 (broker → sovereign realm) | `https://auth.<sov-fqdn>/realms/sovereign/protocol/openid-connect/auth?…` | `sovereign-broker` IdP federates to sovereign realm |
 | 4 (sovereign IDR → catalyst-pin) | `https://auth.<sov-fqdn>/realms/sovereign/broker/catalyst-pin/login?session_code=…` | Sovereign realm's IDR auto-303s here because `defaultProvider=catalyst-pin` (PR #2730) |
 | 5 (catalyst-pin → catalyst-api) | `https://api.<sov-fqdn>/oidc/auth?…` | KC's broker call to catalyst-api `/oidc/auth` |
@@ -796,6 +796,11 @@ sequenceDiagram
 ```bash
 SOV=hw86.omani.works
 ORG=acme
+# Hops 3 and 4 read the admin API: ADMIN_TOKEN is the access token of an administrator of the Keycloak.
+
+# Hop 0: what the controller reports of the realm; not True = read the message, it names the piece
+kubectl get organization ${ORG} -o json \
+  | jq '{realm: .status.perOrgRealm, condition: (.status.conditions[] | select(.type=="PerOrgRealmProvisioned"))}'
 
 # Hop 1: confirm Org realm discovery doc is live and issuer points back to itself
 curl -sf "https://auth.${SOV}/realms/${ORG}/.well-known/openid-configuration" | jq .issuer
@@ -804,16 +809,8 @@ curl -sf "https://auth.${SOV}/realms/${ORG}/.well-known/openid-configuration" | 
 # Hop 2: confirm Org realm IDR delegates to sovereign-broker (no login form)
 curl -sk -I "https://auth.${SOV}/realms/${ORG}/protocol/openid-connect/auth?client_id=${ORG}-broker&response_type=code&scope=openid&redirect_uri=https%3A%2F%2Fexample.invalid%2Fcb&state=x"
 # Expect: HTTP 302/303 with `Location` containing `/broker/sovereign-broker/`
-# FAILURE MODE: HTTP 200 with HTML body = IDR config didn't bind. Re-check
-# bp-keycloak 1.4.12 deployed; if needed apply the runtime fix:
-#   ADMIN_TOKEN=$(...mint admin token...)
-#   EXEC_ID=$(curl -sf -H "Authorization: Bearer ${ADMIN_TOKEN}" \
-#     "https://auth.${SOV}/admin/realms/${ORG}/authentication/flows/browser/executions" \
-#     | jq -r '.[] | select(.providerId=="identity-provider-redirector") | .id')
-#   curl -sf -X POST "https://auth.${SOV}/admin/realms/${ORG}/authentication/executions/${EXEC_ID}/config" \
-#     -H "Authorization: Bearer ${ADMIN_TOKEN}" \
-#     -H "Content-Type: application/json" \
-#     -d '{"alias":"sovereign-broker-redirector","config":{"defaultProvider":"sovereign-broker"}}'
+# FAILURE MODE: HTTP 200 with HTML body = the sign-in flow is not the controller's. Nothing is repaired by
+# hand: the condition of hop 0 says why the controller could not write it.
 
 # Hop 3: verify sovereign-broker IdP exists in the Org realm
 curl -sf -H "Authorization: Bearer ${ADMIN_TOKEN}" \
@@ -827,11 +824,6 @@ curl -sf -H "Authorization: Bearer ${ADMIN_TOKEN}" \
   "https://auth.${SOV}/admin/realms/sovereign/clients?clientId=${ORG}-broker" \
   | jq '.[0] | {clientId, redirectUris}'
 # Must show: clientId="<org>-broker", redirectUris=["https://auth.${SOV}/realms/${ORG}/broker/sovereign-broker/endpoint"]
-
-# Hop 5: verify OpenBao path holds the broker secret
-kubectl exec -n openbao openbao-0 -- env VAULT_TOKEN="${ROOT}" \
-  bao kv get -format=json kv/org/${ORG}/keycloak/sovereign-broker-secret \
-  | jq '.data.data | {client_id, redirect_uri, org_slug}'
 
 # Hops 4-6: full headed Playwright probe (driven from bastion or laptop)
 SOV_FQDN=${SOV} ORG_A=acme ORG_B=beta-org \
@@ -852,22 +844,92 @@ JWKS_B=$(curl -sf "https://auth.${SOV}/realms/beta-org/.well-known/openid-config
 
 #### When the chain breaks
 
+The controller reads every piece of the realm once an hour and at every change of the Organization, and writes back what differs. So a piece changed by hand comes back by itself, and a fault that stays is named in the condition.
+
+Where it is read: a sovereign-admin sees the sentence on the Organization's page in the sovereign-admin console, in the line "Not ready: ...", and in `kubectl describe organization <slug>`. The Organization's owner sees in the Organization console that the sign-in could not be set up and that the provider can read the reason; the reason itself is not shown there, because it may name another person's address.
+
 | Symptom | Likely root cause | Fix |
 |---|---|---|
-| Hop 2 returns 200 with HTML login form | Org realm IDR has no `defaultProvider` config bound | Apply runtime fix above OR re-deploy bp-keycloak 1.4.12+ |
-| Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | sovereign-broker IdP `clientSecret` mismatch with sovereign-realm `<org>-broker` Client `secret` | The two ends hold one random secret, drawn once and kept in OpenBao `kv/org/<slug>/keycloak/sovereign-broker-secret`. A bp-sso-bridge tick (≤60s) that could not finish is finished by the next one; a WARN line `per-org-realm[<slug>]: ...` in its log names the step that fails. No such line and still a mismatch (the identity provider was changed by hand): delete the client `<org>-broker` in the sovereign realm; the next tick makes it again and gives both ends the stored secret |
-| Hop 4 returns HTTP 200 with `Verify Existing Account by Email` | `firstBrokerLoginFlowAlias` not switched to `first broker login auto link` (KC SMTP failure) | Verify Org realm imports the auto-link flow (bp-keycloak 1.4.12 ships it); else POST update via Admin API |
-| id_token has no `groups` claim → app authz fails | `groups` clientScope missing from the per-Org realm | Verify chart 1.4.12 render emits `clientScopes[].name=='groups'`; re-import realm if missing |
-| Org-A token accepted by Org-B app | OIDC issuer-check disabled at the app, OR both Orgs accidentally federated into the same realm | Re-check `kc_oidc_issuer_url` per-app; verify chart `tenantRealms[].slug` are distinct |
+| An application answers "closed" (503) and its Application has `IdentityValues=False` | The realm of the Organization is not Ready, so the application was given no sign-in address | Read `PerOrgRealmProvisioned` of the Organization: `RealmFailed` names the piece and the answer of Keycloak, `RealmDisabled` says the switch `perOrgRealmEnabled` is off |
+| `RealmFailed` with "is not this Organization's" or "was made by another administrator" | A realm or a `<org>-broker` client of that name exists that the controller did not make | It is left as it is on purpose. Find out whose it is, then remove or rename it |
+| Hop 2 returns 200 with an HTML login form | The realm's browser flow is not the controller's | Same condition; the next pass binds the flow again |
+| Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | The secret of the client `<org>-broker` and the one the identity provider holds differ | The next pass writes the identity provider again from the client |
+| After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page is not that list | Add the person to `spec.owners`; the account follows within seconds |
+| id_token has no `groups` claim → app authz fails | The application's client was registered without the scope `groups` | Correct the application's registration (`sso.openova.io/app-registration`); the realm has the scope |
+| The Organization is not Ready, reason `KeycloakGroupMembersFailed`, "has not proven that it owns the mailbox" with an address | An account of the `sovereign` realm carries the address of an owner, but the address was never verified. It may be another person's account, so it gets no access | A sovereign-admin opens the account in the realm `sovereign` and finds out whose it is. Give the account its own address back, or remove it; the owner then gets a new account and signs in with the code sent to the mailbox. Do not tick "Email verified" without proof that the account is the owner's. Until it is settled this owner has no account in the Organization's realm either; nobody else waits for it: other owners get their access and people who left lose theirs |
+| `RealmFailed` with "an account that an application of the Organization made already holds this address" | An application of the Organization registered a customer in the realm under the address of an owner. The controller switches that account off, removes its link to the Sovereign's sign-in (`sovereign-broker`) and ends its sessions, the offline ones too, so that the owner does not land in it and nothing of it opens anything. It does so at every pass, also when somebody else switched the account off. It neither takes the account over nor removes it. Its holder cannot sign in until the Organization acts; a customer who becomes an owner waits for the Organization in the same way | See "An account that holds an owner's address" below. The owner's account follows at the pass after it is settled |
+| `RealmFailed` with "another account in the Organization's realm has this address as its user name" | An application of the Organization registered a customer whose user name is the address of an owner. The controller neither takes the account over nor removes it, and the owner has no access until it is settled | The Organization removes that account; its application makes it again under another user name. A user name cannot be changed in this realm. The owner's account follows at the next pass |
+| A person of a company with its own sign-in service gets an error page at the first company sign-in | The person has no account yet, or the mail with the proof could not be sent. A company's sign-in makes no account by itself | Name the person in `spec.owners`, or let the person sign in once with the code sent by mail. Then the company sign-in links the account after one mail to its address. If the mail does not arrive, look at the mail settings of the realm `sovereign` |
+| `RealmFailed` with "this name belongs to a realm of the platform itself" | The Organization is called `sovereign` or `master` and was made before these names were refused | Delete the Organization and create it again under another name. The deletion leaves the platform's realm alone |
+| `RealmFailed` with "the Organization names no owner" | `spec.owners` of the Organization is empty, by an edit or a revert. Nobody is removed and nobody is added | Name at least one owner in `spec.owners`. The next pass compares the accounts with the list again |
+| `RealmFailed` with "no owner has an account in the Organization's realm yet" | Everybody who had an account left the list, and none of the people now in it can get one. The accounts stay until one owner has an account, so that the Organization is not left without anybody. The people who left keep their access for that time, without a limit | The same message names what holds the new owner back. Settle that, or name another owner; the accounts of the people who left then go by themselves |
+| `RealmFailed` with "the realm was not made by this controller and holds N accounts it cannot judge" | The realm does not carry the mark `openova.organization`, so nothing in it says who is a member and who is a customer. None of these accounts is changed | A sovereign-admin settles the realm once: "After an upgrade", case 1 |
+| An Organization that is being deleted stays, reason `WaitingForRealm` | Its realm with the people's accounts could not be removed; the message carries Keycloak's answer | A call that failed is tried again by itself. An answer 403 means that the controller did not make the realm: find out whose it is and remove it. Never take the finalizer `orgs.openova.io/per-org-realm` off by hand while the realm exists: the accounts would stay |
+| The log of the sso-bridge says "no access to realm ... yet; deferring" | The controller has not stored the secret of the realm's client `application-registrar` in OpenBao | Read the condition: the registrar client is the realm's last piece |
 
-#### Adding a new Org at runtime (without operator manual)
+#### Adding a new Organization
 
-For a fresh prov, populate `bp-keycloak`'s `tenantRealms[]` via the per-cluster Sovereign overlay BEFORE bootstrap-kit reconciles. For an existing prov, two paths:
+Nothing is done by hand and no overlay is changed: the realm is made when the Organization is, and removed with it, together with its accounts. The removal does not depend on the switch `perOrgRealmEnabled`: with the switch off no realm is made, and one that was made before is still removed with its Organization.
 
-1. **Chart-mediated** (idempotent, recommended): add the entry to the Sovereign overlay's HelmRelease values for `bp-keycloak`, commit + push → Flux reconciles → bp-keycloak emits the new per-Org ConfigMap → bp-sso-bridge picks it up on next tick (≤60s).
-2. **Operator-emergency** (when overlay path is blocked): `kubectl apply` a hand-crafted ConfigMap in the `keycloak` namespace with label `catalyst.openova.io/per-org-realm=true` + label `catalyst.openova.io/org-slug=<slug>` + data `org-realm.json: <full realm import JSON>`. bp-sso-bridge picks it up the same way. (Note: chart re-reconciles will OVERWRITE manual ConfigMaps if the slug is also in `tenantRealms[]` — keep them in sync.)
+#### Members and customers in one realm
 
-Reference: G117.5 W2.C4 #2744. Memory: `feedback_g117_per_org_realm_2hop_pitfalls.md` (gotchas + edge cases).
+The applications of an Organization may keep their own customers in its realm. The controller tells the two apart by the attribute `openova.organization`, which it sets on every account it makes for a person of `spec.owners`; only an administrator of the realm can see or change it. A person is matched to an account by the verified address only, never by a user name. A new account is in no group until a pass has judged it. The controller removes a marked account whose person left the list, but never the last one before another owner has an account, and nobody at all while the list is empty. An account without the mark is a customer's: it is never removed, never gets the mark, and is taken out of the groups `org-admins`, `org-ops` and `org-viewers` if somebody put it there. One that holds the address of an owner is switched off until the Organization has settled it ("An account that holds an owner's address" below). An application that is for members only must therefore judge by the claim `groups`, not by the sign-in alone.
+
+All this holds in a realm that carries the same mark itself, as every realm does that the controller made. In a realm without it a member group proves nothing: the earlier path put every new account into `org-viewers`. There the controller marks only the accounts it makes, leaves all others as they are and says in the condition how many they are. The realm is not Ready until a sovereign-admin has settled it.
+
+#### An owner's e-mail address changes
+
+Change the address in the realm `sovereign` and in `spec.owners` **together**: the realm first, the list right after it. The other way round the controller finds nobody under the new address and makes a second account in the realm `sovereign`, and Keycloak then refuses the new address on the owner's. The pass that sees both makes a new account under the new address and removes the old one. If only the realm `sovereign` has the new address, the owner has no access from the next pass until `spec.owners` follows. If the new account cannot be made, the condition says what holds it back; settle that first. The old account stays until then if no other owner has one.
+
+#### An account that holds an owner's address
+
+**Before the first pass.** An owner who signs in before the controller's first pass that sees both, the owner and the account, lands in the customer's account and can do there what the customer can. A change of the list of owners starts a pass at once, but while the controller is down, or that owner's address is still refused, the pass does not come, and no time limit holds.
+
+**Reset the credentials before the account is switched on.** Whoever was in the account may have set a password or another credential on it, and the controller does not remove them. So reset the account's password and remove its other credentials before you switch it on, in each of the ways below and also after the address left the list.
+
+**An account whose address has changed since the owner signed in to it** no longer holds the owner's address. The pass ends its sessions and removes its link to the Sovereign's sign-in, but leaves it on and does not report it: it is the customer's, and the customer goes on using it. If an owner says that a sign-in once ended in a customer's account, reset the credentials of that account too.
+
+The Organization decides whose account it is. Look at its user name first, then settle it in one of these ways:
+
+1. **The user name is the address too**, as with every application that lets its customers sign in with their address. Another address is not enough: a user name cannot be changed in this realm, and the owner's account cannot be made while it is taken. The Organization removes the account, and its application makes it again under another user name.
+2. **The user name is another one.** The Organization gives the account another address, takes its verified mark away until the new address is proven, resets its credentials, and switches it on. In this order: switched on while it still holds the address, it is switched off again at the next pass. Or it removes the account.
+3. **The condition says "that account is on still".** The controller could not switch it off and tries again at every pass; Keycloak's own answer stands behind it. With a 400 the account breaks the rules of the realm's user profile, for example because a required attribute is missing, and Keycloak refuses every change until it is corrected. Until then the account works, and the owner's sign-in can end in it. Correct the attributes, or remove the account.
+4. **The condition says "its link to the Sovereign's sign-in or its sessions are there still".** The account is off and the next pass tries again. Do not switch it on before that sentence is gone.
+
+**When the address leaves `spec.owners`** without the account having been settled, for example because an owner was entered with a wrong address, the account **stays switched off, and nothing reports it**: the condition is gone with the owner, and the controller does not know who switched the account off. So after taking such an address out of the list, reset the account's credentials and switch it on again by hand. Who runs the application for the Organization does it where the application manages its customers; if it has no such place, a sovereign-admin does it in Keycloak's administration: the realm of the Organization, "Users", the account, "Enabled". The holder then signs in anew. An account that was linked to the Sovereign's sign-in is linked again at the holder's next sign-in through it.
+
+An access token that an application already holds is not called back by the switch-off. It ends by itself, at the latest after 15 minutes.
+
+#### Before an upgrade: what a sovereign-admin looks at
+
+Applies to a Sovereign that ran before the organization-controller kept the realms (ADR-0050).
+
+- **Organizations without an owner.** `kubectl get organizations -o json | jq -r '.items[] | select((.spec.owners // []) | length == 0) | .metadata.name'` lists them. Name an owner for each one; without one the Organization is not Ready.
+- **Organizations with one of the twelve reserved names** (the last twelve of the list `not.enum` of `spec.slug` in `products/catalyst/chart/crds/organization.yaml`). Look at what runs in the namespace of that name before anything is deleted: it may be the platform's own. Only an Organization called `sovereign` or `master` is made again under another name.
+- **Sign-in services of a company.** They stand in the realm `sovereign`, which all Organizations share. So as soon as one Organization has one (`spec.identity.federationProvider`), or the realm `sovereign` has an identity provider other than `catalyst-pin`, look through the realm `sovereign` and through the realm of **every** Organization, not only that one's. A pass undoes only a wrong link to or on the account of an owner, only in the Organization's realm, and only if that realm carries the mark; every other wrong link made earlier stays. In Keycloak's administration:
+  1. Realm `sovereign`, "Identity providers": every one other than `catalyst-pin` must name `first broker login known account` as its flow for the first sign-in. Set it where another one stands. On each of them "Trust Email" must be off and the sync mode must not be `FORCE`: together they let a company's service change the address of an account and call it proven. Both can be set by hand in Keycloak, and no pass takes them back. Remove a service that nobody recognises.
+  2. Realm `sovereign`, "Users": open each account that has a link to such a service under "Identity provider links". Ask the holder of the account's address, by another way than this sign-in, whether the link is theirs. If not, remove the link. Remove an account whose address is not verified and which only that service brought; its person gets a new one as described under "When the chain breaks".
+  3. Realm of every Organization, "Users": open each account that has a link to `sovereign-broker`. The link names a user ID; look that account up in the realm `sovereign`. It must exist, its address must be verified and be the same address as here. If one of the three is not so, remove the link. The right person is linked again at the next sign-in.
+  4. End the sessions of every account whose link was removed, in both realms ("Sessions", then sign out).
+- **Realms made by hand or by the earlier path**, that is every realm other than `master` and `sovereign`. Note who has an account there. Do not give the client `organization-realms` rights on such a realm before it was looked through: case 1 below.
+
+#### After an upgrade: the three cases where a person must act
+
+A Sovereign that ran before the organization-controller kept the realms (ADR-0050) needs a hand in three cases. Everything else comes by itself.
+
+1. **A realm of the Organization's name was made by hand or by the earlier path.** `PerOrgRealmProvisioned` is `RealmFailed` with "the realm exists and was made by another administrator" and stays so; the controller never takes over a realm it did not make.
+   - Nobody needs an account or a client in it: remove the realm in Keycloak's administration, and the controller, which tries a failure again every 30 seconds, makes the right one. The accounts of the people come from `spec.owners`; clients of applications are registered again.
+   - It holds customers who must stay: a sovereign-admin settles it once, in this order. Take the groups `org-admins`, `org-ops` and `org-viewers` out of the realm's default groups (in a realm with the mark the controller does it). Look through the accounts and remove those of members, former and present: a present owner gets a new account at the next pass. The customers' accounts stay. Set the attribute `openova.organization` of the realm to the slug of the Organization. Only then give the service account of the client `organization-realms` the administration of this realm (in the realm `master`, the roles of the client `<slug>-realm`). From then on only the mark counts: an account without it is a customer's, is taken out of the member groups, and is switched off while it holds the address of an owner.
+   - The condition says "holds N accounts it cannot judge": the controller has the rights already and the mark of the realm is missing. The same look through the accounts, and the attribute last.
+2. **An application's Helm release gave up before the realm was there.** Its HelmRelease shows `RetriesExceeded`, and Flux does not try again by itself. Once `PerOrgRealmProvisioned` is Ready, ask for a new attempt: `flux reconcile helmrelease <name> -n <namespace> --reset`. WordPress is the known case.
+3. **Accounts of the realm `sovereign` whose address is not verified: settle them once.** Before the upgrade a person could change the address of the own account. Such an account stays, unverified, under an address that may be another person's. It gets no access to an Organization, and a handover to it is refused; but when the real owner of the address signs in with the code from the mailbox, the platform finds this same account by its address and opens it for both. So, once, directly after the upgrade:
+   - The **sovereign-admin** opens the realm `sovereign` in Keycloak's administration, lists the accounts under Users and notes each one with an address and "Email verified" off. The list also answers at `GET /admin/realms/sovereign/users?emailVerified=false`.
+   - For each one the sovereign-admin asks the **holder of the account** and the **owner of the address**, by another way than this mailbox, whose account it is. For an account the platform made, the user name in this realm is the address it was made with: a user name and an address that differ show a changed one.
+   - The account belongs to somebody else than the address: the sovereign-admin gives it its own address back, or removes it, and ends its sessions. The owner of the address gets a new account at the next sign-in.
+   - Both are the same person: the sovereign-admin ends the account's sessions and turns "Email verified" on, only after the person has shown that the mailbox is theirs.
+   - It is done when the list is empty. An account that a company's sign-in service brought is no exception: the company does not prove the address, the person does. The owners concerned get their access at the next pass, 30 seconds later at most.
+
+Reference: ADR-0050; G117.5 W2.C4 #2744.
 
 ### 2.15 Leaked Organization database passwords (2026-05)
 

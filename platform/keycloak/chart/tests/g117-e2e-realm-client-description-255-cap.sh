@@ -17,15 +17,11 @@
 # added in PR #2802. This test asserts the cap at render time so the bug
 # is caught BEFORE it reaches a live Sovereign.
 #
-# Covers all THREE realm-config templates so the cap is enforced on every
-# realm-shape the chart can emit:
-#   1. configmap-sovereign-realm.yaml — central `sovereign` realm
-#   2. configmap-tenant-realm.yaml     — SME-tenant single-realm mode
-#   3. configmap-per-org-realms.yaml   — per-Org realm fan-out (G117.5 W2.C4)
-# The original 2824 fix covered #1 only; per-Org realms (#3) hit the same
-# cap at runtime when bp-sso-bridge's `provision_org_realm` POSTs them via
-# the Admin API. Caught while attempting G117.E2E-A7 per-Org realm walk
-# on hw86.
+# Covers every realm import the chart can emit:
+#   1. configmap-sovereign-realm.yaml, key sovereign-realm.json: the `sovereign` realm
+#   2. configmap-tenant-realm.yaml: the single realm of an Organization's own Keycloak
+#   3. configmap-sovereign-realm.yaml, key master-realm.json: the one client of
+#      realm master (ADR-0050)
 #
 # Cap = 255 chars per JDBC `varchar(255)` definition; Keycloak's source:
 #   https://github.com/keycloak/keycloak/blob/main/model/jpa/src/main/resources/META-INF/jpa-changelog-1.0.0.Final.xml
@@ -92,7 +88,7 @@ audit_realm() {
   return 0
 }
 
-echo "[g117-e2e-realm-client-description-255-cap] Auditing all 3 realm-config templates"
+echo "[g117-e2e-realm-client-description-255-cap] Auditing all 3 realm imports"
 
 # ── 1. Sovereign realm (always rendered when sovereignRealm.enabled, default) ──
 "$helm" template smoke "$CHART_DIR" \
@@ -123,19 +119,10 @@ else
   echo "  SKIP (tenant realm): tenant-mode render did not produce a ConfigMap (chart toggles differ)"
 fi
 
-# ── 3. Per-Org realms (G117.5 W2.C4 fan-out — only when tenantRealms[] set) ──
-"$helm" template smoke "$CHART_DIR" \
-  --set sovereignFQDN=hw00.omani.works \
-  --set 'tenantRealms[0].slug=acme-test' \
-  --set 'tenantRealms[0].displayName=Acme Test Org' \
-  --show-only templates/configmap-per-org-realms.yaml \
-  > "$TMP/perorg.yaml" 2>/dev/null
-if [ -s "$TMP/perorg.yaml" ] && yq -e 'select(.kind == "ConfigMap")' "$TMP/perorg.yaml" >/dev/null 2>&1; then
-  yq -r 'select(.kind == "ConfigMap") | .data["org-realm.json"]' \
-    "$TMP/perorg.yaml" > "$TMP/perorg-realm.json"
-  audit_realm "per-Org realm (acme-test)" "$TMP/perorg-realm.json" || exit 1
-else
-  echo "  SKIP (per-Org realm): chart did not render any per-Org ConfigMap"
-fi
+# ── 3. The import of realm master (beside the sovereign realm) ───────────────
+yq -r 'select(.kind == "ConfigMap") | .data["master-realm.json"]' \
+  "$TMP/sov.yaml" > "$TMP/master-realm.json"
+[ "$(jq -r '.clients | length' "$TMP/master-realm.json")" = 1 ] || { echo "FAIL (master realm): the import does not hold its one client"; exit 1; }
+audit_realm "master realm" "$TMP/master-realm.json" || exit 1
 
 echo "[g117-e2e-realm-client-description-255-cap] ALL CASES PASS"

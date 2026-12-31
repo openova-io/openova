@@ -156,17 +156,20 @@ The ConfigMap is a request; the bridge decides:
   `bp-sso-bridge.owner-namespace` from the client in Keycloak after the old
   ConfigMap is gone.
 
-Two more requests go through the same decision, each with its own closed list of
+One more request goes through the same decision, with its own closed list of
 namespaces, and never from the namespace of an Organization:
 
 - A HelmRelease with `values.sso` gets the client `<release name without bp->` in
   the platform's realm only when the HelmRelease itself lies in
   `appRegistration.releaseNamespaces`. Its `targetNamespace` does not count. The
   client ids of these releases are reserved: no Organization registers them.
-- A ConfigMap labelled `catalyst.openova.io/per-org-realm=true` creates a realm
-  and its broker client only from `appRegistration.realmNamespaces`. Its label
-  `catalyst.openova.io/org-slug` is a DNS label and equals `.realm` in
-  `org-realm.json`; it never names the administration realm or the platform's.
+
+The realm of an Organization is not made here: the organization-controller makes,
+corrects and removes it (ADR-0050). This bridge registers applications in it with
+the client `application-registrar` of that realm. Its secret lies in OpenBao at
+`sso-bridge/sa/sso-bridge-reconciler/realm-registrar-<realm>/e1`, readable by this
+service account alone, and no registration takes that client id. Until it is there, a registration waits for the next tick
+and the log says why. The bridge holds no administrator's password.
 
 ## Dependencies (Flux ordering)
 

@@ -10,9 +10,8 @@ OpenBao at `secret/sso/<org-slug>/matrix-synapse`, and as a copy under
 ExternalSecret (sso-externalsecret.yaml) reads it.
 
 The realm name is the Org slug (lower-case alnum + hyphens; matches the
-realm-name convention emitted by bp-keycloak's
-configmap-per-org-realms.yaml — `tenantRealms[].slug` becomes the
-realm).
+realm the organization-controller makes for every Organization,
+ADR-0050).
 
 Redirect URI matches the bp-matrix blueprint.yaml endpoint hostname
 template (matrix.{{`{{`}}.OrgSlug{{`}}`}}.{{`{{`}}.SovereignFQDN{{`}}`}})

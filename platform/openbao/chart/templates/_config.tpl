@@ -1046,6 +1046,9 @@ role and no identity role of it is rendered. */ -}}
 {{- $producers = append $producers (dict "name" $n "sa" (toString .serviceAccount) "ns" (toString .namespace) "paths" $paths) -}}
 {{- end -}}
 
+{{- /* ADR-0050: with peers, the organization-controller also writes the
+registrar of each Organization's realm into their stores. */ -}}
+{{- $registrar := and $pt.peers (hasKey $seen "organization-controller") -}}
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
@@ -1218,6 +1221,11 @@ region the way pki/ is: its own intermediate, which the root signs. */ -}}
 {{- end -}}
 {{- /* SVC-638: what the organization-controller of a peer region may write
 here: the id and secret of a product's Git client, never read back. */ -}}
+{{- /* ADR-0050: and the sign-in of the client that registers applications in an
+Organization's realm, which this region's sso-bridge reads. */ -}}
+{{- if $registrar -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/realm-registrar-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list "sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*"))))) -}}
+{{- end -}}
 {{- if $gitClients -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/git-client-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list $gitClientPath))))) -}}
 {{- end -}}
@@ -1227,6 +1235,9 @@ here: the id and secret of a product's Git client, never read back. */ -}}
 {{- end -}}
 {{- range $producers -}}
 {{- $policy := include "openbao.policy.producer" . -}}
+{{- if and $registrar (eq .name "organization-controller") -}}
+{{- $policy = printf "%spath \"identity/oidc/token/openbao-peer-realm-registrar\" {\n  capabilities = [\"read\"]\n}\n" $policy -}}
+{{- end -}}
 {{- if and $gitClients $pt.peers (eq .name "organization-controller") -}}
 {{- $policy = printf "%spath \"identity/oidc/token/openbao-peer-git-client\" {\n  capabilities = [\"read\"]\n}\n" $policy -}}
 {{- end -}}
@@ -1352,6 +1363,7 @@ policy, not renewable, at most 15 minutes. */ -}}
 {{- $clients := list $aud -}}
 {{- range $birthNs }}{{ $clients = append $clients (printf "openbao-peer-birth-%s" .) }}{{ end -}}
 {{- $clients = append $clients "openbao-peer-org-birth" -}}
+{{- if $registrar }}{{ $clients = append $clients "openbao-peer-realm-registrar" }}{{ end -}}
 {{- if $gitClients }}{{ $clients = append $clients "openbao-peer-git-client" }}{{ end -}}
 {{- if $hr }}{{ $clients = append $clients "openbao-peer-sovereign-ops" }}{{ end -}}
 {{- if $boot.remote }}{{ $clients = append $clients "openbao-pki" }}{{ end -}}
@@ -1369,8 +1381,12 @@ names the caller's own namespace (the identity template, unquoted: OpenBao
 quotes a string it puts into a JSON template) and this region. Only policy
 org-birth reads it. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-org-birth" "payload" (dict "key" $aud "client_id" "openbao-peer-org-birth" "ttl" "15m" "template" (printf "{\"openova_namespace\":%s,\"openova_region\":%s}" $idNs (toJson $self)))) -}}
-{{- /* SVC-638: the identity role of the organization-controller; the token
-names this region, and only policy producer-organization-controller reads it. */ -}}
+{{- /* ADR-0050, SVC-638: the identity roles of the organization-controller, one
+per kind of value; the token names this region, and only policy
+producer-organization-controller reads it. */ -}}
+{{- if $registrar -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-realm-registrar" "payload" (dict "key" $aud "client_id" "openbao-peer-realm-registrar" "ttl" "15m" "template" (dict "openova_region" $self | toJson))) -}}
+{{- end -}}
 {{- if $gitClients -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-git-client" "payload" (dict "key" $aud "client_id" "openbao-peer-git-client" "ttl" "15m" "template" (dict "openova_region" $self | toJson))) -}}
 {{- end -}}
@@ -1412,6 +1428,11 @@ transit keys here (alias metadata openova_namespace, openova_service_account). *
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/transit-keys" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-transit-keys") "user_claim" "sub" "bound_claims" (dict "openova_region" .) "claim_mappings" (dict "openova_namespace" "openova_namespace" "openova_service_account" "openova_service_account") "token_policies" (list (printf "transit-keys-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
 {{- end -}}
 {{- $peer := . -}}
+{{- /* ADR-0050: the organization-controller of that peer region writes the
+registrar of each Organization's realm here. */ -}}
+{{- if $registrar -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/realm-registrar" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-realm-registrar") "user_claim" "sub" "bound_claims" (dict "openova_region" $peer) "token_policies" (list "realm-registrar-peer") "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- end -}}
 {{- /* SVC-638: the organization-controller of that peer region writes a
 product's Git client here. */ -}}
 {{- if $gitClients -}}

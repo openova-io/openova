@@ -101,9 +101,10 @@ spec:
 #     into EVERY region's OpenBao (SOV-420). Any other catalyst Pod is not
 #     admitted;
 #   - the organization-controller of any region (namespace catalyst-system):
-#     it writes the id and secret of a product's Git client into the OpenBao
-#     of the region whose Git server issued them (SVC-638); only with
-#     gitClients.enabled.
+#     it writes the registrar of each Organization's realm into EVERY
+#     region's OpenBao (ADR-0050) and, with gitClients.enabled, the id and
+#     secret of a product's Git client into that of the region whose Git
+#     server issued them (SVC-638).
 # enableDefaultDeny false (#7901): these two policies only ADD their allow.
 # Without the field, a policy with rules denies everything else in its
 # direction for the pods it selects. On a fresh installation
@@ -154,14 +155,12 @@ spec:
           matchExpressions:
             - key: io.cilium.k8s.policy.cluster
               operator: Exists
-{{- if $.Values.gitClients.enabled }}
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: catalyst-system
             k8s:app.kubernetes.io/name: organization-controller
           matchExpressions:
             - key: io.cilium.k8s.policy.cluster
               operator: Exists
-{{- end }}
       toPorts:
         - ports:
 {{- range (include "openbao.listenerPorts" $ | fromJsonArray) }}
