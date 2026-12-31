@@ -71,6 +71,42 @@ func TestDispatchOutsideAddresses(t *testing.T) {
 	}
 }
 
+// The subcommand record-complete exits 1 when a passed record lacks a required
+// check, and 2 when it cannot judge.
+func TestDispatchRecordComplete(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	m := file("gates.json", `{"schema": "openova.io/gates/v1", "checks": [{"id": "FND-G01", "state": "required", "runs_in": ["cloud"]}]}`)
+	whole := file("whole.json", `{"run_in": "cloud", "result": "PASS", "checks": [{"id": "FND-G01", "status": "PASS"}]}`)
+	for name, c := range map[string]struct {
+		args []string
+		want int
+	}{
+		"a whole record":        {[]string{"--manifest", m, whole}, 0},
+		"a check is missing":    {[]string{"--manifest", m, file("less.json", `{"run_in": "cloud", "result": "PASS", "checks": []}`)}, 1},
+		"a failed record":       {[]string{"--manifest", m, file("fail.json", `{"run_in": "cloud", "result": "FAIL"}`)}, 0},
+		"an unknown place":      {[]string{"--manifest", m, file("place.json", `{"run_in": "", "result": "PASS"}`)}, 2},
+		"no record in the file": {[]string{"--manifest", m, file("other.json", `{}`)}, 2},
+		"a record not in JSON":  {[]string{"--manifest", m, file("text.json", `PASS`)}, 2},
+		"no such record":        {[]string{"--manifest", m, filepath.Join(dir, "none.json")}, 2},
+		"no such manifest":      {[]string{"--manifest", filepath.Join(dir, "none.json"), whole}, 2},
+		"no manifest is named":  {[]string{whole}, 2},
+		"no record is named":    {[]string{"--manifest", m}, 2},
+		"two records":           {[]string{"--manifest", m, whole, whole}, 2},
+		"an unknown flag":       {[]string{"--force", "--manifest", m, whole}, 2},
+	} {
+		if got := dispatch(append([]string{"record-complete"}, c.args...)); got != c.want {
+			t.Errorf("%s: exit code %d, want %d", name, got, c.want)
+		}
+	}
+}
+
 // A run that is NOT-MEASURED has an exit code of its own, apart from a FAIL.
 func TestExitCode(t *testing.T) {
 	for name, c := range map[string]struct {
