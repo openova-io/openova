@@ -49,6 +49,16 @@ spec:
   # The document goes over a connection and not through a cloud's user data, so
   # no limit holds; the machine boots from the node content alone.
   bootstrap: {userDataLimitBytes: 0, controlPlaneNeedsNodeContent: true}
-  identity: {mode: supplied, ownKey: {keyIdField: "", keySecretField: ""}}
+  # There is no cloud and so no cloud key: nothing is made, switched off or
+  # replaced after the cutover. The owner's login key is no such key, the
+  # Sovereign never holds it.
+  identity:
+    mode: supplied
+    ownKey: {api: none, keysPerIdentity: 0, keyIdField: "", keySecretField: ""}
+    console:
+      accessKeysURL: ""
+      signIn: none
+      steps:
+        - There is no cloud key to replace. The Sovereign runs on your own server and keeps no key of a cloud and no login key of the server.
   capabilities: {multiRegion: false, multiCloudRegion: false}
   day2: {contracts: []}
