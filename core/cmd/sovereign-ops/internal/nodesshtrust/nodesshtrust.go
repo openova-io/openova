@@ -8,6 +8,9 @@
 // It reads the public keys of the authority from the ConfigMap the machine
 // inventory publishes (key access.auto.tfvars.json, variable
 // ssh_ca_public_keys) and, on the node's root mounted at --host:
+//   - refuses, before it changes anything, a node whose owner has a certificate
+//     authority or principals of his own in sshd's configuration: the drop-in
+//     would take their place for every login and cut him off;
 //   - creates the login when the node has none: a home and a shell, no
 //     password and no sudo;
 //   - writes /etc/ssh/catalyst_user_ca.pub (the keys),
@@ -16,7 +19,8 @@
 //     which trusts the keys and lets the login in with a key alone;
 //   - puts one Include of that drop-in in front of /etc/ssh/sshd_config when
 //     the distribution's own file does not read the folder (some of the RPM
-//     family do not), and keeps the file as it was beside it, once;
+//     family do not), and keeps the file as it was beside it, once. sshd -T
+//     judges the new file before it takes the place of the old one;
 //   - checks with sshd -T that sshd reads the result, and puts every file it
 //     changed back when sshd does not;
 //   - sends SIGHUP to the running sshd, so it reads the files.
@@ -68,6 +72,7 @@ const (
 	DropIn         = "/etc/ssh/sshd_config.d/00-catalyst-node.conf"
 	MainFile       = "/etc/ssh/sshd_config"
 	KeptMain       = MainFile + ".before-catalyst"
+	nextMain       = MainFile + ".catalyst-next"
 	PIDFile        = "/run/sshd.pid"
 	privilegeSep   = "/run/sshd"
 	useradd        = "/usr/sbin/useradd"
@@ -234,6 +239,9 @@ type was struct {
 // principal princ, as the package says.
 func Trust(ctx context.Context, host, user, princ string, keys []string) ([]string, error) {
 	var evidence []string
+	if err := refuseOwners(ctx, host, user); err != nil {
+		return nil, err
+	}
 	own, err := include(host)
 	if err != nil {
 		return nil, err
@@ -245,6 +253,11 @@ func Trust(ctx context.Context, host, user, princ string, keys []string) ([]stri
 	evidence = append(evidence, ev)
 	var changed []was
 	for _, f := range append(Files(user, princ, keys), own...) {
+		if f.Path == MainFile {
+			if err := judge(ctx, host, user, f); err != nil {
+				return nil, errors.Join(err, restore(host, changed))
+			}
+		}
 		w, done, err := place(host, f)
 		if err != nil {
 			return nil, errors.Join(err, restore(host, changed))
@@ -306,7 +319,7 @@ func include(host string) ([]File, error) {
 // names it. sshd reads a pattern without a folder in /etc/ssh.
 func includesDropIn(config string) bool {
 	for _, line := range strings.Split(config, "\n") {
-		f := strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(" \t\r=\"", r) })
+		f := words(line)
 		if len(f) == 0 {
 			continue
 		}
@@ -390,20 +403,43 @@ func restore(host string, changed []was) error {
 	return errors.Join(errs...)
 }
 
+// judge lets the node's sshd read f, its new configuration, beside the one in
+// use, and fails unless check takes it. So a run that is cut off never leaves
+// a configuration sshd does not start with, as an sshd older than 8.2, which
+// does not know Include, would not.
+func judge(ctx context.Context, host, user string, f File) error {
+	to := filepath.Join(host, nextMain)
+	if err := write(to, f.Body, f.Mode); err != nil {
+		return err
+	}
+	_, err := check(ctx, host, user, "-f", nextMain)
+	return errors.Join(err, os.Remove(to))
+}
+
+// settings are the lines the node's sshd -T shows for a session of user; args
+// go in front of its own.
+func settings(ctx context.Context, host, user string, args ...string) ([]string, error) {
+	// #nosec G301 -- the privilege separation directory of sshd, as its own unit creates it.
+	if err := os.MkdirAll(filepath.Join(host, privilegeSep), 0o755); err != nil {
+		return nil, err
+	}
+	out, err := run(ctx, host, sshd, append(args, "-T", "-C", "user="+user+",host=localhost,addr=127.0.0.1")...)
+	if err != nil {
+		return nil, fmt.Errorf("%s -T: %w: %s", sshd, err, strings.TrimSpace(string(out)))
+	}
+	return strings.Split(string(out), "\n"), nil
+}
+
 // check runs the node's sshd -T for a session of user and fails unless the
 // configuration it reads trusts the keys, takes the principals file and lets
 // user in with a key alone.
-func check(ctx context.Context, host, user string) (string, error) {
-	// #nosec G301 -- the privilege separation directory of sshd, as its own unit creates it.
-	if err := os.MkdirAll(filepath.Join(host, privilegeSep), 0o755); err != nil {
+func check(ctx context.Context, host, user string, args ...string) (string, error) {
+	out, err := settings(ctx, host, user, args...)
+	if err != nil {
 		return "", err
 	}
-	out, err := run(ctx, host, sshd, "-T", "-C", "user="+user+",host=localhost,addr=127.0.0.1")
-	if err != nil {
-		return "", fmt.Errorf("%s -T: %w: %s", sshd, err, strings.TrimSpace(string(out)))
-	}
 	lines := map[string]bool{}
-	for _, l := range strings.Split(string(out), "\n") {
+	for _, l := range out {
 		lines[strings.TrimSpace(l)] = true
 	}
 	for _, want := range []string{
