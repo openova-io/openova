@@ -126,7 +126,7 @@ func TestThePullRequestCheckRunsTheBuilder(t *testing.T) {
 		`pending-pins -repo "\$GITHUB_WORKSPACE"`,
 		`scripts/helm-dep\.sh build "\$chart_dir"`,
 		`docker login ghcr\.io`,
-		`(?m)^ +raised=\(\)\n +if \[ "\$\{\{ github\.event_name \}\}" = pull_request \]; then\n +\(cd \S+ && go run \./cmd/published-pins --images > "\$RUNNER_TEMP/builds"\)\n +raised=\(--base 'HEAD\^1' --builds "\$RUNNER_TEMP/builds"\)\n +fi$`,
+		`(?m)^ +raised=\(\)\n +if \[ "\$\{\{ github\.event_name \}\}" = pull_request \]; then\n +\(cd \S+ && go run \./cmd/published-pins --images > "\$RUNNER_TEMP/builds"\)\n +\(cd \S+ && go run \./cmd/model-images list\) \| awk [^\n]+\{print \$2 "@" \$4,\n +"\.github/workflows/mirror-model-images\.yaml", "tools/guards/cmd/model-images/models\.json"\}' >> "\$RUNNER_TEMP/builds"\n +raised=\(--base 'HEAD\^1' --builds "\$RUNNER_TEMP/builds"\)\n +fi$`,
 		`sovereign-ops" release-chart --tree "\$GITHUB_WORKSPACE" --chart "\$\{\{ matrix\.path \}\}/chart" "\$\{raised\[@\]\}"`,
 	} {
 		at := regexp.MustCompile(want).FindStringIndex(text)

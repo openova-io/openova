@@ -5,18 +5,28 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 )
 
 const (
 	gammaChart    = "platform/gamma/chart"
 	gammaBuild    = "platform/gamma/Containerfile"
 	gammaWorkflow = ".github/workflows/build-gamma.yaml"
-	gammaList     = "ghcr.io/openova-io/gamma\t" + gammaWorkflow + "\t" + gammaBuild + "\n"
+	gammaList     = "ghcr.io/openova-io/gamma\t" + gammaWorkflow + "\t" + gammaBuild + "\n" +
+		"ghcr.io/openova-io/model@" + modelDigest + "\t" + modelWorkflow + "\t" + modelFile + "\n"
+
+	// An image whose digest its build file states.
+	modelDigest   = "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+	modelWorkflow = ".github/workflows/mirror-models.yaml"
+	modelFile     = "tools/models/models.json"
 )
 
 func write(t *testing.T, tree, name, text string) {
@@ -67,6 +77,22 @@ func TestChartCheckOfAPullRequest(t *testing.T) {
 			change(t, filepath.Join(tree, gammaChart, "templates/deployment.yaml"), old, text)
 		}
 	}
+	// model makes the chart name the image model by digest, and lists it.
+	model := func(digest string) func(string) {
+		return func(tree string) {
+			change(t, filepath.Join(tree, gammaChart, "templates/deployment.yaml"), "ghcr.io/openova-io/gamma:{{ .Values.tag | default .Chart.AppVersion }}", "ghcr.io/openova-io/model@"+digest)
+			write(t, tree, modelFile, `{"digest": "`+modelDigest+`"}`)
+			write(t, tree, modelWorkflow, "on:\n  push:\n    paths:\n      - 'tools/models/**'\n")
+		}
+	}
+	and := func(edits ...func(string)) func(string) {
+		return func(tree string) {
+			for _, edit := range edits {
+				edit(tree)
+			}
+		}
+	}
+	refused := errors.New("the token service https://ghcr.io/token answered 403 Forbidden")
 	aside := filepath.Join(t.TempDir(), "chart")
 	move := func(from, to string) {
 		if err := os.Rename(from, to); err != nil {
@@ -91,7 +117,22 @@ func TestChartCheckOfAPullRequest(t *testing.T) {
 			head: func(tree string) { move(aside, filepath.Join(tree, gammaChart)) }},
 		{name: "the base names a longer version", pass: true, want: "ghcr.io/openova-io/gamma:0.3.1" + passes, head: raiseApp,
 			base: func(tree string) { write(t, tree, "clusters/other.yaml", "image: ghcr.io/openova-io/gamma:0.3.10\n") }},
+		{name: "a digest its build file states", pass: true, want: "ghcr.io/openova-io/model@" + modelDigest + ": is built after the merge (" + modelWorkflow + ", from " + modelFile + ")",
+			head: model(modelDigest)},
+		{name: "the package was never published, so the registry refuses it", pass: true, want: "ghcr.io/openova-io/model@" + modelDigest + ": is built after the merge", head: model(modelDigest), answer: refused},
 
+		{name: "a digest with a typing mistake", want: "no build file of the tree states this one", head: model(dg("8"))},
+		{name: "a refused digest that no build file states", want: "answered 403 Forbidden (and it is not built after the merge: a digest", head: model(dg("8")), answer: refused},
+		{name: "the base states the digest", want: "the base names this digest already", head: model(modelDigest),
+			base: func(tree string) { write(t, tree, modelFile, modelDigest) }},
+		{name: "a list written after the checkout", want: "the change does not state this digest in " + modelFile,
+			head:  and(model(modelDigest), func(tree string) { write(t, tree, modelFile, "{}") }),
+			later: func(tree string) { write(t, tree, modelFile, modelDigest) }},
+		{name: "a merge does not start the workflow of the digest", want: "a push that changes " + modelFile + " does not start " + modelWorkflow,
+			head: and(model(modelDigest), func(tree string) {
+				write(t, tree, modelWorkflow, "on:\n  pull_request:\n    paths:\n      - 'tools/models/**'\n  push:\n    paths:\n      - 'other/**'\n")
+			})},
+		{name: "a refused read of a package the base names", want: "ghcr.io/openova-io/gamma:0.3.1: the token service https://ghcr.io/token answered 403 Forbidden", head: raiseApp, answer: refused},
 		{name: "the chart has the version at the base", want: "the base has this version already",
 			head: func(tree string) { write(t, tree, "platform/gamma/main.go", "package main\n") }},
 		{name: "another file of the base names the version", want: "the base names it already", head: raiseApp,
@@ -141,7 +182,7 @@ func TestChartCheckOfAPullRequest(t *testing.T) {
 				t.Errorf("got %q, %v; want the error %q", got, err, c.want)
 			}
 			// Without a base the image must stand at its registry, whatever the change.
-			if _, err := chartCheck(t.Context(), args, io.Discard, d); err == nil || !strings.Contains(err.Error(), "the registry answered") || strings.Contains(err.Error(), "merge") {
+			if _, err := chartCheck(t.Context(), args, io.Discard, d); err == nil || !strings.Contains(err.Error(), "answered 40") || strings.Contains(err.Error(), "merge") {
 				t.Errorf("without --base: %v", err)
 			}
 		})
@@ -170,6 +211,33 @@ func TestChartCheckNeedsItsBaseAndTheBuilds(t *testing.T) {
 		ev, err := chartCheck(t.Context(), []string{"--tree", tree, "--chart", c.chart, "--base", c.base, "--builds", c.builds}, io.Discard, testDeps(registry(), ""))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %q, %v; want %q", c.name, ev, err, c.want)
+		}
+	}
+}
+
+// A registry that refuses the token of a package gives the answer that notHeld
+// reads: the words are those of the package imageorigin.
+func TestARefusedPackageIsReadFromTheAnswerOfTheAsker(t *testing.T) {
+	tree := raisedTree(t)
+	commit(t, tree)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Path == "/token" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Www-Authenticate", `Bearer realm="`+srv.URL+`/token",service="s",scope="p"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	rs := &resolver{imageorigin.New(imageorigin.Transport{Parent: "parent.invalid"}, nil)}
+	rs.Base = func(string) string { return srv.URL }
+	c := raise{tree: tree, base: "HEAD"}
+	for repo, want := range map[string]bool{"openova-io/model": true, "openova-io/gamma": false} {
+		r := ref{Host: "ghcr.io", Repo: repo, Tag: "1"}
+		_, err := rs.Resolve(t.Context(), r)
+		if err == nil || c.notHeld(t.Context(), r, err) != want {
+			t.Errorf("%s: %v; want not held: %v", repo, err, want)
 		}
 	}
 }

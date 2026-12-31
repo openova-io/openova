@@ -113,6 +113,7 @@ on:
       - 'core/controllers/pkg/mailsettings/**'
       - 'products/catalyst/bootstrap/api/internal/signinmail/**'
       - '.github/workflows/blueprint-release.yaml'
+      - '.github/workflows/mirror-model-images.yaml'
       - '.github/workflows/services-build.yaml'
       - 'clusters/_template/**'
       - 'core/cmd/sovereign-ops/internal/flip/flip.go'
@@ -191,6 +192,7 @@ on:
       - 'tools/guards/cmd/agent-eval/problem_manager.go'
       - 'tools/guards/cmd/agent-eval/scribe.go'
       - 'tools/guards/cmd/chart-suites/**'
+      - 'tools/guards/cmd/model-images/**'
       - 'tools/guards/cmd/published-pins/**'
       - 'tools/guards/cmd/release-cut/**'
       - 'tools/guards/internal/pathscan/**'
@@ -481,7 +483,9 @@ jobs:
       # The image of a version that the pull request raises is built from main
       # after the merge. With --base the command names such an image and takes
       # it, when published-pins lists a workflow that builds it; an image that
-      # main names already must stand at its registry, as at the cut.
+      # main names already must stand at its registry, as at the cut. A model
+      # image is named by its digest, which its list states before the build:
+      # mirror-model-images.yaml publishes it after the merge.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: core/cmd/sovereign-ops/go.mod
@@ -500,6 +504,8 @@ jobs:
           raised=()
           if [ "${{ github.event_name }}" = pull_request ]; then
             (cd tools/guards && go run ./cmd/published-pins --images > "$RUNNER_TEMP/builds")
+            (cd tools/guards && go run ./cmd/model-images list) | awk -v OFS='\t' '{print $2 "@" $4,
+              ".github/workflows/mirror-model-images.yaml", "tools/guards/cmd/model-images/models.json"}' >> "$RUNNER_TEMP/builds"
             raised=(--base 'HEAD^1' --builds "$RUNNER_TEMP/builds")
           fi
           "$RUNNER_TEMP/sovereign-ops" release-chart --tree "$GITHUB_WORKSPACE" --chart "${{ matrix.path }}/chart" "${raised[@]}"

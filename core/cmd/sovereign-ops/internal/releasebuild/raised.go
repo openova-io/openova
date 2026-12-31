@@ -26,7 +26,7 @@ type raise struct {
 	tree, chart   string // the checkout, and the chart's path in it
 	base          string
 	before, after chartVersions
-	builds        map[string][]imageBuild // by the image's name, without tag
+	builds        map[string][]imageBuild // by the image's name without tag, or <name>@<digest>
 	later         []string                // what resolve took, one line each
 }
 
@@ -45,7 +45,9 @@ func (v chartVersions) hold(tag string) bool { return v.app == tag || v.values[t
 
 // newRaise reads the chart dir of the checkout tree at base and at HEAD, and
 // the list of builds: lines "<image>\t<workflow>\t<build file>" as
-// `published-pins --images` of tools/guards prints them. Both are committed
+// `published-pins --images` of tools/guards prints them. An image whose digest
+// follows from its build file alone, so that the tree states it before the
+// build, is listed as <image>@<digest> (`model-images list`). Both are committed
 // states, so a pin that a step wrote into the working tree is no raised one.
 func newRaise(ctx context.Context, tree, dir, base, list string) (raise, error) {
 	c := raise{tree: tree, builds: map[string][]imageBuild{}}
@@ -138,12 +140,12 @@ func (c *raise) versionsAt(ctx context.Context, commit string) (chartVersions, e
 	return v, nil
 }
 
-// resolve asks the registry with ask, and takes an image the registry answers
-// 404 for when it is built after the merge. Every other answer stands.
+// resolve asks the registry with ask, and takes an image the registry does not
+// hold when it is built after the merge. Every other answer stands.
 func (c *raise) resolve(ask func(context.Context, ref) (string, error)) func(context.Context, ref) (string, error) {
 	return func(ctx context.Context, r ref) (string, error) {
 		digest, err := ask(ctx, r)
-		if !errors.Is(err, imageorigin.ErrNotHeld) {
+		if err == nil || !c.notHeld(ctx, r, err) {
 			return digest, err
 		}
 		b, why := c.built(ctx, r)
@@ -155,13 +157,39 @@ func (c *raise) resolve(ask func(context.Context, ref) (string, error)) func(con
 	}
 }
 
+// notHeld says whether the answer err means that the registry does not hold r:
+// a 404, or a 403 for a repository the base names nowhere, because ghcr.io
+// refuses the token of a package that was never published with 403. Of a package
+// the base names, a 403 is a fault of the login and stands.
+func (c *raise) notHeld(ctx context.Context, r ref, err error) bool {
+	if errors.Is(err, imageorigin.ErrNotHeld) {
+		return true
+	}
+	if !strings.HasSuffix(err.Error(), "answered 403 Forbidden") {
+		return false
+	}
+	named, gitErr := c.baseNames(ctx, r.Repo)
+	return gitErr == nil && !named
+}
+
+// baseNames says whether a file of the base, prose aside, holds text as a word.
+func (c *raise) baseNames(ctx context.Context, text string) (bool, error) {
+	_, err := run(ctx, "git", "-C", c.tree, "grep", "-q", "-w", "-F", "-e", text, c.base, "--", ":!docs", ":!*.md")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // built returns the build that publishes r once the change is merged, or why
 // none does.
 func (c *raise) built(ctx context.Context, r ref) (imageBuild, error) {
+	if r.Digest != "" {
+		return c.builtByDigest(ctx, r)
+	}
 	builds := c.builds[r.Host+"/"+r.Repo]
 	switch {
-	case r.Digest != "":
-		return imageBuild{}, errors.New("a digest is known only after its build")
 	case len(builds) == 0:
 		return imageBuild{}, errors.New("no workflow of this repository builds it and publishes its versions")
 	case c.before.hold(r.Tag):
@@ -170,12 +198,10 @@ func (c *raise) built(ctx context.Context, r ref) (imageBuild, error) {
 		return imageBuild{}, errors.New("the change does not raise the chart's appVersion or a value of its values.yaml to this version")
 	}
 	// Another file of the base may name the image in full.
-	_, err := run(ctx, "git", "-C", c.tree, "grep", "-q", "-w", "-F", "-e", r.String(), c.base, "--", ":!docs", ":!*.md")
-	var exit *exec.ExitError
-	if err == nil {
-		return imageBuild{}, errors.New("the base names it already")
-	} else if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+	if named, err := c.baseNames(ctx, r.String()); err != nil {
 		return imageBuild{}, err
+	} else if named {
+		return imageBuild{}, errors.New("the base names it already")
 	}
 	var why error
 	for _, b := range builds {
@@ -195,6 +221,44 @@ func (c *raise) built(ctx context.Context, r ref) (imageBuild, error) {
 		return b, nil
 	}
 	return imageBuild{}, why
+}
+
+// builtByDigest is built for an image named by its digest. The list must hold
+// that digest, the change must bring it into the build file, and a push that
+// changes the build file must start the workflow.
+func (c *raise) builtByDigest(ctx context.Context, r ref) (imageBuild, error) {
+	builds := c.builds[r.Host+"/"+r.Repo+"@"+r.Digest]
+	if len(builds) == 0 {
+		return imageBuild{}, errors.New("a digest is known only after its build, and no build file of the tree states this one")
+	}
+	b := builds[0]
+	if named, err := c.baseNames(ctx, r.Digest); err != nil {
+		return b, err
+	} else if named {
+		return b, errors.New("the base names this digest already")
+	}
+	file, err := run(ctx, "git", "-C", c.tree, "show", "HEAD:./"+b.file)
+	if err != nil {
+		return b, err
+	}
+	if !strings.Contains(string(file), r.Digest) {
+		return b, fmt.Errorf("the change does not state this digest in %s", b.file)
+	}
+	text, err := os.ReadFile(filepath.Join(c.tree, filepath.FromSlash(b.workflow))) // #nosec G304 -- a workflow of the tree
+	if err != nil {
+		return b, err
+	}
+	// The key "on" is a boolean in YAML 1.1, so it is read as "true".
+	var w struct {
+		On struct{ Push struct{ Paths []string } } `json:"true"`
+	}
+	if err := yaml.Unmarshal(text, &w); err != nil {
+		return b, fmt.Errorf("%s: %w", b.workflow, err)
+	}
+	if !slices.Contains(w.On.Push.Paths, path.Dir(b.file)+"/**") {
+		return b, fmt.Errorf("a push that changes %s does not start %s", b.file, b.workflow)
+	}
+	return b, nil
 }
 
 // states says whether a line of a workflow holds s as a whole word, before any

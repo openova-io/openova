@@ -355,11 +355,14 @@ func TestBuildAddsAnnotatedImages(t *testing.T) {
 }
 
 // TestUsageAndReleaseTool: a call without --commit or --version, or with an
-// argument left over, is refused; scripts/release-tool release-build <args>
+// argument left over, is refused, and so is the --base of the pull request's
+// check: the release build takes no image that is not built yet;
+// scripts/release-tool release-build <args>
 // and scripts/release-tool build <args> run sovereign-ops release-build
 // <args>, the arguments unchanged.
 func TestUsageAndReleaseTool(t *testing.T) {
-	for _, args := range [][]string{{"--version", "1.0.0"}, {"--commit", "abc"}, {"--commit", "abc", "--version", "1.0.0", "extra"}} {
+	for _, args := range [][]string{{"--version", "1.0.0"}, {"--commit", "abc"}, {"--commit", "abc", "--version", "1.0.0", "extra"},
+		{"--commit", "abc", "--version", "1.0.0", "--base", "HEAD^1"}, {"--commit", "abc", "--version", "1.0.0", "--builds", "x"}} {
 		if _, err := mainWith(context.Background(), args, io.Discard, deps{}); err == nil || err.Error() != usage {
 			t.Errorf("%v: %v", args, err)
 		}

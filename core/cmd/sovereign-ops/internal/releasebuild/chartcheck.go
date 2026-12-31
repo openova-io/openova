@@ -43,7 +43,7 @@ func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([
 	var sets multiFlag
 	fs.Var(&sets, "values", "a value set: files of the tree joined by + (repeatable; default the sets of release-build)")
 	base := fs.String("base", "", "the commit a pull request is judged against: an image the change raises passes when it is built after the merge (with --builds)")
-	builds := fs.String("builds", "", "the images the workflows of the tree build: the output of published-pins --images (with --base)")
+	builds := fs.String("builds", "", "the images the workflows of the tree build: the output of published-pins --images, and <image>@<digest> lines for images whose digest the tree states (with --base)")
 	if err := fs.Parse(args); err != nil || *tree == "" || *dir == "" || (*base == "") != (*builds == "") || fs.NArg() != 0 {
 		return nil, errors.New(chartUsage)
 	}
