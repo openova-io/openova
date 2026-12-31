@@ -20,9 +20,13 @@
 //	POST /api/v1/org/applications         Gate.Create
 //	PUT  /api/v1/org/applications/{name}  Gate.Update
 //
-// Any other session passes through both unchanged. For a limited agent every
-// check runs before the route, and a refusal writes nothing:
+// A person's session passes through both unchanged. An agent that acts for a
+// person without the limit installs in the one Environment of its token (the
+// claim environment, Gate.confine) and is not checked further. For a limited
+// agent every check runs before the route, and a refusal writes nothing:
 //
+//	403 outside-environment   the token names no Environment, or the
+//	                          Application, new or changed, is of another one
 //	403 outside-project       the claim names no project; the Application has
 //	                          no mark or another one, has no file, or is the
 //	                          platform's
@@ -199,11 +203,18 @@ func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claims, limited := limitedAgent(r.Context())
 		if !limited {
-			next(w, r)
+			g.confine(next)(w, r)
 			return
 		}
 		var body createBody
 		if !g.admitted(w, claims) || !decode(w, r, &body) {
+			return
+		}
+		if body.EnvironmentRef == "" {
+			body.EnvironmentRef = claims.Environment
+		}
+		if refused := environmentRefusal(claims, body.EnvironmentRef); refused != "" {
+			g.refuse(w, claims, body.Name, "outside-environment", refused)
 			return
 		}
 		if workspacegate.IsWorkspace(body.BlueprintRef.Name) {
@@ -244,6 +255,72 @@ func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 			g.run(w, r, claims, "create", body.Name, body, "", next)
 		})(w, r)
 	}
+}
+
+// confine is Create for a session without a project's limit: an agent that acts
+// for a person installs in the Environment of its token, and in no other. The
+// body goes on with that Environment and otherwise as it came.
+func (g *Gate) confine(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims := auth.ClaimsFromContext(r.Context())
+		if claims == nil || !strings.EqualFold(strings.TrimSpace(claims.Typ), agentType) {
+			next(w, r)
+			return
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+		body := map[string]json.RawMessage{}
+		if err == nil {
+			err = json.Unmarshal(raw, &body)
+		}
+		if err == nil && body == nil {
+			err = errors.New("the body is null")
+		}
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid-body", err.Error())
+			return
+		}
+		// The route reads a field's name in any case: each spelling is judged,
+		// and only one goes on.
+		for key, value := range body {
+			if !strings.EqualFold(key, "environmentRef") {
+				continue
+			}
+			var asked string
+			if err := json.Unmarshal(value, &asked); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid-body", err.Error())
+				return
+			}
+			if asked = strings.TrimSpace(asked); asked != "" && asked != claims.Environment {
+				g.refuse(w, claims, "", "outside-environment", environmentRefusal(claims, asked))
+				return
+			}
+			delete(body, key)
+		}
+		if refused := environmentRefusal(claims, claims.Environment); refused != "" {
+			g.refuse(w, claims, "", "outside-environment", refused)
+			return
+		}
+		body["environmentRef"], _ = json.Marshal(claims.Environment)
+		raw, err = json.Marshal(body)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid-body", err.Error())
+			return
+		}
+		r = r.Clone(r.Context())
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
+		next(w, r)
+	}
+}
+
+// environmentRefusal says why the agent changes nothing in environment, or "".
+func environmentRefusal(claims *auth.Claims, environment string) string {
+	switch claims.Environment {
+	case "":
+		return "the token of this agent names no Environment, so it changes no Application: the Organization has no single Environment of its default type, or the token is older than this rule; name the Environment where the token is asked for"
+	case environment:
+		return ""
+	}
+	return fmt.Sprintf("this agent works in Environment %q, not in %q; nothing was changed", claims.Environment, environment)
 }
 
 // Update wraps the update route behind appmanage.Confine, which has forced
@@ -290,6 +367,13 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 		if err != nil || !belongs(live, project) || !belongs(file, project) || file.GetName() != name || file.GetNamespace() != org {
 			g.refuse(w, claims, name, "outside-project", fmt.Sprintf("Application %q does not belong to project %q; this agent changes only Applications of that project, and nothing was changed", name, project))
 			return
+		}
+		for _, obj := range []*unstructured.Unstructured{live, file} {
+			environment, _, _ := unstructured.NestedString(obj.Object, "spec", "environmentRef")
+			if refused := environmentRefusal(claims, environment); refused != "" {
+				g.refuse(w, claims, name, "outside-environment", refused)
+				return
+			}
 		}
 		blueprint, _, _ := unstructured.NestedString(file.Object, "spec", "blueprintRef", "name")
 		if workspacegate.IsWorkspace(blueprint) {

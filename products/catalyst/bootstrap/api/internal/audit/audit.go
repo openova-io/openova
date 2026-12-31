@@ -168,6 +168,11 @@ type Event struct {
 	// runs, PhaseResult for the one published after it. Empty for an
 	// event that records one finished change.
 	Phase string `json:"phase,omitempty"`
+
+	// Agent — the agent that acts, set by the Bus from the context of a
+	// request with an agent token (WithAgent). Its JSON fields stand beside
+	// the others.
+	Agent
 }
 
 // The values of Event.Phase.
@@ -322,8 +327,12 @@ func (b *Bus) Transport() string {
 
 // stamp fills what the Bus owns: `ev.Timestamp` is set to
 // time.Now().UTC() if zero, `ev.Result` defaults to "ok" when empty,
-// and `ev.ID` is a new ULID when empty.
-func stamp(ev Event) Event {
+// `ev.ID` is a new ULID when empty, and `ev.Agent` is the agent of ctx when
+// the event names none.
+func stamp(ctx context.Context, ev Event) Event {
+	if ev.Agent == (Agent{}) {
+		ev.Agent = agentOf(ctx)
+	}
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	} else {
@@ -349,7 +358,7 @@ func stamp(ev Event) Event {
 // Use it for a change that has already happened. A caller that must
 // not act without a durable record uses PublishStrict.
 func (b *Bus) Publish(ctx context.Context, ev Event) {
-	ev = stamp(ev)
+	ev = stamp(ctx, ev)
 	first := b.outbox == nil || b.outbox.keep(ev)
 	b.record(ev)
 	var err error
@@ -377,7 +386,7 @@ func (b *Bus) Publish(ctx context.Context, ev Event) {
 // the ring, because the stream does not hold it. The log line is
 // written in both cases.
 func (b *Bus) PublishStrict(ctx context.Context, ev Event) error {
-	ev = stamp(ev)
+	ev = stamp(ctx, ev)
 	err := ErrNoPublisher
 	if b.publisher != nil {
 		err = b.publisher.Publish(ctx, ev)

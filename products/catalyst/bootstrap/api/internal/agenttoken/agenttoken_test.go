@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	fakedynamic "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
@@ -34,6 +35,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgenvironment"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 )
 
@@ -326,11 +328,17 @@ func TestKeySet(t *testing.T) {
 	}
 }
 
+// restrictBy is Restrict that reads the Organization objects of dyn and
+// records in bus.
+func restrictBy(dyn dynamic.Interface, bus *audit.Bus) func(http.Handler) http.Handler {
+	return Restrict(organizationsOf(dyn), bus, func(*http.Request) string { return "dep" })
+}
+
 // restricted runs Restrict for a request carrying claims (nil: none) and
 // returns the status and whether the next handler ran.
 func restricted(claims *auth.Claims, method, path string) (int, bool) {
 	reached := false
-	h := Restrict(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := restrictBy(acmeRoster(), nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached = true
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -432,7 +440,7 @@ func TestAgentTokenThroughTheSessionChain(t *testing.T) {
 	_, out := issue(t, f.tokens, "projected", `{"organization": "acme", "agent": "correlator", "tier": "viewer"}`)
 	pub, _ := f.signer.PublicRSAKey()
 	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID(), LocalIssuer: "https://console." + testFQDN} // no key-set cache: a fetch would panic
-	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(Restrict(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(restrictBy(acmeRoster(), nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))))
 	for _, c := range []struct {
@@ -717,7 +725,8 @@ func organization(slug string, people ...string) *unstructured.Unstructured {
 
 // rosterCluster is a cluster that holds the Organization objects.
 func rosterCluster(objects ...k8sruntime.Object) *fakedynamic.FakeDynamicClient {
-	return fakedynamic.NewSimpleDynamicClient(k8sruntime.NewScheme(), objects...)
+	return fakedynamic.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(),
+		map[schema.GroupVersionResource]string{orgenvironment.Resource: "EnvironmentList"}, objects...)
 }
 
 func organizationsOf(dyn dynamic.Interface) Organizations {
@@ -736,11 +745,23 @@ func actingBody(person string) string {
 	return `{"organization": "acme", "agent": "correlator", "tier": "developer", "actingPerson": "` + person + `"}`
 }
 
-// The people of the Organization acme, and an admin of another Organization.
+// environment is the Environment object name of the Organization org.
+func environment(name, org, envType string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "catalyst.openova.io/v1", "kind": "Environment",
+		"metadata": map[string]any{"name": name},
+		"spec":     map[string]any{"organizationRef": org, "envType": envType},
+	}}
+}
+
+// The people of the Organization acme and its one Environment, and an admin of
+// another Organization.
 func acmeRoster() *fakedynamic.FakeDynamicClient {
 	return rosterCluster(
 		organization("acme", "ana@acme.example", "admin", "olu@acme.example", "Owner", "dev@acme.example", "developer", "vic@acme.example", "viewer"),
 		organization("globex", "gil@globex.example", "admin"),
+		environment("acme-prod", "acme", "prod"),
+		environment("globex-prod", "globex", "prod"),
 	)
 }
 
@@ -756,7 +777,7 @@ func TestActingPersonOfTierAdminGetsTheClaim(t *testing.T) {
 			t.Fatalf("%s: issue = %d %v", person, code, out)
 		}
 		claims := segment(t, out["token"], 1)
-		if got := keysOf(claims); got != "acting_person agent aud caller email email_verified exp iat iss jti org org_id realm_access role sub tier typ" {
+		if got := keysOf(claims); got != "acting_person agent aud caller email email_verified environment exp iat iss jti org org_id realm_access role sub tier typ" {
 			t.Fatalf("%s: claim keys %q", person, got)
 		}
 		if b, _ := json.Marshal(claims["acting_person"]); string(b) != `{"email":"`+strings.ToLower(person)+`","tier":"admin"}` {
@@ -889,7 +910,7 @@ func TestActingPersonThroughTheSessionChain(t *testing.T) {
 	pub, _ := f.signer.PublicRSAKey()
 	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID(), LocalIssuer: "https://console." + testFQDN}
 	var seen *auth.Claims
-	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(Restrict(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(restrictBy(acmeRoster(), nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = auth.ClaimsFromContext(r.Context())
 		w.WriteHeader(http.StatusOK)
 	}))))
