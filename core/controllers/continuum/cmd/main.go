@@ -141,11 +141,11 @@ func (s observationServer) Start(ctx context.Context) error {
 	return nil
 }
 
-// gitToken is the token of the Git servers. It is a mounted file read per
-// request, not a variable read at start: in a follower region the Secret is
+// gitToken is the token of Continuum's own robot on the writer's Git server
+// (gitwrite.ContinuumRobot). It is a mounted file read per request, not a variable read at start: in a follower region the Secret is
 // written after this process has started, and nothing restarts it then.
 func gitToken() gitwrite.TokenSource {
-	return gitwrite.SharedTokenFile(env("GITEA_TOKEN_FILE", "/var/run/continuum/git/token"))
+	return gitwrite.RobotTokenFile(gitwrite.ContinuumRobot, env("GITEA_TOKEN_FILE", "/var/run/continuum/git/token"))
 }
 
 // writerLease builds the writer lease of ADR-0027 when the witness is

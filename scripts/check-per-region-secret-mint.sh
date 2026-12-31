@@ -95,12 +95,13 @@ ALLOWLIST_PER_REGION=(
   # reaches the gateway through its ClusterMesh global Service (gateway.yaml).
   "products/catalyst/chart/templates/org-services/org-services-secrets.yaml|"
   # Secret catalyst-gitea-token: no random value in the template (the word
-  # randAlphaNum is in its comment); the token is the Gitea token its Job mints
-  # against this region's Gitea, valid on that Git server alone, so each
-  # region's own value is right. Its readers under this name run in the region
+  # randAlphaNum is in its comment); its two tokens, the control plane's and that of
+  # Continuum's robot, are Gitea tokens its Job mints against this region's
+  # Gitea, valid on that Git server alone, so each region's own value is
+  # right. Their readers under this name run in the region
   # that minted it: catalyst-api and the controllers of bp-catalyst-platform
   # (the primary region only, slot 13 as above) and that region's Continuum.
-  # A follower's Continuum needs the writer's value and reads it from a copy
+  # A follower's Continuum needs the writer's value of its token and reads it from a copy
   # with a name of its own, continuum-writer-gitea-token, which the
   # Sovereign's API writes
   # (products/catalyst/bootstrap/api/internal/crossregion/inputs.go).

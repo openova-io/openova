@@ -13,7 +13,7 @@ import (
 // TestGiteaStore_WritesThroughTheCommitLibrary: GiteaStore writes the lease
 // and the region files of an Organization repository and of the Sovereign
 // region repo through gitwrite, one commit per write, committed by the
-// shared robot with Requested-Via controller, and keeps compare-and-swap.
+// robot of Continuum with Requested-Via controller, and keeps compare-and-swap.
 func TestGiteaStore_WritesThroughTheCommitLibrary(t *testing.T) {
 	ctx := context.Background()
 	w := fake.New()
@@ -59,8 +59,8 @@ func TestGiteaStore_WritesThroughTheCommitLibrary(t *testing.T) {
 		t.Fatalf("commits = %d, want 8 (a create and an update per file)", len(commits))
 	}
 	for _, c := range commits {
-		if c.Committer.Name != gitwrite.SharedRobot || len(c.Paths) != 1 || !strings.Contains(c.Message, "\nRequested-Via: controller") {
-			t.Errorf("commit %+v: want one file, committer %s, Requested-Via controller", c, gitwrite.SharedRobot)
+		if c.Committer.Name != gitwrite.ContinuumRobot || len(c.Paths) != 1 || !strings.Contains(c.Message, "\nRequested-Via: controller") {
+			t.Errorf("commit %+v: want one file, committer %s, Requested-Via controller", c, gitwrite.ContinuumRobot)
 		}
 	}
 }

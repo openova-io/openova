@@ -47,9 +47,9 @@ type Store interface {
 }
 
 // GiteaStore is Store over the writer region's Gitea, through the commit
-// library gitwrite: an Organization repository (no Path) with the scope
-// org-rendered, the Sovereign region repo (Path "clusters/<fqdn>") with
-// fleet-rendered.
+// library gitwrite, as Continuum's own robot: an Organization repository (no
+// Path) with the scope continuum-org, the Sovereign region repo (Path
+// "clusters/<fqdn>") with continuum-fleet.
 type GiteaStore struct {
 	Writer gitwrite.Writer
 }
@@ -59,13 +59,13 @@ type GiteaStore struct {
 func (r Repo) scope() gitwrite.Scope {
 	root := strings.TrimSuffix(r.Path, "/")
 	if root == "" {
-		return gitwrite.OrgRendered()
+		return gitwrite.ContinuumOrg()
 	}
 	fqdn, ok := strings.CutPrefix(root, "clusters/")
 	if !ok {
 		fqdn = ""
 	}
-	return gitwrite.FleetRendered(fqdn)
+	return gitwrite.ContinuumFleet(fqdn)
 }
 
 func (r Repo) gitRepo() gitwrite.Repo {
