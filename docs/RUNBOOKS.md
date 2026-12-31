@@ -1602,7 +1602,16 @@ A create request may ask that the Sovereign stands complete for some hours befor
 
 **When the status was emptied after *parent-release* had ended,** the engine writes `custodyHolder: self` again from the ended Job, repeats neither that step nor *ownership-pivot*, and goes on with *egress-block-test*. The console names the Sovereign as the holder of its custody as before. The other facts of the two steps (`pivot.*`, `release.*`) do not come back. One of them is needed later: a rotation of the cloud key stops with "the status holds no pivot.bootstrapSecretKeys". It holds names and no secret: a JSON object from each credential field of the provider pack to its key in the Secret `flux-system/cloud-credentials`, as the pack's `main.tf` writes them. Write it back by hand before the rotation.
 
-**When *egress-block-test* was killed while it held the network closed,** the engine opens every region itself, each with its own attempts, and goes on after a restart until each is read back as open. The key `egressHoldRegionsLeft` of the status ConfigMap names the regions that are left (`primary` is the engine's own); it is empty once all are open. While the step runs it names every region of the proof. A region that stays in it after the step has ended does not answer: look at that region's API server, the reason of each attempt is in the log of catalyst-api.
+**When *egress-block-test* was killed while it held the network closed,** the engine opens every region itself, each with its own attempts, and goes on after a restart until each is read back as open. Two keys of the status ConfigMap, which `GET /api/v1/sovereign/cutover/status` returns under `raw`, say how far it is, at the latest one minute after the step's end:
+
+| Key | What it says |
+|---|---|
+| `egressHoldRegionsLeft` | The regions that are left; `primary` is the engine's own. Empty once all are open. While the step runs it names every region of the proof |
+| `egressHoldRegionsLeftWhy` | For each region that is left, what the last attempt failed with, for example `<region>: ... connection refused`. Empty while the step runs and once all are open |
+
+A region that stays there does not let the engine in: put right what the second key names, the engine goes on by itself. `further-regions-not-measured` in place of a region means that the list of the further regions could not be read. It stands in the Secret `cutover-secondary-kubeconfigs`, from which the step has its access to them too, and the reason says what is wrong with it; once it can be read, the regions in it are opened. A list that cannot be read is never taken for an empty one: no new proof begins then, and in the proof a region whose HelmReleases or Kustomizations cannot be read counts as failed.
+
+**When the Pod of the step was ended and the next one cannot start,** for example because no node has room for it, the engine waits three minutes for that Pod, not for the end of the step's time. Then it removes the step's Job, opens the regions, and the step fails; `lastError` names the Pod and why it did not start. Put that right and start the cutover again (`POST /api/v1/sovereign/cutover/start`).
 
 ### 2.32 The gate's own mailbox, and part two of a judgment
 

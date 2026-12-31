@@ -80,6 +80,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -778,28 +779,33 @@ var reapCutoverEgressPolicy = func(ctx context.Context, deps *cutoverDeps) error
 }
 
 // egressHoldOf hands package egresshold what it needs: every region with its
-// own client, the step's Job and the cutover's status. A region's kubeconfig is
-// looked up at every attempt, so a replaced one is used at the next.
+// own client, the step's Job and the cutover's status. The further regions, their
+// names and their access, come from the Secret the step mounts (SOV-733); it is
+// read at every attempt, so a replaced kubeconfig is used at the next.
 func egressHoldOf(h *Handler, deps *cutoverDeps) egresshold.Installation {
-	secondaries := func() map[string]string {
-		dep := h.resolveCutoverDeployment()
-		return secondaryKubeconfigsForCutover(dep, childDeployments(h)...).paths
-	}
+	regions := pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory)
 	return egresshold.Installation{
-		Regions: func() []string { return append(slices.Collect(maps.Keys(secondaries())), egresshold.Primary) },
+		Regions: func(ctx context.Context) (names []string, err error) {
+			found, missing := regions(ctx)
+			for _, r := range found {
+				names = append(names, r.Name)
+			}
+			if len(missing) > 0 {
+				err = errors.New(strings.Join(missing, "; "))
+			}
+			return names, err
+		},
 		Open: func(ctx context.Context, region string) error {
 			if region == egresshold.Primary {
 				return reapCutoverEgressPolicy(ctx, deps)
 			}
-			path, ok := secondaries()[region]
-			if !ok {
-				return fmt.Errorf("no kubeconfig of region %s is on this Sovereign", region)
+			found, missing := regions(ctx)
+			for _, r := range found {
+				if r.Name == region {
+					return egresshold.Open(ctx, r.Client)
+				}
 			}
-			core, err := h.clientsetFromKubeconfigPath(path)
-			if err != nil {
-				return err
-			}
-			return egresshold.Open(ctx, core)
+			return fmt.Errorf("no access to region %s: the Secret %s names no usable kubeconfig of it %v", region, cutoverSecondaryKubeconfigsSecretName(), missing)
 		},
 		Phase:  func(ctx context.Context) (egresshold.Phase, error) { return egressHoldPhase(ctx, deps) },
 		Read:   func(ctx context.Context) (map[string]string, error) { return readCutoverStatus(ctx, deps) },
