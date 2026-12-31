@@ -106,6 +106,10 @@ type Record struct {
 	// repeated wipe ends such a record (docs/adr/0047).
 	WipeAskedAt *time.Time `json:"wipeAskedAt,omitempty"`
 
+	// WipeOrder is what the last wipe request leaves for a start of the API
+	// that finds the wipe unfinished (internal/wiperesume).
+	WipeOrder *WipeOrder `json:"wipeOrder,omitempty"`
+
 	// DisksLeft: the last destroy left a disk, or could not look for one. The
 	// record is what still names it, so the janitor keeps the record until a
 	// wipe leaves none.
@@ -155,6 +159,16 @@ type Record struct {
 	// The parent looks again until nothing is owed (Settled), after a restart
 	// too (lifecycle.InstallationLoop). A Sovereign does not hold it.
 	Installation *InstallationDelivery `json:"installationDelivery,omitempty"`
+}
+
+// WipeOrder is one wipe request as its record keeps it. It holds no value of a
+// credential. It is not changed after it was written.
+type WipeOrder struct {
+	// Access says, per cloud provider, whose access the wipe uses: "parent" or
+	// "own" (sent with the request, or the installation's own).
+	Access map[string]string `json:"access,omitempty"`
+	// TakenUp is how many starts of the API took this request up again.
+	TakenUp int `json:"takenUp,omitempty"`
 }
 
 // InstallationDelivery is one look at the installation document in every

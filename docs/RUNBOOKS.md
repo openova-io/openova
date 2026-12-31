@@ -147,6 +147,8 @@ On kom4dc the pushed cloud-init log is the **ONLY** Phase-1 forensic (no sshd, n
 
 Wipe via the canonical endpoint only — `POST https://console.openova.io/sovereign/api/v1/deployments/{id}/wipe` — and **never wipe a converged env while it retains verification value**: walk everything walkable and commit the evidence before any wipe (§0.5 gate (b) applies to wipes too).
 
+A restart of the API during a wipe needs no new request: the start takes the wipe up again, and a second request meanwhile is answered 409. The record keeps no credential, so the wipe goes on with the access that the installation's record or the variables file of its work folder still holds, and with the parent's own mounted access only for a cloud whose wipe a sovereign-admin started with it. Where the access to a cloud was sent with the request or the create and is kept nowhere, the deployment ends `failed`; its `error` names the cloud and the missing field. The record and the work folders stay: ask for the wipe again and send that field. The same request is taken up at most five times.
+
 ### 0.7 Flight checklist — wipe, sweep, fire
 
 A flight is one fresh installation. Every flight runs these three steps in this order, through `scripts/sovereign-lifecycle.sh`. Each step fails closed: a step that cannot measure refuses.

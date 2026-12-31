@@ -13,7 +13,7 @@ import (
 //
 //  1. handler.StartRestored starts the background work of the deployments handler.New
 //     restored from the store (resumed Phase-1 watches, mesh reconciles, retry calls,
-//     orphaned PDM releases, ...). New holds that work: it reads fields main sets after
+//     orphaned PDM releases, unfinished wipes, ...). New holds that work: it reads fields main sets after
 //     New returns (the console gate, the k8s cache, the hand-over signer, ...), and
 //     started inside New it raced those writes.
 //  2. ResumeInterruptedCutover re-fires a Self-Sovereignty Cutover a restart interrupted.
