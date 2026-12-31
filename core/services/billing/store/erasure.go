@@ -111,8 +111,9 @@ type ErasureReport struct {
 
 // erasureMigrations is appended to the migrations of Migrate. The keeping
 // time has no default: the law differs by country, so each Sovereign records
-// its own. The address itself is never written here; its digest goes when
-// the last service has answered.
+// its own. The address itself is never written here; its digest goes
+// from customer_erasures when the last service has answered and stays in
+// erased_addresses, by which a later write is judged.
 var erasureMigrations = append([]string{
 	`ALTER TABLE settings ADD COLUMN IF NOT EXISTS purchase_records_keep_months INT
 		CHECK (purchase_records_keep_months BETWEEN 1 AND 600)`,

@@ -52,6 +52,7 @@ var erasureColumns = map[string]map[string]string{
 	"deleted_organizations": {"tenant_id": noPerson, "deleted_at": noPerson},
 	"customer_erasures": {"id": noPerson, "user_id": keptUser, "address_digest": keptUser, "keep_months": noPerson,
 		"requested_by": pseudonym, "requested_at": noPerson, "completed_at": noPerson, "billing_answer": noPerson},
+	"erased_addresses":         {"erasure_id": noPerson, "address_digest": keptUser},
 	"customer_erasure_results": {"erasure_id": noPerson, "service": noPerson, "removed": noPerson, "kept": noPerson, "answered_at": noPerson},
 }
 
@@ -313,7 +314,7 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 		"+ invoices of the former card checkout: 1, 2032-06-30",
 		"+ subscriptions of the former card checkout: 1, 2032-06-30",
 		"+ orders without a payment: 1, no end",
-		"+ user id on the customer's row, with the digest of the address in the request of this erasure: 1, no end",
+		"+ user id on the customer's row, with the digest of the erased address: 1, no end",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("answer:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

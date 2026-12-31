@@ -190,9 +190,11 @@ func (e *ownErasure) mentions(ctx context.Context) error {
 	}
 	alias := "erased:" + e.id
 	const what = "mentions in the history, now a pseudonym"
+	// The user id may be the address that another account has now.
+	const otherAccount = ` AND NOT EXISTS (SELECT 1 FROM customers WHERE lower(btrim(email)) = lower(btrim($1)))`
 	for _, query := range []string{
-		`UPDATE promo_codes SET revoked_by = $2 WHERE revoked_by = $1`,
-		`UPDATE customer_erasures SET requested_by = $2 WHERE requested_by = $1`,
+		`UPDATE promo_codes SET revoked_by = $2 WHERE revoked_by = $1` + otherAccount,
+		`UPDATE customer_erasures SET requested_by = $2 WHERE requested_by = $1` + otherAccount,
 	} {
 		if err := e.remove(ctx, what, query, e.userID, alias); err != nil {
 			return err
@@ -206,11 +208,20 @@ func (e *ownErasure) mentions(ctx context.Context) error {
 		if m.json {
 			cast = "::jsonb"
 		}
-		pattern := fmt.Sprintf(`(SELECT billing_address_pattern($1, %t))`, m.json)
-		if err := e.remove(ctx, what, `UPDATE `+m.table+` SET `+m.column+` = regexp_replace(`+m.column+`::text, `+pattern+`, $2, 'g')`+cast+`
-			WHERE `+m.column+`::text ~ `+pattern, e.address, alias); err != nil {
+		text := m.column + `::text`
+		clean := fmt.Sprintf(`billing_erase_address(%s, $1, %t, $2)`, text, m.json)
+		if err := e.remove(ctx, what, `UPDATE `+m.table+` SET `+m.column+` = `+clean+cast+`
+			WHERE `+text+fmt.Sprintf(` ~ (SELECT billing_address_pattern($1, %t))`, m.json)+` AND `+clean+` <> `+text,
+			e.address, alias); err != nil {
 			return err
 		}
+	}
+	// Last: with the digest there the triggers judge every column of a row, and
+	// the report counts each mention. The address may be a newer one than the
+	// request was made for.
+	if _, err := e.tx.ExecContext(ctx, `INSERT INTO erased_addresses (erasure_id, address_digest) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		e.id, ErasureAddressDigest(e.id, e.address)); err != nil {
+		return fmt.Errorf("store: erase: remember the digest: %w", err)
 	}
 	return nil
 }
@@ -254,7 +265,7 @@ func (e *ownErasure) identifiers(ctx context.Context) error {
 	if strings.Contains(e.userID, "@") {
 		reason = erasureUserIDAddressReason
 	}
-	e.keep("user id on the customer's row, with the digest of the address in the request of this erasure", 1, reason, nil)
+	e.keep("user id on the customer's row, with the digest of the erased address", 1, reason, nil)
 	if e.address == "" {
 		return nil
 	}

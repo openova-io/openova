@@ -369,10 +369,15 @@ bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
   front (`Thanks.p1@example.com`).
 - **Afterwards:** triggers in the database (`store/erasure_after.go`) judge each
   text that is written to those columns, whichever replica or release writes
-  it, and put the same pseudonym there. They compare with the digest in the
-  request of the erasure, so no code deletes a
-  `catalyst.erasure.requested.v1` row from `event_outbox`. An address that an
-  account has now is not touched. A checkout of an erased customer is refused
+  it, and put the same pseudonym there. They compare with `erased_addresses`,
+  billing's own table: the erasure id and the digest of the address with that id
+  as salt. It holds no address and no secret key, so who can read it can test an
+  address he already knows; nothing deletes its rows.
+- **Another account is never rewritten:** an address that a customer row holds
+  now stays, also where it contains the erased one. `ann+shop@example.com` is
+  read as the mailbox of the erased `ann@example.com` unless an account has it;
+  the erased `ann+shop@` never touches `ann@`.
+- **A late checkout:** a checkout of an erased customer is refused
   with 409 and writes nothing; a debit for an order paid before still counts.
 
 A new table or column is judged in `erasureColumns`

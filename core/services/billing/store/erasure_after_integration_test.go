@@ -282,8 +282,7 @@ func TestEraseCustomer_NothingWritesTheAddressAgain(t *testing.T) {
 	}
 
 	// every column that may name a person, by a statement of its own. The
-	// requests of the erasures keep their payload: it carries the digest that a
-	// written text is compared with.
+	// request that waits in the outbox keeps its payload: the services need it.
 	mustExec(t, db, `INSERT INTO promo_codes (code, credit_omr) VALUES ('RAW', 1)`)
 	for _, m := range erasureMentions {
 		value, where := "'x "+address+"'", ""
