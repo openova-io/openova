@@ -179,7 +179,8 @@ list_of() { q 'select(.kind == "ConfigMap" and .metadata.name == "ob-contexts") 
 gone() {  # gone <out> <render before> <organizationContexts JSON> [buckets JSON]: the next revision after <render before>
   render "$1" "${4:-[]}" --set-json "previousContexts=$(list_of "$2")" --set-json "organizationContexts=$3"
 }
-removal() { yq ea -o=json -I=0 '[select(.kind == "Job")] | map([.metadata.annotations["helm.sh/hook"] // "", (.spec.template.spec.containers[0].env | map(select(.name == "MODE" or .name == "DELETE_BUCKET" or .name == "BUCKET") | .value) | join(" "))])' "$1"; }
+# jq maps the Jobs, not yq: with no Job in the render the yq of the release workflow (v4.44.3) lets `//` give one entry.
+removal() { yq ea -o=json -I=0 '[select(.kind == "Job")]' "$1" | jq -c 'map([.metadata.annotations["helm.sh/hook"] // "", (.spec.template.spec.containers[0].env | map(select(.name == "MODE" or .name == "DELETE_BUCKET" or .name == "BUCKET") | .value) | join(" "))])'; }
 names_of() { q 'select(.kind == "ConfigMap" and .metadata.name == "ob-contexts") | .metadata.annotations["catalyst.openova.io/context-namespaces"]' "$1"; }
 render "$TMP/before.yaml" '[]' --set-json "organizationContexts={\"acme\":{\"acme\":[$(ctx acme probe objects)]}}"
 check "R12 the list's annotation names the Organization that holds a bucket" test "$(names_of "$TMP/before.yaml")" = acme
