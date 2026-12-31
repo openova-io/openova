@@ -328,6 +328,15 @@ spec:
             - name: CATALYST_CONSOLE_TLS_CLUSTER_ISSUER
               value: {{ required "global.wildcardCertIssuer (the issuer of the own zone) is required when global.orgDNS is local" .Values.global.wildcardCertIssuer | quote }}
             {{- end }}
+            # NATS_URL: the bus on which the controller announces a deleted
+            # Organization (catalyst.tenant.deleted); without it the notices of
+            # that Organization stay for the next one of its name. The address
+            # is catalyst-api's (catalystApi.natsURL). Without a Sovereign no
+            # bus is installed and the controller runs without one.
+            {{- if and .Values.global.sovereignFQDN (not (hasKey (.Values.controllers.organization.env | default dict) "NATS_URL")) }}
+            - name: NATS_URL
+              value: {{ .Values.catalystApi.natsURL | default "nats://nats-jetstream.nats-system.svc.cluster.local:4222" | quote }}
+            {{- end }}
             # AIP-204: no CATALYST_AGENT_SPACE_API_URL and no agent-platform
             # certificate here. The agent-space Deployment
             # (organization-agent-space-deployment.yaml) writes each
