@@ -20,7 +20,7 @@ same() { if [ "$2" = "$3" ]; then echo "[login-renewal] PASS $1"; else echo "[lo
 cp -R "$CHART" "$TMP/chart"
 T="$TMP/chart/templates/login-renewal.yaml"
 sed -i -E 's/lookup "[a-z0-9.\/]+" "?(\$?[A-Za-z]+)"? ([^ ]+) ([^ )]+)/get (default dict $.Values.world) (printf "%s\/%s\/%s" "\1" \2 \3)/; s/"\$kind"/$kind/' "$T"
-same "every lookup of the renewal reads the world" "$(grep -c 'get (default dict $.Values.world)' "$T") $(grep -c 'lookup "' "$T" || true)" "6 0"
+same "every lookup of the renewal reads the world" "$(grep -c 'get (default dict $.Values.world)' "$T") $(grep -c 'lookup "' "$T" || true)" "7 0"
 
 M=reflector.v1.k8s.emberstack.com
 cat > "$TMP/handed.yaml" <<YAML
@@ -43,6 +43,8 @@ YAML
 cat > "$TMP/halfway.yaml" <<YAML
 world:
   Secret/org-acme/pg-app: { metadata: { uid: u-2, annotations: { $M/reflection-auto-enabled: "false" } } }
+  Namespace//: { items: [{ metadata: { name: org-acme } }, { metadata: { name: org-other } }, { metadata: { name: empty } }] }
+  Role/org-other/pg-login-renewal: { metadata: { name: pg-login-renewal } }
   Cluster/org-acme/pg: { metadata: { annotations: { openova.io/login-renewal: u-1 } } }
 YAML
 render() { # render <case> [<helm argument> ...]
@@ -71,6 +73,8 @@ same "no right for the whole cluster" "$(yq ea -N '[select(.kind == "ClusterRole
 
 render halfway -f "$TMP/halfway.yaml"
 same "a renewal that stopped after the change: no second change" "$(steps halfway) $(marked halfway)" "created login done u-1"
+same "the rights a stopped renewal left are rendered again, to go with the hook" \
+  "$(yq ea -N '[select(.kind == "Role" and .metadata.name == "pg-login-renewal") | .metadata.namespace] | join(" ")' "$TMP/halfway.out")" "org-acme org-other"
 render new
 render kept -f "$TMP/kept.yaml"
 same "a login that was never copied, and a new installation" "$(steps kept)$(marked kept) $(steps new)$(marked new)" "none none"

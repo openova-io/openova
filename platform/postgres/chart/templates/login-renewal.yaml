@@ -40,7 +40,9 @@ handed on.
 
 The rights are for this one Secret name, this Cluster and those workloads, and
 in another namespace only to delete the copy that stands there. They are hook
-objects and go with the Job.
+objects and go with the Job. Those of a Job that failed stay; the next renewal
+renders them again wherever they stand, also where no copy is left, and so takes
+them away.
 
 Limits: a server whose upgrade to SEC-616 ran before this file came has no mark
 left; the annotation with the uid of its Secret, set on the Cluster, orders the
@@ -58,11 +60,15 @@ namespace is not restarted.
 {{- $live := lookup "v1" "Secret" $ns $secret | default dict }}
 {{- $old := eq (dig "metadata" "uid" "" $live) $uid }}
 {{- $copies := list }}
+{{- $places := list $ns }}
 {{- range (lookup "v1" "Namespace" "" "" | default dict).items }}
 {{- $there := .metadata.name }}
 {{- $copy := lookup "v1" "Secret" $there $secret | default dict }}
 {{- if and (ne $there $ns) (eq (dig "metadata" "annotations" "reflector.v1.k8s.emberstack.com/reflects" "" $copy) $source) }}
 {{- $copies = append $copies $there }}
+{{- $places = append $places $there }}
+{{- else if and (ne $there $ns) (lookup "rbac.authorization.k8s.io/v1" "Role" $there $name) }}
+{{- $places = append $places $there }}
 {{- end }}
 {{- end }}
 {{- $workloads := dict "deployments" list "statefulsets" list "daemonsets" list }}
@@ -144,7 +150,7 @@ data:
   {{- $items = append $items (dict "apiVersion" "v1" "kind" "Secret" "metadata" (dict "name" $secret "namespace" .)) }}
   {{- end }}
   copies.json: {{ dict "apiVersion" "v1" "kind" "List" "items" $items | toJson | quote }}
-{{- range $there := prepend $copies $ns }}
+{{- range $there := $places }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
