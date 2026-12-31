@@ -258,6 +258,49 @@ func TestAFireOfANightIsNotSentOnlyWhenItsLogSaysSo(t *testing.T) {
 	}
 }
 
+// The mothership key can wipe. The last job of a flight shreds it, but for a night that is handed on, whose
+// removal needs it: a red flight of a night leaves no login at all, one that is ready leaves the gate's.
+func TestAFlightLeavesTheMothershipKeyOnlyToTheRemovalOfItsNight(t *testing.T) {
+	logins := []string{"keys/mothership-key", "keys/parent-kubeconfig", "keys/owner-mailbox", "store/kubeconfig-a", "store/kubeconfig-b"}
+	jobs, _ := workflow(t, "release-flight.yaml")["jobs"].(yamlMap)
+	if cond, _ := jobs["end"].(yamlMap)["if"].(string); !strings.Contains(cond, "always()") {
+		t.Fatalf("the job end runs if %q: not after a red flight", cond)
+	}
+	for _, c := range []struct {
+		night, ready string
+		left         []string
+	}{
+		{aNight, "failure", nil},
+		{aNight, "skipped", nil},
+		{aNight, "cancelled", nil},
+		{aNight, "", nil},
+		{"", "failure", nil},
+		{aNight, "success", logins},
+		{"", "success", logins[1:]},
+	} {
+		t.Run("night "+c.night+", ready "+c.ready, func(t *testing.T) {
+			r := newNightRun(t)
+			if err := os.Mkdir(filepath.Join(r.dir, "store"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range append([]string{"keys/run/key/mothership.pem"}, logins...) {
+				r.write(f, "a login")
+			}
+			r.env["OWNCI_FLIGHT_STORE"] = filepath.Join(r.dir, "store")
+			r.ctx["inputs.night"], r.ctx["needs.ready.result"] = c.night, c.ready
+			if !r.step(stepCalled(t, stepsOf(t, "release-flight.yaml", "end"), "Shred the run directory and the mothership key")) {
+				t.Error("the step is red")
+			}
+			for _, f := range append([]string{"keys/run"}, logins...) {
+				_, err := os.Stat(filepath.Join(r.dir, f))
+				if want := slices.Contains(c.left, f); (err == nil) != want {
+					t.Errorf("%s is there: %t, want %t (%v)", f, err == nil, want, err)
+				}
+			}
+		})
+	}
+}
+
 // release-night-end.yaml removes exactly what may-remove printed, after it printed it, with the
 // variables document opened and the first-boot log stored before; and closes the night only after a sweep.
 func TestTheEndOfANightRemovesOnlyWhatItMayRemove(t *testing.T) {
