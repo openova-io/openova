@@ -87,6 +87,12 @@ func TestArchiveLoopEnds(t *testing.T) {
 		t.Errorf("no work folder is on record as %+v", s)
 	}
 
+	var released ArchiveState
+	archiveTestLoop(&loops, &released, func() error { return ErrReleasedFromParent }).Run()
+	if s := released.Get(); !s.ReleasedFromParent || s.ConfirmedAt != nil || s.Waiting != "" || !s.Settled() {
+		t.Errorf("an installation that refuses its parent is on record as %+v", s)
+	}
+
 	var gone ArchiveState
 	due, sends := true, 0
 	l := archiveTestLoop(&loops, &gone, func() error { sends++; due = false; return errors.New("no answer") })

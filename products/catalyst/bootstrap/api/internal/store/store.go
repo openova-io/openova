@@ -168,14 +168,17 @@ type Record struct {
 type ArchiveDelivery struct {
 	ConfirmedAt   *time.Time `json:"confirmedAt,omitempty"`   // when the installation confirmed it
 	NothingToSend bool       `json:"nothingToSend,omitempty"` // the parent holds no work folder
-	Waiting       string     `json:"waiting,omitempty"`       // what is still waited for, with the last answer
-	Attempts      int        `json:"attempts"`                // the rounds of sending so far
-	CheckedAt     time.Time  `json:"checkedAt,omitzero"`      // the end of the last round
+	// ReleasedFromParent: the installation takes no call of its parent any more.
+	// That answer is final, so nothing is sent again.
+	ReleasedFromParent bool      `json:"releasedFromParent,omitempty"`
+	Waiting            string    `json:"waiting,omitempty"`  // what is still waited for, with the last answer
+	Attempts           int       `json:"attempts"`           // the rounds of sending so far
+	CheckedAt          time.Time `json:"checkedAt,omitzero"` // the end of the last round
 }
 
 // Settled: the parent owes the installation no archive.
 func (d *ArchiveDelivery) Settled() bool {
-	return d != nil && (d.ConfirmedAt != nil || d.NothingToSend)
+	return d != nil && (d.ConfirmedAt != nil || d.NothingToSend || d.ReleasedFromParent)
 }
 
 // InstallationDelivery is one look at the installation document in every
@@ -217,9 +220,15 @@ type Custody struct {
 	// CloudAccount says which account the child lives in: written once, at
 	// creation, and never a credential.
 	CloudAccount string `json:"cloudAccount,omitempty"`
-	// ReleaseTokenHash is the SHA-256 (hex) of the child's release token,
-	// never the token. A tombstone holds none.
+	// ReleaseTokenHash is the SHA-256 (hex) of the child's release token, never
+	// the token: of the last one a child confirmed, or the one an earlier
+	// version of the parent sent. A tombstone holds none.
 	ReleaseTokenHash string `json:"releaseTokenHash,omitempty"`
+	// UnconfirmedReleaseTokenHashes are those of the tokens sent since then.
+	// The child may hold any of them, because an answer can be lost, or none,
+	// because it can refuse the send. So all are valid beside ReleaseTokenHash
+	// until the child confirms the next token.
+	UnconfirmedReleaseTokenHashes []string `json:"releaseTokenHashesUnconfirmed,omitempty"`
 	// ReleasedAt, StateSerial and StateLineage are written by the release:
 	// when, and the OpenTofu state the child said it holds.
 	ReleasedAt   *time.Time `json:"releasedAt,omitempty"`
@@ -238,6 +247,14 @@ type Custody struct {
 	// CredentialAdopted: the child goes on with the key it was created with.
 	// No key was revoked, whatever the release body says.
 	CredentialAdopted bool `json:"credentialAdopted,omitempty"`
+}
+
+// ReleaseTokenHashes returns the hash of every token that releases the child.
+func (c Custody) ReleaseTokenHashes() []string {
+	if c.ReleaseTokenHash == "" {
+		return c.UnconfirmedReleaseTokenHashes
+	}
+	return append([]string{c.ReleaseTokenHash}, c.UnconfirmedReleaseTokenHashes...)
 }
 
 // RetryCall is one accepted retry call of a deployment.

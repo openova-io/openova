@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -203,5 +205,125 @@ func TestArchiveDelivery_DueEnds(t *testing.T) {
 				t.Errorf("owed = %t, due = %t, want %t and %t", owed, due, tc.owed, tc.due)
 			}
 		})
+	}
+}
+
+// TestArchiveDelivery_UnconfirmedSendKeepsTheToken (SOV-661): the Sovereign
+// holds the token of an earlier send that the parent has no confirmation of. The
+// parent starts again and sends once more, and the Sovereign refuses it or is not
+// reached. The token it holds still releases the parent.
+func TestArchiveDelivery_UnconfirmedSendKeepsTheToken(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer func(w http.ResponseWriter)
+		ends   bool // the answer is final: the loop ends by itself
+	}{
+		"it refuses its parent": {func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"released-from-parent"}`))
+		}, true},
+		"it is not reached": {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SOVEREIGN_FQDN", "")
+			t.Setenv("CATALYST_HANDOVER_EXPORT_BUDGET_SECONDS", "0.1")
+			t.Setenv("CATALYST_HANDOVER_EXPORT_MAX_BACKOFF_SECONDS", "0.02")
+			f := newRelFixture(t)
+			f.h.SetHandoverSigner(loadTestSigner(t))
+			held := "the-token-an-earlier-parent-sent"
+			f.dep.custody.ReleaseTokenHash = sha256Hex(held)
+
+			// The child takes the next token, and its answer is lost.
+			var token string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body tofuArchiveRequest
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				token = body.ReleaseToken
+				w.WriteHeader(http.StatusBadGateway)
+			}))
+			f.h.SetHandoverTargetURL(srv.URL)
+			f.h.SetHandoverHTTPClient(srv.Client())
+			for range 2 {
+				if err := f.h.exportTofuArchiveToChild(relID, relFQDN); err == nil {
+					t.Fatal("a lost answer counts as a confirmation")
+				}
+			}
+			srv.Close()
+			if n := len(f.dep.custody.UnconfirmedReleaseTokenHashes); n != 1 {
+				t.Errorf("two rounds of one parent left %d hashes, want 1", n)
+			}
+
+			// The parent starts again: it knows the record alone.
+			rec, err := f.st.Load(relID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again := fromRecord(rec)
+			f.h.deployments.Store(relID, again)
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { tc.answer(w) }))
+			t.Cleanup(srv.Close)
+			f.h.SetHandoverTargetURL(srv.URL)
+			f.h.SetHandoverHTTPClient(srv.Client())
+			ended := make(chan struct{})
+			go func() { archiveLoop(f.h, again).Run(); close(ended) }()
+			t.Cleanup(func() { f.h.deployments.Delete(relID); f.h.loops.Wake(relID); <-ended })
+			var got *store.ArchiveDelivery
+			for deadline := time.Now().Add(15 * time.Second); got == nil; time.Sleep(5 * time.Millisecond) {
+				if got = again.archive.Get(); got == nil && time.Now().After(deadline) {
+					t.Fatal("no round of sending ended")
+				}
+			}
+			if got.ConfirmedAt != nil || got.ReleasedFromParent != tc.ends || got.Settled() != tc.ends {
+				t.Errorf("the record says %+v", got)
+			}
+			if tc.ends {
+				<-ended
+			}
+
+			// Every token the child may hold is taken; one it never got is not.
+			for _, hash := range []string{sha256Hex(held), sha256Hex(token)} {
+				if !slices.Contains(again.custody.ReleaseTokenHashes(), hash) {
+					t.Error("a token the Sovereign may hold is no longer valid")
+				}
+			}
+			if child, _ := childRecordOf(again); len(child.Custody.ReleaseTokenHashes()) != 0 {
+				t.Error("the record for the child holds hashes of its release tokens")
+			}
+			const path = "/api/v1/handover/finalise/" + relID
+			if r := call(f.router(), http.MethodPost, path, "another-token", releaseBody(7)); r.Code != http.StatusUnauthorized {
+				t.Errorf("another token: status %d, want 401", r.Code)
+			}
+			// The child repeats its call on a 5xx: a loop that still stands leaves
+			// the first release not complete.
+			var r *httptest.ResponseRecorder
+			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				r = call(f.router(), http.MethodPost, path, token, releaseBody(7))
+				if r.Code < 500 || time.Now().After(deadline) {
+					break
+				}
+			}
+			if r.Code != http.StatusOK {
+				t.Fatalf("the release call answers %d: %s", r.Code, r.Body)
+			}
+			if tomb, err := f.st.Load(relID); err != nil || !lifecycle.IsTombstone(tomb) || len(tomb.Custody.ReleaseTokenHashes()) != 0 {
+				t.Errorf("after the release the record is no tombstone without a token (%v)", err)
+			}
+		})
+	}
+}
+
+// TestArchiveDelivery_RefusedResendKeepsTheRelease (SOV-661): the smallest form
+// of the fault. A parent that starts again sends to a Sovereign that refuses it;
+// the token the Sovereign holds releases the parent afterwards.
+func TestArchiveDelivery_RefusedResendKeepsTheRelease(t *testing.T) {
+	f := newRelFixture(t)
+	const held = "the-token-the-sovereign-holds"
+	f.dep.custody.ReleaseTokenHash = sha256Hex(held)
+	f.recv.status, f.recv.respBody = http.StatusUnauthorized, []byte(`{"error":"released-from-parent"}`)
+	f.send(t)
+	if f.recv.called != 1 {
+		t.Fatalf("%d archives sent, want 1", f.recv.called)
+	}
+	if r := call(f.router(), http.MethodPost, "/api/v1/handover/finalise/"+relID, held, releaseBody(7)); r.Code != http.StatusOK {
+		t.Fatalf("the release call answers %d, want 200: %s", r.Code, r.Body)
 	}
 }

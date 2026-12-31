@@ -241,6 +241,10 @@ type Deployment struct {
 	// custody is the record's custody fields (SOV-430): the account, the
 	// hash of the release token, the release. Guarded by mu.
 	custody store.Custody
+	// releaseToken is the release token of a send the child has not confirmed.
+	// The next round sends the same one, so the record gains one hash per start
+	// of the parent and not one per round. It is on no record.
+	releaseToken string
 
 	// lastWipeReport — the most recent wipeResponse produced by an
 	// async wipe purge (#5193), surfaced via State() so GET

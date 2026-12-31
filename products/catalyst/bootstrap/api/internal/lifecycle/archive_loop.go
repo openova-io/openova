@@ -22,6 +22,9 @@ const (
 // ErrNothingToSend: the parent holds no work folder for the deployment.
 var ErrNothingToSend = errors.New("the parent holds no work folder of this deployment")
 
+// ErrReleasedFromParent: the installation refuses its parent for good.
+var ErrReleasedFromParent = errors.New("the installation takes no call of its parent any more")
+
 // ArchiveState holds what is on record about a deployment's hand-over archive.
 // The zero value has recorded nothing. It is safe for concurrent use.
 type ArchiveState struct {
@@ -54,8 +57,8 @@ func (s *ArchiveState) Owe() {
 	s.last = &store.ArchiveDelivery{Waiting: archiveWaiting + " yet"}
 }
 
-// Settled is true once the installation confirmed the archive, or the parent
-// has none to send.
+// Settled is true once the installation confirmed the archive or refuses its
+// parent for good, or the parent has none to send.
 func (s *ArchiveState) Settled() bool { return s.Get().Settled() }
 
 func (s *ArchiveState) asked() int {
@@ -81,6 +84,8 @@ func (s *ArchiveState) sent(asked int, err error) (before, now *store.ArchiveDel
 		now.ConfirmedAt = &at
 	case errors.Is(err, ErrNothingToSend):
 		now.NothingToSend = true
+	case errors.Is(err, ErrReleasedFromParent):
+		now.ReleasedFromParent = true
 	default:
 		now.Waiting = archiveWaiting + ": " + err.Error()
 	}
@@ -92,7 +97,8 @@ func (s *ArchiveState) sent(asked int, err error) (before, now *store.ArchiveDel
 // confirms it (SOV-661). It is level-triggered: the record says what is owed
 // (State, Save), the receiver takes the same archive twice, and a restart
 // begins with a send. It goes on after the hand-over, as InstallationLoop does,
-// and ends on the confirmation, or when the record is no longer due.
+// and ends on the confirmation, on the answer that the installation is released
+// from its parent, or when the record is no longer due.
 type ArchiveLoop struct {
 	Loops    *Loops
 	Log      *slog.Logger
@@ -101,7 +107,8 @@ type ArchiveLoop struct {
 	State    *ArchiveState
 
 	// Send sends the archive once and returns nil when the installation
-	// confirmed it, ErrNothingToSend when there is none.
+	// confirmed it, ErrNothingToSend when there is none, and
+	// ErrReleasedFromParent when the installation refuses its parent for good.
 	Send func() error
 	// Due is false once there is no installation to send to: the record is
 	// gone, its wipe was asked for, or the installation released the parent.
@@ -152,6 +159,8 @@ func (l ArchiveLoop) send() bool {
 		l.Log.Info("tofu-archive: the installation confirmed the hand-over archive", "id", l.ID, "attempts", now.Attempts)
 	case now.NothingToSend:
 		l.Log.Info("tofu-archive: the parent holds no work folder; nothing to send", "id", l.ID)
+	case now.ReleasedFromParent:
+		l.Log.Info("tofu-archive: the installation is released from its parent and takes no archive; nothing more is sent", "id", l.ID)
 	case before == nil || before.Waiting != now.Waiting:
 		l.Log.Warn("tofu-archive: not confirmed; sent again", "id", l.ID, "waiting", now.Waiting, "attempts", now.Attempts)
 	}
