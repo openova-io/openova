@@ -3034,19 +3034,69 @@ spec:
   version: 1.3.15
   card:
     title: NATS JetStream
-    summary: Event spine for the Catalyst control plane — JetStream Streams + KV + Object Store via the bundled nack JetStream Controller. Per-Organization Accounts.
+    summary: An event broker of its own for one product — streams on disk, delivery at least once, every client signs in with a mounted credential.
+    description: "Each install is one NATS JetStream instance in the namespace of its Organization: one server and a volume, or three servers for a cluster. Only Pods of that namespace reach the client port, and every client needs the credential, which is generated into OpenBao and mounted as a file. The product declares its own streams. The platform runs an instance of its own for its events; no product uses that one."
     icon: nats.svg
-  visibility: unlisted
-  class: platform-component
+    license: Apache-2.0
+    tags: [events, messaging, streams, nats, jetstream]
+    docs: https://docs.nats.io/nats-concepts/jetstream
+  visibility: listed
+  class: data-service
   lifecycle: supported
+  configSchema:
+    type: object
+    not:
+      type: object
+      required: [platformInstance]
+      properties:
+        platformInstance:
+          enum: [true]
+    properties:
+      productInstance:
+        type: object
+        additionalProperties: false
+        properties:
+          servers:
+            type: integer
+            enum: [1, 3]
+            default: 1
+            description: Number of servers. Three survive the loss of one; the streams are then declared with three replicas. It cannot be changed after the install.
+          storage:
+            type: object
+            additionalProperties: false
+            properties:
+              size:
+                type: string
+                pattern: ^[1-9][0-9]*(Mi|Gi|Ti)$
+                default: 10Gi
+                description: Size of the volume of each server. It cannot be changed after the install.
+              storageClass:
+                type: string
+                default: ""
+                description: Storage class of the volumes. Empty uses the default class.
   manifests:
     chart: bp-nats-jetstream
+    values:
+      platformInstance: false
+      generatedSecrets:
+        nats-client:
+          delivery: mounted
+          epoch: 1
+          length: 32
+          scope: shared
+          sharedAcrossRegions: false
+          perRelease: true
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-nats-jetstream
     version: 1.3.15
+  multiInstance:
+    enabled: true
+    maxPerOrg: 0
+    namingTemplate: "{{ "{{" }}.AppName{{ "}}" }}-{{ "{{" }}.InstanceID{{ "}}" }}"
+    isolationLevel: namespace
   topology:
     supported: [singleton]
     defaults:

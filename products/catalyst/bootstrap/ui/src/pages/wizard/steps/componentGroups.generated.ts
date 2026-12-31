@@ -43,7 +43,7 @@ export const RINGS: readonly KitRing[] = [
       { blueprint: "bp-flux", title: "Flux", class: "platform-component", lifecycle: "supported" },
       { blueprint: "bp-crossplane", title: "Crossplane", class: "platform-component", lifecycle: "supported" },
       { blueprint: "bp-dragonfly", title: "Dragonfly", class: "platform-component", lifecycle: "supported" },
-      { blueprint: "bp-nats-jetstream", title: "NATS JetStream", class: "platform-component", lifecycle: "supported" },
+      { blueprint: "bp-nats-jetstream", title: "NATS JetStream", class: "data-service", lifecycle: "supported" },
       { blueprint: "bp-openbao", title: "OpenBao", class: "platform-component", lifecycle: "supported" },
       { blueprint: "bp-keycloak", title: "Keycloak", class: "platform-component", lifecycle: "supported" },
       { blueprint: "bp-gitea", title: "Gitea", class: "platform-component", lifecycle: "supported" },

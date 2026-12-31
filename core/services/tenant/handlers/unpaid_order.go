@@ -18,8 +18,8 @@ const slugTaken = "slug is already taken"
 // whether a domain is still in the pool: one that is not is never advised, and
 // an old order may name none. The storefront says the same (heldUnder and its
 // neighbours in core/marketplace/src/lib/address.ts).
-func takenSlugRefusal(holder *store.Tenant, userID, parentDomain string, deferred bool, offered func(domain string) bool) string {
-	if holder == nil || !deferred || holder.OwnerID != userID || holder.Status != statusPendingPayment {
+func takenSlugRefusal(holder *store.Tenant, userID, parentDomain string, offered func(domain string) bool) string {
+	if holder == nil || holder.OwnerID != userID || holder.Status != statusPendingPayment {
 		return slugTaken
 	}
 	if holder.ParentDomain != parentDomain {
