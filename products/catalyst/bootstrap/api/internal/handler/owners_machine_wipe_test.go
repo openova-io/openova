@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -92,11 +94,9 @@ func TestOnlyThePackOfAnOwnersMachineKeepsItsVolumes(t *testing.T) {
 	}
 }
 
-// omWipe asks the handler for the wipe of a deployment of the real pack whose
-// recorded server does not answer. extra is laid over the key in the body.
-func omWipe(t *testing.T, extra map[string]string) (*Handler, *store.Store, *fakePDM, *Deployment, int, string) {
+// omKey is a fresh private key, as its owner gives it and as a signer.
+func omKey(t *testing.T) (string, ssh.Signer) {
 	t.Helper()
-	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -105,6 +105,63 @@ func omWipe(t *testing.T, extra map[string]string) (*Handler, *store.Store, *fak
 	if err != nil {
 		t.Fatal(err)
 	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(block)), signer
+}
+
+// The credential check tells a server that does not let the key in apart from
+// one that does not answer.
+func TestValidateCredentials_OwnersServerRejectsTheKey(t *testing.T) {
+	_, host := omKey(t)
+	conf := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+		return nil, errors.New("not this one")
+	}}
+	conf.AddHostKey(host)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_, _, _, _ = ssh.NewServerConn(c, conf)
+			_ = c.Close()
+		}
+	}()
+	key, _ := omKey(t)
+	for address, want := range map[string]struct {
+		code int
+		says string
+	}{
+		l.Addr().String(): {http.StatusOK, "credentials rejected"},
+		"127.0.0.1:1":     {http.StatusServiceUnavailable, "could not reach"},
+	} {
+		body, err := json.Marshal(map[string]any{"provider": givenserver.Name, "credentials": map[string]string{
+			"server_address": address, "server_host_key": ssh.FingerprintSHA256(host.PublicKey()),
+			"server_key": key, "server_disks": "/dev/disk/by-id/nvme-EXAMPLE",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, got := postValidate(t, string(body)); code != want.code || got.Valid || !strings.Contains(got.Message, want.says) {
+			t.Errorf("%s: got %d %+v, want %d %q", address, code, got, want.code, want.says)
+		}
+	}
+}
+
+// omWipe asks the handler for the wipe of a deployment of the real pack whose
+// recorded server does not answer. extra is laid over the key in the body.
+func omWipe(t *testing.T, extra map[string]string) (*Handler, *store.Store, *fakePDM, *Deployment, int, string) {
+	t.Helper()
+	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
+	key, _ := omKey(t)
 	st, err := store.New(storeDirForBackgroundWriters(t))
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +181,7 @@ func omWipe(t *testing.T, extra map[string]string) (*Handler, *store.Store, *fak
 	}
 	h.deployments.Store(dep.ID, dep)
 	h.persistDeployment(dep)
-	creds := map[string]string{"server_key": string(pem.EncodeToMemory(block))}
+	creds := map[string]string{"server_key": key}
 	for k, v := range extra {
 		creds[k] = v
 	}

@@ -249,7 +249,7 @@ func TestAnUnfitServerIsRefused(t *testing.T) {
 		}, "and not the one given", false},
 		{"another key", func(_ *standIn, _ *registry, s *providers.ProvisionSpec) {
 			s.Creds.Raw[fieldKey], _ = newKey(t)
-		}, "refused the key", false},
+		}, "rejected the key", false},
 		{"the key is gone from the record", func(_ *standIn, _ *registry, s *providers.ProvisionSpec) {
 			delete(s.Creds.Raw, fieldKey)
 		}, "is needed again", false},

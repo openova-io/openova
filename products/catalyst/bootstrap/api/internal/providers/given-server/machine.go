@@ -35,8 +35,9 @@ const (
 // run and does not hang it.
 var keepAlive = net.KeepAliveConfig{Enable: true, Idle: 30 * time.Second, Interval: 30 * time.Second, Count: 3}
 
-// errRefusedKey is a machine that answered and does not let the key in.
-var errRefusedKey = errors.New("the server refused the key")
+// errRefusedKey is a machine that answered and does not let the key in. The
+// handler of the credential check knows a refusal by the word "rejected".
+var errRefusedKey = errors.New("the server rejected the key")
 
 // login is how the owner lets the installation in.
 type login struct {

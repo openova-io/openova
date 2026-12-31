@@ -16,9 +16,10 @@
 // Each act may be run again: the program keeps a record on the machine and
 // goes on where a broken run stopped.
 //
-// The owner's key is in the memory of the run that uses it and nowhere else.
-// TfVars never writes it, so it is in no variables file and in no state, and
-// no error text holds it.
+// The owner's key is written nowhere: TfVars leaves it out, so it is in no
+// variables file and in no state, and no error text holds it. It stays in the
+// memory of the engine, in the request of the deployment, because a retry
+// needs it: until the installation is handed over or the engine restarts.
 package givenserver
 
 import (
