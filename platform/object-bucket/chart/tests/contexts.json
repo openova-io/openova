@@ -46,7 +46,14 @@
       "bp-object-bucket-managed": "retentionDays 256 is more than 255, the most a Context may move with to the in-cluster implementation"},
     {"case": "versioning with a retention", "set": {"versioning": true, "retentionDays": 7},
       "bp-object-bucket": "",
-      "bp-object-bucket-managed": "versioning true with retentionDays 7 is not offered: a bucket that keeps every version does not expire objects; choose one"}
+      "bp-object-bucket-managed": "versioning true with retentionDays 7 is not offered: a bucket that keeps every version does not expire objects; choose one"},
+    {"case": "a second key with an element of the bucket", "set": {"bucketOf": "recordings", "writePrefix": "pictures/", "objectLock": true},
+      "bp-object-bucket": "objectLock belongs to the Context that makes the bucket, not to a second key with bucketOf",
+      "bp-object-bucket-managed": ""},
+    {"case": "a write prefix of no bucket", "set": {"writePrefix": "pictures/"},
+      "bp-object-bucket": "bucketOf \"\" is not an alias", "bp-object-bucket-managed": ""},
+    {"case": "a second key that writes the whole bucket", "set": {"bucketOf": "recordings", "writePrefix": "/"},
+      "bp-object-bucket": "writePrefix \"/\" is not a name that ends with /", "bp-object-bucket-managed": ""}
   ],
   "documents": [
     {"case": "two Organizations' sections", "document": {"acme": {"acme": [{}]}, "bravo": {"bravo": [{"consumer": {"namespace": "bravo"}, "binding": {"path": "mounted/data/bravo/shared/binding-objects/e1"}}]}},
@@ -72,6 +79,11 @@
       "bp-object-bucket-managed": "organizationContexts.acme.acme[1]: the Context acme/probe/objects is listed twice"},
     {"case": "two Applications of one Organization with one alias", "document": {"acme": {"acme": [{}, {"name": "wiki", "binding": {"path": "mounted/data/acme/shared/binding-objects/e2"}}]}},
       "bp-object-bucket": "", "bp-object-bucket-managed": ""},
+    {"case": "a second key of a bucket", "document": {"acme": {"acme": [{"alias": "pictures", "binding": {"path": "mounted/data/acme/shared/binding-pictures/e1"}, "bucketOf": "objects", "writePrefix": "pictures/"}, {}]}},
+      "bp-object-bucket": "", "bp-object-bucket-managed": ""},
+    {"case": "a second key of a bucket nobody makes", "document": {"acme": {"acme": [{"alias": "pictures", "binding": {"path": "mounted/data/acme/shared/binding-pictures/e1"}, "bucketOf": "objects", "writePrefix": "pictures/"}]}},
+      "bp-object-bucket": "the Context acme/probe/pictures: no Context acme/probe/objects makes a bucket in this release",
+      "bp-object-bucket-managed": ""},
     {"case": "Contexts in a release of another namespace", "document": {"acme": {"acme": [{}]}}, "release": "default",
       "bp-object-bucket": "a release with Contexts runs in namespace seaweedfs (seaweedfs.namespace), not default",
       "bp-object-bucket-managed": "a release with Contexts runs in namespace catalyst-infra (namespace), not default"}
