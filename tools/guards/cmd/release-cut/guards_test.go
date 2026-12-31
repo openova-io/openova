@@ -29,7 +29,8 @@ func TestACutWithNothingToWriteRunsTheGuards(t *testing.T) {
 		t.Errorf("a refused cut published %v, want nothing", f.reg.order[before:])
 	}
 
-	o.guards = []string{`test "$(git rev-parse HEAD) $CUT_COMMIT $CUT_BASE" = "` + sha + " " + sha + " " + sha + `"`}
+	o.guards = []string{`test "$(git rev-parse HEAD) $CUT_COMMIT $CUT_BASE" = "` + sha + " " + sha + " " + sha + `"`,
+		`printf '%s\n' "$CUT_PUBLISHES" | grep -q " ` + sha + `$"`} // the chart it completes, at the cut that named it
 	got, err := cut(o)
 	if err != nil || got != sha {
 		t.Fatalf("cut returned %s, %v; want main's head %s", got, err, sha)
