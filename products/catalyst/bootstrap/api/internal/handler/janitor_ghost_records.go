@@ -132,8 +132,7 @@ func (h *Handler) cleanGhostRecords(tofuWorkDir string) int {
 	now := time.Now()
 	destructive := janitorDestructive()
 
-	type ghost struct{ id, status string }
-	var ghosts []ghost
+	var ghosts []reapTarget
 
 	h.deployments.Range(func(key, value any) bool {
 		id, ok := key.(string)
@@ -165,7 +164,7 @@ func (h *Handler) cleanGhostRecords(tofuWorkDir string) int {
 			return true // couldn't judge → protect
 		}
 		if isGhostRecord(status, now.Sub(anchor), threshold, reachable) {
-			ghosts = append(ghosts, ghost{id: id, status: status})
+			ghosts = append(ghosts, reapTarget{ID: id, Reason: "ghost-record-infra-gone", Status: status, FinishedAt: finishedAt})
 		}
 		return true
 	})
@@ -174,15 +173,15 @@ func (h *Handler) cleanGhostRecords(tofuWorkDir string) int {
 	for _, g := range ghosts {
 		if !destructive {
 			h.log.Warn("[JANITOR] ghost record detected (log-only; set CATALYST_JANITOR_DESTRUCTIVE=true to reap)",
-				"id", g.id, "status", g.status, "detail", "live-claimed status but apiserver unreachable > "+threshold.String(),
+				"id", g.ID, "status", g.Status, "detail", "live-claimed status but apiserver unreachable > "+threshold.String(),
 			)
 			continue
 		}
-		if err := h.reapDeployment(g.id, "ghost-record-infra-gone", tofuWorkDir); err != nil {
-			h.log.Warn("[JANITOR] ghost record reap failed", "id", g.id, "err", err.Error())
+		if err := h.reapDeployment(g, tofuWorkDir); err != nil {
+			h.log.Warn("[JANITOR] ghost record reap failed", "id", g.ID, "err", err.Error())
 			continue
 		}
-		h.log.Info("[JANITOR] reaped ghost record (live-claimed status, apiserver gone)", "id", g.id, "status", g.status)
+		h.log.Info("[JANITOR] reaped ghost record (live-claimed status, apiserver gone)", "id", g.ID, "status", g.Status)
 		reaped++
 	}
 	return reaped
