@@ -37,7 +37,7 @@ func TestCreate_StopsWhenItsRowWasTakenWhileTheNameIsReserved(t *testing.T) {
 		{name: "delete", take: deleteCode, takeCode: http.StatusOK, createCode: http.StatusConflict, released: true},
 		{name: "retry", take: retryCode, takeCode: http.StatusOK, createCode: http.StatusConflict, built: true, record: true},
 		{name: "retry, name taken", take: retryCode, nameTaken: true, takeCode: http.StatusOK, createCode: http.StatusConflict, built: true, record: true},
-		{name: "wipe", take: wipeCode, takeCode: http.StatusAccepted, createCode: http.StatusConflict, record: true}, // kept with its note: the Organizations could not be read
+		{name: "wipe", take: wipeCode, takeCode: http.StatusAccepted, createCode: http.StatusConflict, record: true}, // as "wiped", which the janitor takes
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			in := newTwoCloudInstall(t)
@@ -87,8 +87,8 @@ func TestCreate_StopsWhenItsRowWasTakenWhileTheNameIsReserved(t *testing.T) {
 				status, text := stateOf(dep)
 				t.Errorf("record on disk: %v, row held %v; want %v; %s %s", diskErr, holdsRecord(h, dep), c.record, status, text)
 			}
-			if !c.record && in.vault.entry(dep.ID) != "" {
-				t.Error("the store still holds keys that no record names")
+			if !c.built && in.vault.entry(dep.ID) != "" {
+				t.Error("the store still holds the keys of a deployment that has ended")
 			}
 			if c.released && len(fake.snapshotReleases()) == releases {
 				t.Error("the reserved name was not given back")
