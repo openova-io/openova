@@ -124,7 +124,8 @@ trap cleanup EXIT
 # delete the entry of the work tree that the cut or the coherence check adds next.
 fetch() {
   git -c maintenance.auto=false fetch --quiet --prune origin '+refs/heads/main:refs/remotes/origin/main' \
-    '+refs/heads/rc/*:refs/remotes/origin/rc/*'
+    '+refs/heads/rc/*:refs/remotes/origin/rc/*' \
+    '+refs/heads/release/pending*:refs/remotes/origin/release/pending*' # the held pins (release-cut images)
 }
 
 # Candidate ids known on origin, oldest first. Refs under rc/ of another shape are ignored.
@@ -294,6 +295,7 @@ guards() {
 # GOTOOLCHAIN=auto: the callers set up the Go of tools/guards, and sovereign-ops names a newer one.
 # shellcheck disable=SC2016
 CUT_GUARDS='cd tools/guards && go run ./cmd/sovereign-ops-pin
+cd tools/guards && go run ./cmd/release-cut images >&2
 cd tools/guards && go run ./cmd/release-push
 bash scripts/check-train-coherent.sh --no-ghcr --no-fetch >&2
 cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit "$CUT_COMMIT" --version 0.0.0 --before-publish "$CUT_PUBLISHES" >&2
