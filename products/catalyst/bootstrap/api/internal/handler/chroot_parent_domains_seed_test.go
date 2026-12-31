@@ -14,24 +14,24 @@
 //
 // chrootEnsureOrgPoolSeed closes that gap. These tests guard:
 //
-//   1. Lockstep with core/services/domain/store.AllowedTLDs — if
-//      somebody widens the picker, this test fails until the seed
-//      catches up.
+//  1. Lockstep with core/services/domain/store.AllowedTLDs — if
+//     somebody widens the picker, this test fails until the seed
+//     catches up.
 //
-//   2. Top-up shape — partial mother-imported pool (1 of 4) gets
-//      bumped to the full 4-entry canonical list, preserving the
-//      mother-stamped row and adding only the missing entries.
+//  2. Top-up shape — partial mother-imported pool (1 of 4) gets
+//     bumped to the full 4-entry canonical list, preserving the
+//     mother-stamped row and adding only the missing entries.
 //
-//   3. Idempotence — running the seed twice is a no-op on the second
-//      pass (no duplicate rows, no spurious persist).
+//  3. Idempotence — running the seed twice is a no-op on the second
+//     pass (no duplicate rows, no spurious persist).
 //
-//   4. Mode gate — SOVEREIGN_FQDN unset is a hard no-op (the
-//      mothership does NOT own the canonical pool concept; only the
-//      Sovereign-side chroot does).
+//  4. Mode gate — SOVEREIGN_FQDN unset is a hard no-op (the
+//     mothership does NOT own the canonical pool concept; only the
+//     Sovereign-side chroot does).
 //
-//   5. Determinism — output order is sorted by lowercased name so the
-//      wire shape returned to the operator is stable across Pod
-//      restarts.
+//  5. Determinism — output order is sorted by lowercased name so the
+//     wire shape returned to the operator is stable across Pod
+//     restarts.
 //
 // The tests don't stand up the full Handler; they use the in-memory
 // store via NewWithStore + a t.TempDir() so the persist branch can be
