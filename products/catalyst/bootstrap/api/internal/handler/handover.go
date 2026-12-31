@@ -387,7 +387,7 @@ func (h *Handler) ReceiveTofuArchive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tofuArchiveResponse{
 		OK:         true,
 		StoredAt:   storedAt,
-		SecretPath: "secret/catalyst/tofu-phase0-archive",
+		SecretPath: "secret/" + custodybundle.Path,
 	})
 }
 

@@ -964,6 +964,12 @@ func TestBundleDeletedOnlyAfterProof(t *testing.T) {
 	if ok, _, _ := r.proofHolds(context.Background()); !ok {
 		t.Fatal("the proof does not hold with every fact recorded")
 	}
+	// It goes on holding when the used bundle is removed.
+	delete(r.status, keyDeletionOwed)
+	r.status[pivot.KeyBundleDeletedAt] = "2026-12-31T10:00:00Z"
+	if ok, _, _ := r.proofHolds(context.Background()); !ok {
+		t.Fatal("the proof does not hold once the used custody bundle is removed")
+	}
 }
 
 func TestNoReleaseCallBeforeRevocation(t *testing.T) {

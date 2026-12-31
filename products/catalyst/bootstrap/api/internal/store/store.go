@@ -155,6 +155,27 @@ type Record struct {
 	// The parent looks again until nothing is owed (Settled), after a restart
 	// too (lifecycle.InstallationLoop). A Sovereign does not hold it.
 	Installation *InstallationDelivery `json:"installationDelivery,omitempty"`
+
+	// Archive says whether the installation confirmed the hand-over archive.
+	// nil: none is on record. The hand-over notes one before the first send, and
+	// the parent sends until it is Settled, after a restart too
+	// (lifecycle.ArchiveLoop). A Sovereign does not hold it.
+	Archive *ArchiveDelivery `json:"archiveDelivery,omitempty"`
+}
+
+// ArchiveDelivery is the state of the hand-over archive on its way to the
+// installation. It is not changed after it was written.
+type ArchiveDelivery struct {
+	ConfirmedAt   *time.Time `json:"confirmedAt,omitempty"`   // when the installation confirmed it
+	NothingToSend bool       `json:"nothingToSend,omitempty"` // the parent holds no work folder
+	Waiting       string     `json:"waiting,omitempty"`       // what is still waited for, with the last answer
+	Attempts      int        `json:"attempts"`                // the rounds of sending so far
+	CheckedAt     time.Time  `json:"checkedAt,omitzero"`      // the end of the last round
+}
+
+// Settled: the parent owes the installation no archive.
+func (d *ArchiveDelivery) Settled() bool {
+	return d != nil && (d.ConfirmedAt != nil || d.NothingToSend)
 }
 
 // InstallationDelivery is one look at the installation document in every

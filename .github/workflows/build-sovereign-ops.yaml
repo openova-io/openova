@@ -54,6 +54,7 @@ on:
       - 'core/controllers/pkg/release/**'
       - 'core/controllers/pkg/upstream/**'
       - 'platform/harbor/chart/templates/release-sync-login-job.yaml'
+      - 'platform/openbao/chart/templates/_config.tpl'
       - 'core/services/shared/go.mod'
       - 'core/services/shared/go.sum'
       - 'products/catalyst/bootstrap/api/go.mod'

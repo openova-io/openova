@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -452,6 +454,21 @@ func (w *world) remove(_ context.Context, path string) error {
 	delete(w.kv, path)
 	delete(w.versions, path)
 	return nil
+}
+
+// list gives the names below path as the metadata of the store does.
+func (w *world) list(_ context.Context, path string) ([]string, error) {
+	names := map[string]bool{}
+	for p := range w.kv {
+		if rest, below := strings.CutPrefix(p, path+"/"); below {
+			name, _, folder := strings.Cut(rest, "/")
+			if folder {
+				name += "/"
+			}
+			names[name] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names)), nil
 }
 
 // tofuFake is OpenTofu over the world's bucket, which holds the state in

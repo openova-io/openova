@@ -119,12 +119,12 @@ func (h *Handler) exportDeploymentToChild(dep *Deployment, fqdn string) {
 
 // childRecordOf is the record the child is sent at the hand-over: the
 // parent's record of dep without the hash of the release token, which the
-// child holds itself (SOV-430).
+// child holds itself (SOV-430), and the archive's delivery, the parent's own.
 func childRecordOf(dep *Deployment) (store.Record, string) {
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
 	rec := dep.toRecord()
-	rec.Custody.ReleaseTokenHash = ""
+	rec.Custody.ReleaseTokenHash, rec.Archive = "", nil
 	return rec, dep.ID
 }
 

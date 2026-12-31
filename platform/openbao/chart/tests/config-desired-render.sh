@@ -477,7 +477,7 @@ path "secret/data/catalyst/tofu-phase0-archive" {
   capabilities = ["read"]
 }
 path "secret/metadata/catalyst/tofu-phase0-archive" {
-  capabilities = ["read", "delete"]
+  capabilities = ["read", "list", "delete"]
 }
 path "secret/data/catalyst/tofu-phase0-archive/*" {
   capabilities = ["read"]

@@ -165,6 +165,7 @@ type Deployment struct {
 	OwnerEmail string
 
 	installation lifecycle.InstallationState // which regions hold the installation document (lifecycle.InstallationLoop)
+	archive      lifecycle.ArchiveState      // whether the installation confirmed the hand-over archive (lifecycle.ArchiveLoop)
 
 	retries retrycall.Log // the retry calls of the deployment, gate check FND-G02 (internal/retrycall)
 
@@ -438,6 +439,7 @@ func (d *Deployment) toRecord() store.Record {
 		RetryCallsSent:       d.retries.Sent(),
 		Custody:              d.custody,
 		Installation:         d.installation.Get(),
+		Archive:              d.archive.Get(),
 	}
 }
 
@@ -495,6 +497,7 @@ func fromRecord(rec store.Record) *Deployment {
 	}
 	dep.retries.Set(rec.RetryCalls, rec.RetryCallsSent)
 	dep.installation.Set(rec.Installation)
+	dep.archive.Set(rec.Archive)
 	// A wipe that stopped halfway before the mark existed left only this text.
 	if dep.wipeAskedAt == nil && strings.HasPrefix(rec.Error, wipeNotComplete) {
 		at := dep.FinishedAt
@@ -897,6 +900,10 @@ func (h *Handler) restoreFromStore() {
 		if installationDue(h, dep) {
 			h.restored.Go(func() { latehandover.ResumeInstallation(installationLoop(h, dep)) })
 		}
+		// An archive the installation has not confirmed is sent again.
+		if archiveDue(dep) {
+			h.restored.Go(archiveLoop(h, dep).Run)
+		}
 
 		// #4212 — level-triggered spine Application-CR enrollment on startup.
 		// The spine producer (runPostHandoverSpineApplications) is otherwise
@@ -1255,6 +1262,9 @@ func (d *Deployment) State() map[string]any {
 	out["retryCalls"] = d.retries.List() // null when the record never recorded them: FND-G02 then fails
 	if s := d.installation.Get(); s != nil {
 		out["installationDelivery"] = s
+	}
+	if s := d.archive.Get(); s != nil {
+		out["archiveDelivery"] = s
 	}
 	if r := d.Result.Clone(); r != nil {
 		out["result"] = r
