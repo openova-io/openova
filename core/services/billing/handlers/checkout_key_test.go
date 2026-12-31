@@ -75,6 +75,11 @@ func TestCheckoutKey_FingerprintIsTheContent(t *testing.T) {
 			body[tag] = []string{"other"}
 		case reflect.Bool:
 			body[tag] = true
+		case reflect.Pointer:
+			body[tag] = map[string]any{}
+			if fields.Field(i).Type.Elem().Kind() == reflect.Int64 {
+				body[tag] = 13990
+			}
 		default:
 			body[tag] = map[string]any{}
 		}
@@ -86,8 +91,9 @@ func TestCheckoutKey_FingerprintIsTheContent(t *testing.T) {
 		if err := json.Unmarshal(raw, &changed); err != nil {
 			t.Fatalf("%s: %v", tag, err)
 		}
-		if of(changed) == of(base) {
-			t.Errorf("another %s is the same content", tag)
+		// The agreed total is a condition of the order, not a part of it.
+		if same := of(changed) == of(base); same != (tag == "expected_total_baisa") {
+			t.Errorf("another %s is the same content: %v", tag, same)
 		}
 	}
 }
@@ -164,7 +170,7 @@ func (s *keyShop) exec(q string, args ...any) {
 // request builds a checkout of the user as the owner of the Organization.
 func (s *keyShop) request(key, user string, req checkoutRequest) *http.Request {
 	s.Helper()
-	body, err := json.Marshal(req)
+	body, err := json.Marshal(atShownTotal(s.h, req))
 	if err != nil {
 		s.Fatal(err)
 	}

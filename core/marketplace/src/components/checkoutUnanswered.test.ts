@@ -22,6 +22,7 @@ const CART = {
 let orgs: { id: string; slug: string; status: string }[];
 let orders: { id: string; key: string | null; tenant: string; promo?: string; body: string; at: number }[];
 let balance: number;
+let price = TOTAL; // what billing prices the order at now
 let vouchers: Record<string, { omr: number; left: number }>;
 let redeemed: Set<string>;
 let loseCheckoutAnswer: boolean;
@@ -118,8 +119,8 @@ function server(path: string, method: string, body: any, key: string | null): { 
   if (path === '/api/billing/offer') return ok(OFFER);
   if (path === '/api/billing/quote') {
     return ok({ currency: 'OMR', price_source: 'offer', plan_id: body.plan_id, package_sku: body.package_sku,
-      plan_amount_baisa: TOTAL, topology: 'single-region', topology_amount_baisa: 0, lines: [],
-      amount_baisa: TOTAL, amount_omr: TOTAL / 1000 });
+      plan_amount_baisa: price, topology: 'single-region', topology_amount_baisa: 0, lines: [],
+      amount_baisa: price, amount_omr: price / 1000 });
   }
   if (path === '/api/billing/balance') return ok({ credit_baisa: balance, entries: [] });
   if (path === '/api/billing/vouchers/redeem-preview') {
@@ -170,6 +171,10 @@ function server(path: string, method: string, body: any, key: string | null): { 
     }
     if (known) return ok({ paid_by_credit: true, order_id: known.id });
     if (body.asks_only) { closed.add(key); return notPlaced; }
+    if (body.expected_total_baisa !== price) {
+      const quote = server('/api/billing/quote', 'POST', body, null).body;
+      return { status: 409, body: { error: 'the total changed', code: 'total-changed', quote } };
+    }
     const same = earlier(body);
     if (same) return same;
     if (!plansOffered.includes(body.plan_id)) return { status: 400, body: { error: 'the package is not on offer' } };
@@ -180,9 +185,9 @@ function server(path: string, method: string, body: any, key: string | null): { 
       if (redeemed.has(body.promo_code)) return { status: 400, body: { error: 'invalid promo code: promo code already redeemed by this customer' } };
       b += vouchers[body.promo_code].omr * 1000;
     }
-    if (b < TOTAL) return { status: 402, body: { error: 'insufficient-credit', missing_micro: (TOTAL - b) * 1000 } };
+    if (b < price) return { status: 402, body: { error: 'insufficient-credit', missing_micro: (price - b) * 1000 } };
     if (body.promo_code) { redeemed.add(body.promo_code); vouchers[body.promo_code].left -= 1; }
-    balance = b - TOTAL;
+    balance = b - price;
     orders.push({ id: `order-${orders.length + 1}`, key, tenant: body.tenant_id, promo: body.promo_code, body: JSON.stringify(body), at: serverNow });
     const org = orgs.find((o) => o.id === body.tenant_id);
     if (org) org.status = 'active';
@@ -234,7 +239,7 @@ async function lost() {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  orgs = []; created = 0; orders = []; balance = 0; vouchers = {}; redeemed = new Set();
+  orgs = []; created = 0; orders = []; balance = 0; price = TOTAL; vouchers = {}; redeemed = new Set();
   loseCheckoutAnswer = false; networkDown = false; orgsFailOnce = false; refuseNext = null; sent = [];
   questions = []; refuseLookup = null; unseen = false;
   plansOffered = ['s', 'm', 'l', 'xl']; refuseRepeats = null; refuseQuestions = null;
@@ -465,6 +470,122 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     expect(orders).toHaveLength(1);
   });
 
+  describe('BSS-635: an order is taken only at the total the page showed', () => {
+    const total = () => document.querySelector('[data-testid="checkout-total"]')?.textContent?.trim();
+    const changed = (from: string, to: string) =>
+      `The total of this order changed from OMR ${from} to OMR ${to}. The order was not placed and nothing was paid. Press again if you want to order at the new total.`;
+
+    it('no change: one press, one order at that total', async () => {
+      balance = 20_000;
+      await load();
+      expect(total()).toBe('OMR 4.490');
+      await press();
+      expect(sent.map((s) => s.body.expected_total_baisa)).toEqual([4_490]);
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000 - 4_490);
+    });
+
+    it.each([['dearer', 5_250, '5.250'], ['cheaper', 3_000, '3.000']])('the price changes (%s) between the page and the order: nothing charged, the new total, ordered after a second yes', async (_name, now, shown) => {
+      balance = 20_000;
+      await load();
+      expect(button()?.textContent?.trim()).toBe('Launch my Organization');
+      otherTab = () => { price = now; }; // after the press priced the cart again: only the refusal names it
+      await press();
+      expect(orders).toHaveLength(0);
+      expect(starts).toHaveLength(0);
+      expect(balance).toBe(20_000);
+      expect(total()).toBe(`OMR ${shown}`);
+      expect(error()).toBe(changed('4.490', shown));
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(changed('4.490', shown));
+      expect(button()?.textContent?.trim()).toBe(`Launch my Organization · OMR ${shown}`);
+      expect(panel()).toBeNull();
+
+      await press();
+      expect(sent.map((s) => s.body.expected_total_baisa)).toEqual([4_490, now]);
+      expect(sent[1].key).not.toBe(sent[0].key);
+      expect(orders).toHaveLength(1);
+      expect(orgs).toHaveLength(1);
+      expect(balance).toBe(20_000 - now);
+    });
+
+    it('the credit does not reach the new total: the page says so and does not order', async () => {
+      balance = 5_000;
+      await load();
+      price = 6_000;
+      await press();
+      expect(total()).toBe('OMR 6.000');
+      expect(button()?.disabled).toBe(true);
+      expect(orders).toHaveLength(0);
+      expect(balance).toBe(5_000);
+    });
+
+    it('a paid order whose answer was lost is found again after the price changed', async () => {
+      await lost();
+      price = 5_250;
+      await load();
+      await press();
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000 - TOTAL);
+      expect(error()).toBe('');
+    });
+
+    it('an order kept without a total and never placed ends as not placed; the next one names its total', async () => {
+      balance = 20_000;
+      const org = server('/api/tenant/orgs', 'POST', { slug: 'demo-co' }, null).body as { id: string };
+      keepCheckoutAttempt('user-1', { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: org.id }, { id: org.id, slug: 'demo-co' });
+      await load();
+      await press();
+      expect(error()).toBe(ATTEMPT_STRINGS.neverPlaced);
+      expect(orders).toHaveLength(0);
+      await press();
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000 - TOTAL);
+    });
+
+    describe('beside an order of the same purchase', () => {
+      async function orderedOnce() {
+        balance = 30_000;
+        await load();
+        await press();
+        expect(orders).toHaveLength(1);
+        localStorage.setItem('org-cart', JSON.stringify({ ...CART, subdomain: 'demo-two' }));
+        await load();
+      }
+
+      it('its Organization is gone and the order goes on by itself: only at the total he pressed at', async () => {
+        await orderedOnce();
+        orgs[0].status = 'deleted';
+        unheard.add('tenant-1');
+        price = 5_250; // after the page was priced, before the press
+        await press();
+        expect(orders).toHaveLength(1);
+        expect(sent.at(-1)!.body.expected_total_baisa).toBe(4_490);
+        expect(total()).toBe('OMR 5.250');
+        expect(error()).toBe(changed('4.490', '5.250'));
+        await press();
+        expect(orders).toHaveLength(2);
+        expect(balance).toBe(30_000 - 4_490 - 5_250);
+      });
+
+      it('"Order one more" at a changed total: the offer of one more stands at the new total', async () => {
+        await orderedOnce();
+        await press();
+        const more = () => Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes(ATTEMPT_STRINGS.orderOneMore));
+        expect(more()?.textContent).toContain('OMR 4.490');
+        price = 5_250;
+        more()!.click();
+        await settle();
+        expect(orders).toHaveLength(1);
+        expect(more()?.textContent).toContain('OMR 5.250');
+        more()!.click();
+        await settle();
+        expect(orders).toHaveLength(2);
+        expect(orgs).toHaveLength(2);
+        expect(balance).toBe(30_000 - 4_490 - 5_250);
+      });
+    });
+  });
+
   describe('the offer changed while the order is on its way', () => {
     async function refusedForTheOffer() {
       balance = 50_000;
@@ -564,7 +685,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     // What the other tab or device does, by itself: its own Organization, its own key.
     const orderElsewhere = (slug: string) => {
       const org = server('/api/tenant/orgs', 'POST', { slug }, null).body as { id: string };
-      const purchase = { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: org.id };
+      const purchase = { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: org.id, expected_total_baisa: price };
       const kept = keepCheckoutAttempt('user-1', purchase, { id: org.id, slug });
       answers.set(kept.key, [server('/api/billing/checkout', 'POST', purchase, kept.key)]);
       endCheckoutAttempt('user-1', kept.key);
@@ -952,7 +1073,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     balance = 20_000;
     await load();
     server('/api/tenant/orgs', 'POST', { slug: 'demo-co' }, null);
-    const kept = keepCheckoutAttempt('user-1', { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'tenant-1' },
+    const kept = keepCheckoutAttempt('user-1', { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'tenant-1', expected_total_baisa: TOTAL },
       { id: 'tenant-1', slug: 'demo-co' });
     server('/api/billing/checkout', 'POST', kept.purchase, kept.key);
     await press();

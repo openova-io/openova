@@ -199,6 +199,9 @@ type checkoutRequest struct {
 	// BesidesOrder names the order the customer was shown when this same
 	// purchase was refused as already ordered, and wants one more besides.
 	BesidesOrder string `json:"besides_order,omitempty"`
+	// ExpectedTotalBaisa is the total the customer was shown and agreed to:
+	// amount_baisa of the quote. An order is taken only at it (checkout_total.go).
+	ExpectedTotalBaisa *int64 `json:"expected_total_baisa,omitempty"`
 }
 
 // pricing builds the pricing request from the body.
@@ -265,7 +268,8 @@ func (h *Handler) checkoutCustomer(ctx context.Context, userID, tenantID string)
 // voucher is not redeemed.
 //
 // A repeated request is paid once and gets the first one's answer
-// (checkout_key.go).
+// (checkout_key.go). An order is taken only at the total the customer was
+// shown (checkout_total.go).
 func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	var req checkoutRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -376,6 +380,9 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	quote := priced.response(req.PlanID)
+	if refuseAnotherTotal(w, req.ExpectedTotalBaisa, quote) {
+		return
+	}
 
 	// The order still waits for a payment and its address is made as it is
 	// sold, or nothing is charged: the last question before the customer row,
