@@ -6,7 +6,7 @@ package handler
 // Blueprint of the catalog that asks for that sign-in's Secret is told its
 // address, whichever way it was. orgsignin is the rule the organization
 // controller installs the sign-in by. A Blueprint whose chart takes the
-// Organization's realm from openova.identity (ADR-0050) is told no address
+// Organization's realm from openova.identity (ADR-0069) is told no address
 // here: the application controller hands it over, and an address among the
 // settings would win over it.
 

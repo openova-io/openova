@@ -4,7 +4,7 @@ package controller
 // installed after that sign-in, and says so while it waits.
 //
 // There are two such sign-ins, and an Application uses one of them:
-//   - the Organization's realm (ADR-0050), whose address this controller hands
+//   - the Organization's realm (ADR-0069), whose address this controller hands
 //     to the chart as openova.identity. A Blueprint whose chart cannot start
 //     without it says so (spec.sso.waitForRealm): without the address such a
 //     chart refuses to render or registers at a placeholder;

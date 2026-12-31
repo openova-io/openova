@@ -294,7 +294,7 @@ type SSOSpec struct {
 	SilentLogin *bool `json:"silentLogin,omitempty"`
 
 	// WaitForRealm — true when the chart signs its users in at the realm the
-	// platform passes as openova.identity (ADR-0050) and cannot start without
+	// platform passes as openova.identity (ADR-0069) and cannot start without
 	// it. The application-controller holds the first install of such an
 	// Application until the Organization's realm is ready.
 	WaitForRealm bool `json:"waitForRealm,omitempty"`

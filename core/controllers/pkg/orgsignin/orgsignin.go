@@ -6,7 +6,7 @@
 // application controller holds such an Application back until it is ready. All
 // read the rule here, so an Application can never be pointed at a sign-in
 // nobody installs. The Organization's realm in the Sovereign's Keycloak
-// (ADR-0050) is another thing: status.perOrgRealm names it.
+// (ADR-0069) is another thing: status.perOrgRealm names it.
 //
 // The rule is the Organization's own identity, never who created it: every
 // Organization with a tenant id has one, whether the console's form or a paid
