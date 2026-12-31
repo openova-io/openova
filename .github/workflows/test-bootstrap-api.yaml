@@ -184,6 +184,7 @@ on:
       - 'platform/machine-operations/chart/**'
       - 'platform/object-bucket/**'
       - 'platform/postgres/chart/**'
+      - 'platform/postgres/blueprint.yaml'
       - 'platform/secrets-lib/chart/**'
       - 'platform/self-sovereign-cutover/**'
       - 'platform/sso-bridge/chart/templates/configmap-reconciler.yaml'
