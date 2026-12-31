@@ -26,7 +26,7 @@ var clusterPlaces = []string{
 	"/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh",
 	"/etc/systemd/system/k3s.service", "/etc/systemd/system/k3s.service.env", "/etc/systemd/system/k3s.service.d",
 	"/etc/sysctl.d/99-zzz-override_cilium.conf", "/etc/node-content", "/usr/local/share/node-content",
-	"/var/log/pods", "/var/log/containers", "/root/.kube", "/root/.config/helm", "/root/.cache/helm", "/root/.local/share/helm",
+	"/var/log/pods", "/var/log/containers",
 	// The first boot's document with its tokens, the seal key, a file of its step resolver.
 	stagingDir, "/run/node-firstboot", "/etc/resolv.new",
 	// The kit's own: the network's filter, and the rules for the owner's updates.
@@ -102,6 +102,7 @@ func (m *machine) removeOf(ctx context.Context, installation string, erase bool)
 	if err := m.dropUntouched(rec); err != nil {
 		return f.lines(), err
 	}
+	m.statHome(f)
 	if len(rec.Disks) > 0 {
 		var all, names []string
 		for _, r := range rec.Disks {
@@ -139,15 +140,27 @@ func (m *machine) removeOf(ctx context.Context, installation string, erase bool)
 			return f.lines(), err
 		}
 	}
-	return append(f.lines(), removedLine(f, "nothing of the cluster is left")), nil
+	return append(f.lines(), removedLine(f, nothingLeft)), nil
 }
 
-// removedLine ends a removal with clean, or with less when a finding says so.
-func removedLine(f *findings, clean string) string {
-	if slices.ContainsFunc(*f, func(x finding) bool { return x.Check == foundLeft }) {
-		clean = "the cluster is gone, and the findings \"" + foundLeft + "\" name what this program did not take away"
+const nothingLeft = "nothing of the cluster is left"
+
+// removedLine ends a removal with what is so. Never nothingLeft beside a
+// finding that names something: then the line names it too.
+func removedLine(f *findings, what string) string {
+	var left []string
+	for _, x := range *f {
+		if x.Check == foundLeft {
+			left = append(left, x.Subject)
+		}
 	}
-	return machineRemoved + ": " + clean
+	if left != nil {
+		if what == nothingLeft {
+			what = "the cluster is gone"
+		}
+		what += ", and the findings \"" + foundLeft + "\" name what this program did not take away: " + strings.Join(left, ", ")
+	}
+	return machineRemoved + ": " + what
 }
 
 func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) error {
@@ -193,6 +206,9 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 		} else if err := m.clear(p); err != nil {
 			return err
 		}
+	}
+	if err := m.clearHome(rec); err != nil {
+		return err
 	}
 	restart, err := m.undo(ctx, f, rec)
 	if err != nil {

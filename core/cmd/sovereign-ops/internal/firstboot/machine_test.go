@@ -113,7 +113,7 @@ func newStandIn(t *testing.T) *standIn {
 	s.put("/usr/local/bin/sovereign-ops", "the program")
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/eth0"), 0o750))
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/lxcbr0"), 0o750))
-	for _, d := range []string{"/var/lib", "/opt", "/usr/bin", "/etc/NetworkManager/conf.d", "/etc/sysctl.d", "/etc/modules-load.d", wants, "/etc/systemd/resolved.conf.d", "/var/log"} {
+	for _, d := range []string{"/var/lib", "/opt", "/usr/bin", "/etc/NetworkManager/conf.d", "/etc/sysctl.d", "/etc/modules-load.d", wants, "/root/.config", "/root/.cache", "/root/.local/share", "/etc/systemd/resolved.conf.d", "/var/log"} {
 		s.must(os.MkdirAll(filepath.Join(s.root, d), 0o750))
 	}
 	for _, p := range append([]string{"grub2-mkconfig", "iptables-save", "blkid"}, neededPrograms...) {
@@ -618,6 +618,27 @@ func diff(a, b map[string]string) []string {
 	return out
 }
 
+// homeOfTheFirstBoot is what its kubectl and its helm keep for root, beside
+// helm's list.
+var homeOfTheFirstBoot = []string{"/root/.kube/cache/discovery/127.0.0.1_6443/v1/serverresources.json", "/root/.kube/cache/http/0123abcd",
+	"/root/.cache/helm/repository/cilium-index.yaml", "/root/.cache/helm/repository/cilium-charts.txt", "/root/.cache/helm/repository/cilium-1.20.4.tgz"}
+
+// ownEntry is the first boot's entry of helm's list, as helm writes it.
+const ownEntry = `- caFile: ""
+  certFile: ""
+  insecure_skip_tls_verify: false
+  keyFile: ""
+  name: cilium
+  pass_credentials_all: false
+  password: ""
+  url: https://helm.cilium.io/
+  username: ""
+`
+
+func helmList(entries ...string) string {
+	return "apiVersion: \"\"\ngenerated: \"0001-01-01T00:00:00Z\"\nrepositories:\n" + strings.Join(entries, "")
+}
+
 // wants is the folder in which systemd keeps what it starts with the machine.
 const wants = "/etc/systemd/system/multi-user.target.wants"
 
@@ -632,6 +653,11 @@ func (s *standIn) install() {
 		"/var/log/pods/one/0.log", machineBootLog, "/etc/sysctl.d/99-zzz-override_cilium.conf", "/etc/systemd/resolved.conf.d/90-no-stub.conf"} {
 		s.put(p, "of the cluster")
 	}
+	for _, p := range homeOfTheFirstBoot {
+		s.put(p, "of the first boot")
+	}
+	s.put("/root/.config/helm/repositories.lock", "")
+	s.put("/root/.config/helm/repositories.yaml", helmList(ownEntry))
 	s.put("/etc/resolv.conf", "nameserver 192.0.2.53\n")
 	s.units["k3s"] = true
 	s.rules = "*filter\n:INPUT ACCEPT\n:CILIUM_INPUT -\n-A INPUT -j CILIUM_INPUT\n-A INPUT -j OWNER\nCOMMIT\n"

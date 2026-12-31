@@ -52,7 +52,7 @@ func (m *machine) prepare(ctx context.Context, p machinePlan) ([]string, error) 
 	first := rec == nil
 	if first {
 		rec = &record{Machine: m.machineID(), NodeIP: p.NodeIP, Installation: p.Installation}
-		for _, x := range slices.Concat(clusterPlaces, emptiedPlaces) {
+		for _, x := range slices.Concat(clusterPlaces, homeFolders, emptiedPlaces) {
 			if m.exists(x) {
 				rec.Before = append(rec.Before, x)
 			}

@@ -96,8 +96,8 @@ func (m *machine) checkEarlier(f *findings, p machinePlan, rec *record) {
 		}
 	}
 	// What the installation puts there replaces what is there, and its removal
-	// takes the whole place away: so the owner's own must not lie in it.
-	for _, p := range clusterPlaces {
+	// takes it away again: so the owner's own must not lie in it.
+	for _, p := range slices.Concat(clusterPlaces, homeFolders) {
 		if m.filled(p) && !slices.ContainsFunc(clusterTraces, func(t string) bool { return (t == p || below(t, p) || below(p, t)) && m.filled(t) }) {
 			found = true
 			f.add(c, findingRefused, p, "the installation puts its own there and would replace what the machine has", "move it aside (mv "+p+" "+p+".mine), or take away the package it belongs to")
