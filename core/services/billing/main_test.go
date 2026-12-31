@@ -102,9 +102,9 @@ func TestMain_StartsTheErasureConsumers(t *testing.T) {
 					}
 				}
 			}
-		case *ast.GoStmt: // go func() { ... name.Start(...) ... }() or go name.Run(...)
+		case *ast.GoStmt: // go func() { ... name.Start(...) ... }()
 			ast.Inspect(n, func(n ast.Node) bool {
-				if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Start" || sel.Sel.Name == "Run") {
+				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Start" {
 					if x, ok := sel.X.(*ast.Ident); ok {
 						started[consumer[x.Name]] = true
 					}
@@ -114,7 +114,7 @@ func TestMain_StartsTheErasureConsumers(t *testing.T) {
 		}
 		return true
 	})
-	for _, want := range []string{"ErasureRequestConsumer", "ErasureConsumer", "EndedRecords"} {
+	for _, want := range []string{"ErasureRequestConsumer", "ErasureConsumer"} {
 		if !started[want] {
 			t.Errorf("main.go does not start handlers.%s; it starts %v", want, started)
 		}

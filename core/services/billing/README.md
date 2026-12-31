@@ -359,18 +359,18 @@ bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
   period, date), each kind with the day on which the keeping time of this
   Sovereign ends for its last record; the user id, also where it is itself a mail address; the address of
   another account that has the same one.
-- **Goes on its end day:** `store/erasure_ended.go`, run by every replica at its
-  start and once a day (`handlers/erasure_ended.go`), deletes the records whose
-  keeping time is over. An order counts from the last ledger entry that names it,
+- **Goes on its end day:** `store/erasure_ended.go` deletes the records whose
+  keeping time is over. The platform chart's CronJob `billing-erase-ended` runs
+  it once a day for the whole installation, as `billing erase-ended`
+  (`erase_ended.go`): the same image and database login, no server. An order counts from the last ledger entry that names it,
   and the ledger goes as a whole with its newest entry, so a later debit moves
   the day. "Today" is the UTC date of the database's clock, read in the
   transaction that deletes, and a record goes at the start of its day. Each
   customer is one transaction under the lock of its row: a second
   run changes nothing. The report counts what went under `ended`, and the log
-  names the erasure, the kind and the count, never the person. `GET /metrics`
-  counts the runs by result (`billing_ended_records_runs_total`) and the records
-  (`billing_ended_records_deleted_total`); a failed run is tried again a day
-  later.
+  names the erasure, the kind and the count, never the person. A
+  failed run is a failed Job. The next run takes everything that ended before
+  it, so a missed or failed day is made up.
 - **Has no end day while the Organization runs:** a paid order, and an unpaid one
   that a ledger entry names, until billing has the event that its Organization was
   deleted (`deleted_organizations`). While such an order stands, the credit

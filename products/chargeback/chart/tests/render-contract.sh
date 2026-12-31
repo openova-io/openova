@@ -40,6 +40,10 @@
 #      and nothing of the billing wallet; walletProvider commerce renders
 #      BILLING_HOOK_URL, BILLING_HOOK_BEARER_FILE and the projected token of
 #      audience billing-wallet, adapter on or off; never a hook Secret.
+#  12. The daily run (BSS-639): one CronJob starts `erase-ended` once a day
+#      with the engine's image, service account, database role and Pod
+#      settings and nothing else of the engine; its Pod is no endpoint of the
+#      Service and has an egress policy of its own.
 #
 # Usage: tests/render-contract.sh [chart_dir]   (blueprint-release.yaml passes chart_dir)
 
@@ -67,6 +71,9 @@ if ! ls "$chart_dir"/charts/docrender-*.tgz "$chart_dir"/charts/secrets-lib-*.tg
   "$helm" dependency build "$chart_dir" >/dev/null 2>&1 || {
     echo "FAIL: could not resolve the dependencies of $chart_dir (docrender, secrets-lib)" >&2; exit 1; }
 fi
+
+run_tmp="$(mktemp -d)"
+trap 'rm -rf "$run_tmp"' EXIT
 
 render() {
   "$helm" template chargeback "$chart_dir" --namespace chargeback \
@@ -493,4 +500,44 @@ nourl="$(render --set "sovereignFqdn=$FQDN" --set nats.credsSecret=chargeback-na
 lacks "$nourl" 'name: NATS_CREDS_FILE' "bus: NATS_CREDS_FILE rendered without nats.url"
 lacks "$nourl" 'name: nats-creds' "bus: the credentials volume rendered without nats.url"
 
-echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key + bus + wallet)"
+# ── 12. the daily run (BSS-639) ───────────────────────────────────────────
+echo "$sov" > "$run_tmp/sov.yaml"
+echo "$(render --set networkPolicy.egress.enabled=false)" > "$run_tmp/open.yaml"
+q() { yq ea "$1" "${2:-$run_tmp/sov.yaml}"; }
+same() { [ "$2" = "$3" ] || fail "daily run: $1 is [$2], want [$3]"; }
+cj='[select(.kind == "CronJob")]'
+pod="$cj"' | .[0].spec.jobTemplate.spec.template'
+eng='[select(.kind == "Deployment" and .metadata.name == "chargeback")] | .[0].spec.template'
+same "the CronJobs of the render" "$(q "$cj"' | map(.metadata.name) | join(",")')" chargeback-erase-ended
+same "the schedule" "$(q "$cj"' | .[0].spec | .schedule + "|" + .timeZone + "|" + .concurrencyPolicy + "|" + (.startingDeadlineSeconds | tostring) + "|" + (.successfulJobsHistoryLimit | tostring) + "|" + (.failedJobsHistoryLimit | tostring)')" '41 2 * * *|Etc/UTC|Forbid|43200|1|3'
+deadline="$(q "$cj"' | .[0].spec.jobTemplate.spec.activeDeadlineSeconds')"
+[ "$deadline" -ge $((wait_min * 60 + 300)) ] || fail "daily run: activeDeadlineSeconds $deadline is not 5 minutes above credentialsWait ${wait_min} min"
+same "the managed-by label of Job and Pod" "$(q "$cj"' | .[0].spec.jobTemplate | .metadata.labels["app.kubernetes.io/managed-by"] + "|" + .spec.template.metadata.labels["app.kubernetes.io/managed-by"]')" 'flux|flux'
+same "the program's arguments" "$(q "$pod"' | .spec.containers | map((.command // [] | join(" ")) + "|" + (.args | join(" "))) | join(";")')" '|erase-ended'
+same "the restart policy" "$(q "$pod"' | .spec.restartPolicy')" Never
+for path in .spec.serviceAccountName .spec.automountServiceAccountToken .spec.imagePullSecrets .spec.securityContext \
+            '.spec.containers[0].image' '.spec.containers[0].securityContext' '.metadata.labels["policy.cilium.io/enforced"]' \
+            '.spec.volumes[] | select(.name == "openova-token")' '.spec.volumes[] | select(.name == "openbao-listener-ca")' \
+            '.spec.containers[0].volumeMounts[] | select(.name == "openova-token")' '.spec.containers[0].volumeMounts[] | select(.name == "openbao-listener-ca")'; do
+  want="$(q "$eng | $path | ... comments=\"\"")"
+  [ -n "$want" ] && [ "$want" != null ] || fail "daily run: the engine has no $path to compare with"
+  same "$path" "$(q "$pod | $path | ... comments=\"\"")" "$want"
+done
+same "the environment" "$(q "$pod"' | .spec.containers[0].env | map(.name) | join(",")')" DATABASE_URL,DATABASE_OPENBAO_ROLE,OPENBAO_ADDR,OPENBAO_CA_FILE
+for env in DATABASE_URL DATABASE_OPENBAO_ROLE OPENBAO_ADDR OPENBAO_CA_FILE; do
+  value=".spec.containers[0].env[] | select(.name == \"$env\") | .value"
+  same "$env" "$(q "$pod | $value")" "$(q "$eng | $value")"
+done
+same "the volumes" "$(q "$pod"' | .spec.volumes | map(.name) | join(",")')" openova-token,openbao-listener-ca
+same "requests and limits" "$(q "$pod"' | .spec.containers[0].resources | .requests.cpu + "|" + .requests.memory + "|" + .limits.cpu + "|" + .limits.memory')" '100m|128Mi|100m|128Mi'
+label="$(q "$pod"' | .metadata.labels["app.kubernetes.io/name"]')"
+[ "$label" != "$(q '[select(.kind == "Service" and .metadata.name == "chargeback")] | .[0].spec.selector["app.kubernetes.io/name"]')" ] \
+  || fail "daily run: its Pod is an endpoint of the engine's Service"
+cnp='[select(.kind == "CiliumNetworkPolicy" and .metadata.name == "chargeback-erase-ended")]'
+same "the Pod its policy selects" "$(q "$cnp"' | .[0].spec.endpointSelector.matchLabels["app.kubernetes.io/name"]')" "$label"
+same "the ports its policy opens" "$(q "$cnp"' | .[0].spec.egress | map(.toPorts[0].ports | map(.port) | join(",")) | join(";")')" '5432;8200,8202;53,53'
+same "the entities its policy opens" "$(q "$cnp"' | .[0].spec.egress | map(select(has("toEntities") or has("toCIDR") or has("toFQDNs"))) | length')" 0
+same "the database its policy opens" "$(q "$cnp"' | .[0].spec.egress[0].toEndpoints[0].matchLabels["cnpg.io/cluster"]')" "$(q '[select(.kind == "Cluster")] | .[0].metadata.name')"
+same "its policy with networkPolicy.egress.enabled=false" "$(q "$cnp"' | length' "$run_tmp/open.yaml")" 0
+
+echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key + bus + wallet + daily run)"

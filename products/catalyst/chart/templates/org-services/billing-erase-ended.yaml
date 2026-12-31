@@ -1,0 +1,101 @@
+{{- /*
+Billing's daily run over the records past their keeping time (BSS-639). One
+CronJob starts `billing erase-ended` (core/services/billing/erase_ended.go) once
+a day for the whole installation: billing's image, service account and database
+login (billing.yaml), and nothing else of billing: no signing key, no bus, no
+token.
+
+A run deletes everything that ended before it, so a missed or failed day is
+made up by the next run and a second run changes nothing. A failed run is a
+failed Job. The Pod's label is not app: org-billing, so it is no endpoint of
+the billing Service.
+*/ -}}
+{{- if and .Values.ingress .Values.ingress.marketplace .Values.ingress.marketplace.enabled -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: billing-erase-ended
+  namespace: org-services
+  labels:
+    app.kubernetes.io/name: billing-erase-ended
+    app.kubernetes.io/component: erase-ended
+    catalyst.openova.io/blueprint: bp-catalyst-platform
+spec:
+  schedule: "23 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  # A run that could not start at its time starts up to 12 hours later.
+  startingDeadlineSeconds: 43200
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        # Flux applies this chart; the CronJob controller creates the Job.
+        app.kubernetes.io/managed-by: flux
+        app.kubernetes.io/name: billing-erase-ended
+        app.kubernetes.io/component: erase-ended
+        catalyst.openova.io/blueprint: bp-catalyst-platform
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            policy.cilium.io/enforced: "true"
+            app: org-billing-erase-ended
+            app.kubernetes.io/managed-by: flux
+            app.kubernetes.io/name: billing-erase-ended
+            app.kubernetes.io/component: erase-ended
+            catalyst.openova.io/blueprint: bp-catalyst-platform
+        spec:
+          restartPolicy: Never
+          serviceAccountName: billing
+          automountServiceAccountToken: false
+          imagePullSecrets:
+            - name: ghcr-pull
+          containers:
+            - name: erase-ended
+              image: "{{ if .Values.global.imageRegistry }}{{ .Values.global.imageRegistry }}{{ else }}{{ .Values.images.registry }}{{ end }}/{{ .Values.images.organization }}/services-billing:{{ .Values.images.orgTag }}"
+              imagePullPolicy: Always
+              args: ["erase-ended"]
+              env:
+                - name: PG_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.orgPostgres.credentialSecret | default "org-pg-app" }}
+                      key: username
+                - name: PG_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.orgPostgres.credentialSecret | default "org-pg-app" }}
+                      key: password
+                - name: POSTGRES_HOST
+                  valueFrom:
+                    configMapKeyRef:
+                      name: org-services-config
+                      key: POSTGRES_HOST
+                - name: POSTGRES_PORT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: org-services-config
+                      key: POSTGRES_PORT
+                - name: DATABASE_URL
+                  value: "postgres://$(PG_USER):$(PG_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/org_billing?sslmode=disable"
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: 100m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                runAsUser: 65534
+                capabilities:
+                  drop: ["ALL"]
+                seccompProfile:
+                  type: RuntimeDefault
+{{- end }}

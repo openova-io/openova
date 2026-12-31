@@ -1035,8 +1035,10 @@ and has not yet been re-measured end to end on hw307.
 
 The erasure of a person (`internal/store/erasure.go`) keeps the records of a
 purchase and names in its answer the day on which their keeping ends.
-`internal/store/erasure_ended.go`, run by every replica at its start and once a
-day, ends it:
+`internal/store/erasure_ended.go` ends it. The chart's CronJob
+`<fullname>-erase-ended` runs it once a day for the whole installation, as
+`chargeback erase-ended` (`cmd/chargeback/eraseended.go`): the same image and
+database role, no server, no master key. Values: `eraseEnded`.
 
 - **A closed customer of the person:** its invoices, credit notes, payments,
   payment requests, account entries and the records handed to the finance system
@@ -1058,11 +1060,10 @@ day, ends it:
 The run finds the address through the salted digest of the request, which goes
 with its last use. "Today" is the UTC date of the database's clock, read in the
 transaction that deletes. Each erasure is one transaction: a second run, also one at the
-same time on another replica, changes nothing. The table `erasure_ended` and the
-log name the erasure, the kind and the count, never the person. The metrics
-`chargeback_ended_records_runs_total` (by result) and
-`chargeback_ended_records_deleted_total` count the runs and the records. An
-erasure answered before the migration that adds this has no end day here: its
+same time, changes nothing, and a run takes everything that ended before it, so a
+missed or failed day is made up. The table `erasure_ended` and the
+log name the erasure, the kind and the count, never the person. A failed run is a
+failed Job. An erasure answered before the migration that adds this has no end day here: its
 records do not go by themselves although its answer names a day, and each run logs
 how many such erasures there are.
 

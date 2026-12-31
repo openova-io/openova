@@ -22,6 +22,9 @@ import (
 
 func main() {
 	databaseURL := getEnv("DATABASE_URL", "postgres://billing:billing@localhost:5432/billing?sslmode=disable")
+	if len(os.Args) > 1 {
+		os.Exit(runCommand(os.Args[1:], databaseURL))
+	}
 	jwtSecret := []byte(getEnv("JWT_SECRET", ""))
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8085")
@@ -218,12 +221,6 @@ func main() {
 	defer stopSettlementLaunch()
 	go settlementLaunch.Run(settlementCtx)
 
-	// What an erasure kept goes on the day its report names.
-	endedRecords := &handlers.EndedRecords{Store: billingStore}
-	endedCtx, stopEndedRecords := context.WithCancel(context.Background())
-	defer stopEndedRecords()
-	go endedRecords.Run(endedCtx)
-
 	// The event outbox relay sends on the bus the events billing writes in the
 	// same transaction as their change (the wallet-credited event of a
 	// redeemed voucher), each row until the bus acknowledges it.
@@ -238,7 +235,6 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health.Handler())
-	mux.HandleFunc("GET /metrics", endedRecords.Metrics)
 
 	mux.Handle("/billing/", billingHandler(h.Routes(), middleware.JWTAuth(jwtSecret, endedsessions.ForServices(slog.Default()))))
 

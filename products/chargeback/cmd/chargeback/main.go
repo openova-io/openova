@@ -52,6 +52,9 @@ var version = "dev"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	if len(os.Args) > 1 {
+		os.Exit(runCommand(os.Args[1:]))
+	}
 
 	cfg, err := config.FromEnv()
 	if err != nil {
@@ -269,7 +272,6 @@ func main() {
 		slog.Info("cost rollup disabled by COST_ROLLUP_ENABLED=false: every window is rated over the hourly ledger")
 	}
 	go housekeeping(ctx, st, cfg.NotificationRetention)
-	go endedRecords(ctx, st, reg, endedRecordsInterval)
 	// DESIGN.md §8.10 — drain the commercial outbox: at-least-once delivery of
 	// every rated bill queued for the operator's billing system, with backoff.
 	// A no-op when the Sovereign invoices internally.
@@ -487,50 +489,6 @@ func housekeeping(ctx context.Context, st *store.Store, notificationRetention ti
 			if _, err := st.BackfillMeterClass(ctx, meterClass); err != nil {
 				slog.Warn("housekeeping: meter class backfill", "error", err)
 			}
-		}
-	}
-}
-
-// endedRecordsInterval is the time between two runs of endedRecords: a keeping
-// time ends on a day, not at an hour.
-const endedRecordsInterval = 24 * time.Hour
-
-// endedRecords deletes, at the start and then once a day, the records an
-// erasure kept and whose keeping time is over (BSS-639). Every replica may run
-// it: the store changes nothing a second time.
-func endedRecords(ctx context.Context, st interface {
-	DeleteEndedRecords(ctx context.Context) ([]store.EndedRecords, error)
-	ErasuresWithoutEndDay(ctx context.Context) (int64, error)
-}, reg *metrics.Registry, interval time.Duration) {
-	const runs, runsHelp = "chargeback_ended_records_runs_total", "Daily runs over the records past their keeping time, by result."
-	reg.Inc(runs, runsHelp, map[string]string{"result": "failed"}, 0)
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		deleted, err := st.DeleteEndedRecords(ctx)
-		var total int64
-		for _, d := range deleted {
-			total += d.Count
-			slog.Info("records deleted after their keeping time", "erasure_id", d.ErasureID, "what", d.What, "count", d.Count)
-		}
-		reg.Inc("chargeback_ended_records_deleted_total", "Records deleted after their keeping time.", nil, float64(total))
-		// An erasure from before the daily run names a day in its report, and
-		// nothing goes on it: a person has to know.
-		older, olderErr := st.ErasuresWithoutEndDay(ctx)
-		if older > 0 {
-			slog.Warn("erasures answered before the daily run existed: their records do not go by themselves on the day their report names", "erasures", older)
-		}
-		if err = errors.Join(err, olderErr); err != nil {
-			reg.Inc(runs, runsHelp, map[string]string{"result": "failed"}, 1)
-			slog.Error("some records past their keeping time could not be deleted; the next run tries again", "deleted", total, "error", err)
-		} else {
-			reg.Inc(runs, runsHelp, map[string]string{"result": "ok"}, 1)
-			slog.Info("daily run over the records past their keeping time", "deleted", total)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
 		}
 	}
 }
