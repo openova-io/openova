@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
@@ -55,4 +56,32 @@ func TestChangeApps_OnlyAWaitInVainIsToldAsStillChanging(t *testing.T) {
 			}
 		})
 	}
+}
+
+// alwaysOvertaken are Organizations whose record is another one at every write
+// than at the read before it.
+type alwaysOvertaken struct{ allOrganizations }
+
+func (o alwaysOvertaken) Organizations(store.Events) store.Organizations { return o }
+
+func (alwaysOvertaken) GetTenant(ctx context.Context, _ string) (*store.Tenant, error) {
+	return &store.Tenant{ID: "t-1", Status: statusActive}, ctx.Err()
+}
+
+func (alwaysOvertaken) Change(_ context.Context, _ string, c store.Change) (*store.Tenant, error) {
+	time.Sleep(10 * time.Millisecond)
+	return nil, c.Edit(&store.Tenant{ID: "t-1", Status: statusActive, Apps: []string{"app-other"}})
+}
+
+// Whoever is overtaken again and again is told so when the time of his request
+// is over, and that is no database that does not answer.
+func TestChangeApps_OvertakenUntilTheTimeIsOver(t *testing.T) {
+	t.Parallel()
+	r, done := oneWait(httptest.NewRequest(http.MethodPost, "/", nil))
+	defer done()
+	answer := httptest.NewRecorder()
+	begun := time.Now()
+	(&Handler{Store: alwaysOvertaken{}}).changeApps(answer, r, "t-1", "install",
+		func(*store.Tenant) *appsChange { return &appsChange{} })
+	toldInTime(t, answer.Code, answer.Body.String(), time.Since(begun))
 }

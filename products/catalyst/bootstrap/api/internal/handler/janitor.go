@@ -584,7 +584,7 @@ func (h *Handler) failedDeploymentInfraAlive(ctx context.Context, dep *Deploymen
 	if providerName == "" {
 		return true, errors.New("provider unknown: no provider in the record")
 	}
-	return providergroup.InfraAlive(ctx, dep.ID, dep.Request.SovereignFQDN, janitorCalls(h.log, dep, tofuWorkDir))
+	return providergroup.InfraAlive(ctx, dep.ID, dep.Request.SovereignFQDN, dep.Result != nil, janitorCalls(h.log, dep, tofuWorkDir))
 }
 
 // destroyFailedDeploymentInfra is the production destroy behind gateFailedReap
@@ -596,7 +596,7 @@ func (h *Handler) failedDeploymentInfraAlive(ctx context.Context, dep *Deploymen
 // The model key is ended first; one that stands holds the reap, not the destroy.
 func (h *Handler) destroyFailedDeploymentInfra(ctx context.Context, dep *Deployment, tofuWorkDir string) error {
 	endModelKey(h, dep)
-	return providergroup.Destroy(ctx, dep.ID, dep.Request.SovereignFQDN, janitorCalls(h.log, dep, tofuWorkDir), h.buildActivePrefixes(), func(msg string) {
+	return providergroup.Destroy(ctx, dep.ID, dep.Request.SovereignFQDN, dep.Result != nil, janitorCalls(h.log, dep, tofuWorkDir), h.buildActivePrefixes(), func(msg string) {
 		h.log.Info("[JANITOR] failed-reap destroy: " + msg)
 	})
 }

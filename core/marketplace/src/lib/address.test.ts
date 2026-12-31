@@ -175,9 +175,11 @@ describe('orderRefusal', () => {
     expect(isAlreadyPaid(new RequestError('409: raw', 409, 'not json'))).toBe(false);
     expect(isAlreadyPaid(new Error('This order is already paid.'))).toBe(false);
   });
-  it('tells him that another change is still running', () => {
-    const wait = 'another change of this organization is still running, try again';
-    expect(orderRefusal(refused(503, wait), 'acme.one.example')).toBe(wait);
+  it('tells him in the page\'s own words that another change is still running', () => {
+    const body = { error: 'words of the server', code: 'organization-busy' };
+    expect(orderRefusal(new RequestError('503: raw', 503, JSON.stringify(body)), 'acme.one.example')).toBe(
+      'Another change of this Organization is still running. Please wait a moment and try again.',
+    );
   });
   it('keeps the error\'s own message for a code, another status or an unreadable body', () => {
     expect(orderRefusal(refused(503, 'offer-unavailable'), 'a.b')).toBe('503: raw');

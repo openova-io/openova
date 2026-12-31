@@ -175,22 +175,33 @@ func has(list []string, s string) bool {
 	return false
 }
 
+// acme is the Organization the requests of these tests are for.
+func acme(status string) store.Tenant {
+	return store.Tenant{
+		ID: "t-1", Slug: "acme", Subdomain: "acme", ParentDomain: "homes.example", Name: "Acme", OwnerID: "u-1", OwnerEmail: "owner@one.example",
+		PlanID: "s", PackageSKU: "plan.s", Apps: []string{"app-blog"}, AddOns: []string{}, CustomDomains: []string{}, Status: status,
+	}
+}
+
+// putWithMembers stores org with its owner u-1 and the member u-2.
+func putWithMembers(t *testing.T, db *fakeDatabase, org store.Tenant) {
+	t.Helper()
+	db.put(t, "tenants", org)
+	db.put(t, "members", store.Member{ID: "m-1", TenantID: "t-1", UserID: "u-1", Email: "owner@one.example", Role: "owner"})
+	db.put(t, "members", store.Member{ID: "m-2", TenantID: "t-1", UserID: "u-2", Email: "second@one.example", Role: "member"})
+}
+
 // ask sends one request for an Organization in the state `record`.
 func ask(t *testing.T, pattern, body, record string, settled bool) (code int, answer string, started bool) {
 	t.Helper()
 	db := &fakeDatabase{}
 	if record != "none" {
-		org := store.Tenant{
-			ID: "t-1", Slug: "acme", Subdomain: "acme", ParentDomain: "homes.example", Name: "Acme", OwnerID: "u-1", OwnerEmail: "owner@one.example",
-			PlanID: "s", PackageSKU: "plan.s", Apps: []string{"app-blog"}, AddOns: []string{}, CustomDomains: []string{}, Status: record,
-		}
+		org := acme(record)
 		if record == "never announced" {
 			past := time.Now().Add(-time.Hour)
 			org.Status, org.AnnounceBy = statusProvisioning, &past
 		}
-		db.put(t, "tenants", org)
-		db.put(t, "members", store.Member{ID: "m-1", TenantID: "t-1", UserID: "u-1", Email: "owner@one.example", Role: "owner"})
-		db.put(t, "members", store.Member{ID: "m-2", TenantID: "t-1", UserID: "u-2", Email: "second@one.example", Role: "member"})
+		putWithMembers(t, db, org)
 	}
 	provisioning := func() (n int) {
 		for _, s := range db.statuses() {
@@ -232,6 +243,13 @@ func send(service http.Handler, method, path, body string) (int, string) {
 // says of every order whether it is settled.
 func serviceOver(t *testing.T, db *fakeDatabase, settled bool) (http.Handler, *startCounter) {
 	t.Helper()
+	h, starts := handlerOver(t, db, settled)
+	return h.Routes(), starts
+}
+
+// handlerOver is serviceOver before its routes are made.
+func handlerOver(t *testing.T, db *fakeDatabase, settled bool) (*Handler, *startCounter) {
+	t.Helper()
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answer := `{}`
 		switch {
@@ -256,7 +274,7 @@ func serviceOver(t *testing.T, db *fakeDatabase, settled bool) (http.Handler, *s
 		Catalog: catalog.New(platform.URL), Offer: catalog.NewOffer(platform.URL),
 		ProvisioningURL: platform.URL, BillingURL: platform.URL, JWTSecret: testSecret,
 	}
-	return h.Routes(), starts
+	return h, starts
 }
 
 // billingCalls takes every caller for billing.

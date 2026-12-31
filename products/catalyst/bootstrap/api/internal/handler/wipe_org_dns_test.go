@@ -138,7 +138,7 @@ func orgObject(name, parent, subdomain string) *unstructured.Unstructured {
 func runOrgDNSWipe(t *testing.T, id string, srv *httptest.Server, listErr error, orgs ...*unstructured.Unstructured) *wipeResponse {
 	t.Helper()
 	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
-	setStub5193Result(&providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, ProviderPurge: map[string][]string{}})
+	setStub5193Result(&providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, KindsRead: []string{"servers"}, ProviderPurge: map[string][]string{}})
 	t.Cleanup(func() { setStub5193Result(nil) })
 
 	// The live source: the parent's k8scache, holding the deployment's

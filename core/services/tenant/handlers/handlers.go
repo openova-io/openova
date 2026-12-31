@@ -492,6 +492,8 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 
 	if parked != nil {
 		tenant.ID, tenant.CreatedAt = parked.ID, parked.CreatedAt
+		r, done := oneWait(r)
+		defer done()
 		won, err := h.organizations().TakeUp(r.Context(), tenant, statusPendingPayment)
 		if errors.Is(err, store.ErrStillChanging) || errors.Is(err, store.ErrAnotherChange) ||
 			errors.Is(err, context.DeadlineExceeded) {
@@ -779,6 +781,9 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+
+	r, done := oneWait(r)
+	defer done()
 	if body.OwnerEmail != nil {
 		orgs := h.organizations()
 		order, err := orgs.GetTenant(r.Context(), id)
@@ -994,6 +999,8 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done := oneWait(r)
+	defer done()
 	// Soft delete: set status to "deleted".
 	existing, _ := changeOrganization(w, r, h.changing(tenantDeleted), id, "organization not found", "failed to delete organization",
 		func(t *store.Tenant) error {
@@ -1069,7 +1076,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	wait, cancel := personWait(r)
 	defer cancel()
 	if err := h.organizations().AddMember(wait, member); err != nil {
-		if wait.Err() != nil {
+		if waitedInVain(wait, err) {
 			stillChanging(w, id, err)
 			return
 		}
@@ -1246,6 +1253,8 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("id")
+	r, done := oneWait(r)
+	defer done()
 	// Already soft-deleted — a subsequent DELETE request should 404, not
 	// return 'deleted' status again. Caught by dod-chaos scenario8_negativeOps
 	// on 2026-04-20: a second admin delete was quietly returning 200 which

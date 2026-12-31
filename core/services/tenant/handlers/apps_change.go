@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -51,13 +50,17 @@ func (c *appsChange) on(still func(*store.Tenant) error) store.Change {
 
 // changeApps lets decide look at the record and writes its change only while
 // the record is still the one it decided on; otherwise it decides again. So the
-// catalog and the offer are asked while nobody waits for this change. A caller
-// who is overtaken again and again is told so after userWait. nil: the answer is
-// written. A deleted Organization gets no order any more.
+// offer is asked while nobody waits for this change. A caller who is overtaken
+// again and again is told so when the time of his request (oneWait) is over.
+// nil: the answer is written. A deleted Organization gets no order any more.
 func (h *Handler) changeApps(w http.ResponseWriter, r *http.Request, id, what string,
 	decide func(*store.Tenant) *appsChange) (read, written *store.Tenant) {
-	for began := time.Now(); ; {
+	for overtaken := error(nil); ; {
 		t, err := h.organizations().GetTenant(r.Context(), id)
+		if err != nil && overtaken != nil && r.Context().Err() != nil {
+			stillChanging(w, id, overtaken)
+			return nil, nil
+		}
 		if err != nil {
 			slog.Error("application change: read the record", "tenant_id", id, "error", err)
 			storeFailed(w, err, "failed to load organization")
@@ -84,7 +87,8 @@ func (h *Handler) changeApps(w http.ResponseWriter, r *http.Request, id, what st
 		switch {
 		case err == nil:
 			return t, written
-		case again && r.Context().Err() == nil && time.Since(began) < userWait:
+		case again && r.Context().Err() == nil:
+			overtaken = err
 			continue
 		case errors.Is(err, store.ErrNotAnnounced):
 			slog.Error(what+": the change is not queued", "error", err, "tenant_id", id)
@@ -125,13 +129,7 @@ type installRequest struct {
 }
 
 // decideInstall says what has to be deployed on t. nil: the answer is written.
-func (h *Handler) decideInstall(w http.ResponseWriter, r *http.Request, t *store.Tenant, body installRequest) (*appsChange, []string) {
-	apps, err := h.Catalog.ListApps(r.Context())
-	if err != nil {
-		slog.Error("install: list catalog", "error", err)
-		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
-		return nil, nil
-	}
+func (h *Handler) decideInstall(w http.ResponseWriter, r *http.Request, t *store.Tenant, body installRequest, apps []catalog.App) (*appsChange, []string) {
 	byID, bySlug := catalogIndex(apps)
 	target, ok := bySlug[body.Slug]
 	if !ok {
@@ -225,12 +223,7 @@ func (h *Handler) announceInstall(r *http.Request, target *catalog.App, toDeploy
 }
 
 // decideUninstall says how the app goes from t. nil: the answer is written.
-func (h *Handler) decideUninstall(w http.ResponseWriter, r *http.Request, t *store.Tenant, slug string) *appsChange {
-	apps, err := h.Catalog.ListApps(r.Context())
-	if err != nil {
-		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
-		return nil
-	}
+func (h *Handler) decideUninstall(w http.ResponseWriter, r *http.Request, t *store.Tenant, slug string, apps []catalog.App) *appsChange {
 	byID, bySlug := catalogIndex(apps)
 	target, ok := bySlug[slug]
 	if !ok {

@@ -206,5 +206,7 @@ export const ATTEMPT_STRINGS = {
   organizationUnpaidTitle: 'A member of this Organization already started it',
   organizationUnpaidDetail: 'It is not paid yet, and the member who started it can pay for it. This order was not placed and you did not pay for anything. You can choose another name and order what is in your cart as one more: that is a second Organization with its own address, and you pay for it as well.',
   openOrdered: 'Open my Organization',
+  startDelayedTitle: 'Your order is placed and your payment is kept',
+  startDelayedDetail: 'Your Organization could not be started right away. You do not need to do anything: we keep trying, and it starts by itself. You do not pay again, so please do not order it a second time.',
   orderOneMore: 'Order one more',
 } as const;

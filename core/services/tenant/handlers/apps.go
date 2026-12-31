@@ -49,9 +49,20 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done := oneWait(r)
+	defer done()
+	// Read before the wait, so that a time used up by the wait is never told as
+	// a catalog that does not answer.
+	apps, err := h.Catalog.ListApps(r.Context())
+	if err != nil {
+		slog.Error("install: list catalog", "error", err)
+		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
+		return
+	}
+
 	var toDeploy []string
 	_, written := h.changeApps(w, r, tenantID, "install", func(t *store.Tenant) *appsChange {
-		c, ids := h.decideInstall(w, r, t, body)
+		c, ids := h.decideInstall(w, r, t, body, apps)
 		toDeploy = ids
 		return c
 	})
@@ -81,8 +92,17 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done := oneWait(r)
+	defer done()
+	// Read before the wait, see InstallApp.
+	apps, err := h.Catalog.ListApps(r.Context())
+	if err != nil {
+		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
+		return
+	}
+
 	read, _ := h.changeApps(w, r, tenantID, "uninstall", func(t *store.Tenant) *appsChange {
-		return h.decideUninstall(w, r, t, slug)
+		return h.decideUninstall(w, r, t, slug, apps)
 	})
 	if read == nil {
 		return
@@ -259,7 +279,8 @@ func rowPlanSlug(planID, packageSKU string) string {
 //     Organization: no cap, and the offer is not read;
 //   - otherwise the plan is rowPlanSlug: the package_sku "plan.<slug>" when
 //     the row has one, else the slug of plan_id;
-//   - an offer that cannot be read answers 502, never "no limit";
+//   - an offer that cannot be read answers 502, never "no limit"; when the
+//     time of the request is over it answers like every wait (stillChanging);
 //   - a plan that is not a plan package of the offer answers 409 with the
 //     reason plan-unknown and the way out (planUnknownMessage), never
 //     "no limit";
@@ -288,6 +309,10 @@ func (h *Handler) planAllows(
 		}
 		var err error
 		pkg, err = h.Offer.PlanBySlug(ctx, slug)
+		if err != nil && ctx.Err() != nil {
+			stillChanging(w, "", fmt.Errorf("read the offer for plan %q: %w", slug, err))
+			return false
+		}
 		if err != nil {
 			slog.Error("install: read offer", "error", err, "plan_id", planID, "package_sku", packageSKU)
 			respond.Error(w, http.StatusBadGateway, "failed to look up plan")

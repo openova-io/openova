@@ -494,6 +494,26 @@ describe('checkout — the order is placed and paid', () => {
     expect(localStorage.getItem('org-cart') ?? '').not.toContain('demo-co');
     vi.restoreAllMocks();
   });
+
+  it('a start that fails is told in words, and nothing on the page pays again', async () => {
+    balance = ok({ credit_baisa: 5_000, entries: [] });
+    checkout = ok({ paid_by_credit: true, order_id: 'order-1' });
+    start = { status: 502, body: { error: 'dial tcp internal:8083' } };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await render();
+    purchaseButton()!.click();
+    await settle();
+    const said = document.querySelector('[data-testid="checkout-start-delayed"]');
+    expect(said?.textContent).toContain('Your order is placed and your payment is kept');
+    expect(said?.textContent).toContain('it starts by itself');
+    expect(said?.getAttribute('role')).toBe('status');
+    expect(document.activeElement?.textContent).toBe('Your order is placed and your payment is kept');
+    expect(text()).not.toMatch(/502|dial tcp/);
+    expect(purchaseButton() === undefined).toBe(true);
+    const buttons = Array.from(document.querySelectorAll('button')).map((b) => b.textContent?.trim());
+    expect(buttons).toEqual(['Open my Organization']);
+    vi.restoreAllMocks();
+  });
 });
 
 describe('checkout — one purchase is paid once (Idempotency-Key)', () => {

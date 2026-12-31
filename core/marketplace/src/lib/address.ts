@@ -30,6 +30,7 @@ export const ADDRESS_STRINGS = {
   changed: 'Your address changed since this page was opened. Check it, then press Purchase again.',
   notAsOrdered: (ordered: string, made: string) =>
     `You ordered ${ordered}, but the address prepared was ${made}. Nothing was charged. Please choose your address again.`,
+  busy: 'Another change of this Organization is still running. Please wait a moment and try again.',
   paidNext: 'You do not need to pay again. Open your Organization to see how far it is.',
   openPaid: 'Open my Organization',
 } as const;
@@ -124,14 +125,16 @@ export function otherAddress(
   return made.slug === slug && madeTLD === tld ? null : `${made.slug}.${madeTLD}`;
 }
 
-/** What a service gave as its reason (`{"error": "<reason>"}`), or null. */
-function reasonOf(e: RequestError): unknown {
+/** What a service answered: `{"error": "<reason>", "code": "<stable code>"}`. */
+function answerOf(e: RequestError): { error?: unknown; code?: unknown } {
   try {
-    return (JSON.parse(e.body) as { error?: unknown } | null)?.error;
+    return (JSON.parse(e.body) as { error?: unknown; code?: unknown } | null) ?? {};
   } catch {
-    return null;
+    return {};
   }
 }
+
+const reasonOf = (e: RequestError): unknown => answerOf(e).error;
 
 /**
  * Billing refused a second payment: the first one went through and its answer
@@ -149,6 +152,8 @@ export function isAlreadyPaid(e: unknown): boolean {
  */
 export function orderRefusal(e: unknown, address: string): string {
   if (e instanceof RequestError) {
+    // The tenant service's reason; it does not say whether anything was changed.
+    if (answerOf(e).code === 'organization-busy') return ADDRESS_STRINGS.busy;
     const reason = reasonOf(e);
     if (reason === 'slug is already taken') return ADDRESS_STRINGS.taken(address);
     if ([409, 422, 503].includes(e.status) && typeof reason === 'string' && reason.includes(' ')) return reason;
