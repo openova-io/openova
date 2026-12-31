@@ -14,10 +14,39 @@ created and reconciled whether slot 86 is installed, healthy or neither.
 Same service account as the organization-controller (it writes the same
 Organizations and the same grants); no status write, no Secret object of its
 own. At the removal of an Organization it clears the snapshots of the
-Organization's workers in the agent platform's object store, and reads that
-store's access key through the Kubernetes API each time; it mounts none.
+Organization's workers in the agent platform's object store, with a key that
+lists and deletes in that one bucket and does nothing else. The Job
+agent-snapshot-key of slot 86 writes the key into OpenBao, and the
+SecretProviderClass below mounts it as two files. Until slot 86 has written it
+the Pod waits, as it does for its certificate.
 */ -}}
 {{- if and .Values.controllers.organization.enabled .Values.controllers.organization.agentSpace.enabled }}
+{{- $baoAddr := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) }}
+{{- $keyPath := printf "mounted/data/%s/sa/%s/agent-snapshots/e1" .Release.Namespace (include "controllers.fullname" "organization") }}
+# The driver logs in to OpenBao as role workload with the Pod's own token
+# (audience openbao), which reads only the paths of its service account.
+# spec.secretObjects is never set: no value becomes a Secret object.
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: catalyst-organization-agent-space
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization-agent-space" "root" .) | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ $baoAddr | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: AWS_ACCESS_KEY_ID
+        secretPath: {{ $keyPath }}
+        secretKey: AWS_ACCESS_KEY_ID
+      - objectName: AWS_SECRET_ACCESS_KEY
+        secretPath: {{ $keyPath }}
+        secretKey: AWS_SECRET_ACCESS_KEY
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -104,6 +133,10 @@ spec:
             - name: servicedns-ca
               mountPath: /run/servicedns-ca
               readOnly: true
+            # The key of the snapshots (agent_snapshots.go, agentSnapshotKeyDir).
+            - name: agent-snapshots
+              mountPath: /var/run/secrets/openova/agent-snapshots
+              readOnly: true
       volumes:
         - name: podidentity
           projected:
@@ -121,6 +154,12 @@ spec:
                     matchLabels:
                       podcert.ate.dev/canarying: live
                   path: trust-bundle.pem
+        - name: agent-snapshots
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: catalyst-organization-agent-space
       {{- with .Values.controllers.organization.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

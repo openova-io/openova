@@ -164,7 +164,7 @@ for r in $ALL; do
   is "every image of the release ($r) comes through the Harbor proxy" \
     "$(images "$f" | grep -v -E '^harbor\.openova\.io/proxy-(ghcr|dockerhub)/' | sort -u | tr '\n' ' ')" ""
 done
-is "the cluster releases carry images" "$(images "$TMP/sub.yaml" "$TMP/atelet.yaml" | grep -c . || true)" "15"
+is "the cluster releases carry images" "$(images "$TMP/sub.yaml" "$TMP/atelet.yaml" | grep -c . || true)" "17"
 get "$TMP/org.yaml" ConfigMap kagent-controller '.data["controller.yaml"]' > "$TMP/harness.yaml"
 images "$TMP/org.yaml" > "$TMP/org-images.txt"
 get "$TMP/org.yaml" WorkerPool kagent-default '.spec.workerImage' >> "$TMP/org-images.txt"
@@ -564,6 +564,24 @@ for f in sub both; do
     get "$F" SecretProviderClass "${c#*/}" '.spec.parameters.objects' > "$TMP/objects.yaml"
     is "R6 $f: ${c#*/} reads the subtree of ${c%%/*}" "$(yq -N '.[].secretPath' "$TMP/objects.yaml" | sort -u)" "mounted/data/ate-system/sa/${c%%/*}/actor-pools"
   done
+  # The key that removes an Organization's snapshots: its Job, what it writes and
+  # the store's door for it.
+  job="$(names "$F" Job | tr ' ' '\n' | grep -E '^agent-snapshot-key-[0-9a-f]{8}$' || true)"
+  is "R6 $f: one Job makes the key that removes snapshots" "$(printf '%s' "$job" | grep -c . || true)" "1"
+  get "$F" Job "${job:-none}" '.spec' > "$TMP/job.yaml"
+  is "R6 $f: that Job logs in as a birth Job and waits without a deadline" \
+    "$(yq -N '.template.spec.serviceAccountName' "$TMP/job.yaml") $(yq -N '.template.spec.containers[0].env[] | select(.name == "BAO_ROLE") | .value' "$TMP/job.yaml") $(yq -N '.activeDeadlineSeconds' "$TMP/job.yaml")" \
+    "substrate-secrets-birth secrets-birth null"
+  is "R6 $f: that Job copies the key in the one role that may, to the one path the producer of bp-openbao names" \
+    "$(yq -N '.template.spec.containers[0].env[] | select(.name == "BAO_COPY_ROLE") | .value' "$TMP/job.yaml") $(yq -N '.template.spec.containers[0].env[] | select(.name == "READER_PATH") | .value' "$TMP/job.yaml")" \
+    "producer-agent-snapshot-key $(yq -N '.producers[] | select(.name == "agent-snapshot-key" and .serviceAccount == "substrate-secrets-birth" and .namespace == "ate-system") | .paths[]' "$REPO/platform/openbao/chart/values.yaml")"
+  is "R6 $f: that Job reads the root key where the library's copy lies, and no Secret" \
+    "$(yq -N '.template.spec.containers[0].env[] | select(.name == "ROOT_KEY_PATH") | .value' "$TMP/job.yaml") $(grep -c -E 'secretKeyRef|secretName' "$TMP/job.yaml" || true)" \
+    "$(yq -N 'select(.kind == "ConfigMap" and .data.plan != null) | .data.plan' "$F" | grep -o -E 'ate-system/sa/substrate-secrets-birth/kagent-rustfs-credentials/e[0-9]+') 0"
+  is "R6 $f: that Job's ServiceAccount is rendered once" "$(names "$F" ServiceAccount | tr ' ' '\n' | grep -c -x substrate-secrets-birth || true)" "1"
+  is "R6 $f: the store admits that Job on its one port" \
+    "$(get "$F" NetworkPolicy rustfs-agent-snapshot-key '(.spec.podSelector.matchLabels.app) + " " + .spec.ingress[].from[].podSelector.matchLabels["catalyst.openova.io/component"] + " " + .spec.ingress[].ports[].port') $(yq -N '.template.metadata.labels["catalyst.openova.io/component"]' "$TMP/job.yaml")" \
+    "rustfs agent-snapshot-key api agent-snapshot-key"
   is "R6 $f: the Secrets from the store" "$(names "$F" ExternalSecret)" "egress-mitm-ca-pool kagent-rustfs-credentials substrate-postgres-client-ca "
   job="$(names "$F" Job | tr ' ' '\n' | grep -E '^postgres-client-ca-[0-9a-f]{8}$' || true)"
   is "R6 $f: one Job makes the authority of the database's clients" "$(printf '%s' "$job" | grep -c . || true)" "1"
@@ -615,7 +633,7 @@ for own in gs://gvisor/releases/release s3://ate-assets/gvisor/ s3://ate-snapsho
 done
 for r in org crds atelet; do
   is "R6 $r: no gVisor configuration" "$(count "$TMP/$r.yaml" SandboxConfig)" "0"
-  is "R6 $r: nothing of the actors' pools or the database and no Secret from the store" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/$r.yaml" | grep -c -E '^(Job/actor-pools|Job/postgres-client-ca|Cluster/|NetworkPolicy/substrate-postgres|SecretProviderClass/|ExternalSecret/|PushSecret/|SecretStore/|ConfigMap/ate-api-authentication)' || true)" "0"
+  is "R6 $r: nothing of the actors' pools or the database and no Secret from the store" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/$r.yaml" | grep -c -E '^(Job/actor-pools|Job/agent-snapshot-key|NetworkPolicy/rustfs|Job/postgres-client-ca|Cluster/|NetworkPolicy/substrate-postgres|SecretProviderClass/|ExternalSecret/|PushSecret/|SecretStore/|ConfigMap/ate-api-authentication)' || true)" "0"
   is "R6 $r: no Job of the CA pools" "$(names "$TMP/$r.yaml" Job | grep -c podcert-ca-pools || true)" "0"
 done
 

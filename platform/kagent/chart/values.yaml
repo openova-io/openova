@@ -328,7 +328,10 @@ gvisor:
 # Born once in OpenBao by the secrets library (platform/secrets-lib) and written
 # as a Secret, because the object store, its bucket Job and the node agent read
 # the key only from environment variables
-# (scripts/secret-guard-baselines/secret-object-register.yaml). Rendered with
+# (scripts/secret-guard-baselines/secret-object-register.yaml). The mounted copy is
+# for the Job agent-snapshot-key (templates/agent-snapshot-key-job.yaml), which
+# registers the narrower key of the controller that removes snapshots; its
+# ServiceAccount is the release's, <release>-secrets-birth. Rendered with
 # the Substrate (templates/generated-secrets.yaml).
 generatedSecrets:
   kagent-rustfs-credentials:
@@ -338,12 +341,16 @@ generatedSecrets:
     length: 32
     # Each region's Substrate has its own object store.
     sharedAcrossRegions: false
+    mountedCopies:
+      - serviceAccount: substrate-secrets-birth
     template:
       type: Opaque
       labels:
         catalyst.openova.io/blueprint: bp-kagent
         catalyst.openova.io/component: kagent
       data:
+        # What the birth Job of the mounted copy reads.
+        password: "{{ .password }}"
         AWS_ACCESS_KEY_ID: "substrate-store"
         AWS_SECRET_ACCESS_KEY: "{{ .password }}"
 

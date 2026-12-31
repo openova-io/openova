@@ -23,20 +23,29 @@
 //
 // What cannot be read is not empty: a store that does not answer, a missing
 // access key or an unset address is an error, and the removal is tried again.
+//
+// The access key is this controller's own (`sovereign-ops agent-snapshot-key`,
+// a Job of bp-kagent): it lists and deletes in the one bucket of the snapshots
+// and does nothing else. No request on a snapshot is made with it: each pass
+// exchanges it for a session that reaches the paths of the one Organization
+// (agentSnapshotSession), so the store refuses what a wrong path would ask.
 package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
 )
 
 const (
@@ -50,9 +59,9 @@ const (
 	// agentSnapshotSpaces is the folder the Substrate puts in front of the
 	// space's name below every location.
 	agentSnapshotSpaces = "atespaces"
-	// agentSnapshotSecret is the store's access key, minted by bp-kagent in the
-	// agent platform's namespace.
-	agentSnapshotSecret = "kagent-rustfs-credentials" // #nosec G101 -- the name of an object, not a credential
+	// agentSnapshotKeyDir holds the access key as two files, mounted from the
+	// secret store.
+	agentSnapshotKeyDir = "/var/run/secrets/openova/agent-snapshots"
 	// agentSnapshotTimeout bounds one pass. What a pass removed stays removed,
 	// so the next one goes on where it ended.
 	agentSnapshotTimeout = 2 * time.Minute
@@ -160,7 +169,7 @@ func (w *AgentSpaceWriter) eachSnapshotPrefix(ctx context.Context, slug string, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, agentSnapshotTimeout)
 	defer cancel()
-	store, err := w.snapshotStore(ctx)
+	store, err := w.snapshotStore(prefixes)
 	if err != nil {
 		return err
 	}
@@ -172,22 +181,72 @@ func (w *AgentSpaceWriter) eachSnapshotPrefix(ctx context.Context, slug string, 
 	return nil
 }
 
-// snapshotStore opens the store with the access key as it is now.
-func (w *AgentSpaceWriter) snapshotStore(ctx context.Context) (*minio.Client, error) {
+// agentSnapshotSession is the policy of one pass: what the access key may do,
+// below these paths only. The store grants what both policies allow.
+func agentSnapshotSession(prefixes []string) (string, error) {
+	const bucket = "arn:aws:s3:::" + agentSnapshotBucket
+	var lists, objects []string
+	for _, p := range prefixes {
+		lists = append(lists, p+"*")
+		objects = append(objects, bucket+"/"+p+"*")
+	}
+	policy, err := json.Marshal(map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []map[string]any{
+			{
+				"Effect":    "Allow",
+				"Action":    []string{"s3:ListBucket", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads"},
+				"Resource":  []string{bucket},
+				"Condition": map[string]any{"StringLike": map[string]any{"s3:prefix": lists}},
+			},
+			{
+				"Effect":   "Allow",
+				"Action":   []string{"s3:DeleteObject", "s3:DeleteObjectVersion", "s3:AbortMultipartUpload"},
+				"Resource": objects,
+			},
+		},
+	})
+	return string(policy), err
+}
+
+// snapshotKeyPart reads one part of the access key as it is mounted now.
+func (w *AgentSpaceWriter) snapshotKeyPart(name string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(w.SnapshotKeyDir, name)) // #nosec G304 -- one of two fixed names in the mounted folder
+	if err != nil {
+		return "", fmt.Errorf("read the access key of the agent snapshot store: %w", err)
+	}
+	value := strings.TrimSpace(string(b))
+	if value == "" {
+		return "", fmt.Errorf("read the access key of the agent snapshot store: %s is empty", name)
+	}
+	return value, nil
+}
+
+// snapshotStore opens the store for the paths of one Organization.
+func (w *AgentSpaceWriter) snapshotStore(prefixes []string) (*minio.Client, error) {
 	u, err := url.Parse(w.SnapshotStoreURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("%s=%q is not an http or https address: the agent snapshots cannot be removed", AgentSnapshotStoreURLEnv, w.SnapshotStoreURL)
 	}
-	var key corev1.Secret
-	if err := w.Reader.Get(ctx, types.NamespacedName{Namespace: w.Namespace, Name: agentSnapshotSecret}, &key); err != nil {
-		return nil, fmt.Errorf("read the access key of the agent snapshot store: %w", err)
+	id, err := w.snapshotKeyPart("AWS_ACCESS_KEY_ID")
+	if err != nil {
+		return nil, err
 	}
-	id, secret := string(key.Data["AWS_ACCESS_KEY_ID"]), string(key.Data["AWS_SECRET_ACCESS_KEY"])
-	if id == "" || secret == "" {
-		return nil, fmt.Errorf("secret %s/%s holds no access key of the agent snapshot store", w.Namespace, agentSnapshotSecret)
+	secret, err := w.snapshotKeyPart("AWS_SECRET_ACCESS_KEY")
+	if err != nil {
+		return nil, err
+	}
+	policy, err := agentSnapshotSession(prefixes)
+	if err != nil {
+		return nil, err
 	}
 	return minio.New(u.Host, &minio.Options{
-		Creds:        credentials.NewStaticV4(id, secret, ""),
+		Creds: credentials.New(&credentials.STSAssumeRole{
+			Client:      &http.Client{Timeout: 30 * time.Second},
+			STSEndpoint: u.Scheme + "://" + u.Host,
+			Options: credentials.STSAssumeRoleOptions{
+				AccessKey: id, SecretKey: secret, Location: agentSnapshotRegion, Policy: policy},
+		}),
 		Secure:       u.Scheme == "https",
 		Region:       agentSnapshotRegion,
 		BucketLookup: minio.BucketLookupPath,
