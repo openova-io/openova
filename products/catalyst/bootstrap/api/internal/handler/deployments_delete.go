@@ -171,7 +171,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	out.PDMReleased, out.Note = releasePool(h, dep) // while the record stands, so an interrupted one is asked again
 	if err := removeDeployment(h, id); err != nil {
-		callers.End(id, func() error { return removeDeployment(h, id) })
+		callers.End(id, finishRemoval(h, id))
 		out.Note = noteAppend(out.Note, "the record stays until all is removed, which goes on by itself: "+err.Error())
 		writeJSON(w, http.StatusInternalServerError, out)
 		return
@@ -243,6 +243,15 @@ func removeDeployment(h *Handler, id string) error {
 	return nil
 }
 
+// finishRemoval is removeDeployment for the repeats, which hold no release lock yet: a release that runs would save its
+// tombstone after the record went.
+func finishRemoval(h *Handler, id string) func() error {
+	return func() error {
+		defer lifecycle.LockRelease(id)()
+		return removeDeployment(h, id)
+	}
+}
+
 // resumeRemoval finishes the removal of a deployment that a restart interrupted.
 func resumeRemoval(h *Handler, id string) {
 	if v, ok := h.deployments.Load(id); ok {
@@ -250,7 +259,7 @@ func resumeRemoval(h *Handler, id string) {
 			h.log.Warn("delete-deployment: "+note, "id", id)
 		}
 	}
-	notifyRegistrar(h).End(id, func() error { return removeDeployment(h, id) })
+	notifyRegistrar(h).End(id, finishRemoval(h, id))
 }
 
 // releasePool gives the pool subdomain of dep back ONLY when its infra is destroyed (wiped/failed, Refs #3728): kept,

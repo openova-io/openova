@@ -436,7 +436,7 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 	var again func() error
 	if err := removeDeployment(h, id); err != nil {
 		addErr("remove kubeconfigs and record", err)
-		again = func() error { return removeDeployment(h, id) }
+		again = finishRemoval(h, id)
 	}
 	callers.End(id, again)
 	return firstErr

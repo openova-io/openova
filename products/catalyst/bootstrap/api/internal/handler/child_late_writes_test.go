@@ -250,3 +250,20 @@ func TestAReleaseAndARemovalOfOneChildNeverOverlap(t *testing.T) {
 	notifyRegistrar(c.h).End(c.id, nil)
 	c.nothingIsLeft(t)
 }
+
+// TestARemovalThatGoesOnWaitsForARelease: the parent finishes a removal by
+// itself, but not while a release of the child runs: that one would save after it.
+func TestARemovalThatGoesOnWaitsForARelease(t *testing.T) {
+	c := newLateChild(t)
+	if err := notifyRegistrar(c.h).Begin(c.id); err != nil {
+		t.Fatal(err)
+	}
+	released := lifecycle.LockRelease(c.id) // a release runs
+	resumeRemoval(c.h, c.id)
+	time.Sleep(300 * time.Millisecond)
+	if _, held := c.h.deployments.Load(c.id); !held || !notifyRegistrar(c.h).RemovingRecord(c.id) {
+		t.Error("the removal ended during the release")
+	}
+	released()
+	c.nothingIsLeft(t)
+}
