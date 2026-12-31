@@ -68,6 +68,7 @@ func (f *fixture) wantCarried(t *testing.T, sha, now string, guards int) {
 // A timer's commit of a file the cut neither reads nor writes leaves the attempt valid, at both
 // places the cut looks at main.
 func TestCutIsCarriedOverALedgerRefresh(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"guards", "push"} {
 		t.Run(step, func(t *testing.T) {
 			f := cutFixture(t, appPR, "1.0.0")
@@ -89,6 +90,7 @@ func TestCutIsCarriedOverALedgerRefresh(t *testing.T) {
 // Refreshes that land one after another, each in the seconds before a push, do not use up the
 // attempts.
 func TestCutIsCarriedOverThreeRefreshesAtThePush(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	guards := guardLog(t, &o)
@@ -108,6 +110,7 @@ func TestCutIsCarriedOverThreeRefreshesAtThePush(t *testing.T) {
 
 // An attempt that loses every push ends: pushTries bounds it.
 func TestCutCarriesABoundedNumberOfTimes(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	o.attempts = 1
@@ -126,6 +129,7 @@ func TestCutCarriesABoundedNumberOfTimes(t *testing.T) {
 
 // A move of anything else starts the cut again, also when a refresh landed beside it.
 func TestCutStartsAgainAfterAMoveItReads(t *testing.T) {
+	t.Parallel()
 	chart := map[string]string{appDir + "/templates/app.yaml": "kind: ConfigMap\nmetadata: {name: two}\n"}
 	code := map[string]string{"core/cmd/app/main.go": "package main\n"}
 	refresh := map[string]string{tracker: "refreshed\n"}
@@ -140,6 +144,7 @@ func TestCutStartsAgainAfterAMoveItReads(t *testing.T) {
 		{"one commit of both, at the push", "push", []map[string]string{{tracker: "refreshed\n", "core/cmd/app/main.go": "package main\n"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := cutFixture(t, appPR, "1.0.0")
 			o := f.options(t)
 			guards := guardLog(t, &o)
@@ -169,6 +174,7 @@ func TestCutStartsAgainAfterAMoveItReads(t *testing.T) {
 
 // The carried commit is signed again: it is good against the allowed signers of main, as P4 asks.
 func TestCarriedCutIsSignedByTheReleaseWriter(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"guards", "push"} {
 		t.Run(step, func(t *testing.T) {
 			f := cutFixture(t, appPR, "1.0.0")

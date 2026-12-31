@@ -9,7 +9,8 @@
 //
 // Every folder of cmd/ has a manifest. One whose command does not run here says
 // why in "elsewhere" instead of steps. The tests need no entry: every folder of cmd/
-// and internal/ with a _test.go file gets one `go test -count=1`. The fields:
+// and internal/ with a _test.go file gets one `go test -count=1`. Go ends a test that hangs
+// at -limit and names it; the step has five minutes more, for the compile. The fields:
 //
 //	holds   what the guard holds, one sentence
 //	steps   name   what the step shows, unique within the guard
@@ -69,6 +70,9 @@ const (
 	workflow    = ".github/workflows/tree-guards.yaml"
 	// buildName is the guard a command that does not compile is reported under.
 	buildName = "go-build"
+	// compileTime is what the step of a test has beyond the limit of the test, so that Go,
+	// which names the test, ends it and not the round.
+	compileTime = 5 * time.Minute
 )
 
 // workflowText is the workflow as bare gives it.
@@ -116,6 +120,7 @@ type step struct {
 	guard, name string
 	dir         string // under the root of its tree
 	script      string
+	limit       time.Duration // the step is ended after it
 	events      []string
 	order       int
 
@@ -144,7 +149,7 @@ func run(ctx context.Context, args []string, out, errw io.Writer) int {
 	list := flags.Bool("list", false, "print each guard and what it holds, run nothing")
 	only := flags.String("only", "", "run only these guards (and what they wait for), separated by commas")
 	jobs := flags.Int("jobs", runtime.NumCPU(), "how many steps run at the same time")
-	limit := flags.Duration("limit", 15*time.Minute, "a step that takes longer is ended and red")
+	limit := flags.Duration("limit", 15*time.Minute, "a check or a test that takes longer is ended and red")
 	event := flags.String("event", os.Getenv("GITHUB_EVENT_NAME"), "the event of the round (default: $GITHUB_EVENT_NAME, else pull_request)")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -166,7 +171,7 @@ func run(ctx context.Context, args []string, out, errw io.Writer) int {
 		}
 		*root = strings.TrimSpace(string(top))
 	}
-	steps, holds, err := load(*root)
+	steps, holds, err := load(*root, *limit)
 	if err == nil && *only != "" {
 		steps, err = choose(steps, strings.Split(*only, ","))
 	}
@@ -185,7 +190,7 @@ func run(ctx context.Context, args []string, out, errw io.Writer) int {
 		say(errw, "run-all: no step runs on the event %q\n", *event)
 		return 2
 	}
-	r := round{root: *root, limit: *limit, out: out}
+	r := round{root: *root, out: out}
 	red, err := r.run(ctx, steps, *jobs)
 	if err != nil {
 		say(errw, "run-all: %v\n", err)
@@ -227,12 +232,12 @@ func appendLine(file, line string) error {
 
 // load reads every manifest of the tree and returns the steps, the tests first, and
 // what each guard holds. Every fault of every manifest is in the error.
-func load(root string) ([]*step, map[string]string, error) {
+func load(root string, limit time.Duration) ([]*step, map[string]string, error) {
 	var steps []*step
 	errs := workflowFaults(root)
 	holds := map[string]string{}
-	add := func(name, dir string, p place, stepName, script string, on []string) {
-		steps = append(steps, &step{place: p, guard: name, name: stepName, dir: dir, script: script, events: on})
+	add := func(name, dir string, p place, stepName, script string, on []string, limit time.Duration) {
+		steps = append(steps, &step{place: p, guard: name, name: stepName, dir: dir, script: script, events: on, limit: limit})
 	}
 
 	manifests := map[string]manifest{}
@@ -278,7 +283,7 @@ func load(root string) ([]*step, map[string]string, error) {
 				}
 			}
 			if hasTests(filepath.Join(root, folder)) {
-				add(name, module, test, "tests", "go test -count=1 ./"+group+"/"+d.Name()+"/...\n", normalEvents)
+				add(name, module, test, "tests", "go test -count=1 -timeout "+limit.String()+" ./"+group+"/"+d.Name()+"/...\n", normalEvents, limit+compileTime)
 			} else if manifests[name].Test != nil {
 				errs = append(errs, fmt.Errorf("%s/%s.json: test is given and %s has no _test.go file", manifestDir, name, folder))
 			}
@@ -310,7 +315,7 @@ func load(root string) ([]*step, map[string]string, error) {
 			if len(on) == 0 {
 				on = normalEvents
 			}
-			add(name, dir, s.place, s.Name, strings.Join(s.Run, "\n")+"\n", on)
+			add(name, dir, s.place, s.Name, strings.Join(s.Run, "\n")+"\n", on, limit)
 		}
 	}
 	for i, s := range steps {
@@ -540,7 +545,6 @@ func sortedKeys[V any](m map[string]V) []string {
 
 type round struct {
 	root  string
-	limit time.Duration
 	out   io.Writer
 	work  string            // the folder of this round
 	bin   string            // the built commands
@@ -701,7 +705,7 @@ func (r *round) exec(ctx context.Context, s *step) {
 	if s.Tree != "" {
 		root = r.trees[s.Tree]
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.limit)
+	ctx, cancel := context.WithTimeout(ctx, s.limit)
 	defer cancel()
 	c := exec.CommandContext(ctx, "bash", "-e", script) // #nosec G204 -- the script of a manifest of the tree
 	c.Dir = filepath.Join(root, s.dir)
@@ -731,7 +735,7 @@ func (r *round) exec(ctx context.Context, s *step) {
 	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		fail(fmt.Sprintf("the step did not end within %s", r.limit))
+		fail(fmt.Sprintf("the step did not end within %s", s.limit))
 	case err != nil:
 		fail(err.Error())
 	}

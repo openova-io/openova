@@ -114,6 +114,20 @@ func TestARedGuardIsNamedWithItsOutputAndHidesNoOther(t *testing.T) {
 	}
 }
 
+// A test that hangs is ended by the limit of the round and named by Go; its step is not
+// ended first, which would name the step alone.
+func TestATestThatHangsIsEndedAndNamed(t *testing.T) {
+	root := tree(t, map[string]string{
+		"tools/guards/cmd/hello/main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) {}\n\n" +
+			"func TestHangs(t *testing.T) { <-make(chan int, 1) }\n",
+	})
+	code, out := start(t, root, "-limit", "5s")
+	want(t, code, 1, out, "==== RED hello | tests", "panic: test timed out after 5s\n\trunning tests:\n\t\tTestHangs (", "hello | check", "\nRED: hello\n")
+	if strings.Contains(out, "did not end within") {
+		t.Errorf("the step was ended, not the test:\n%s", out)
+	}
+}
+
 // What a green guard says about a baseline, or as a warning, is shown; the rest is not.
 func TestTheMarkedLinesOfAGreenGuardAreShown(t *testing.T) {
 	root := tree(t, map[string]string{
@@ -240,7 +254,7 @@ func TestTheRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	steps, holds, err := load(root)
+	steps, holds, err := load(root, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
