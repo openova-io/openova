@@ -172,6 +172,8 @@ var variableClasses = map[string]varClass{
 	"CLOUD_CREDENTIAL_SHARED": classCopied, "CLOUD_CREDENTIAL_FINGERPRINT": classCopied,
 	"SOVEREIGN_TIME_ZONE": classCopied, "KURED_START_TIME": classCopied, "KURED_END_TIME": classCopied,
 	"KURED_TIME_ZONE": classCopied, "RINGS_DISABLED_JSON": classCopied,
+	"CLOUD_KEY_QUIET_HOURS": classCopied, "CLOUD_KEY_DISABLED_DAYS": classCopied,
+	"CLOUD_ACCESS_KEYS_URL": classCopied, "CLOUD_CONSOLE_SIGN_IN_URL": classCopied,
 	// The region consumes its own registry with no origin: localConsume and
 	// REGISTRY_HOST.
 	"SOVEREIGN_CONSUME": classComputed, "REGISTRY_HOST": classComputed, "REGISTRY_SCHEME": classComputed,

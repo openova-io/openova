@@ -1,7 +1,9 @@
 {{- if .Values.enabled }}
-# The address of the inventory controller's one answer: the version of the SSH
-# access key in the ConfigMap machine-access. The Plan node-ssh-trust of
-# bp-system-upgrade-controller asks it as its channel (nodeSSHTrust.channel).
+# The address of the inventory controller's two answers, the channels of two Plans
+# of bp-system-upgrade-controller: the version of the SSH access key in the
+# ConfigMap machine-access (nodeSSHTrust.channel) and the version of the key pair
+# of the etcd snapshots in the ConfigMap etcd-snapshot-key
+# (etcdSnapshotKey.channel). Neither answer holds a secret value.
 apiVersion: v1
 kind: Service
 metadata:

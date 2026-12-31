@@ -71,7 +71,8 @@
 #   R17 Switched on, judged with yq before R1 to R15: the Role
 #       catalyst-infra/machine-controller-inventory-access grants exactly
 #       create on configmaps and get and update on the ConfigMap
-#       machine-access, and its RoleBinding binds it to the service account
+#       machine-access and get on the ConfigMap etcd-snapshot-key, and its
+#       RoleBinding binds it to the service account
 #       machine-controller-inventory of the release namespace only; each
 #       Deployment passes the OpenBao address of the defaults once, and its
 #       container names the listener CA in CATALYST_OPENBAO_CA_FILE and mounts
@@ -163,6 +164,7 @@ r17() { # $1: a render switched on; prints a line per difference and fails on on
     "openbao machine-controller-inventory 1" "openbao $ops 1" "listener-ca machine-controller-inventory 1 1" "listener-ca $ops 1 1" \
     "rule ClusterRole $ops machines.openova.io|machinesources|get|" \
     "rule Role $acc |configmaps|create|" "rule Role $acc |configmaps|get|machine-access" \
+    "rule Role $acc |configmaps|get|etcd-snapshot-key" \
     "rule Role $acc |configmaps|update|machine-access" "rule Role $ops |serviceaccounts|create|" \
     "rule Role $ops |serviceaccounts|get|" "rule Role $ops cilium.io|ciliumnetworkpolicies|"{create,get,patch,delete}"|" \
     | LC_ALL=C sort)"

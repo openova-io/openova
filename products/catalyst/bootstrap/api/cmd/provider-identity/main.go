@@ -1,7 +1,8 @@
 // Command provider-identity mints, rotates, revokes and probes the cloud
-// identity of one Sovereign, through the adapter of its provider pack.
+// identity of one Sovereign, and works on the keys of the identity a supplied
+// key belongs to, through the adapter of its provider pack.
 //
-// Usage: provider-identity <mint|rotate|revoke|probe> --provider <name>
+// Usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name>
 //
 // It reads one JSON object on standard input and writes one on standard
 // output. A credential comes in and goes out only there: never in an
@@ -15,15 +16,33 @@
 //	revoke  {"credentials":{...},"keyId":"..."}                          {}
 //	probe   {"credentials":{...}}                                        {"accepted":true}
 //
+//	own-key-inspect  {"credentials":{...}}                 {"user":"...","keys":[{"keyId":"...","active":true,"createdAt":"...","lastUsedAt":"...","lastUsedUnread":"..."}],
+//	                                                        "lastUse":{"measured":true,"delaySeconds":0,"roundingSeconds":0}}
+//	own-key-make     {"credentials":{...}}                 {"identity":"...","keyId":"...","credentials":{...}}
+//	own-key-disable  {"credentials":{...},"keyId":"..."}   {}; own-key-enable and own-key-delete are alike
+//
+// lastUsedAt is there only when the cloud answered a time; without it
+// lastUsedUnread says why, and nothing says that the key was not used.
+//
 // Exit codes, the contract:
 //
 //	0  done (probe: the cloud accepts the credentials)
 //	3  probe only: the cloud answered that it does not accept them
 //	4  the pack cannot do the verb (mint, rotate and revoke on a pack that
-//	   cannot mint identities)
+//	   cannot mint identities, the own-key verbs on one that has none)
+//	5  own-key verbs: the identity lacks the right for the call
+//	6  own-key-make: the identity holds as many keys as the cloud allows
+//	7  own-key verbs: the caller is no user with keys of its own
+//	8  own-key verbs: the cloud does not accept the key that signs the call
+//	9  own-key-disable, -enable, -delete: the identity holds no such key
+//	10 own-key verbs: any other answer of the cloud that it changed nothing
 //	1  every other failure: wrong usage, an input refused, a pack that is
 //	   not known, the cloud refused the call or did not answer; for probe,
-//	   the state of the key is not known and is neither live nor dead
+//	   the state of the key is not known and is neither live nor dead; for
+//	   own-key-make, a key may have been made, and the call is not repeated;
+//	   for the other own-key verbs, the state is read with own-key-inspect
+//
+// Exit codes 5 to 10 say that the call changed nothing.
 //
 // On every exit but 0 and 3 standard output is empty: no part of a key is
 // printed. mint and rotate are idempotent by requestId: a repeat of the same
@@ -61,6 +80,16 @@ const (
 	exitUnsupported = 4
 )
 
+// ownKeyExit is the exit code of each answer of the cloud to an own-key verb.
+var ownKeyExit = map[providers.OwnKeyErrorKind]int{
+	providers.OwnKeyRightMissing: 5,
+	providers.OwnKeyLimitReached: 6,
+	providers.OwnKeyUnsuitable:   7,
+	providers.OwnKeyRefused:      8,
+	providers.OwnKeyGone:         9,
+	providers.OwnKeyNothingDone:  10,
+}
+
 // callLimit bounds one call of the adapter.
 const callLimit = 2 * time.Minute
 
@@ -70,7 +99,7 @@ const maxInput = 1 << 20
 // redacted replaces a credential value in a line of standard error.
 const redacted = "[redacted]"
 
-const usage = "usage: provider-identity <mint|rotate|revoke|probe> --provider <name>"
+const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name>"
 
 // request is the input of every verb. fields names which keys each verb
 // takes; a key a verb does not take is refused.
@@ -88,6 +117,12 @@ var fields = map[string][]string{
 	"rotate": {"deploymentId", "sovereignFqdn", "requestId"},
 	"revoke": {"keyId"},
 	"probe":  {},
+
+	"own-key-inspect": {},
+	"own-key-make":    {},
+	"own-key-disable": {"keyId"},
+	"own-key-enable":  {"keyId"},
+	"own-key-delete":  {"keyId"},
 }
 
 // The value rules of the input keys. A value that breaks one is refused with
@@ -140,7 +175,16 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	prober, canProbe := cp.(providers.KeyProber)
 	manager, canMint := cp.(providers.IdentityManager)
-	if (verb == "probe" && !canProbe) || (verb != "probe" && !canMint) {
+	owner, canOwn := cp.(providers.OwnKeyManager)
+	own := strings.HasPrefix(verb, "own-key-")
+	can := canMint
+	switch {
+	case own:
+		can = canOwn
+	case verb == "probe":
+		can = canProbe
+	}
+	if !can {
 		return fail(exitUnsupported, "%s: not supported by the pack %s", verb, cp.Name())
 	}
 
@@ -165,6 +209,23 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		RequestID:     req.RequestID,
 	}
 	var answer any
+	if own {
+		a, made, err := ownKey(ctx, owner, verb, in)
+		secrets = append(secrets, made...)
+		var said *providers.OwnKeyError
+		switch {
+		case errors.Is(err, providers.ErrNotSupported):
+			return fail(exitUnsupported, "%s: not supported by the pack %s", verb, cp.Name())
+		case errors.As(err, &said) && ownKeyExit[said.Kind] != 0:
+			return fail(ownKeyExit[said.Kind], "%s: %v", verb, err)
+		case err != nil:
+			return fail(exitFailed, "%s: %v", verb, err)
+		}
+		if err := write(stdout, a); err != nil {
+			return fail(exitFailed, "%s: standard output: %v", verb, err)
+		}
+		return exitDone
+	}
 	switch verb {
 	case "probe":
 		accepted, err := prober.ProbeKey(ctx, in.Creds)
@@ -205,16 +266,89 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if strings.TrimSpace(out.Identity) == "" || strings.TrimSpace(out.KeyID) == "" || len(out.Creds.Raw) == 0 {
 			return fail(exitFailed, "%s: the pack answered no identity, key id or credentials; repeat the call with the same requestId", verb)
 		}
-		answer = struct {
-			Identity    string            `json:"identity"`
-			KeyID       string            `json:"keyId"`
-			Credentials map[string]string `json:"credentials"`
-		}{out.Identity, out.KeyID, out.Creds.Raw}
+		answer = keyAnswer{out.Identity, out.KeyID, out.Creds.Raw}
 	}
 	if err := write(stdout, answer); err != nil {
 		return fail(exitFailed, "%s: standard output: %v", verb, err)
 	}
 	return exitDone
+}
+
+// ownKey runs one own-key verb and returns its answer. secrets are the values
+// of a key the call made, also of one it answers with an error.
+func ownKey(ctx context.Context, m providers.OwnKeyManager, verb string, in providers.IdentityInput) (answer any, secrets []string, err error) {
+	switch verb {
+	case "own-key-inspect":
+		got, err := m.InspectOwnKeys(ctx, in.Creds)
+		if err != nil {
+			return nil, nil, err
+		}
+		if strings.TrimSpace(got.User) == "" {
+			return nil, nil, errors.New("the pack answered no user")
+		}
+		return inspectAnswer(got), nil, nil
+	case "own-key-make":
+		out, err := m.MakeOwnKey(ctx, in.Creds)
+		secrets = values(out.Creds.Raw)
+		if err != nil {
+			return nil, secrets, err
+		}
+		if strings.TrimSpace(out.KeyID) == "" || len(out.Creds.Raw) == 0 {
+			return nil, secrets, errors.New("the pack answered no key id or credentials; the cloud may hold a new key")
+		}
+		return keyAnswer{out.Identity, out.KeyID, out.Creds.Raw}, secrets, nil
+	case "own-key-disable":
+		err = m.DisableOwnKey(ctx, in.Creds, in.KeyID)
+	case "own-key-enable":
+		err = m.EnableOwnKey(ctx, in.Creds, in.KeyID)
+	case "own-key-delete":
+		err = m.DeleteOwnKey(ctx, in.Creds, in.KeyID)
+	default:
+		err = errors.New("no such verb")
+	}
+	return struct{}{}, nil, err
+}
+
+// keyAnswer is the answer of the verbs that make a key.
+type keyAnswer struct {
+	Identity    string            `json:"identity"`
+	KeyID       string            `json:"keyId"`
+	Credentials map[string]string `json:"credentials"`
+}
+
+// inspectAnswer is the answer of own-key-inspect. A time of last use the cloud
+// did not answer is left out, never written as a zero time.
+func inspectAnswer(got providers.OwnKeys) any {
+	type keyLine struct {
+		KeyID          string `json:"keyId"`
+		Active         bool   `json:"active"`
+		CreatedAt      string `json:"createdAt,omitempty"`
+		LastUsedAt     string `json:"lastUsedAt,omitempty"`
+		LastUsedUnread string `json:"lastUsedUnread,omitempty"`
+	}
+	at := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format(time.RFC3339)
+	}
+	keys := make([]keyLine, 0, len(got.Keys))
+	for _, k := range got.Keys {
+		l := keyLine{KeyID: k.ID, Active: k.Active, CreatedAt: at(k.CreatedAt), LastUsedAt: at(k.LastUsedAt), LastUsedUnread: k.LastUsedUnread}
+		if l.LastUsedAt == "" && l.LastUsedUnread == "" {
+			l.LastUsedUnread = "the cloud answered no time"
+		}
+		keys = append(keys, l)
+	}
+	return struct {
+		User    string    `json:"user"`
+		Keys    []keyLine `json:"keys"`
+		LastUse any       `json:"lastUse"`
+	}{got.User, keys, struct {
+		Measured        bool  `json:"measured"`
+		DelaySeconds    int64 `json:"delaySeconds"`
+		RoundingSeconds int64 `json:"roundingSeconds"`
+	}{got.LastUse.Measured, int64(got.LastUse.Delay / time.Second), int64(got.LastUse.Rounding / time.Second)}}
 }
 
 // readRequest decodes standard input: one JSON object, nothing after it.

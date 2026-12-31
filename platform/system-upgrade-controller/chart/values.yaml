@@ -94,6 +94,26 @@ nodeSSHTrust:
   # The upgrade controller asks every planPollingInterval.
   channel: http://machine-controller-inventory.machine-ops.svc:8082/channels/machine-access
 
+# The Plan etcd-snapshot-key (ADR-0060, decision 3): control-plane node by
+# control-plane node it puts the key pair in use into the k3s file with which the
+# node uploads its etcd snapshots, proves one upload with it and marks the Node.
+# It restarts nothing. The pair comes from the region's secrets store, where only
+# the Job's own ServiceAccount may read it, and is never a Secret object. It runs
+# the image of nodeSSHTrust.
+# Only a Sovereign whose object storage signs with a credential of the cloud
+# needs it, so the provider pack's values document sets `enabled`.
+etcdSnapshotKey:
+  enabled: false
+  # Which pair the nodes must hold: the inventory controller of
+  # bp-machine-operations answers with the version sovereign-ops gave it, and with
+  # an error while no pair was ever replaced. The Plan starts no Job then.
+  channel: http://machine-controller-inventory.machine-ops.svc:8082/channels/etcd-snapshot-key
+  # The authority of the store's TLS listener, which the reflector copies into
+  # kube-system from the namespace of the store.
+  storeCA:
+    configMap: openbao-listener-ca
+    key: ca.crt
+
 # The Plan api-admission-gate, for a region that was installed before its boot
 # template turned on MutatingAdmissionPolicy: control-plane node by
 # control-plane node it writes the two API-server settings and restarts k3s,

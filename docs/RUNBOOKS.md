@@ -1110,6 +1110,7 @@ A snapshot is encrypted under the seal key and is of no use without it. With sea
    ```
    The restored store replaces the empty one: the root token and recovery key of step 3 are void; delete them.
 5. Verify a known key: as a member of `sovereign-admins`, `bao kv metadata get -mount=secret <a path you know>` answers with the version you expect, and the `openbao-config` reconciler logs in again. Then set `selfInit.enabled` back and resume the HelmRelease; the self-initialisation skips an initialised store.
+6. If the snapshot is older than `cloudKey.replacedAt` of ConfigMap `catalyst/self-sovereign-cutover-status`, it brings back a cloud key that has ended: enter a new one under Settings, Cloud credentials (§2.28).
 
 **The restore drill (SEC-181).** With `restoreDrill.enabled` (it needs `backup.enabled`; the kit switches both on in slot 08), CronJob `openbao-restore-drill` proves steps 3 to 5 before every backup, `restoreDrill.leadMinutes` (5) ahead of it. As service account `openbao-config` it logs in with role `openbao-config-admin` and mints a token through token role `sec-g10-drill`: policy `sec-g10-drill` only, which reads and writes `secret/data/sec-g10-drill/canary` and nothing else, at most 15 minutes, not renewable. It writes a fresh random canary there, waits at most `restoreDrill.waitSeconds` (540) for this region's first snapshot in the bucket that is newer than the write, restores it into a scratch OpenBao in its own pod (the store's seal stanza and the node's seal file, storage in the pod, listening on `127.0.0.1` only; never the live store), and reads the canary back with the same token, which the restored store knows. It then revokes its login, and with it the token, and writes ConfigMap `openbao/openbao-restore-drill`: the snapshot's key and time, the SHA-256 digests of the value written and of the value read, the token's lifetime and any error. Gate check SEC-G10 reads that record in every region: no record, a snapshot older than 7 hours, digests that differ or a token over 15 minutes fail. A failed drill is a failed Job: `kubectl -n openbao logs job/<name>` and `kubectl -n openbao get configmap openbao-restore-drill -o yaml`. The bucket's key pair reaches namespace `openbao` as the reflector's copy of `flux-system/object-storage`.
 
@@ -1407,15 +1408,49 @@ The step compares each state in the bucket with the one it was handed. Where the
 
 The wait is bounded by `stepTimeouts.parentReleasePropagateSeconds` of the cutover chart. At the bound the step fails as transient. The failure names every reader still on the old key, and the bootstrap key stays valid.
 
-**The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). A step that moves the drivers to another key (credential-revoke in mode minted, rotate-credential) therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
+**The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). A step that moves the drivers to another key (credential-revoke in mode minted, rotate-credential) therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key.
+
+`sovereign-ops roll-storage-nodes` replaces them, one node at a time, in every region that `SOVEREIGN_REGIONS_JSON` lists on the own region's cloud; a region of another cloud runs on another key and is left out, and the evidence says so. It runs in a Pod under the ServiceAccount `sovereign-ops` of the cutover chart, with the peer regions' kubeconfigs mounted at `/secondary-kubeconfigs`; a listed region without its kubeconfig, or a kubeconfig of a region that is not listed, ends the run with 1 before anything is written. In a peer region it acts with that kubeconfig's account, whose rights are wider than those of `sovereign-ops`. For each node it takes the lock kured takes before a reboot, sets the annotation `catalyst.openova.io/storage-roll` and the cordon in one write, and evicts, through the eviction API, the Pods that hold a volume of the driver, each one once and only when the API would allow every one of them. All other Pods stay on the node. Then it waits until no volume of the driver is attached and until the driver's node roll (`csi-evs-node-roll`, README "Upgrading the node plugin") has replaced the Pod, reads back that the new Pod is Ready and started on the new key, and uncordons. A pack whose driver takes a changed key by itself has no DaemonSet to roll: the command says so and changes nothing. No step of the cutover starts the command yet.
+
+| Exit code | Meaning | What follows |
+|---|---|---|
+| 0 | Every node of every region on this cloud runs on the new key | Nothing |
+| 75 | Come back: the node the run was on is left, the lock is held by another, a node is not Ready, a node is cordoned by somebody else or a Kubernetes upgrade runs (then no node is taken at all), an API did not answer, or the new key has not reached the driver's Secret or its DaemonSet yet | Run it again; the Pod must be able to land on another node |
+| 1 | A node cannot be freed of the driver's volumes, a listed region has no kubeconfig, or a condition needs a look | The error says which. A line `held: region <r> node <n>: <reason>` in the evidence names the node and the Pod or volume that holds it |
+
+A node is cordoned for at most 14 minutes (10 to free it of the volumes, 4 for the Pod's replacement), and the run uncordons it before it ends, also when it is stopped. While the API refuses that, the run tries again for two and a half minutes, 20 seconds when it was stopped; then the error says that the node is LEFT CORDONED. After that, and after a crash, the next run first uncordons each node that carries the annotation, at the latest when the dead run's lock has ended (5 minutes). It never uncordons a node that was cordoned without the annotation. A database move of Continuum waits while the command empties a node, and between two nodes.
+
+The usual reasons of `held` are a database with one instance whose PodDisruptionBudget forbids the eviction, and a Pod that can run on no other node: with one control-plane node that is every Pod bound to the control plane that has a volume of the driver. No Pod was evicted in either case. Remove the cause (give the database a second instance, agree with the owner of the Application on a time and move it, or add a node the Pod can run on), then run the command again. The way by hand stays for a node the command cannot do. For the named node:
 
 1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
-2. Wait for the Event `NodePodReplaced` of the node roll on DaemonSet `csi-evs-node` (the chart's `csi-evs-node-roll`, README "Upgrading the node plugin").
+2. Wait for the Event `NodePodReplaced` of the node roll on DaemonSet `csi-evs-node`.
 3. `kubectl uncordon <node>`.
 
-Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap.
+Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap. Delete the old key at the cloud only when the console says so (the notice below).
 
-**The etcd snapshots.** Where the object storage signs with the cloud key, each control-plane node uploads its etcd snapshots with the key pair that first boot wrote into `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`. No step rewrites that file. Once the old key is deleted, the snapshots stay on the nodes' own disks and none reaches the bucket. credential-revoke in mode minted and rotate-credential name the nodes in their evidence and in the key `etcdSnapshots.warning` of the cutover's status ConfigMap. In mode supplied rotate-credential goes on, and the message about the old key says the same. In mode minted they do not revoke the old key while a node is named. To restore the upload, on one control-plane node after the other:
+**The notice of the cloud key (ADR-0060).** The Sovereign goes on with the key it was created with and replaces it by itself after the cutover. Where it cannot, the console asks the owner at a convenient time: on the cutover card, in the notification list and under Settings, Cloud credentials (`/settings#cloud-credentials`). Nothing waits for the answer, and the owner can put the notice aside for seven days. Under Settings it holds:
+
+- what is asked and why, for the `reason` in `cloudKey.notice` of the ConfigMap `catalyst/self-sovereign-cutover-status`, with what the cloud said (`detail`);
+- the link to the access key page of the cloud, the numbered steps and the form for the new key, where a new key settles it;
+- "You can delete the old key now", with the last four characters of its id, only after every reader runs on the new key (`cloudKey.replacedAt`) and never for a key that is marked as shared, at the moment the page is read. It comes only where the cloud did not let the Sovereign end the key. Delete nothing at the cloud before this line is there;
+- "Nothing else uses the old key: end it for me", for the reason `use-unreadable`: the cloud does not tell when the old key was last used, so the Sovereign asks. After the click it goes on by itself: it switches the key off once its other checks are met and deletes it after at least seven days. Nobody goes to the cloud for it;
+- "Check now", which starts one run of the CronJob `catalyst/cloud-key-replacement`. It also runs by itself every ten minutes.
+
+*The question.* The create form and the form for a new key ask "Is this key used by anything else?". Only "No" lets the Sovereign replace that key by itself and end it. With "Yes" or "I do not know" it never ends the key. If a key turns out to be used elsewhere, the owner says so under Settings; for that key this cannot be taken back.
+
+*The state `disabled`.* The old key is switched off and is deleted after at least seven days. The page shows both dates. If something stops working in that time, press "Something still uses the old key: switch it on again". A key that the owner enters meanwhile is stored and waits until the old key is deleted.
+
+*The routes*, for the owner of the Sovereign alone: `GET` and `PUT /api/v1/sovereign/cloud-key`, `POST /api/v1/sovereign/cloud-key/check`, and `POST /api/v1/sovereign/cloud-key/shared` with `{"key":"current"}` or `{"key":"old"}`, and `POST /api/v1/sovereign/cloud-key/unused` with `{"key":"old","fingerprint":"<the notice's fingerprint>"}`, which is open only while the notice asks and only for the key that is the old one now. A mark as shared wins over it, before and after. No answer holds a key value. `PUT` takes a key only when it is not in use, not being replaced and was never replaced. A key that was entered once as shared stays so, whatever a later answer says; the answer then holds `staysShared`. On a Sovereign without the CronJob it answers `replacement-not-installed` and stores nothing. The address `PUT /api/v1/sovereign/cutover/own-cloud-key` stays for one release; a key that comes there without an answer counts as shared.
+
+*Copies older than the replacement.* `cloudKey.replacedAt` says when the Sovereign moved to its new key. An export of its variables made before that time holds a key that is being ended: make a new export (§2.17, `sovereign-ops decommission` needs it). An etcd snapshot or an OpenBao snapshot older than that time brings the ended key back: after such a restore, enter a new key under Settings.
+
+*No key works.* The reason `no-key-accepted` says that the cloud accepts neither the key in use nor the new one. Everything that needs the cloud stands until another key is entered; the Sovereign then moves every reader to it by itself.
+
+*A cutover that asked for a key before the upgrade* shows the same form on its card and goes on by itself once the key is stored.
+
+**The etcd snapshots.** Where the object storage signs with the cloud key, each control-plane node uploads its etcd snapshots with the key pair in `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`, which first boot wrote. The Plan `etcd-snapshot-key` of `bp-system-upgrade-controller` rewrites that file on one control-plane node after the other when another version of the pair is published in the ConfigMap `catalyst-infra/etcd-snapshot-key`; nothing restarts, and an upload proves each node (`platform/system-upgrade-controller/README.md`). A node whose file still holds a deleted key keeps its snapshots on its own disk and none reaches the bucket. credential-revoke in mode minted and rotate-credential name the nodes in their evidence and in the key `etcdSnapshots.warning` of the cutover's status ConfigMap. In mode supplied rotate-credential goes on, and the message about the old key says the same. In mode minted they do not revoke the old key while a node is named.
+
+Look at the Plan first: `kubectl -n kube-system get plans.upgrade.cattle.io etcd-snapshot-key` and the log of its newest Job, which names the node and the reason. A Node annotated `changing` has a file that no upload has proved. The Job is repeated by itself for six hours, so most reasons need only their cause removed; after that the Plan stands until another version is published or until it is changed: `kubectl -n kube-system annotate plans.upgrade.cattle.io etcd-snapshot-key catalyst.openova.io/look-again="$(date +%s)" --overwrite`. Where the Plan does not exist, or cannot run, restore the upload by hand, on one control-plane node after the other:
 
 1. Put the key pair of `secret/catalyst/cloud/<provider>/sovereign` into `etcd-s3-access-key` and `etcd-s3-secret-key` of the file.
 2. Restart k3s on the node.
@@ -1465,7 +1500,7 @@ The kit installs the chart versions it pins, and those pins are release-owned. A
 
 A Sovereign installed before SEC-330 walks:
 
-1. Keep `OPENBAO_LISTENER_STAGE` unset or `both-clients-plain`; wait until the kit's releases are Ready. The releases that carry the stage dial 8200. The CSI provider of bp-openbao dials 8202 at every stage, so on a Sovereign whose server still serves 8200 alone (the server rolls `OnDelete`), delete the server Pods first and let them come back with both listeners before any client rolls.
+1. Keep `OPENBAO_LISTENER_STAGE` unset or `both-clients-plain`; wait until the kit's releases are Ready. The releases that carry the stage dial 8200. The CSI provider of bp-openbao and the Plan `etcd-snapshot-key` dial 8202 at every stage, so on a Sovereign whose server still serves 8200 alone (the server rolls `OnDelete`), delete the server Pods first and let them come back with both listeners before any client rolls.
 2. Delete the server pods one at a time: `kubectl -n openbao delete pod openbao-0`; wait for Ready before the next. Run the function test.
 3. Set `both-clients-tls`; wait until the releases are Ready and the client Jobs and pods have rolled. Run the function test.
 4. Set `tls`, wait for Ready, then delete the server pods again as in step 2 and run the function test.
@@ -1617,6 +1652,30 @@ A `WebApplicationFirewall` object puts the front listener of the Composition `wa
 - **A request that streams hangs.** The filter holds a body back until it ends. gRPC (content type `application/grpc`) is never held back; any other client that sends and reads at the same time needs `requestBody: pass` for its host.
 - **gRPC gets status 7, permission denied, in mode `block`.** Rule 920420 refuses the content type. Give the object an exclusion of rule 920420 for the host with the path of the gRPC service (`/<package>.<Service>/`) as `pathPrefix`. On that path the filter then inspects no body that claims to be gRPC: whoever sends the content type `application/grpc` gets a body of any size through unread, whatever the service behind the path is. So never give this exclusion to a REST API, only to the path of a gRPC service; the address and the headers there, bodies of other content types, and the other paths of the host are judged as before.
 - **What the log says about gRPC.** Each request whose body is not inspected because it claims gRPC leaves a line of rule 10033, in both modes. In mode `detect` such a request passes on every host, and nothing is logged about what its body holds: a quiet log there does not say that the body was clean.
+
+### 2.35 The Sovereign replaces its cloud key (cloud-key-replacement)
+
+After the cutover the CronJob `catalyst/cloud-key-replacement` of the first region runs `sovereign-ops rotate-credential --first` every ten minutes. It makes a new key with the key in use, brings every reader in every region to it, and only then ends the old key (`docs/adr/0060-the-cutover-ends-without-an-act-of-the-owner.md`). The monthly CronJob `credential-rotation` starts the same replacement again.
+
+**It ends a key only when it is this Sovereign's alone.** Three conditions hold for every way in: `cutoverComplete` is `true`, `custodyHolder` is `self`, and the mark says that nothing else uses the key. A key that counts as shared, a mark that cannot be read and a key whose id the Sovereign did not record are never touched. On a cloud without the calls for it (the packs with `ownKey.api: none`) no key is made or ended either; the console asks the owner for a new key at a convenient time.
+
+Read its state in the ConfigMap `catalyst/self-sovereign-cutover-status`:
+
+| Key | What it says |
+|---|---|
+| `cloudKey.step` | The step of the run, 1 to 11 |
+| `cloudKey.state` | `replacing`: readers move or the old key waits unused. `disabled`: the old key is switched off. `settled`: it is deleted. `notice`: only the owner can go on |
+| `cloudKey.notice` | The reason and what the cloud or the reader said (`detail`) |
+| `cloudKey.nextAttemptAt`, `cloudKey.attempts` | When it tries again; the pause doubles from ten minutes to six hours |
+| `cloudKey.replacedAt`, `.firstKeyDisabledAt`, `.firstKeyEndedAt` | When every reader was on the new key, and when the old one was switched off and deleted |
+
+**The two waits.** The old key is switched off after `CLOUD_KEY_QUIET_HOURS` (24 or more) without a use that the cloud reports, and after every region has a whole backup made with the new key. It is deleted after `CLOUD_KEY_DISABLED_DAYS` (7 or more) in which it was switched off and every reader ran. Both are settings of the variables document; a lower value is refused. On a pack whose delay in reporting the last use was not measured yet, the old key is not switched off at all, and the notice says `use-unreadable` when that has lasted long.
+
+**When something stops while the old key is switched off**, start one run with `kubectl -n catalyst create job cloud-key-replacement-manual-$(date -u +%s) --from=cronjob/cloud-key-replacement`. It looks at every reader and switches the old key on again when one misses it. The runs that follow do the same without a hand.
+
+**A run that waits for one node.** `cloudKey.notice` with the reason `reader-held` names it. Repair what the detail says; the next run goes on. Do not end a key at the cloud by hand while `cloudKey.replacedAt` is empty.
+
+**A key at the cloud that nobody recorded** (`unconfirmed-key`). A create call whose answer was lost leaves a key the Sovereign cannot prove to be its own, and it does not touch it. The notice shows its last four characters and when it was made. If nothing else uses it, delete it at the cloud and start one run as above.
 
 ## §3 — Blueprint authoring
 

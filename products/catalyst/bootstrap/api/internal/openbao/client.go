@@ -25,6 +25,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -169,6 +170,39 @@ func (c *Client) LoginKubernetes(ctx context.Context, authMount, role, saTokenPa
 // Returns nil on 200/204; otherwise wraps the upstream error with the
 // status code so the handler can surface a clear diagnostic.
 func (c *Client) PutKVv2(ctx context.Context, mountPath, secretPath string, data map[string]any) error {
+	return c.putKVv2(ctx, mountPath, secretPath, map[string]any{"data": data})
+}
+
+// casTries is how often UpdateKVv2 reads again after another writer was first.
+const casTries = 5
+
+// UpdateKVv2 changes one KV-v2 entry by check-and-set: it reads the entry,
+// gives change its data (nil when there is none) and writes the result only if
+// nobody wrote since; otherwise it starts again. change answers nil for
+// "nothing to write".
+func (c *Client) UpdateKVv2(ctx context.Context, mountPath, secretPath string, change func(held map[string]any) (map[string]any, error)) error {
+	var err error
+	for range casTries {
+		held, version, getErr := c.getKVv2(ctx, mountPath, secretPath)
+		if getErr != nil && !errors.Is(getErr, ErrSecretNotFound) {
+			return getErr
+		}
+		data, changeErr := change(held)
+		if changeErr != nil || data == nil {
+			return changeErr
+		}
+		err = c.putKVv2(ctx, mountPath, secretPath, map[string]any{"data": data, "options": map[string]any{"cas": version}})
+		if !errors.Is(err, errCASMismatch) {
+			return err
+		}
+	}
+	return err
+}
+
+// errCASMismatch: the entry has another version than the one that was read.
+var errCASMismatch = errors.New("openbao: the entry changed since it was read")
+
+func (c *Client) putKVv2(ctx context.Context, mountPath, secretPath string, payload map[string]any) error {
 	if c == nil {
 		return fmt.Errorf("openbao: client is nil")
 	}
@@ -187,7 +221,7 @@ func (c *Client) PutKVv2(ctx context.Context, mountPath, secretPath string, data
 		return fmt.Errorf("openbao: secret path is required")
 	}
 
-	body, err := json.Marshal(map[string]any{"data": data})
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("openbao: marshal body: %w", err)
 	}
@@ -223,6 +257,9 @@ func (c *Client) PutKVv2(ctx context.Context, mountPath, secretPath string, data
 	// token, never include the secret payload (the failure may have come
 	// before the body was even parsed by the server).
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
+	if resp.StatusCode == http.StatusBadRequest && strings.Contains(string(respBody), "check-and-set") {
+		return errCASMismatch
+	}
 	return fmt.Errorf("openbao: write %s/data/%s: status %d: %s",
 		mountPath, secretPath, resp.StatusCode, strings.TrimSpace(string(respBody)),
 	)
@@ -242,14 +279,21 @@ func (c *Client) PutKVv2(ctx context.Context, mountPath, secretPath string, data
 //
 // Refs #2765 (G117.3b writer-side).
 func (c *Client) GetKVv2(ctx context.Context, mountPath, secretPath string) (map[string]any, error) {
+	data, _, err := c.getKVv2(ctx, mountPath, secretPath)
+	return data, err
+}
+
+// getKVv2 answers the version too: 0 when the path was never written, and the
+// last one when its data was deleted, which a check-and-set must name.
+func (c *Client) getKVv2(ctx context.Context, mountPath, secretPath string) (map[string]any, int, error) {
 	if c == nil {
-		return nil, fmt.Errorf("openbao: client is nil")
+		return nil, 0, fmt.Errorf("openbao: client is nil")
 	}
 	if strings.TrimSpace(c.Addr) == "" {
-		return nil, fmt.Errorf("openbao: address is required")
+		return nil, 0, fmt.Errorf("openbao: address is required")
 	}
 	if strings.TrimSpace(c.Token) == "" {
-		return nil, fmt.Errorf("openbao: token is required")
+		return nil, 0, fmt.Errorf("openbao: token is required")
 	}
 	mountPath = strings.Trim(strings.TrimSpace(mountPath), "/")
 	if mountPath == "" {
@@ -257,7 +301,7 @@ func (c *Client) GetKVv2(ctx context.Context, mountPath, secretPath string) (map
 	}
 	secretPath = strings.Trim(strings.TrimSpace(secretPath), "/")
 	if secretPath == "" {
-		return nil, fmt.Errorf("openbao: secret path is required")
+		return nil, 0, fmt.Errorf("openbao: secret path is required")
 	}
 
 	url := fmt.Sprintf("%s/v1/%s/data/%s",
@@ -268,7 +312,7 @@ func (c *Client) GetKVv2(ctx context.Context, mountPath, secretPath string) (map
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("openbao: build request: %w", err)
+		return nil, 0, fmt.Errorf("openbao: build request: %w", err)
 	}
 	req.Header.Set("X-Vault-Token", c.Token)
 
@@ -278,35 +322,35 @@ func (c *Client) GetKVv2(ctx context.Context, mountPath, secretPath string) (map
 	}
 	resp, err := httpc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("openbao: request: %w", err)
+		return nil, 0, fmt.Errorf("openbao: request: %w", err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrSecretNotFound
-	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
-		return nil, fmt.Errorf("openbao: read %s/data/%s: status %d: %s",
+		return nil, 0, fmt.Errorf("openbao: read %s/data/%s: status %d: %s",
 			mountPath, secretPath, resp.StatusCode, strings.TrimSpace(string(respBody)),
 		)
 	}
 
 	var envelope struct {
 		Data struct {
-			Data map[string]any `json:"data"`
+			Data     map[string]any `json:"data"`
+			Metadata struct {
+				Version int `json:"version"`
+			} `json:"metadata"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err != nil {
-		return nil, fmt.Errorf("openbao: decode body: %w", err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err != nil && resp.StatusCode == http.StatusOK {
+		return nil, 0, fmt.Errorf("openbao: decode body: %w", err)
 	}
-	if envelope.Data.Data == nil {
+	if resp.StatusCode == http.StatusNotFound || envelope.Data.Data == nil {
 		// 200 with an empty body — treat as not-found so the caller's
 		// fallback path triggers (rather than handing back a nil map
 		// that would NPE downstream).
-		return nil, ErrSecretNotFound
+		return nil, envelope.Data.Metadata.Version, ErrSecretNotFound
 	}
-	return envelope.Data.Data, nil
+	return envelope.Data.Data, envelope.Data.Metadata.Version, nil
 }
 
 // ErrSecretNotFound — sentinel returned by GetKVv2 on 404 or empty body

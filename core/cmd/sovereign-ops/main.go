@@ -20,6 +20,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudopening"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/egressways"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/etcdsnapshotkey"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
@@ -41,6 +42,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/restore"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/seedrepo"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/sovereignobject"
+	storageroll "github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storageroll/command"
 )
 
 // subcommands is the dispatcher's table. A subcommand is one entry here and
@@ -62,6 +64,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"decommission":       restore.DecommissionMain,
 	"decommission-check": restore.CheckMain,
 	"egress-ways":        egressways.Main,
+	"etcd-snapshot-key":  etcdsnapshotkey.Main,
 	"file-place":         fileplace.Main,
 	"firstboot":          firstboot.Main,
 	"image-hosts":        imagehosts.Main,
@@ -84,6 +87,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"release-refs":       releasebuild.KitRefs,
 	"release-sync":       releasesync.Main,
 	"restore-drill":      restore.Main,
+	"roll-storage-nodes": storageroll.Main,
 	"rotate-credential":  pivot.RotateMain,
 	"seed-repo":          seedrepo.Main,
 	"sovereign-object":   sovereignobject.Main,

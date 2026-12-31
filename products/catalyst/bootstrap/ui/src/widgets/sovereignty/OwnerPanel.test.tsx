@@ -25,6 +25,7 @@ const waitStatus = (reason: string, step: string, more: Record<string, unknown> 
 const fill = () => {
   fireEvent.change(screen.getByLabelText('Access key ID'), { target: { value: 'fake-id' } })
   fireEvent.change(screen.getByLabelText('Secret access key'), { target: { value: SECRET } })
+  fireEvent.click(screen.getByTestId('shared-key-no'))
 }
 const send = () => fireEvent.click(screen.getByTestId('own-cloud-key-submit'))
 
@@ -40,12 +41,12 @@ afterEach(() => {
 describe('a wait for the owner is not a failure', () => {
   it('shows the wait and neither the failure box nor an alert', () => {
     render(<CutoverProgressCard status={waitStatus('own-key-required', 'ownership-pivot')} onResume={() => undefined} />)
-    expect(screen.getByTestId('cutover-owner-wait').textContent).toMatch(/Waiting for you/)
+    expect(screen.getByTestId('cutover-owner-wait').textContent).toMatch(/Your cloud key/)
     expect(screen.getByTestId('cutover-owner-status').getAttribute('role')).toBe('status')
     expect(screen.queryByTestId('cutover-stopped')).toBeNull()
     expect(screen.queryByTestId('cutover-auto-retry')).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getByTestId('cutover-step-ownership-pivot').textContent).toMatch(/waiting for you/)
+    expect(screen.getByTestId('cutover-step-ownership-pivot').textContent).toMatch(/paused/)
   })
 
   it('names the cloud of the bootstrap key, spares the others and offers a check now', () => {
@@ -113,10 +114,10 @@ describe('the form of the own key', () => {
     send()
     await waitFor(() => expect(onKeyStored).toHaveBeenCalledTimes(1))
     const [url, init] = fetchMock.mock.calls[0]!
-    expect(url).toMatch(/\/v1\/sovereign\/cutover\/own-cloud-key$/)
+    expect(url).toMatch(/\/v1\/sovereign\/cloud-key$/)
     expect(url).not.toContain(SECRET)
     expect(init.method).toBe('PUT')
-    expect(JSON.parse(init.body)).toEqual({ credentials: { access_key: 'fake-id', secret_key: SECRET } })
+    expect(JSON.parse(init.body)).toEqual({ credentials: { access_key: 'fake-id', secret_key: SECRET }, cloudCredentialShared: false })
     expect((screen.getByLabelText('Secret access key') as HTMLInputElement).value).toBe('')
     expect(screen.getByTestId('own-cloud-key-stored').textContent).toMatch(/is stored/)
     expect(container.innerHTML).not.toContain(SECRET)
@@ -127,7 +128,7 @@ describe('the form of the own key', () => {
   })
 
   it.each([
-    [422, 'bootstrap-key', /created with/],
+    [422, 'bootstrap-key', /a key the Sovereign has already/],
     [403, 'owner-only', /Only the owner/],
     [429, 'too-many-tries', /Too many tries/],
     [500, 'something-new', /HTTP 500/],

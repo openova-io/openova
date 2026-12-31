@@ -12,7 +12,6 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelsim"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 )
 
@@ -131,8 +130,15 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	rg.Post("/api/v1/sovereign/cutover/start", h.HandleCutoverStart)
 	rg.Get("/api/v1/sovereign/cutover/status", h.HandleCutoverStatus)
 	rg.Get("/api/v1/sovereign/cutover/events", h.HandleCutoverEvents)
-	// The owner's own cloud key for the ownership pivot: write only, owner only.
-	rg.Put("/api/v1/sovereign/cutover/own-cloud-key", ownerkey.New(d.log, handler.OwnerKeyDeps(h)).Put)
+	// The Sovereign's cloud key (ADR-0060): owner only, and no answer holds the key.
+	// The PUT under /cutover is its first address and leaves with the next release.
+	cloudKey := newCloudKeyRoute(d.log, handler.OwnerKeyDeps(h), d.providers.SovereignProfile)
+	rg.Get("/api/v1/sovereign/cloud-key", cloudKey.Read)
+	rg.Put("/api/v1/sovereign/cloud-key", cloudKey.Put)
+	rg.Post("/api/v1/sovereign/cloud-key/check", cloudKey.Check)
+	rg.Post("/api/v1/sovereign/cloud-key/shared", cloudKey.MarkShared)
+	rg.Post("/api/v1/sovereign/cloud-key/unused", cloudKey.MarkUnused)
+	rg.Put("/api/v1/sovereign/cutover/own-cloud-key", cloudKey.Put)
 	// Release delivery after cutover (#7922): a sovereign-admin asks for a later
 	// release candidate; one Job merges it into every region's main, prewarms
 	// what it pins with step 03, then fast-forwards main. See internal/lifecycle.

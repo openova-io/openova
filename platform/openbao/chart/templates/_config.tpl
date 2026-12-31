@@ -349,6 +349,15 @@ path "{{ .kv }}/data/{{ .apps }}/machine-ops/cloud-credential/*" {
   capabilities = ["read"]
 }
 {{ end -}}
+{{- /* ADR-0060 — the Jobs of the Plan etcd-snapshot-key of
+bp-system-upgrade-controller (role etcd-snapshot-key) read the key pair of the
+etcd snapshots, which sovereign-ops writes for reader
+kube-system/etcd-snapshot-key (handoverReaders), and nothing else. */ -}}
+{{- define "openbao.policy.etcd-snapshot-key" -}}
+path "{{ .kv }}/data/{{ .apps }}/kube-system/etcd-snapshot-key/*" {
+  capabilities = ["read"]
+}
+{{ end -}}
 
 {{- /* ACC-105 — the access plane (ADR-0033). access-session: a session pod
 in any namespace may ask role access-exec-self of pki/ for an exec
@@ -589,7 +598,10 @@ account sovereign-ops, role sovereign-ops): writes and reads the hand-over
 inputs below catalyst/tofu/ and the cloud credentials below catalyst/cloud/ of
 the legacy prefix, reads the hand-over archive and deletes it (its metadata,
 so every version): the index, and the parts below it, which it may list to find
-those of an earlier hand-over (SOV-655). No other list, no other value. Not the human group sovereign-ops
+those of an earlier hand-over (SOV-655). It deletes the metadata, so every
+version, of the four entries below catalyst/cloud/ that hold an ended cloud key
+or a copy of the one in use (ADR-0060, step 11): an entry that is only written
+over stays readable as an older version. No other list, no other value. Not the human group sovereign-ops
 of sso-configure, which maps to policy sovereign-admin. SEC-197: the hand-over
 inputs that External Secrets reads into Secret
 catalyst-infra/sovereign-base-secret-inputs, below that one name of the
@@ -604,6 +616,11 @@ path "{{ .kv }}/data/catalyst/tofu/*" {
 path "{{ .kv }}/data/catalyst/cloud/*" {
   capabilities = ["create", "update", "read"]
 }
+{{ range list "sovereign-previous" "sovereign-minted" "sovereign-next" "bootstrap" -}}
+path "{{ $.kv }}/metadata/catalyst/cloud/+/{{ . }}" {
+  capabilities = ["delete"]
+}
+{{ end -}}
 path "{{ .kv }}/data/{{ .apps }}/catalyst-infra/sovereign-base-secret-inputs/*" {
   capabilities = ["create", "update", "read"]
 }
@@ -1014,7 +1031,7 @@ role and no identity role of it is rendered. */ -}}
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
-{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-cloud-credential-read" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
+{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-cloud-credential-read" "etcd-snapshot-key" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
 {{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
 {{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
@@ -1066,7 +1083,8 @@ its inventory controller, which reads the cloud credential. */ -}}
 {{- $roles = concat $roles (list
   (dict "name" "machine-runner" "sa" "mr-*" "ns" "machine-ops" "policies" (list "machine-runner") "ttl" "15m" "max" "1h" "aud" "openbao")
   (dict "name" "machine-controller" "sa" "machine-controller-operations" "ns" "machine-ops" "policies" (list "machine-evidence-read" "machine-enrol-erase") "ttl" "15m" "max" "1h" "aud" "openbao")
-  (dict "name" "machine-inventory" "sa" "machine-controller-inventory" "ns" "machine-ops" "policies" (list "machine-cloud-credential-read") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
+  (dict "name" "machine-inventory" "sa" "machine-controller-inventory" "ns" "machine-ops" "policies" (list "machine-cloud-credential-read") "ttl" "15m" "max" "1h" "aud" "openbao")
+  (dict "name" "etcd-snapshot-key" "sa" "etcd-snapshot-key" "ns" "kube-system" "policies" (list "etcd-snapshot-key") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
 {{- /* ACC-105: the session pods, service account access-session (in any
 namespace with policies workload and access-session, in namespace guacamole
 with access-session-platform), and the access controller of guacamole.

@@ -40,7 +40,7 @@ const (
 	plainInputsKey = "inputs.auto.tfvars.json"
 )
 
-const rotateUsage = "usage: rotate-credential --nonce <value|scheduled|none> --request-id <job name> [--propagate-deadline <duration>] [--propagate-interval <duration>] [the flags of ownership-pivot]"
+const rotateUsage = "usage: rotate-credential (--first | --nonce <value|scheduled|none>) --request-id <job name> [--propagate-deadline <duration>] [--propagate-interval <duration>] [the flags of ownership-pivot]"
 
 // requestIDRe is a Job name, the id of a request, which names an OpenBao path.
 var requestIDRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,61}[a-z0-9])?$`)
@@ -55,6 +55,10 @@ type rotateOpts struct {
 	nonce, requestID, pod string
 	interval, deadline    time.Duration
 	clock                 rotation.Clock
+	// first is a run of the CronJob cloud-key-replacement, which carries a
+	// replacement on; without it a run may only start one.
+	first bool
+	ckSeams
 }
 
 // bringUpSecret is the bootstrap Secret every region's first boot writes, which
@@ -67,12 +71,13 @@ func RotateMain(ctx context.Context, args []string, stderr io.Writer) ([]string,
 	cfg := config{}
 	fs, tofu, identity := flags(&cfg, stderr)
 	fs.Init("rotate-credential", flag.ContinueOnError)
-	o := rotateOpts{clock: wallClock{}}
+	o := rotateOpts{clock: wallClock{}, ckSeams: ckWired()}
+	fs.BoolVar(&o.first, "first", false, "carry the replacement of the cloud key on from its recorded step (the CronJob cloud-key-replacement)")
 	fs.StringVar(&o.nonce, "nonce", "", "the value of CLOUD_CREDENTIAL_ROTATION_NONCE, scheduled for the CronJob's run; none asks for nothing")
 	fs.StringVar(&o.requestID, "request-id", "", "the name of the Job, the id of the request")
 	fs.DurationVar(&o.deadline, "propagate-deadline", 70*time.Minute, "how long the run waits for the consumers to carry the new key")
 	fs.DurationVar(&o.interval, "propagate-interval", 30*time.Second, "how often the run reads the consumers")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || o.nonce == "" || !requestIDRe.MatchString(o.requestID) {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (o.nonce == "") != o.first || !requestIDRe.MatchString(o.requestID) {
 		return nil, errors.New(rotateUsage)
 	}
 	if o.nonce == nonceNone {
@@ -113,6 +118,11 @@ func (a *apiServer) Put(ctx context.Context, path string, body []byte) (int, []b
 	return a.do(ctx, http.MethodPut, path, "application/json", body)
 }
 
+// Post creates the object body in the collection at path.
+func (a *apiServer) Post(ctx context.Context, path string, body []byte) (int, []byte, error) {
+	return a.do(ctx, http.MethodPost, path, "application/json", body)
+}
+
 // lease is a Lease of coordination.k8s.io: version is its resourceVersion, ""
 // for one that does not exist yet.
 type lease struct {
@@ -123,6 +133,9 @@ type lease struct {
 
 // errLeaseTaken is a write of the Lease that another writer got to first.
 var errLeaseTaken = errors.New("another run wrote the Lease first")
+
+// errLeaseHeld is a Lease that another run holds.
+var errLeaseHeld = errors.New("another rotation runs")
 
 // leases reads (nil when it does not exist) and writes a Lease.
 type leases interface {
@@ -221,10 +234,14 @@ func (wallClock) Sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// key is a cloud key with its record's id.
+// key is a cloud key with its record's id, where it came from and whether the
+// record marks it as shared. A key without a mark counts as shared.
 type key struct {
-	creds map[string]string
-	id    string
+	creds  map[string]string
+	id     string
+	origin string
+	shared bool
+	unsaid bool // its record has no mark: shared is only the safe reading of that
 }
 
 // rotationRun is one run of rotate-credential.
@@ -242,9 +259,6 @@ type rotationRun struct {
 	// store makes once it wrote the key into each bootstrap Secret; none when
 	// the pack declares no bootstrap Secret.
 	bringUp []rotation.Consumer
-	// The key the bring-up drivers refused in an earlier run, by fingerprint,
-	// and why; "" when none.
-	refusedFP, refusedWhy string
 	// up is what a rollback writes back: the regions, the keys of the
 	// bootstrap Secret, the old key under them and the pack's readers.
 	up struct {
@@ -292,8 +306,8 @@ func (r *rotationRun) lock(ctx context.Context) error {
 		l = &lease{}
 	}
 	if until := l.renew.Add(time.Duration(l.seconds) * time.Second); l.holder != "" && (l.renew.IsZero() || r.d.now().Before(until)) {
-		return ops.Transient(fmt.Errorf("the rotation %s holds the Lease %s/%s until %s; this run changes nothing and a retry waits for it",
-			l.holder, ns, rotationLease, until.UTC().Format(time.RFC3339)))
+		return ops.Transient(fmt.Errorf("%w: the rotation %s holds the Lease %s/%s until %s; this run changes nothing and a retry waits for it",
+			errLeaseHeld, l.holder, ns, rotationLease, until.UTC().Format(time.RFC3339)))
 	}
 	r.leaseVersion = l.version
 	return r.renew(ctx)
@@ -366,11 +380,23 @@ func rotate(ctx context.Context, cfg config, d deps, o rotateOpts) (evidence []s
 		}
 		err = red.error(err)
 	}()
+	// A lost status ConfigMap reads as an empty one: the gate below is then
+	// closed, and a key that is switched off can still be switched on again.
+	d.cluster = maybeStatus{cluster: d.cluster, ns: cfg.statusNS, name: cfg.statusName}
 	p, cleanup, err := openRun(ctx, cfg, d, red)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
+	if p.kit.mode == "supplied" {
+		return (&ckRun{rotationRun: &rotationRun{pivot: p, o: o}}).run(ctx)
+	}
+	if o.first {
+		return []string{"CLOUD_CREDENTIAL_MODE is minted: the Sovereign mints its own key and the monthly rotation replaces it"}, nil
+	}
+	if why := p.gateClosed(); why != "" {
+		return []string{why}, nil
+	}
 	record := true
 	defer func() {
 		if record {
@@ -430,17 +456,15 @@ func rotate(ctx context.Context, cfg config, d deps, o rotateOpts) (evidence []s
 	}
 	r.old = cur
 	// A key the bring-up drivers refused is not moved onto again: in mode
-	// minted no key is minted until a person clears the record; in mode
-	// supplied obtain refuses the same key at -next.
+	// minted no key is minted until a person clears the record.
 	refusedFP, refusedWhy, err := r.refusal(ctx)
 	if err != nil {
 		return evidence, err
 	}
-	if refusedFP != "" && p.kit.mode == "minted" {
+	if refusedFP != "" {
 		return evidence, fmt.Errorf("the bring-up drivers refused a minted key: %s; the own key in use stays valid; a person gives the identity the rights the drivers need, then deletes %s/%s, and the next run mints again",
 			refusedWhy, kvMount, r.refusedPath())
 	}
-	r.refusedFP, r.refusedWhy = refusedFP, refusedWhy
 	if prev["state"] == "stored" {
 		id, _ := prev["requestId"].(string)
 		over, err := r.finished(ctx, id)
@@ -451,7 +475,7 @@ func rotate(ctx context.Context, cfg config, d deps, o rotateOpts) (evidence []s
 			r.old, r.next, r.resumed, r.resumedID = old, cur, true, id
 		}
 	}
-	if !r.resumed && p.kit.mode == "minted" && r.old.id == "" {
+	if !r.resumed && r.old.id == "" {
 		return nil, fmt.Errorf("the own key at %s/%s has no keyId, so the old key could not be revoked", kvMount, p.ownKeyPath())
 	}
 	plain, err := d.cluster.configMap(ctx, baseNamespace, inputsName)
@@ -471,9 +495,7 @@ func rotate(ctx context.Context, cfg config, d deps, o rotateOpts) (evidence []s
 	if !r.resumed {
 		stages[rotation.Obtain] = r.obtain
 	}
-	if p.kit.mode == "minted" {
-		stages[rotation.RevokeOld] = r.revokeOld
-	}
+	stages[rotation.RevokeOld] = r.revokeOld
 	// Each stage renews the Lease first: a run that lost it stops before the stage.
 	for s, f := range stages {
 		stages[s] = func(ctx context.Context) (string, error) {
@@ -524,7 +546,15 @@ func (r *rotationRun) recordKey(rec map[string]interface{}, path string) (key, e
 	}
 	r.red.add(values(creds)...)
 	id, _ := rec["keyId"].(string)
-	return key{creds: creds, id: id}, nil
+	origin, _ := rec["origin"].(string)
+	if origin == "" {
+		origin = ckCreation
+	}
+	// A minted key is the Sovereign's own whatever its record says. Every other
+	// one is, only where the record says so of this very key: a "false" beside the
+	// fingerprint of another key says nothing.
+	shared := r.kit.mode != "minted" && Shared(rec, r.kit.provider, creds)
+	return key{creds: creds, id: id, origin: origin, shared: shared, unsaid: shared && (rec["shared"] == nil || rec["shared"] == false)}, nil
 }
 
 // whole tells why next is not a key that replaces old, or "" when it is.
@@ -541,25 +571,6 @@ func (r *rotationRun) whole(next map[string]string) string {
 }
 
 func (r *rotationRun) obtain(ctx context.Context) (string, error) {
-	if r.kit.mode == "supplied" {
-		next, err := r.readKey(ctx, r.nextPath())
-		if err != nil {
-			return "", err
-		}
-		why := "it holds no key"
-		if next.creds != nil {
-			why = r.whole(next.creds)
-		}
-		if why == "" && r.refusedFP != "" && bringup.Fingerprint(next.creds) == r.refusedFP {
-			why = "the bring-up drivers refused it: " + r.refusedWhy
-		}
-		if why != "" {
-			return "", ops.Transient(fmt.Errorf("CredentialRequired: CLOUD_CREDENTIAL_MODE is supplied and %s/%s is no new key (%s); the owner writes the new key there, as an object credentials with the keys %s, and the run goes on",
-				kvMount, r.nextPath(), why, strings.Join(sortedKeys(r.old.creds), ", ")))
-		}
-		r.next = next
-		return "the owner's new key is at " + kvMount + "/" + r.nextPath(), nil
-	}
 	in, err := json.Marshal(map[string]interface{}{"credentials": r.old.creds, "deploymentId": r.kit.deploymentID,
 		"sovereignFqdn": r.kit.fqdn, "requestId": "rotate-credential-" + r.o.requestID})
 	if err != nil {
@@ -614,10 +625,12 @@ func (r *rotationRun) store(ctx context.Context) (string, error) {
 	now := r.d.now().UTC().Format("2006-01-02T15:04:05Z")
 	if !r.resumed {
 		if err := r.kv.put(ctx, r.prevPath(), map[string]interface{}{"state": "stored", "requestId": r.o.requestID,
-			"credentials": r.old.creds, "keyId": r.old.id, "storedAt": now}); err != nil {
+			"credentials": r.old.creds, "keyId": r.old.id, "storedAt": now, "origin": r.old.origin, "shared": r.old.shared,
+			"fingerprint": r.print(r.old.creds)}); err != nil {
 			return "", fmt.Errorf("keep the old key at %s/%s: %w", kvMount, r.prevPath(), err)
 		}
-		rec := map[string]interface{}{"credentials": r.next.creds, "mode": r.kit.mode, "storedAt": now}
+		rec := map[string]interface{}{"credentials": r.next.creds, "mode": r.kit.mode, "storedAt": now, "origin": ckReplaced,
+			"shared": false, "fingerprint": r.print(r.next.creds)}
 		if r.next.id != "" {
 			rec["keyId"], rec["identity"] = r.next.id, r.identityName
 		}
@@ -816,7 +829,7 @@ func (r *rotationRun) storeBringUp(ctx context.Context, dir string) (string, err
 			}
 			r.red.add(values(cur)...)
 			if err := r.kv.put(ctx, path, map[string]interface{}{"credentials": boot, "state": "stored",
-				"recordedAt": r.d.now().UTC().Format(time.RFC3339)}); err != nil {
+				"recordedAt": r.d.now().UTC().Format(time.RFC3339), "origin": ckCreation, "fingerprint": r.print(cur)}); err != nil {
 				return "", fmt.Errorf("record the bootstrap key at %s/%s: %w", kvMount, path, err)
 			}
 		}
@@ -895,9 +908,6 @@ func (r *rotationRun) proveNext(ctx context.Context) error {
 	case code == 0 && verdict.Accepted == nil:
 		return ops.Transient(errors.New("provider-identity probe of the new key answered no verdict; nothing is written"))
 	case code == 0, code == 3:
-		if r.kit.mode == "supplied" {
-			return ops.Transient(fmt.Errorf("CredentialRequired: the cloud refuses the key at %s/%s (a probe with it is rejected); nothing is written and the old key stays in use; the owner writes a working key there", kvMount, r.nextPath()))
-		}
 		return errors.New("the cloud refuses the minted key (a probe with it is rejected); nothing is written and the old key stays in use")
 	case code == 4:
 		return fmt.Errorf("the pack %s cannot probe a key", r.kit.provider)
@@ -921,7 +931,8 @@ func (r *rotationRun) rollBack(ctx context.Context, cause error) error {
 		"reason": reason, "requestId": r.o.requestID, "at": now}); err != nil {
 		return ops.Transient(fmt.Errorf("%w; and the refusal could not be recorded, so nothing was written back yet: %v", cause, err))
 	}
-	rec := map[string]interface{}{"credentials": r.old.creds, "mode": r.kit.mode, "storedAt": now}
+	rec := map[string]interface{}{"credentials": r.old.creds, "mode": r.kit.mode, "storedAt": now, "origin": r.old.origin,
+		"shared": r.old.shared, "fingerprint": r.print(r.old.creds)}
 	if r.old.id != "" {
 		rec["keyId"] = r.old.id
 	}
@@ -1135,21 +1146,13 @@ func (r *rotationRun) verifyOldDead(ctx context.Context) (string, error) {
 		return "", ops.Transient(errors.New("provider-identity probe answered no verdict; whether the cloud rejects the old key is unknown"))
 	}
 	if *verdict.Accepted {
-		// In mode supplied a person deletes the old key, told what that ends.
-		warn, err := r.etcdSnapshots(ctx)
-		if err != nil {
-			return "", err
-		}
-		if warn != "" {
-			return "", ops.Transient(fmt.Errorf("%w; read this before the old key is deleted: %s", rotation.ErrOldCredentialStillValid, warn))
-		}
 		return "", ops.Transient(rotation.ErrOldCredentialStillValid)
 	}
 	return "the cloud rejects the old key", nil
 }
 
 // finish records the request finished under its own id, then drops the old
-// key; in mode supplied it empties the path the owner wrote the new key to.
+// key.
 func (r *rotationRun) finish(ctx context.Context) error {
 	now := r.d.now().UTC().Format("2006-01-02T15:04:05Z")
 	for _, id := range []string{r.resumedID, r.o.requestID} {
@@ -1163,11 +1166,6 @@ func (r *rotationRun) finish(ctx context.Context) error {
 	if err := r.kv.put(ctx, r.prevPath(), map[string]interface{}{"state": "done", "requestId": r.o.requestID,
 		"keyId": r.old.id, "finishedAt": now}); err != nil {
 		return fmt.Errorf("mark the rotation done at %s/%s: %w", kvMount, r.prevPath(), err)
-	}
-	if r.kit.mode == "supplied" {
-		if err := r.kv.put(ctx, r.nextPath(), map[string]interface{}{"consumedBy": r.o.requestID}); err != nil {
-			return fmt.Errorf("empty %s/%s: %w", kvMount, r.nextPath(), err)
-		}
 	}
 	return nil
 }

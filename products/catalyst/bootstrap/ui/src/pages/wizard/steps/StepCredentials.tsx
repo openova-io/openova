@@ -3,6 +3,7 @@ import { Eye, EyeOff, CheckCircle2, XCircle, Loader2, AlertCircle, RotateCw, Cop
 import { useWizardStore } from '@/entities/deployment/store'
 import { API_BASE } from '@/shared/config/urls'
 import { useProfile, credentialMap, type CloudProfile } from '@/lib/providers.api'
+import { SharedKeyQuestion } from '@/widgets/sovereignty/SharedKeyQuestion'
 import { StepShell, useStepNav } from './_shared'
 
 type ValidationState = 'idle' | 'validating' | 'valid' | 'invalid'
@@ -161,7 +162,7 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
         <div style={{ fontSize: 11, color: 'var(--wiz-text-sub)', marginTop: 2 }}>
           {optional
             ? "Optional: leave every field empty to provision with the operator's credentials."
-            : 'The credentials of your cloud account, used only during provisioning.'}
+            : 'The credentials of your cloud account.'}
         </div>
       </div>
 
@@ -200,6 +201,15 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
             </div>
           </label>
         ))}
+
+        {(!optional || Object.keys(credentialMap(store.credentials)).length > 0) && (
+          <SharedKeyQuestion
+            className="text-xs text-[var(--wiz-text-md)]"
+            value={store.credentialShared}
+            onChange={store.setCredentialShared}
+            hint="With “No” the Sovereign replaces this key by itself after the cutover and ends it. With “Yes” or “I do not know” it never touches it."
+          />
+        )}
 
         {/* Validate button */}
         <button
@@ -250,12 +260,13 @@ export function StepCredentials() {
   const credentialsOk = source === 'operator' || (source === 'either' && !typed) || (!!source && store.credentialValidated)
   // No SSH key is asked for: catalyst-api plants a key on the nodes whose
   // private half no one holds, so no one logs in to a node with it.
-  const canProceed = credentialsOk
+  // Nothing is assumed about a typed key: the question has to be answered.
+  const canProceed = credentialsOk && (source === 'operator' || !typed || store.credentialShared !== null)
 
   return (
     <StepShell
       title="Cloud credentials"
-      description="Provide the credentials the profile of your cloud asks for. Credentials are used only during provisioning and never persisted on our servers."
+      description="Provide the credentials the profile of your cloud asks for. The Sovereign takes them over, and the copies made during provisioning are deleted after the hand-over."
       onNext={() => { if (canProceed) next() }}
       onBack={back}
       nextDisabled={!canProceed}

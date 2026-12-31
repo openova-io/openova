@@ -27,6 +27,11 @@
 // kured in the agent's namespace; scripts/check-continuum-no-workload-mutation.sh
 // allows exactly this call). The read also lists nodes, to tell a node kured
 // drains (its lock names the node and the node is cordoned) from a hold.
+//
+// The roll of the disk driver's node Pods (package noderoll) takes the same
+// lock under an id of its own and empties one node after another. That lock is
+// no hold: the node with the roll's mark is being drained, and between two
+// nodes the next one can be at any moment.
 package reboot
 
 import (
@@ -46,6 +51,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/core/controllers/continuum/internal/transition"
+	"github.com/openova-io/openova/core/controllers/pkg/noderoll"
 )
 
 // Defaults: bp-kured installs DaemonSet kube-system/kured (its values pin the
@@ -238,13 +244,23 @@ func (a *Agent) Read(ctx context.Context, now time.Time) transition.RebootStatus
 		return out
 	}
 	cordoned := map[string]bool{}
+	rolled := map[string]string{} // the cordoned nodes with a roll's mark
 	for _, n := range nodes.Items {
 		u, _, _ := unstructured.NestedBool(n.Object, "spec", "unschedulable")
 		cordoned[n.GetName()] = u
+		if m := n.GetAnnotations()[noderoll.Mark]; u && m != "" {
+			rolled[n.GetName()] = m
+		}
 	}
 	for _, l := range st.locks {
 		u, isNode := cordoned[l.NodeID]
 		switch {
+		case strings.HasPrefix(l.NodeID, noderoll.HolderPrefix):
+			for name, run := range rolled {
+				if run == l.NodeID {
+					out.Draining = append(out.Draining, name)
+				}
+			}
 		case !isNode:
 			out.Held = true
 		case u:

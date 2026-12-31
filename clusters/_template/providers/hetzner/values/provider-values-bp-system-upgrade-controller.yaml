@@ -1,0 +1,21 @@
+# The values of the Hetzner provider pack for bp-system-upgrade-controller: the
+# document that the release of kit slot 04a
+# (clusters/_template/bootstrap-kit/04a-bp-system-upgrade-controller.yaml) reads
+# through an optional spec.valuesFrom entry, in every region. The release's own
+# values win over it.
+#
+# etcdSnapshotKey: the object storage of this pack signs with two fields of the cloud credential
+# (object_storage_access_key and object_storage_secret_key in
+# infra/providers/hetzner/main.tf), so a new key must reach the k3s file of every
+# control-plane node (ADR-0060, decision 3).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-values-bp-system-upgrade-controller
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    etcdSnapshotKey:
+      enabled: true

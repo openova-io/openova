@@ -12,6 +12,8 @@
 # in compositions/, applied by the Kustomization provider-compositions once
 # Crossplane's kinds are there: a kind that is not there at first boot must not
 # be listed here, it would keep every release of this folder away (SOV-643).
+# The values/ entry is the document provider-values-<release> that one release of
+# the shared kit reads through an optional valuesFrom entry.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -19,3 +21,4 @@ resources:
   - ../../bootstrap-kit/50-cluster-autoscaler.yaml
   - ../../bootstrap-kit/55-bp-hcloud-ccm.yaml
   - ../../bootstrap-kit/55a-bp-hcloud-csi.yaml
+  - values/provider-values-bp-system-upgrade-controller.yaml

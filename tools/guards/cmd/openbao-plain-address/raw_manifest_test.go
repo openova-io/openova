@@ -81,10 +81,10 @@ type place struct {
 }
 
 var places = []place{
-	{infra + "base/credential-rotation.yaml", regexp.MustCompile(`--openbao-addr=(\S+)`), 2, map[string]int{
-		`- --openbao-ca-file=` + regexp.QuoteMeta(caFile):                            2,
-		`name: openbao-listener-ca\n\s+mountPath: /etc/openbao-listener-ca\n`:        2,
-		`- name: openbao-listener-ca\n\s+configMap:\n\s+name: openbao-listener-ca\n`: 2,
+	{infra + "base/credential-rotation.yaml", regexp.MustCompile(`--openbao-addr=(\S+)`), 3, map[string]int{
+		`- --openbao-ca-file=` + regexp.QuoteMeta(caFile):                            3,
+		`name: openbao-listener-ca\n\s+mountPath: /etc/openbao-listener-ca\n`:        3,
+		`- name: openbao-listener-ca\n\s+configMap:\n\s+name: openbao-listener-ca\n`: 3,
 	}},
 	{infra + "base/sovereign-base-secret-inputs.yaml", regexp.MustCompile(`(?m)^\s+server: "?([^"\s]+)`), 1, storeTrust},
 	{infra + "base/tofu-state-token.yaml", regexp.MustCompile(`(?m)^\s+server: "?([^"\s]+)`), 1, storeTrust},
