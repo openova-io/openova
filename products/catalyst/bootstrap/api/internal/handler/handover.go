@@ -193,6 +193,11 @@ func (c custodyChildren) Release(id string, tomb store.Record) error {
 	if c.h == nil || c.h.store == nil {
 		return errors.New("the parent has no deployment store to save the tombstone in")
 	}
+	removing.Lock()
+	defer removing.Unlock()
+	if _, held := c.dep(id); !held || notifyRegistrar(c.h).RemovingRecord(id) {
+		return errors.New("the child is removed or being removed: there is nothing to release")
+	}
 	if err := c.h.store.Save(tomb); err != nil {
 		return err
 	}

@@ -29,20 +29,15 @@
 //   2. For each with Status=failed AND age > JanitorFailedMaxAge
 //      (default 24h): PROBE the deployment's cloud inventory FIRST
 //      (#5327). Only when the infra is verifiably GONE: delete
-//      kubeconfig + tofu workdir + record. While the infra is ALIVE
-//      the record + tofu state (the only destroy capability) are
-//      preserved — log-only by default; with
-//      CATALYST_JANITOR_DESTRUCTIVE=true the janitor runs the
-//      canonical cloud destroy (the same providers.CloudProvider.Wipe
-//      steps the wipe handler dispatches) and reaps only after a
-//      verified-gone re-probe. See gateFailedReap.
+//      kubeconfig + tofu workdir + record. While it is ALIVE the record +
+//      tofu state (the only destroy capability) stay; with
+//      CATALYST_JANITOR_DESTRUCTIVE=true the janitor first runs the wipe
+//      handler's cloud destroy and probes again. See gateFailedReap.
 //   3. For each with Status=wiped AND wipedAt > JanitorWipedMaxAge
-//      (default 1h): cascading delete kubeconfig + tofu workdir +
-//      record. A record whose OpenTofu state still names a managed
-//      resource is preserved: its destroy did not end well, and the
-//      state is what a second wipe needs. See keepsState.
-//   4. Walk kubeconfigsDir + tofuDir for orphan files/dirs whose ID
-//      has no matching record in deployments/ — delete the orphan.
+//      (default 1h): delete kubeconfig + tofu workdir + record, but not
+//      while its OpenTofu state still names a managed resource: a second
+//      wipe needs that state. See keepsState.
+//   4. Delete the files/dirs in kubeconfigsDir + tofuDir without a record.
 //
 // By default we DO NOT call cloud-provider destroy here, and nothing else
 // picks up what a reaped failed record leaves (#5327): a prov that failed in
@@ -55,31 +50,21 @@
 // ==============================
 // It does NOT touch deployments with Status in {ready, phase1-watching,
 // provisioning, tofu-applying, flux-bootstrapping, pending, wiping}.
-// It does NOT touch the live in-memory Deployment struct's WipeMutex
-// section — wipe is single-flight via the existing dep.Status="wiping"
-// guard.
 //
 // Configuration knobs (per docs/INVIOLABLE-PRINCIPLES.md #4)
 // ==========================================================
 //   - CATALYST_JANITOR_INTERVAL: time.Duration, default 1h.
 //   - CATALYST_JANITOR_FAILED_MAX_AGE: time.Duration, default 24h.
 //   - CATALYST_JANITOR_WIPED_MAX_AGE: time.Duration, default 1h.
-//   - CATALYST_JANITOR_ENABLED: "false" disables the janitor (e.g.
-//     during a controlled debug session where the operator is mid-RCA
-//     on a failed deployment and doesn't want the record wiped out
-//     from under them).
+//   - CATALYST_JANITOR_ENABLED: "false" disables the janitor (e.g. while
+//     somebody still reads the record of a failed deployment).
 //   - CATALYST_JANITOR_DESTRUCTIVE: "true" arms the cloud-resource sweeps
-//     (EIPs/keypairs/VPCs/EVS) to ACTUALLY delete. Default FALSE → the
-//     sweeps run LOG-ONLY: each pass logs exactly what it WOULD reap
-//     (prefix, resource, reason) but deletes nothing. #4466 — makes
-//     "deletes prod infra" opt-in, not default. The b9f9590b node
-//     self-reap would have surfaced in this log-only window first.
+//     (EIPs/keypairs/VPCs/EVS) to ACTUALLY delete. Default FALSE → LOG-ONLY:
+//     each pass logs what it WOULD reap (prefix, resource, reason) (#4466).
 //   - CATALYST_JANITOR_ACTIVE_DEPLOYMENT_IDS: comma/space-separated
-//     deployment id(s) (or 8-char prefixes) hard-excluded from EVERY
-//     delete path, independent of status inference. #4466 belt-and-
-//     suspenders over the buildActivePrefixes denylist — set this to the
-//     live Sovereign's dep id so cleanup can never reach it even if status
-//     inference regresses.
+//     deployment id(s) (or 8-char prefixes) hard-excluded from EVERY delete
+//     path, whatever status inference says (#4466): set it to the live
+//     Sovereign's dep id, beside the buildActivePrefixes denylist.
 
 package handler
 
@@ -392,7 +377,7 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 		}
 	}
 	callers := notifyRegistrar(h)
-	if err := callers.Begin(id); err != nil {
+	if err := beginRemoval(h, id); err != nil {
 		return fmt.Errorf("nothing was reaped: the removal could not be noted: %w", err)
 	}
 	var firstErr error

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,8 @@ import (
 // save of the full record cannot bring the child's credential or state back,
 // and a save through the released Deployment (an event the parent emits for
 // it after a restart) cannot add to the tombstone; a new Store learns it from
-// Load and LoadAll; Delete forgets it.
+// Load and LoadAll. After Delete the Store that deleted it refuses every
+// record of the id; a new one knows nothing of it.
 func TestSaveRefusesAFullRecordOfAReleasedChild(t *testing.T) {
 	const id = "0123456789abcdef"
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -72,10 +74,21 @@ func TestSaveRefusesAFullRecordOfAReleasedChild(t *testing.T) {
 	if err := s.Delete(id); err != nil {
 		t.Fatal(err)
 	}
+	for name, rec := range map[string]Record{"the full record": full, "the tombstone": tomb} {
+		if err := s.Save(rec); !errors.Is(err, ErrDeleted) {
+			t.Errorf("%s after Delete: %v, want a refusal", name, err)
+		}
+	}
+	if left, err := s.LoadAll(nil); err != nil || len(left) != 0 {
+		t.Errorf("a late save brought the deleted record back: %v %+v", err, left)
+	}
+	if s, err = New(dir); err != nil {
+		t.Fatal(err)
+	}
 	// A second save of a record that is not released is not refused.
 	for _, rec := range []Record{full, full, {ID: "fedcba9876543210", Status: "ready"}, {ID: "fedcba9876543210", Status: "ready"}} {
 		if err := s.Save(rec); err != nil {
-			t.Fatalf("%s with status %s, after Delete or of another deployment: %v", rec.ID, rec.Status, err)
+			t.Fatalf("%s with status %s, in a new Store or of another deployment: %v", rec.ID, rec.Status, err)
 		}
 	}
 }

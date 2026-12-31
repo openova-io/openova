@@ -150,10 +150,14 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 
 	// The note comes first: from here on the removal ends, whatever stops this process or the notification service.
 	callers := notifyRegistrar(h)
-	if err := callers.Begin(id); err != nil {
+	if err := beginRemoval(h, id); err != nil {
 		h.log.Error("delete-deployment: the removal could not be noted; nothing was deleted", "id", id, "err", err)
 		out.Note = "nothing was deleted: the removal could not be noted: " + err.Error()
-		writeJSON(w, http.StatusInternalServerError, out)
+		code := http.StatusInternalServerError
+		if errors.Is(err, errInFlight) {
+			code = http.StatusConflict
+		}
+		writeJSON(w, code, out)
 		return
 	}
 	out.PDMReleased, out.Note = releasePool(h, dep) // while the record stands, so an interrupted one is asked again
@@ -169,7 +173,41 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-var removing sync.Mutex // one removal at a time: a failed one puts the row back, never after another removed it
+// removing is held by a removal, one at a time: a failed one puts the row back, never after another removed it. Who
+// stores or starts something for a child holds it too, from its last look (standing) until the record is saved.
+var removing sync.Mutex
+
+var errInFlight = errors.New("an installation or a wipe of this deployment runs")
+
+// beginRemoval notes the removal of id, unless a retry, a kubeconfig or a wipe put it in flight since the caller looked.
+func beginRemoval(h *Handler, id string) error {
+	removing.Lock()
+	defer removing.Unlock()
+	if v, ok := h.deployments.Load(id); ok {
+		dep := v.(*Deployment)
+		dep.mu.Lock()
+		busy := dep.wipeInFlight || isInFlightStatus(dep.Status)
+		dep.mu.Unlock()
+		if busy {
+			return errInFlight
+		}
+	}
+	return notifyRegistrar(h).Begin(id)
+}
+
+// standing is the last look of a route that writes for a child, after all it waits for (a body, a cloud): the child may
+// be removed or released by now. It then answers and is false; else it is true and the caller unlocks removing.
+func standing(h *Handler, w http.ResponseWriter, id string) bool {
+	removing.Lock()
+	val, held := h.deployments.Load(id)
+	if !held || notifyRegistrar(h).RemovingRecord(id) {
+		http.Error(w, "deployment not found", http.StatusNotFound)
+	} else if !refuseReleased(w, val.(*Deployment)) {
+		return true
+	}
+	removing.Unlock()
+	return false
+}
 
 // removeDeployment removes what this Sovereign holds of deployment id: the kubeconfigs of all its regions, its cached
 // clusters and, last, its record: without one its clusters count as this Sovereign's own (childDeployments). While

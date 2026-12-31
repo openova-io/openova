@@ -160,16 +160,15 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "installation", "message": err.Error()})
 		return
 	}
-	dep.mu.Lock()
-	dep.Request.Installation = installation
-	dep.mu.Unlock()
+	if !standing(h, w, dep.ID) {
+		return
+	}
+	defer removing.Unlock()
 	// Re-open the events channel + done signal — the originals were closed
 	// when runProvisioning returned. The wizard's SSE client reconnects
-	// to /logs which reads from this fresh channel and replays the buffer
-	// (which still carries the previous attempt's events plus the retry
-	// banner). Buffer eviction at EventBufferCap prevents unbounded growth
-	// across many retries.
+	// to /logs, which reads this fresh channel and replays the buffer.
 	dep.mu.Lock()
+	dep.Request.Installation = installation
 	dep.eventsCh = make(chan provisioner.Event, 256)
 	dep.done = make(chan struct{})
 	dep.Status = "provisioning"
@@ -180,10 +179,8 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	}
 	dep.mu.Unlock()
 
-	// Persist the retry-init state — a Pod restart between this point
-	// and the first goroutine emit otherwise leaves the on-disk record
-	// at "failed" from the previous run, so the wizard's Retry click
-	// would silently no-op from the user's view.
+	// Persist the retry-init state: a Pod restart before the first emit would
+	// else leave the record at "failed", as if Retry had done nothing.
 	h.persistDeployment(dep)
 
 	h.Provisioning.Go(func() { h.runProvisioningRetry(dep, phase) })
@@ -264,16 +261,17 @@ func (h *Handler) retryPhase1(w http.ResponseWriter, dep *Deployment, phase stri
 // (#3153: the stamp is `omitempty` and can be lost across a mothership
 // roll while the file survives on the PVC).
 //
-// The reset mirrors PutKubeconfig's relaunch-after-kubeconfig-missing
-// branch and resumePhase1Watch: clear the previous terminal markers,
-// clear phase1Started so the at-most-once guard admits the new launch,
-// allocate a fresh eventsCh/done pair (the originals were closed when
-// the first run finished), and close them ourselves when the watch
-// returns because runProvisioning is not on this path.
+// The reset mirrors PutKubeconfig's relaunch and resumePhase1Watch: clear
+// the terminal markers and phase1Started, allocate a fresh eventsCh/done
+// pair, and close it here, because runProvisioning is not on this path.
 func (h *Handler) retryPhase1Rewatch(w http.ResponseWriter, r *http.Request, dep *Deployment, phase string) {
 	// Resolve the kubeconfig BEFORE taking dep.mu — the helper takes the
 	// lock itself and stats the file on disk.
 	kubeconfigPath, haveKubeconfig := h.resolvePrimaryKubeconfigPath(dep)
+	if !standing(h, w, dep.ID) {
+		return
+	}
+	defer removing.Unlock()
 
 	dep.mu.Lock()
 	var refuse string

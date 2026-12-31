@@ -18,10 +18,8 @@
 //     `Deployment.kubeconfigBearerHash`. A mismatch returns 403 with
 //     `{"error":"invalid-bearer"}`.
 //   - The bearer is single-use: once `Result.KubeconfigPath` is set
-//     a subsequent PUT returns 403 with `{"error":"already-set"}`.
-//     This defends against a replay where an attacker captured the
-//     bearer (e.g. by reading user_data) and tries to swap in a
-//     hostile kubeconfig later.
+//     a subsequent PUT returns 403 with `{"error":"already-set"}`, so a
+//     captured bearer cannot swap in another kubeconfig later.
 //
 // File handling:
 //
@@ -33,18 +31,16 @@
 //     persistDeployment is called so a Pod restart between PUT and
 //     the helmwatch goroutine launching still finds the path on
 //     disk.
-//   - The helmwatch goroutine is then kicked off via
-//     `runPhase1Watch` so the per-component SSE events start flowing
-//     to the wizard. The phase1Started guard on Deployment ensures
-//     runProvisioning's later (synchronous) call is a no-op so we
-//     don't run two informers.
+//   - `runPhase1Watch` is then started for the per-component SSE events
+//     of the wizard; phase1Started makes runProvisioning's later call a
+//     no-op.
 //
 // Failure modes:
 //
 //   - 401 — Authorization header missing or not `Bearer ...`
 //   - 403 — bearer hash mismatch OR kubeconfig already set OR no
 //     bearer hash on record
-//   - 404 — deployment id unknown
+//   - 404 — deployment id unknown, or removed while the body arrived
 //   - 422 — body empty or > 1 MiB (a valid k3s kubeconfig is ~3 KB)
 //   - 503 — kubeconfigs directory unwritable (PVC unmounted)
 //
@@ -500,14 +496,9 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Snapshot the persisted hash + already-set state under the
-	// lock so a concurrent retry/double-PUT can't observe the old
-	// hash while we write the new file.
-	//
-	// Multi-region: `alreadySet` is region-scoped. For the primary
-	// (region=="") it means Result.KubeconfigPath is populated. For a
-	// secondary region it means the secondaryKubeconfigPaths[region]
-	// entry is already populated.
+	// Snapshot the persisted hash + already-set state under the lock.
+	// `alreadySet` is region-scoped: Result.KubeconfigPath for the primary
+	// (region==""), secondaryKubeconfigPaths[region] for a further region.
 	dep.mu.Lock()
 	persistedHash := kubeconfigroute.BearerHash(dep.kubeconfigBearerHash, &dep.Request, dep.Result, dep.ID, region, h.kubeconfigsDir, secondaryKubeconfigsDir())
 	alreadySet := false
@@ -528,9 +519,7 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if alreadySet {
-		// Single-use replay defence — once the kubeconfig has been
-		// captured, the bearer is consumed. A second PUT (network
-		// retry, attacker replay) is rejected.
+		// Once the kubeconfig has been captured, the bearer is consumed.
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error":  "already-set",
 			"detail": "kubeconfig has already been captured for this deployment; bearer is single-use",
@@ -559,10 +548,8 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Persist to disk. The directory is created in handler.New() at
-	// startup; we MkdirAll here defensively so a delete-and-retry
-	// flow (operator manually removing the kubeconfig to reissue)
-	// recreates the directory automatically.
+	// Persist to disk. handler.New() creates the directory; MkdirAll
+	// recreates one that was removed by hand to reissue the kubeconfig.
 	if h.kubeconfigsDir == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error":  "kubeconfigs-dir-unconfigured",
@@ -586,6 +573,10 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		filename = id + "-" + region + ".yaml"
 	}
 	target := filepath.Join(h.kubeconfigsDir, filename)
+	if !standing(h, w, id) { // the body may have taken longer than a removal
+		return
+	}
+	defer removing.Unlock()
 	if err := writeFileAtomic0600(target, body); err != nil {
 		h.log.Error("kubeconfig file write failed", "id", id, "err", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
@@ -595,23 +586,16 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Stamp the path on Result + persist. If Result is nil
-	// (cloud-init beat `tofu apply` to the finish line — possible
-	// when k3s healthz comes up before hcloud_load_balancer_target
-	// reconciles READY), allocate a minimal Result with the known
-	// SovereignFQDN; the runProvisioning goroutine merges in
-	// ControlPlaneIP / LoadBalancerIP / ConsoleURL / GitOpsRepoURL
-	// when Phase 0 finishes.
+	// Stamp the path on Result + persist. Result is nil when cloud-init
+	// beat `tofu apply` to the finish line: allocate a minimal one with the
+	// known SovereignFQDN; runProvisioning merges in the rest (addresses,
+	// ConsoleURL, GitOpsRepoURL) when Phase 0 finishes.
 	//
-	// Issue #538 belt-and-braces: if a previous Phase-1 watch
-	// already terminated with OutcomeKubeconfigMissing (the
-	// pre-#538 short-circuit, or a #538 wait-loop that timed out
-	// before this PUT arrived), reset the terminal markers and
-	// the phase1Started guard so the goroutine kicked off below
-	// can actually run a fresh watch. Without this, the running
-	// catalyst-api would have a kubeconfig on disk + a terminal
-	// "failed" deployment record forever — exactly the live bug
-	// PutKubeconfig is supposed to defend against.
+	// Issue #538: if a previous Phase-1 watch already ended with
+	// OutcomeKubeconfigMissing (its wait timed out before this PUT), reset
+	// the terminal markers and the phase1Started guard so the goroutine
+	// below runs a fresh watch. Else a kubeconfig on disk would stand beside
+	// a terminal "failed" record forever.
 	dep.mu.Lock()
 	if dep.Result == nil {
 		dep.Result = &provisioner.Result{
@@ -627,16 +611,10 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		dep.secondaryKubeconfigPaths[region] = target
 	}
 	relaunchAfterTerminalKubeconfigMissing := false
-	// Secondary-region PUTs skip the Phase-1 relaunch / channel
-	// re-init machinery — that's owned by the primary's first PUT.
-	// A secondary kubeconfig arriving later just makes a new file on
-	// disk available for the per-region helmwatch.Bridge spawned by
-	// runPhase1Watch (which scans the kubeconfigsDir).
+	// Only the primary's first PUT relaunches Phase 1. A secondary one adds
+	// a file for the per-region helmwatch.Bridge of runPhase1Watch (which
+	// scans the kubeconfigsDir).
 	if region == "" && dep.Result.Phase1Outcome == helmwatch.OutcomeKubeconfigMissing {
-		// Clear the terminal markers so markPhase1Done writes the
-		// new outcome cleanly when the relaunched watch finishes,
-		// and clear phase1Started so the goroutine below isn't
-		// short-circuited by the at-most-once guard.
 		dep.Result.Phase1Outcome = ""
 		dep.Result.Phase1FinishedAt = nil
 		dep.Result.ComponentStates = nil
@@ -669,24 +647,16 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	// keys are read through it. This does not wait (ADR-0044).
 	registerNotifyCaller(h, dep)
 
-	// The Phase-1 watch launch happens ONCE per deployment, on
-	// the primary CP's PUT. Secondary-region PUTs just deposit the
-	// per-region kubeconfig file; runPhase1Watch's per-region
-	// helmwatch.Bridge spawner picks them up at its next refresh.
+	// The Phase-1 watch is launched ONCE per deployment, on the primary's PUT.
 	//
 	// No mail credential is written here (SOV-322): the Sovereign's own
 	// mail server (bootstrap-kit slot 95) writes
 	// catalyst-system/sovereign-smtp-credentials in the cluster, and the
 	// parent's mailbox credential is never copied into a Sovereign.
 	if region == "" {
-		// Launch the helmwatch goroutine in the background.
-		//
-		// phase1WatchWG (test-only; nil in production) lets a test
-		// deterministically await this goroutine before it returns, so
-		// its terminal markPhase1Done → persistDeployment write can
-		// never race t.TempDir()'s RemoveAll cleanup. Add(1) runs on the
-		// request goroutine BEFORE `go` (the WaitGroup contract); Done
-		// fires when the goroutine fully unwinds.
+		// phase1WatchWG (test-only; nil in production) lets a test await this
+		// goroutine, so its last persistDeployment never races the RemoveAll
+		// of t.TempDir().
 		if h.phase1WatchWG != nil {
 			h.phase1WatchWG.Add(1)
 		}
