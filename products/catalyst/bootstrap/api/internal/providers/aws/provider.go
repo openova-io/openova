@@ -218,6 +218,9 @@ func credentialsOf(creds providers.ProviderCreds) (credentials, error) {
 	return c, nil
 }
 
+// unreadKinds are the kinds the module makes and no wipe reads afterwards.
+var unreadKinds = []string{"servers", "images", "load_balancers", "networks", "nat_gateways", "firewalls", "floating_ips", "keypairs", "other volumes", "s3_buckets", "users and roles"}
+
 // Wipe removes the scaling groups and launch templates of the deployment's
 // node pools (wipe_scaling_groups.go), runs its `tofu destroy`, looks for the
 // groups and templates again and, when the destroy ended well, deletes the
@@ -271,6 +274,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	if !p.removeScaling(ctx, spec, out, progress, true) {
 		out.DisksLeft = true
 	}
+	out.KindsNotRead = append(out.KindsNotRead, unreadKinds...)
 	out.Errors = append(out.Errors, "verification not run: the aws adapter looks for scaling groups, launch templates and the storage driver's disks and reads no other kind, so the workdir is kept for a retried wipe")
 	out.WipedAt = time.Now().UTC()
 	return out, nil

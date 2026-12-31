@@ -46,6 +46,12 @@ type ImageRegistry struct {
 	origins map[string]bool
 }
 
+// Consume is what the document says of the switch: ConsumeOrigin, ConsumeLocal,
+// a value the contract does not know, or "" when it is missing or says
+// nothing. ImageRegistryOf reads "" as ConsumeOrigin; a writer that may have
+// seen the switch asks package switched first.
+func Consume(data map[string]string) string { return strings.TrimSpace(data[keyConsume]) }
+
 // ImageRegistryOf answers which registry the releases of an Organization name,
 // from the data of flux-system/sovereign-variables:
 //
@@ -62,7 +68,7 @@ type ImageRegistry struct {
 // hold every Organization.
 func ImageRegistryOf(data map[string]string, configured string) (ImageRegistry, error) {
 	configured = strings.TrimSpace(configured)
-	switch consume := strings.TrimSpace(data[keyConsume]); consume {
+	switch consume := Consume(data); consume {
 	case "", ConsumeOrigin:
 		return ImageRegistry{Host: configured}, nil
 	case ConsumeLocal:

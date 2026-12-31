@@ -46,7 +46,7 @@ const (
 )
 
 func (patient) Wipe(ctx context.Context, _ providers.WipeSpec, _ func(string)) (*providers.WipeResult, error) {
-	res := &providers.WipeResult{ProviderPurge: map[string][]string{}}
+	res := &providers.WipeResult{KindsRead: []string{"servers"}, ProviderPurge: map[string][]string{}}
 	select {
 	case <-ctx.Done():
 		res.Errors = []string{ctx.Err().Error()}

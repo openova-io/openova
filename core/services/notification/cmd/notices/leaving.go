@@ -84,7 +84,7 @@ func (l *leaving) organizationDeleted(e *events.Event) error {
 		slog.Warn("the notices of a deleted Organization are not all removed; the event comes again", "organization", data.Slug, "error", err)
 		return err
 	}
-	slog.Info("the notices, types and names of a deleted Organization are removed", "organization", data.Slug)
+	slog.Info("the notices, types, names and sender domains of a deleted Organization are removed", "organization", data.Slug)
 	return nil
 }
 

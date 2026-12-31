@@ -6,6 +6,7 @@
     type User, type Org, type CatalogApp, type Provision, type ConfigField, type UninstallPreview,
     type BackingService,
   } from '../lib/api';
+  import { refusedChange } from '../lib/refusedChange';
   import { getAppStateStore } from '../lib/stores/appState.svelte';
   import { path } from '../lib/config';
   import { ADDRESS_UNKNOWN, appAddress } from '../lib/orgAddress';
@@ -27,7 +28,7 @@
   // Shared store — source of truth for apps/jobs/app_states. #64
   let store = $state<ReturnType<typeof getAppStateStore> | null>(null);
   let modal = $state<null | { mode: 'add' | 'remove' | 'capacity'; message?: string; upgrade?: string; pending?: boolean }>(null);
-  let toast = $state<{ text: string; kind: 'ok' | 'error' } | null>(null);
+  let toast = $state.raw<{ text: string; kind: 'ok' | 'error' } | null>(null);
   // Uninstall confirm flow (#62): preview + user-typed slug friction. The
   // user must tick the box AND type the slug before Remove is enabled.
   let uninstallPreview = $state<UninstallPreview | null>(null);
@@ -136,8 +137,9 @@
   }
 
   function flash(text: string, kind: 'ok' | 'error' = 'ok') {
-    toast = { text, kind };
-    setTimeout(() => { toast = null; }, 3500);
+    const shown = { text, kind };
+    toast = shown;
+    setTimeout(() => { if (toast === shown) toast = null; }, kind === 'error' ? 10_000 : 3500);
   }
 
   async function confirmAdd(orgId: string) {
@@ -162,7 +164,7 @@
         modal.pending = false;
         return;
       }
-      flash(`Install failed: ${msg}`, 'error');
+      flash(refusedChange(e, `Install failed: ${msg}`), 'error');
       modal = null;
     }
   }
@@ -185,7 +187,7 @@
         modal.pending = false;
         return;
       }
-      flash(`Remove failed: ${msg}`, 'error');
+      flash(refusedChange(e, `Remove failed: ${msg}`), 'error');
       modal = null;
     }
   }
@@ -577,9 +579,11 @@
       </div>
     {/if}
 
-    {#if toast}
-      <div class="toast {toast.kind}">{toast.text}</div>
-    {/if}
+    <div role="status">
+      {#if toast}
+        <div class="toast {toast.kind}">{toast.text}</div>
+      {/if}
+    </div>
   {/snippet}
 </PortalShell>
 

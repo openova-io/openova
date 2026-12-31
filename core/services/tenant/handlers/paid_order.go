@@ -24,16 +24,33 @@ func personWait(r *http.Request) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(r.Context(), userWait)
 }
 
+// oneWait gives a request that changes an Organization the one limit of all its
+// steps: every wait inside it, also a personWait of its own, ends with it. It
+// is called after the request body is read, so that a slow client does not use
+// it up.
+func oneWait(r *http.Request) (*http.Request, context.CancelFunc) {
+	ctx, cancel := personWait(r)
+	return r.WithContext(ctx), cancel
+}
+
 // waitedInVain tells whether err is the end of the wait: the wait's own time is
 // over, or the store says that the other change had not ended.
 func waitedInVain(wait context.Context, err error) bool {
 	return wait.Err() != nil || errors.Is(err, store.ErrAnotherChange)
 }
 
+// codeOrganizationBusy is the reason a page reads to word stillChanging itself.
+const codeOrganizationBusy = "organization-busy"
+
 // stillChanging tells a person that his wait ended before the other change did.
+// It does not say that nothing was changed: a write whose answer came too late
+// can have landed.
 func stillChanging(w http.ResponseWriter, id string, err error) {
 	slog.Warn("the request ended while it waited for another change of the Organization", "tenant_id", id, "error", err)
-	respond.Error(w, http.StatusServiceUnavailable, "another change of this organization is still running, try again")
+	respond.JSON(w, http.StatusServiceUnavailable, map[string]string{
+		"error": "another change of this organization is still running, try again",
+		"code":  codeOrganizationBusy,
+	})
 }
 
 // defaultBillingURL is billing inside the cluster.
@@ -120,6 +137,8 @@ func restoreOwner(ctx context.Context, s ownerRestorer, tenant *store.Tenant) er
 // launched runs. All of it is decided on the record as it is at the moment of
 // the write.
 func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, s adminStore, id, status string) {
+	r, done := oneWait(r)
+	defer done()
 	var instead func() // the answer in place of a plain write
 	conflict := func(sentence string) func() {
 		return func() { respond.Error(w, http.StatusConflict, sentence) }
@@ -151,6 +170,10 @@ func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, s adminStore
 		// Any status but deleted restores a deleted Organization, and its
 		// owner gets it back.
 		if err := restoreOwner(r.Context(), s, tenant); err != nil {
+			if waitedInVain(r.Context(), err) {
+				stillChanging(w, id, err)
+				return
+			}
 			slog.Error("failed to restore the owner as member", "tenant_id", id, "error", err)
 			respond.Error(w, http.StatusInternalServerError, "the status is set, but the owner has no access yet; send the request again")
 			return

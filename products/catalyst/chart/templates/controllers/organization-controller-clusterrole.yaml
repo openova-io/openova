@@ -175,6 +175,14 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+  # CTL-830: the removal of an Organization waits until its agent workers, a
+  # WorkerPool in the agent platform's namespace, are gone. The agent platform
+  # (kit slot 86) grants the same read while it is installed; its definitions
+  # outlive it, and without this rule a removal after it was switched off could
+  # not tell whether the workers are gone. Read-only: Flux removes the pool.
+  - apiGroups: ["ate.dev"]
+    resources: ["workerpools"]
+    verbs: ["get", "list", "watch"]
   # #5395: the controller VERIFIES ITS OWN POSTCONDITIONS before reporting an
   # Organization Ready (provisioning_postconditions.go). Two of the artifacts it
   # authors into the per-Org repo land as plain core/v1 objects in the `<slug>`
