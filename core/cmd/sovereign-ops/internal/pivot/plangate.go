@@ -119,6 +119,9 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 		return "", nil, err
 	}
 	p.red.add(secretLeaves(raw)...)
+	if vars, err = p.asClosed(nil, vars); err != nil {
+		return "", nil, err
+	}
 	dir, err := p.fetchTree(ctx)
 	if err != nil {
 		return "", nil, err

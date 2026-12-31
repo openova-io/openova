@@ -1972,6 +1972,14 @@ func TestProviderPacks(t *testing.T) {
 					t.Errorf("profile.yaml spec.identity.mode is %q; the adapter %s, so it is %s", profile.Spec.Identity.Mode,
 						map[bool]string{true: "mints identities", false: "does not mint identities"}[mints], want)
 				}
+				// The release of a Sovereign on several clouds asks each cloud
+				// both questions; a pack without one holds every such release.
+				if _, ok := p.(providers.KeyProber); !ok {
+					t.Error("the adapter does not implement providers.KeyProber")
+				}
+				if _, ok := p.(providers.ParentAccess); !ok {
+					t.Error("the adapter does not implement providers.ParentAccess")
+				}
 				// Who can end a key is told from the profile: caller exactly
 				// when the adapter has every own-key verb. Without the two
 				// fields the owner of a supplied key is shown nothing.

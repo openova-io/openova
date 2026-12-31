@@ -172,7 +172,13 @@ cloud, `state-push` and `plan-gate` do for every further cloud what they do for
 the first one: its states go to `sovereign-base-r<n>` in the same bucket, its
 base is planned with its own key by the same gate, and its key and variables
 are then kept in the store. A cloud that is not taken over stops the step with
-the name of its group, and `parent-release` does not call the parent. The last
+the name of its group, and `parent-release` does not call the parent. On such a
+Sovereign `parent-release` also asks every cloud two questions through
+`provider-identity` before that call: `parent-access-close` and
+`parent-access-read` remove what the creation opened for the parent and read it
+back, and `probe` says whether the cloud accepts the Sovereign's key. A cloud
+that stays open, refuses the key or gives no answer holds the step with its
+name. The last
 two sub-steps hand the base over: `base-inputs` writes the hand-over inputs once to the store, at
 `openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1`, and copies
 each cloud value named by the provider pack's `workspaces/cloud-values.yaml`
