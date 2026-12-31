@@ -5728,12 +5728,16 @@ func lockModelKey(req Request) func() {
 // file written after the offer was switched off holds no key, and a run that
 // ended between the issue and the file wrote none (AIP-623).
 func RevokeModelKey(ctx context.Context, req Request) error {
+	return revokeModelKeyBy(ctx, req, modelKeyRevoker.Load())
+}
+
+// revokeModelKeyBy is RevokeModelKey with the revoker its caller read.
+func revokeModelKeyBy(ctx context.Context, req Request, revoke *ModelKeyRevoker) error {
 	at := "that is not published now"
 	if address := parentModelURL(); address != "" {
 		at = "at " + address
 	}
 	defer lockModelKey(req)()
-	revoke := modelKeyRevoker.Load()
 	if revoke == nil || *revoke == nil {
 		return fmt.Errorf("no revoker of the virtual keys of the model gateway %s is registered, so the key of %s cannot be revoked", at, req.SovereignFQDN)
 	}
