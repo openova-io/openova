@@ -59,7 +59,7 @@ func TestReplacesItsOwnKey(t *testing.T) {
 	gone := false
 	for _, l := range c.cloud.log[mark:] {
 		gone = gone || l == "delete first by new"
-		if strings.HasSuffix(l, " by first") && (!gone || l != "probe by first") {
+		if strings.HasSuffix(l, " by first") && (!gone || l != "answer by first") {
 			t.Errorf("after every reader moved: %s", l)
 		}
 	}
@@ -293,9 +293,8 @@ func TestLastUse(t *testing.T) {
 		again  func(c *ckWorld) // before every slot
 		notice string
 	}{
-		"not measured": {set: func(c *ckWorld) { c.cloud.measured = false }, notice: whyUnread},
-		"empty":        {set: func(c *ckWorld) { first(c).used, first(c).noTrack = time.Time{}, true }, notice: whyUnread},
-		"failed":       {set: func(c *ckWorld) { first(c).unread = "AccessDenied" }, notice: whyUnread},
+		"empty":  {set: func(c *ckWorld) { first(c).used, first(c).noTrack = time.Time{}, true }, notice: whyUnread},
+		"failed": {set: func(c *ckWorld) { first(c).unread = "AccessDenied" }, notice: whyUnread},
 		"earlier than a call the Sovereign made": {set: func(c *ckWorld) {
 			first(c).used, first(c).noTrack = first(c).used.Add(-2*time.Minute), true
 		}, notice: whyUnread},

@@ -1980,6 +1980,9 @@ func TestProviderPacks(t *testing.T) {
 				if api := map[bool]string{true: "caller", false: "none"}[owns]; own.API != api {
 					t.Errorf("profile.yaml spec.identity.ownKey.api is %q; from the adapter's own-key verbs it is %q", own.API, api)
 				}
+				if m := own.Measured; m != nil && m.Caller != owns {
+					t.Errorf("profile.yaml spec.identity.ownKey.measured.caller is %v of %s; ownKey.api is %q and the adapter's own-key verbs follow the measurement", m.Caller, m.Day, own.API)
+				}
 				if profile.Spec.Identity.Mode != "supplied" {
 					return
 				}

@@ -92,7 +92,9 @@ func TestNewKeyMarkedShared(t *testing.T) {
 	for _, measured := range []bool{true, false} {
 		t.Run(fmt.Sprintf("the owner enters a key, measured %v", measured), func(t *testing.T) {
 			c := newCkWorld(t)
-			c.cloud.measured = measured
+			if !measured {
+				c.unmeasured()
+			}
 			c.upTo(7)
 			if !measured {
 				c.slots(24, day)
@@ -157,9 +159,10 @@ func TestNoticeAfterTheMark(t *testing.T) {
 	t.Parallel()
 	for _, api := range []string{"caller", "none"} {
 		c := newCkWorld(t)
-		c.cloud.measured = false
-		before := whyUnread
-		if c.api(api); api == "none" {
+		c.unmeasured()
+		before := whyUnmeasured
+		if api == "none" {
+			c.api(api)
 			before = whyStillValid
 			c.knows(newKeyFix, "new", "u")
 			c.enter(newKeyFix, false)
@@ -178,13 +181,13 @@ func TestNoticeAfterTheMark(t *testing.T) {
 	}
 }
 
-// TestUnmeasured: a cloud whose report of a last use counts as no answer never
+// TestUnreadableUse: a cloud whose report of a last use counts as no answer never
 // loses a key to a guess; the owner's word ends it, and only without a use.
-func TestUnmeasured(t *testing.T) {
+func TestUnreadableUse(t *testing.T) {
 	t.Parallel()
 	t.Run("nobody says anything", func(t *testing.T) {
 		c := newCkWorld(t)
-		c.cloud.measured = false
+		c.cloud.keys[firstAK].unread = "AccessDenied"
 		for i := 0; i < 90*4; i++ {
 			c.slot()
 			switch i % 7 {
@@ -201,7 +204,7 @@ func TestUnmeasured(t *testing.T) {
 	})
 	told := func(t *testing.T) *ckWorld {
 		c := newCkWorld(t)
-		c.cloud.measured = false
+		c.cloud.keys[firstAK].unread = "AccessDenied"
 		c.upTo(7)
 		c.until(6*hour, 9*day, "told", func() bool { return c.notice() == whyUnread })
 		return c

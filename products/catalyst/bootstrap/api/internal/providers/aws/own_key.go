@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -38,10 +39,27 @@ const (
 	keyInactive = "Inactive"
 )
 
-// lastUseAccuracy is how late and how coarsely this cloud reports the last use
-// of an access key. The vendor states neither. It stays unmeasured until both
-// were measured against the cloud, and until then no key counts as quiet.
-var lastUseAccuracy = providers.LastUseAccuracy{}
+// answerCode is an error code that may stand in an answer to a caller.
+var answerCode = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// AnswerToKey implements providers.OwnKeyManager with the request of ProbeKey.
+func (p *Provider) AnswerToKey(ctx context.Context, creds providers.ProviderCreds) (bool, string, error) {
+	status, body, err := p.callerIdentity(ctx, creds)
+	if err != nil {
+		return false, "", err
+	}
+	if status == http.StatusOK {
+		return true, "200", nil
+	}
+	var fault struct {
+		Code string `xml:"Error>Code"`
+	}
+	answer := fmt.Sprint(status)
+	if xml.Unmarshal(body, &fault) == nil && answerCode.MatchString(fault.Code) {
+		answer += " " + fault.Code
+	}
+	return false, answer, nil
+}
 
 // InspectOwnKeys implements providers.OwnKeyManager.
 func (p *Provider) InspectOwnKeys(ctx context.Context, creds providers.ProviderCreds) (providers.OwnKeys, error) {
@@ -49,7 +67,7 @@ func (p *Provider) InspectOwnKeys(ctx context.Context, creds providers.ProviderC
 	if err != nil {
 		return providers.OwnKeys{}, err
 	}
-	got := providers.OwnKeys{User: user, LastUse: lastUseAccuracy}
+	got := providers.OwnKeys{User: user}
 	marker := ""
 	for page := 0; ; page++ {
 		if page == maxPages {

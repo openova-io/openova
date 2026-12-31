@@ -341,6 +341,22 @@ type OwnKey struct {
 	KeysPerIdentity int    `json:"keysPerIdentity"`
 	KeyIDField      string `json:"keyIdField"`
 	KeySecretField  string `json:"keySecretField"`
+	// Measured is nil until the cloud was measured; the Sovereign then ends no
+	// key on this pack.
+	Measured *KeyMeasured `json:"measured,omitempty"`
+}
+
+// KeyMeasured is what sovereign-ops measure-cloud-key found at the cloud and on
+// which day: whether a caller makes and ends keys of its own there, what the
+// cloud answers to a key that is switched off or deleted, how late it reports a
+// use of a key and how much earlier than the use the reported time may be.
+type KeyMeasured struct {
+	Day                    string `json:"day"`
+	Caller                 bool   `json:"caller"`
+	OffAnswer              string `json:"offAnswer,omitempty"`
+	DeletedAnswer          string `json:"deletedAnswer,omitempty"`
+	LastUseDelaySeconds    int64  `json:"lastUseDelaySeconds,omitempty"`
+	LastUseRoundingSeconds int64  `json:"lastUseRoundingSeconds,omitempty"`
 }
 
 // IdentityConsole is the page of the cloud's console on which its owner makes

@@ -2,7 +2,7 @@
 // identity of one Sovereign, and works on the keys of the identity a supplied
 // key belongs to, through the adapter of its provider pack.
 //
-// Usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name>
+// Usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name> [--candidate]
 //
 // It reads one JSON object on standard input and writes one on standard
 // output. A credential comes in and goes out only there: never in an
@@ -16,13 +16,20 @@
 //	revoke  {"credentials":{...},"keyId":"..."}                          {}
 //	probe   {"credentials":{...}}                                        {"accepted":true}
 //
-//	own-key-inspect  {"credentials":{...}}                 {"user":"...","keys":[{"keyId":"...","active":true,"createdAt":"...","lastUsedAt":"...","lastUsedUnread":"..."}],
-//	                                                        "lastUse":{"measured":true,"delaySeconds":0,"roundingSeconds":0}}
+//	own-key-inspect  {"credentials":{...}}                 {"user":"...","keys":[{"keyId":"...","active":true,"createdAt":"...","lastUsedAt":"...","lastUsedUnread":"..."}]}
+//	own-key-answer   {"credentials":{...}}                 {"accepted":false,"answer":"<status> <error code>"}
+//	own-key-route    {"credentials":{...}}                 {"published":true,"answer":"<status> <error code>"}
 //	own-key-make     {"credentials":{...}}                 {"identity":"...","keyId":"...","credentials":{...}}
 //	own-key-disable  {"credentials":{...},"keyId":"..."}   {}; own-key-enable and own-key-delete are alike
 //
 // lastUsedAt is there only when the cloud answered a time; without it
 // lastUsedUnread says why, and nothing says that the key was not used.
+//
+// own-key-answer tells what the cloud answers to a call signed with the key and
+// judges nothing. own-key-route asks, on a pack without own-key verbs, whether
+// the cloud's identity address publishes them. With --candidate the own-key
+// verbs run on the calls that such a pack has from the vendor's documentation;
+// only the measurement of a cloud (sovereign-ops measure-cloud-key) uses that.
 //
 // Exit codes, the contract:
 //
@@ -99,7 +106,7 @@ const maxInput = 1 << 20
 // redacted replaces a credential value in a line of standard error.
 const redacted = "[redacted]"
 
-const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name>"
+const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name> [--candidate]"
 
 // request is the input of every verb. fields names which keys each verb
 // takes; a key a verb does not take is refused.
@@ -119,6 +126,8 @@ var fields = map[string][]string{
 	"probe":  {},
 
 	"own-key-inspect": {},
+	"own-key-answer":  {},
+	"own-key-route":   {},
 	"own-key-make":    {},
 	"own-key-disable": {"keyId"},
 	"own-key-enable":  {"keyId"},
@@ -166,6 +175,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs := flag.NewFlagSet("provider-identity", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	name := fs.String("provider", "", "the provider pack")
+	candidate := fs.Bool("candidate", false, "use the own-key calls that nobody ran on this cloud yet")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || strings.TrimSpace(*name) == "" {
 		return fail(exitFailed, "%s", usage)
 	}
@@ -176,9 +186,17 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	prober, canProbe := cp.(providers.KeyProber)
 	manager, canMint := cp.(providers.IdentityManager)
 	owner, canOwn := cp.(providers.OwnKeyManager)
+	unproven, isCandidate := cp.(providers.OwnKeyCandidate)
+	if *candidate {
+		if canOwn = isCandidate; isCandidate {
+			owner = unproven.OwnKeyCandidate()
+		}
+	}
 	own := strings.HasPrefix(verb, "own-key-")
 	can := canMint
 	switch {
+	case verb == "own-key-route":
+		can = isCandidate
 	case own:
 		can = canOwn
 	case verb == "probe":
@@ -210,7 +228,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	var answer any
 	if own {
-		a, made, err := ownKey(ctx, owner, verb, in)
+		a, made, err := ownKey(ctx, owner, unproven, verb, in)
 		secrets = append(secrets, made...)
 		var said *providers.OwnKeyError
 		switch {
@@ -276,7 +294,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 // ownKey runs one own-key verb and returns its answer. secrets are the values
 // of a key the call made, also of one it answers with an error.
-func ownKey(ctx context.Context, m providers.OwnKeyManager, verb string, in providers.IdentityInput) (answer any, secrets []string, err error) {
+func ownKey(ctx context.Context, m providers.OwnKeyManager, route providers.OwnKeyCandidate, verb string, in providers.IdentityInput) (answer any, secrets []string, err error) {
 	switch verb {
 	case "own-key-inspect":
 		got, err := m.InspectOwnKeys(ctx, in.Creds)
@@ -287,6 +305,24 @@ func ownKey(ctx context.Context, m providers.OwnKeyManager, verb string, in prov
 			return nil, nil, errors.New("the pack answered no user")
 		}
 		return inspectAnswer(got), nil, nil
+	case "own-key-answer":
+		ok, said, err := m.AnswerToKey(ctx, in.Creds)
+		if err != nil {
+			return nil, nil, err
+		}
+		return struct {
+			Accepted bool   `json:"accepted"`
+			Answer   string `json:"answer"`
+		}{ok, said}, nil, nil
+	case "own-key-route":
+		ok, said, err := route.OwnKeysPublished(ctx, in.Creds)
+		if err != nil {
+			return nil, nil, err
+		}
+		return struct {
+			Published bool   `json:"published"`
+			Answer    string `json:"answer"`
+		}{ok, said}, nil, nil
 	case "own-key-make":
 		out, err := m.MakeOwnKey(ctx, in.Creds)
 		secrets = values(out.Creds.Raw)
@@ -341,14 +377,9 @@ func inspectAnswer(got providers.OwnKeys) any {
 		keys = append(keys, l)
 	}
 	return struct {
-		User    string    `json:"user"`
-		Keys    []keyLine `json:"keys"`
-		LastUse any       `json:"lastUse"`
-	}{got.User, keys, struct {
-		Measured        bool  `json:"measured"`
-		DelaySeconds    int64 `json:"delaySeconds"`
-		RoundingSeconds int64 `json:"roundingSeconds"`
-	}{got.LastUse.Measured, int64(got.LastUse.Delay / time.Second), int64(got.LastUse.Rounding / time.Second)}}
+		User string    `json:"user"`
+		Keys []keyLine `json:"keys"`
+	}{got.User, keys}
 }
 
 // readRequest decodes standard input: one JSON object, nothing after it.
