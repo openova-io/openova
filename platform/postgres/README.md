@@ -185,7 +185,9 @@ rules stand at `databases` in `chart/values.yaml` (SEC-622).
   the next upgrade takes the copies away, renews the login once and restarts the
   workloads of the namespace that name the Secret
   (`templates/login-renewal.yaml`, SEC-644). The annotation
-  `openova.io/login-renewal` on the Cluster says that a renewal is still due. A
+  `openova.io/login-renewal` on the Cluster says that a renewal is still due;
+  `openova.io/login-renewal-record` says the same and outlives a rollback of the
+  release. The next upgrade finishes such a renewal and takes both off. A
   workload that keeps its own copy of the password, or runs in another
   namespace, must take the new one itself.
 - **Cold-install ordering.** The Cluster + Database templates are gated on the

@@ -47,6 +47,21 @@ world:
   Role/org-other/pg-login-renewal: { metadata: { name: pg-login-renewal } }
   Cluster/org-acme/pg: { metadata: { annotations: { openova.io/login-renewal: u-1 } } }
 YAML
+# After a rollback: the Cluster has no annotation of the release, and the operator has not marked the Secret yet.
+cat > "$TMP/rolled.yaml" <<YAML
+world:
+  Secret/org-acme/pg-app: { metadata: { uid: u-2, annotations: { $M/reflection-auto-enabled: "false" } } }
+  Cluster/org-acme/pg:
+    metadata: { annotations: { openova.io/login-renewal-record: u-1 } }
+    spec: { inheritedMetadata: { annotations: { $M/reflection-auto-enabled: "true" } } }
+YAML
+cat > "$TMP/recorded.yaml" <<YAML
+world:
+  Secret/org-acme/pg-app: { metadata: { uid: u-2, annotations: { $M/reflection-auto-enabled: "false" } } }
+  Cluster/org-acme/pg:
+    metadata: { annotations: { openova.io/login-renewal-record: u-1 } }
+    spec: { inheritedMetadata: { annotations: { $M/reflection-auto-enabled: "false" } } }
+YAML
 render() { # render <case> [<helm argument> ...]
   local out="$1"
   shift
@@ -61,9 +76,9 @@ rules() { yq ea -N -o=json -I=0 "select(.kind == \"Role\" and .metadata.namespac
 
 render handed -f "$TMP/handed.yaml"
 same "a login that was handed on: the steps" "$(steps handed)" "copies change created login restart done"
-same "the step that holds for the old Secret only has a Job of its own, which runs before" \
+same "the steps that hold for the old Secret only have a Job of their own, which runs before" \
   "$(steps handed "$MARK") $(yq ea -N '[select(.kind == "Job" and .metadata.annotations."helm.sh/hook" == "post-upgrade")] | sort_by(.metadata.annotations."helm.sh/hook-weight" | tonumber) | .[].metadata.name' "$TMP/handed.out" | tr '\n' ' ')" \
-  "mark pg-login-renewal-mark pg-login-renewal "
+  "record mark pg-login-renewal-mark pg-login-renewal "
 same "the Cluster holds what is due" "$(marked handed)" u-1
 same "it runs after the upgrade" "$(yq ea -N "$JOB | .metadata.annotations.\"helm.sh/hook\"" "$TMP/handed.out")" post-upgrade
 same "the workloads that read the Secret restart, no other" \
@@ -79,6 +94,14 @@ render halfway -f "$TMP/halfway.yaml"
 same "a renewal that stopped after the change: no second change" "$(steps halfway "$MARK")$(steps halfway) $(marked halfway)" "created login done u-1"
 same "the rights a stopped renewal left are rendered again, to go with the hook" \
   "$(yq ea -N '[select(.kind == "Role" and .metadata.name == "pg-login-renewal") | .metadata.namespace] | join(" ")' "$TMP/halfway.out")" "org-acme org-other"
+render rolled -f "$TMP/rolled.yaml"
+same "rolled back to a chart that hands the Secret on: the login that stands is renewed" \
+  "$(steps rolled "$MARK") $(steps rolled) $(marked rolled)" "record mark change created login done u-2"
+render recorded -f "$TMP/recorded.yaml"
+same "rolled back to a chart that does not: the record alone has the renewal finished" \
+  "$(steps recorded "$MARK")$(steps recorded) $(marked recorded)" "created login done u-1"
+render absent -f "$TMP/rolled.yaml" --set 'world.Secret/org-acme/pg-app=null'
+same "rolled back while the new Secret is not made yet" "$(steps absent "$MARK")$(steps absent) $(marked absent)" "created login done u-1"
 render new
 render kept -f "$TMP/kept.yaml"
 same "a login that was never copied, and a new installation" "$(steps kept)$(marked kept) $(steps new)$(marked new)" "none none"

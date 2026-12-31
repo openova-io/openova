@@ -10,6 +10,16 @@
 #   rolled  as halfway, and the failed upgrade is rolled back, as Flux does by
 #           default: the old chart hands the new login on, so the next upgrade
 #           renews that one too.
+#   back-*  as rolled, but the next upgrade follows the rollback at once, as with
+#           Flux, one server for each step the first upgrade stops before. The
+#           operator does not look at the servers from the rollback until that
+#           upgrade is applied: the Secret does not show yet that the old chart
+#           is back. For "created" it stands still before that, so the next
+#           upgrade finds no Secret.
+#   quick-* the same with the operator at work, which may come first or not.
+#   ordered installed by a chart that hands nothing on, its renewal ordered by the
+#           annotation. Stopped before the restart, rolled back and upgraded at
+#           once: only the record tells of the renewal, which is finished.
 #   again-* as handed, one server for each step: after that step the Job's Pod is
 #           replaced once (its node restarts, it is evicted), so every step of
 #           that Job runs from the first again. The upgrade passes all the same,
@@ -127,6 +137,7 @@ reflector() { # copies while the mark is "true"; taking copies away is left to t
 }
 controllers() {
   while [ ! -e "$RUN/stop" ]; do
+    while [ -e "$RUN/hold" ] && [ ! -e "$RUN/stop" ]; do touch "$RUN/held"; sleep 0.1; done
     for c in $(kubectl -n "$NS" get clusters -o json | jq -r '.items[].metadata.name'); do operator "$c"; reflector "$c"; done || true
     echo look >> "$RUN/looks"
     sleep 0.3
@@ -193,6 +204,8 @@ cp -R "$CHART" "$RUN/old"
 rm -f "$RUN/old/templates/login-renewal.yaml"
 sed -i -e 's#\(reflection-a[a-z-]*\): "false"#\1: "true"#' -e 's#include "bp-postgres.loginRenewal" .#""#' "$RUN/old/templates/cluster.yaml"
 [ "$(grep -c 'reflection-a[a-z-]*: "true"' "$RUN/old/templates/cluster.yaml")" = 2 ] || { echo "the marks of the Cluster are not two lines"; exit 1; }
+cp -R "$RUN/old" "$RUN/quiet"
+sed -i -e 's#\(reflection-a[a-z-]*\): "true"#\1: "false"#' "$RUN/quiet/templates/cluster.yaml"
 chart() { helm "$1" "$2" "$3" --namespace "$NS" --set "instance.name=$2" --set "instance.namespace=$NS" --timeout 90s > "$RUN/helm.log" 2>&1; }
 app() { # an application that reads the login of $1 when it starts
   kubectl -n "$NS" create deployment "app-$1" --image=app -o json --dry-run=client \
@@ -201,7 +214,7 @@ app() { # an application that reads the login of $1 when it starts
 }
 starts() { kubectl -n "$NS" get deployment "app-$1" -o json | jq -r '.spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"] // "never"'; }
 copies() { kubectl get secrets -A -o json | jq --arg r "$NS/$1-app" '[.items[] | select(.metadata.annotations["reflector.v1.k8s.emberstack.com/reflects"] == $r)] | length'; }
-due() { kubectl -n "$NS" get cluster "$1" -o json | jq -r '.metadata.annotations["openova.io/login-renewal"] // "none"'; }
+due() { kubectl -n "$NS" get cluster "$1" -o json | jq -r '.metadata.annotations // {} | .["openova.io/login-renewal"] // .["openova.io/login-renewal-record"] // "none"'; }
 made() { grep -cx "$1" "$RUN/logins-made"; }
 left() { kubectl get roles,rolebindings,jobs,serviceaccounts,configmaps -A -o json | jq -r '[.items[] | select(.metadata.name | test("-login-renewal(-mark)?$")) | .kind + "/" + .metadata.name] | join(" ")'; }
 a_day_later() { # the controller that removes a Job which ended, after its ttlSecondsAfterFinished
@@ -214,12 +227,34 @@ settle() { # until the controllers have looked at every server three times more
   for _ in $(seq 240); do [ "$(looks)" -lt "$until" ] || return 0; sleep 0.5; done
   echo "the controllers of this test stand still"; exit 1
 }
+hold() { rm -f "$RUN/held"; touch "$RUN/hold"; for _ in $(seq 240); do [ ! -e "$RUN/held" ] || return 0; sleep 0.5; done; echo "the controllers do not stop"; exit 1; }
+orders() { kubectl -n "$NS" get cluster "$1" -o json | jq -r '[.spec.inheritedMetadata.annotations["reflector.v1.k8s.emberstack.com/reflection-auto-enabled"], .metadata.annotations["openova.io/login-renewal"] // "none"] | join(" ")'; }
+retried() { # retried <server> <step> [held]: an upgrade that stops before the step, its rollback, and the next upgrade at once
+  local got=passed next=passed pid
+  echo "$2" > "$RUN/stop-before"
+  [ "${3:-} $2" != "held created" ] || hold
+  chart upgrade "$1" "$CHART" || got=failed
+  [ -z "${3:-}" ] || [ -e "$RUN/hold" ] || hold
+  rm "$RUN/stop-before"
+  helm rollback "$1" 1 --namespace "$NS" > "$RUN/helm.log" 2>&1 || got="$got, not rolled back"
+  chart upgrade "$1" "$CHART" & pid=$!
+  if [ -n "${3:-}" ]; then # the operator looks again when the Cluster is that of the upgrade, or the upgrade ended
+    while kill -0 "$pid" 2> /dev/null && [[ "$(orders "$1")" != "false "?*-* ]]; do sleep 0.1; done
+    rm "$RUN/hold"
+  fi
+  wait "$pid" || { next=failed; cat "$RUN/helm.log"; }
+  same "$1: the upgrade that stops before $2, and the one that follows the rollback at once" "$got $next" "failed passed"
+}
 touch "$RUN/looks"
-STEPS="mark copies change created login restart done"
+STEPS="record mark copies change created login restart done"
 again=(); for s in $STEPS; do again+=("again-$s"); done
-renewed=(handed halfway rolled "${again[@]}")
+BACK="record mark change created restart done"
+back=(); for s in $BACK; do back+=("back-$s"); done
+renewed=(handed halfway rolled "${again[@]}" "${back[@]}" quick-change quick-restart ordered)
+# The logins each server gets: a rollback to a chart that hands the Secret on, once the login has changed, costs one more.
+declare -A logins=([rolled]=3 [back-restart]=3 [back-done]=3 [quick-restart]=3)
 
-for s in "${renewed[@]}"; do chart install "$s" "$RUN/old"; app "$s"; done
+for s in "${renewed[@]}"; do chart install "$s" "$([ "$s" = ordered ] && echo "$RUN/quiet" || echo "$RUN/old")"; app "$s"; done
 chart install kept "$CHART"; app kept
 settle
 declare -A old
@@ -253,12 +288,16 @@ handed_again=$(password rolled)
 rm "$RUN/stop-before"
 chart upgrade rolled "$CHART" || { cat "$RUN/helm.log" "$RUN/job.log"; same "rolled: the next upgrade" failed passed; }
 chart upgrade halfway "$CHART" || { cat "$RUN/helm.log" "$RUN/job.log"; same "halfway: the next upgrade" failed passed; }
+for s in $BACK; do retried "back-$s" "$s" held; done
+for s in change restart; do retried "quick-$s" "$s"; done
+kubectl -n "$NS" annotate cluster ordered "openova.io/login-renewal=$(secret ordered | jq -r .metadata.uid)" > /dev/null
+retried ordered restart held
 settle
 
 for s in "${renewed[@]}"; do
   new=$(password "$s")
   same "$s: no copy is left" "$(copies "$s")" 0
-  same "$s: logins made, the first included" "$(made "$s")" "$([ "$s" = rolled ] && echo 3 || echo 2)"
+  same "$s: logins made, the first included" "$(made "$s")" "${logins[$s]:-2}"
   same "$s: the old password" "$(login "$s" "${old[$s]}")" refused
   same "$s: the application was restarted" "$([ "$(starts "$s")" != never ] && echo yes)" yes
   same "$s: the login it read then" "$(login "$s" "$new")" 1
@@ -267,7 +306,8 @@ done
 same "rolled: the password that was handed on again" "$(login rolled "$handed_again")" refused
 state > "$RUN/kept.after"
 same "kept: the login, the Cluster and the application" "$(diff "$RUN/kept.before" "$RUN/kept.after" && echo unchanged)" unchanged
-same "left of the renewals: the first Job of the one that stopped, which is complete" "$(left)" Job/halfway-login-renewal-mark
+# Helm 3 leaves the first Job, which is complete, where a renewal was finished without a second change; Helm 4 does not.
+same "left of the renewals: nothing but that Job" "$(left | tr ' ' '\n' | grep -vxE 'Job/(back-created|halfway|ordered)-login-renewal-mark' | xargs)" ""
 a_day_later
 same "a day later no object of a renewal is left" "$(left)" ""
 { cat "$RUN/job.log"
@@ -278,7 +318,7 @@ same "no login value in a step's output, an argument, an event or an annotation"
   "$(grep -c login-renewal "$RUN/open" | sed 's/^[1-9].*/read/') $(grep -cF -f "$RUN/login-values" "$RUN/open" || true)" "read 0"
 
 steps=$(wc -l < "$RUN/steps")
-for s in "${renewed[@]}" kept; do old[$s]="$(password "$s") $(starts "$s")"; chart upgrade "$s" "$CHART" || same "$s: the second upgrade" failed passed; done
+for s in "${renewed[@]}" kept; do old[$s]="$(password "$s") $(starts "$s")"; chart upgrade "$s" "$CHART" || { cat "$RUN/helm.log"; same "$s: the second upgrade" failed passed; }; done
 settle
 for s in "${renewed[@]}" kept; do same "$s: a second upgrade changes nothing" "$(password "$s") $(starts "$s")" "${old[$s]}"; done
 same "a second upgrade runs no step" "$(wc -l < "$RUN/steps")" "$steps"

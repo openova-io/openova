@@ -69,7 +69,8 @@ metadata:
     catalyst.openova.io/cnpg-pair: {{ include "bp-postgres.instanceName" . | quote }}
     {{- end }}
   {{- $marks := include "bp-postgres.topologyAnnotations" . | trim }}
-  {{- /* A login handed on by an earlier version is renewed: login-renewal.yaml takes this off. */}}
+  {{- /* A login handed on by an earlier version is renewed: login-renewal.yaml takes this off,
+       and keeps a record of its own beside it, which a rollback leaves in place. */}}
   {{- with include "bp-postgres.loginRenewal" . }}
   {{- $marks = printf "%s\nopenova.io/login-renewal: %s" $marks (quote .) | trim }}
   {{- end }}
