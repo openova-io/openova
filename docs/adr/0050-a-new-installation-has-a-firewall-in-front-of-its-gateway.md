@@ -172,7 +172,7 @@ What it promises, a setting for each host or path, the contract already gives: `
    - *Long connections.* A server-sent event stream and a WebSocket stay open through the front in both modes (`tests/waf/front/console_test.go`, measured in the proxy alone).
    - *Limits.* When an Organization is added or removed, Envoy drains the Organizations' chain: their open connections end within its drain time and the pages connect again. The console's chain is another one
      and is not touched, but for the first Organization that comes and the last that goes: then the listener gains or loses that chain and is made new. An object that was deleted and made
-     again has no Organization in it until the controller's next look, about a minute. Memory, measured with the platform's proxy and this rule set, one front against two: 63 MiB more with 2 workers, 53 with 4, 121 with 8, on each edge node (375, 453 and 558 MiB with one front). On a standing installation the console, the storefront and the Organizations' hosts do not answer
+     again has no Organization in it until the controller's next look, about a minute. Memory, measured with the platform's proxy and this rule set, one front against two: 63 MiB more with 2 workers, 49 with 4, 113 with 8, on each edge node (375, 453 and 558 MiB with one front). On a standing installation the console, the storefront and the Organizations' hosts do not answer
      between the moment the Gateway leaves its ports and the moment the front takes them. On Hetzner there is no front (point 11).
 
 **Condition of the acceptance.** The default for new installations comes on only in the last step of the build plan (step 10), and only
