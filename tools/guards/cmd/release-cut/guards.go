@@ -11,14 +11,16 @@ import (
 // through here before it publishes anything, whichever way it was started: batch with the commit it
 // makes or, with nothing to write, with its base, and runGuards with a commit that is given. A
 // guard that refuses and one that could not run stop the cut alike. base is the commit the cut
-// starts from.
-func judge(w gitRepo, stderr io.Writer, guards []string, commit, base string) error {
+// starts from. publishes (plan.publishes) are the charts that no registry holds yet because this cut
+// publishes them after the guards; a guard reads them in CUT_PUBLISHES.
+func judge(w gitRepo, stderr io.Writer, guards []string, commit, base, publishes string) error {
 	if _, err := w.run("checkout", "--quiet", "--detach", commit); err != nil {
 		return err
 	}
+	env := []string{"CUT_COMMIT=" + commit, "CUT_BASE=" + base, "CUT_PUBLISHES=" + publishes}
 	for _, guard := range guards {
 		say(stderr, "release-cut: guard on %s: %s\n", short(commit), guard)
-		if _, err := shell(w.dir, stderr, []string{"CUT_COMMIT=" + commit, "CUT_BASE=" + base}, guard); err != nil {
+		if _, err := shell(w.dir, stderr, env, guard); err != nil {
 			return refuse("the guard %q fails on the cut's commit %s (%v); nothing is published and nothing is pushed", guard, short(commit), err)
 		}
 	}
@@ -63,6 +65,7 @@ func judgeGiven(repo, commit string, guards []string, stderr io.Writer) error {
 		return err
 	}
 	defer func() { _, _ = g.run("worktree", "remove", "--force", wt) }()
-	// The cut starts from the commit given, as a cut with nothing to write does from its base.
-	return judge(gitRepo{dir: wt}, stderr, guards, sha, sha)
+	// The cut starts from the commit given, as a cut with nothing to write does from its base, and
+	// publishes nothing for it: every chart it names must be in the registry.
+	return judge(gitRepo{dir: wt}, stderr, guards, sha, sha, "")
 }

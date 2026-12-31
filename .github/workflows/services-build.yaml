@@ -158,6 +158,7 @@ jobs:
         with:
           paths: platform/mimir/chart/values.yaml
           commit-message: "deploy: bump alert-relay image of bp-mimir to ${{ steps.digest.outputs.tag }}"
+          source: ${{ github.sha }}
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
   # The rule loader runs in the chart of the metric store by digest (FND-209,
@@ -243,6 +244,7 @@ jobs:
         with:
           paths: platform/mimir/chart/values.yaml
           commit-message: "deploy: bump rule-loader image of bp-mimir to ${{ steps.digest.outputs.tag }}"
+          source: ${{ github.sha }}
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
   deploy:

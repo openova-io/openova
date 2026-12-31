@@ -655,6 +655,36 @@ func movedPins(g gitRepo, paths []string, source, at string) (held, direct []pin
 	return held, direct, nil
 }
 
+// builtAgain is the entry of a build that ended in the digest its line pins already: from and value
+// are the same line, so a cut moves nothing, and the source says that the image holds the code of
+// this commit (images.go reads it). The writer's message names the digest; without one there is no
+// entry.
+func builtAgain(g gitRepo, paths []string, message, source, at string) ([]pin, error) {
+	digest := digestForm.FindString(message)
+	if digest == "" {
+		return nil, nil
+	}
+	files, err := g.run(append([]string{"ls-files", "--"}, paths...)...)
+	if err != nil {
+		return nil, err
+	}
+	var out []pin
+	for _, site := range strings.Fields(files) {
+		text, err := g.run("cat-file", "blob", "HEAD:"+site)
+		if err != nil {
+			return nil, err
+		}
+		lines := splitLines(text)
+		keys := lineKeys(lines)
+		for i, l := range lines {
+			if l = strings.TrimRight(l, "\r\n"); !blankOrComment(l) && strings.Contains(body(l), digest) && !directPin(site, text) {
+				out = append(out, pin{Site: site, Key: keys[i], From: l, Value: l, Source: source, Time: at})
+			}
+		}
+	}
+	return out, nil
+}
+
 // signing reads the checkout's SSH signing key; a commit that reaches main is signed with it.
 func signing(g gitRepo) error {
 	key, _ := g.line("config", "user.signingkey")
@@ -725,7 +755,7 @@ func runHold(args []string, stdout, stderr io.Writer) int {
 	repo := fl.String("repo", ".", "the checkout the image workflow wrote its pins in")
 	remote := fl.String("remote", "origin", "the remote that holds main and release/pending")
 	message := fl.String("message", "", "the message of the commits")
-	source := fl.String("source", "HEAD", "the commit the image was built from")
+	source := fl.String("source", "HEAD", "the commit the image was built from; a full SHA need not be in the checkout")
 	at := fl.String("time", time.Now().UTC().Format(time.RFC3339), "the time the pins are held, RFC 3339")
 	attempts := fl.Int("attempts", 5, "how often a refused push reads and writes again")
 	if err := fl.Parse(args); err != nil {
@@ -742,6 +772,9 @@ func runHold(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	held, direct, err := movedPins(g, fl.Args(), src, *at)
+	if err == nil && len(held)+len(direct) == 0 {
+		held, err = builtAgain(g, fl.Args(), *message, src, *at)
+	}
 	if err == nil && len(held)+len(direct) == 0 {
 		say(stderr, "hold: nothing to hold\n")
 		return 0
