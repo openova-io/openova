@@ -3,6 +3,7 @@ package suite
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -168,6 +169,82 @@ func TestParsePreflight(t *testing.T) {
 	} {
 		if pre, err := parsePreflight(bad); err == nil || pre != nil || !strings.HasPrefix(err.Error(), "--preflight: ") {
 			t.Errorf("%q must be refused, got %+v %v", bad, pre, err)
+		}
+	}
+}
+
+// pairPreflight is the value of a Sovereign on two clouds.
+const pairPreflight = "2026-11-20T05:55:00Z;" +
+	"huawei/servers=1/-/0,huawei/volumes=38/400/0,huawei/addresses=1/-/0,huawei/load_balancers=0/-/0,huawei/networks=2/5/0,huawei/security_groups=6/-/0,huawei/buckets=2/100/0," +
+	"aws/servers=0/-/0,aws/volumes=0/-/0,aws/addresses=2/5/0,aws/load_balancers=0/-/0,aws/networks=4/5/0,aws/security_groups=3/-/0,aws/buckets=1/-/0,aws/gateways=1/-/0," +
+	"dns_records=-/-/0"
+
+func TestParsePreflightPerCloud(t *testing.T) {
+	pre := mustPreflight(t, "2026-11-20T05:55:00Z;aws/networks=4/5/1,local-dc/networks=2/9/0,dns_records=-/-/3")
+	got := []string{}
+	for _, k := range pre.Kinds {
+		got = append(got, fmt.Sprintf("%s|%s|%d", k.Provider, k.Kind, *k.Leftovers))
+	}
+	if want := "aws|networks|1 local-dc|networks|0 |dns_records|3"; strings.Join(got, " ") != want {
+		t.Errorf("a value of two clouds: got %v, want %s", got, want)
+	}
+	for value, want := range map[string]string{
+		"aws/networks=4/5/0,volumes=1/2/0":           "the kind volumes names no provider and another one names aws",
+		"volumes=1/2/0,aws/networks=4/5/0":           "the kind volumes names no provider and another one names aws",
+		"aws/networks=4/5/0,aws/networks=4/5/0":      "the kind aws/networks is given twice",
+		"aws/dns_records=-/-/0":                      "the kind dns_records is in no cloud",
+		"/networks=4/5/0":                            "is not <kind>=",
+		"Aws/networks=4/5/0":                         "is not <kind>=",
+		"aws/a/networks=4/5/0":                       "is not <kind>=",
+		"aws/=4/5/0":                                 "is not <kind>=",
+		"aws/networks=4/5/0,aws/volumes=1/-/several": `"several" of aws/volumes`,
+	} {
+		if pre, err := parsePreflight("2026-11-20T05:55:00Z;" + value); pre != nil || err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want an error with %q, got %v %v", value, want, pre, err)
+		}
+	}
+}
+
+func TestPreflightJudgesEachCloud(t *testing.T) {
+	for name, c := range map[string]struct{ old, new, want string }{
+		"every cloud is clean":                    {"", "", ""},
+		"a leftover in the second cloud":          {"aws/addresses=2/5/0", "aws/addresses=2/5/1", "aws/addresses: the wipe left 1"},
+		"a leftover of a kind of one cloud alone": {"aws/gateways=1/-/0", "aws/gateways=1/-/1", "aws/gateways: the wipe left 1"},
+		"a leftover in the zone":                  {"dns_records=-/-/0", "dns_records=-/-/2", "dns_records: the wipe left 2"},
+		"the zone was not counted":                {",dns_records=-/-/0", "", "dns_records: the leftovers were not counted"},
+		"a kind counted in one cloud alone":       {"aws/servers=0/-/0,", "", "aws/servers: the leftovers were not counted"},
+		"one account above its limit":             {"aws/networks=4/5/0", "aws/networks=6/5/0", "aws/networks: 6 used of 5 allowed"},
+		"no limit of networks":                    {"aws/networks=4/5/0", "aws/networks=4/-/0", "aws/networks: the used and the allowed count were not both measured"},
+		"no second limit":                         {"aws/addresses=2/5/0", "aws/addresses=2/-/0", "aws/volumes or aws/addresses: the used and the allowed count were not both measured"},
+	} {
+		ev := Evidence{}
+		got := strings.Join(preflightProblems(mustPreflight(t, strings.Replace(pairPreflight, c.old, c.new, 1)), ev), "; ")
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+		if free := ev["free"].(map[string]int); c.want == "" && (free["huawei/networks"] != 3 || free["aws/networks"] != 1) {
+			t.Errorf("the free numbers of each account: got %v", free)
+		}
+	}
+}
+
+func TestPreflightNamesTheRecordsClouds(t *testing.T) {
+	oneCloud := strings.NewReplacer("aws/", "huawei/").Replace(pairPreflight[strings.Index(pairPreflight, "aws/"):])
+	for name, c := range map[string]struct{ scenario, value, want string }{
+		"two clouds, both counted":          {"provision-pair", pairPreflight, ""},
+		"one cloud, not named":              {"provision-installed", goodPreflight, ""},
+		"one cloud, named":                  {"provision-installed", "2026-11-20T05:55:00Z;" + oneCloud, ""},
+		"two clouds, none named":            {"provision-pair", goodPreflight, "the numbers name no cloud and the regions are in aws and huawei"},
+		"two clouds, one counted":           {"provision-pair", "2026-11-20T05:55:00Z;" + oneCloud, "aws: a region is in this cloud and nothing was counted there"},
+		"one cloud, a second one counted":   {"provision-installed", pairPreflight, "aws: the numbers name this cloud and no region is in it"},
+		"a region that names no cloud":      {"provision-no-provider", pairPreflight, "the bootstrap variables of region region-b (ConfigMap flux-system/sovereign-variables) have no PROVIDER"},
+		"a region that names a third cloud": {"provision-two-providers", pairPreflight, "hetzner: a region is in this cloud and nothing was counted there; aws: the numbers name this cloud and no region is in it"},
+		"a region that names it, not named": {"provision-no-provider", goodPreflight, "the cloud of a region was not read"},
+	} {
+		step := wipeStep(t, runCheck(t, c.scenario, wipeCheck{}, &CheckContext{Deploy: &DeploymentInfo{ID: "deployment-now",
+			PreviousDeploymentID: "deployment-before", Preflight: mustPreflight(t, c.value)}}), wipeID+".2")
+		if (c.want == "") != (step.Status == Pass) || !strings.Contains(step.Error, c.want) {
+			t.Errorf("%s: want an error with %q, got %s %q", name, c.want, step.Status, step.Error)
 		}
 	}
 }
