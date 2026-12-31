@@ -1,15 +1,17 @@
 package main
 
 // The object-storage key of the AWS pack on a state from before its
-// generations. `tofu test` starts every file from an empty state and cannot
-// hold such a state, so this test takes the pack's own blocks from main.tf and
-// variables.tf, puts OpenTofu's built-in terraform_data in the place of the
-// cloud's key (a move and a for_each work alike on every type), makes the older
-// state with an apply, and reads the plans of the blocks on it. No provider is
-// downloaded and no cloud is called.
+// generations, on every step of a replacement, and on the way back to the form
+// before. `tofu test` starts every file from an empty state and cannot hold such
+// a state, so this test takes the pack's own blocks from main.tf and
+// variables.tf (the key, its user and the bucket), puts OpenTofu's built-in
+// terraform_data in the place of the cloud's types (a move and a for_each work
+// alike on every type), makes the older state with an apply, and reads the plans
+// of the blocks on it. The way back takes its moved block from the pack's
+// README. No provider is downloaded and no cloud is called.
 //
 // It needs OpenTofu (TOFU, else tofu on PATH) and skips without it, unless
-// OPENTOFU_RUNTIME_TOOLS=required.
+// OPENTOFU_RUNTIME_TOOLS=required, as in the round (manifests/zero-change-judge.json).
 
 import (
 	"context"
@@ -25,8 +27,21 @@ import (
 )
 
 const (
-	awsPack    = "../../../../infra/providers/aws"
-	olderState = "resource \"terraform_data\" \"obj\" {\n  input = \"user\"\n}\n"
+	awsPack = "../../../../infra/providers/aws"
+	// olderForm is the pack's form before the generations, in the types of this test.
+	olderForm = `
+resource "terraform_data" "bucket" {
+  input = "bucket"
+}
+
+resource "terraform_data" "user" {
+  input = "user"
+}
+
+resource "terraform_data" "obj" {
+  input = terraform_data.user.input
+}
+`
 )
 
 // packBlocks returns the top-level blocks of a pack's file whose text matches
@@ -110,6 +125,87 @@ func (r keyRig) actions(t *testing.T, vars ...string) string {
 	return strings.Join(out, "\n")
 }
 
+// wants plans with vars and wants the user and the bucket kept as they are, and
+// these actions on the keys and their records, and no other.
+func (r keyRig) wants(t *testing.T, what string, vars []string, actions ...string) {
+	t.Helper()
+	want := append([]string{"terraform_data.bucket no-op", "terraform_data.user no-op"}, actions...)
+	sort.Strings(want)
+	if got := r.actions(t, vars...); got != strings.Join(want, "\n") {
+		t.Errorf("%s: the plan is\n%s\nwant\n%s", what, got, strings.Join(want, "\n"))
+	}
+}
+
+func (r keyRig) apply(t *testing.T, vars []string) {
+	t.Helper()
+	r.must(t, append([]string{"apply", "-input=false", "-auto-approve", "-no-color"}, vars...)...)
+}
+
+// packKeys returns the pack's blocks of the key, its user and the bucket in the
+// types of this test.
+func packKeys(t *testing.T) string {
+	t.Helper()
+	pack := packBlocks(t, "main.tf", `(?m)^(resource "aws_(iam_access_key|iam_user|s3_bucket)" "obj"|resource "terraform_data" "object_storage_key_made_beside"|  (from|to) +=.*aws_iam_access_key\.obj)`) +
+		packBlocks(t, "variables.tf", `^variable "object_storage_key_`)
+	for _, c := range []struct{ of, to string }{
+		{`resource "aws_s3_bucket" "obj" \{\n  bucket +=.*\n  force_destroy +=.*\n`, "resource \"terraform_data\" \"bucket\" {\n  input = \"bucket\"\n"},
+		{`resource "aws_iam_user" "obj" \{\n  name +=.*\n`, "resource \"terraform_data\" \"user\" {\n  input = \"user\"\n"},
+		{`  user +=\s*aws_iam_user\.obj\.name\n`, "  input = terraform_data.user.input\n"},
+	} {
+		re := regexp.MustCompile(c.of)
+		if len(re.FindAllString(pack, -1)) != 1 {
+			t.Fatalf("the pack's blocks of the key are not where this test reads them, %s in:\n%s", c.of, pack)
+		}
+		pack = re.ReplaceAllLiteralString(pack, c.to)
+	}
+	pack = strings.ReplaceAll(pack, "aws_iam_access_key", "terraform_data")
+	if strings.Count(pack, "\nvariable ") != 2 || strings.Contains(pack, "aws_") {
+		t.Fatalf("the pack's blocks of the key are not where this test reads them:\n%s", pack)
+	}
+	return pack
+}
+
+// guideWayBack returns the moved block of the pack's README for the way back to
+// the form before the generations, in the types of this test.
+func guideWayBack(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(awsPack, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := regexp.MustCompile("(?s)```hcl\n(moved \\{\n[^`]*?aws_iam_access_key\\.obj[^`]*?\\}\n)```").FindAllStringSubmatch(string(b), -1)
+	if len(blocks) != 1 {
+		t.Fatalf("the pack's README gives %d moved blocks for the key, want the one of the way back", len(blocks))
+	}
+	return strings.ReplaceAll(blocks[0][1], "aws_iam_access_key", "terraform_data")
+}
+
+// judged plans as scripts/check-zero-change-plan.sh does and judges the lines
+// of the plan that the script hands on.
+func (r keyRig) judged(t *testing.T) (status, why string, evidence map[string]any) {
+	t.Helper()
+	code, out := r.run(t, "plan", "-detailed-exitcode", "-lock=false", "-input=false", "-no-color")
+	return judgePlan(spec{}, code, strings.Split(out, "\n"))
+}
+
+// The round plans: without "required" the test below would be skipped there
+// where OpenTofu is missing, and the guard would be green without it.
+func TestTheRoundPlansWithOpenTofu(t *testing.T) {
+	b, err := os.ReadFile("../../manifests/zero-change-judge.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Test struct{ Env map[string]string }
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if env := m.Test.Env; env["OPENTOFU_RUNTIME_TOOLS"] != "required" || !strings.HasPrefix(env["PATH"], "$RUNNER_TEMP/opentofu:") {
+		t.Errorf("the guard's manifest runs its tests with %v, want OPENTOFU_RUNTIME_TOOLS=required and the pinned OpenTofu first on PATH", env)
+	}
+}
+
 func TestObjectStorageKeyOfAnOlderState(t *testing.T) {
 	tofu := os.Getenv("TOFU")
 	if tofu == "" {
@@ -121,42 +217,75 @@ func TestObjectStorageKeyOfAnOlderState(t *testing.T) {
 		}
 		t.Skip("tofu is not on PATH (set TOFU, or OPENTOFU_RUNTIME_TOOLS=required to fail)")
 	}
-	pack := packBlocks(t, "main.tf", `(?m)^(resource "aws_iam_access_key" "obj"|resource "terraform_data" "object_storage_key_made_beside"|  (from|to) +=.*aws_iam_access_key\.obj)`) +
-		packBlocks(t, "variables.tf", `^variable "object_storage_key_`)
-	if !strings.Contains(pack, "aws_iam_user.obj.name") || strings.Count(pack, "\nvariable ") != 2 {
-		t.Fatalf("the pack's blocks of the key are not where this test reads them:\n%s", pack)
-	}
-	pack = strings.ReplaceAll(pack, "aws_iam_access_key", "terraform_data")
-	pack = regexp.MustCompile(`user +=\s*aws_iam_user\.obj\.name`).ReplaceAllString(pack, `input = "user"`)
+	pack, wayBack := packKeys(t), guideWayBack(t)
+	const (
+		first, second, record = `terraform_data.obj["1"] `, `terraform_data.obj["2"] `, `terraform_data.object_storage_key_made_beside["2"] `
+		older                 = "terraform_data.obj "
+		moved                 = first + "no-op from terraform_data.obj"
+		movedBack             = older + `no-op from terraform_data.obj["1"]`
+	)
+	// The steps of a replacement; one is what an installation has that sets nothing.
+	var one []string
+	both := []string{"-var=object_storage_key_generations=[1,2]"}
+	two := []string{"-var=object_storage_key_generations=[2]", "-var=object_storage_key_in_use=2"}
 
 	r := keyRig{tofu, t.TempDir()}
-	r.write(t, olderState)
+	r.write(t, olderForm)
 	r.must(t, "init", "-input=false", "-no-color")
-	r.must(t, "apply", "-input=false", "-auto-approve", "-no-color")
-	r.write(t, pack)
+	r.apply(t, nil)
+	r.write(t, olderForm+wayBack)
+	r.wants(t, "the way back where the generations were never applied", nil, older+"no-op")
 
-	const kept = `terraform_data.obj["1"] no-op from terraform_data.obj`
-	if got := r.actions(t); got != kept {
-		t.Errorf("the plan of an older state with the defaults is\n%s\nwant the key kept as generation 1 and nothing else:\n%s", got, kept)
-	}
-	want := kept + "\n" + `terraform_data.obj["2"] create` + "\n" + `terraform_data.object_storage_key_made_beside["2"] create`
-	if got := r.actions(t, "-var=object_storage_key_generations=[1,2]"); got != want {
-		t.Errorf("the plan of an older state with a second key is\n%s\nwant\n%s", got, want)
-	}
+	r.write(t, pack)
+	r.wants(t, "an older state with the defaults", one, moved)
+	r.wants(t, "an older state with a second key", both, moved, second+"create", record+"create")
 	r.refuses(t, "2", "From generation 1, apply object_storage_key_generations = [1, 2] first, move every reader to generation 2, and only then apply [2].")
 
-	// The rest of the way: both keys, then the second alone; from each, the
-	// third alone is refused.
-	const third = "From generation 2, apply object_storage_key_generations = [2, 3] first, move every reader to generation 3, and only then apply [3]."
-	r.must(t, "apply", "-input=false", "-auto-approve", "-no-color", "-var=object_storage_key_generations=[1,2]")
-	r.refuses(t, "3", third)
-	second := []string{"-var=object_storage_key_generations=[2]", "-var=object_storage_key_in_use=2"}
-	want = `terraform_data.obj["1"] delete` + "\n" + `terraform_data.obj["2"] no-op` + "\n" + `terraform_data.object_storage_key_made_beside["2"] no-op`
-	if got := r.actions(t, second...); got != want {
-		t.Errorf("the plan that ends the first key is\n%s\nwant\n%s", got, want)
+	// The check for a plan without changes, on what OpenTofu prints for the move.
+	status, why, evidence := r.judged(t)
+	if got, _ := evidence["moved"].([]string); status != pass || len(got) != 1 || got[0] != `# terraform_data.obj has moved to terraform_data.obj["1"]` {
+		t.Errorf("a plan of the move alone is judged %s %q %v, want a pass that names the address", status, why, evidence)
 	}
-	r.must(t, append([]string{"apply", "-input=false", "-auto-approve", "-no-color"}, second...)...)
+	r.write(t, pack+"\noutput \"o\" {\n  value = 1\n}\n")
+	if status, why, _ = r.judged(t); status != fail || !strings.Contains(why, "changes to outputs") {
+		t.Errorf("the move beside a changed output is judged %s %q, want a fail", status, why)
+	}
+	r.write(t, strings.Replace(pack, `input = "bucket"`, `input = "other"`, 1))
+	if status, why, _ = r.judged(t); status != fail || !strings.Contains(why, "1 to change") {
+		t.Errorf("the move beside a changed bucket is judged %s %q, want a fail", status, why)
+	}
+	r.write(t, pack)
+
+	r.apply(t, one)
+	r.wants(t, "the first key again", one, first+"no-op")
+	if status, why, evidence = r.judged(t); status != pass || evidence["moved"] != nil {
+		t.Errorf("the plan after the move is applied is judged %s %q %v, want a pass without a move", status, why, evidence)
+	}
+	r.write(t, olderForm)
+	r.wants(t, "the way back without the block of the guide, which is why the guide asks for it", nil, older+"create", first+"delete")
+	r.write(t, olderForm+wayBack)
+	r.wants(t, "the way back of the guide", nil, movedBack)
+
+	// Both keys. An apply that runs again with the same inputs, as a retry does
+	// that keeps them, ends neither; giving the second key up leaves the first.
+	r.write(t, pack)
+	r.apply(t, both)
+	r.wants(t, "both keys again", both, first+"no-op", second+"no-op", record+"no-op")
+	r.wants(t, "the step back from both keys", one, first+"no-op", second+"delete", record+"delete")
+	r.write(t, olderForm+wayBack)
+	r.wants(t, "the way back of the guide from both keys", nil, movedBack, second+"delete", record+"delete")
+
+	// The second key alone; from each, the third alone is refused.
+	const third = "From generation 2, apply object_storage_key_generations = [2, 3] first, move every reader to generation 3, and only then apply [3]."
+	r.write(t, pack)
 	r.refuses(t, "3", third)
+	r.wants(t, "the end of the first key", two, first+"delete", second+"no-op", record+"no-op")
+	r.apply(t, two)
+	r.wants(t, "the second key again", two, second+"no-op", record+"no-op")
+	r.refuses(t, "3", third)
+	r.wants(t, "the second key without its inputs, which is why the guide has them stored", one, first+"create", second+"delete", record+"delete")
+	r.write(t, olderForm+strings.Replace(wayBack, `["1"]`, `["2"]`, 1))
+	r.wants(t, "the way back of the guide with the generation in use", nil, older+`no-op from terraform_data.obj["2"]`, record+"delete")
 }
 
 // refuses plans generation alone, the key in use, and wants the plan refused

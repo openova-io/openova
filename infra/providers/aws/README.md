@@ -151,7 +151,9 @@ generation after the first can only be made beside an older one
 The module does not refuse the way back from `[2]` to `[1]`, which are the
 defaults: it makes a new first key and ends the second. Whoever replaces a key
 stores the two inputs with the installation before step 1, so that no later
-apply runs without them.
+apply runs without them. The console's retry of a phase is such an apply: it
+writes the variables from the deployment's record, which has no field for the two
+inputs. With the inputs kept, an apply that runs again ends neither key.
 
 A new key is in the module's state, as `aws_iam_access_key.obj["2"]`. The module
 has no output for it, so no plan, log or status shows it.
@@ -163,7 +165,32 @@ replaced with it, or it starts with a key that has ended.
 An installation whose state is older than the generations has its key taken over
 as generation 1. Its first plan says "has moved to" for that one address, with 0
 to add, 0 to change and 0 to destroy; the next apply records it, and no plan
-after that names it.
+after that names it. A move alone is no change of the cloud:
+`scripts/check-zero-change-plan.sh` passes such a plan and names the address, and
+one change beside the move is a FAIL.
+
+**The way back to a pack without the generations needs the opposite `moved`
+block.** An installation that has applied the generations holds its key as
+`aws_iam_access_key.obj["1"]`. The pack before them knows only
+`aws_iam_access_key.obj`, so a plain revert plans "1 to add, 1 to destroy": a new
+key is made and the key in use ends for good, while every reader still has it.
+The commit that takes the generations out therefore puts this block beside the
+key:
+
+```hcl
+moved {
+  from = aws_iam_access_key.obj["1"]
+  to   = aws_iam_access_key.obj
+}
+```
+
+The number is the generation in use: after a replacement it is `["2"]`, and with
+`["1"]` the plan would end the key in use. A second key that is kept beside it
+ends with the way back. The plan says "has moved to" for the key; one that makes
+a key, or ends the one in use, is not applied. On an installation that never
+applied the generations the block does nothing. Both ways are planned by
+OpenTofu in `tools/guards/cmd/zero-change-judge/key_generations_test.go`, which
+reads this block from here.
 
 The identity that applies the pack needs `iam:CreateAccessKey`,
 `iam:ListAccessKeys` and `iam:DeleteAccessKey` on the user of the object storage
