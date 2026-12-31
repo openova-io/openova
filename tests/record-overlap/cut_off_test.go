@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func (b *broker) Close() {}
 
 // settle is billing offering the paid order to the service.
 func settle(ctx context.Context, h *handlers.Handler, id string) {
-	r := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"order_id":"order-1"}`)).WithContext(ctx)
 	r.SetPathValue("id", id)
 	h.InternalLaunchTenant(httptest.NewRecorder(), r)
 }

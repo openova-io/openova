@@ -136,7 +136,11 @@ EOF
 printf '#!/bin/sh\n[ "$1" != -k1,1nr ] || [ ! -e "$LAB/$OWNCI_ME/sort-fails" ] || exit 2\nexec %s "$@"\n' "$(command -v sort)" > "$LAB/bin/sort"
 chmod +x "$LAB/bin/"*
 
-cp "$here/light-run.sh" "$here/queue.sh" "$LAB/src/"
+cp "$here/queue.sh" "$LAB/src/"
+# light-run.sh: a workflow asks for a place only when $LAB/work/hold-<pull request>-<workflow>-<its moves so
+# far> is not there: a case that needs one workflow before another holds the other one back.
+sed 's#^  next_place$#  while [ -e "$LAB/work/hold-$PR-$stem-$moves" ]; do sleep 0.2; done\n&#' "$here/light-run.sh" > "$LAB/src/light-run.sh"
+[ "$(grep -c 'work/hold-' "$LAB/src/light-run.sh")" -eq 1 ] || { echo "test-any-machine: light-run.sh has no one line next_place to hold a workflow at" >&2; exit 1; }
 echo 'heavy.yaml 1' > "$LAB/src/heavy-workflows.txt"
 sed -e "s#/root/.ssh/ownci_workers#$LAB/key#" -e "s#/etc/ownci/machines#$LAB/machines#g" \
   -e "s#/var/lib/ci/#\$OWNCI_CI/#g" "$here/pick-light.sh" > "$LAB/src/pick-light.sh"
@@ -661,9 +665,12 @@ case_16() {
   printf 'a\nb\n' > "$LAB/a/ci/queue/any-machine"
   : > "$LAB/work/late-0000121"
   for w in x y; do echo hold > "$LAB/work/121-$w"; done
+  # y asks when x runs in the round's one own place, and then leaves the line of its machine.
+  : > "$LAB/work/hold-121-y-0"
   round a 121 1.1 x.yaml y.yaml
-  until_ 60 started ' start 121 x.yaml ' && until_ 60 grep -q '_0000121_.*_y$' "$LAB/asked"
-  sleep 3
+  until_ 60 started ' start 121 x.yaml '
+  rm "$LAB/work/hold-121-y-0"
+  until_ 60 grep -q '_0000121_.*_y$' "$LAB/asked" && until_ 60 lines 0 0 0
   round a 122 1.2 z.yaml
   until_ 60 gated 122 && ! started ' start 121 y.yaml '
   verdict "a workflow waited too long and waits for its round's one own place: a younger round goes on" $?
@@ -676,10 +683,14 @@ case_16() {
   # shellcheck disable=SC2016 # the machine's own file
   echo 'case "$0" in *run-workflow.sh) OWNCI_MAX_LIGHT=0 ;; esac' >> "$LAB/b/machine.env"
   export OWNCI_TURN_WAIT=3 OWNCI_TURN_MOVES=1
+  # After its move y waits until x has the round's one own place, and x keeps it.
+  : > "$LAB/work/hold-123-y-1"
+  echo hold > "$LAB/work/123-x"
   round a 123 1.1 x.yaml y.yaml
   moved() { [ "$(cat "$LAB/a/runs/123/run-1/"out-*.txt 2> /dev/null | grep -c '(move 1)$')" -eq 2 ]; }
   until_ 90 moved
-  sleep 3
+  until_ 60 grep -q "its round's own way" "$LAB/a/runs/123/run-1/out-x.txt"
+  rm "$LAB/work/hold-123-y-1"
   # The first of them stands in the queue of one of the three.
   for m in a b c; do places "$m" 1; done
   round a 124 1.2 z.yaml

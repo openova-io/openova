@@ -210,6 +210,9 @@ spec:
             - --health-listen=:9090
             {{- include "cortex.modelArgs" . | nindent 12 }}
             - --issuer={{ include "cortex.issuer" . }}
+            {{- if include "cortex.sharedRealm" . }}
+            - --member-groups={{ include "cortex.memberGroup" . }}
+            {{- end }}
             - --agent-issuer={{ include "cortex.agentIssuer" . }}
             {{- with include "cortex.organization" . }}
             - --organization={{ . }}

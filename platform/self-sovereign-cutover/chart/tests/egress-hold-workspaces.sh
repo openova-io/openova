@@ -76,6 +76,7 @@ yq '.containers[0].env[] | select(.name | test("^(TOFU_|WS_|LOCAL_REGISTRY_HOST$
 block() { awk -v b="# $2 BEGIN" -v e="# $2 END" '$0 == b {f = 1} f {print} $0 == e {f = 0}' "$1"; }
 for b in step-record workspace-hold tofu-cli-lint tofu-pre-hold; do block "${TMP}/s08.sh" "${b}"; done >"${TMP}/pre.sh"
 awk 'index($0, "survival window — only NEW NotReady") {f = 1} f {print} index($0, "window complete; new-regression-cycles") {f = 0}' "${TMP}/s08.sh" >"${TMP}/window.sh"
+awk '$0 == "long() {" {f = 1} f {print} f && $0 == "}" {exit}' "${TMP}/s08.sh" >>"${TMP}/pre.sh"
 # The verdict tail: from the NOT MEASURED line before the verdict to the end of the script.
 awk 'index($0, "if [ -s /work/ws_not_measured.txt ]; then") {f = 1} f {print}' "${TMP}/s08.sh" >"${TMP}/verdict.sh"
 grep -qF 'sovereignty proof PASSED' "${TMP}/verdict.sh" || { echo "[egress-hold-workspaces] step 08 of the render has no verdict tail after its NOT MEASURED line"; exit 1; }
@@ -105,6 +106,7 @@ sleep() { if [ "$(cat "${D}/phase")" = during ]; then : >"${D}/stop"; else echo 
 reboot_hold_release() { echo "reboot hold released"; }
 # The other policies of the regions: tests/egress-hold-is-true.sh.
 egress_judge() { :; }
+egress_report() { :; }
 kubectl() {
   _r=primary
   case "$1" in
@@ -164,7 +166,7 @@ ws() { printf '%s\n' "$5" >>"${TMP}/$1/state/$2/$3.$4"; }
 # with "region" then the block region-verdict, the per-region result lines.
 run() {
   local d="${TMP}/$1"
-  ( cd "${d}" && D="${d}" DURATION_SECONDS=600 FRONT_DOOR_JUDGED="" POLICY_APPLIED=yes ENFORCE_CIDR_BLOCK=true DEFAULT_DENY_EGRESS=true secondary_kubeconfig_count=0 sh -c \
+  ( cd "${d}" && D="${d}" RUN_ID=7 DURATION_SECONDS=600 FRONT_DOOR_JUDGED="" POLICY_APPLIED=yes ENFORCE_CIDR_BLOCK=true DEFAULT_DENY_EGRESS=true secondary_kubeconfig_count=0 sh -c \
     '. "$1"; . "$2"; echo before >"${D}/phase"; . "$3"; echo during >"${D}/phase"; . "$4"; [ -z "$5" ] || . "$5"' \
     sh "${TMP}/env.sh" "${TMP}/stubs.sh" "${d}/pre.sh" "${d}/window.sh" "${2:+${d}/$2.sh}" ) >"${d}/out" 2>&1
   echo $? >"${d}/rc"
