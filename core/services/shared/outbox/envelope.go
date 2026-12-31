@@ -18,13 +18,14 @@ const (
 // forms holds every subject an outbox may write and its envelope, which is the
 // `envelope` of the subject in docs/contracts/C3-event-subjects.yaml
 // (TestOutboxEnvelopeMatchesC3 compares the two). The envelope is a property
-// of the subject and not of the sender: the readers of the four Organization
-// subjects look for the older envelope's type and tenant_id, and drop a
-// message without them as somebody else's.
+// of the subject and not of the sender: the readers of the domain subject and
+// of the four Organization subjects look for the older envelope's type and
+// tenant_id, and drop a message without them as somebody else's.
 var forms = map[string]form{
 	"catalyst.erasure.answered.v1":            formCloudEvents,
 	"catalyst.erasure.requested.v1":           formCloudEvents,
 	"catalyst.wallet.credited.v1":             formCloudEvents,
+	"catalyst.domain.registered":              formLegacy,
 	"catalyst.tenant.created":                 formLegacy,
 	"catalyst.tenant.deleted":                 formLegacy,
 	"catalyst.tenant.app_install_requested":   formLegacy,
