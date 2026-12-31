@@ -50,6 +50,8 @@ type jobStore interface {
 	UpdateJob(ctx context.Context, id string, j *store.Job) error
 	UpdateJobStep(ctx context.Context, jobID string, stepIndex int, step store.JobStep) error
 	ListJobsByTenant(ctx context.Context, tenantID string, limit int) ([]store.Job, error)
+	TakeAbandonedJob(ctx context.Context, before time.Time) (*store.Job, error)
+	JobsBesideAppRequest(ctx context.Context, tenantID string, request int64) ([]store.Job, error)
 }
 
 func (h *Handler) jobs() jobStore {
@@ -97,7 +99,7 @@ func (h *Handler) openJob(ctx context.Context, fresh *store.Job) (job *store.Job
 		return nil, false, fmt.Errorf("the Job of %s cannot be read", fresh.IdempotencyKey)
 	case jobCompleted(job):
 		return job, true, nil
-	case job.Steps[0].Status == "running" && now.Sub(job.UpdatedAt) < day2AttemptLease:
+	case attemptRuns(job, now):
 		return nil, false, fmt.Errorf("%s %s in %s: another attempt is asking catalyst-api; asked again later", job.Kind, job.AppSlug, job.TenantSlug)
 	}
 	claimed, err := h.jobs().ClaimJob(ctx, job.ID, job.UpdatedAt)
@@ -125,6 +127,9 @@ func (h *Handler) newInstallJob(ctx context.Context, data appChangeData) *store.
 		AppID:          data.AppID,
 		AppName:        appName,
 		IdempotencyKey: data.IdempotencyKey,
+		DeployIDs:      data.DeployIDs,
+		DeploySlugs:    data.DeploySlugs,
+		AppRequest:     data.AppRequest,
 		Status:         "pending",
 		Steps: []store.JobStep{
 			{Name: "Committing manifests to Git", Status: "pending"},
@@ -146,6 +151,7 @@ func (h *Handler) newUninstallJob(ctx context.Context, data appChangeData, purge
 		AppID:            data.AppID,
 		AppName:          appName,
 		IdempotencyKey:   data.IdempotencyKey,
+		AppRequest:       data.AppRequest,
 		Status:           "pending",
 		PurgedServices:   purged,
 		RetainedServices: retained,

@@ -565,9 +565,19 @@ Take one reading before the cutover and add one before every run; never take one
 out. A key id is not a secret, but the record shows only its last four
 characters. For SOV-G20 the run makes a cloud user of its own with one key and
 the rights of decision record 0060, creates the Sovereign with
-`cloudCredentialShared: false`, declares `own-cloud-key`, and removes the user
-with the Sovereign. After the cutover it never signs the list with the first
-key: each such call is a use, and the quiet time starts again.
+`cloudCredentialShared: false`, and removes the user with the Sovereign. After
+the cutover it never signs the list with the first key: each such call is a use,
+and the quiet time starts again.
+
+The end of the first key is judged on an environment that stands: at the earliest
+eight days after `cloudKey.replacedAt` (the two waits of decision record 0060,
+longer where the Sovereign's own settings are). A run before that time records
+SOV-G20 as **SKIP**, "not due", with the time from which it is judged; it is
+neither passed nor failed. A first key that something else uses, or that has no
+mark, is never ended: SOV-G20 is then **SKIP** at any age and says that the key
+is kept. Giving the list is how a run says that it proves SOV-G20: without it the
+check never passes. It is then **SKIP** with what was not proven, or red when the
+Sovereign's own record shows a fault. The check ends no key itself.
 
 **The pre-flight numbers.** The value of `--preflight` is one line:
 
@@ -581,17 +591,36 @@ The time is when the numbers were read: after the wipe and before the fire.
 A kind is a lower-case name and is given once. `used` is how many resources
 of the kind the account held, `allowed` how many it may hold, and `left` how
 many the wiped deployment left. Each is a whole number of 0 or more, or `-`
-when it was not measured. Nothing is ever written that was not measured. The
-numbers come from the two tools of the flight checklist:
+when it was not measured. Nothing is ever written that was not measured.
+
+That is the form for a Sovereign on one cloud. For a Sovereign on more than one
+cloud every kind names its cloud, and is given once per cloud:
+
+```
+<UTC time>;<provider>/<kind>=<used>/<allowed>/<left>,...,dns_records=-/-/<left>
+```
+
+`<provider>` is the name that the regions of that cloud report. `dns_records` is
+in no cloud and names none in either form; any other mix of the two forms stops
+the run. Check FND-G13 judges each cloud alone, adds nothing up, and fails when
+the clouds of the value are not exactly those of the record's regions
+(`provision.regions[].provider`), also when a Sovereign on two clouds is given
+the form for one. Each cloud has an `allowed` number of `networks` and one of
+`volumes` or `addresses`.
+
+`scripts/sovereign-lifecycle.sh` writes the value in both forms. The numbers
+come from the two tools of the flight checklist:
 
 - `used` and `left` of a kind of the cloud account: the report that
-  `scripts/flight-sweep.sh` printed in its last listing before the fire. Each
-  entry of its list `kinds` holds `kind`, `used` and the list `leftovers`;
+  `scripts/flight-sweep.sh` printed in its last listing before the fire. Its
+  list `clouds` holds one report per cloud, with its `provider`. Each entry of
+  the list `kinds` of a cloud holds `kind`, `used` and the list `leftovers`;
   `left` is the length of that list. Every kind of the report is given.
 - `allowed`: the limit that the pre-flight gate `scripts/prov-preflight.sh`
   printed after the used count in its checks 3c (`networks`), 3d (`volumes`)
-  and 3e (`buckets`). A kind whose limit no tool printed gets `-`.
-- `dns_records`: `left` is the length of the list `leftovers` of the entry
+  and 3e (`buckets`) for the first cloud of the report, else the `limit` that
+  the kind has in the report. A kind whose limit no tool printed gets `-`.
+- `dns_records`: `left` is the length of the list `leftovers` of the object
   `dns_records` of the same report: the names of the wiped deployment that the
   authoritative servers of its parent domain still answer. That entry has no
   `used`; `used` and `allowed` are `-`. Check FND-G13 never assumes 0: a run
@@ -694,7 +723,7 @@ platform namespace is a namespace without the label `openova.io/organization`.
 | SOV-G08 Parent silent | `check_parent_silent.go` | Step 1: the run did not get `--parent-custody`; the report is of another deployment, names no `handoverCompletedAt`, was generated before it, has no `holds.standingLoops`, or counts a standing loop. Then, per region: the run is less than 40 minutes after the hand-over; the region has no Deployment `catalyst-api` in `catalyst-system` and no other region of the run has one (with one elsewhere it passes and says so: the kit runs the API in the first region alone); the log of `deploy/catalyst-api` in `catalyst-system` cannot be read, holds no access-log line from 30 minutes after the hand-over on (the end of the hand-over exports), covers less than 10 minutes from there, holds a call that came while the parent's key could not be read (line `hand-over call refused` with `parent-key-unavailable`: whose it was is not known), or holds a call that carried the parent's valid signature, whatever its answer (line `signed call of the parent`; a parent with a renewed signing key or an expired token counts as nobody; the routes: `/api/v1/internal/deployments/import`, `/api/v1/internal/jobs/import`, `/api/v1/handover/tofu-archive`, `/api/v1/sovereign/secondary-kubeconfig`). |
 | SOV-G13 Credential rotation | `check_credential_rotation.go` | The first region has no CronJob `catalyst/credential-rotation` with a schedule that runs `rotate-credential`, or another region has it. The Job the check makes from it fails. `rotation.lastError` in the ConfigMap `catalyst/self-sovereign-cutover-status` is not empty. On a pack whose key can replace itself, with a key that is not shared: within 90 minutes `cloudKey.replacedAt` is not recorded, or `cloudKey.fingerprints` name the old key as the one in use. On every other Sovereign: `cloudKey.notice` is missing, or names no reason or no pack. |
 | SOV-G14 Offline bundle | `check_offline_bundle.go` | In a region: the CronJob `flux-system/release-sync` cannot be read or has no container `release-sync`; the ConfigMap `sovereign-release` names no `RELEASE_RUNNING_VERSION`; or the Pod `sov-g14-offline-bundle`, built from the pod template of that CronJob, does not succeed: its init container `bundle-make` writes the running release from the region's registry into a bundle file, `bundle-load` verifies the bundle whole and signed by the release key and loads it (every artifact is already there, so nothing changes), and `release-sync` runs with `ORIGIN_REGISTRY_HOST` empty and `RELEASE_AUTO` false. A container that ends with an exit code other than 0 is named with the end of its log. The log of `release-sync` refuses, or does not say that the running release, which an offline bundle loaded, is the release this Sovereign runs (a line of the origin or of another release does not count). `bundle-make` and `bundle-load` keep their `TMPDIR` on a 32Gi volume of its own and the bundle file on a 16Gi volume. The last step of each region deletes the Pod. |
-| SOV-G20 The Sovereign replaces its own cloud key | `check_own_key_replacement.go` | Runs only with the capability `own-cloud-key`. `cloudKey.shared` is not `false`, a notice stands, or `cloudKey.replacedAt` is missing. A control-plane node of a region is not on the key pair its etcd snapshots ask for. The first key was switched off less than `CLOUD_KEY_QUIET_HOURS` after `replacedAt`, or deleted less than `CLOUD_KEY_DISABLED_DAYS` after that (never less than 24 hours and 7 days). `ACCEPT_CLOUD_KEY_LIST` is missing, its last reading is older than an hour, or a reading after `replacedAt` was signed with the first key. The list and the record disagree on the first key, or 48 hours after both waits it is still listed. |
+| SOV-G20 The Sovereign replaces its own cloud key | `check_own_key_replacement.go` | Without `ACCEPT_CLOUD_KEY_LIST` it never passes: it is SKIP, or red for a fault the record alone shows. `cloudKey.replacedAt` is missing, or the key in use after the replacement is not marked `cloudKey.shared` `false`. A control-plane node of a region is not on the key pair its etcd snapshots ask for. The first key was switched off less than `CLOUD_KEY_QUIET_HOURS` after `replacedAt`, or deleted less than `CLOUD_KEY_DISABLED_DAYS` after that (never less than 24 hours and 7 days). The last reading of `ACCEPT_CLOUD_KEY_LIST` is older than an hour, or a reading after `replacedAt` was signed with the first key. The list and the record disagree on the first key. Once both waits are over (the eighth day): the first key is still switched on, or without a list no switch-off is recorded, a notice stands, or 48 hours later the key is still listed. Before that a run without a fault is SKIP, "not due". A first key that is shared or has no mark is SKIP, "kept", and red when it was switched off or deleted. |
 | SOV-G21 A shared cloud key is kept | `check_shared_key_kept.go` | Where `cloudKey.shared` is not `false`: the cutover is not complete; `ACCEPT_CLOUD_KEY_LIST` has no reading from before its end, or none of this run at least two hours after it; or a reading has another number of keys, another key or another state than the first one. |
 
 FND-G02 also asserts that the deployment record shows no retry call. The

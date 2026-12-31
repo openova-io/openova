@@ -92,13 +92,12 @@ const (
 // handover), so a healthy cluster stayed partially meshed forever — and
 // the #3236 cnpg-pair flip correctly refused forever with it. The runAutoEstablishClusterMesh
 // wrapper therefore loops until fully meshed: exponential backoff from
-// the initial value, capped at the max, bounded by the total budget.
+// the initial value, capped at the max, with no end of its own.
 // The Handler fields clusterMeshRetry* override these for tests; zero
 // falls back to the defaults below.
 const (
 	clusterMeshRetryInitialBackoffDefault = 1 * time.Minute
 	clusterMeshRetryMaxBackoffDefault     = 5 * time.Minute
-	clusterMeshRetryBudgetDefault         = 6 * time.Hour
 	// Per-attempt bound on one pass: the early Secret syncs, the mesh
 	// read and the cnpg-pair flip.
 	clusterMeshAttemptTimeoutDefault = 20 * time.Minute
@@ -1654,8 +1653,8 @@ func (h *Handler) resolvePrimaryKubeconfigPath(dep *Deployment) (string, bool) {
 // partially-meshed Sovereign would warn "primary kubeconfig path empty" and
 // skip the mesh reconcile forever. The guard stays warn-and-skip, not
 // fail: a record whose file was genuinely lost across the restart (PVC
-// unmount / wipe race) returns false rather than spinning the whole
-// retry budget. Fully-meshed deployments pass this check too — the
+// unmount / wipe race) returns false rather than retrying
+// without an end. Fully-meshed deployments pass this check too — the
 // loop's first attempt is a cheap idempotent re-run that confirms full
 // mesh and exits.
 func (h *Handler) shouldStartupClusterMeshReconcile(dep *Deployment) bool {
@@ -1794,12 +1793,17 @@ func (h *Handler) standingLoops(id string) []string {
 
 // parentLoopPass says what loop does at its next pass for dep (SOV-340). On
 // the Sovereign itself (chrootServesDeployment) the loops are its own and run
-// on. On the parent it reads THAT Sovereign's hand-over state: handed over
-// ends the loop, not handed over runs the pass, not known dials nothing and
-// reads again at the next pass (lifecycle.NextPass logs the end or the skip).
+// on. On the parent a deleted record ends the loop; else it reads THAT
+// Sovereign's hand-over state: handed over ends the loop, not handed over runs
+// the pass, not known dials nothing and reads again at the next pass
+// (lifecycle.NextPass logs the end or the skip).
 func (h *Handler) parentLoopPass(dep *Deployment, loop string) lifecycle.Pass {
 	if h.chrootServesDeployment(dep) {
 		return lifecycle.PassRun
+	}
+	if _, held := h.deployments.Load(dep.ID); !held {
+		h.log.Info("standing loop ended: the record was deleted", "id", dep.ID, "loop", loop)
+		return lifecycle.PassEnd
 	}
 	dep.mu.Lock()
 	state := lifecycle.ReadHandover(dep.Result)
@@ -1869,10 +1873,8 @@ func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
 		heartbeat = clusterMeshStartupRetryBudgetDefault
 	}
 
-	// A background context: lifecycle.Wait here only paces the loop by `interval`.
-	// The stop condition is the candidate gate below, never a deadline — that
-	// is what makes the retry level-triggered rather than restart-gated.
-	ctx := context.Background()
+	// It ends with the process (StopLinkLoops) or at the candidate gate below, never at a deadline.
+	ctx := h.loops.Context()
 
 	h.log.Info("clustermesh: startup reconcile deferred — primary kubeconfig unresolved at restore; retrying (level-triggered) until it resolves or the deployment leaves the mesh-candidate set",
 		"id", dep.ID,
@@ -1881,7 +1883,7 @@ func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
 	)
 
 	lastHeartbeat := time.Now()
-	for attempt := 1; ; attempt++ {
+	for attempt := 1; ctx.Err() == nil; attempt++ {
 		// Stop the moment the deployment stops being a mesh candidate — a wipe
 		// mid-wait removes the kubeconfigs, so there is nothing left to mesh.
 		if !h.clusterMeshReconcileStatusGate(dep) {

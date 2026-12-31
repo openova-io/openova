@@ -25,9 +25,9 @@ import (
 
 const callerTestSecret = "caller-test-secret"
 
-// tenantFake is the tenant service: org-a (slug acme) has u-owner as owner and
-// u-viewer as viewer; org-b, of another customer, refuses everyone here, as the
-// tenant service's requireMembership does. It answers ONLY on the two patterns
+// tenantFake is the tenant service: org-a (slug acme) has u-owner as owner,
+// u-admin as admin and u-viewer as viewer; org-b, of another customer, refuses
+// everyone here, as the tenant service's requireMembership does. It answers ONLY on the two patterns
 // of shared/orgroutes, which the tenant service's orgroutes_test.go
 // (TestOrgRoutes_AreMountedByTheTenantService) holds against its real routes():
 // any other path is the mux's 404, so a caller asking a path the tenant service
@@ -49,7 +49,7 @@ func tenantFake(t *testing.T) *httptest.Server {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+orgroutes.Members, signedIn(func(w http.ResponseWriter, _ string) {
-		_, _ = w.Write([]byte(`[{"user_id":"u-owner","role":"owner"},{"user_id":"u-viewer","role":"viewer"}]`))
+		_, _ = w.Write([]byte(`[{"user_id":"u-owner","role":"owner"},{"user_id":"u-admin","role":"admin"},{"user_id":"u-viewer","role":"viewer"}]`))
 	}))
 	mux.HandleFunc("GET "+orgroutes.Organization, signedIn(func(w http.ResponseWriter, id string) {
 		_, _ = w.Write([]byte(`{"id":"` + id + `","slug":"acme"}`))

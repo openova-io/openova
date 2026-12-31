@@ -157,3 +157,38 @@ func TestWaitReturnsOnWakeTimerOrContext(t *testing.T) {
 		t.Fatalf("ended ctx: err = %v, want context.Canceled", err)
 	}
 }
+
+// TestEndStopsTheNamedLoopsAndLetsNoneStart: End ends Context, waits for the
+// loops of its names and for no other, says when one outlives its wait, and no
+// loop starts after it.
+func TestEndStopsTheNamedLoopsAndLetsNoneStart(t *testing.T) {
+	var l Loops
+	ctx := l.Context()
+	for _, loop := range [][2]string{{"a", "mesh"}, {"b", "mesh"}, {"a", "other"}} {
+		if _, ok := l.Start(loop[0], loop[1]); !ok {
+			t.Fatalf("Start of %v refused", loop)
+		}
+	}
+	if ctx.Err() != nil {
+		t.Fatal("Context ended before End")
+	}
+	go func() {
+		<-ctx.Done()
+		l.Stop("a", "mesh")
+	}()
+	over, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if l.End(over, "mesh") {
+		t.Fatal("End = true while the loop of b still runs")
+	}
+	l.Stop("b", "mesh")
+	if !l.End(over, "mesh") {
+		t.Fatal("End = false although every loop of the name has returned; only a/other runs")
+	}
+	if _, ok := l.Start("c", "mesh"); ok {
+		t.Fatal("a loop started after End")
+	}
+	if got, want := l.Standing("a"), []string{"other"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Standing(a) = %v, want %v", got, want)
+	}
+}

@@ -614,6 +614,7 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 			"app_slug":        slug,
 			"app_id":          id,
 			"idempotency_key": idempotencyKey,
+			"app_request":     t.LaunchAppRequest(),
 			"deploy_ids":      []string{},
 			"deploy_slugs":    []string{slug},
 			"apps":            t.Apps,

@@ -12,6 +12,7 @@ import (
 // SOV-686: a cut with nothing to write is cut at main's head, and that commit passes the guards
 // too, before the run completes the release of an earlier cut.
 func TestACutWithNothingToWriteRunsTheGuards(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	f.writer(t)
 	sha, h := f.cutAndLose(t)
@@ -40,6 +41,7 @@ func TestACutWithNothingToWriteRunsTheGuards(t *testing.T) {
 // SOV-686: the guards of a commit that is given run in a checkout of it; one that refuses and one
 // that cannot run are both a refusal that names the guard, and none at all is one too.
 func TestGuardsJudgeAGivenCommit(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	at := `test "$(git rev-parse HEAD) $CUT_COMMIT $CUT_BASE" = "` + f.c0 + " " + f.c0 + " " + f.c0 + `"`
 	off := mustGit(t, f.work, "commit-tree", f.c0+"^{tree}", "-p", f.c0, "-m", "off main")
@@ -83,6 +85,7 @@ func TestGuardsJudgeAGivenCommit(t *testing.T) {
 // guards start. With something to write that is the cut's commit on the base, with nothing to write
 // it is the base itself; never main's head.
 func TestGuardsJudgeTheFixedBaseWhileMainMovesOn(t *testing.T) {
+	t.Parallel()
 	for _, made := range []bool{true, false} {
 		t.Run(fmt.Sprintf("the cut makes a commit %v", made), func(t *testing.T) {
 			f := cutFixture(t, appPR, "1.0.0")

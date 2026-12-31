@@ -166,11 +166,14 @@ func main() {
 		"group", "provisioning",
 	)
 
+	// A day-2 change is one idempotent call to catalyst-api and then a wait in
+	// this process; the wait of a process that ended is taken over here.
+	go h.ResumeDay2Jobs(consumerCtx)
+
 	// No reconciler polls the cluster any more. The provision steps are the
 	// workflow's own record (runProvisioningWorkflow); a step stranded by a Pod
 	// roll is recovered by the stale-provision reap of the next order
-	// (dedupProvisionCreate), and a day-2 change is one idempotent call to
-	// catalyst-api, so there is nothing left to re-attempt.
+	// (dedupProvisionCreate).
 
 	// Build the main mux.
 	mux := http.NewServeMux()

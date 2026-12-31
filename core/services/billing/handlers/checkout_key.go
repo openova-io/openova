@@ -130,6 +130,12 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error, living ...string) 
 			"error": "the order under this Idempotency-Key was not placed; nothing was paid",
 			"code":  "order-not-placed",
 		})
+	case store.IsCustomerErased(err):
+		slog.Info("checkout: refused, the customer is erased")
+		respond.JSON(w, http.StatusConflict, map[string]string{
+			"error": "this account was erased; nothing was ordered and nothing was paid",
+			"code":  "order-not-placed",
+		})
 	case errors.As(err, &ordered):
 		slog.Info("checkout: purchase already ordered", "order_id", ordered.OrderID)
 		body := map[string]any{
@@ -164,13 +170,16 @@ func writeCheckoutAnswer(w http.ResponseWriter, answer []byte) {
 // answerQuestion says for good what became of the caller's own key, and orders
 // and starts nothing. It comes before the owner check: keys are looked up per
 // customer, so it tells nobody anything about another one's, and an order whose
-// Organization was deleted meanwhile would else never get an answer.
+// Organization was deleted meanwhile would else never get an answer. For the
+// same reason the customer row it may have to make names no Organization: the
+// deletion of an Organization marks the ledger of the customers that name it
+// (store.MarkCreditLedgerTenantDeleted).
 func (h *Handler) answerQuestion(w http.ResponseWriter, r *http.Request, req checkoutRequest, userID, sentKey string) {
 	ctx := r.Context()
 	key, err := req.checkoutKey(sentKey, "")
 	if err == nil {
 		var cust *store.Customer
-		if cust, err = h.checkoutCustomer(ctx, userID, req.TenantID); err == nil {
+		if cust, err = h.checkoutCustomer(ctx, userID, ""); err == nil {
 			err = h.Store.CloseCheckout(ctx, cust.ID, req.TenantID, key)
 		}
 	}

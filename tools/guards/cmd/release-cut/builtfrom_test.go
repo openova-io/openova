@@ -216,7 +216,6 @@ func TestThisRepositoryBuildsTheContentFromWhatIsJudged(t *testing.T) {
 // with the digest, the writer holds every line it moved, and the cut's rules take the result.
 func TestTheBuildRecordsWhatItBuiltFrom(t *testing.T) {
 	needTools(t, "bash", "sed", "grep")
-	setGitEnv(t)
 	_, work := scratchRemote(t)
 	root := repoRoot(t)
 	files := []string{nodeContentValues, nodeContentManifest, nodeContentImage, nodeContentPin}
@@ -276,7 +275,6 @@ func TestTheBuildRecordsWhatItBuiltFrom(t *testing.T) {
 // A rebuild of later code that ends in the digest already pinned moves the line builtFrom alone. That
 // line names the digest, so the judgment of the images learns the commit of the rebuild from it.
 func TestARebuildThatMovesBuiltFromAloneIsASource(t *testing.T) {
-	setGitEnv(t)
 	_, work := scratchRemote(t)
 	line := func(commit string) string { return "builtFrom: \"" + commit + "@" + otherDigest + "\"\n" }
 	writeFile(t, work, "app.go", "package main\n")
