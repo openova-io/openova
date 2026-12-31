@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/etcdsnapshotkey"
 )
 
 const (
@@ -89,6 +91,7 @@ var steps = []step{
 	{"seed", (*boot).seed},
 	{"variables", (*boot).variables},
 	{"crossplane-retry", (*boot).crossplaneRetry},
+	{"snapshot-timer", (*boot).snapshotTimer},
 	{"cloud-shred", (*boot).cloudShred},
 	{"complete", (*boot).complete},
 }
@@ -663,6 +666,31 @@ func (b *boot) crossplaneRetry(_ context.Context) error {
 	}
 	return b.r.Start(Cmd{Name: b.self, Args: []string{"firstboot", "retry-apply", "--root=" + b.root,
 		"--file=" + b.path(catalystDir+"/crossplane-provider.yaml"), "--for=30m", "--every=30s"}})
+}
+
+// snapshotTimer starts the timer that uploads a snapshot k3s could not and
+// cleans up after servers that are gone (ADR-0071, amendment). The shell form
+// has no program on the node to run; there the Job etcd-snapshot-key places
+// both. A server without the timer is a whole server whose region is tidied by
+// another one, so a failure is logged and never the boot's.
+func (b *boot) snapshotTimer(ctx context.Context) error {
+	err := func() error {
+		node, err := b.hostname()
+		if err != nil {
+			return err
+		}
+		for p, text := range etcdsnapshotkey.Units(b.self, strings.ToLower(node)) {
+			if err := writeFile(b.path(p), []byte(text), 0o644); err != nil {
+				return err
+			}
+		}
+		_, err = b.r.Run(ctx, Cmd{Name: "systemctl", Args: []string{"enable", "--now", etcdsnapshotkey.TimerUnit}})
+		return err
+	}()
+	if err != nil {
+		b.logf("the timer of the etcd snapshots is not started: %v", err)
+	}
+	return nil
 }
 
 // cloudShred removes the user data cloud-init keeps, as today's
