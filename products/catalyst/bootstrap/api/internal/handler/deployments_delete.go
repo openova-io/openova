@@ -240,7 +240,7 @@ func removeDeployment(h *Handler, id string) error {
 	}
 	row, held := h.deployments.LoadAndDelete(id)
 	if err = kubeconfigs(); err == nil && h.store != nil { // again: a region may have called until the row went
-		err = h.store.Delete(id)
+		err = h.store.DeleteForGood(id)
 	}
 	if err != nil {
 		h.log.Warn("delete-deployment: store delete failed", "id", id, "err", err)

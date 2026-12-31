@@ -145,7 +145,7 @@ func TestACallUnderWayStoresNothingOfARemovedChild(t *testing.T) {
 			case <-time.After(300 * time.Millisecond):
 			}
 			c.h.deployments.Delete(c.id)
-			if err := errors.Join(c.h.store.Delete(c.id), lifecycle.RemoveKubeconfigs(c.id, c.kubeconfigs)); err != nil {
+			if err := errors.Join(c.h.store.DeleteForGood(c.id), lifecycle.RemoveKubeconfigs(c.id, c.kubeconfigs)); err != nil {
 				t.Error(err)
 			}
 			removing.Unlock()
