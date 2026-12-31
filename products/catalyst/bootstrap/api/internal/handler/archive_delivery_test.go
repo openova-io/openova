@@ -66,7 +66,7 @@ func TestArchiveDelivery_RestartGoesOn(t *testing.T) {
 	stop := func(h *Handler) {
 		t.Helper()
 		h.deployments.Delete(depID)
-		h.loops.Wake(depID)
+		h.Loops.Wake(depID)
 		sov340WaitStandingEmpty(t, h, depID)
 	}
 	// start is a parent over the same disk in the order of cmd/api: the signer
@@ -156,7 +156,7 @@ func TestArchiveDelivery_HandoverRecordsIt(t *testing.T) {
 	}
 	h.deployments.Store(dep.ID, dep)
 	// The loop of another life holds the name, so this one sends nothing.
-	if _, ok := h.loops.Start(dep.ID, lifecycle.ArchiveLoopName); !ok {
+	if _, ok := h.Loops.Start(dep.ID, lifecycle.ArchiveLoopName); !ok {
 		t.Fatal("the loop already stands")
 	}
 	h.fireHandover(dep)
@@ -265,7 +265,7 @@ func TestArchiveDelivery_UnconfirmedSendKeepsTheToken(t *testing.T) {
 			f.h.SetHandoverHTTPClient(srv.Client())
 			ended := make(chan struct{})
 			go func() { archiveLoop(f.h, again).Run(); close(ended) }()
-			t.Cleanup(func() { f.h.deployments.Delete(relID); f.h.loops.Wake(relID); <-ended })
+			t.Cleanup(func() { f.h.deployments.Delete(relID); f.h.Loops.Wake(relID); <-ended })
 			var got *store.ArchiveDelivery
 			for deadline := time.Now().Add(15 * time.Second); got == nil; time.Sleep(5 * time.Millisecond) {
 				if got = again.archive.Get(); got == nil && time.Now().After(deadline) {

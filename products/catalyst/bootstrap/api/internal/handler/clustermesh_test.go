@@ -398,7 +398,8 @@ func newTestFixture(t *testing.T, declaresPeers []bool) *testFixture {
 	}
 
 	h := &Handler{log: silentLogger(), kubeconfigsDir: dir}
-	h.deployments.Store(depID, dep)
+	h.deployments.Store(depID, dep) // the loops serve only a record the handler holds
+	endLoopsWithTest(t, h)
 	return &testFixture{
 		dir:                     dir,
 		clients:                 clients,
@@ -1011,6 +1012,7 @@ func TestRestoreFromStore_StartupKicksClusterMeshReconcile(t *testing.T) {
 	h.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	h.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
 	h.clusterMeshAttemptTimeout = 5 * time.Second
+	endLoopsWithTest(t, h)
 
 	h.restoreFromStore()
 
@@ -1157,7 +1159,7 @@ func TestShouldStartupClusterMeshReconcile_ConventionalFallback(t *testing.T) {
 
 	t.Run("empty-field-no-file-still-skips", func(t *testing.T) {
 		// A different id whose conventional file does NOT exist must still
-		// warn-and-skip (no spinning the retry budget against a phantom).
+		// warn-and-skip (no loop against a phantom).
 		dep := &Deployment{ID: "no-such-id", Status: "ready",
 			Request: provisioner.Request{Regions: twoRegions},
 			Result:  &provisioner.Result{}}

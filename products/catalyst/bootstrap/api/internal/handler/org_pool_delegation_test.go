@@ -237,6 +237,7 @@ func TestRestoreTakesUpAnOrganizationPoolDomainNotDelegated(t *testing.T) {
 	}
 	p := &nsPDM{}
 	poolHandler(t, p)
+	endDelegations(t, "towed.omani.works", "tdone.omani.works", "tcntr.omani.works", "twipd.omani.works", "tadpt.omani.works")
 	for id, c := range map[string]struct {
 		status string
 		names  provisioner.OrgNames

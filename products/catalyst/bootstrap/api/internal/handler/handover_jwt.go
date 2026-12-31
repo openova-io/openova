@@ -195,7 +195,7 @@ func (h *Handler) MintHandoverToken(w http.ResponseWriter, r *http.Request) {
 	// The archive goes to the child again, also where one was confirmed: the
 	// child takes the same archive twice.
 	dep.archive.Owe()
-	h.loops.Wake(id)
+	h.Loops.Wake(id)
 	go archiveLoop(h, dep).Run()
 
 	writeJSON(w, http.StatusOK, map[string]string{

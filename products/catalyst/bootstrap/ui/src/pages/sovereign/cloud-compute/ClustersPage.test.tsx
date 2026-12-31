@@ -146,6 +146,21 @@ describe('ClustersPage', () => {
     expect(await screen.findByTestId('cloud-clusters-empty')).toBeTruthy()
   })
 
+  it('shows the version of a cluster, and unknown while the cluster reports none (CTL-616)', async () => {
+    const data = structuredClone(infrastructureTopologyFixture)
+    data.topology.regions[0].clusters[0].version = 'v1.99.7'
+    renderClusters(data)
+    const row = await screen.findByTestId('cloud-clusters-row-cluster-eu-central-primary')
+    expect(row.textContent).toContain('v1.99.7')
+    fireEvent.click(row)
+    expect(providerOf('cloud-clusters-detail-version')).toBe('v1.99.7')
+    cleanup()
+    data.topology.regions[0].clusters[0].version = ''
+    renderClusters(data)
+    fireEvent.click(await screen.findByTestId('cloud-clusters-row-cluster-eu-central-primary'))
+    expect(providerOf('cloud-clusters-detail-version')).toBe('unknown')
+  })
+
   it('shows unknown as the provider of a region that has none, else the provider of the region (CLD-123)', async () => {
     expect(named).not.toBe('')
     renderClusters(noProvider)

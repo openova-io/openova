@@ -29,7 +29,7 @@ import (
 // asked to wipe the installation.
 func archiveLoop(h *Handler, dep *Deployment) lifecycle.ArchiveLoop {
 	return lifecycle.ArchiveLoop{
-		Loops: &h.loops, Log: h.log, ID: dep.ID, State: &dep.archive,
+		Loops: &h.Loops, Log: h.log, ID: dep.ID, State: &dep.archive,
 		Send: func() error {
 			dep.mu.Lock()
 			fqdn := dep.Request.SovereignFQDN

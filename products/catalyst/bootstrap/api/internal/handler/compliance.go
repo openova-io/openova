@@ -23,10 +23,10 @@
 //
 // Outputs:
 //
-//	- SSE: change frames naming the scopes whose rows changed (the
-//	  stream of package compliance); no score frame
-//	- Prometheus /metrics — catalyst_compliance_* gauges + counters
-//	  (slice S2)
+//   - SSE: change frames naming the scopes whose rows changed (the
+//     stream of package compliance); no score frame
+//   - Prometheus /metrics — catalyst_compliance_* gauges + counters
+//     (slice S2)
 //
 // The history of the posture is the daily snapshot package compliance
 // commits to Git (snapshot.go); nothing else keeps it.
@@ -438,7 +438,7 @@ func NewComplianceHandler(
 	}
 	resolver := compliance.NewCacheResolver(lister)
 	model := decisions.NewSource(lister).Into(compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}, adapters.PodSecurity{}).ReadModelsFrom(lister)).BenchmarksFrom(adapters.Benchmark{Store: lister}.NativeReports) // the decisions also measure a remediation request on route R5 (CMP-085)
-	resolver.ModelsFrom(model.Model) // rule E and the deadlines of rule V read each cluster's model (CMP-091)
+	resolver.ModelsFrom(model.Model)                                                                                                                                                                                                                                                                                                                                            // rule E and the deadlines of rule V read each cluster's model (CMP-091)
 	c := &ComplianceHandler{
 		cfg:              cfg,
 		log:              log,
@@ -549,7 +549,7 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 	for _, k := range slices.Concat(c.cfg.SubscribeKinds, c.cfg.WorkloadEnrichKinds) {
 		kinds[k8scache.CanonicalKindName(k)] = struct{}{}
 	}
-	kinds["namespace"] = struct{}{} // a deleted namespace closes its runtime findings (CMP-101); an Organization namespace is judged on its pod security level (CMP-068)
+	kinds["namespace"] = struct{}{}                                                 // a deleted namespace closes its runtime findings (CMP-101); an Organization namespace is judged on its pod security level (CMP-068)
 	ch, unsub := c.k8sCache.SubscribeLatest(compliance.AggregatorSubscriber, kinds) // no subject is dropped: the read model learns of each from its events alone
 	defer unsub()
 	compliance.SweepNamespaces(c.k8sCache, c.model, adapters.PodSecurity{}, adapters.CheckNamespacePodSecurityEnforced, c.resolver.Now, func(cl, kind string, cur, gone []compliance.Subject) { c.publishChanges(ctx, cl, kind, cur, gone) }) // the namespaces no event will show (CMP-068)

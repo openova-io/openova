@@ -962,7 +962,7 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if dep != nil {
-		if !h.checkOwnership(w, r, dep) {
+		if !readableHere(h, w, r, dep) {
 			return
 		}
 		depID = dep.ID // the rows of a region are its Sovereign's
@@ -1046,7 +1046,7 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 // outside this package (jobs.StreamHandler). It writes the error response
 // and returns false, or the id the rows are kept under: 503 jobs-store-unavailable without a store, 404
 // deployment-not-found for an unknown deployment, and the 404 of
-// checkOwnership for the deployment of another owner.
+// readableHere for the deployment of another owner on a parent.
 func (h *Handler) JobsReadAccess(w http.ResponseWriter, r *http.Request, depID string) (*jobs.Store, string, bool) {
 	if h.jobs == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "jobs-store-unavailable"})
@@ -1062,7 +1062,7 @@ func (h *Handler) JobsReadAccess(w http.ResponseWriter, r *http.Request, depID s
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment-not-found"})
 		return nil, "", false
 	}
-	return h.jobs, dep.ID, h.checkOwnership(w, r, dep)
+	return h.jobs, dep.ID, readableHere(h, w, r, dep)
 }
 
 // GetJob handles GET /api/v1/deployments/{depId}/jobs/{jobId}.
@@ -1099,7 +1099,7 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if dep != nil {
-		if !h.checkOwnership(w, r, dep) {
+		if !readableHere(h, w, r, dep) {
 			return
 		}
 		depID = dep.ID // the rows of a region are its Sovereign's

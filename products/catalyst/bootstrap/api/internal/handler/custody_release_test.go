@@ -482,7 +482,7 @@ func TestReleaseStopsWatchersLoopsAndClusterClients(t *testing.T) {
 		delete(dep.secondaryWatchers, "b")
 		dep.mu.Unlock()
 	})
-	wake, ok := f.h.loops.Start(relID, "dns-check")
+	wake, ok := f.h.Loops.Start(relID, "dns-check")
 	if !ok {
 		t.Fatal("the loop did not start")
 	}
@@ -491,7 +491,7 @@ func TestReleaseStopsWatchersLoopsAndClusterClients(t *testing.T) {
 		defer close(stopped)
 		<-wake
 		<-proceed
-		f.h.loops.Stop(relID, "dns-check")
+		f.h.Loops.Stop(relID, "dns-check")
 	}()
 	r := f.router()
 

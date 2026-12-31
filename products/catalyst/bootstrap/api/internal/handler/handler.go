@@ -66,13 +66,13 @@ type Handler struct {
 	dynadotAPIKey    string
 	dynadotAPISecret string
 
-	// loops is the one list of the loops this process runs for a deployment
+	// Loops is the one list of the loops this process runs for a deployment
 	// now (SOV-340): the cluster-mesh loop and its startup retry add
 	// themselves when they start and remove themselves when they return.
 	// Start refuses a second copy of a loop that runs already (#4811), so the
 	// startup retry racing markPhase1Done / converged-late, or two restore
 	// passes, is a cheap no-op. standingLoops reads it.
-	loops lifecycle.Loops
+	Loops lifecycle.Loops
 	// followerDeliveries — when a pass last changed a follower region's inputs (#7902, crossregion.InputSync).
 	followerDeliveries crossregion.Deliveries
 	// WiringGit — commits the wiring of this Sovereign's regions once Flux owns it (SOV-650); nil without a commit library.
@@ -327,10 +327,10 @@ type Handler struct {
 	// runAutoEstablishClusterMesh wrapper re-runs the idempotent
 	// AutoEstablishClusterMesh until every region is fully meshed:
 	// exponential backoff from InitialBackoff doubling to MaxBackoff,
-	// one attempt bounded by AttemptTimeout. Zero falls back to the
-	// clusterMeshRetry*Default constants in clustermesh.go. Tests inject
-	// sub-second values so the retry loop converges in milliseconds;
-	// production leaves all three at zero.
+	// one attempt bounded by AttemptTimeout, the loop itself by no time.
+	// Zero falls back to the clusterMeshRetry*Default constants in
+	// clustermesh.go. Tests inject sub-second values so the retry loop
+	// converges in milliseconds; production leaves all three at zero.
 	clusterMeshRetryInitialBackoff time.Duration
 	clusterMeshRetryMaxBackoff     time.Duration
 	clusterMeshAttemptTimeout      time.Duration

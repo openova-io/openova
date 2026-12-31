@@ -226,7 +226,7 @@ func removeDeployment(h *Handler, id string) error {
 		// Another row takes its place: background work that holds the old one reads that it is gone (holdsRecord).
 		h.deployments.Store(id, fromRecord(rec))
 	}
-	h.loops.Wake(id) // its standing loops end now
+	h.Loops.Wake(id) // its standing loops end now
 	kubeconfigs := func() error { return lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()) }
 	err := kubeconfigs()
 	if h.k8sCache != nil {

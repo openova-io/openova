@@ -224,6 +224,8 @@ type Deployment struct {
 	regionGate        *crossregion.Verdict
 	crossRegionLanded crossregion.Signal
 
+	meshTold lifecycle.Told // what the ClusterMesh loop told last, in memory
+
 	// wipeInFlight is true while a goroutine of this process removes what the
 	// deployment made, a wipe or the clean-up; removal says which, also in the
 	// record. beginRemoval sets both, guarded by mu. A loaded record starts
@@ -931,7 +933,7 @@ func (h *Handler) restoreFromStore() {
 
 // startLinkLoop starts the loop that keeps the links between the regions of dep up to
 // date and names the one it started ("" for none). It runs where a record enters the
-// process: at the restore and at the import after the hand-over. h.loops keeps one loop
+// process: at the restore and at the import after the hand-over. h.Loops keeps one loop
 // of a name per record. Without the primary login (#4811) the retry waits for it.
 func startLinkLoop(h *Handler, dep *Deployment) string {
 	if h.shouldStartupClusterMeshReconcile(dep) {
@@ -949,7 +951,7 @@ func startLinkLoop(h *Handler, dep *Deployment) string {
 // more, a pass under way is cut short (each of its steps is safe to repeat, and the next
 // process starts the loop again). It reports false when ctx ended before the last loop.
 func StopLinkLoops(ctx context.Context, h *Handler) bool {
-	return h.loops.End(ctx, loopClusterMesh, loopClusterMeshStartupRetry)
+	return h.Loops.End(ctx, loopClusterMesh, loopClusterMeshStartupRetry)
 }
 
 // WaitOrphanReleases blocks until every releaseOrphanedReservation goroutine
@@ -1178,9 +1180,9 @@ func (d *Deployment) State() map[string]any {
 		"numEvents":     len(d.eventsBuf),
 		// ownerEmail — the operator who created this deployment (issue #689).
 		// Always emitted so the UI can compare against the current session;
-		// only operators authorised by checkOwnership() ever reach this path,
-		// so the email shown is necessarily either the current user's or
-		// blank (legacy record).
+		// whoever readableHere() admits reaches this path, so on a Sovereign a
+		// viewer reads the address of the person who ordered it (blank on a
+		// legacy record).
 		"ownerEmail": d.OwnerEmail,
 	}
 	// C8-001 (2026-05-17 t143): lift the Sovereign-provisioning request
@@ -2026,9 +2028,9 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
-	// Issue #689 — ownership check. Returns 404 (not 403) on mismatch so
-	// the existence of someone else's deployment is never leaked.
-	if !h.checkOwnership(w, r, dep) {
+	// Issue #689 — another owner gets 404 (not 403) for a child's record on a
+	// parent. A Sovereign's own record every signed-in viewer reads (CTL-613).
+	if !readableHere(h, w, r, dep) {
 		return
 	}
 	// #5600 — re-derive the per-region HelmRelease census from LIVE cluster
@@ -2100,10 +2102,9 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
-	// Issue #689 — ownership check BEFORE any SSE bytes are written. Once
-	// the response is hijacked into text/event-stream mode the helper's
-	// JSON 404 path can't fire, so this MUST happen before the SSE headers.
-	if !h.checkOwnership(w, r, dep) {
+	// Issue #689 — this MUST happen before the SSE headers: once the response
+	// is in text/event-stream mode the helper's JSON 404 path can't fire.
+	if !readableHere(h, w, r, dep) {
 		return
 	}
 
@@ -2250,7 +2251,7 @@ func (h *Handler) GetDeploymentEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Issue #689 — ownership check (404 on mismatch — never leak existence).
-	if !h.checkOwnership(w, r, dep) {
+	if !readableHere(h, w, r, dep) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
