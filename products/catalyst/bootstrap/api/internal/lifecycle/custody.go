@@ -179,7 +179,9 @@ func LockMint(id string) func() { return lockOf(&mintLocks, id) }
 
 // LockRelease is held by a release for its whole run and by a sender from its
 // check that the child is not released to the save of the new hash, so no
-// token is minted for a released child. It returns the unlock.
+// token is minted for a released child. A strike of the note and the scan of a
+// custody report hold it too: a save has a temporary file for a moment, which a
+// scan beside it would report as a hold. It returns the unlock.
 func LockRelease(id string) func() { return lockOf(&releaseLocks, id) }
 
 // CredentialHeld reports whether a request holds the child's cloud
@@ -309,7 +311,7 @@ type CustodyStore interface {
 	Release(id string, tomb store.Record) error
 	// EndCaller starts to end the right of a child with an own mail service to
 	// send notices here, returns at once and strikes store.RemoveCaller when the
-	// right has ended. Any other child keeps its right.
+	// right has ended, under LockRelease. Any other child keeps its right.
 	EndCaller(id, mailService string)
 	// Strike takes done off the note of the released child (store.Strike), on
 	// disk and in memory. It never writes a removed record again.
@@ -728,6 +730,11 @@ func (c *Custody) Report(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	child, ok := c.child(id)
 	if !ok || !owns(r, DeploymentRecord{OwnerEmail: child.Record.OwnerEmail}) {
+		refuse(w, http.StatusNotFound, "unknown-deployment", "no deployment "+id+" of this session")
+		return
+	}
+	defer LockRelease(id)()
+	if child, ok = c.child(id); !ok {
 		refuse(w, http.StatusNotFound, "unknown-deployment", "no deployment "+id+" of this session")
 		return
 	}

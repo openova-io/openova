@@ -204,6 +204,7 @@ func (c custodyChildren) Release(id string, tomb store.Record) error {
 // EndCaller ends the notification caller of a child with an own mail service, then strikes it off the note.
 func (c custodyChildren) EndCaller(id, mailService string) {
 	notifyRegistrar(c.h).Released(id, mailService, func() {
+		defer lifecycle.LockRelease(id)() // a scan under way would count the file of this save as a hold
 		if err := c.Strike(id, store.RemoveCaller); err != nil {
 			c.h.log.Warn("the note of the removed notification caller was not struck; the next start removes it again", "id", id, "err", err)
 		}

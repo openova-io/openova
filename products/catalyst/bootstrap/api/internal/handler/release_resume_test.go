@@ -141,6 +141,27 @@ func TestAReleaseNotesWhatItLeavesAndTheStartGoesOn(t *testing.T) {
 	})
 }
 
+// TestTheStrikeWaitsForTheRelease: the caller is gone while the release still
+// scans the parent's places. The note is struck after the release, so its scan
+// never finds the temporary file of that save.
+func TestTheStrikeWaitsForTheRelease(t *testing.T) {
+	startNoticeStub(t, noticeAnswer(http.StatusNoContent, ""))
+	withNotifySeams(t, nil)
+	f := newRelFixture(t)
+	tombstoneOnly(t, f, "own", []string{store.RemoveCaller})
+	h, _ := restartRel(t, f)
+	unlock := lifecycle.LockRelease(relID)
+	Custody(h).EndCaller(relID, "own")
+	waitForNotify(t, "the caller is removed", func() bool { return strings.Contains(f.logs.String(), "notification caller removed") })
+	time.Sleep(50 * time.Millisecond)
+	early := noteOnDisk(t, f)
+	unlock()
+	if !slices.Equal(early, []string{store.RemoveCaller}) {
+		t.Errorf("struck while the release still ran: %v", early)
+	}
+	waitForNotify(t, "the caller is struck", noteStruck(t, f))
+}
+
 // TestTheStartWritesNoRemovedRecordBack: the record goes while the removal of
 // the caller is under way. The strike that follows does not write it again.
 func TestTheStartWritesNoRemovedRecordBack(t *testing.T) {
