@@ -1,38 +1,27 @@
 {{- /*
 Step 08 — egress-block-test.
 
-The proof-of-sovereignty step. Holds every region under a default-deny
-egress policy for .Values.egressTest.durationSeconds and asserts every
-HelmRelease + Kustomization stays Ready throughout. SOV-680: the allow
-rules of all policies add up, so the hold also denies, by name, each way
-out another policy opens (sovereign-ops egress-ways), and the step fails
-when one appears that it does not close. A Pod on the host network has
-its node's identity and is selected by no part of the hold: the step names
-those Pods and proves where their images come from (image-hosts), not
-their own connections. All of it is one object, removed on every exit,
-so nothing that Flux applies is changed. SOV-344: before
-the hold the OpenTofu CLI configuration may name only the Sovereign's
-registry, and a cloud Workspace Ready and Synced before it must stay so.
+The proof-of-sovereignty step. Holds every region under a default-deny egress policy for
+.Values.egressTest.durationSeconds and asserts every HelmRelease + Kustomization stays Ready throughout. SOV-680: the
+allow rules of all policies add up, so the hold also denies, by name, each way out another policy opens (sovereign-ops
+egress-ways), and the step fails when one appears that it does not close. A Pod on the host network has its node's
+identity and is selected by no part of the hold: the step names those Pods and proves where their images come from
+(image-hosts), not their own connections. All of it is one object, removed on every exit, so nothing that Flux applies
+is changed. SOV-344: before the hold the OpenTofu CLI configuration may name only the Sovereign's registry, and a
+cloud Workspace Ready and Synced before it must stay so.
 
-#5359 — SECONDARY-REGION legs. On a 2-region Sovereign the hold is
-ALSO applied to every secondary region's cluster (kubeconfigs from the
-optional /secondary-kubeconfigs mount; empty on single-region = block
-inert), immediately before the survival window, with the SAME manifest
-(ALLOW_CIDRS inherited; SOV-679: the opening to the cloud's API and object
-storage is each region's own, read from that region's variables)
-plus a mesh-wide toEndpoints allow (cross-cluster pod identities that
-toCIDR never matches) and the Sovereign's OWN registry./gitea. gateway
-IPs. Every region's Flux must stay regression-free through the window
-or the proof FAILS — a region-A-only hold certified hw288 sovereign
-while region-B still pulled github/ghcr/quay (false-positive cc=true).
-Per-region verdicts land as step.egress-block-test.region.<key>.* on
-the status ConfigMap. Teardown covers every region on pass, fail, and
-trap paths, and is read back; after a SIGKILL, a lost watch or a next Pod that
-cannot start the catalyst-api opens every region, until each is read back as
-open (SOV-694, SOV-733, internal/egresshold).
-The region-A fresh-pull/call-home proofs stay region-A-scoped; the
-region-B node-image pivot (step-04 leg) is the remaining #5359
-increment and is NOT silently faked here.
+#5359 — SECONDARY-REGION legs. On a 2-region Sovereign the hold is ALSO applied to every secondary region's cluster
+(kubeconfigs from the optional /secondary-kubeconfigs mount; empty on single-region = block inert), immediately before
+the survival window, with the SAME manifest (ALLOW_CIDRS inherited; SOV-679: the opening to the cloud's API and object
+storage is each region's own, read from that region's variables) plus a mesh-wide toEndpoints allow (cross-cluster pod
+identities that toCIDR never matches) and the Sovereign's OWN registry./gitea. gateway IPs. Every region's Flux must
+stay regression-free through the window or the proof FAILS — a region-A-only hold certified hw288 sovereign while
+region-B still pulled github/ghcr/quay (false-positive cc=true). Per-region verdicts land as
+step.egress-block-test.region.<key>.* on the status ConfigMap. Teardown covers every region on pass, fail, and trap
+paths, and is read back; after a SIGKILL, a lost watch or a next Pod that cannot start the catalyst-api opens every
+region, until each is read back as open (SOV-694, SOV-733, internal/egresshold). The region-A fresh-pull/call-home
+proofs stay region-A-scoped; the region-B node-image pivot (step-04 leg) is the remaining #5359 increment and is NOT
+silently faked here.
 
 Image phase: post.
 */ -}}
@@ -2120,11 +2109,8 @@ data:
             printf '%s\n' "${baseline_hr}" > /work/baseline_hr.txt
             printf '%s\n' "${baseline_ks}" > /work/baseline_ks.txt
 
-            {{- /*
-             #5359 — per-secondary baselines (same only-NEW-regressions
-             criterion as region-A; a secondary's pre-existing NotReady set
-             is excluded, a NEW NotReady during the hold fails the proof).
-            */}}
+            {{- /* #5359 — per-secondary baselines (same only-NEW-regressions criterion as region-A; a secondary's
+             pre-existing NotReady set is excluded, a NEW NotReady during the hold fails the proof). */}}
             for sb_kc in /secondary-kubeconfigs/*.yaml; do
               [ -e "${sb_kc}" ] || continue
               sb_region=$(basename "${sb_kc}" .yaml)
@@ -2135,11 +2121,8 @@ data:
                 sed "s/^/  baseline[${sb_region}] HR /" "/work/baseline_hr_${sb_region}.txt" || true
                 sed "s/^/  baseline[${sb_region}] KS /" "/work/baseline_ks_${sb_region}.txt" || true
               fi
-              {{- /*
-               Normalize a 0-byte baseline to the single-newline shape the
-               region-A files carry (printf '%s\n' "") so `grep -vxF -f`
-               behaves identically across grep flavors.
-              */}}
+              {{- /* Normalize a 0-byte baseline to the single-newline shape the region-A files carry
+               (printf '%s\n' "") so `grep -vxF -f` behaves identically across grep flavors. */}}
               [ -s "/work/baseline_hr_${sb_region}.txt" ] || printf '\n' > "/work/baseline_hr_${sb_region}.txt"
               [ -s "/work/baseline_ks_${sb_region}.txt" ] || printf '\n' > "/work/baseline_ks_${sb_region}.txt"
             done
