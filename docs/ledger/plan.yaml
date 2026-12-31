@@ -72397,3 +72397,33 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "The chart of the Git server installs Gitea 1.27.3 for the server and for the bundle job. An account is made by single sign-on only: the local registration form makes none. The start script of the upstream chart works with the configuration command of the new version, and a push mirror to a follower region is still allowed."
+- id: SEC-653
+  title: "The object store moves to its newest stable version"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - platform/seaweedfs/**
+  - platform/object-bucket/**
+  - platform/gitea/**
+  - products/catalyst/**
+  - tests/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The object store Blueprint carries the upstream chart and image of version 4.59 in place of 4.22, with the local changes of the vendored chart carried over. The Job that makes a bucket works with the store's shell of both versions. Every other place that runs or tests the same image names the new one, and the Blueprint's README says how a running store is moved and how it goes back. Proof: The chart's build, lint and tests are green, and a filled store that is moved one part at a time, in two orders and all at once, writes and reads in every mixed state and on the way back."
