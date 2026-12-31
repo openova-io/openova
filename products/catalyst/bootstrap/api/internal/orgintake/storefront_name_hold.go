@@ -9,15 +9,19 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // nameCheckBudget: the tenant service itself asks the platform about the name
 // and gives that 5 seconds.
 const nameCheckBudget = 8 * time.Second
 
-// RefuseHeldName answers the console's create of the Organization name when an
-// order of the storefront holds the name (409) or nobody can tell (503), and
-// says whether it did.
+// NameFree is binding.NameFree for the console's create of the Organization
+// name; it refuses as well while an order of the storefront holds the name
+// (409) or nobody can tell (503).
 //
 // The storefront's order asks this service about its Organizations
 // (HandleExists); here this service asks about the storefront's orders,
@@ -25,17 +29,21 @@ const nameCheckBudget = 8 * time.Second
 // Organization gateway. Every other answer of that check is about what the
 // create already judges itself. A Sovereign without the storefront's services
 // has no such orders: its create does not ask.
-func RefuseHeldName(w http.ResponseWriter, r *http.Request, gateway, name string) bool {
-	held, err := heldByAnOrder(r.Context(), gateway, name)
+func NameFree(ctx context.Context, d intent.Deps, idx capability.Index, storefront bool, gateway, name string) *binding.Refusal {
+	if ref := binding.NameFree(ctx, d, idx, name); ref != nil || !storefront {
+		return ref
+	}
+	held, err := heldByAnOrder(ctx, gateway, name)
 	if err != nil {
 		slog.Error("org create: the storefront's orders cannot be asked about the name", "subdomain", name, "error", err)
-		refuse(w, http.StatusServiceUnavailable, "name-check-unavailable", "the name cannot be checked right now, please try again")
-		return true
+		return &binding.Refusal{Status: http.StatusServiceUnavailable, Code: "name-check-unavailable",
+			Message: "the name cannot be checked right now, please try again"}
 	}
 	if held {
-		refuse(w, http.StatusConflict, "subdomain-taken", fmt.Sprintf("the name %q is held by an order of the storefront; please choose another name", name))
+		return &binding.Refusal{Status: http.StatusConflict, Code: "subdomain-taken",
+			Message: fmt.Sprintf("the name %q is held by an order of the storefront; please choose another name", name)}
 	}
-	return held
+	return nil
 }
 
 // heldByAnOrder asks the storefront's name check whether an order holds the

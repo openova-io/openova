@@ -861,13 +861,9 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 		intent.WriteRefusal(w, err)
 		return
 	}
-	// A name is not given again while anything of its former Organization stands.
-	if ref := binding.NameFree(r.Context(), d, h.endpointDeps.CapabilityIndex, subdomain); ref != nil {
+	// A name is not given while its former Organization stands or an order of the storefront holds it.
+	if ref := orgintake.NameFree(r.Context(), d, h.endpointDeps.CapabilityIndex, len(h.orgJWTSecret) > 0, orgGatewayURL(), subdomain); ref != nil {
 		ref.Write(w)
-		return
-	}
-	// Nor while an order of the storefront holds it.
-	if len(h.orgJWTSecret) > 0 && orgintake.RefuseHeldName(w, r, orgGatewayURL(), subdomain) {
 		return
 	}
 
