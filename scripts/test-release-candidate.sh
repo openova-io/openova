@@ -423,7 +423,7 @@ RC_COHERENCE_CMD=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair
 # An image older than its code: a commit given is refused, and passes once the pin names the new build.
 # The guard is the line of CUT_GUARDS, with the program of this tree on the checkout the cut makes.
 # shellcheck disable=SC2016
-IMAGES='at="$PWD"; cd '"$(dirname "$TOOL")/../tools/guards"' && go run ./cmd/release-cut images -repo "$at" >&2'
+IMAGES='at="$PWD"; cd '"$(dirname "$TOOL")/../tools/guards/cmd/release-cut"' && go run . images -repo "$at" >&2'
 mkdir -p "$W/seed/.github/workflows" "$W/seed/app" "$W/seed/infra"
 printf 'on:\n  push:\n    paths: [app/**]\nenv:\n  IMAGE: ghcr.io/openova-io/app\njobs:\n  build:\n    permissions:\n      packages: write\n    steps:\n      - uses: docker/build-push-action@v6\n' > "$W/seed/.github/workflows/build-app.yaml"
 apppin() { printf 'image: ghcr.io/openova-io/app:%s\n' "$(git -C "$W/seed" rev-parse --short=7 HEAD)" > "$W/seed/infra/app.yaml"; commit "$1"; }
