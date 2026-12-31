@@ -197,6 +197,11 @@ type Inputs struct {
 	// (agentPodModelProviderTemplate).
 	AgentPodModelProvider bool
 
+	// PairedRegions is true on a Sovereign of more than one region. The
+	// website's database then runs its local standbys (ADR-0054), and the
+	// plan-quota credits them (includedCreditIn).
+	PairedRegions bool
+
 	// OrgTenant (CTL-208) is the per-Organization Keycloak and own-domain
 	// Certificate of a signup-funnel Organization (org_tenant.go); nil
 	// renders neither.
@@ -3187,7 +3192,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		// term + the synced coredns; platform-quota carries vcluster-0 + the
 		// stack + the transient headroom (platform_scope.go).
 		view.Hard, view.CreditText = planQuotaHardWithCredit(limitsQuota, in)
-		view.IncludedText = includedCreditFor(quota).String()
+		view.IncludedText = includedCreditIn(quota, in.PairedRegions).String()
 		view.PlatformHard = platformQuotaHardFor(quota, in)
 		view.TransientText = overheadText(th)
 		view.EffectiveOverageMode = OverageModeCapped

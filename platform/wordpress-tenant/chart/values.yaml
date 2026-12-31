@@ -257,6 +257,19 @@ database:
     # member the contract names primary; CNPG ignores a token it already used
     # (`status.lastPromotionToken`), so leaving it set is harmless.
     promotionToken: ""
+    # A write also waits for the peer region's member. Written by Continuum
+    # alone, never by hand: true once that member has caught up, taken back
+    # when the peer region is lost (ADR-0054). With promotion `manual` nobody
+    # writes it and a write always waits for the peer region.
+    peerStandby: false
+    # Instances of one region of a pair: the loss of the writer's machine then
+    # loses no confirmed write and writes go on. A larger
+    # database.cluster.instances wins. 1 = no local standby; 2 = the fence from
+    # before the rule. In one region database.cluster.instances alone counts.
+    # At most 3: the customer is not billed for the instances this adds, so
+    # the chart adds no more, and the Blueprint refuses a larger number. More
+    # than three are ordered with database.cluster.instances and are billed.
+    haInstances: 3
     # #5623 — WHO PROMOTES A STANDBY WHEN THE PRIMARY REGION DIES? REQUIRED
     # for a multi-region contract; empty FAILS the render. `continuum`
     # (ADR-0015 D8): the Continuum rendered into every region file commits
@@ -275,11 +288,14 @@ database:
     clusterMesh:
       enabled: true
       affinity: local
-    # ADR-0004 — `sync` (DEFAULT, Pillar 3 zero-tx-loss): the primary member
-    # renders synchronous_commit=remote_apply + synchronous{method first,
-    # dataDurability required, standbyNamesPre = the DECLARED peers'
-    # Clusters}. If no peer is reachable the primary BLOCKS writes — the
-    # by-design durability contract. `async` is lab/forensic only.
+    # ADR-0054 — `sync` (DEFAULT, Pillar 3 zero-tx-loss): a write is confirmed
+    # when the peer region and one more instance of its own region hold it. With
+    # the peer region away writes wait until Continuum records the loss, then go
+    # on with the local instance. `commit` is the level while the write does not
+    # wait for both; then it is `on`. With promotion `manual` the loss of the
+    # peer region stops writes until a person acts. With a numSync other than 1,
+    # two instances or several peers the declared peers alone confirm, and their
+    # loss does the same. `async` is lab/forensic only.
     replication:
       mode: sync
       sync:
@@ -705,6 +721,10 @@ networkPolicy:
     operatorNamespace: cnpg-system
     operatorStatusPort: 8000
     operatorMetricsPort: 9187
+    # Two regions only: the continuum-controller of this namespace reads the
+    # metrics port too, and decides there whether a write waits for the peer
+    # region (ADR-0054).
+    continuumNamespace: catalyst-system
     # Cluster-DNS namespace for the policy's egress half (#5617 / #4437 class,
     # enforced by scripts/check-netpol-egress-completeness.py). Naming an
     # egress section makes the selected endpoint deny-by-default on egress

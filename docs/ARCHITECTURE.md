@@ -222,7 +222,7 @@ The **same upstream technology** can serve in multiple categories. For example: 
 | Organization isolation | **vCluster** | Strong boundary without per-Org control-plane overhead |
 | Event spine | **NATS JetStream** | Streams + KV; replaces both Kafka and Redis for control-plane traffic. Per-Org Accounts. Apache 2.0 |
 | Operational data (SQL) | **CNPG** Postgres | Per-Sovereign primary on `mgt`; per-region siblings |
-| Operational data (multi-region zero-tx-loss) | **bp-cnpg-pair** (synchronous `remote_apply`) + **bp-continuum** (failover orchestrator) | Two Cluster CRs (primary + ReplicaCluster) across Cilium ClusterMesh; sync replication for zero-tx-loss; lease-based orchestrated switchover. PR [#2071](https://github.com/openova-io/openova/pull/2071) wired sync repl; PR [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093) added pre-merge guards |
+| Operational data (multi-region zero-tx-loss) | **bp-cnpg-pair** (synchronous, [ADR-0054](adr/0054-paired-database-write-confirmation.md)) + **bp-continuum** (failover orchestrator) | Two Cluster CRs (primary + ReplicaCluster) across Cilium ClusterMesh; sync replication for zero-tx-loss; lease-based orchestrated switchover. PR [#2071](https://github.com/openova-io/openova/pull/2071) wired sync repl; PR [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093) added pre-merge guards |
 | Document store | **FerretDB on CNPG** | MongoDB wire protocol; one backing store, not two |
 | KV / cache | **Valkey** | Sessions, rate-limit counters, idempotency keys, ephemeral pubsub |
 | Object storage | **SeaweedFS** | Unified S3 with hot/warm/cold tiering, single endpoint per Sovereign |
@@ -638,7 +638,8 @@ the platform pods admitted before the class existed, which the always-scoped
 `plan-quota` charges, recomputed by the organization-controller on every
 reconcile from the namespace's pods and shrinking to zero as they are
 replaced (pods not listable → the hard never shrinks: max of the live hard and
-plan + coredns + the given applications + vcluster-0 + the whole stack). The BSS door sizes the website and mail server it delivers (bp-stalwart-tenant,
+plan + coredns + the given applications + the further instances of a paired
+database (ADR-0054) + vcluster-0 + the whole stack). The BSS door sizes the website and mail server it delivers (bp-stalwart-tenant,
 bp-wordpress-tenant) at request = limit ÷ the plan overcommit, the LimitRange
 rule, so the request side never refuses a purchase whose limits fit. Usage above the headline
 is billed in arrears by BSS. The ResourceQuota and LimitRange carry
@@ -1065,7 +1066,7 @@ Optional and à la carte. Users install them as Applications when they need them
 | Blueprint | Purpose | Multi-region replication |
 |---|---|---|
 | `bp-cnpg` | PostgreSQL operator | WAL streaming (async primary-replica) |
-| `bp-cnpg-pair` | **Active-hot-standby PG pair** — primary in region A, ReplicaCluster in region B over Cilium ClusterMesh. **Synchronous `remote_apply`** for zero-tx-loss multi-region (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards added by PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Orchestrated by `bp-continuum` | Synchronous |
+| `bp-cnpg-pair` | **Active-hot-standby PG pair** — primary in region A, ReplicaCluster in region B over Cilium ClusterMesh. **Synchronous**: a write is confirmed by the other region and one more local instance (ADR-0054), for zero-tx-loss multi-region (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards added by PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Orchestrated by `bp-continuum` | Synchronous |
 | `bp-ferretdb` | MongoDB wire protocol on PostgreSQL | Via CNPG WAL streaming |
 | `bp-valkey` | Redis-compatible cache | REPLICAOF |
 | `bp-clickhouse` | OLAP analytics | ReplicatedMergeTree |
@@ -1139,7 +1140,7 @@ Each region is its own failure domain. OpenBao Raft is **intra-region only**; cr
 
 When fsn becomes unavailable, `hz-hel-rtz-prod` serves all traffic for Applications with `placement: active-active` or `active-hotstandby`. The cluster name does not change. PowerDNS lua-record `ifurlup` health check fails for the fsn backend and the authoritative answer drops it within the configured probe window. Recovery is a routing event, not a renaming event.
 
-For zero-tx-loss `active-hotstandby`: `bp-cnpg-pair` runs synchronous `remote_apply` across ClusterMesh. `bp-continuum` holds a lease (Cloudflare KV witness, 3-DNS quorum fallback; 10s renew / 30s TTL), watches replication metrics, and on failover:
+For zero-tx-loss `active-hotstandby`: `bp-cnpg-pair` confirms a write when the other region (over ClusterMesh) and one more instance of its own region hold it ([ADR-0054](adr/0054-paired-database-write-confirmation.md)). `bp-continuum` holds a lease (Cloudflare KV witness, 3-DNS quorum fallback; 10s renew / 30s TTL), watches replication metrics, and on failover:
 
 1. Validate lease holder is current primary (or assume control on lease loss + witness quorum).
 2. Cordon old primary writes (CNPG operator demotes primary, promotes standby).
@@ -1852,7 +1853,7 @@ Inter-Sovereign mesh: control plane in the primary region's cluster, agents on e
 
 Builds on Phase-0 substrate (3 regions + ClusterMesh).
 
-`bp-cnpg-pair` Blueprint: primary CNPG Cluster in `hz-fsn-rtz-prod`, replica `externalCluster` in `hz-hel-rtz-prod` using WAL streaming over Cilium ClusterMesh (no public exposure). **Synchronous `remote_apply`** for zero-tx-loss (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards in PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Replica becomes promotable when WAL lag < threshold.
+`bp-cnpg-pair` Blueprint: primary CNPG Cluster in `hz-fsn-rtz-prod`, replica `externalCluster` in `hz-hel-rtz-prod` using WAL streaming over Cilium ClusterMesh (no public exposure). **Synchronous** (ADR-0054) for zero-tx-loss (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards in PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Replica becomes promotable when WAL lag < threshold.
 
 Continuum controller (`core/controllers/continuum/`; the `bp-continuum` chart + Cloudflare KV witness worker live at `products/continuum/`): goroutine per CR maintains lease (10s renew, 30s TTL), watches replication metrics, drives the switchover sequence (§8.2). Lease witness = Cloudflare KV; fallback = 3-DNS-witness quorum (8.8.8.8 + 1.1.1.1 + 9.9.9.9, 2-of-3). Lua-record body synthesizer writes `{ifurlup, pickclosest}` lua bodies via PDM.
 
@@ -1882,7 +1883,7 @@ Application-page topology UI: editor (`single-region` | `active-active` | `activ
 | Workload identity | Cilium WireGuard + K8s SA TokenReview replace static long-lived SA secret-tokens. SPIRE/SVID is DEFERRED / opt-in |
 | Independent failure domains | OpenBao Raft per region. vCluster per Org. Keycloak per Org (SME) or per Sovereign (corporate) |
 | Lease-based failover | Continuum + Cloudflare KV witness (DNS-quorum fallback) prevents split-brain |
-| Zero-tx-loss multi-region | bp-cnpg-pair synchronous `remote_apply` over Cilium ClusterMesh |
+| Zero-tx-loss multi-region | bp-cnpg-pair, synchronous over Cilium ClusterMesh (ADR-0054) |
 
 ---
 
@@ -1892,7 +1893,7 @@ Each major Blueprint folder ships a `DESIGN.md` capturing the architectural deci
 
 | Chart | DESIGN.md |
 |---|---|
-| bp-cnpg-pair | [`platform/cnpg-pair/DESIGN.md`](../platform/cnpg-pair/DESIGN.md) — synchronous `remote_apply` ReplicaCluster, ClusterMesh wiring, pre-merge guards (PRs #2087/#2093) |
+| bp-cnpg-pair | [`platform/cnpg-pair/DESIGN.md`](../platform/cnpg-pair/DESIGN.md) — synchronous ReplicaCluster (ADR-0054), ClusterMesh wiring, pre-merge guards (PRs #2087/#2093) |
 | bp-continuum | [`products/continuum/DESIGN.md`](../products/continuum/DESIGN.md) — lease + witness, switchover sequence, PDM integration |
 | bp-self-sovereign-cutover | [`platform/self-sovereign-cutover/chart/README.md`](../platform/self-sovereign-cutover/chart/README.md) — 9-tether pivot, 11-step chain, egress-block DoD test |
 | bp-agenity | [`products/agenity/README.md`](../products/agenity/README.md) — per-Org **Agenity** workspace (Pillar 4); auto-attaches `bp-openova-mcp` with full org knowledge |

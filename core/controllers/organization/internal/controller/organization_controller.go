@@ -928,6 +928,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
 		AuthzListener:             authzListener,
 		AgentPodModelProvider:     org.Spec.AgentPodModelProvider,
+		PairedRegions:             r.Regions.Len() > 1,
 		OpenBaoAddr:               r.OpenBaoAddr,
 		OpenBaoListenerStage:      r.OpenBaoListenerStage,
 	})

@@ -178,9 +178,38 @@ func (c IncludedCredit) String() string {
 // defaults are the HEADLINE's in both overage modes, so the caller passes the
 // plan row, never a grow-ceiling copy of it.
 func includedCreditFor(q PlanQuota) IncludedCredit {
+	return includedCreditIn(q, false)
+}
+
+// pairedStandbys is the number of further instances of the website's database
+// in one region of a pair (ADR-0054): database.topology.haInstances (3,
+// platform/wordpress-tenant/chart/values.yaml) less the one instance that
+// includedStack holds.
+const pairedStandbys = 2
+
+// websiteDatabasePod names the row of includedStack that pairedStandbys repeats.
+const websiteDatabasePod = "wordpress-tenant-db-<id>-1"
+
+// includedCreditIn is includedCreditFor on a Sovereign of one region (paired
+// false) or of several: there the website's database runs its local standbys,
+// which the customer did not order and which must fit beside the plan. The
+// helm operations and the initdb Job are the same in both.
+func includedCreditIn(q PlanQuota, paired bool) IncludedCredit {
 	def := limitRangeDefaults(q)
+	stack := includedStack
+	if paired {
+		stack = append([]platformStackWorkload{}, includedStack...)
+		for _, p := range includedStack {
+			if p.Name != websiteDatabasePod {
+				continue
+			}
+			for range pairedStandbys {
+				stack = append(stack, p)
+			}
+		}
+	}
 	return IncludedCredit{
-		Pods:      platformStackOverheadOf(includedStack, def),
+		Pods:      platformStackOverheadOf(stack, def),
 		Transient: transientHeadroomOf(includedStack, includedTransients, def),
 	}
 }

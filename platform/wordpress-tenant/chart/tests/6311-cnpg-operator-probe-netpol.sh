@@ -77,7 +77,7 @@ ns_labels = [p['namespaceSelector']['matchLabels'] for p in peers
              if 'namespaceSelector' in p]
 assert any(l.get('kubernetes.io/metadata.name') == 'cnpg-system' for l in ns_labels), (
     f"A3 carve-out must admit the cnpg-system operator namespace, got {ns_labels!r}")
-assert not any('podSelector' in p for p in peers), (
+assert not any('podSelector' in p and 'namespaceSelector' not in p for p in peers), (
     "A3 the carve-out must not add a same-namespace podSelector peer — "
     "allow-same-org already covers that and it would mask a broken operator peer")
 
@@ -208,6 +208,21 @@ for side in a b; do
   assert_carveout "$TMP/multi-$side.yaml"
   echo "  present as required: multi-region self=$self"
 done
+# ADR-0054 — in two regions the continuum-controller reads the metrics port,
+# and that port alone; in one region nothing decides by it, so it is not named.
+reads9187() { # $1=render $2=want
+  local got want
+  got="$(yq -o=json -I=0 'select(.kind == "NetworkPolicy")' "$TMP/$1.yaml" \
+    | jq -ncS '[inputs | .spec.ingress[]? | select(tostring | contains("continuum-controller"))]')"
+  want="$(jq -ncS "$2")"
+  [ "$got" = "$want" ] || { echo "FAIL: Continuum's read of 9187 in $1: got $got, want $want" >&2; exit 1; }
+}
+RULE='[{from: [{namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": "catalyst-system"}},
+  podSelector: {matchLabels: {"app.kubernetes.io/name": "continuum-controller"}}}], ports: [{port: 9187, protocol: "TCP"}]}]'
+reads9187 multi-a "$RULE"
+reads9187 multi-b "$RULE"
+reads9187 canonical '[]'
+echo "  two regions: Continuum reads 9187 only; one region: not named"
 echo "  PASS"
 
 # ──────────────────────────────────────────────────────────────────────────

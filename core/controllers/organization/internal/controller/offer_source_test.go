@@ -37,6 +37,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
 	"github.com/openova-io/openova/core/controllers/pkg/offer"
+	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
 // staticOffer is an OfferSource with one answer.
@@ -913,4 +914,33 @@ func TestPlanKnownCondition(t *testing.T) {
 			t.Errorf("PlanKnown = %+v, want False UnknownPlanSlug", c)
 		}
 	})
+}
+
+// TestReconcile_TwoRegionsCreditTheDatabaseStandbys: the controller hands the
+// number of its regions to the plan-quota. On two regions the committed quota
+// is larger by the two local standbys of the website's database (ADR-0054).
+func TestReconcile_TwoRegionsCreditTheDatabaseStandbys(t *testing.T) {
+	hard := func(ids ...string) corev1.ResourceList {
+		r, gs, _ := makeReconciler(t, sampleOrg())
+		r.Regions = regions.New(ids...)
+		if _, err := reconcileAcmeOnce(r); err != nil {
+			t.Fatal(err)
+		}
+		f, ok := committedFile(gs, "acme/catalyst-tenant/vcluster/resourcequota.yaml")
+		if !ok {
+			t.Fatalf("no plan-quota committed on regions %v", ids)
+		}
+		var q corev1.ResourceQuota
+		if err := yaml.Unmarshal(f.content, &q); err != nil {
+			t.Fatal(err)
+		}
+		return q.Spec.Hard
+	}
+	one, two := hard(testRegionA), hard(testRegionA, testRegionB)
+	for _, name := range []corev1.ResourceName{"requests.cpu", "requests.memory", "limits.cpu", "limits.memory"} {
+		a, b := one[name], two[name]
+		if a.IsZero() || b.Cmp(a) <= 0 {
+			t.Errorf("%s = %s on two regions and %s on one, want more on two", name, b.String(), a.String())
+		}
+	}
 }

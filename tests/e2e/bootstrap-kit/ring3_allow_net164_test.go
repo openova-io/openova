@@ -168,6 +168,9 @@ var n164Edges = []n164Edge{
 	{from: "cnpg", to: "cnpg", port: 5432, peer: true},
 	{from: "cnpg-system", to: "cnpg", port: 8000},
 	{from: "opentelemetry", to: "cnpg/cnpg.io/podRole=instance", port: 9187},
+	// Continuum reads there whether the pair's other member streams (CTL-828).
+	{from: "catalyst-system/app.kubernetes.io/name=continuum-controller", to: "cnpg/cnpg.io/podRole=instance", port: 9187},
+	{from: "catalyst-system/app.kubernetes.io/name=continuum-controller", to: "org/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "cnpg", port: 8000},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 443},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 6443},
@@ -385,7 +388,8 @@ var n164EgressOnly = []n164Edge{
 // Service, and Grafana, which signs on at auth.<fqdn> through the gateway; the
 // pods of kube-system but the Hubble UI's sign-on proxy; the collector, to
 // which no workload of catalyst-system sends; the continuum controller, which
-// opens no connection to the pair; the databases of shared-data whose slots
+// opens no database connection to the pair (it reads the instances' metrics);
+// the databases of shared-data whose slots
 // reflect a Secret that no consumer reads; the operator's metrics port, which
 // nothing scrapes; the namespace catalyst, which dials nothing of
 // catalyst-system; the namespace default, on the main port of each namespace
@@ -1714,9 +1718,10 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	// The collector's rule on 4317 admits the traces of the agent runtimes of the
 	// Organizations (AIP-280). Keycloak's egress rule on 8081 reaches the
 	// authorization listener of the open-banking product (NET-171), its pods
-	// alone.
-	if want := []string{"catalyst-system ingress 8080/TCP org,corporate both", "keycloak egress 8081/TCP org,corporate both pods fingate.openova.io/listener=authz", "keycloak ingress 8080/TCP org,corporate both", "opentelemetry ingress 4317/TCP org,corporate local", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
-		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each and Keycloak's egress rule to the authorization listener, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
+	// alone. The continuum controller reads the metrics of the database instances
+	// of the Organizations on 9187 (ADR-0054).
+	if want := []string{"catalyst-system egress 9187/TCP org,corporate local pods cnpg.io/podRole=instance", "catalyst-system ingress 8080/TCP org,corporate both", "keycloak egress 8081/TCP org,corporate both pods fingate.openova.io/listener=authz", "keycloak ingress 8080/TCP org,corporate both", "opentelemetry ingress 4317/TCP org,corporate local", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
+		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each, Keycloak's egress rule to the authorization listener and Continuum's to the database instances' metrics, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
 	}
 
 	// 5. The cloud's API ranges: one rule, catalyst-system's, on 443 alone.

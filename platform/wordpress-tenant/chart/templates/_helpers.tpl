@@ -409,8 +409,9 @@ Two mechanisms make that commit; this chart itself makes none:
 
 The chart must render NOTHING that fights those commits: no promoter, no
 Continuum or Lease of its own, no hook that patches a Cluster. The render is a
-pure function of the two committed fields, so the declaration changes only the
-stamp below (scripts/check-dr-pairs-declare-promotion.sh diffs the renders).
+pure function of the committed fields (primary, promotionToken and, on the
+writer, peerStandby), so on a standby the declaration changes only the stamp
+below (scripts/check-dr-pairs-declare-promotion.sh diffs the renders).
 Under `continuum` the CNPG Cluster must also stay where Continuum observes it:
 the release namespace, labelled app.kubernetes.io/instance=<release>
 (core/controllers/continuum/internal/observe). Empty FAILS; `dr-promoter`
@@ -419,6 +420,45 @@ every non-primary Cluster CR (`catalyst.openova.io/dr-promotion-mechanism`).
 */}}
 {{- define "bp-wordpress-tenant.drPromotionMechanism" -}}
 {{- dig "topology" "promotion" "mechanism" "" (.Values.database | toJson | fromJson) | toString | trim -}}
+{{- end -}}
+
+{{/*
+Where a write is confirmed (ADR-0054): the rule of bp-postgres and
+bp-cnpg-pair for the website's database. It holds when the replication is
+synchronous, one standby is asked for, there is exactly one peer region
+(Continuum follows one), and a region has one or at least three instances:
+with two, one restart of the only local standby would stop every write.
+Otherwise the render is the one from before the rule.
+
+  peerRuleBase  the conditions but the number of instances
+  dbInstances   instances of one region: database.topology.haInstances where
+                peerRuleBase holds, else database.cluster.instances. The
+                platform tops up to three and no further: nobody is billed
+                for what it adds, and the plan's quota is credited for two.
+                More come from database.cluster.instances, all metered
+  peerRule      the whole rule; stamped as openova.io/peer-standby-rule
+  peerStandby   a write waits for the peer region: the mark
+                database.topology.peerStandby, written by Continuum alone.
+                With promotion `manual` nobody writes a mark, so the write
+                always waits for the peer, as it did before the rule
+*/}}
+{{- define "bp-wordpress-tenant.peerRuleBase" -}}
+{{- $t := include "openova.topology.get" . | fromJson -}}
+{{- $r := dig "topology" "replication" dict (.Values.database | toJson | fromJson) -}}
+{{- if and $t.multiRegion (eq (len (default list $t.peers)) 1) (eq ($r.mode | default "sync") "sync") (eq (int (dig "sync" "numSync" 1 $r)) 1) -}}true{{- end -}}
+{{- end -}}
+{{- define "bp-wordpress-tenant.dbInstances" -}}
+{{- $n := int (.Values.database.cluster.instances | default 1) -}}
+{{- if (include "bp-wordpress-tenant.peerRuleBase" .) -}}
+{{- max $n (min 3 (int (dig "topology" "haInstances" 3 (.Values.database | toJson | fromJson)))) -}}
+{{- else -}}{{- $n -}}{{- end -}}
+{{- end -}}
+{{- define "bp-wordpress-tenant.peerRule" -}}
+{{- if and (include "bp-wordpress-tenant.peerRuleBase" .) (ne (int (include "bp-wordpress-tenant.dbInstances" .)) 2) -}}true{{- end -}}
+{{- end -}}
+{{- define "bp-wordpress-tenant.peerStandby" -}}
+{{- $mark := dig "topology" "peerStandby" false (.Values.database | toJson | fromJson) -}}
+{{- if and (or $mark (ne (include "bp-wordpress-tenant.drPromotionMechanism" .) "continuum")) (include "bp-wordpress-tenant.peerRule" .) -}}true{{- end -}}
 {{- end -}}
 
 {{- define "bp-wordpress-tenant.validatePromotion" -}}

@@ -130,7 +130,7 @@ build). Each release renders **only its own half**:
 
 | Region role | CNPG Cluster | WordPress | Hook Jobs | Service |
 |---|---|---|---|---|
-| primary (`self == primary`) | `wordpress-db-<h(self)>`, `bootstrap.initdb`, synchronous standby = declared peers (ADR-0004, `dataDurability: required`) | `replicas: N` against the local `-rw` | rendered | mesh-global, local backends |
+| primary (`self == primary`) | `wordpress-db-<h(self)>`, `bootstrap.initdb`, synchronous standbys = the peer and one local instance (ADR-0054, `dataDurability: required`) | `replicas: N` against the local `-rw` | rendered | mesh-global, local backends |
 | replica | `wordpress-db-<h(self)>`, `bootstrap.pg_basebackup` from the primary, no sync fence | `replicas: 0` | not rendered | mesh-global, zero local backends ⇒ proxies to the primary |
 
 - **Naming scheme**: `<database.cnpgClusterName>-<first 8 hex of sha256(region-id)>`
@@ -265,5 +265,6 @@ fails the render with the migration text (no silent downgrade).
   `ca.crt`/`ca.key` of `wordpress-db-ca` (or a new shared CA — CNPG then
   re-issues the replication leaf). Then add region B's release with
   `self` = region B: its Cluster `wordpress-db-<h(B)>` clones the primary over
-  the mesh. Until region B is streaming, the primary's sync fence blocks
-  writes, exactly as ADR-0004 requires.
+  the mesh. With promotion `continuum` writes need region B only after
+  Continuum has seen it follow; with `manual` they wait until region B streams
+  (ADR-0054).

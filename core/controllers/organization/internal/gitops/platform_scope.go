@@ -6,7 +6,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/openova-io/openova/core/controllers/pkg/offer"
 	"github.com/openova-io/openova/core/controllers/pkg/platformscope"
 )
 
@@ -613,7 +612,7 @@ func planQuotaHardWithCredit(limits PlanQuota, in Inputs) (quotaHard, string) {
 		credit = staticPlatformCredit(limits)
 		text = "unknown (the namespace's pods could not be listed) - held at max(live hard, plan + coredns + static stack " + credit.String() + ")"
 	}
-	base := planQuotaHard(limits, in.Offer)
+	base := planQuotaHard(limits, in)
 	add := func(v string, c resource.Quantity) resource.Quantity {
 		x := mustQuantity(v)
 		x.Add(c)
@@ -640,12 +639,12 @@ func planQuotaHardWithCredit(limits PlanQuota, in Inputs) (quotaHard, string) {
 // planQuotaHard sizes the customer-scope plan-quota: the plan term (the
 // guaranteed share on requests, the headline — or the grow ceiling — on
 // limits) plus the synced coredns plus what every Organization is given in
-// this scope (includedCreditFor, plan_quota_included.go). The given term is
-// sized from the package's HEADLINE in the offer d (planQuotaIn): limits may
+// this scope (includedCreditIn, plan_quota_included.go). The given term is
+// sized from the package's HEADLINE in the offer (planQuotaIn): limits may
 // be a grow-ceiling copy, and the LimitRange defaults that size the given
 // pods' unsized containers are the headline's in both modes.
-func planQuotaHard(limits PlanQuota, d *offer.Document) quotaHard {
-	given := includedCreditFor(planQuotaIn(d, limits.Slug)).Total()
+func planQuotaHard(limits PlanQuota, in Inputs) quotaHard {
+	given := includedCreditIn(planQuotaIn(in.Offer, limits.Slug), in.PairedRegions).Total()
 	add := func(plan string, o ...resource.Quantity) string {
 		s := mustQuantity(plan)
 		for _, x := range o {
