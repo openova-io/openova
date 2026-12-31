@@ -43,6 +43,16 @@
 # listed blueprints and the installs of the organization controller. So a change
 # to any chart or blueprint runs this workflow.
 #
+# waf_front_test.go (NET-626) evaluates the admission rule
+# openova-webapplicationfirewall of bp-crossplane-claims
+# (platform/crossplane-claims/chart) in the same package: a region has one
+# firewall listener of ours, for the shared Gateway.
+#
+# coraza_filter_node_test.go (NET-626) evaluates the admission rule
+# coraza-filter-node of clusters/_template/sovereign-firewall/gate in the same
+# package: the labeller of the firewall's filter file writes one label, of its
+# own node.
+#
 # store_account_scope_test.go evaluates the admission rule
 # openbao-store-account-scope of the same chart: who acts as a service account
 # of the platform's core namespaces.

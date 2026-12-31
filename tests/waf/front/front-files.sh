@@ -5,6 +5,7 @@
 #   composition.json  the Composition waf-coraza
 #   vars.json         the variables of the Kustomization provider-compositions:
 #                     the data of the ConfigMap sovereign-tls-vars, three zones
+#   console.json      the kit's firewall object of the console's Gateway
 #   gateway.json      what bp-cilium sets for the Gateway's proxy (cilium.envoy)
 #   compose           the Crossplane function that makes the listeners, once per call
 #
@@ -61,6 +62,7 @@ helm template vars "$REPO/platform/sovereign-tls-vars/chart" --skip-tests \
 # The two names of the Sovereign come from the Kustomization's other sources.
 yq -o=json 'select(.metadata.name == "sovereign-tls-vars") | .data + {"SOVEREIGN_FQDN": "sov.example.test", "SOVEREIGN_FQDN_DASHED": "sov-example-test"}' "$WORK/vars.yaml" > "$OUT/vars.json"
 yq -o=json '.' "$REPO/clusters/_template/providers/local/compositions/waf-coraza.yaml" > "$OUT/composition.json"
+yq -o=json '.' "$REPO/clusters/_template/sovereign-firewall/console/firewall.yaml" | sed 's/[$]{SOVEREIGN_FQDN}/sov.example.test/g' > "$OUT/console.json"
 yq -o=json '.cilium.envoy' "$REPO/platform/cilium/chart/values.yaml" > "$OUT/gateway.json"
 
 PACKAGE="$(yq 'select(.kind == "Function") | .spec.package' "$REPO/clusters/_template/infrastructure/providers/base/function-patch-and-transform.yaml")"

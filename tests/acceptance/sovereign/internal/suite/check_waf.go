@@ -28,7 +28,8 @@ import (
 // net-g15=<run>-<host>-<entry>-, <host> numbered over all objects of the run,
 // so no two requests share one; WAF-4 no dial past the firewall connects;
 // WAF-5 an exclusion that expired yesterday is refused at admission and one
-// that expires tomorrow is not. Nothing measured fails. The rules in full are
+// that expires tomorrow is not; and each edge node by itself answers for every
+// host (check_waf_nodes.go). Nothing measured fails. The rules in full are
 // in tests/acceptance/sovereign/README.md.
 const (
 	wafID       = "NET-G15"
@@ -54,6 +55,7 @@ type wafCheck struct {
 	dial      func(ctx context.Context, addr string) error
 	lookup    func(ctx context.Context, host string) ([]string, error)
 	now       func() time.Time
+	forward   wafForward // nil: the edge nodes are not asked one by one
 }
 
 func init() {
@@ -62,7 +64,7 @@ func init() {
 
 // newWAFCheck is the check with the cluster, network and clock of the run.
 func newWAFCheck() wafCheck {
-	return wafCheck{kubectl: kube.Region.Run, now: time.Now, lookup: net.DefaultResolver.LookupHost, dial: func(ctx context.Context, addr string) error {
+	return wafCheck{kubectl: kube.Region.Run, now: time.Now, forward: portForward, lookup: net.DefaultResolver.LookupHost, dial: func(ctx context.Context, addr string) error {
 		conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", addr)
 		if err == nil {
 			_ = conn.Close()
@@ -234,6 +236,14 @@ func (c wafCheck) object(ctx context.Context, cc *CheckContext, rec StepRecorder
 		}
 		return nil
 	})
+	if impl == "coraza" && c.forward != nil {
+		n++
+		checkStep(rec, wafID, n, "every edge node answers for every public host in its mode, and with 421 for another host than the TLS name"+of, func(ev Evidence) error {
+			return c.edgeFronts(ctx, region, o, hosts, modes, corpus, func(node, host int) string {
+				return fmt.Sprintf("net-g15=%s-%d-1-n%d-", run, numbered+host+1, node+1)
+			}, ev)
+		})
+	}
 	return n, numbered + len(hosts)
 }
 

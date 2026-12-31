@@ -1,0 +1,51 @@
+# The web application firewall in front of the shared Gateway of this region
+# (ADR-0050). Applied only where the shared Gateway gave up port 443
+# (SOVEREIGN_GATEWAY_HTTPS_PORT); no installation does so by default.
+#
+# IfNotPresent: the kit creates the object and never changes one that exists.
+# The file clusters/<fqdn>/intent/firewalls/kube-system/cilium-gateway.yaml of
+# the fleet repository takes it over. The label tells the console that this
+# object is the kit's and not one written by hand; a file made from it keeps
+# the label, because public traffic enters through this firewall.
+#
+# The sign-in host blocks from the first day; every other host is watched. The
+# firewall holds a body back until it ends and refuses one over 128 KiB with
+# 413, also on a host that is only watched. So the bodies of the hosts that take
+# uploads or streams pass unread: images, Git, secrets, dashboards, models and
+# the agents' tools. Their addresses and headers are still judged.
+apiVersion: compose.openova.io/v1alpha1
+kind: WebApplicationFirewall
+metadata:
+  name: cilium-gateway
+  namespace: kube-system
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+    catalyst.openova.io/gateway-front: "true"
+spec:
+  gatewayRef:
+    name: cilium-gateway
+  mode: detect
+  level: 1
+  ruleSet:
+    version: 4.14.0
+  failureMode: closed
+  hostOverrides:
+    - host: auth.${SOVEREIGN_FQDN}
+      mode: block
+    - host: registry.${SOVEREIGN_FQDN}
+      requestBody: pass
+    - host: gitea.${SOVEREIGN_FQDN}
+      requestBody: pass
+    - host: bao.${SOVEREIGN_FQDN}
+      requestBody: pass
+    - host: grafana.${SOVEREIGN_FQDN}
+      requestBody: pass
+    - host: models.${SOVEREIGN_FQDN}
+      requestBody: pass
+    - host: mcp.${SOVEREIGN_FQDN}
+      requestBody: pass
+  crossplane:
+    compositionRef:
+      name: waf-coraza

@@ -507,6 +507,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if b, err = r.watchDNSItems(mgr, b); err != nil {
 		return err
 	}
+	if err := r.addConsoleFollower(mgr); err != nil {
+		return err
+	}
 	r.agentPlatform = newPlatformSeen()
 	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).Complete(r)
 }

@@ -110,7 +110,11 @@ parses it as the materialised listener list.
        Only an absent key takes 443 / 80: a value set to 0 or empty fails
        the range check instead of rendering the default. A shared port moved
        off 443 / 80 must not be a consoleGateway port: on a hostNetwork cloud
-       both Gateways bind the same edge nodes' host ports. */}}
+       both Gateways bind the same edge nodes' host ports.
+       The two ports move together: the firewall in front takes 443 and 80,
+       so a Gateway that kept one of them would claim it a second time. And
+       they stay below 30000: the node-port range is never used in this
+       platform (ADR-0050). */}}
 {{- $sharedCfg := default dict .Values.sharedGateway }}
 {{- $sharedHttpsPort := 443 }}
 {{- if hasKey $sharedCfg "httpsPort" }}
@@ -123,9 +127,34 @@ parses it as the materialised listener list.
 {{- if or (lt $sharedHttpsPort 1) (gt $sharedHttpsPort 65535) (lt $sharedHttpPort 1) (gt $sharedHttpPort 65535) (eq $sharedHttpsPort $sharedHttpPort) }}
 {{-   fail (printf "sharedGateway ports %d / %d: each must be 1-65535 and the two must differ" $sharedHttpsPort $sharedHttpPort) }}
 {{- end }}
+{{- if or (ge $sharedHttpsPort 30000) (ge $sharedHttpPort 30000) }}
+{{-   fail (printf "sharedGateway ports %d / %d: each must be below 30000, node ports are never used" $sharedHttpsPort $sharedHttpPort) }}
+{{- end }}
+{{- if ne (eq $sharedHttpsPort 443) (eq $sharedHttpPort 80) }}
+{{-   fail (printf "sharedGateway ports %d / %d: the two move together, 443 / 80 without the firewall and two inner ports with it" $sharedHttpsPort $sharedHttpPort) }}
+{{- end }}
 {{- $consolePorts := list (int (default 443 (default dict .Values.consoleGateway).httpsPort)) (int (default 80 (default dict .Values.consoleGateway).httpPort)) }}
 {{- if or (and (ne $sharedHttpsPort 443) (has $sharedHttpsPort $consolePorts)) (and (ne $sharedHttpPort 80) (has $sharedHttpPort $consolePorts)) }}
 {{-   fail (printf "sharedGateway ports %d / %d: a port moved off 443 / 80 must differ from the consoleGateway ports %d / %d" $sharedHttpsPort $sharedHttpPort (index $consolePorts 0) (index $consolePorts 1)) }}
+{{- end }}
+{{- /* The console Gateway's ports (NET-634). Its public pair is 443 / 80 on a
+       load balancer of its own and 8443 / 8080 on the nodes' own ports; the
+       same firewall front can stand on the second pair, and the Gateway then
+       moves to two inner ports. The rules are those of the shared pair above. */}}
+{{- $consolePublic := or (and (eq (index $consolePorts 0) 443) (eq (index $consolePorts 1) 80)) (and (eq (index $consolePorts 0) 8443) (eq (index $consolePorts 1) 8080)) }}
+{{- range $p := $consolePorts }}
+{{-   if or (lt $p 1) (ge $p 30000) }}
+{{-     fail (printf "consoleGateway ports %d / %d: each must be 1-29999, node ports are never used" (index $consolePorts 0) (index $consolePorts 1)) }}
+{{-   end }}
+{{-   if and (not $consolePublic) (has $p (list 443 80 8443 8080)) }}
+{{-     fail (printf "consoleGateway ports %d / %d: the two move together, 443 / 80 or 8443 / 8080 without the firewall and two inner ports with it" (index $consolePorts 0) (index $consolePorts 1)) }}
+{{-   end }}
+{{-   if and (not $consolePublic) (has $p (list $sharedHttpsPort $sharedHttpPort)) }}
+{{-     fail (printf "consoleGateway ports %d / %d: they must differ from the sharedGateway ports %d / %d" (index $consolePorts 0) (index $consolePorts 1) $sharedHttpsPort $sharedHttpPort) }}
+{{-   end }}
+{{- end }}
+{{- if eq (index $consolePorts 0) (index $consolePorts 1) }}
+{{-   fail (printf "consoleGateway ports %d / %d: the two must differ" (index $consolePorts 0) (index $consolePorts 1)) }}
 {{- end }}
 {{- /* Build the listener array. We assemble a list of dicts then
        toJson it; Go-template flow is verbose but unambiguous. */}}
@@ -333,6 +362,16 @@ parses it as the materialised listener list.
         "allowedRoutes" $consoleAdmit
       ) }}
 {{- end }}
+{{- /* What the firewall front of the console Gateway answers for (NET-634): the
+       hosts above, each under its exact name, with the certificate they name.
+       The hosts of Organizations come later and at run time; the organization
+       controller writes them into the firewall object. */}}
+{{- $consoleFrontNames := list }}
+{{- range $l := $consoleListeners }}
+{{-   if eq $l.protocol "HTTPS" }}
+{{-     $consoleFrontNames = append $consoleFrontNames $l.hostname }}
+{{-   end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -372,4 +411,7 @@ data:
   # WebApplicationFirewall object nothing reads them.
   SHARED_FRONT_SERVER_NAMES: {{ toJson $frontNames | quote }}
   SHARED_FRONT_CERTIFICATES: {{ toJson $frontCertificates | quote }}
+  # The same two for the console Gateway (NET-634).
+  CONSOLE_FRONT_SERVER_NAMES: {{ toJson $consoleFrontNames | quote }}
+  CONSOLE_FRONT_CERTIFICATES: {{ toJson (list (dict "name" (printf "cilium-secrets/kube-system-%s" $secretName))) | quote }}
 {{- end }}
