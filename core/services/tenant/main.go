@@ -101,6 +101,7 @@ func main() {
 
 	h := &handlers.Handler{
 		Store:           tenantStore,
+		JWTSecret:       jwtSecret,
 		Producer:        producer,
 		Catalog:         catalogClient,
 		Offer:           catalog.NewOffer(billingURL),

@@ -76,8 +76,9 @@ describe('checkAddress', () => {
   const taken = { status: 200, body: { available: false } };
   const held = (over: object) => ({
     status: 200,
-    body: [{ id: 't1', slug: 'acme', status: 'pending_payment', parent_domain: 'one.example', ...over }],
+    body: [{ id: 't1', slug: 'acme', status: 'pending_payment', owner_id: 'u1', parent_domain: 'one.example', ...over }],
   });
+  beforeEach(() => { answers['/api/auth/me'] = { status: 200, body: { user: { id: 'u1' } } }; });
 
   it('free, taken, and not checked are three answers', async () => {
     answers['/api/tenant/check-slug/acme'] = { status: 200, body: { available: true } };
@@ -100,6 +101,23 @@ describe('checkAddress', () => {
     answers['/api/tenant/orgs'] = held({});
     expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'yours' });
     expect(await checkAddress('acme', 'two.example')).toEqual({ status: 'taken', reason: AS.heldUnder('acme', 'one.example') });
+  });
+
+  it('a name held by a colleague\'s unpaid order is taken, under any domain', async () => {
+    localStorage.setItem('org-token', 'signed-in');
+    answers['/api/tenant/check-slug/acme'] = taken;
+    answers['/api/tenant/orgs'] = held({ owner_id: 'u2' });
+    for (const tld of ['one.example', 'two.example']) {
+      expect(await checkAddress('acme', tld)).toEqual({ status: 'taken', reason: AS.taken(`acme.${tld}`), colleagues: true });
+    }
+  });
+
+  it('who the customer is cannot be read: the name is taken', async () => {
+    localStorage.setItem('org-token', 'signed-in');
+    answers['/api/tenant/check-slug/acme'] = taken;
+    answers['/api/tenant/orgs'] = held({});
+    delete answers['/api/auth/me'];
+    expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'taken', reason: AS.taken('acme.one.example') });
   });
 
   it('a name of an Organization that is already paid is taken, also for its owner', async () => {

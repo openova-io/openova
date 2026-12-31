@@ -255,7 +255,7 @@ describe('checkout step — nothing is paid for an address that cannot be made a
 
   it('the name of the customer\'s own unpaid order can be ordered again', async () => {
     slug = ok({ available: false });
-    mine = ok([{ id: 'tenant-1', slug: 'acme', status: 'pending_payment', parent_domain: 'one.example' }]);
+    mine = ok([{ id: 'tenant-1', slug: 'acme', status: 'pending_payment', owner_id: 'user-1', parent_domain: 'one.example' }]);
     made = { status: 200, body: { id: 'tenant-1', slug: 'acme', parent_domain: 'one.example', status: 'pending_payment' } };
     await render(CheckoutStep);
     await debounce();

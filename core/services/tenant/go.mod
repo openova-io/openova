@@ -3,6 +3,7 @@ module github.com/openova-io/openova/core/services/tenant
 go 1.26.0
 
 require (
+	github.com/golang-jwt/jwt/v5 v5.2.1
 	github.com/google/uuid v1.6.0
 	github.com/openova-io/openova/core/services/shared v0.0.0
 	go.mongodb.org/mongo-driver/v2 v2.1.0
@@ -10,7 +11,6 @@ require (
 
 require (
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
-	github.com/golang-jwt/jwt/v5 v5.2.1 // indirect
 	github.com/golang/snappy v0.0.4 // indirect
 	github.com/klauspost/compress v1.17.9 // indirect
 	github.com/nats-io/nats.go v1.37.0 // indirect

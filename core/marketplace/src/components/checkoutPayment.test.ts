@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { tenantCacheKey } from '../lib/cart';
 import { unansweredCheckout } from '../lib/checkoutAttempt';
 import CheckoutStep from './CheckoutStep.svelte';
 
@@ -56,6 +57,10 @@ let checkout: Answer;
 let start: Answer;
 let connectionLost: boolean; // the checkout request leaves, its answer never arrives
 let tokenExpired: boolean; // the checkout answers 401 to the session's first token
+let orgs: object[]; // the stored orders of the customer
+let corrected: Answer; // to a corrected address
+let codeSent: Answer; // to the request for a code
+let proven: Answer; // to the code
 let calls: string[];
 let bodies: Record<string, any>; // the last JSON body sent to each path
 let checkoutKeys: (string | null)[]; // the Idempotency-Key of each checkout request
@@ -88,7 +93,11 @@ function answerFor(path: string, init?: RequestInit): Answer {
   if (path === '/api/tenant/orgs' && method === 'POST') {
     return { status: 201, body: { id: 'tenant-1', slug: 'demo-co', name: 'Demo Co', status: 'active' } };
   }
-  if (path === '/api/tenant/orgs') return ok([]);
+  if (path === '/api/tenant/orgs') return ok(orgs);
+  if (path === '/api/tenant/orgs/tenant-1' && method === 'PUT') return corrected;
+  if (path === '/api/auth/magic-link') return codeSent;
+  if (path === '/api/auth/verify') return proven;
+  if (path === '/api/auth/logout') return ok({});
   if (path === '/api/billing/checkout') return checkout;
   if (path === '/api/auth/refresh') return ok({ token: 'tok-2', refresh_token: 'ref-2' });
   if (path === '/api/provisioning/start') return start;
@@ -148,6 +157,10 @@ beforeEach(() => {
   start = { status: 404, body: { error: 'not found' } };
   connectionLost = false;
   tokenExpired = false;
+  orgs = [];
+  corrected = { status: 500, body: { error: 'unexpected correction' } };
+  codeSent = ok({ message: 'sent' });
+  proven = ok({ token: 'tok-new', refresh_token: 'ref-new' });
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
     // The question whether the purchase was ordered before: no.
@@ -179,6 +192,93 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   document.body.innerHTML = '';
+});
+
+describe('checkout — a stored order whose address the sign-in does not take', () => {
+  const PROBLEM = 'Your order cannot be finished with the address a@b.example. Please enter another address of yours.';
+  const stored = (status: string, more: object = {}) => ({ id: 'tenant-1', slug: 'demo-co', name: 'Demo Co', status, ...more });
+  const form = () => document.querySelector('[data-testid="correct-address"]') as HTMLFormElement | null;
+  // the two steps of the form: the address, and the code mailed to it
+  async function fill(value: string) {
+    const field = form()!.querySelector('input')!;
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+  }
+  const CODE = '123456';
+  const alert = () => form()?.querySelector('[role="alert"]')?.textContent;
+  const sent = (path: string) => calls.filter((p) => p === path).length;
+  beforeEach(async () => {
+    balance = ok({ credit_baisa: 5_000, entries: [] });
+    localStorage.setItem(tenantCacheKey('user-1', 'm', 'demo-co', 'omani.homes'), 'tenant-1');
+  });
+
+  it('is told before the payment, and goes on to it after the correction', async () => {
+    orgs = [stored('pending_payment', { owner_email_problem: PROBLEM })];
+    await render();
+    purchaseButton()!.click();
+    await settle();
+    expect(document.querySelector('[data-testid="correct-address-problem"]')?.textContent).toBe(PROBLEM);
+    expect(calls).not.toContain('/api/billing/checkout');
+    expect(purchaseButton() === undefined).toBe(true);
+
+    codeSent = { status: 400, body: { error: 'email-invalid', detail: 'This is not a mail address the platform can use.' } };
+    await fill('still wrong');
+    expect(alert()).toBe('This is not a mail address the platform can use.');
+
+    // the address alone changes nothing: its mailbox is proven first
+    codeSent = ok({ message: 'sent' });
+    await fill(' New@example.com ');
+    expect(bodies['/api/auth/magic-link']).toEqual({ email: 'new@example.com' });
+    expect(text()).toContain('new@example.com');
+    proven = { status: 401, body: { error: 'invalid or expired code' } };
+    await fill('000000');
+    expect(alert()).toBe('invalid or expired code');
+    expect(sent('/api/auth/verify')).toBe(1);
+    expect(sent('/api/tenant/orgs/tenant-1')).toBe(0);
+
+    corrected = ok(stored('pending_payment'));
+    orgs = [stored('pending_payment')];
+    proven = ok({ token: 'tok-new', refresh_token: 'ref-new' });
+    const session = localStorage.getItem('org-token');
+    await fill(CODE);
+    expect(bodies['/api/auth/verify']).toEqual({ email: 'new@example.com', code: CODE });
+    expect(bodies['/api/tenant/orgs/tenant-1']).toEqual({ owner_email: 'new@example.com', owner_email_proof: 'tok-new' });
+    // this browser stays signed in as it was, and the session not needed ends
+    expect(localStorage.getItem('org-token')).toBe(session);
+    expect(bodies['/api/auth/logout']).toEqual({ refresh_token: 'ref-new' });
+    expect(form() === null).toBe(true);
+    expect(calls).not.toContain('/api/billing/checkout');
+    purchaseButton()!.click();
+    await settle();
+    expect(calls.filter((p) => p === '/api/billing/checkout')).toHaveLength(1);
+  });
+
+  it('that was paid before is followed after the correction and never paid again', async () => {
+    orgs = [stored('failed', { owner_email_problem: PROBLEM })];
+    corrected = ok(stored('provisioning'));
+    await render();
+    purchaseButton()!.click();
+    await settle();
+    await fill('typo@example.com');
+    document.querySelector<HTMLButtonElement>('[data-testid="correct-address-other"]')!.click();
+    await settle();
+    await fill('new@example.com');
+    // the code works once: a second try of the correction asks for no other
+    const again = corrected;
+    corrected = { status: 503, body: { error: 'Please try once more.' } };
+    await fill(CODE);
+    expect(alert()).toBe('Please try once more.');
+    corrected = again;
+    form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(sent('/api/auth/verify')).toBe(1);
+    expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+    expect(localStorage.getItem('org-cart')).toBeNull();
+    expect(calls).not.toContain('/api/billing/checkout');
+  });
 });
 
 describe('checkout — the payment offered is the payment billing takes', () => {
