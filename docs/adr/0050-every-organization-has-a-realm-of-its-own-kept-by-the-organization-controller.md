@@ -117,8 +117,8 @@ workload. Consistency before availability: while Keycloak cannot be read, the la
 
 - An application of a customer's Organization gets its realm, its client and its secret without a hand, and opens for the
   people of that Organization only.
-- The Organization page of `spec.owners` is the list of who may sign in. A person who is only invited on the console's Team
-  page is not in that list and gets no account; the page says so.
+- The Organization page of `spec.owners` is the list of who may sign in. An invitation on the console's Team page writes the
+  person and the role into that list, and a removal there takes the entry out, so the account comes and goes with it.
 - A customer of an Organization's application who becomes an owner cannot sign in at first. The account made by the
   application is switched off until the Organization gives it another address and switches it on again, or removes it. An
   account that has the address as its user name too can only be removed, because a user name is not changed in this realm.

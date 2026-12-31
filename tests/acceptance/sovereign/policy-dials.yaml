@@ -211,6 +211,13 @@
 # allow-org-services; a plain pod of org-services is dropped by the
 # baseline-default-deny of catalyst-system, which no rule for it opens.
   {"name": "provisioning-to-catalyst-api", "from": {"namespace": "org-services", "labels": {"app": "org-provisioning"}}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
+# ACC-630: the organizations service writes a change of the Team page into the
+# Organization's record (POST /api/v1/internal/organizations/{id}/members and
+# .../members/remove). A dial Pod with its label app=org-organizations is
+# admitted by the second rule of baseline-allow-provisioning-org-create of
+# bp-catalyst-platform and by the pods entries of allow-catalyst-system and
+# allow-org-services.
+  {"name": "organizations-to-catalyst-api", "from": {"namespace": "org-services", "labels": {"app": "org-organizations"}}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
 # CTL-710: the Organization gateway relays the state stream of an Organization
 # (GET /api/v1/internal/organizations/{id}/stream). A dial Pod with its label
 # app=org-gateway is admitted by baseline-allow-gateway-org-stream of

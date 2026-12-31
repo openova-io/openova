@@ -28,14 +28,46 @@ export function failureText(what: string, err: unknown): string {
   } catch {
     // Not the service's own error document, a proxy's page for example: the status alone is said.
   }
-  return said ? `${what} The server says: ${said}.` : `${what} The server answered with error ${parts[1]}.`;
+  return said ? `${what} The server says: ${said.replace(/\.$/, '')}.` : `${what} The server answered with error ${parts[1]}.`;
+}
+
+/**
+ * The person inside a sentence. The first owner's row of an Organization made through the storefront holds
+ * no address, so an address is never taken for granted here.
+ */
+export function memberName(member: TeamMember): string {
+  return member.email?.trim() || (member.role === 'owner' ? 'the owner' : 'a member without an address');
+}
+
+/** The person at the start of a line. */
+export function memberTitle(member: TeamMember): string {
+  const name = memberName(member);
+  return member.email?.trim() ? name : name[0].toUpperCase() + name.slice(1);
+}
+
+/** Two rows are one person when they share the row or an address; two rows without one share nothing. */
+const samePerson = (a: TeamMember, b: TeamMember) => {
+  const address = a.email?.trim().toLowerCase();
+  return a.id === b.id || (!!address && address === b.email?.trim().toLowerCase());
+};
+
+/** The list after an invitation: a person already on it keeps the place and takes the new role. */
+export function withMember<M extends TeamMember>(members: readonly M[], member: M): M[] {
+  return members.some((m) => samePerson(m, member))
+    ? members.map((m) => (samePerson(m, member) ? member : m))
+    : [...members, member];
+}
+
+/** The list after a removal: every row of the person's address goes, as in the service. */
+export function withoutMember<M extends TeamMember>(members: readonly M[], member: M): M[] {
+  return members.filter((m) => !samePerson(m, member));
 }
 
 /**
  * An application of the Organization signs people in with the Organization's own realm, and that realm holds
- * the people of the Organization's owners list only (docs/adr/0050). An invitation on this page changes this
- * list and not that one, so the page says it before a colleague is sent to a door that stays closed.
+ * the people of the Organization's owners list (docs/adr/0050). An invitation and a removal on this page
+ * change that list.
  */
 export const SIGN_IN_NOTE =
-  'This list is for the console. An invitation here does not yet give a sign-in to the applications of the ' +
-  'Organization: they open for the people the Organization was created with. Ask your provider to add a colleague there.';
+  'A person you invite signs in to this console and to the applications of the Organization with the invited ' +
+  'e-mail address. Removing the person here takes both away.';

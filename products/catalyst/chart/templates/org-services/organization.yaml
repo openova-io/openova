@@ -89,6 +89,14 @@ spec:
       # volume kube-api-access below: the pod's own token and the cluster CA.
       automountServiceAccountToken: false
       volumes:
+        # Identifies the service to catalyst-api, which writes a change of the
+        # Team page into the Organization's record (ACC-630).
+        - name: catalyst-api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
         - name: kube-api-access
           projected:
             sources:
@@ -120,6 +128,9 @@ spec:
           ports:
             - containerPort: 8083
           volumeMounts:
+            - name: catalyst-api-token
+              mountPath: /var/run/secrets/catalyst-api
+              readOnly: true
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
@@ -193,6 +204,12 @@ spec:
             # (the value catalyst-api reads, api-deployment.yaml).
             - name: CATALYST_KC_REALM
               value: {{ .Values.keycloakHostBridge.realmName | default "sovereign" | quote }}
+            # ACC-630: the member routes of catalyst-api, and the token that
+            # identifies this service there.
+            - name: CATALYST_API_URL
+              value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"
+            - name: CATALYST_API_TOKEN_FILE
+              value: /var/run/secrets/catalyst-api/token
             {{- with include "catalyst.organizationsDatabase" . }}
             # The connection to the Organizations' own database (decision record 0049, step 1;
             # organizations-database.yaml). The service does not read it yet. User and password
