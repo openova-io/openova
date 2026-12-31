@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/consolegateway"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
@@ -108,6 +109,8 @@ type orgTenantTemplateData struct {
 	// The Gateway the routes parent to: consolegateway.Get.
 	Gateway          string
 	GatewayNamespace string
+	// SignInIssuer: the address of the Organization's own sign-in (orgsignin).
+	SignInIssuer string
 }
 
 // originImageRegistry stands for an unset CATALYST_VCLUSTER_IMAGE_REGISTRY.
@@ -181,6 +184,7 @@ func renderOrganizationOverlayFor(rec store.OrganizationProvisionRecord, version
 		Purchase:              purchaseShapes(),
 		Gateway:               gateway,
 		GatewayNamespace:      gatewayNamespace,
+		SignInIssuer:          orgsignin.Issuer(rec.Subdomain, orgsignin.Pool(rec.ParentDomain, rec.OTECHFQDN, "")),
 	}
 
 	out := map[string]string{}
@@ -611,7 +615,7 @@ spec:
     # Both chart paths that would write that Secret instead are off: the
     # ExternalSecret (its chart default is on) and the generated fallback.
     keycloak:
-      realmURL: {{yaml (printf "https://keycloak.%s.%s/realms/org-%s" .Subdomain .ParentDomain .Subdomain)}}
+      realmURL: {{yaml .SignInIssuer}}
       clientID: stalwart
       clientSecretName: stalwart-oidc-client-secret
       oidcExternalSecret:

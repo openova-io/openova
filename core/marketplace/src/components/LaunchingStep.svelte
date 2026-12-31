@@ -388,8 +388,9 @@
   const announcement = $derived.by(() => {
     if (phase === 'forwarding') return 'Opening your console…';
     if (phase === 'failed') return `Provisioning didn't finish. ${failure}`;
-    if (takesLonger) return 'This is taking longer than usual. You can now open your console yourself.';
-    return '';
+    const waits = stages.filter((s) => s.status === 'running' && s.message).map((s) => s.message);
+    if (takesLonger) waits.push('This is taking longer than usual. You can now open your console yourself.');
+    return [...new Set(waits)].join(' ');
   });
 </script>
 

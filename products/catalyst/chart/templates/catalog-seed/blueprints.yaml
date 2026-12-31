@@ -995,6 +995,7 @@ spec:
   sso:
     realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
     protocolMapper: oidc
+    waitForRealm: true
   configSchema:
     type: object
     required: [models]
@@ -1521,6 +1522,10 @@ spec:
     url: oci://ghcr.io/openova-io
     chart: bp-fingate
     version: 0.1.9
+  sso:
+    realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
+    protocolMapper: oidc
+    waitForRealm: true
   topology:
     supported: [singleton]
     defaults:
@@ -5349,6 +5354,7 @@ spec:
     realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
     protocolMapper: oidc
     silentLogin: true
+    waitForRealm: true
   multiInstance:
     enabled: true
     maxPerOrg: 10

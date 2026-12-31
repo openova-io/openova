@@ -140,12 +140,13 @@ func (h *Handler) refusedAtSignup(ctx context.Context, tenantID, product string)
 // waitForOrderedApp waits for one app of an order. refused is the sentence of
 // a product that was refused for good: it never becomes ready, and it does not
 // fail the rest of the order. The refusal is read again after a failed wait,
-// because the Organization's create and this wait run beside each other.
-func (h *Handler) waitForOrderedApp(ctx context.Context, tenantID, hostNS, product string, timeout time.Duration) (refused string, err error) {
+// because the Organization's create and this wait run beside each other. say is
+// told the sentence the step shows meanwhile (appWait).
+func (h *Handler) waitForOrderedApp(ctx context.Context, tenantID, hostNS, product string, timeout time.Duration, say func(string)) (refused string, err error) {
 	if sentence, ok := h.refusedAtSignup(ctx, tenantID, product); ok {
 		return sentence, nil
 	}
-	if err := h.waitForVclusterApp(ctx, hostNS, product, timeout); err != nil {
+	if err := h.waitForVclusterApp(ctx, hostNS, product, timeout, say); err != nil {
 		if sentence, ok := h.refusedAtSignup(ctx, tenantID, product); ok {
 			return sentence, nil
 		}

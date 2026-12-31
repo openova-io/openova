@@ -78,6 +78,12 @@ name: Test — Bootstrap API (Go)
 # The record of ended sessions that every route of the API asks is a package of
 # the services' shared module (ACC-625):
 #   core/services/shared/**
+# The sign-in tests of internal/handler (own_sign_in_births_test.go) walk every
+# chart of the catalog for the ones that ask for the Organization's own sign-in,
+# and hold them against the shared rule (ACC-657):
+#   platform/*/chart/**  products/*/chart/**  products/*/charts/*/**
+#   platform/*/blueprint.yaml  products/*/blueprint.yaml
+#   core/controllers/pkg/orgsignin/**
 on:
   push:
     paths:
@@ -94,6 +100,12 @@ on:
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
       - 'core/controllers/organization/internal/gitops/**'
+      - 'core/controllers/pkg/orgsignin/**'
+      - 'platform/*/chart/**'
+      - 'products/*/chart/**'
+      - 'products/*/charts/*/**'
+      - 'platform/*/blueprint.yaml'
+      - 'products/*/blueprint.yaml'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
       - 'products/continuum/chart/values.yaml'
@@ -131,6 +143,12 @@ on:
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
       - 'core/controllers/organization/internal/gitops/**'
+      - 'core/controllers/pkg/orgsignin/**'
+      - 'platform/*/chart/**'
+      - 'products/*/chart/**'
+      - 'products/*/charts/*/**'
+      - 'platform/*/blueprint.yaml'
+      - 'products/*/blueprint.yaml'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
       - 'products/continuum/chart/values.yaml'

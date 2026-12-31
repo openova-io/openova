@@ -13,6 +13,7 @@
   // HONEST STATES ONLY. Each stage renders its real backend status:
   //   completed → green check      running → accent spinner
   //   failed    → red cross + why  pending → neutral ring
+  // A running stage that waits for something says what (its message).
   // Nothing shows green until the backend reports `completed`, and a failed
   // stage renders red and names itself (never a premature success, never an
   // indefinite spinner on a dead provision).
@@ -53,6 +54,8 @@
         >{step.name}</span>
         {#if step.status === 'failed' && step.message && step.message !== 'ok'}
           <span class="mt-0.5 block break-words text-xs text-[var(--color-danger)]">{step.message}</span>
+        {:else if step.status === 'running' && step.message}
+          <span class="mt-0.5 block break-words text-xs text-[var(--color-text-dim)]" data-testid="stage-waits">{step.message}</span>
         {/if}
       </div>
     </li>
