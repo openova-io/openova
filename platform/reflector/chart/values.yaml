@@ -27,6 +27,12 @@ reflector:
   # election — extra replicas would cause duplicate reconcile storms.
   replicaCount: 1
 
+  # The vendored chart's role gives every verb on every Secret. The copier's
+  # role is templates/copier-role.yaml, and templates/copier-own-copies.yaml
+  # holds which objects it may change (SOV-737).
+  rbac:
+    enabled: false
+
   # A watch session of the copier ends after at most this many seconds, and the
   # next one lists every Secret, ConfigMap and Namespace again (SOV-656).
   # Reflector 10.0.81 no longer needs it for a new namespace: its pass goes on
@@ -70,7 +76,7 @@ reflector:
   #
   # Narrowing the watch does not make it smaller: reflector 10.0.81 has
   # configuration.watcher.excludedNamespaces, but drops those objects only after
-  # it has received them, and its ClusterRole is cluster-wide by design. ADR-0015 D1 kubeconfig mirroring and the
+  # it has received them. ADR-0015 D1 kubeconfig mirroring and the
   # secondary-region ghcr-pull fan-out both depend on this Pod staying up.
   resources:
     requests:
