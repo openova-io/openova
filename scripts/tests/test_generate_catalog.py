@@ -156,7 +156,7 @@ class Tree(unittest.TestCase):
     def seed(self):
         """The generated seed as helm template renders it in the chart that holds it: {name: object}."""
         self.put(gc.SEED_CHART + "/Chart.yaml", "apiVersion: v2\nname: bp-catalyst-platform\nversion: 9.8.7\n")
-        self.put(gc.SEED_CHART + "/values.yaml", "catalogSeed:\n  enabled: true\n")
+        self.put(gc.SEED_CHART + "/values.yaml", "catalogSeed:\n  enabled: true\ncatalog:\n  helmRepository:\n    url: oci://ghcr.io/openova-io\n")
         self.assertEqual(self.run_main()[0], 0)
         r = subprocess.run([os.environ.get("HELM_BIN", "helm"), "template", "x", ".", "--show-only", "templates/catalog-seed/blueprints.yaml"],
                            cwd=os.path.join(self.root, gc.SEED_CHART), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)

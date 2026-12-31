@@ -15,9 +15,11 @@ spec:
   class: application
   lifecycle: experimental
   # An agent that is limited to one project may install it: every object of the chart is called after its
-  # Application (chart/tests/agent-installable.sh proves it; docs/RUNBOOKS.md 3.4). That the same agent may also
-  # remove it is no field: catalyst-api names this Blueprint alone (internal/agentproject, StageBlueprint).
+  # Application (chart/tests/agent-installable.sh proves it; docs/RUNBOOKS.md 3.4).
   agentInstallable: true
+  # Its Applications are stagings: the agent that installed one may remove it, for the chart stores nothing, and
+  # its image comes from the Organization's own path of the Sovereign's registry alone.
+  agentRemovable: true
   storefront:
     sold: false
   owner:
@@ -34,7 +36,7 @@ spec:
         # A registry host, a path and a digest: a tag alone can mean another image tomorrow.
         pattern: '^[a-z0-9-]+(\.[a-z0-9-]+)+(:[0-9]{1,5})?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$'
         x-catalyst-agent-settable: true # it runs without an account token, a volume of its own or a secret
-        description: The image, with its registry and its digest (<registry>/<path>@sha256:<digest>), from a path the Sovereign's registry serves. It runs as a numeric user other than root and writes to /tmp alone.
+        description: The image, with its registry and its digest (<registry>/<path>@sha256:<digest>), from the Organization's own path in the Sovereign's registry (<registry>/<Organization>/...). It runs as a numeric user other than root and writes to /tmp alone.
       port:
         type: integer
         minimum: 1024

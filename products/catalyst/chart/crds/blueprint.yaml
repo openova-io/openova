@@ -141,6 +141,16 @@ spec:
                     that are called after the Application: chart/tests/
                     agent-installable.sh of the chart proves it with
                     scripts/check-agent-installable.sh.
+                agentRemovable:
+                  type: boolean
+                  description: |
+                    The Applications of this Blueprint are stagings: an AI
+                    agent that is limited to one project of an Organization
+                    may remove one that it installed itself, and names for it
+                    only images on the path of its Organization in the
+                    Sovereign's own registry. Only for a chart that stores
+                    nothing (no volume, database or secret) and gives its Pods
+                    the label catalyst.openova.io/image-path of organization.
                 shareable:
                   type: boolean
                   description: |

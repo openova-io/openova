@@ -72,7 +72,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-agenity
     version: 0.5.50
   topology:
@@ -135,7 +135,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-agents-service-management
     version: 0.1.4
   depends:
@@ -179,7 +179,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-axon
     version: 0.1.32
   topology:
@@ -280,7 +280,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-bge
     version: 1.0.4
   topology:
@@ -328,7 +328,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-capability-probe
     version: 0.1.6
   topology:
@@ -362,7 +362,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-catalyst-platform
     version: {{ .Chart.Version | quote }}
   topology:
@@ -429,7 +429,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-cert-manager
     version: 1.2.12
   topology:
@@ -474,7 +474,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-cert-manager-issuers
     version: 1.0.7
   topology:
@@ -519,7 +519,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-cert-manager-powerdns-webhook
     version: 1.1.10
   topology:
@@ -574,7 +574,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-chargeback
     version: 0.1.105
   topology:
@@ -633,7 +633,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-cilium
     version: 1.4.42
   topology:
@@ -685,7 +685,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-cluster-autoscaler-hcloud
     version: 1.3.12
   topology:
@@ -748,7 +748,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-cnpg
     version: 1.0.21
   topology:
@@ -886,7 +886,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-cnpg-pair
     version: 0.2.51
   topology:
@@ -936,7 +936,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-conformance
     version: 0.1.2
   topology:
@@ -975,7 +975,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-cortex
     version: 0.1.5
   topology:
@@ -1248,7 +1248,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-crossplane
     version: 1.1.14
   topology:
@@ -1292,7 +1292,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-crossplane-claims
     version: 1.3.25
   topology:
@@ -1351,7 +1351,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-external-dns
     version: 1.1.15
   endpoints: []
@@ -1383,7 +1383,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-external-secrets
     version: 1.1.11
   topology:
@@ -1441,7 +1441,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-external-secrets-stores
     version: 1.0.21
   endpoints: []
@@ -1486,7 +1486,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-falco
     version: 1.0.5
   endpoints: []
@@ -1518,7 +1518,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-fingate
     version: 0.1.9
   topology:
@@ -1727,7 +1727,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-fingate-sandbox
     version: 0.1.2
   topology:
@@ -1764,7 +1764,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-flux
     version: 1.2.17
   topology:
@@ -1812,7 +1812,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-gateway-api
     version: 1.3.6
   topology:
@@ -1861,7 +1861,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-gitea
     version: 1.2.76
   topology:
@@ -1980,7 +1980,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-grafana
     version: 1.0.32
 ---
@@ -2012,7 +2012,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-guacamole
     version: 0.2.81
   topology:
@@ -2098,7 +2098,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-harbor
     version: 1.2.79
   topology:
@@ -2181,7 +2181,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-hcloud-ccm
     version: 1.0.0
   topology:
@@ -2225,7 +2225,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-k8s-ws-proxy
     version: 0.1.24
   topology:
@@ -2277,7 +2277,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-kagent
     version: 0.1.9
   depends:
@@ -2332,7 +2332,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-keycloak
     version: 1.5.42
   topology:
@@ -2404,7 +2404,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-kserve
     version: 1.0.0
   topology:
@@ -2476,7 +2476,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-kyverno
     version: 1.3.14
   endpoints: []
@@ -2521,7 +2521,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-kyverno-policies
     version: 1.0.97
   endpoints: []
@@ -2588,7 +2588,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-langfuse
     version: 1.1.1
 ---
@@ -2649,7 +2649,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-litmus
     version: 1.0.1
 ---
@@ -2684,7 +2684,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-livekit
     version: 1.0.1
   topology:
@@ -2771,7 +2771,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-loki
     version: 1.0.3
 ---
@@ -2806,7 +2806,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-matrix
     version: 1.1.2
   topology:
@@ -2884,7 +2884,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-mimir
     version: 1.0.42
 ---
@@ -2917,7 +2917,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-model-gateway
     version: 0.1.22
   topology:
@@ -2952,7 +2952,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-nats-jetstream
     version: 1.3.15
   topology:
@@ -3007,7 +3007,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-nemo-guardrails
     version: 1.0.0
   topology:
@@ -3057,7 +3057,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-notification
     version: 0.1.4
   depends:
@@ -3117,7 +3117,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-object-bucket
     version: 0.1.4
   topology:
@@ -3164,7 +3164,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-object-bucket-managed
     version: 0.1.1
   topology:
@@ -3202,7 +3202,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-openbao
     version: 1.2.135
   topology:
@@ -3281,7 +3281,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-openova-mcp
     version: 0.1.18
   topology:
@@ -3340,7 +3340,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-opentelemetry
     version: 1.2.6
   endpoints: []
@@ -3372,7 +3372,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-opentelemetry-operator
     version: 1.0.7
   topology:
@@ -3422,7 +3422,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-ops-records
     version: 0.1.10
   depends:
@@ -3540,7 +3540,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-postgres
     version: 0.2.56
   topology:
@@ -3615,7 +3615,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-postgres-managed
     version: 0.1.1
   topology:
@@ -3654,7 +3654,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-powerdns
     version: 1.2.58
   topology:
@@ -3712,7 +3712,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-powerdns-admin
     version: 0.1.35
   topology:
@@ -3771,6 +3771,7 @@ spec:
   class: application
   lifecycle: experimental
   agentInstallable: true
+  agentRemovable: true
   configSchema:
     type: object
     required: [image]
@@ -3781,7 +3782,7 @@ spec:
         maxLength: 512
         pattern: ^[a-z0-9-]+(\.[a-z0-9-]+)+(:[0-9]{1,5})?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$
         x-catalyst-agent-settable: true
-        description: The image, with its registry and its digest (<registry>/<path>@sha256:<digest>), from a path the Sovereign's registry serves. It runs as a numeric user other than root and writes to /tmp alone.
+        description: The image, with its registry and its digest (<registry>/<path>@sha256:<digest>), from the Organization's own path in the Sovereign's registry (<registry>/<Organization>/...). It runs as a numeric user other than root and writes to /tmp alone.
       port:
         type: integer
         minimum: 1024
@@ -3803,7 +3804,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-project-stage
     version: 0.1.0
   topology:
@@ -3872,7 +3873,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-reflector
     version: 1.0.3
   endpoints: []
@@ -3917,7 +3918,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-reloader
     version: 1.0.8
   endpoints: []
@@ -3950,7 +3951,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-seaweedfs
     version: 1.3.12
   topology:
@@ -4007,7 +4008,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-secrets-store-csi
     version: 0.1.4
   depends:
@@ -4053,7 +4054,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-self-sovereign-cutover
     version: 0.1.281
   topology:
@@ -4107,7 +4108,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-site-tunnel
     version: 0.1.2
   depends:
@@ -4210,7 +4211,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-speech
     version: 1.0.3
   topology:
@@ -4250,7 +4251,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-sso-bridge
     version: 0.2.40
   topology:
@@ -4305,7 +4306,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-stalwart-tenant
     version: 0.1.33
   topology:
@@ -4381,7 +4382,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-stunner
     version: 1.0.0
   topology:
@@ -4433,7 +4434,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-system-upgrade-controller
     version: 0.1.9
   depends: []
@@ -4500,7 +4501,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-tempo
     version: 1.0.1
 ---
@@ -4543,7 +4544,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-temporal
     version: 1.1.5
   topology:
@@ -4611,7 +4612,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-trivy
     version: 1.0.12
   endpoints: []
@@ -4650,7 +4651,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-valkey
     version: 1.1.15
   topology:
@@ -4715,7 +4716,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: vcluster
     version: 0.33.401
   endpoints: []
@@ -4747,7 +4748,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-vcluster-helmrepo
     version: 0.2.6
   topology:
@@ -4808,7 +4809,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-velero
     version: 1.2.9
   endpoints: []
@@ -4993,7 +4994,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-virtual-machine
     version: 0.1.1
   topology:
@@ -5149,7 +5150,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-vllm
     version: 1.0.3
   topology:
@@ -5188,7 +5189,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-vm-migration
     version: 0.1.6
   consoleUI:
@@ -5230,7 +5231,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-vpa
     version: 1.0.8
   topology:
@@ -5302,7 +5303,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ .Values.catalog.helmRepository.url }}
     chart: bp-wordpress-tenant
     version: 0.6.22
   regionLocalVolumes:
