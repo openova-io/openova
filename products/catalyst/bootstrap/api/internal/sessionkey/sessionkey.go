@@ -201,7 +201,7 @@ func (rt *Route) probe(issuer string) (string, time.Time, error) {
 	token, err := rt.signer.SignCustomClaims(jwt.MapClaims{
 		"iss": issuer,
 		"sub": probeSub,
-		"typ": auth.TypSession,
+		"typ": sessions.TypSession,
 		"jti": id.String(),
 		"iat": now.Unix(),
 		"exp": expires.Unix(),

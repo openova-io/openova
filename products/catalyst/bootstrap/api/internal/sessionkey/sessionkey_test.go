@@ -104,7 +104,7 @@ func (f *fixture) session(t *testing.T) string {
 	t.Helper()
 	now := time.Now()
 	token, err := f.signer.SignCustomClaims(jwt.MapClaims{"iss": testIssuer, "sub": "a@b.example", "email": "a@b.example",
-		"typ": auth.TypSession, "jti": "j", "iat": now.Unix(), "exp": now.Add(8 * time.Hour).Unix()})
+		"typ": sessions.TypSession, "jti": "j", "iat": now.Unix(), "exp": now.Add(8 * time.Hour).Unix()})
 	if err != nil {
 		t.Fatal(err)
 	}
