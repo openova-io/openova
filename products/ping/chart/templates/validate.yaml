@@ -8,8 +8,10 @@ answer without its gate. And when the two lists of merchants differ, or when no 
 between wallet and the payment gateway to those two. And when claimLinks says that links may hold money,
 on a network where the escrow has no address or without one of the three services that move it. And when
 the network rules are on and the cluster does not serve cilium.io/v2: a sign-in needs the API of the
-cluster, and no other kind of rule opens it for the pods that ask it and for nobody else. An install knows
-the kinds of its cluster. A render without one knows none, unless it is told (--api-versions
+cluster, and no other kind of rule opens it for the pods that ask it and for nobody else. And when payouts
+are on with live providers: the guard against a second payout lies in the cache alone, and a
+bp-valkey-instance writes its file once a second, so a crash could forget a payout that was made. An
+install knows the kinds of its cluster. A render without one knows none, unless it is told (--api-versions
 apps/v1/Deployment), and contains every object: so whoever reads such a render sees all rules.
 */ -}}
 {{- $_ := include "ping.claimLinks" . }}
@@ -17,7 +19,6 @@ apps/v1/Deployment), and contains every object: so whoever reads such a render s
 {{- if not (include "ping.registry" .) }}
 {{- $on := list }}
 {{- $curl := not (include "ping.hosted" .Values.jobs.image) }}
-{{- if and .Values.cache.install (not (include "ping.hosted" .Values.cache.image)) }}{{ $on = append $on "cache.install" }}{{ end }}
 {{- if and $curl .Values.secretsBirth.enabled }}{{ $on = append $on "secretsBirth.enabled" }}{{ end }}
 {{- if and $curl .Values.functionTest.enabled }}{{ $on = append $on "functionTest.enabled" }}{{ end }}
 {{- if and $curl (include "ping.merchantTest" .) }}{{ $on = append $on "merchant.testShop" }}{{ end }}
@@ -36,6 +37,9 @@ apps/v1/Deployment), and contains every object: so whoever reads such a render s
 {{- if $missing }}
 {{- fail (printf "bp-ping: services.back-office.enabled is on without %s: name the sign-in realm of the staff and its issuer, https://<host>/realms/<realm>" (join " and " $missing)) }}
 {{- end }}
+{{- end }}
+{{- if and (include "ping.service" (dict "root" . "name" "offramp") | fromYaml).enabled (eq (toString (include "ping.settings" . | fromJson).VENDORS_LIVE) "true") }}
+{{- fail "bp-ping: services.offramp.enabled cannot go with settings.VENDORS_LIVE: a cache instance writes to its volume once a second, so a crash can lose the guard of a payout just made, and it would be paid twice" }}
 {{- end }}
 {{- if include "ping.merchantOn" . }}
 {{- with include "ping.merchantsDiffer" . | fromJsonArray }}

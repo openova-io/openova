@@ -3,7 +3,6 @@
 # Who is signed in, the way between wallet and the payment gateway (wallet.merchants, ping.payments), claim
 # links, and what an update meets. Needs helm, yq, jq.
 #
-# R  The pod of the cache: no update changes it before the images on offer survive that.
 # O  Off while no merchant is named: no token, no rule, no Service, and wallet and the gateway as before.
 # T  Tokens: who holds one, for whom, and for ten minutes each. One for the API of the cluster have only those
 #    that check a token of others. No account gets a right.
@@ -17,8 +16,6 @@
 # J  The scheduled jobs: what their logs hold.
 # G  The gate of the back office: the id of its sign-in client. The rest of it is tested in the catalog.
 # K  The classes of the credentials: kept by an update, and for one update under their old names too.
-# H  The cache: its data stay, its password is on no command line and in no log, and an open server or one
-#    that hangs is not healthy. The start and the probes run here over stand-ins for the two programs.
 # A  Who is signed in: auth alone has the seeds, seven services check with its public keys, and nobody else can
 #    answer in its place. user and wallet know auth by a token of its account.
 # C  The Pods of `helm test`, whose scripts run here with answers of our choice.
@@ -38,7 +35,7 @@ fi
 # Everything is an example: the image tags are invented and no address below has an owner.
 yq -o=json '.' "$CHART/values.yaml" >"$TMP/values.json"
 IMAGE='{"tag":"0.0.0-test","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}'
-jq --argjson image "$IMAGE" '{global: {imageRegistry: "registry.example.com"}, cache: {install: true}, secretsBirth: {enabled: true},
+jq --argjson image "$IMAGE" '{global: {imageRegistry: "registry.example.com"}, cache: {instance: "ping-data-rtz-a", authInstance: "ping-auth-rtz-a"}, secretsBirth: {enabled: true},
   services: (.services | map_values({image: $image})),
   bindings: ([("ledger", "transfer", "usersvc") | {(.): {capability: "postgres", contract: "v1", path: "mounted/data/default/shared/binding-\(.)/e1", mountPath: "/bindings/\(.)"}}] | add),
   openova: {endpoints: [{name: "app", hostname: "ping.acme.example.com"}]}}' "$TMP/values.json" >"$TMP/base.json"
@@ -97,7 +94,8 @@ def runs: .[] | select(.kind | IN("Deployment", "StatefulSet", "DaemonSet", "Job
 def tokens: [pod.volumes[]?.projected.sources[]?.serviceAccountToken | select(.)];
 def env($n): [pod.containers[].env[]? | select(.name == $n) | .value][0];
 def labels: (.spec.jobTemplate.spec.template // .spec.template // .).metadata.labels // {};
-def classes: pod.volumes[]?.csi.volumeAttributes.secretProviderClass | select(.);
+# Those of the two cache instances are not ours; render.sh, V, tests them.
+def classes: pod.volumes[]?.csi.volumeAttributes.secretProviderClass | select(.) | select(endswith("-valkey-password") | not);
 # reads: by the name of a class, the paths in OpenBao that it asks for
 def reads: [.[] | select(.kind == "SecretProviderClass") | {(.metadata.name): [.spec.parameters.objects | scan("secretPath: \"([^\"]+)\"") | .[0]]}] | add;
 def names: sort | join(" ");
@@ -112,19 +110,7 @@ refused() {
 }
 SCHEMA="don't meet the specifications of the schema"
 
-echo "R  the cache"
-# Every change of this pod replaces the cache, and an image that does not find a cache again stays down or
-# goes silent until somebody starts it anew. So a change is red here until somebody has written into this
-# list which images are on offer and why they survive it. Only then the new sums go in, each beside its old one.
-#   0.1.0   the pod of the first entry of the catalog. Images of transfer and wallet from before Ping's commit
-#           ac7e86f2 do NOT survive a change: they give a cache up for good after 1.2 seconds. Those that
-#           contain it try again for ever. The trial versions from before the catalog have another pod, so
-#           the step from one of them to this chart needs such images too.
-#   the version after   the liveness probe asks a question, because a server that hangs keeps its port open
-#           (0.1.0: 408ca08db8fd0815). Only for images that contain ac7e86f2.
-CACHE=dd6b9bcdb602da62
 render none "${BASE[@]}"
-is "R1 its pod is the one that this list names. Another one? Read the list above this line" "$(j none 'one("Deployment"; "ping-valkey").spec.template' | jq -cS . | sha256sum | cut -c1-16)" "$CACHE"
 
 echo "O  off"
 render gateway "${BASE[@]}" -f "$TMP/gateway.yaml"
@@ -159,7 +145,7 @@ is "O5 without wallet no way opens for the gateway either" "$(holders nowallet) 
 render before "${PAY[@]}" --set merchant.payInApp=false,networkPolicy.testTarget=db-rw:5432,merchant.testShop=acme-books,functionTest.enabled=true
 is "O6 with images that cannot pay from the app no way opens, and no Pod of helm test asks for one" "$(holders before | grep -v function-test)
 $(j before '[.[] | select(.kind != "Deployment") | select(tostring | test("8081")) | .metadata.name] | names'); $(j before '[.[] | select(.kind == "Pod") | .metadata.name] | names')" "$SIGN_IN
-; ping-alone-test ping-fence-test ping-function-test ping-merchant-test"
+; ping-alone-test ping-fence-test ping-merchant-test"
 
 echo "T  tokens"
 render tested "${PAY[@]}" --set networkPolicy.testTarget=db-rw:5432,merchant.testShop=acme-books,functionTest.enabled=true --set jobs.items.grid-scan.enabled=true
@@ -382,40 +368,10 @@ echo "K  the classes"
 render old "${PAY[@]}" --set openbao.oldClassNames=true
 CLASSES='[.[] | select(.kind == "SecretProviderClass")]'
 is "K1 an update takes away none of them" "$(j old "$CLASSES | map(.metadata.annotations[\"helm.sh/resource-policy\"]) | unique | tostring")" '["keep"]'
-is "K2 the name says the content, and a pod mounts no other" "$(j old '([.[] | select(.kind == "SecretProviderClass") | .metadata.name] | unique) as $there | [runs | pod.volumes[]?.csi.volumeAttributes.secretProviderClass | select(.)] | unique | (map(test("-[0-9a-f]{8}$")) | unique | tostring) + " " + (. - $there | tostring)')" "[true] []"
+is "K2 the name says the content, and a pod mounts no other" "$(j old '([.[] | select(.kind == "SecretProviderClass") | .metadata.name] | unique) as $there | [runs | classes] | unique | (map(test("-[0-9a-f]{8}$")) | unique | tostring) + " " + (. - $there | tostring)')" "[true] []"
 is "K3 for one update each is there twice, with one content" "$(j old "$CLASSES | (map({key: .metadata.name, value: .spec}) | from_entries) as \$all | [\$all | to_entries[] | select(.key | test(\"-[0-9a-f]{8}$\")) | \$all[.key[:-9]] == .value] | unique | tostring")" "[true]"
 is "K3 and otherwise once" "$(j pay "$CLASSES | map(.metadata.name | test(\"-[0-9a-f]{8}$\")) | unique | tostring") $(j pay "$CLASSES | length * 2")" "[true] $(j old "$CLASSES | length")"
 is "K4 the pods are the same with and without the second name" "$(started pay old)" ""
-
-echo "H  the cache"
-is "H1 the data are written before the answer, never pushed out, and lie on a volume that an uninstall leaves" "$(j none 'one("Deployment"; "ping-valkey") as $d | one("PersistentVolumeClaim"; "ping-valkey") as $c | ($d | pod.containers[0].volumeMounts[] | select(.mountPath == "/data").name) as $n | (one("ConfigMap"; "ping-valkey").data["valkey.conf"] | split("\n") | map(select(test("^(dir|append|save|maxmemory-policy)"))) | join(", ")) + "; " + ($d | pod.volumes[] | select(.name == $n).persistentVolumeClaim.claimName) + " " + $c.metadata.annotations["helm.sh/resource-policy"] + " " + $d.spec.strategy.type')" 'dir /data, appendonly yes, appendfsync always, save "", maxmemory-policy noeviction; ping-valkey keep Recreate'
-mkdir -p "$TMP/cache/bin"
-printf '#!/bin/sh\necho "$@" | sed "s#%s/##g" >"%s"\n' "$TMP/cache" "$TMP/cache/asked" >"$TMP/cache/bin/valkey-server"
-# Lets in everybody ($OPEN) or whoever has the password, and then gives $ANSWER.
-printf '%s\n' '#!/bin/sh' 'if [ "$OPEN" = yes ] || [ "${REDISCLI_AUTH:-}" = example ]; then echo "$ANSWER"; else echo "NOAUTH Authentication required."; fi' >"$TMP/cache/bin/valkey-cli"
-chmod +x "$TMP/cache/bin/valkey-server" "$TMP/cache/bin/valkey-cli"
-# start <password>: the start of the cache with that password file
-start() {
-  rm -rf "$TMP/cache/run"; mkdir "$TMP/cache/run"
-  printf '%s' "$1" >"$TMP/cache/password"
-  j none 'one("ConfigMap"; "ping-valkey").data["valkey.conf"]' >"$TMP/cache/valkey.conf"
-  j none 'one("Deployment"; "ping-valkey") | pod.containers[0].args[0]' | sed "s#/run/secrets/ping/cache-password#$TMP/cache/password#; s#/etc/valkey/#$TMP/cache/#; s#/run/valkey/#$TMP/cache/run/#g" >"$TMP/cache/start.sh"
-  if PATH="$TMP/cache/bin:$PATH" sh "$TMP/cache/start.sh" >"$TMP/cache/said" 2>&1; then echo "starts on $(cat "$TMP/cache/asked") with $(cat "$TMP/cache/run/users.acl")"; else echo "no: $(cat "$TMP/cache/said")"; fi
-}
-NO="no: the password file is empty or holds more than letters and digits"
-is "H2 the server asks for the password of the file, and does not start on none or on one that could break the line" "$(start example); $(start ''); $(start 'exam +ple')" "starts on valkey.conf --aclfile run/users.acl with user default on >example ~* &* +@all; $NO; $NO"
-start example >/dev/null
-is "H3 the password stands in the list of users alone, for nobody else to read" "$(grep -rl example "$TMP/cache/run" "$TMP/cache/valkey.conf" "$TMP/cache/asked" "$TMP/cache/said" | sed "s#$TMP/cache/##"; stat -c %a "$TMP/cache/run/users.acl")" "$(printf 'run/users.acl\n600')"
-is "H3 in memory" "$(j none 'one("Deployment"; "ping-valkey") | pod | (.containers[0].volumeMounts[] | select(.mountPath == "/run/valkey").name) as $n | .volumes[] | select(.name == $n).emptyDir.medium')" Memory
-# healthy <OPEN> <ANSWER>: what the start probe and the readiness probe say
-healthy() {
-  for probe in startupProbe readinessProbe; do
-    j none "one(\"Deployment\"; \"ping-valkey\") | pod.containers[0].$probe.exec.command[2]" | sed "s#/run/secrets/ping/cache-password#$TMP/cache/password#" >"$TMP/cache/probe.sh"
-    if OPEN=$1 ANSWER=$2 PATH="$TMP/cache/bin:$PATH" sh "$TMP/cache/probe.sh"; then echo yes; else echo no; fi
-  done | xargs
-}
-is "H4 healthy is a server that refuses without the password and answers with it: not one that is open, loads or is away" "$(healthy no PONG); $(healthy yes PONG); $(healthy no LOADING); $(healthy yes 'Could not connect')" "yes yes; no no; no no; no no"
-is "H5 one that hangs is ended after a minute without an answer, and any answer will do" "$(j none 'one("Deployment"; "ping-valkey") | pod.containers[0].livenessProbe | tostring')" '{"exec":{"command":["valkey-cli","ping"]},"periodSeconds":10,"timeoutSeconds":5,"failureThreshold":6}'
 
 echo "A  who is signed in"
 # Everything is on, so that no pod is forgotten: the payouts, the jobs, the gate, the gateway and helm test.
@@ -452,8 +408,8 @@ opens() {
 is "A3 no public path leads to them" "$(opens all)" "/auth, /device"
 is "A3 nor the gate of the back office" "$(j all '[one("Deployment"; "ping-gate") | pod.containers[].args[]? | select(test("//ping-auth[:/]"))] | length')" 0
 is "A4 no pod asks for a file outside the folder of its account and the shared tier: it would wait for ever" "$(j all 'reads as $reads | [runs | .metadata.name as $n | pod.serviceAccountName as $a | classes | $reads[.][] | capture("/sa/(?<of>[^/]+)/").of | select(. != $a) | $n + " in " + .] | unique | join("; ")')" ""
-is "A4 the seeds are read by auth, and nobody else has its account but its cache" "$(j all 'reads as $reads | ([runs | select([classes | $reads[.][]] | any(test("sign-seed"))) | .metadata.name] | names) + "; " + ([runs | select(pod.serviceAccountName == "ping-auth") | .metadata.name] | names)')" "ping-auth; ping-auth ping-auth-valkey"
-is "A4 auth reads nothing that others read" "$(j all 'reads as $reads | [one("Deployment"; "ping-auth") | classes | $reads[.][]] | join(" ")')" "mounted/data/default/sa/ping-auth/ping-auth-cache-password/e1 mounted/data/default/sa/ping-auth/ping-sign-seed-a/e1 mounted/data/default/sa/ping-auth/ping-sign-seed-b/e1"
+is "A4 the seeds are read by auth, and nobody else has its account" "$(j all 'reads as $reads | ([runs | select([classes | $reads[.][]] | any(test("sign-seed"))) | .metadata.name] | names) + "; " + ([runs | select(pod.serviceAccountName == "ping-auth") | .metadata.name] | names)')" "ping-auth; ping-auth"
+is "A4 auth reads nothing that others read" "$(j all 'reads as $reads | [one("Deployment"; "ping-auth") | classes | $reads[.][]] | join(" ")')" "mounted/data/default/sa/ping-auth/ping-sign-seed-a/e1 mounted/data/default/sa/ping-auth/ping-sign-seed-b/e1"
 is "A4 the Job makes them there, 64 letters and digits" "$(j none '[.[] | select(.kind | IN("Job", "ConfigMap")) | tostring | scan("default/sa/ping-auth/ping-sign-seed-[ab]/e1 [0-9]+ [0-9]+")] | unique | join("; ")')" "default/sa/ping-auth/ping-sign-seed-a/e1 64 0; default/sa/ping-auth/ping-sign-seed-b/e1 64 0"
 render other "${BASE[@]}" --set signInSeed=b
 render anew "${BASE[@]}" --set generatedSecrets.sign-seed-a.epoch=2
@@ -468,14 +424,8 @@ is "A7 user and wallet, and they alone, answer the account that the pod of auth 
 is "A7 and check its token with the keys of the cluster" "$(j none '[one("Deployment"; "ping-user", "ping-wallet") | [env("CLUSTER_KEYS", "CLUSTER_ISSUER", "NODE_EXTRA_CA_CERTS")] | join(" ")] | unique | join("; ")')" "https://kubernetes.default.svc/openid/v1/jwks https://kubernetes.default.svc.cluster.local /var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 is "A8 every path that a service is told is mounted" "$(for name in $(j all '.[] | select(.kind == "Deployment") | .metadata.name'); do files all "$name"; done | xargs)" ""
 is "A9 the seven are not ready before they have the keys, and are asked every ten seconds or more often" "$(j all '[.[] | select(.kind == "Deployment" and env("JWT_PUBLIC_KEYS_URL")) | . as $d | pod.containers[0].readinessProbe | select((.httpGet.path | IN("/readyz", "/health/ready") | not) or .periodSeconds > 10) | $d.metadata.name] | names')" ""
-OF_AUTH='one("Deployment"; "ping-auth-valkey")'
-is "A10 auth has a cache of its own, and each cache admits its own readers" "$(j all 'one("Deployment"; "ping-auth") | env("REDIS_URL")') $(j all '[one("NetworkPolicy"; "ping-auth-valkey", "ping-valkey").spec.ingress[].from[].podSelector.matchExpressions[].values | names] | join("; ")')" "redis://ping-auth-valkey:6379 auth; claim compliance config gamification notify offramp transfer wallet"
-# same <render>: the pod of a cache without its name, its account, its size and its password
-same() { j "$1" "$2"' | .spec | del(.template.spec.containers[0].resources, .template.metadata.annotations) | tostring | gsub("auth-(?<name>valkey|cache-password)"; .name) | gsub("ping-valkey-[0-9a-f]{8}"; "CLASS") | sub("\"serviceAccountName\":\"ping-auth\""; "\"serviceAccountName\":\"ping\"")'; }
-is "A10 it is the same server as the other one, so what H says holds for it too" "$(same all "$OF_AUTH" | sha256sum)" "$(same all 'one("Deployment"; "ping-valkey")' | sha256sum)"
-is "A10 with the same rules for its data" "$(j all '[one("ConfigMap"; "ping-auth-valkey", "ping-valkey").data["valkey.conf"] | sub("maxmemory [0-9a-z]+"; "")] | unique | length') $(j all 'one("PersistentVolumeClaim"; "ping-auth-valkey") | .metadata.annotations["helm.sh/resource-policy"] + " " + .metadata.labels["openova.io/volume-name"] + " " + .spec.resources.requests.storage')" "1 keep auth-cache 1Gi"
-render external "${BASE[@]}" --set cache.install=false,cache.external.url=redis://cache:6379,cache.external.passwordPath=mounted/data/default/shared/cache/e3
-is "A11 with a cache from elsewhere auth uses that one, as all do" "$(j external '[.[] | select(.kind == "Deployment") | env("REDIS_URL") | select(.)] | unique | join(" ")') $(j external 'reads as $reads | [one("Deployment"; "ping-auth") | classes | $reads[.][]] | .[0]') $(j external '[.[] | select(.metadata.name | test("valkey"))] | length')" "redis://cache:6379 mounted/data/default/shared/cache/e3 0"
+is "A10 auth keeps who is signed in at an instance of its own" "$(j all '[.[] | select(.kind == "Deployment") | env("REDIS_URL") as $at | select($at) | {at: $at, of: .metadata.name}] | group_by(.at)[] | .[0].at + ": " + ([.[].of] | names)')" "redis://ping-auth-rtz-a-valkey:6379: ping-auth
+redis://ping-data-rtz-a-valkey:6379: ping-claim ping-compliance ping-config ping-gamification ping-notify ping-offramp ping-transfer ping-wallet"
 refused "services.earn-vault calls auth, and services.auth is off" "${BASE[@]}" --set services.auth.enabled=false
 refused "networkPolicy.enabled needs a cluster with cilium.io/v2: user and wallet check" -f "$TMP/base.json" --api-versions apps/v1/Deployment
 refused "networkPolicy.enabled needs a cluster with cilium.io/v2: user and wallet check" --api-versions apps/v1/Deployment
@@ -485,9 +435,10 @@ render offline -f "$TMP/base.json"
 is "A12 a render without a cluster contains the same objects as an install" "$(j offline tostring | sha256sum)" "$(j none tostring | sha256sum)"
 
 echo "C  the Pods of helm test"
-is "C1 there while the test of the fence is" "$(j tested '[.[] | select(.kind == "Pod") | .metadata.name] | names') | $(j pay '[.[] | select(.kind == "Pod") | .metadata.name] | names')" "ping-alone-test ping-fence-test ping-function-test ping-merchant-test ping-merchant-way-test ping-sibling-test ping-wallet-way-test | "
-c() { j tested "one(\"Pod\"; \"ping-$1\") | $2"; }
-is "C2 a pod of another product and one of ours with the account of wallet find the port closed" "$(c fence-test '.metadata.labels["app.kubernetes.io/instance"] + " " + env("TARGETS")'); $(c sibling-test '.metadata.labels["app.kubernetes.io/component"] + " " + .spec.serviceAccountName + " " + env("CONTROL") + " " + env("TARGETS") + " " + env("WANT")')" "ping-somebody-else ping-auth-valkey:6379 ping-valkey:6379 ping-auth:80 ping-user:80 ping-merchant:80 ping-merchant-internal:8081; user ping db-rw:5432 ping-merchant-internal:8081 closed"
+is "C1 there while the test of the fence is" "$(j tested '[.[] | select(.kind == "Pod") | .metadata.name] | names') | $(j pay '[.[] | select(.kind == "Pod") | .metadata.name] | names')" "ping-alone-test ping-fence-test ping-merchant-test ping-merchant-way-test ping-sibling-test ping-wallet-way-test | "
+# c <name> <jq program>: over the Pod of that test, also where a Job makes it
+c() { j tested "(one(\"Pod\"; \"ping-$1\") // (one(\"Job\"; \"ping-$1\") | .spec.template)) | $2"; }
+is "C2 a pod of another product and one of ours with the account of wallet find the port closed" "$(c fence-test '.metadata.labels["app.kubernetes.io/instance"] + " " + env("TARGETS")'); $(c sibling-test '.metadata.labels["app.kubernetes.io/component"] + " " + .spec.serviceAccountName + " " + env("CONTROL") + " " + env("TARGETS") + " " + env("WANT")')" "ping-somebody-else ping-auth:80 ping-user:80 ping-merchant:80 ping-merchant-internal:8081; user ping db-rw:5432 ping-merchant-internal:8081 closed"
 is "C3 the pods that try the way carry the labels and the account of the two programs" "$(for p in wallet-way-test merchant-way-test; do c $p '[.metadata.labels["app.kubernetes.io/component"], .spec.serviceAccountName, env("OTHER")] | join(" ")'; done)" "wallet ping http://ping-merchant-internal:8081/internal/v1/payments
 merchant ping-merchant http://ping-wallet/internal/v1/payer-checks"
 is "C4 no Pod of helm test is ever ready" "$(j tested '[.[] | select(.kind == "Pod" and (.metadata.name | test("way|sibling|alone|fence-test"))) | .spec.containers[].readinessProbe.exec.command] | unique | tostring')" '[["false"]]'

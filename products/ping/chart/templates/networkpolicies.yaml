@@ -1,8 +1,8 @@
 {{- /*
 The network fence of the release. It starts with every pod closed in both directions, but for the
-rest of the namespace (the databases too), DNS, OpenBao and the stores as targets, and then adds:
+rest of the namespace (the databases and the two cache instances too, whose own rules say who comes
+in), DNS, OpenBao and the stores as targets, and then adds:
 - at each service, the services whose `calls` names it, the enabled jobs that ask it and the gate;
-- at each cache, the services that use it: at that of auth, auth alone;
 - the gateway, where a public route leads. Gateway traffic carries the reserved identity `ingress`
   of Cilium, which no podSelector, namespaceSelector or ipBlock matches, hence the
   CiliumNetworkPolicy. Where the cluster does not serve that kind, the Organization's own rules
@@ -32,8 +32,6 @@ The fence renders bound or not.
 {{- $routed := include "ping.routed" . | fromJsonArray }}
 {{- $callers := dict }}
 {{- $internet := dict }}
-{{- $caches := include "ping.caches" . | fromJson }}
-{{- $cached := dict }}
 {{- $checks := list }}
 {{- $alone := list }}
 {{- range $name := keys .Values.services | sortAlpha }}
@@ -43,10 +41,6 @@ The fence renders bound or not.
 {{- $_ := set $callers . (append (get $callers . | default list) $name) }}
 {{- end }}
 {{- with include "ping.internet" (dict "root" $ "name" $name) | fromJsonArray }}{{ $_ := set $internet $name . }}{{ end }}
-{{- if $caller.cache }}
-{{- $cache := include "ping.cacheOf" (dict "root" $ "name" $name) }}
-{{- $_ := set $cached $cache (append (get $cached $cache | default list) $name) }}
-{{- end }}
 {{- if has $name (list "user" "wallet") }}{{ $checks = append $checks $name }}{{ end }}
 {{- if not (or $caller.database $caller.cache $caller.calls) }}{{ $alone = append $alone $name }}{{ end }}
 {{- end }}
@@ -101,7 +95,6 @@ spec:
         {{- if ne (include "openova.openbao.listenerStage" .) "both-clients-plain" }}
         - {protocol: TCP, port: 8202}
         {{- end }}
-{{- $alone = concat $alone (keys $caches | sortAlpha) }}
 {{- if .Values.networkPolicy.denyOthers }}
 ---
 {{- /*
@@ -255,38 +248,6 @@ spec:
       toPorts:
         - ports:
             - {port: "443", protocol: TCP}
-{{- end }}
-{{- range $component, $_ := $caches }}
-{{- $args := dict "root" $ "component" $component }}
-{{- with get $cached $component }}
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "ping.name" $args }}
-  namespace: {{ $.Release.Namespace | quote }}
-  labels:
-    {{- include "ping.labels" $args | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "ping.selector" $args | nindent 6 }}
-  policyTypes: [Ingress, Egress]
-  egress:
-    {{- include "ping.dnsRule" $ | nindent 4 }}
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: bp-ping
-              app.kubernetes.io/instance: {{ $.Release.Name | quote }}
-            matchExpressions:
-              - key: app.kubernetes.io/component
-                operator: In
-                values: {{ toJson . }}
-      ports:
-        - {protocol: TCP, port: 6379}
-{{- end }}
 {{- end }}
 {{- if include "ping.payments" . }}
 ---

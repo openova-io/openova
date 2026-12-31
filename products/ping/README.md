@@ -2,9 +2,9 @@
 
 Peer-to-peer money transfer settled in USDC on Solana, claimed by a link. `bp-ping` is an Application
 Blueprint, not part of the control plane: an Organization installs it, and one release brings the 14
-back-end services, the claim pages, the public site, the back office behind the sign-in gate, the
-cache and the scheduled jobs. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md) says where
-Blueprints stand in the platform.
+back-end services, the claim pages, the public site, the back office behind the sign-in gate and the
+scheduled jobs. Its databases and its two caches are Applications of their own.
+[docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md) says where Blueprints stand in the platform.
 
 This folder holds the card ([blueprint.yaml](blueprint.yaml)) and the chart ([chart/](chart/)). The
 code, the images and the runbooks of the product live in the Ping repository
@@ -28,9 +28,10 @@ helm test ping
 |---|---|---|
 | A cluster with Cilium | `networkPolicy.enabled` | An install without `cilium.io/v2` is refused, see [Network rules](#network-rules) |
 | Three PostgreSQL databases | `requires` of the card: the aliases `ledger`, `transfer`, `usersvc` | Ordered with Ping, see [The order](#the-order). The role owns its database: three services run their migrations with it |
+| Two instances of [bp-valkey-instance](../../platform/valkey-instance/) | `cache.instance`, `cache.authInstance` | Ordered before Ping in the same Organization, each with the profile `durable`, see [Cache](#cache) |
 | Images of Ping | `services.<name>.image` | Built and signed by the platform as `ghcr.io/openova-io/openova/ping-<name>`, by tag and digest. A bound release refuses a service whose image is not published. All of one commit, and one that knows the seeds of the [sign-in](#sign-in): older ones do not start |
-| The registry address of the installation | `global.imageRegistry` of the chart | The platform supplies it; an order that names it is refused. It takes the place of `ghcr.io` in every image under `ghcr.io/openova-io/`, and Valkey, oauth2-proxy and curl come through its proxy paths. An image whose repository names a host of its own keeps its address and may need a further name in `imagePullSecrets`; so can a private copy of one of the three. The render refuses an empty registry as soon as something that runs one of the three without such a copy is on |
-| The four switches below | `cache.install`, `secretsBirth.enabled`, `functionTest.enabled`, `services.back-office.enabled` | All off by default |
+| The registry address of the installation | `global.imageRegistry` of the chart | The platform supplies it; an order that names it is refused. It takes the place of `ghcr.io` in every image under `ghcr.io/openova-io/`, and oauth2-proxy and curl come through its proxy paths. An image whose repository names a host of its own keeps its address and may need a further name in `imagePullSecrets`; so can a private copy of one of the two. The render refuses an empty registry as soon as something that runs one of the two without such a copy is on |
+| The three switches below | `secretsBirth.enabled`, `functionTest.enabled`, `services.back-office.enabled` | All off by default |
 | Every address outside the cluster | Entries of `vendors` | None is open by default, not even the public Solana network. Without a provider of text messages, which carry the sign-in code, nobody can sign in |
 | A Gateway and hosts | `gateway.parentRefs`; `hosts`, or the endpoints of the card | Without a host an entry point is not public. A route hangs on the encrypted listener alone, see [Public paths](#public-paths) |
 
@@ -38,9 +39,8 @@ Nothing bound, the chart renders its ServiceAccounts and the network fence, and 
 
 | Switch | Turns on | While it is off |
 |---|---|---|
-| `cache.install` | Two Valkey servers with a volume each: one for `auth`, one for all others | `cache.external` must name another cache, or the render fails |
 | `secretsBirth.enabled` | The Job that makes the random values in OpenBao, once | The pods wait for values nobody makes |
-| `functionTest.enabled` | The Pod of `helm test` | Nothing tests the release |
+| `functionTest.enabled` | The Job of `helm test` | Nothing tests the release |
 | `services.back-office.enabled` | The back office and its sign-in gate | See [Back office](#back-office) |
 
 **Payouts are off** (`services.offramp`): without a provider the service still answers that a payout
@@ -54,69 +54,61 @@ names the address of that check gets the phone number and country of every custo
 alone lifts the limit, so it is no setting. It comes as a service of this chart or as an item of the
 catalog.
 
-Size with the caches on: 17 pods, requests of 615m CPU and 920 MiB, limits of 7.4 CPU and 6.6 GiB, and
-volumes of 5 GiB and 1 GiB. The payout service adds 30m CPU and 48 MiB, the back office and its gate 25m and
-48 MiB. Each server of `bp-postgres` comes on top. An update of every service needs 545m CPU and 824 MiB
+Size: 15 pods, requests of 545m CPU and 824 MiB, limits of 6.9 CPU and 4.1 GiB, no volume. The payout
+service adds 30m CPU and 48 MiB, the back office and its gate 25m and 48 MiB. On top come each server of
+`bp-postgres` and the two cache instances, each by default with requests of 100m CPU and 1 GiB, a limit of
+2 GiB and a volume of 5 GiB; a smaller `maxmemoryMiB` at their order makes them smaller. An update of every service needs 545m CPU and 824 MiB
 more for its time. The requests must fit the quota of the Organization's plan. They are what a system
 with few users asks for; of the memory only that of `compliance` is measured, while it loads its list.
 Look at the use of an installation before many people pay with it.
 
 ## The order
 
-Order Ping with `POST /catalyst/v1/apps/instances`. The install dialog of the sovereign-admin console
+**First the two caches.** Order `bp-valkey-instance` twice in the same Organization with
+`"values": {"profile": "durable"}`, here under the names `ping-data` and `ping-auth`. A name has at most 39
+characters. Ping takes the name of the release, which is the name of the Application and the letter of its
+place, such as `ping-data-rtz-a`.
+
+**Then Ping,** with `POST /catalyst/v1/apps/instances`. The install dialog of the sovereign-admin console
 uses the same address and asks for each alias whether to create a database or to reuse one, but it
-sends no `values`, and without a cache Ping does not render. The chart is the same in every case
-below: it reads the files of each alias and never the name of a server.
-
-**No order can succeed today**, also once the images are published:
-
-| The order | What stops it |
-|---|---|
-| `create` for each alias | The install route gives the three servers no name of their own, so each calls its cluster `postgres` (`instance.name` of [bp-postgres](../../platform/postgres/)). They share the namespace of the Organization, and the second release stops at an object of the first |
-| `reuse` of one server for more than one alias | The install route refuses it: `409 context-exists` |
-| `reuse` of three servers, each ordered before with an `instance.name` of its own | The names differ, but with Ping they request 2095m CPU, and the largest plan admits 2073m for everything its products run |
-
-The platform has to give each server its own name, or let one server serve several aliases of one
-order. The databases stay three, each with an owner of its own: with one owner for all, the service
-that holds the names of the customers could write into the ledger.
-
-**A server for each database**, the default. The platform makes three Applications of `bp-postgres`:
-`ping-ledger`, `ping-transfer` and `ping-usersvc`.
+sends no `values`, and without the names of its caches Ping does not render.
 
 ```json
 {
   "blueprint": "bp-ping", "org": "acme", "name": "ping", "topology": "singleton",
   "values": {
-    "cache": {"install": true},
+    "cache": {"instance": "ping-data-rtz-a", "authInstance": "ping-auth-rtz-a"},
     "secretsBirth": {"enabled": true},
     "functionTest": {"enabled": true},
     "vendors": {}
   },
   "backing": [
-    {"capability": "postgres", "alias": "ledger", "mode": "create"},
-    {"capability": "postgres", "alias": "transfer", "mode": "create"},
-    {"capability": "postgres", "alias": "usersvc", "mode": "create"}
+    {"capability": "postgres", "alias": "ledger", "mode": "reuse", "instance": "ping-db"},
+    {"capability": "postgres", "alias": "transfer", "mode": "reuse", "instance": "ping-db"},
+    {"capability": "postgres", "alias": "usersvc", "mode": "reuse", "instance": "ping-db"}
   ]
 }
 ```
 
+`ping-db` is a server of `bp-postgres` ordered before. It holds three databases, each with an owner of its
+own: with one owner for all, the service that holds the names of the customers could write into the ledger.
+With `"mode": "create"` and no `instance` an alias gets a server of its own. The chart is the same in both
+cases: it reads the files of each alias and never the name of a server.
+
+**One server for each alias does not fit any plan today.** Three servers request 1500m CPU, the two caches
+200m and Ping 545m, and the largest plan admits 2073m for everything its products run. With one server it is
+1245m.
+
+**The Application must name both caches in `spec.dependsOn`, and the order cannot do that yet.** The platform
+fences each release: its pods reach the pods of another release only when the Application depends on that
+one. The install route writes such an entry for a server in `backing` and for a Blueprint of which the
+Organization has one instance, and takes none from the request. Until it does, the two entries are added to
+the file of the Application in the Git repository of the Organization. Without them no service that uses a
+cache becomes ready.
+
 The entries of `vendors` are confidential and belong in the order, never into this repository. **Left
 empty as here, the install fails:** `wallet` waits for the Solana network and `compliance` for the
 sanctions list, and no host is open to them ([Outside providers and hosts](#outside-providers-and-hosts)).
-
-**Servers that exist already.** Order `bp-postgres` first, here under the name `ping-db`, in the same
-Organization. Then the same request with this `backing`:
-
-```json
-"backing": [
-  {"capability": "postgres", "alias": "ledger", "mode": "reuse", "instance": "ping-db"},
-  {"capability": "postgres", "alias": "transfer", "mode": "reuse", "instance": "ping-db"},
-  {"capability": "postgres", "alias": "usersvc", "mode": "reuse", "instance": "ping-db"}
-]
-```
-
-The platform refuses one server for more than one alias today (see above). Until that changes, name
-another `instance` for each alias.
 
 ## Credentials
 
@@ -128,6 +120,7 @@ service finds the path of each credential in `<VARIABLE>_FILE`.
 |---|---|---|
 | Databases | The binding of each alias, mounted at `/bindings/<alias>`. Its path ends with `binding-<alias>`, or with `binding-<release>-<alias>` where products share a namespace: they share this tier too | The namespace |
 | `generatedSecrets` | Made in OpenBao by the Job of [secrets-lib](../../platform/secrets-lib/), once per release, with `secretsBirth.enabled`. In the folder `ping` | The one ServiceAccount that reads it |
+| The passwords of the two caches | The class `<instance>-valkey-password` of each instance, at `/run/secrets/cache` | The namespace |
 | `vendors.<name>.credentials` | An entry of the Organization's credential store. The value here is the name of that entry. In the folder `vendors/<name>`, a volume of its own that exists only while the entry is enabled | The namespace |
 
 The entries of `vendors` lie in the shared tier of the namespace: any pod of the Organization's
@@ -142,8 +135,7 @@ The name of each SecretProviderClass ends with a hash of its content. An update 
 the Deployments, and a pod mounts its files once: under a fixed name a new pod could start with the old
 list. So it waits for a class of its own, and the old pod serves until the new one is ready.
 
-- **Not so the caches and the gate:** their old pod stops first. Until the new one runs, `auth`, `claim`
-  and `transfer` are not ready without their cache, and the back office is away without the gate.
+- **Not so the gate:** its old pod stops first, and until the new one runs the back office is away.
 - **The old class stays.** An old pod that is evicted, drained or deleted before the new one is ready
   still finds its own list, and so does the pod of a scheduled job. No later update removes a class, nor
   does an uninstall: they hold paths and no values, and whoever removes a release names those that stay.
@@ -152,10 +144,9 @@ list. So it waits for a class of its own, and the old pod serves until the new o
   and the way by hand stand in [values.yaml](chart/values.yaml), at `openbao`.
 - **A class that changes replaces its pods.** The address of OpenBao stands in every class. When the
   platform changes `global.openbaoListenerStage` and the address changes with it, every Deployment with
-  a credential gets new pods at once, the cache too. **So the stage stays as it is until the images of
-  `transfer` and `wallet` contain Ping's commit `ac7e86f2`:** older ones give a cache up for good after 1.2
-  seconds, and somebody has to start them anew. No test of the chart sees that change, because the value
-  comes from the platform.
+  a credential gets new pods at once, and each cache instance restarts for the same reason. **So the stage
+  stays as it is until the images of `transfer` and `wallet` contain Ping's commit `ac7e86f2`**, see
+  [Cache](#cache). No test of the chart sees that change, because the value comes from the platform.
 
 **Only an update shows such a fault.** A render, a test with the images and a first installation all pass,
 because there every pod waits for a class that does not exist yet. So a change to what a pod mounts is
@@ -301,24 +292,28 @@ know, and read the last field of that line in the log of `web`. It has to end wi
 ## Cache
 
 Ping keeps claims, payout records with their guards against a double payment and run-time settings in
-the cache and nowhere else. `auth` keeps sessions and paired devices in one of its own (`cache.ofAuth`),
-because its account cannot read the password of the other. So each Valkey of this chart is a store:
-an append-only file on a volume, written to the disk before each answer, `noeviction`, one server,
-no cluster mode because one script uses several keys. **Losing the volume of the first can pay out
-twice;** losing that of `auth` signs every user out. No backup of either exists; until one does and was
-restored once, move test money only. Helm leaves the volumes in place when Ping is uninstalled or
-`cache.install` is turned off: installed again under the same name, Ping finds the old records.
+the cache and nowhere else: `cache.instance`. `auth` keeps sessions and paired devices in one of its own,
+`cache.authInstance`. The render refuses one name for both. So each instance is a store and needs the
+profile `durable`: an append-only file on a volume, no eviction, one server. The chart cannot see the
+profile of an instance; with `cache` it would lose everything at a restart.
 
-**What a backup must hold:** the databases `ledger`, `transfer` and `usersvc`, and the volume of the first,
-all of one moment. The platform makes none by installing Ping.
+- **The file is written once a second,** not before each answer. A server that dies can forget its last
+  second, also the guard of a payout that has just gone out. **So the render refuses the payout service
+  together with `VENDORS_LIVE`:** real money is paid out only with a store that writes before it answers.
+- **Losing the volume of the first can pay out twice;** losing that of `auth` signs every user out. No
+  backup of either exists; until one does and was restored once, move test money only. The volumes stay
+  when an instance is removed.
+- **Every ServiceAccount of the namespace can mount both passwords,** also those of another product of the
+  Organization, and so read the sessions. Give Ping a namespace it shares with nobody before real money
+  moves.
+- **A new password:** raise `generatedSecrets.password.epoch` of the instance, then restart the pods of
+  Ping that use it. They read the file at their start.
+- **An instance that restarts keeps its data.** `transfer` and `wallet` find it again only with images that
+  contain Ping's commit `ac7e86f2`: older ones give a cache up for good after 1.2 seconds, and somebody has to
+  start them anew.
 
-**A change of its pod starts a server anew, on the same data.** For the first one only with images of `transfer` and
-`wallet` that contain Ping's commit `ac7e86f2`: older ones do not find it again. `tests/payments.sh` (R1) stops
-such a change until somebody has written down why the images on offer survive it.
-
-`cache.install: false` takes another cache of the same namespace by `cache.external`, for `auth` too: its
-address, and the place of its password in OpenBao. It must keep the four properties above. That place is one
-which every pod of the namespace can read, and so are the sessions then.
+**What a backup must hold:** the databases `ledger`, `transfer` and `usersvc`, and the volume of the first
+instance, all of one moment. The platform makes none by installing Ping.
 
 ## Public paths
 
@@ -383,7 +378,7 @@ One template makes every Deployment and its Service from `services` on top of `s
 
 - **One pod each.** `services.<name>.replicas: 2` adds a second one, a spread over two machines and
   a disruption budget.
-- **One region.** The card allows `singleton` alone: each cache runs once, on one volume.
+- **One region.** The card allows `singleton` alone: each cache instance runs once, on one volume.
 - **An update stops nothing.** The new pod must be ready before the old one goes
   (`serviceDefaults.rollingUpdate`), and one that never becomes ready replaces nothing. This needs
   room for a second pod of what changes: a changed setting restarts the 14 back-end services, new
@@ -397,14 +392,14 @@ One template makes every Deployment and its Service from `services` on top of `s
 - **Two copies of a service do no harm** in that time. Two of them do something by themselves: the
   claim repair of `transfer` never makes a second claim, and `compliance` replaces the sanctions
   list in one step. `strategy: Recreate` is there for a service of which this is not true.
-- **The caches and the gate stop first:** the volume of a cache takes one server, and with one pod
-  the platform's own check asks it of the gate. An update of the gate leaves only the back office
-  away for a moment. An update of the first cache leaves eight services without it until it is back, and
+- **The gate stops first:** with one pod the platform's own check asks it. An update of the gate leaves
+  only the back office away for a moment.
+- **A cache instance that restarts** leaves the services that use it without it until it is back, and
   while that of `auth` is away nobody can sign in.
-- **The images of the gate, the cache and curl are not ours.** They stand in
+- **The images of the gate and curl are not ours.** They stand in
   [values.yaml](chart/values.yaml) and [Chart.yaml](chart/Chart.yaml) by tag and digest, and no bot of
   this repository reads them there. The team of Ping, which maintains this card, follows the security
-  notices of the three projects and raises them with a change of this chart. The gate matters most: it
+  notices of the two projects and raises them with a change of this chart. The gate matters most: it
   stands before the staff's sign-in. v7.15.5 is the first version outside every notice its project had
   published by 24 December 2026, and the chart takes v7.15.6, which also has the newer Go.
 - **`compliance` is ready once it has seen a whole sanctions list.** A new pod finds it in the cache.
@@ -453,7 +448,7 @@ are asked and with which setting `migrate` runs, as a Job by hand, before it is 
 ## Network rules
 
 Every pod is closed in both directions, but for the namespace, DNS and OpenBao as targets. Open are
-the calls of `calls`, the users of each cache, the API of the cluster for those that check a token with its
+the calls of `calls`, the way of each service to its cache instance, the API of the cluster for those that check a token with its
 public keys (`user`, `wallet` and the payment gateway), the jobs that are on, the gate, the gateway for the
 public services, and the hosts of `vendors`, by name on TCP 443.
 
@@ -464,17 +459,17 @@ other, those of another product too. In Cilium a deny wins over every allow, so
 | Object | Closes |
 |---|---|
 | `<release>-fence-deny` | Every pod of Ping, for every pod that is not of this release. The gateway is no pod and still reaches the public services |
-| `<release>-alone-deny` | The way from the claim pages, the site, the caches and every service without database, cache and `calls` to any pod but DNS, and to the Kubernetes API |
+| `<release>-alone-deny` | The way from the claim pages, the site and every service without database, cache and `calls` to any pod but DNS, and to the Kubernetes API |
 
-Neither one covers the PostgreSQL server: its pods belong to another release, and its own Jobs reach
-it from the same namespace.
+Neither one covers the PostgreSQL server and the two caches: their pods belong to other releases. A pod of
+the namespace that belongs to no release can open a connection to them, and the password keeps it out.
 
 **To see them work on a cluster**, set `networkPolicy.testTarget` to the PostgreSQL server
 (`<name>-rw:5432`) and run `helm test`. Two Pods then open connections and send nothing:
 
 | Pod | It is | Must be closed | Must be open |
 |---|---|---|---|
-| `<release>-fence-test` | A pod of somebody else, by its labels | Both caches, `auth`, `user`, the payment gateway | The PostgreSQL server |
+| `<release>-fence-test` | A pod of somebody else, by its labels | `auth`, `user`, the payment gateway | The PostgreSQL server |
 | `<release>-alone-test` | A claim page, by its labels, that no Service sends a buyer to | `user`, the PostgreSQL server, the Kubernetes API | DNS |
 
 The result is the exit code, the last line of the log and the termination message of each Pod. With
@@ -518,7 +513,8 @@ reads the answer: no shell, no program of ours, no secret on a command line.
 
 ## Function test
 
-With `functionTest.enabled`, `helm test` starts one Pod. It waits until `auth`, `claim`, `ledger`,
+With `functionTest.enabled`, `helm test` starts one Job. It runs its Pod again until the test passes, for
+seven days at the most, and stays until the next test. The Pod waits until `auth`, `claim`, `ledger`,
 `transfer` and `user` say that they reach their stores. Then it asks the `user` service for a phone
 number nobody has: without the internal secret it must be refused, with it the answer must be
 "nobody". So a wrong secret, a database that is away or a missing table is found. The test writes

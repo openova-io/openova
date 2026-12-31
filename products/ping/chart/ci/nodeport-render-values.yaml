@@ -4,7 +4,7 @@
 # which chart/tests/render.sh checks.
 global:
   imageRegistry: registry.example.com
-cache: {install: true}
+cache: {instance: ping-data-rtz-a, authInstance: ping-auth-rtz-a}
 secretsBirth: {enabled: true}
 functionTest: {enabled: true}
 bindings:

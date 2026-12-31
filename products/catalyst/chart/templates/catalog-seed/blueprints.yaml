@@ -3466,7 +3466,7 @@ spec:
   card:
     title: Ping
     summary: Peer-to-peer money transfer settled in USDC on Solana, claimed by a link. Installs on the test network.
-    description: The back-end services of Ping, the claim pages, the public site, the back office behind the sign-in gate and the scheduled jobs. Needs three PostgreSQL databases, ordered beside it, and a provider of text messages, which carry the sign-in code.
+    description: The back-end services of Ping, the claim pages, the public site, the back office behind the sign-in gate and the scheduled jobs. Needs three PostgreSQL databases, ordered beside it, two Valkey instances, ordered before it, and a provider of text messages, which carry the sign-in code.
     tags: [payments, money-transfer, usdc, solana]
   requires:
   - capability: postgres
@@ -3498,17 +3498,6 @@ spec:
           clusters: [A]
           roles:
             A: singleton
-  regionLocalVolumes:
-  - name: cache
-    template: chart/templates/valkey.yaml
-    mountPath: /data
-    contents: [claims, payout records, run-time settings]
-    replication: none
-  - name: auth-cache
-    template: chart/templates/valkey.yaml
-    mountPath: /data
-    contents: [sessions, paired devices]
-    replication: none
   endpoints:
   - name: app
     hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}"
@@ -3550,31 +3539,18 @@ spec:
         type: object
         additionalProperties: false
         properties:
-          install:
-            type: boolean
-            default: false
-            description: The two Valkey servers of this chart, on volumes of 5Gi and 1Gi. Ping does not run without a cache.
-          external:
-            type: object
-            additionalProperties: false
-            description: A cache from elsewhere, while install is false.
-            properties:
-              url:
-                type: string
-                pattern: ^(rediss?://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.svc(\.cluster\.local)?)?)?(:[0-9]{1,5})?(/[0-9]{1,2})?)?$
-                default: ""
-                description: redis://<service>:<port> in the namespace of the Application, without a user or a password.
-              passwordPath:
-                type: string
-                pattern: ^(mounted/data/[a-z0-9-]+/shared/[a-z0-9-]+/e[1-9][0-9]*)?$
-                not:
-                  pattern: /shared/binding-
-                default: ""
-                description: "Where OpenBao holds its password, in the namespace of the Application: mounted/data/<namespace>/shared/<name>/e<N>. Never that of a database."
-              passwordKey:
-                type: string
-                pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
-                default: password
+          instance:
+            type: string
+            maxLength: 45
+            pattern: ^([a-z]([a-z0-9-]*[a-z0-9])?)?$
+            default: ""
+            description: The release name of a bp-valkey-instance of the profile durable, for all services but auth. Ping does not run without it; its Application names the instance in spec.dependsOn.
+          authInstance:
+            type: string
+            maxLength: 45
+            pattern: ^([a-z]([a-z0-9-]*[a-z0-9])?)?$
+            default: ""
+            description: "A second one, for auth alone: who is signed in."
       secretsBirth:
         type: object
         additionalProperties: false

@@ -2,9 +2,9 @@ apiVersion: v2
 name: bp-ping
 description: |
   Ping, peer-to-peer money transfer settled in USDC on Solana: the back-end services, the claim
-  pages, the public site, the back office behind the sign-in gate, the scheduled jobs and, until a
-  cache item is in the catalog, one Valkey server. The three databases arrive as bindings of
-  capability postgres and every credential as a file of the Secrets Store driver. The chart renders
+  pages, the public site, the back office behind the sign-in gate and the scheduled jobs. The three
+  databases arrive as bindings of capability postgres, the two caches are Applications of
+  bp-valkey-instance, and every credential as a file of the Secrets Store driver. The chart renders
   no Secret object, no ClusterRole and no database. See products/ping/README.md.
 type: application
 version: 0.1.0
@@ -23,8 +23,6 @@ annotations:
       image: docker.io/curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b
     - name: oauth2-proxy
       image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
-    - name: valkey
-      image: docker.io/valkey/valkey:8.1.13-alpine@sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1
 dependencies:
   # The library that lets a birth Job write each generated value into OpenBao, create-only.
   - name: secrets-lib

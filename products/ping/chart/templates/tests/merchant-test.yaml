@@ -20,7 +20,7 @@ list takes only a period that ended a minute ago, hence the wait before the last
 apiVersion: v1
 kind: Pod
 metadata:
-  name: {{ include "ping.name" $args }}
+  name: {{ $.Release.Name }}-merchant-test
   namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "ping.podLabels" $args | nindent 4 }}

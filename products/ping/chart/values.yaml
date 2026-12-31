@@ -7,9 +7,9 @@
 # The images of Ping are named under services.<name>.image. Their tag and digest are empty until the
 # platform has built and signed them: a bound release refuses a service without them.
 #
-# The three images that are not ours (Valkey, oauth2-proxy, curl) come through the registry of the
-# installation, so everything that runs one is off by default: cache.install, secretsBirth.enabled,
-# functionTest.enabled, services.back-office.enabled and each of jobs.items. For the same reason
+# The two images that are not ours (oauth2-proxy, curl) come through the registry of the installation,
+# so everything that runs one is off by default: secretsBirth.enabled, functionTest.enabled,
+# services.back-office.enabled and each of jobs.items. For the same reason
 # merchant.testShop and networkPolicy.testTarget are empty.
 global:
   # The registry address of the installation, without https://. The platform supplies it; it is no
@@ -239,9 +239,6 @@ generatedSecrets:
   sign-seed-b: {epoch: 1, length: 64}
   # What the services show each other. auth does not have it: it shows a token of its own account.
   internal: {epoch: 1, length: 48}
-  # The passwords of the two Valkey servers below. Unused when cache.install is false.
-  cache-password: {epoch: 1, length: 48}
-  auth-cache-password: {epoch: 1, length: 48}
   # The gate's own: it seals the session cookie (16, 24 or 32 characters).
   gate-cookie: {epoch: 1, length: 32}
   # oauth2-proxy refuses to start without a client secret. The client is public, so Keycloak holds
@@ -294,46 +291,16 @@ vendorStore:
 
 # ── Cache ───────────────────────────────────────────────────────────────────────────────────
 # Ping keeps claims, payout records with their double-payment guards, sessions and run-time settings
-# here and nowhere else, so this is a store: an append-only file on a volume, and never an eviction.
+# here and nowhere else. The servers are two Applications of bp-valkey-instance in the namespace of the
+# release, ordered before it with `profile: durable`: the profile cache forgets everything at a restart
+# and evicts what it has no room for. The Application of Ping names both in spec.dependsOn, or the fence
+# of the platform keeps their port closed. Without the two names a bound release does not render.
 cache:
-  # Valkey servers of this release, until the catalog has a cache item: one for auth alone and one for all
-  # others. false: the address and the password file below, for all of them, and without them a bound release
-  # does not render.
-  install: false
-  external:
-    # redis://host:port in the namespace of the release, without a user or a password.
-    url: ""
-    # Where OpenBao holds the password, in the shared tier of this namespace:
-    # mounted/data/<namespace>/shared/<name>/e<N>, and the key of the document.
-    passwordPath: ""
-    passwordKey: password
-  image:
-    # Behind global.imageRegistry, or as it stands when it begins with a host: a copy elsewhere.
-    repository: proxy-dockerhub/valkey/valkey
-    tag: 8.1.13-alpine
-    digest: sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1
-  # Refuses writes above it. The limit is twice as high: a rewrite of the file copies memory.
-  maxMemory: 1gb
-  # always: a write is on the disk before the answer, so a crash loses no payout guard. everysec is
-  # faster and can lose the last second.
-  appendFsync: always
-  storage:
-    size: 5Gi
-    # Empty: the default class of the cluster.
-    className: ""
-  runAsUser: 999
-  runAsGroup: 1000
-  resources:
-    requests: {cpu: 50m, memory: 64Mi}
-    limits: {cpu: 250m, memory: 2Gi}
-  # Where the server of auth differs from the one above. It holds who is signed in and which devices are
-  # paired: when these data are lost, everybody is signed out.
-  ofAuth:
-    maxMemory: 256mb
-    storage: {size: 1Gi}
-    resources:
-      requests: {cpu: 20m, memory: 32Mi}
-      limits: {cpu: 250m, memory: 512Mi}
+  # The Helm release of the instance for all services but auth, as status.perCluster[].hr of its
+  # Application shows it: the name of the Application with the region letter, for example ping-data-rtz-a.
+  instance: ""
+  # The one for auth alone: who is signed in and which devices are paired. Never the same.
+  authInstance: ""
 
 # ── Workloads ───────────────────────────────────────────────────────────────────────────────
 # What a service has unless it says otherwise.
@@ -358,7 +325,7 @@ serviceDefaults:
   calls: []
   # The path a caller's address of this service ends in.
   urlPath: ""
-  # Uses the cache: REDIS_URL, REDIS_PASSWORD_FILE and the network rule at the cache.
+  # Uses the cache: REDIS_URL, REDIS_PASSWORD_FILE and the label that the rule of the instance admits.
   cache: false
   # The alias of its database: POSTGRES_BINDING_DIR and the mount /bindings/<alias>.
   database: ""

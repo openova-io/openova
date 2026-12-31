@@ -153,8 +153,6 @@
         "sign-seed-a": {"$ref": "#/definitions/seed"},
         "sign-seed-b": {"$ref": "#/definitions/seed"},
         "internal": {"$ref": "#/definitions/generated"},
-        "cache-password": {"$ref": "#/definitions/generated"},
-        "auth-cache-password": {"$ref": "#/definitions/generated"},
         "gate-client": {"$ref": "#/definitions/generated"},
         "gate-cookie": {
           "type": "object",
@@ -208,35 +206,12 @@
       }
     },
     "cache": {
+      "description": "The release names of two instances of bp-valkey-instance in this namespace. Empty until they are ordered.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "install": {"type": "boolean"},
-        "external": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "url": {"type": "string", "pattern": "^(rediss?://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.svc(\\.cluster\\.local)?)?)?(:[0-9]{1,5})?(/[0-9]{1,2})?)?$"},
-            "passwordPath": {"type": "string", "pattern": "^(mounted/data/[a-z0-9-]+/shared/[a-z0-9-]+/e[1-9][0-9]*)?$", "not": {"pattern": "/shared/binding-"}},
-            "passwordKey": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"}
-          }
-        },
-        "image": {"$ref": "#/definitions/proxiedImage"},
-        "maxMemory": {"$ref": "#/definitions/maxMemory"},
-        "appendFsync": {"description": "no is refused: it can lose half a minute of payout guards.", "enum": ["always", "everysec"]},
-        "storage": {"$ref": "#/definitions/storage"},
-        "ofAuth": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "maxMemory": {"$ref": "#/definitions/maxMemory"},
-            "storage": {"$ref": "#/definitions/storage"},
-            "resources": {"$ref": "#/definitions/resources"}
-          }
-        },
-        "runAsUser": {"type": "integer", "minimum": 1},
-        "runAsGroup": {"type": "integer", "minimum": 1},
-        "resources": {"$ref": "#/definitions/resources"}
+        "instance": {"type": "string", "maxLength": 45, "pattern": "^([a-z]([a-z0-9-]*[a-z0-9])?)?$"},
+        "authInstance": {"type": "string", "maxLength": 45, "pattern": "^([a-z]([a-z0-9-]*[a-z0-9])?)?$"}
       }
     },
     "serviceDefaults": {"$ref": "#/definitions/service"},
@@ -433,15 +408,6 @@
           "path": {"type": "string", "pattern": "^/"},
           "service": {"type": "string", "minLength": 1}
         }
-      }
-    },
-    "maxMemory": {"type": "string", "pattern": "^[0-9]+(kb|mb|gb)$"},
-    "storage": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "size": {"type": "string", "minLength": 1},
-        "className": {"type": "string"}
       }
     },
     "seed": {

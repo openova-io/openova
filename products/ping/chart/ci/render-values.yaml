@@ -3,7 +3,7 @@
 # bp-ping in namespace default; every name is an example and nothing is a credential.
 global:
   imageRegistry: registry.example.com
-cache: {install: true}
+cache: {instance: ping-data-rtz-a, authInstance: ping-auth-rtz-a}
 secretsBirth: {enabled: true}
 functionTest: {enabled: true}
 bindings:

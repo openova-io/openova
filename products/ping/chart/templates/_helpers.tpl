@@ -365,54 +365,45 @@ own: whoever reads its seeds can sign in as anybody. Arguments: root, name.
 {{- end }}
 
 {{- /*
-ping.caches: the cache servers of the release as a JSON map, by component: ref (the generated value that
-is the password), account (of the pod), volume (its name in the card) and settings. auth has a server of
-its own, because its account cannot read the password of the other one. No other service uses a name that
-auth writes, and auth none of theirs. Empty without cache.install: then all use the one from elsewhere,
-whose password lies in the shared tier. Argument: the root.
+ping.cacheOf: the release name of the bp-valkey-instance that a service uses: cache.authInstance for auth,
+cache.instance for every other one. The two differ, because the first says who is signed in: with one
+instance for all, the pod of every service would hold its password. The name goes into the address, into
+the label that opens the instance and into the class that shows its password, so no order can write an
+address here. Arguments: root, name.
 */ -}}
-{{- define "ping.caches" -}}
-{{- $out := dict -}}
-{{- if .Values.cache.install -}}
-{{- $common := omit .Values.cache "ofAuth" -}}
-{{- $_ := set $out "valkey" (dict "ref" "cache-password" "account" .Release.Name "volume" "cache" "settings" $common) -}}
-{{- if (include "ping.service" (dict "root" . "name" "auth") | fromYaml).enabled -}}
-{{- $own := mergeOverwrite (deepCopy $common) (deepCopy .Values.cache.ofAuth) -}}
-{{- $_ := set $out "auth-valkey" (dict "ref" "auth-cache-password" "account" (include "ping.accountOf" (dict "root" . "name" "auth")) "volume" "auth-cache" "settings" $own) -}}
-{{- end -}}
-{{- end -}}
-{{- toJson $out -}}
-{{- end }}
-
-{{- /* ping.cacheOf: the component of the cache that a service uses. Arguments: root, name. */ -}}
 {{- define "ping.cacheOf" -}}
-{{- if and (eq .name "auth") .root.Values.cache.install }}auth-valkey{{ else }}valkey{{ end -}}
+{{- $cache := .root.Values.cache -}}
+{{- $field := ternary "authInstance" "instance" (eq .name "auth") -}}
+{{- $instance := toString (get $cache $field | default "") -}}
+{{- if not (and (regexMatch "^[a-z]([a-z0-9-]*[a-z0-9])?$" $instance) (le (len $instance) 45)) -}}
+{{- fail (printf "bp-ping: cache.%s is not the release name of a bp-valkey-instance in this namespace: order one with the profile durable for auth and one for all others" $field) -}}
+{{- end -}}
+{{- if and (include "ping.service" (dict "root" .root "name" "auth") | fromYaml).enabled (eq (toString $cache.instance) (toString $cache.authInstance)) -}}
+{{- fail "bp-ping: cache.instance and cache.authInstance are one: auth needs an instance of its own, or every service holds the password of who is signed in" -}}
+{{- end -}}
+{{- $instance -}}
 {{- end }}
 
 {{- /*
 ping.generatedSecrets: the values the birth Job writes, in the form of platform/secrets-lib, as
 JSON. Each belongs to one ServiceAccount, so no pod of another Application can mount it: the gate's
-two to the gate, the payment gateway's to it, the seeds of the sign-in and the password of its cache to
-auth, the others to the services. The two of a shop are the exception. A value nothing reads is left
-out. Argument: the root.
+two to the gate, the payment gateway's to it, the seeds of the sign-in to auth, the other to the
+services. The two of a shop are the exception. A value nothing reads is left out. Argument: the root.
 */ -}}
 {{- define "ping.generatedSecrets" -}}
 {{- $out := dict -}}
 {{- $gate := include "ping.gateHost" . -}}
 {{- $auth := (include "ping.service" (dict "root" . "name" "auth") | fromYaml).enabled -}}
-{{- $passwords := dict -}}
-{{- range include "ping.caches" . | fromJson }}{{ $_ := set $passwords .ref true }}{{ end -}}
 {{- range $name, $spec := .Values.generatedSecrets -}}
 {{- $account := $.Release.Name -}}
 {{- $read := true -}}
 {{- if hasPrefix "gate-" $name -}}
 {{- $account = include "ping.name" (dict "root" $ "component" "gate") -}}
 {{- $read = $gate -}}
-{{- else if or (hasPrefix "sign-seed-" $name) (eq $name "auth-cache-password") -}}
+{{- else if hasPrefix "sign-seed-" $name -}}
 {{- $account = include "ping.accountOf" (dict "root" $ "name" "auth") -}}
 {{- $read = $auth -}}
 {{- end -}}
-{{- if hasSuffix "cache-password" $name }}{{ $read = hasKey $passwords $name }}{{ end -}}
 {{- if $read -}}
 {{- $_ := set $out $name (dict "delivery" "mounted" "scope" "sa" "serviceAccount" $account "epoch" (int $spec.epoch) "length" (int $spec.length) "sharedAcrossRegions" false "perRelease" true) -}}
 {{- end -}}
@@ -437,23 +428,11 @@ Arguments: root, ref (a name of generatedSecrets).
 */ -}}
 {{- define "ping.credential" -}}
 {{- $root := .root -}}
-{{- $out := dict -}}
-{{- if and (eq .ref "cache-password") (not $root.Values.cache.install) -}}
-{{- $external := $root.Values.cache.external -}}
-{{- /* Never a database: its password would reach the nine services that use the cache. */ -}}
-{{- if regexMatch "/shared/binding-" $external.passwordPath }}{{ fail "bp-ping: cache.external.passwordPath is that of a database" }}{{ end -}}
-{{- if not $external.passwordPath }}{{ fail "bp-ping: cache.install is false: cache.external.passwordPath must say where the password lies" }}{{ end -}}
-{{- if not (regexMatch (printf "^mounted/data/%s/shared/[a-z0-9-]+/e[1-9][0-9]*$" $root.Release.Namespace) $external.passwordPath) -}}
-{{- fail (printf "bp-ping: cache.external.passwordPath: %q is not mounted/data/%s/shared/<name>/e<N>" $external.passwordPath $root.Release.Namespace) -}}
-{{- end -}}
-{{- $out = dict "file" .ref "path" $external.passwordPath "key" $external.passwordKey -}}
-{{- else -}}
 {{- $spec := get (include "ping.generatedSecrets" $root | fromJson) .ref -}}
 {{- if not $spec }}{{ fail (printf "bp-ping: %q is not an entry of generatedSecrets" .ref) }}{{ end -}}
 {{- $tier := "shared" -}}
 {{- if eq $spec.scope "sa" }}{{ $tier = printf "sa/%s" $spec.serviceAccount }}{{ end -}}
-{{- $out = dict "file" .ref "path" (printf "mounted/data/%s/%s/%s-%s/e%d" $root.Release.Namespace $tier $root.Release.Name .ref (int $spec.epoch)) "key" "password" -}}
-{{- end -}}
+{{- $out := dict "file" .ref "path" (printf "mounted/data/%s/%s/%s-%s/e%d" $root.Release.Namespace $tier $root.Release.Name .ref (int $spec.epoch)) "key" "password" -}}
 {{- toJson $out -}}
 {{- end }}
 
@@ -507,7 +486,6 @@ them signs, so their order counts. Arguments: root, name.
 {{- $root := .root -}}
 {{- $service := include "ping.service" . | fromYaml -}}
 {{- $refs := deepCopy $service.secrets -}}
-{{- if $service.cache }}{{ $_ := set $refs "REDIS_PASSWORD" (ternary "auth-cache-password" "cache-password" (eq (include "ping.cacheOf" .) "auth-valkey")) }}{{ end -}}
 {{- $found := dict -}}
 {{- range $variable, $ref := $refs -}}
 {{- $_ := set $found $variable (set (include "ping.credential" (dict "root" $root "ref" $ref) | fromJson) "folder" "ping") -}}
@@ -580,14 +558,14 @@ be read here, so its entry must name the host. Arguments: root, name.
 {{- end }}
 
 {{- /*
-ping.classFiles: the files of a component, as a JSON list of file, path and key: of the jobs, a cache
-or the gate, of a bound database, of an entry of `vendors`, or the generated values a service reads.
+ping.classFiles: the files of a component, as a JSON list of file, path and key: of the jobs or the
+gate, of a bound database, of an entry of `vendors`, or the generated values a service reads.
 Arguments: root, component.
 */ -}}
 {{- define "ping.classFiles" -}}
 {{- $root := .root -}}
 {{- $out := list -}}
-{{- $refs := get (dict "jobs" (list "internal") "valkey" (list "cache-password") "auth-valkey" (list "auth-cache-password") "gate" (list "gate-cookie" "gate-client")) .component -}}
+{{- $refs := get (dict "jobs" (list "internal") "gate" (list "gate-cookie" "gate-client")) .component -}}
 {{- if $refs -}}
 {{- range $refs }}{{ $out = append $out (include "ping.credential" (dict "root" $root "ref" .) | fromJson) }}{{ end -}}
 {{- else if hasPrefix "binding-" .component -}}
@@ -693,24 +671,6 @@ by the words with which platform/secrets-lib finds it for the birth Job. Argumen
 {{- end }}
 
 {{- /*
-ping.cacheURL: the address of the cache of a service, never with a password. One from elsewhere lies in
-the namespace of the release: the fence opens no other one, and what another namespace holds is not the
-order's to name. Arguments: root, name.
-*/ -}}
-{{- define "ping.cacheURL" -}}
-{{- if .root.Values.cache.install -}}
-redis://{{ include "ping.name" (dict "root" .root "component" (include "ping.cacheOf" .)) }}:6379
-{{- else -}}
-{{- $url := .root.Values.cache.external.url -}}
-{{- $namespace := .root.Release.Namespace -}}
-{{- if not (regexMatch (printf `^rediss?://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.%s(\.svc(\.cluster\.local)?)?)?(:[0-9]{1,5})?(/[0-9]{1,2})?$` (regexQuoteMeta $namespace)) $url) -}}
-{{- fail (printf "bp-ping: cache.install is false: cache.external.url is not redis://<service>:<port> in the namespace %s, without a user or a password" $namespace) -}}
-{{- end -}}
-{{- $url -}}
-{{- end -}}
-{{- end }}
-
-{{- /*
 ping.env: the environment variables of a service: its port, the addresses of the services it
 calls, its cache and database, its own plain values, the test phones (sign-in alone), how auth shows and
 user and wallet check who calls, what it needs for claim links, the way to the payment gateway (wallet
@@ -745,7 +705,9 @@ opens links as soon as it sees it. Arguments: root, name.
 {{- end }}
 {{- if $service.cache }}
 - name: REDIS_URL
-  value: {{ include "ping.cacheURL" . | quote }}
+  value: redis://{{ include "ping.cacheOf" . }}-valkey:6379
+- name: REDIS_PASSWORD_FILE
+  value: /run/secrets/cache/password
 {{- end }}
 {{- with $service.database }}
 - name: POSTGRES_BINDING_DIR

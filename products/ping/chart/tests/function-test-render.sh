@@ -27,7 +27,8 @@ echo "[function-test] Case 1: the bound render carries the test"
 helm template ping "$CHART_DIR" -f "$CI" > "$TMP/on.yaml"
 python3 "$CHECK" --chart bp-ping --release ping < "$TMP/on.yaml"
 helm template ping "$CHART_DIR" -f "$CI" --show-only templates/tests/function-test.yaml > "$TMP/test.yaml"
-pod() { yq ea -N "select(.kind == \"Pod\") | $1" "$TMP/test.yaml"; }
+# pod <yq program>: over the Pod of the test at hand, which a Job makes or which stands by itself
+pod() { yq ea -N "(select(.kind == \"Job\") | .spec.template | $1), (select(.kind == \"Pod\") | $1)" "$TMP/test.yaml"; }
 rule() { yq ea -N "select(.kind == \"NetworkPolicy\") | $1" "$TMP/test.yaml"; }
 [ "$(pod '.spec.containers[0].env[] | .name + "=" + .value' | tr '\n' '|')" = "READY_URLS=http://ping-auth/readyz http://ping-claim/readyz http://ping-ledger/readyz http://ping-transfer/health/ready http://ping-user/readyz|USER_URL=http://ping-user|WAIT_SECONDS=240|ISSUER=https://kubernetes.default.svc.cluster.local|LIFE=600|" ] \
   || fail "the test does not wait for the five services that own a store"
@@ -40,7 +41,8 @@ rule() { yq ea -N "select(.kind == \"NetworkPolicy\") | $1" "$TMP/test.yaml"; }
   || fail "the network rule of the test opens another set of services than the test asks"
 [ "$(rule '.spec.ingress[0].from[0].podSelector.matchLabels."app.kubernetes.io/component"')" = "$(pod '.metadata.labels."app.kubernetes.io/component"')" ] \
   || fail "the network rule of the test does not admit the test's Pod"
-[ "$(rule '.metadata.annotations."helm.sh/hook"')" = "test" ] || fail "the network rule outlives the test"
+# Flux records a test hook by its name alone, so the rule has another name than the Job.
+[ "$(rule '.metadata.name')" = ping-function-test-ingress ] || fail "the network rule of the test has not a name of its own"
 
 echo "[function-test] Case 1b: its script, with answers of our choice"
 # A curl of our own: each address is ready, the question gets $WITH or $WITHOUT the internal secret, and the

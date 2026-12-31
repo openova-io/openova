@@ -55,6 +55,10 @@ spec:
     metadata:
       labels:
         {{- include "ping.podLabels" $args | nindent 8 }}
+        {{- if $service.cache }}
+        # The network rule of the instance admits the pods with this label.
+        {{ include "ping.cacheOf" (dict "root" $ "name" $name) }}-valkey-client: "true"
+        {{- end }}
       annotations:
         # New settings, or a credential at a new place, start new pods.
         {{- if $service.sharedSettings }}
@@ -128,6 +132,11 @@ spec:
               mountPath: /run/secrets/{{ . }}
               readOnly: true
             {{- end }}
+            {{- if $service.cache }}
+            - name: cache
+              mountPath: /run/secrets/cache
+              readOnly: true
+            {{- end }}
             {{- with $service.database }}
             - name: database
               mountPath: /bindings/{{ . }}
@@ -151,6 +160,15 @@ spec:
         {{- range uniq $folders | sortAlpha }}
         {{- $class := ternary $name (replace "/" "-" .) (eq . "ping") }}
         {{- include "ping.secretVolume" (dict "root" $ "component" $class "volume" (replace "/" "-" .)) | nindent 8 }}
+        {{- end }}
+        {{- if $service.cache }}
+        # The class is that of the instance, and it alone knows where its password lies.
+        - name: cache
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "ping.cacheOf" (dict "root" $ "name" $name) }}-valkey-password
         {{- end }}
         {{- with $service.database }}
         {{- include "ping.secretVolume" (dict "root" $ "component" (printf "binding-%s" .) "volume" "database") | nindent 8 }}

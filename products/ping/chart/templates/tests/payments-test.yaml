@@ -22,14 +22,14 @@ printed, and curl reads it from the file, so it stands on no command line.
 {{- if and (include "ping.fenceTest" .) (include "ping.payments" .) }}
 {{- $merchant := include "ping.name" (dict "root" . "component" "merchant") }}
 {{- $pods := list
-  (dict "name" "wallet-way-test" "component" "wallet" "account" .Release.Name "other" (printf "http://%s-internal:8081/internal/v1/payments" $merchant))
-  (dict "name" "merchant-way-test" "component" "merchant" "account" $merchant "other" (printf "%s/internal/v1/payer-checks" (include "ping.serviceURL" (dict "root" . "name" "wallet")))) }}
+  (dict "name" "wallet" "component" "wallet" "account" .Release.Name "other" (printf "http://%s-internal:8081/internal/v1/payments" $merchant))
+  (dict "name" "merchant" "component" "merchant" "account" $merchant "other" (printf "%s/internal/v1/payer-checks" (include "ping.serviceURL" (dict "root" . "name" "wallet")))) }}
 {{- range $pod := $pods }}
 ---
 apiVersion: v1
 kind: Pod
 metadata:
-  name: {{ include "ping.name" (dict "root" $ "component" $pod.name) }}
+  name: {{ $.Release.Name }}-{{ $pod.name }}-way-test
   namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "ping.podLabels" (dict "root" $ "component" $pod.component) | nindent 4 }}
@@ -49,7 +49,7 @@ spec:
   securityContext:
     {{- include "ping.podSecurity" (dict "user" $.Values.jobs.runAsUser "group" $.Values.jobs.runAsGroup) | nindent 4 }}
   containers:
-    - name: {{ $pod.name }}
+    - name: {{ $pod.name }}-way-test
       image: {{ include "ping.proxied" (dict "root" $ "image" $.Values.jobs.image) | quote }}
       imagePullPolicy: {{ $.Values.imagePullPolicy }}
       env:
@@ -74,7 +74,7 @@ spec:
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           # verdict <pass or fail> <why>: the last line, and the same as the termination message.
           verdict() {
-            line="PAYMENTS-TEST $1 {{ $.Chart.Name }} {{ $pod.name }}: $2 (revision {{ $.Release.Revision }}, $started)"
+            line="PAYMENTS-TEST $1 {{ $.Chart.Name }} {{ $pod.name }}-way-test: $2 (revision {{ $.Release.Revision }}, $started)"
             echo "$line"
             echo "$line" > "$MESSAGE"
             sleep 2
