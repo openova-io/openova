@@ -6,7 +6,7 @@
 apiVersion: compose.openova.io/v1alpha1
 kind: WebApplicationFirewall
 metadata:
-  name: gateway-firewall
+  name: cilium-gateway
   namespace: kube-system
 spec:
   gatewayRef:

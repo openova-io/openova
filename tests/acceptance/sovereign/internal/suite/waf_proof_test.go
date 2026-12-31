@@ -32,6 +32,7 @@ type proofFirewall struct {
 	// created is the creationTimestamp of a front of waf-coraza; "" is a
 	// firewall of the cloud's own (native), of which many stand side by side.
 	created string
+	gateway string // spec.gatewayRef.name; "": gw
 	// faults
 	noGateway, noHosts, wildcard, patchFails bool
 }
@@ -93,7 +94,7 @@ func (f *proofFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, 
 		for _, w := range f.firewalls {
 			items = append(items, obj{"apiVersion": "compose.openova.io/v1alpha1", "kind": "WebApplicationFirewall",
 				"metadata": obj{"name": "edge", "namespace": w.ns, "creationTimestamp": nonEmpty(w.created, "2026-11-01T00:00:00Z")}, "status": w.status(),
-				"spec": obj{"gatewayRef": obj{"name": "gw"}, "mode": nonEmpty(w.mode, "block"), "level": 1}})
+				"spec": obj{"gatewayRef": obj{"name": nonEmpty(w.gateway, "gw")}, "mode": nonEmpty(w.mode, "block"), "level": 1}})
 		}
 		return []byte(kubeList(items...)), nil
 	case strings.HasPrefix(q, "get gateways.gateway.networking.k8s.io -n "):
@@ -101,7 +102,7 @@ func (f *proofFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, 
 		if f.firewall(ns).noGateway {
 			return nil, errors.New(`Error from server (Forbidden): gateways.gateway.networking.k8s.io is forbidden`)
 		}
-		return []byte(kubeList(obj{"metadata": obj{"name": "gw", "namespace": ns}, "spec": obj{"listeners": []any{obj{"port": 8443}}}})), nil
+		return []byte(kubeList(obj{"metadata": obj{"name": nonEmpty(f.firewall(ns).gateway, "gw"), "namespace": ns}, "spec": obj{"listeners": []any{obj{"port": 8443}}}})), nil
 	case q == "get httproutes.gateway.networking.k8s.io -A -o json":
 		var routes []obj
 		for _, w := range f.firewalls {
@@ -110,7 +111,7 @@ func (f *proofFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, 
 				hostnames = []any{"*." + w.ns + ".example"}
 			}
 			if !w.noHosts {
-				routes = append(routes, obj{"metadata": obj{"namespace": w.ns}, "spec": obj{"parentRefs": []any{obj{"name": "gw"}},
+				routes = append(routes, obj{"metadata": obj{"namespace": w.ns}, "spec": obj{"parentRefs": []any{obj{"name": nonEmpty(w.gateway, "gw")}},
 					"hostnames": hostnames}})
 			}
 		}
@@ -256,8 +257,8 @@ func TestWAFProof(t *testing.T) {
 	}
 }
 
-// TestWAFProofPortsInUse: of the fronts of waf-coraza, which all take the ports
-// 443 and 80 of the same nodes, the oldest composed one is proven; every other
+// TestWAFProofPortsInUse: of the fronts of waf-coraza that take the same ports
+// of the same nodes, the oldest composed one is proven; every other
 // is written PortsInUse, and no request is sent for it. One that is not composed
 // and one of the cloud's own neither hold the ports nor want them.
 func TestWAFProofPortsInUse(t *testing.T) {
@@ -281,6 +282,13 @@ func TestWAFProofPortsInUse(t *testing.T) {
 		"an older one that is not composed holds nothing": {
 			[]proofFirewall{{ns: "old", composed: false, created: day1}, {ns: "new", composed: true, created: day2}},
 			map[string]map[string]any{"old": notComposed, "new": pass}},
+		"the console's own Gateway has other ports": {
+			[]proofFirewall{{ns: "shared", composed: true, created: day1}, {ns: "console", gateway: wafConsoleGateway, composed: true, created: day2}},
+			map[string]map[string]any{"shared": pass, "console": pass}},
+		"two for the console's own Gateway": {
+			[]proofFirewall{{ns: "shared", composed: true, created: day1}, {ns: "newer", gateway: wafConsoleGateway, composed: true, created: day3},
+				{ns: "older", gateway: wafConsoleGateway, composed: true, created: day2}},
+			map[string]map[string]any{"shared": pass, "newer": inUse, "older": pass}},
 		"one of the cloud's own beside a front": {
 			[]proofFirewall{{ns: "cloud", composed: true}, {ns: "front", composed: true, created: day2}},
 			map[string]map[string]any{"cloud": pass, "front": pass}},
@@ -301,6 +309,9 @@ func TestWAFProofPortsInUse(t *testing.T) {
 			}
 			if name == "the same second: the first by namespace" && !strings.Contains(out, "the older firewall a/edge holds the ports 443 and 80") {
 				t.Errorf("the log does not name the firewall that holds the ports:\n%s", out)
+			}
+			if name == "two for the console's own Gateway" && !strings.Contains(out, "the older firewall older/edge holds the ports 8443 and 8080") {
+				t.Errorf("the log does not name the console's ports:\n%s", out)
 			}
 		})
 	}

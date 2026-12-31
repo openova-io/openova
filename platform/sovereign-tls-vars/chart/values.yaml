@@ -48,7 +48,9 @@ sharedGateway:
 
 # Console Gateway listener ports (#4706). Standard :443/:80 on Hetzner
 # (hostNetwork off); Huawei cloud-init overrides to 8443/8080 so the two
-# Gateways don't collide under hostNetwork.
+# Gateways don't collide under hostNetwork. Behind a firewall of its own
+# (NET-634) this Gateway has two inner ports, 8445 / 8082: the front then
+# holds the 8443 / 8080 its load balancer sends to.
 consoleGateway:
   httpsPort: 443
   httpPort: 80
