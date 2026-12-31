@@ -1,0 +1,128 @@
+{{- /*
+The copier writes only its own copies (SOV-737).
+
+The copier (third-party, unmodified) takes the annotation reflects, which
+anybody may write, as proof of a copy: it writes over such an object, and
+deletes one of the source's name in a namespace outside the source's list. When
+a name is taken between its listing and its creation, it patches the object that
+is there, whoever made it. These two rules are judged by the API server, so
+they hold whatever the copier does.
+
+THE MARK is the annotation auto-reflects. The copier sets it on every object it
+fills ("True": a copy it made from a list; "False": a copy somebody declared
+with the annotation reflects). It counts only together with reflects, the
+source the content came from.
+
+copier-own-copies: what the copier's account may do.
+  CREATE  a copy that carries the mark and names a source other than itself;
+          one from a list has its source's name.
+  UPDATE  an object that names a source other than itself, and keeps naming
+          that source, when it carries the mark, or when it is empty: the first
+          fill of a declared copy. reflects alone, which anybody may write,
+          opens no object that has content of its own.
+  DELETE  an object that carries the mark and names a source other than itself.
+  A source whose list names its own namespace is thereby never changed nor
+  deleted by the copier.
+
+copier-mark: nobody but the copier puts the mark on an object that exists, or
+  changes it, so a mark on an existing object is the copier's word. Everything
+  else stays free: every other field of a copy, taking the mark away, and
+  creating an object with it (a restore from a backup brings copies back).
+
+A message names the object, never a value. A refused write ends in the copier's
+log and it goes on. A refused deletion also ends its handling of Secrets until
+the running watch session ends (configuration.watcher.timeout, 120 seconds), so
+DELETE refuses no more than it must; README.md says when it happens.
+
+Rollback: delete the two bindings first, then revert. tests/copier-rights.sh
+reads the render, copier_own_copies_test.go in
+core/cmd/cert-manager-dynadot-webhook/remotekeyscope evaluates the rules, and
+tests/copier-live runs the copier under them.
+*/ -}}
+{{- $r := .Subcharts.reflector }}
+{{- $account := printf "system:serviceaccount:%s:%s" (include "reflector.namespace" $r) (include "reflector.serviceAccountName" $r) }}
+{{- $prefix := "reflector.v1.k8s.emberstack.com/" }}
+{{- range $name := list "copier-own-copies" "copier-mark" }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    catalyst.openova.io/blueprint: bp-reflector
+    catalyst.openova.io/component: {{ $name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: {{ eq $name "copier-mark" | ternary (list "UPDATE") (list "CREATE" "UPDATE" "DELETE") | toJson }}
+        resources: ["secrets", "configmaps"]
+  {{- if eq $name "copier-mark" }}
+  matchConditions:
+    - name: another-account-writes-the-mark
+      expression: >-
+        request.userInfo.username != '{{ $account }}' &&
+        object.metadata.?annotations[?'{{ $prefix }}auto-reflects'].hasValue() &&
+        object.metadata.?annotations[?'{{ $prefix }}auto-reflects'] !=
+        oldObject.metadata.?annotations[?'{{ $prefix }}auto-reflects']
+  validations:
+    - expression: "false"
+      reason: Forbidden
+      messageExpression: >-
+        'the annotation {{ $prefix }}auto-reflects marks a copy that the copier filled and is put on an existing object by the copier only; ' +
+        request.namespace + '/' + request.name + ' stays as it is'
+  {{- else }}
+  matchConditions:
+    - name: the-copier-writes
+      expression: "request.userInfo.username == '{{ $account }}'"
+  variables:
+    - name: self
+      expression: "request.namespace + '/' + request.name"
+    # The object as it is now; for a new one, as it will be.
+    - name: marks
+      expression: >-
+        (request.operation == 'CREATE' ? object : oldObject).metadata.?annotations.orValue({})
+    - name: source
+      expression: "variables.marks[?'{{ $prefix }}reflects'].orValue('')"
+    - name: mark
+      expression: "variables.marks[?'{{ $prefix }}auto-reflects'].orValue('')"
+    - name: hasSource
+      expression: "variables.source.matches('^[^/]+/[^/]+$') && variables.source != variables.self"
+    - name: fromList
+      expression: "variables.mark == 'True' && variables.source.endsWith('/' + request.name)"
+    - name: empty
+      expression: >-
+        request.operation == 'UPDATE' &&
+        dyn(oldObject).?data.orValue({}).all(k, size(dyn(oldObject).data[k]) == 0) &&
+        dyn(oldObject).?binaryData.orValue({}).all(k, size(dyn(oldObject).binaryData[k]) == 0)
+  validations:
+    - expression: >-
+        request.operation != 'CREATE' ||
+        (variables.hasSource && (variables.fromList || variables.mark == 'False'))
+      reason: Forbidden
+      messageExpression: "'the copier creates only copies that name their source; ' + variables.self + ' is not one'"
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        (variables.hasSource && (variables.mark != '' || variables.empty) &&
+        object.metadata.?annotations[?'{{ $prefix }}reflects'].orValue('') == variables.source)
+      reason: Forbidden
+      messageExpression: "variables.self + ' is not a copy of this source that the copier made; it is not written over'"
+    - expression: >-
+        request.operation != 'DELETE' || (variables.hasSource && variables.mark != '')
+      reason: Forbidden
+      messageExpression: "variables.self + ' is not a copy that the copier made; it is not deleted'"
+  {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    catalyst.openova.io/blueprint: bp-reflector
+    catalyst.openova.io/component: {{ $name }}
+spec:
+  policyName: {{ $name }}
+  validationActions: ["Deny"]
+{{- end }}

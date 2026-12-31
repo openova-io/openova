@@ -12,17 +12,20 @@
 //	    one of an installation from before SOV-662, whose reflection lists name
 //	    its own namespace. Helm itself installs and upgrades it here, from the
 //	    chart's own template (run.sh). Red with a template that deletes the
-//	    Secret and makes it again.
+//	    Secret and makes it again;
+//	L5  the copier writes only its own copies and shows no value
+//	    (rights_test.go, SOV-737).
 //
 // L1 and L2 are red with reflector 7.1.288. L3 turns red when the copier no
 // longer waits for the session's end: then configuration.watcher.timeout can
 // leave the chart's values. (7.x is red there too: it begins a new session by
 // itself on every such error, five seconds later.)
 //
-// The copier talks to the API server through a proxy in this process. The
-// proxy counts and slows its writes, and ends its watch sessions on demand, as
-// the API server does at a session's timeout. The copier's own timeout is one
-// hour here, so no session ends unless the test ends it.
+// The copier talks to the API server through a proxy in this process, as the
+// account of the chart and with the rights the chart gives it. The proxy counts
+// and slows its writes, and ends its watch sessions on demand, as the API server
+// does at a session's timeout. The copier's own timeout is one hour here, so no
+// session ends unless the test ends it.
 package copierlive
 
 import (
@@ -74,6 +77,11 @@ func TestMain(m *testing.M) {
 	cfg.QPS = -1
 	restConfig = cfg
 	direct = kubernetes.NewForConfigOrDie(cfg)
+	if err := giveRights(); err != nil {
+		fmt.Fprintln(os.Stderr, "the copier's rights:", err)
+		_ = environment.Stop()
+		os.Exit(1)
+	}
 	code := m.Run()
 	if err := environment.Stop(); err != nil {
 		fmt.Fprintln(os.Stderr, "envtest stop:", err)
@@ -130,7 +138,9 @@ func newProxy(t *testing.T) (*proxy, string) {
 }
 
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	r.Header.Del("Authorization")                              // the proxy signs in with envtest's own certificate
+	r.Header.Del("Authorization")                   // the proxy signs in with envtest's own certificate
+	r.Header.Set("Impersonate-User", copierAccount) // and acts as the copier's account
+	r.Header.Set("Impersonate-Group", "system:authenticated")
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/") // api v1 namespaces <ns> secrets [name]
 	namespacedSecret := len(parts) >= 5 && parts[2] == "namespaces" && parts[4] == "secrets"
 	switch {
@@ -238,8 +248,8 @@ func (p *proxy) endSessionOf(t *testing.T, path string) {
 }
 
 // startCopier runs the image's program with the chart's settings but the
-// timeout, and returns its log.
-func startCopier(t *testing.T, apiURL string) *syncBuffer {
+// timeout and those of env, and returns its log.
+func startCopier(t *testing.T, apiURL string, env ...string) *syncBuffer {
 	t.Helper()
 	root := os.Getenv("COPIER_ROOT")
 	if root == "" {
@@ -262,17 +272,17 @@ users: [{name: u, user: {token: read-by-nobody}}]
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	_ = l.Close()
-	out := &syncBuffer{}
+	out := &syncBuffer{port: port}
 	cmd := exec.Command(filepath.Join(root, "usr/share/dotnet/dotnet"), "ES.Kubernetes.Reflector.dll")
 	cmd.Dir = filepath.Join(root, "app")
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(), "PATH=/usr/bin:/bin",
 		"KUBECONFIG=" + kubeconfig,
 		"DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1",
 		fmt.Sprintf("ASPNETCORE_HTTP_PORTS=%d", port),
 		"ES_Serilog__MinimumLevel__Default=Information",
 		"ES_Reflector__Watcher__Timeout=3600",
-	}
+	}, env...)
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -295,8 +305,9 @@ users: [{name: u, user: {token: read-by-nobody}}]
 }
 
 type syncBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
+	mu   sync.Mutex
+	b    bytes.Buffer
+	port int // of the program's own HTTP answers
 }
 
 func (s *syncBuffer) Write(p []byte) (int, error) {

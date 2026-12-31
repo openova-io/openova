@@ -7,6 +7,9 @@
 # cluster. It downloads all three, so no workflow runs it: run it again when
 # the pin moves. Usage: run.sh <work directory> [go test flags]
 #
+# The copier acts with the rights that the chart renders (SOV-737): its role and
+# its admission rules. COPIER_RIGHTS=<file> takes others.
+#
 # COPIER_VERSION=7.1.288 runs another version: that one is red.
 # The exit status is the test's.
 set -euo pipefail
@@ -29,7 +32,13 @@ if [ ! -f "$root/complete" ]; then
 fi
 
 mkdir -p "$work/module"
-cp "$here/copier_test.go" "$work/module/copier_test.go"
+cp "$here/copier_test.go" "$here/rights_test.go" "$work/module/"
+if [ -n "${COPIER_RIGHTS:-}" ]; then
+  cp "$COPIER_RIGHTS" "$work/module/rights.yaml"
+else
+  helm template reflector "$here/../.." --namespace reflector \
+    --show-only templates/copier-role.yaml --show-only templates/copier-own-copies.yaml > "$work/module/rights.yaml"
+fi
 
 # L4 installs and upgrades the platform's Git token with Helm: the one template
 # of bp-catalyst-platform in a chart of its own. TOKEN_TEMPLATE=<file> takes
