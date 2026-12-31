@@ -127,6 +127,7 @@ func TestMain(m *testing.M) {
 	parentIssuer = func() string { return handoverjwt.ParentIssuerOf(noDocument.Value) }
 	hetzner.Transport = seamRoundTrip(hetznerRefusesTheTestToken)
 	provisioner.SetModelKeyRevoker(noModelKey)
+	provisioner.SetKeyVault(testsVault) // the keys of a create are sealed; main registers OpenBao
 	code := m.Run()
 	if trips := takeSeamTrips(nil); len(trips) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: %d calls reached a network seam of TestMain that their test did not ask for (askSeam):\n", len(trips))

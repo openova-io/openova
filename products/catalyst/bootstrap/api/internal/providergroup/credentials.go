@@ -113,6 +113,24 @@ func callCredentials(cp providers.CloudProvider, name string, body map[string]st
 	return creds, provisioner.StampRecordCloudCall(context.Background(), name, depReq.Installation, creds)
 }
 
+// WithCallCredentials returns a copy of req that carries the credentials the
+// calls resolved, in the form of a create: what a wipe keeps sealed, so that it
+// goes on with them after a restart of the process.
+func WithCallCredentials(req provisioner.Request, calls []Call) provisioner.Request {
+	req.CredentialsByProvider = nil
+	for k, c := range calls {
+		if k == 0 {
+			req.Credentials = maps.Clone(c.Creds)
+			continue
+		}
+		if req.CredentialsByProvider == nil {
+			req.CredentialsByProvider = map[string]map[string]string{}
+		}
+		req.CredentialsByProvider[c.Provider()] = maps.Clone(c.Creds)
+	}
+	return req
+}
+
 // WipeBody is the body of a wipe: the credentials of the deployment's clouds
 // (keys of their cloud profiles) in the form of a create, Credentials for the
 // first region's provider and CredentialsByProvider for each provider by name.

@@ -111,6 +111,11 @@ type Record struct {
 	// wipe leaves none.
 	DisksLeft bool `json:"disksLeft,omitempty"`
 
+	// KeysSealed: the secret store may hold the keys given for this deployment
+	// (provisioner.KeptKeys). It is the only trace of them in the record, and it
+	// goes after their removal was confirmed.
+	KeysSealed bool `json:"keysSealed,omitempty"`
+
 	// OwnerEmail — the operator who created this deployment (issue #689).
 	// Stamped at CreateDeployment time from the authenticated session
 	// (X-User-Email injected by auth.RequireSession middleware). Every

@@ -28,6 +28,15 @@
 #   6. the robot token path of tokens.go lies below <ns>/sa/<sa>/ of the
 #      rendered catalyst-api Deployment: policy workload reads only the pod's
 #      own subtree mounted/data/<ns>/sa/<sa>/*.
+# And for the keys given for an installation (SEC-654), which catalyst-api keeps
+# in the store with the same token:
+#   7. the three settings of internal/modelkeys/installkeys.go are rendered with a
+#      Sovereign FQDN, in mode mothership and without either, and in the
+#      Kustomize twin: the address, the authority's file below a mounted
+#      ConfigMap, the Pod's namespace;
+#   8. the Kustomize twin projects the token as the Helm twin does;
+#   9. the path of installkeys.go lies below the Pod's own <ns>/sa/<sa>/ and is
+#      a path of the producer catalyst-api of bp-openbao.
 # And the second token of catalyst-api (ACC-204), cases 1 to 4 for its volume
 # access-disposition: audience access-disposition, the DispositionAudience the
 # access controller's TokenReview names, at DispositionTokenFile of
@@ -115,6 +124,36 @@ expect "bp-openbao producers entries of role $role" "$(yq '[.producers[] | selec
 expect "bp-openbao $role binds the organization-controller's identity" "$(yq '.namespace + " " + .serviceAccount' "$TMP/producer.yaml")" "$(identity catalyst-organization-controller)"
 reader="$(sed -n 's/^[[:space:]]*return "\([^/"]*\)\/sa\/\([^/"]*\)\/gitea-robot-" + robot + "\/e1"$/\1 \2/p' "$REPO/products/catalyst/bootstrap/api/internal/intent/tokens.go")"
 expect "robot token path of tokens.go lies below the catalyst-api pod's own <ns>/sa/<sa>/" "$reader" "$(identity catalyst-api)"
+
+echo "[install-keys] SEC-654"
+KUST="$CHART_DIR/templates/api-deployment-kustomize.yaml"
+INSTALLKEYS="$REPO/products/catalyst/bootstrap/api/internal/modelkeys/installkeys.go"
+constant() { sed -n "s/^[[:space:]]*$1[[:space:]]*= \"\([^\"]*\)\".*\$/\1/p" "$INSTALLKEYS"; }
+"$HELM" template t "$CHART_DIR" --namespace catalyst-system --set global.sovereignFQDN=t90.omani.works > "$TMP/sovereign.yaml"
+"$HELM" template t "$CHART_DIR" --namespace catalyst-system --set global.sovereignFQDN=t90.omani.works --set global.sovereignMode=mothership > "$TMP/mothership.yaml"
+install_vault() { # LABEL FILE
+  yq "select(.kind == \"Deployment\" and .metadata.name == \"catalyst-api\") | .spec.template.spec" "$2" > "$TMP/api.yaml"
+  yq '.containers[] | select(.name == "catalyst-api")' "$TMP/api.yaml" > "$TMP/api-container.yaml"
+  setting() { yq ".env[] | select(.name == \"$(constant "$1")\") | $2" "$TMP/api-container.yaml"; }
+  expect "$1: $(constant InstallVaultAddrEnv)" "$(setting InstallVaultAddrEnv .value)" "https://openbao.openbao.svc.cluster.local:8202"
+  expect "$1: $(constant InstallVaultNamespaceEnv)" "$(setting InstallVaultNamespaceEnv .valueFrom.fieldRef.fieldPath)" "metadata.namespace"
+  expect "$1: $(constant InstallVaultCAFileEnv)" "$(setting InstallVaultCAFileEnv .value)" \
+    "$(yq '.volumeMounts[] | select(.name == "openbao-listener-ca") | .mountPath' "$TMP/api-container.yaml")/ca.crt"
+  expect "$1: the authority is an optional ConfigMap" \
+    "$(yq '.volumes[] | select(.name == "openbao-listener-ca") | .configMap.name + " " + (.configMap.optional | tostring)' "$TMP/api.yaml")" "openbao-listener-ca true"
+  expect "$1: token audience and path" \
+    "$(yq '.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken | .audience + " " + .path' "$TMP/api.yaml")" "openbao token"
+  expect "$1: token mount" "$(yq '.volumeMounts[] | select(.name == "openbao-token") | .mountPath' "$TMP/api-container.yaml")/token" "$WANT_FILE"
+}
+install_vault "default" "$TMP/render.yaml"
+install_vault "sovereign" "$TMP/sovereign.yaml"
+install_vault "mothership" "$TMP/mothership.yaml"
+install_vault "kustomize" "$KUST"
+own="$(identity catalyst-api)"
+path="$(constant installKeysPath)"
+expect "installKeysPath lies below the service account of catalyst-api" "${path%/*}" "/sa/${own#* }"
+expect "bp-openbao producer catalyst-api writes ${own% *}$path*" \
+  "$(yq '.producers[] | select(.name == "catalyst-api") | .paths[]' "$REPO/platform/openbao/chart/values.yaml" | grep -c -x -F -- "${own% *}$path*")" "1"
 
 if [ "$fail" -ne 0 ]; then
   echo "FAIL: openbao-token-projected" >&2

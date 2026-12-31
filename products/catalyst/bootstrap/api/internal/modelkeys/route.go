@@ -67,12 +67,14 @@ type Route struct {
 // New is the production Route: OpenBao at openbaoAddr, the fleet repository,
 // keys from crypto/rand. It registers the Route's Issue, Revoke and Check as
 // the issuer, revoker and checker of the keys of the child Sovereigns this one
-// provisions (provisioner.SetModelKeyIssuer, SetModelKeyRevoker, SetModelKeyChecker).
+// provisions (provisioner.SetModelKeyIssuer, SetModelKeyRevoker, SetModelKeyChecker),
+// and the vault of the keys given for their installation (UseInstallKeys).
 func New(log *slog.Logger, openbaoAddr string, deps func() (intent.Deps, error)) *Route {
 	r := &Route{Log: log, Intent: deps, Vault: NewBao(openbaoAddr), Repo: lifecycle.FleetRepo, NewKey: RandomKey}
 	provisioner.SetModelKeyIssuer(r.Issue)
 	provisioner.SetModelKeyRevoker(r.Revoke)
 	provisioner.SetModelKeyChecker(r.Check)
+	UseInstallKeys()
 	return r
 }
 

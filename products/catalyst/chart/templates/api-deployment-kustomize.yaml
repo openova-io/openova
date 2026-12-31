@@ -849,10 +849,26 @@ spec:
             - name: CATALYST_PRODUCT_RIGHTS
               value: '{"products":[]}'
             # CATALYST_OPENBAO_CA_FILE (SEC-330) — empty, as the Helm twin
-            # renders it without global.sovereignFQDN: this copy runs no store
-            # listener, and a store client trusts the system roots.
+            # renders it without global.sovereignFQDN: a client of
+            # CATALYST_OPENBAO_ADDR, which is not set here, trusts the system
+            # roots.
             - name: CATALYST_OPENBAO_CA_FILE
               value: ""
+            # CATALYST_INSTALL_VAULT_* (SEC-654) — the store of this cluster
+            # that keeps the keys given for an installation or a wipe, sealed,
+            # until that work has ended, as the Helm twin renders them; the
+            # address is the default of openova.secrets.openbaoAddress. Without
+            # a store that answers here no installation starts. bp-openbao has
+            # to name this Pod's namespace in its producer catalyst-api
+            # (docs/SECURITY.md section 11.2).
+            - name: CATALYST_INSTALL_VAULT_ADDR
+              value: https://openbao.openbao.svc.cluster.local:8202
+            - name: CATALYST_INSTALL_VAULT_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
+            - name: CATALYST_INSTALL_VAULT_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             # CATALYST_SESSION_STORE_ADDR (ACC-617) — empty, as the Helm twin
             # renders it without global.sovereignFQDN: the parent runs no
             # bp-valkey. It keeps the record of ended sessions in a directory
@@ -1582,6 +1598,14 @@ spec:
               mountPath: /tmp
             - name: home
               mountPath: /home/nonroot
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
+            # openbao-token (SEC-654) — this Pod's own service-account token of
+            # audience openbao, as in the Helm twin.
+            - name: openbao-token
+              mountPath: /var/run/secrets/openova-token
+              readOnly: true
             # Catalyst PVC — mounted at /var/lib/catalyst so two
             # subdirectories live on the same single-attach volume:
             #
@@ -1653,6 +1677,20 @@ spec:
         - name: home
           emptyDir:
             sizeLimit: 256Mi
+        # The authority of the store's listener: optional, so the Pod starts
+        # before the ConfigMap is there; the store client reads it lazily.
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
+        # openbao-token (SEC-654) — see its volumeMount above.
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 3600
+                  path: token
         # Persistent catalyst-api state — mounted at /var/lib/catalyst
         # so deployments/ and kubeconfigs/ share one volume. The PVC
         # must already exist in the same namespace under the name

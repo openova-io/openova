@@ -203,13 +203,8 @@ type wipeResponse = wipereport.Report
 //     wizard can render a "wait N minutes" countdown. Operator
 //     override: `?force=true` query param.
 //
-// The endpoint is idempotent, including re-wipe of a STRANDED `wiping`
-// record (#5193): a Status=="wiping" row whose owning goroutine died
-// with a prior catalyst-api process (Pod roll, or — pre-#5193 — nginx's
-// 60s proxy-timeout killing a request-bound destroy) is NOT protected
-// by the single-flight guard, because wipeInFlight is in-memory-only
-// and always starts false on a freshly rehydrated Deployment. A fresh
-// POST .../wipe on such a record simply resumes/re-runs the destroy.
+// The endpoint is idempotent, also for a record left "wiping" by a process that
+// ended (#5193): wipeInFlight is in memory only, so the wipe runs again.
 func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
@@ -250,6 +245,10 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "provider", "message": "provider unknown: no provider in the deployment record"})
 		return
 	}
+	// The keys given with the installation, or with a wipe before: a second try needs none again.
+	if err := dep.keys.Open(keyOwner(h, dep)); err != nil {
+		h.log.Warn("wipe: the kept keys could not be read; it goes on with what the request brings", "id", id, "err", err)
+	}
 	// Per provider group: its own adapter, credentials and working directory (one group as before).
 	admin, resolve := callerIsSovereignAdmin(r), providergroup.OwnCallCredentials
 	if admin {
@@ -269,27 +268,10 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Issue #914 — minimum-life guard against externally-triggered
-	// wipes that destroy still-converging Sovereigns.
-	//
-	// One Sovereign (2026-05-05) was 28/40 components installed,
-	// 4 actively installing in their 15m install windows, when an
-	// external POST /wipe at T+24m destroyed it. Same shape as B2 #910
-	// (orchestrator marking deployment FAILED prematurely) but on the
-	// WIPE path. Whatever path triggered it (stale browser tab,
-	// decommission button on adjacent deployment, watchdog goroutine),
-	// the result is data destruction without warning.
-	//
-	// Guard logic: when status is `phase1-watching` AND the deployment
-	// is younger than wipeMinLifeProtection (default 30m, runtime-
-	// configurable per docs/INVIOLABLE-PRINCIPLES.md #4), refuse the
-	// wipe with 409 + a clear retry_after_sec hint. Operator can
-	// override with `?force=true` query param when they really mean
-	// it (after reading the wizard banner that says "this Sovereign is
-	// still converging — wait N minutes or click Force Wipe").
-	//
-	// Audit log emitted unconditionally so future incidents have a
-	// single grep target — see [WIPE-AUDIT] tag.
+	// Issue #914 — a Sovereign that still converges is not destroyed by a stray
+	// call: in `phase1-watching` and younger than wipeMinLifeProtection (30m by
+	// default) the wipe is refused with 409 and a time to come back, unless
+	// `?force=true`. The [WIPE-AUDIT] line below is written for every call.
 	force := r.URL.Query().Get("force") == "true"
 	dep.mu.Lock()
 	depStatus := dep.Status
@@ -367,28 +349,14 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Re-open the events channel for the wipe phase. The previous one
-	// (from provisioning) may have already been closed by the Phase-1
-	// watch goroutine on its terminal exit (deployments.go:575) — Go
-	// has no portable check-without-receive for `closed`, and a CLOSED
-	// channel is non-nil, so the prior `if dep.eventsCh == nil` guard
-	// silently kept a dead channel and the first emit() send panicked
-	// with "send on closed channel" (wipe.go:156).
-	//
-	// Always replace the channel here. Any stragglers reading from the
-	// old channel will see end-of-stream and exit naturally; the wipe
-	// emit goroutine writes to the fresh channel.
+	// A fresh events channel: the one of the provisioning may be closed, which a
+	// sender cannot see. Whoever still reads the old one sees its end.
 	dep.mu.Lock()
 	dep.eventsCh = make(chan provisioner.Event, 256)
 	dep.mu.Unlock()
 
-	// #5193 — respond immediately; the purge runs in a detached goroutine
-	// whose contexts are rooted in context.Background(), so a slow or
-	// disconnected client (nginx's 60s proxy-timeout) never aborts an
-	// in-flight destroy partway. The wizard (or any client) polls
-	// GET /api/v1/deployments/{id} — `status` flips wiping → wiped, and
-	// `lastWipeReport` carries the same detail the old synchronous
-	// response used to return directly in its body.
+	// #5193 — answer now; the purge runs apart from the request, so a client that
+	// goes away never stops it. GET /api/v1/deployments/{id} tells its state.
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"deploymentId":  id,
 		"sovereignFQDN": dep.Request.SovereignFQDN,
@@ -397,24 +365,37 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	})
 
 	notifyRegistrar(h).Remove(id)
-	go h.runWipePurge(dep, id, calls, prevStatus)
+	go func() {
+		// Sealed before anything is destroyed, so a restart in the middle goes on
+		// with them. A silent store never holds a wipe up.
+		if err := keepKeys(h, dep, providergroup.WithCallCredentials(dep.Request, calls), false); err != nil {
+			h.log.Warn("wipe: its keys could not be sealed; after a restart they have to be given again", "id", id, "err", err)
+		}
+		h.runWipePurge(dep, id, calls, prevStatus)
+	}()
 }
 
-// runWipePurge runs the full destructive purge sequence for a wipe —
-// tofu destroy, provider orphan sweep, DNS teardown, PDM release, and
-// local-state cleanup — detached from the HTTP request that triggered
-// it (#5193). WipeDeployment launches this in its own goroutine and
-// responds 202 immediately; every context created in here is rooted in
-// context.Background(), never r.Context(), so a client disconnect (the
-// nginx 60s proxy-timeout, a dropped wizard tab, a catalyst-api Pod
-// roll of some OTHER request) can never cancel this purge.
-//
-// Always clears dep.wipeInFlight on return (success or failure) so a
-// stranded `wiping` record — one whose owning goroutine died with a
-// prior catalyst-api process — is always re-wipeable via a fresh
-// POST .../wipe; the single-flight guard in WipeDeployment only blocks
-// a genuinely-running goroutine, never a bare status string left over
-// from a dead one.
+// goOnWithWipe runs the wipe again that the end of the last process
+// interrupted. It was admitted when it was asked for, so nobody is asked again;
+// dep.wipeInFlight is set and dep.Request holds the kept keys.
+func goOnWithWipe(h *Handler, dep *Deployment) {
+	calls := providergroup.Calls(dep.ID, dep.Request, h.tofuWorkDir(), nil, providergroup.CallCredentials)
+	if fe := providergroup.Refused(calls, false); fe != nil {
+		dep.mu.Lock()
+		dep.Status, dep.wipeInFlight, dep.FinishedAt = "failed", false, time.Now().UTC()
+		dep.Error = wipeNotComplete + " it could not go on after a restart: " + fe.Message
+		dep.mu.Unlock()
+		h.persistDeployment(dep)
+		return
+	}
+	h.log.Info("an interrupted wipe goes on with its kept keys", "id", dep.ID)
+	notifyRegistrar(h).Remove(dep.ID)
+	h.runWipePurge(dep, dep.ID, calls, "wiping, interrupted by a restart")
+}
+
+// runWipePurge runs the whole purge of a wipe: tofu destroy, the provider's
+// orphan sweep, DNS, the reserved name, the local state. No context of it comes
+// from a request (#5193). It clears dep.wipeInFlight when it returns.
 func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup.Call, prevStatus string) {
 	defer func() {
 		dep.mu.Lock()
@@ -461,21 +442,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	orgSets := orgrecords.Read(h.k8sCache, id)
 	orgSets.Release(h.powerdnsZoneClient, emit)
 
-	// Cancel the per-deployment helmwatch.Watcher BEFORE we destroy the
-	// underlying apiserver. Issue #156: previously this site relied on
-	// the watcher exiting "naturally" once `tofu destroy` removed the
-	// apiserver — but the dynamicinformer's Reflector keeps reconnecting
-	// against the cached CA bundle on the destroyed control-plane IP,
-	// spamming `x509: certificate signed by unknown authority` hundreds
-	// of times per second for hours. The leaked goroutines burn CPU,
-	// hide real errors in catalyst-api logs, and (worst of all) hold
-	// stale Indexer state that subsequent fresh provisions inherit
-	// through the SSE event stream — exactly the "event stream stale at
-	// T+18 min" symptom Fix #151 surfaced on prov #25.
-	//
-	// Watcher.Cancel is safe pre-Start, post-terminate, and twice in a
-	// row; we read the pointer under dep.mu to race against the
-	// phase1_watch goroutine clearing it on its terminal exit.
+	// Stop the watcher before its apiserver is destroyed (#156): its reflector
+	// would try that address for hours. Cancel is safe at any time and twice; the
+	// pointer is read under the lock because the watch clears it at its own end.
 	dep.mu.Lock()
 	live := dep.liveWatcher
 	// #5600 — drop the cached LIVE region census too. It is derived from a
@@ -488,43 +457,20 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		emit("wipe", "info", "phase-1 watcher cancelled to stop reflector spam against the about-to-be-destroyed apiserver")
 	}
 
-	// Tear down the per-Sovereign k8scache informer set so its
-	// reflectors don't keep retrying against the destroyed apiserver
-	// either. Issue #156. Same canonical seam as Watcher.Cancel above:
-	// stop the goroutines BEFORE Hetzner cleanup makes the IP a
-	// sinkhole. Idempotent + nil-tolerant — production wires k8sCache
-	// via main.go; tests building Handler{} directly leave it nil.
-	//
-	// #5285 — use RemoveDeployment (not RemoveCluster) so BOTH the bare
-	// `<id>` primary AND every `<id>-<region>` secondary reflector set is
-	// torn down. The bare-id RemoveCluster missed the secondary-region
-	// clusters, which then kept 404/x509-flooding against their destroyed
-	// apiservers. Then clear any terminal-failed quarantine for this id
-	// (the kubeconfig files are removed later in this wipe, so nothing will
-	// resurrect it) to keep the quarantine set bounded.
+	// The same for the cached clusters of every region (#156, #5285), then their
+	// quarantine marks: the kubeconfigs go later in this wipe.
 	if h.k8sCache != nil {
 		h.k8sCache.RemoveDeployment(id)
 		h.k8sCache.UnquarantineDeployment(id)
 		emit("wipe", "info", "k8scache informer set removed for "+id)
 	}
 
-	// Steps 1-2b — dispatch the full purge sequence (tofu destroy +
-	// orphan sweep + object-storage bucket purge) through the
-	// providers.CloudProvider seam. The adapter owns ordering +
-	// resource-kind enumeration; the handler stays cloud-agnostic.
-	//
-	// Wave 3 / Issue #2140: same shape Hetzner + Huawei both
-	// implement. Future AWS / GCP / Azure adapters get the same
-	// dispatch automatically — the handler does not change.
-	//
+	// Steps 1-2b — tofu destroy, orphan sweep and object storage, through the
+	// adapter of the cloud (providers.CloudProvider), which owns their order.
 	// Each provider group (calls) is wiped by its own adapter in the reverse order of the apply,
 	// group 0 last; a failed group stops the wipe so the groups before it keep their state.
 	prov := provisioner.New()
-	// #5193 — rooted in context.Background(), NOT the (now long-since-
-	// returned) HTTP request context. This is what lets `tofu destroy`
-	// run to completion even though nginx's 60s proxy-timeout closes
-	// the original client connection almost immediately (the handler
-	// already responded 202 before this goroutine was even launched).
+	// Not the context of a request (#5193).
 	tofuCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
@@ -709,7 +655,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	} else if report.ModelKeyStanding != "" {
 		emit("wipe", "warn", "deployment record retained: "+report.ModelKeyStanding)
 	} else if h.store != nil && !pdmReleaseFailed {
-		if err := h.store.Delete(id); err != nil {
+		if err := dep.keys.End(keyOwner(h, dep)); err != nil {
+			report.Errors = append(report.Errors, "the record stays: "+err.Error())
+		} else if err := h.store.Delete(id); err != nil {
 			report.Errors = append(report.Errors, "store delete: "+err.Error())
 		} else {
 			report.LocalCleaned = true
@@ -749,7 +697,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// SOV-330: a pool domain still delegated (its give-back failed) keeps the deployment, which holds it, until the wipe runs again.
 	if poolHeld := keptOrgNames(dep).Delegated; len(poolHeld) > 0 {
 		emit("wipe", "warn", "the Organization pool domains "+strings.Join(poolHeld, ", ")+" are still delegated to this Sovereign, which keeps holding them: run the wipe again")
-	} else if reap := cmp.Or(dep.reapAfter, 60*time.Second); !pdmReleaseFailed && !report.RecordRetained && report.ModelKeyStanding == "" {
+	} else if reap := cmp.Or(dep.reapAfter, 60*time.Second); !pdmReleaseFailed && !report.RecordRetained && report.ModelKeyStanding == "" && !dep.keys.Marked() {
 		go func() {
 			time.Sleep(reap)
 			h.deployments.Delete(id)

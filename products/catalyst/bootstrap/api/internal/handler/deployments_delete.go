@@ -163,6 +163,11 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		Mode:          "record-only",
 	}
 
+	if err := dep.keys.End(keyOwner(h, dep)); err != nil {
+		out.Note = "nothing was deleted: " + err.Error()
+		writeJSON(w, http.StatusServiceUnavailable, out)
+		return
+	}
 	// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
 	if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {
 		if err := h.store.KeepDeleted(kept); err != nil {

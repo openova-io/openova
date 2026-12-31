@@ -386,6 +386,11 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 			return errors.New("nothing was reaped, the record keeps the note: " + note)
 		}
 	}
+	if dep, ok := v.(*Deployment); ok && dep != nil {
+		if err := dep.keys.End(keyOwner(h, dep)); err != nil {
+			return fmt.Errorf("nothing was reaped: %w", err)
+		}
+	}
 	if v, ok := h.deployments.Load(id); ok && h.store != nil && reason != "failed-too-long" {
 		if dep, ok := v.(*Deployment); ok && dep != nil {
 			dep.mu.Lock()

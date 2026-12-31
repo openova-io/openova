@@ -100,6 +100,16 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if phase0Phases[phase] { // the keys given with the create, also after a restart
+		if err := dep.keys.Open(keyOwner(h, dep)); err != nil && !errors.Is(err, provisioner.ErrNoKeptKeys) {
+			h.log.Error("retry refused: the kept keys could not be read", "id", id, "err", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error": "The secret store that keeps the keys of this installation does not answer, so nothing was started. Try again in a few minutes.",
+			})
+			return
+		}
+	}
+
 	dep.mu.Lock()
 	request := dep.Request
 	stillRunning := dep.Status == "provisioning" || dep.Status == "tofu-applying"
@@ -163,12 +173,8 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	dep.mu.Lock()
 	dep.Request.Installation = installation
 	dep.mu.Unlock()
-	// Re-open the events channel + done signal — the originals were closed
-	// when runProvisioning returned. The wizard's SSE client reconnects
-	// to /logs which reads from this fresh channel and replays the buffer
-	// (which still carries the previous attempt's events plus the retry
-	// banner). Buffer eviction at EventBufferCap prevents unbounded growth
-	// across many retries.
+	// The channels of the last run are closed: a client that connects again reads
+	// the history and then these.
 	dep.mu.Lock()
 	dep.eventsCh = make(chan provisioner.Event, 256)
 	dep.done = make(chan struct{})
@@ -180,10 +186,7 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	}
 	dep.mu.Unlock()
 
-	// Persist the retry-init state — a Pod restart between this point
-	// and the first goroutine emit otherwise leaves the on-disk record
-	// at "failed" from the previous run, so the wizard's Retry click
-	// would silently no-op from the user's view.
+	// On disk before the goroutine starts: a restart in between takes it up.
 	h.persistDeployment(dep)
 
 	h.Provisioning.Go(func() { h.runProvisioningRetry(dep, phase) })
@@ -377,18 +380,19 @@ func (h *Handler) retryPhase1Rewatch(w http.ResponseWriter, r *http.Request, dep
 // already exists). The provisioner.Provision call itself is idempotent
 // against an existing workdir.
 func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
-	// Tee — same pattern as runProvisioning so the durable event buffer
-	// captures the retry's events too. This is what makes a reconnect to
-	// /logs after a retry has finished still render the full retry history.
+	// Sealed again: the entry of the run before may be on its way out.
+	dep.mu.Lock()
+	request := dep.Request
+	dep.mu.Unlock()
+	if err := keepKeys(h, dep, request, true); err != nil {
+		h.log.Warn("retry: its keys could not be sealed; after a restart they have to be given again", "id", dep.ID, "err", err)
+	}
+	// Every event of the retry goes into the history, as in runProvisioning.
 	producer := make(chan provisioner.Event, 256)
 	teeDone := make(chan struct{})
 	go func() {
 		defer close(teeDone)
 		for ev := range producer {
-			// Same persistence story as runProvisioning — every retry
-			// event lands on disk so a Pod restart mid-retry still has
-			// the full history (original attempt + retry banner +
-			// whatever the retry produced before the kill).
 			recorded := h.recordEventAndPersist(dep, ev)
 			select {
 			case dep.eventsCh <- recorded:
