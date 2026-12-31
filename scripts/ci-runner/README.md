@@ -314,6 +314,12 @@ seconds; the image events of the pack's clusters every minute) into the run fold
 7. `ownci gate` posts `ci-gate` once the head's jobs have ended: `success` only when every
    other status of the head is `success`; the description names the red ones.
 
+An image that a DaemonSet of the kit runs is built for linux/amd64 and linux/arm64 in one build, on
+the same machine: Go compiles for both on the machine's own processor. Only a stage that runs a command
+of the other platform's image needs its emulation; the workflow's step `docker/setup-qemu-action`
+registers it in the machine's kernel through a privileged container, where it stays until the next
+start of the machine (`build-sovereign-ops.yaml`, `build-bp-huawei-evs-csi.yaml`).
+
 Files: `/var/lib/ci/<pr>/<head sha>/<check name>.<time>-<pid>.<machine>.<n>.log` (one per job
 and try; the run (`run-<time>-<pid>`) and the machine that wrote it are in the name, so two runs
 or two machines never write one file; a check name over 40 characters keeps its first 32 and a
