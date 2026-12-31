@@ -693,3 +693,8 @@ ignore:
       file of this repository (test-ghcr-not-measured.sh fixture_chart writes
       it under its fixture folder) (named by
       scripts/test-ghcr-not-measured.sh:116)
+  - workflow: .github/workflows/build-ci-job-image.yaml
+    path: scripts/ci-runner/**
+    reason: the build context of the job image; its Containerfile copies only
+      versions.env and files of image/, and both are in the trigger (named by
+      .github/workflows/build-ci-job-image.yaml:54)

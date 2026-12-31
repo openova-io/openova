@@ -141,14 +141,8 @@ if [ "${OWNCI_TOOLS_ONLY:-}" != 1 ]; then
 
   log "image of the light jobs: $RUNNER_IMAGE"
   docker pull -q "$ACT_BASE_IMAGE" > /dev/null
-  docker build -q -t "$RUNNER_IMAGE" \
-    --build-arg YQ_VERSION="$YQ_VERSION" --build-arg YQ_SHA256="$YQ_SHA256" \
-    --build-arg KUBECTL_VERSION="$KUBECTL_VERSION" --build-arg KUBECTL_SHA256="$KUBECTL_SHA256" \
-    --build-arg HELM_VERSION="$HELM_VERSION" --build-arg HELM_SHA256="$HELM_SHA256" \
-    --build-arg KIND_VERSION="$KIND_VERSION" --build-arg KIND_SHA256="$KIND_SHA256" \
-    --build-arg GO_VERSION="$GO_VERSION" --build-arg GO_SHA256="$GO_SHA256" \
-    --build-arg GH_VERSION="$GH_VERSION" --build-arg GH_SHA256="$GH_SHA256" \
-    -f "$here/image/Containerfile" "$here/image" > /dev/null
+  docker build -q -t "$RUNNER_IMAGE" -f "$here/image/Containerfile" "$here" > /dev/null
+  docker run --rm --entrypoint job-tools "$RUNNER_IMAGE"
 fi
 
 install -d -m 0755 /var/lib/ci
