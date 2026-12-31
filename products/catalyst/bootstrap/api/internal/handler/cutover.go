@@ -123,6 +123,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1460,10 +1461,10 @@ func waitForLocalOnlyNodeAcks(ctx context.Context, regions registrypivot.Regions
 	return registrypivot.AwaitAcks(ctx, cutoverDaemonSetTimeout(), regions, registrypivot.LocalOnly(), cutoverAckTolerance())
 }
 
-// registryPivotProven is the end gate of the cutover (SOV-250): the status of
-// EVERY region says registriesYamlActive=v2; a missing one is never "done".
+// registryPivotProven is the end gate of the cutover (SOV-685): EVERY node of
+// EVERY region is in the final state, local-only. No laggard is tolerated here.
 func registryPivotProven(ctx context.Context, regions registrypivot.RegionsFunc) error {
-	return registrypivot.AwaitStatus(ctx, cutoverDaemonSetTimeout(), regions)
+	return registrypivot.AwaitAcks(ctx, cutoverDaemonSetTimeout(), regions, registrypivot.LocalOnly(), 0)
 }
 
 // pivotRegions lists, on every poll, the regions whose nodes the registry
@@ -1926,7 +1927,13 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 			})
 			// The activity view has it from projectCutoverResumeSeed above.
 			askForLocalFiles(step.stepName, true)
-			continue
+			// SOV-685: an older engine may have recorded the step without its proof.
+			if proof := cutoverStepProof(h, deps, step.stepName, step.daemonsetRef); proof != nil {
+				stepErr = proof(ctx)
+			}
+			if stepErr == nil {
+				continue
+			}
 		}
 
 		// #5437: never point Flux at a mirror snapshot older than this attempt.
@@ -1992,19 +1999,11 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 
 	finishedAt := time.Now().UTC()
 
-	// Invariant gate (#3671): never cutoverComplete=true while a node's
-	// registry pivot is still on v1 (the parent's Harbor): a chain whose every
-	// step ran can have pivoted nothing. A partial or custom chain without a
-	// registry-pivot step has nothing to assert.
-	chainHasRegistryPivot := false
-	for _, s := range steps {
-		if s.stepName == cutoverStepRegistryPivot {
-			chainHasRegistryPivot = true
-			break
-		}
-	}
+	// Invariant gate (#3671): never cutoverComplete=true while a node lists more
+	// than the local registry, also one that joined after the steps. A partial or
+	// custom chain without a registry-pivot step has nothing to assert.
 	var pivotErr error
-	if chainHasRegistryPivot {
+	if slices.ContainsFunc(steps, func(s cutoverStep) bool { return s.stepName == cutoverStepRegistryPivot }) {
 		pivotErr = registryPivotProven(ctx, pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory))
 	}
 	if pivotErr != nil {
@@ -2406,7 +2405,8 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 // cutoverStepProof is the one list of what a step must show after its Job
 // ended or its DaemonSet is ready; nil for a step that is done with that.
 // runCutoverStep asks for it at a first run, at a repetition that finds the Job
-// ended and after another replica stopped in the middle of it. A step that
+// ended and after another replica stopped in the middle of it; the chain asks
+// for it when it skips a step that an earlier run recorded as done. A step that
 // gets such a condition gets its case here, not a check of its own there.
 func cutoverStepProof(h *Handler, deps *cutoverDeps, stepName, dsName string) func(context.Context) error {
 	switch stepName {
