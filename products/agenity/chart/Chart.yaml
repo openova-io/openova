@@ -406,7 +406,9 @@ version: 0.5.50
 # readable on two screens of different size, and a page whose sign-in has ended has a
 # button to sign in again.
 # 0.9.20 (SOV-719): the embedded openova-mcp follows a renewed signer key.
-appVersion: "0.9.20"
+# 0.9.21: the image has agent-model-trial, the program of the model trial (modelTrial in
+# values.yaml).
+appVersion: "0.9.21"
 keywords:
   - agenity
   - agent-runtime
