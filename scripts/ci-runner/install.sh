@@ -148,7 +148,7 @@ fi
 install -d -m 0755 /var/lib/ci
 install -d -m 0700 /root/.config/ownci /etc/ownci
 # The registry pull credential, when it is there: docker and helm of the host log in with it.
-if [ -s /etc/ownci/ghcr-pull.token ]; then sh "$here/registry-login.sh"; fi
+if [ -s /etc/ownci/ghcr-read.token ]; then sh "$here/registry-login.sh"; fi
 # The trigger: ownci-poll.timer starts poll.sh every 2 minutes. It is installed here and
 # enabled by hand once the tokens are in place: systemctl enable --now ownci-poll.timer
 for u in ownci-poll.service ownci-poll.timer; do

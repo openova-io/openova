@@ -148,6 +148,16 @@ fi
 # First of all, whatever workflow this is: the logins and the mailbox file of a flight that nobody
 # judged for 72 hours are shredded (ownci/flight.go). A run that goes on has read its files already.
 ownci flight expire || echo "run-workflow: old logins of a flight could not be shredded, see above"
+# A pull request's jobs run its own code and can read this machine's files: before they are handed
+# anything the machine proves that the registry login they reach only reads (ownci logins). The machine
+# that holds the login that publishes runs none of them (77, 78: placed on another one); main's own code
+# (PR 0, run-main.sh) runs there.
+if [ "$EVENT" = pull_request ] && [ "$PR" != 0 ] && ! ownci logins; then
+  echo "run-workflow: $wf does not run on $(hostname): its registry logins are not those of a round (ownci logins, above)"
+  if [ "$mode" = host ] && [ -e "${OWNCI_PUSH_LOGIN:-/etc/ownci/ghcr-push.token}" ]; then exit 77; fi
+  if [ -n "${OWNCI_TURN:-}" ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ]; then exit 78; fi
+  exit 2
+fi # the logins of a round
 secret_flags=""
 leak_pairs=""
 token_src="${OWNCI_DEFAULT_JOB_TOKEN:--}"
