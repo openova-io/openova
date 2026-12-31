@@ -663,6 +663,19 @@ storeVolumeRules:
   for: 15m
   severity: warning
 
+# The alert DatabaseLoginsRefused (templates/prometheusrule-database-logins.yaml):
+# a PostgreSQL cluster keeps refusing the login of one role to one database. It
+# reads the count that the collector makes from the databases' logs. Rendered
+# where the cluster serves monitoring.coreos.com/v1.
+databaseLoginRules:
+  enabled: true
+  # The longest time between two refusals that still count as one state, and for
+  # how long the state must last. `for` stays longer than `gap`: else a single
+  # refused login fires.
+  gap: 7m
+  for: 10m
+  severity: critical
+
 # G49 (Refs #2601, 2026-05-30): webhook-gate Job + RBAC defaults.
 # Polls mimir-rollout-operator Service Endpoints during pre-upgrade
 # hook to close the Helm-vs-webhook race on StatefulSet patches.

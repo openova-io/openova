@@ -1,0 +1,49 @@
+{{- /*
+PrometheusRule: a part of the platform can no longer sign in to its database.
+
+The pages of such a part fail for its users, while its release still reads
+Ready; PostgreSQL alone knows it, in its log. The collector of each node counts
+the refused logins there (platform/opentelemetry/chart/values.yaml, connector
+count/database_logins) and sends a sample only when one is refused. So a sample
+in the range `gap` says "refused again within that time", and the alert waits
+for `for` of it. `for` is longer than `gap`: one refused login, or several in a
+row by a person who mistypes, is over before the alert fires. `gap` is longer
+than the five minutes that Kubernetes waits at most before it starts a failing
+container again: a part that tries once in each start is seen.
+
+What to do on an alert: docs/RUNBOOKS.md, "A database refuses a login".
+
+The label `cluster` of an alert event is the cluster of the region
+(docs/contracts/C3-alert-changed-v1.schema.json, core/services/alert-relay).
+The series' label of that name is the database cluster: it goes into
+entity_name, and the empty value takes it off the alert.
+*/ -}}
+{{- $r := .Values.databaseLoginRules -}}
+{{- if and $r.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "bp-mimir.fullname" . }}-database-logins
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-mimir.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: database-logins
+      interval: 1m
+      rules:
+        - alert: DatabaseLoginsRefused
+          expr: |
+            sum by (namespace, cluster, database, role) (
+              count_over_time(database_logins_refused_total[{{ $r.gap }}])
+            ) > 0
+          for: {{ $r.for | quote }}
+          labels:
+            severity: {{ $r.severity | quote }}
+            cluster: ""
+            entity_kind: Cluster
+            entity_name: "{{ "{{" }} $labels.cluster {{ "}}" }}"
+          annotations:
+            summary: "The database {{ "{{" }} $labels.namespace {{ "}}" }}/{{ "{{" }} $labels.cluster {{ "}}" }} keeps refusing the login of the role {{ "{{" }} $labels.role {{ "}}" }} to {{ "{{" }} $labels.database {{ "}}" }}"
+            description: "The part of the platform that signs in with this role has no access to its data. What to look at first stands in the runbooks, section \"A database refuses a login\"."
+{{- end }}

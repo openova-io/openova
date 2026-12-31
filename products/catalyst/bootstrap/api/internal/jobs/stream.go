@@ -27,8 +27,9 @@ import (
 // StreamAccess is the access check of the stream, injected by the caller
 // so this package does not import the handler package. It writes the error
 // response itself and returns ok=false, or returns the store to stream
-// from.
-type StreamAccess func(w http.ResponseWriter, r *http.Request, deploymentID string) (*Store, bool)
+// from and the id its changes carry: a page of a region of a Sovereign
+// reads the rows of the Sovereign.
+type StreamAccess func(w http.ResponseWriter, r *http.Request, deploymentID string) (st *Store, rowsOf string, ok bool)
 
 // streamPing is the interval of the ": ping" comment line. A variable so a
 // test can shorten it.
@@ -51,7 +52,7 @@ func StreamHandler(access StreamAccess) http.HandlerFunc {
 			writeStreamError(w, http.StatusBadRequest, "missing-depId")
 			return
 		}
-		st, ok := access(w, r, depID)
+		st, rowsOf, ok := access(w, r, depID)
 		if !ok {
 			return
 		}
@@ -60,7 +61,7 @@ func StreamHandler(access StreamAccess) http.HandlerFunc {
 			writeStreamError(w, http.StatusInternalServerError, "streaming-unsupported")
 			return
 		}
-		changes, cancel := st.Subscribe(depID)
+		changes, cancel := st.Subscribe(rowsOf)
 		defer cancel()
 
 		w.Header().Set("Content-Type", "text/event-stream")

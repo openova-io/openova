@@ -294,7 +294,7 @@ func TestARemovedChildLeavesNothingToTheParent(t *testing.T) {
 			}
 		},
 		"the janitor": func(t *testing.T, h *Handler) {
-			if err := h.reapDeployment("child1", "test", t.TempDir()); err != nil {
+			if err := reapNow(h, "child1", "test", t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -396,8 +396,8 @@ func TestTheOwnNameIsReadInAnyCase(t *testing.T) {
 
 // TestNoRecordIsMadeUpForAStrangersID: a page that asks for the id of a removed
 // child gets a 404 and leaves no record of the parent's name under that id.
-// The Sovereign's own ids are answered as before, and so is every id while its
-// own record has not arrived.
+// The Sovereign's own ids are answered from its own record, and so is every id
+// from a made-up one while its own record has not arrived.
 func TestNoRecordIsMadeUpForAStrangersID(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", parentFQDN)
 	t.Setenv("CATALYST_SELF_DEPLOYMENT_ID", "stamped")
@@ -413,7 +413,7 @@ func TestNoRecordIsMadeUpForAStrangersID(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, adminRequest(http.MethodGet, "/api/v1/deployments/"+id, nil))
 		_, held := h.deployments.Load(id)
-		if w.Code != want || held != (want == http.StatusOK) {
+		if w.Code != want || held != (id == "own") {
 			t.Errorf("%s: %d, record held %t; want %d", id, w.Code, held, want)
 		}
 	}

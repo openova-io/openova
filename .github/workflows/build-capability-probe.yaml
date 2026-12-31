@@ -6,7 +6,7 @@ name: Build capability-probe
 # (docs/PRINCIPLES.md #4a), with the flow of build-k8s-ws-proxy.yaml: Buildx, the shared signing
 # action, then the promote job pins the new tag in the chart and dispatches blueprint-release.
 #
-# On every event the tests run against a real S3 server (SeaweedFS 4.22, the kit's version, with
+# On every event the tests run against a real S3 server (SeaweedFS 4.59, the kit's version, with
 # TLS from a private CA: testdata/s3-server.sh) and the binder's SQL against a real PostgreSQL,
 # and the built image itself must pass the probe against the S3 server before anything is pushed.
 

@@ -7,10 +7,10 @@ import "testing"
 func TestWithTopologyContract_Identity_7067(t *testing.T) {
 	got := WithTopologyContract(map[string]interface{}{}, TopologyContract{
 		Mode: "singleton", Self: "a", Primary: "a",
-		Identity: &Identity{Realm: "sovereign", IssuerURL: "https://auth.hw307.omani.works/realms/sovereign", IDPHint: "catalyst-pin"},
+		Identity: &Identity{Realm: "sovereign", IssuerURL: "https://auth.hw307.omani.works/realms/sovereign", IDPHint: "catalyst-pin", MemberGroup: "acme"},
 	})
 	id, ok := got["openova"].(map[string]interface{})["identity"].(map[string]interface{})
-	if !ok || id["realm"] != "sovereign" || id["issuerURL"] != "https://auth.hw307.omani.works/realms/sovereign" || id["idpHint"] != "catalyst-pin" {
+	if !ok || id["realm"] != "sovereign" || id["issuerURL"] != "https://auth.hw307.omani.works/realms/sovereign" || id["idpHint"] != "catalyst-pin" || id["memberGroup"] != "acme" {
 		t.Fatalf("openova.identity = %#v", got["openova"].(map[string]interface{})["identity"])
 	}
 	none := WithTopologyContract(map[string]interface{}{}, TopologyContract{Mode: "singleton", Self: "a", Primary: "a"})
