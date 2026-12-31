@@ -69,7 +69,8 @@ func TestTenantDeleted_RemovedOnlyAfterTheOrganizationIsDeleted(t *testing.T) {
 
 // TestTenantDeleted_FailingStepKeepsTheRecord — a final refusal, an old
 // catalyst-api past the bound, and catalyst-api not configured report nothing
-// removed; an Organization already absent (200) is removed.
+// removed; an Organization already absent (200) is removed, and so is a record
+// whose name another record's Organization holds: nothing of it stands.
 func TestTenantDeleted_FailingStepKeepsTheRecord(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -79,6 +80,7 @@ func TestTenantDeleted_FailingStepKeepsTheRecord(t *testing.T) {
 		removed int
 	}{
 		{"refused", answer{http.StatusConflict, `{"error":"organization-busy"}`}, time.Now(), false, 0},
+		{"another record made the Organization of the name", answer{http.StatusConflict, `{"error":"organization-of-another-record"}`}, time.Now(), false, 1},
 		{"old catalyst-api within the bound", answer{http.StatusNotFound, "404 page not found"}, time.Now(), true, 0},
 		{"old catalyst-api past the bound", answer{http.StatusNotFound, "404 page not found"}, time.Now().Add(-Day2GiveUpAfter - time.Minute), false, 0},
 		{"already absent", answer{http.StatusOK, `{"status":"absent"}`}, time.Now(), false, 1},

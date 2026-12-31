@@ -487,7 +487,8 @@ type tenantDeletedData struct {
 //     (deleteOrganization), the path that owns it: its file and its
 //     Environments' files go in one commit, and the Organization controller
 //     removes the `<slug>` namespace, the vCluster and the Applications.
-//  3. Only when catalyst-api answered done (or absent), emit
+//  3. Only when catalyst-api answered done, absent, or that another record made
+//     the Organization of the name (nothing of this one stands), emit
 //     provision.tenant_removed: the tenant service hard-deletes the record on
 //     that event, never before.
 //
@@ -531,7 +532,13 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 		slog.Error("teardown: tenant not removed: the catalyst-api client is not configured", "slug", data.Slug)
 		return errors.New("tenant.deleted: the catalyst-api client is not configured")
 	}
-	if err := h.OrganizationAPI.deleteOrganization(ctx, data.Slug, data.ID); err != nil {
+	err = h.OrganizationAPI.deleteOrganization(ctx, data.Slug, data.ID)
+	if ofAnotherRecord(err) {
+		slog.Warn("teardown: another record made the Organization of the name; it stays, and this record goes",
+			"tenant_id", data.ID, "slug", data.Slug)
+		err = nil
+	}
+	if err != nil {
 		if transientChange(err) && time.Since(event.Timestamp) < Day2GiveUpAfter {
 			slog.Warn("teardown: catalyst-api did not delete the Organization yet; the event comes again", "slug", data.Slug, "error", err)
 			return err

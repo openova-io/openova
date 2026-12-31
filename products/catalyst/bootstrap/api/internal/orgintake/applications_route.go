@@ -122,8 +122,12 @@ func committedPlatformOwned(content []byte) bool {
 // {id}, the only way the provisioning service changes what an Organization
 // runs after its order:
 //
-//	POST   /api/v1/internal/organizations/{id}/applications            {"product": "<catalogue id>"}
-//	DELETE /api/v1/internal/organizations/{id}/applications/{product}
+//	POST   /api/v1/internal/organizations/{id}/applications?tenant=<tenant id>            {"product": "<catalogue id>"}
+//	DELETE /api/v1/internal/organizations/{id}/applications/{product}?tenant=<tenant id>
+//
+// tenant is the id of the caller's record. An Organization another record made
+// is 409 "organization-of-another-record" and nothing is committed; a call
+// without it (an older provisioning service) is served as before.
 //
 // An install commits the product's Application (ApplicationOf) as the
 // initial Applications are committed; a product the Organization already
@@ -175,6 +179,10 @@ func (rt *Route) HandleApplications(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		intent.WriteRefusal(w, err)
+		return
+	}
+	if binding.OfAnotherRecord(strings.TrimSpace(file.GetLabels()[tenantIDLabel]), strings.TrimSpace(r.URL.Query().Get("tenant"))) {
+		refuseAnotherRecord(w, slug)
 		return
 	}
 	if r.Method == http.MethodDelete {

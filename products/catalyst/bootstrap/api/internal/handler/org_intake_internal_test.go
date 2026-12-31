@@ -17,6 +17,7 @@ import (
 	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"sort"
@@ -545,6 +546,12 @@ func TestInternalOrgCreate_EveryProductOfTheCatalogueIsInTheTable(t *testing.T) 
 // routes as cmd/api registers them.
 func (f *intakeFixture) day2(t *testing.T, method, slug, product, auth string, body []byte) (int, map[string]any) {
 	t.Helper()
+	return f.day2Of(t, method, slug, product, "", auth, body)
+}
+
+// day2Of is day2 with the id of the caller's record, when tenant names one.
+func (f *intakeFixture) day2Of(t *testing.T, method, slug, product, tenant, auth string, body []byte) (int, map[string]any) {
+	t.Helper()
 	r := chi.NewRouter()
 	r.Post("/api/v1/internal/organizations/{id}/applications", f.rt.HandleApplications)
 	r.Put("/api/v1/internal/organizations/{id}/applications", f.rt.HandleApplications)
@@ -554,6 +561,9 @@ func (f *intakeFixture) day2(t *testing.T, method, slug, product, auth string, b
 		path += "/" + product
 	} else if body == nil {
 		body = intakeJSON(t, map[string]any{"product": product})
+	}
+	if tenant != "" {
+		path += "?tenant=" + url.QueryEscape(tenant)
 	}
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
 	if auth != "" {
@@ -611,6 +621,37 @@ func TestInternalOrgApplications_OneApplicationPerProduct(t *testing.T) {
 				n += got
 			}
 		})
+	}
+}
+
+// TestInternalOrgApplications_AnotherRecordsOrganizationStays — an install and
+// an uninstall that name the id of another record than the one that made the
+// Organization are 409 and commit nothing; with the id of its own record both
+// do their work.
+func TestInternalOrgApplications_AnotherRecordsOrganizationStays(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("the order: %d %v", code, ans)
+	}
+	n := f.appCommits("zeta")
+	for _, s := range []struct {
+		method, tenant string
+		code           int
+		refusal        string
+		commits        int
+	}{
+		{http.MethodDelete, "tenant-before", http.StatusConflict, "organization-of-another-record", 0},
+		{http.MethodDelete, "tenant-zeta", http.StatusAccepted, "", 1},
+		{http.MethodPost, "tenant-before", http.StatusConflict, "organization-of-another-record", 0},
+		{http.MethodPost, "tenant-zeta", http.StatusCreated, "", 1},
+	} {
+		code, ans := f.day2Of(t, s.method, "zeta", "wordpress", s.tenant, provisioningBearer, nil)
+		got, _ := ans["error"].(string)
+		if commits := f.appCommits("zeta") - n; code != s.code || got != s.refusal || commits != s.commits {
+			t.Fatalf("%s with the id %s: %d %v, %d commits; want %d %q and %d", s.method, s.tenant, code, ans, commits, s.code, s.refusal, s.commits)
+		}
+		n += s.commits
 	}
 }
 
