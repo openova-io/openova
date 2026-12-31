@@ -3,6 +3,8 @@ package agenttoken
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -100,15 +102,18 @@ const Operation = "agent-change"
 //     is kept. A person the Organization does not list, or an Organization
 //     that is gone: 403 acting-person-not-admin, a read too. A role that
 //     cannot be read: 503 organization-read-failed;
-//  3. GET, HEAD and OPTIONS pass;
-//  4. a change for a person who no longer holds admin or owner:
-//     403 acting-person-not-admin;
+//  3. a change, or the question of StandingPath, for a person who no longer
+//     holds admin or owner: 403 acting-person-not-admin;
+//  4. GET, HEAD and OPTIONS pass;
 //  5. any other method passes only when an entry of MutationsAllowed
 //     matches the method, the path and the tier, and, for an entry with
 //     Acting, the token acts for a person of tier admin, and, for an entry
 //     without Acting, the token carries no claim acting_person, and the
 //     entry's Project admits the token's limit; otherwise
 //     403 agent-token-forbidden.
+//
+// Each refusal of this middleware is one line in log: the code, the agent, the
+// person, the identifier of the token and the request, never the token.
 //
 // Every audit event of the request names the agent, the person and the
 // token (audit.WithAgent). A change is in the audit trail of bus before it is
@@ -119,7 +124,10 @@ const Operation = "agent-change"
 // The Organization scope guard has already confined the token to the
 // Organization of its claim org_id (claimsAreOrgScoped in
 // internal/handler/org_scope.go).
-func Restrict(orgs Organizations, bus *audit.Bus, cluster func(*http.Request) string) func(http.Handler) http.Handler {
+func Restrict(orgs Organizations, bus *audit.Bus, cluster func(*http.Request) string, log *slog.Logger) func(http.Handler) http.Handler {
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims := auth.ClaimsFromContext(r.Context())
@@ -127,32 +135,39 @@ func Restrict(orgs Organizations, bus *audit.Bus, cluster func(*http.Request) st
 				next.ServeHTTP(w, r)
 				return
 			}
-			if !slices.Contains(claims.Audience, AudienceAPI) {
-				writeError(w, http.StatusUnauthorized, "agent-token-wrong-audience", "the audience of this agent token does not hold "+AudienceAPI)
-				return
-			}
 			agent := audit.Agent{Name: claims.Sub, TokenID: claims.TokenID, Environment: claims.Environment}
-			personRole := ""
 			if claims.ActingPerson != nil {
 				agent.ActingPerson = claims.ActingPerson.Email
+			}
+			refuse := func(status int, code, detail string) {
+				log.Warn("agent token refused", "code", code, "status", status, "agent", agent.Name, "actingPerson", agent.ActingPerson,
+					"tokenId", agent.TokenID, "organization", claims.Org, "method", r.Method, "path", r.URL.Path)
+				writeError(w, status, code, detail)
+			}
+			if !slices.Contains(claims.Audience, AudienceAPI) {
+				refuse(http.StatusUnauthorized, "agent-token-wrong-audience", "the audience of this agent token does not hold "+AudienceAPI)
+				return
+			}
+			personRole := ""
+			if claims.ActingPerson != nil {
 				var err error
 				if personRole, err = roleIn(r.Context(), orgs, claims.Org, claims.ActingPerson.Email); err != nil {
-					writeError(w, http.StatusServiceUnavailable, "organization-read-failed", err.Error())
+					refuse(http.StatusServiceUnavailable, "organization-read-failed", err.Error())
 					return
 				}
 				if personRole == "" {
-					writeError(w, http.StatusForbidden, "acting-person-not-admin", fmt.Sprintf("the person this agent acts for is not in Organization %s", claims.Org))
+					refuse(http.StatusForbidden, "acting-person-not-admin", fmt.Sprintf("the person this agent acts for is not in Organization %s", claims.Org))
 					return
 				}
 			}
 			r = r.WithContext(audit.WithAgent(r.Context(), agent))
-			switch r.Method {
-			case http.MethodGet, http.MethodHead, http.MethodOptions:
-				next.ServeHTTP(w, r)
+			reads := r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions
+			if claims.ActingPerson != nil && !actingRoles[personRole] && (!reads || r.URL.Path == StandingPath) {
+				refuse(http.StatusForbidden, "acting-person-not-admin", fmt.Sprintf("the person this agent acts for now holds %q in Organization %s, not admin or owner, so the agent changes nothing", personRole, claims.Org))
 				return
 			}
-			if claims.ActingPerson != nil && !actingRoles[personRole] {
-				writeError(w, http.StatusForbidden, "acting-person-not-admin", fmt.Sprintf("the person this agent acts for now holds %q in Organization %s, not admin or owner, so the agent changes nothing", personRole, claims.Org))
+			if reads {
+				next.ServeHTTP(w, r)
 				return
 			}
 			if !allowed(claims, r) {
@@ -160,7 +175,7 @@ func Restrict(orgs Organizations, bus *audit.Bus, cluster func(*http.Request) st
 				if claims.Project.Set {
 					detail += fmt.Sprintf("; this one is limited to project %q: acting for an admin it creates Applications of that project and changes them, and nothing else", claims.Project.Name)
 				}
-				writeError(w, http.StatusForbidden, "agent-token-forbidden", detail)
+				refuse(http.StatusForbidden, "agent-token-forbidden", detail)
 				return
 			}
 			if claims.Project.Set {

@@ -100,6 +100,7 @@ GET /api/v1/org/compliance/subjects Deps.(closure) 3
 GET /api/v1/org/compliance/subjects/{cluster}/{namespace}/{kind}/{name} Deps.(closure) 3
 GET /api/v1/org/compliance/vulnerabilities Deps.(closure) 3
 GET /api/v1/org/orders handler.(*Handler).HandleListOrgOrders-fm 3
+GET /api/v1/org/self/agent-standing agenttoken.HandleStanding 3
 GET /api/v1/org/settings orgsettings.(*Route).Get-fm 3
 GET /api/v1/org/users handler.(*Handler).HandleListOrgUsers-fm 3
 GET /api/v1/organizations handler.(*Handler).HandleListOrganizations-fm 4

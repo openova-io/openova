@@ -455,11 +455,16 @@ specs:
   # bp-model-gateway) and hands the keys to the gateway's proxy, which fetches
   # nothing itself. Without this rule the fetch times out, the token policy of
   # the gateway stays PartiallyValid and every agent token is answered 401.
+  # The proxy (label catalyst.openova.io/model-plane: gateway of the same
+  # namespace) asks catalyst-api at each request of a token that acts for a
+  # person whether the person still has the role (AIP-636, GET
+  # /api/v1/org/self/agent-standing). Without its peer the question times out
+  # and each such request is refused.
   # It is a rule of its own, not an entry of $allowedIngressNs: that list opens
-  # every pod and port of catalyst-system to a whole namespace, and the fetch
-  # needs one workload reaching one workload on one port. Test:
+  # every pod and port of catalyst-system to a whole namespace, and these need
+  # two workloads reaching one workload on one port. Test:
   # tests/model-gateway-signers-ingress.sh.
-  - description: "model-gateway/agentgateway -> catalyst-api:8080, the signer key set of agent tokens."
+  - description: "model-gateway -> catalyst-api:8080: the controller for the signer key set of agent tokens, the proxy for the role of the person behind a token."
     endpointSelector:
       matchLabels:
         app.kubernetes.io/name: catalyst-api
@@ -468,6 +473,12 @@ specs:
           - matchLabels:
               k8s:io.kubernetes.pod.namespace: model-gateway
               k8s:app.kubernetes.io/name: agentgateway
+            matchExpressions:
+              - key: io.cilium.k8s.policy.cluster
+                operator: Exists
+          - matchLabels:
+              k8s:io.kubernetes.pod.namespace: model-gateway
+              k8s:catalyst.openova.io/model-plane: gateway
             matchExpressions:
               - key: io.cilium.k8s.policy.cluster
                 operator: Exists
