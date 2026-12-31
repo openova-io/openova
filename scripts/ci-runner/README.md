@@ -401,7 +401,7 @@ run on main keep `/var/lib/ci/actions` and `/var/lib/ci/cache`. No job container
 - **The number.** `run-pr.sh` and `run-workflow.sh` end with exit 2 when the pull request's number is empty or
   not a plain number.
 - **The container service** (`OWNCI_JOB_DOCKER=own` in `/etc/ownci/machine.env`; unset, a job container has the
-  machine's, as before). With it, a pull request's job container gets no container service, or, when the
+  machine's, as before; with any other value no workflow runs, exit 2). With it, a pull request's job container gets no container service, or, when the
   workflow names docker, kind or podman or has the line `own` in `docker-jobs.txt`, one of the run's own:
   a privileged container (`JOB_DOCKER_IMAGE`) that keeps its images in the run's folder and pulls them again in
   each run (`OWNCI_JOB_DOCKER_MIRROR=<address>` names a registry mirror). A line `machine` keeps the machine's.
@@ -844,9 +844,10 @@ For the release that gives each run its own folders. Nothing is deployed while a
    ci-runner-1 is `light`.
 3. **Settings.** In each `/etc/ownci/machine.env`, `OWNCI_GO_CACHE_BUILD_MB` and `OWNCI_GO_CACHE_MOD_MB` are no
    longer read: `OWNCI_GO_CACHE_MB` takes their place.
-4. **What earlier jobs wrote goes, on every machine:** `sh /opt/ownci/src/go-cache.sh empty`, then the contents of
-   `/var/lib/ci/cache` and `/var/lib/ci/actions`, and `docker volume rm act-toolcache`. A release reads the two
-   folders, so this step comes before the next release.
+4. **What earlier jobs wrote goes, on every machine of `/etc/ownci/machines`, before step 5:** the contents of
+   `/var/lib/ci/gocache`, `/var/lib/ci/cache` and `/var/lib/ci/actions`, then `docker volume rm act-toolcache` and
+   `HOME=/root go clean -cache -modcache`. Jobs on the machine wrote root's own Go folders too, and step 5 compiles
+   `ownci` from them as root; a release reads the others. So this step also comes before the next release.
 5. **Deploy:** `sh /opt/ownci/src/deploy-runner.sh`; scripts and `ownci` change together. No `install.sh`: the job
    image is the same.
 6. **Start the timer** and read one round: `ls /var/lib/ci/jobs` holds a folder only for each run in flight.

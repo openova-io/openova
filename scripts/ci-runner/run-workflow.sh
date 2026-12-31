@@ -33,6 +33,14 @@ case "$PR" in
     exit 2
     ;;
 esac
+# A misspelt "own" must not mean the machine's service in silence.
+case "${OWNCI_JOB_DOCKER:-}" in
+  "" | own) ;;
+  *)
+    echo "run-workflow: OWNCI_JOB_DOCKER='$OWNCI_JOB_DOCKER' is neither own nor empty (/etc/ownci/machine.env): $wf does not run"
+    exit 2
+    ;;
+esac
 . "$here/job-folder.sh"
 stem="${wf%.y*ml}"
 file="$run/src/.github/workflows/$wf"

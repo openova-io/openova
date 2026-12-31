@@ -220,15 +220,13 @@ func (w *watcher) why() string {
 
 // checkFolder ends the run when its folder holds more than the bound: each job that runs gets the
 // status error with the reason, and act is stopped as for a job past its time (checkLimits). A folder
-// can hold hundreds of thousands of files, so it is measured every two minutes.
-func (w *watcher) checkFolder(stop chan struct{}, every time.Duration, size func() float64, bound float64) {
-	t := time.NewTicker(every)
-	defer t.Stop()
+// can hold hundreds of thousands of files, so it is measured only when checkLimits asks: every two minutes.
+func (w *watcher) checkFolder(stop, measure <-chan struct{}, size func() float64, bound float64) {
 	for {
 		select {
 		case <-stop:
 			return
-		case <-t.C:
+		case <-measure:
 		}
 		gb := size()
 		if gb <= bound {

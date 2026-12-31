@@ -548,7 +548,23 @@ unset OWNCI_TURN
 play "$run" bind.yaml
 want "(n) no other machine, exit" 0 "$got"
 has "(n) no other machine" "$run/log" "which signs the releases: no other machine took it"
-rm "$t/etc/release-cosign.key"
+# A value that is not the one word runs nothing, here and on every machine; an empty one is no switch.
+for key in signs plain; do
+  [ "$key" = signs ] || rm "$t/etc/release-cosign.key"
+  for v in Own OWN yes true 1 owm "'own '"; do
+    settings "OWNCI_JOB_DOCKER=$v"
+    for w in light bind; do
+      play "$run" "$w.yaml"
+      want "(n) $key, OWNCI_JOB_DOCKER=$v, $w exit" 2 "$got"
+      [ ! -e "$run/act.args" ] || fail "(n) $key, OWNCI_JOB_DOCKER=$v: act started for $w"
+      has "(n) OWNCI_JOB_DOCKER=$v" "$run/log" "is neither own nor empty"
+    done
+  done
+done
+settings OWNCI_JOB_DOCKER=
+play "$run" image.yaml
+want "(n) an empty value, exit" 0 "$got"
+hasnt "(n) an empty value" "$run/act.args" "--container-daemon-socket"
 settings
 want "(n) nothing left" "" "$(jobs_left)"
 

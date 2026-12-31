@@ -184,16 +184,20 @@ func TestARunThatOverfillsItsFolderIsEnded(t *testing.T) {
 		return w
 	}
 
-	// Under the bound the run goes on.
+	// Under the bound the run goes on. The looks at the time limits ask for each measure, and go on while
+	// one takes its time.
 	w := begin()
+	w.limits = map[string]time.Duration{"one": time.Hour}
+	measure := make(chan struct{})
 	stop := make(chan struct{})
 	seen := make(chan struct{}, 100)
 	ended := make(chan struct{})
 	w.stopAct = func() { t.Error("ended under its bound") }
 	go func() {
-		w.checkFolder(stop, time.Millisecond, func() float64 { seen <- struct{}{}; return 60 }, 60)
+		w.checkFolder(stop, measure, func() float64 { seen <- struct{}{}; return 60 }, 60)
 		close(ended)
 	}()
+	go w.checkLimits(stop, time.Millisecond, measure)
 	<-seen
 	<-seen
 	close(stop)
@@ -204,7 +208,9 @@ func TestARunThatOverfillsItsFolderIsEnded(t *testing.T) {
 	w = begin()
 	stopped := 0
 	w.stopAct = func() { stopped++ }
-	w.checkFolder(make(chan struct{}), time.Millisecond, func() float64 { return 61.5 }, 60)
+	ask := make(chan struct{}, 1)
+	ask <- struct{}{}
+	w.checkFolder(make(chan struct{}), ask, func() float64 { return 61.5 }, 60)
 	if stopped != 1 {
 		t.Fatalf("act was stopped %d times", stopped)
 	}
@@ -221,5 +227,25 @@ func TestARunThatOverfillsItsFolderIsEnded(t *testing.T) {
 	}
 	if got := w.why(); got != "it filled its folder on the runner: 61.5 GB, its bound is 60" {
 		t.Fatalf("the reason is %q", got)
+	}
+
+	// A measure that does not end holds no time limit up.
+	w = begin()
+	w.limits = map[string]time.Duration{"one": 20 * time.Millisecond}
+	stop = make(chan struct{})
+	defer close(stop)
+	measuring, hang := make(chan struct{}), make(chan struct{})
+	defer close(hang)
+	late := make(chan struct{})
+	w.stopAct = func() { close(late) }
+	measure = make(chan struct{})
+	go w.checkFolder(stop, measure, func() float64 { close(measuring); <-hang; return 0 }, 60)
+	measure <- struct{}{}
+	<-measuring
+	go w.checkLimits(stop, time.Millisecond, measure)
+	select {
+	case <-late:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the job ran past its limit while its folder was measured")
 	}
 }

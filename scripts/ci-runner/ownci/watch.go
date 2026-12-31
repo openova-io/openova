@@ -365,9 +365,10 @@ func runWatch(args []string) error {
 	_ = pw.Close()
 	w.stopAct = func() { _ = cmd.Process.Signal(syscall.SIGTERM) }
 	stopCheck := make(chan struct{})
-	go w.checkLimits(stopCheck)
+	measure := make(chan struct{})
+	go w.checkLimits(stopCheck, 30*time.Second, measure)
 	if *folder != "" {
-		go w.checkFolder(stopCheck, 2*time.Minute, func() float64 { return folderGB(*folder) }, *folderMax)
+		go w.checkFolder(stopCheck, measure, func() float64 { return folderGB(*folder) }, *folderMax)
 	}
 	sc := bufio.NewScanner(pr)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
@@ -427,14 +428,22 @@ func (w *watcher) limit(id string) time.Duration {
 // checkLimits ends the run when a job runs longer than its limit: the job gets the status
 // error "timed out on the runner", act is stopped (it ends the other jobs and removes their
 // containers), and the jobs that had not ended get error too (finish). The logs stay.
-func (w *watcher) checkLimits(stop chan struct{}) {
-	t := time.NewTicker(30 * time.Second)
+// At every fourth look it asks checkFolder to measure, and never waits for it: a slow measure
+// holds no time limit up.
+func (w *watcher) checkLimits(stop chan struct{}, every time.Duration, measure chan<- struct{}) {
+	t := time.NewTicker(every)
 	defer t.Stop()
-	for {
+	for n := 1; ; n++ {
 		select {
 		case <-stop:
 			return
 		case <-t.C:
+		}
+		if n%4 == 0 {
+			select {
+			case measure <- struct{}{}:
+			default: // the last measure still runs, or the run has no folder
+			}
 		}
 		w.em.Lock()
 		var late *entry
