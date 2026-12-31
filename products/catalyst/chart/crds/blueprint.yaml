@@ -131,6 +131,16 @@ spec:
                     blueprint-deprecated); it must be unlisted.
                   enum: [experimental, supported, deprecated]
                   default: experimental
+                agentInstallable:
+                  type: boolean
+                  description: |
+                    An AI agent that is limited to one project of an
+                    Organization may install this Blueprint; without it, or
+                    unlisted, such an agent is refused. Only for a chart that
+                    renders nothing but objects of the release's own namespace
+                    that are called after the Application: chart/tests/
+                    agent-installable.sh of the chart proves it with
+                    scripts/check-agent-installable.sh.
                 shareable:
                   type: boolean
                   description: |
