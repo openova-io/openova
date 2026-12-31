@@ -720,10 +720,10 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	// created via this path gets spec.parameters.sovereignFqdn. No-op for
 	// non-agenity Blueprints.
 	seed.SovereignFQDN = h.sovereignFQDN()
-	// #4624 — stamp the ORG's public console host (from the tenant
-	// registry) so a bp-agenity instance gets
+	// #4624 — stamp the ORG's public console host (from the tenant registry) for
 	// spec.parameters.openovaMCP.tenantHost. Empty ⇒ no stamp, fail-closed.
-	seed.OrgConsoleHost = h.routeOwners(seed.Namespace).ConsoleHost
+	owners := h.routeOwners(seed.Namespace)
+	seed.OrgConsoleHost, seed.Values = owners.ConsoleHost, owners.StateMailDomain(seed.Blueprint, seed.Values)
 
 	// #3370 — backing-service journey. BEFORE creating the consumer:
 	// for each selection, either auto-create the backing service as its

@@ -11,6 +11,11 @@ metadata:
   name: {{ include "bp-stalwart-tenant.fullname" . }}
   labels:
     {{- include "bp-stalwart-tenant.labels" . | nindent 4 }}
+  annotations:
+    # Stalwart reads its certificate when it starts. bp-reloader restarts it
+    # when a renewal rewrites the Secret of the `tls` volume; the Secret's
+    # creation is no change to it.
+    secret.reloader.stakater.com/reload: {{ include "bp-stalwart-tenant.tlsSecretName" . | quote }}
 spec:
   serviceName: {{ include "bp-stalwart-tenant.fullname" . }}-headless
   replicas: {{ .Values.stalwart.replicas }}
@@ -126,12 +131,12 @@ spec:
               - key: config.toml
                 path: config.toml
         # #4148 — kubernetes.io/tls Secret carrying tls.crt + tls.key.
-        # Emitted by templates/certificate.yaml (cert-manager Certificate
-        # for mail.<tenant-domain>) when stalwart.tls.certificate.enabled,
-        # or an operator-reflected per-Org wildcard Secret of the same name.
+        # The copy of the Organization's own certificate, or the Secret the
+        # chart's Certificate writes for another domain
+        # (bp-stalwart-tenant.tlsSecretName).
         - name: tls
           secret:
-            secretName: {{ .Values.stalwart.tls.secretName | quote }}
+            secretName: {{ include "bp-stalwart-tenant.tlsSecretName" . | quote }}
             # NON-optional on purpose. If the Secret is not yet present the
             # kubelet holds the pod at ContainerCreating until cert-manager
             # issues the leaf into it — then it starts clean. An `optional:

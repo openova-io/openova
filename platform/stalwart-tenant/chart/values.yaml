@@ -67,21 +67,20 @@ stalwart:
   # CrashLoops (root cause #3 — verified live on the omantel.biz demo Org).
   #
   # `secretName` is the kubernetes.io/tls Secret the StatefulSet mounts
-  # read-only at `/etc/stalwart/tls` (keys `tls.crt` + `tls.key`). When
-  # `certificate.enabled=true` (default) the chart emits a cert-manager
-  # Certificate for `mail.<tenant-domain>` against `certificate.issuer`,
-  # which cert-manager materialises INTO this same Secret name — so the
-  # mount is satisfied zero-touch on a fresh prov. Operators who want to
-  # reflect an existing per-Org wildcard Secret instead may set
-  # `certificate.enabled=false` and point `secretName` at the reflected
-  # Secret (Inviolable Principle #4 — every knob overridable).
+  # read-only at `/etc/stalwart/tls` (keys `tls.crt` + `tls.key`). Empty: with
+  # `domain.mode: free-subdomain` it is the copy of the certificate the
+  # Organization already has, org-wildcard-tls-<domain, dashed>, which
+  # bp-reflector keeps in this namespace (SOV-665), and the chart asks for no
+  # certificate; for any other domain it is `stalwart-tls`, which the chart's
+  # Certificate below writes. bp-reloader restarts the mail server when the
+  # Secret is renewed. A sovereign-admin who brings a certificate sets
+  # `certificate.enabled=false` and names its Secret here.
   tls:
-    secretName: "stalwart-tls"
+    secretName: ""
     certificate:
       # Emit a cert-manager Certificate for mail.<tenant-domain> →
-      # `secretName`. Default ON so a fresh tenant gets a real leaf cert
-      # with NO operator action. Skipped automatically when the tenant
-      # domain is empty (smoke-render-safe).
+      # `secretName` where the Organization's own certificate does not serve
+      # (above). Skipped when the tenant domain is empty.
       enabled: true
       # ClusterIssuer to sign against. Defaults to the own-zone DNS-01
       # ClusterIssuer of bp-cert-manager-powerdns-webhook
@@ -189,7 +188,10 @@ domain:
   # PowerDNS API call (operator-supplied creds via dns.powerdns.*).
   # When "byo", the chart only renders the records ConfigMap and the
   # job no-ops (records become the Organization admin's responsibility).
-  mode: "free-subdomain"
+  # Empty is read as "free-subdomain". Only a stated "free-subdomain" says that
+  # `primary` is <slug>.<parent>, the zone the Organization's own certificate
+  # covers: the mail server then uses that certificate (stalwart.tls below).
+  mode: ""
 
 # ─── Keycloak OIDC integration (Organization-vcluster Keycloak) ─────────────────
 #

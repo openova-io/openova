@@ -2,10 +2,15 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 )
@@ -98,4 +103,50 @@ func TestCreateInstanceRefusesAHostOfAnotherOwner(t *testing.T) {
 			t.Fatalf("the refused create wrote an Application")
 		}
 	}
+}
+
+// Both install doors of the console tell the mail chart that the Organization's
+// zone is a free subdomain, so that it uses the Organization's certificate.
+func TestInstallDoorsStateTheMailDomain(t *testing.T) {
+	const console = "console.acme.cloud.example.test"
+	wantMode := func(door string, client dynamic.Interface) {
+		t.Helper()
+		list, err := client.Resource(ApplicationGVR()).Namespace("acme").List(context.Background(), metav1.ListOptions{})
+		if err != nil || len(list.Items) != 1 {
+			t.Fatalf("%s: Applications %v, %v; want one", door, list, err)
+		}
+		domain, _, _ := unstructured.NestedStringMap(list.Items[0].Object, "spec", "parameters", "domain")
+		if domain["mode"] != "free-subdomain" || domain["primary"] != "acme.cloud.example.test" {
+			t.Errorf("%s: domain = %v, want acme.cloud.example.test as a free subdomain", door, domain)
+		}
+	}
+
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-stalwart-tenant"))
+	h.orgTenantDeps.OTECHFQDN = "cloud.example.test"
+	h.tenants = orgRegistry(t, console, "acme")
+	if rec := postInstance(t, h, `{"blueprint":"bp-stalwart-tenant","org":"acme","name":"mail"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("create instance: %d %s; want 201", rec.Code, rec.Body.String())
+	}
+	wantMode("create instance", dyn)
+
+	h = NewWithPDM(silentLogger(), &fakePDM{})
+	factory, client := fakeApplicationDynamicFactory(refTestBlueprint("bp-stalwart-tenant"))
+	h.dynamicFactory = factory
+	h.orgTenantDeps.OTECHFQDN = "cloud.example.test"
+	h.tenants = orgRegistry(t, console, "acme")
+	bp := openWordpressBlueprint()
+	bp.Name = "bp-stalwart-tenant"
+	bp.Raw["spec"].(map[string]interface{})["configSchema"] = bpStalwartTenantConfigSchema()
+	h.SetCatalogClient(newFakeCatalog(bp))
+	dep := installUserAccessDeployment(t, h, "dep-app-mail")
+	body := applicationInstallRequest{
+		BlueprintRef: applicationBlueprintRef{Name: "bp-stalwart-tenant", Version: "1.2.3"}, Name: "mail",
+		OrganizationRef: "acme", EnvironmentRef: "acme-prod",
+		Parameters: map[string]interface{}{"keycloak": map[string]interface{}{"realmURL": "https://auth.cloud.example.test/realms/acme"}},
+		Placement:  applicationPlacement{Mode: "singleton", Regions: []string{refTestRegionA}},
+	}
+	if rec := callUserAccess(t, h, http.MethodPost, "/api/v1/sovereigns/"+dep.ID+"/applications", body, registerApplicationRoutes); rec.Code != http.StatusCreated {
+		t.Fatalf("install: %d %s; want 201", rec.Code, rec.Body.String())
+	}
+	wantMode("install", client)
 }

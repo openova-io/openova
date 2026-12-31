@@ -518,13 +518,13 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	// with the Sovereign host, 201 the moment the env was set to the Org
 	// host). Empty (mothership / no registry row) ⇒ no stamp, fail-closed.
 	owners := h.routeOwners(body.OrganizationRef)
-	orgConsoleHost := owners.ConsoleHost
 	// SEC-648 — the hosts the caller typed, before the platform stamps its own.
 	if msg := routehosts.Refusal(body.Parameters, owners); msg != "" {
 		writeApplicationInstallSoftError(w, routehosts.RefusalCode, http.StatusBadRequest, msg)
 		return
 	}
-	obj := agentproject.Stamp(r.Context(), newApplicationUnstructured(body, sovereignFQDN, orgConsoleHost))
+	body.Parameters = owners.StateMailDomain(body.BlueprintRef.Name, body.Parameters)
+	obj := agentproject.Stamp(r.Context(), newApplicationUnstructured(body, sovereignFQDN, owners.ConsoleHost))
 	// CTL-162 — committed to the Organization's repository; Flux applies it, nothing here writes to the cluster.
 	d, err := intent.Ready(r.Context(), h.appIntent, appNS)
 	if err == nil {
