@@ -1900,6 +1900,8 @@ resource "hcloud_load_balancer_network" "secondary_console" {
   depends_on = [hcloud_network_subnet.region]
 }
 
+# The members are the region's edge node only, as for every load balancer of
+# this module (CLD-184): the console Gateway's host-network Envoy listens there.
 resource "hcloud_load_balancer_target" "secondary_console_control_plane" {
   for_each = hcloud_load_balancer.secondary_console
 
@@ -1911,27 +1913,15 @@ resource "hcloud_load_balancer_target" "secondary_console_control_plane" {
   depends_on = [hcloud_load_balancer_network.secondary_console]
 }
 
-resource "hcloud_load_balancer_target" "secondary_console_workers" {
-  for_each = local.console_isolation_on ? local.secondary_workers : {}
-
-  type             = "server"
-  load_balancer_id = hcloud_load_balancer.secondary_console[each.value.region_key].id
-  server_id        = hcloud_server.secondary_worker[each.key].id
-  use_private_ip   = true
-
-  depends_on = [
-    hcloud_load_balancer_network.secondary_console,
-    hcloud_server.secondary_worker,
-  ]
-}
-
 resource "hcloud_load_balancer_service" "secondary_console_http" {
   for_each = hcloud_load_balancer.secondary_console
 
   load_balancer_id = each.value.id
   protocol         = "tcp"
   listen_port      = 80
-  destination_port = 80
+  # Public 80 → edge node:8080, the console Gateway's host port in every
+  # region (node:80 belongs to the main Gateway). Never a node port.
+  destination_port = local.console_gateway_http_port
 }
 
 resource "hcloud_load_balancer_service" "secondary_console_https" {
@@ -1940,7 +1930,9 @@ resource "hcloud_load_balancer_service" "secondary_console_https" {
   load_balancer_id = each.value.id
   protocol         = "tcp"
   listen_port      = 443
-  destination_port = 443
+  # Public 443 → edge node:8443, the console Gateway's host port in every
+  # region (node:443 belongs to the main Gateway). Never a node port.
+  destination_port = local.console_gateway_https_port
 }
 
 # ── Network registry (NET-100) ────────────────────────────────────────────

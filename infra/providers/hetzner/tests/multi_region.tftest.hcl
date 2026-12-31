@@ -1049,6 +1049,8 @@ run "front_doors_on_host_ports_of_edge_nodes" {
         [for k, s in hcloud_load_balancer_service.secondary_https : s.destination_port],
         [for k, s in hcloud_load_balancer_service.secondary_http : s.destination_port],
         [for k, s in hcloud_load_balancer_service.secondary_dns : s.destination_port],
+        [for k, s in hcloud_load_balancer_service.secondary_console_https : s.destination_port],
+        [for k, s in hcloud_load_balancer_service.secondary_console_http : s.destination_port],
       ) : p < 30000 || p > 32767
     ])
     error_message = "NodePorts are forbidden: no load balancer service of the module may forward to the node port range 30000-32767."
@@ -1076,7 +1078,7 @@ run "front_doors_on_host_ports_of_edge_nodes" {
   assert {
     condition = alltrue([
       for doc in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
-      can(regex("\n( +)hostNetwork:\n +enabled: true\n", doc))
+      can(regex("(?m)^ *gatewayAPI: \\{.*hostNetwork: \\{enabled: true,", doc))
     ])
     error_message = "CLD-184: the bootstrap cilium values of every region must carry gatewayAPI.hostNetwork.enabled: true (gateway_host_network = true, as the profile's mode external-hostport requires)."
   }
@@ -1114,32 +1116,33 @@ run "front_doors_on_host_ports_of_edge_nodes" {
       length(hcloud_load_balancer_target.console_control_plane) == 1 &&
       length(hcloud_load_balancer_target.secondary_control_plane) == 2 &&
       alltrue([for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane) : t.type == "server" && t.server_id == 101]) &&
-      alltrue([for k, t in hcloud_load_balancer_target.secondary_control_plane : t.type == "server" && t.server_id == 201])
+      length(hcloud_load_balancer_target.secondary_console_control_plane) == 2 &&
+      alltrue([for t in concat(values(hcloud_load_balancer_target.secondary_control_plane), values(hcloud_load_balancer_target.secondary_console_control_plane)) : t.type == "server" && t.server_id == 201])
     )
-    error_message = "CLD-184: the main and the console load balancers must have the primary control-plane machine as their only member, and each secondary load balancer its region's control-plane machine; a worker (ids 901 and 902 here) is never a member."
+    error_message = "CLD-184: the main and the console load balancers must have the primary control-plane machine as their only member, and each secondary load balancer, main and console, its region's control-plane machine; a worker (ids 901 and 902 here) is never a member."
   }
 
   # ── A worker target that comes back under another name fails here: the
-  # ── module's files declare exactly three load-balancer targets, each of
+  # ── module's files declare exactly four load-balancer targets, each of
   # ── type server and pointing at a control-plane machine, and the plan holds
-  # ── no member beyond the four of those three resources.
+  # ── no member beyond the six of those four resources.
   assert {
     condition = (
-      length(regexall("(?m)^resource \"hcloud_load_balancer_target\" ", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 3 &&
+      length(regexall("(?m)^resource \"hcloud_load_balancer_target\" ", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 4 &&
       length([
         for b in regexall("(?ms)^resource \"hcloud_load_balancer_target\" \"[a-z0-9_]+\" \\{.*?^\\}", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")])) : b
         if can(regex("(?m)^  type += \"server\"$", b)) && can(regex("(?m)^  server_id += hcloud_server\\.(control_plane|secondary_control_plane)\\[[a-z.]+\\]\\.id$", b))
-      ]) == 3 &&
-      length(hcloud_load_balancer_target.control_plane) + length(hcloud_load_balancer_target.console_control_plane) + length(hcloud_load_balancer_target.secondary_control_plane) == 4
+      ]) == 4 &&
+      length(hcloud_load_balancer_target.control_plane) + length(hcloud_load_balancer_target.console_control_plane) + length(hcloud_load_balancer_target.secondary_control_plane) + length(hcloud_load_balancer_target.secondary_console_control_plane) == 6
     )
-    error_message = "CLD-184: the module must declare exactly three load-balancer targets (control_plane, console_control_plane, secondary_control_plane), each of type server with server_id from hcloud_server.control_plane or hcloud_server.secondary_control_plane; a target of a worker, a label selector or an address is no edge node."
+    error_message = "CLD-184: the module must declare exactly four load-balancer targets (control_plane, console_control_plane, secondary_control_plane, secondary_console_control_plane), each of type server with server_id from hcloud_server.control_plane or hcloud_server.secondary_control_plane; a target of a worker, a label selector or an address is no edge node."
   }
 
   # ── The members are reached over the private network: the firewall has no
   # ── 8443/8080 rule, so a public member path would leave the console dark.
   assert {
     condition = alltrue([
-      for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane, values(hcloud_load_balancer_target.secondary_control_plane)) :
+      for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane, values(hcloud_load_balancer_target.secondary_control_plane), values(hcloud_load_balancer_target.secondary_console_control_plane)) :
       t.use_private_ip == true
     ])
     error_message = "CLD-184: every member of the main, console and secondary load balancers must have use_private_ip = true; hcloud_firewall.main opens no 8443/8080, so the console Gateway's host ports are reached only over the private network."
@@ -1207,7 +1210,7 @@ run "front_doors_with_three_edge_nodes_when_ha_enabled" {
 
   assert {
     condition = alltrue([
-      for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane, values(hcloud_load_balancer_target.secondary_control_plane)) :
+      for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane, values(hcloud_load_balancer_target.secondary_control_plane), values(hcloud_load_balancer_target.secondary_console_control_plane)) :
       t.use_private_ip == true
     ])
     error_message = "CLD-184: with ha_enabled every member must still have use_private_ip = true."
@@ -2383,8 +2386,8 @@ run "every_region_publishes_its_console_address" {
     error_message = "network_registry must publish the gateway's and the console gateway's address of each region."
   }
   assert {
-    condition     = join(",", [for s in hcloud_load_balancer_service.secondary_console_https : "${s.load_balancer_id}/${s.listen_port}/${s.destination_port}"]) == "4/443/443" && join(",", [for s in hcloud_load_balancer_service.secondary_console_http : "${s.load_balancer_id}/${s.listen_port}/${s.destination_port}"]) == "4/80/80"
-    error_message = "The console balancer of a further region must send 443 and 80 to the same ports of its nodes, as the primary's does."
+    condition     = join(",", [for s in hcloud_load_balancer_service.secondary_console_https : "${s.load_balancer_id}/${s.listen_port}/${s.destination_port}"]) == "4/443/8443" && join(",", [for s in hcloud_load_balancer_service.secondary_console_http : "${s.load_balancer_id}/${s.listen_port}/${s.destination_port}"]) == "4/80/8080"
+    error_message = "The console balancer of a further region must send 443 and 80 to 8443 and 8080 of its edge node, the host ports of the console Gateway, as the primary's does."
   }
 }
 
