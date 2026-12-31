@@ -99,7 +99,6 @@ func (h *Handler) unavailable(ctx context.Context, slug, authorization string) (
 // nameOrder is an order as far as its name goes.
 type nameOrder struct {
 	userID, parentDomain string
-	deferred             bool
 	offered              func(domain string) bool
 }
 
@@ -110,7 +109,7 @@ type nameOrder struct {
 func (o nameOrder) judge(named []store.Tenant, now time.Time) (parked *store.Tenant, ended []store.Tenant, refusal string) {
 	for i := range named {
 		t := &named[i]
-		reason := takenSlugRefusal(t, o.userID, o.parentDomain, o.deferred, o.offered)
+		reason := takenSlugRefusal(t, o.userID, o.parentDomain, o.offered)
 		switch {
 		case reason == "" && parked == nil:
 			parked = t

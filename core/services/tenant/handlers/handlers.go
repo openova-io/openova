@@ -357,19 +357,13 @@ type createOrgRequest struct {
 	// threads the SHAPE end-to-end so flipping the binding switch
 	// works without a second upstream change. Tolerated empty.
 	AppConfigs map[string]map[string]any `json:"app_configs"`
-	// DeferLaunch (#4956) — when true, CreateOrg persists the Org shell
-	// but does NOT fire the provisioning triggers (tenant.created →
-	// Organization CR, funnel cart-install). The Org
-	// stays `pending_payment` until billing settlement calls the internal
-	// launch endpoint. The marketplace funnel sets this so a checkout that
-	// 400s (bad/unseeded voucher, payment declined) can NEVER leave a
-	// provisioned Org behind — the integrity gap from a live walk. All
-	// other callers (BSS door, direct API) omit it and keep launching
-	// immediately, so this change is inert for every non-funnel path.
-	DeferLaunch bool `json:"defer_launch"`
 }
 
-// CreateOrg creates a new organization for the authenticated user.
+// CreateOrg stores a new organization for the authenticated user. It starts
+// none: a new Organization has no settled order yet, so it waits at
+// pending_payment for billing's settlement (settled_order.go), whoever asks and
+// whatever the body says. The storefront still sends `defer_launch: true`, which
+// was once the caller's own word for that and is read no more.
 func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.UserIDFromContext(r.Context())
 	if userID == "" {
@@ -424,7 +418,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parked, ended, refusal := nameOrder{
-		userID: userID, parentDomain: parentDomain, deferred: body.DeferLaunch, offered: h.domainOffered,
+		userID: userID, parentDomain: parentDomain, offered: h.domainOffered,
 	}.judge(named, time.Now())
 	if refusal != "" {
 		respond.Error(w, http.StatusConflict, refusal)
@@ -446,15 +440,6 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// #4956 — a deferred (funnel) Org is parked at `pending_payment`; the
-	// provisioning triggers only fire once billing settlement calls the internal
-	// launch endpoint. Every non-funnel caller keeps the immediate
-	// "provisioning" status + inline launch below.
-	initialStatus := "provisioning"
-	if body.DeferLaunch {
-		initialStatus = statusPendingPayment
-	}
-
 	tenant := &store.Tenant{
 		Slug:         body.Slug,
 		Name:         body.Name,
@@ -468,10 +453,9 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		AppConfigs:   body.AppConfigs,
 		Subdomain:    body.Slug,
 		ParentDomain: parentDomain,
-		Status:       initialStatus,
-		// #6971 item 8 — persisted now so the launch (inline, or deferred to
-		// billing settlement) emits them on tenant.created and the Organization
-		// CR carries spec.commerce. Empty on legacy callers → no block minted.
+		Status:       statusPendingPayment,
+		// #6971 item 8 — persisted now so the launch emits them on
+		// tenant.created and the Organization CR carries spec.commerce. Empty on legacy callers → no block minted.
 		PackageSKU:  strings.ToLower(strings.TrimSpace(body.PackageSKU)),
 		PriceSource: strings.TrimSpace(body.PriceSource),
 		OrderID:     strings.TrimSpace(body.OrderID),
@@ -508,6 +492,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.JSON(w, http.StatusOK, tenantWithConsoleHost{
 			Tenant:      tenant,
 			ConsoleHost: deriveTenantConsoleHost(tenant),
+			Message:     startsWhenSettled,
 		})
 		return
 	}
@@ -528,21 +513,8 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// #4956 — fire the provisioning triggers (tenant.created → Organization CR,
-	// funnel cart-install) INLINE only when the caller did NOT
-	// request a deferred launch. The marketplace funnel sets defer_launch=true
-	// so nothing provisions until billing settlement calls the internal launch
-	// endpoint; every non-funnel caller (BSS door, direct API) leaves it false
-	// and launches immediately, exactly as before.
-	if !body.DeferLaunch {
-		if err := h.launchTenant(r.Context(), tenant); err != nil {
-			slog.Error("CreateOrg: the launch was not announced; an administrator can launch it again",
-				"tenant_id", tenant.ID, "error", err)
-		}
-	} else {
-		slog.Info("CreateOrg: deferred launch — Org parked at pending_payment until billing settles (#4956)",
-			"tenant_id", tenant.ID, "slug", tenant.Slug, "apps", tenant.Apps)
-	}
+	slog.Info("CreateOrg: the Organization waits for its order to be settled (#4956)",
+		"tenant_id", tenant.ID, "slug", tenant.Slug, "apps", tenant.Apps)
 
 	// #4176/#4179: return the server-authoritative customer console host so
 	// the marketplace redirects to `console.<slug>.<parent_domain>` (the
@@ -555,6 +527,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, http.StatusCreated, tenantWithConsoleHost{
 		Tenant:      tenant,
 		ConsoleHost: deriveTenantConsoleHost(tenant),
+		Message:     startsWhenSettled,
 	})
 }
 
@@ -732,6 +705,8 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 type tenantWithConsoleHost struct {
 	*store.Tenant
 	ConsoleHost string `json:"console_host,omitempty"`
+	// Message says when a new Organization starts.
+	Message string `json:"message,omitempty"`
 }
 
 // withConsoleHost wraps a slice of Tenants, attaching each Org's derived

@@ -67,9 +67,10 @@ func (f *storefront) order(t *testing.T, user string) (code int, id string) {
 	return rec.Code, id
 }
 
-func (f *storefront) place(user string, deferred bool) *httptest.ResponseRecorder {
+// place sends the storefront's order with its old field, or without it.
+func (f *storefront) place(user string, oldField bool) *httptest.ResponseRecorder {
 	body := `{"slug":"acme","name":"Acme"}`
-	if deferred {
+	if oldField {
 		body = `{"slug":"acme","name":"Acme","defer_launch":true}`
 	}
 	req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(body))
@@ -286,10 +287,10 @@ func TestEndOrder_KeepsALaunchedOrder(t *testing.T) {
 }
 
 // Two customers order one name in the same moment: both found it free and both
-// records are stored before either looks again. Never do both keep it, and a
-// refused order launches nothing and leaves nothing.
+// records are stored before either looks again. Never do both keep it, a refused
+// order leaves nothing, and neither launches anything before it is settled.
 func TestName_TwoOrdersInTheSameMoment(t *testing.T) {
-	for name, deferred := range map[string]bool{"paid later": true, "launched at once": false} {
+	for name, oldField := range map[string]bool{"with the old field": true, "without it": false} {
 		t.Run(name, func(t *testing.T) {
 			f := newStorefront(t, 200, platformFree)
 			// The first two readings of the name are one of each order: neither
@@ -316,7 +317,7 @@ func TestName_TwoOrdersInTheSameMoment(t *testing.T) {
 				done.Add(1)
 				go func() {
 					defer done.Done()
-					codes[i] = f.place(user, deferred).Code
+					codes[i] = f.place(user, oldField).Code
 				}()
 			}
 			done.Wait()
@@ -332,8 +333,8 @@ func TestName_TwoOrdersInTheSameMoment(t *testing.T) {
 			if created > 1 || len(rows) != created || len(members) != created {
 				t.Errorf("answers %v, %d records, %d members", codes, len(rows), len(members))
 			}
-			if sent := len(eventsByType(f.sent.published, "tenant.created")); !deferred && sent != created || deferred && sent != 0 {
-				t.Errorf("%d launches for %d orders", sent, created)
+			if sent := len(eventsByType(f.sent.published, "tenant.created")); sent != 0 {
+				t.Errorf("%d launches of orders that nobody settled", sent)
 			}
 		})
 	}
