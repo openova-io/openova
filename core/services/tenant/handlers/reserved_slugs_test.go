@@ -145,7 +145,7 @@ func TestCheckSlug_AReservedNameIsNotAvailable(t *testing.T) {
 		req.SetPathValue("slug", slug)
 		rec := httptest.NewRecorder()
 		(&Handler{SignInRealm: "north"}).CheckSlug(rec, req)
-		if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != `{"available":false}` {
+		if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != `{"available":false,"reason":"reserved"}` {
 			t.Errorf("%q: %d %s, want 200 and available false", slug, rec.Code, got)
 		}
 	}

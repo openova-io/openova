@@ -688,6 +688,9 @@ Flow, order → Organization → BSS:
 
 1. The storefront sends `package_sku` + the cart's one `addons` list on both
    `POST /tenant/orgs` (the Org shell, `defer_launch`) and `POST /billing/checkout`.
+   The order holds the Organization's name from here: it can be paid for 24 hours
+   after it was last placed, and an order that is not paid gives the name back
+   after 72 hours.
 2. Billing persists `package_sku` and `price_source` on the **order row**
    (`core/services/billing/store`, columns `package_sku`, `price_source`) — the
    order is the source.

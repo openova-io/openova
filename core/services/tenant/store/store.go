@@ -280,19 +280,6 @@ func (s *Store) GetTenant(ctx context.Context, id string) (*Tenant, error) {
 	return &t, nil
 }
 
-// GetTenantBySlug returns a single tenant by slug.
-func (s *Store) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, error) {
-	var t Tenant
-	err := s.tenants().FindOne(ctx, bson.D{{Key: "slug", Value: slug}}).Decode(&t)
-	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("store: get tenant by slug %s: %w", slug, err)
-	}
-	return &t, nil
-}
-
 // Commerce is the purchase billing hands this service at settlement
 // (#6971 item 8): the fields LaunchTenant writes onto a Tenant record.
 //
@@ -833,15 +820,6 @@ func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) error 
 		return fmt.Errorf("store: delete tenant %s: %w", id, err)
 	}
 	return nil
-}
-
-// CheckSlugAvailable returns true if no tenant uses the given slug.
-func (s *Store) CheckSlugAvailable(ctx context.Context, slug string) (bool, error) {
-	count, err := s.tenants().CountDocuments(ctx, bson.D{{Key: "slug", Value: slug}})
-	if err != nil {
-		return false, fmt.Errorf("store: check slug %s: %w", slug, err)
-	}
-	return count == 0, nil
 }
 
 // ListAllTenants returns a paginated list of all tenants and the total count (admin).

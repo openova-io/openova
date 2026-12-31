@@ -866,6 +866,10 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 		ref.Write(w)
 		return
 	}
+	// Nor while an order of the storefront holds it.
+	if len(h.orgJWTSecret) > 0 && orgintake.RefuseHeldName(w, r, orgGatewayURL(), subdomain) {
+		return
+	}
 
 	orgTenantID := uuid.New().String()
 	rec := store.OrganizationProvisionRecord{
