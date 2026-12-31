@@ -16,8 +16,9 @@ import (
 // Organization waits for a payment. Deleted meanwhile, it is not paid for.
 func TestCheckout_DeletedAfterTheFirstQuestion_NothingIsDebited(t *testing.T) {
 	for name, gone := range map[string]http.HandlerFunc{
-		"the record is gone":    answers(http.StatusNotFound, `{"error":"tenant not found"}`),
-		"the record is deleted": answers(http.StatusOK, `{"status":"deleted","payment_refusal":"This Organization was deleted."}`),
+		"the record is gone":     answers(http.StatusNotFound, `{"error":"tenant not found"}`),
+		"the record is deleted":  answers(http.StatusOK, `{"status":"deleted","payment_refusal":"This Organization was deleted."}`),
+		"only the state is said": answers(http.StatusOK, `{"status":"deleted"}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newKeyShop(t)

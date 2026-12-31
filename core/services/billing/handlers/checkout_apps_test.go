@@ -36,7 +36,7 @@ func TestCheckout_JudgesTheApplications(t *testing.T) {
 			if apps := r.URL.Query()["app"]; apps != nil {
 				asked = apps
 			}
-			answers(http.StatusOK, `{"status":"pending_payment"}`)(w, r)
+			answers(http.StatusOK, `{"subdomain":"acme","status":"pending_payment"}`)(w, r)
 		}
 		if rec := s.post("k1", order(orgapps.Max)); rec.Code != http.StatusOK {
 			t.Errorf("answer %d %s, want 200", rec.Code, rec.Body)
@@ -48,7 +48,7 @@ func TestCheckout_JudgesTheApplications(t *testing.T) {
 	})
 	t.Run("one the catalog does not hold", func(t *testing.T) {
 		s := newKeyShop(t)
-		s.status["org-a"] = answers(http.StatusOK, `{"status":"pending_payment","apps_refusal":"The application \"app-0\" is not in the catalog."}`)
+		s.status["org-a"] = answers(http.StatusOK, `{"subdomain":"acme","status":"pending_payment","apps_refusal":"The application \"app-0\" is not in the catalog."}`)
 		rec := s.post("k1", order(1))
 		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "is not in the catalog. Nothing was charged now.") {
 			t.Errorf("answer %d %s, want 422 in plain words", rec.Code, rec.Body)

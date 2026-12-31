@@ -52,6 +52,11 @@
 // killing the run are never an agent's (the catalyst-api refuses them to an
 // agent token). Tier-developer and up, Org context only.
 //
+// The FOURTH WRITE tool — update_application (project.go) — changes an
+// Application of the agent's own project and is offered only to an agent whose
+// token is limited to one. Such an agent sees neither propose_change nor
+// request_machine_test: neither is confined to a project.
+//
 // The remaining write/mutating + Sovereign-only tools (deployments.*,
 // vouchers.*, cutover.*, placement.*) stay DEFERRED to follow-ups per
 // #3988 §5.
@@ -90,6 +95,7 @@ func catalogue() []Tool {
 			Description: "Return the resolved caller identity the MCP server sees: realm context (organization|sovereign), tier, Org scope, deployment, email. Mirrors the console's /auth/me.",
 			InputSchema: emptyObj,
 			MinTier:     identity.TierViewer,
+			Project:     Reads,
 			Handler:     handleWhoami,
 		},
 		{
@@ -97,6 +103,7 @@ func catalogue() []Tool {
 			Description: "List the Organizations the caller can see. In Org context this is the caller's own Organization only; a sovereign-admin sees every Organization on the Sovereign. Thin facade over GET /api/v1/organizations.",
 			InputSchema: emptyObj,
 			MinTier:     identity.TierViewer,
+			Project:     Reads,
 			Handler:     handleListOrganizations,
 		},
 		{
@@ -104,13 +111,15 @@ func catalogue() []Tool {
 			Description: "List the Environments (env-type partitions: dev/staging/prod) visible to the caller, derived from the Applications running in the caller's Organization. Scoped to the caller's Org in Org context.",
 			InputSchema: emptyObj,
 			MinTier:     identity.TierViewer,
+			Project:     Reads,
 			Handler:     handleListEnvironments,
 		},
 		{
 			Name:        "list_applications",
-			Description: "List the Applications in the caller's Organization, with blueprint, version, environment, topology and phase — exactly what the console Applications page shows for that user. Thin facade over GET /api/v1/org/applications in Org context (own-org, server-side scoped) and GET /api/v1/sovereigns/{id}/applications for a sovereign-admin.",
+			Description: "List the Applications in the caller's Organization, with blueprint, version, environment, topology, phase and the project it belongs to, if any — exactly what the console Applications page shows for that user. Thin facade over GET /api/v1/org/applications in Org context (own-org, server-side scoped) and GET /api/v1/sovereigns/{id}/applications for a sovereign-admin.",
 			InputSchema: emptyObj,
 			MinTier:     identity.TierViewer,
+			Project:     Reads,
 			Handler:     handleListApplications,
 		},
 		{
@@ -125,6 +134,7 @@ func catalogue() []Tool {
 				},
 			},
 			MinTier: identity.TierViewer,
+			Project: Reads,
 			Handler: handleGetApplication,
 		},
 		{
@@ -132,6 +142,7 @@ func catalogue() []Tool {
 			Description: "List the Blueprints installable on this Sovereign, each with the exact VERSION to pin. Thin facade over GET /api/v1/catalog — the same feed the console's Install page reads. Call this before create_application to learn a Blueprint's name and version.",
 			InputSchema: emptyObj,
 			MinTier:     identity.TierViewer,
+			Project:     Reads,
 			Handler:     handleListBlueprints,
 		},
 		{
@@ -153,8 +164,10 @@ func catalogue() []Tool {
 				},
 			},
 			MinTier: identity.TierAdmin,
+			Project: AlsoLimited,
 			Handler: handleCreateApplication,
 		},
+		updateApplicationTool(),
 		{
 			Name:        "propose_change",
 			Description: "Propose a change to the caller's own Organization as a pull request: the catalyst-api writes the given files as one commit on a branch change/<id> of the Organization's Git repository and opens a pull request. Nothing is applied until a person merges it. Each file is one Application written whole: the path intent/applications/<name>.yaml and its full new content, exactly one Application of apps.openova.io/v1 whose metadata.name is <name> and whose metadata.namespace is the Organization. At most 5 files. Refused when an open pull request changes one of the paths already, when the files change nothing, or when the platform owns the Application. Organization context only: the Organization is taken from the caller's session. Requires tier-developer or higher.",
@@ -274,7 +287,7 @@ func handleProposeChange(ctx context.Context, id *identity.Identity, api *cataly
 // ── handlers ─────────────────────────────────────────────────────────────
 
 func handleWhoami(_ context.Context, id *identity.Identity, _ *catalystapi.Client, _ json.RawMessage) (any, error) {
-	return map[string]any{
+	out := map[string]any{
 		"email":           id.Email,
 		"context":         string(id.Context),
 		"tier":            id.Tier.String(),
@@ -283,7 +296,11 @@ func handleWhoami(_ context.Context, id *identity.Identity, _ *catalystapi.Clien
 		"sovereign_fqdn":  id.SovereignFQDN,
 		"sovereign_admin": id.Tier == identity.TierSovereignAdmin,
 		"agent":           id.Agent,
-	}, nil
+	}
+	if id.ProjectLimited {
+		out["project"] = id.Project
+	}
+	return out, nil
 }
 
 func handleListOrganizations(ctx context.Context, id *identity.Identity, api *catalystapi.Client, _ json.RawMessage) (any, error) {
@@ -538,7 +555,8 @@ func handleCreateApplication(ctx context.Context, id *identity.Identity, api *ca
 	return createApplicationResult(out), nil
 }
 
-// createApplicationResult is the tool result of a create (CTL-162). The
+// createApplicationResult is the tool result of a create (CTL-162) and of an
+// update. The
 // catalyst-api commits the Application to Git and Flux applies it. When the
 // API saw it applied, it answers 201 with the Application, which is the
 // result. Otherwise it answers 202, and only that body carries "state"

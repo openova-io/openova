@@ -53,6 +53,7 @@ type launchStore interface {
 	LaunchTenant(ctx context.Context, id, from, to, run string, c store.Commerce) (*store.Tenant, error)
 	LaunchAnnounced(ctx context.Context, id, run string) error
 	TakeOverAnnouncement(ctx context.Context, id, launched string, c store.Commerce) (*store.Tenant, error)
+	TakeBackLaunch(ctx context.Context, t *store.Tenant, to, reason string) (bool, error)
 	EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error)
 	GiveUpLaunch(ctx context.Context, id, run, reason string, is store.LaunchStatuses) (string, error)
 }
@@ -88,7 +89,8 @@ func (h *Handler) launchFrom(ctx context.Context, s launchStore, id, from string
 // `back` and the caller an error, so the next attempt (billing's reconciler, or
 // the administrator) launches it. Otherwise it would stay at provisioning with
 // nobody working on it. A tenant that was at provisioning already gets failed:
-// nothing ends the launch that was just given up.
+// nothing ends the launch that was just given up. When another process has taken
+// the announcement over meanwhile, the launch is its own and stays.
 func (h *Handler) announceLaunch(ctx context.Context, s launchStore, t *store.Tenant, back string) error {
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), announceTime)
 	defer cancel()
@@ -104,7 +106,7 @@ func (h *Handler) announceLaunch(ctx context.Context, s launchStore, t *store.Te
 		}
 		return nil
 	}
-	if _, err := s.EndLaunch(noteCtx, t.ID, statusProvisioning, t.LaunchRun, back, "the launch could not be announced"); err != nil {
+	if _, err := s.TakeBackLaunch(noteCtx, t, back, "the launch could not be announced"); err != nil {
 		slog.Error("launch: not announced and not taken back; the next offer of the order announces it",
 			"tenant_id", t.ID, "error", err)
 	}
