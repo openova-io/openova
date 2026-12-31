@@ -26,7 +26,7 @@ type apiServer struct {
 
 func (s apiServer) run(in []byte, args ...string) ([]byte, error) {
 	args = append(append([]string{}, s.kubectl[1:]...), args...)
-	cmd := exec.Command(s.kubectl[0], args...)
+	cmd := exec.Command(s.kubectl[0], args...) //nolint:gosec // the kubectl of the check, from its own environment
 	var stderr bytes.Buffer
 	cmd.Stdin, cmd.Stderr = bytes.NewReader(in), &stderr
 	out, err := cmd.Output()
