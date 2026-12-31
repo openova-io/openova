@@ -802,27 +802,30 @@ func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenan
 //     prior successful run: tenant absent → we now treat that as success so
 //     the consumer commits the offset. DeleteMany on an empty set is a
 //     no-op, which is the entire cascade — idempotent by construction.
-func (s *Store) DeleteTenant(ctx context.Context, id string) error {
+//
+// Only a record with the status deleted is removed: whoever deletes an
+// Organization writes that status before the removal starts, so any other one
+// says that an administrator restored it. It then keeps its record and members,
+// and the answer is false. The status is read and acted on in one change, so a
+// restore in the same moment comes before it or finds no record.
+func (s *Store) DeleteTenant(ctx context.Context, id string) (bool, error) {
 	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer o.Release()
 	return o.DeleteTenant(ctx, id)
 }
 
 // DeleteTenant is Store.DeleteTenant under the held lock.
-func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) error {
+func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) (bool, error) {
 	if err := o.holds(id); err != nil {
-		return err
+		return false, err
 	}
-	if _, err := o.DeleteMembersByTenant(ctx, id); err != nil {
-		return err
-	}
-	// Idempotent: a redelivered provision.tenant_removed event finds no record
-	// and no members any more. That is success, so that the consumer commits
-	// the offset instead of queuing the event for ever.
-	_, err := o.change(ctx, bson.D{{Key: "_id", Value: id}}, func(ctx context.Context, c fencedChange) (bool, error) {
+	removed, err := o.change(ctx, statusFilter(id, "deleted"), func(ctx context.Context, c fencedChange) (bool, error) {
+		if _, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: id}}); err != nil {
+			return false, err
+		}
 		res, err := o.store.tenants().DeleteOne(ctx, c.filter)
 		if err != nil {
 			return false, err
@@ -830,9 +833,16 @@ func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) error 
 		return res.DeletedCount > 0, nil
 	})
 	if err != nil {
-		return fmt.Errorf("store: delete tenant %s: %w", id, err)
+		return false, fmt.Errorf("store: delete tenant %s: %w", id, err)
 	}
-	return nil
+	if removed {
+		return true, nil
+	}
+	// Idempotent: a redelivered provision.tenant_removed event finds no record
+	// and no members any more. That is success, so that the consumer commits
+	// the offset instead of queuing the event for ever.
+	_, gone, err := o.deleteMembersWithoutTenant(ctx, id)
+	return gone, err
 }
 
 // CheckSlugAvailable returns true if no tenant uses the given slug.
@@ -978,31 +988,64 @@ func (o *LockedOrganization) RemoveMember(ctx context.Context, tenantID, userID 
 // state as soon as a tenant is soft-deleted, so authz checks run against a
 // pre-cleaned members collection for the rest of the teardown window.
 //
-// Idempotent: an already-empty match set returns (0, nil).
-func (s *Store) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error) {
+// Idempotent: an already-empty match set returns (0, true, nil).
+//
+// Like DeleteTenant it returns false, and deletes nothing, when the
+// Organization was restored.
+func (s *Store) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, bool, error) {
 	o, err := s.LockOrganization(ctx, tenantID)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer o.Release()
 	return o.DeleteMembersByTenant(ctx, tenantID)
 }
 
 // DeleteMembersByTenant is Store.DeleteMembersByTenant under the held lock.
-func (o *LockedOrganization) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error) {
+func (o *LockedOrganization) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, bool, error) {
 	if err := o.holds(tenantID); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if tenantID == "" {
-		return 0, nil
+		return 0, false, nil
+	}
+	var n int64
+	// The record itself stays as it is: the change only keeps others off it
+	// until the members are gone.
+	applied, err := o.change(ctx, statusFilter(tenantID, "deleted"), func(ctx context.Context, _ fencedChange) (bool, error) {
+		res, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
+		if err != nil {
+			return false, err
+		}
+		n = res.DeletedCount
+		return true, nil
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)
+	}
+	if applied {
+		return n, true, nil
+	}
+	return o.deleteMembersWithoutTenant(ctx, tenantID)
+}
+
+// deleteMembersWithoutTenant deletes the member rows of an Organization that
+// has no record any more. false: it has one, and nothing was deleted.
+func (o *LockedOrganization) deleteMembersWithoutTenant(ctx context.Context, tenantID string) (int64, bool, error) {
+	if err := o.holds(tenantID); err != nil {
+		return 0, false, err
+	}
+	t, err := o.read(ctx, bson.D{{Key: "_id", Value: tenantID}})
+	if err != nil || t != nil {
+		return 0, false, err
 	}
 	ctx, cancel := detached(ctx)
 	defer cancel()
 	res, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
 	if err != nil {
-		return 0, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)
+		return 0, false, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)
 	}
-	return res.DeletedCount, nil
+	return res.DeletedCount, true, nil
 }
 
 // GetMemberRole returns the role for a user in a tenant, or empty string if not a member.

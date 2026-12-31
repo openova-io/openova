@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/core/services/shared/events"
-	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
 // fakeMembersDeleter records the arguments passed to DeleteMembersByTenant so
@@ -16,21 +15,14 @@ type fakeMembersDeleter struct {
 	calls []string
 	n     int64
 	err   error
-	// tenant is the row the consumer reads; readErr fails that read.
-	tenant  *store.Tenant
-	readErr error
 }
 
-func (f *fakeMembersDeleter) GetTenant(context.Context, string) (*store.Tenant, error) {
-	return f.tenant, f.readErr
-}
-
-func (f *fakeMembersDeleter) DeleteMembersByTenant(_ context.Context, tenantID string) (int64, error) {
+func (f *fakeMembersDeleter) DeleteMembersByTenant(_ context.Context, tenantID string) (int64, bool, error) {
 	f.calls = append(f.calls, tenantID)
 	if f.err != nil {
-		return 0, f.err
+		return 0, false, f.err
 	}
-	return f.n, nil
+	return f.n, true, nil
 }
 
 func mkMembersTenantDeletedEvent(tenantID, slug string) *events.Event {
@@ -129,12 +121,14 @@ func TestMembersHandleTenantDeleted_StoreErrorPropagates(t *testing.T) {
 
 // Without the Organization's status nothing is purged: the event comes again.
 func TestMembersHandleTenantDeleted_UnreadStatusPurgesNothing(t *testing.T) {
-	fake := &fakeMembersDeleter{readErr: fmt.Errorf("ferretdb: connection refused")}
-	c := &MembersCleanupConsumer{deleter: fake}
-	if err := c.handleTenantDeleted(context.Background(), mkMembersTenantDeletedEvent("tenant-7", "acme")); err == nil {
+	f, s := newFakeDocStore(t)
+	seedOrg(f, statusDeleted)
+	f.refuse = func(command string, _ map[string]any) bool { return command == "find" }
+	c := &MembersCleanupConsumer{Store: s}
+	if err := c.handleTenantDeleted(t.Context(), mkMembersTenantDeletedEvent(lateOrg, "acme")); err == nil {
 		t.Error("the read error is not returned, so the event is lost")
 	}
-	if len(fake.calls) != 0 {
-		t.Errorf("purged %v without knowing the status", fake.calls)
+	if n := f.count("members"); n != 1 {
+		t.Errorf("%d members left without knowing the status, want 1", n)
 	}
 }
