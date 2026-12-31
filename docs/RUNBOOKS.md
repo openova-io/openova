@@ -444,6 +444,15 @@ For partial-state recovery, see §2.2 and the `operator-recover-sovereign.sh` sc
 
 **Burned once on t124 (2026-05-16):** `DELETE /api/v1/deployments/{id}` is **record-only** — it does NOT destroy Hetzner resources. Use `POST /api/v1/deployments/{id}/wipe` with hcloud + S3 creds in the body — this is the canonical destructive operation (`tofu destroy` + `hetzner.Purge` + S3 delete).
 
+**While a wipe or a create runs, the parent's API is slow, not dead.** The engine runs inside the API's own container and shares its limits (4 processors, 6Gi). The liveness check allows 5 s for an answer and restarts the container only after 12 misses in a row, about two minutes without one answer. Do not restart the API by hand during that time: a restart breaks the wipe off. To see whether the container restarted, compare its restart count before and after:
+
+```bash
+kubectl -n <namespace> get pod -l app.kubernetes.io/name=catalyst-api \
+  -o custom-columns='POD:.metadata.name,RESTARTS:.status.containerStatuses[*].restartCount,LAST:.status.containerStatuses[*].lastState.terminated.reason'
+```
+
+`OOMKilled` under `LAST` means that the engine and the API together needed more memory than the limit: raise `catalystApi.resources.limits.memory` (in the literal manifest of a parent without Helm: `api-deployment-kustomize.yaml`), never the times of the check.
+
 ---
 
 ## §2 — Day-2 operations
@@ -1325,7 +1334,7 @@ The mothership is a mode, not a different kind of cluster ([ADR-0017](adr/0017-s
 
    Both keys name company hosts (`ghcr.io` and the Huawei address), and the cutover does not change them: its step `upstream-flip` changes three other keys of the document and leaves these two as they are (`core/cmd/sovereign-ops/internal/flip/flip.go`, and `Flipped` in `upstream.go`: `SOVEREIGN_CONSUME` becomes `local`, `REGISTRY_HOST` M's own `LOCAL_REGISTRY_HOST` and `REGISTRY_SCHEME` `https`). So they read the same after step 2; SOV-940 removes them with the functions that write them (§2.27). Any other value stops the run. A proxy name with the address of `legacyOriginRegistry`, the present mothership's registry, means the parent did not use the Huawei address.
 2. **Wait until M is Independent.** The phase key of `catalyst/self-sovereign-cutover-status` (`products/catalyst/bootstrap/api/internal/handler/cutover.go`) in M's first region reads `Independent`, and the cutover is complete: every step passed, the deny-egress hold of `egress-block-test` included.
-3. **Set mothership mode on M.** The create request cannot set it: its kit keys refuse a contract key, and `SOVEREIGN_MODE` is one. Commit `SOVEREIGN_MODE: "mothership"` into `platform/root/sovereign-variables.yaml` of the fleet folder of each of M's regions, in M's own Gitea, the source its Flux reads after the cutover. Wait until `flux-system/sovereign-variables` in each region and `GET /api/v1/sovereign/self` on M answer `mothership`. Do this before the walk: when the mode is not set, the walk sets it and afterwards puts the file back as it was, which leaves M a plain Sovereign.
+3. **Set mothership mode on M.** The create request cannot set it: its kit keys refuse a contract key, and `SOVEREIGN_MODE` is one. Commit `SOVEREIGN_MODE: "mothership"` into `platform/root/sovereign-variables.yaml` of the fleet folder of each of M's regions, in M's own Gitea, the source its Flux reads after the cutover. Wait until `flux-system/sovereign-variables` in each region and `GET /api/v1/sovereign/self` on M answer `mothership`. Do this before the walk: when the mode is not set, the walk sets it and afterwards puts the file back as it was, which leaves M a plain Sovereign. The Organization pool domains M gives its children are those of its own `ORG_POOL_DOMAINS` in the same file: the chart has no built-in set, so a mothership whose document lacks the key gives none until the key is committed there.
 4. **Run the child walk with M as the parent.** Gate check SOV-G15 (`tests/acceptance/sovereign/internal/suite/check_child_walk.go`) runs against M through the acceptance suite (`tests/acceptance/sovereign/README.md`). The suite runs a gate check only when `ACCEPT_MANIFEST` names a file that holds the gate manifest; without it, it runs the journeys J1 to J5 and no gate check (`tests/acceptance/sovereign/cmd/sovereign-acceptance/main.go`). `ACCEPT_CONSOLE` is M's console, the suite reads M with M's kubeconfig, and `ACCEPT_CHILD_REQUEST`, which `check_child_walk.go` reads and describes, names a file with the JSON body of the create request for the child. The gate's body is `tests/acceptance/sovereign/fixtures/child-request.json`: `sovereignDomainMode` `byo` with the label `t60` and no `sovereignFQDN`, two Huawei regions with their sizes, no `cloudRegion` and no `orgEmail`. A body without `sovereignFQDN` names the child `<label>.<M's FQDN>`, inside M's own zone, as the walk fills it. M's create then asks no pool manager (only a pool request reserves its name there, `CreateDeployment` in `products/catalyst/bootstrap/api/internal/handler/deployments.go`) and needs neither the Dynadot key nor the GHCR pull token, which only a pool request takes, and the delegation finds M's own zone as the one that encloses the child (`ParentZone` in `products/catalyst/bootstrap/api/internal/provisioner/delegation.go`). Not established: that M's catalyst-api has the Secret `powerdns-api-credentials`, without which M writes no delegation, and that the child's `DNS_MODE` is `delegated`. The child lives in M's cloud account, so the walk places each region without a `cloudRegion` in the cloud region of M's region at the same place, read from M's ConfigMap `catalyst-infra/sovereign-base-inputs`. M refuses a request whose `orgEmail` is not the e-mail of the session that sends it, so the walk puts the e-mail of the owner's session into a body that names none. The suite has no option that selects one check: from the whole manifest it runs every check that is `expected-fail` or `required`, lists the run's place in `runs_in` and is implemented in the suite (`SelectChecks` in `tests/acceptance/sovereign/internal/suite/registry.go`), which is many more checks than SOV-G15 against M. So cut the manifest down to SOV-G15, and run from the root of a checkout:
    ```sh
    python3 scripts/acceptance-gate.py export > gates.json
@@ -1583,6 +1592,8 @@ A create request may ask that the Sovereign stands complete for some hours befor
 
 **When the status was emptied after *parent-release* had ended,** the engine writes `custodyHolder: self` again from the ended Job, repeats neither that step nor *ownership-pivot*, and goes on with *egress-block-test*. The console names the Sovereign as the holder of its custody as before. The other facts of the two steps (`pivot.*`, `release.*`) do not come back. One of them is needed later: a rotation of the cloud key stops with "the status holds no pivot.bootstrapSecretKeys". It holds names and no secret: a JSON object from each credential field of the provider pack to its key in the Secret `flux-system/cloud-credentials`, as the pack's `main.tf` writes them. Write it back by hand before the rotation.
 
+**When *egress-block-test* was killed while it held the network closed,** the engine opens every region itself, each with its own attempts, and goes on after a restart until each is read back as open. The key `egressHoldRegionsLeft` of the status ConfigMap names the regions that are left (`primary` is the engine's own); it is empty once all are open. While the step runs it names every region of the proof. A region that stays in it after the step has ended does not answer: look at that region's API server, the reason of each attempt is in the log of catalyst-api.
+
 ### 2.32 The gate's own mailbox, and part two of a judgment
 
 Part two of a judgment signs in as the owner with a mailed code (`tests/acceptance/sovereign/README.md`, "Part two"). It needs a mailbox that belongs to the gate alone.
@@ -1732,6 +1743,8 @@ Read its state in the ConfigMap `catalyst/self-sovereign-cutover-status`:
 **A run that waits for one node.** `cloudKey.notice` with the reason `reader-held` names it. Repair what the detail says; the next run goes on. Do not end a key at the cloud by hand while `cloudKey.replacedAt` is empty.
 
 **A key at the cloud that nobody recorded** (`unconfirmed-key`). A create call whose answer was lost leaves a key the Sovereign cannot prove to be its own, and it does not touch it. The notice shows its last four characters and when it was made. If nothing else uses it, delete it at the cloud and start one run as above.
+
+**The same CronJob corrects one input of an older Sovereign.** A hand-over of an earlier release left `SOVEREIGN_CONSUME` at `origin` in `platform/root/sovereign-base-inputs.yaml` of the first region (repository `openova/sovereign-regions`), so a machine made later asked the registry of the parent first. The first run after an upgrade sets that one value to `local` by a commit with the subject `base inputs: new nodes use the Sovereign's own registry`, and only when the cutover is complete and the region's own `SOVEREIGN_CONSUME` is `local`. No running machine changes. A file in which the value cannot be changed alone is left as it is: the run fails, names the file, and carries the key replacement on; set the value by a commit then.
 
 ### 2.38 Removing an Application for good
 
@@ -1895,6 +1908,27 @@ spec:
 ### 3.4 configSchema design
 
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
+
+An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets the number of instances: an integer that this schema declares under `properties` with the name `replicas` or `instances`. Any other parameter, of whatever type, opens to it with the extension key on that very property:
+
+```yaml
+properties:
+  siteTitle:
+    type: string
+    x-catalyst-agent-settable: true
+```
+
+Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value, and where the value decides nothing that a person of the Organization decides: the agent writes into it whatever the schema allows. The key counts for an Application once it runs a version whose schema has it. `x-catalyst-agent-settable: false` closes a count of instances to it. A property called `enabled` is closed to it everywhere, whatever the schema says. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
+
+Such an agent installs only a Blueprint that opens itself to it, and only while it is listed:
+
+```yaml
+spec:
+  visibility: listed
+  agentInstallable: true
+```
+
+Set the field only when every object of the chart lies in the release's own namespace and is called after the Application (its name, or its name and a hyphen first), and when the chart holds no Namespace, no cluster-wide role, no resource definition, no webhook, no Pod with access to its host, no `NodePort` or `LoadBalancer` Service and no route without a host. Flux gives a release every live object of a name it renders, and removes it with the release. The releases of an Application that carries the mark of a project set `disableTakeOwnership` and fail instead; that does not cover the objects of a chart's hooks, so the names stay the first condition. The proof is a test of the chart, `chart/tests/agent-installable.sh`, that runs `scripts/check-agent-installable.sh` with the values catalyst-api sets for an install; without it, with one Application per Organization, or with a public address that is not `{{.AppName}}.`, the tests of catalyst-api refuse the field. Write it into the Blueprint and into the catalog seed. It holds for the version the Blueprint in the cluster carries: the agent installs no other version that the catalog serves.
 
 ### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
 
@@ -3908,7 +3942,7 @@ If the `roleRef` is weaker than `cluster-admin` (no `secrets/{get,list,update,de
 
 **Symptom**: Install fails with `function "X" not defined` (e.g. `fromToml`) even though `.Values.X.enabled` is `false` and would never render the offending template.
 
-**Root cause**: helm-controller's bundled helm SDK **parses** every template file at install time regardless of value gating. A function the bundled SDK doesn't define (e.g. `fromToml` from helm 3.13+ on an older SDK) aborts parse before gating applies. Hit live on bp-seaweedfs (upstream `seaweedfs/seaweedfs` 4.22.0 `templates/shared/security-configmap.yaml`, gated on `enableSecurity: false`).
+**Root cause**: helm-controller's bundled helm SDK **parses** every template file at install time regardless of value gating. A function the bundled SDK doesn't define (e.g. `fromToml` from helm 3.13+ on an older SDK) aborts parse before gating applies. Hit live on bp-seaweedfs (upstream `seaweedfs/seaweedfs` 4.22.0 `templates/shared/security-configmap.yaml`, gated on `enableSecurity: false`; upstream 4.59.0, the vendored version, calls it no more).
 
 **Fix**: A values override NEVER works here. Either (1) vendor the upstream chart into `platform/<name>/chart/charts/<upstream>/`, drop the `dependencies:` decl, physically delete the offending template, and bump the bp major version; or (2) upgrade helm-controller to a release whose bundled helm SDK supports the function (verify the SDK version before bumping). (Refs #340)
 

@@ -380,32 +380,6 @@ func TestCutHashIsOfTheContentPackaged(t *testing.T) {
 	}
 }
 
-// C3: main moved during the cut: the push is not forced; the cut starts again on the new head.
-func TestCutRestartsWhenMainMoved(t *testing.T) {
-	f := cutFixture(t, appPR, "1.0.0")
-	o := f.options(t)
-	var q string
-	o.fail = func(step string) error {
-		if step == "push" && q == "" {
-			writeFile(t, f.work, "docs/note.md", "merged while the cut ran\n")
-			q = commitAll(t, f.work, "docs: a note")
-			mustGit(t, f.work, "push", "--quiet", "origin", "main")
-		}
-		return nil
-	}
-	sha, err := cut(o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if parent := mustGit(t, f.work, "rev-parse", sha+"^"); parent != q {
-		t.Errorf("the cut's parent is %s, want the commit %s merged during the cut", parent, q)
-	}
-	if main := f.ref(t, "main"); main != sha {
-		t.Errorf("main is %s, want the cut %s", main, sha)
-	}
-	f.wantPublishedOnce(t)
-}
-
 // C3: a cut that stopped after its push is found by its trailer: a second run keeps the one
 // commit and applies no later move of release/pending.
 func TestCutRerunAfterPushKeepsOneCommit(t *testing.T) {

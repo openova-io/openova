@@ -96,6 +96,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/kubeconfig"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/egresshold"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 )
@@ -770,36 +771,68 @@ func describeEndpoint(raw string) string {
 	return "none"
 }
 
-// reapSecondaryCutoverEgressPolicies is the #5014 backstop's region-B
-// counterpart: on EVERY exit of the egress-block-test step, delete the
-// cutover-egress-block CCNP from every secondary region cluster too. The
-// step Job's TERM/EXIT trap covers clean exits; this covers SIGKILL /
-// watch-loss, where a leaked default-deny egress policy on region-B would
-// freeze its CSI attaches exactly as it did on region-A (seen three times).
-// Best-effort per region: an unreachable secondary (possibly mid region
-// outage) is logged and skipped — the next egress-block-test leg deletes-before-
-// apply so a stale policy also self-heals on re-run.
-func (h *Handler) reapSecondaryCutoverEgressPolicies(ctx context.Context) {
-	dep := h.resolveCutoverDeployment()
-	if dep == nil {
-		return
+// reapCutoverEgressPolicy opens the primary region after the independence
+// proof; a test replaces it (a fake clientset has no REST client).
+var reapCutoverEgressPolicy = func(ctx context.Context, deps *cutoverDeps) error {
+	return egresshold.Open(ctx, deps.core)
+}
+
+// egressHoldOf hands package egresshold what it needs: every region with its
+// own client, the step's Job and the cutover's status. A region's kubeconfig is
+// looked up at every attempt, so a replaced one is used at the next.
+func egressHoldOf(h *Handler, deps *cutoverDeps) egresshold.Installation {
+	secondaries := func() map[string]string {
+		dep := h.resolveCutoverDeployment()
+		return secondaryKubeconfigsForCutover(dep, childDeployments(h)...).paths
 	}
-	paths := secondaryKubeconfigsForCutover(dep, childDeployments(h)...).paths
-	for key, path := range paths {
-		cs, err := h.clientsetFromKubeconfigPath(path)
-		if err != nil {
-			h.log.Warn("cutover: secondary deny-egress backstop reap: clientset build failed (#5359)",
-				"region", key, "err", err)
+	return egresshold.Installation{
+		Regions: func() []string { return append(slices.Collect(maps.Keys(secondaries())), egresshold.Primary) },
+		Open: func(ctx context.Context, region string) error {
+			if region == egresshold.Primary {
+				return reapCutoverEgressPolicy(ctx, deps)
+			}
+			path, ok := secondaries()[region]
+			if !ok {
+				return fmt.Errorf("no kubeconfig of region %s is on this Sovereign", region)
+			}
+			core, err := h.clientsetFromKubeconfigPath(path)
+			if err != nil {
+				return err
+			}
+			return egresshold.Open(ctx, core)
+		},
+		Phase:  func(ctx context.Context) (egresshold.Phase, error) { return egressHoldPhase(ctx, deps) },
+		Read:   func(ctx context.Context) (map[string]string, error) { return readCutoverStatus(ctx, deps) },
+		Record: func(ctx context.Context, m map[string]string) error { return patchCutoverStatus(ctx, deps, m) },
+		Say: func(level, message string) {
+			h.publishCutoverEvent(h.cutoverBusFor(), cutoverEvent{Phase: cutoverPhaseStepFinished, Level: level, Step: cutoverStepEgressBlockTest, Message: message})
+		},
+		Log: h.log,
+	}
+}
+
+// egressHoldPhase: a Job of the step in flight, or the engine of another Pod
+// that is in the step, keeps the hold for itself.
+func egressHoldPhase(ctx context.Context, deps *cutoverDeps) (egresshold.Phase, error) {
+	jobs, err := findExistingJobsForStep(ctx, deps, cutoverStepEgressBlockTest)
+	if err != nil {
+		return egresshold.Running, err
+	}
+	phase := egresshold.Ended
+	for i := range jobs {
+		if _, terminal := terminalJobCondition(&jobs[i]); terminal {
 			continue
 		}
-		rc := cs.Discovery().RESTClient()
-		if rc == nil {
-			continue // fake clientsets (unit tests) expose no REST client
+		if !jobHasFailureTarget(&jobs[i]) {
+			return egresshold.Running, nil
 		}
-		if err := rc.Delete().AbsPath(cutoverEgressBlockPolicyAbsPath).Do(ctx).Error(); err != nil && !apierrors.IsNotFound(err) {
-			h.log.Warn("cutover: secondary deny-egress backstop reap FAILED — manual `kubectl --kubeconfig <region> delete ccnp cutover-egress-block` may be required (#5359)",
-				"region", key, "err", err)
-			continue
+		phase = egresshold.Ending
+	}
+	if cutoverLeaseHeldByOther(ctx, deps, cutoverEngineHolderIdentity()) != nil {
+		status, err := readCutoverStatus(ctx, deps)
+		if err != nil || status["step."+cutoverStepEgressBlockTest+".result"] == "running" {
+			return egresshold.Running, err
 		}
 	}
+	return phase, nil
 }

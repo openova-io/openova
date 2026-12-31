@@ -80,6 +80,7 @@ cat >"${TMP}/harness.sh" <<'HARNESS'
 . "${GATE}"
 NOW=1000
 SLEPT=0
+long() { "$@"; } # in this shell, which keeps the clock; the step's own: egress-hold-is-true.sh
 date() { echo "${NOW}"; }
 sleep() { NOW=$((NOW + $1)); SLEPT=$((SLEPT + 1)); }
 RUNNING='Running health checks for revision main@sha1:0123 with a timeout of 5m0s'
