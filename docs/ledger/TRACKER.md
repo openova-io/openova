@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T19:45:05Z` |
+| Last refreshed | `2026-12-31T20:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-31T19:54 | [#12000](https://github.com/openova-io/openova/pull/12000) | #7087 | fix(billing): an erased address is found in every form and w |
 | 2026-12-31T19:02 | [#11996](https://github.com/openova-io/openova/pull/11996) | #7087 | docs(plan): 31 new tasks from the night's second readers, an |
+| 2026-12-31T19:46 | [#11994](https://github.com/openova-io/openova/pull/11994) | #7087 | fix(catalyst-api): the API's own sign-in mail keeps the code |
 | 2026-12-31T18:30 | [#11985](https://github.com/openova-io/openova/pull/11985) | #7087 | fix(cortex): the chart of the AI hub passes helm lint |
 | 2026-12-31T18:46 | [#11980](https://github.com/openova-io/openova/pull/11980) | #7087 | fix(notification): remove what a deleted Organization or an  |
 | 2026-12-31T17:07 | [#11978](https://github.com/openova-io/openova/pull/11978) | #7087 | docs(plan): 32 new tasks from the evening's second readers,  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-31T16:42 | [#11887](https://github.com/openova-io/openova/pull/11887) | #7087 | fix(bss): an order meets no wrong address and no wrong sente |
 | 2026-12-31T17:18 | [#11886](https://github.com/openova-io/openova/pull/11886) | #7087 | fix(cutover): the independence proof closes no more than it  |
 | 2026-12-31T17:24 | [#11885](https://github.com/openova-io/openova/pull/11885) | #7087 | fix(catalyst-api): a deployment record that was removed does |
-| 2026-12-31T13:46 | [#11884](https://github.com/openova-io/openova/pull/11884) | #7087 | fix(release): every cut passes the same release guards on th |
-| 2026-12-31T16:56 | [#11882](https://github.com/openova-io/openova/pull/11882) | #7087 | fix(catalyst): the parent's API stays up while its engine re |
 
 ---
 
