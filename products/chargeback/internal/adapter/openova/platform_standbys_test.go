@@ -102,6 +102,51 @@ func TestAddedStandbysAreNotMetered(t *testing.T) {
 	}
 }
 
+// TestSyncedWorkloadCannotClaimToBeAnAddedStandby: whatever a customer writes
+// on a pod or volume of his vCluster, it is metered in full, and it does not
+// disturb the platform's own standbys beside it.
+func TestSyncedWorkloadCannotClaimToBeAnAddedStandby(t *testing.T) {
+	const mark = "openova.io/platform-standbys"
+	for name, claim := range map[string]map[string]string{
+		"replica":                  {"cnpg.io/cluster": "x", mark: "true", "cnpg.io/instanceRole": "replica"},
+		"no role":                  {"cnpg.io/cluster": "x", mark: "true"},
+		"clone Job of the website": {"cnpg.io/cluster": "site-pg", "cnpg.io/jobRole": "join"},
+		"the website's cluster":    {"cnpg.io/cluster": "site-pg"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStandbyFixture(t)
+			f.observe(1, "primary", true)
+			f.observe(2, "replica", true)
+
+			l := map[string]string{"vcluster.loft.sh/managed-by": "vcluster", "vcluster.loft.sh/namespace": "shop"}
+			for k, v := range claim {
+				l[k] = v
+			}
+			f.c.ObservePod(labelled(testPod("acme", "big-x-shop-x-vcluster", "pod-big", f.created, "4", "8Gi"), l))
+			f.c.ObservePVC(labelled(testPVC("acme", "big-x-shop-x-vcluster", "pvc-big", f.created, "100Gi"), l))
+			f.c.ObservePod(labelled(testPod("acme", "site-pg-3-join-x", "pod-join", f.created, "100m", "256Mi"),
+				map[string]string{"cnpg.io/cluster": "site-pg", "cnpg.io/jobRole": "join"}))
+			f.lines()
+
+			for _, w := range []struct {
+				resource, sku string
+				want          float64
+			}{
+				{"pod/pod-big", SKUVCPU, 8},
+				{"pvc/pvc-big", SKUPVC, 214.7483648},
+				{"pod/pod-pg1", SKUVCPU, 0.2},
+				{"pod/pod-pg2", SKUVCPU, 0},
+				{"pvc/pvc-pg2", SKUPVC, 0},
+				{"pod/pod-join", SKUVCPU, 0},
+			} {
+				if got := f.sum(w.resource, w.sku); !near(got, w.want) {
+					t.Errorf("%s %s = %v over two hours, want %v", w.resource, w.sku, got, w.want)
+				}
+			}
+		})
+	}
+}
+
 // TestUnmarkedDatabaseKeepsEveryInstanceMetered: a database cluster whose
 // instances the customer ordered himself is his usage, replicas included.
 func TestUnmarkedDatabaseKeepsEveryInstanceMetered(t *testing.T) {

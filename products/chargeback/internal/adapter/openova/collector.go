@@ -233,7 +233,18 @@ const (
 // added to a paired database. settled is false while CNPG has not given the
 // instance its role yet: the caller waits for the event that carries it, and
 // the resource is then metered from its creation. Callers hold c.mu.
+//
+// Every label read here is one a customer can write on his own objects in the
+// vCluster, and the syncer carries it to the host. What he cannot do is take
+// off vclusterManagedByLabel, which the syncer stamps on all it carries. The
+// website database is made on the host by the CNPG operator and never has that
+// label. So a synced object is the customer's whatever else it says, and it is
+// turned away before anything is read from it: it neither claims to be a
+// standby or a clone Job, nor changes what is known about a host cluster.
 func (c *PlatformCollector) addedStandby(org, namespace string, labels map[string]string) (standby, settled bool) {
+	if _, synced := labels[vclusterManagedByLabel]; synced {
+		return false, true
+	}
 	cluster := labels[cnpgClusterLabel]
 	if cluster == "" || org == c.overheadOrg {
 		return false, true
