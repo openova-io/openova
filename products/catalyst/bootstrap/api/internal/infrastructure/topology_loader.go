@@ -155,8 +155,11 @@ func buildTopology(ctx context.Context, in LoaderInput) TopologyData {
 			// matches the declared region, perRegionIn falls back to the
 			// primary in.DynamicClient — identical to the prior behaviour.
 			perRegionIn := in
+			// Regions[0] is the primary: in.DynamicClient is its own client.
+			ownClient := i == 0
 			if dc := perRegionDynamicClient(in, rs); dc != nil {
 				perRegionIn.DynamicClient = dc
+				ownClient = true
 			} else if i > 0 && in.K8sCache != nil && len(in.K8sCache.Clusters()) > 0 {
 				// Secondary declared region (Regions[0] is primary) with
 				// NO live kubeconfig registered in a POPULATED k8sCache =
@@ -174,7 +177,7 @@ func buildTopology(ctx context.Context, in LoaderInput) TopologyData {
 				regions = append(regions, buildAbsentRegion(rs))
 				continue
 			}
-			regions = append(regions, buildRegion(ctx, perRegionIn, rs))
+			regions = append(regions, buildRegion(ctx, perRegionIn, rs, ownClient))
 		}
 	} else if in.Region != "" {
 		// Legacy singular path — pre-multi-region wizard payload.
@@ -185,7 +188,7 @@ func buildTopology(ctx context.Context, in LoaderInput) TopologyData {
 			WorkerSize:       in.WorkerSize,
 			WorkerCount:      in.WorkerCount,
 		}
-		regions = append(regions, buildRegion(ctx, in, legacy))
+		regions = append(regions, buildRegion(ctx, in, legacy, true))
 	} else if in.K8sCache != nil && len(in.K8sCache.Clusters()) > 0 {
 		// Chroot post-cutover path with multi-cluster k8sCache (G14,
 		// Refs #2551). When the chroot has BOTH primary + secondary
@@ -427,10 +430,8 @@ var nodeGVR = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "n
 // NodePools; emits one Cluster carrying all real Nodes. Returns
 // (zero, false) when the Node list is empty or unreachable.
 func buildRegionFromLiveNodes(ctx context.Context, in LoaderInput) (Region, bool) {
-	listCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	list, err := in.DynamicClient.Resource(nodeGVR).List(listCtx, metav1.ListOptions{})
-	if err != nil || list == nil || len(list.Items) == 0 {
+	items := listLiveNodes(ctx, in.DynamicClient)
+	if len(items) == 0 {
 		return Region{}, false
 	}
 
@@ -442,7 +443,7 @@ func buildRegionFromLiveNodes(ctx context.Context, in LoaderInput) (Region, bool
 	// the upstream k8s topology labels because it carries the full
 	// catalyst region slug.
 	regionName := ""
-	for _, n := range list.Items {
+	for _, n := range items {
 		for _, k := range []string{"openova.io/region", "topology.kubernetes.io/region", "failure-domain.beta.kubernetes.io/region"} {
 			if v, ok := n.GetLabels()[k]; ok && v != "" {
 				regionName = v
@@ -468,71 +469,24 @@ func buildRegionFromLiveNodes(ctx context.Context, in LoaderInput) (Region, bool
 	cpSKU := ""
 	workerSKU := ""
 	cpCount, workerCount := 0, 0
-	for _, n := range list.Items {
-		labels := n.GetLabels()
-		role := "worker"
-		if _, ok := labels["node-role.kubernetes.io/control-plane"]; ok {
-			role = "control-plane"
-		} else if _, ok := labels["node-role.kubernetes.io/master"]; ok {
-			role = "control-plane"
-		}
-		sku := labels["node.kubernetes.io/instance-type"]
-		if sku == "" {
-			sku = labels["beta.kubernetes.io/instance-type"]
-		}
-		// Read the first InternalIP for display.
-		ip := ""
-		if addrs, found, _ := unstructuredAddresses(n.Object); found {
-			for _, a := range addrs {
-				m, ok := a.(map[string]any)
-				if !ok {
-					continue
-				}
-				if t, _ := m["type"].(string); t == "InternalIP" {
-					ip, _ = m["address"].(string)
-					break
-				}
-			}
-		}
-		key := poolKey{role: role, sku: sku}
-		// Use the bare K8s node name as the topology node id so the
-		// architecture-graph adapter's WorkerNode composite id
-		// matches the k8sAdapter's `WorkerNode:<name>` exactly. With
-		// the legacy "node-" prefix the IDs diverged and mergeGraphs
-		// couldn't dedupe → 8 WorkerNodes rendered for 4 real Nodes.
-		// Caught on omantel.biz 2026-05-07.
-		nodeID := n.GetName()
-		statusReady := nodeReadyStatus(n.Object)
-		nodeStatus := in.Status
-		if statusReady == "True" {
-			nodeStatus = "healthy"
-		} else if statusReady == "False" {
-			nodeStatus = "degraded"
-		}
-		poolNodes[key] = append(poolNodes[key], Node{
-			ID:         nodeID,
-			Name:       n.GetName(),
-			SKU:        sku,
-			Region:     regionName,
-			Role:       role,
-			IP:         ip,
-			Status:     nodeStatus,
-			NodePoolID: "pool-" + role + "-" + regionName,
-		})
-		if role == "control-plane" {
+	for _, item := range items {
+		n := liveNode(item, in.Status, regionName)
+		key := poolKey{role: n.Role, sku: n.SKU}
+		poolNodes[key] = append(poolNodes[key], n)
+		if n.Role == roleControlPlane {
 			cpCount++
 			if cpSKU == "" {
-				cpSKU = sku
+				cpSKU = n.SKU
 			}
 		} else {
 			workerCount++
 			if workerSKU == "" {
-				workerSKU = sku
+				workerSKU = n.SKU
 			}
 		}
 	}
 
-	allNodes := make([]Node, 0, len(list.Items))
+	allNodes := make([]Node, 0, len(items))
 	pools := make([]NodePool, 0, len(poolNodes))
 	for k, ns := range poolNodes {
 		allNodes = append(allNodes, ns...)
@@ -565,7 +519,7 @@ func buildRegionFromLiveNodes(ctx context.Context, in LoaderInput) (Region, bool
 	cluster := Cluster{
 		ID:        clusterID,
 		Name:      clusterName,
-		Version:   "v1.31",
+		Version:   reportedVersion(items),
 		Status:    in.Status,
 		NodeCount: len(allNodes),
 		VClusters: loadVClusters(ctx, in),
@@ -716,10 +670,12 @@ func buildAbsentRegion(rs provisioner.RegionSpec) Region {
 	}
 }
 
-func buildRegion(ctx context.Context, in LoaderInput, rs provisioner.RegionSpec) Region {
+// buildRegion builds a declared region. ownClient says that in.DynamicClient
+// reads this region's own cluster and not, as a stand-in, the primary's.
+func buildRegion(ctx context.Context, in LoaderInput, rs provisioner.RegionSpec, ownClient bool) Region {
 	regionID := "region-" + rs.CloudRegion
 
-	cluster := buildCluster(ctx, in, rs)
+	cluster := buildCluster(ctx, in, rs, ownClient)
 	networks := buildNetworks(ctx, in, rs)
 
 	return Region{
@@ -736,7 +692,7 @@ func buildRegion(ctx context.Context, in LoaderInput, rs provisioner.RegionSpec)
 	}
 }
 
-func buildCluster(ctx context.Context, in LoaderInput, rs provisioner.RegionSpec) Cluster {
+func buildCluster(ctx context.Context, in LoaderInput, rs provisioner.RegionSpec, ownClient bool) Cluster {
 	clusterName := in.SovereignFQDN
 	if clusterName == "" {
 		dep := in.DeploymentID
@@ -752,13 +708,21 @@ func buildCluster(ctx context.Context, in LoaderInput, rs provisioner.RegionSpec
 
 	nodes := buildNodes(in, rs)
 	pools := buildNodePools(in, rs)
+	version := ""
+	if ownClient {
+		// The declared rows stand only until the cluster reports its Nodes.
+		if items := listLiveNodes(ctx, in.DynamicClient); len(items) > 0 {
+			nodes, pools = liveRegionNodes(in, rs, items)
+			version = reportedVersion(items)
+		}
+	}
 	lbs := buildLBs(in, rs)
 	vclusters := loadVClusters(ctx, in)
 
 	return Cluster{
 		ID:            clusterID,
 		Name:          clusterName,
-		Version:       "v1.30",
+		Version:       version,
 		Status:        in.Status,
 		NodeCount:     len(nodes),
 		VClusters:     vclusters,
@@ -823,18 +787,22 @@ func buildNodePools(in LoaderInput, rs provisioner.RegionSpec) []NodePool {
 		},
 	}
 	if rs.WorkerCount > 0 {
-		pools = append(pools, NodePool{
-			ID:          "pool-worker-" + rs.CloudRegion,
-			Name:        "worker-" + rs.CloudRegion,
-			Role:        "worker",
-			SKU:         rs.WorkerSize,
-			Region:      rs.CloudRegion,
-			DesiredSize: rs.WorkerCount,
-			CurrentSize: rs.WorkerCount,
-			Status:      in.Status,
-		})
+		pools = append(pools, workerPool(in, rs))
 	}
 	return pools
+}
+
+func workerPool(in LoaderInput, rs provisioner.RegionSpec) NodePool {
+	return NodePool{
+		ID:          "pool-worker-" + rs.CloudRegion,
+		Name:        "worker-" + rs.CloudRegion,
+		Role:        roleWorker,
+		SKU:         rs.WorkerSize,
+		Region:      rs.CloudRegion,
+		DesiredSize: rs.WorkerCount,
+		CurrentSize: rs.WorkerCount,
+		Status:      in.Status,
+	}
 }
 
 func buildLBs(in LoaderInput, rs provisioner.RegionSpec) []LoadBalancer {
