@@ -172,7 +172,7 @@ The API server keeps a field of an object while one field manager still owns it.
 
 Rules of the list:
 
-- Only a writer that no longer runs. The argument holds for every object that a Kustomization applies, and the controller compares names by prefix: `catalyst-api` would also take the fields of `catalyst-api/network-registry` at every reconcile. A name that a living writer shares can therefore not be released this way: a value of a platform Application that the console once changed straight in the cluster belongs to `catalyst-api` itself, and it stays on the object when it leaves Git.
+- Only a writer that no longer runs. The argument holds for every object that a Kustomization applies, and the controller compares names by prefix: `catalyst-api` would also take the fields of `catalyst-api/network-registry` at every reconcile. A name that a living writer shares can therefore not be released this way. A value of a platform Application that an older version of the console wrote straight into the cluster belongs to `catalyst-api` itself: package `intent` of catalyst-api moves the ownership of these values, and of nothing else, to `kustomize-controller` once the file is applied (CTL-845).
 - An object with `kustomize.toolkit.fluxcd.io/ssa: Merge` is left out.
 - The list stands twice with the same content: in `chart/values.yaml` and in `clusters/_template/bootstrap-kit/03-flux.yaml`. The release of the slot keeps the values of the release before it (`preserveValues`), so a new default of the chart alone reaches only a new installation.
 

@@ -17,7 +17,9 @@
 # ObjectBucket definition's API-server test runs after it, on the same server,
 # and the PostgresInstance definition's after that (SVC-330). Between the two
 # the kustomize-controller that bp-flux pins runs against the same server and
-# takes over the fields of an old writer (CTL-842). Last,
+# takes over the fields of an old writer (CTL-842). A Go test of the console's
+# API then sets values of a platform Application the way it did before CTL-650,
+# removes them in the file and finds them gone (CTL-845). Last,
 # intent-lock-delete.sh deletes an Application by hand and reads the lock's
 # answer, which names the console's Uninstall (CTL-621). The tests reach
 # the API server with the kubectl inside the container. No port is published
@@ -105,6 +107,8 @@ on:
       - 'platform/speech/chart/**'
       - 'platform/temporal/chart/**'
       - 'products/catalyst/bootstrap/api/cmd/api/notify_wire.go'
+      - 'products/catalyst/bootstrap/api/go.mod'
+      - 'products/catalyst/bootstrap/api/internal/intent/**'
       - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/providers/aws/nodepool.go'
       - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
@@ -143,7 +147,7 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version-file: tests/e2e/bootstrap-kit/go.mod
+          go-version-file: products/catalyst/bootstrap/api/go.mod
           cache: false
 
       - name: Install yq
@@ -231,6 +235,10 @@ jobs:
           test -z "$(dropped released)"
           $KUBECTL delete applications.apps.openova.io control released -n default
           $KUBECTL delete crd applications.apps.openova.io
+
+      - name: A value an older version of the console wrote leaves with the file
+        working-directory: products/catalyst/bootstrap/api
+        run: go test -count=1 -v -run '^TestAValueOfTheOldWriterLeavesWithTheFile$' ./internal/intent
 
       - name: The chart test of the lock, render and API server
         run: bash products/catalyst/chart/tests/intent-lock.sh products/catalyst/chart --apiserver
