@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
@@ -205,5 +206,60 @@ func TestSweepOrphans_AnUnreadListIsNotClean(t *testing.T) {
 		Ended: []providers.EndedInstallation{installationA}, Destructive: true})
 	if err == nil || !strings.Contains(err.Error(), "the nat_gateways are not known: status 500: {\"message\":\"try later\"}") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// A scaling group of the ended installation is one of its items, also when no
+// server runs in it: it goes with its configuration, another installation's
+// stays, and one that stays or cannot be listed is said.
+func TestSweepOrphans_KnowsTheScalingGroups(t *testing.T) {
+	group, configuration, other := owPA+"-gpu-fd1b", owPA+"-gpu-0a1b2c", owPB+"-gpu-fd1b"
+	both := []string{"scaling_groups " + group, "scaling_configurations " + configuration}
+	for name, c := range map[string]struct {
+		readOnly bool
+		set      func(*sgCloud)
+		left     []string
+		unread   string
+	}{
+		"removed":     {set: func(*sgCloud) {}},
+		"read only":   {readOnly: true, set: func(*sgCloud) {}, left: both},
+		"refused":     {set: func(c *sgCloud) { c.refuse = true }, left: both},
+		"not offered": {set: func(c *sgCloud) { c.absent = true }},
+		"not listed":  {set: func(c *sgCloud) { c.badFrom = 1 }, unread: "the scaling_groups are not known"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			swept := sweptProject(t)
+			scaling := emptySGCloud(t)
+			scaling.own, scaling.behind = owPA, swept
+			scaling.add(group, configuration)
+			scaling.add(other, owPB+"-gpu-0a1b2c")
+			c.set(scaling)
+			bucketStore := obsEndpointFor
+			serveFakeCloud(t, scaling)
+			obsEndpointFor = bucketStore
+			poll, wait := beforeDestroyPoll, purgeScalingWait
+			beforeDestroyPoll, purgeScalingWait = time.Millisecond, 20*time.Millisecond
+			t.Cleanup(func() { beforeDestroyPoll, purgeScalingWait = poll, wait })
+
+			res, said, err := swept.sweep(t, !c.readOnly, installationA)
+			var left []string
+			for _, item := range res.Remaining[endedA] {
+				if strings.HasPrefix(item, "scaling_") {
+					left = append(left, item)
+				}
+			}
+			if !slices.Equal(left, c.left) {
+				t.Errorf("Remaining = %v, want %v", left, c.left)
+			}
+			if (err != nil) != (c.unread != "" || scaling.refuse) || err != nil && !strings.Contains(err.Error(), c.unread) {
+				t.Errorf("err = %v, want one that says %q", err, c.unread)
+			}
+			if _, stands := scaling.groups[other]; !stands {
+				t.Error("another installation's group is gone")
+			}
+			if c.unread == "" && !scaling.absent && !strings.Contains(said, "scaling_groups "+providers.OfAnother+", not touched: "+other) {
+				t.Errorf("the sweep does not name another installation's group:\n%s", said)
+			}
+		})
 	}
 }

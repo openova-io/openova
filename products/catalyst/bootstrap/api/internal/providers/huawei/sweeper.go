@@ -57,7 +57,8 @@ type rest struct {
 	lines []string // what is not touched, for progress
 }
 
-// readRest lists every kind of leftoverListings and the buckets once and says
+// readRest lists every kind of leftoverListings, the scaling groups with their
+// configurations and the buckets once and says
 // whose each item is. A list that cannot be read is an error: nobody may then
 // say that nothing is left. A package variable for the same reason as
 // sweepKinds.
@@ -95,6 +96,15 @@ var readRest = func(ctx context.Context, hw hwCreds, sel reclaim) (rest, error) 
 		items, _, err := listItems(ctx, client, hw, l)
 		sortOut(l.kind, items, err)
 	}
+	// A scaling group that stands starts servers by itself, also with none now.
+	for _, kind := range []scalingKind{scalingGroups, scalingConfigurations} {
+		all, _, err := allScalingObjects(client, hw, hw.Region, kind)
+		items := make([]map[string]any, 0, len(all))
+		for _, o := range all {
+			items = append(items, map[string]any{"name": o.Name})
+		}
+		sortOut(kind.list, items, err)
+	}
 	items, err := listBuckets(ctx, client.Transport, hw, hw.Region)
 	sortOut("buckets", items, err)
 	return out, errors.Join(errs...)
@@ -117,8 +127,8 @@ func itemMarks(it map[string]any) (string, []string) {
 	return label, marks
 }
 
-// purgeEnded removes what the five sweeps do not know (servers, balancers, NAT
-// gateways, security groups, peerings, IAM users) of one ended installation,
+// purgeEnded removes what the five sweeps do not know (scaling groups, servers,
+// balancers, NAT gateways, security groups, peerings, IAM users) of one ended installation,
 // with the calls of its wipe, which select by the same scope. A package
 // variable for the same reason as sweepKinds.
 var purgeEnded = func(ctx context.Context, hw hwCreds, e endedScope, progress func(msg string)) error {
