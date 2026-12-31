@@ -74,7 +74,7 @@ tree (platform/vllm/chart/templates/networkpolicy.yaml), a kind the vCluster syn
 host. Policies add up, so the Organization's baseline still admits the pods of the same namespace;
 where the cluster runs Cilium, the CiliumNetworkPolicy below denies them, and every other place
 but the result route, and a deny wins over every allow. No Service selects a fetch Job.
-*/ -}}
+*/}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -170,7 +170,7 @@ the private ranges. enableDefaultDeny is false: this policy only takes away. Eve
 selector of the deny carries io.cilium.k8s.policy.cluster Exists: a selector that names no cluster
 matches the local cluster alone, and the baseline admits catalyst-api, OpenBao and the model
 gateway in every cluster of the mesh, so without the term a fetch Job reaches them in another region.
-*/ -}}
+*/}}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:

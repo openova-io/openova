@@ -18,7 +18,10 @@ it adds the stream again every 5 seconds until 60 seconds before its bound T
 and fails naming the stream add when no server answers by then. T is
 functionTest.timeoutSeconds, the test timeout of the release: the kit states
 the install timeout of its release there (docs/RUNBOOKS.md section 4.5);
-without it T is 300. The names hold the time and a random number. The script
+without it T is 300. In an instance of a product (platformInstance: false) the
+test signs in with the mounted credential, and a client without it must be
+refused; the helm test runs after every upgrade, so it also shows that the
+running server holds the credential that the clients mount. The names hold the time and a random number. The script
 never writes two dollar signs in a row: Kubernetes turns them into one in a
 container's args before the shell reads them.
 */ -}}
@@ -36,6 +39,13 @@ container's args before the shell reads them.
 {{- end }}
 {{- $port := dig "config" "nats" "port" 4222 $sub }}
 {{- $img := dig "natsBox" "container" "image" dict $sub }}
+{{- $product := include "catalyst-nats.product" . }}
+{{- $registry := $img.registry }}
+{{- $replicas := 1 }}
+{{- if $product }}
+{{- $registry = include "catalyst-nats.registry" (dict "ctx" . "image" $img) }}
+{{- $replicas = include "catalyst-nats.productServers" . }}
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -66,7 +76,7 @@ spec:
       containers:
         - name: function-test
           terminationMessagePolicy: FallbackToLogsOnError
-          image: {{ printf "%s/%s:%s" $img.registry $img.repository (toString $img.tag) | quote }}
+          image: {{ printf "%s/%s:%s" $registry $img.repository (toString $img.tag) | quote }}
           imagePullPolicy: IfNotPresent
           resources:
             requests:
@@ -78,23 +88,43 @@ spec:
           env:
             - name: NATS_URL
               value: {{ printf "nats://%s.%s.svc.cluster.local:%v" $fullname .Release.Namespace $port | quote }}
+          {{- if $product }}
+          volumeMounts:
+            - name: credential
+              mountPath: /etc/function-test/credential
+              readOnly: true
+          {{- end }}
           command: ["/bin/sh", "-c"]
           args:
             - |
               set -u
               fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
               oneline() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-200; }
+              {{- if $product }}
+              # The nats tool reads both variables; the password is on no command line.
+              NATS_USER={{ include "catalyst-nats.productUser" . }}
+              NATS_PASSWORD="$(cat /etc/function-test/credential/password)" || fail "the credential is not mounted"
+              export NATS_USER NATS_PASSWORD
+              {{- end }}
               start="$(date +%s)"
               id="${start}_$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
               stream="FUNCTION_TEST_${id}"
               subject="function-test.${id}"
               body="function test message ${id}"
-              until out="$(nats --server "${NATS_URL}" stream add "${stream}" --subjects "${subject}" --storage file --replicas 1 --defaults 2>&1)"; do
+              until out="$(nats --server "${NATS_URL}" stream add "${stream}" --subjects "${subject}" --storage file --replicas {{ $replicas }} --defaults 2>&1)"; do
                 [ "$(( $(date +%s) - start ))" -lt {{ $wait }} ] || fail "stream add on ${NATS_URL} failed for {{ $wait }} seconds: $(oneline "${out}")"
                 sleep 5
               done
               # From here every failure deletes the scratch stream, then fails.
               undo() { nats --server "${NATS_URL}" stream rm "${stream}" -f >/dev/null 2>&1; fail "$1"; }
+              {{- if $product }}
+              # The same request without the credential: the server must refuse the connection.
+              out="$( (unset NATS_USER NATS_PASSWORD; nats --server "${NATS_URL}" request "${subject}" "${body}" --raw) 2>&1)" && undo "a client without the credential was served: $(oneline "${out}")"
+              case "$(printf '%s' "${out}" | tr 'A-Z' 'a-z')" in
+                *"authorization violation"*) ;;
+                *) undo "a client without the credential was not refused by the server: $(oneline "${out}")" ;;
+              esac
+              {{- end }}
               # A request to a stream subject is answered by JetStream with its acknowledgement: {"stream":"<name>","seq":<n>}.
               out="$(nats --server "${NATS_URL}" request "${subject}" "${body}" --raw 2>&1)" || undo "publish failed: $(oneline "${out}")"
               case "${out}" in
@@ -105,4 +135,13 @@ spec:
               out="$(nats --server "${NATS_URL}" consumer next "${stream}" reader --count 1 --raw 2>/tmp/error)" || undo "consumer next failed: $(oneline "$(cat /tmp/error)")"
               [ "${out}" = "${body}" ] || undo "the pull consumer returned '$(oneline "${out}")', not the message published"
               out="$(nats --server "${NATS_URL}" stream rm "${stream}" -f 2>&1)" || fail "stream rm ${stream} failed: $(oneline "${out}")"
-              echo "FUNCTION-TEST pass {{ .Chart.Name }} stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted{{ if $product }}; a client without the credential was refused{{ end }}"
+      {{- if $product }}
+      volumes:
+        - name: credential
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "catalyst-nats.productCredentialClass" . }}
+      {{- end }}

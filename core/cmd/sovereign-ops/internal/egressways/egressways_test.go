@@ -1,6 +1,7 @@
 package egressways
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -105,6 +106,8 @@ type cluster struct {
 	policies map[string][]string
 	hold     string
 	refused  string
+	// ipv6 is enable-ipv6 of cilium-config; "" stands for "false".
+	ipv6 string
 	// lost is the number of reads whose answer is still to be lost.
 	lost *int
 }
@@ -118,7 +121,7 @@ func sovereign() cluster {
 }
 
 func (c cluster) with(resource, p string) cluster {
-	out := cluster{policies: map[string][]string{}, hold: c.hold, refused: c.refused}
+	out := cluster{policies: map[string][]string{}, hold: c.hold, refused: c.refused, ipv6: c.ipv6}
 	for k, v := range c.policies {
 		out.policies[k] = slices.Clone(v)
 	}
@@ -154,6 +157,12 @@ func kubectl(regions map[string]cluster) func(context.Context, string, []byte, .
 		if c.lost != nil && *c.lost > 0 {
 			*c.lost--
 			return nil, errors.New("connection lost")
+		}
+		if strings.Join(args, " ") == "get configmap cilium-config -n kube-system -o json" {
+			if c.ipv6 == "unset" {
+				return []byte(`{"data":{"enable-ipv4":"true"}}`), nil
+			}
+			return []byte(`{"data":{"enable-ipv6":"` + cmp.Or(c.ipv6, "false") + `"}}`), nil
 		}
 		if args[2] == Hold {
 			if c.hold == "" {
@@ -427,7 +436,7 @@ func TestTheHoldIsTrueForEveryPod(t *testing.T) {
 	if want := "*.region.cloud.example *.store.cloud.example 10.0.0.0/8 198.51.100.0/24 store.cloud.example port-53-everywhere"; ev[0] != want {
 		t.Errorf("the list is\n%s\nwant\n%s", ev[0], want)
 	}
-	for _, want := range []string{"Pods on the host network", "port 53 and ICMP", "shares its address", "fits *.region.cloud.example or *.store.cloud.example;", "after the last one", "CronJob", "no agent is asked", "IPv6"} {
+	for _, want := range []string{"Pods on the host network", "port 53 and ICMP", "shares its address", "fits *.region.cloud.example or *.store.cloud.example;", "after the last one", "CronJob", "no agent is asked"} {
 		if !strings.Contains(ev[1], want) {
 			t.Errorf("what the hold does not prove lacks %q: %s", want, ev[1])
 		}
@@ -451,6 +460,86 @@ func TestTheHoldIsTrueForEveryPod(t *testing.T) {
 	for _, not := range []string{"baseline", "node-rule", "registry.sovereign.example", "198.51.100.7", "store.cloud"} {
 		if strings.Contains(text, not) {
 			t.Errorf("the evidence names %s:\n%s", not, text)
+		}
+	}
+}
+
+// TestAClosingHoldsForThePodsOfItsPolicy: an Organization opens a range that
+// holds the address of the cloud's API, and a name. Its own Pods lose both ways;
+// the disk driver, which no policy but the hold selects, keeps its cloud.
+func TestAClosingHoldsForThePodsOfItsPolicy(t *testing.T) {
+	const orgs = `{"metadata":{"name":"out","namespace":"acme"},"spec":{"endpointSelector":{"matchLabels":{"app":"shop"}},"egress":[
+		{"toCIDR":["203.0.113.0/24"]},{"toFQDNs":[{"matchName":"mirror.origin.example"}]}]}}`
+	c := cluster{policies: map[string][]string{clusterWide: nil, "ciliumnetworkpolicies.cilium.io": {orgs}, "networkpolicies.networking.k8s.io": nil}}
+	_, hold, err := closed(t, map[string]cluster{".": c}, "primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := c.all(t, hold)
+	for _, p := range []map[string]string{pod("kube-system", "app=disk-driver"), pod("acme", "app=other"), pod("other", "app=shop")} {
+		if !reaches(all, p, cloudAPI) {
+			t.Errorf("%v loses its way to its own cloud through a policy that does not select it", p)
+		}
+	}
+	for _, o := range outsidePlaces {
+		if reaches(all, pod("acme", "app=shop"), o) {
+			t.Errorf("a Pod of the policy reaches %+v", o)
+		}
+	}
+	if n := len(parse(t, hold)[0].Specs); n != 2 {
+		t.Errorf("%d closings, want one for the range and one for the name", n)
+	}
+}
+
+// TestAClusterWithIPv6IsRefused: in either region and phase, a cluster whose
+// Pods have IPv6, or that does not say so, is refused with that reason.
+func TestAClusterWithIPv6IsRefused(t *testing.T) {
+	_, hold, err := closed(t, map[string]cluster{".": sovereign()}, "primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for bad, n := range map[string]string{".": "primary", second: second} {
+		for v, want := range map[string]string{"true": `its Pods have IPv6 (enable-ipv6 is "true" in`, "unset": `its Pods have IPv6 (enable-ipv6 is "" in`, "unread": "whether its Pods have IPv6 cannot be read: Forbidden"} {
+			c := sovereign()
+			c.ipv6 = v
+			if v == "unread" {
+				c.refused = "configmap"
+			}
+			regions := map[string]cluster{".": sovereign(), second: sovereign()}
+			regions[bad] = c
+			if _, _, err := closed(t, regions, n); err == nil || !strings.Contains(err.Error(), "region "+n+": "+want) {
+				t.Errorf("close, enable-ipv6 %s in %s: %v", v, n, err)
+			}
+			c.hold = hold
+			regions[bad] = c
+			if _, err := check(t, regions, "--regions", n); err == nil || !strings.Contains(err.Error(), "region "+n+": "+want) {
+				t.Errorf("check, enable-ipv6 %s in %s: %v", v, n, err)
+			}
+		}
+	}
+}
+
+// TestTheCheckNamesItsSources: from what the check knows that the hold stands,
+// and that it is not from the agents.
+func TestTheCheckNamesItsSources(t *testing.T) {
+	c := sovereign()
+	_, hold, err := closed(t, map[string]cluster{".": c}, "primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for status, want := range map[string]string{
+		"": "Cilium's operator has given no word on it yet",
+		`"status":{"conditions":[{"type":"Valid","status":"True"}]},`: "Cilium's operator calls it valid (condition Valid of the hold's object)",
+	} {
+		c.hold = strings.Replace(hold, `"metadata"`, status+`"metadata"`, 1)
+		ev, err := check(t, map[string]cluster{".": c}, "--regions", "primary")
+		if err != nil || len(ev) != 1 {
+			t.Fatalf("%q, %v", ev, err)
+		}
+		for _, w := range []string{want, "as read back from the region's API server", "no agent was asked"} {
+			if !strings.Contains(ev[0], w) {
+				t.Errorf("the check does not say %q: %s", w, ev[0])
+			}
 		}
 	}
 }
@@ -564,7 +653,7 @@ func TestTheLastCheckNeedsCiliumsWord(t *testing.T) {
 			t.Run(name+" in "+n, func(t *testing.T) {
 				regions := map[string]cluster{".": says(valid), second: says(valid)}
 				regions[bad] = says(tc.conditions)
-				for want, args := range map[*string][]string{&tc.before: nil, &tc.last: {"--last"}} {
+				for want, args := range map[*string][]string{&tc.before: nil, &tc.last: {"--last", "--run", "7", "--status-namespace", "catalyst", "--status-configmap", "status"}} {
 					_, err := check(t, regions, args...)
 					if (*want == "" && err != nil) || (*want != "" && (err == nil || err.Error() != "region "+n+": "+*want)) {
 						t.Errorf("check %q: %v, want %q", args, err, *want)
@@ -873,8 +962,13 @@ func TestCoversReadsAPatternAsCilium(t *testing.T) {
 
 func TestUsage(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "")
+	t.Setenv("CUTOVER_NAMESPACE", "")
+	t.Setenv("STATUS_CONFIGMAP", "")
 	for _, args := range [][]string{nil, {"--phase", "check"}, {"--phase", "close", "--fqdn", own}, {"--phase", "check", "--fqdn", own, "--region", "primary", "--manifest", "x"}, {"--phase", "open", "--fqdn", own},
-		{"--phase", "release", "--last"}, {"--phase", "check", "--fqdn", own, "--applied", "primary"}} {
+		{"--phase", "release", "--last"}, {"--phase", "check", "--fqdn", own, "--last"}, {"--phase", "check", "--fqdn", own, "--last", "--run", "7"},
+		{"--phase", "check", "--fqdn", own, "--run", "7"}, {"--phase", "report", "--run", "7", "--status-namespace", "n", "--status-configmap", "s"},
+		{"--phase", "report", "--work", "w", "--status-namespace", "n", "--status-configmap", "s"}, {"--phase", "check", "--fqdn", own, "--front-door", "yes"},
+		{"--phase", "check", "--fqdn", own, "--applied", "primary"}} {
 		if _, err := run(context.Background(), args, &strings.Builder{}, kubectl(nil)); err == nil || err.Error() != usage {
 			t.Errorf("%q: %v", args, err)
 		}

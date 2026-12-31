@@ -94,8 +94,8 @@ func TestSetStatus_ARecordsOwnClaimOfAPaymentIsNoPayment(t *testing.T) {
 }
 
 // A record can lack the order that billing holds as paid. Billing is asked at
-// every launch again: what it holds as paid is launched, a record that was never
-// sold is launched as it is, and without its word nothing is.
+// every launch again: what it holds as paid is launched, and without its word
+// nothing is, also not a record that names no order.
 func TestSetStatus_AsksBillingAlsoWhereTheRecordNamesNoOrder(t *testing.T) {
 	for name, tc := range map[string]struct {
 		code        int
@@ -104,7 +104,7 @@ func TestSetStatus_AsksBillingAlsoWhereTheRecordNamesNoOrder(t *testing.T) {
 		plan, order string
 	}{
 		"paid":                  {http.StatusOK, paidPlanS, http.StatusOK, "s", "o-1"},
-		"never sold":            {http.StatusNotFound, `{"error":"no paid order"}`, http.StatusOK, "xl", ""},
+		"never settled":         {http.StatusNotFound, `{"error":"no paid order"}`, http.StatusConflict, "", ""},
 		"billing does not know": {http.StatusInternalServerError, "", http.StatusServiceUnavailable, "", ""},
 	} {
 		for _, from := range []string{statusFailed, statusProvisioning} {
