@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -282,6 +283,24 @@ func TestElsewhere_IsOnlyALook(t *testing.T) {
 	}
 	close(stop)
 	looks.Wait()
+}
+
+// A look of another process holds the file shared for a moment: a removal waits it out and is not refused.
+func TestLock_WaitsOutALookOfAnotherProcess(t *testing.T) {
+	dir, id := t.TempDir(), "looked-at"
+	look, err := os.Create(filepath.Join(dir, "."+id+".removal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := flock(look, syscall.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { _ = look.Close() })
+	release, err := Lock(open(t, dir), id)
+	if err != nil {
+		t.Fatalf("a look keeps a removal out: %v", err)
+	}
+	release()
 }
 
 func TestRefuse_SaysWhy(t *testing.T) {

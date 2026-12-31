@@ -62,6 +62,20 @@ func TestALaterPlanDoesNotOpenAClosedCloudForTheParent(t *testing.T) {
 	}
 }
 
+// The same for the first cloud, which the gate plans by itself.
+func TestAPlanOfTheFirstCloudDoesNotOpenItForTheParentOnceClosed(t *testing.T) {
+	for closed, want := range map[string]string{"": `["192.0.2.10/32"]`, "true": `[]`} {
+		w := newWorld(t, "huawei", "supplied")
+		w.setOwnKey(ownKeyFix)
+		w.status()[AccessClosedKey(nil)] = closed
+		_, err := w.run()
+		must(t, err)
+		if got := parentList(t, string(w.plans[stateKey].vars)); got != want {
+			t.Errorf("closed %q: the plan opens %s, want %s", closed, got, want)
+		}
+	}
+}
+
 func TestParentRangesLeaveTheOwnersOut(t *testing.T) {
 	got, err := ParentRanges(
 		[]byte(`{"provisioner_cidrs":["192.0.2.11/32","198.51.100.0/24"],"admin_cidrs":["198.51.100.0/24"]}`),

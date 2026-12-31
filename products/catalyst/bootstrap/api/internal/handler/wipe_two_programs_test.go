@@ -5,6 +5,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -217,6 +218,38 @@ func TestWipeOfAnotherProgram_IsLeftAlone(t *testing.T) {
 	one.persistDeployment(dep) // the first program still has its copy, a failed wipe
 	if !wipedOnDisk(t, dir, id) {
 		t.Error("an old copy was written over the wiped record")
+	}
+}
+
+// Another program holds the removal and has not written the record yet: what this one knows of it is not saved.
+func TestSave_LeavesARecordToTheProgramThatRemovesIt(t *testing.T) {
+	const id = "dep-being-removed"
+	dir := storeDirForBackgroundWriters(t)
+	var stores [2]*store.Store
+	for i := range stores {
+		st, err := store.New(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stores[i] = st
+	}
+	h := NewWithStore(silentLogger(), &fakePDM{}, stores[0])
+	dep := s5Dep(id, true)
+	dep.Status = "failed"
+	h.deployments.Store(id, dep)
+	if err := saveDeployment(h, dep); err != nil {
+		t.Fatal(err)
+	}
+	release, err := removal.Lock(stores[1], id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveDeployment(h, dep); !errors.Is(err, removal.ErrRuns) {
+		t.Errorf("saved over a removal of another program: %v", err)
+	}
+	release()
+	if err := saveDeployment(h, dep); err != nil {
+		t.Errorf("not saved after that removal: %v", err)
 	}
 }
 
