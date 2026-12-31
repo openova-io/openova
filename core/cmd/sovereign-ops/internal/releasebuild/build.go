@@ -197,6 +197,8 @@ type chartJob struct {
 	onNodes []found
 	// unlisted: no catalog shows the chart, only the kit installs it.
 	unlisted bool
+	// later tells whether an image can still be copied after the cutover (below).
+	later func(image string) bool
 }
 
 // readValueSets reads each value set of tree; the first must set every key
@@ -303,6 +305,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	onNodes := append([]found(nil), kit.onNodes...)
 	for n, key := range keys {
 		j := jobs[key]
+		j.later = m.below(v["REGISTRY_PATH_RELEASE"])
 		var digest string
 		if j.r, err = m.origin(j.r); err == nil {
 			digest, err = d.resolve(ctx, j.r)

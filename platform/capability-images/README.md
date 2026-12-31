@@ -45,7 +45,9 @@ The service account, the registry login and the environment are those of
   its images in every region. Its chart must render no image while the switch is
   `false`. The builder of the release then writes the capability beside its
   images; an image it cannot decide belongs to the platform and is always
-  copied. A test of the kit holds the three texts and the `dependsOn` together.
+  copied. So is an image outside the registry project of the release
+  (`openova-io`), such as a third-party server: the login of `release-sync` may
+  push into that project alone. A test of the kit holds the three texts and the `dependsOn` together.
 - **The hook fails:** the releases of the capabilities keep their last state and
   running pods are not touched; nothing else in the kit waits for this release.
   The last line of the Job's log names the image or the signature. The upgrade is

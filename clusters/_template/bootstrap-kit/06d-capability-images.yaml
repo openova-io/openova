@@ -12,7 +12,9 @@
 # `capabilities` names each switch by which the builder of a release tells which
 # image belongs to which capability: a slot that waits for this release and
 # whose Blueprint is unlisted is the workload of a capability
-# (core/cmd/sovereign-ops/internal/releasebuild/capabilities.go). Slots 06a and
+# (core/cmd/sovereign-ops/internal/releasebuild/capabilities.go). An image outside
+# the project of the release, which this login may not write (the servers of 42
+# and 85), is copied by the cutover, with the capability on or off. Slots 06a and
 # 06c carry the same text; tests/e2e/bootstrap-kit holds the three together.
 #
 # No limit of retries: a copy that fails because the origin is away, or because

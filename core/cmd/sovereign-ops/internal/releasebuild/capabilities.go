@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 	"sigs.k8s.io/yaml"
@@ -151,7 +152,8 @@ func unlistedCharts(tree string, bps []found) (map[string]bool, error) {
 // nobody installs the chart another way, every rendering of it works, and with
 // all the switches off it starts no image at all. Anything else gives no
 // capability to any image of the chart, and an image that no single switch
-// starts gets none either: those belong to the base.
+// starts gets none either: those belong to the base. So does an image that
+// nobody could copy after the cutover (later).
 func (j *chartJob) capabilityImages(ctx context.Context, d deps, dir, dst string) map[string][]string {
 	if !j.unlisted || len(j.slots) == 0 {
 		return nil
@@ -188,7 +190,7 @@ func (j *chartJob) capabilityImages(ctx context.Context, d deps, dir, dst string
 					return nil
 				}
 				for _, im := range ims {
-					if !slices.Contains(by[im], name) {
+					if j.later(im) && !slices.Contains(by[im], name) {
 						by[im] = append(by[im], name)
 					}
 				}
@@ -199,6 +201,19 @@ func (j *chartJob) capabilityImages(ctx context.Context, d deps, dir, dst string
 		sort.Strings(names)
 	}
 	return by
+}
+
+// below tells of an image whether it lies in the registry project of the release
+// path. The hook that copies the images of a capability after the cutover writes
+// with the login of release-sync, which may push into that project alone
+// (platform/harbor/chart/templates/release-sync-login-job.yaml); the cutover
+// itself writes into every project.
+func (m mapper) below(releasePath string) func(image string) bool {
+	project, _, _ := strings.Cut(releasePath, "/")
+	return func(image string) bool {
+		_, p, err := place(image, m.path)
+		return err == nil && strings.HasPrefix(p, project+"/")
+	}
 }
 
 // joined gives each reference of list the capabilities it has over the whole

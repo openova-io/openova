@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -35,18 +36,19 @@ spec:
   template:
     spec:
       containers:
-        - {name: either, image: "quay.io/fixture/cap-either:1"}
+        - {name: either, image: "ghcr.io/openova-io/openova/cap-either:1"}
         {{- if .Values.one }}
         - {name: one, image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"}
         - {name: shared, image: "docker.io/fixture/alpha:1.2.3"}
         {{- end }}
         {{- if .Values.two }}
-        - {name: two, image: "quay.io/fixture/cap-two:1"}
+        - {name: two, image: "ghcr.io/openova-io/openova/cap-two:1"}
         - {name: later, image: "ghcr.io/fixture/gamma:0.3.0"}
         - {name: large, image: "docker.io/michaelf34/infinity:1"}
+        - {name: outside, image: "quay.io/fixture/cap-outside:1"}
         {{- end }}
         {{- if and .Values.one .Values.two }}
-        - {name: pair, image: "quay.io/fixture/cap-pair:1"}
+        - {name: pair, image: "ghcr.io/openova-io/openova/cap-pair:1"}
         {{- end }}
 {{- end }}
 `
@@ -78,7 +80,7 @@ func capabilityTree(t *testing.T) (tree, charts string) {
 	putFile(t, set, string(readFile(set))+"\nCAP_ONE=true\nCAP_TWO=true\n")
 	putFile(t, filepath.Join(charts, "bp-gate-0.1.0/Chart.yaml"), "apiVersion: v2\nname: bp-gate\nversion: 0.1.0\n")
 	putFile(t, filepath.Join(charts, "bp-cap-0.1.0/Chart.yaml"), "apiVersion: v2\nname: bp-cap\nversion: 0.1.0\n")
-	putFile(t, filepath.Join(charts, "bp-cap-0.1.0/values.yaml"), "one: false\ntwo: false\nimage:\n  repository: quay.io/fixture/cap-one\n  tag: \"1\"\nother:\n  image: quay.io/fixture/cap-named:1\n")
+	putFile(t, filepath.Join(charts, "bp-cap-0.1.0/values.yaml"), "one: false\ntwo: false\nimage:\n  repository: ghcr.io/openova-io/openova/cap-one\n  tag: \"1\"\nother:\n  image: ghcr.io/openova-io/openova/cap-named:1\n")
 	putFile(t, filepath.Join(charts, "bp-cap-0.1.0/templates/cap.yaml"), capTemplate)
 	return tree, charts
 }
@@ -106,8 +108,9 @@ func capabilityRegistry() map[string]string {
 	reg := registry()
 	reg["ghcr.io/openova-io/bp-gate:0.1.0"], reg["ghcr.io/openova-io/bp-cap:0.1.0"] = dg("d"), dg("e")
 	for _, n := range []string{"one", "two", "either", "pair", "named"} {
-		reg["quay.io/fixture/cap-"+n+":1"] = dg("f")
+		reg["ghcr.io/openova-io/openova/cap-"+n+":1"] = dg("f")
 	}
+	reg["quay.io/fixture/cap-outside:1"] = dg("f")
 	reg["docker.io/michaelf34/infinity:1"] = dg("0")
 	return reg
 }
@@ -116,9 +119,9 @@ func capabilityRegistry() map[string]string {
 // start it alone, also when the values of its chart name it with the switch off.
 // An image that the base starts too, one that no single switch starts and one
 // that only the values name carry none, so no cutover leaves them out. The base
-// wins whether its chart is read before this one (alpha) or after it (gamma),
-// and an image over the size limit, which lies at its own origin, is labelled as
-// every other.
+// wins whether its chart is read before this one (alpha) or after it (gamma).
+// An image outside the project of the release (cap-outside, infinity) carries
+// none: the login that copies it later may not write there.
 func TestBuildLabelsWhatOnlyACapabilityStarts(t *testing.T) {
 	label := func(t *testing.T, tree, charts string) map[string][]string {
 		t.Helper()
@@ -137,9 +140,9 @@ func TestBuildLabelsWhatOnlyACapabilityStarts(t *testing.T) {
 		}
 		return got
 	}
-	base := map[string][]string{"alpha": nil, "gamma": nil, "infinity": nil, "cap-one": nil, "cap-two": nil, "cap-either": nil, "cap-pair": nil, "cap-named": nil}
-	labelled := map[string][]string{"alpha": nil, "gamma": nil, "infinity": {"CAP_TWO"}, "cap-one": {"CAP_ONE"}, "cap-two": {"CAP_TWO"}, "cap-either": {"CAP_ONE", "CAP_TWO"},
-		"cap-pair": nil, "cap-named": nil}
+	base := map[string][]string{"alpha": nil, "gamma": nil, "infinity": nil, "cap-one": nil, "cap-two": nil, "cap-either": nil, "cap-pair": nil, "cap-named": nil, "cap-outside": nil}
+	labelled := map[string][]string{"alpha": nil, "gamma": nil, "infinity": nil, "cap-one": {"CAP_ONE"}, "cap-two": {"CAP_TWO"}, "cap-either": {"CAP_ONE", "CAP_TWO"},
+		"cap-pair": nil, "cap-named": nil, "cap-outside": nil}
 	const cap05 = "clusters/_template/bootstrap-kit/05-cap.yaml"
 	for name, c := range map[string]struct {
 		edit func(t *testing.T, tree, charts string)
@@ -184,7 +187,8 @@ func TestBuildRefusesAGateThatMissesASwitch(t *testing.T) {
 // TestTheKitsCapabilitiesHoldWhatTheyStart judges the kit of this tree: over
 // every value set of the build and with every switch of the kit turned both
 // ways, each image that a slot behind the gate starts is one the rule copies for
-// that Sovereign; and with the capabilities off the rule leaves images out.
+// that Sovereign; and with the capabilities off the rule leaves images out. The
+// login that copies such an image later may push where the image lies.
 func TestTheKitsCapabilitiesHoldWhatTheyStart(t *testing.T) {
 	ctx := context.Background()
 	base, err := readValueSets(realTree, defaultValueSets)
@@ -241,17 +245,26 @@ func TestTheKitsCapabilitiesHoldWhatTheyStart(t *testing.T) {
 	}
 	folders, labels := chartFolders(t), map[string]bool{}
 	d := deps{render: helmTemplate("helm")}
+	m, err := newMapper(base[0]["REGISTRY_PROXY_PROJECTS_JSON"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	writable := laterProject(t, d, chartWithDependencies(t, folders["bp-harbor"]))
 	for _, s := range built.slots {
 		if s.states == nil {
 			continue
 		}
 		dir := chartWithDependencies(t, folders[path.Base(s.chart.Repo)])
-		on := (&chartJob{r: s.chart, where: s.where, slots: []*slot{s}, unlisted: unlisted[s.chart.Repo]}).capabilityImages(ctx, d, dir, t.TempDir())
+		on := (&chartJob{r: s.chart, where: s.where, slots: []*slot{s}, unlisted: unlisted[s.chart.Repo],
+			later: m.below(base[0]["REGISTRY_PATH_RELEASE"])}).capabilityImages(ctx, d, dir, t.TempDir())
 		if len(on) == 0 {
 			t.Errorf("%s waits for %s and no image of it belongs to a capability", s.where, gateRelease)
 		}
 		for im, names := range on {
 			t.Logf("%s: %s belongs to %s", s.where, im, strings.Join(names, ", "))
+			if _, p, err := place(im, m.path); err != nil || !strings.HasPrefix(p, writable+"/") {
+				t.Errorf("%s: %s lies at %s, and the login of release-sync may push only into the project %s: %v", s.where, im, p, writable, err)
+			}
 			for _, n := range names {
 				labels[n] = true
 			}
@@ -303,4 +316,35 @@ func TestTheKitsCapabilitiesHoldWhatTheyStart(t *testing.T) {
 			t.Errorf("%s names %s, which starts no image of a slot that waits for it", gate.where, n)
 		}
 	}
+}
+
+// laterProject is the one project into which the login that copies an image
+// after the cutover may push, as the chart of the registry renders it.
+func laterProject(t *testing.T, d deps, harbor string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "values.yaml")
+	putFile(t, file, "pullRobot: {enabled: true, host: registry.example.test}\nreleaseSyncLogin: {enabled: true}\n")
+	text, err := d.render(context.Background(), harbor, "harbor", "harbor", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`name: ROBOT_PERMISSIONS\n\s+value: (.+)`).FindAllStringSubmatch(string(text), -1)
+	var rights []struct {
+		Namespace string
+		Access    []struct{ Action string }
+	}
+	for _, f := range found {
+		var value string
+		if err := yaml.Unmarshal([]byte(f[1]), &value); err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal([]byte(value), &rights); err != nil {
+			t.Fatal(err)
+		}
+		if len(rights) == 1 && slices.ContainsFunc(rights[0].Access, func(a struct{ Action string }) bool { return a.Action == "push" }) {
+			return rights[0].Namespace
+		}
+	}
+	t.Fatalf("the chart of the registry gives the login of release-sync no push into one project: %v", found)
+	return ""
 }

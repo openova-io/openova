@@ -271,6 +271,8 @@ switches as `closureCopy.capabilities`, and steps 3 and 11 hand them to the comm
 (`--capabilities`). An image is left out only when the release names its capabilities and
 every one of them is `false`; an image without a capability, a switch with any other value
 and a capability the list does not name are copied, and the log names every image left out.
+The builder names a capability only for an image in the project of the release path, the
+one project the login of slot 06d may push into; every other image is always copied.
 The parent's registry keeps the whole release. A capability that is switched on later gets
 its images from slot 06d (`platform/capability-images`) before its workload starts: from
 the origin, or from the release's offline bundle where the Sovereign has none. The proof of
