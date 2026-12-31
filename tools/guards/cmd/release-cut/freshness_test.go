@@ -30,7 +30,6 @@ const freshnessValues = "products/catalyst/chart/values.yaml"
 // release/pending at all). It returns the work folder and the short commits c1..c4.
 func freshnessRepo(t *testing.T, held int) (string, []string) {
 	t.Helper()
-	setGitEnv(t)
 	_, work := scratchRemote(t)
 	var short, full []string
 	for i := 1; i <= 4; i++ {
@@ -114,6 +113,7 @@ func runFreshness(t *testing.T, work, newest string) (pendingCode int, pendingEr
 }
 
 func TestFreshnessJudgesThePinTheCutWillUse(t *testing.T) {
+	t.Parallel()
 	needTools(t, "git", "bash", "python3", "awk")
 
 	t.Run("main stale, fresh pin held: pass naming the held pin", func(t *testing.T) {

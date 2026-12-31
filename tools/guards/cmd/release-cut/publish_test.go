@@ -74,7 +74,7 @@ func TestCutNeverPushesAVersionTwice(t *testing.T) {
 // the version was chosen is not replaced. With this content it is signed, with other content the
 // cut stops and names the chart.
 func TestPublishReadsTheRegistryRightBeforeThePush(t *testing.T) {
-	setGitEnv(t)
+	t.Parallel()
 	dir := t.TempDir()
 	mustGit(t, dir, "init", "--quiet")
 	writeFile(t, dir, appDir+"/Chart.yaml", "apiVersion: v2\nname: bp-app\nversion: 1.0.1\n")
