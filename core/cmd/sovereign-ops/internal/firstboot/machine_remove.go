@@ -22,10 +22,11 @@ import (
 var clusterPlaces = []string{
 	"/etc/rancher", "/etc/cni", "/opt/cni", "/var/lib/cni", "/run/k3s", "/run/flannel", "/run/cilium", "/sys/fs/bpf/cilium",
 	"/usr/local/bin/k3s", "/usr/local/bin/kubectl", "/usr/local/bin/crictl", "/usr/local/bin/ctr", "/usr/local/bin/helm",
+	// Deleted and never run: they delete by pattern, on the owner's network too.
 	"/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh",
 	"/etc/systemd/system/k3s.service", "/etc/systemd/system/k3s.service.env", "/etc/systemd/system/k3s.service.d",
 	"/etc/sysctl.d/99-zzz-override_cilium.conf", "/etc/node-content", "/usr/local/share/node-content",
-	"/var/log/pods", "/var/log/containers", "/root/.kube", "/root/.config/helm", "/root/.cache/helm", "/root/.local/share/helm",
+	"/var/log/pods", "/var/log/containers",
 	// The first boot's document with its tokens, the seal key, a file of its step resolver.
 	stagingDir, "/run/node-firstboot", "/etc/resolv.new",
 	// The kit's own: the network's filter, and the rules for the owner's updates.
@@ -61,6 +62,14 @@ func (m *machine) remove(ctx context.Context, erase bool) ([]string, error) {
 	return m.removeOf(ctx, "", erase)
 }
 
+// eraseCall is the call that erases the data of the record's installation.
+func (r *record) eraseCall() string {
+	if r.Installation == "" {
+		return "machine-remove --erase-data"
+	}
+	return fmt.Sprintf("machine-remove --installation=%q --erase-data", r.Installation)
+}
+
 // removeOf is remove, only when the machine is the named installation's.
 func (m *machine) removeOf(ctx context.Context, installation string, erase bool) ([]string, error) {
 	unlock, err := m.lock()
@@ -84,6 +93,14 @@ func (m *machine) removeOf(ctx context.Context, installation string, erase bool)
 		f.add("record", findingRefused, "", fault+": nothing was removed", foreignRepair)
 		return f.lines(), errors.New(fault + ", so nothing was removed")
 	}
+	if rec.Installation != "" {
+		if erase && installation == "" {
+			f.add("installation", findingRefused, rec.Installation, "the machine carries this installation, and its data is erased only by a call that names it: nothing was removed",
+				"when it is the one you mean: "+rec.eraseCall())
+			return f.lines(), fmt.Errorf("the machine carries the installation %q and the call names none, so nothing was removed", rec.Installation)
+		}
+		f.add("installation", findingStated, rec.Installation, "this is the installation that is removed", "")
+	}
 	if !rec.Kept {
 		rec.Ready, rec.Removing = false, true
 		if err := m.save(rec); err != nil {
@@ -101,6 +118,8 @@ func (m *machine) removeOf(ctx context.Context, installation string, erase bool)
 	if err := m.dropUntouched(rec); err != nil {
 		return f.lines(), err
 	}
+	m.statHome(f)
+	m.statSSH(f)
 	if len(rec.Disks) > 0 {
 		var all, names []string
 		for _, r := range rec.Disks {
@@ -116,10 +135,10 @@ func (m *machine) removeOf(ctx context.Context, installation string, erase bool)
 		if names == nil { // the owner erased every one himself
 			last = "the cluster is gone, and its disks are empty"
 			f.add("data", findingStated, strings.Join(all, " "), "nothing is on the disks of the installation any more, and the record "+machineRecord+" still names them",
-				"machine-remove --erase-data ends it: it deletes the record and the key of the secret store ("+sealDir+")")
+				rec.eraseCall()+" ends it: it deletes the record and the key of the secret store ("+sealDir+")")
 		} else {
 			f.add("data", findingStated, strings.Join(names, " "), "the data of the Applications' volumes is still there (file system kube-volumes), and the record "+machineRecord+" names it"+seal,
-				"when it is not needed any more: machine-remove --erase-data")
+				"when it is not needed any more: "+rec.eraseCall())
 		}
 		if err := m.keepOnly(&record{Machine: rec.Machine, NodeIP: rec.NodeIP, Installation: rec.Installation, Before: rec.Before, Disks: rec.Disks, Kept: true}, true); err != nil {
 			return f.lines(), err
@@ -138,24 +157,40 @@ func (m *machine) removeOf(ctx context.Context, installation string, erase bool)
 			return f.lines(), err
 		}
 	}
-	return append(f.lines(), removedLine(f, "nothing of the cluster is left")), nil
+	return append(f.lines(), removedLine(f, nothingLeft)), nil
 }
 
-// removedLine ends a removal with clean, or with less when a finding says so.
-func removedLine(f *findings, clean string) string {
-	if slices.ContainsFunc(*f, func(x finding) bool { return x.Check == foundLeft }) {
-		clean = "the cluster is gone, and the findings \"" + foundLeft + "\" name what this program did not take away"
+const nothingLeft = "nothing of the cluster is left"
+
+// removedLine ends a removal with what is so. Never nothingLeft beside a
+// finding that names something: then the line names it too.
+func removedLine(f *findings, what string) string {
+	var left []string
+	for _, x := range *f {
+		if x.Check == foundLeft {
+			left = append(left, x.Subject)
+		}
 	}
-	return machineRemoved + ": " + clean
+	if left != nil {
+		if what == nothingLeft {
+			what = "the cluster is gone"
+		}
+		what += ", and the findings \"" + foundLeft + "\" name what this program did not take away: " + strings.Join(left, ", ")
+	}
+	return machineRemoved + ": " + what
 }
 
 func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) error {
-	if m.exists("/etc/systemd/system/k3s.service") {
+	unit := m.exists("/etc/systemd/system/k3s.service")
+	if unit {
 		if err := m.run(ctx, "systemctl", "stop", "k3s"); err != nil {
 			return err
 		}
 	}
 	if err := m.again(ctx, m.endContainers); err != nil {
+		return err
+	}
+	if err := m.again(ctx, m.endShims); err != nil {
 		return err
 	}
 	// A volume of an Application is mounted into its Pod's folder. Deleting
@@ -164,15 +199,10 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 	if err := m.unmountBelow(ctx, append([]string{"/run/k3s", "/run/cilium"}, dataDirs...)); err != nil {
 		return err
 	}
-	for _, s := range []string{"/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh"} {
-		if m.exists(s) {
-			if err := m.run(ctx, "sh", m.path(s)); err != nil {
-				m.logf("%v", err) // what it left is looked for below
-			}
+	if unit {
+		if err := m.run(ctx, "systemctl", "disable", "k3s"); err != nil {
+			return err
 		}
-	}
-	if err := m.unmountBelow(ctx, append([]string{"/run/k3s", "/run/cilium"}, dataDirs...)); err != nil {
-		return err
 	}
 	if err := m.removeNetwork(ctx); err != nil {
 		return err
@@ -194,6 +224,9 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 			return err
 		}
 	}
+	if err := m.clearHome(rec); err != nil {
+		return err
+	}
 	restart, err := m.undo(ctx, f, rec)
 	if err != nil {
 		return err
@@ -211,7 +244,7 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 		}
 		return fmt.Errorf("this is left of the cluster: %s", strings.Join(left, ", "))
 	}
-	reason := "kernel modules that were loaded, kernel settings and the network's policy routes (ip rule) stay in memory until the next restart"
+	reason := "kernel modules that were loaded, kernel settings, the network's policy routes (ip rule) and the network name spaces of the Pods (/run/netns) stay in memory until the next restart"
 	if restart {
 		reason += ", and the kernel line is as it was before only from then on"
 	}
@@ -257,6 +290,45 @@ func (m *machine) endContainers() error {
 	}
 	if found > 0 {
 		return fmt.Errorf("%d processes of the containers are still ending", found)
+	}
+	return nil
+}
+
+// shimsDir holds the programs k3s unpacked for itself.
+const shimsDir = rancherDir + "/k3s/data"
+
+// endShims kills the programs that held k3s' containers. They run in the group
+// of k3s' own unit, which a stop of the unit leaves alive. One of another
+// container system is another file, also where a container shows it under the
+// same path: so the file itself is compared, not only its name.
+func (m *machine) endShims() error {
+	list, err := os.ReadDir(m.path("/proc"))
+	if err != nil {
+		return err
+	}
+	found := 0
+	for _, e := range list {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid < 2 {
+			continue
+		}
+		exe := m.path("/proc/" + e.Name() + "/exe")
+		file, err := os.Readlink(exe)
+		if err != nil || !below(file, m.path(shimsDir)) || !strings.HasPrefix(path.Base(file), "containerd-shim") {
+			continue // it ended, or it is a part of the kernel or somebody else's
+		}
+		runs, errRuns := os.Stat(exe)
+		ours, errOurs := os.Stat(file)
+		if errRuns != nil || errOurs != nil || !os.SameFile(runs, ours) {
+			continue
+		}
+		found++
+		if err := m.kill(pid); err != nil && !errors.Is(err, unix.ESRCH) {
+			return err
+		}
+	}
+	if found > 0 {
+		return fmt.Errorf("%d programs that held the containers are still ending", found)
 	}
 	return nil
 }

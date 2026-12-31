@@ -379,12 +379,14 @@ func (m *machine) program(name string) bool {
 // mount is one line of the machine's mounts.
 type mount struct{ dev, point, source string }
 
+// unescape reads a name as the lists of mounts write it.
+var unescape = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+
 func (m *machine) mounts() ([]mount, error) {
 	data, err := os.ReadFile(m.path("/proc/self/mountinfo"))
 	if err != nil {
 		return nil, err
 	}
-	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	var out []mount
 	for _, l := range strings.Split(string(data), "\n") {
 		left, right, ok := strings.Cut(l, " - ")
@@ -584,6 +586,16 @@ func (m *machine) keepCopy(rec *record, p string) error {
 	return replaceFile(m.path(rec.Copies[i].Copy), data, st.Mode().Perm())
 }
 
+// fstabLine is what a line of /etc/fstab mounts, and where; "" when it mounts
+// nothing.
+func fstabLine(l string) (source, point string) {
+	f := strings.Fields(l)
+	if len(f) < 2 || strings.HasPrefix(f[0], "#") {
+		return "", ""
+	}
+	return f[0], path.Clean(unescape.Replace(f[1]))
+}
+
 func swapLine(l string) bool {
 	f := strings.Fields(l)
 	return len(f) > 2 && !strings.HasPrefix(f[0], "#") && f[2] == "swap"
@@ -644,7 +656,7 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 	root := fs.String("root", "/", "the root folder of the machine")
 	plan := fs.String("plan", "", "the plan: what the owner says about the machine; - reads it from the standard input")
 	erase := fs.Bool("erase-data", false, "machine-remove: write the data disks with zeros too")
-	owner := fs.String("installation", "", "machine-remove: only when the machine is this installation's")
+	owner := fs.String("installation", "", "machine-remove: only when the machine is this installation's; demanded with --erase-data when the machine names one")
 	want := fs.String("want", "", "machine-content: the version of the node content")
 	layerSum := fs.String("layer-sha256", "", "machine-content: the sum of the content's layer, which comes on the standard input")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
@@ -656,8 +668,14 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 	ctx, stop := hangUp(ctx)
 	defer stop()
 	m := newMachine(*root, stderr)
-	if *owner != "" && action != "machine-remove" {
+	guarded := false
+	fs.Visit(func(f *flag.Flag) { guarded = guarded || f.Name == "installation" })
+	if guarded && action != "machine-remove" {
 		return nil, errors.New(machineUsage)
+	}
+	// A caller whose variable is not set asked for the guard and gave none.
+	if guarded && strings.TrimSpace(*owner) == "" {
+		return nil, errors.New("--installation is empty, so nothing was removed: name the installation that may be removed")
 	}
 	if action == machineContent {
 		if *plan != "" || *erase {
