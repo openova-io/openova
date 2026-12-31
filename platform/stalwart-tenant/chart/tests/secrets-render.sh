@@ -22,7 +22,9 @@
 #       Organization namespaces whose name pattern matches stalwart-admin.
 #
 # Usage: tests/secrets-render.sh [chart_dir]. CI runs it under the yq of the
-# release (v4.44.3); only plain selections, `yq e` one document at a time.
+# release (v4.44.3); only plain selections, `yq e` one document at a time. A
+# workload is named after the selection of what it reads, never before: a later
+# yq (v4.53) prints a text joined with an empty selection, v4.44.3 nothing.
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
@@ -74,7 +76,7 @@ labels="$(q "$es | .spec.target.template.metadata.labels | to_entries | .[] | .k
 readers_ok() {
   : > "$TMP/readers"
   for part in containers initContainers; do
-    q "select(.kind == \"Deployment\" or .kind == \"Job\" or .kind == \"DaemonSet\" or .kind == \"StatefulSet\") | .kind + \"/\" + .metadata.name + \":\" + (.spec.template.spec.$part[].env[] | select(.valueFrom.secretKeyRef.name == \"stalwart-admin\") | .valueFrom.secretKeyRef.key)" "$1" >> "$TMP/readers"
+    q "select(.kind == \"Deployment\" or .kind == \"Job\" or .kind == \"DaemonSet\" or .kind == \"StatefulSet\") | . as \$w | .spec.template.spec.$part[].env[] | select(.valueFrom.secretKeyRef.name == \"stalwart-admin\") | \$w.kind + \"/\" + \$w.metadata.name + \":\" + .valueFrom.secretKeyRef.key" "$1" >> "$TMP/readers"
   done
   sort -u -o "$TMP/readers" "$TMP/readers"
   q "$es | .spec.target.template.data | keys | .[]" "$1" > "$TMP/written"
@@ -88,10 +90,10 @@ echo "[bp-stalwart-tenant] R4: what the readers take is written"
 readers_ok "$TMP/r.yaml" > "$TMP/r4"
 want="Job/$FULL-setup:ADMIN_PASSWORD StatefulSet/$FULL:ADMIN_PASSWORD "
 [ "$(tr '\n' ' ' < "$TMP/r4")" = "$want" ] && pass "R4 readers $want take only written keys" || fail "R4 readers and keys: $(tr '\n' ' ' < "$TMP/r4")"
-wl='select(.kind == "Deployment" or .kind == "Job" or .kind == "DaemonSet" or .kind == "StatefulSet") | .kind + "/" + .metadata.name'
-other="$(q "$wl + \" volume \" + (.spec.template.spec.volumes[] | select(.secret.secretName == \"stalwart-admin\") | .name)" "$TMP/r.yaml")"
+wl='select(.kind == "Deployment" or .kind == "Job" or .kind == "DaemonSet" or .kind == "StatefulSet") | . as $w'
+other="$(q "$wl | .spec.template.spec.volumes[] | select(.secret.secretName == \"stalwart-admin\") | \$w.kind + \"/\" + \$w.metadata.name + \" volume \" + .name" "$TMP/r.yaml")"
 for part in containers initContainers; do
-  other="$other$(q "$wl + \" envFrom \" + (.spec.template.spec.$part[].envFrom[] | select(.secretRef.name == \"stalwart-admin\") | .secretRef.name)" "$TMP/r.yaml")"
+  other="$other$(q "$wl | .spec.template.spec.$part[].envFrom[] | select(.secretRef.name == \"stalwart-admin\") | \$w.kind + \"/\" + \$w.metadata.name + \" envFrom \" + .secretRef.name" "$TMP/r.yaml")"
 done
 [ -z "$other" ] && pass "R4 no volume or envFrom names Secret stalwart-admin" || fail "R4 other readers: $other"
 
