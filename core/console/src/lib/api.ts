@@ -369,6 +369,7 @@ export interface Org {
   apps: string[]; status: string; created_at: string;
   /** The address the Organization was sold: `<subdomain>.<parent_domain>` (orgAddress.ts reads them). */
   subdomain?: string; parent_domain?: string;
+  owner_email?: string;
   app_states?: Record<string, string>;
   /** The offer package sku the Organization bought ("plan.m"): when set it is the authority for the plan, over plan_id (the slug of a plan of the offer; an Organization bought before 13 December may still hold an old catalog id there). */
   package_sku?: string;
