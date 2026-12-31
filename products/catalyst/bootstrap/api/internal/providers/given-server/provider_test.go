@@ -367,7 +367,7 @@ func TestWipe(t *testing.T) {
 		clean   bool
 		says    string
 	}{
-		{"installed", func(m *standIn, _ *providers.WipeSpec) { m.record, m.hasProgram = recordOf(testID, false), true }, true, true, "machine-remove --erase-data"},
+		{"installed", func(m *standIn, _ *providers.WipeSpec) { m.record, m.hasProgram = recordOf(testID, false), true }, true, true, `machine-remove --installation="` + testID + `" --erase-data`},
 		{"broken off before the content", func(m *standIn, _ *providers.WipeSpec) { m.record = recordOf(testID, false) }, true, true, "removed"},
 		{"never begun", func(*standIn, *providers.WipeSpec) {}, false, true, "nothing of this deployment"},
 		{"another installation", func(m *standIn, _ *providers.WipeSpec) {

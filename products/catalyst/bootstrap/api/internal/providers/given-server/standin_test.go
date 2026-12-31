@@ -92,7 +92,7 @@ func newStandIn(t *testing.T) *standIn {
 		"machine-prepare": ok("ready: the machine is fit"),
 		"machine-content": ok("content-ready: " + testVersion),
 		"run":             ok("complete"),
-		"machine-remove":  ok(`{"check":"data","state":"stated","subject":"a","reason":"the data is still there","repair":"when it is not needed any more: machine-remove --erase-data"}`, "removed: the cluster is gone, the data is kept"),
+		"machine-remove":  ok(`{"check":"data","state":"stated","subject":"a","reason":"the data is still there","repair":"when it is not needed any more: machine-remove --installation=\"`+testID+`\" --erase-data"}`, "removed: the cluster is gone, the data is kept"),
 	}}
 	conf := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 		if !bytes.Equal(k.Marshal(), signer.PublicKey().Marshal()) {

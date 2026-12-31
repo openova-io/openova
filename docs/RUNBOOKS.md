@@ -4074,9 +4074,11 @@ sovereign-ops firstboot machine-check --plan plan.json
 sovereign-ops firstboot machine-prepare --plan plan.json
 sovereign-ops firstboot machine-content --want <version> --layer-sha256 <sum> < layer.tar.gz
 sovereign-ops firstboot run --document-file=- < document
-sovereign-ops firstboot machine-remove
-sovereign-ops firstboot machine-remove --erase-data
+sovereign-ops firstboot machine-remove --installation=<id>
+sovereign-ops firstboot machine-remove --installation=<id> --erase-data
 ```
+
+`<id>` is the `installation` of the plan.
 
 **`machine-check` changes nothing.** It names every reason at once, each with
 the act that repairs it:
@@ -4093,7 +4095,7 @@ the act that repairs it:
 | Programs, time | A program is missing; no time service keeps the clock |
 | Name and address | The host name cannot name a node; the address is not the machine's |
 | Networks | A network of the cluster meets an address or a route of the machine, perhaps the one you come in by; the refusal names two that are free |
-| Mount table | `/etc/fstab` cannot be read |
+| Mount table | `/etc/fstab` or the list of mounts cannot be read. Or something of yours is mounted at a data folder or below it (`/var/lib/rancher`, `/var/lib/kubelet`, `/opt/local-path-provisioner`), or would be at the next start: a mount, a line of `/etc/fstab`, a mount or automount unit of systemd. The installation puts its own disks there. Take yours out, or give it another folder |
 | Name servers | None is usable, one does not answer, or one lies in the cluster's networks |
 | Room, ports | Less than `minimum`; another program listens on a port of the cluster |
 | Disks | Not named by a lasting name, not whole, in use, with partitions, not empty, under 100 GiB |
@@ -4102,6 +4104,10 @@ the act that repairs it:
 "Empty" is read, not assumed: the first and the last 64 MiB and 64 places
 between them must all be zero. It is no proof that no byte is anywhere on the
 disk. Name only a disk you do not need.
+
+Where NetworkManager runs, the check says under `network-cards` that it will be
+told to leave every card alone whose name begins with `cilium` or `lxc`, also one
+of yours such as `lxcbr0`. The cards it leaves alone already stay so.
 
 **`machine-prepare` looks again** and changes something only when nothing is
 refused. It writes each change into `/var/lib/catalyst/firstboot/machine.json`
@@ -4123,6 +4129,17 @@ whole layer had the sum. While the cluster runs it changes nothing, and it
 refuses another version. **`run`** is the first boot. Started again it skips the
 steps that ended.
 
+**One refusal comes only after the cluster is up**, from the Plan
+`node-ssh-trust` and not from `machine-check`: "the node's owner has a setting of
+his own for signing in with certificates". The machine's SSH server has a
+`TrustedUserCAKeys` or an `AuthorizedPrincipalsFile` of yours, and the platform's
+would take its place and could lock out everybody who signs in by it. Nothing of
+SSH was changed; the refusal names the file, the line and the value. Give these
+people another way in first, for example the authority as a line
+`cert-authority <its public key>` in the `authorized_keys` of each login, try it,
+and then take the setting out. A setting that stands only on the command line of
+the SSH server is not seen.
+
 The old boot menu and the old `/etc/fstab` stay beside the new ones, with the
 ending `.before-kube` (`.before-kube-2` when that name was taken). A machine that
 does not start is repaired from its console with them. A removal deletes them.
@@ -4132,11 +4149,23 @@ it never writes into the empty folder on the system disk instead.
 
 ### 16.4 What a removal leaves
 
-`machine-remove` stops the cluster, takes every mount away before it deletes
-anything, deletes what the cluster made, puts the owner's files and settings back
-and looks once more. It fails and names what is left when anything is. Run it
-again after a run that broke off.
+`machine-remove` stops the cluster and ends its containers, takes every mount
+away before it deletes anything, deletes what the cluster made, puts the owner's
+files and settings back and looks once more. It fails and names what is left when
+anything is. Run it again after a run that broke off.
 
+- **Name the installation: `--installation=<id>`.** The pack always does. What the
+  program answers when the name is missing or wrong, and nothing is removed then:
+
+  | Call | Answer |
+  |---|---|
+  | `--erase-data` without `--installation` | `the machine carries the installation "<id>" and the call names none, so nothing was removed`. The finding `installation` holds the call that erases it: use it only when that is the installation you mean |
+  | `--installation` with nothing in it, for example a variable that is not set | `--installation is empty, so nothing was removed: name the installation that may be removed` |
+  | The id of another installation | `the machine carries the installation "<id>", not "<the one you named>", so nothing was removed` |
+
+  Without `--erase-data` the name may be missing: the program then removes the
+  installation it finds, says which one, and keeps the data. A record of an older
+  program can hold no installation; `machine-remove --erase-data` is then the call.
 - **Without `--erase-data`** the volumes of the Applications stay on their disk,
   untouched (file system `kube-volumes`). The record stays too, and names the
   disk and what proves it. **The key of the secret store stays in `/var/lib/catalyst/seal`: save it
@@ -4170,7 +4199,7 @@ again after a run that broke off.
   when it says that the disk is in use, because `--force` switches that check off too.
   **`--erase-data` erases every disk of the installation, not only the one the
   refusal names.** When another disk holds data you need, run `machine-remove`
-  without it after the erase by hand: that keeps the other disk's data.
+  without `--erase-data` after the erase by hand: that keeps the other disk's data.
   A disk without an identity of its own (no serial number, no WWID) cannot be told,
   empty, from another one. When `machine-remove` refuses such a disk while it still
   removes the cluster, an erase by hand does not help: take the disk out of the
@@ -4196,7 +4225,8 @@ again after a run that broke off.
   The removal takes the program's own file away too, so a later preparation needs
   the program laid onto the machine again.
 - The last line says "nothing of the cluster is left" only when that is so. A
-  finding `left` names what this program could not take away or put back: a disk
+  finding `left` names what this program did not take away or put back: your own
+  files in root's home and the SSH trust (both below), a disk
   that is gone, a boot menu that could not be written (the machine then starts as
   it runs), or `/etc/apt/apt.conf.d/20auto-upgrades` on a machine that an older
   program prepared. The cluster switches the machine's own updates off in that
@@ -4207,13 +4237,21 @@ again after a run that broke off.
   stay until the next restart. When the machine has no program `tc`, the
   network's filters on its card stay until then as well. When the kernel line was
   changed, the old one is used again only after a restart.
-- The uninstall program of k3s, which the removal runs, also deletes network
-  namespaces named `cni-...`, packet rules named `CNI-...` and the routes a
-  Tailscale client announces, also when they are yours.
+- The two scripts of k3s (`k3s-killall.sh`, `k3s-uninstall.sh`) are deleted and
+  never run, because they also delete what is yours: network namespaces named
+  `cni-...`, packet rules named `CNI-...`, the routes a Tailscale client
+  announces. Do not run them yourself either.
+- **Your files in root's home stay** (`/root/.kube`, helm's folders). Only what the
+  first boot is known to have made there is deleted. What stays is named under
+  `left`; nothing has to be done about it.
+- **The trust for the platform's SSH keys stays**, because it may be the way you
+  come in at this moment. A finding `left` names its files, the line in
+  `/etc/ssh/sshd_config` and the logins. Make sure of another way in first, then
+  take them out as the finding says, run `sshd -t`, and reload the SSH server only
+  when it names no fault.
 - `/var/log/cloud-init-output.log` stays when the machine had one before, with
   the lines of the first boot in it.
 - A machine without a record is left alone: this program changed nothing there.
-- `--installation <id>` removes only that installation. The pack always gives it.
 
 ### 16.5 From the console: what the owner gives
 
@@ -4235,8 +4273,10 @@ again after a run that broke off.
   was restarted in between, end the deployment and create it again.
 - **A wipe keeps the data.** It takes the cluster off and leaves the volumes and
   the key of the secret store. The last lines name them. To erase them, bring the
-  program onto the server and run `machine-remove --erase-data`. Until then the
-  server takes no new installation.
+  program onto the server and run
+  `sovereign-ops firstboot machine-remove --installation=<id> --erase-data` with the
+  id of the deployment; the last lines hold the call. Until then the server takes
+  no new installation.
 - **Encryption between nodes** is off only when the machine's kernel has no
   WireGuard: the first boot writes that one word for the one node. Every other
   installation keeps it on.
