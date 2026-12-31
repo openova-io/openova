@@ -27,8 +27,9 @@ or the proof FAILS — a region-A-only hold certified hw288 sovereign
 while region-B still pulled github/ghcr/quay (false-positive cc=true).
 Per-region verdicts land as step.egress-block-test.region.<key>.* on
 the status ConfigMap. Teardown covers every region on pass, fail, and
-trap paths, and is read back; the catalyst-api #5014 backstop reaps the
-policies too (reapSecondaryCutoverEgressPolicies) on SIGKILL/watch-loss.
+trap paths, and is read back; after a SIGKILL or a lost watch the
+catalyst-api opens every region, until each is read back as open (SOV-694,
+internal/egresshold).
 The region-A fresh-pull/call-home proofs stay region-A-scoped; the
 region-B node-image pivot (step-04 leg) is the remaining #5359
 increment and is NOT silently faked here.
@@ -410,7 +411,8 @@ data:
              (the engine's lastError names no cause); status_record writes every
              step.egress-block-test.* key. hold_release deletes the hold in every region and reads
              back that it is gone (SOV-680). workload_pod_states names each Pod not Ready (all
-             with "all"): node, phase, each container's waiting reason and image.
+             with "all"): node, phase, each container's waiting reason and image. not_ready lists the
+             objects of one kind that are not Ready; what follows the kind goes to kubectl (another region).
             */}}
             # step-record BEGIN
             status_record() {
@@ -464,6 +466,10 @@ data:
                        + ([$p.status.conditions[]? | select(.status != "True") | "\(.type)=\(.status) \(.reason // "")"] | join(", "))
                      end)' 2>/dev/null || echo "the Pods of $1/$3 could not be read"
             }
+            not_ready() {
+              nr_kind="$1"; shift
+              kubectl "$@" get "${nr_kind}" -A --request-timeout=30s -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -E '=False$' | sort -u || true
+            }
             # step-record END
             status_record step.egress-block-test.lastError ""
             {{- /* SOV-270: one run id per attempt; independence-begin clears the step's records (begin.go owned), later ones read "<run>:<value>". */}}
@@ -472,10 +478,21 @@ data:
              SOV-680: whatever ends the step, the EXIT trap releases every region (TERM
              ends the shell so that EXIT runs; a SIGKILL is the bootstrap API's, #5014).
              A hold that a killed Pod left goes now, not after the part before the hold.
+             SOV-694: a shell answers TERM only after its foreground program, so what may take long
+             while a hold stands runs through `long`: TERM ends it and the network opens within the
+             grace period; its own clean-up (a probe's Organization) may end after that. Never call
+             `long` in `$(...)` or a pipe: a subshell has no trap, and this shell waits for it.
             */}}
             # hold-guard BEGIN
-            trap 'exit 143' TERM
-            trap 'hold_release || exit 1' EXIT
+            long_pid=""
+            long() {
+              "$@" & long_pid=$!
+              long_rc=0; wait "${long_pid}" || long_rc=$?
+              long_pid=""
+              return "${long_rc}"
+            }
+            trap '[ -z "${long_pid}" ] || kill -TERM "${long_pid}" 2>/dev/null || true; exit 143' TERM
+            trap 'hold_release || exit 1; wait' EXIT
             hold_release || step_fail "SOV-680: a hold of an earlier run could not be removed: ${hr_why}"
             # hold-guard END
             /ops/sovereign-ops independence-begin --run "${RUN_ID}" \
@@ -1242,7 +1259,9 @@ data:
             # egress-ways BEGIN
             egress_close() {
               [ "${DEFAULT_DENY_EGRESS}" = "true" ] || return 0
-              if ! ew_out=$(/ops/sovereign-ops egress-ways --phase close --region "$1" --manifest "$2"); then
+              ew_rc=0; long /ops/sovereign-ops egress-ways --phase close --region "$1" --manifest "$2" >/work/egress_ways.json || ew_rc=$?
+              ew_out=$(cat /work/egress_ways.json)
+              if [ "${ew_rc}" -ne 0 ]; then
                 step_fail "SOV-680: the hold did not begin in region $1, what its other network policies open cannot be closed: $(printf '%s' "${ew_out}" | jq -r '.error' 2>/dev/null || printf '%s' "${ew_out}")"
               fi
               ew_open=$(printf '%s' "${ew_out}" | jq -r '.evidence[0]'); ew_not=$(printf '%s' "${ew_out}" | jq -r '.evidence[1]')
@@ -1253,7 +1272,8 @@ data:
             }
             egress_check() {
               [ "${DEFAULT_DENY_EGRESS}" = "true" ] && [ "${POLICY_APPLIED}" = "yes" ] || return 0
-              ew_out=$(/ops/sovereign-ops egress-ways --phase check --regions "$@") && return 0
+              long /ops/sovereign-ops egress-ways --phase check --regions "$@" >/work/egress_ways.json && return 0
+              ew_out=$(cat /work/egress_ways.json)
               ew_why=$(printf '%s' "${ew_out}" | jq -r '.error' 2>/dev/null || printf '%s' "${ew_out}")
               echo "[egress-block-test] SOV-680: ${ew_why}"
               return 1
@@ -1406,12 +1426,12 @@ data:
                  In an `if`: under `set -eu` a failed bare assignment ends the script.
                 */}}
                 HOLD_SENT=primary
-                if _eb_apply_out=$(kubectl apply -f /work/egress-deny.yaml --server-side 2>&1); then
+                if long kubectl apply -f /work/egress-deny.yaml --server-side >/work/apply_out 2>&1; then
                   _eb_apply_rc=0
                 else
                   _eb_apply_rc=$?
                 fi
-                printf '%s\n' "${_eb_apply_out}" | sed 's/^/[egress-block-test]   apply: /'
+                sed 's/^/[egress-block-test]   apply: /' /work/apply_out
                 if [ "${_eb_apply_rc}" -eq 0 ]; then
                   POLICY_APPLIED="yes"
                   echo "[egress-block-test] egressDeny applied (default-deny=${DEFAULT_DENY_EGRESS}) — hidden runtime tethers will now surface as NotReady"
@@ -1535,7 +1555,7 @@ data:
                 else
                   echo "  ...waiting for replacement Pod of ${ns}/${dep}; re-checking in 10s"
                 fi
-                sleep 10
+                long sleep 10
               done
               echo "  FAIL — no replacement Pod of ${ns}/${dep} reached Running within ${FRESH_PULL_TIMEOUT}s under deny-egress (#3647)"
               roll_failed deployment "${ns}" "${dep}" "${FRESH_PULL_TIMEOUT}"
@@ -1583,7 +1603,7 @@ data:
               echo "  rolling ${kind}/${name} -n ${ns} (forces fresh pull from local registry; budget ${roll_timeout}s)"
               kubectl patch "${kind}/${name}" -n "${ns}" --field-manager=catalyst-self-sovereign-cutover -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"catalyst.openova.io/restartedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"catalyst.openova.io/restartedBy\":\"catalyst-self-sovereign-cutover\"}}}}}" >/dev/null 2>&1 || true
               {{- /* Bounded wait; rollout status returns non-zero on timeout. */}}
-              if kubectl rollout status "${kind}/${name}" -n "${ns}" --timeout="${roll_timeout}s" >/dev/null 2>&1; then
+              if long kubectl rollout status "${kind}/${name}" -n "${ns}" --timeout="${roll_timeout}s" >/dev/null 2>&1; then
                 echo "    PASS — ${kind}/${name} rolled out (images pulled from local registry under deny-egress)"
                 return 0
               fi
@@ -1901,8 +1921,10 @@ data:
               {{- /*
                Stop at the first roll that does not finish: the step fails at once (20 Nov
                2026 the sweep rolled three more workloads with the registry down).
+               From a file, not a pipe: a pipe's subshell would not answer TERM (`long`).
               */}}
-              printf '%s\n' "${targets}" | while IFS= read -r row; do
+              printf '%s\n' "${targets}" >/work/roll_targets.txt
+              while IFS= read -r row; do
                 [ -z "${row}" ] && continue
                 kind=$(printf '%s' "${row}" | awk '{print $1}')
                 ns=$(printf '%s' "${row}" | awk '{print $2}')
@@ -1912,7 +1934,7 @@ data:
                   echo "  the sweep stops at ${kind}/${name}: no further workload is rolled"
                   break
                 fi
-              done
+              done </work/roll_targets.txt
               if [ -s /work/roll_failures.txt ]; then
                 echo "  FAIL — a workload did not roll out under deny-egress:"
                 sed 's/^/    /' /work/roll_failures.txt
@@ -1935,7 +1957,7 @@ data:
             */}}
             if [ "${CALL_HOME_ENABLED}" = "true" ] && [ "${POLICY_APPLIED}" = "yes" ]; then
               # shellcheck disable=SC2086 # PROOF_ARGS is a flag list from values.yaml
-              if ! /ops/sovereign-ops independence-proof --phase call-home --hosts "${CALL_HOME_HOSTS}" --call-home-timeout "${CALL_HOME_TIMEOUT}" ${PROOF_ARGS}; then
+              if ! long /ops/sovereign-ops independence-proof --phase call-home --hosts "${CALL_HOME_HOSTS}" --call-home-timeout "${CALL_HOME_TIMEOUT}" ${PROOF_ARGS}; then
                 echo "[egress-block-test] CALL-HOME assertion FAILED — sovereignty proof FAILED (cutoverComplete stays false)"
                 exit 1
               fi
@@ -1998,7 +2020,7 @@ data:
                 host_ks_bad="${_hk_pending}"; _hk_why="FAIL — still not Ready after ${HOST_KS_READY_WAIT_SECONDS}s"
                 _hk_left=$(( _hk_deadline - $(date +%s) )); [ "${_hk_left}" -gt 0 ] || break
                 for ks in ${_hk_pending}; do echo "  WAIT — kustomization/${ks} Ready=$(host_ks_ready "${ks}" status) ($(host_ks_ready "${ks}" reason)): $(host_ks_ready "${ks}" message) (${_hk_left}s left of ${HOST_KS_READY_WAIT_SECONDS}s)"; done
-                sleep "${HOST_KS_POLL_SECONDS:-15}"
+                long sleep "${HOST_KS_POLL_SECONDS:-15}"
               done
               for ks in ${host_ks_bad}; do _hk_r=$(host_ks_ready "${ks}" status); echo "  ${_hk_why} — kustomization/${ks} Ready=${_hk_r:-<missing>} ($(host_ks_ready "${ks}" reason)): $(host_ks_ready "${ks}" message)"; host_ks_holders "${ks}"; done
               return 1
@@ -2067,7 +2089,7 @@ data:
                   egress_close "${sc_region}" "/work/hold-${sc_region}.yaml"
                 fi
                 HOLD_SENT="${HOLD_SENT:-} ${sc_region}"
-                if kubectl --kubeconfig "${sc_kc}" apply -f "/work/hold-${sc_region}.yaml" --server-side; then
+                if long kubectl --kubeconfig "${sc_kc}" apply -f "/work/hold-${sc_region}.yaml" --server-side; then
                   SECONDARY_POLICY_APPLIED="${SECONDARY_POLICY_APPLIED} ${sc_region}"
                   echo "[egress-block-test] #5359: deny-egress applied on secondary region ${sc_region}"
                   egress_check "${sc_region}" || step_fail "SOV-680: the hold does not close region ${sc_region}: ${ew_why}"
@@ -2081,12 +2103,8 @@ data:
             fi
 
             echo "[egress-block-test] capturing baseline NotReady set"
-            baseline_hr=$(kubectl get helmreleases.helm.toolkit.fluxcd.io -A \
-              -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-              | grep -E '=False$' | sort -u || true)
-            baseline_ks=$(kubectl get kustomizations.kustomize.toolkit.fluxcd.io -A \
-              -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-              | grep -E '=False$' | sort -u || true)
+            baseline_hr=$(not_ready helmreleases.helm.toolkit.fluxcd.io)
+            baseline_ks=$(not_ready kustomizations.kustomize.toolkit.fluxcd.io)
             if [ -n "${baseline_hr}${baseline_ks}" ]; then
               echo "[egress-block-test] baseline pre-existing NotReady items (excluded from regression check):"
               [ -n "${baseline_hr}" ] && echo "${baseline_hr}" | sed 's/^/  baseline HR /'
@@ -2110,12 +2128,8 @@ data:
             for sb_kc in /secondary-kubeconfigs/*.yaml; do
               [ -e "${sb_kc}" ] || continue
               sb_region=$(basename "${sb_kc}" .yaml)
-              kubectl --kubeconfig "${sb_kc}" get helmreleases.helm.toolkit.fluxcd.io -A \
-                -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-                | grep -E '=False$' | sort -u > "/work/baseline_hr_${sb_region}.txt" || true
-              kubectl --kubeconfig "${sb_kc}" get kustomizations.kustomize.toolkit.fluxcd.io -A \
-                -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-                | grep -E '=False$' | sort -u > "/work/baseline_ks_${sb_region}.txt" || true
+              not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sb_kc}" 2>/dev/null > "/work/baseline_hr_${sb_region}.txt"
+              not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sb_kc}" 2>/dev/null > "/work/baseline_ks_${sb_region}.txt"
               if [ -s "/work/baseline_hr_${sb_region}.txt" ] || [ -s "/work/baseline_ks_${sb_region}.txt" ]; then
                 echo "[egress-block-test] #5359 baseline (secondary ${sb_region}) pre-existing NotReady items (excluded from regression check):"
                 sed "s/^/  baseline[${sb_region}] HR /" "/work/baseline_hr_${sb_region}.txt" || true
@@ -2133,9 +2147,9 @@ data:
             {{- /* SOV-270: each region's hold is read back from its own apiserver before the window opens. */}}
             if [ -n "${PROOF_ARGS}" ] && [ "${POLICY_APPLIED}" = "yes" ]; then
               # shellcheck disable=SC2086 # PROOF_ARGS is a flag list from values.yaml
-              ih=$(/ops/sovereign-ops independence-proof --phase hold --run "${RUN_ID}" --regions "primary ${SECONDARY_POLICY_APPLIED}" --duration "${DURATION_SECONDS}" ${PROOF_ARGS}) \
+              long /ops/sovereign-ops independence-proof --phase hold --run "${RUN_ID}" --regions "primary ${SECONDARY_POLICY_APPLIED}" --duration "${DURATION_SECONDS}" ${PROOF_ARGS} >/work/hold.json \
                 || step_fail "SOV-270: a region's deny-egress hold cannot be read back from its apiserver"
-              DURATION_SECONDS=$(printf '%s' "${ih}" | jq -r '.evidence[-1]')
+              DURATION_SECONDS=$(jq -r '.evidence[-1]' /work/hold.json)
             fi
             echo "[egress-block-test] entering ${DURATION_SECONDS}s survival window — only NEW NotReady regressions count as failure"
 
@@ -2146,23 +2160,13 @@ data:
             : > /work/secondary_failed_regions.txt; : > /work/own_region_failed.txt
 
             while [ "$(date +%s)" -lt "${deadline}" ]; do
-              hr_not_ready=$(kubectl get helmreleases.helm.toolkit.fluxcd.io -A \
-                -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-                | grep -E '=False$' | sort -u || true)
-              ks_not_ready=$(kubectl get kustomizations.kustomize.toolkit.fluxcd.io -A \
-                -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-                | grep -E '=False$' | sort -u || true)
+              hr_not_ready=$(not_ready helmreleases.helm.toolkit.fluxcd.io)
+              ks_not_ready=$(not_ready kustomizations.kustomize.toolkit.fluxcd.io)
 
               {{- /*
-               Diff against baseline — only new entries count as a regression.
-               POSIX-safe (#3634): `grep -vxF -f BASELINE CURRENT` emits the
-               CURRENT lines absent from BASELINE — byte-identical to the old
-               `comm -13 <(echo BASELINE) <(echo CURRENT)` but with no bash
-               process substitution (busybox ash /bin/sh rejects `<(...)`).
-               `-x` whole-line, `-F` fixed-string so `/` and `=` in the
-               ns/name=False rows are literal. An empty baseline file makes
-               grep match no patterns → `-v` returns ALL current lines (every
-               not-ready item is new) — same as `comm -13` with an empty A.
+               Only entries that the baseline does not hold count as a regression (the diff
+               of #3634 above): whole lines, as fixed strings, for `/` and `=` are literal. With
+               an empty baseline every item is new.
               */}}
               printf '%s\n' "${hr_not_ready}" > /work/hr_not_ready.txt
               printf '%s\n' "${ks_not_ready}" > /work/ks_not_ready.txt
@@ -2190,12 +2194,8 @@ data:
               for sp_kc in /secondary-kubeconfigs/*.yaml; do
                 [ -e "${sp_kc}" ] || continue
                 sp_region=$(basename "${sp_kc}" .yaml)
-                kubectl --kubeconfig "${sp_kc}" get helmreleases.helm.toolkit.fluxcd.io -A \
-                  -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-                  | grep -E '=False$' | sort -u > "/work/hr_not_ready_${sp_region}.txt" || true
-                kubectl --kubeconfig "${sp_kc}" get kustomizations.kustomize.toolkit.fluxcd.io -A \
-                  -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-                  | grep -E '=False$' | sort -u > "/work/ks_not_ready_${sp_region}.txt" || true
+                not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sp_kc}" 2>/dev/null > "/work/hr_not_ready_${sp_region}.txt"
+                not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sp_kc}" 2>/dev/null > "/work/ks_not_ready_${sp_region}.txt"
                 sp_new_hr=$(grep -vxF -f "/work/baseline_hr_${sp_region}.txt" "/work/hr_not_ready_${sp_region}.txt" || true)
                 sp_new_ks=$(grep -vxF -f "/work/baseline_ks_${sp_region}.txt" "/work/ks_not_ready_${sp_region}.txt" || true)
                 if [ -n "${sp_new_hr}${sp_new_ks}" ]; then
@@ -2223,8 +2223,7 @@ data:
                 fi
               fi
 
-              {{- /* In the background, so that TERM is answered at once and not after the sleep. */}}
-              sleep "${poll_interval}" & wait $!
+              long sleep "${poll_interval}"
             done
             egress_judge --last
 
@@ -2233,10 +2232,10 @@ data:
             PROOF_PASSED=""
             if [ -n "${PROOF_ARGS}" ] && [ "${POLICY_APPLIED}" = "yes" ]; then
               # shellcheck disable=SC2086 # PROOF_ARGS is a flag list from values.yaml
-              ip_out=$(/ops/sovereign-ops independence-proof --phase probes --run "${RUN_ID}" --regions "primary ${SECONDARY_POLICY_APPLIED}" --new-failures "${new_failures}" ${PROOF_ARGS}) \
+              long /ops/sovereign-ops independence-proof --phase probes --run "${RUN_ID}" --regions "primary ${SECONDARY_POLICY_APPLIED}" --new-failures "${new_failures}" ${PROOF_ARGS} >/work/probes.json \
                 || step_fail "SOV-270: the independence proof could not read its variables, record on ${STATUS_CONFIGMAP} or read a region's hold back at the end of the window"
-              printf '%s\n' "${ip_out}"
-              [ "$(printf '%s' "${ip_out}" | jq -r '.evidence[-1]')" = "origin login may go" ] && PROOF_PASSED=yes
+              cat /work/probes.json; echo
+              [ "$(jq -r '.evidence[-1]' /work/probes.json)" = "origin login may go" ] && PROOF_PASSED=yes
             fi
             {{- /* Remove the hold BEFORE the verdict, on the pass and the fail path, in every region (#5359). */}}
             hold_release || step_fail "SOV-680: the hold could not be removed, so there is no verdict: ${hr_why}"
