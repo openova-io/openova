@@ -45,11 +45,6 @@ import (
 // organization-controller-ends.yaml) and grants this one name.
 const ConfigMapName = "organization-ends"
 
-const (
-	eventType   = "tenant.deleted"
-	eventSource = "organization-controller"
-)
-
 // publishLimit bounds one try, so that one stalled try does not hold the rest.
 const publishLimit = 5 * time.Second
 
@@ -252,7 +247,7 @@ func (r *Relay) publish(ctx context.Context, end End, part string, at time.Time)
 	// The id is the slug: the tenant service's event of the same type names
 	// the Organization's record there, and the consumers tell them apart by
 	// the source.
-	ev, err := natsbus.NewEvent(eventType, eventSource, end.Slug, map[string]string{"id": end.Slug, "slug": end.Slug})
+	ev, err := natsbus.NewEvent("tenant.deleted", "organization-controller", end.Slug, map[string]string{"id": end.Slug, "slug": end.Slug})
 	if err != nil {
 		return err
 	}
