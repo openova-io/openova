@@ -592,13 +592,8 @@ func (h *Handler) recordEventAndPersist(d *Deployment, ev provisioner.Event) pro
 	rec := d.toRecord()
 	d.mu.Unlock()
 
-	if h.store != nil {
-		if err := h.store.Save(rec); err != nil {
-			h.log.Warn("persist deployment after event failed",
-				"id", d.ID,
-				"err", err,
-			)
-		}
+	if err := saveHeld(h, d, rec); err != nil {
+		h.log.Warn("persist deployment after event failed", "id", d.ID, "err", err)
 	}
 	return ev
 }
@@ -746,13 +741,18 @@ func (h *Handler) persistDeployment(d *Deployment) {
 
 // saveDeployment is persistDeployment for a caller that must know the outcome.
 func saveDeployment(h *Handler, d *Deployment) error {
-	if h.store == nil {
-		return nil
-	}
 	d.mu.Lock()
 	rec := d.toRecord()
 	d.mu.Unlock()
-	return h.store.Save(rec)
+	return saveHeld(h, d, rec)
+}
+
+// saveHeld is the one place that saves rec, a state of d; it saves only while the handler holds d itself (store.SaveHeld).
+func saveHeld(h *Handler, d *Deployment, rec store.Record) error {
+	if h.store == nil {
+		return nil
+	}
+	return h.store.SaveHeld(rec, func() bool { cur, ok := h.deployments.Load(d.ID); return ok && cur == d })
 }
 
 // wipeNotComplete begins the Error of a record whose wipe has to run again.
@@ -806,7 +806,6 @@ func (h *Handler) restoreFromStore() {
 	resumed := 0
 	meshReconciles := 0
 	meshRetries := 0
-	spineReconciles := 0
 	for _, rec := range records {
 		dep := fromRecord(rec)
 		h.deployments.Store(dep.ID, dep)
@@ -823,7 +822,7 @@ func (h *Handler) restoreFromStore() {
 		// /deployments/<id> after a Pod restart sees a coherent
 		// terminal state, not a ghost still labelled "provisioning".
 		if dep.Status != rec.Status && h.store != nil {
-			if err := h.store.Save(dep.toRecord()); err != nil {
+			if err := saveHeld(h, dep, dep.toRecord()); err != nil {
 				h.log.Warn("re-persist rewritten in-flight record failed",
 					"id", dep.ID,
 					"err", err,
@@ -898,17 +897,6 @@ func (h *Handler) restoreFromStore() {
 			h.restored.Go(func() { latehandover.ResumeInstallation(installationLoop(h, dep)) })
 		}
 
-		// #4212 — level-triggered spine Application-CR enrollment on startup.
-		// The spine producer (runPostHandoverSpineApplications) is otherwise
-		// one-shot, so a Sovereign that handed over before the producer shipped
-		// never enrolls its DR-capable spine and mints no Continuum CR. Independent
-		// of the rescue hook above, which a normally-handed-over record never
-		// enters. Idempotent (force:true server-side-apply).
-		if h.shouldStartupSpineReconcile(dep) {
-			spineReconciles++
-			h.restored.Go(func() { h.runPostHandoverSpineApplications(dep) })
-		}
-
 		// #1907 — bake-time top-up of the canonical .omani.X org-pool: the record of
 		// an import on a prior Pod may still be short of entries. No-op on the
 		// mothership, idempotent. See chroot_parent_domains_seed.go.
@@ -919,7 +907,6 @@ func (h *Handler) restoreFromStore() {
 		"resumed", resumed,
 		"clusterMeshReconciles", meshReconciles,
 		"clusterMeshRetries", meshRetries,
-		"spineReconciles", spineReconciles,
 		"dir", h.store.Dir(),
 	)
 }

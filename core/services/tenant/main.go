@@ -88,6 +88,15 @@ func main() {
 
 	// Initialize store and handler.
 	tenantStore := store.New(client, mongoDBName)
+	// Without its index a write that arrives late could undo a newer one, and
+	// an order be launched twice: do not serve then.
+	idxCtx, idxCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	err = tenantStore.EnsureIndexes(idxCtx)
+	idxCancel()
+	if err != nil {
+		slog.Error("failed to create the tenant indexes", "error", err)
+		os.Exit(1)
+	}
 	catalogClient := catalog.New(catalogURL)
 
 	h := &handlers.Handler{

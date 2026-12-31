@@ -26,6 +26,7 @@ yq -r '.containers[] | select(.name == "egress-block-test") | .args[0]' "${TMP}/
 S="${TMP}/step.sh"
 {
   awk '/# cloud-opening BEGIN/ {f=1} f {print} /# cloud-opening END/ {exit}' "${S}"
+  awk '/^long\(\) \{$/ {f=1} f {print} f && /^\}$/ {exit}' "${S}"
   awk '/# egress-ways BEGIN/ {f=1} f {print} /# egress-ways END/ {exit}' "${S}"
   # The manifest writer of the default-deny branch.
   awk '/^    \{$/ && !d {f=1} f {print} f && /^    \} >\/work\/egress-deny\.yaml$/ {d=1; exit}' "${S}"

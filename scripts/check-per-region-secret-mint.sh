@@ -107,6 +107,14 @@ ALLOWLIST_PER_REGION=(
   # Another region's Gitea is reached with the admin credential the parent
   # copies.
   "products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml|"
+  # Secret <release>-db-secret of the vendored object store chart: the login
+  # of a filer that keeps its metadata in MySQL, read only by the same
+  # release's filer (templates/filer/filer-statefulset.yaml). Rendered only
+  # for a filer on MySQL; the platform's filer keeps its metadata in its own
+  # files (values.yaml: WEED_LEVELDB2_ENABLED) or in PostgreSQL, and MySQL is
+  # not a store of the platform. A filer's database belongs to one region's
+  # store, so a login of its own in each region would be right.
+  "platform/seaweedfs/chart/charts/seaweedfs/templates/shared/secret-seaweedfs-db.yaml|(include \"seaweedfs.filer.mysqlEnabled\" .)"
 )
 
 # Templates whose minted value can differ between regions while a reader
@@ -129,6 +137,17 @@ KNOWN_SPLIT=(
   # Keycloak. Whether a release renders in a second region is not established
   # here (templates/generated-secrets.yaml says each region seeds its own).
   "platform/stalwart-tenant/chart/templates/oidc-client-secret.yaml|(not \$esoActive)"
+  # security.toml of the vendored object store chart (the signing keys of
+  # its components): rendered only with enableSecurity or a jwtSigning
+  # switch, and the platform keeps both off (values.yaml: enableSecurity:
+  # false), so no key is minted today. Switched on, each region's store
+  # mints its own keys. The write key is signed by a store's master and
+  # checked by that store's volume servers, one region; a READ key
+  # (jwtSigning.volumeRead) is also needed by the filer.sync process that
+  # copies between the regions' filers and holds one security.toml for both
+  # sides. Before security is switched on for two regions the keys must
+  # come from one authority.
+  "platform/seaweedfs/chart/charts/seaweedfs/templates/shared/security-configmap.yaml|if include \"seaweedfs.securityConfigEnabled\" ."
 )
 
 MINT_RE='randAlphaNum|randAlpha[^N]|randNumeric|derivePassword|uuidv4'

@@ -89,8 +89,9 @@ func Ready(ctx context.Context, deps DepsFunc, org string, named ...*unstructure
 // PlatformOwned reports whether obj is the platform's own Application, not an
 // Organization's intent: one a chart seeds (BootstrapOwnedLabel), or a spine
 // Application (SpineLabel, spec.bootstrap). Adoption leaves it out. The update
-// route commits the placement of a chart-seeded one (EditPlacement); the other
-// writes of its routes act on it in the cluster as before.
+// route commits the placement of a chart-seeded one (EditPlacement), whose
+// deletion is refused (RefuseChartSeededDelete); a spine one is a file of the
+// fleet repository (UpdatePlatformApplication, DeletePlatformApplication).
 func PlatformOwned(obj *unstructured.Unstructured) bool {
 	boot, _, _ := unstructured.NestedBool(obj.Object, "spec", "bootstrap")
 	return obj.GetLabels()[BootstrapOwnedLabel] == "true" || obj.GetLabels()[SpineLabel] == "true" || boot
@@ -429,7 +430,7 @@ func commitFiles(ctx context.Context, d Deps, org string, files []appFile, msg s
 		ws = append(ws, waitTarget{kind: "application", namespace: obj.GetNamespace(), name: obj.GetName(), wantID: out.ChangeID})
 	}
 	change.Files = append(change.Files, extra...)
-	res, err := d.Git.Commit(ctx, change)
+	res, err := commitApplications(ctx, d.Git, org, change)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -471,7 +472,6 @@ func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, m
 		}
 		edited[ApplicationPath(e.Name)] = true
 	}
-	scope, repo := gitwrite.OrgIntent(org), TenantRepo(org)
 	for try := 0; ; try++ {
 		ep, readErr := readEpochs(ctx, d, org)
 		if len(edits) > 0 && readErr != nil {
@@ -520,7 +520,7 @@ func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, m
 		if mark == nil && len(edits) > 0 {
 			out, err = commitFiles(ctx, d, org, files, summary("Update", name), author, via, true)
 		} else if mark == nil {
-			out, err = Submit(ctx, d, scope, repo, []*unstructured.Unstructured{obj}, nil, applicationPathOf, summary("Update", name), author, via, want, nil)
+			out, err = submitApplications(ctx, d, org, []*unstructured.Unstructured{obj}, nil, summary("Update", name), author, via, want)
 		} else {
 			markFile := *mark
 			out, err = commitFiles(ctx, d, org, files, summary("Update", name), author, via, true, markFile)
@@ -614,7 +614,7 @@ func parametersOf(obj *unstructured.Unstructured) map[string]any {
 func DeleteApplication(ctx context.Context, d Deps, org, name string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	target := Target{APIVersion: "apps.openova.io/v1", Kind: "Application", Namespace: org, Name: name, Path: ApplicationPath(name)}
 	d.Cache = deleting{d.Cache}
-	return Submit(ctx, d, gitwrite.OrgIntent(org), TenantRepo(org), nil, []Target{target}, nil, summary("Delete", name), author, via, "", nil)
+	return submitApplications(ctx, d, org, nil, []Target{target}, summary("Delete", name), author, via, "")
 }
 
 // deleting is a cache in which an object marked for deletion is gone.
@@ -869,12 +869,12 @@ func AnswerCommitted(w http.ResponseWriter, o Outcome, repo gitwrite.Repo, extra
 }
 
 // AnswerUpdate writes the answer of an update of the file of an Application
-// of Organization org: Answer, with legacy's body of the object as the cluster
+// in repo: Answer, with legacy's body of the object as the cluster
 // holds it once applied (200) and 202 before. committed is the object as the
 // update committed it: both answers carry its spec.parameters under
 // "parameters" beside the file's new blob as the ETag, so a screen keeps them
 // as the base of its next edit and never reads the cluster for one.
-func AnswerUpdate[T any](w http.ResponseWriter, d Deps, o Outcome, org string, committed *unstructured.Unstructured, legacy func(*unstructured.Unstructured) T) {
+func AnswerUpdate[T any](w http.ResponseWriter, d Deps, o Outcome, repo gitwrite.Repo, committed *unstructured.Unstructured, legacy func(*unstructured.Unstructured) T) {
 	var body any // nil: not applied yet, 202
 	if updated := Object(d, o); updated != nil {
 		body = legacy(updated)
@@ -883,7 +883,7 @@ func AnswerUpdate[T any](w http.ResponseWriter, d Deps, o Outcome, org string, c
 	if committed != nil {
 		extra = map[string]any{"parameters": parametersOf(committed)}
 	}
-	answer(w, o, TenantRepo(org), http.StatusOK, body, extra)
+	answer(w, o, repo, http.StatusOK, body, extra)
 }
 
 // answer is Answer with extra's fields set on the body last.

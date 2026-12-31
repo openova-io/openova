@@ -42,15 +42,26 @@ const marker = "quarterly-figures-7f3a"
 type memStore struct {
 	store.Store
 	searched []string
+	readers  []string // who reads the one document; nil: everybody
 	queued   []store.Job
 	syncing  map[string]bool // the sources with an open run, of sync_test.go
 }
 
-func (m *memStore) ReadableSources(context.Context, []string) ([]string, error) {
+// reads is the store's rule: a caller reads the document when one of its principals is a reader.
+func (m *memStore) reads(p []string) bool {
+	return m.readers == nil || slices.ContainsFunc(p, func(v string) bool { return slices.Contains(m.readers, v) })
+}
+func (m *memStore) ReadableSources(_ context.Context, p []string) ([]string, error) {
+	if !m.reads(p) {
+		return nil, nil
+	}
 	return []string{"hr"}, nil
 }
 func (m *memStore) Search(_ context.Context, p, s []string, v []float32, n int) ([]store.Hit, error) {
 	m.searched = p
+	if !m.reads(p) {
+		return nil, nil
+	}
 	return []store.Hit{{ChunkID: 7, DocumentID: "d1", SourceID: "hr", Page: 3, Text: "Leave accrues monthly.", Score: 0.5}}, nil
 }
 func (m *memStore) Documents(context.Context, []string, []string) ([]store.Document, error) {
@@ -213,7 +224,7 @@ func TestSearchRoute(t *testing.T) {
 	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	if !reflect.DeepEqual(f.store.searched, []string{"user:u-1", "group:staff", "org:members"}) {
+	if !reflect.DeepEqual(f.store.searched, []string{"user:u-1", "group:staff"}) {
 		t.Fatalf("the store searched for %v", f.store.searched)
 	}
 	for body, status := range map[string]int{`{"query":""}`: 400, `{"query":"q","topK":99}`: 400, `{"query":"q","where":"1=1"}`: 400,
@@ -226,6 +237,36 @@ func TestSearchRoute(t *testing.T) {
 	*f.gwFail = true
 	if w := f.call(t, f.srv.Handler(), "POST", "/v1/search", tok, `{"query":"leave"}`); w.Code != 503 || !strings.Contains(w.Body.String(), "gateway-unavailable") {
 		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+// TestSearchOfMembers: a document shared with the members of the Organization is found by a person
+// of each member group and by nobody else; what is shared by name is found by that person.
+func TestSearchOfMembers(t *testing.T) {
+	const byName = "user:guest@partner.example"
+	guest := map[string]any{"email": "guest@partner.example", "email_verified": true, "groups": []string{"partners"}}
+	for _, tc := range []struct {
+		who     string
+		claims  map[string]any
+		readers []string
+		found   bool
+	}{
+		{"an administrator", map[string]any{"groups": []string{"org-admins"}}, []string{"org:members"}, true},
+		{"an operator", map[string]any{"groups": []string{"org-ops"}}, []string{"org:members"}, true},
+		{"a viewer", map[string]any{"groups": []string{"org-viewers"}}, []string{"org:members"}, true},
+		{"a person outside the Organization", guest, []string{"org:members"}, false},
+		{"a person without a group", map[string]any{"groups": nil}, []string{"org:members"}, false},
+		{"a person outside, by name", guest, []string{"org:members", byName}, true},
+		{"a member, of a document shared by name", map[string]any{"groups": []string{"org-viewers"}}, []string{byName}, false},
+	} {
+		t.Run(tc.who, func(t *testing.T) {
+			f := newFixture(t)
+			f.store.readers = tc.readers
+			w := f.call(t, f.srv.Handler(), "POST", "/v1/search", f.token(t, tc.claims), `{"query":"leave","rerank":false}`)
+			if found := strings.Contains(w.Body.String(), `"documentId":"d1"`); w.Code != 200 || found != tc.found {
+				t.Errorf("%d %s, want the document: %t", w.Code, w.Body, tc.found)
+			}
+		})
 	}
 }
 
