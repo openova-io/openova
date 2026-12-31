@@ -113,7 +113,7 @@ case "${wfmt}" in '') ;; '\n'*) printf '\n%s' "${code}" ;; *) printf '%s' "${cod
 exit 0
 EOF
 chmod +x "${TMP}/bin/kubectl" "${TMP}/bin/curl"
-TEMPLATE='{"clientId":"librechat","protocol":"openid-connect","attributes":{"post.logout.redirect.uris":"https://chat.acme.test/*"}}'
+TEMPLATE='{"clientId":"librechat","protocol":"openid-connect","attributes":{"post.logout.redirect.uris":"https://chat.acme.test/"}}'
 jq -nc --arg c "${TEMPLATE}" '{metadata:{name:"librechat-sso",namespace:"acme",labels:{"sso.openova.io/app-registration":"librechat"}},data:{realm:"acme","client.json":$c}}' >"${TMP}/cm.json" \
   && jq -e . "${TMP}/cm.json" >/dev/null || { echo "FAIL: the test's own ConfigMap is not JSON"; exit 1; }
 
@@ -183,7 +183,7 @@ read -r s4 c4 x4 <<<"$(bundle_vals fix)"
   || fail "the bundle after the repair is '${s4:-} ${c4:-} ${x4:-}', drawn PUTs $(drawn_puts fix)"
 
 echo "[sso-secrets] (5) the template PUT keeps the attributes it does not name"
-[ "$(jq -r '.attributes["post.logout.redirect.uris"]' "${TMP}/next/client.json")" = 'https://chat.acme.test/*' ] \
+[ "$(jq -r '.attributes["post.logout.redirect.uris"]' "${TMP}/next/client.json")" = 'https://chat.acme.test/' ] \
   && [ "$(kc_vals next)" = "${s1:-} ${c1:-} ${x1:-}" ] && [ -n "${s1:-}" ] \
   && pass "after the template PUT Keycloak holds the template's attribute and the three values" \
   || fail "after the template PUT Keycloak holds '$(jq -c '.attributes' "${TMP}/next/client.json" 2>&1)'"

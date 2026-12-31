@@ -14,7 +14,9 @@
 #   (4) a client is changed by its owner only; an unmarked one is adopted by
 #       the allowed namespace, and in the platform's realm an Organization gets
 #       it without the powers that it may not ask for;
-#   (5) what an Organization may ask for in the platform's realm is bounded;
+#   (5) what an Organization may ask for in the platform's realm is bounded, and
+#  (5b) in its own realm: the listed fields and attributes, the audience mapper
+#       alone, the scopes that every realm has, exact redirect addresses;
 #   (6) a failed read (namespace, Organization, client list, OpenBao) and a
 #       409 write nothing and are no refusal;
 #   (7) externalSecret.json stays in the ConfigMap's namespace;
@@ -326,7 +328,7 @@ acme|wordpress|acme|.|
 acme|temporal-frontend|acme|.|
 acme|langfuse|acme|.attributes["backchannel.logout.url"] = "https://x.example.test/out"|
 acme|matrix-synapse|acme|.|
-acme|librechat|acme|.|
+acme|librechat|acme|. * {defaultClientScopes: ["web-origins", "openid", "profile", "email", "groups"], protocolMappers: [{name: "cortex-audience", protocol: "openid-connect", protocolMapper: "oidc-audience-mapper", config: {"included.custom.audience": "cortex", "id.token.claim": "false", "access.token.claim": "true"}}]}|
 acme|cortex|acme|${PUB}|
 acme|fingate-portal|acme|${PUB} * {attributes: {"access.token.signed.response.alg": "PS256"}}|
 hq|langfuse|sovereign|.attributes["post.logout.redirect.uris"] = "+"|
@@ -416,9 +418,12 @@ new_case; have sovereign langfuse ""; echo sso/sovereign/langfuse >"${T_DIR}/bao
 served "an internal Organization adopts a client that this path registered" hq langfuse sovereign
 new_case; have sovereign console ""; add hq console sovereign; tick
 refused "an internal Organization and a client that this path did not register" hq
-new_case; add acme librechat acme '.attributes["bp-sso-bridge.owner-namespace"] = "globex" | .attributes["bp-sso-bridge.cookie-secret"] = "chosen" | .id = "chosen"'; tick
-served "attributes of the bridge in a template are not taken over" acme librechat acme
-grep -q chosen "${T_DIR}/kc/acme.json" && fail "a value of the template reached the bridge's attributes or the id"
+MARKS='.attributes["bp-sso-bridge.owner-namespace"] = "globex" | .attributes["bp-sso-bridge.cookie-secret"] = "chosen" | .id = "chosen"'
+new_case; add kube-system hubble-ui sovereign "${MARKS}"; tick
+served "attributes of the bridge in a template are not taken over" kube-system hubble-ui sovereign
+grep -q chosen "${T_DIR}/kc/sovereign.json" && fail "a value of the template reached the bridge's attributes or the id"
+new_case; add acme librechat acme "${MARKS}"; tick
+refused "an Organization's template that states them" acme
 
 echo "(4b) an unmarked client in the platform's realm that holds more than its registration may ask for"
 MORE='{"id":"id-old","clientId":"agenity-acme","serviceAccountsEnabled":true,"implicitFlowEnabled":true,
@@ -456,6 +461,24 @@ new_case; seed sovereign "${MORE}"; add acme agenity-acme sovereign; tick KC_DEL
 new_case; seed sovereign '{"id":"id-old","clientId":"hubble-ui","serviceAccountsEnabled":true}'; add kube-system hubble-ui sovereign; tick
 served "the platform's own client is adopted as it is" kube-system hubble-ui sovereign
 [ "$(kc_id sovereign hubble-ui)" = id-old ] && pass "and not created anew" || fail "the platform's own client was created anew"
+
+echo "(4b2) an unmarked client in the Organization's own realm that holds more than its registration may ask for"
+new_case; seed acme "$(jq -c '.clientId = "shop"' <<<"${MORE}")"; add acme shop acme; tick
+served "it is adopted" acme shop acme
+[ "$(kc_id acme shop)" = id-shop ] && jq -e '.[0] | .serviceAccountsEnabled == false and .implicitFlowEnabled == false
+    and .authorizationServicesEnabled == false and (.attributes | has("x") | not)
+    and all(.protocolMappers[]; .protocolMapper == "oidc-audience-mapper")' "${T_DIR}/kc/acme.json" >/dev/null \
+  && pass "created anew from its registration" || fail "the old client's settings are still there"
+new_case; seed acme '{"id":"id-old","clientId":"shop","protocolMappers":[{"name":"aud","protocolMapper":"oidc-audience-mapper","config":{"included.custom.audience":"cortex"}}]}'
+add acme shop acme; tick
+served "a client that fits is adopted there" acme shop acme
+[ "$(kc_id acme shop)" = id-old ] && pass "and keeps its id" || fail "a client that fits was created anew"
+new_case; seed acme "$(jq -c '.clientId = "shop" | .attributes = {"bp-sso-bridge.owner-namespace": "acme", "oauth2.device.authorization.grant.enabled": "true", "standard.token.exchange.enabled": "true"} | .directAccessGrantsEnabled = true | del(.protocolMappers)' <<<"${MORE}")"
+add acme shop acme 'del(.directAccessGrantsEnabled)'; tick
+served "an owned client, its registration silent about the grants" acme shop acme
+jq -e '.[0] | .id == "id-old" and ([.serviceAccountsEnabled, .implicitFlowEnabled, .directAccessGrantsEnabled, .authorizationServicesEnabled] | all(. == false))
+  and .attributes["oauth2.device.authorization.grant.enabled"] == "false" and .attributes["standard.token.exchange.enabled"] == "false"' "${T_DIR}/kc/acme.json" >/dev/null \
+  && pass "its other grants are closed in place" || fail "another grant stays"
 
 echo "(4c) broker clients and an internal Organization"
 new_case; add hq acme-broker sovereign; tick
@@ -517,6 +540,75 @@ a redirect address without https|.redirectUris = ["http://a.example.test/"]
 the full scope of roles|.fullScopeAllowed = true
 another field|.surrogateAuthRequired = true
 another attribute|.attributes["client.use.lightweight.access.token.enabled"] = "true"
+EOF
+
+echo "(5b) what an Organization may ask for in its own realm"
+while IFS='|' read -r what edit; do
+  new_case; add acme shop acme "${edit}"; tick
+  refused "own realm: ${what}" acme
+  new_case; have acme shop acme; cp "${T_DIR}/kc/acme.json" "${T_DIR}/before"; add acme shop acme "${edit}"; tick
+  refused "own realm: ${what}, the client is there" acme
+  cmp -s "${T_DIR}/before" "${T_DIR}/kc/acme.json" || fail "own realm: ${what}: the client was changed"
+done <<'EOF'
+a mapper that adds a role|.protocolMappers = [{name: "r", protocol: "openid-connect", protocolMapper: "oidc-hardcoded-role-mapper", config: {role: "shop.reader"}}]
+a mapper that adds a claim|.protocolMappers = [{name: "c", protocol: "openid-connect", protocolMapper: "oidc-hardcoded-claim-mapper", config: {"claim.name": "team", "claim.value": "x"}}]
+a mapper that adds a claim, beside the audience mapper|.protocolMappers += [{name: "c", protocol: "openid-connect", protocolMapper: "oidc-hardcoded-claim-mapper", config: {"claim.name": "team", "claim.value": "x"}}]
+a mapper of an attribute of the person|.protocolMappers[0].protocolMapper = "oidc-usermodel-attribute-mapper"
+a mapper of the audience by roles|.protocolMappers[0].protocolMapper = "oidc-audience-resolve-mapper"
+a mapper without a type|del(.protocolMappers[0].protocolMapper)
+a mapper of another protocol|.protocolMappers[0].protocol = "saml"
+a mapper with another field|.protocolMappers[0].id = "x"
+a mapper with another setting|.protocolMappers[0].config["claim.name"] = "team"
+a mapper that is no object|.protocolMappers = ["oidc-audience-mapper"]
+mappers that are no list|.protocolMappers = {"a": {"protocolMapper": "oidc-audience-mapper"}}
+an audience of another client by its id|.protocolMappers[0].config["included.client.audience"] = "wordpress"
+a named audience of Keycloak|.protocolMappers[0].config = {"included.custom.audience": "realm-management"}
+a named audience of the platform|.protocolMappers[0].config = {"included.custom.audience": "application-registrar"}
+a named audience that is no application name|.protocolMappers[0].config = {"included.custom.audience": "partner.shop.acme"}
+a default scope that not every realm has|.defaultClientScopes += ["accounts"]
+an optional scope that not every realm has|.optionalClientScopes = ["accounts"]
+scopes that are no list|.defaultClientScopes = "groups"
+the full scope of roles|.fullScopeAllowed = true
+a service account|.serviceAccountsEnabled = true
+a service account as a string|.serviceAccountsEnabled = "true"
+a service account that is null|.serviceAccountsEnabled = null
+authorization services|.authorizationServicesEnabled = true
+settings of authorization services|.authorizationSettings = {}
+direct grants|.directAccessGrantsEnabled = true
+the implicit flow|.implicitFlowEnabled = true
+a redirect address with an open host|.redirectUris = ["https://*"]
+a redirect address with an open part of the host|.redirectUris = ["https://*.example.test/cb"]
+a redirect address with an open path|.redirectUris = ["https://shop.example.test/*"]
+every redirect address|.redirectUris = ["*"]
+a redirect address without https|.redirectUris = ["http://shop.example.test/cb"]
+a redirect address without a host|.redirectUris = ["/cb"]
+a redirect address with a name before the host|.redirectUris = ["https://shop.example.test@other.test/cb"]
+redirect addresses that are no list|.redirectUris = "https://shop.example.test/cb"
+a wildcard address after the sign-out|.attributes["post.logout.redirect.uris"] = "https://shop.example.test/*"
+a sign-out call without https|.attributes["backchannel.logout.url"] = "http://shop.example.test/out"
+the device grant|.attributes["oauth2.device.authorization.grant.enabled"] = "true"
+the CIBA grant|.attributes["oidc.ciba.grant.enabled"] = "true"
+the exchange of tokens|.attributes["standard.token.exchange.enabled"] = "true"
+PKCE method plain|.attributes["pkce.code.challenge.method"] = "plain"
+a symmetric signature|.attributes["access.token.signed.response.alg"] = "HS256"
+a token without an end|.attributes["access.token.lifespan"] = "-1"
+another attribute|.attributes["client.use.lightweight.access.token.enabled"] = "true"
+sign-in flows of its own|.authenticationFlowBindingOverrides = {browser: "x"}
+a secret of its own choice|.secret = "chosen"
+another way to authenticate the client|.clientAuthenticatorType = "client-jwt"
+a base address|.rootUrl = "https://shop.example.test"
+another protocol|.protocol = "saml"
+another field|.surrogateAuthRequired = true
+EOF
+while IFS='|' read -r what edit; do
+  new_case; add acme shop acme "${edit}"; tick
+  served "own realm: ${what}" acme shop acme
+done <<'EOF'
+no mapper and no scopes|del(.protocolMappers, .defaultClientScopes, .attributes)
+the scopes that every realm has|.defaultClientScopes = ["acr", "basic", "email", "groups", "org", "profile", "roles", "web-origins"] | .optionalClientScopes = ["address", "microprofile-jwt", "offline_access", "organization", "phone"]
+a redirect address with a question mark|.redirectUris = ["https://shop.example.test/a.php?action=b"]
+two redirect addresses, one with a port|.redirectUris += ["https://shop.example.test:8443/cb"]
+exact addresses after the sign-out|.attributes["post.logout.redirect.uris"] = "https://shop.example.test/a##https://shop.example.test/b"
 EOF
 
 echo "(6) failed reads"
