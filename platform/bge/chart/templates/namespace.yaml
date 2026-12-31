@@ -4,8 +4,14 @@ one object the chart renders when home or enabled is false. Flux keeps the
 release record in the HelmRelease's own namespace, so the chart may create the
 namespace it installs into. Every Pod of the chart meets the restricted Pod
 Security Standard.
+
+The release of an Application renders no Namespace: it installs into the
+Organization's own, which the organization-controller creates, and it runs with
+an account that may write into that namespace alone (ADR-0065). The
+application-controller names the Application in openova.application.
 */ -}}
 {{- include "bp-bge.validate" . }}
+{{- if not (dig "application" "name" "" (.Values.openova | default dict)) }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -15,3 +21,4 @@ metadata:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/audit: restricted
     pod-security.kubernetes.io/warn: restricted
+{{- end }}

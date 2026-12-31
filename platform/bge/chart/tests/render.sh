@@ -155,4 +155,13 @@ refuses "the same kind of source" --set "reranker.source=oci://registry.example/
 refuses "no model comes from hf://" "${OCI[@]}" --set hubToken.secretProviderClass=bge-hub
 refuses "allows no egress to it" "${SERVE[@]}"
 
+echo "[render] Case 9: the release of an Application renders no Namespace, and the same objects otherwise"
+APP=(--set openova.application.name=models --set openova.application.namespace=acme)
+render "${SERVE[@]}" --set networkPolicy.hubEgress=true "${APP[@]}" > "$TMP/app.yaml"
+[ "$(kinds "$TMP/app.yaml" | sort | tr '\n' ' ')" = "Deployment Job NetworkPolicy Service ServiceAccount " ] \
+  || fail "the release of an Application has the kinds $(kinds "$TMP/app.yaml" | sort | tr '\n' ' ')"
+[ "$(yq -N 'select(.kind != "Namespace")' "$TMP/hf.yaml" | grep -v '^#' | sort)" = "$(grep -v '^#' "$TMP/app.yaml" | grep -v '^---$' | sort)" ] \
+  || fail "the release of an Application differs in more than the Namespace"
+refuses "home must be true or false" --set-string home=yes "${APP[@]}"
+
 echo "render: all cases passed"

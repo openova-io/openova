@@ -5202,6 +5202,30 @@ spec:
           email:
             type: string
             description: Admin email (must match Keycloak realm email claim).
+      databaseCredentials:
+        type: object
+        description: Short-lived logins to the Application's own database, beside the one WordPress uses.
+        properties:
+          dynamic:
+            type: array
+            description: One entry per login. Only in a single region.
+            items:
+              type: object
+              required: [serviceAccount, database, mode]
+              properties:
+                serviceAccount:
+                  type: string
+                  description: The service account of this namespace whose pod reads the login.
+                database:
+                  type: string
+                  description: The database the login opens.
+                mode:
+                  type: string
+                  enum: [ro, rw]
+                  description: ro reads, rw reads and writes.
+                ttl:
+                  type: string
+                  description: How long a login lives, e.g. 30m; one hour when left out, at most 24h.
   placementSchema:
     modes: [single-region, singleton, active-passive, active-hot-standby]
     default: single-region

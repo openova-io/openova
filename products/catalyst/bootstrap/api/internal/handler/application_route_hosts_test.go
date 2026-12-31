@@ -84,7 +84,7 @@ func TestApplicationUpdateRefusesAHostOfAnotherOwner(t *testing.T) {
 func TestCreateInstanceRefusesAHostOfAnotherOwner(t *testing.T) {
 	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-newapi"))
 	h.orgTenantDeps.OTECHFQDN = "cloud.example.test"
-	h.SetCatalogClient(newFakeCatalog(fakeBlueprintInCatalog("bp-newapi", []map[string]interface{}{}, true, []string{"singleton"}).byKey["bp-newapi@1.0.0"]))
+	h.SetCatalogClient(newFakeCatalog(taking(fakeBlueprintInCatalog("bp-newapi", []map[string]interface{}{}, true, []string{"singleton"}).byKey["bp-newapi@1.0.0"], "gateway")))
 	for host, why := range refusedHosts {
 		req := httptest.NewRequest(http.MethodPost, "/catalyst/v1/apps/instances", bytes.NewReader([]byte(
 			`{"blueprint":"bp-newapi","org":"acme","name":"chat","topology":"singleton","values":{"gateway":{"host":"`+host+`"}}}`)))

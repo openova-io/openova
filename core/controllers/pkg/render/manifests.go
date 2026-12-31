@@ -410,11 +410,10 @@ spec:
         namespace: {{ .SourceNamespace }}
       interval: {{ .IntervalSeconds }}s
   install:
-    # createNamespace = true so Flux/helm-controller provisions the
-    # targetNamespace if absent. Per docs/INVIOLABLE-PRINCIPLES.md #1
-    # (target-state): the controller works without an operator
-    # pre-creating the namespace.
-    createNamespace: true
+    # The release is itself an object of its target namespace, so the
+    # namespace is there. The release creates none: its account may write
+    # into the namespace only.
+    createNamespace: false
 {{- if .DisableWait }}
     # disableWait — do NOT block on workload readiness before running
     # post-install hooks. Required by charts whose Pod gates on a value a

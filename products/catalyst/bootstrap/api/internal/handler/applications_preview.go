@@ -72,9 +72,9 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/core/controllers/pkg/render"
-	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
 )
 
 // ── Wire shapes ──────────────────────────────────────────────────────
@@ -295,8 +295,7 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 
 	// Validate parameters (same gate as install). Keep the renderer
 	// from emitting nonsense for invalid inputs.
-	configSchema := blueprintConfigSchema(bp)
-	rep, vErr := validate.Parameters(configSchema, body.Parameters)
+	rep, vErr := typedparams.Of(bp.Raw).Judge(body.BlueprintRef.Name, body.Parameters, nil)
 	if vErr != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error":  "blueprint-schema-malformed",
@@ -420,8 +419,7 @@ func (h *Handler) renderApplicationPreview(
 		}
 	}
 
-	configSchema := blueprintConfigSchema(bp)
-	rep, vErr := validate.Parameters(configSchema, body.Parameters)
+	rep, vErr := typedparams.Of(bp.Raw).Judge(body.BlueprintRef.Name, body.Parameters, nil)
 	if vErr != nil {
 		return applicationPreviewResponse{}, http.StatusBadGateway, map[string]string{
 			"error":  "blueprint-schema-malformed",
