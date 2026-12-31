@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound"
 )
 
 const (
@@ -54,9 +56,12 @@ type machine struct {
 	stop func() bool // takes the connection off the run's context
 }
 
-// dial opens the connection. Only the pinned host key is trusted.
+// dial opens the connection, and is the one place of this package that does:
+// the try, the look before the plan, the first boot, the wipe and every later
+// look come through here. outbound checks the address that is dialled. Only the
+// pinned host key is trusted.
 func dial(ctx context.Context, l login) (*machine, error) {
-	d := net.Dialer{Timeout: dialTimeout, KeepAliveConfig: keepAlive}
+	d := outbound.Dialer(net.Dialer{Timeout: dialTimeout, KeepAliveConfig: keepAlive})
 	conn, err := d.DialContext(ctx, "tcp", l.addr)
 	if err != nil {
 		return nil, fmt.Errorf("the server was not reached: %w", err)

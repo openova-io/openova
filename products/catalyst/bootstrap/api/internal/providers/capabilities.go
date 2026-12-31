@@ -146,6 +146,15 @@ type KeptVolumes interface {
 	VolumesStay()
 }
 
+// AddressNamer marks an adapter that connects to an address which the caller
+// names in a credential field, and to no API of a cloud. The route that tries
+// credentials asks for a signed-in session before it lets such an adapter
+// connect (providers/tryroute), and the adapter opens every connection through
+// providers/outbound.
+type AddressNamer interface {
+	AddressFields() []string
+}
+
 // MachineNamer marks an adapter whose deployment stands on one given machine.
 // MachineFields are the credential fields that say which one. A call for an
 // existing deployment that gives another value than its record is refused

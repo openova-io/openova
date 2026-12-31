@@ -35,6 +35,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -95,6 +96,7 @@ var (
 	_ providers.KeyProber      = (*Provider)(nil)
 	_ providers.KeptVolumes    = (*Provider)(nil)
 	_ providers.MachineNamer   = (*Provider)(nil)
+	_ providers.AddressNamer   = (*Provider)(nil)
 
 	_ providers.ObjectStorageNamer = (*Provider)(nil)
 )
@@ -152,8 +154,14 @@ func (p *Provider) Normalize(spec *providers.ProvisionSpec, profile *cloudprofil
 	if err != nil {
 		return err
 	}
-	if s.address.IsLoopback() || s.address.IsUnspecified() || s.address.IsMulticast() || s.nodeIP.IsLoopback() || s.nodeIP.IsUnspecified() || s.nodeIP.IsMulticast() {
+	// dial checks again; here the owner reads it on the field.
+	if err := outbound.Check(context.Background(), s.address); errors.Is(err, outbound.ErrRefused) {
 		return bad(fieldAddress, "is not the address of another machine")
+	} else if err != nil {
+		return err
+	}
+	if s.nodeIP.IsLoopback() || s.nodeIP.IsUnspecified() || s.nodeIP.IsMulticast() || s.nodeIP.IsLinkLocalUnicast() {
+		return bad(fieldNodeIP, "is not an address of the server in its network")
 	}
 	// The record of a deployment holds the marker in place of the key.
 	if spec.Creds.Get(fieldKey) != provisioner.RedactedMarker {
@@ -504,6 +512,9 @@ func (p *Provider) ListServers(ctx context.Context, deploymentID, sovereignFQDN 
 // VolumesStay: the disks are the owner's, so the engine deletes no volume
 // claim before Wipe, and machine-remove without --erase-data keeps the data.
 func (p *Provider) VolumesStay() {}
+
+// AddressFields: the owner names the server that this adapter connects to.
+func (p *Provider) AddressFields() []string { return []string{fieldAddress} }
 
 // MachineFields: the address and the host key are the server. A wipe that
 // names another one would find nothing there and call this one removed.

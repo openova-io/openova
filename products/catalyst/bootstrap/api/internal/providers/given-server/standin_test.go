@@ -26,6 +26,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound/outboundtest"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -85,6 +86,7 @@ func failed(text string, evidence ...string) string {
 
 func newStandIn(t *testing.T) *standIn {
 	t.Helper()
+	outboundtest.StandIns(t)
 	private, signer := newKey(t)
 	_, host := newKey(t)
 	s := &standIn{key: private, arch: "x86_64", hostKey: ssh.FingerprintSHA256(host.PublicKey()), got: map[string]string{}, says: map[string]string{

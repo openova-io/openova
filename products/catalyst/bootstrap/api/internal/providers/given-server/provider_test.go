@@ -30,6 +30,7 @@ func owner(t *testing.T) map[string]string {
 	key, _ := newKey(t)
 	return map[string]string{
 		fieldAddress: "203.0.113.7:2222", fieldHostKey: "SHA256:" + strings.Repeat("a", 43), fieldKey: key, fieldDisks: "nvme-one",
+		fieldEndpoint: "https://s3.example.test", fieldRegion: "r", fieldBucket: "b", fieldAccessKey: "a", fieldSecretKey: "s",
 	}
 }
 
@@ -46,7 +47,6 @@ func TestNormalize(t *testing.T) {
 		field string
 	}{
 		{"good", nil, nil, ""},
-		{"a backup store", map[string]string{fieldEndpoint: "https://s3.example.test", fieldRegion: "r", fieldBucket: "b", fieldAccessKey: "a", fieldSecretKey: "s"}, nil, ""},
 		{"a key pasted into a field of one line", map[string]string{fieldKey: strings.ReplaceAll(key, "\n", "")}, nil, ""},
 		{"a key with spaces for its line breaks", map[string]string{fieldKey: strings.ReplaceAll(key, "\n", " ")}, nil, ""},
 		{"the key of a stored record", map[string]string{fieldKey: provisioner.RedactedMarker}, nil, ""},
@@ -76,9 +76,13 @@ func TestNormalize(t *testing.T) {
 		{"a Pods' range over the server", map[string]string{fieldPodCIDR: "203.0.0.0/16"}, nil, "credentials." + fieldPodCIDR},
 		{"a Pods' range over the Services", map[string]string{fieldPodCIDR: "10.96.0.0/12"}, nil, "credentials." + fieldPodCIDR},
 		{"a Services' range the kit does not open", map[string]string{fieldServiceCIDR: "10.40.0.0/16"}, nil, "credentials." + fieldServiceCIDR},
-		{"a backup store without its bucket", map[string]string{fieldEndpoint: "https://s3.example.test", fieldRegion: "r", fieldAccessKey: "a", fieldSecretKey: "s"}, nil, "credentials." + fieldBucket},
-		{"a backup bucket without its store", map[string]string{fieldBucket: "b"}, nil, "credentials." + fieldEndpoint},
-		{"a backup store without encryption", map[string]string{fieldEndpoint: "http://s3.example.test", fieldBucket: "b", fieldAccessKey: "a", fieldSecretKey: "s"}, nil, "credentials." + fieldEndpoint},
+		{"no store outside the server", map[string]string{fieldEndpoint: "", fieldRegion: "", fieldBucket: "", fieldAccessKey: "", fieldSecretKey: ""}, nil, "credentials." + fieldEndpoint},
+		{"a store without its address", map[string]string{fieldEndpoint: " "}, nil, "credentials." + fieldEndpoint},
+		{"a store without its region", map[string]string{fieldRegion: ""}, nil, "credentials." + fieldRegion},
+		{"a store without its bucket", map[string]string{fieldBucket: ""}, nil, "credentials." + fieldBucket},
+		{"a store without its access key", map[string]string{fieldAccessKey: ""}, nil, "credentials." + fieldAccessKey},
+		{"a store without its secret key", map[string]string{fieldSecretKey: ""}, nil, "credentials." + fieldSecretKey},
+		{"a store without encryption", map[string]string{fieldEndpoint: "http://s3.example.test"}, nil, "credentials." + fieldEndpoint},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -114,7 +118,6 @@ func TestNormalize(t *testing.T) {
 // it while the engine learns which input carries which credential.
 func TestTfVars(t *testing.T) {
 	raw := owner(t)
-	raw[fieldEndpoint], raw[fieldRegion], raw[fieldBucket], raw[fieldAccessKey], raw[fieldSecretKey] = "https://s3.example.test", "r", "b", "a", "s"
 	raw[fieldNodeIP] = "192.0.2.10"
 	spec := providers.ProvisionSpec{Creds: providers.ProviderCreds{Raw: raw}, Regions: []providers.RegionSpec{{Code: "home"}}}
 	vars, err := New().TfVars(spec, packProfile(t))
@@ -538,7 +541,6 @@ func TestTheEngineTakesTheRequest(t *testing.T) {
 	provisioner.ProvidersDir = filepath.Dir(moduleDir())
 	t.Cleanup(func() { provisioner.ProvidersDir = old })
 	raw := owner(t)
-	raw[fieldEndpoint], raw[fieldRegion], raw[fieldBucket], raw[fieldAccessKey], raw[fieldSecretKey] = "https://s3.example.test", "r", "b", "a", "s"
 	r := provisioner.Request{
 		Provider: Name, SovereignFQDN: "sov.example.test", Region: "site-1", OrgName: "o", OrgEmail: "o@example.test", HarborRobotToken: "x",
 		SSHPublicKey: "ssh-ed25519 AAAA", Regions: []provisioner.RegionSpec{{Provider: Name, CloudRegion: "site-1"}},

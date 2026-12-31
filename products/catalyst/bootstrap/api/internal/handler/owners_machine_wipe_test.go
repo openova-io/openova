@@ -22,6 +22,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	givenserver "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/given-server"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound/outboundtest"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -115,6 +116,7 @@ func omKey(t *testing.T) (string, ssh.Signer) {
 // The credential check tells a server that does not let the key in apart from
 // one that does not answer.
 func TestValidateCredentials_OwnersServerRejectsTheKey(t *testing.T) {
+	outboundtest.StandIns(t)
 	_, host := omKey(t)
 	conf := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
 		return nil, errors.New("not this one")
@@ -146,6 +148,8 @@ func TestValidateCredentials_OwnersServerRejectsTheKey(t *testing.T) {
 		body, err := json.Marshal(map[string]any{"provider": givenserver.Name, "credentials": map[string]string{
 			"server_address": address, "server_host_key": ssh.FingerprintSHA256(host.PublicKey()),
 			"server_key": key, "server_disks": "/dev/disk/by-id/nvme-EXAMPLE",
+			"object_storage_endpoint": "https://s3.example.test", "object_storage_region": "r", "object_storage_bucket": "b",
+			"object_storage_access_key": "a", "object_storage_secret_key": "s",
 		}})
 		if err != nil {
 			t.Fatal(err)
@@ -160,6 +164,7 @@ func TestValidateCredentials_OwnersServerRejectsTheKey(t *testing.T) {
 // recorded server does not answer. extra is laid over the key in the body.
 func omWipe(t *testing.T, extra map[string]string) (*Handler, *store.Store, *fakePDM, *Deployment, int, string) {
 	t.Helper()
+	outboundtest.StandIns(t)
 	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
 	key, _ := omKey(t)
 	st, err := store.New(storeDirForBackgroundWriters(t))

@@ -218,7 +218,7 @@ POST /api/v1/auth/session handler.(*Handler).HandleAuthSessionLogout-fm 1
 POST /api/v1/auth/test-session handler.(*Handler).HandleAuthTestSession-fm 1
 POST /api/v1/billing/purchase handler.(*Handler).HandleOrgBillingPurchase-fm 3
 POST /api/v1/credentials/object-storage/validate handler.(*Handler).ValidateObjectStorageCredentials-fm 1
-POST /api/v1/credentials/validate handler.(*Handler).ValidateCredentials-fm 1
+POST /api/v1/credentials/validate Guard.(closure) 1
 POST /api/v1/deployments handler.(*Handler).CreateDeployment-fm 7
 POST /api/v1/deployments/{depId}/admin/user-access handler.(*Handler).CreateUserAccess-fm 6
 POST /api/v1/deployments/{depId}/jobs/{jobId}/retry handler.(*Handler).RetryJob-fm 3
