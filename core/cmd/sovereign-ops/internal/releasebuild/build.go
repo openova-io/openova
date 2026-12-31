@@ -40,7 +40,9 @@
 // node artifacts. Each
 // reference is resolved to a digest at the registry it is published on, never
 // at a pull-through project of the parent (package imageorigin): one that
-// cannot be fails the build, and all such are named. An image of release.OnDemand
+// cannot be fails the build, and all such are named. An image that a DaemonSet of the
+// kit runs is built for linux/amd64 and linux/arm64, else it fails the build too
+// (nodeplatforms.go). An image of release.OnDemand
 // is listed with its origin and size and is fetched there alone. An OpenTofu provider package is
 // asked for at the origin the cutover copies it from, by its listed digest
 // (tofuorigin.go); --tofu-providers asks that alone, before a candidate
@@ -88,6 +90,8 @@ type deps struct {
 	render  func(ctx context.Context, dir, release, namespace, values string) ([]byte, error)
 	// download reads an upstream file (nodeArtifacts).
 	download func(ctx context.Context, url string) ([]byte, error)
+	// platforms reads what the index r, whose digest is given, is built for (nodeplatforms.go).
+	platforms func(ctx context.Context, r ref, digest string) ([]string, error)
 }
 
 type input struct {
@@ -111,7 +115,7 @@ const usage = "usage: release-build --commit <sha> --version <V> [--channel stab
 // Main runs release-build with the registries, helm and git of this machine.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	rs := newResolver()
-	return mainWith(ctx, args, stderr, deps{resolve: rs.Resolve, fetch: helmPull("helm"), render: helmTemplate("helm"), download: rs.Download})
+	return mainWith(ctx, args, stderr, deps{resolve: rs.Resolve, fetch: helmPull("helm"), render: helmTemplate("helm"), download: rs.Download, platforms: readPlatforms})
 }
 
 // mainWith parses the flags, extracts the commit and runs the build with d.
@@ -184,6 +188,8 @@ type chartJob struct {
 	r     ref
 	where string
 	slots []*slot
+	// onNodes are the images the DaemonSets of its renderings run (chartImages).
+	onNodes []found
 }
 
 // readValueSets reads each value set of tree; the first must set every key
@@ -277,6 +283,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	sort.Strings(keys)
 	var arts []release.Artifact
 	images := append([]found(nil), kit.images...)
+	onNodes := append([]found(nil), kit.onNodes...)
 	for n, key := range keys {
 		j := jobs[key]
 		var digest string
@@ -293,6 +300,9 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 			problems = append(problems, j.where+": "+err.Error())
 		}
 		images = append(images, found...)
+		if len(j.slots) > 0 {
+			onNodes = append(onNodes, j.onNodes...)
+		}
 	}
 	arts, problems = resolveAll(ctx, d, m, images, m.path, release.KindImage, arts, problems)
 	arts, problems = resolveAll(ctx, d, m, kit.xpkgs, xpkgPathOf(v), release.KindXpkg, arts, problems)
@@ -302,9 +312,19 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	}
 	absent, unread := askTofuOrigin(ctx, d, packages)
 	problems = append(append(problems, absent...), unread...)
+	lacking, notes := judgePlatforms(ctx, d, m, onNodes)
+	var refused []string
 	if len(problems) > 0 {
 		sort.Strings(problems)
-		return nil, fmt.Errorf("%d references cannot be resolved to a digest:\n  %s", len(problems), strings.Join(problems, "\n  "))
+		refused = append(refused, fmt.Sprintf("%d references cannot be resolved to a digest:\n  %s", len(problems), strings.Join(problems, "\n  ")))
+	}
+	if len(lacking) > 0 {
+		sort.Strings(lacking)
+		refused = append(refused, fmt.Sprintf("%d images of the DaemonSets would keep a node of the kit from Ready, which runs %s:\n  %s",
+			len(lacking), strings.Join(nodePlatforms, " or "), strings.Join(lacking, "\n  ")))
+	}
+	if len(refused) > 0 {
+		return nil, errors.New(strings.Join(refused, "\n"))
 	}
 	lay := &layout{dir: filepath.Join(in.out, "oci")}
 	note := map[string]string{"org.opencontainers.image.created": in.created, "org.opencontainers.image.revision": in.version + "@sha1:" + in.commit}
@@ -340,11 +360,12 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	return append([]string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
 		fmt.Sprintf("release.yaml lists %d artifacts: %d chart, %d image, %d xpkg, %d tofu-provider, %d provider-pack, %d node-artifact", len(rel.Artifacts),
 			count[release.KindChart], count[release.KindImage], count[release.KindXpkg], count[release.KindTofuProvider], count[release.KindProviderPack], count[release.KindNodeArtifact]),
-		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, kit.notListed...), nil
+		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, append(notes, kit.notListed...)...), nil
 }
 
 // chartImages fetches the chart of j and returns the images of its
-// annotation, of its own values and of each rendering.
+// annotation, of its own values and of each rendering. It keeps those the
+// DaemonSets of the renderings run in j.onNodes.
 func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found, error) {
 	if err := os.MkdirAll(dst, 0o750); err != nil {
 		return nil, err
@@ -425,15 +446,21 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 			}
 		}
 		text, err := d.render(ctx, dir, t.release, t.namespace, file)
-		var ims []string
+		var ims, nodes []string
 		if err == nil {
 			ims, err = imagesIn(text)
+		}
+		if err == nil {
+			nodes, err = nodeImages(text)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", t.where, err)
 		}
 		for _, im := range ims {
 			out = append(out, found{im, t.where})
+		}
+		for _, im := range nodes {
+			j.onNodes = append(j.onNodes, found{im, t.where})
 		}
 	}
 	return out, nil
