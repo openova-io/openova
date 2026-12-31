@@ -84,6 +84,7 @@ EOF
 cat > "$t/bin/ownci" << 'EOF'
 #!/bin/sh
 [ "$1" = results ] && exit 0
+[ "$1" = main-judge ] && exit 0 # what holds a cut: ownci/mainhold_test.go
 exec "$OWNCI_BIN" "$@"
 EOF
 chmod +x "$t/bin/curl" "$t/bin/ownci"
