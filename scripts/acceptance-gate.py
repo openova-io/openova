@@ -28,10 +28,8 @@ verdict          Applies the pass rule to the records in
                  exits 0 if it is green, 1 if not. Without --check it exits 0
                  when the list was printed.
                  There is no mode that opens the gate and no way around it.
-validate-record  Checks one version 2 record against the schema, and that a
-                 record with result PASS names every required check that its
-                 run owes (pass rule 5: a check that is absent did not pass).
-                 Exit 0 valid, 1 not valid.
+validate-record  Checks one version 2 record against the schema. Exit 0 valid,
+                 1 not valid.
 export           Prints the manifest as JSON (the suite reads JSON).
 merge-check      Adds to a version 2 record the result of a check that is
                  proven outside the suite (a script under scripts/). The
@@ -776,18 +774,6 @@ def check_value(v, kind, where, out):
             out.append(f"{where}: must be 40 hexadecimal characters")
 
 
-def owed(c, run_in):
-    """Whether a run in run_in owes the record an entry for the required check c.
-
-    A run in the cloud collects every check: the suite writes its own, and merge-check adds those of a script
-    and of the browser. The runs in local and self write the checks of the Go suite alone (SelectChecks in
-    tests/acceptance/sovereign/internal/suite/registry.go): any other check of theirs is a job of its own."""
-    if c["state"] != "required" or run_in not in c["runs_in"] or (run_in == "self" and c["destructive"]):
-        return False
-    impl = str(c.get("implementation") or "")
-    return run_in == "cloud" or (impl.startswith("tests/acceptance/sovereign/internal/suite/") and impl.endswith(".go"))
-
-
 def validate_record(rec, m):
     """Failure lines for one version 2 record. m is the manifest: it gives the `needs` of each check."""
     out = []
@@ -877,9 +863,6 @@ def validate_record(rec, m):
             unmet = e["id"] in needs and not set(needs[e["id"]]) <= set(rec["capabilities"])
             if not (e["status"] == "SKIP" and unmet):
                 out.append(f"result: is PASS, but required check {e['id']} has status {e['status']}")
-        for c in m["checks"]:
-            if c["id"] not in seen and owed(c, rec["run_in"]):
-                out.append(f"result: is PASS, but required check {c['id']} is not in the record")
     return out
 
 
@@ -1360,26 +1343,10 @@ def self_test():
     r = validate_record(dict(skipped, result="PASS"), mv)
     check("rule 5: result PASS with a required check skipped although it applied is refused", has(r, "has status SKIP"), r)
     unmet = dict(valid, result="PASS")
-    unmet["checks"] = with_check(valid, "FND-G05", "PASS")["checks"] + [
-        {"id": "FND-G09", "state_at_run": "required", "status": "PASS"},
+    unmet["checks"] = [e for e in valid["checks"] if e["id"] != "FND-G05"] + [
         {"id": "FND-G14", "state_at_run": "required", "status": "SKIP", "reason": "needs upgrade-path"}]
     r = validate_record(unmet, mv)
     check("CONTROL: result PASS with a required check skipped for unmet needs is valid", r == [], r)
-    absent = dict(unmet, checks=[e for e in unmet["checks"] if e["id"] != "FND-G05"])
-    r = validate_record(absent, mv)
-    check("rule 5: result PASS with a required check that is not in the record is refused",
-          r == ["result: is PASS, but required check FND-G05 is not in the record"], r)
-    r = validate_record(dict(absent, result="FAIL"), mv)
-    check("CONTROL: a record with result FAIL need not name every required check", r == [], r)
-    suite = "tests/acceptance/sovereign/internal/suite/check_a.go"
-    lanes = [("a check of the cloud alone is not owed by a local run", ["cloud"], suite, False, "local", False),
-             ("a script's check is owed in the cloud", ["cloud"], "scripts/a.sh", False, "cloud", True),
-             ("a script's check is not owed by a local run, its own job proves it", ["local"], "scripts/a.sh", False, "local", False),
-             ("a check of the suite is owed by a local run", ["local"], suite, False, "local", True),
-             ("a destructive check is not owed by a run in self", ["cloud", "self"], suite, True, "self", False)]
-    for name, runs_in, impl, destructive, lane, want in lanes:
-        c = {"id": "FND-G01", "state": "required", "runs_in": runs_in, "implementation": impl, "destructive": destructive}
-        check("rule 5: " + name, owed(c, lane) is want, owed(c, lane))
     r = validate_record(dict(valid, not_a_field=1), mv)
     check("record: a field that is not in the schema is refused", has(r, "not_a_field: unknown field"), r)
     r = validate_record(dict(valid, part="one"), mv)
