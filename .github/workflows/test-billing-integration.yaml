@@ -24,6 +24,8 @@ on:
       - '.github/workflows/test-billing-integration.yaml'
       - 'core/controllers/pkg/offer/default-offer.json'
       - 'core/controllers/pkg/offer/testdata/verdicts.json'
+      - 'docs/contracts/C3-event-subjects.yaml'
+      - 'docs/contracts/C3-examples/**'
   workflow_dispatch:
 
 jobs:
@@ -66,3 +68,11 @@ jobs:
 
       - name: Run integration tests
         run: go test -race -count=1 ./...
+
+      # The shared outbox (its table, its insert and its relay) lives in the
+      # shared module; its tests need a real PostgreSQL too.
+      - name: Run the outbox's tests
+        working-directory: core/services/shared
+        env:
+          OUTBOX_TEST_PG_URL: postgres://billing:billing@localhost:5432/billing_test?sslmode=disable
+        run: go test -race -count=1 ./outbox/...
