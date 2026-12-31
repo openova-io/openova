@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T16:15:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2026-12-31T16:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,12 +309,15 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-31T15:58 | [#11966](https://github.com/openova-io/openova/pull/11966) | #7087 | docs(plan): the merged tasks BSS-623 and SVC-612 carry their |
 | 2026-12-31T16:00 | [#11965](https://github.com/openova-io/openova/pull/11965) | #7087 | docs(plan): 11 new tasks from the evening's second readers,  |
+| 2026-12-31T16:29 | [#11960](https://github.com/openova-io/openova/pull/11960) | #7087 | feat(billing): a customer's erasure reaches billing's rows |
 | 2026-12-31T15:39 | [#11959](https://github.com/openova-io/openova/pull/11959) | #7087 | docs(plan): the merged repair NET-632 carries its merge comm |
 | 2026-12-31T15:13 | [#11954](https://github.com/openova-io/openova/pull/11954) | #7087 | docs(plan): 33 new tasks, one cut in parts, decision record  |
 | 2026-12-31T14:37 | [#11951](https://github.com/openova-io/openova/pull/11951) | #7087 | docs(plan): rows FND-704, FND-705 and FND-706, three repairs |
 | 2026-12-31T15:39 | [#11947](https://github.com/openova-io/openova/pull/11947) | #7087 | fix(ci): the check round's time limits fit today's tests |
 | 2026-12-31T16:01 | [#11946](https://github.com/openova-io/openova/pull/11946) | #7087 | fix: 2 finished repairs joined onto today's main (agent work |
+| 2026-12-31T16:17 | [#11927](https://github.com/openova-io/openova/pull/11927) | #7087 | fix(catalyst-api): the test of a committed change's order wa |
 | 2026-12-31T13:41 | [#11926](https://github.com/openova-io/openova/pull/11926) | #7087 | docs(plan): row CTL-844, a test that depends on the speed of |
+| 2026-12-31T16:17 | [#11902](https://github.com/openova-io/openova/pull/11902) | #7087 | fix(release): a release is cut by itself for each batch of m |
 | 2026-12-31T15:01 | [#11895](https://github.com/openova-io/openova/pull/11895) | #7087 | fix(tenant): one launch of an order wins, whatever the clock |
 | 2026-12-31T14:55 | [#11891](https://github.com/openova-io/openova/pull/11891) | #7087 | test(acceptance): a check judges a Sovereign of one region o |
 | 2026-12-31T13:46 | [#11884](https://github.com/openova-io/openova/pull/11884) | #7087 | fix(release): every cut passes the same release guards on th |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-30T21:12 | [#11861](https://github.com/openova-io/openova/pull/11861) | #7087 | docs(plan): the runner's lock repair is a task (FND-696) |
 | 2026-12-31T03:50 | [#11860](https://github.com/openova-io/openova/pull/11860) | #7087 | docs(plan): the Git server change is a task (SEC-652) |
 | 2026-12-30T20:34 | [#11859](https://github.com/openova-io/openova/pull/11859) | #7087 | fix(gitea): the Git server moves to 1.27.3 and an account is |
-| 2026-12-30T20:38 | [#11858](https://github.com/openova-io/openova/pull/11858) | #7087 | fix(ci-runner): new rounds start before old ones are marked, |
-| 2026-12-30T20:57 | [#11857](https://github.com/openova-io/openova/pull/11857) | #7087 | fix(ci-runner): a status write refused for GitHub's spent ho |
-| 2026-12-30T20:12 | [#11855](https://github.com/openova-io/openova/pull/11855) | #7087 | feat(cutover): the owner sees whether the parent is out of t |
 
 ---
 
