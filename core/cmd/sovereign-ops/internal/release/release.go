@@ -18,7 +18,9 @@
 //	                   regions run on it (propagate, package bringup); only
 //	                   then is the bootstrap key revoked with the own key as
 //	                   signer and a probe with it rejected; revoke runs only
-//	                   after verify-new;
+//	                   after verify-new. On a Sovereign on more than one cloud
+//	                   the state of every cloud must be in its own hands and
+//	                   each further cloud accept its key before any of this;
 //	access-revoke      every further region gets an account of the
 //	                   installation's own, region-peer; the console API carries
 //	                   its login in every kubeconfig the installation keeps,
@@ -34,7 +36,9 @@
 //	                   list of each bootstrap unit ownership-pivot moved
 //	                   (first: provisioner-access) is committed empty in the
 //	                   repository of the regions, so the unit's managed
-//	                   Workspace removes the parent's rule;
+//	                   Workspace removes the parent's rule. On more than one
+//	                   cloud the rule is then removed on each by a call and read
+//	                   back as gone (clouds.go);
 //	session-key-renew  the console API makes a new key for the sessions it
 //	                   signs and stores it over the present one; one API
 //	                   serves every region. A session signed before must be
@@ -46,14 +50,16 @@
 //	                   what it holds, once the custody bundle is seen to hold
 //	                   the state of every cloud of the Sovereign and the
 //	                   pivot's record says each is in the Sovereign's own
-//	                   bucket and planned there; its custody
+//	                   bucket and planned there, and, on more than one cloud,
+//	                   each accepts the Sovereign's key; its custody
 //	                   report is stored, and a key the parent uses itself, or
 //	                   knows from another installation, is marked shared;
 //	custody-proof      the Sovereign proves on its own that the parent holds
 //	                   nothing: in mode minted the bootstrap key is rejected,
 //	                   no parent-bootstrap object is left, every further
 //	                   region refuses the login the parent held, every bootstrap
-//	                   unit's address list is empty, the sessions are signed
+//	                   unit's address list is empty, each of several clouds is
+//	                   read as closed for the parent, the sessions are signed
 //	                   with the renewed key, the stored report is
 //	                   empty and no Secret carries a parent credential. Only
 //	                   then is the custody holder written as self. The

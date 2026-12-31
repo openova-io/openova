@@ -1,8 +1,9 @@
 // Command provider-identity mints, rotates, revokes and probes the cloud
-// identity of one Sovereign, and works on the keys of the identity a supplied
-// key belongs to, through the adapter of its provider pack.
+// identity of one Sovereign, works on the keys of the identity a supplied key
+// belongs to, and closes and reads the network access the creation opened for
+// the parent, through the adapter of its provider pack.
 //
-// Usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name>
+// Usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-make|own-key-disable|own-key-enable|own-key-delete|parent-access-close|parent-access-read> --provider <name>
 //
 // It reads one JSON object on standard input and writes one on standard
 // output. A credential comes in and goes out only there: never in an
@@ -21,6 +22,14 @@
 //	own-key-make     {"credentials":{...}}                 {"identity":"...","keyId":"...","credentials":{...}}
 //	own-key-disable  {"credentials":{...},"keyId":"..."}   {}; own-key-enable and own-key-delete are alike
 //
+//	parent-access-close  {"credentials":{...},"deploymentId":"...","sovereignFqdn":"...",
+//	                      "regions":[{"code":"...","cloudRegion":"..."}],"sources":["<IPv4 range>"]}   {}
+//	parent-access-read   the same                                                         {"open":["..."]}
+//
+// parent-access-close removes the rules that let the sources reach the
+// Kubernetes API port. That they are gone is said by parent-access-read alone:
+// an empty list is the cloud's answer that nothing is open.
+//
 // lastUsedAt is there only when the cloud answered a time; without it
 // lastUsedUnread says why, and nothing says that the key was not used.
 //
@@ -29,7 +38,8 @@
 //	0  done (probe: the cloud accepts the credentials)
 //	3  probe only: the cloud answered that it does not accept them
 //	4  the pack cannot do the verb (mint, rotate and revoke on a pack that
-//	   cannot mint identities, the own-key verbs on one that has none)
+//	   cannot mint identities, the own-key verbs on one that has none, the
+//	   parent-access verbs on one that has no such call)
 //	5  own-key verbs: the identity lacks the right for the call
 //	6  own-key-make: the identity holds as many keys as the cloud allows
 //	7  own-key verbs: the caller is no user with keys of its own
@@ -39,6 +49,7 @@
 //	1  every other failure: wrong usage, an input refused, a pack that is
 //	   not known, the cloud refused the call or did not answer; for probe,
 //	   the state of the key is not known and is neither live nor dead; for
+//	   the parent-access verbs, what is open is not known; for
 //	   own-key-make, a key may have been made, and the call is not repeated;
 //	   for the other own-key verbs, the state is read with own-key-inspect
 //
@@ -99,7 +110,7 @@ const maxInput = 1 << 20
 // redacted replaces a credential value in a line of standard error.
 const redacted = "[redacted]"
 
-const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name>"
+const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-make|own-key-disable|own-key-enable|own-key-delete|parent-access-close|parent-access-read> --provider <name>"
 
 // request is the input of every verb. fields names which keys each verb
 // takes; a key a verb does not take is refused.
@@ -109,6 +120,9 @@ type request struct {
 	SovereignFQDN string            `json:"sovereignFqdn"`
 	KeyID         string            `json:"keyId"`
 	RequestID     string            `json:"requestId"`
+
+	Regions []providers.ParentAccessRegion `json:"regions"`
+	Sources []string                       `json:"sources"`
 }
 
 // fields are the input keys of each verb besides credentials, all required.
@@ -123,7 +137,16 @@ var fields = map[string][]string{
 	"own-key-disable": {"keyId"},
 	"own-key-enable":  {"keyId"},
 	"own-key-delete":  {"keyId"},
+
+	verbAccessClose: {"deploymentId", "sovereignFqdn", "regions", "sources"},
+	verbAccessRead:  {"deploymentId", "sovereignFqdn", "regions", "sources"},
 }
+
+// The verbs of the network access the creation opened for the parent.
+const (
+	verbAccessClose = "parent-access-close"
+	verbAccessRead  = "parent-access-read"
+)
 
 // The value rules of the input keys. A value that breaks one is refused with
 // the key's name, never with the value.
@@ -176,6 +199,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	prober, canProbe := cp.(providers.KeyProber)
 	manager, canMint := cp.(providers.IdentityManager)
 	owner, canOwn := cp.(providers.OwnKeyManager)
+	access, canClose := cp.(providers.ParentAccess)
 	own := strings.HasPrefix(verb, "own-key-")
 	can := canMint
 	switch {
@@ -183,6 +207,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		can = canOwn
 	case verb == "probe":
 		can = canProbe
+	case verb == verbAccessClose || verb == verbAccessRead:
+		can = canClose
 	}
 	if !can {
 		return fail(exitUnsupported, "%s: not supported by the pack %s", verb, cp.Name())
@@ -250,6 +276,15 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return fail(exitFailed, "revoke: %v", err)
 		}
 		answer = struct{}{}
+	case verbAccessClose, verbAccessRead:
+		answer, err = parentAccess(ctx, access, verb, providers.ParentAccessInput{Creds: in.Creds, DeploymentID: in.DeploymentID,
+			SovereignFQDN: in.SovereignFQDN, Regions: req.Regions, Sources: req.Sources})
+		if errors.Is(err, providers.ErrNotSupported) {
+			return fail(exitUnsupported, "%s: not supported by the pack %s", verb, cp.Name())
+		}
+		if err != nil {
+			return fail(exitFailed, "%s: what is open for the parent is not known: %v", verb, err)
+		}
 	default:
 		call := manager.MintIdentity
 		if verb == "rotate" {
@@ -272,6 +307,19 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return fail(exitFailed, "%s: standard output: %v", verb, err)
 	}
 	return exitDone
+}
+
+// parentAccess runs one verb of the parent's network access and returns its
+// answer.
+func parentAccess(ctx context.Context, a providers.ParentAccess, verb string, in providers.ParentAccessInput) (any, error) {
+	if verb == verbAccessClose {
+		return struct{}{}, a.CloseParentAccess(ctx, in)
+	}
+	open, err := a.OpenParentAccess(ctx, in)
+	if open == nil {
+		open = []string{}
+	}
+	return map[string][]string{"open": open}, err
 }
 
 // ownKey runs one own-key verb and returns its answer. secrets are the values
@@ -446,6 +494,14 @@ func checkRequest(verb string, req *request, keys map[string]bool) error {
 		if allowed[c.key] && !c.re.MatchString(c.value) {
 			return fmt.Errorf("the value of %s does not match %s", c.key, c.re)
 		}
+	}
+	if allowed["regions"] {
+		for _, r := range req.Regions {
+			if !reToken.MatchString(r.Code) || r.CloudRegion != "" && !reToken.MatchString(r.CloudRegion) {
+				return errors.New("a value of regions is not a name")
+			}
+		}
+		return providers.ParentAccessInput{Regions: req.Regions, Sources: req.Sources}.Check()
 	}
 	return nil
 }

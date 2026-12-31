@@ -98,7 +98,7 @@ func (p *Provider) InspectOwnKeys(ctx context.Context, creds providers.ProviderC
 // callerUser is the user that signs with creds. Neither the root of the account
 // nor a session has access keys that this adapter may work on.
 func (p *Provider) callerUser(ctx context.Context, creds providers.ProviderCreds) (string, error) {
-	status, body, err := p.callerIdentity(ctx, creds)
+	status, body, _, err := p.callerIdentity(ctx, creds)
 	if err != nil {
 		return "", err
 	}

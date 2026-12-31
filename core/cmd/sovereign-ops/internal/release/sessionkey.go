@@ -45,7 +45,7 @@ const (
 // not answer fails the sub-step with the present key still in use. A repeat
 // makes one more key.
 func (r *releaser) sessionKeyRenew(ctx context.Context) (string, map[string]string, error) {
-	regs, left, err := r.parentAccessLeft(ctx)
+	regs, left, _, err := r.parentAccessLeft(ctx)
 	if err != nil {
 		return "", nil, err
 	}
