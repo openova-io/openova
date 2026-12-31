@@ -127,6 +127,10 @@ git -C "$W/seed" push -q origin side
 git -C "$W/seed" switch -q main
 RC_COHERENCE_CMD=true run 4 "cut: --commit not on main" cut --commit "$SIDE"
 if grep -c -F "is not on origin/main" "$W/err" >/dev/null; then ok "cut: says the commit is not on main"; else bad "cut: no reason given"; fi
+# FND-652: the guard that builds the whole release judges a commit given too; no chart is excepted.
+RC_COHERENCE_CMD=true RC_CUT_TIME=20000101T000001Z RC_CUT_GUARDS='[ "$CUT_COMMIT${CUT_PUBLISHES-unset}" = '"$C1"' ] && ! echo "no such image" >&2' \
+  run 1 "cut: --commit whose release cannot be built" cut --commit "$C1"
+if grep -c -F "no such image" "$W/err" >/dev/null; then ok "cut: says why the release cannot be built"; else bad "cut: the builder's words are lost"; fi
 RC_COHERENCE_CMD=true RC_CUT_TIME=yesterday run 4 "cut: a malformed RC_CUT_TIME" cut
 run 4 "cut: an unknown argument" cut --force
 run 4 "an unknown command" move

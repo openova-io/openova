@@ -55,8 +55,10 @@
 //	(c) one commit, signed with that key, with the trailers `Candidate-Cut: <time>` and
 //	    `Pending-Applied: <commit of release/pending, or none>` and `[skip ci]` in its subject.
 //	    Each -guard runs as `bash -c <cmd>` in a checkout of that commit (CUT_COMMIT and CUT_BASE
-//	    in its environment) BEFORE the first chart is published; one that fails refuses the cut:
-//	    nothing is published and nothing reaches main. Then the charts are published and signed
+//	    in its environment, and CUT_PUBLISHES: the charts this cut publishes after the guards,
+//	    `<name> <version> <chart dir> <commit>` a line) BEFORE the first chart is published; one
+//	    that fails refuses the cut: nothing is published and nothing reaches main. Then the charts
+//	    are published and signed
 //	    (publish.go) in their order, each packaged from that commit, and the commit is brought to
 //	    main (join.go): as a fast forward while main is at H, else as the second parent of a merge
 //	    commit on main's head, signed too, with the trailer `Candidate-Joined: <the cut's commit>`.
@@ -80,7 +82,8 @@
 //	cd tools/guards && go run ./cmd/release-cut guards [-repo <dir>] [-commit <commit>] -guard <cmd>...
 //
 // runs the guards in a checkout of one commit as batch does (guards.go), for the same caller, which
-// gives both the same list. Without a -guard it refuses. CUT_BASE is the commit itself.
+// gives both the same list. Without a -guard it refuses. CUT_BASE is the commit itself and
+// CUT_PUBLISHES is empty: the cut publishes nothing for a commit that is given.
 //
 //	cd tools/guards && go run ./cmd/release-cut hold -repo <dir> -message <subject> [-remote origin] [-source HEAD] [-time <RFC 3339>] [-attempts 5] <path>...
 //

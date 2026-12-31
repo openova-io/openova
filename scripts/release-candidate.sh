@@ -19,6 +19,8 @@
 #     the cut takes that base of main itself, once the release guards passed on it. The commit carries
 #     "Candidate-Cut: <time>", and a rerun takes that time again, so it names the same rc/<id>. A refusal of that step is exit 1;
 #     the batch command names the line or the guard on stderr and nothing reaches main.
+#     One guard builds the whole release of the commit and keeps nothing of it: a chart, an
+#     image or a package that a release could not take refuses the cut, named.
 #     The commit is made from ONE commit of main, --base or the head of main at the start, and main
 #     goes on merging meanwhile: when it moved, the commit reaches it through a merge commit (the
 #     join) and the candidate is still the commit the guards judged. What main merged behind the
@@ -281,16 +283,20 @@ guards() {
 
 # The release guards the cut's commit passes in a checkout of it BEFORE its first chart is
 # published, one a line, the quick ones first: a failing one refuses the cut, nothing is published
-# and nothing reaches main. None may need a chart this cut publishes: what reads the registry for
-# them is the whole coherence check after the push. The one with --tofu-providers asks the origin
-# for each listed OpenTofu provider package, which no cut publishes: one that is absent and one that
-# could not be read both refuse the cut, each named in the builder's words. GOTOOLCHAIN=auto: the
-# callers set up the Go of tools/guards, and sovereign-ops names a newer one.
+# and nothing reaches main. None may ask the registry for a chart this cut publishes.
+# The one with --before-publish is the whole release builder (FND-652), the program the stage job of
+# the release train runs after the cut: every chart, image and package of the release is resolved,
+# and one that is absent or could not be read refuses the cut, named in the builder's words with the
+# chart that names it. CUT_PUBLISHES names the charts of this cut: their files are taken from the
+# commit, and only their digest, which exists after the publish, is said to be not judged. It adds
+# at most 15 minutes to a cut: 14 min 11 s measured on a build host with all 101 charts built from
+# their files (6.7 s a chart; 223 images asked in 172 s), and a cut builds only those it publishes.
+# GOTOOLCHAIN=auto: the callers set up the Go of tools/guards, and sovereign-ops names a newer one.
 # shellcheck disable=SC2016
 CUT_GUARDS='cd tools/guards && go run ./cmd/sovereign-ops-pin
 cd tools/guards && go run ./cmd/release-push
 bash scripts/check-train-coherent.sh --no-ghcr --no-fetch >&2
-cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit HEAD --version 0.0.0 --tofu-providers >&2
+cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit "$CUT_COMMIT" --version 0.0.0 --before-publish "$CUT_PUBLISHES" >&2
 KIT_RENDER_DIR="$(mktemp -d)" bash scripts/check-freshprov-image-registry.sh --list-images >/dev/null
 python3 scripts/check-release-lockstep-writer.py --scratch-dir "$(mktemp -d)"'
 

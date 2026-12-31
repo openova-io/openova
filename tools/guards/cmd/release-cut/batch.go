@@ -435,7 +435,7 @@ func makeCut(o cutOptions) (string, error) {
 		if err := o.step("guards"); err != nil {
 			return "", err
 		}
-		if err := judge(w, o.stderr, o.guards, head, head); err != nil {
+		if err := judge(w, o.stderr, o.guards, head, head, p.publishes(head)); err != nil {
 			return "", err
 		}
 		if err := p.publish(o, w, head); err != nil {
@@ -485,7 +485,7 @@ func makeCut(o cutOptions) (string, error) {
 	if err := o.step("guards"); err != nil {
 		return "", err
 	}
-	if err := judge(w, o.stderr, o.guards, commit, head); err != nil {
+	if err := judge(w, o.stderr, o.guards, commit, head, p.publishes(commit)); err != nil {
 		return "", err
 	}
 	if err := p.publish(o, w, commit); err != nil {
