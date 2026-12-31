@@ -665,32 +665,15 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	}
 
 	// Step 4 — local state cleanup. Three things to clean:
-	//   - kubeconfig file (mode 0600 per file)
+	//   - kubeconfigs of every region, their peer credentials and node addresses (the first-boot logs stay)
 	//   - tofu workdir of each provider group (Destroy leaves them all)
 	//   - on-disk deployment record JSON
 	// A retained record keeps its kubeconfigs: the second wipe drains the cluster with them.
-	if h.kubeconfigsDir != "" && !report.RecordRetained {
-		// Primary kubeconfig.
-		kcPath := filepath.Join(h.kubeconfigsDir, id+".yaml")
-		if err := os.Remove(kcPath); err != nil && !os.IsNotExist(err) {
-			report.Errors = append(report.Errors, "remove kubeconfig: "+err.Error())
-		} else if err == nil {
-			emit("wipe", "info", "kubeconfig file removed: "+kcPath)
-		}
-		// Multi-region secondaries — <id>-<region>.yaml glob.
-		if entries, derr := os.ReadDir(h.kubeconfigsDir); derr == nil {
-			prefix := id + "-"
-			for _, e := range entries {
-				n := e.Name()
-				if strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ".yaml") {
-					p := filepath.Join(h.kubeconfigsDir, n)
-					if rerr := os.Remove(p); rerr != nil && !os.IsNotExist(rerr) {
-						report.Errors = append(report.Errors, "remove secondary kubeconfig "+n+": "+rerr.Error())
-					} else if rerr == nil {
-						emit("wipe", "info", "secondary kubeconfig file removed: "+p)
-					}
-				}
-			}
+	if !report.RecordRetained {
+		if err := lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()); err != nil {
+			report.Errors = append(report.Errors, "remove kubeconfigs: "+err.Error())
+		} else {
+			emit("wipe", "info", "no kubeconfig, peer credential or node address of "+id+" is left")
 		}
 	}
 
