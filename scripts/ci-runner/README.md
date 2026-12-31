@@ -401,8 +401,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   Every other image a Sovereign runs is rebuilt by a push to its own paths the same way (the
   list after `build-sovereign-ops.yaml`: `build-bp-fingate.yaml` and twelve more); before this
   list had them, a merge changed their source and their pin stayed on the old image (bp-fingate's
-  tag stayed `""`). `build-projector.yaml` is not run: no Sovereign runs its image (the catalyst
-  chart ships it off).
+  tag stayed `""`). `build-projector.yaml` runs too, last of them: the catalyst chart ships its service
+  off but pins its image, and a cut refuses while a pinned image is older than its code.
   Nineteen more, from `access-controller-build.yaml` to `build-vm-migration.yaml`, had no line,
   so a push to their paths ended "not run here" and their images stayed old. Four that publish
   are not run and say why in a `#` line: `mirror-crossplane-packages.yaml` (third-party

@@ -28,7 +28,8 @@
 //	    them: they name the images built from H, whose build ended behind a later merge.
 //	    The node content the result pins is then judged as the API judges it (nodecontent.go): a
 //	    provider's profile that needs it and a pair of values that is empty or incomplete refuse
-//	    the cut, named with the build that fills them.
+//	    the cut, named with the build that fills them. So does content that is older than the files
+//	    it is built from (builtfrom.go), named with the files and the commits that changed them.
 //	(b) the release set is what -content-check (scripts/check-chart-content-after-version.py)
 //	    lists on the result; leaves first, the umbrella products/catalyst/chart last. Each chart
 //	    gets the registry's highest version + 1 unless the registry holds a version whose content
@@ -54,8 +55,10 @@
 //	(c) one commit, signed with that key, with the trailers `Candidate-Cut: <time>` and
 //	    `Pending-Applied: <commit of release/pending, or none>` and `[skip ci]` in its subject.
 //	    Each -guard runs as `bash -c <cmd>` in a checkout of that commit (CUT_COMMIT and CUT_BASE
-//	    in its environment) BEFORE the first chart is published; one that fails refuses the cut:
-//	    nothing is published and nothing reaches main. Then the charts are published and signed
+//	    in its environment, and CUT_PUBLISHES: the charts this cut publishes after the guards,
+//	    `<name> <version> <chart dir> <commit>` a line) BEFORE the first chart is published; one
+//	    that fails refuses the cut: nothing is published and nothing reaches main. Then the charts
+//	    are published and signed
 //	    (publish.go) in their order, each packaged from that commit, and the commit is brought to
 //	    main (join.go): as a fast forward while main is at H, else as the second parent of a merge
 //	    commit on main's head, signed too, with the trailer `Candidate-Joined: <the cut's commit>`.
@@ -79,7 +82,16 @@
 //	cd tools/guards && go run ./cmd/release-cut guards [-repo <dir>] [-commit <commit>] -guard <cmd>...
 //
 // runs the guards in a checkout of one commit as batch does (guards.go), for the same caller, which
-// gives both the same list. Without a -guard it refuses. CUT_BASE is the commit itself.
+// gives both the same list. Without a -guard it refuses. CUT_BASE is the commit itself and
+// CUT_PUBLISHES is empty: the cut publishes nothing for a commit that is given.
+//
+//	cd tools/guards && go run ./cmd/release-cut images [-repo <dir>] [-commit <commit>] [-pending <ref>] [-held]
+//
+// says for every image of ours that a workflow builds whether the commit names a build of its newest
+// code (images.go): fresh, older with the changes it lacks, not judged with the reason, or not in the
+// release. It reads Git alone and writes nothing. It is one of the guards of every cut (CUT_GUARDS
+// of scripts/release-candidate.sh), which refuses while one is older or not judged.
+// -held counts the pins held on release/pending: what the next cut of a commit of main would name.
 //
 //	cd tools/guards && go run ./cmd/release-cut hold -repo <dir> -message <subject> [-remote origin] [-source HEAD] [-time <RFC 3339>] [-attempts 5] <path>...
 //
@@ -88,7 +100,9 @@
 // compare-and-swap push (fetch, append, push; a refused push reads and appends again; no merge of
 // main, ever). A pin of a direct-pin manifest of the kit is not held: it is written to main at
 // once, signed, as P4 allows, with the trailer `Built-From: <source>`. -source is the commit the
-// image was built from, which the checkout's HEAD need not be. Prints `<commit> <ref>` per branch written.
+// image was built from, which the checkout's HEAD need not be. When no line moved and the message
+// names the digest a line pins already, that line is held again with the new source (builtAgain).
+// Prints `<commit> <ref>` per branch written.
 //
 //	cd tools/guards && go run ./cmd/release-cut push-check -repo <dir> -actor <login> [-since <sha>] -before <sha> -after <sha>
 //
@@ -138,7 +152,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		say(stderr, "usage: release-cut since-candidate|batch|node-content|guards|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
+		say(stderr, "usage: release-cut since-candidate|batch|node-content|images|guards|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
 		return 2
 	}
 	switch args[0] {
@@ -148,6 +162,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runBatch(args[1:], stdout, stderr)
 	case "node-content":
 		return runNodeContent(args[1:], stderr)
+	case "images":
+		return runImages(args[1:], stdout, stderr)
 	case "guards":
 		return runGuards(args[1:], stderr)
 	case "push-check":
@@ -163,7 +179,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "sites":
 		return runSites(stdout)
 	}
-	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, guards, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
+	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, images, guards, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
 	return 2
 }
 
