@@ -39,7 +39,7 @@ func definitionFiles(t *testing.T, root fs.FS) []string {
 		"platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml",
 		// INF-490: the machine operations policy routes
 		// (internal/machines/routes) write these kinds.
-		"platform/machine-operations/chart/crds/hardeningbaselines.yaml", "platform/machine-operations/chart/crds/machinesources.yaml",
+		"platform/machine-operations/chart/crds/hardeningbaselines.yaml", "platform/machine-operations/chart/crds/machinesources.yaml", "platform/machine-operations/chart/crds/machineworkers.yaml",
 		"platform/machine-operations/chart/crds/maintenancewindows.yaml", "platform/machine-operations/chart/crds/patchpolicies.yaml",
 		"platform/machine-operations/chart/crds/scanpolicies.yaml",
 		// MIG-151: the migration routes (internal/migration) write these kinds.

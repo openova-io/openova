@@ -429,6 +429,11 @@ rules:
   - apiGroups: ["machines.openova.io"]
     resources: ["testscopes"]
     verbs: ["get", "list", "watch", "patch"]
+  # INF-634 — the machines that join as workers (k8scache kind machineworker).
+  # Read-only: an order and its removal go through Git.
+  - apiGroups: ["machines.openova.io"]
+    resources: ["machineworkers"]
+    verbs: ["get", "list", "watch"]
   # INF-260 — the VirtualMachine claims of bp-crossplane-claims (k8scache kind
   # virtualmachine). The Virtual machines page reads them through the state
   # stream; without this rule the informer is refused and the page stays empty.
