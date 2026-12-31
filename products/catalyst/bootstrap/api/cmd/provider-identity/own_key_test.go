@@ -119,6 +119,17 @@ func TestOwnKeyVerbs(t *testing.T) {
 	}
 }
 
+// TestInspectSaysNoUse: noUse stands only where the cloud said it, so a failed
+// reading is never taken for an unused key.
+func TestInspectSaysNoUse(t *testing.T) {
+	for unread, want := range map[string]bool{providers.NoUseReported: true, "throttled": false, "": false} {
+		out, err := json.Marshal(inspectAnswer(providers.OwnKeys{Keys: []providers.OwnKey{{ID: "key-1", LastUsedUnread: unread}}}))
+		if err != nil || strings.Contains(string(out), `"noUse":true`) != want {
+			t.Errorf("%q: %s, %v", unread, out, err)
+		}
+	}
+}
+
 // TestAnswerToCall: each kind of call is asked for by its name, and a kind that is
 // not known, or one for another verb, is refused before the pack is asked.
 func TestAnswerToCall(t *testing.T) {

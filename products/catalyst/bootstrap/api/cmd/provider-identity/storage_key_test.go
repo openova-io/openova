@@ -29,6 +29,10 @@ func (s store) ReadStorageKeys(context.Context, providers.StorageKeyInput) (prov
 	return providers.OwnKeys{User: "shop-obj", Keys: []providers.OwnKey{{ID: storeKey, Active: true}, {ID: "STOREKEYNEW0002NEW2", Active: true}}}, nil
 }
 
+func (s store) IdentityAddress(providers.ProviderCreds) (string, error) {
+	return "https://identity.example.test", nil
+}
+
 func (s store) DisableStorageKey(_ context.Context, in providers.StorageKeyInput) error {
 	*s.changes++
 	if s.refuse {
@@ -42,7 +46,8 @@ func (s store) EndStorageKey(ctx context.Context, in providers.StorageKeyInput) 
 }
 
 func TestStorageKeyVerbs(t *testing.T) {
-	const measured = `, measured: {day: "2026-12-01", caller: true, offAnswer: 403 Off, deletedAnswer: 403 Gone, lastUseDelaySeconds: 1, lastUseRoundingSeconds: 1}`
+	const measured = `, measured: {version: 2, pack: store, address: "https://identity.example.test", calls: [identity, machines, storage], day: "2026-12-01", caller: true, offAnswer: 403 Off, deletedAnswer: 403 Gone, lastUseDelaySeconds: 1, lastUseRoundingSeconds: 1}`
+	elsewhere := strings.Replace(measured, "https://identity.example.test", "https://identity.other.test", 1)
 	in := func(more string) string {
 		return `{"credentials":{"access_key":"` + cloudKey + `","secret_key":` + jsonString(inSecret) + `},"identity":"shop-obj","keyId":"` + storeKey + `"` + more + `}`
 	}
@@ -52,17 +57,18 @@ func TestStorageKeyVerbs(t *testing.T) {
 		code, changes                 int
 		says                          string
 	}{
-		"read":              {"inspect", "installation", "", in(""), false, 0, 0, `"state":"active"`},
-		"switch off":        {"disable", "installation", measured, in(`,"shared":false`), false, 0, 1, `"state":"off","changed":true`},
-		"no mark":           {"disable", "installation", measured, in(""), false, 11, 0, "no mark"},
-		"shared":            {"disable", "installation", measured, in(`,"shared":true`), false, 11, 0, "shared"},
-		"not measured":      {"disable", "installation", "", in(`,"shared":false`), false, 11, 0, "not measured"},
-		"end before off":    {"delete", "installation", measured, in(`,"shared":false`), false, 11, 0, "switched off first"},
-		"the cloud refuses": {"disable", "installation", measured, in(`,"shared":false`), true, 5, 1, "right-missing"},
-		"an owner's key":    {"delete", "owner", measured, in(`,"shared":false`), false, 4, 0, "only the owner"},
-		"the cloud key":     {"inspect", "cloud-key", measured, in(""), false, 4, 0, "no separate key"},
-		"an unknown key":    {"disable", "installation", measured, in(`,"force":true`), false, 1, 0, "does not take"},
-		"no key id":         {"disable", "installation", measured, `{"credentials":{"access_key":"another-access"},"shared":false}`, false, 1, 0, "keyId"},
+		"read":               {"inspect", "installation", "", in(""), false, 0, 0, `"state":"active"`},
+		"switch off":         {"disable", "installation", measured, in(`,"shared":false`), false, 0, 1, `"state":"off","changed":true`},
+		"no mark":            {"disable", "installation", measured, in(""), false, 11, 0, "no mark"},
+		"shared":             {"disable", "installation", measured, in(`,"shared":true`), false, 11, 0, "shared"},
+		"not measured":       {"disable", "installation", "", in(`,"shared":false`), false, 11, 0, "not measured"},
+		"measured elsewhere": {"disable", "installation", elsewhere, in(`,"shared":false`), false, 11, 0, "another one"},
+		"end before off":     {"delete", "installation", measured, in(`,"shared":false`), false, 11, 0, "switched off first"},
+		"the cloud refuses":  {"disable", "installation", measured, in(`,"shared":false`), true, 5, 1, "right-missing"},
+		"an owner's key":     {"delete", "owner", measured, in(`,"shared":false`), false, 4, 0, "only the owner"},
+		"the cloud key":      {"inspect", "cloud-key", measured, in(""), false, 4, 0, "no separate key"},
+		"an unknown key":     {"disable", "installation", measured, in(`,"force":true`), false, 1, 0, "does not take"},
+		"no key id":          {"disable", "installation", measured, `{"credentials":{"access_key":"another-access"},"shared":false}`, false, 1, 0, "keyId"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, changes := t.TempDir(), 0

@@ -49,6 +49,9 @@ type StorageKeyReader interface {
 // cloud changed nothing; after any other error the state is read again.
 type StorageKeyManager interface {
 	StorageKeyReader
+	// IdentityAddress is that of OwnKeyManager: the address of the identity
+	// service that ends the key, which the record of a measurement names.
+	IdentityAddress(creds ProviderCreds) (string, error)
 	DisableStorageKey(ctx context.Context, in StorageKeyInput) error
 	// EndStorageKey deletes the key, which cannot be undone.
 	EndStorageKey(ctx context.Context, in StorageKeyInput) error

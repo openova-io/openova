@@ -355,6 +355,10 @@ type OwnKeyCandidate interface {
 	OwnKeyCandidate() OwnKeyManager
 }
 
+// NoUseReported is OwnKey.LastUsedUnread where the cloud was read and answered
+// that it knows no use of the key. Every other reason is a failed reading.
+const NoUseReported = "the cloud reports no use of the key"
+
 // OwnKey is one key of an identity.
 type OwnKey struct {
 	ID string
@@ -364,8 +368,8 @@ type OwnKey struct {
 	CreatedAt time.Time
 	// LastUsedAt is when the cloud last saw a use of the key, as it reports it.
 	// How late and how coarsely it does stands in the pack's profile.
-	// The zero time is no reading, for the reason in LastUsedUnread; it never
-	// means that the key was not used.
+	// The zero time is no reading, for the reason in LastUsedUnread. Only the
+	// reason NoUseReported is the cloud's word that it knows no use of the key.
 	LastUsedAt     time.Time
 	LastUsedUnread string
 }

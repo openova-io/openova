@@ -104,6 +104,8 @@ func TestInspectOwnKeys(t *testing.T) {
 	// A last use that is not there is unread, never a time and never "unused".
 	for name, a := range map[string][2]string{
 		"never used": {"200", lastUsed("<ServiceName>N/A</ServiceName>")},
+		"no answer":  {"200", "<GetAccessKeyLastUsedResponse/>"},
+		"throttled":  {"400", fault("Throttling")},
 		"no time":    {"200", lastUsed("<LastUsedDate>yesterday</LastUsedDate>")},
 		"refused":    {"403", fault("AccessDenied")},
 		"5xx":        {"503", ""},
@@ -112,7 +114,10 @@ func TestInspectOwnKeys(t *testing.T) {
 		f := &cloudFake{arn: user, answers: map[string][2]string{"ListAccessKeys": {"200", twoKeys}, "GetAccessKeyLastUsed": a}}
 		got, err := f.serve(t).InspectOwnKeys(context.Background(), fixtureCreds())
 		if err != nil || len(got.Keys) != 2 || !got.Keys[0].LastUsedAt.IsZero() || got.Keys[0].LastUsedUnread == "" {
-			t.Errorf("%s: %+v, %v", name, got, err)
+			t.Fatalf("%s: %+v, %v", name, got, err)
+		}
+		if (got.Keys[0].LastUsedUnread == providers.NoUseReported) != (name == "never used") {
+			t.Errorf("%s: %q", name, got.Keys[0].LastUsedUnread)
 		}
 	}
 

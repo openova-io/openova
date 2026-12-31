@@ -38,6 +38,8 @@ type standIn struct {
 	lateGone time.Duration // how long an ended key still works
 	ended    time.Time
 	answered map[string]int // calls by key and kind
+	lists    int
+	onList   func(n int, k *ListedKey) // changes what the n-th list says of the measured key
 }
 
 const gateID, ownID, madeID, testPack, testAddress = "KEY-GATE", "KEY-MINE", "KEY-MADE", "lab", "https://identity.example.test"
@@ -83,11 +85,16 @@ func (s *standIn) List(_ context.Context, signer string) ([]ListedKey, error) {
 	if err := s.call("list"); err != nil {
 		return nil, err
 	}
+	s.lists++
 	var out []ListedKey
 	for id, on := range s.keys {
 		k := ListedKey{ID: id, Active: on}
 		if id == ownID {
 			k.LastUsed = s.report(s.now)
+			k.NoUse = k.LastUsed.IsZero()
+			if s.onList != nil {
+				s.onList(s.lists, &k)
+			}
 		}
 		out = append(out, k)
 	}
@@ -320,6 +327,26 @@ func TestMeasureUnsure(t *testing.T) {
 	}
 }
 
+// TestMeasureOldUse: a use from before the run that the cloud reports only while
+// the key is measured ends the run before the switch-off: something else uses the
+// key. One that a cloud rounds to a little before the run does not.
+func TestMeasureOldUse(t *testing.T) {
+	for before, stays := range map[time.Duration]bool{72 * time.Hour: true, 2 * time.Hour: true, stepBack + time.Minute: true, 10 * time.Minute: false} {
+		s := newStandIn()
+		s.delay = 10 * time.Minute
+		old := s.now.Add(-before)
+		s.onList = func(n int, k *ListedKey) {
+			if n > 1 && n < 5 && k.LastUsed.IsZero() {
+				k.LastUsed, k.NoUse = old, false
+			}
+		}
+		got, _, err := s.measure(context.Background())
+		if s.keys[ownID] != stays || (got == nil) != stays || errors.Is(err, ErrUnsure) != stays || stays && (len(s.changes) != 0 || !strings.Contains(err.Error(), "from before this run")) {
+			t.Errorf("a use %s before the run: %+v, %v, changes %v", before, got, err, s.changes)
+		}
+	}
+}
+
 func stopAt(n, at int, stop func()) {
 	if n == at {
 		stop()
@@ -340,6 +367,9 @@ var notTheTwo = map[string]struct {
 	"the signing key is off":   {func(s *standIn, _ *Subject[string]) { s.keys[gateID] = false }, "exactly the two"},
 	"the measured key is off":  {func(s *standIn, _ *Subject[string]) { s.keys[ownID] = false }, "exactly the two"},
 	"another key beside it":    {func(s *standIn, _ *Subject[string]) { s.keys = map[string]bool{gateID: true, "KEY-ELSE": true} }, "exactly the two"},
+	"a last use that is not read": {func(s *standIn, _ *Subject[string]) {
+		s.onList = func(n int, k *ListedKey) { k.LastUsed, k.NoUse = time.Time{}, false }
+	}, "could not be read"},
 	"a key that something used": {func(s *standIn, _ *Subject[string]) {
 		s.uses = []use{{s.now.Add(-48 * time.Hour), "storage"}}
 	}, "a use of the key"},

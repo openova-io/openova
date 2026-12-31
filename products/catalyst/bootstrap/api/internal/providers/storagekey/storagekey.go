@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -184,7 +185,11 @@ func (k Keys) judged(ctx context.Context, req Request) (providers.StorageKeyMana
 	case source == providers.StorageKeyOfInstallation && *req.Shared:
 		return nil, Result{}, &Refused{"the key is marked as shared"}
 	case source == providers.StorageKeyOfInstallation:
-		if why := unmeasured(k.Identity.OwnKey.Measured, k.Now()); why != "" {
+		address, err := m.IdentityAddress(req.Creds)
+		if err != nil {
+			return nil, Result{}, &Refused{"the identity address of this cloud is not known, so no measurement fits it: " + k.masked(err, req).Error()}
+		}
+		if why := unmeasured(k.Identity.OwnKey.Measured, k.Now(), k.Pack.Name(), address); why != "" {
 			return nil, Result{}, &Refused{why}
 		}
 	}
@@ -201,14 +206,27 @@ func (k Keys) changed(got Result, state string) Result {
 // answer is an answer of a cloud that can say that a key is refused.
 var answer = regexp.MustCompile(`^(401|403) [A-Za-z0-9._-]{1,64}$`)
 
-// unmeasured says why m is no whole measurement, "" when it is one. The rule is
-// that of rotation.Measured.Why in sovereign-ops, which is another Go module.
-func unmeasured(m *cloudprofile.KeyMeasured, now time.Time) string {
+// recordVersion is the form of a record that names the cloud it was made on.
+const recordVersion = 2
+
+// calls are the kinds of call that the last use of a key is measured with.
+var calls = []string{providers.CallIdentity, providers.CallMachines, providers.CallStorage}
+
+// unmeasured says why m is no whole measurement of the cloud of pack whose
+// identity service is at address, "" when it is one. The rule is that of
+// rotation.Measured.Why in sovereign-ops, which is another Go module.
+func unmeasured(m *cloudprofile.KeyMeasured, now time.Time, pack, address string) string {
 	if m == nil {
 		return "how this cloud behaves with a key that is ended was not measured yet"
 	}
 	day, err := time.Parse(time.DateOnly, m.Day)
 	switch {
+	case m.Version != recordVersion:
+		return fmt.Sprintf("the record of the measurement has the form %d, not the form %d that names the cloud it was made on; the cloud is to be measured again", m.Version, recordVersion)
+	case m.Pack == "" || m.Pack != pack:
+		return fmt.Sprintf("the record of the measurement was made with the pack %q, and this cloud has the pack %q", m.Pack, pack)
+	case m.Address == "" || m.Address != address:
+		return fmt.Sprintf("the record of the measurement was made at the identity address %q, and this cloud has another one", m.Address)
 	case err != nil || day.After(now):
 		return "the record of the measurement names no day, or one that has not come"
 	case !m.Caller:
@@ -217,6 +235,11 @@ func unmeasured(m *cloudprofile.KeyMeasured, now time.Time) string {
 		return "the record of the measurement does not hold the cloud's answers to an ended key"
 	case m.LastUseDelaySeconds < 1 || m.LastUseRoundingSeconds < 1:
 		return "the record of the measurement does not hold how late the cloud reports the last use of a key"
+	}
+	for _, call := range calls {
+		if !slices.Contains(m.Calls, call) {
+			return "the record of the measurement does not hold how late the cloud reports a call of the kind " + call
+		}
 	}
 	return ""
 }

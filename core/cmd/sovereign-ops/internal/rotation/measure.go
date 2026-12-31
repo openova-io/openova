@@ -26,11 +26,13 @@ type KeyCloud[K any] interface {
 }
 
 // ListedKey is one key as the cloud lists it. LastUsed is the zero time where
-// the cloud reports none.
+// there is none: NoUse then says whether the cloud answered that it knows no use
+// of the key. Without it the last use could not be read.
 type ListedKey struct {
 	ID       string
 	Active   bool
 	LastUsed time.Time
+	NoUse    bool
 }
 
 // Subject is what a measurement works on: a user with two keys, both made for
@@ -57,7 +59,8 @@ const (
 	answerGap  = 150 * time.Second
 	answersOf  = 3 // equal answers in a row
 	answerWait = 20 * time.Minute
-	maxMisses  = 10 // readings in a row that may fail
+	stepBack   = time.Hour // how much earlier than a use a cloud that rounds may report it
+	maxMisses  = 10        // readings in a row that may fail
 	cleanLimit = 5 * time.Minute
 )
 
@@ -66,6 +69,7 @@ type measurement[K any] struct {
 	Subject[K]
 	cloud        KeyCloud[K]
 	clock        Clock
+	began        time.Time   // when the run began
 	uses         []time.Time // with the kind of call that is measured now
 	reads        []reading   // since that kind began
 	lastTry      time.Time   // of any kind
@@ -85,7 +89,7 @@ type reading struct{ at, used time.Time }
 // because something else may use it after all, and a key that the run made is
 // deleted. The signing key is never changed.
 func MeasureCloud[K any](ctx context.Context, cloud KeyCloud[K], clock Clock, on Subject[K]) (*Measured, []string, error) {
-	m := &measurement[K]{Subject: on, cloud: cloud, clock: clock}
+	m := &measurement[K]{Subject: on, cloud: cloud, clock: clock, began: clock.Now()}
 	if err := m.fits(ctx); err != nil {
 		return nil, nil, fmt.Errorf("nothing was changed: %w", err)
 	}
@@ -143,8 +147,12 @@ func (m *measurement[K]) fits(ctx context.Context) error {
 		return err
 	}
 	for _, k := range keys {
-		if k.ID == m.KeyID && !k.LastUsed.IsZero() {
+		switch {
+		case k.ID != m.KeyID:
+		case !k.LastUsed.IsZero():
 			return errors.New("the cloud reports a use of the key to measure; the measurement takes only a key that nothing has used, so make a new one for it")
+		case !k.NoUse:
+			return fmt.Errorf("%w: the last use of the key to measure could not be read, so nothing says that it is not in use", ErrUnsure)
 		}
 	}
 	return nil
@@ -334,7 +342,7 @@ func (m *measurement[K]) round(ctx context.Context, kind string) error {
 		}
 		// A report from before the round says nothing about it, however long it
 		// stands. One step back is what a cloud that rounds may answer.
-		if !last.Before(start.Add(-time.Hour)) && now.Sub(moved) >= restFor {
+		if !last.Before(start.Add(-stepBack)) && now.Sub(moved) >= restFor {
 			return nil
 		}
 		if !now.Before(limit) {
@@ -363,6 +371,9 @@ func (m *measurement[K]) read(ctx context.Context, misses *int) (time.Time, erro
 	used := keys[slices.IndexFunc(keys, func(k ListedKey) bool { return k.ID == m.KeyID })].LastUsed
 	if used.IsZero() {
 		return used, nil
+	}
+	if used.Before(m.began.Add(-stepBack)) {
+		return used, fmt.Errorf("%w: the cloud reports a use of the measured key from before this run, so something else uses it", ErrUnsure)
 	}
 	if used.After(m.lastTry.Add(tick)) {
 		return used, fmt.Errorf("%w: the cloud reports a use later than the last one of this run", ErrUnsure)

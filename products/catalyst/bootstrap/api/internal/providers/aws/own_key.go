@@ -229,15 +229,20 @@ func (p *Provider) callerUser(ctx context.Context, creds providers.ProviderCreds
 func (p *Provider) lastUse(ctx context.Context, creds providers.ProviderCreds, id string) (time.Time, string) {
 	var used struct {
 		XMLName xml.Name `xml:"GetAccessKeyLastUsedResponse"`
-		At      string   `xml:"GetAccessKeyLastUsedResult>AccessKeyLastUsed>LastUsedDate"`
+		Use     *struct {
+			At string `xml:"LastUsedDate"`
+		} `xml:"GetAccessKeyLastUsedResult>AccessKeyLastUsed"`
 	}
 	if err := p.iamCall(ctx, creds, "GetAccessKeyLastUsed", url.Values{"AccessKeyId": {id}}, &used); err != nil {
 		return time.Time{}, err.Error()
 	}
-	if used.At == "" {
-		return time.Time{}, "the cloud reports no use of the key"
+	if used.Use == nil {
+		return time.Time{}, "the cloud's answer about the last use cannot be read"
 	}
-	at, err := time.Parse(time.RFC3339, used.At)
+	if used.Use.At == "" {
+		return time.Time{}, providers.NoUseReported
+	}
+	at, err := time.Parse(time.RFC3339, used.Use.At)
 	if err != nil || at.IsZero() {
 		return time.Time{}, "the cloud's time of last use cannot be read"
 	}

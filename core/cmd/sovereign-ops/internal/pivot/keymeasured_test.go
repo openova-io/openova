@@ -260,12 +260,15 @@ type labCloud struct {
 	uses     []time.Time
 	calls    map[string]int // the kinds of call that own-key-answer was asked for
 	verbs    map[string]int
+	unread   int           // how many readings of the last use of GATE2 fail first
+	elses    time.Duration // how long before the run something else used GATE2; 0: never
+	began    time.Time
 	route    string // the answer of own-key-route
 	answered int    // its exit code
 }
 
 func newLab(t *testing.T, at time.Time) *labCloud {
-	return &labCloud{t: t, clock: &labClock{now: at}, gone: map[string]bool{}, off: map[string]bool{}, calls: map[string]int{}, verbs: map[string]int{}}
+	return &labCloud{t: t, began: at, clock: &labClock{now: at}, gone: map[string]bool{}, off: map[string]bool{}, calls: map[string]int{}, verbs: map[string]int{}}
 }
 
 // changed counts the verbs that change something in the cloud.
@@ -304,11 +307,17 @@ func (f *labCloud) run(_ context.Context, _ string, env []string, stdin []byte, 
 	case "own-key-inspect":
 		keys := []ckKey{{KeyID: "GATE1", Active: true}}
 		if !f.single && !f.gone["GATE2"] {
-			k := ckKey{KeyID: "GATE2", Active: !f.off["GATE2"], LastUsedUnread: "none"}
+			k := ckKey{KeyID: "GATE2", Active: !f.off["GATE2"], LastUsedUnread: "none", NoUse: true}
+			if f.elses != 0 {
+				k.LastUsedAt, k.LastUsedUnread, k.NoUse = f.began.Add(-f.elses).Format(time.RFC3339), "", false
+			}
 			for _, u := range f.uses {
 				if f.clock.now.Sub(u) >= 2*hour {
-					k.LastUsedAt, k.LastUsedUnread = u.Format(time.RFC3339), ""
+					k.LastUsedAt, k.LastUsedUnread, k.NoUse = u.Format(time.RFC3339), "", false
 				}
+			}
+			if f.verbs[verb] <= f.unread {
+				k.LastUsedAt, k.LastUsedUnread, k.NoUse = "", "the call for the last use was answered: Throttling", false
 			}
 			keys = append(keys, k)
 		}
@@ -430,6 +439,23 @@ func TestMeasureRefusesAKeyInUse(t *testing.T) {
 	f.single = true
 	if _, err := f.lab(labOwn, labKeys); err == nil || !strings.Contains(err.Error(), "only one of its user") || f.changed() != 0 || f.verbs["own-key-answer"] != 0 {
 		t.Errorf("the only key of its user: %v, called %v", err, f.verbs)
+	}
+}
+
+// TestMeasureUnreadUse: a key that something used three days ago stays when only
+// the first reading of its last use fails, and the mode without a change does
+// not say that it has no use.
+func TestMeasureUnreadUse(t *testing.T) {
+	t.Parallel()
+	for _, elses := range []time.Duration{0, 3 * day} {
+		for _, more := range [][]string{nil, {"--dry-run"}} {
+			f := newLab(t, ckStart)
+			f.unread, f.elses = 1, elses
+			ev, err := f.lab(labOwn, labKeys, more...)
+			if err == nil || !strings.Contains(err.Error(), "could not be read") || f.changed() != 0 || f.gone["GATE2"] || len(f.uses) != 0 || strings.Contains(fmt.Sprint(ev), "no use") {
+				t.Errorf("used %s before, %v: %v, %v, called %v", elses, more, ev, err, f.verbs)
+			}
+		}
 	}
 }
 

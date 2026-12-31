@@ -176,8 +176,11 @@ func lastUse(ctx context.Context, creds providers.ProviderCreds, id string) (tim
 	if err := keyCall(ctx, creds, http.MethodGet, keysPath+"/"+url.PathEscape(id), nil, &one); err != nil {
 		return time.Time{}, err.Error()
 	}
+	if one.Key.Access != id {
+		return time.Time{}, "the answer about the last use is not of this key"
+	}
 	if one.Key.LastUsed == "" {
-		return time.Time{}, "the cloud reports no use of the key"
+		return time.Time{}, providers.NoUseReported
 	}
 	at, err := time.Parse(time.RFC3339, one.Key.LastUsed)
 	if err != nil || at.IsZero() {

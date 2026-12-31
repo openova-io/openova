@@ -145,15 +145,25 @@ func TestAnswerToCall(t *testing.T) {
 }
 
 func TestCandidateInspect(t *testing.T) {
-	one := func(more string) [2]string {
-		return [2]string{"200", `{"credential":{"user_id":"u1","access":"AKPROBE","status":"active"` + more + `}}`}
+	one := func(id, more string) [2]string {
+		return [2]string{"200", `{"credential":{"user_id":"u1","access":"` + id + `","status":"active"` + more + `}}`}
 	}
 	f := &identityFake{answers: map[string][2]string{"GET " + keysPath: {"200", keysOf},
-		"GET " + keysPath + "/AKPROBE": one(`,"last_use_time":"2026-11-30T10:01:02.000000Z"`), "GET " + keysPath + "/AK2": one("")}}
+		"GET " + keysPath + "/AKPROBE": one("AKPROBE", `,"last_use_time":"2026-11-30T10:01:02.000000Z"`), "GET " + keysPath + "/AK2": one("AK2", "")}}
 	got, err := candidate().InspectOwnKeys(context.Background(), f.serve(t))
 	if err != nil || got.User != "u1" || len(got.Keys) != 2 || !got.Keys[0].Active || got.Keys[1].Active ||
-		got.Keys[0].LastUsedAt.Second() != 2 || got.Keys[0].LastUsedUnread != "" || !got.Keys[1].LastUsedAt.IsZero() || got.Keys[1].LastUsedUnread == "" {
+		got.Keys[0].LastUsedAt.Second() != 2 || got.Keys[0].LastUsedUnread != "" || !got.Keys[1].LastUsedAt.IsZero() || got.Keys[1].LastUsedUnread != providers.NoUseReported {
 		t.Fatalf("%+v, %v", got, err)
+	}
+	// A reading that failed never says that the key was not used.
+	for name, a := range map[string][2]string{
+		"an empty answer": {"200", `{}`}, "another key": one("AKPROBE", ""), "throttled": {"429", `{}`}, "no time": one("AK2", `,"last_use_time":"yesterday"`),
+	} {
+		f.answers["GET "+keysPath+"/AK2"] = a
+		got, err := candidate().InspectOwnKeys(context.Background(), f.serve(t))
+		if err != nil || !got.Keys[1].LastUsedAt.IsZero() || got.Keys[1].LastUsedUnread == "" || got.Keys[1].LastUsedUnread == providers.NoUseReported {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
 	}
 	for name, list := range map[string]string{
 		"a state that is not known":   strings.Replace(keysOf, "inactive", "expired", 1),

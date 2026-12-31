@@ -55,6 +55,9 @@ type ckKey struct {
 	CreatedAt      string `json:"createdAt"`
 	LastUsedAt     string `json:"lastUsedAt"`
 	LastUsedUnread string `json:"lastUsedUnread"`
+	// NoUse is the cloud's word that it knows no use of the key. Without it a
+	// missing LastUsedAt is a failed reading.
+	NoUse bool `json:"noUse"`
 }
 
 // ckIdentity is the user of a key with its keys.

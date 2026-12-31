@@ -33,7 +33,22 @@ func (c *reader) ReadStorageKeys(context.Context, providers.StorageKeyInput) (pr
 	return providers.OwnKeys{User: "shop-obj", Keys: slices.Clone(c.keys)}, nil
 }
 
-type cloud struct{ reader }
+// lab and labAddress are the pack and the identity address of the cloud here.
+const lab, labAddress = "lab", "https://identity.example.test"
+
+type cloud struct {
+	reader
+	name, address string
+}
+
+func (c *cloud) Name() string { return c.name }
+
+func (c *cloud) IdentityAddress(providers.ProviderCreds) (string, error) {
+	if c.address == "" {
+		return labAddress, errors.New("the credentials of " + signer + " hold no identity address")
+	}
+	return c.address, nil
+}
 
 func (c *cloud) DisableStorageKey(_ context.Context, in providers.StorageKeyInput) error {
 	c.calls = append(c.calls, "disable "+in.KeyID)
@@ -64,11 +79,12 @@ type world struct {
 func newWorld(off bool) *world {
 	alone := false
 	w := &world{
-		cloud: &cloud{reader{keys: []providers.OwnKey{
+		cloud: &cloud{name: lab, address: labAddress, reader: reader{keys: []providers.OwnKey{
 			{ID: oldKey, Active: !off, LastUsedAt: now.Add(-10 * 24 * time.Hour)}, {ID: newKey, Active: true, LastUsedAt: now}}}},
 		ident: cloudprofile.Identity{
 			ObjectStorageKey: cloudprofile.ObjectStorageKey{Source: providers.StorageKeyOfInstallation},
-			OwnKey: cloudprofile.OwnKey{KeyIDField: "id", Measured: &cloudprofile.KeyMeasured{Day: "2026-12-01", Caller: true,
+			OwnKey: cloudprofile.OwnKey{KeyIDField: "id", Measured: &cloudprofile.KeyMeasured{Version: 2, Pack: lab, Address: labAddress,
+				Calls: []string{"identity", "machines", "storage"}, Day: "2026-12-01", Caller: true,
 				OffAnswer: "403 Off", DeletedAnswer: "403 Gone", LastUseDelaySeconds: 1, LastUseRoundingSeconds: 1}},
 		},
 		req: Request{Shared: &alone, StorageKeyInput: providers.StorageKeyInput{Identity: "shop-obj", KeyID: oldKey,
@@ -126,6 +142,16 @@ func TestNothingChangesWithoutEveryCondition(t *testing.T) {
 		"no mark":              func(w *world) { w.req.Shared = nil },
 		"marked as shared":     func(w *world) { w.req.Shared = &yes },
 		"no measurement":       func(w *world) { w.ident.OwnKey.Measured = nil },
+		"the older form":       func(w *world) { w.ident.OwnKey.Measured.Version = 0 },
+		"an unknown form":      func(w *world) { w.ident.OwnKey.Measured.Version = 3 },
+		"no pack":              func(w *world) { w.ident.OwnKey.Measured.Pack, w.cloud.name = "", "" },
+		"another pack":         func(w *world) { w.cloud.name = "other" },
+		"no address":           func(w *world) { w.ident.OwnKey.Measured.Address = "" },
+		"another address":      func(w *world) { w.cloud.address = "https://identity.other.test" },
+		"an unknown address":   func(w *world) { w.cloud.address = "" },
+		"no call to identity":  func(w *world) { w.ident.OwnKey.Measured.Calls = []string{"machines", "storage"} },
+		"no call to machines":  func(w *world) { w.ident.OwnKey.Measured.Calls = []string{"identity", "storage"} },
+		"no call to storage":   func(w *world) { w.ident.OwnKey.Measured.Calls = []string{"identity", "machines"} },
 		"no day":               func(w *world) { w.ident.OwnKey.Measured.Day = "" },
 		"a day to come":        func(w *world) { w.ident.OwnKey.Measured.Day = "2026-12-21" },
 		"no caller":            func(w *world) { w.ident.OwnKey.Measured.Caller = false },
@@ -156,6 +182,8 @@ func TestNothingChangesWithoutEveryCondition(t *testing.T) {
 		got, err := call(context.Background(), w.req)
 		if r := (*Refused)(nil); !errors.As(err, &r) || len(w.cloud.calls) != 0 {
 			t.Errorf("%s, %s: %+v, %v; the cloud was sent %v", verb, name, got, err, w.cloud.calls)
+		} else if strings.Contains(r.Why, signer) {
+			t.Errorf("%s, %s: a whole key id is told: %v", verb, name, err)
 		} else if w.req.DisabledAt.IsZero() && verb == "end" && !strings.Contains(r.Why, "nothing records") {
 			t.Errorf("%s, %s: refused for another reason: %v", verb, name, err)
 		}

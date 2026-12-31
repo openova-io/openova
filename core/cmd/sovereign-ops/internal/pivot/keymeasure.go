@@ -207,7 +207,7 @@ func (c verbCloud) List(ctx context.Context, signer map[string]string) ([]rotati
 	}
 	keys := make([]rotation.ListedKey, 0, len(i.Keys))
 	for _, k := range i.Keys {
-		keys = append(keys, rotation.ListedKey{ID: k.KeyID, Active: k.Active, LastUsed: when(k.LastUsedAt)})
+		keys = append(keys, rotation.ListedKey{ID: k.KeyID, Active: k.Active, LastUsed: when(k.LastUsedAt), NoUse: k.NoUse})
 	}
 	return keys, nil
 }

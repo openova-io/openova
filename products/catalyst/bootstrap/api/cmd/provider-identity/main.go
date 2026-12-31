@@ -17,14 +17,15 @@
 //	probe   {"credentials":{...}}                                        {"accepted":true}
 //
 //	own-key-address  {"credentials":{...}}                 {"address":"https://..."}
-//	own-key-inspect  {"credentials":{...}}                 {"user":"...","keys":[{"keyId":"...","active":true,"createdAt":"...","lastUsedAt":"...","lastUsedUnread":"..."}]}
+//	own-key-inspect  {"credentials":{...}}                 {"user":"...","keys":[{"keyId":"...","active":true,"createdAt":"...","lastUsedAt":"...","lastUsedUnread":"...","noUse":true}]}
 //	own-key-answer   {"credentials":{...}}                 {"accepted":false,"answer":"<status> <error code>"}
 //	own-key-route    {"credentials":{...}}                 {"published":true,"answer":"<status> <error code>"}
 //	own-key-make     {"credentials":{...}}                 {"identity":"...","keyId":"...","credentials":{...}}
 //	own-key-disable  {"credentials":{...},"keyId":"..."}   {}; own-key-enable and own-key-delete are alike
 //
 // lastUsedAt is there only when the cloud answered a time; without it
-// lastUsedUnread says why, and nothing says that the key was not used.
+// lastUsedUnread says why. noUse is there only when the cloud was read and
+// answered that it knows no use of the key.
 //
 // own-key-address tells, without a call to the cloud, at which address of an
 // identity service the own-key verbs work; the record of a measurement names it.
@@ -409,6 +410,7 @@ func inspectAnswer(got providers.OwnKeys) any {
 		CreatedAt      string `json:"createdAt,omitempty"`
 		LastUsedAt     string `json:"lastUsedAt,omitempty"`
 		LastUsedUnread string `json:"lastUsedUnread,omitempty"`
+		NoUse          bool   `json:"noUse,omitempty"`
 	}
 	at := func(t time.Time) string {
 		if t.IsZero() {
@@ -419,6 +421,7 @@ func inspectAnswer(got providers.OwnKeys) any {
 	keys := make([]keyLine, 0, len(got.Keys))
 	for _, k := range got.Keys {
 		l := keyLine{KeyID: k.ID, Active: k.Active, CreatedAt: at(k.CreatedAt), LastUsedAt: at(k.LastUsedAt), LastUsedUnread: k.LastUsedUnread}
+		l.NoUse = l.LastUsedAt == "" && l.LastUsedUnread == providers.NoUseReported
 		if l.LastUsedAt == "" && l.LastUsedUnread == "" {
 			l.LastUsedUnread = "the cloud answered no time"
 		}
