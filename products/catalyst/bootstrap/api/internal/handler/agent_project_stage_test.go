@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -225,6 +227,49 @@ func TestARemovalLandsOnTheFileThatWasChecked(t *testing.T) {
 		}
 		if events := rig.bus.List("", nil, 0); events[0].Result != "error" {
 			t.Errorf("%s: the refused removal is recorded as %q", name, events[0].Result)
+		}
+	}
+}
+
+// TestTwoCallsMeetAtOneStaging: while an agent's removal stands between its
+// checks and its commit, a second call for the same staging waits, finds it gone
+// and leaves nothing behind; the removal is one commit.
+func TestTwoCallsMeetAtOneStaging(t *testing.T) {
+	shop := agentOf("acme", "shop")
+	change := `{"parameters":{"image":"` + stageImage("b") + `","port":8080}}`
+	for name, second := range map[string]struct{ method, body string }{
+		"the same removal":           {http.MethodDelete, ""},
+		"a change of the same agent": {http.MethodPut, change},
+	} {
+		rig := newProjectRig(t)
+		rig.install(shop, stageBody("web-stage", ""))
+		before := len(rig.sim.Commits())
+		ended := make(chan int, 1)
+		var fired atomic.Bool
+		rig.between = func() {
+			if !fired.CompareAndSwap(false, true) {
+				return
+			}
+			go func() {
+				code, _ := rig.call(shop, second.method, orgApps+"/web-stage", second.body)
+				ended <- code
+			}()
+			time.Sleep(200 * time.Millisecond)
+			if n := len(rig.sim.Commits()) - before; n != 0 || len(ended) != 0 {
+				t.Errorf("%s: it did not wait: %d commits, %d answers", name, n, len(ended))
+			}
+		}
+		if code, out := rig.call(shop, http.MethodDelete, orgApps+"/web-stage", ""); code != http.StatusOK {
+			t.Errorf("%s: the removal: %d %v", name, code, out)
+		}
+		if code := <-ended; code != http.StatusNotFound && code != http.StatusForbidden && code != http.StatusAccepted {
+			t.Errorf("%s: the second call is answered %d", name, code)
+		}
+		if live, file := rig.stands("web-stage"); live || file {
+			t.Errorf("%s: live %v, in Git %v", name, live, file)
+		}
+		if n := len(rig.sim.Commits()) - before; n != 1 {
+			t.Errorf("%s: %d commits, want the removal alone", name, n)
 		}
 	}
 }
