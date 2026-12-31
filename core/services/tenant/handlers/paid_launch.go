@@ -67,14 +67,19 @@ const announceTime = 20 * time.Second
 // first, or the tenant has another status. An error says "unknown", never "not
 // launched": the caller asks again and gets what holds then.
 //
+// The settledOrder is the rule of the start (settled_order.go).
+//
 // Every launch after the first has a mark, written onto the record and carried
 // by its events: what an earlier launch still sends does not end this one.
-func (h *Handler) launchFrom(ctx context.Context, s launchStore, id, from string, c store.Commerce) (*store.Tenant, error) {
+func (h *Handler) launchFrom(ctx context.Context, s launchStore, id, from string, order settledOrder) (*store.Tenant, error) {
+	if err := order.check(); err != nil {
+		return nil, err
+	}
 	run, back := "", from
 	if from != statusPendingPayment {
 		run, back = store.NewLaunchRun(time.Now()), statusFailed
 	}
-	t, err := s.LaunchTenant(ctx, id, from, statusProvisioning, run, c)
+	t, err := s.LaunchTenant(ctx, id, from, statusProvisioning, run, order.purchase)
 	if err != nil || t == nil {
 		return nil, err
 	}
@@ -112,11 +117,14 @@ func (h *Handler) announceLaunch(ctx context.Context, s launchStore, t *store.Te
 }
 
 // finishLaunch announces a launch that was written and never announced: its
-// process ended in between. It announces the purchase c, which is written onto
-// the record again: the record may have been changed since the launch. nil
+// process ended in between. It announces what the settled order bought, which is
+// written onto the record again: the record may have been changed since the launch. nil
 // without an error: there is none.
-func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, c store.Commerce) (*store.Tenant, error) {
-	t, err := s.TakeOverAnnouncement(ctx, id, statusProvisioning, launchedAlready(c))
+func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, order settledOrder) (*store.Tenant, error) {
+	if err := order.check(); err != nil {
+		return nil, err
+	}
+	t, err := s.TakeOverAnnouncement(ctx, id, statusProvisioning, order.again().purchase)
 	if err != nil || t == nil {
 		return nil, err
 	}
@@ -127,32 +135,26 @@ func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, c 
 	return t, h.announceLaunch(ctx, s, t, back)
 }
 
-// launchTenant fires the provisioning triggers for a tenant: the
+// launchTenantRun fires the provisioning triggers for a tenant: the
 // `tenant.created` event (→ provisioning mints the Organization CR → the
 // org-controller renders the boundary ns + vCluster + network policies) and the
 // funnel cart-install (→ the customer's purchased Applications land in the
 // per-Org gitops tree).
 //
-// #4956 — this is the SINGLE place the funnel Org is provisioned. On the
-// immediate path (defer_launch=false) CreateOrg calls it inline; on the
-// deferred path it runs ONLY after billing settlement, so a checkout that 400s
-// or is abandoned can never leave a provisioned Org behind. owner_email is
-// read off the persisted tenant (not the request), so the deferred call, which
-// runs server-to-server with no user context, still emits a complete
-// tenant.created.
+// #4956 — this is the SINGLE place an Organization is provisioned from, and
+// only announceLaunch calls it, for a launch that a settled order wrote onto
+// the record. owner_email is read off the persisted tenant: the settlement runs
+// server-to-server with no user context.
 //
-// An error means tenant.created did not go out; nothing else was sent then.
-func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) error {
-	return h.launchTenantRun(ctx, t, "")
-}
-
-// launchTenantRun is launchTenant with the mark of this run; "" is the first
-// launch. Provisioning installs a cart application once per key, so a launch
+// run is the mark of this launch; "" is the first one. Provisioning installs a
+// cart application once per key, so a launch
 // that is repeated after a failure needs keys of its own. And its
 // tenant.created carries the mark and the applications: provisioning starts
 // the workflow that says when the Organization is ready from it. The first
 // launch has that workflow from billing's order.placed, which is not sent
 // again because it also mails the receipt.
+//
+// An error means tenant.created did not go out; nothing else was sent then.
 func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run string) error {
 	if t == nil {
 		return nil
@@ -228,10 +230,10 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 //
 // The body carries the settled order (launchRequest). Billing is the only
 // caller and the order is the source: what is launched is what was paid, also
-// when the unpaid order was taken up again with another cart meanwhile. An
-// absent or empty body launches the record as it is. A malformed body is
-// logged and IGNORED, never 400'd: refusing it would park a PAID Org at
-// pending_payment for the reconciler to retry against the same body forever.
+// when the unpaid order was taken up again with another cart meanwhile. A
+// call that names no order, also because its body cannot be read, settles none
+// (settled_order.go): 409, nothing is changed, and billing offers the order
+// again.
 func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -245,7 +247,12 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 
 // launchPaid launches the paid order, or finishes the launch it has already.
 func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore, id string, launch launchRequest) {
-	paid := launchCommerce(launch)
+	paid, err := settledBy(launch)
+	if err != nil {
+		slog.Error("internal launch: the call names no order", "tenant_id", id)
+		respond.Error(w, http.StatusConflict, orderNotSettled)
+		return
+	}
 	t, err := h.launchFrom(r.Context(), s, id, statusPendingPayment, paid)
 	if err == nil && t == nil {
 		t, err = h.finishLaunch(r.Context(), s, id, paid)
@@ -275,7 +282,7 @@ func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore
 		respond.Error(w, http.StatusNotFound, "tenant not found")
 		return
 	}
-	// Already launched (immediate caller or a prior settlement) — benign.
+	// Already launched by a prior settlement — benign.
 	slog.Info("internal launch: tenant not in pending_payment — no-op",
 		"tenant_id", id, "status", t.Status)
 	respond.JSON(w, http.StatusOK, map[string]any{
@@ -289,7 +296,7 @@ type paidStore interface {
 	GetTenant(ctx context.Context, id string) (*store.Tenant, error)
 }
 
-// launchRequest is the optional POST /tenant/internal/tenants/{id}/launch
+// launchRequest is the POST /tenant/internal/tenants/{id}/launch
 // body billing sends at settlement (#6971 item 8): the settled order's
 // purchase. Wire names match the order.placed event and the tenant.created
 // payload so the same fields read the same everywhere.
@@ -330,9 +337,8 @@ func nonZeroCeiling(c *events.GrowCeiling) *events.GrowCeiling {
 	return &out
 }
 
-// decodeLaunchRequest reads the optional launch body. Empty body → zero
-// value (the pre-#6971 call). Malformed → zero value + a loud log; see
-// InternalLaunchTenant for why that is never a 400.
+// decodeLaunchRequest reads the launch body. Empty body → zero value.
+// Malformed → zero value + a loud log. A zero value names no order.
 func decodeLaunchRequest(body io.Reader, tenantID string) launchRequest {
 	var req launchRequest
 	if body == nil {
@@ -343,7 +349,7 @@ func decodeLaunchRequest(body io.Reader, tenantID string) launchRequest {
 		return launchRequest{}
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
-		slog.Warn("internal launch: malformed settlement body — launching without the order's purchase (#6971)",
+		slog.Warn("internal launch: malformed settlement body — it names no order",
 			"tenant_id", tenantID, "error", err)
 		return launchRequest{}
 	}
@@ -418,12 +424,11 @@ func relaunchable(t *store.Tenant) bool {
 }
 
 // adminRelaunch is the administrator's launch of an Organization that has the
-// status `from`, with the purchase c. An empty purchase launches what the record
-// holds: only for an Organization of which billing holds no paid order (relaunch).
-func (h *Handler) adminRelaunch(w http.ResponseWriter, r *http.Request, s launchStore, id, from string, c store.Commerce) {
+// status `from`, with what its settled order bought.
+func (h *Handler) adminRelaunch(w http.ResponseWriter, r *http.Request, s launchStore, id, from string, order settledOrder) {
 	ctx, cancel := context.WithTimeout(r.Context(), userWait)
 	defer cancel()
-	t, err := h.launchFrom(ctx, s, id, from, c)
+	t, err := h.launchFrom(ctx, s, id, from, order)
 	if t == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrAnotherChange)) {
 		stillChanging(w, id, err)
 		return

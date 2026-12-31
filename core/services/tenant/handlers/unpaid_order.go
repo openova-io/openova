@@ -16,8 +16,8 @@ const slugTaken = "slug is already taken"
 // The domain of an unpaid order is never changed: its payment page may still be
 // open, and what is paid there was sold under the first address. offered says
 // whether a domain is still in the pool: one that is not is never advised.
-func takenSlugRefusal(holder *store.Tenant, userID, parentDomain string, deferred bool, offered func(domain string) bool) string {
-	if holder == nil || !deferred || holder.OwnerID != userID || holder.Status != statusPendingPayment {
+func takenSlugRefusal(holder *store.Tenant, userID, parentDomain string, offered func(domain string) bool) string {
+	if holder == nil || holder.OwnerID != userID || holder.Status != statusPendingPayment {
 		return slugTaken
 	}
 	if holder.ParentDomain != parentDomain {
