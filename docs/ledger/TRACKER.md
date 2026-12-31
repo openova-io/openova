@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T01:45:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2026-12-31T02:00:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -319,6 +319,7 @@ flowchart LR
 | 2026-12-30T20:46 | [#11854](https://github.com/openova-io/openova/pull/11854) | #7087 | fix(release): the release train starts on a runner that hold |
 | 2026-12-30T18:12 | [#11853](https://github.com/openova-io/openova/pull/11853) | #7087 | fix(ci): the race parts of the acceptance suite hold on a bu |
 | 2026-12-30T20:22 | [#11851](https://github.com/openova-io/openova/pull/11851) | #7087 | docs(adr): the delivery pipeline runs as Gitea Actions jobs, |
+| 2026-12-31T01:52 | [#11850](https://github.com/openova-io/openova/pull/11850) | fix(organization): an Organization's listeners and applicati |  |
 | 2026-12-30T16:30 | [#11845](https://github.com/openova-io/openova/pull/11845) | #7087 | docs(plan): the self-cut release stays open after the repair |
 | 2026-12-30T16:00 | [#11839](https://github.com/openova-io/openova/pull/11839) | #7087 | fix(network): one Kustomization owns the shared Gateway, so  |
 | 2026-12-30T14:23 | [#11838](https://github.com/openova-io/openova/pull/11838) | #7087 | docs(plan): a row for the Gateway that two Kustomizations re |
@@ -333,10 +334,9 @@ flowchart LR
 | 2026-12-30T12:51 | [#11825](https://github.com/openova-io/openova/pull/11825) | #7087 | docs(protocol): the summary of the delivery process is its o |
 | 2026-12-30T12:20 | [#11821](https://github.com/openova-io/openova/pull/11821) | #7087 | docs(protocol): the delivery process in one page, at the hea |
 | 2026-12-30T20:41 | [#11820](https://github.com/openova-io/openova/pull/11820) | #7087 | fix(ci): the guards of the tree are found from the tree and  |
+| 2026-12-31T01:45 | [#11819](https://github.com/openova-io/openova/pull/11819) | #7087 | fix(bss): a wrong checkout code says what is left, one mail  |
 | 2026-12-30T15:11 | [#11817](https://github.com/openova-io/openova/pull/11817) | #7087 | fix(closure): the copy's tests count its tries in pauses, no |
 | 2026-12-30T16:43 | [#11814](https://github.com/openova-io/openova/pull/11814) | #7087 | fix(guards): a count below its baseline passes, so two chang |
-| 2026-12-30T12:01 | [#11813](https://github.com/openova-io/openova/pull/11813) | #7087 | docs(protocol): how a task is delivered, from an issue to a  |
-| 2026-12-30T11:49 | [#11811](https://github.com/openova-io/openova/pull/11811) | #7087 | docs(plan): rows for the repair of the check and delivery pi |
 
 ---
 
