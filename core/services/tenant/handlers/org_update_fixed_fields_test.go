@@ -184,7 +184,8 @@ func TestUpdateOrg_TheWholeObjectSentBackPasses(t *testing.T) {
 	var cmd struct {
 		Updates []struct {
 			U struct {
-				Set store.Tenant `bson:"$set"`
+				Set   bson.M `bson:"$set"`
+				Unset bson.M `bson:"$unset"`
 			} `bson:"u"`
 		} `bson:"updates"`
 	}
@@ -194,14 +195,13 @@ func TestUpdateOrg_TheWholeObjectSentBackPasses(t *testing.T) {
 	if len(cmd.Updates) != 1 {
 		t.Fatalf("update command holds %d updates, want 1", len(cmd.Updates))
 	}
-	got := cmd.Updates[0].U.Set
-	if got.Version != 1 || got.VersionKey != "org-1|1" {
-		t.Errorf("written as version %d with the key %q, want 1 and its key", got.Version, got.VersionKey)
-	}
-	got.UpdatedAt, got.Version, got.VersionKey = time.Time{}, 0, ""
-	got.CreatedAt = got.CreatedAt.UTC()
-	if !reflect.DeepEqual(got, sent) {
-		t.Errorf("written = %+v\nwant      %+v", got, sent)
+	// The write names the fields that differ and nothing else, so what was bought
+	// stays as the row holds it. The subdomain is always named (store.changedFields).
+	got := cmd.Updates[0].U
+	delete(got.Set, "updated_at")
+	want := bson.M{"name": "Acme Two", "subdomain": "acme", "version": int64(1), "version_key": "org-1|1"}
+	if !reflect.DeepEqual(got.Set, want) || len(got.Unset) != 0 {
+		t.Errorf("written = %v, removed = %v\nwant      %v and nothing removed", got.Set, got.Unset, want)
 	}
 }
 

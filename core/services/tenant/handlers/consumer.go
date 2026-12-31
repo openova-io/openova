@@ -14,7 +14,7 @@ import (
 // ConsumerHandler reacts to events from other services to keep tenant state
 // in sync — e.g., marking a tenant "active" once provisioning completes.
 type ConsumerHandler struct {
-	Store *store.Store
+	Store records
 	// failer is the test seam of onTenantFailed. Defaults to Store when nil.
 	failer deletionFailer
 
@@ -34,7 +34,7 @@ func (c *ConsumerHandler) deletionFailer() deletionFailer {
 	if c.failer != nil {
 		return c.failer
 	}
-	return c.Store
+	return c.organizations()
 }
 
 // MalformedPayloadCount returns the number of events whose data payload
@@ -84,11 +84,11 @@ func (c *ConsumerHandler) Start(ctx context.Context, consumer events.BrokerSubsc
 	return consumer.Subscribe(ctx, func(event *events.Event) error {
 		switch event.Type {
 		case "provision.completed":
-			return c.onProvisionCompleted(ctx, c.Store, event)
+			return c.onProvisionCompleted(ctx, c.organizations().Launches(), event)
 		case "provision.failed":
-			return c.onProvisionFailed(ctx, c.Store, event)
+			return c.onProvisionFailed(ctx, c.organizations().Launches(), event)
 		case "provision.org_create_failed":
-			return onOrgCreateFailed(ctx, c.Store, event)
+			return onOrgCreateFailed(ctx, c.organizations().Launches(), event)
 		case "provision.app_ready":
 			return c.onAppReady(ctx, event)
 		case "provision.app_removed":
@@ -111,16 +111,6 @@ func (c *ConsumerHandler) Start(ctx context.Context, consumer events.BrokerSubsc
 // launch, a repeated one and one of an earlier launch change nothing, also when
 // they meet: the store lets the changes of one Organization wait for each other.
 
-// endLaunch ends the launch `run` of a tenant that has one of the statuses.
-func endLaunch(ctx context.Context, s launchStore, id, run, to, reason string, from ...string) (bool, error) {
-	for _, status := range from {
-		if ended, err := s.EndLaunch(ctx, id, status, run, to, reason); err != nil || ended {
-			return ended, err
-		}
-	}
-	return false, nil
-}
-
 func (c *ConsumerHandler) onProvisionCompleted(ctx context.Context, s launchStore, event *events.Event) error {
 	if event.TenantID == "" {
 		return nil
@@ -133,7 +123,7 @@ func (c *ConsumerHandler) onProvisionCompleted(ctx context.Context, s launchStor
 	// order, which can end before the launch is written; and a launch may have
 	// been announced although the broker's answer was lost. failed for the same
 	// reason: this event says that this very launch runs.
-	ended, err := endLaunch(ctx, s, event.TenantID, payload.LaunchRun, statusActive, "",
+	ended, err := store.LaunchEnded(ctx, s, event.TenantID, payload.LaunchRun, statusActive, "",
 		statusProvisioning, statusPendingPayment, statusFailed)
 	if err != nil {
 		slog.Error("failed to mark tenant active", "tenant_id", event.TenantID, "error", err)
@@ -166,9 +156,7 @@ func (c *ConsumerHandler) onProvisionFailed(ctx context.Context, s launchStore, 
 	if reason == "" {
 		reason = "provisioning did not finish"
 	}
-	status, err := s.GiveUpLaunch(ctx, event.TenantID, payload.LaunchRun, reason, store.LaunchStatuses{
-		Unpaid: statusPendingPayment, Launched: statusProvisioning, Failed: statusFailed,
-	})
+	status, err := store.LaunchGivenUp(ctx, s, event.TenantID, payload.LaunchRun, reason, launchStatuses)
 	if err != nil {
 		slog.Error("the failed launch was not written down", "tenant_id", event.TenantID, "error", err)
 		return err
@@ -203,7 +191,7 @@ func onOrgCreateFailed(ctx context.Context, s launchStore, event *events.Event) 
 	if reason == "" {
 		reason = "provisioning refused the Organization"
 	}
-	ended, err := endLaunch(ctx, s, event.TenantID, payload.LaunchRun, statusFailed, reason, statusProvisioning)
+	ended, err := store.LaunchEnded(ctx, s, event.TenantID, payload.LaunchRun, statusFailed, reason, statusProvisioning)
 	if err != nil {
 		return err
 	}
@@ -251,7 +239,7 @@ func (c *ConsumerHandler) onAppReady(ctx context.Context, event *events.Event) e
 	// user's apps actually depend on. Observed live on tenant emrah5:
 	// mysql + postgres pods running but no database cards in console
 	// because tenant.Apps held only [wordpress, formbricks]. Issue #118.
-	applied, err := c.applyToApps(ctx, event, ids, c.Store.ApplyAppReady)
+	applied, err := c.applyToApps(ctx, event, ids, c.organizations().ApplyAppReady)
 	if applied > 0 {
 		slog.Info("app ready", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
 	}
@@ -274,7 +262,7 @@ func (c *ConsumerHandler) onAppRemoved(ctx context.Context, event *events.Event)
 			"tenant_id", event.TenantID, "event_id", event.ID)
 		return nil
 	}
-	applied, err := c.applyToApps(ctx, event, ids, c.Store.ApplyAppRemoved)
+	applied, err := c.applyToApps(ctx, event, ids, c.organizations().ApplyAppRemoved)
 	if applied > 0 {
 		slog.Info("app removed", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
 	}
@@ -299,7 +287,7 @@ func (c *ConsumerHandler) onAppFailed(ctx context.Context, event *events.Event) 
 			"tenant_id", event.TenantID, "event_id", event.ID)
 		return nil
 	}
-	applied, err := c.applyToApps(ctx, event, ids, c.Store.ApplyAppFailed)
+	applied, err := c.applyToApps(ctx, event, ids, c.organizations().ApplyAppFailed)
 	if applied > 0 {
 		slog.Warn("app failed", "tenant_id", event.TenantID, "app_id", p.AppID, "action", p.Action, "error", p.Error)
 	}
@@ -352,7 +340,7 @@ func (c *ConsumerHandler) onTenantRemoved(ctx context.Context, event *events.Eve
 	}
 	// An Organization that an administrator restored in the meantime keeps its
 	// record and members.
-	removed, err := c.Store.DeleteTenant(ctx, event.TenantID)
+	removed, err := c.organizations().Remove(ctx, event.TenantID)
 	if err != nil {
 		slog.Error("failed to hard-delete tenant record", "tenant_id", event.TenantID, "error", err)
 		return err

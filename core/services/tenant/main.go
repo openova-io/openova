@@ -91,7 +91,7 @@ func main() {
 	// Without its index a write that arrives late could undo a newer one, and
 	// an order be launched twice: do not serve then.
 	idxCtx, idxCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	err = tenantStore.EnsureIndexes(idxCtx)
+	err = store.PrepareDatabase(idxCtx, client, mongoDBName)
 	idxCancel()
 	if err != nil {
 		slog.Error("failed to create the tenant indexes", "error", err)

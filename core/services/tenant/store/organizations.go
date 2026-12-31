@@ -1,0 +1,304 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+)
+
+// Organizations is the one place where an Organization's records change. The
+// handlers and the event consumers say WHAT changes; how it is stored, how two
+// changes of one Organization exclude each other and when the events of a
+// change go out stands here. The store below can therefore be replaced in one
+// place (docs/adr/0049, step 3).
+//
+// Its order is that of one database transaction: hold the Organization, read
+// it, decide on it, write it, hand over its events. On the present store the
+// last two are two steps, not one:
+//
+//   - the events go out only after the write, for the record as it was written,
+//     and before the next change of the same Organization in this process;
+//   - when the process dies between the two, the change stands and its events
+//     are missing. Only a launch notes on the record that it still has to be
+//     announced (launches.go); every other change is asked for again;
+//   - an event can arrive twice, so its receivers know it by its key.
+//
+// On a store with transactions the hand-over writes the events beside the
+// record, and no caller changes for it.
+type Organizations interface {
+	// Change changes the record of the Organization id and returns it as it
+	// was written. ErrTenantNotFound: there is no record.
+	//
+	// Any other error than a refusal of Edit, ErrTenantNotFound,
+	// ErrStillChanging and ErrNotAnnounced says "unknown", never "not written".
+	Change(ctx context.Context, id string, c Change) (*Tenant, error)
+	// CreateOwned stores a new Organization with the member row of its owner, then
+	// hands over its events. announce is nil while the Organization waits for
+	// its payment. When the events are not taken, the Organization stands and
+	// the failure is logged.
+	CreateOwned(ctx context.Context, t *Tenant, announce func(ctx context.Context, out Events, created *Tenant) error) error
+	// TakeUp puts the order t in the place of its owner's own unpaid one, which
+	// has the status unpaid. false: the order was paid in the meantime, or the
+	// caller has another role there by now. It waits a limited time for another
+	// change of the order (takeUpLimit). ErrStillChanging: nothing was written.
+	TakeUp(ctx context.Context, t *Tenant, unpaid string) (bool, error)
+	// Remove removes the record of a deleted Organization with its members.
+	// false: the Organization is not deleted any more, and nothing was removed.
+	Remove(ctx context.Context, id string) (bool, error)
+	// FailDeletion says on the record of a deleted Organization that its
+	// deletion failed, with the sentence for its owner. false: the Organization
+	// is not deleted, and nothing was written.
+	FailDeletion(ctx context.Context, id, sentence string) (bool, error)
+	// CorrectOwner puts address in the place of the owner's address on the
+	// unfinished order t, as it was read, and sends a launched order again. nil:
+	// the order has changed since, and nothing was written. ErrNotAnnounced: it
+	// could not be sent, and has its former address again.
+	CorrectOwner(ctx context.Context, t *Tenant, address string, is LaunchStatuses, send Announce) (*Tenant, error)
+
+	// ApplyAppReady, ApplyAppRemoved and ApplyAppFailed write down what an event
+	// of the time at says about an application. false: an event of the same or a
+	// later time was applied already, or there is no record; nothing was written.
+	ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time) (bool, error)
+	ApplyAppRemoved(ctx context.Context, tenantID, appID string, at time.Time) (bool, error)
+	ApplyAppFailed(ctx context.Context, tenantID, appID string, at time.Time) (bool, error)
+
+	// Launches is what a launch reads and writes; launches.go changes it.
+	Launches() LaunchRecords
+	// Events is where the events of a change go. A launch sends its event
+	// through it, outside a hand-over, because it may have to send it again
+	// (launches.go).
+	Events() Events
+
+	// AddMember writes a member row.
+	AddMember(ctx context.Context, m *Member) error
+	// RemoveMember removes a member. allowed decides on the member's role as it
+	// is at that moment, "" for nobody, and refuses with an error, which comes
+	// back as it is.
+	RemoveMember(ctx context.Context, tenantID, userID string, allowed func(role string) error) error
+	// DeleteMembersByTenant removes every member row of an Organization that is
+	// deleted or gone and says how many there were. applied is false when the
+	// Organization stands; its members stay then.
+	DeleteMembersByTenant(ctx context.Context, tenantID string) (n int64, applied bool, err error)
+
+	// The reads. They take no lock. A record that does not exist is nil, the
+	// role of somebody who is no member is "".
+
+	GetTenant(ctx context.Context, id string) (*Tenant, error)
+	GetTenantBySlug(ctx context.Context, slug string) (*Tenant, error)
+	ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenant, error)
+	ListOwnedOrganizations(ctx context.Context, ownerID string) ([]Tenant, error)
+	ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant, int64, error)
+	SearchTenants(ctx context.Context, query string) ([]Tenant, error)
+	CheckSlugAvailable(ctx context.Context, slug string) (bool, error)
+	ListMembers(ctx context.Context, tenantID string) ([]Member, error)
+	GetMemberRole(ctx context.Context, tenantID, userID string) (string, error)
+}
+
+// documents is Organizations on the document store.
+type documents struct {
+	store *Store
+	out   Events
+}
+
+// Organizations puts the seam in front of the store. The events of its changes
+// go to out, which is nil for a caller whose changes have none.
+func (s *Store) Organizations(out Events) Organizations {
+	return &documents{store: s, out: knownEvents{out}}
+}
+
+func (o *documents) Events() Events { return o.out }
+
+// HandOverLimit is how long the events of a change may take, and again how
+// long taking the change back may take. It does not depend on the caller: when
+// he hangs up after the write, the change still gets its events.
+const HandOverLimit = 15 * time.Second
+
+var (
+	// ErrStillChanging says that the caller's time ended while he waited for
+	// another change of the Organization. Nothing was written.
+	ErrStillChanging = errors.New("store: another change of the organization is still running")
+
+	// ErrNotAnnounced says that the change was written, its events were not
+	// taken, and the change was taken back.
+	ErrNotAnnounced = errors.New("store: the change was not announced")
+)
+
+// Change is one change of an Organization's record.
+type Change struct {
+	// Edit decides on the record as it is at the moment of the write and
+	// changes it. It refuses with an error, which comes back as it is; nothing
+	// is written then. It may run more than once, so it changes nothing but
+	// its argument and what it reports to its caller, and it calls no other
+	// service.
+	Edit func(*Tenant) error
+
+	// Announce hands the events of the change to out, for the record as it was
+	// written. nil: the change has no events.
+	Announce func(ctx context.Context, out Events, written *Tenant) error
+
+	// TakeBack undoes the change when its events were not taken; Change then
+	// returns ErrNotAnnounced. nil: the change stands without its events, and
+	// the failure is logged.
+	TakeBack func(*Tenant)
+}
+
+func (o *documents) Change(ctx context.Context, id string, c Change) (*Tenant, error) {
+	org, err := o.hold(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer org.Release()
+
+	written, err := org.UpdateTenant(ctx, id, c.Edit)
+	if err != nil {
+		return nil, err
+	}
+	return handOver(ctx, o.out, c, written, func(ctx context.Context) error {
+		_, err := org.UpdateTenant(ctx, id, func(t *Tenant) error {
+			c.TakeBack(t)
+			return nil
+		})
+		return err
+	})
+}
+
+// handOver gives the events of a written change to out.
+func handOver(ctx context.Context, out Events, c Change, written *Tenant, undo func(context.Context) error) (*Tenant, error) {
+	if c.Announce == nil {
+		return written, nil
+	}
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), HandOverLimit)
+	defer cancel()
+	notTaken := c.Announce(sendCtx, out, written)
+	if notTaken == nil {
+		return written, nil
+	}
+	if c.TakeBack == nil {
+		slog.Error("the change stands and its events did not go out", "tenant_id", written.ID, "error", notTaken)
+		return written, nil
+	}
+	undoCtx, cancelUndo := context.WithTimeout(context.WithoutCancel(ctx), HandOverLimit)
+	defer cancelUndo()
+	if err := undo(undoCtx); err != nil {
+		slog.Error("the change did not go out and is not taken back", "tenant_id", written.ID, "error", err)
+	}
+	return nil, fmt.Errorf("%w: %w", ErrNotAnnounced, notTaken)
+}
+
+func (o *documents) CreateOwned(ctx context.Context, t *Tenant,
+	announce func(ctx context.Context, out Events, created *Tenant) error) error {
+	if err := CreateOwned(ctx, o.store, t); err != nil {
+		return err
+	}
+	_, err := handOver(ctx, o.out, Change{Announce: announce}, t, nil)
+	return err
+}
+
+func (o *documents) TakeUp(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
+	wait, cancel := context.WithTimeout(ctx, takeUpLimit)
+	defer cancel()
+	org, err := o.hold(wait, t.ID)
+	if err != nil {
+		return false, err
+	}
+	defer org.Release()
+	return TakeUpUnpaid(ctx, org, t, unpaid)
+}
+
+func (o *documents) Remove(ctx context.Context, id string) (bool, error) {
+	return o.store.DeleteTenant(ctx, id)
+}
+
+func (o *documents) FailDeletion(ctx context.Context, id, sentence string) (bool, error) {
+	return o.store.FailDeletion(ctx, id, sentence)
+}
+
+func (o *documents) CorrectOwner(ctx context.Context, t *Tenant, address string, is LaunchStatuses, send Announce) (*Tenant, error) {
+	return CorrectOwner(ctx, o.store, t, address, is, send)
+}
+
+func (o *documents) ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
+	return o.store.ApplyAppReady(ctx, tenantID, appID, at)
+}
+
+func (o *documents) ApplyAppRemoved(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
+	return o.store.ApplyAppRemoved(ctx, tenantID, appID, at)
+}
+
+func (o *documents) ApplyAppFailed(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
+	return o.store.ApplyAppFailed(ctx, tenantID, appID, at)
+}
+
+func (o *documents) AddMember(ctx context.Context, m *Member) error {
+	return o.store.AddMember(ctx, m)
+}
+
+func (o *documents) RemoveMember(ctx context.Context, tenantID, userID string, allowed func(role string) error) error {
+	org, err := o.hold(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer org.Release()
+	role, err := org.GetMemberRole(ctx, tenantID, userID)
+	if err != nil {
+		return err
+	}
+	if err := allowed(role); err != nil {
+		return err
+	}
+	return org.RemoveMember(ctx, tenantID, userID)
+}
+
+func (o *documents) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, bool, error) {
+	return o.store.DeleteMembersByTenant(ctx, tenantID)
+}
+
+func (o *documents) Launches() LaunchRecords { return o.store }
+
+func (o *documents) hold(ctx context.Context, id string) (*LockedOrganization, error) {
+	org, err := o.store.LockOrganization(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrStillChanging, err)
+	}
+	return org, nil
+}
+
+// The reads. They take no lock.
+
+func (o *documents) GetTenant(ctx context.Context, id string) (*Tenant, error) {
+	return o.store.GetTenant(ctx, id)
+}
+
+func (o *documents) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, error) {
+	return o.store.GetTenantBySlug(ctx, slug)
+}
+
+func (o *documents) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenant, error) {
+	return o.store.ListTenantsByOwner(ctx, ownerID)
+}
+
+func (o *documents) ListOwnedOrganizations(ctx context.Context, ownerID string) ([]Tenant, error) {
+	return o.store.ListOwnedOrganizations(ctx, ownerID)
+}
+
+func (o *documents) ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant, int64, error) {
+	return o.store.ListAllTenants(ctx, offset, limit)
+}
+
+func (o *documents) SearchTenants(ctx context.Context, query string) ([]Tenant, error) {
+	return o.store.SearchTenants(ctx, query)
+}
+
+func (o *documents) CheckSlugAvailable(ctx context.Context, slug string) (bool, error) {
+	return o.store.CheckSlugAvailable(ctx, slug)
+}
+
+func (o *documents) ListMembers(ctx context.Context, tenantID string) ([]Member, error) {
+	return o.store.ListMembers(ctx, tenantID)
+}
+
+func (o *documents) GetMemberRole(ctx context.Context, tenantID, userID string) (string, error) {
+	return o.store.GetMemberRole(ctx, tenantID, userID)
+}

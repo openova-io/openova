@@ -668,16 +668,18 @@ func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit f
 	var refused error
 	_, err := o.change(ctx, bson.D{{Key: "_id", Value: id}}, func(ctx context.Context, c fencedChange) (bool, error) {
 		t := c.current
+		before, err := copyOf(t)
+		if err != nil {
+			return false, err
+		}
 		if refused = edit(t); refused != nil {
 			return false, errNothingToWrite
 		}
 		t.UpdatedAt, t.Version, t.VersionKey = time.Now().UTC(), c.version, c.key()
-		update := bson.D{{Key: "$set", Value: t}}
 		if t.Status == "deleted" { // waits for no launch any more
 			t.LaunchGivenUp = false
-			update = append(update, bson.E{Key: "$unset", Value: bson.D{{Key: "launch_given_up", Value: ""}}})
 		}
-		res, err := o.store.tenants().UpdateOne(ctx, c.filter, update)
+		res, err := o.store.tenants().UpdateOne(ctx, c.filter, changedFields(before, t))
 		if err != nil || res.MatchedCount == 0 {
 			return false, err
 		}

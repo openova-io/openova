@@ -2,11 +2,63 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
+
+// CorrectionRecords is what the correction of an owner's address writes.
+type CorrectionRecords interface {
+	LaunchWrites
+	UpdateTenant(ctx context.Context, id string, edit func(*Tenant) error) (*Tenant, error)
+	CorrectOwner(ctx context.Context, id, from, refused, address, to, run string) (*Tenant, error)
+}
+
+// CorrectOwner is Organizations.CorrectOwner. Of two corrections at once exactly
+// one wins, and so exactly one sends the order again: as a launch again with a
+// mark of its own, so that what the launch with the former address still reports
+// does not end this one.
+func CorrectOwner(ctx context.Context, s CorrectionRecords, t *Tenant, address string, is LaunchStatuses, send Announce) (*Tenant, error) {
+	run := ""
+	if t.Status != is.Unpaid {
+		run = NewLaunchRun(time.Now())
+	}
+	corrected, err := s.CorrectOwner(ctx, t.ID, t.Status, t.OwnerEmail, address, is.Launched, run)
+	if err != nil || corrected == nil || run == "" {
+		return corrected, err
+	}
+	if err := announceLaunch(ctx, s, corrected, is.Failed, send); err != nil {
+		putAddressBack(ctx, s, corrected, t.OwnerEmail, is.Failed)
+		return nil, fmt.Errorf("%w: %w", ErrNotAnnounced, err)
+	}
+	return corrected, nil
+}
+
+// errOrderMovedOn: another change came first, and the record stays as it is.
+var errOrderMovedOn = errors.New("the order has changed since the correction")
+
+// putAddressBack undoes the address of a correction whose launch was not
+// announced, so that the person can send the order again, also when he has hung
+// up meanwhile. announceLaunch has taken the launch back, and the status failed
+// says so: any other status means that another process has taken the
+// announcement over, with the corrected address.
+func putAddressBack(ctx context.Context, s CorrectionRecords, corrected *Tenant, former, failed string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), HandOverLimit)
+	defer cancel()
+	_, err := s.UpdateTenant(ctx, corrected.ID, func(cur *Tenant) error {
+		if cur.LaunchRun != corrected.LaunchRun || cur.OwnerEmail != corrected.OwnerEmail || cur.Status != failed {
+			return errOrderMovedOn
+		}
+		cur.OwnerEmail = former
+		return nil
+	})
+	if err != nil {
+		slog.Error("correct owner address: putting the address back failed", "tenant_id", corrected.ID, "error", err)
+	}
+}
 
 // CorrectOwner puts address in the place of the owner's address refused, of an
 // order that has the status `from`, in one conditional call, and returns the
@@ -16,8 +68,9 @@ import (
 //
 // An order that was launched already gets the status `to` and the mark run in
 // the same write, as every launch again (LaunchTenant), and its announcement is
-// due from here on, under a claim of its own (launch_announcement.go). run "" is an order that is not launched yet: it keeps its
-// status and is launched by its payment.
+// due from here on, under a claim of its own (launch_announcement.go). run "" is
+// an order that is not launched yet: it keeps its status and is launched by its
+// payment.
 func (s *Store) CorrectOwner(ctx context.Context, id, from, refused, address, to, run string) (*Tenant, error) {
 	o, err := s.LockOrganization(ctx, id)
 	if err != nil {

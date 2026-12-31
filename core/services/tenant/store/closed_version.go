@@ -33,6 +33,12 @@ var organizationsOnly = bson.D{{Key: "closed_for", Value: bson.D{{Key: "$exists"
 
 func versionKey(id string, version int64) string { return fmt.Sprintf("%s|%d", id, version) }
 
+// PrepareDatabase makes the database ready for its first Store (EnsureIndexes).
+// It is asked by a service that holds only the Organizations of its store.
+func PrepareDatabase(ctx context.Context, client *mongo.Client, dbName string) error {
+	return New(client, dbName).EnsureIndexes(ctx)
+}
+
 // EnsureIndexes creates the index the versions rely on. It must succeed before
 // the store is used. A record written before version_key is not in the index
 // (sparse) until its next change.

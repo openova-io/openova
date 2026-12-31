@@ -50,7 +50,7 @@ func sessionOf(secret []byte, address, typ string, ends time.Duration) *string {
 }
 
 // correct sends body with the proof of the address in it.
-func correct(h *Handler, orders ownerCorrector, role string, t *store.Tenant, body string) *httptest.ResponseRecorder {
+func correct(h *Handler, orders *oneTenantStore, role string, t *store.Tenant, body string) *httptest.ResponseRecorder {
 	var update orgUpdate
 	if err := json.Unmarshal([]byte(body), &update); err != nil {
 		panic(err)
@@ -58,14 +58,14 @@ func correct(h *Handler, orders ownerCorrector, role string, t *store.Tenant, bo
 	return correctWith(h, orders, role, t, body, sessionOf(testSecret, strings.ToLower(strings.TrimSpace(*update.OwnerEmail)), "session", time.Minute))
 }
 
-func correctWith(h *Handler, orders ownerCorrector, role string, t *store.Tenant, body string, proof *string) *httptest.ResponseRecorder {
+func correctWith(h *Handler, orders *oneTenantStore, role string, t *store.Tenant, body string, proof *string) *httptest.ResponseRecorder {
 	var update orgUpdate
 	if err := json.Unmarshal([]byte(body), &update); err != nil {
 		panic(err)
 	}
 	h.JWTSecret, update.OwnerEmailProof = testSecret, proof
 	w := httptest.NewRecorder()
-	h.correctOwner(context.Background(), w, orders, role, t, update)
+	h.correctOwner(context.Background(), w, corrections{orders}, role, t, update)
 	return w
 }
 

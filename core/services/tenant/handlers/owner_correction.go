@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgname"
@@ -36,11 +35,9 @@ func unfinished(status string) bool {
 	return status == statusPendingPayment || status == statusProvisioning || status == statusFailed
 }
 
-// ownerCorrector is the part of the store a correction needs.
+// ownerCorrector is the part of store.Organizations a correction needs.
 type ownerCorrector interface {
-	launchStore
-	recordChanger
-	CorrectOwner(ctx context.Context, id, from, refused, address, to, run string) (*store.Tenant, error)
+	CorrectOwner(ctx context.Context, t *store.Tenant, address string, is store.LaunchStatuses, send store.Announce) (*store.Tenant, error)
 }
 
 // correctOwner replaces the address of a stored order that the identity server
@@ -48,12 +45,9 @@ type ownerCorrector interface {
 // nothing is paid twice; one that still waits for its payment is launched by
 // the payment. The new address becomes the owner of what may be paid already,
 // and the change is final: it is stored only with a session of that address,
-// which the auth service gives for the code it mailed there. Of two corrections
-// at once exactly one wins, and so exactly one sends the order again: as a
-// launch again with a mark of its own, so that what the launch with the refused
-// address still reports does not end this one.
+// which the auth service gives for the code it mailed there.
 func (h *Handler) correctOwner(ctx context.Context, w http.ResponseWriter, orders ownerCorrector, role string, t *store.Tenant, body orgUpdate) {
-	if role != roleOwner {
+	if role != store.RoleOwner {
 		respond.Error(w, http.StatusForbidden, "owner role required")
 		return
 	}
@@ -79,57 +73,25 @@ func (h *Handler) correctOwner(ctx context.Context, w http.ResponseWriter, order
 		return
 	}
 
-	run := ""
-	if t.Status != statusPendingPayment {
-		run = store.NewLaunchRun(time.Now())
-	}
 	wait, cancel := context.WithTimeout(ctx, userWait)
 	defer cancel()
-	corrected, err := orders.CorrectOwner(wait, t.ID, t.Status, t.OwnerEmail, address, statusProvisioning, run)
+	corrected, err := orders.CorrectOwner(wait, t, address, launchStatuses, h.sendLaunch)
 	switch {
+	case errors.Is(err, store.ErrNotAnnounced):
+		slog.Error("correct owner address: the order was not sent again", "tenant_id", t.ID, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable, "Your order could not be sent again just now. Please try once more.")
+		return
 	case err != nil && waitedInVain(wait, err):
 		stillChanging(w, t.ID, err)
 		return
 	case err != nil:
 		slog.Error("correct owner address: store write failed", "tenant_id", t.ID, "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
+		storeFailed(w, err, "failed to update organization")
 		return
 	case corrected == nil:
 		respond.Error(w, http.StatusConflict, "This order has just changed. Please load the page again.")
 		return
 	}
-
-	if run != "" {
-		if err := h.announceLaunch(ctx, orders, corrected, statusFailed); err != nil {
-			// Not sent: put the address back, so that the person can send the order again.
-			slog.Error("correct owner address: the order was not sent again", "tenant_id", t.ID, "error", err)
-			putAddressBack(ctx, orders, corrected, t.OwnerEmail)
-			respond.Error(w, http.StatusServiceUnavailable, "Your order could not be sent again just now. Please try once more.")
-			return
-		}
-	}
 	slog.Info("correct owner address: order goes on", "tenant_id", t.ID, "status", corrected.Status)
 	respond.OK(w, newOrgView(corrected))
-}
-
-// errOrderMovedOn: another change came first, and the record stays as it is.
-var errOrderMovedOn = errors.New("the order has changed since the correction")
-
-// putAddressBack undoes the address of a correction whose launch was not
-// announced, also when the caller has hung up meanwhile. announceLaunch has
-// taken the launch back, and the status says so: any other status means that
-// another process has taken the announcement over, with the corrected address.
-func putAddressBack(ctx context.Context, orders ownerCorrector, corrected *store.Tenant, refused string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), userWait)
-	defer cancel()
-	_, err := orders.UpdateTenant(ctx, corrected.ID, func(cur *store.Tenant) error {
-		if cur.LaunchRun != corrected.LaunchRun || cur.OwnerEmail != corrected.OwnerEmail || cur.Status != statusFailed {
-			return errOrderMovedOn
-		}
-		cur.OwnerEmail = refused
-		return nil
-	})
-	if err != nil {
-		slog.Error("correct owner address: putting the address back failed", "tenant_id", corrected.ID, "error", err)
-	}
 }
