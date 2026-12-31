@@ -180,12 +180,11 @@ func TestTheClustersLineLeavesTheHostsFile(t *testing.T) {
 
 func TestAMountTableThatCannotBeReadIsNeverWritten(t *testing.T) {
 	s := newStandIn(t)
-	old := s.read("/etc/fstab")
-	s.must(os.Chmod(filepath.Join(s.root, "/etc/fstab"), 0))
+	s.unreadable("/etc/fstab")
 	_, err := s.m.prepare(context.Background(), testPlan(diskA))
-	s.must(os.Chmod(filepath.Join(s.root, "/etc/fstab"), 0o600))
-	if err == nil || s.read("/etc/fstab") != old {
-		t.Fatalf("%v; the table now: %s", err, s.read("/etc/fstab"))
+	// A table that was written is a file again: the link is gone.
+	if link, linkErr := os.Readlink(filepath.Join(s.root, "/etc/fstab")); err == nil || linkErr != nil || link != "fstab" {
+		t.Fatalf("%v; the table now: %q (%v) %s", err, link, linkErr, s.read("/etc/fstab"))
 	}
 }
 
