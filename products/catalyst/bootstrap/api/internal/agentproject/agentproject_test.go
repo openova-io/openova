@@ -55,7 +55,7 @@ func (s stream) Publish(context.Context, audit.Event) error { return s.err }
 func app(name, blueprint string, labels map[string]string, parameters map[string]any) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apps.openova.io/v1", "kind": "Application",
-		"spec": map[string]any{"blueprintRef": map[string]any{"name": blueprint, "version": "1.0.0"}, "parameters": parameters},
+		"spec": map[string]any{"blueprintRef": map[string]any{"name": blueprint, "version": "1.0.0"}, "parameters": parameters, "environmentRef": "acme-prod"},
 	}}
 	obj.SetName(name)
 	obj.SetNamespace("acme")
@@ -142,7 +142,7 @@ func (r *rig) call(claims *auth.Claims, method, path, body string) (int, map[str
 
 func agentFor(project string) *auth.Claims {
 	return &auth.Claims{Sub: "agent:acme/agenity", Typ: "agent", Tier: "developer", Org: "acme", Agent: "agenity",
-		ActingPerson: &auth.ActingPerson{Email: "ana@acme.example", Tier: "admin"}, Project: auth.ProjectLimit{Set: true, Name: project}}
+		ActingPerson: &auth.ActingPerson{Email: "ana@acme.example", Tier: "admin"}, Project: auth.ProjectLimit{Set: true, Name: project}, Environment: "acme-prod"}
 }
 
 var shopMark = map[string]string{Label: "shop"}
