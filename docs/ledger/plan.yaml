@@ -72629,6 +72629,86 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "An installation whose object store is the kit's own can give that store the login its readers already hold, and the store's own Job makes the bucket, so databases archive, the registry stores images and the secret store keeps its snapshots there; the store's servers keep the rule that no two of them share a node, whichever Helm renders the slot."
+- id: FND-704
+  title: "The check round's time limits fit today's tests"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/build-sovereign-ops.yaml
+  - scripts/ci-runner/test-any-machine.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check round of a pull request no longer turns red because the check machine is busy, in two places. The tests of sovereign-ops may take 25 minutes per package instead of Go's default of 10, because the key replacement tests alone take 6 to 7 on a check machine. The test of the common line of all machines makes the order of its two workflows itself, instead of hoping that the first one starts first."
+- id: FND-705
+  title: "A check round costs half the GitHub calls it costs today"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check round of a pull request stays inside the hourly call budget of the one GitHub login that all check machines share. Measured on 31 December: one finished round of 47 checks wrote 124 statuses, 76 of them the word pending, and the budget of 5,000 calls an hour stood at zero for about twenty minutes, in which every status write waited while its job kept its place on the machine. The runner writes each check's waiting state once instead of twice, and reads the state of a round without spending that budget where it can, so that a round of about 47 checks costs about 100 calls instead of about 180."
+- id: FND-706
+  title: "A check job of a pull request compiles only what its change touched and takes a bounded share of its machine"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  - .github/workflows/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The Go jobs of a pull request's check round keep a build cache and a module cache on their check machine, shared by the pull-request jobs of that machine, so that a job compiles what its change touched instead of everything from nothing; test results are not reused, and a push run, a release cut and anything that is signed still build from nothing. A machine setting can bound the processors one job takes, so that ten jobs on one machine no longer slow each other until a test with a time limit of its own turns the round red."
 - id: CTL-844
   title: "The test of a committed change's order does not depend on the speed of the machine"
   area: CTL
