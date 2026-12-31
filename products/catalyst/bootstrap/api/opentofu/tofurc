@@ -8,7 +8,7 @@
 # GHCR pull token for ghcr.io; no Docker-style file is searched.
 provider_installation {
   oci_mirror {
-    repository_template = "ghcr.io/openova-io/tofu-providers/${namespace}/${type}"
+    repository_template = "ghcr.io/openova-io/tofu-providers-2/${namespace}/${type}"
     include             = ["registry.opentofu.org/*/*"]
   }
 }

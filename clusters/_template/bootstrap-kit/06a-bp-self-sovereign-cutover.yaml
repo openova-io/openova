@@ -1149,7 +1149,7 @@ spec:
       xpkgPath: "${REGISTRY_PATH_XPKG:=proxy-xpkg}"
     # The path of the provider mirror, where step 3 copies the release's packages.
     tofuProviders:
-      localPath: "${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers}"
+      localPath: "${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers-2}"
     sovereign:
       fqdn: ${SOVEREIGN_FQDN}
       harborInternalURL: http://harbor-core.harbor.svc.cluster.local
