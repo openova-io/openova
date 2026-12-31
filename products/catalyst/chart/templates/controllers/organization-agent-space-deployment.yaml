@@ -12,7 +12,10 @@ for slot 86; the organization-controller never does, so an Organization is
 created and reconciled whether slot 86 is installed, healthy or neither.
 
 Same service account as the organization-controller (it writes the same
-Organizations and the same grants); no status write, no Secret object.
+Organizations and the same grants); no status write, no Secret object of its
+own. At the removal of an Organization it clears the snapshots of the
+Organization's workers in the agent platform's object store, and reads that
+store's access key through the Kubernetes API each time; it mounts none.
 */ -}}
 {{- if and .Values.controllers.organization.enabled .Values.controllers.organization.agentSpace.enabled }}
 apiVersion: apps/v1
@@ -62,6 +65,11 @@ spec:
             # and the CA of that API's serving certificate are mounted below.
             - name: CATALYST_AGENT_SPACE_API_URL
               value: "https://api.ate-system.svc:443"
+            # The object store that holds the snapshots of the agent workers
+            # (agent_snapshots.go): the Organization's path is cleared at its
+            # removal.
+            - name: CATALYST_AGENT_SNAPSHOT_STORE_URL
+              value: "http://rustfs.ate-system.svc:9000"
           ports:
             - name: metrics
               containerPort: 8080

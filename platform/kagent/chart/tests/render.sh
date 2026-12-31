@@ -53,6 +53,12 @@
 #       none; the workers reach DNS and the Substrate's egress gateway alone;
 #       port 8083 is denied to the Pods of the Organization's namespace; the
 #       database is the Organization's own and knows its own authority alone.
+#   R10 The snapshots of an Organization's workers lie under a path of its own:
+#       the Harness names s3://ate-snapshots/kagent/<namespace>/, the three
+#       programs of the Substrate have the gate that honours it, and the
+#       admission rule agent-snapshot-location is rendered once, by the release
+#       of the Substrate. The rule itself is evaluated by core/cmd/
+#       cert-manager-dynadot-webhook/remotekeyscope.
 #
 # Run: bash platform/kagent/chart/tests/render.sh [chart dir]. CI runs every
 # chart/tests/*.sh as `bash <script> <chart dir>` under yq v4.44.3, which has no
@@ -682,6 +688,26 @@ grep -v -x -F '    helm.sh/resource-policy: keep' "$D/ate.dev_workerpools.yaml" 
 fixture "a CRD without the keep annotation"
 { printf 'metadata:\n  annotations:\n    example.com/other: "x"\n'; cat "$D/ate.dev_workerpools.yaml"; } > "$FX"
 fixture "a CRD with two top-level annotation blocks"
+
+echo "R10 every Organization's snapshots have a path of their own"
+render org beta > "$TMP/beta.yaml" 2> "$TMP/err" || die "a second Organization release does not render: $(cat "$TMP/err")"
+LOC=.spec.substrate.snapshotPolicy.location
+is "R10 the Harness names the Organization's path" "$(get "$TMP/org.yaml" Harness kagent-default "$LOC")" "s3://ate-snapshots/kagent/$NS/"
+is "R10 another Organization names another path" "$(get "$TMP/beta.yaml" Harness kagent-default "$LOC")" "s3://ate-snapshots/kagent/beta/"
+gate() { # <file> <kind> <name>
+  is "R10 $3 honours the location of a Harness" \
+    "$(get "$1" "$2" "$3" '.spec.template.spec.containers[].args[]' | grep -e '^--preview=' || true)" \
+    "--preview=PerTemplateSnapshotLocation,GoldenEgressPolicy"
+}
+gate "$TMP/sub.yaml" Deployment ate-api-server
+gate "$TMP/sub.yaml" Deployment ate-controller
+gate "$TMP/atelet.yaml" DaemonSet atelet
+for k in ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding; do
+  is "R10 the Substrate's release carries the $k" "$(get "$TMP/sub.yaml" "$k" agent-snapshot-location .metadata.name)" agent-snapshot-location
+  for f in org crds atelet; do
+    is "R10 the render $f carries no $k" "$(count "$TMP/$f.yaml" "$k")" 0
+  done
+done
 
 if [ "$FAIL" != 0 ]; then echo "FAIL: bp-kagent render test"; exit 1; fi
 echo "PASS: bp-kagent render test"
