@@ -1,4 +1,4 @@
-// Package handler — k8s_resource_metrics.go: EPIC-4 Slice R5 (#1099)
+// Package clusterread — metrics.go: EPIC-4 Slice R5 (#1099)
 // per-resource metrics endpoint.
 //
 // REST surface added by this slice:
@@ -18,7 +18,7 @@
 // real time-series. When mimir isn't wired (CATALYST_MIMIR_URL empty)
 // or the upstream query fails, the handler degrades gracefully to the
 // metrics-server single-point shape so existing FE consumers keep
-// rendering. See k8s_resource_metrics_mimir.go for the client.
+// rendering. See metrics_mimir.go for the client.
 //
 // The wire response bundles a "current" snapshot + a "series" sparkline
 // frame so the UI can render a sparkline without a second round-trip.
@@ -34,7 +34,7 @@
 //     never directly from `metrics.k8s.io`.
 //   - INVIOLABLE-PRINCIPLES.md #4 (never hardcode): the GVR comes from
 //     the Registry; no hardcoded apiserver URLs.
-package handler
+package clusterread
 
 import (
 	"fmt"
@@ -44,13 +44,15 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
 )
 
 // metricsResponse is the wire shape returned to the UI.
 type metricsResponse struct {
-	Kind      string                 `json:"kind"`
-	Namespace string                 `json:"namespace,omitempty"`
-	Name      string                 `json:"name"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
 	// Current — point-in-time CPU / memory totals (across owned Pods
 	// for workload kinds).
 	Current map[string]any `json:"current"`
@@ -65,15 +67,15 @@ type metricsResponse struct {
 	Source string `json:"source"`
 }
 
-// HandleK8sResourceMetrics — GET
+// Metrics — GET
 //
 //	/api/v1/sovereigns/{id}/k8s/metrics/{kind}/{ns}/{name}?window=1h
 //
 // Returns CPU / memory / disk for the focused resource. For
 // Deployment / StatefulSet / DaemonSet the values are summed over the
 // owned Pods (PodMetrics indexer + ownerReferences walk).
-func (h *Handler) HandleK8sResourceMetrics(w http.ResponseWriter, r *http.Request) {
-	if h.k8sCache == nil {
+func (a *API) Metrics(w http.ResponseWriter, r *http.Request) {
+	if a.Cache == nil {
 		http.Error(w, "k8scache disabled", http.StatusServiceUnavailable)
 		return
 	}
@@ -88,13 +90,13 @@ func (h *Handler) HandleK8sResourceMetrics(w http.ResponseWriter, r *http.Reques
 	if ns == "_" {
 		ns = ""
 	}
-	clusterID = h.resolveChrootClusterID(clusterID)
-	resolvedKind, ok := h.k8sCache.Registry().Get(kindName)
+	clusterID = a.Resolve(clusterID)
+	resolvedKind, ok := a.Cache.Registry().Get(kindName)
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{
+		httpanswer.JSON(w, http.StatusNotFound, map[string]any{
 			"error":          "unknown-kind",
 			"kind":           kindName,
-			"availableKinds": h.k8sCache.Registry().Names(),
+			"availableKinds": a.Cache.Registry().Names(),
 		})
 		return
 	}
@@ -131,9 +133,9 @@ func (h *Handler) HandleK8sResourceMetrics(w http.ResponseWriter, r *http.Reques
 	// point metrics-server returns. Fall back to metrics-server
 	// when mimir isn't wired (CATALYST_MIMIR_URL empty / bp-mimir
 	// disabled) OR the upstream query fails. See
-	// k8s_resource_metrics_mimir.go for the client.
+	// metrics_mimir.go for the client.
 	if strings.EqualFold(kindName, "pod") {
-		if series, ferr := h.fetchPodSparkline(r.Context(), ns, name); ferr == nil && len(series) > 0 {
+		if series, ferr := a.fetchPodSparkline(r.Context(), ns, name); ferr == nil && len(series) > 0 {
 			resp.Source = "mimir"
 			last := series[len(series)-1]
 			resp.Current = map[string]any{
@@ -153,21 +155,21 @@ func (h *Handler) HandleK8sResourceMetrics(w http.ResponseWriter, r *http.Reques
 					"timestamp": b.Timestamp,
 				})
 			}
-			writeJSON(w, http.StatusOK, resp)
+			httpanswer.JSON(w, http.StatusOK, resp)
 			return
 		}
 		// fall through — metrics-server fallback below.
 	}
 
 	// PodMetrics is registered as kind "podmetrics" (see kinds.go).
-	pmItems, _, err := h.k8sCache.List(clusterID, "podmetrics", nil)
+	pmItems, _, err := a.Cache.List(clusterID, "podmetrics", nil)
 	if err != nil {
 		// PodMetrics indexer absent → return an empty payload with
 		// source=unavailable so the UI renders a friendly empty
 		// state. NOT an error: clusters without metrics-server are a
 		// real (if degraded) condition.
 		resp.Source = "unavailable"
-		writeJSON(w, http.StatusOK, resp)
+		httpanswer.JSON(w, http.StatusOK, resp)
 		return
 	}
 
@@ -180,12 +182,12 @@ func (h *Handler) HandleK8sResourceMetrics(w http.ResponseWriter, r *http.Reques
 		}
 	case "deployment", "statefulset", "daemonset", "replicaset":
 		// Workload — walk owned Pods via the indexer.
-		ownedPods, _ := h.k8sCache.GetResourcesByOwner(clusterID, kindName, ns, name)
+		ownedPods, _ := a.Cache.GetResourcesByOwner(clusterID, kindName, ns, name)
 		// For Deployment we need a 2-hop walk (Deployment → ReplicaSet → Pod).
 		if strings.EqualFold(kindName, "deployment") {
-			rsList, _ := h.k8sCache.GetResourcesByOwner(clusterID, "deployment", ns, name)
+			rsList, _ := a.Cache.GetResourcesByOwner(clusterID, "deployment", ns, name)
 			for _, rs := range rsList {
-				pods, _ := h.k8sCache.GetResourcesByOwner(clusterID, "replicaset", ns, rs.GetName())
+				pods, _ := a.Cache.GetResourcesByOwner(clusterID, "replicaset", ns, rs.GetName())
 				ownedPods = append(ownedPods, pods...)
 			}
 		}
@@ -231,7 +233,7 @@ func (h *Handler) HandleK8sResourceMetrics(w http.ResponseWriter, r *http.Reques
 		resp.Source = "unavailable"
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	httpanswer.JSON(w, http.StatusOK, resp)
 }
 
 // findPodMetrics finds the PodMetrics matching (ns, name) in the

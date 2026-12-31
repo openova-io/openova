@@ -1,4 +1,4 @@
-// k8s_events.go — events-for-resource handler (G89 #2636, 2026-05-31).
+// events.go — events-for-resource handler (G89 #2636, 2026-05-31).
 //
 // Route:
 //
@@ -18,7 +18,7 @@
 // FieldSelector on `regarding.kind|name|namespace` (events.k8s.io/v1
 // supports the indexed FieldSelector path for sub-100ms List on
 // thousand-event clusters). Limit defaults to 100; cap at 500.
-package handler
+package clusterread
 
 import (
 	"context"
@@ -35,6 +35,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
 )
 
 const evtsApiserverTimeout = 8 * time.Second
@@ -80,13 +82,13 @@ var kindToK8sKindCase = map[string]string{
 	"application":             "Application",
 }
 
-// HandleK8sEventsForResource lists Events keyed to a focused resource.
+// Events lists Events keyed to a focused resource.
 // Bypasses k8scache (per TBD-V50) — direct apiserver List with indexed
 // FieldSelector. Falls back to core/v1 Events if events.k8s.io returns
 // nothing (kubelet still emits to core/v1 in many K8s versions).
-func (h *Handler) HandleK8sEventsForResource(w http.ResponseWriter, r *http.Request) {
-	if h.k8sCache == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+func (a *API) Events(w http.ResponseWriter, r *http.Request) {
+	if a.Cache == nil {
+		httpanswer.JSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "k8scache-disabled",
 		})
 		return
@@ -96,7 +98,7 @@ func (h *Handler) HandleK8sEventsForResource(w http.ResponseWriter, r *http.Requ
 	ns := chi.URLParam(r, "ns")
 	name := chi.URLParam(r, "name")
 	if clusterID == "" || kindLower == "" || name == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
+		httpanswer.JSON(w, http.StatusBadRequest, map[string]string{
 			"error":  "missing-path-params",
 			"detail": "id, kind, ns, name are all required",
 		})
@@ -107,7 +109,7 @@ func (h *Handler) HandleK8sEventsForResource(w http.ResponseWriter, r *http.Requ
 	if ns == "_" {
 		ns = ""
 	}
-	clusterID = h.resolveChrootClusterID(clusterID)
+	clusterID = a.Resolve(clusterID)
 
 	limit := int64(100)
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -119,9 +121,9 @@ func (h *Handler) HandleK8sEventsForResource(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	core := h.k8sCache.CoreClient(clusterID)
+	core := a.Cache.CoreClient(clusterID)
 	if core == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{
+		httpanswer.JSON(w, http.StatusNotFound, map[string]string{
 			"error":  "sovereign-not-registered",
 			"detail": fmt.Sprintf("sovereign %q not registered with k8sCache", clusterID),
 		})
@@ -148,7 +150,7 @@ func (h *Handler) HandleK8sEventsForResource(w http.ResponseWriter, r *http.Requ
 		return ti > tj
 	})
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	httpanswer.JSON(w, http.StatusOK, map[string]any{
 		"events": all,
 		"count":  len(all),
 		"kind":   kindCase,

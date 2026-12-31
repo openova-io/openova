@@ -26,7 +26,7 @@
 //
 // and clusters/omantel.omani.works/bootstrap-kit/kustomization.yaml:53 still
 // lists slot 54-bp-dmz-vcluster.
-package handler
+package treemap
 
 import (
 	"testing"

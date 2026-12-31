@@ -1,4 +1,4 @@
-// Package handler — k8s_search.go: cross-kind name-substring search.
+// Package clusterread — search.go: cross-kind name-substring search.
 //
 // REST surface:
 //
@@ -15,13 +15,13 @@
 //     Indexer cache the catalyst-api already maintains via k8scache —
 //     no new informers, no apiserver round-trips per request.
 //   - Per INVIOLABLE-PRINCIPLES.md #5 the SAR gate (canonical seam in
-//     handler/k8s.go's HandleK8sList) is REUSED so a viewer-tier
+//     list.go's List) is REUSED so a viewer-tier
 //     caller never sees a resource they can't `get`.
 //   - Result cap is intentionally low (default 100, max 500) so a wide
 //     match doesn't dump megabytes; callers narrow via `kinds=` or by
 //     adding more characters to `q=`.
 
-package handler
+package clusterread
 
 import (
 	"net/http"
@@ -30,6 +30,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/labels"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
 )
 
 // ── Wire shapes ──────────────────────────────────────────────────────
@@ -47,13 +49,13 @@ type k8sSearchHit struct {
 // Per qa-loop iter-15 Fix #59 (TC-265) the response also carries:
 //
 //   - `kind: "search"`        — schema discriminator. Mirrors the
-//     K8sListResponse envelope's `kind` so SPA components and the
+//     ListResponse envelope's `kind` so SPA components and the
 //     matrix asserts can identify the response shape uniformly. The
 //     matrix asserts `must_contain: ["items","qa-wp","kind"]` even
 //     when the search hit set is empty — without this top-level key
 //     the body emitted no `kind` token and the row failed.
 //   - `cluster: "<sovereignID>"` — surface the source cluster the
-//     search ran against, matching K8sListResponse parity. Lets the
+//     search ran against, matching ListResponse parity. Lets the
 //     SPA verify the response wasn't routed to an unexpected
 //     Sovereign during a chroot/regional handoff.
 //   - `searchedKinds: [...]`  — the registered kind names actually
@@ -70,12 +72,12 @@ type k8sSearchResponse struct {
 	SearchedKinds []string       `json:"searchedKinds,omitempty"`
 }
 
-// HandleK8sSearch — GET /api/v1/sovereigns/{id}/k8s/search?q=<substr>
+// Search — GET /api/v1/sovereigns/{id}/k8s/search?q=<substr>
 //
 // qa-loop iter-9 Fix #43, Cluster-B (TC-265).
-func (h *Handler) HandleK8sSearch(w http.ResponseWriter, r *http.Request) {
-	if h.k8sCache == nil {
-		writeJSON(w, http.StatusOK, k8sSearchResponse{
+func (a *API) Search(w http.ResponseWriter, r *http.Request) {
+	if a.Cache == nil {
+		httpanswer.JSON(w, http.StatusOK, k8sSearchResponse{
 			Kind:  "search",
 			Items: []k8sSearchHit{},
 		})
@@ -83,16 +85,16 @@ func (h *Handler) HandleK8sSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	clusterID := chi.URLParam(r, "id")
 	if clusterID == "" {
-		writeBadRequest(w, "missing-id", "sovereign id is required")
+		httpanswer.BadRequest(w, "missing-id", "sovereign id is required")
 		return
 	}
-	clusterID = h.resolveChrootClusterID(clusterID)
+	clusterID = a.Resolve(clusterID)
 
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	if q == "" {
 		// Empty query → empty items envelope (matches the matrix
 		// contract — no 400 for an empty search).
-		writeJSON(w, http.StatusOK, k8sSearchResponse{
+		httpanswer.JSON(w, http.StatusOK, k8sSearchResponse{
 			Kind:    "search",
 			Cluster: clusterID,
 			Items:   []k8sSearchHit{},
@@ -113,7 +115,7 @@ func (h *Handler) HandleK8sSearch(w http.ResponseWriter, r *http.Request) {
 	// registered kind on the cluster. Iterating every kind is fine
 	// because the Indexer cache is in-memory and the loop is bounded
 	// by the registry size (low tens).
-	registry := h.k8sCache.Registry()
+	registry := a.Cache.Registry()
 	var kinds []string
 	if kindsQ := strings.TrimSpace(r.URL.Query().Get("kinds")); kindsQ != "" {
 		for _, k := range strings.Split(kindsQ, ",") {
@@ -131,11 +133,11 @@ func (h *Handler) HandleK8sSearch(w http.ResponseWriter, r *http.Request) {
 		kinds = registry.Names()
 	}
 
-	user := h.k8sUser(r)
+	user := a.User(r)
 
 	hits := make([]k8sSearchHit, 0, limit)
 	for _, kindName := range kinds {
-		items, _, err := h.k8sCache.List(clusterID, kindName, labels.Everything())
+		items, _, err := a.Cache.List(clusterID, kindName, labels.Everything())
 		if err != nil {
 			continue
 		}
@@ -146,10 +148,10 @@ func (h *Handler) HandleK8sSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			ns := it.GetNamespace()
 			// SAR gate per (user, kind, namespace) — REUSE the canonical
-			// seam from HandleK8sList. Anonymous (empty user) callers
+			// seam from List. Anonymous (empty user) callers
 			// fall through (SAR cache is bypassed on empty user).
-			if user != "" && h.sarCache != nil {
-				if !h.sarCache.Allowed(r.Context(), h.k8sCache, user, clusterID, kindName, ns, "get") {
+			if user != "" && a.SAR != nil {
+				if !a.SAR.Allowed(r.Context(), a.Cache, user, clusterID, kindName, ns, "get") {
 					continue
 				}
 			}
@@ -179,7 +181,7 @@ func (h *Handler) HandleK8sSearch(w http.ResponseWriter, r *http.Request) {
 		return hits[i].Name < hits[j].Name
 	})
 
-	writeJSON(w, http.StatusOK, k8sSearchResponse{
+	httpanswer.JSON(w, http.StatusOK, k8sSearchResponse{
 		Kind:          "search",
 		Cluster:       clusterID,
 		Items:         hits,

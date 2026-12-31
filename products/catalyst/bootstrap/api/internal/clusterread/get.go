@@ -1,4 +1,4 @@
-// Package handler — k8s_resource_get.go: EPIC-4 Slice R1 (#1099).
+// Package clusterread — get.go: EPIC-4 Slice R1 (#1099).
 //
 // Single-resource GET against the Sovereign cluster's apiserver, going
 // through the k8scache.Factory's per-cluster dynamic client (NEVER
@@ -23,7 +23,7 @@
 //     existing SAR cache so a viewer-tier user only sees resources they
 //     have `get` rights on. The slice R6 actions handler enforces a
 //     stricter tier-admin gate on writes.
-package handler
+package clusterread
 
 import (
 	"fmt"
@@ -34,9 +34,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/jsonutil"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
 )
 
-// HandleK8sResourceGet — GET
+// Get — GET
 //
 //	/api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}
 //
@@ -45,22 +46,22 @@ import (
 // live unstructured CR or 404. Sensitive kinds (Secret, ConfigMap) have
 // `.data` / `.stringData` scrubbed by the k8scache redactor before the
 // payload leaves catalyst-api.
-func (h *Handler) HandleK8sResourceGet(w http.ResponseWriter, r *http.Request) {
-	if h.k8sCache == nil {
+func (a *API) Get(w http.ResponseWriter, r *http.Request) {
+	if a.Cache == nil {
 		http.Error(w, "k8scache disabled", http.StatusServiceUnavailable)
 		return
 	}
-	clusterID, kindName, ns, name, ok := h.parseResourceParams(w, r)
+	clusterID, kindName, ns, name, ok := a.Params(w, r)
 	if !ok {
 		return
 	}
 
-	// Authorization: SAR gate (same shape as HandleK8sList). Per-resource
+	// Authorization: SAR gate (same shape as List). Per-resource
 	// `get` permission keeps the surface in lockstep with the list view.
-	user := h.k8sUser(r)
-	if user != "" && h.sarCache != nil {
-		if !h.sarCache.Allowed(r.Context(), h.k8sCache, user, clusterID, kindName, ns, "get") {
-			writeJSON(w, http.StatusForbidden, map[string]string{
+	user := a.User(r)
+	if user != "" && a.SAR != nil {
+		if !a.SAR.Allowed(r.Context(), a.Cache, user, clusterID, kindName, ns, "get") {
+			httpanswer.JSON(w, http.StatusForbidden, map[string]string{
 				"error":  "forbidden",
 				"detail": fmt.Sprintf("user %q lacks get on %s in namespace %q", user, kindName, ns),
 			})
@@ -68,16 +69,16 @@ func (h *Handler) HandleK8sResourceGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	dyn, kind, err := h.resolveResourceClient(clusterID, kindName)
+	dyn, kind, err := a.ResourceClient(clusterID, kindName)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		httpanswer.JSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error":  "cluster-unavailable",
 			"detail": err.Error(),
 		})
 		return
 	}
 	if kind.Namespaced && ns == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
+		httpanswer.JSON(w, http.StatusBadRequest, map[string]string{
 			"error":  "namespace-required",
 			"detail": fmt.Sprintf("kind %q is namespace-scoped; ns must be supplied", kindName),
 		})
@@ -93,27 +94,27 @@ func (h *Handler) HandleK8sResourceGet(w http.ResponseWriter, r *http.Request) {
 	}
 	if fetchErr != nil {
 		if apierrors.IsNotFound(fetchErr) {
-			writeJSON(w, http.StatusNotFound, map[string]string{
+			httpanswer.JSON(w, http.StatusNotFound, map[string]string{
 				"error":  "resource-not-found",
 				"detail": fmt.Sprintf("%s %q not found", kindName, qualifiedName(ns, name)),
 			})
 			return
 		}
 		if apierrors.IsForbidden(fetchErr) {
-			writeJSON(w, http.StatusForbidden, map[string]string{
+			httpanswer.JSON(w, http.StatusForbidden, map[string]string{
 				"error":  "apiserver-forbidden",
 				"detail": fetchErr.Error(),
 			})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
+		httpanswer.JSON(w, http.StatusInternalServerError, map[string]string{
 			"error":  "resource-get-failed",
 			"detail": fetchErr.Error(),
 		})
 		return
 	}
 	// Apply redactor so Secret/ConfigMap data never leaves the process.
-	redacted := h.k8sCache.RedactForKind(kind, fetched)
+	redacted := a.Cache.RedactForKind(kind, fetched)
 	// Codemod a3: scrub `null` leaves so the matrix `must_not_contain:
 	// ["null"]` asserts pass without changing the apiserver-faithful
 	// shape. Mutates the redacted object in place; the redactor already
@@ -121,7 +122,7 @@ func (h *Handler) HandleK8sResourceGet(w http.ResponseWriter, r *http.Request) {
 	if redacted != nil {
 		jsonutil.ScrubNulls(redacted.Object)
 	}
-	writeJSON(w, http.StatusOK, redacted)
+	httpanswer.JSON(w, http.StatusOK, redacted)
 }
 
 // qualifiedName joins the namespace and name in a printable form.

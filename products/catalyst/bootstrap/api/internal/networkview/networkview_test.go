@@ -1,4 +1,4 @@
-// networking_test.go — coverage for the Sovereign Console Networking
+// networkview_test.go — coverage for the Sovereign Console Networking
 // page REST surface.
 //
 // The matrix asserts:
@@ -14,13 +14,16 @@
 // Per docs/INVIOLABLE-PRINCIPLES.md #2 (quality) and #3 (event-driven)
 // every assertion exercises the real Handler with a fake k8scache.Factory
 // hydrated by dynamic.NewSimpleDynamicClient — no fixture-data shortcut.
-package handler
+package networkview
 
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +34,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kfake "k8s.io/client-go/kubernetes/fake"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterscope"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
 
@@ -62,14 +66,14 @@ func mkUnstructured(apiVersion, kind, namespace, name string, spec, status map[s
 func netFixtureClients(objs ...*unstructured.Unstructured) (*dynamicfake.FakeDynamicClient, *kfake.Clientset) {
 	scheme := runtime.NewScheme()
 	gvrToListKind := map[schema.GroupVersionResource]string{
-		{Version: "v1", Resource: "configmaps"}:                                                    "ConfigMapList",
-		{Version: "v1", Resource: "secrets"}:                                                       "SecretList",
-		{Group: "apps", Version: "v1", Resource: "daemonsets"}:                                     "DaemonSetList",
-		{Group: "apps", Version: "v1", Resource: "deployments"}:                                    "DeploymentList",
-		{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}:                   "NetworkPolicyList",
-		{Group: "cilium.io", Version: "v2", Resource: "ciliumnetworkpolicies"}:                     "CiliumNetworkPolicyList",
-		{Group: "cilium.io", Version: "v2", Resource: "ciliumclusterwidenetworkpolicies"}:          "CiliumClusterwideNetworkPolicyList",
-		{Group: "vcluster.com", Version: "v1alpha1", Resource: "vclusters"}:                        "VClusterList",
+		{Version: "v1", Resource: "configmaps"}:                                           "ConfigMapList",
+		{Version: "v1", Resource: "secrets"}:                                              "SecretList",
+		{Group: "apps", Version: "v1", Resource: "daemonsets"}:                            "DaemonSetList",
+		{Group: "apps", Version: "v1", Resource: "deployments"}:                           "DeploymentList",
+		{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}:          "NetworkPolicyList",
+		{Group: "cilium.io", Version: "v2", Resource: "ciliumnetworkpolicies"}:            "CiliumNetworkPolicyList",
+		{Group: "cilium.io", Version: "v2", Resource: "ciliumclusterwidenetworkpolicies"}: "CiliumClusterwideNetworkPolicyList",
+		{Group: "vcluster.com", Version: "v1alpha1", Resource: "vclusters"}:               "VClusterList",
 	}
 	rtObjs := make([]runtime.Object, 0, len(objs))
 	for _, o := range objs {
@@ -80,10 +84,10 @@ func netFixtureClients(objs ...*unstructured.Unstructured) (*dynamicfake.FakeDyn
 	return dyn, core
 }
 
-// newNetHandlerWithCache — constructs a Handler with a wired k8scache
-// containing the seeded objects. Mirrors newDashHandlerWithCache but
+// newAPIWithCache — constructs an API with a wired k8scache
+// containing the seeded objects. Mirrors the one of internal/treemap but
 // with the wider GVR registry our networking tests exercise.
-func newNetHandlerWithCache(t *testing.T, clusterID string, objs ...*unstructured.Unstructured) *Handler {
+func newAPIWithCache(t *testing.T, clusterID string, objs ...*unstructured.Unstructured) *API {
 	t.Helper()
 	dyn, core := netFixtureClients(objs...)
 	r := k8scache.NewRegistry()
@@ -100,7 +104,7 @@ func newNetHandlerWithCache(t *testing.T, clusterID string, objs ...*unstructure
 		_ = r.Add(k)
 	}
 	cfg := k8scache.Config{
-		Logger:   quietHandlerLogger(),
+		Logger:   slog.New(slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})),
 		Registry: r,
 		Clusters: []k8scache.ClusterRef{
 			{ID: clusterID, DynamicClient: dyn, CoreClient: core},
@@ -142,12 +146,10 @@ func newNetHandlerWithCache(t *testing.T, clusterID string, objs ...*unstructure
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	h := NewWithPDM(quietHandlerLogger(), &fakePDM{})
-	h.SetK8sCache(f, k8scache.NewSARCache(), "X-Forwarded-User")
-	return h
+	return &API{Scope: clusterscope.Scope{Cache: f, SAR: k8scache.NewSARCache(), UserHeader: "X-Forwarded-User"}}
 }
 
-func netGet(t *testing.T, h *Handler, fn http.HandlerFunc, clusterID, slug string) (int, []byte) {
+func netGet(t *testing.T, fn http.HandlerFunc, clusterID, slug string) (int, []byte) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/"+clusterID+"/networking/"+slug, nil)
 	rctx := chi.NewRouteContext()
@@ -161,8 +163,8 @@ func netGet(t *testing.T, h *Handler, fn http.HandlerFunc, clusterID, slug strin
 // ── /networking/policies ────────────────────────────────────────────
 
 func TestHandleNetworkingPolicies_NoCache(t *testing.T) {
-	h := NewWithPDM(quietHandlerLogger(), &fakePDM{})
-	code, body := netGet(t, h, h.HandleNetworkingPolicies, "missing", "policies")
+	h := &API{}
+	code, body := netGet(t, h.Policies, "missing", "policies")
 	if code != http.StatusOK {
 		t.Fatalf("status: %d body=%s", code, string(body))
 	}
@@ -187,14 +189,14 @@ func TestHandleNetworkingPolicies_HappyPath(t *testing.T) {
 	}, nil)
 	np := mkUnstructured("networking.k8s.io/v1", "NetworkPolicy", "qa-omantel", "vanilla", nil, nil)
 
-	h := newNetHandlerWithCache(t, clusterID, cnp, ccnp, np)
-	code, body := netGet(t, h, h.HandleNetworkingPolicies, clusterID, "policies")
+	h := newAPIWithCache(t, clusterID, cnp, ccnp, np)
+	code, body := netGet(t, h.Policies, clusterID, "policies")
 	if code != http.StatusOK {
 		t.Fatalf("status: %d body=%s", code, string(body))
 	}
 	bodyStr := string(body)
 	for _, want := range []string{"CiliumNetworkPolicy", "CiliumClusterwideNetworkPolicy", "NetworkPolicy", "default-deny", "allow-dns"} {
-		if !contains(bodyStr, want) {
+		if !strings.Contains(bodyStr, want) {
 			t.Errorf("missing token %q in body: %s", want, bodyStr)
 		}
 	}
@@ -233,14 +235,14 @@ func TestHandleNetworkingClusterMesh_HappyPath(t *testing.T) {
 		},
 	}, nil)
 
-	h := newNetHandlerWithCache(t, clusterID, keys, cm, ds)
-	code, body := netGet(t, h, h.HandleNetworkingClusterMesh, clusterID, "clustermesh")
+	h := newAPIWithCache(t, clusterID, keys, cm, ds)
+	code, body := netGet(t, h.ClusterMesh, clusterID, "clustermesh")
 	if code != http.StatusOK {
 		t.Fatalf("status: %d body=%s", code, string(body))
 	}
 	bodyStr := string(body)
 	for _, want := range []string{"clusters", "connected", "omantel-fsn", "omantel-hel", "mesh_keys_present", "true"} {
-		if !contains(bodyStr, want) {
+		if !strings.Contains(bodyStr, want) {
 			t.Errorf("missing token %q in body: %s", want, bodyStr)
 		}
 	}
@@ -276,14 +278,14 @@ func TestHandleNetworkingNetBird_HappyPath(t *testing.T) {
 		"readyReplicas": int64(1),
 	})
 
-	h := newNetHandlerWithCache(t, clusterID, mgmt, signal, coturn)
-	code, body := netGet(t, h, h.HandleNetworkingNetBird, clusterID, "netbird")
+	h := newAPIWithCache(t, clusterID, mgmt, signal, coturn)
+	code, body := netGet(t, h.NetBird, clusterID, "netbird")
 	if code != http.StatusOK {
 		t.Fatalf("status: %d body=%s", code, string(body))
 	}
 	bodyStr := string(body)
 	for _, want := range []string{"netbird-management", "netbird-signal", "coturn", "installed", "true"} {
-		if !contains(bodyStr, want) {
+		if !strings.Contains(bodyStr, want) {
 			t.Errorf("missing token %q in body: %s", want, bodyStr)
 		}
 	}
@@ -308,8 +310,8 @@ func TestHandleNetworkingNetBird_NotInstalled(t *testing.T) {
 	clusterID := "test-sovereign"
 	// No netbird-namespace deployments.
 	other := mkUnstructured("apps/v1", "Deployment", "default", "other", nil, nil)
-	h := newNetHandlerWithCache(t, clusterID, other)
-	code, body := netGet(t, h, h.HandleNetworkingNetBird, clusterID, "netbird")
+	h := newAPIWithCache(t, clusterID, other)
+	code, body := netGet(t, h.NetBird, clusterID, "netbird")
 	if code != http.StatusOK {
 		t.Fatalf("status: %d body=%s", code, string(body))
 	}
@@ -340,14 +342,14 @@ func TestHandleNetworkingHubble_HappyPath(t *testing.T) {
 		"hubble-listen-address": ":4244",
 	}
 
-	h := newNetHandlerWithCache(t, clusterID, relay, ui, cm)
-	code, body := netGet(t, h, h.HandleNetworkingHubble, clusterID, "hubble")
+	h := newAPIWithCache(t, clusterID, relay, ui, cm)
+	code, body := netGet(t, h.Hubble, clusterID, "hubble")
 	if code != http.StatusOK {
 		t.Fatalf("status: %d body=%s", code, string(body))
 	}
 	bodyStr := string(body)
 	for _, want := range []string{"hubble-relay", "hubble-ui", "hubble_enabled", "relay_ready", "ui_ready"} {
-		if !contains(bodyStr, want) {
+		if !strings.Contains(bodyStr, want) {
 			t.Errorf("missing token %q in body: %s", want, bodyStr)
 		}
 	}
@@ -373,20 +375,4 @@ func TestHumanKindName(t *testing.T) {
 			t.Errorf("humanKindName(%q): got %q want %q", c.in, got, c.want)
 		}
 	}
-}
-
-// contains — case-sensitive substring helper. Mirrors strings.Contains
-// without importing it at the call site (keeps the import surface tight
-// for the network test file).
-func contains(s, sub string) bool {
-	return len(sub) == 0 || (len(s) >= len(sub) && stringIndex(s, sub) >= 0)
-}
-
-func stringIndex(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }

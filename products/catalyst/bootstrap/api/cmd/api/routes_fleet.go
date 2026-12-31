@@ -19,7 +19,7 @@ func registerSessionFleet(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/fleet/applications", h.HandleFleetApplications)
 	// TBD-E14 — fleet-wide treemap surface (mothership only).
 	// One cell per Sovereign; layer 2+ deep-links to the per-Sov
-	// /dashboard treemap. See handler/fleet_treemap.go.
+	// /dashboard treemap. See internal/treemap/fleet.go.
 	rg.Get("/api/v1/fleet/treemap", h.HandleFleetTreemap)
 	rg.Get("/api/v1/fleet/continuum", h.HandleFleetContinuum)
 	rg.Get("/api/v1/fleet/sovereigns/{id}/dr-summary", h.HandleFleetSovereignDRSummary)
