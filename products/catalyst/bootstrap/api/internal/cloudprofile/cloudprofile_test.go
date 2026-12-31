@@ -302,6 +302,24 @@ func TestOwnKeyMeasured(t *testing.T) {
 	}
 }
 
+// TestObjectStorageKey: the source is one of the four, and an owner's key, and
+// no other, names its two fields.
+func TestObjectStorageKey(t *testing.T) {
+	profile := func(key string) string {
+		return strings.Replace(demoProfile, "identity: {mode: supplied}", "identity: {mode: supplied, objectStorageKey: {"+key+"}}", 1)
+	}
+	for _, key := range []string{"source: installation", "source: cloud-key", "source: none", "source: owner, keyIdField: a, keySecretField: b"} {
+		if got := loadDemo(t, profile(key)).Spec.Identity.ObjectStorageKey; !strings.HasPrefix(key+",", "source: "+got.Source+",") || (got.KeyIDField == "a") != (got.Source == "owner") {
+			t.Errorf("%s: read as %+v", key, got)
+		}
+	}
+	for _, key := range []string{"", "source: guessed", "source: owner", "source: owner, keyIdField: a", "source: cloud-key, keyIdField: a", "source: installation, shared: false"} {
+		if _, err := Load(fixtureDir(t, profile(key))); err == nil || !strings.Contains(err.Error(), "objectStorageKey") {
+			t.Errorf("{%s}: %v", key, err)
+		}
+	}
+}
+
 // fixtureDir copies the two schemas into a new providers directory and
 // writes one pack "demo" with the given profile; pack.yaml is valid.
 func fixtureDir(t *testing.T, profile string) string {

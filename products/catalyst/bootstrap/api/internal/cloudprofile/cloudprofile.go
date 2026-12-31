@@ -326,9 +326,21 @@ type Seal struct {
 // key it was created with). OwnKey is set for every pack, Console for every
 // pack of mode supplied.
 type Identity struct {
-	Mode    string           `json:"mode"`
-	OwnKey  OwnKey           `json:"ownKey,omitempty"`
-	Console *IdentityConsole `json:"console,omitempty"`
+	Mode   string `json:"mode"`
+	OwnKey OwnKey `json:"ownKey,omitempty"`
+	// ObjectStorageKey is set for every pack.
+	ObjectStorageKey ObjectStorageKey `json:"objectStorageKey,omitempty"`
+	Console          *IdentityConsole `json:"console,omitempty"`
+}
+
+// ObjectStorageKey says which key opens the pack's object store: a separate one
+// that the installation made (installation) or its owner gave (owner), the cloud
+// key itself (cloud-key), or none of a cloud (none). The two fields name the
+// credential fields of an owner's key and are empty otherwise.
+type ObjectStorageKey struct {
+	Source         string `json:"source"`
+	KeyIDField     string `json:"keyIdField,omitempty"`
+	KeySecretField string `json:"keySecretField,omitempty"`
 }
 
 // OwnKey says whether the identity of a supplied key can make and end a key

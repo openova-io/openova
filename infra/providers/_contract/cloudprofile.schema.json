@@ -214,6 +214,20 @@
                 }
               }
             },
+            "objectStorageKey": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["source"],
+              "description": "Set by every pack. Which key opens the object store. Readers: provider-identity storage-key-inspect, -disable and -delete, TestProviderPacks (SOV-731).",
+              "if": {"properties": {"source": {"const": "owner"}}},
+              "then": {"required": ["keyIdField", "keySecretField"]},
+              "else": {"properties": {"keyIdField": false, "keySecretField": false}},
+              "properties": {
+                "source": {"enum": ["installation", "owner", "cloud-key", "none"], "description": "installation: the module makes an identity and a key for the store alone, and the adapter reads, switches off and ends that key; owner: the owner made the key and gave it in the two fields, and the adapter can read it and has no verb that ends it; cloud-key: the cloud key itself opens the store; none: the store is the installation's own and no key of a cloud opens it."},
+                "keyIdField": {"type": "string", "minLength": 1, "description": "The field of spec.credentials that holds the id of the owner's key."},
+                "keySecretField": {"type": "string", "minLength": 1, "description": "The field of spec.credentials that holds the secret part of the owner's key."}
+              }
+            },
             "console": {
               "type": "object",
               "additionalProperties": false,

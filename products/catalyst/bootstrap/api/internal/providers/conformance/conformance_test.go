@@ -2001,6 +2001,38 @@ func TestProviderPacks(t *testing.T) {
 					}
 				}
 			})
+			// Every pack says which key opens its object store, and its adapter
+			// has exactly the verbs that this answer allows: an owner's key has
+			// none that ends it.
+			t.Run("object storage key", func(t *testing.T) {
+				p, err := providers.Get(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, reads := p.(providers.StorageKeyReader)
+				_, ends := p.(providers.StorageKeyManager)
+				key := profile.Spec.Identity.ObjectStorageKey
+				want, known := map[string][2]bool{
+					providers.StorageKeyOfInstallation: {true, true}, providers.StorageKeyOfOwner: {true, false},
+					providers.StorageKeyIsCloudKey: {}, providers.StorageKeyNone: {},
+				}[key.Source]
+				if !known {
+					t.Fatalf("profile.yaml spec.identity.objectStorageKey.source is %q; the pack says which key opens its object store", key.Source)
+				}
+				if got := [2]bool{reads, ends}; got != want {
+					t.Errorf("the key of the object store is %q, so the adapter reads it: %v and ends it: %v; it has the verbs %v", key.Source, want[0], want[1], got)
+				}
+				secret := map[string]bool{"": key.Source != providers.StorageKeyOfOwner}
+				for _, f := range profile.Spec.Credentials.Fields {
+					secret[f.Key] = f.Secret
+				}
+				if !secret[key.KeyIDField] || !secret[key.KeySecretField] {
+					t.Errorf("spec.identity.objectStorageKey %+v names no secret field of spec.credentials", key)
+				}
+				if own := profile.Spec.Identity.OwnKey.KeySecretField; key.Source == providers.StorageKeyIsCloudKey && own == "" {
+					t.Error("the cloud key opens the object store, but the pack has no cloud key")
+				}
+			})
 
 			// The sub-tests adapter and overlay wait for the package that
 			// makes them true for every pack. That package removes the
