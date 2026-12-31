@@ -360,9 +360,10 @@ spec:
     # secrets-birth-readers-<namespace>, bp-openbao templates/_config.tpl).
     # keycloak (slot 09): the client secrets of the pin broker and of the
     # catalyst-api-server service account, read by catalyst-api in
-    # catalyst-system (slot 13) as files; the catalyst-api-server client
-    # secret and the admin password, read by the reconciler in sso-bridge
-    # (slot 13b) as files. In every region: the primary's seed Job writes the
+    # catalyst-system (slot 13) as files; the client that keeps the realms of
+    # the Organizations, read by the organization-controller there as a file
+    # (ADR-0069); the catalyst-api-server client secret, read by the reconciler
+    # in sso-bridge (slot 13b) as a file. In every region: the primary's seed Job writes the
     # copy from the value it seeds, a secondary's from the value it received
     # (pushToPeers); nobody writes a peer's store.
     birthReaders:
@@ -371,7 +372,7 @@ spec:
           - catalyst-system/catalyst-pin-broker
           - catalyst-system/catalyst-api-server
           - sso-bridge/catalyst-api-server
-          - sso-bridge/keycloak-admin
+          - catalyst-system/organization-realms
       # gitea (slot 10, SOV-716): the password of the Git user with which the
       # OpenTofu provider clones the Workspaces' modules
       # (infrastructure/base/provider-pack-reader.yaml).

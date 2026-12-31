@@ -1139,6 +1139,9 @@ func (h *Handler) HandleKeycloakAdminIdPCreate(w http.ResponseWriter, r *http.Re
 		writeBadRequest(w, "missing-provider-id", "identity provider providerId is required (e.g. 'oidc')")
 		return
 	}
+	// Whatever the caller named: another flow could make an account with an
+	// address nobody proved.
+	idp.FirstBrokerLoginFlowAlias = keycloak.KnownAccountFlow
 	if err := kc.CreateIdentityProvider(r.Context(), idp); err != nil {
 		h.log.Warn("keycloak.admin.idp.create: failed", "alias", idp.Alias, "err", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{
@@ -1182,6 +1185,11 @@ func (h *Handler) HandleKeycloakAdminIdPMapperCreate(w http.ResponseWriter, r *h
 	}
 	if strings.TrimSpace(mapper.Name) == "" {
 		writeBadRequest(w, "missing-name", "mapper name is required")
+		return
+	}
+	if target, writes := mapper.WritesIdentity(); writes {
+		writeBadRequest(w, "identity-attribute", "a mapper must not write "+target+
+			": what a sign-in service says about it is not proven; map the claim to an attribute of its own")
 		return
 	}
 	// Force the URL alias onto the mapper representation so a body

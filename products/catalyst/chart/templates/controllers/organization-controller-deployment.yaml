@@ -2,8 +2,8 @@
 organization-controller Deployment.
 
 Reconciles Organization.orgs.openova.io/v1 CRs:
-  - Provisions/updates per-Org Keycloak realm coordinates (via the
-    in-cluster Keycloak Admin API)
+  - Makes, keeps and removes the Keycloak realm of each Organization
+    (ADR-0069, via the in-cluster Keycloak Admin API)
   - Creates/updates the per-Org Gitea Org slug (via Gitea API)
   - Maintains the per-Org owner UserAccess CR
   - Surfaces ready/error state via .status.conditions
@@ -214,15 +214,18 @@ spec:
             # products/catalyst/chart/templates/qa-fixtures/useraccess-qa-user1.yaml.
             - name: CATALYST_USERACCESS_NAMESPACE
               value: {{ .Values.controllers.organization.userAccessNamespace | default "catalyst-system" | quote }}
-            # Organizations Enter-org support model (issue #3378 DoD 6):
-            # gates the per-Org Keycloak realm auto-wiring (reconcilePerOrgRealm,
-            # #3101). Defaults FALSE — the realm path is merged-dormant until
-            # an operator validates it on a live env and flips
-            # perOrgRealmEnabled=true in the per-Sovereign values overlay.
-            # cmd/main.go reads CATALYST_PER_ORG_REALM_ENABLED; a sub-org
-            # with a realm is the precondition for the Enter-org walk.
+            # ADR-0069: the controller keeps a Keycloak realm for every
+            # Organization. The client that may do so lives in Keycloak's
+            # master realm and holds only the right to create realms; its
+            # secret is a file (volume organization-realms below), read at each
+            # token request, never an environment variable. A mothership has no
+            # copy of that secret, so there the switch is off.
             - name: CATALYST_PER_ORG_REALM_ENABLED
-              value: {{ .Values.controllers.organization.perOrgRealmEnabled | default false | quote }}
+              value: {{ and .Values.controllers.organization.perOrgRealmEnabled (ne (.Values.global.sovereignMode | default "sovereign") "mothership") | quote }}
+            - name: CATALYST_KC_REALMS_CLIENT_ID
+              value: organization-realms
+            - name: CATALYST_KC_REALMS_SECRET_FILE
+              value: /var/run/secrets/organization-realms/client-secret
             # SVC-638: the reconciler of the Git clients products declare.
             - name: CATALYST_GIT_CLIENTS_ENABLED
               value: {{ .Values.controllers.organization.gitClients.enabled | quote }}
@@ -385,6 +388,9 @@ spec:
             - name: openbao-listener-peer-ca
               mountPath: /etc/openbao-listener-peer-ca
               readOnly: true
+            - name: organization-realms
+              mountPath: /var/run/secrets/organization-realms
+              readOnly: true
             {{- if $orgDNSLocal }}
             - name: org-dns
               mountPath: /var/run/secrets/org-dns
@@ -403,12 +409,23 @@ spec:
           configMap:
             name: openbao-listener-ca
             optional: true
-        # SVC-638: the listener CA of every region, for the peer region's OpenBao
-        # that keeps the Git clients of that region (optional: one region has none).
+        # The listener CA of every region, for the peer region's OpenBao that keeps
+        # the registrar of each Organization's realm (ADR-0069) and the Git clients
+        # of that region (SVC-638). Optional: one region has none.
         - name: openbao-listener-peer-ca
           configMap:
             name: openbao-listener-peer-ca
             optional: true
+        # ADR-0069: the client secret for the Organizations' realms (optional:
+        # the Pod starts before the copy lands; until then the realm step
+        # fails and says so, and it is tried again).
+        - name: organization-realms
+          secret:
+            secretName: organization-realms
+            optional: true
+            items:
+              - key: client-secret
+                path: client-secret
         {{- if $orgDNSLocal }}
         # SOV-330: the reflected copy of the key bp-powerdns generates (optional: the Pod starts first).
         - name: org-dns

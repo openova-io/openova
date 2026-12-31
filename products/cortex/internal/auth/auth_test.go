@@ -11,13 +11,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -377,18 +379,47 @@ func TestTokenMembershipInASharedRealm(t *testing.T) {
 	}
 }
 
-// TestMemberGroupsAreTheRealmTemplates: the default names are the groups the realm template creates.
-func TestMemberGroupsAreTheRealmTemplates(t *testing.T) {
-	text, err := os.ReadFile("../../../../platform/keycloak/chart/templates/configmap-per-org-realms.yaml")
+// TestMemberGroupsAreTheRealmsOwn: the default names are the groups the organization-controller
+// creates in the realm of every Organization, read from its source: the list realmGroups, each
+// name resolved to its constant.
+func TestMemberGroupsAreTheRealmsOwn(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "../../../../core/controllers/organization/internal/controller/organization_realm.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	values := map[string]ast.Expr{}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			if v, ok := spec.(*ast.ValueSpec); ok && len(v.Names) == 1 && len(v.Values) == 1 {
+				values[v.Names[0].Name] = v.Values[0]
+			}
+		}
+	}
+	list, ok := values["realmGroups"].(*ast.CompositeLit)
+	if !ok {
+		t.Fatal("the organization-controller has no list realmGroups")
+	}
 	var got []string
-	for _, m := range regexp.MustCompile(`\{ "name": "(org-[a-z]+)" \}`).FindAllStringSubmatch(string(text), -1) {
-		got = append(got, m[1])
+	for _, elt := range list.Elts {
+		if id, ok := elt.(*ast.Ident); ok {
+			elt = values[id.Name]
+		}
+		lit, ok := elt.(*ast.BasicLit)
+		if !ok {
+			t.Fatalf("an entry of realmGroups is neither a string nor a constant of the file: %v", elt)
+		}
+		name, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, name)
 	}
 	if !slices.Equal(got, MemberGroups) {
-		t.Errorf("the realm template creates the groups %v, MemberGroups is %v", got, MemberGroups)
+		t.Errorf("the organization-controller creates the groups %v, MemberGroups is %v", got, MemberGroups)
 	}
 }
 

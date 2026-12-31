@@ -115,7 +115,7 @@ if grep -q 'seed:' "$TMP/seed-b"; then fail "2: the secondary seeds a value: $(t
 yq -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .spec.template.spec | ([.containers[0].env[] | select(.name == "BAO_ROLE") | .value] | join(",")) + " " + ([.volumes[] | select(.name == "copy-1") | .secret.secretName] | join(","))' "$TMP/b.yaml" | { grep '[^ ]' || true; } >"$TMP/job-b"
 [ "$(cat "$TMP/job-b")" = "secrets-birth-readers-keycloak catalyst-pin-broker" ] \
   || fail "2: the secondary's seed Job is not role secrets-birth-readers-keycloak reading Secret catalyst-pin-broker as volume copy-1: '$(cat "$TMP/job-b")'"
-if render "$TMP/b0.yaml" -f "$TMP/sec.yaml" --set-json 'openova.secrets.birthReaders=[{"namespace":"keycloak","readers":["catalyst-system/catalyst-api-server","sso-bridge/catalyst-api-server","sso-bridge/keycloak-admin"]}]'; then fail "2: a secondary without the pin broker's birthReaders entry rendered"; fi
+if render "$TMP/b0.yaml" -f "$TMP/sec.yaml" --set-json 'openova.secrets.birthReaders=[{"namespace":"keycloak","readers":["catalyst-system/catalyst-api-server","sso-bridge/catalyst-api-server","catalyst-system/organization-realms"]}]'; then fail "2: a secondary without the pin broker's birthReaders entry rendered"; fi
 grep -q -F 'needs the entry {namespace: keycloak, readers: [..., catalyst-system/catalyst-pin-broker]}' "$TMP/b0.yaml.err" \
   || fail "2: the refusal does not name the birthReaders entry: $(cat "$TMP/b0.yaml.err")"
 echo "PASS 2: two regions: the primary pushes; the secondary writes the reader copy from the value it received, and needs its birthReaders entry"

@@ -209,6 +209,26 @@ func TestKeycloakAdminIdPCreate_TC160(t *testing.T) {
 	}
 }
 
+// A company's sign-in service proves no address to the Sovereign: every one
+// opens only an account that is there already, whatever flow the caller named.
+func TestKeycloakAdminIdPCreate_OnlyKnownAccounts(t *testing.T) {
+	for _, named := range []string{"", `,"firstBrokerLoginFlowAlias":"first broker login"`} {
+		h, dep, stub := newKCProxyHandler(t)
+		r := chi.NewRouter()
+		registerKCAdminProxyRoutes(r, h)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, reqWithClaims(http.MethodPost,
+			"/api/v1/sovereigns/"+dep.ID+"/keycloak/admin/realms/omantel/identity-provider/instances",
+			`{"alias":"azure-sso-acme","providerId":"oidc","enabled":true`+named+`}`, adminClaims()))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status: got %d want 201; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := stub.lastCreatedIdP.FirstBrokerLoginFlowAlias; got != keycloak.KnownAccountFlow {
+			t.Errorf("first sign-in of %q: got %q want %q", named, got, keycloak.KnownAccountFlow)
+		}
+	}
+}
+
 func TestKeycloakAdminIdPCreate_MissingAlias(t *testing.T) {
 	h, dep, _ := newKCProxyHandler(t)
 	r := chi.NewRouter()
@@ -246,6 +266,30 @@ func TestKeycloakAdminIdPMapperCreate_TC161(t *testing.T) {
 	// includes "identityProviderMapper" which contains the substring.
 	if !strings.Contains(rec.Body.String(), "mapper") {
 		t.Errorf("body missing 'mapper' literal: %s", rec.Body.String())
+	}
+}
+
+// What a person is recognised by is never written from a sign-in service's claim.
+func TestKeycloakAdminIdPMapperCreate_IdentityAttribute(t *testing.T) {
+	for _, config := range []string{
+		`{"claim":"mail","user.attribute":"email"}`,
+		`{"claim":"mail","user.attribute":" Email "}`,
+		`{"claim":"verified","user.attribute":"emailVerified"}`,
+		`{"attribute":"username","attribute.value":"x"}`,
+	} {
+		h, dep, stub := newKCProxyHandler(t)
+		r := chi.NewRouter()
+		registerKCAdminProxyRoutes(r, h)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, reqWithClaims(http.MethodPost,
+			"/api/v1/sovereigns/"+dep.ID+"/keycloak/admin/realms/omantel/identity-provider/instances/azure-sso-acme/mappers",
+			`{"name":"m","identityProviderMapper":"oidc-user-attribute-idp-mapper","config":`+config+`}`, adminClaims()))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "identity-attribute") {
+			t.Errorf("%s: got %d want 400; body=%s", config, rec.Code, rec.Body.String())
+		}
+		if stub.lastMapper.Name != "" {
+			t.Errorf("%s: the mapper was made", config)
+		}
 	}
 }
 

@@ -497,8 +497,8 @@ transitKeys: []
 # the producer organization-controller also writes +/sa/+/git-client-*, that is
 # git-client-<declaration>/e1 below the subtree of the declared service account,
 # in every region's OpenBao: with peers its policy mints the identity token of
-# the peers' role git-client, whose policy holds that one pattern, and the
-# ingress admits the peers' controller. false: none of it is rendered. Switch it
+# the peers' role git-client, whose policy holds that one pattern. false: none
+# of it is rendered. Switch it
 # together with controllers.organization.gitClients.enabled of
 # bp-catalyst-platform, never before what docs/SECURITY.md section 5.5 asks for.
 gitClients:
@@ -537,8 +537,14 @@ gitClients:
 #                 subtree of catalyst-api, which reads it there with policy
 #                 workload (CTL-126). The Organization's slug comes first in
 #                 the robot's name, so gitea-robot-* is the narrowest pattern
-#                 of the grammar that holds both. gitClients.enabled above
-#                 adds one more pattern.
+#                 of the grammar that holds both.
+#                 And the sign-in of the client that registers applications
+#                 in one Organization's realm, realm-registrar-<slug>/e1 below
+#                 the subtree of the sso-bridge reconciler, which reads it
+#                 there with policy workload (ADR-0069). With peers it writes
+#                 the same pattern into every region's OpenBao, as their role
+#                 realm-registrar: a bridge runs in each.
+#                 gitClients.enabled above adds one more pattern.
 #   model-upstream-key
 #                 the Job model-meter-upstream-key of bp-model-gateway
 #                 (platform/model-gateway), on a Sovereign that uses its
@@ -591,6 +597,7 @@ producers:
     namespace: catalyst-system
     paths:
       - "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"
+      - "sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*"
   - name: model-upstream-key
     serviceAccount: model-meter-upstream-key
     namespace: model-gateway

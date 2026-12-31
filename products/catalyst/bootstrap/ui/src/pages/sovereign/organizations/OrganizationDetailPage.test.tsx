@@ -59,6 +59,16 @@ describe('OrganizationDetailPage — §4 identity + DoD 6 Enter-org', () => {
     expect(screen.getByTestId('org-detail-isolation').textContent).toBe('vcluster')
   })
 
+  it('says why an Organization is not ready, and nothing when it is', async () => {
+    const why = 'no owner has an account in the realm yet'
+    renderDetail('acme', [PARENT, { ...SUB, lastError: why }])
+    expect((await screen.findByTestId('org-detail-last-error')).textContent).toBe(`Not ready: ${why}`)
+    cleanup()
+    renderDetail('acme', [PARENT, SUB])
+    await screen.findByTestId('organization-detail-page')
+    expect(screen.queryByTestId('org-detail-last-error')).toBeNull()
+  })
+
   it('shows the Enter-org button on a sub-org', async () => {
     renderDetail('acme', [PARENT, SUB])
     expect(await screen.findByTestId('enter-org-button')).toBeTruthy()
