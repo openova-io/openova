@@ -67,6 +67,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wipereport"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume"
 
 	// Side-effect import — registers every cloud-provider adapter so
 	// providers.Get(dep.Request.Provider) returns a usable instance.
@@ -203,13 +204,8 @@ type wipeResponse = wipereport.Report
 //     wizard can render a "wait N minutes" countdown. Operator
 //     override: `?force=true` query param.
 //
-// The endpoint is idempotent, including re-wipe of a STRANDED `wiping`
-// record (#5193): a Status=="wiping" row whose owning goroutine died
-// with a prior catalyst-api process (Pod roll, or — pre-#5193 — nginx's
-// 60s proxy-timeout killing a request-bound destroy) is NOT protected
-// by the single-flight guard, because wipeInFlight is in-memory-only
-// and always starts false on a freshly rehydrated Deployment. A fresh
-// POST .../wipe on such a record simply resumes/re-runs the destroy.
+// The endpoint is idempotent. A wipe that a restart of the API broke off
+// needs no new request: the start takes it up again (takeUpWipe).
 func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
@@ -343,11 +339,9 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Single-flight guard — #5193 hardened for idempotent re-wipe.
-	// Refuse ONLY when a goroutine in THIS process is genuinely running
-	// the purge right now (wipeInFlight==true). A record whose Status is
-	// "wiping" but wipeInFlight is false is a STRANDED wipe (a Pod roll
-	// mid-destroy): re-firing the wipe resumes the destroy, idempotent.
+	// Single flight (#5193): refused only while a goroutine of this process
+	// runs the wipe, never for the bare status.
+	order := wiperesume.OrderOf(admin, calls)
 	dep.mu.Lock()
 	if dep.wipeInFlight {
 		dep.mu.Unlock()
@@ -356,6 +350,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	prevStatus := dep.Status
 	dep.Status = "wiping"
+	dep.wipeOrder = order
 	dep.wipeInFlight = true
 	dep.mu.Unlock()
 	if err := markWipeAsked(h, dep, func() bool { return false }); err != nil {
@@ -367,28 +362,14 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Re-open the events channel for the wipe phase. The previous one
-	// (from provisioning) may have already been closed by the Phase-1
-	// watch goroutine on its terminal exit (deployments.go:575) — Go
-	// has no portable check-without-receive for `closed`, and a CLOSED
-	// channel is non-nil, so the prior `if dep.eventsCh == nil` guard
-	// silently kept a dead channel and the first emit() send panicked
-	// with "send on closed channel" (wipe.go:156).
-	//
-	// Always replace the channel here. Any stragglers reading from the
-	// old channel will see end-of-stream and exit naturally; the wipe
-	// emit goroutine writes to the fresh channel.
+	// Always a fresh events channel: the one from provisioning may be closed
+	// already, which Go cannot tell without a receive. Readers of the old one
+	// see end-of-stream and exit.
 	dep.mu.Lock()
 	dep.eventsCh = make(chan provisioner.Event, 256)
 	dep.mu.Unlock()
 
-	// #5193 — respond immediately; the purge runs in a detached goroutine
-	// whose contexts are rooted in context.Background(), so a slow or
-	// disconnected client (nginx's 60s proxy-timeout) never aborts an
-	// in-flight destroy partway. The wizard (or any client) polls
-	// GET /api/v1/deployments/{id} — `status` flips wiping → wiped, and
-	// `lastWipeReport` carries the same detail the old synchronous
-	// response used to return directly in its body.
+	// #5193: answered at once; the purge is detached from the request (runWipePurge).
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"deploymentId":  id,
 		"sovereignFQDN": dep.Request.SovereignFQDN,
@@ -403,18 +384,11 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 // runWipePurge runs the full destructive purge sequence for a wipe —
 // tofu destroy, provider orphan sweep, DNS teardown, PDM release, and
 // local-state cleanup — detached from the HTTP request that triggered
-// it (#5193). WipeDeployment launches this in its own goroutine and
-// responds 202 immediately; every context created in here is rooted in
-// context.Background(), never r.Context(), so a client disconnect (the
-// nginx 60s proxy-timeout, a dropped wizard tab, a catalyst-api Pod
-// roll of some OTHER request) can never cancel this purge.
+// it (#5193): every context created in here is rooted in
+// context.Background(), so a client that disconnects never cancels it.
 //
-// Always clears dep.wipeInFlight on return (success or failure) so a
-// stranded `wiping` record — one whose owning goroutine died with a
-// prior catalyst-api process — is always re-wipeable via a fresh
-// POST .../wipe; the single-flight guard in WipeDeployment only blocks
-// a genuinely-running goroutine, never a bare status string left over
-// from a dead one.
+// Always clears dep.wipeInFlight on return, success or failure. takeUpWipe
+// runs it again for a wipe that ended with an earlier process.
 func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup.Call, prevStatus string) {
 	defer func() {
 		dep.mu.Lock()
@@ -775,13 +749,8 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		}()
 	}
 
-	// #5193 — persist the final report so a poller (GET
-	// /deployments/{id}, or a re-fired wipe checking whether the prior
-	// attempt actually finished) sees the same detail the old
-	// synchronous 200 response used to return directly in its HTTP
-	// body. dep.Error carries a joined summary for the plain-text
-	// surfaces (wizard FailureCard, `error` field) that don't unwrap
-	// lastWipeReport; empty on a clean wipe.
+	// #5193: GET /deployments/{id} answers with the report; dep.Error is its
+	// summary in plain text, empty on a clean wipe.
 	dep.mu.Lock()
 	dep.lastWipeReport = &report
 	if report.RecordRetained {

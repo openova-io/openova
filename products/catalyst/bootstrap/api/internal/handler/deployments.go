@@ -53,6 +53,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume"
 
 	// Side-effect import: registers every CloudProvider adapter so
 	// providers.Get(...) returns a live value in this package's tests
@@ -140,7 +141,8 @@ type Deployment struct {
 
 	// wipeAskedAt is the first wipe request (docs/adr/0047); see store.Record.
 	wipeAskedAt *time.Time
-	disksLeft   bool // store.Record.DisksLeft
+	wipeOrder   *store.WipeOrder // store.Record.WipeOrder
+	disksLeft   bool             // store.Record.DisksLeft
 
 	// kubeconfigBearerHash — hex-encoded SHA-256 of the 32-byte bearer
 	// token templated into the new Sovereign's cloud-init (issue #183).
@@ -223,18 +225,9 @@ type Deployment struct {
 	regionGate        *crossregion.Verdict
 	crossRegionLanded crossregion.Signal
 
-	// wipeInFlight — #5193. True only while THIS catalyst-api process's
-	// goroutine owns an active tofu-destroy purge for this deployment.
-	// Guarded by mu. Deliberately in-memory-only (never persisted via
-	// toRecord/fromRecord): a Deployment rehydrated after a Pod roll
-	// always starts with wipeInFlight=false even when the persisted
-	// Status is still "wiping" from a purge the OLD process abandoned
-	// mid-destroy (nginx 60s proxy-timeout killing a request-bound
-	// destroy, or the roll itself). That is what makes a stranded
-	// `wiping` record re-wipeable: the single-flight guard in
-	// WipeDeployment only refuses a genuinely-running goroutine in
-	// THIS process, never a bare status string left over from a dead
-	// one.
+	// wipeInFlight (#5193): a goroutine of THIS process runs the wipe.
+	// Guarded by mu, never persisted: a record that comes back as "wiping"
+	// has none until takeUpWipe starts it.
 	wipeInFlight bool
 
 	// custody is the record's custody fields (SOV-430): the account, the
@@ -432,6 +425,7 @@ func (d *Deployment) toRecord() store.Record {
 		KubeconfigBearerHash: d.kubeconfigBearerHash,
 		AdoptedAt:            d.AdoptedAt,
 		WipeAskedAt:          d.wipeAskedAt,
+		WipeOrder:            d.wipeOrder,
 		DisksLeft:            d.disksLeft,
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
@@ -489,6 +483,7 @@ func fromRecord(rec store.Record) *Deployment {
 		kubeconfigBearerHash: bearerHashOf(rec),
 		AdoptedAt:            rec.AdoptedAt,
 		wipeAskedAt:          rec.WipeAskedAt,
+		wipeOrder:            rec.WipeOrder,
 		disksLeft:            rec.DisksLeft,
 		OwnerEmail:           rec.OwnerEmail,
 		custody:              rec.Custody,
@@ -682,6 +677,36 @@ func takeUpDelegation(h *Handler, dep *Deployment) {
 	}
 }
 
+// takeUpWipe goes on with the wipe a restart broke off, or ends it as failed with the reason (wiperesume.Wipe.TakeUp). It
+// claims the wipe before it returns, so a request after the start is refused as one during any wipe.
+func takeUpWipe(h *Handler, dep *Deployment) {
+	dep.mu.Lock()
+	defer dep.mu.Unlock()
+	dep.wipeInFlight = true
+	w := wiperesume.Wipe{ID: dep.ID, Request: dep.Request, Root: h.tofuWorkDir(), Order: dep.wipeOrder, Self: os.Getenv("SOVEREIGN_FQDN")}
+	go func() {
+		w.Others = holdersBeside(h, w.ID)
+		calls, report := w.TakeUp(h.log, func(order *store.WipeOrder) error {
+			dep.mu.Lock()
+			dep.wipeOrder, dep.eventsCh = order, make(chan provisioner.Event, 256)
+			dep.mu.Unlock()
+			return markWipeAsked(h, dep, func() bool { return false })
+		})
+		if report == nil {
+			h.runWipePurge(dep, w.ID, calls, "wiping")
+			return
+		}
+		dep.mu.Lock()
+		dep.Status, dep.FinishedAt, dep.lastWipeReport = "failed", time.Now().UTC(), report
+		dep.Error = wipeNotComplete + " " + report.NextStep + ": " + strings.Join(report.Errors, "; ")
+		dep.mu.Unlock()
+		h.persistDeployment(dep)
+		dep.mu.Lock()
+		dep.wipeInFlight = false
+		dep.mu.Unlock()
+	}()
+}
+
 // startDelegation starts the delegation of dep's zone (SOV-310, provisioner.StartDelegation) and keeps the zone it was written into.
 func startDelegation(h *Handler, dep *Deployment, result *provisioner.Result) {
 	dep.mu.Lock()
@@ -816,6 +841,10 @@ func (h *Handler) restoreFromStore() {
 		h.restored.Go(func() { deliverRetryCalls(h, dep) }) // FND-G02: send the retry calls the Sovereign never confirmed
 		if dep.Status != "wiping" && dep.Status != "wiped" {
 			takeUpDelegation(h, dep)
+		}
+		if dep.Status == "wiping" {
+			h.restored.Do(func() { takeUpWipe(h, dep) })
+			continue // nothing else starts for an installation that is being destroyed
 		}
 		// If the load step rewrote a stuck in-flight status to failed,
 		// re-persist so the on-disk state matches what we serve. This

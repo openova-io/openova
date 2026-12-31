@@ -1,9 +1,10 @@
 // wipe_two_clouds_restart_test.go — a wipe of an installation on two clouds
 // ends also after the program restarted in the middle of it (SOV-631). The
-// record keeps no credential, so after a restart the access to each cloud
-// comes from the request, in the form of a create, or from the parent's
-// mounted files; a wipe without the access to one cloud is refused by that
-// cloud's name before anything is removed.
+// record keeps no credential, so the start ends a wipe whose access came with
+// the create as failed (SOV-701, wipe_taken_up_test.go), and the access to each
+// cloud comes from the next request, in the form of a create, or from the
+// parent's mounted files; a wipe without the access to one cloud is refused by
+// that cloud's name before anything is removed.
 package handler
 
 import (
@@ -46,6 +47,12 @@ func twoCloudFiles(t *testing.T, files map[string]string) {
 // live in the first program's memory only.
 func wipeRestartedDuring(t *testing.T, id, duringCloud string) (storeDir string) {
 	t.Helper()
+	return wipeOfRestartedDuring(t, id, duringCloud, func(*Deployment) {})
+}
+
+// wipeOfRestartedDuring is wipeRestartedDuring of s5Dep as change leaves it.
+func wipeOfRestartedDuring(t *testing.T, id, duringCloud string, change func(*Deployment)) (storeDir string) {
+	t.Helper()
 	s5Reset()
 	liveStore, liveRoot := storeDirForBackgroundWriters(t), storeDirForBackgroundWriters(t)
 	storeDir, root := filepath.Join(storeDirForBackgroundWriters(t), "store"), filepath.Join(storeDirForBackgroundWriters(t), "work")
@@ -56,6 +63,7 @@ func wipeRestartedDuring(t *testing.T, id, duringCloud string) (storeDir string)
 	}
 	h := NewWithStore(silentLogger(), &fakePDM{}, st)
 	dep := s5Dep(id, true)
+	change(dep)
 	s5Seed(t, filepath.Join(liveRoot, id), `{"a":1}`)
 	s5Seed(t, filepath.Join(liveRoot, id+"~r1"), `{"b":1}`)
 	h.deployments.Store(id, dep)
@@ -105,9 +113,6 @@ func TestWipeOfTwoClouds_EndsAfterARestartInTheMiddle(t *testing.T) {
 			const id = "dep-two-clouds-restart"
 			storeDir := wipeRestartedDuring(t, id, c.during)
 
-			if c.mounted != nil {
-				twoCloudFiles(t, c.mounted)
-			}
 			st, err := store.New(storeDir)
 			if err != nil {
 				t.Fatal(err)
@@ -122,7 +127,14 @@ func TestWipeOfTwoClouds_EndsAfterARestartInTheMiddle(t *testing.T) {
 			if got := dep.Request.Credential("token"); got != "" {
 				t.Fatalf("the record brought a credential back: %q", got)
 			}
+			waitForWipeDone(t, dep, 60*time.Second)
+			if got := s5Calls("wipe"); len(got) != 0 {
+				t.Fatalf("the start wiped %v without their access", got)
+			}
 
+			if c.mounted != nil {
+				twoCloudFiles(t, c.mounted)
+			}
 			w := callWipeDeployment(h, id, "", c.body)
 			if w.Code != http.StatusAccepted {
 				t.Fatalf("the wipe after the restart answered %d: %s", w.Code, w.Body)
