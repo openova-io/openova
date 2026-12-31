@@ -47,7 +47,15 @@
 #     (an Organization's namespace);
 #   - the Substrate controller (ate-controller) keeps cluster-wide reads; its
 #     writes of Deployments, ServiceAccounts, NetworkPolicies, Pods and
-#     WorkerPools are granted per Organization namespace only.
+#     WorkerPools are granted per Organization namespace, and in ate-system
+#     itself, where the workers of the Organizations run (AIP-622).
+#
+# The definitions wait for bp-kyverno-policies (slot 27a): that chart holds the
+# two admission policies of the agent platform, agent-destinations-own-organization
+# and agent-worker-deployments-bounded, so no agent object and no worker can be
+# written before the API server judges it. They are native policies, which need
+# Kubernetes 1.30 or later; where the API server has no such kind the policies'
+# release is not Ready and no agent definition is installed.
 #
 # No NodePort: every Service of the Substrate is ClusterIP (upstream).
 ---
@@ -74,6 +82,7 @@ spec:
   targetNamespace: ate-system
   dependsOn:
     - name: bp-cilium
+    - name: bp-kyverno-policies
   chart:
     spec:
       chart: bp-kagent
@@ -228,6 +237,18 @@ spec:
       backup:
         # In the archive's path: each region has its own database.
         region: "${SOVEREIGN_REGION_CANONICAL_LABEL:-}"
+    # gVisor's release archive, which the node agent fetches: a file, so no
+    # registry serves it. After the cutover, when the registry this Sovereign
+    # consumes is its own, ownSource is used in place of the public store. It is
+    # empty until a step of the cutover copies the files of
+    # platform/kagent/chart/values.yaml gvisor.versions into the Substrate's own
+    # object store of each region: an address without the file stops every new
+    # worker, and there is no second one.
+    gvisor:
+      archive:
+        ownSource: ""
+        registryHost: "${REGISTRY_HOST:=ghcr.io}"
+        ownRegistryHost: "${LOCAL_REGISTRY_HOST:=}"
     substrate:
       ateApi:
         authorization:
@@ -323,7 +344,8 @@ spec:
               metadata:
                 name: k8s-credential-provider-secret-reader
           # The Substrate controller keeps cluster-wide reads; its writes are
-          # bound per Organization namespace (ate-controller-agent-space-writer).
+          # bound per Organization namespace and in ate-system
+          # (ate-controller-agent-space-writer).
           # The rules of a ClusterRole have no merge key: this list replaces
           # upstream's whole.
           - patch: |
@@ -387,8 +409,10 @@ spec:
                         matchLabels:
                           app.kubernetes.io/name: organization-agent-space-controller
                     - namespaceSelector:
-                        matchLabels:
-                          openova.io/tier: org
+                        matchExpressions:
+                          - key: openova.io/tier
+                            operator: In
+                            values: [org, corporate]
                       podSelector:
                         matchLabels:
                           app.kubernetes.io/name: kagent
@@ -888,7 +912,8 @@ data:
     policies: []
 ---
 # The Substrate controller's writes, bound by the Organization controller in an
-# Organization's namespace only (RoleBinding ate-controller-agent-space).
+# Organization's namespace (RoleBinding ate-controller-agent-space) and, by the
+# RoleBinding below, in ate-system.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -918,9 +943,30 @@ rules:
     resources: [networkpolicies]
     verbs: [create, delete, patch, update]
 ---
+# The workers of an Organization's agents run in ate-system, as the WorkerPool
+# agents-<Organization> of its own release of this chart (workerPool.namespace):
+# the Organization's namespace enforces the Pod Security level baseline, which
+# they do not meet. The Substrate controller makes their Deployments here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ate-controller-agent-space
+  namespace: ate-system
+  labels:
+    catalyst.openova.io/slot: "86"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ate-controller-agent-space-writer
+subjects:
+  - kind: ServiceAccount
+    name: ate-controller
+    namespace: ate-system
+---
 # The Organization controller's rights over an Organization's agent space:
 # the two RoleBindings in each Organization's namespace, and nothing it could
-# bind beyond the two roles named.
+# bind beyond the two roles named. It reads the WorkerPools, to say whether an
+# Organization's workers run, and writes none.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -940,6 +986,9 @@ rules:
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get]
+  - apiGroups: [ate.dev]
+    resources: [workerpools]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

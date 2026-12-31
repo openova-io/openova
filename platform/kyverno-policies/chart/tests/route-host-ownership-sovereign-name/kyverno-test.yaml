@@ -1,0 +1,40 @@
+# Suite of the policy route-host-ownership (SEC-648) on a Sovereign whose first
+# label is also the slug of an Organization: the Sovereign's own name, and every
+# host below it, belongs to the platform's namespaces alone.
+#
+# The policy is the copy of the suite beside this one, tests/route-host-ownership.
+# Run: kyverno test platform/kyverno-policies/chart/tests/route-host-ownership-sovereign-name
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: route-host-ownership-sovereign-name-test
+clusterResources:
+  - cluster-resources.yaml
+policies:
+  - ../route-host-ownership/policy.yaml
+resources:
+  - resources.yaml
+results:
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - acme/sign-in-host
+      - acme/api-host
+      - acme/registry-host
+      - acme/name-nobody-serves
+      - acme/below-the-api-host
+      - acme/host-of-beta
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - keycloak/sign-in-host
+      - harbor/registry-host
+      - catalyst-system/api-host
+      - catalyst-system/console-host
+      - kube-system/redirect
+      - beta/own-host
+      - acme/own-domain
+    result: pass

@@ -3,6 +3,8 @@ package render
 import (
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func baseInputs() Inputs {
@@ -223,6 +225,39 @@ func TestRender_DisableWaitStampsInstallAndUpgrade(t *testing.T) {
 	// Exactly two disableWait lines — one under install:, one under upgrade:.
 	if n := strings.Count(hr, "disableWait: true"); n != 2 {
 		t.Errorf("expected disableWait: true under BOTH install and upgrade (2 occurrences), got %d:\n%s", n, hr)
+	}
+}
+
+// TestRender_DeadlineRetriesAndTest: a release without its own numbers has the
+// platform's deadline and retries, one with numbers keeps them, a negative
+// number included, and every release runs the chart's function test.
+func TestRender_DeadlineRetriesAndTest(t *testing.T) {
+	own := baseInputs()
+	own.TimeoutSeconds, own.InstallRetries, own.UpgradeRetries = 1200, -1, 5
+	for _, c := range []struct {
+		in               Inputs
+		timeout          string
+		install, upgrade int64
+	}{{baseInputs(), "900s", 3, 3}, {own, "1200s", -1, 5}} {
+		res, err := Render(c.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hr, err := ParseHelmRelease(res.HelmReleaseYAML)
+		if err != nil {
+			t.Fatal(err)
+		}
+		timeout, _, _ := unstructured.NestedString(hr.Object, "spec", "timeout")
+		install, _, _ := unstructured.NestedInt64(hr.Object, "spec", "install", "remediation", "retries")
+		upgrade, _, _ := unstructured.NestedInt64(hr.Object, "spec", "upgrade", "remediation", "retries")
+		if timeout != c.timeout || install != c.install || upgrade != c.upgrade {
+			t.Errorf("timeout %q, retries %d and %d; want %s, %d, %d", timeout, install, upgrade, c.timeout, c.install, c.upgrade)
+		}
+		for _, f := range []string{"enable", "ignoreFailures"} {
+			if on, _, _ := unstructured.NestedBool(hr.Object, "spec", "test", f); !on {
+				t.Errorf("spec.test.%s is not true", f)
+			}
+		}
 	}
 }
 

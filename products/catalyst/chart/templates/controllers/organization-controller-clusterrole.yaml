@@ -9,15 +9,20 @@ Least-privilege grants per CC3 audit (#1095):
   organizations/status:get/update/patch                        yes    status writes
   organizations/finalizers:update                              yes    finalizer add/remove
   useraccesses:get/list/watch                                  yes    per-owner UA reads (catalyst-api commits them)
+  rolebindings:get/list/watch                                  yes    per-owner access reads (useraccess-controller makes them)
   leases:get/list/watch/create/update/patch/delete             yes    leader election
   events:create/patch                                          yes    controller-runtime emits Events
   configmaps:get/list/watch/create/update/patch/delete         TIGHTEN — controller-runtime LE fallback ONLY needs these in
                                                                        its own namespace, not cluster-wide. Moved to a
                                                                        Role (see organization-controller-role.yaml).
+                                                                       SVC-638: list/watch only, last rule below, and only
+                                                                       with gitClients.enabled (default false).
 
 Net delta vs the agent's original ClusterRole shape:
   - REMOVED cluster-wide configmaps {get,list,watch,create,update,patch,delete}
-    (moved to namespace-scoped Role for leader election)
+    (moved to namespace-scoped Role for leader election; SVC-638 grants
+    {list,watch} again, for the Git clients products declare, only with
+    controllers.organization.gitClients.enabled)
 */ -}}
 {{- if .Values.controllers.organization.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -64,6 +69,12 @@ rules:
   # (ownerGrantsCondition) and writes no UserAccess.
   - apiGroups: ["access.openova.io"]
     resources: ["useraccesses"]
+    verbs: ["get", "list", "watch"]
+  # The RoleBinding the useraccess-controller makes from that grant is the
+  # owner's access itself; OwnerGrantsReady reads it back (grantIsBound). Read
+  # only: this controller makes no RoleBinding.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
     verbs: ["get", "list", "watch"]
   # #3376 fix: the reconciler renders a per-Organization Gateway-API
   # HTTPRoute for `console.<slug>.<parentDomain>` (tenant_route.go,
@@ -217,4 +228,14 @@ rules:
   - apiGroups: ["notification.toolkit.fluxcd.io"]
     resources: ["receivers"]
     verbs: ["get", "list", "watch"]
+{{- if .Values.controllers.organization.gitClients.enabled }}
+  # SVC-638: a product declares its client at the Git server in a ConfigMap
+  # labelled git.openova.io/app-registration in its Organization's namespace.
+  # These namespaces come at run time, so no Role can name them. The controller
+  # lists and watches with that label as the selector; RBAC cannot express the
+  # selector, so the grant reads ConfigMaps of every namespace. It writes none.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["list", "watch"]
+{{- end }}
 {{- end }}

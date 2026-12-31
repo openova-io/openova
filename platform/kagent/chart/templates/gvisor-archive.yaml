@@ -1,0 +1,47 @@
+{{- /*
+The gVisor configuration the workers of every Organization run
+(templates/harness.yaml names it). The node agent fetches the release archive of
+gVisor by the URL of this object, checks it against the sum here and unpacks it.
+Upstream's own configuration gvisor-default names the public store in its
+template and offers no value for it, so this chart writes one of its own.
+
+The address is gvisor.archive.source, and gvisor.archive.ownSource once the
+installation serves itself: once the registry it consumes is its own. An own
+source is a bucket of the object store the node agent is given
+(substrate-atelet.objectStore). The node agent has no second address for an
+s3:// URL: a file that is not there stops every new worker.
+*/ -}}
+{{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
+{{- $a := .Values.gvisor.archive }}
+{{- if not (regexMatch "^(gs|s3)://[a-z0-9][-a-z0-9./]*[a-z0-9]$" (toString $a.source)) }}
+{{- fail (printf "gvisor.archive.source must be a gs:// or s3:// address without a closing slash, the two the node agent can read, not %q" (toString $a.source)) }}
+{{- end }}
+{{- if and $a.ownSource (or (not (regexMatch "^s3://[a-z0-9][-a-z0-9./]*[a-z0-9]$" (toString $a.ownSource))) (regexMatch "^s3://ate-snapshots(/|$)" (toString $a.ownSource))) }}
+{{- fail (printf "gvisor.archive.ownSource must be empty or an s3:// address without a closing slash outside the bucket ate-snapshots, from which the node agent refuses to fetch, not %q" (toString $a.ownSource)) }}
+{{- end }}
+{{- $base := $a.source }}
+{{- if and $a.ownSource $a.ownRegistryHost (eq (toString $a.registryHost) (toString $a.ownRegistryHost)) }}
+{{- $base = $a.ownSource }}
+{{- end }}
+apiVersion: ate.dev/v1
+kind: SandboxConfig
+metadata:
+  name: gvisor-platform
+  labels:
+    {{- include "kagent.labels" (dict "name" "gvisor-platform" "ctx" .) | nindent 4 }}
+spec:
+  sandboxClass: gvisor
+  defaultVersion: {{ (last .Values.gvisor.versions).name }}
+  versions:
+    {{- range $v := .Values.gvisor.versions }}
+    - name: {{ $v.name }}
+      state: Enabled
+      assets:
+        {{- range $arch, $dir := dict "amd64" "x86_64" "arm64" "aarch64" }}
+        {{ $arch }}:
+          gvisor:
+            url: {{ printf "%s/%s/%s/gvisor.tar.zstd" $base $v.release $dir | quote }}
+            sha256: {{ index $v.sha256 $arch | quote }}
+        {{- end }}
+    {{- end }}
+{{- end }}

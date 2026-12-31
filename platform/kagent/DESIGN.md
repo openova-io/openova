@@ -8,11 +8,15 @@ The Substrate is per cluster and only kagent is per Organization (spike AIP-030,
 
 ## Three cluster releases
 
-- The CRDs are templates (`templates/crds.yaml` renders the upstream files vendored in `chart/files/crds/`, each with `helm.sh/resource-policy: keep`), and Helm builds every object of a release against the API server before it creates any, so a release that renders the CRDs cannot also render the Substrate's cluster-wide `ate.dev` object `gvisor-default`, the gVisor configuration of its workers. The first install splits them (`substrate-crds`, then `substrate`), as `bp-model-gateway` splits its CRDs from its objects.
+- The CRDs are templates (`templates/crds.yaml` renders the upstream files vendored in `chart/files/crds/`, each with `helm.sh/resource-policy: keep`), and Helm builds every object of a release against the API server before it creates any, so a release that renders the CRDs cannot also render the Substrate's cluster-wide `ate.dev` objects `gvisor-default` and `gvisor-platform`, the gVisor configurations. The first install splits them (`substrate-crds`, then `substrate`), as `bp-model-gateway` splits its CRDs from its objects.
 - The node agent's chart (`substrate-atelet`) and the Substrate's chart define the same named templates with different bodies, and one release keeps one body of each, so the node agent is a release of its own.
 - The Substrate's chart names its objects after the release and its templates expect the plain names of a release named `substrate`; the node agent names them by its value `substrateReleaseName`. So each release has the name the upstream installer gives it, and the render refuses another.
 
 `clusterCRDs` is read by `templates/crds.yaml` and `clusterSubstrate` by its condition, where Helm takes the first key that has a value; each defaults to `cluster`. `clusterAtelet` has a default in `values.yaml`, because Helm enables a dependency whose condition has no value.
+
+## The gVisor archive
+
+The node agent fetches gVisor's release archive, a file and no image, at the URL of the pool's `SandboxConfig`. Upstream's `gvisor-default` names Google's public store in its template with no value for it, and says that another configuration may be named by the pool. So the chart renders `gvisor-platform` with the same version and sums (`tests/render.sh` holds the two together) and an address from `gvisor.archive`. The node agent reads `gs://` and `s3://` alone, always checks the sum, tries the object store it was given first, and falls back to the public store for a `gs://` address only. An installation that serves itself therefore needs the files in a bucket of the Substrate's own object store, and `ownSource` names it; the switch follows the registry the installation consumes, so the cutover needs no step of its own for it. Read in the source of Substrate 1.0.0.
 
 ## The controller from the chart's own templates
 
@@ -36,6 +40,8 @@ Spike AIP-031 measured that the control plane separates Organizations by configu
 ## The fence
 
 The controller's ingress is the callers rule of spike AIP-030 T10 (the callers and the Organization's own workers; `ate-system` only with `auth.mode: insecure`, the mode the spike measured). The router admits every namespace at the network layer and every controller must reach it, so the network rule cannot separate Organizations there (spike AIP-031); the separation is the router rule. The model gateway and the tool server are in the primary region behind global Services, and Cilium judges the Pod after the Service is translated, so their egress rules select the Pods by label with the cluster label present; a rule naming no cluster would match the local cluster only.
+
+The organization controller installs the release with its workers in `ate-system` (`workerPool.namespace`). An Organization's namespace enforces the Pod Security level `baseline`; a worker mounts host paths and runs as root outside the sandbox, so the namespace refuses it, and weakening the level for the workers would weaken it for the Organization's own Pods. Upstream places an agent by the placement labels of a pool in any namespace and asks only that a pool of the Harness's name exists beside it, so that pool stays, with no worker and no label. Read in the source of kagent 1.0.1 and Substrate 1.0.0.
 
 ## The probe
 

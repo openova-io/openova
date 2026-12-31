@@ -64,7 +64,7 @@ import { MarketplaceSection } from './settings/MarketplaceSection'
 import { MenuSection } from './settings/MenuSection'
 import { CapabilitiesSection } from './settings/CapabilitiesSection'
 import { ParentDomainsSection } from '@/pages/admin/parent-domains/ParentDomainsSection'
-import { SovereigntyCard } from '@/widgets/sovereignty'
+import { CloudKeyNotice, CloudKeyReminder, SovereigntyCard } from '@/widgets/sovereignty'
 
 /* ── Constants ──────────────────────────────────────────────────── */
 
@@ -414,6 +414,7 @@ function SovereignSettingsPage({ disableStream = false }: SettingsPageProps) {
               description={desc('cloud-credentials')}
               pendingApi
             >
+              <CloudKeyNotice />
               <ul className="flex flex-col gap-2" data-testid="settings-cloud-creds-list">
                 <CredRow id="provider-token" label="Cloud provider token" />
                 <CredRow id="s3-access-key" label="S3 backup access key" />
@@ -585,7 +586,7 @@ function SovereignSettingsPage({ disableStream = false }: SettingsPageProps) {
               data-testid="settings-sovereignty"
               data-anchor-highlighted={anchor === 'sovereignty' ? 'true' : undefined}
             >
-              <SovereigntyCard />
+              <SovereigntyCard notice={<CloudKeyReminder />} />
             </div>
           </main>
         </div>

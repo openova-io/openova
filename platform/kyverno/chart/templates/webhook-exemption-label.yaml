@@ -1,0 +1,138 @@
+{{- /*
+webhook-exemption-label.yaml - the lock of the label that takes an object out
+of the policy engine's webhooks (SEC-648).
+
+THE EXEMPTION. kyverno.config.webhooks.objectSelector (values.yaml) leaves out
+every object with the label app.kubernetes.io/part-of: cilium: the network
+agent has to be able to start its own Pods on a node whose network is down,
+where no webhook answers. The writer of an object writes its labels too, so the
+exemption is safe only when the label is bound to its owner.
+
+THE LOCK. An object of ANY kind that carries the label is written only by the
+identities that install and run the network agent. It is a
+ValidatingAdmissionPolicy: the API server judges it itself, without a webhook,
+so it holds also when the engine or the network is down. The label and the
+namespaces are READ from the exemption, never written a second time, so the two
+cannot drift; an exemption this file cannot read fails the render.
+
+WHERE. The namespaces the engine's namespaceSelector judges, and every object
+without a namespace. In a namespace the selector leaves out (kube-system, where
+the agent runs) the label takes nothing from the engine, so it is not judged
+there: the agent's own Pods, their controllers, the first boot and an upgrade of
+the agent never meet this rule in that namespace.
+
+WHO IS LET IN (values.yaml webhookExemptionLabel)
+  - the group system:masters: the first boot, which installs the agent before
+    Flux runs, the API server itself and a cluster's administrator. No service
+    account can be a member;
+  - `accounts`: the service accounts of the agent and of its operator;
+  - `installer` (Flux's helm-controller) for the objects of the agent's own
+    release, `release`. Helm itself writes the annotations meta.helm.sh/release-*
+    on each object of a release and overwrites what a chart set there. A hook
+    gets no such annotation from Helm, so one that carries it is refused; the
+    agent's chart has no hook with the label.
+
+WHAT ELSE PASSES
+  - an update that takes the label away: the engine judges that one, because the
+    webhook's selector looks at the old and at the new object;
+  - an update of an object that carries the label already, when it changes only
+    what controllers keep in the metadata (finalizers, owners): the labels, the
+    annotations and every field but the status stay as they were;
+  - a write of the status, and of a Namespace's finalizers, that does not add the
+    label. Both subresources are matched only because an update through them keeps
+    the labels it is sent, for most built-in kinds. A controller that writes a
+    status is never refused.
+
+A copy of the label is refused like the label: a Deployment outside the agent's
+namespace may carry it on its Pod template, but no controller is let in for the
+Pod. Rollback: delete the binding first, then revert. Evaluated by
+core/cmd/cert-manager-dynadot-webhook/remotekeyscope/webhook_exemption_label_test.go;
+that no other object of the kit carries the label is held by
+tools/guards/cmd/kit-policies.
+*/ -}}
+{{- $webhooks := ((.Values.kyverno | default dict).config | default dict).webhooks | default dict }}
+{{- if not (kindIs "map" $webhooks) }}
+{{- fail "bp-kyverno: kyverno.config.webhooks is one map with a namespaceSelector and an objectSelector; the lock of the exemption label reads both" }}
+{{- end }}
+{{- with $webhooks.objectSelector }}
+{{- $expressions := .matchExpressions | default list }}
+{{- if or .matchLabels (ne (len $expressions) 1) }}
+{{- fail "bp-kyverno: kyverno.config.webhooks.objectSelector is one matchExpression; webhook-exemption-label.yaml locks one label" }}
+{{- end }}
+{{- $e := first $expressions }}
+{{- if or (ne $e.operator "NotIn") (not $e.values) }}
+{{- fail "bp-kyverno: kyverno.config.webhooks.objectSelector leaves out the values of one label (operator NotIn); another exemption has no lock" }}
+{{- end }}
+{{- $lock := $.Values.webhookExemptionLabel | default dict }}
+{{- $release := $lock.release | default dict }}
+{{- if not (and $lock.accounts $lock.installer $release.name $release.namespace) }}
+{{- fail "bp-kyverno: webhookExemptionLabel names accounts, installer, release.name and release.namespace: who may write the label that takes an object out of the webhooks" }}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: webhook-exemption-label
+  labels:
+    catalyst.openova.io/blueprint: bp-kyverno
+    catalyst.openova.io/component: webhook-exemption-label
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    {{- with $webhooks.namespaceSelector }}
+    namespaceSelector:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    objectSelector:
+      matchExpressions:
+        - key: {{ $e.key | quote }}
+          operator: In
+          values: {{ $e.values | toJson }}
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["*", "*/status", "*/finalize"]
+  variables:
+    - name: carries
+      expression: {{ printf "object.metadata.?labels[?%s].orValue('') in %s" ($e.key | squote) ($e.values | toJson) | quote }}
+    - name: carried
+      expression: {{ printf "request.operation == 'UPDATE' && oldObject.metadata.?labels[?%s].orValue('') in %s" ($e.key | squote) ($e.values | toJson) | quote }}
+    - name: byCluster
+      expression: "has(request.userInfo.groups) && 'system:masters' in request.userInfo.groups"
+    - name: byAgent
+      expression: {{ printf "request.userInfo.username in %s" ($lock.accounts | toJson) | quote }}
+    - name: byInstaller
+      expression: >-
+        request.userInfo.username == '{{ $lock.installer }}' &&
+        object.metadata.?annotations[?'meta.helm.sh/release-name'].orValue('') == '{{ $release.name }}' &&
+        object.metadata.?annotations[?'meta.helm.sh/release-namespace'].orValue('') == '{{ $release.namespace }}' &&
+        !('helm.sh/hook' in object.metadata.?annotations.orValue({}))
+    - name: subresource
+      expression: "request.?subResource.orValue('') != ''"
+    - name: unchanged
+      expression: >-
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+        object.all(k, k in ['metadata', 'status'] || (k in oldObject && object[k] == oldObject[k])) &&
+        oldObject.all(k, k in ['metadata', 'status'] || k in object)
+  validations:
+    - expression: >-
+        !variables.carries || variables.byCluster || variables.byAgent || variables.byInstaller ||
+        (variables.carried && (variables.subresource || variables.unchanged))
+      reason: Forbidden
+      messageExpression: >-
+        '{{ $e.key }}: ' + object.metadata.labels['{{ $e.key }}'] +
+        ' marks the objects of the network agent and is written only by its installation; take the label off this ' +
+        request.kind.kind + '. ' + request.userInfo.username + ' is refused'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: webhook-exemption-label
+  labels:
+    catalyst.openova.io/blueprint: bp-kyverno
+    catalyst.openova.io/component: webhook-exemption-label
+spec:
+  policyName: webhook-exemption-label
+  validationActions: ["Deny"]
+{{- end }}

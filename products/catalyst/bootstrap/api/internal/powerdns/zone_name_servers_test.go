@@ -39,3 +39,25 @@ func TestZoneNameServersReadsTheEnabledNSSetAtTheApex(t *testing.T) {
 		t.Fatal("a zone the server does not hold is no error")
 	}
 }
+
+// TestTXTRecords: the answer holds the set of the asked name alone, also from a
+// server that does not filter.
+func TestTXTRecords(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Get("rrset_name") != "a.example.org." || q.Get("rrset_type") != "TXT" {
+			t.Errorf("query %v", q)
+		}
+		_, _ = w.Write([]byte(`{"name":"example.org.","rrsets":[
+			{"name":"a.example.org.","type":"TXT","records":[{"content":"\"v=spf1 -all\"","disabled":false}]},
+			{"name":"a.example.org.","type":"A","records":[{"content":"192.0.2.1","disabled":false}]},
+			{"name":"b.example.org.","type":"TXT","records":[{"content":"\"x\"","disabled":false}]}]}`))
+	}))
+	defer srv.Close()
+	got, err := newClient(srv, "k", "").TXTRecords(context.Background(), "example.org", "a.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Content != `"v=spf1 -all"` {
+		t.Errorf("records %v", got)
+	}
+}

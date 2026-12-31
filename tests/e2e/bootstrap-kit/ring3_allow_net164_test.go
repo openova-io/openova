@@ -205,9 +205,6 @@ var n164Edges = []n164Edge{
 	{from: "powerdns-admin", to: "powerdns", port: 8081},
 	{from: "catalyst-system", to: "powerdns", port: 8081},
 	{from: "cert-manager", to: "powerdns", port: 8081},
-	// SVC-617: the setup Job of the mail server publishes the mail records of
-	// the installation's own domain.
-	{from: "platform", to: "powerdns", port: 8081},
 	{from: "qa-omantel", to: "powerdns", port: 8081},
 	{from: "cnpg-system", to: "powerdns", port: 8000},
 	{from: "opentelemetry", to: "powerdns/cnpg.io/podRole=instance", port: 9187},
@@ -335,6 +332,10 @@ var n164Edges = []n164Edge{
 	{from: "chargeback", to: "org-services", port: 8085},
 	{from: "cnpg-system", to: "org-services", port: 8000},
 	{from: "opentelemetry", to: "org-services/cnpg.io/podRole=instance", port: 9187},
+	// The Organizations' own database: its owner, and the database engine that
+	// sets the password of the role (organizations-database.yaml, SEC-628).
+	{from: "org-services/app=org-organizations", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
+	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
 	{from: "entity:host", to: "org-services", port: 8081},
 	{from: "entity:host", to: "org-services", port: 8082},
 	{from: "entity:host", to: "org-services", port: 8083},
@@ -363,6 +364,9 @@ var n164Edges = []n164Edge{
 	// CTL-710: the Organization gateway relays the state stream of an
 	// Organization from catalyst-api.
 	{from: "org-services/app=org-gateway", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	// SVC-623: the mail server's setup Job asks catalyst-api whether the DNS
+	// records of the mail domain are published.
+	{from: "platform/catalyst.openova.io/job=stalwart-sovereign-setup", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 }
 
 // n164EgressOnly are flows of the ring whose receiving side a policy of the
@@ -400,7 +404,8 @@ var n164EgressOnly = []n164Edge{
 // ownership-pivot, to a pod of openbao that is not a server and to the
 // cluster port of a server (SOV-420: the step alone, on the API port alone);
 // and another node, to a PowerDNS pod that is not a name server, and any peer
-// but cert-manager's controller of this cluster, to the server's port 5353.
+// but cert-manager's controller of this cluster, to the server's port 5353;
+// and a pod of platform but the mail server's setup Job, to catalyst-api.
 var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
@@ -417,6 +422,9 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst-system", to: "opentelemetry", port: 4318},
 	{from: "catalyst-system", to: "cnpg", port: 5432},
 	{from: "org-services", to: "shared-data", port: 5432},
+	// Of openbao the server pods alone, and of the databases org-pg alone.
+	{from: "openbao", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
+	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "org-services/cnpg.io/podRole=instance", port: 5432},
 	{from: "gitea", to: "shared-data", port: 5432},
 	{from: "newapi", to: "shared-data", port: 5432},
 	{from: "powerdns", to: "shared-data", port: 5432},
@@ -424,6 +432,7 @@ var n164Unconfigured = []n164Edge{
 	{from: "cnpg-system", to: "shared-data", port: 9187},
 	{from: "cnpg-system", to: "cnpg", port: 9187},
 	{from: "catalyst", to: "catalyst-system", port: 8080},
+	{from: "platform", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 	{from: "guacamole", to: "catalyst-system", port: 8443},
 	{from: "guacamole/access.openova.io/session=true", to: "catalyst-system", port: 8443},
 	{from: "acme", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},

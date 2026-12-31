@@ -25,9 +25,9 @@ OUT="$(render)"
 doc() { printf '%s\n' "$OUT" | yq ea "select(.kind == \"$1\" and .metadata.name == \"$2\")" -; }
 
 expect "the kinds and names, and nothing else" \
-  "Agent/coordinator Agent/correlator Agent/fixer Agent/investigator Agent/problem-manager Agent/scribe AgentTemplate/coordinator AgentTemplate/correlator AgentTemplate/fixer AgentTemplate/investigator AgentTemplate/problem-manager AgentTemplate/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas " \
+  "Agent/coordinator Agent/correlator Agent/fixer Agent/investigator Agent/problem-manager Agent/scribe AgentTemplate/coordinator AgentTemplate/correlator AgentTemplate/fixer AgentTemplate/investigator AgentTemplate/problem-manager AgentTemplate/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas RemoteMCPServer/ops-records " \
   "$(printf '%s\n' "$OUT" | yq -N e 'select(. != null) | .kind + "/" + .metadata.name' - | LC_ALL=C sort | tr '\n' ' ')"
-for o in AgentTemplate/coordinator Agent/coordinator AgentTemplate/correlator Agent/correlator AgentTemplate/fixer Agent/fixer AgentTemplate/investigator Agent/investigator AgentTemplate/problem-manager Agent/problem-manager AgentTemplate/scribe Agent/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas; do
+for o in AgentTemplate/coordinator Agent/coordinator AgentTemplate/correlator Agent/correlator AgentTemplate/fixer Agent/fixer AgentTemplate/investigator Agent/investigator AgentTemplate/problem-manager Agent/problem-manager AgentTemplate/scribe Agent/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas RemoteMCPServer/ops-records; do
   k="${o%%/*}"; n="${o#*/}"
   expect "$o in the release namespace" "$NS" "$(doc "$k" "$n" | yq '.metadata.namespace' -)"
   expect "$o part of agents-service-management" "agents-service-management" \
@@ -35,6 +35,17 @@ for o in AgentTemplate/coordinator Agent/coordinator AgentTemplate/correlator Ag
 done
 expect "the prompts, one per agent" "coordinator.md,correlator.md,fixer.md,investigator.md,problem-manager.md,scribe.md" "$(doc ConfigMap agent-prompts | yq '.data | keys | join(",")' -)"
 expect "the schemas, one per agent" "coordinator.json,correlator.json,fixer.json,investigator.json,problem-manager.json,scribe.json" "$(doc ConfigMap agent-schemas | yq '.data | keys | join(",")' -)"
+
+# The server of the read tools: the address of kit slot 83, the caller's own token
+# and no key, and no discovery, which would call it without a token.
+S="$(doc RemoteMCPServer ops-records)"
+expect "the tool server is the operations records" "http://ops-records.ops-records.svc.cluster.local:8080/mcp" "$(printf '%s\n' "$S" | yq '.spec.url' -)"
+expect "the tool server gets the caller's token" "true" "$(printf '%s\n' "$S" | yq '.spec.tokenPassthrough' -)"
+expect "the tool server holds no header of its own" "false" "$(printf '%s\n' "$S" | yq '.spec | has("headersFrom")' -)"
+expect "the tool server is not discovered" "disabled" "$(printf '%s\n' "$S" | yq '.metadata.labels["kagent.dev/discovery"]' -)"
+# Every server the agents name is made by this chart or by bp-kagent.
+expect "every tool server the agents name is made" "openova-mcp,ops-records" \
+  "$(printf '%s\n' "$OUT" | yq -N e 'select(.kind == "AgentTemplate") | .spec.tools[].mcp.server.name' - | LC_ALL=C sort -u | paste -sd, -)"
 
 # agent <name> <read tools> [<bindings>] checks the AgentTemplate and the Agent of one
 # agent; the first of its tool bindings (one unless said) is the ops-records reads.
@@ -212,6 +223,14 @@ refuse "modelAlias with a leading hyphen" "modelAlias must name" --set modelAlia
 refuse "modelAlias with a trailing hyphen" "modelAlias must name" --set modelAlias=agent-
 refuse "modelAlias with a leading digit" "modelAlias must name" --set modelAlias=1agent
 refuse "empty modelAlias" "modelAlias must name" --set modelAlias=
+renders "opsRecords.url over https, in another namespace" --set opsRecords.url=https://ops-records.records.svc.cluster.local/mcp
+refuse "opsRecords.url of a public host" "no other host is accepted" --set opsRecords.url=https://records.example.test/mcp
+refuse "opsRecords.url of another Organization's agent controller" "no other host is accepted" --set opsRecords.url=http://kagent-controller.acme.svc.cluster.local:8083/mcp
+refuse "opsRecords.url of another Service of that namespace" "no other host is accepted" --set opsRecords.url=http://other.ops-records.svc.cluster.local:8080/mcp
+refuse "opsRecords.url whose host only begins like the Service" "no other host is accepted" --set opsRecords.url=http://ops-records.ops-records.svc.cluster.local.example.test/mcp
+refuse "empty opsRecords.url" "opsRecords.url must be" --set opsRecords.url=
+refuse "opsRecords.url with credentials" "opsRecords.url must be" --set opsRecords.url=http://a:b@ops-records.ops-records.svc.cluster.local:8080/mcp
+refuse "opsRecords.url with a query" "opsRecords.url must be" --set opsRecords.url='http://ops-records.ops-records.svc.cluster.local:8080/mcp?org=acme'
 refuse "timeZone not IANA" "timeZone must be" --set timeZone=berlin
 refuse "language not BCP 47" "language must be" --set language=English
 

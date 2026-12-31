@@ -18,6 +18,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -107,6 +109,28 @@ func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *f
 	return h, gitops, dns, emitter, registry
 }
 
+// TestCreateOrganization_RefusesASignInRealmOfThePlatform: the console's door
+// answers 422 with a sentence for the name of a sign-in realm the platform owns,
+// in any letter case, and for the realm of this Sovereign, and records nothing.
+func TestCreateOrganization_RefusesASignInRealmOfThePlatform(t *testing.T) {
+	t.Setenv("CATALYST_KC_REALM", "north")
+	for _, slug := range []string{"sovereign", "Master", "catalyst", "openova", "north"} {
+		t.Run(slug, func(t *testing.T) {
+			h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations", strings.NewReader(
+				`{"subdomain":"`+slug+`","admin_email":"admin@acme.test","company_name":"Acme","domain_mode":"free-subdomain"}`))
+			w := httptest.NewRecorder()
+			h.HandleCreateOrganization(w, req)
+			if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), intent.OrganizationNameTaken) {
+				t.Fatalf("%d %s, want 422 and the sentence that the name is taken", w.Code, w.Body.String())
+			}
+			if rows := h.orgTenantDeps.Store.List(); len(rows) != 0 {
+				t.Fatalf("a refused name left a record: %+v", rows)
+			}
+		})
+	}
+}
+
 func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 	h, gitops, dns, emitter, registry := newTestHandlerWithOrganizationDeps(t)
 
@@ -168,6 +192,25 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 	// the boundary the org-controller actually builds.
 	if reg.OrganizationNamespace != "acme" {
 		t.Errorf("registry namespace: want <slug> \"acme\" got %q", reg.OrganizationNamespace)
+	}
+}
+
+// TestCreateOrganization_ANameStillHeldIsRefused — the console's order of a
+// name whose former Organization still has a section of a shared bucket
+// answers 409 organization-removing and keeps neither a record nor a file.
+func TestCreateOrganization_ANameStillHeldIsRefused(t *testing.T) {
+	h, _, _, emitter, _ := newTestHandlerWithOrganizationDeps(t)
+	sim := wireOrgFluxSim(t, h, nil)
+	seedOrgSection(t, sim, "acme")
+
+	w := httptest.NewRecorder()
+	h.HandleCreateOrganization(w, httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
+		strings.NewReader(`{"subdomain":"acme","admin_email":"admin@acme.test","company_name":"Acme","domain_mode":"free-subdomain"}`)))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), binding.OrganizationRemoving) {
+		t.Fatalf("the order of a held name: %d %s; want 409 %s", w.Code, w.Body.String(), binding.OrganizationRemoving)
+	}
+	if len(emitter.created) != 0 {
+		t.Errorf("the refused order created %v", emitter.created)
 	}
 }
 
@@ -300,7 +343,14 @@ func TestCreateOrganization_ValidationErrors(t *testing.T) {
 		{"missing-email", `{"subdomain":"acme"}`, 400},
 		{"bad-email", `{"subdomain":"acme","admin_email":"no-at"}`, 400},
 		{"byo-missing-domain", `{"subdomain":"acme","admin_email":"a@b.test","domain_mode":"byo"}`, 400},
+		{"name-with-a-line-break", `{"subdomain":"acme","admin_email":"a@b.test","company_name":"Acme\nkey: value"}`, 400},
+		{"address-with-two-at-signs", `{"subdomain":"acme","admin_email":"a@@b.test"}`, 400},
+		{"address-with-a-line-break", `{"subdomain":"acme","admin_email":"a@b.test\nkey: value"}`, 400},
+		{"address-that-cannot-be-stored", `{"subdomain":"acme","admin_email":"a${x}@b.test"}`, 400},
+		{"name-that-cannot-be-stored", `{"subdomain":"acme","admin_email":"a@b.test","company_name":"Acme ${x}"}`, 400},
 		{"bad-mode", `{"subdomain":"acme","admin_email":"a@b.test","domain_mode":"oops"}`, 400},
+		{"name-of-the-sovereign", `{"subdomain":"otech","admin_email":"a@b.test"}`, 422},
+		{"name-of-the-platform", `{"subdomain":"registry","admin_email":"a@b.test"}`, 422},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -313,6 +363,19 @@ func TestCreateOrganization_ValidationErrors(t *testing.T) {
 				t.Errorf("status: want %d got %d body=%s", tc.want, w.Code, w.Body.String())
 			}
 		})
+	}
+}
+
+// A name whose zone is another parent domain of the Sovereign is refused.
+func TestCreateOrganization_NameOfAnotherParentDomain(t *testing.T) {
+	h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+	h.orgTenantDeps.ParentDomains = []OrganizationParentDomain{
+		{Name: "orgs.example", Role: "org-pool", NSFlipReady: true}, {Name: "west.orgs.example", Role: "org-pool", NSFlipReady: true}}
+	w := httptest.NewRecorder()
+	h.HandleCreateOrganization(w, httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
+		strings.NewReader(`{"subdomain":"west","admin_email":"a@b.test","parent_domain":"orgs.example"}`)))
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "west.orgs.example") {
+		t.Errorf("status %d body %s; want 422 that names the domain", w.Code, w.Body.String())
 	}
 }
 
@@ -468,7 +531,7 @@ func TestRenderOrganizationOverlay_AgenityWiresNoToolBearer(t *testing.T) {
 	// #4624 — the ORG console host pinned as the MCP tenant host
 	// (X-Tenant-Host). MUST be the Org host, never the Sovereign console
 	// host (which is not a registered tenant → create_application 404s).
-	if !strings.Contains(body, "    openovaMCP:\n") || !strings.Contains(body, "      tenantHost: console.acme.omani.homes\n") {
+	if !strings.Contains(body, "    openovaMCP:\n") || !strings.Contains(body, `      tenantHost: "console.acme.omani.homes"`+"\n") {
 		t.Errorf("bp-agenity.yaml lost openovaMCP.tenantHost console.acme.omani.homes\n---\n%s", body)
 	}
 	for _, gone := range []string{
@@ -512,8 +575,8 @@ func TestRenderOrganizationOverlay_AgenityOIDCGateWiring(t *testing.T) {
 	}
 	for _, want := range []string{
 		"oidcGate:",
-		"allowedGroups:\n        - acme",
-		"clientId: agenity-acme",
+		"allowedGroups:\n        - \"acme\"",
+		`clientId: "agenity-acme"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("bp-agenity.yaml missing durable oidc-gate wiring %q\n---\n%s", want, body)
@@ -691,7 +754,7 @@ func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 	wantOIDC := []string{
 		"    oidc:",
 		"      enabled: true",
-		"      issuerURL: https://keycloak.alice.omantel.omani.works/realms/org-alice",
+		`      issuerURL: "https://keycloak.alice.omantel.omani.works/realms/org-alice"`,
 		"      clientId: wordpress",
 		"      clientSecretName: wordpress-oidc-client-secret",
 		"      defaultRole: subscriber",
@@ -705,7 +768,7 @@ func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 	// Legacy keycloak.* alias — chart 0.1.x back-compat. Removed in 0.3.0.
 	wantLegacy := []string{
 		"    keycloak:",
-		"      realmURL: https://keycloak.alice.omantel.omani.works/realms/org-alice",
+		`      realmURL: "https://keycloak.alice.omantel.omani.works/realms/org-alice"`,
 		"      clientID: wordpress",
 		"      clientSecretName: wordpress-oidc-client-secret",
 	}
@@ -724,14 +787,14 @@ func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 	// HTTPRoute (gateway.host: ...) instead of the dead traefik ingress block;
 	// the host string is asserted here so a regression to the exposure surface
 	// trips in the same test.
-	if !strings.Contains(body, "host: wordpress.alice.omantel.omani.works") {
+	if !strings.Contains(body, `host: "wordpress.alice.omantel.omani.works"`) {
 		t.Errorf("wordpress gateway host missing")
 	}
 	// And the gateway block MUST parent the dedicated console Gateway.
-	if !strings.Contains(body, "name: cilium-gateway-console") {
+	if !strings.Contains(body, `name: "cilium-gateway-console"`) {
 		t.Errorf("wordpress HTTPRoute must parent cilium-gateway-console (#3785)")
 	}
-	if !strings.Contains(body, "email: admin@alice.test") {
+	if !strings.Contains(body, `email: "admin@alice.test"`) {
 		t.Errorf("admin email missing")
 	}
 	// dependsOn: bp-keycloak so the wp-cli Job runs AFTER the realm
@@ -768,7 +831,7 @@ func TestRenderOrganizationOverlay_WordPressImageProxiedThroughHarbor(t *testing
 	}
 	body := files["bp-wordpress-tenant.yaml"]
 	if !strings.Contains(body, "    global:") ||
-		!strings.Contains(body, "      imageRegistry: harbor.openova.io/proxy-dockerhub") {
+		!strings.Contains(body, `      imageRegistry: "harbor.openova.io/proxy-dockerhub"`) {
 		t.Fatalf("WordPress HR must proxy images via global.imageRegistry harbor.openova.io/proxy-dockerhub\n--- rendered ---\n%s", body)
 	}
 
@@ -779,7 +842,7 @@ func TestRenderOrganizationOverlay_WordPressImageProxiedThroughHarbor(t *testing
 		t.Fatalf("render (override): %v", err)
 	}
 	if !strings.Contains(files2["bp-wordpress-tenant.yaml"],
-		"      imageRegistry: harbor.alice.omantel.omani.works/proxy-dockerhub") {
+		`      imageRegistry: "harbor.alice.omantel.omani.works/proxy-dockerhub"`) {
 		t.Errorf("CATALYST_VCLUSTER_IMAGE_REGISTRY override not honoured in WordPress HR\n%s",
 			files2["bp-wordpress-tenant.yaml"])
 	}
@@ -805,13 +868,13 @@ func TestRenderOrganizationOverlay_WordPressOIDC_BYOMode(t *testing.T) {
 	}
 	body := files["bp-wordpress-tenant.yaml"]
 	// BYO ingress host is wordpress.acme.com (derived from BYO domain).
-	if !strings.Contains(body, "host: wordpress.acme.com") {
+	if !strings.Contains(body, `host: "wordpress.acme.com"`) {
 		t.Errorf("byo wordpress host missing — got:\n%s", body)
 	}
 	// orgDomain (BYO mode) is the bare BYO domain. The producer keeps the
 	// chart-consumed data-value key orgDomain (#3383 WIRE-STABLE invariant);
 	// the bp-wordpress-tenant chart reads .Values.orgDomain.
-	if !strings.Contains(body, "orgDomain: acme.com") {
+	if !strings.Contains(body, `orgDomain: "acme.com"`) {
 		t.Errorf("byo orgDomain missing")
 	}
 }
@@ -881,7 +944,7 @@ func TestRenderOrganizationOverlay_StalwartEmitsKeycloakOIDC(t *testing.T) {
 		t.Errorf("expected mailboxProvisioner.setupJob.enabled=true")
 	}
 	// Webmail ingress host correctly composed for free-subdomain.
-	if !strings.Contains(body, "host: mail.acme.omantel.omani.works") {
+	if !strings.Contains(body, `host: "mail.acme.omantel.omani.works"`) {
 		t.Errorf("mail host missing in bp-stalwart-tenant.yaml")
 	}
 	// #4307 — the webmail HTTPRoute MUST parent the DEDICATED
@@ -891,7 +954,7 @@ func TestRenderOrganizationOverlay_StalwartEmitsKeycloakOIDC(t *testing.T) {
 	// parentRef explicitly (belt-and-suspenders over the chart default).
 	for _, want := range []string{
 		"parentRef:",
-		"name: cilium-gateway-console",
+		`name: "cilium-gateway-console"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected webmail %q in bp-stalwart-tenant.yaml (#4307 console-gateway) — got:\n%s", want, body)

@@ -38,6 +38,14 @@ package controller
 //     KeycloakVersionUnknown hold ends without a timer and a kit bump
 //     re-renders their Keycloak.
 //
+//   - HelmRelease flux-system/bp-kagent: the installation's agent platform is
+//     the one source of the version and of the chart source of every
+//     Organization's agent runtime. Its create, its delete, and an update that
+//     changes either enqueue every Organization. The Organization's own
+//     release carries openova.io/organization=<slug>, so AgentRuntimeReady
+//     follows it by the first watch, and the Organization's workers by the
+//     watch of agent_workers_watch.go.
+//
 //   - HelmRelease <slug>/bp-keycloak: an Organization's own Keycloak release
 //     carries no Organization label; it enqueues the Organization whose slug is
 //     its namespace. Its delete (Flux prunes the namespace) wakes the
@@ -45,9 +53,14 @@ package controller
 //     deadline (awaitKeycloakReleaseGone).
 //
 //   - UserAccess: the grant of an owner, which catalyst-api commits to Git and
-//     Flux applies, carries openova.io/organization=<slug>; its create and its
-//     delete enqueue the Organization <slug>, so OwnerGrantsReady follows the
-//     grant without a timer.
+//     Flux applies, carries openova.io/organization=<slug>; its create, its
+//     delete and a change of its spec enqueue the Organization <slug>, so
+//     OwnerGrantsReady follows the grant without a timer.
+//
+//   - RoleBinding: one the useraccess-controller made from a UserAccess
+//     enqueues the Organization whose slug is its namespace on its create, its
+//     delete and a change of whom it binds, so OwnerGrantsReady turns False
+//     when an owner's access is taken away and True when it is made again.
 //
 // The first two watches pass an update only when the object's readiness
 // changed: the status or the observedGeneration of its Ready or Programmed
@@ -64,6 +77,9 @@ import (
 	"sort"
 	"strings"
 
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -96,8 +112,8 @@ var helmReleaseGVK = schema.GroupVersionKind{
 var watchedConditionTypes = []string{"Ready", "Programmed"}
 
 // withDependencyWatches adds the HelmRelease, Gateway, Certificate, retired
-// source and owner grant watches to the builder of the Organization controller.
-// SetupWithManager calls it.
+// source, owner grant and RoleBinding watches to the builder of the
+// Organization controller. SetupWithManager calls it.
 func (r *Reconciler) withDependencyWatches(b *builder.Builder) *builder.Builder {
 	return b.
 		Watches(watchObject(helmReleaseGVK),
@@ -114,20 +130,57 @@ func (r *Reconciler) withDependencyWatches(b *builder.Builder) *builder.Builder 
 			builder.WithPredicates(retiredSourceChanged())).
 		Watches(watchObject(userAccessGVK),
 			handler.EnqueueRequestsFromMapFunc(organizationForLabelledObject),
-			builder.WithPredicates(ownerGrantChanged()))
+			builder.WithPredicates(ownerGrantChanged())).
+		Watches(&rbacv1.RoleBinding{},
+			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+				return r.organizationsWithSlug(ctx, obj.GetNamespace())
+			}),
+			builder.WithPredicates(grantBindingChanged()))
 }
 
 // ownerGrantChanged passes the create and the delete of the grant of an owner
-// (a UserAccess labelled openova.io/managed-by=organization-controller): the
-// only changes step 4 reads. Every other event is dropped.
+// (a UserAccess labelled openova.io/managed-by=organization-controller) and an
+// update that changes its spec (its generation): the only changes step 4
+// reads. Every other event is dropped, the status write of the
+// useraccess-controller among them.
 func ownerGrantChanged() predicate.Funcs {
 	isOwnerGrant := func(obj client.Object) bool {
 		return obj != nil && obj.GetLabels()["openova.io/managed-by"] == "organization-controller"
 	}
 	return predicate.Funcs{
-		CreateFunc:  func(e event.CreateEvent) bool { return isOwnerGrant(e.Object) },
-		DeleteFunc:  func(e event.DeleteEvent) bool { return isOwnerGrant(e.Object) },
-		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		CreateFunc: func(e event.CreateEvent) bool { return isOwnerGrant(e.Object) },
+		DeleteFunc: func(e event.DeleteEvent) bool { return isOwnerGrant(e.Object) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectOld != nil && isOwnerGrant(e.ObjectNew) &&
+				e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+// grantBindingChanged passes the create and the delete of a RoleBinding made
+// from a UserAccess (its controller), and an update that changes its subjects
+// or its controller: what grantIsBound reads. A roleRef cannot change.
+func grantBindingChanged() predicate.Funcs {
+	ofGrant := func(obj client.Object) bool {
+		if obj == nil {
+			return false
+		}
+		by := metav1.GetControllerOf(obj)
+		return by != nil && by.Kind == userAccessGVK.Kind
+	}
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool { return ofGrant(e.Object) },
+		DeleteFunc: func(e event.DeleteEvent) bool { return ofGrant(e.Object) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			if !ofGrant(e.ObjectOld) && !ofGrant(e.ObjectNew) {
+				return false
+			}
+			before, ok := e.ObjectOld.(*rbacv1.RoleBinding)
+			after, isBinding := e.ObjectNew.(*rbacv1.RoleBinding)
+			return ok && isBinding && (!equality.Semantic.DeepEqual(before.Subjects, after.Subjects) ||
+				!equality.Semantic.DeepEqual(before.OwnerReferences, after.OwnerReferences))
+		},
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
 }
@@ -177,9 +230,16 @@ func isKitKeycloak(obj client.Object) bool {
 	return obj != nil && obj.GetNamespace() == kitKeycloakNamespace && obj.GetName() == kitKeycloakName
 }
 
+// isKitKagent reports whether obj is the HelmRelease of the installation's
+// agent platform, flux-system/bp-kagent.
+func isKitKagent(obj client.Object) bool {
+	return obj != nil && obj.GetNamespace() == kitKagentNamespace && obj.GetName() == kitKagentName
+}
+
 // helmReleaseChanged passes what readinessChanged passes, and an update of the
-// kit's Keycloak HelmRelease that changes its chart version: the one source of
-// the version of every Organization's own Keycloak.
+// kit's Keycloak HelmRelease that changes its chart version, the one source of
+// the version of every Organization's own Keycloak, or of the agent platform's
+// that changes its chart version or chart source.
 func helmReleaseChanged() predicate.Funcs {
 	ready := readinessChanged()
 	ready.UpdateFunc = func(e event.UpdateEvent) bool {
@@ -189,6 +249,9 @@ func helmReleaseChanged() predicate.Funcs {
 		if isKitKeycloak(e.ObjectNew) && chartVersionOf(e.ObjectOld) != chartVersionOf(e.ObjectNew) {
 			return true
 		}
+		if isKitKagent(e.ObjectNew) {
+			return agentRuntimeSourceOf(e.ObjectOld) != agentRuntimeSourceOf(e.ObjectNew)
+		}
 		return readinessSignature(e.ObjectOld) != readinessSignature(e.ObjectNew)
 	}
 	return ready
@@ -197,10 +260,17 @@ func helmReleaseChanged() predicate.Funcs {
 // organizationsForHelmRelease maps a labelled HelmRelease to its Organization,
 // and the kit's Keycloak HelmRelease to every Organization the signup funnel
 // made (a create ends the KeycloakVersionUnknown hold; a version change
-// re-renders their Keycloak).
+// re-renders their Keycloak), and the agent platform's to every Organization.
 func (r *Reconciler) organizationsForHelmRelease(ctx context.Context, obj client.Object) []reconcile.Request {
 	if isKitKeycloak(obj) {
 		return r.funnelOrganizations(ctx, "the kit's Keycloak HelmRelease")
+	}
+	if isKitKagent(obj) {
+		all, err := r.everyOrganization(ctx)
+		if err != nil {
+			r.Log.Error(err, "list organizations for a change of the agent platform's HelmRelease")
+		}
+		return all
 	}
 	if isOrgKeycloak(obj) {
 		return r.organizationsWithSlug(ctx, obj.GetNamespace())
@@ -217,11 +287,11 @@ func isOrgKeycloak(obj client.Object) bool {
 
 // organizationsWithSlug is every Organization whose slug is slug, sorted by
 // name. A failed list maps to nothing and is logged; the deadline of the
-// deletion's wait still reconciles it.
+// deletion's wait, or the ten-minute safety net, still reconciles it.
 func (r *Reconciler) organizationsWithSlug(ctx context.Context, slug string) []reconcile.Request {
 	var orgs orgapi.OrganizationList
 	if err := r.List(ctx, &orgs); err != nil {
-		r.Log.Error(err, "list organizations for a change of the Keycloak HelmRelease in "+slug)
+		r.Log.Error(err, "list organizations of the slug "+slug+" for a change of an object of theirs")
 		return nil
 	}
 	var out []reconcile.Request

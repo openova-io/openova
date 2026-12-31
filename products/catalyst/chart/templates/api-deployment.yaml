@@ -2044,12 +2044,12 @@ spec:
               mountPath: /var/run/secrets/openova
               readOnly: true
             {{- end }}
-            {{- if eq (.Values.global.orgDNS | default "central") "local" }}
-            # SOV-330: the key of the Sovereign's own PowerDNS (see CATALYST_ORG_DNS).
+            # The key of the Sovereign's own PowerDNS. In every mode of
+            # CATALYST_ORG_DNS: the mail records (SVC-623) are written with it,
+            # read from this file at each use.
             - name: org-dns
               mountPath: /var/run/secrets/org-dns
               readOnly: true
-            {{- end }}
             # SEC-224: the catalyst-pin broker's client secret, the file
             # client-secret, read once at start by main.go (internal/secretfile).
             - name: pin-broker
@@ -2151,13 +2151,12 @@ spec:
             volumeAttributes:
               secretProviderClass: {{ $cloudCredentials | quote }}
         {{- end }}
-        {{- if eq (.Values.global.orgDNS | default "central") "local" }}
-        # SOV-330: the reflected copy of the key bp-powerdns generates (optional: the Pod starts first).
+        # SOV-330: the reflected copy of the key bp-powerdns generates (optional: the Pod
+        # starts first, the kubelet adds the file to the running Pod when the copy arrives).
         - name: org-dns
           secret:
             secretName: powerdns-org-dns-api-key
             optional: true
-        {{- end }}
         # SEC-224: the Secret templates/catalyst-api-pin-broker.yaml
         # materialises from the store (optional: the Pod may start first, and
         # a mothership has none; Reloader rolls the Pod when it lands).

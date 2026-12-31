@@ -34,6 +34,19 @@
 #    for the control-plane nodes, one at a time, at the image and pin of the Plan
 #    node-ssh-trust, and its ServiceAccount may read the one policy, list and
 #    patch Services in the namespace of the Gateways, and patch the one release.
+# C11 The Plan node-packages: absent by default; with a version it is one Plan
+#    for every Linux node whatever its taints, control-plane nodes included, one
+#    node at a time, in the order check, drain, packages, as the account that may
+#    drain; the check before the drain has no privilege; its window lies between
+#    those of kured and k3s; the chart refuses a version that is no label value
+#    and a window without a day; the kit slot reads the version from the key the
+#    sovereign-admin may set.
+# C12 The Plan etcd-snapshot-key: absent by default; switched on it is one Plan for
+#    the control-plane nodes, one at a time, with no window, cordon or drain, at the
+#    image and pin of the Plan node-ssh-trust; its version is the channel's answer
+#    and the pin counts besides; it dials the store over TLS at every stage; its
+#    ServiceAccount may read and mark Nodes and request a token of itself, and
+#    nothing else; no Secret object is rendered or named.
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
 TMP=$(mktemp -d)
@@ -251,6 +264,75 @@ check "C10 the image and the pin of the Plan node-ssh-trust" \
 check "C10 its rights: Services in the namespace of the Gateways, the one release, the API servers' addresses, the one policy" \
   test "$(q 'select((.kind == "Role" or .kind == "ClusterRole") and (.metadata.name | test("api-admission-gate$"))) | .rules[] | (.resources | join(",")) + ":" + ((.resourceNames // []) | join(",")) + ":" + (.verbs | join(","))' "$TMP/admission.yaml" | sort | tr '\n' ' ')" = \
   "endpointslices::list helmreleases:bp-cilium:patch mutatingadmissionpolicies:gateway-service-without-node-ports:get services::list,patch "
+
+NP='select(.kind == "Plan" and .metadata.name == "node-packages") | .spec'
+render "$TMP/packages.yaml" --set-string nodePackages.version=2026-12-28
+check "C11 no Plan node-packages by default" \
+  test -z "$(q "$NP" "$TMP/none.yaml")"
+check "C11 one node at a time, every Linux node, control-plane nodes included" \
+  test "$(q "$NP"' | (.concurrency | tostring) + " " + (.nodeSelector | to_json(0)) + " " + (.tolerations | to_json(0))' "$TMP/packages.yaml" | tr -d '\n')" = \
+  '1 {"matchExpressions":[{"key":"kubernetes.io/os","operator":"In","values":["linux"]}]} [{"operator":"Exists"}]'
+LOOK="--days monday,tuesday,wednesday,thursday,friday,saturday,sunday --from 05:30 --to 22:00 --zone UTC --finish 3600s"
+OTHER="--days su,mo --from 06:00 --to 21:00 --zone Asia/Tokyo --finish 1800s"
+render "$TMP/other-window.yaml" --set-string nodePackages.version=1 --set-json 'nodePackages.window={"days":["su","mo"],"startTime":"06:00","endTime":"21:00","timeZone":"Asia/Tokyo"}' --set nodePackages.jobActiveDeadlineSeconds=1800
+check "C11 the order: the check, then the drain, then the packages in the node's root" \
+  test "$(q "$NP"' | (.prepare.args | join(" ")) + "; " + (.drain.force | tostring) + " " + .drain.timeout + "; " + (.upgrade.args | join(" "))' "$TMP/packages.yaml")" = \
+  "node-packages --check $LOOK; true 10m; node-packages --host /host $LOOK"
+check "C11 both steps judge the Plan's own window, whatever its values" \
+  test "$(q "$NP"' | (.prepare.args | .[2:] | join(" ")) + "; " + (.upgrade.args | .[3:] | join(" ")) + "; " + (.window.days | join(",")) + " " + .window.startTime + " " + .window.endTime + " " + .window.timeZone + " " + (.jobActiveDeadlineSecs | tostring)' "$TMP/other-window.yaml")" = \
+  "$OTHER; $OTHER; su,mo 06:00 21:00 Asia/Tokyo 1800"
+check "C11 no step runs a shell, and the drain is the one way the node is cordoned" \
+  test "$(q "$NP"' | .prepare.command // .upgrade.command // .cordon // "none"' "$TMP/packages.yaml")" = none
+check "C11 both steps run the image of the Plan node-ssh-trust at its pin" \
+  test "$(q "$NP"' | .prepare.image + " " + .upgrade.image' "$TMP/packages.yaml")" = \
+  "$(q 'select(.kind == "Plan" and .metadata.name == "node-ssh-trust") | .spec | .upgrade.image + " " + .upgrade.image' "$TMP/packages.yaml")"
+check "C11 the account that drains, the version, the window and the deadline" \
+  test "$(q "$NP"' | .serviceAccountName + " " + .version + " " + (.window.days | length | tostring) + " " + .window.startTime + "-" + .window.endTime + " " + .window.timeZone + " " + (.jobActiveDeadlineSecs | tostring)' "$TMP/packages.yaml")" = \
+  "system-upgrade 2026-12-28 7 05:30-22:00 UTC 3600"
+check "C11 the check has no privilege, the packages have it" \
+  test "$(q "$NP"' | (.prepare.securityContext.privileged | tostring) + " " + (.prepare.securityContext.capabilities.drop | join(",")) + " " + (.upgrade.securityContext.privileged | tostring)' "$TMP/packages.yaml")" = \
+  "false ALL true"
+check "C11 refuses a version that is no label value" \
+  refused "nodePackages.version must be a short name" --set-string 'nodePackages.version=a b'
+check "C11 refuses a time the program cannot read" \
+  refused "a time is HH:MM" --set-string nodePackages.version=1 --set-string nodePackages.window.endTime=10pm
+check "C11 refuses a window without a time zone" \
+  refused "nodePackages.window.timeZone must name" --set-string nodePackages.version=1 --set-string nodePackages.window.timeZone=
+check "C11 refuses a window without a day" \
+  refused "nodePackages.window.days must name a day" --set-string nodePackages.version=1 --set-json 'nodePackages.window.days=[]'
+REPO=$(cd "$CHART/../../.." && pwd)
+check "C11 the kit slot reads the version from NODE_PACKAGES_VERSION, empty by default" \
+  test "$(yq 'select(.kind == "HelmRelease") | .spec.values.nodePackages.version' "$REPO/clusters/_template/bootstrap-kit/04a-bp-system-upgrade-controller.yaml")" = '${NODE_PACKAGES_VERSION:=}'
+check "C11 the sovereign-admin may set that key" \
+  grep -q -x NODE_PACKAGES_VERSION "$REPO/docs/contracts/c5-kit-keys-settable.txt"
+check "C12 the defaults render no Plan etcd-snapshot-key" \
+  test "$(grep -c 'etcd-snapshot-key' "$TMP/none.yaml" || true)" = 0
+render "$TMP/key.yaml" --set etcdSnapshotKey.enabled=true --set global.openbaoListenerStage=both-clients-plain
+EK='select(.kind == "Plan" and .metadata.name == "etcd-snapshot-key") | .spec'
+check "C12 the control-plane nodes, one at a time, whatever their taints: no window, cordon, drain or prepare step" \
+  test "$(q "$EK"' | (.concurrency | tostring) + " " + (.nodeSelector.matchExpressions | length | tostring) + " " + (.nodeSelector.matchExpressions[0] | .key + " " + .operator + " " + (.values | join(","))) + " " + .tolerations[0].operator + " " + ([has("window"), has("cordon"), has("drain"), has("prepare")] | map(tostring) | join(","))' "$TMP/key.yaml")" = \
+  "1 1 node-role.kubernetes.io/control-plane In true Exists false,false,false,false"
+check "C12 it runs the subcommand on its node and the store's TLS listener at the plain stage of the clients too, through the image's entrypoint" \
+  test "$(q "$EK"' | .upgrade | (has("command") | tostring) + " " + (.args | join(" "))' "$TMP/key.yaml")" = \
+  'false etcd-snapshot-key --host /host --node $(SYSTEM_UPGRADE_NODE_NAME) --store https://openbao.openbao.svc.cluster.local:8202 --namespace kube-system --account etcd-snapshot-key'
+check "C12 no plain address of the store, and the published authority, which may be missing" \
+  test "$(q "$EK"' | .upgrade | .args[6] + " " + (.envs[] | .name + "=" + (.valueFrom.configMapKeyRef | .name + "/" + .key + "/" + (.optional | tostring)))' "$TMP/key.yaml") $(grep -c ':8200' "$TMP/key.yaml" || true)" = \
+  "https://openbao.openbao.svc.cluster.local:8202 OPENBAO_CA=openbao-listener-ca/ca.crt/true 0"
+check "C12 it runs again for a new pair, a way back and a new pin: no fixed version, and the image counts" \
+  test "$(q "$EK"' | (has("version") | tostring) + " " + .channel' "$TMP/key.yaml") $(q 'select(.kind == "Plan" and .metadata.name == "etcd-snapshot-key") | .metadata.annotations["upgrade.cattle.io/digest"]' "$TMP/key.yaml")" = \
+  "false http://machine-controller-inventory.machine-ops.svc:8082/channels/etcd-snapshot-key spec.upgrade.image"
+check "C12 the image, the pin and the security context of the Plan node-ssh-trust" \
+  test "$(q "$EK"' | .upgrade | .image + " " + (.securityContext | to_json(0))' "$TMP/key.yaml")" = "$(q "$N"' | .upgrade | .image + " " + (.securityContext | to_json(0))' "$TMP/key.yaml")"
+check "C12 its Job is repeated for six hours: the controller starts no other one after the deadline" \
+  test "$(q "$EK"' | .jobActiveDeadlineSecs' "$TMP/key.yaml")" = 21600
+check "C12 its rights: read and mark Nodes, a token of its own ServiceAccount, nothing else" \
+  test "$(q 'select((.kind == "Role" or .kind == "ClusterRole") and (.metadata.name | test("etcd-snapshot-key$"))) | .kind + ":" + (.rules[] | (.resources | join(",")) + ":" + ((.resourceNames // []) | join(",")) + ":" + (.verbs | join(",")))' "$TMP/key.yaml" | sort | tr '\n' ' ')" = \
+  "ClusterRole:nodes::get,patch Role:serviceaccounts/token:etcd-snapshot-key:create " \
+  -a "$(q 'select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding") | .roleRef.kind + "/" + .roleRef.name + " " + (.subjects[] | select(.name == "etcd-snapshot-key") | .namespace)' "$TMP/key.yaml" | grep -c 'etcd-snapshot-key kube-system$' || true)" = 2
+check "C12 no Secret object" \
+  test "$(grep -cE '^kind: Secret$|secretKeyRef|secretRef' "$TMP/key.yaml" || true)" = 0
+check "C12 refuses a channel that is no address" refused 'etcdSnapshotKey.channel must be the address that answers with the version of the key pair' \
+  --set etcdSnapshotKey.enabled=true --set etcdSnapshotKey.channel=etcd-snapshot-key
 
 if [ "$FAIL" -ne 0 ]; then
   echo "bp-system-upgrade-controller chart test: FAIL"

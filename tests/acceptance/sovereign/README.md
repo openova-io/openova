@@ -357,7 +357,7 @@ four server Pods, two dial Pods and one Pod on the host network of every node. I
 runs `nc` and `wget` in its own Pods and `cilium-dbg status` and `hubble observe`
 in the Cilium agents with `kubectl exec`, and deletes the policy and the
 namespace before it ends; it creates no Service and no DaemonSet. SEC-G07
-stores nothing: its `create` and `apply` are server-side dry runs, like the two `apply` runs per object of NET-G15,
+stores nothing: its `create` calls are server-side dry runs, like the two `apply` runs per object of NET-G15,
 which reads `cilium-envoy` logs and sends the corpus `tests/waf/corpus/` to public hosts. SEC-G07 asks
 the API server for a token of the service account of the store
 `vault-region1` that lives 10 minutes, logs in to OpenBao with it in an
@@ -477,6 +477,20 @@ window, then every MachineRun of the policy by its own name; it lists the runs
 again, 10 seconds apart, until a list taken after such a wait shows none, at most
 5 lists, so a run the controller starts after a list is deleted too.
 
+The model checks and the agent checks work in the Organization `conformance`.
+A run in the cloud prepares it once, right before the first of these checks
+(`internal/suite/fixture_conformance.go`), in four recorded steps: CONF.1
+creates the Organization (plan m, kind internal); CONF.2 waits for the condition
+`AgentRuntimeReady` of its object; CONF.3 installs `bp-agents-service-management`
+on the model alias `conformance-echo`; CONF.4 waits until the Agents
+`conformance-probe`, `correlator`, `investigator` and `scribe` are Ready. The
+writes go through the console API. Each step reads first and writes only what is
+missing, and the Organization is kept, so a later run changes nothing. The steps
+are not judged themselves: when one fails, the checks that need the Organization
+fail by their own steps, and the record says there why. On an installation
+without the agent platform CONF.2 fails at once with the condition's reason
+`NoAgentPlatform`.
+
 BSS-G01 writes through the console API and the storefront, never with
 `kubectl`. A sovereign-admin issues one voucher
 (`POST /api/v1/org/billing/vouchers/issue`). Then a new customer of
@@ -535,6 +549,24 @@ bought there until the end of the run (BSS-G01 removes its Organization then).
 | `--wait-for-release` (`ACCEPT_WAIT_FOR_RELEASE`) | `30` | A run in self: how many minutes step D0.12 waits until every HelmRelease runs the chart version its own spec names. `0` reads them once. |
 | `--report-name` (`ACCEPT_REPORT_NAME`) | `conformance` | A run in self: the name of the ClusterPolicyReport that the run writes. |
 | `--release` (`ACCEPT_RELEASE`) | empty | A run in self: the release the Sovereign runs, `RELEASE_RUNNING_VERSION` of the ConfigMap `flux-system/sovereign-release`. The report carries it as its label `catalyst.openova.io/release`, and has no such label when it is empty. A value that is not a label value (at most 63 characters, letters and digits at both ends, `-`, `_` and `.` between) stops a run in self with exit code `3`. |
+
+**The list of the cloud keys.** Checks SOV-G20 and SOV-G21 read a file that the
+run names in the variable `ACCEPT_CLOUD_KEY_LIST`, because the suite holds no
+cloud key:
+
+```json
+{"firstKeyId": "<the key the Sovereign was created with>",
+ "readings": [{"at": "2027-01-01T10:00:00Z", "signedWith": "<key id>",
+               "keys": [{"keyId": "<key id>", "active": true}]}]}
+```
+
+Take one reading before the cutover and add one before every run; never take one
+out. A key id is not a secret, but the record shows only its last four
+characters. For SOV-G20 the run makes a cloud user of its own with one key and
+the rights of decision record 0060, creates the Sovereign with
+`cloudCredentialShared: false`, declares `own-cloud-key`, and removes the user
+with the Sovereign. After the cutover it never signs the list with the first
+key: each such call is a use, and the quiet time starts again.
 
 **The pre-flight numbers.** The value of `--preflight` is one line:
 
@@ -655,11 +687,14 @@ platform namespace is a namespace without the label `openova.io/organization`.
 | SEC-G04 OpenBao system paths closed | `check_sec_route.go` | One of four anonymous `GET` of `https://bao.<FQDN>/v1/sys/seal-status` does not answer 200 with a JSON body that holds the boolean `sealed`. One of four anonymous `GET` of one of the 15 system path prefixes that `platform/openbao/chart/templates/httproute.yaml` closes, or of `/v1/sys/generate-root/attempt`, does not answer 302 with the Location `https://bao.<FQDN>/ui/` (the port 443 may be written). A redirect is not followed. `<FQDN>` is the `sovereignFQDN` of step D0.1. |
 | SEC-G05 OpenBao audit device | `check_sec_seal.go` | In a region, ConfigMap `openbao-seal-config` declares no file audit device `stdout/` writing to `stdout`, or the server does not load it; or a token-free `bao read` of `secret/data/sec-g05-<run>` in `openbao-0` is not refused with 403, or the log of `openbao-0` of the last 60 seconds holds no audit response of that path. The evidence holds the request identifier of the line. Listing the audit devices needs a token with `sudo`; the workflow `test-bp-openbao-fresh-prov` lists `stdout/` with a test-only token. |
 | SEC-G06 Keycloak client secrets not computable | `check_sec_differ.go` | No region holds a realm import of bp-keycloak (a ConfigMap of namespace `keycloak` whose data value is a JSON realm), none is named `<release>-sovereign-realm-config`, or the imports hold only placeholders and one of them is not the file of a secret the secrets library generates (`$(file:UTF-8:/var/run/secrets/openova/<name>)`): nothing was measured. In a region, the secret of a client or the `clientSecret` of an identity provider equals the SHA-256 of `<release>\|keycloak\|<form>` for the form `tier1-sso\|<client>`, `tier2-sso\|<client>`, `catalyst-api-server-sa`, `catalyst-pin-broker` or `tenant-broker\|<org>`: a seed without the salt of the Sovereign. The evidence holds the first 16 hexadecimal characters of the SHA-256 of each secret, never the secret. |
-| SEC-G07 External Secrets scope | `check_sec_scope.go` | In a region, a server-side dry run of an ExternalSecret in namespace `default` with the remote key `sso/sec-g07-probe`, or in namespace `gitea` with the key `catalyst/tofu-phase0-archive`, is not refused by the admission rule `external-secret-remote-key-scope`; one in `gitea` with the key `sso/sec-g07-probe` is refused; an ExternalSecret or PushSecret outside the namespaces labelled `openova.io/organization` would be refused on its next update, or there is none to replay; or a token of the service account of the store `vault-region1`, logged in to OpenBao in a server pod, reads `<kv>/data/catalyst/tofu-phase0-archive` or a path below it without a 403, or gets a 403 or an error on `<kv>/data/sso/sec-g07-probe`. |
+| SEC-G07 External Secrets scope | `check_sec_scope.go` | In a region, a server-side dry run of an ExternalSecret in namespace `default` with the remote key `sso/sec-g07-probe`, or in namespace `gitea` with the key `catalyst/tofu-phase0-archive`, is not refused by the admission rule `external-secret-remote-key-scope`; one in `gitea` with the key `sso/sec-g07-probe` is refused; an ExternalSecret or PushSecret, those of an Organization included, would be refused on the next change of its spec, or there is none to replay; or a token of the service account of the store `vault-region1`, logged in to OpenBao in a server pod, reads `<kv>/data/catalyst/tofu-phase0-archive` or a path below it without a 403, or gets a 403 or an error on `<kv>/data/sso/sec-g07-probe`. |
 | SEC-G08 Injection negative | `check_sec_inject.go` | In a region, a canary born in OpenBao at `mounted/data/<namespace>/sa/sec-g08-reader/canary/e1` by role `eso-ns` is not in the file a Pod of `sec-g08-reader` mounts through the Secrets Store CSI driver (provider `openbao`, role `workload`, audience `openbao`); a Secret object of the region holds the canary in a data value, or no Secret is listed; `kubectl auth can-i create secrets` as `kube-system/secrets-store-csi-driver` does not print `no`; or a token of `sec-g08-other` logged in with role `workload` gets no 403 on the canary path, or one of `sec-g08-reader` cannot read it. Runs in the cloud only: the local pack leaves bp-openbao out, and with it slot 15b, which depends on it. |
 | SEC-G11 Secret census | `check_sec_census.go` | In a region, more Secrets of the platform namespaces match no entry of `scripts/secret-guard-baselines/secret-object-register.yaml` than its `allowedUnmatched`, or no Secret was judged. The rule is `scripts/check-secret-object-register.sh --census` of the checkout of `--repo-root`: it does not judge the types `kubernetes.io/service-account-token`, `helm.sh/release.v1` and `bootstrap.kubernetes.io/token`, and a Secret is matched when an entry has its namespace (or `*`) and a `name` pattern that matches the whole name. The check reads the namespace, name and type of each Secret, never a value. The evidence names the unmatched Secrets and the class U and T entries past their `reviewBy`. |
 | SOV-G08 Parent silent | `check_parent_silent.go` | Step 1: the run did not get `--parent-custody`; the report is of another deployment, names no `handoverCompletedAt`, was generated before it, has no `holds.standingLoops`, or counts a standing loop. Then, per region: the run is less than 40 minutes after the hand-over; the region has no Deployment `catalyst-api` in `catalyst-system` and no other region of the run has one (with one elsewhere it passes and says so: the kit runs the API in the first region alone); the log of `deploy/catalyst-api` in `catalyst-system` cannot be read, holds no access-log line from 30 minutes after the hand-over on (the end of the hand-over exports), covers less than 10 minutes from there, holds a call that came while the parent's key could not be read (line `hand-over call refused` with `parent-key-unavailable`: whose it was is not known), or holds a call that carried the parent's valid signature, whatever its answer (line `signed call of the parent`; a parent with a renewed signing key or an expired token counts as nobody; the routes: `/api/v1/internal/deployments/import`, `/api/v1/internal/jobs/import`, `/api/v1/handover/tofu-archive`, `/api/v1/sovereign/secondary-kubeconfig`). |
+| SOV-G13 Credential rotation | `check_credential_rotation.go` | The first region has no CronJob `catalyst/credential-rotation` with a schedule that runs `rotate-credential`, or another region has it. The Job the check makes from it fails. `rotation.lastError` in the ConfigMap `catalyst/self-sovereign-cutover-status` is not empty. On a pack whose key can replace itself, with a key that is not shared: within 90 minutes `cloudKey.replacedAt` is not recorded, or `cloudKey.fingerprints` name the old key as the one in use. On every other Sovereign: `cloudKey.notice` is missing, or names no reason or no pack. |
 | SOV-G14 Offline bundle | `check_offline_bundle.go` | In a region: the CronJob `flux-system/release-sync` cannot be read or has no container `release-sync`; the ConfigMap `sovereign-release` names no `RELEASE_RUNNING_VERSION`; or the Pod `sov-g14-offline-bundle`, built from the pod template of that CronJob, does not succeed: its init container `bundle-make` writes the running release from the region's registry into a bundle file, `bundle-load` verifies the bundle whole and signed by the release key and loads it (every artifact is already there, so nothing changes), and `release-sync` runs with `ORIGIN_REGISTRY_HOST` empty and `RELEASE_AUTO` false. A container that ends with an exit code other than 0 is named with the end of its log. The log of `release-sync` refuses, or does not say that the running release, which an offline bundle loaded, is the release this Sovereign runs (a line of the origin or of another release does not count). `bundle-make` and `bundle-load` keep their `TMPDIR` on a 32Gi volume of its own and the bundle file on a 16Gi volume. The last step of each region deletes the Pod. |
+| SOV-G20 The Sovereign replaces its own cloud key | `check_own_key_replacement.go` | Runs only with the capability `own-cloud-key`. `cloudKey.shared` is not `false`, a notice stands, or `cloudKey.replacedAt` is missing. A control-plane node of a region is not on the key pair its etcd snapshots ask for. The first key was switched off less than `CLOUD_KEY_QUIET_HOURS` after `replacedAt`, or deleted less than `CLOUD_KEY_DISABLED_DAYS` after that (never less than 24 hours and 7 days). `ACCEPT_CLOUD_KEY_LIST` is missing, its last reading is older than an hour, or a reading after `replacedAt` was signed with the first key. The list and the record disagree on the first key, or 48 hours after both waits it is still listed. |
+| SOV-G21 A shared cloud key is kept | `check_shared_key_kept.go` | Where `cloudKey.shared` is not `false`: the cutover is not complete; `ACCEPT_CLOUD_KEY_LIST` has no reading from before its end, or none of this run at least two hours after it; or a reading has another number of keys, another key or another state than the first one. |
 
 FND-G02 also asserts that the deployment record shows no retry call. The
 suite has no source for that yet, so the step is recorded **SKIP** and the

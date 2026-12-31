@@ -32,8 +32,7 @@ auth.<sovereignFQDN> by its DNS name and through the in-cluster gateway on
 the token requests of Gitea); the webhook receiver of Flux,
 webhook-receiver.flux-system.svc (pod port 9292), which every push calls
 (ALLOWED_HOST_LIST of the chart, clusters/_template/sovereign-region/base/receiver.yaml);
-the object storage of SeaweedFS, the S3 gateway on 8333 and the filer on 8888
-and 18888 (objectStorage and its cross-region mirror, off by default); the
+the object storage of SeaweedFS, the S3 gateway on 8333 (objectStorage); the
 Gitea pods of the peer region on 3000 (the push mirrors and the mirror
 backfill, clusters/_template/sovereign-region/multi-region/gitea-follower-egress.yaml);
 OpenBao on 8200 (the seed Job); the API server (the configurator, the Jobs,
@@ -74,7 +73,7 @@ egress:
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: flux-system}}]
     toPorts: [{ports: [{port: "9292", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
-    toPorts: [{ports: [{port: "8333", protocol: TCP}, {port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]

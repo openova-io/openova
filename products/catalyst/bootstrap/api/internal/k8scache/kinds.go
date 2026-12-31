@@ -167,6 +167,15 @@ const KindVirtualMachine = "virtualmachine"
 // the console read it from the cache (NET-259).
 const KindWebApplicationFirewall = "webapplicationfirewall"
 
+// The registry names of what the shared managed instances hold (SVC-666): the
+// PostgresInstance of bp-postgres-managed and the ObjectBucket of
+// bp-object-bucket-managed. The removal of an Organization reads from them what
+// of the Organization still stands (capability/binding, organization_removal.go).
+const (
+	KindPostgresInstance = "postgresinstance"
+	KindObjectBucket     = "objectbucket"
+)
+
 // The registry names of the access kinds of bp-guacamole: the access routes
 // (internal/accessintent, ACC-121) read targets and grants from the cache, the
 // Sessions page of the console (ACC-122) reads sessions through /k8s/accesssession,
@@ -454,6 +463,11 @@ var DefaultKinds = []Kind{
 	// definition of the kind. Not sensitive: a mode, a level, a rule set and
 	// the proof's state.
 	{Name: KindWebApplicationFirewall, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "webapplicationfirewalls"}, Namespaced: true, Optional: true},
+	// SVC-666 — the managed database servers and buckets. Optional: a cluster
+	// whose claims chart predates them has no definition of the kinds. Not
+	// sensitive: names, sizes, binding paths and state, never a credential.
+	{Name: KindPostgresInstance, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "postgresinstances"}, Namespaced: true, Optional: true},
+	{Name: KindObjectBucket, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "objectbuckets"}, Namespaced: true, Optional: true},
 	// ACC-121 — AccessTarget and AccessGrant of bp-guacamole. Optional: a
 	// cluster without the Blueprint serves neither (CMP-016). Not sensitive:
 	// names, a person's e-mail, a reason and a window.

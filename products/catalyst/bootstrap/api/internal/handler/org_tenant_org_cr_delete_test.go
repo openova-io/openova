@@ -223,15 +223,23 @@ func TestDeleteOrganization_DeletesTheFileAndAnswersItsChange(t *testing.T) {
 }
 
 // The organization-controller's finalizers hold the pruned Organization
-// while it is torn down: marked for deletion within the sync wait is 204.
-// Not pruned within it is 202 with the change, the teardown done.
-func TestDeleteOrganization_AnswersOnceFluxMarksItAnd202Before(t *testing.T) {
+// while it is torn down: until it is gone the answer is 202, "removing", with
+// what still stands, and the same DELETE sent again once it is gone is 204.
+// Not pruned within the sync wait is 202 with the change as well.
+func TestDeleteOrganization_Answers202UntilTheOrganizationIsGone(t *testing.T) {
 	h, dyn, _, _ := newOrgDeleteCascadeHarness(t)
 	held := seedOrgRecordAndCR(t, h, dyn, "heldprobe")
 	sim := orgSim(t, h)
 	sim.hold = true
+	if w := deleteOrgViaHandler(t, h, held.OrganizationID); w.Code != http.StatusAccepted ||
+		!strings.Contains(w.Body.String(), `"status":"removing"`) || !strings.Contains(w.Body.String(), "the Organization itself") {
+		t.Fatalf("delete held by the finalizers: want 202 naming the Organization got %d %s", w.Code, w.Body.String())
+	}
+	if err := dyn.Resource(organizationGVR()).Delete(context.Background(), "heldprobe", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	if w := deleteOrgViaHandler(t, h, held.OrganizationID); w.Code != http.StatusNoContent {
-		t.Fatalf("delete held by the finalizers: want 204 got %d %s", w.Code, w.Body.String())
+		t.Fatalf("the same delete once the finalizers are done: want 204 got %d %s", w.Code, w.Body.String())
 	}
 	sim.hold, sim.off = false, true
 	late := seedOrgRecordAndCR(t, h, dyn, "lateprobe")

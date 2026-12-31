@@ -85,6 +85,41 @@ func TestIntegrationOrgSyncAgainstStore(t *testing.T) {
 	if err != nil || nAfter != nRecords {
 		t.Fatalf("usage rows after suspend = %d err=%v, want %d kept", nAfter, err, nRecords)
 	}
+
+	// The closing is a fact of its own: a payment that resumes the customer
+	// does not undo it, the Organization coming back does.
+	closed := func() (is bool) {
+		t.Helper()
+		if err := st.DB().QueryRow(`SELECT closed_at IS NOT NULL FROM customers WHERE id = $1`, c2.ID).Scan(&is); err != nil {
+			t.Fatal(err)
+		}
+		return is
+	}
+	if err := st.SetCustomerStatus(ctx, c2.ID, "active"); err != nil {
+		t.Fatal(err)
+	}
+	if !closed() {
+		t.Error("the customer of a deleted Organization is not closed")
+	}
+	if err := s.SyncOrganization(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	if closed() {
+		t.Error("the customer is closed although its Organization exists again")
+	}
+	// Suspended for an unpaid invoice is not closed; deleted afterwards it is.
+	if err := st.SetCustomerStatus(ctx, c2.ID, "suspended"); err != nil {
+		t.Fatal(err)
+	}
+	if closed() {
+		t.Error("a suspended customer counts as closed")
+	}
+	if err := s.SuspendOrganization(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	if !closed() {
+		t.Error("an Organization deleted while suspended is not closed")
+	}
 }
 
 // TestIntegrationBillingHookOnIssuedStatement: a real issued statement of a

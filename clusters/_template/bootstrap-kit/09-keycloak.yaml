@@ -442,8 +442,8 @@ spec:
       selfRegion: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       regions: '${SOVEREIGN_REGIONS_JSON:-}'
       regionRole: ${SOVEREIGN_REGION_ROLE:=primary}
-    # SEC-060: an install without the salt of valuesFrom below fails; an
-    # upgrade of a release installed before the salt existed does not.
+    # SEC-060: no client secret of the chart is derived from the salt of
+    # valuesFrom below any more (SEC-221, SEC-224, ACC-641).
     sso:
       requireSalt: true
     # parentZones (#3374 #3988): the Sovereign's parent-domain pool, the SAME
@@ -546,15 +546,13 @@ spec:
         database: keycloak
         existingSecret: keycloak-database-secret
         existingSecretPasswordKey: password
-  # SEC-060: the salt of the derived Keycloak client secrets. First boot writes
-  # one random salt per Sovereign into the seed Secret flux-system/bootstrap-seed
-  # (key KEYCLOAK_CLIENT_SECRET_SALT, infra/providers/_shared/cloudinit-control-plane.tftpl);
-  # slots 09 (bp-keycloak) and 13 (bp-catalyst-platform, its Keycloak
-  # credentials host bridge) read the same key, so both derive the same
-  # secrets. Optional: the seed of a Sovereign installed before SEC-060 has no
-  # such key, and that Sovereign keeps the unsalted secrets Keycloak holds
-  # (sso.requireSalt refuses only an install without the salt). The salt is in
-  # a Secret object, never in values or a postBuild substitute.
+  # SEC-060: the salt that derived Keycloak client secrets took. First boot
+  # writes one random salt per Sovereign into the seed Secret
+  # flux-system/bootstrap-seed (key KEYCLOAK_CLIENT_SECRET_SALT,
+  # infra/providers/_shared/cloudinit-control-plane.tftpl). No secret is derived
+  # from it any more (SEC-221, SEC-224, ACC-641). Optional: the seed of a
+  # Sovereign installed before SEC-060 has no such key. The salt is in a Secret
+  # object, never in values or a postBuild substitute.
   valuesFrom:
     - kind: Secret
       name: bootstrap-seed

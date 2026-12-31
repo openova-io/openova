@@ -2,6 +2,7 @@ package suite
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,13 +24,16 @@ import (
 //     way a rotation on request does, and reads the Job every
 //     credentialRotationEvery for up to credentialRotationSettle. Complete
 //     passes; Failed fails with the reason and message of the condition; a
-//     Job that is gone fails. The Job exits 0 only when every stage of
-//     rotate-credential passed: the new key is stored in OpenBao under a new
-//     key id, the plan of the base Workspace succeeds with it, and the cloud
-//     refuses the old key once it is revoked.
-//  3. The status ConfigMap catalyst/self-sovereign-cutover-status records it:
-//     rotation.lastSucceededAt is a time not before the request (to the
-//     second), and rotation.lastError is empty.
+//     Job that is gone fails. A pack or a key with nothing to rotate ends the
+//     Job as Complete too: what the run did is clause 3's to say.
+//  3. The status ConfigMap catalyst/self-sovereign-cutover-status tells one of
+//     two states (decision record 0060). Where the Sovereign replaces its own
+//     key (the mark says that the key serves it alone, and the pack has the
+//     calls), the last replacement, which the request started, brought every
+//     reader to its new key: cloudKey.replacedAt is recorded and
+//     cloudKey.fingerprints name a key in use that is not the old one. On every
+//     other Sovereign cloudKey.notice tells its owner why the key stays, with a
+//     reason and the pack. In both, rotation.lastError is empty.
 //
 // A list, ConfigMap or key the check cannot read fails the step that needs
 // it; an absent value is never read as a pass. The check writes one Job; the
@@ -42,13 +46,12 @@ const (
 	rotationCronJobName         = "credential-rotation"
 	rotationCommandName         = "rotate-credential"
 	credentialRotationStatus    = "self-sovereign-cutover-status"
-	credentialRotationSucceeded = "rotation.lastSucceededAt"
 	credentialRotationError     = "rotation.lastError"
 )
 
-// credentialRotationSettle bounds the wait for the requested Job: the Job
-// waits up to 70 minutes (--propagate-deadline) for the new key to reach the
-// base Workspace's Secret, and the plan and the revoke follow.
+// credentialRotationSettle bounds the wait for the requested Job, and then the
+// wait for the replacement it started: a new key that the cloud takes to every
+// place, one move per region and one exchange per node.
 const credentialRotationSettle, credentialRotationEvery = 90 * time.Minute, 30 * time.Second
 
 // credentialRotationCheck is check SOV-G13. kubectl creates the Job
@@ -84,8 +87,8 @@ func (c credentialRotationCheck) Run(ctx context.Context, cc *CheckContext, rec 
 		return c.request(ctx, primary, job, ev)
 	})
 	checkStep(rec, credentialRotationID, 3, "the ConfigMap "+credentialRotationNamespace+"/"+credentialRotationStatus+" of region "+
-		primary.ID+" records the rotation", func(ev Evidence) error {
-		return c.recorded(ctx, primary, requested, ev)
+		primary.ID+" records the replaced key, or why it stays", func(ev Evidence) error {
+		return c.recorded(ctx, primary, ev)
 	})
 	return nil
 }
@@ -158,30 +161,34 @@ func (c credentialRotationCheck) request(ctx context.Context, region kube.Region
 }
 
 // recorded asserts clause 3.
-func (c credentialRotationCheck) recorded(ctx context.Context, region kube.Region, requested time.Time, ev Evidence) error {
-	list, err := c.get(region, ctx, "configmaps", credentialRotationNamespace)
-	if err != nil {
-		return err
-	}
-	idx := slices.IndexFunc(list, func(o kube.Object) bool { return o.Name() == credentialRotationStatus })
-	if idx < 0 {
-		return fmt.Errorf("the ConfigMap %s/%s does not exist", credentialRotationNamespace, credentialRotationStatus)
-	}
-	data, _ := list[idx].Get("data").(map[string]any)
-	at, ok := data[credentialRotationSucceeded].(string)
-	if !ok {
-		return fmt.Errorf("the ConfigMap %s has no %s", credentialRotationStatus, credentialRotationSucceeded)
-	}
-	ev["lastSucceededAt"] = at
-	when, err := time.Parse(time.RFC3339, at)
-	if err != nil {
-		return fmt.Errorf("%s is not a time: %q", credentialRotationSucceeded, at)
-	}
-	if when.Before(requested) {
-		return fmt.Errorf("%s %s is before the request at %s", credentialRotationSucceeded, at, requested.Format(time.RFC3339))
-	}
-	if msg, _ := data[credentialRotationError].(string); msg != "" {
-		return fmt.Errorf("%s is %q", credentialRotationError, msg)
-	}
-	return nil
+func (c credentialRotationCheck) recorded(ctx context.Context, region kube.Region, ev Evidence) error {
+	_, err := poll(ctx, c.settle, c.every, func() (bool, string, error) {
+		data, err := ownKeyCheck{get: c.get}.data(ctx, region, credentialRotationNamespace, credentialRotationStatus)
+		if err != nil {
+			return false, "", err
+		}
+		if msg := ownKeyText(data, credentialRotationError); msg != "" {
+			return false, "", fmt.Errorf("%s is %q", credentialRotationError, msg)
+		}
+		shared, text := ownKeyText(data, ownKeyShared), ownKeyText(data, ownKeyNoticeKey)
+		ev[ownKeyShared], ev[ownKeyNoticeKey] = shared, text
+		var notice struct{ Reason, Provider string }
+		if text != "" {
+			if err := json.Unmarshal([]byte(text), &notice); err != nil || notice.Reason == "" || notice.Provider == "" {
+				return false, "", fmt.Errorf("%s names no reason or no pack: %q", ownKeyNoticeKey, text)
+			}
+		}
+		if shared == "false" && notice.Reason != "no-api" {
+			// The CronJob of the replacement goes on until the readers moved.
+			if err := ownKeyReplaced(data, ev); err != nil {
+				return false, err.Error(), nil
+			}
+			return true, "", nil
+		}
+		if text == "" {
+			return false, fmt.Sprintf("%s is missing: nothing tells the owner why the key stays (%s is %q)", ownKeyNoticeKey, ownKeyShared, shared), nil
+		}
+		return true, "", nil
+	})
+	return err
 }

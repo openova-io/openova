@@ -1,4 +1,5 @@
 import { KIT_COMPONENT_IDS } from '@/shared/lib/kitComponents'
+import type { SharedAnswer } from '@/shared/types/sharedAnswer'
 
 // Re-export the branded `DeploymentID` (and helpers) so existing
 // imports from `@/entities/deployment/model` continue to work and
@@ -165,6 +166,8 @@ export interface WizardState {
   credentials: Record<string, string>
   /** True once POST /api/v1/credentials/validate accepted the credential map. Never persisted. */
   credentialValidated: boolean
+  /** Whether something else uses the typed key; null until it is answered. Never persisted, like the key. */
+  credentialShared: SharedAnswer | null
   componentsAppliedForProfile: string | null
   /**
    * Selected Blueprints from the unified marketplace card grid in
@@ -382,7 +385,7 @@ export const INITIAL_WIZARD_STATE: WizardState = {
   regionControlPlaneSizes: [],
   regionWorkerSizes: [],
   regionWorkerCounts: [],
-  provider: null, installation: '', credentials: {}, credentialValidated: false,
+  provider: null, installation: '', credentials: {}, credentialValidated: false, credentialShared: null,
   componentsAppliedForProfile: null,
   // Empty by default — the user opts in to marketplace Blueprints in
   // StepComponents. Mandatory infra (bp-cilium, bp-flux, bp-crossplane, ...)

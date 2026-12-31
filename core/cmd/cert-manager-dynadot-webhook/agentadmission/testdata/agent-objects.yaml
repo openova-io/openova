@@ -1,0 +1,633 @@
+# The agent objects of agentadmission, all in the namespace of the Organization
+# acme; `other` is another Organization. `want` is the verdict: admit, refuse
+# (the address is refused), refuse-reference (the address stands in a
+# ConfigMap) or skip (an update of an object being deleted, its spec unchanged,
+# which is not judged). The test takes `want` out before it sends the object.
+# What the platform's charts write, and addresses outside the cluster.
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: tool-server
+  namespace: acme
+spec:
+  description: tools
+  url: http://openova-mcp-bp-openova-mcp.catalyst-system.svc.cluster.local:8080/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: ops-records
+  namespace: acme
+spec:
+  description: tools
+  url: http://ops-records.ops-records.svc.cluster.local:8080/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: model-alias
+  namespace: acme
+spec:
+  provider: OpenAI
+  model: agent-default
+  openAI:
+    baseUrl: http://model-gateway.model-gateway.svc.cluster.local:8080/v1
+    apiFormat: chatCompletions
+  tokenPassthrough: true
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: model-default-address
+  namespace: acme
+spec:
+  provider: OpenAI
+  model: agent-default
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: harness
+  namespace: acme
+spec:
+  kagent: {}
+  env:
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://collector.opentelemetry.svc.cluster.local:4317
+  substrate:
+    workerPoolRef:
+      name: kagent-default
+    snapshotPolicy:
+      location: s3://ate-snapshots/kagent/
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: harness-plain
+  namespace: acme
+spec:
+  kagent: {}
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: skill-of-git
+  namespace: acme
+spec:
+  systemPrompt: The controller is http://kagent-controller.other.svc.cluster.local:8083/ in the text.
+  skills:
+    - source:
+        git:
+          url: https://git.example.test/skills.git
+          commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: template-plain
+  namespace: acme
+spec:
+  systemPrompt: Say nothing.
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: agent-by-reference
+  namespace: acme
+spec:
+  template:
+    ref:
+      name: template-plain
+  harnessRef:
+    name: kagent-default
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: public-origin
+  namespace: acme
+spec:
+  destinations:
+    - origin: https://api.example.test
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: public-wildcard
+  namespace: acme
+spec:
+  destinations:
+    - origin: https://*.example.test
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelProviderConfig
+metadata:
+  name: provider
+  namespace: acme
+spec:
+  type: OpenAI
+  endpoint: https://models.example.test/v1
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: ollama-own-service
+  namespace: acme
+spec:
+  provider: Ollama
+  model: m
+  ollama:
+    host: ollama.acme.svc.cluster.local:11434
+# The own Organization's controller, and a port or a path that only looks like 8083.
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: own-controller
+  namespace: acme
+spec:
+  description: tools
+  url: http://kagent-controller.acme.svc.cluster.local:8083/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: own-controller-short
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://kagent-controller.acme:8083
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: own-controller-in-a-model
+  namespace: acme
+spec:
+  provider: OpenAI
+  model: agent-default
+  openAI:
+    baseUrl: http://kagent-controller.acme.svc.cluster.local:8083/v1
+    apiFormat: chatCompletions
+  tokenPassthrough: true
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: own-wildcard
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://*.acme.svc.cluster.local:8080
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: port-18083
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://tools.example.test:18083
+---
+want: admit
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: port-in-a-path
+  namespace: acme
+spec:
+  description: tools
+  url: https://tools.example.test/a:8083/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+# Another Organization's controller, in every field that holds an address.
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: other-origin
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://kagent-controller.other.svc.cluster.local:8083
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: other-origin-second
+  namespace: acme
+spec:
+  destinations:
+    - origin: https://api.example.test
+    - origin: http://kagent-controller.other.svc.cluster.local:8083
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: other-mcp
+  namespace: acme
+spec:
+  description: tools
+  url: http://kagent-controller.other.svc.cluster.local:8083/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: other-model
+  namespace: acme
+spec:
+  provider: OpenAI
+  model: agent-default
+  openAI:
+    baseUrl: http://kagent-controller.other.svc.cluster.local:8083/v1
+    apiFormat: chatCompletions
+  tokenPassthrough: true
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: other-model-header
+  namespace: acme
+spec:
+  provider: OpenAI
+  model: agent-default
+  openAI:
+    baseUrl: https://models.example.test/v1
+    apiFormat: chatCompletions
+  tokenPassthrough: true
+  defaultHeaders:
+    x-any: http://kagent-controller.other.svc.cluster.local:8083/
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: other-model-name
+  namespace: acme
+spec:
+  provider: OpenAI
+  model: http://kagent-controller.other.svc.cluster.local:8083/
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: other-ollama-bare
+  namespace: acme
+spec:
+  provider: Ollama
+  model: m
+  ollama:
+    host: kagent-controller.other.svc.cluster.local:8083
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: other-ollama-url
+  namespace: acme
+spec:
+  provider: Ollama
+  model: m
+  ollama:
+    host: http://kagent-controller.other.svc.cluster.local:8083
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: other-foundry
+  namespace: acme
+spec:
+  provider: Foundry
+  model: m
+  foundry:
+    deployment: d
+    endpoint: http://kagent-controller.other.svc.cluster.local:8083/
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelProviderConfig
+metadata:
+  name: other-provider
+  namespace: acme
+spec:
+  type: OpenAI
+  endpoint: http://kagent-controller.other.svc.cluster.local:8083/v1
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: other-skill-git
+  namespace: acme
+spec:
+  systemPrompt: The controller is http://kagent-controller.other.svc.cluster.local:8083/ in the text.
+  skills:
+    - source:
+        git:
+          url: http://kagent-controller.other.svc.cluster.local:8083/x.git
+          commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: other-skill-s3
+  namespace: acme
+spec:
+  systemPrompt: The controller is http://kagent-controller.other.svc.cluster.local:8083/ in the text.
+  skills:
+    - source:
+        bucket:
+          s3:
+            bucket: b
+            endpoint: http://kagent-controller.other.svc.cluster.local:8083
+            key: k
+            versionId: v1
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: other-plugin-git
+  namespace: acme
+spec:
+  systemPrompt: The controller is http://kagent-controller.other.svc.cluster.local:8083/ in the text.
+  plugins:
+    - source:
+        git:
+          url: http://kagent-controller.other.svc.cluster.local:8083/x.git
+          commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: other-inline-skill
+  namespace: acme
+spec:
+  template:
+    inline:
+      systemPrompt: The controller is http://kagent-controller.other.svc.cluster.local:8083/ in the text.
+      skills:
+        - source:
+            git:
+              url: http://kagent-controller.other.svc.cluster.local:8083/x.git
+              commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  harnessRef:
+    name: kagent-default
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: other-harness-env
+  namespace: acme
+spec:
+  kagent: {}
+  env:
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://kagent-controller.other.svc.cluster.local:8083
+  substrate:
+    workerPoolRef:
+      name: kagent-default
+    snapshotPolicy:
+      location: s3://ate-snapshots/kagent/
+# The same address in another spelling, and other names that lead there.
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: short-name
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://kagent-controller.other:8083
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: svc-name
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://kagent-controller.other.svc:8083
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: other-port
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://kagent-controller.other.svc.cluster.local
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: no-namespace
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://kagent-controller:8083
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: wildcard-of-other
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://*.other.svc.cluster.local:8080
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: wildcard-of-other-svc
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://*.other.svc
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: wildcard-with-the-port
+  namespace: acme
+spec:
+  destinations:
+    - origin: http://*.acme.svc.cluster.local:8083
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: alias-with-the-port
+  namespace: acme
+spec:
+  destinations:
+    - origin: https://tools.example.test:8083
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: own-external-name
+  namespace: acme
+spec:
+  description: tools
+  url: http://tools.acme.svc.cluster.local:8083/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: capitals
+  namespace: acme
+spec:
+  description: tools
+  url: HTTP://KAGENT-Controller.Other.SVC.cluster.local:8083/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: trailing-dot
+  namespace: acme
+spec:
+  description: tools
+  url: http://kagent-controller.other.svc.cluster.local.:8083/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: port-with-a-zero
+  namespace: acme
+spec:
+  description: tools
+  url: http://tools.example.test:08083/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: user-in-front
+  namespace: acme
+spec:
+  description: tools
+  url: http://kagent-controller.acme.svc.cluster.local:8083@kagent-controller.other.svc.cluster.local/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: own-name-longer
+  namespace: acme
+spec:
+  description: tools
+  url: http://kagent-controller.acme.svc.cluster.local.example.test:8083/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: query-at-once
+  namespace: acme
+spec:
+  description: tools
+  url: http://tools.example.test:8083?a=/b
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: refuse
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: no-scheme
+  namespace: acme
+spec:
+  description: tools
+  url: kagent-controller.other.svc.cluster.local:8083/mcp
+  protocol: STREAMABLE_HTTP
+  tokenPassthrough: true
+---
+want: refuse-reference
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: foundry-from-a-configmap
+  namespace: acme
+spec:
+  provider: Foundry
+  model: m
+  foundry:
+    deployment: d
+    endpointFrom:
+      name: c
+      key: k
+# An object that is being deleted is not judged.
+---
+want: skip
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: being-deleted
+  namespace: acme
+  deletionTimestamp: "2026-12-01T00:00:00Z"
+  finalizers: [example.test/hold]
+spec:
+  destinations:
+    - origin: http://kagent-controller.other.svc.cluster.local:8083

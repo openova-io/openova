@@ -1,0 +1,153 @@
+# old-test-pods: `sovereign-ops old-test-pods`, every ten minutes, in every
+# region.
+#
+# The function test of a component is a Job that runs again until it passes
+# (docs/RUNBOOKS.md section 4.5). In older releases it was a bare Pod. Helm
+# removes the hook of a former run by its kind and name, so on an installation
+# that is updated the Job never replaces that Pod: one that had failed would
+# stay, and the console would keep showing a failed test of a component that
+# works. One run deletes the Pod that carries the name of such a Job, and the
+# test Pod of an upstream chart that a release of the platform now leaves out
+# (spec.test.filters). It takes only a Helm test hook that no object owns and
+# that is older than its Job (core/cmd/sovereign-ops/internal/oldtestpods).
+#
+# A CronJob and not a Job: the releases take their new form one after another,
+# at any time after the update. A run with nothing to delete changes nothing.
+#
+# Rights: the function test Jobs of every namespace and the platform's own
+# releases are listed; a Pod is read and deleted by its name, never listed.
+# Exit code 1 fails the Job at once and the next run tries again; any other
+# failure (75, transient) is retried up to backoffLimit.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: old-test-pods
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: old-test-pods
+    app.kubernetes.io/part-of: sovereign-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: old-test-pods
+  labels:
+    app.kubernetes.io/name: old-test-pods
+    app.kubernetes.io/part-of: sovereign-ops
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: old-test-pods
+  labels:
+    app.kubernetes.io/name: old-test-pods
+    app.kubernetes.io/part-of: sovereign-ops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: old-test-pods
+subjects:
+  - kind: ServiceAccount
+    name: old-test-pods
+    namespace: flux-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: old-test-pods
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: old-test-pods
+    app.kubernetes.io/part-of: sovereign-ops
+rules:
+  - apiGroups: [helm.toolkit.fluxcd.io]
+    resources: [helmreleases]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: old-test-pods
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: old-test-pods
+    app.kubernetes.io/part-of: sovereign-ops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: old-test-pods
+subjects:
+  - kind: ServiceAccount
+    name: old-test-pods
+    namespace: flux-system
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: old-test-pods
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: old-test-pods
+    app.kubernetes.io/part-of: sovereign-ops
+spec:
+  schedule: "*/10 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: old-test-pods
+        app.kubernetes.io/part-of: sovereign-ops
+    spec:
+      backoffLimit: 3
+      activeDeadlineSeconds: 480
+      podFailurePolicy:
+        rules:
+          - action: FailJob
+            onExitCodes:
+              containerName: old-test-pods
+              operator: In
+              values: [1]
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: old-test-pods
+            app.kubernetes.io/part-of: sovereign-ops
+        spec:
+          serviceAccountName: old-test-pods
+          # The node may hold no login for the registry of this image.
+          imagePullSecrets:
+            - name: ghcr-pull
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: old-test-pods
+              image: ghcr.io/openova-io/openova/sovereign-ops
+              args: [old-test-pods]
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              terminationMessagePolicy: FallbackToLogsOnError

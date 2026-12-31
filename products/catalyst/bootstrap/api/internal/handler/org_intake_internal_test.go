@@ -66,6 +66,33 @@ func (c nsCache) Get(id, kind, ns, name string) *unstructured.Unstructured {
 	return o
 }
 
+// intakeGit is the Git server of the removal and of an order's name: the fleet
+// repository of the Organization sim and the Organizations' own repositories
+// of the Application sim.
+type intakeGit struct {
+	sectionsSim
+	app *fluxSim
+}
+
+func (g intakeGit) of(r gitwrite.Repo) gitwrite.Writer {
+	if r == intent.OfferRepo {
+		return g.sectionsSim
+	}
+	return g.app
+}
+
+func (g intakeGit) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
+	return g.of(c.Repo).Commit(ctx, c)
+}
+
+func (g intakeGit) Read(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, p string) ([]byte, string, error) {
+	return g.of(r).Read(ctx, s, r, p)
+}
+
+func (g intakeGit) List(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, dir string) ([]gitwrite.Entry, error) {
+	return g.of(r).List(ctx, s, r, dir)
+}
+
 // intakeFixture is the route over a Handler whose cluster holds the
 // Blueprints of the initial Applications and the Organization acme.
 type intakeFixture struct {
@@ -96,6 +123,7 @@ func newIntakeFixture(t *testing.T) *intakeFixture {
 	installTokenReviewReactor(t, f.core, orgintake.ProvisioningServiceAccount)
 	orgs := func(ctx context.Context) (intent.Deps, error) {
 		d, err := f.org.deps(ctx)
+		d.Git = intakeGit{sectionsSim: sectionsSim{orgFluxSim: f.org}, app: f.app}
 		d.Cache = nsCache{ObjectCache: d.Cache, cluster: dyn}
 		return d, err
 	}
@@ -296,6 +324,34 @@ func TestInternalOrgCreate_TheCommerceBlockIsWrittenUnchanged(t *testing.T) {
 	}
 }
 
+// TestInternalOrgCreate_APlacedOrderIsCreatedWithItsNameAsTyped: an order that
+// comes in creates its Organization, with the name and the address it carries.
+func TestInternalOrgCreate_APlacedOrderIsCreatedWithItsNameAsTyped(t *testing.T) {
+	for _, tc := range []struct{ name, address string }{
+		{"Acme & Co", "owner@zeta.example"},
+		{"Zeta $(x)", "owner@zeta.example"},
+		{"Zeta\nBau", "owner@zeta.example"},
+		{"Zeta", "\u00f6@zeta.example"},
+		{"Zeta", "a&b'c=d{e}@zeta.example"},
+		{"Zeta", "owner@b\u00fccher.example"},
+	} {
+		f := newIntakeFixture(t)
+		f.controllerRan(t, "zeta")
+		body := order("zeta", "order-1", "m")
+		body["displayName"], body["ownerEmail"] = tc.name, tc.address
+		code, ans := f.call(t, provisioningBearer, intakeJSON(t, body), false)
+		if code != http.StatusCreated || f.orgCommits() != 1 {
+			t.Errorf("%q, %q: %d %v, %d Organization commits; want 201 and one commit", tc.name, tc.address, code, ans, f.orgCommits())
+			continue
+		}
+		spec := f.org.orgFile(t, "zeta").Object["spec"].(map[string]any)
+		owner := spec["owners"].([]any)[0].(map[string]any)
+		if spec["displayName"] != tc.name || owner["email"] != tc.address {
+			t.Errorf("the file holds %q and %q, want %q and %q", spec["displayName"], owner["email"], tc.name, tc.address)
+		}
+	}
+}
+
 // TestInternalOrgCreate_RefusedBodiesCommitNothing — each malformed or
 // oversized body is refused with a sentence and commits nothing.
 func TestInternalOrgCreate_RefusedBodiesCommitNothing(t *testing.T) {
@@ -317,6 +373,12 @@ func TestInternalOrgCreate_RefusedBodiesCommitNothing(t *testing.T) {
 		{"an unknown plan", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"flexi","tenantID":"t"}`, "unknown-plan", http.StatusUnprocessableEntity},
 		{"no plan", `{"slug":"zeta","ownerEmail":"o@z.example","tenantID":"t"}`, "unknown-plan", http.StatusUnprocessableEntity},
 		{"a slug that fails the rule", `{"slug":"1zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "invalid-slug", http.StatusUnprocessableEntity},
+		{"a slug the platform keeps for its sign-in, sovereign", `{"slug":"sovereign","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "slug-taken", http.StatusUnprocessableEntity},
+		{"a slug the platform keeps for its sign-in, master", `{"slug":"master","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "slug-taken", http.StatusUnprocessableEntity},
+		{"a slug the platform keeps for its sign-in, catalyst", `{"slug":"catalyst","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "slug-taken", http.StatusUnprocessableEntity},
+		{"a slug the platform keeps for its sign-in, openova", `{"slug":"openova","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "slug-taken", http.StatusUnprocessableEntity},
+		{"a slug that is the Sovereign's name", `{"slug":"otech","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "schema-invalid", http.StatusUnprocessableEntity},
+		{"a slug that names a host of the platform", `{"slug":"registry","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "schema-invalid", http.StatusUnprocessableEntity},
 		{"no owner", `{"slug":"zeta","planSlug":"m","tenantID":"t"}`, "invalid-owner-email", http.StatusUnprocessableEntity},
 		{"no tenant", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m"}`, "invalid-tenant-id", http.StatusUnprocessableEntity},
 		{"an event id that is not a label value", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t","eventID":"evt 1","commerce":{"packageSKU":"plan.m"}}`, "invalid-event-id", http.StatusUnprocessableEntity},

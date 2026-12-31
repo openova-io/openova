@@ -51,6 +51,9 @@ on:
       # not covered here. Not added to push: a push run builds, signs and
       # deploys a new image, and a chart change does not change the binary.
       - 'clusters/_template/bootstrap-kit/09-keycloak.yaml'
+      - 'clusters/_template/bootstrap-kit/86-bp-kagent.yaml'
+      - 'platform/kagent/chart/templates/_helpers.tpl'
+      - 'platform/kagent/chart/values.yaml'
       - 'platform/secrets-lib/chart/templates/_generated-secrets.tpl'
       - 'platform/stalwart-tenant/chart/templates/deployment.yaml'
       - 'platform/stalwart-tenant/chart/templates/generated-secrets.yaml'
@@ -71,6 +74,7 @@ on:
       - 'products/catalyst/bootstrap/api/internal/handler/organization_funnel_apps.go'
       - 'products/catalyst/bootstrap/api/internal/handler/organization_gitops.go'
       - 'products/catalyst/bootstrap/api/internal/handler/organization_purchase_sizing.go'
+      - 'products/catalyst/chart/crds/organization.yaml'
       - 'products/catalyst/chart/values.yaml'
       - 'tests/acceptance/sovereign/internal/suite/check_org_isolation.go'
       # Read by agent_space_seed_test.go of internal/controller: the two seed

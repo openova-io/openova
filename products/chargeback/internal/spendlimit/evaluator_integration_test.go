@@ -102,6 +102,22 @@ func TestIntegrationSpendLimitStopsTheUsageAboveThePackage(t *testing.T) {
 	e := &Evaluator{Store: st, Platform: plat, Notify: &notify.Notifier{Store: st, Channels: notify.DefaultChannels(mail)}, Now: func() time.Time { return now }}
 	dec1 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
+	// Undecided whose record it is: the Organization of the name is not
+	// stopped for it, and the pass says so.
+	fresh, err := st.GetCustomer(ctx, store.OperatorScope, cust.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkOrganizationUndecided(ctx, fresh, store.OrganizationIdentity{UID: "uid-2", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := e.RunOnce(ctx); err != nil || rep.Stopped != 0 || len(rep.Unknown) != 1 || len(plat.Recorded()) != 0 {
+		t.Fatalf("undecided: %+v (%v), platform calls %v", rep, err, plat.Recorded())
+	}
+	if _, err := st.DecideOrganizationIdentity(ctx, cust.ID, store.OrgIdentityContinue, "uid-2"); err != nil {
+		t.Fatal(err)
+	}
+
 	// 20 November: 3.365649 ≥ 3.000 — stopped, applied, told.
 	rep, err := e.RunOnce(ctx)
 	if err != nil || rep.Stopped != 1 || rep.Applied != 1 || rep.Errors != 0 {

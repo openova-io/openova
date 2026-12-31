@@ -395,7 +395,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS event_outbox_due_idx
 		   ON event_outbox (created_at) WHERE published_at IS NULL`,
+		checkoutKeysTable,
+		deletedOrganizationsTable,
+		samePurchaseJudgedColumn,
+		refuseUnjudgedRepeat,
 	}
+	queries = append(queries, erasureMigrations...)
 
 	for _, q := range queries {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
@@ -409,12 +414,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 // Customers
 // ---------------------------------------------------------------------------
 
-// CreateCustomer inserts a new customer record. The card-processor customer
-// id column is not written: there is no card payment.
+// CreateCustomer inserts a new customer record, or gives back the one that a
+// request arriving at the same moment has just inserted for this user. The
+// card-processor customer id column is not written: there is no card payment.
 func (s *Store) CreateCustomer(ctx context.Context, c *Customer) error {
 	err := s.db.QueryRowContext(ctx,
 		`INSERT INTO customers (user_id, tenant_id, email)
 		 VALUES ($1, $2, $3)
+		 ON CONFLICT (user_id) DO UPDATE SET user_id = customers.user_id
 		 RETURNING id, created_at`,
 		c.UserID, c.TenantID, c.Email,
 	).Scan(&c.ID, &c.CreatedAt)
@@ -1294,6 +1301,12 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // of what was bought, and no subscription row is written. balanceAfterMicro is
 // the balance after the debit, read under the lock.
 //
+// key makes the checkout happen once (checkout_key.go): it is looked up right
+// after the customer lock, before the tenant's paid order and the voucher, and
+// written with the order. A repeat returns *RepeatedCheckoutError or
+// ErrCheckoutKeyReused with nothing written. nil: every call is an order of its
+// own.
+//
 // Lock order is customer row, then the tenant's id, then promo_codes row; no
 // other path takes them the other way round.
 //
@@ -1304,7 +1317,7 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // authoritative, AmountOMR derived. The ledger debit is exact, as in
 // SpendCredit: amount_omr 0 and amount_micro_omr -(AmountBaisa * 1000), so an
 // order of 10.500 takes 10.500 from the balance, not the whole-unit 11.
-func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAfterMicro int64, err error) {
+func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *CheckoutKey) (balanceAfterMicro int64, err error) {
 	if order == nil {
 		return 0, fmt.Errorf("store: credit-only checkout: order is required")
 	}
@@ -1339,6 +1352,14 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAf
 	).Scan(&lockedID); err != nil {
 		return 0, fmt.Errorf("store: credit-only lock customer: %w", err)
 	}
+	if key != nil {
+		if err := findCheckoutTx(ctx, tx, order.CustomerID, order.TenantID, key); err != nil {
+			return 0, err
+		}
+		if err := refuseSamePurchase(ctx, tx, order, key.BesidesOrder, key.Gone); err != nil {
+			return 0, err
+		}
+	}
 	if err := refuseSecondPaymentTx(ctx, tx, order.TenantID); err != nil {
 		return 0, err
 	}
@@ -1366,8 +1387,8 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAf
 	// 1. Persist the order.
 	order.OverageMode = orderOverageMode(order.OverageMode)
 	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, same_purchase_judged)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, true)
 		 RETURNING id, created_at`,
 		order.CustomerID, order.TenantID, order.PlanID, order.Apps, order.Addons,
 		orderTopology(order.Topology), order.AmountOMR, order.AmountBaisa, order.Status,
@@ -1396,6 +1417,13 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAf
 	//    balance it reports is the balance after the debit.
 	if err := insertWalletCreditedTx(ctx, tx, order.CustomerID, credit, balance-total); err != nil {
 		return 0, err
+	}
+
+	// 4. The key and the answer, in the same transaction.
+	if key != nil {
+		if err := keepCheckoutTx(ctx, tx, order, balance-total, key); err != nil {
+			return 0, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

@@ -18,6 +18,8 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -130,6 +132,9 @@ func watchScheme(t *testing.T) *runtime.Scheme {
 	if err := orgapi.AddToScheme(s); err != nil {
 		t.Fatalf("scheme: %v", err)
 	}
+	if err := rbacv1.AddToScheme(s); err != nil {
+		t.Fatalf("scheme: %v", err)
+	}
 	return s
 }
 
@@ -221,10 +226,10 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	scheme := watchScheme(t)
 	rec := &recorder{seen: make(chan string, 64), started: make(chan struct{})}
 	// One fake informer per watched kind, made before the manager starts: the
-	// controller's six sources start at once, and the fake informer set
+	// controller's seven sources start at once, and the fake informer set
 	// is not safe to fill from several goroutines.
 	hrInformer, gwInformer, ksInformer := &controllertest.FakeInformer{}, &controllertest.FakeInformer{}, &controllertest.FakeInformer{}
-	uaInformer := &controllertest.FakeInformer{}
+	uaInformer, rbInformer := &controllertest.FakeInformer{}, &controllertest.FakeInformer{}
 	informers := &informertest.FakeInformers{Scheme: scheme, InformersByGVK: map[schema.GroupVersionKind]toolscache.SharedIndexInformer{
 		orgapi.GroupVersion.WithKind("Organization"): &controllertest.FakeInformer{},
 		helmReleaseGVK:     hrInformer,
@@ -232,6 +237,7 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 		certificateGVK:     &controllertest.FakeInformer{},
 		sourcehandover.GVK: ksInformer,
 		userAccessGVK:      uaInformer,
+		rbacv1.SchemeGroupVersion.WithKind("RoleBinding"): rbInformer,
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{
@@ -249,12 +255,12 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	// "pool-org" engages tenant networking; its slug differs from its name, so
 	// its reconcile stops at the slug check and touches nothing else.
 	// "held-org" is an Organization the signup funnel made (CTL-208), held the
-	// same way.
+	// same way; so is "bound-org", whose namespace is its slug.
 	held := orgNamed("held-org", "held-org-mismatch", "")
 	held.Labels = map[string]string{orgSourceLabel: orgSourceFunnel, orgTenantIDLabel: "org-held"}
 	cl := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&orgapi.Organization{}).
-		WithObjects(orgNamed("pool-org", "pool-org-mismatch", "omani.homes"), held).
+		WithObjects(orgNamed("pool-org", "pool-org-mismatch", "omani.homes"), held, orgNamed("bound-org", "bound-ns", "")).
 		Build()
 	r := &Reconciler{Client: cl, Log: funcr.New(rec.reconcilerLog, funcr.Options{}), Offer: staticOffer{doc: offer.Default()}, Registry: &variablesDocument{}}
 	if err := r.SetupWithManager(mgr); err != nil {
@@ -308,6 +314,11 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	uaInformer.Add(grant)
 	rec.waitFor(t, "grant-org")
 
+	// So does the delete of the RoleBinding made from a grant: the Organization
+	// of its namespace reads its owners' access again.
+	rbInformer.Delete(grantBinding("bound-ns", "oidc:ceo@acme.com"))
+	rec.waitFor(t, "bound-org")
+
 	for _, name := range rec.reconciled() {
 		if name == "quiet-org" || name == "route-org" {
 			t.Fatalf("an event that must be dropped enqueued %s; reconciled: %v", name, rec.reconciled())
@@ -315,7 +326,7 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	}
 }
 
-func TestOwnerGrantChangedPassesTheCreateAndDeleteOfAnOwnerGrant(t *testing.T) {
+func TestOwnerGrantChangedPassesWhatChangesAnOwnerGrant(t *testing.T) {
 	t.Parallel()
 	p := ownerGrantChanged()
 	grant := watched(userAccessGVK, "", "acme-ceo-at-acme-com", map[string]string{OrganizationLabel: "acme", "openova.io/managed-by": "organization-controller"}, 0, nil)
@@ -324,9 +335,42 @@ func TestOwnerGrantChangedPassesTheCreateAndDeleteOfAnOwnerGrant(t *testing.T) {
 		t.Error("the create and the delete of an owner grant must pass")
 	}
 	if p.Create(event.CreateEvent{Object: route}) || p.Update(event.UpdateEvent{ObjectOld: grant, ObjectNew: grant}) || p.Generic(event.GenericEvent{Object: grant}) {
-		t.Error("a grant of the access routes, an update and a generic event must not pass")
+		t.Error("a grant of the access routes, an update that changes no spec and a generic event must not pass")
+	}
+	changed := grant.DeepCopy()
+	changed.SetGeneration(grant.GetGeneration() + 1)
+	if !p.Update(event.UpdateEvent{ObjectOld: grant, ObjectNew: changed}) {
+		t.Error("an update of the spec of an owner grant must pass")
 	}
 	if got := organizationForLabelledObject(context.Background(), grant); len(got) != 1 || got[0].Name != "acme" {
 		t.Errorf("the owner grant maps to %v; want the Organization acme", got)
+	}
+}
+
+// grantBinding is a RoleBinding in namespace ns made from a UserAccess for user.
+func grantBinding(ns, user string) *rbacv1.RoleBinding {
+	isController := true
+	return &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "useraccess-x", Namespace: ns, OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: "access.openova.io/v1alpha1", Kind: "UserAccess", Name: "x", UID: "uid-x", Controller: &isController}}},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, Name: user}},
+	}
+}
+
+func TestGrantBindingChangedPassesWhatChangesABindingOfAGrant(t *testing.T) {
+	t.Parallel()
+	p := grantBindingChanged()
+	binding, foreign := grantBinding("acme", "oidc:ceo@acme.com"), grantBinding("acme", "oidc:ceo@acme.com")
+	foreign.OwnerReferences = nil
+	if !p.Create(event.CreateEvent{Object: binding}) || !p.Delete(event.DeleteEvent{Object: binding}) {
+		t.Error("the create and the delete of a RoleBinding of a grant must pass")
+	}
+	if !p.Update(event.UpdateEvent{ObjectOld: binding, ObjectNew: grantBinding("acme", "oidc:other@acme.com")}) ||
+		!p.Update(event.UpdateEvent{ObjectOld: binding, ObjectNew: foreign}) {
+		t.Error("a changed subject and a lost controller must pass")
+	}
+	if p.Create(event.CreateEvent{Object: foreign}) || p.Delete(event.DeleteEvent{Object: foreign}) ||
+		p.Update(event.UpdateEvent{ObjectOld: binding, ObjectNew: binding.DeepCopy()}) || p.Generic(event.GenericEvent{Object: binding}) {
+		t.Error("a RoleBinding of no grant, an update that changes nothing and a generic event must not pass")
 	}
 }

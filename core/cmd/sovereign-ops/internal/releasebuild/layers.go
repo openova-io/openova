@@ -44,6 +44,10 @@ var runtimeLayers = map[string]string{
 		"(values/provider-values-bp-machine-operations.yaml, one per pack), applied by the Flux Kustomization " +
 		"provider-pack and read by slot 64 through an optional valuesFrom: provider.inventory, sources.cloudAccount.provider and " +
 		"cloudRegion, which turn no image on: the source cloud-account stays off until sources.cloudAccount.enabled, which no pack sets",
+	"ConfigMap flux-system/provider-values-bp-system-upgrade-controller": "the provider packs, clusters/_template/providers/*/ " +
+		"(values/provider-values-bp-system-upgrade-controller.yaml, one per pack whose object storage signs with a credential of the cloud), " +
+		"applied by the Flux Kustomization provider-pack and read by slot 04a through an optional valuesFrom: etcdSnapshotKey.enabled, a Plan " +
+		"with the image of the Plan node-ssh-trust (nodeSSHTrust.image), which the chart always renders, so it turns no image on",
 	"ConfigMap flux-system/compliance-policy-values": "the provider pack clusters/_template/providers/local/ (kit/policy-values.yaml, " +
 		"the reduced kit of the local pack), and on every Sovereign products/catalyst/bootstrap/api/internal/compliance (EnsurePolicyFiles) " +
 		"at run time, read by slot 27a through an optional valuesFrom: the actions of the policies and their bootstrap window, which turn no image on",

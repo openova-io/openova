@@ -1,0 +1,152 @@
+{
+  "copyProgram": {
+    "layer": "sha256:05938142326af7d798d22440b1cd54f4c62495b38d2451accbe5ef3b60da7955",
+    "path": "bin/[",
+    "size": 1206544,
+    "sha256": "60522a39c361cebdc5bc68e9d3acee493b8c8b766aa783d1821acb355613a070"
+  },
+  "models": [
+    {
+      "name": "granite-embedding-107m-multilingual",
+      "repository": "ibm-granite/granite-embedding-107m-multilingual",
+      "revision": "d6cffd338414d6a1c1f5decfad5fec62eebc90d5",
+      "license": "Apache-2.0",
+      "digest": "sha256:9d982fb5eece2c973b6607d8efc68733a160d49437c45611e9902cdfac33cdfc",
+      "files": [
+        {
+          "path": "1_Pooling/config.json",
+          "size": 191,
+          "sha256": "7fae3727656cff4a760964a58f1e4b31695c97c75d2e26346df32a87d494bbca"
+        },
+        {
+          "path": "README.md",
+          "size": 611191,
+          "sha256": "965ca920eeee9d263046d84173264d6bc1e2cd922c00d2c5d501a1a9d4e20a79"
+        },
+        {
+          "path": "config.json",
+          "size": 697,
+          "sha256": "aa3b6a5d1d6efeacdb844fb8ba773556463af2195003ad5e70a6f014d11be9cf"
+        },
+        {
+          "path": "model.onnx",
+          "size": 428102968,
+          "sha256": "387e6f91dce3c651cb3dc06661d74fb1d3947f20ed9c3ecf49d2b3b77086b954"
+        },
+        {
+          "path": "modules.json",
+          "size": 350,
+          "sha256": "21ddb3037a55ebf4549eb5c1dc44c3f28f10b56ec7f1335c92fd90e5b30d88ac"
+        },
+        {
+          "path": "sentence_bert_config.json",
+          "size": 54,
+          "sha256": "ed20daeb5b882c3e1f116ce7b3d53e6643d11063aa9baaa31f5ae91770cfad8f"
+        },
+        {
+          "path": "sentencepiece.bpe.model",
+          "size": 5069051,
+          "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865"
+        },
+        {
+          "path": "special_tokens_map.json",
+          "size": 238,
+          "sha256": "58dc0a3d15e3bad4861bcf2dee770ea327344d185182d4c5d2bf253285e53a83"
+        },
+        {
+          "path": "tokenizer.json",
+          "size": 9081382,
+          "sha256": "7fc9e475f2ac473f070052d92b0c46ec2b91d9cd672935feb6fd837a65d33f78"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 462,
+          "sha256": "740c9d63e16f34a7915b4c2be299db105d1fd2e6753f2a981769a353f8902280"
+        }
+      ]
+    },
+    {
+      "name": "mmarco-mminilmv2-l12-h384-v1",
+      "repository": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+      "revision": "1427fd652930e4ba29e8149678df786c240d8825",
+      "license": "Apache-2.0",
+      "digest": "sha256:64a5555afac2fda5c070b709558181cb80dc14a4097deb401675dcdc692486c8",
+      "files": [
+        {
+          "path": "README.md",
+          "size": 2278,
+          "sha256": "474736a65d6393a060119a8dc304563af67af4d8d86ccfee4a05dd0df107fc11"
+        },
+        {
+          "path": "config.json",
+          "size": 891,
+          "sha256": "cc2cfe51aa3fd759d21d21acf5dfd6994aa67a3c9210636d22e143699d336c77"
+        },
+        {
+          "path": "onnx/model_quint8_avx2.onnx",
+          "size": 118620016,
+          "sha256": "6c2513767fb63d008a4377bef7a7a3555433d9436342bb53e35a3a72ffc52d4b"
+        },
+        {
+          "path": "sentencepiece.bpe.model",
+          "size": 5069051,
+          "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865"
+        },
+        {
+          "path": "special_tokens_map.json",
+          "size": 239,
+          "sha256": "378eb3bf733eb16e65792d7e3fda5b8a4631387ca04d2015199c4d4f22ae554d"
+        },
+        {
+          "path": "tokenizer.json",
+          "size": 17082660,
+          "sha256": "62c24cdc13d4c9952d63718d6c9fa4c287974249e16b7ade6d5a85e7bbb75626"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 435,
+          "sha256": "e7fbfbfa6347b4e414c1cee50d142e2c2f9a895dad68b068ae83a8b564c3837e"
+        }
+      ]
+    },
+    {
+      "name": "whisper-large-v3-turbo",
+      "repository": "deepdml/faster-whisper-large-v3-turbo-ct2",
+      "revision": "4df90f75321148c3a29a9e2351b7ddf8f5b115a8",
+      "license": "MIT",
+      "digest": "sha256:db95dcb368d55b0e5be1870894a70e0159fee1e57f4102d9df4cad1611be6a10",
+      "files": [
+        {
+          "path": "README.md",
+          "size": 2454,
+          "sha256": "0b54ba6aa7769ae8d03964d51c3b045d313a92741e248d03c2c258146745249c"
+        },
+        {
+          "path": "config.json",
+          "size": 2263,
+          "sha256": "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"
+        },
+        {
+          "path": "model.bin",
+          "size": 1617884929,
+          "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "size": 340,
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"
+        },
+        {
+          "path": "tokenizer.json",
+          "size": 2710337,
+          "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"
+        },
+        {
+          "path": "vocabulary.json",
+          "size": 1068114,
+          "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"
+        }
+      ]
+    }
+  ]
+}

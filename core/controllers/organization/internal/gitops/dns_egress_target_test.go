@@ -165,6 +165,8 @@ func dnsPeer(t *testing.T, kind string, raw any) string {
 func TestRender_EveryPolicyOpensDNSToNamedPodsOnly(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
+		"vcluster/host-apps/agent-pod-fence.yaml/agent-pod-fence":                           "kube-system/kube-dns",
+		RegionBaselineHostAppsDir + "/agent-pod-fence.yaml/agent-pod-fence":                 "kube-system/kube-dns",
 		"vcluster/apps/networkpolicy.yaml/allow-same-org":                                   "kube-system/kube-dns, kube-system/vcluster-kube-dns, own namespace",
 		"vcluster/host-apps/ciliumnetworkpolicy.yaml/allow-gateway-and-apiserver":           "kube-system/kube-dns, own namespace",
 		RegionBaselineAppsDir + "/networkpolicy.yaml/allow-same-org":                        "kube-system/kube-dns, kube-system/vcluster-kube-dns, own namespace",

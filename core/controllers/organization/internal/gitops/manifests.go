@@ -29,6 +29,7 @@ import (
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/offer"
+	"github.com/openova-io/openova/core/controllers/pkg/platformscope"
 	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
@@ -191,10 +192,21 @@ type Inputs struct {
 	// renders neither.
 	AuthzListener bool
 
+	// AgentPodModelProvider (SEC-627) is the Organization's
+	// spec.agentPodModelProvider: true renders agent-pod-model-provider
+	// (agentPodModelProviderTemplate).
+	AgentPodModelProvider bool
+
 	// OrgTenant (CTL-208) is the per-Organization Keycloak and own-domain
 	// Certificate of a signup-funnel Organization (org_tenant.go); nil
 	// renders neither.
 	OrgTenant *OrgTenantInputs
+
+	// AgentRuntime is the version and the chart source of the Organization's
+	// agent runtime, read from the installation's own release of the chart
+	// (org_agent_runtime.go); nil, on an installation without the agent
+	// platform, renders none.
+	AgentRuntime *AgentRuntimeInputs
 
 	// Offer is the committed offer, the document of the ConfigMap
 	// catalyst-system/commerce-offer the controller watches (offer_source.go).
@@ -1705,8 +1717,9 @@ spec:
     # install (bp-kagent) runs in this namespace on the host and serves its API
     # on port 8083, Service kagent-controller (placement and a2aURLTemplate of
     # docs/ledger/plan/spikes/AIP-030.yaml). One rule per caller, port 8083
-    # only: catalyst-api, ops-records, and the agent substrate in ate-system,
-    # the callers rule measured by test T10 of that spike. The install's
+    # only: catalyst-api, ops-records, and the Substrate's egress gateway in
+    # ate-system, through which the agents call. The workers of every
+    # Organization run in ate-system too and are not admitted. The install's
     # Service is not global, so its callers are in this cluster and no
     # selector names the cluster label. The pods the vCluster syncs stay
     # closed to these callers: the organization fence (org-fence.yaml) denies
@@ -1716,9 +1729,7 @@ spec:
     - fromEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
-{{- if .Name }}
-            k8s:app.kubernetes.io/name: {{ .Name }}
-{{- end }}
+            k8s:{{ .LabelKey }}: {{ .LabelValue }}
       toPorts:
         - ports:
             - port: "{{ $.AgentRuntimeAPIPort }}"
@@ -1831,6 +1842,24 @@ spec:
             - port: "{{ .Port }}"
               protocol: TCP
 {{- end }}
+    # THE NOTIFICATION SERVICE (SVC-612): a product of the Organization sends
+    # its own notices with the token of its service account in this namespace.
+    # Only the service's Pods, only its port, in the primary region behind a
+    # global Service. It is no entry of agentPlaneServices on purpose: the
+    # service checks a token at the API server of the host, which knows no
+    # token of a vCluster, so the organization fence keeps denying the way to
+    # the pods the vCluster syncs.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: notification
+            k8s:app.kubernetes.io/name: notification
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
 `
 
 // networkPolicyDoc is the apps-tree filename for the default-deny +
@@ -1911,19 +1940,23 @@ var agentPlaneServices = []agentPlaneService{
 
 // agentRuntimeCaller is a workload outside the Organization that may call the
 // API of its agent runtime install: the pods of Namespace with the label
-// app.kubernetes.io/name Name, or every pod of Namespace when Name is empty.
-type agentRuntimeCaller struct{ Namespace, Name string }
+// LabelKey LabelValue. Never a whole namespace.
+type agentRuntimeCaller struct{ Namespace, LabelKey, LabelValue string }
 
-// agentRuntimeCallers are the callers of the values of bp-kagent
-// (catalyst-api and ops-records) and the agent substrate's namespace
-// ate-system, the shape test T10 of spike AIP-030 measured
-// (docs/ledger/plan/spikes/AIP-030.md). agentRuntimeAPIPort is the port of
-// the install's API, from a2aURLTemplate of docs/ledger/plan/spikes/AIP-030.yaml.
-var agentRuntimeCallers = []agentRuntimeCaller{
-	{Namespace: "catalyst-system", Name: "catalyst-api"},
-	{Namespace: "ops-records", Name: "ops-records"},
-	{Namespace: "ate-system"},
+// agentRuntimePlatformCallers are the callers the release of bp-kagent is
+// given as its value callers (org_agent_runtime.go).
+var agentRuntimePlatformCallers = []agentRuntimeCaller{
+	{Namespace: "catalyst-system", LabelKey: "app.kubernetes.io/name", LabelValue: "catalyst-api"},
+	{Namespace: "ops-records", LabelKey: "app.kubernetes.io/name", LabelValue: "ops-records"},
 }
+
+// agentRuntimeCallers are those and the Substrate's egress gateway, which
+// carries the agents' own calls and which the chart admits by itself. The
+// workers of every Organization run in the gateway's namespace, so the rule
+// names the gateway, not the namespace. agentRuntimeAPIPort is the port of
+// the install's API, from a2aURLTemplate of docs/ledger/plan/spikes/AIP-030.yaml.
+var agentRuntimeCallers = append(append([]agentRuntimeCaller(nil), agentRuntimePlatformCallers...),
+	agentRuntimeCaller{Namespace: agentSubstrateNamespace, LabelKey: "app", LabelValue: "atenet-egress"})
 
 const agentRuntimeAPIPort = 8083
 
@@ -1983,6 +2016,25 @@ const (
 	orgFenceAuthzDoc = "org-fence-authz.yaml"
 )
 
+// The host-apps-tree filenames of the agent Pod's network (SEC-627).
+const (
+	agentPodFenceDoc         = "agent-pod-fence.yaml"
+	agentPodWorkspaceDoc     = "agent-pod-workspace.yaml"
+	agentPodModelProviderDoc = "agent-pod-model-provider.yaml"
+)
+
+// AgentWorkspaceName is the app.kubernetes.io/name label of the agent
+// workspace's Pod, which is the name of its chart, and AgentWorkspacePort the
+// port it serves agent Pods on (service.mcpPort): products/agenity/chart. An
+// agent Pod and the spawner (agentSpawnerComponent) come from the same product
+// and wear the same name; the workspace's Pod carries no component label.
+const (
+	AgentWorkspaceName = "bp-agenity"
+	AgentWorkspacePort = 9090
+
+	agentSpawnerComponent = "agent-spawner"
+)
+
 // AuthzProductHost is the label of spec.tenantPublic.passthroughHosts that the
 // open-banking product's install writes for the Organization (NET-171): while
 // the Organization declares it, the fence's exception org-fence-authz is
@@ -2005,10 +2057,14 @@ func DeclaresAuthzListener(passthroughHosts []string) bool {
 
 // RetiredHostAppsDocs names the host-apps documents an earlier render may have
 // written and this one leaves out: the exception of an Organization that no
-// longer declares the open-banking product (NET-171).
+// longer declares the open-banking product (NET-171), and the model provider's
+// rule of one that switched it off (SEC-627).
 func RetiredHostAppsDocs(files map[string][]byte) (retired []string) {
 	if _, ok := files[SharedHostAppsDir+"/"+orgFenceAuthzDoc]; !ok {
 		retired = append(retired, orgFenceAuthzDoc)
+	}
+	if _, ok := files[SharedHostAppsDir+"/"+agentPodModelProviderDoc]; !ok {
+		retired = append(retired, agentPodModelProviderDoc)
 	}
 	return retired
 }
@@ -2202,6 +2258,286 @@ spec:
   egressDeny:
     - toEntities:
         - kube-apiserver
+`
+
+// The agent Pod's network (SEC-627). An agent Pod
+// (component label platformscope.AgentPod) runs beside the Organization's
+// sign-in service, its databases and the control plane of its vCluster, and
+// allow-gateway-and-apiserver opens the API server, the secret store, the
+// model gateway, the tool server and every Pod of the namespace to every Pod
+// of it. An allow closes nothing there, so agent-pod-fence carries denies, and
+// a deny wins over every allow: every namespace but its own and kube-system;
+// in kube-system every Pod but the cluster's DNS; in its own namespace every
+// Pod but the agent workspace's, and of the workspace every port but
+// AgentWorkspacePort; the API server, the gateway and the nodes. It opens no
+// port itself. Left are the workspace's port and the cluster's DNS.
+//
+// The outside is closed because nothing allows it (enableDefaultDeny), not by
+// a deny: a deny of world would also close the four names of
+// agentPodModelProviderTemplate.
+//
+// The workspace's name alone does not make a Pod the workspace. A Pod synced
+// out of the vCluster is the customer's to label, and an agent Pod and the
+// spawner wear the product's name themselves: neither end of the dial takes
+// one of them for the workspace.
+//
+// Known limits: the DNS answers questions about outside names, and Cilium's
+// port rules do not cover an ICMP echo to the workspace's Pod.
+const agentPodFenceTemplate = `apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agent-pod-fence
+  namespace: {{ .AppNamespace }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+    catalyst.openova.io/component: agent-pod-fence
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/component: {{ .AgentPodComponent }}
+  enableDefaultDeny:
+    ingress: true
+    egress: true
+  ingressDeny:
+    - fromEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+    - fromEntities:
+        - ingress
+        - remote-node
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: {{ .AgentWorkspaceName }}
+      toPorts:
+        - ports:
+            - port: "{{ .AgentWorkspacePort }}"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+  egressDeny:
+    - toEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: NotIn
+              values:
+                - {{ .AgentNamespace | quote }}
+                - "kube-system"
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - "kube-system"
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:k8s-app
+              operator: NotIn
+              values:
+                - "kube-dns"
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - {{ .AgentNamespace | quote }}
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:app.kubernetes.io/name
+              operator: NotIn
+              values:
+                - {{ .AgentWorkspaceName | quote }}
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - {{ .AgentNamespace | quote }}
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:vcluster.loft.sh/managed-by
+              operator: Exists
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - {{ .AgentNamespace | quote }}
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:app.kubernetes.io/component
+              operator: In
+              values:
+                - {{ .AgentPodComponent | quote }}
+                - {{ .AgentSpawnerComponent | quote }}
+    - toEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - {{ .AgentNamespace | quote }}
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:app.kubernetes.io/name
+              operator: In
+              values:
+                - {{ .AgentWorkspaceName | quote }}
+` + agentPodOtherPorts + `    - toEntities:
+        - kube-apiserver
+        - ingress
+        - host
+        - remote-node
+`
+
+// agentPodOtherPorts is every port of a Pod but AgentWorkspacePort/TCP, the
+// deny both ends of the dial carry.
+const agentPodOtherPorts = `      toPorts:
+        - ports:
+            - port: "1"
+              endPort: {{ .AgentWorkspacePortBelow }}
+              protocol: ANY
+            - port: "{{ .AgentWorkspacePortAbove }}"
+              endPort: 65535
+              protocol: ANY
+            - port: "{{ .AgentWorkspacePort }}"
+              protocol: UDP
+            - port: "{{ .AgentWorkspacePort }}"
+              protocol: SCTP
+`
+
+// agentPodWorkspaceTemplate is the same dial at its other end: the agent
+// workspace's Pod admits an agent Pod of its own namespace on
+// AgentWorkspacePort only. An agent Pod of another namespace, and a Pod synced
+// out of the vCluster that merely wears the label, are denied every port. It
+// says nothing about any other caller.
+const agentPodWorkspaceTemplate = `apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agent-pod-workspace
+  namespace: {{ .AppNamespace }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+    catalyst.openova.io/component: agent-pod-fence
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .AgentWorkspaceName }}
+    matchExpressions:
+      - key: vcluster.loft.sh/managed-by
+        operator: DoesNotExist
+      - key: app.kubernetes.io/component
+        operator: NotIn
+        values:
+          - {{ .AgentPodComponent | quote }}
+          - {{ .AgentSpawnerComponent | quote }}
+  enableDefaultDeny:
+    ingress: false
+    egress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app.kubernetes.io/component: {{ .AgentPodComponent }}
+      toPorts:
+        - ports:
+            - port: "{{ .AgentWorkspacePort }}"
+              protocol: TCP
+  ingressDeny:
+    - fromEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: NotIn
+              values:
+                - {{ .AgentNamespace | quote }}
+            - key: k8s:app.kubernetes.io/component
+              operator: In
+              values:
+                - {{ .AgentPodComponent | quote }}
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:vcluster.loft.sh/managed-by
+              operator: Exists
+            - key: k8s:app.kubernetes.io/component
+              operator: In
+              values:
+                - {{ .AgentPodComponent | quote }}
+    - fromEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:app.kubernetes.io/component
+              operator: In
+              values:
+                - {{ .AgentPodComponent | quote }}
+` + agentPodOtherPorts
+
+// agentPodModelProviderTemplate is rendered only while the Organization's
+// spec.agentPodModelProvider is true (default off): an agent Pod reaches four
+// names of the model provider on 443/TCP, by name, never by address range or
+// wildcard. Cilium admits the addresses its DNS proxy saw answered for the
+// names, hence the DNS rule, which opens nothing agent-pod-fence does not; so
+// another site that shares an address with one of the four answers too. A Pod
+// synced out of the vCluster that merely wears the label is not selected.
+const agentPodModelProviderTemplate = `apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agent-pod-model-provider
+  namespace: {{ .AppNamespace }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+    catalyst.openova.io/component: agent-pod-fence
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/component: {{ .AgentPodComponent }}
+    matchExpressions:
+      - key: vcluster.loft.sh/managed-by
+        operator: DoesNotExist
+  egress:
+    - toFQDNs:
+        - matchName: api.anthropic.com
+        - matchName: platform.claude.com
+        - matchName: claude.ai
+        - matchName: claude.com
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"
 `
 
 const kustomizationTemplate = `apiVersion: kustomize.config.k8s.io/v1beta1
@@ -2572,11 +2908,15 @@ type renderView struct {
 	HostAppsResources []string
 	// HomeHostAppsResources (CTL-208) is the home region's host-apps index
 	// when the Organization carries the per-Organization substrate:
-	// HostAppsResources plus bp-keycloak.yaml and certificate.yaml.
+	// HostAppsResources plus bp-keycloak.yaml and certificate.yaml, and
+	// bp-kagent.yaml when Inputs.AgentRuntime is set.
 	HomeHostAppsResources []string
 	// Tenant (CTL-208) is the per-Organization substrate's view; nil unless
 	// Inputs.OrgTenant is set (org_tenant.go).
 	Tenant *orgTenantView
+	// Runtime is the agent runtime's release, nil unless
+	// Inputs.AgentRuntime is set (org_agent_runtime.go).
+	Runtime *agentRuntimeView
 	// ResourceQuotaName / LimitRangeName carry BoundaryResourceQuotaName /
 	// BoundaryLimitRangeName into the boundary templates so the rendered object
 	// names and the controller's postcondition readback (#5395) cannot drift
@@ -2618,6 +2958,20 @@ type renderView struct {
 	// NET-171. AuthzListener is Inputs.AuthzListener: the fence leaves the
 	// authorization listener's pods to org-fence-authz.
 	AuthzListener bool
+
+	// SEC-627, the agent Pod's network. AgentPodModelProvider is
+	// Inputs.AgentPodModelProvider. AgentNamespace is the host namespace the
+	// agent Pods and the agent workspace run in, named here once for every
+	// rule; the two neighbours of the workspace's port bound the ranges a
+	// deny covers.
+	AgentPodModelProvider   bool
+	AgentNamespace          string
+	AgentPodComponent       string
+	AgentSpawnerComponent   string
+	AgentWorkspaceName      string
+	AgentWorkspacePort      int
+	AgentWorkspacePortBelow int
+	AgentWorkspacePortAbove int
 }
 
 // limitRangeDefaults derives the per-container defaults the LimitRange seeds
@@ -2784,6 +3138,15 @@ func Render(in Inputs) (map[string][]byte, error) {
 		AgentRuntimeAPIPort: agentRuntimeAPIPort,
 
 		AuthzListener: in.AuthzListener,
+
+		AgentPodModelProvider:   in.AgentPodModelProvider,
+		AgentNamespace:          in.Slug,
+		AgentPodComponent:       platformscope.AgentPod,
+		AgentSpawnerComponent:   agentSpawnerComponent,
+		AgentWorkspaceName:      AgentWorkspaceName,
+		AgentWorkspacePort:      AgentWorkspacePort,
+		AgentWorkspacePortBelow: AgentWorkspacePort - 1,
+		AgentWorkspacePortAbove: AgentWorkspacePort + 1,
 	}
 	if retired {
 		view.RetiredPlan = RetiredPlanFlexi
@@ -2905,6 +3268,9 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// NET-170 — the Organization fence (see orgFenceTemplate).
 	files["vcluster/host-apps/"+orgFenceDoc] = orgFenceTemplate
 	files["vcluster/host-apps/"+orgFenceAPIDoc] = orgFenceAPITemplate
+	// SEC-627 — the agent Pod's network, both ends (see agentPodFenceTemplate).
+	files["vcluster/host-apps/"+agentPodFenceDoc] = agentPodFenceTemplate
+	files["vcluster/host-apps/"+agentPodWorkspaceDoc] = agentPodWorkspaceTemplate
 	// SEC-205 — the namespace's External Secrets reader (see esoStoresTemplate).
 	files["vcluster/host-apps/"+esoStoresDoc] = esoStoresTemplate
 	// #4991 — the kubeConfig-targeted apps Kustomization applies INTO the Org
@@ -2927,13 +3293,19 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// Kustomization's `kustomize build ./vcluster/host-apps` enumerates the CNP
 	// + provisioning RBAC + the fence + the External Secrets reader
 	// deterministically.
-	hostAppsResources := []string{ciliumNetworkPolicyDoc, provisioningRBACDoc, orgFenceDoc, orgFenceAPIDoc, esoStoresDoc}
+	hostAppsResources := []string{ciliumNetworkPolicyDoc, provisioningRBACDoc, orgFenceDoc, orgFenceAPIDoc, agentPodFenceDoc, agentPodWorkspaceDoc, esoStoresDoc}
 	// NET-171 — the fence's exception for the authorization listener of the
 	// open-banking product, only in an Organization that declares the product
 	// (orgFenceAuthzTemplate).
 	if view.AuthzListener {
 		files["vcluster/host-apps/"+orgFenceAuthzDoc] = orgFenceAuthzTemplate
 		hostAppsResources = append(hostAppsResources, orgFenceAuthzDoc)
+	}
+	// SEC-627 — the four names of the model provider, only while the
+	// Organization has them switched on (agentPodModelProviderTemplate).
+	if view.AgentPodModelProvider {
+		files["vcluster/host-apps/"+agentPodModelProviderDoc] = agentPodModelProviderTemplate
+		hostAppsResources = append(hostAppsResources, agentPodModelProviderDoc)
 	}
 	view.HostAppsResources = sortedResources(hostAppsResources)
 	files["vcluster/host-apps/kustomization.yaml"] = hostAppsKustomizationTemplate
@@ -2944,6 +3316,10 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// CTL-208 — the per-Organization Keycloak and Certificate, home region
 	// only: added after the baseline copy so no other region gets them.
 	if err := addOrgTenant(files, &view, in); err != nil {
+		return nil, err
+	}
+	// The Organization's agent runtime, home region only for the same reason.
+	if err := addAgentRuntime(files, &view, in); err != nil {
 		return nil, err
 	}
 	files["vcluster/"+kubeconfigMirrorDoc] = kubeconfigMirrorTemplate

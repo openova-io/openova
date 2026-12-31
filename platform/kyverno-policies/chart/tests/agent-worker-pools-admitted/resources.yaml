@@ -1,0 +1,216 @@
+# The shape of the Deployment is the Substrate's (buildDeploymentApplyConfig, 1.0.0).
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agents-acme
+  namespace: ate-system
+  labels:
+    ate.dev/worker-pool: agents-acme
+  ownerReferences:
+    - apiVersion: ate.dev/v1
+      kind: WorkerPool
+      name: agents-acme
+      uid: 00000000-0000-4000-8000-000000000001
+      controller: true
+      blockOwnerDeletion: true
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: agents-acme
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: agents-acme
+        policy.cilium.io/enforced: "true"
+    spec:
+      containers:
+        - name: worker
+          image: registry.example.test/proxy-ghcr/agent-substrate/worker:v1.0.0
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: readyz
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kagent-default
+  namespace: acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+  ownerReferences:
+    - apiVersion: ate.dev/v1
+      kind: WorkerPool
+      name: kagent-default
+      uid: 00000000-0000-4000-8000-000000000001
+      controller: true
+      blockOwnerDeletion: true
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: kagent-default
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: kagent-default
+        policy.cilium.io/enforced: "true"
+    spec:
+      containers:
+        - name: worker
+          image: registry.example.test/proxy-ghcr/agent-substrate/worker:v1.0.0
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: readyz
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: with-a-worker
+  namespace: acme
+  labels:
+    ate.dev/worker-pool: with-a-worker
+  ownerReferences:
+    - apiVersion: ate.dev/v1
+      kind: WorkerPool
+      name: with-a-worker
+      uid: 00000000-0000-4000-8000-000000000001
+      controller: true
+      blockOwnerDeletion: true
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: with-a-worker
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: with-a-worker
+        policy.cilium.io/enforced: "true"
+    spec:
+      containers:
+        - name: worker
+          image: registry.example.test/proxy-ghcr/agent-substrate/worker:v1.0.0
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: readyz
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: no-owner
+  namespace: ate-system
+  labels:
+    ate.dev/worker-pool: no-owner
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: no-owner
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: no-owner
+        policy.cilium.io/enforced: "true"
+    spec:
+      containers:
+        - name: worker
+          image: registry.example.test/proxy-ghcr/agent-substrate/worker:v1.0.0
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: readyz
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: owner-not-controller
+  namespace: ate-system
+  labels:
+    ate.dev/worker-pool: owner-not-controller
+  ownerReferences:
+    - apiVersion: ate.dev/v1
+      kind: WorkerPool
+      name: owner-not-controller
+      uid: 00000000-0000-4000-8000-000000000001
+      controller: false
+      blockOwnerDeletion: true
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: owner-not-controller
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: owner-not-controller
+        policy.cilium.io/enforced: "true"
+    spec:
+      containers:
+        - name: worker
+          image: registry.example.test/proxy-ghcr/agent-substrate/worker:v1.0.0
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: readyz
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: other-group
+  namespace: ate-system
+  labels:
+    ate.dev/worker-pool: other-group
+  ownerReferences:
+    - apiVersion: example.dev/v1
+      kind: WorkerPool
+      name: other-group
+      uid: 00000000-0000-4000-8000-000000000001
+      controller: true
+      blockOwnerDeletion: true
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: other-group
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: other-group
+        policy.cilium.io/enforced: "true"
+    spec:
+      containers:
+        - name: worker
+          image: registry.example.test/proxy-ghcr/agent-substrate/worker:v1.0.0
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: readyz
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi

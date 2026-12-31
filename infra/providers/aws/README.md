@@ -107,6 +107,18 @@ resources and what the provider calls to create, read back and delete them:
   `iam:AddRoleToInstanceProfile`, `iam:RemoveRoleFromInstanceProfile`,
   `iam:DeleteInstanceProfile`.
 
+For the replacement of its own key the same identity needs six more rights, on
+itself alone (the resource `arn:aws:iam::<account>:user/${aws:username}`):
+`iam:GetUser`, `iam:ListAccessKeys`, `iam:GetAccessKeyLastUsed`,
+`iam:CreateAccessKey`, `iam:UpdateAccessKey` and `iam:DeleteAccessKey`. With
+them, and with a key that is said to serve this Sovereign alone, the Sovereign
+replaces the key it was created with after its cutover: it makes a second key of
+the same user, moves every reader to it, waits until the first one is no longer
+used, switches it off, and deletes it after seven days. It needs a user with one
+key: the cloud lets a user hold two. Without the rights, with the account's root
+or with a role's session nothing is changed, and the console asks the owner for a
+new key.
+
 The pinned node content reaches the pack as two inputs of the
 provider contract, `node_content_digest` and `node_content_version`, which the
 parent writes into every deployment from its own settings (the chart values

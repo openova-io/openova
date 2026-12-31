@@ -13,7 +13,7 @@
 //
 // This file creates no stream: the chart of bp-nats-jetstream declares
 // CATALYST_ORG. While the stream is absent, Publish and Replay return an
-// error.
+// error; the audit Bus keeps the event and sends it again.
 package natspub
 
 import (
@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -55,8 +56,10 @@ const (
 type AuditPublisher struct {
 	url    string
 	source string
-	pub    *natsbus.Publisher
 	log    *slog.Logger
+
+	mu  sync.Mutex
+	pub *natsbus.Publisher // nil until the server has answered once
 }
 
 // Compile-time assertion that the type satisfies the audit interface.
@@ -64,8 +67,9 @@ var _ audit.Publisher = (*AuditPublisher)(nil)
 
 // NewAuditPublisher connects to NATS at url. source is the `source`
 // attribute of every envelope it publishes: catalyst-api/<sovereign
-// FQDN>/<region id>. It returns an error when url or source is empty or the
-// server cannot be reached; the caller then runs without a publisher.
+// FQDN>/<region id>. It returns an error when url or source is empty. A
+// server that cannot be reached is logged, and each Publish tries to connect
+// until it answers; from then on the connection restores itself.
 func NewAuditPublisher(url, source string, log *slog.Logger) (*AuditPublisher, error) {
 	if url == "" {
 		return nil, errors.New("natspub: CATALYST_NATS_URL is empty")
@@ -76,16 +80,29 @@ func NewAuditPublisher(url, source string, log *slog.Logger) (*AuditPublisher, e
 	if log == nil {
 		log = slog.Default()
 	}
-	pub, err := natsbus.NewPublisher(url)
-	if err != nil {
-		return nil, fmt.Errorf("natspub: audit publisher: %w", err)
-	}
-	return &AuditPublisher{
+	p := &AuditPublisher{
 		url:    url,
 		source: source,
-		pub:    pub,
 		log:    log.With("component", "audit-publisher", "subject", AuditSubject),
-	}, nil
+	}
+	if _, err := p.connected(); err != nil {
+		p.log.Error("audit: NATS cannot be reached yet; audit records are kept until it answers", "url", url, "err", err)
+	}
+	return p, nil
+}
+
+// connected returns the connection, and opens it when there is none yet.
+func (p *AuditPublisher) connected() (*natsbus.Publisher, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pub == nil {
+		pub, err := natsbus.NewPublisher(p.url)
+		if err != nil {
+			return nil, fmt.Errorf("natspub: audit publisher: %w", err)
+		}
+		p.pub = pub
+	}
+	return p.pub, nil
 }
 
 // Publish wraps ev in a CloudEvent whose id is ev.ID and whose time is
@@ -94,11 +111,15 @@ func NewAuditPublisher(url, source string, log *slog.Logger) (*AuditPublisher, e
 // the caller's request is cancelled: an audit event of a change that has
 // happened must still be recorded.
 func (p *AuditPublisher) Publish(ctx context.Context, ev audit.Event) error {
-	if p == nil || p.pub == nil {
+	if p == nil || p.url == "" {
 		return errors.New("natspub: audit publisher not initialised")
 	}
 	if ev.ID == "" {
 		return errors.New("natspub: an audit event needs an id")
+	}
+	pub, err := p.connected()
+	if err != nil {
+		return err
 	}
 	ce, err := natsbus.NewCloudEvent(AuditSubject, p.source, "", ev)
 	if err != nil {
@@ -110,7 +131,7 @@ func (p *AuditPublisher) Publish(ctx context.Context, ev audit.Event) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditPublishTimeout)
 	defer cancel()
-	return p.pub.SendCloudEvent(ctx, ce)
+	return pub.SendCloudEvent(ctx, ce)
 }
 
 // Replay returns the newest events of AuditSubject that the stream holds, at
@@ -211,19 +232,20 @@ func (p *AuditPublisher) Replay(ctx context.Context, limit int) ([]audit.Event, 
 }
 
 // NewAuditBus builds the audit Bus of catalyst-api. ringCapacity is the size
-// of the ring buffer (0: the default of package audit); log receives the log
-// line of every event.
+// of the ring buffer (0: the default of package audit); outboxDir is the
+// folder that keeps each event until the stream has confirmed it, and the
+// caller runs Bus.RunSender; log receives the log line of every event.
 //
 // With a publisher every event goes to the stream, and the ring is filled
 // with the newest AuditReplayLimit events that the stream holds, so the
 // listing routes show after a restart what they showed before it. A replay
-// that fails is logged and leaves the ring empty; events published afterwards
-// are still recorded. With a nil publisher the Bus runs in process only.
-func NewAuditBus(pub *AuditPublisher, ringCapacity int, log *slog.Logger) *audit.Bus {
+// that fails is logged and leaves only the waiting events in the ring; events
+// published afterwards are still recorded. With a nil publisher the Bus runs in process only.
+func NewAuditBus(pub *AuditPublisher, ringCapacity int, outboxDir string, log *slog.Logger) *audit.Bus {
 	if log == nil {
 		log = slog.Default()
 	}
-	cfg := audit.BusConfig{RingCapacity: ringCapacity, Log: log}
+	cfg := audit.BusConfig{RingCapacity: ringCapacity, OutboxDir: outboxDir, Log: log}
 	if pub != nil {
 		cfg.Publisher = pub // never a nil pointer inside the interface
 	}
@@ -234,18 +256,23 @@ func NewAuditBus(pub *AuditPublisher, ringCapacity int, log *slog.Logger) *audit
 		defer cancel()
 		events, err := pub.Replay(ctx, AuditReplayLimit)
 		if err != nil {
-			log.Error("audit: replay from the stream failed; the listing starts empty", "err", err)
+			log.Error("audit: replay from the stream failed; the listing starts without the stream's events", "err", err)
 		}
 		replayed = bus.Load(events)
 	}
-	log.Info("audit: bus wired", "ringCapacity", ringCapacity, "transport", bus.Transport(), "replayed", replayed)
+	log.Info("audit: bus wired", "ringCapacity", ringCapacity, "transport", bus.Transport(), "replayed", replayed,
+		"waiting", bus.Waiting())
 	return bus
 }
 
 // Close drains the publisher's connection. Idempotent.
 func (p *AuditPublisher) Close() {
-	if p == nil || p.pub == nil {
+	if p == nil {
 		return
 	}
-	p.pub.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pub != nil {
+		p.pub.Close()
+	}
 }

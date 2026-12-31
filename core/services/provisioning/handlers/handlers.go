@@ -47,8 +47,9 @@ type Handler struct {
 
 	// Jobs keeps the day-2 Jobs (jobs.go). nil: Store.
 	Jobs jobStore
-	// Provisions keeps the provision records, also for the two provision reads
-	// (provision_reads.go); nil means Store.
+	// Provisions keeps the provision records, which the launch writes
+	// (launch.go) and the two provision reads read (provision_reads.go); nil
+	// means Store.
 	Provisions provisionStore
 
 	// TenantURL is the tenant service, which says who may change an

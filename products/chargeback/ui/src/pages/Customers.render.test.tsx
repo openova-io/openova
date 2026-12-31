@@ -15,6 +15,8 @@ const customers = {
     { id: 'c2', slug: 'globex', name: 'Globex', admin_email: 'fin@globex.example', billing_mode: 'chargeback', charging: 'billed', payment_model: 'prepaid', payment_method: 'transfer', status: 'active', balance: -100, available_credit: 100 },
     { id: 'c3', slug: 'initech', name: 'Initech', admin_email: 'cfo@initech.example', billing_mode: 'chargeback', charging: 'billed', payment_model: 'postpaid', payment_method: 'transfer', status: 'active', balance: 0, available_credit: 0 },
     { id: 'c4', slug: 'legacy', name: 'Legacy Co', admin_email: 'it@legacy.example', billing_mode: 'showback', status: 'pending' },
+    { id: 'c5', slug: 'umbra', name: 'Umbra', admin_email: 'it@umbra.example', billing_mode: 'showback', status: 'active', org_candidate_uid: 'uid-2' },
+    { id: 'c6', slug: 'umbra-closed-1', name: 'Umbra', admin_email: 'it@umbra.example', billing_mode: 'showback', status: 'suspended', org_closed_at: '2026-09-01T00:00:00Z' },
   ],
 }
 
@@ -33,5 +35,10 @@ describe('Customers renders the balance column', () => {
     expect(html).toMatch(/class="ok">100\.000<\/span><span class="sub">in credit</)
     expect(html).toContain('>settled<')
     expect(html).toContain('title="The list did not carry a balance — open the Account tab"')
+  })
+  it('marks the record that waits for an answer and the closed one (DESIGN.md §4.2)', () => {
+    const html = renderToString(createElement(MemoryRouter, { initialEntries: ['/customers'] }, createElement(Customers))).replace(/<!-- -->/g, '')
+    expect(html.match(/needs a decision/g)).toHaveLength(1)
+    expect(html.match(/closed record/g)).toHaveLength(1)
   })
 })

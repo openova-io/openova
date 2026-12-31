@@ -118,7 +118,7 @@ func OwnerKeyDeps(h *Handler) ownerkey.Deps {
 		}
 		return deps.core, nil
 	}
-	return ownerkey.DepsOf(func() cutoverreconcile.Ops { return cutoverOps(h) }, core, func() *openbao.Client { return h.openbao }, h.AuditBus)
+	return ownerkey.DepsOf(func() cutoverreconcile.Ops { return cutoverOps(h) }, core, ownerkey.RunNowBy(h.dynamicClientOrFallback, createJobFromCronJob), func() *openbao.Client { return h.openbao }, h.AuditBus)
 }
 
 // WayBackRoute is the owner's request to take an unfinished cutover back.

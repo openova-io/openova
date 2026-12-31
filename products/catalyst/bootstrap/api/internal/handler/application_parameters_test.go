@@ -15,7 +15,6 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // bpPostgresConfigSchema mirrors platform/postgres/blueprint.yaml
@@ -284,37 +283,6 @@ func TestDefaultedParameters_NonAgenity_NoTenantHostStamp(t *testing.T) {
 	got := defaultedParameters("bp-postgres", "singleton", "hw220.omani.works", "nstar", "console.nstar.omani.homes", nil)
 	if _, ok := got["openovaMCP"]; ok {
 		t.Fatalf("non-agenity Blueprint must NOT get openovaMCP wiring, got %#v", got)
-	}
-}
-
-// orgConsoleHostFromRegistrations — the tenant-registry resolver behind the
-// #4624 stamp. Must resolve every Org-ref dialect the two install doors
-// carry (real namespace / bare slug / dotted Org zone), ignore non-org rows,
-// and fail closed on a miss.
-func TestOrgConsoleHostFromRegistrations(t *testing.T) {
-	regs := []store.TenantRegistration{
-		// The Sovereign's own console row (tenant_kind=otech) must NEVER win.
-		{Host: "console.hw220.omani.works", TenantID: "self", TenantKind: store.TenantKindOTECH},
-		// Funnel/reconcile-shaped org row: OrganizationNamespace = slug.
-		{Host: "console.nstar.omani.homes", TenantID: "t-nstar", TenantKind: store.TenantKindOrg, OrganizationNamespace: "nstar"},
-		// BSS-shaped org row: OrganizationNamespace = org-<uuid>.
-		{Host: "console.acme.omani.rest", TenantID: "t-acme", TenantKind: store.TenantKindOrg, OrganizationNamespace: "org-t-acme"},
-	}
-	cases := []struct {
-		ref, want string
-	}{
-		{"nstar", "console.nstar.omani.homes"},             // bare slug → ns match
-		{"nstar.omani.homes", "console.nstar.omani.homes"}, // dotted Org zone → slug-of-host match
-		{"org-t-acme", "console.acme.omani.rest"},          // forced real namespace (org door) → ns match
-		{"acme.omani.rest", "console.acme.omani.rest"},     // dotted zone for the BSS-shaped row
-		{"hw220.omani.works", ""},                          // the Sovereign itself is NOT an Org — fail closed
-		{"unknown", ""},                                    // registry miss — fail closed
-		{"", ""},                                           // empty ref — fail closed
-	}
-	for _, c := range cases {
-		if got := orgConsoleHostFromRegistrations(regs, c.ref); got != c.want {
-			t.Errorf("orgConsoleHostFromRegistrations(%q) = %q, want %q", c.ref, got, c.want)
-		}
 	}
 }
 

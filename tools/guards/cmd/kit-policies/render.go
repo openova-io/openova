@@ -42,6 +42,7 @@ type env struct {
 // release is one HelmRelease of the kit and the objects its render holds.
 type release struct {
 	file, name, namespace, chart, target string
+	helm                                 string // the name Helm keeps the release under
 	objects                              []obj
 }
 
@@ -278,6 +279,7 @@ func (e *env) template(file string, hr obj, charts map[string]string) (release, 
 			name = t + "-" + r.name
 		}
 	}
+	r.helm = name
 	dir := charts[r.chart]
 	if dir == "" {
 		return r, nil, fmt.Errorf("%s: no chart folder for %q", file, r.chart)

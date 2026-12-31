@@ -94,6 +94,8 @@ func repoRoot(t *testing.T) string {
 // agenity chart change that did not run this workflow).
 var pinnedSources = []string{
 	"clusters/_template/bootstrap-kit/09-keycloak.yaml",
+	"clusters/_template/bootstrap-kit/86-bp-kagent.yaml",
+	"platform/kagent/chart/values.yaml",
 	"platform/secrets-lib/chart/templates/_generated-secrets.tpl",
 	"platform/stalwart-tenant/chart/templates/deployment.yaml",
 	"platform/stalwart-tenant/chart/templates/generated-secrets.yaml",

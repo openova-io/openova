@@ -1,0 +1,201 @@
+# agent-destinations-admission.yaml - an agent reaches no other Organization's
+# agent controller (AIP-622). A native admission policy with one binding in
+# Deny: the API server judges it itself. No webhook is asked, so no label and
+# no stopped policy engine gets around it.
+#
+# Each Organization has its own agent controller, the Service kagent-controller
+# in the Organization's namespace on port 8083. The agents of all Organizations
+# leave through one shared egress gateway, so the fence of a controller cannot
+# tell whose agent calls. Towards the agent's OWN controller the gateway puts
+# the agent's signed token in place of the Authorization header; towards any
+# other address it does not, and a controller believes the bearer it is given.
+# What holds an agent off another Organization's controller is therefore the
+# list of destinations its own controller compiles for it. That list is made
+# from the addresses written in the objects of api.kagent.dev, and the gateway
+# resolves each name when it connects.
+#
+# Refused in an object of api.kagent.dev, an address that
+#   1. names a kagent-controller of another namespace, or a wildcard under the
+#      cluster's Service names that is not of the object's own namespace;
+#   2. has port 8083 and is not the own namespace's kagent-controller. The
+#      gateway keeps the port the agent asked for and a controller is served on
+#      8083 only, so this also refuses every other name that leads to one (a
+#      public DNS name, a Service of type ExternalName, a Pod's DNS name).
+# and spec.foundry.endpointFrom of a ModelConfig: that address stands in a
+# ConfigMap, which this policy does not see.
+#
+# Refused behind a Service, so that no admitted name leads to a controller:
+#   3. Endpoints and EndpointSlices with port 8083, or a slice's port with no
+#      number (it means every port), and any endpoints of the Service
+#      kagent-controller, when somebody other than the cluster's own endpoint
+#      controllers writes them. A headless Service answers with the bare
+#      addresses, so the endpoints of kagent-controller are refused whatever
+#      their port. An Organization's own cluster copies the endpoints its
+#      members write by hand to the host, so this is within a member's reach.
+#      The backup program's restore is let in: it writes back what was there.
+#   4. a Service kagent-controller of type ExternalName.
+# A tool or a model endpoint on 8083 behind hand-written endpoints is served on
+# another port. A Service with a selector is not concerned.
+#
+# Which addresses are read, as the controller's compiler reads them (v1.0.1):
+#   EgressPolicy         spec.destinations[].origin
+#   RemoteMCPServer      spec.url
+#   AgentTemplate        the git and s3 sources of spec.skills and spec.plugins
+#   Agent                the same under spec.template.inline
+#   ModelConfig          every string of the spec that holds an address: the
+#                        compiler walks the whole model, headers included;
+#                        ollama.host also without a scheme
+#   ModelProviderConfig  every string of the spec that holds an address
+#   Harness              every string of the spec that holds an address (the
+#                        trace exporter's endpoint comes from spec.env)
+# Prompts and descriptions of agents are text and are not judged.
+#
+# An object that is being deleted is not judged while its spec stays as it is,
+# so a finalizer can always be removed. An object that was there before the
+# policy is judged at its next write; the release of the agent definitions
+# (slot 86) waits for this chart (slot 27a), so on a new cluster there is none.
+#
+# failurePolicy Fail: an expression that cannot be evaluated refuses the
+# request. This file holds no template directive. Evaluated, with a table of
+# requests and a mutant for each rule, by
+# core/cmd/cert-manager-dynadot-webhook/agentadmission.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-destinations-own-organization
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: agent-destinations
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["api.kagent.dev"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources:
+          - agents
+          - agenttemplates
+          - egresspolicies
+          - harnesses
+          - modelconfigs
+          - modelproviderconfigs
+          - remotemcpservers
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["endpoints", "services"]
+      - apiGroups: ["discovery.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["endpointslices"]
+  matchConditions:
+    - name: not-only-the-end-of-a-deletion
+      expression: >-
+        !has(object.metadata.deletionTimestamp) || oldObject == null ||
+        request.resource.group != 'api.kagent.dev' || object.?spec != oldObject.?spec
+    - name: not-by-the-clusters-endpoint-controllers
+      expression: >-
+        request.resource.group == 'api.kagent.dev' || request.resource.resource == 'services' ||
+        !(request.userInfo.username in [
+        'system:apiserver',
+        'system:kube-controller-manager',
+        'system:serviceaccount:kube-system:endpoint-controller',
+        'system:serviceaccount:kube-system:endpointslice-controller',
+        'system:serviceaccount:kube-system:endpointslicemirroring-controller',
+        'system:serviceaccount:velero:velero'])
+  variables:
+    - name: resource
+      expression: "request.resource.group == 'api.kagent.dev' ? 'agent-object' : request.resource.resource"
+    - name: template
+      expression: >-
+        object.kind == 'AgentTemplate' ? object.spec :
+        object.kind == 'Agent' ? object.spec.?template.?inline.orValue(dyn({})) : dyn({})
+    - name: sources
+      expression: >-
+        (variables.template.?skills.orValue([]) + variables.template.?plugins.orValue([])).map(a,
+        a.?source.?git.?url.orValue('') + ' ' + a.?source.?bucket.?s3.?endpoint.orValue(''))
+    # The addresses as they are written, separated by spaces. An address with no
+    # scheme gets '://' in front, so that every one is found the same way.
+    - name: written
+      expression: >-
+        object.kind == 'EgressPolicy' ? object.spec.?destinations.orValue([]).map(d, string(d.origin)) :
+        object.kind == 'RemoteMCPServer' ? [(object.spec.url.contains('//') ? '' : '://') + object.spec.url.trim()] :
+        object.kind in ['Agent', 'AgentTemplate'] ? variables.sources :
+        ['%s'.format([object.spec]), '://' + object.spec.?ollama.?host.orValue('').trim()]
+    # '://' and all up to the path, the query or the fragment: user, host, port.
+    - name: authorities
+      expression: >-
+        variables.written.join(' ').lowerAscii().findAll(r'://[^/?#\s]*')
+    - name: refused
+      expression: >-
+        variables.authorities.filter(a,
+        (a.matches(r':0*8083([^0-9]|$)') &&
+        !a.matches(r'^://kagent-controller\.' + object.metadata.namespace + r'(\.svc(\.cluster\.local)?)?\.?:8083[^0-9a-z@:._-]*$')) ||
+        (a.matches(r'^://(.*@)?(kagent-controller\.[a-z0-9-]+(\.svc(\.cluster\.local)?)?|\*(\.[a-z0-9-]+)*\.(svc|cluster\.local|svc\.cluster\.local))\.?(:[0-9]*)?[^0-9a-z@:._-]*$') &&
+        !a.matches(r'^://(.*@)?(kagent-controller|\*)\.' + object.metadata.namespace + r'(\.svc(\.cluster\.local)?)?\.?(:[0-9]*)?[^0-9a-z@:._-]*$')))
+    - name: ofTheController
+      expression: >-
+        variables.resource == 'endpointslices' ?
+        object.metadata.?labels[?'kubernetes.io/service-name'].orValue('') == 'kagent-controller' :
+        object.metadata.name == 'kagent-controller'
+    # A slice may carry null in place of its ports.
+    - name: ports
+      expression: >-
+        variables.resource == 'endpoints' ?
+        object.?subsets.orValue([]).map(s, s.?ports.orValue([]).exists(p, p.port == 8083)) :
+        object.?ports.orValue(null) == null ? [] :
+        object.ports.map(p, p.?port.orValue(8083) == 8083)
+  validations:
+    - expression: "variables.resource != 'agent-object' || variables.refused.size() == 0"
+      message: >-
+        This agent object names the agent controller of another Organization, or
+        port 8083 of an address that is not the controller of its own
+        namespace. Agents of one Organization do not reach another
+        Organization's controller. Name a Service of the platform or a public
+        address, and serve a tool or a model endpoint on a port other than 8083.
+      messageExpression: >-
+        'This agent object may not reach `' +
+        variables.refused.map(a, a.replace('://', '').split('@')[a.split('@').size() - 1]).join('`, `') +
+        '`: it names the agent controller of another Organization, or port 8083 of an address that is not kagent-controller.' +
+        object.metadata.namespace +
+        '.svc.cluster.local. Name a Service of the platform or a public address, and serve a tool or a model endpoint on a port other than 8083.'
+      reason: Forbidden
+    - expression: >-
+        variables.resource != 'agent-object' || object.kind != 'ModelConfig' ||
+        !has(object.spec.foundry) || !has(object.spec.foundry.endpointFrom)
+      message: >-
+        spec.foundry.endpointFrom takes the address from a ConfigMap, where it is
+        not judged. Write the address itself in spec.foundry.endpoint.
+      reason: Forbidden
+    - expression: >-
+        !(variables.resource in ['endpoints', 'endpointslices']) || !variables.ports.exists(p, p)
+      message: >-
+        Endpoints written by hand do not lead to port 8083: it is the port of the
+        Organizations' agent controllers. Give the Service a selector, or serve
+        the endpoint on another port.
+      reason: Forbidden
+    - expression: >-
+        !(variables.resource in ['endpoints', 'endpointslices']) || !variables.ofTheController
+      message: >-
+        The endpoints of the Service kagent-controller are written by the
+        cluster only: the Service selects the Organization's own agent controller.
+      reason: Forbidden
+    - expression: >-
+        variables.resource != 'services' || !variables.ofTheController ||
+        object.spec.?type.orValue('') != 'ExternalName'
+      message: >-
+        The Service kagent-controller is the Organization's own agent controller
+        and no other name: it is not of type ExternalName.
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-destinations-own-organization
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: agent-destinations
+spec:
+  policyName: agent-destinations-own-organization
+  validationActions: ["Deny"]

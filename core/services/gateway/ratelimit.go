@@ -18,10 +18,10 @@ import (
 type RateLimiter struct {
 	client valkey.Client
 	rpm    int // global requests per minute (per IP)
-	// #3376 row-92: a tighter burst limit for the voucher-redeem path. The
+	// #3376 row-92: a tighter burst limit for the paths of triesVoucher. The
 	// global per-minute rpm is far too lenient to stop redeem/checkout abuse
-	// (120/min ≈ 2/s lets a 5-in-3s burst sail through), so the redeem path
-	// additionally enforces redeemLimit requests per redeemWindowSec (per IP)
+	// (120/min ≈ 2/s lets a 5-in-3s burst sail through), so these paths
+	// additionally enforce redeemLimit requests per redeemWindowSec (per IP)
 	// on a dedicated short-window key. redeemLimit <= 0 disables it.
 	redeemLimit     int
 	redeemWindowSec int
@@ -81,13 +81,13 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// #3376 row-92: a stricter burst limit for the voucher-redeem path.
+		// #3376 row-92: a stricter burst limit where a voucher code is tried.
 		// The global per-minute rpm above is too lenient to stop a >5-in-a-few-
 		// seconds redeem/checkout flood (it sails under 120/min); enforce
-		// redeemLimit per redeemWindowSec on a dedicated short-window,
-		// path-scoped key so a single legitimate redeem is unaffected but a
+		// redeemLimit per redeemWindowSec on one dedicated short-window key
+		// for all these paths, so a single legitimate redeem is unaffected but a
 		// rapid retry storm trips a 429.
-		if rl.redeemLimit > 0 && strings.HasPrefix(r.URL.Path, "/api/billing/vouchers/redeem") {
+		if rl.redeemLimit > 0 && triesVoucher(r.URL.Path) {
 			win := rl.redeemWindowSec
 			if win <= 0 {
 				win = 10
@@ -111,6 +111,15 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// triesVoucher: billing answers at p, a canonical path, whether a voucher code
+// is good: the check of a code, and the order, which takes one with it and has
+// two names.
+func triesVoucher(p string) bool {
+	return strings.HasPrefix(p, "/api/billing/vouchers/redeem") ||
+		strings.HasPrefix(p, "/api/billing/checkout") ||
+		strings.HasPrefix(p, "/api/billing/purchase")
 }
 
 // parseTrustedProxies parses a comma-separated list of CIDRs into net.IPNet slices.
@@ -168,65 +177,28 @@ func remoteIP(r *http.Request) net.IP {
 	return net.ParseIP(host)
 }
 
-// clientIP returns the originating client IP for rate-limiting / logging.
+// clientIP returns the address the caller of r is counted under.
 //
-// Security model: X-Forwarded-For / X-Real-IP are trivially forged by any
-// caller that can reach the gateway directly. Honoring them unconditionally
-// lets an attacker rotate a fresh rate-limit bucket per request by setting
-// a random header value. Therefore the forwarded headers are ONLY consulted
-// when r.RemoteAddr belongs to a trusted-proxy CIDR (e.g. the Traefik pod
-// subnet). Otherwise we fall back to the transport-level RemoteAddr.
-//
-// When XFF is trusted, we walk the list right-to-left and return the first
-// address that is NOT itself a trusted proxy — that is the untrusted-most hop
-// and is what a legitimate reverse-proxy chain would consider the true client.
-// This is the same algorithm Traefik, nginx, and Go's httputil use.
+// One proxy stands before this service: the Envoy of the platform's Gateway.
+// It appends the address it saw to whatever X-Forwarded-For the caller sent and
+// passes every other header on, so the last entry of X-Forwarded-For is the
+// only word about the caller that is not the caller's own. It is read when the
+// direct peer is a trusted proxy, and nothing else is read ever: not
+// X-Real-IP, which that proxy does not write, and no entry further left. An
+// address of the trusted ranges in the last place is a caller too, a Pod that
+// came through the public name, and is counted as itself.
 func clientIP(r *http.Request, trustedProxies []*net.IPNet) string {
-	rip := remoteIP(r)
-
-	// If the direct peer is not a trusted proxy, return its IP verbatim and
-	// IGNORE any forwarded headers the client may have set.
-	if !isTrustedProxy(rip, trustedProxies) {
-		if rip != nil {
-			return rip.String()
-		}
+	peer := remoteIP(r)
+	if peer == nil {
 		return r.RemoteAddr
 	}
-
-	// Direct peer is a trusted proxy. Consider X-Real-IP first (single value,
-	// simpler) then X-Forwarded-For (chain).
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		if ip := net.ParseIP(xri); ip != nil {
-			return ip.String()
-		}
-	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		// Walk right-to-left: each entry is a hop closer to the client.
-		for i := len(parts) - 1; i >= 0; i-- {
-			candidate := strings.TrimSpace(parts[i])
-			if candidate == "" {
-				continue
-			}
-			ip := net.ParseIP(candidate)
-			if ip == nil {
-				continue
-			}
-			if !isTrustedProxy(ip, trustedProxies) {
+	if isTrustedProxy(peer, trustedProxies) {
+		if lines := r.Header.Values("X-Forwarded-For"); len(lines) > 0 {
+			last := lines[len(lines)-1]
+			if ip := net.ParseIP(strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])); ip != nil {
 				return ip.String()
 			}
 		}
-		// All hops were trusted proxies — use the left-most entry as a best
-		// effort (matches Traefik/nginx behaviour).
-		first := strings.TrimSpace(parts[0])
-		if ip := net.ParseIP(first); ip != nil {
-			return ip.String()
-		}
 	}
-
-	// Forwarded headers absent or unparseable — fall back to the peer.
-	if rip != nil {
-		return rip.String()
-	}
-	return r.RemoteAddr
+	return peer.String()
 }

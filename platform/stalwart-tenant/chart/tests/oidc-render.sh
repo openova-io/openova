@@ -36,10 +36,10 @@ keycloak:
   oidcExternalSecret:
     enabled: true
     secretStoreRef:
-      kind: ClusterSecretStore
-      name: vault-region1
+      kind: SecretStore
+      name: openbao
     remoteRef:
-      key: sovereign/omantel.omani.works/stalwart/t-acme/oidc
+      key: openova/apps/oidc-smoke/stalwart/oidc
       property: OIDC_CLIENT_SECRET
 mailboxProvisioner:
   setupJob:
@@ -88,7 +88,7 @@ for key in \
 done
 
 # 3. OIDC ExternalSecret materialises at the canonical OpenBao path.
-if ! grep -qF 'sovereign/omantel.omani.works/stalwart/t-acme/oidc' "${render}"; then
+if ! grep -qF 'openova/apps/oidc-smoke/stalwart/oidc' "${render}"; then
   echo "::error title=Stalwart OIDC ExternalSecret::missing remoteRef.key — chart should emit operator-supplied path"
   fail=1
 fi

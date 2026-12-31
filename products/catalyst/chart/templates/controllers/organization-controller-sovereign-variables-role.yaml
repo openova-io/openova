@@ -15,7 +15,7 @@ Organization is rendered again (controller/image_registry.go,
 core/controllers/pkg/upstreamwatch). That informer is filtered on
 metadata.name, so the API server authorizes its list and watch against
 resourceNames, and `get`, `list` and `watch` on the one named ConfigMap is the
-complete grant. Cluster-wide configmaps stay out of
+complete grant. A cluster-wide `get` or write on configmaps stays out of
 organization-controller-clusterrole.yaml (#1095 CC3 audit).
 */ -}}
 {{- if .Values.controllers.organization.enabled }}

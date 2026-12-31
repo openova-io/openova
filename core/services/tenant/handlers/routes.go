@@ -82,25 +82,34 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /tenant/orgs/{id}/apps", deprecatedAlias("/api/organizations/{id}/apps", h.InstallApp))
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/apps/{slug}", deprecatedAlias("/api/organizations/{id}/apps/{slug}", h.UninstallApp))
 	mux.HandleFunc("GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview", deprecatedAlias("/api/organizations/{id}/apps/{slug}/uninstall-preview", h.UninstallPreview))
+	// The backing-services alias had no caller left; it is retired in exchange
+	// for the owned-organizations route below (BSS-623): the storefront back
+	// end keeps its number of routes.
 
-	// Internal — unauthenticated service-to-service lookups. Reachable only via
-	// the in-cluster service IP (the gateway answers 404 to an internal path),
-	// same security model as the catalog HTTP API used by tenant + billing.
-	// Only returns the safe public subset; used by billing to enrich
-	// order.placed events with the tenant's subdomain (issue #105).
-	mux.HandleFunc("GET /tenant/internal/tenants/{id}/subdomain", h.InternalGetSubdomain)
+	// Internal — service-to-service routes. The gateway answers 404 to an
+	// internal path, and inside the cluster internalOnly admits only the
+	// projected service-account token of billing, their one caller
+	// (internal_caller.go). The mount carries the check, so a route added here
+	// has it too.
+	internal := http.NewServeMux()
+	mux.Handle("/tenant/internal/", h.internalOnly(internal))
+	// Used by billing to enrich order.placed events with the tenant's
+	// subdomain (issue #105).
+	internal.HandleFunc("GET /tenant/internal/tenants/{id}/subdomain", h.InternalGetSubdomain)
 	// TBD-V27 (#2042) — provisioning consumer reads per-app configSchema
 	// values (Tenant.AppConfigs) here so dispatchOrderPlaced can attach
 	// them to order.placed events; without this the customer-picked
 	// replicas/disk_gb/backups_enabled values were dropped between the
 	// store (PR #2043) and the rendered manifest.
-	mux.HandleFunc("GET /tenant/internal/tenants/{id}/app-configs", h.InternalGetAppConfigs)
+	internal.HandleFunc("GET /tenant/internal/tenants/{id}/app-configs", h.InternalGetAppConfigs)
 	// #4956 — billing calls this after a checkout settles (credit-only or
-	// Stripe webhook) to launch a DEFERRED (pending_payment) funnel Org. Kept
-	// to in-cluster callers by the gateway's 404 on an internal path (same
-	// posture as the two GETs above), so the browser can never self-launch to
-	// skip payment. Idempotent.
-	mux.HandleFunc("POST /tenant/internal/tenants/{id}/launch", h.InternalLaunchTenant)
+	// Stripe webhook) to launch a DEFERRED (pending_payment) funnel Org. Only
+	// billing's token is admitted, so nobody else can launch an Org and skip
+	// its payment. Idempotent.
+	internal.HandleFunc("POST /tenant/internal/tenants/{id}/launch", h.InternalLaunchTenant)
+	// Billing asks this before it erases a customer (BSS-623). The path lies
+	// outside the prefixes the gateway forwards; the caller check is the same.
+	mux.Handle("GET /internal/users/{id}/organizations", h.internalOnly(http.HandlerFunc(h.InternalListOwnedOrganizations)))
 
 	// Admin — tenant management (superadmin only).
 	mux.HandleFunc("GET /tenant/admin/tenants", h.AdminListTenants)

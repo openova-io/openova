@@ -41,12 +41,16 @@ func TestCheckout_OneOrganizationPaidTwice(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-1", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger")).
 		WithArgs("cust-a", int64(-13990000), "order-payment", "order-1").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
+	// The second tab's key and purchase match nothing here, so the refusal is
+	// the one of the paid Organization itself.
 	expectCustomerRow()
+	expectNoOrders(mock)
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs("cust-a").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-a"))
+	expectNewCheckoutKey(mock)
 	expectTenantPaid(mock, true)
 	mock.ExpectRollback()
 

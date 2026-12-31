@@ -125,7 +125,7 @@ function CutoverStepRow({
             className={`text-sm font-medium ${STEP_TEXT_CLASSES[waiting ? 'running' : rec.status]}`}
           >
             {def.label}
-            {waiting ? ' (waiting for you)' : ''}
+            {waiting ? ' (paused)' : ''}
           </p>
           {ts ? (
             <span
@@ -243,7 +243,7 @@ export function CutoverProgressCard({
           </h3>
           <p className="mt-0.5 text-xs text-[var(--color-text-dim)]">
             {waiting
-              ? 'Waiting for you. The cutover goes on by itself once this is done.'
+              ? 'Paused. The cutover goes on by itself once the act below is done.'
               : failedStep
               ? spent ? 'Cutover stopped on a failed step. Review the error and resume it after the underlying issue is fixed.' : 'A step failed. Review the error below.'
               : status.state === 'sovereign'

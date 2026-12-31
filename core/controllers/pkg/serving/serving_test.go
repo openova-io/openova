@@ -74,6 +74,8 @@ func TestGatewayProbePort(t *testing.T) {
 		{"a port named https is TLS", []map[string]interface{}{{"name": "https-alt", "port": int64(9443)}}, 9443, true, true},
 		{"80 alone is plain", []map[string]interface{}{{"port": int64(80)}}, 80, false, true},
 		{"8080 alone is plain", []map[string]interface{}{{"port": int64(8080)}}, 8080, false, true},
+		{"the inner ports behind the firewall, TLS wins", []map[string]interface{}{{"name": "port-8081", "port": int64(8081)}, {"name": "port-8444", "port": int64(8444)}}, 8444, true, true},
+		{"the inner 8081 alone is plain", []map[string]interface{}{{"name": "port-8081", "port": int64(8081)}}, 8081, false, true},
 		{"no usable port", []map[string]interface{}{{"port": int64(53)}}, 0, false, false},
 	}
 	for _, c := range cases {
@@ -103,6 +105,23 @@ func TestProbeRoute_GoesThroughTheRegionGateway(t *testing.T) {
 	}
 	if !strings.Contains(v.Message, "HTTP 200") || !strings.Contains(v.Message, "kube-system/cilium-gateway") {
 		t.Errorf("message %q must name the status and the gateway", v.Message)
+	}
+}
+
+// Behind the firewall waf-coraza the shared Gateway listens on its inner
+// ports; an Application there is still probed, over TLS.
+func TestProbeRoute_BehindTheFirewall(t *testing.T) {
+	dyn := newDyn(gatewayService("kube-system", "cilium-gateway-cilium-gateway",
+		map[string]interface{}{"name": "port-8081", "port": int64(8081)},
+		map[string]interface{}{"name": "port-8444", "port": int64(8444)}))
+	fp := &fakeProber{code: 200}
+	v := ProbeRoute(context.Background(), dyn, fp, route("acme", "wp", nil, []interface{}{"wp.acme.omani.homes"}, mainGateway), "/healthz")
+	if v.Status != "True" || v.Reason != ReasonServing {
+		t.Fatalf("verdict = %+v, want True/%s", v, ReasonServing)
+	}
+	want := Probe{Addr: "192.0.2.11:8444", Host: "wp.acme.omani.homes", Path: "/healthz", TLS: true}
+	if len(fp.calls) != 1 || fp.calls[0] != want {
+		t.Fatalf("probes = %+v, want one: %+v", fp.calls, want)
 	}
 }
 

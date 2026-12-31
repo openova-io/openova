@@ -45,6 +45,10 @@ type n331Pack struct {
 	sharedHTTP, sharedHTTPS   int
 }
 
+// The inner ports of the shared Gateway behind the firewall waf-coraza, whose
+// front takes 443 and 80 (README of platform/sovereign-tls-vars).
+const n331InnerHTTP, n331InnerHTTPS = 8081, 8444
+
 var n331Key = regexp.MustCompile(`^\s*(CILIUM_GATEWAY_HOSTNETWORK_ENABLED|CONSOLE_GATEWAY_HTTP_PORT|CONSOLE_GATEWAY_HTTPS_PORT)\s*[:=]\s*"([^"]*)"`)
 
 // n331Packs reads the substitutes of every provider pack, and the fixed pack
@@ -453,6 +457,14 @@ func TestSovereignTLS_ConsoleHostAnswersOnNodePort80(t *testing.T) {
 	for _, p := range n331Packs(t, root) {
 		for _, lay := range layouts {
 			t.Run(p.file+": "+lay.name, func(t *testing.T) {
+				// Behind the firewall the front hands port 80 to the shared
+				// Gateway's inner HTTP port: the same answer must stand there.
+				behind := p
+				behind.sharedHTTP, behind.sharedHTTPS = n331InnerHTTP, n331InnerHTTPS
+				inner := n331Tree(t, root, n331Vars(t, root, lay.zones, behind))
+				if got := n331Answer(t, inner, host, n331InnerHTTP, "HTTP"); got != want {
+					t.Errorf("behind the firewall GET http://%s/ on the shared Gateway's inner port %d answers %s, want %s", host, n331InnerHTTP, got, want)
+				}
 				docs := n331Tree(t, root, n331Vars(t, root, lay.zones, p))
 				if got := n331Answer(t, docs, host, 80, "HTTP"); got != want {
 					t.Errorf("GET http://%s/ on node port 80 answers %s, want %s", host, got, want)

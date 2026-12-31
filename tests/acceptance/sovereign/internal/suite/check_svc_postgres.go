@@ -209,37 +209,7 @@ func (c svcPGCheck) bound(ctx context.Context, region kube.Region, ev Evidence, 
 }
 
 // proof waits until the function test of every HelmRelease of app has a
-// result, and wants each to pass. A release without a function test fails.
+// result, and wants each to pass (proofsAwait).
 func (c svcPGCheck) proof(ctx context.Context, region kube.Region, ev Evidence, app string) error {
-	results := map[string]string{}
-	ev["function_tests"] = results
-	_, err := poll(ctx, c.waits.proof, c.waits.every, func() (bool, string, error) {
-		out, err := c.kubectl(region, ctx, nil, "-n", svcPGOrg, "get", "helmreleases.helm.toolkit.fluxcd.io", "-l", secAppAppLabel+"="+app, "-o", "json")
-		if err != nil {
-			return false, err.Error(), nil
-		}
-		var list struct {
-			Items []kube.Object `json:"items"`
-		}
-		if err := json.Unmarshal(out, &list); err != nil {
-			return false, "", fmt.Errorf("the HelmReleases of %s are not JSON: %v", app, err)
-		}
-		if len(list.Items) == 0 {
-			return false, fmt.Sprintf("no HelmRelease labelled %s=%s in namespace %s", secAppAppLabel, app, svcPGOrg), nil
-		}
-		pending := ""
-		for _, hr := range list.Items {
-			result, why := proofOf(hr)
-			results[hr.Name()] = nonEmpty(why, result)
-			switch result {
-			case proofPass:
-			case proofPending:
-				pending = hr.Name() + ": " + why
-			default:
-				return false, "", fmt.Errorf("the function test of %s is %s: %s", hr.Name(), result, why)
-			}
-		}
-		return pending == "", pending, nil
-	})
-	return err
+	return proofsAwait(ctx, c.kubectl, region, c.waits.proof, c.waits.every, ev, svcPGOrg, app, nil)
 }

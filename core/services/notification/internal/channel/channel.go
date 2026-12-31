@@ -17,6 +17,7 @@ type Message struct {
 	CallerName string // the registered display name of the caller
 	Operator   string // the domain the channel sends from; set by the channel
 	Request    notice.Request
+	Texts      Renderer // the product's own notice type; nil means the catalogue
 }
 
 // Rendered is the text of a message on one channel.
@@ -48,8 +49,8 @@ type Channel interface {
 	Send(ctx context.Context, m Message, r Rendered) (Result, error)
 }
 
-// Renderer turns a notice into text for one channel. The catalogue is the
-// implementation.
+// Renderer turns a notice into text for one channel: the catalogue, or the one
+// type a product registered.
 type Renderer interface {
 	Render(channel string, m Message) (Rendered, error)
 }

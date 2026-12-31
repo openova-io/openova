@@ -45,6 +45,9 @@ type runner struct {
 	providersRequested map[string]string
 
 	app app
+	// conformancePrepared is true once the run prepared the Organization
+	// conformance (fixture_conformance.go).
+	conformancePrepared bool
 }
 
 // app is the Application under test and what was written into it.

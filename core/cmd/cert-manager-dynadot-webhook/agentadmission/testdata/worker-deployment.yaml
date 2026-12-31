@@ -1,0 +1,58 @@
+# The Deployment of one Organization's agent workers in ate-system, in the shape
+# the Substrate v1.0.0 writes it (buildDeploymentApplyConfig).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agents-acme
+  namespace: ate-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: agents-acme
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: agents-acme
+    spec:
+      serviceAccountName: agents-acme
+      containers:
+        - name: worker
+          image: registry.example.test/proxy-ghcr/kagent-dev/substrate/ateworker-gvisor@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          securityContext:
+            privileged: false
+          env:
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: OTEL_TRACES_EXPORTER
+              value: otlp
+      volumes:
+        - name: worker-capacity
+          downwardAPI:
+            items:
+              - path: cpu
+                resourceFieldRef:
+                  containerName: worker
+                  resource: limits.cpu
+        - name: ate-base
+          hostPath:
+            path: /var/lib/ate
+            type: DirectoryOrCreate
+        - name: atunnel-identity
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+              - clusterTrustBundle:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  path: trust-bundle.pem
+        - name: atunnel-egress-trust
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  path: trust-bundle.pem

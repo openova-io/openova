@@ -319,13 +319,18 @@ func TestRunPassesOnEventsWithoutAPoll(t *testing.T) {
 	if src.user != subscriber {
 		t.Errorf("subscribed as %q", src.user)
 	}
-	if _, ok := src.kinds["organization"]; !ok || len(src.kinds) != 2 {
-		t.Errorf("kinds = %v, want organization and namespace", src.kinds)
+	if _, ok := src.kinds["organization"]; !ok || len(src.kinds) != 3 {
+		t.Errorf("kinds = %v, want organization, namespace and environment", src.kinds)
+	}
+	if _, ok := src.kinds["environment"]; !ok {
+		t.Errorf("kinds = %v: the initial Applications of a held record wait for its Environment", src.kinds)
 	}
 
 	src.ch <- k8scache.Event{Kind: "organization", Type: k8scache.EventModified}
 	wait(t, c)
 	src.ch <- k8scache.Event{Kind: "namespace", Type: k8scache.EventAdded}
+	wait(t, c)
+	src.ch <- k8scache.Event{Kind: "environment", Type: k8scache.EventAdded}
 	wait(t, c)
 
 	// A namespace that changes or goes away, or another kind, is not a pass.
@@ -339,8 +344,8 @@ func TestRunPassesOnEventsWithoutAPoll(t *testing.T) {
 		t.Fatal("a burst with one relevant event made more than one pass")
 	case <-time.After(100 * time.Millisecond):
 	}
-	if c.count() != 4 {
-		t.Errorf("passes = %d, want 4", c.count())
+	if c.count() != 5 {
+		t.Errorf("passes = %d, want 5", c.count())
 	}
 	stop()
 	<-done
@@ -371,8 +376,8 @@ func TestRunCoalescesQueuedEvents(t *testing.T) {
 }
 
 // TestRelevant — a pass answers every event of an Organization object and a
-// namespace that was added; a namespace that changes or goes away, and any
-// other kind, makes no pass.
+// namespace or an Environment that was added; one that changes or goes away,
+// and any other kind, makes no pass.
 func TestRelevant(t *testing.T) {
 	for _, tc := range []struct {
 		kind string
@@ -385,6 +390,9 @@ func TestRelevant(t *testing.T) {
 		{"namespace", k8scache.EventAdded, true},
 		{"namespace", k8scache.EventModified, false},
 		{"namespace", k8scache.EventDeleted, false},
+		{"environment", k8scache.EventAdded, true},
+		{"environment", k8scache.EventModified, false},
+		{"environment", k8scache.EventDeleted, false},
 		{"pod", k8scache.EventAdded, false},
 	} {
 		if got := relevant(k8scache.Event{Kind: tc.kind, Type: tc.typ}); got != tc.want {

@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/application/admission"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
@@ -124,6 +125,8 @@ var errNoInitialApplicationRenderer = errors.New("the GitOps writer renders no o
 // the names orgintake.HandleCreate and HandleApplications pass for the storefront) through the
 // console's create function, the overlay templates' Helm values as parameters. A
 // file there is Present; one not committed yet is Waiting with the reason.
+// Once none waits it writes the Organization's sections of the shared
+// implementations from its Application files (binding.RestoreSections).
 func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.OrganizationProvisionRecord, list func(plan string) ([]string, error)) (orgintake.Applications, error) {
 	out := orgintake.Applications{Committed: []string{}, Present: []string{}, Waiting: []orgintake.Waiting{}, Refused: []orgintake.Waiting{}}
 	names, err := list(rec.PlanSlug)
@@ -187,5 +190,8 @@ func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.Orga
 			out.Waiting = append(out.Waiting, orgintake.Waiting{Name: name, Reason: cerr.Code + ": " + cerr.Message})
 		}
 	}
-	return out, nil
+	if !out.Complete() {
+		return out, nil
+	}
+	return out, binding.RestoreSections(ctx, h.appIntent, h.endpointDeps.CapabilityIndex, org, binding.VersionOf(h.resolveBlueprintMeta, func(m *blueprintMeta) string { return m.Version }), intentAuthor(ctx), h.log)
 }

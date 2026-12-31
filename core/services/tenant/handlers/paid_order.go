@@ -83,6 +83,33 @@ func (h *Handler) paidOrder(ctx context.Context, authorization, id string) (*lau
 type adminStore interface {
 	paidStore
 	recordChanger
+	ownerRestorer
+}
+
+// ownerRestorer is the part of the store that gives a restored Organization
+// its owner back.
+type ownerRestorer interface {
+	ListMembers(ctx context.Context, tenantID string) ([]store.Member, error)
+	AddMember(ctx context.Context, m *store.Member) error
+}
+
+// restoreOwner makes the owner a member again when no member is left. Only the
+// deletion empties the list (members_consumer.go), and without a membership the
+// restored Organization is missing from its owner's list. The other members are
+// gone with the purge; the owner invites them again. Repeating it adds no
+// second owner.
+func restoreOwner(ctx context.Context, s ownerRestorer, tenant *store.Tenant) error {
+	if tenant.OwnerID == "" {
+		return nil
+	}
+	members, err := s.ListMembers(ctx, tenant.ID)
+	if err != nil || len(members) > 0 {
+		return err
+	}
+	return s.AddMember(ctx, &store.Member{
+		TenantID: tenant.ID, UserID: tenant.OwnerID, Email: tenant.OwnerEmail, Role: "owner",
+		JoinedAt: time.Now().UTC(),
+	})
 }
 
 // setStatus is AdminUpdateStatus after its checks of the request.
@@ -121,6 +148,15 @@ func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, s adminStore
 	switch {
 	case refused != nil:
 		instead()
+	case tenant != nil && status != statusDeleted:
+		// Any status but deleted restores a deleted Organization, and its
+		// owner gets it back.
+		if err := restoreOwner(r.Context(), s, tenant); err != nil {
+			slog.Error("failed to restore the owner as member", "tenant_id", id, "error", err)
+			respond.Error(w, http.StatusInternalServerError, "the status is set, but the owner has no access yet; send the request again")
+			return
+		}
+		respond.OK(w, tenant)
 	case tenant != nil:
 		respond.OK(w, tenant)
 	}

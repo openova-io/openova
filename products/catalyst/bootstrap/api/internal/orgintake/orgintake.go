@@ -43,6 +43,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -315,6 +316,8 @@ func checkFields(req *request) (string, string) {
 	switch {
 	case !slugRE.MatchString(req.Slug):
 		return "invalid-slug", fmt.Sprintf("slug %q must match %s", req.Slug, slugRE)
+	case intent.ReservedOrganizationSlug(req.Slug):
+		return "slug-taken", intent.OrganizationNameTaken
 	case !strings.Contains(req.OwnerEmail, "@") || strings.TrimSpace(req.OwnerEmail) != req.OwnerEmail:
 		return "invalid-owner-email", fmt.Sprintf("ownerEmail %q is not an address", req.OwnerEmail)
 	case !labelRE.MatchString(req.TenantID):
@@ -392,6 +395,11 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 			return file, ans, true
 		case !errors.Is(err, gitwrite.ErrNotFound):
 			intent.WriteRefusal(w, err)
+			return nil, ans, false
+		}
+		// A name is not given again while anything of its former Organization stands.
+		if ref := binding.NameFree(ctx, d, nil, slug); ref != nil {
+			refused(w, ref)
 			return nil, ans, false
 		}
 		out, err := intent.CreateOrganization(ctx, d, obj, gitwrite.Identity{}, gitwrite.ViaEvent)
@@ -485,6 +493,17 @@ func waitNamespace(ctx context.Context, d intent.Deps, name string) bool {
 // refuse writes a refusal: a code and a sentence.
 func refuse(w http.ResponseWriter, status int, code, detail string) {
 	writeJSON(w, status, map[string]string{"error": code, "detail": detail})
+}
+
+// refused answers the failure of a removal or of the check of a name: a *binding.Refusal in this route's own body,
+// any other as intent.WriteRefusal.
+func refused(w http.ResponseWriter, err error) {
+	var ref *binding.Refusal
+	if errors.As(err, &ref) {
+		refuse(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	intent.WriteRefusal(w, err)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

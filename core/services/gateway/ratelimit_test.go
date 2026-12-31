@@ -31,82 +31,34 @@ func TestParseTrustedProxies(t *testing.T) {
 	}
 }
 
-func TestClientIP_UntrustedPeerIgnoresForwardedHeaders(t *testing.T) {
-	trusted := parseTrustedProxies("10.42.0.0/16")
-
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "203.0.113.5:54321" // public internet, untrusted
-	req.Header.Set("X-Forwarded-For", "1.2.3.4")
-	req.Header.Set("X-Real-IP", "5.6.7.8")
-
-	got := clientIP(req, trusted)
-	if got != "203.0.113.5" {
-		t.Fatalf("untrusted peer with forged XFF/X-Real-IP: got %q, want %q", got, "203.0.113.5")
-	}
-}
-
-func TestClientIP_TrustedPeerHonoursXForwardedFor(t *testing.T) {
-	trusted := parseTrustedProxies("10.42.0.0/16")
-
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "10.42.0.174:54321" // traefik pod, trusted
-	req.Header.Set("X-Forwarded-For", "203.0.113.99")
-
-	got := clientIP(req, trusted)
-	if got != "203.0.113.99" {
-		t.Fatalf("trusted proxy XFF: got %q, want %q", got, "203.0.113.99")
-	}
-}
-
-func TestClientIP_TrustedPeerPrefersXRealIP(t *testing.T) {
-	trusted := parseTrustedProxies("10.42.0.0/16")
-
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "10.42.0.174:54321"
-	req.Header.Set("X-Real-IP", "203.0.113.10")
-	req.Header.Set("X-Forwarded-For", "192.0.2.1")
-
-	got := clientIP(req, trusted)
-	if got != "203.0.113.10" {
-		t.Fatalf("X-Real-IP should take precedence: got %q, want %q", got, "203.0.113.10")
-	}
-}
-
-func TestClientIP_ChainWalksRightToLeftStoppingAtUntrustedHop(t *testing.T) {
-	trusted := parseTrustedProxies("10.42.0.0/16,192.168.1.0/24")
-
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "10.42.0.174:54321"
-	// Chain: client -> edge(untrusted) -> internal-proxy -> gateway
-	req.Header.Set("X-Forwarded-For", "203.0.113.99, 198.51.100.5, 192.168.1.10")
-
-	got := clientIP(req, trusted)
-	if got != "198.51.100.5" {
-		t.Fatalf("should return first untrusted hop walking right-to-left: got %q, want %q", got, "198.51.100.5")
-	}
-}
-
-func TestClientIP_NoTrustedProxiesFallsBackToRemoteAddr(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "10.42.0.174:54321"
-	req.Header.Set("X-Forwarded-For", "203.0.113.99")
-
-	got := clientIP(req, nil)
-	if got != "10.42.0.174" {
-		t.Fatalf("with no trusted proxies configured, XFF must be ignored: got %q, want %q", got, "10.42.0.174")
-	}
-}
-
-func TestClientIP_MalformedXFFFallsBackToPeer(t *testing.T) {
-	trusted := parseTrustedProxies("10.42.0.0/16")
-
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "10.42.0.174:54321"
-	req.Header.Set("X-Forwarded-For", "not-an-ip")
-
-	got := clientIP(req, trusted)
-	if got != "10.42.0.174" {
-		t.Fatalf("malformed XFF: got %q, want fallback to peer %q", got, "10.42.0.174")
+func TestClientIP(t *testing.T) {
+	regions := parseTrustedProxies("10.42.0.0/15")
+	forwarded := func(v ...string) http.Header { return http.Header{"X-Forwarded-For": v} }
+	const proxy = "10.42.0.174:54321"
+	for _, c := range []struct {
+		name, peer string
+		trusted    []*net.IPNet
+		header     http.Header
+		want       string
+	}{
+		{"what the platform's proxy sends", proxy, regions, forwarded("203.0.113.99"), "203.0.113.99"},
+		{"the same from the second region", "10.43.0.9:54321", regions, forwarded("203.0.113.99"), "203.0.113.99"},
+		{"over IPv6", proxy, regions, forwarded("2001:db8::7"), "2001:db8::7"},
+		{"the caller's own entries before the proxy's", proxy, regions, forwarded("192.0.2.1, 10.42.0.5, 203.0.113.99"), "203.0.113.99"},
+		{"the caller's own entries on a line of their own", proxy, regions, forwarded("192.0.2.1", "203.0.113.99"), "203.0.113.99"},
+		{"a Pod that came through the public name", proxy, regions, forwarded("192.0.2.1, 10.43.7.7"), "10.43.7.7"},
+		{"X-Real-IP beside the proxy's word", proxy, regions, http.Header{"X-Real-Ip": {"192.0.2.1"}, "X-Forwarded-For": {"203.0.113.99"}}, "203.0.113.99"},
+		{"X-Real-IP alone", proxy, regions, http.Header{"X-Real-Ip": {"192.0.2.1"}}, "10.42.0.174"},
+		{"no address in the last place", proxy, regions, forwarded("192.0.2.1, not-an-ip"), "10.42.0.174"},
+		{"an empty last place", proxy, regions, forwarded("192.0.2.1, "), "10.42.0.174"},
+		{"a peer that is no proxy of ours", "203.0.113.5:54321", regions, http.Header{"X-Real-Ip": {"192.0.2.1"}, "X-Forwarded-For": {"192.0.2.2"}}, "203.0.113.5"},
+		{"no trusted range", proxy, nil, forwarded("203.0.113.99"), "10.42.0.174"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr, r.Header = c.peer, c.header
+		if got := clientIP(r, c.trusted); got != c.want {
+			t.Errorf("%s: counted under %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

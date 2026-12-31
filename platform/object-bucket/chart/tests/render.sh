@@ -6,8 +6,8 @@
 #    every entry that is not a Context of object-storage v1 of its own consumer is refused.
 # S  The rendered script (files/context.sh) of the rendered Job, run with stubs of weed and curl
 #    that keep the state of SeaweedFS and OpenBao in files: what it makes, keeps and deletes.
-#    helm template has no cluster, so the removal Job (lookup of the live list) is not rendered;
-#    S8 runs the same script with MODE=remove. The weed stub refuses what weed 4.22 refuses
+#    helm template has no cluster, so R12 gives the live list as .Values.previousContexts and S13
+#    runs the removal Job it renders. The weed stub refuses what weed 4.22 refuses
 #    (-collection on a /buckets/ prefix, a ttl outside 1-255) and can lose a write of the rule
 #    file to another Job (S9). The curl stub refuses a write with cas 0 on a path that holds a
 #    binding, as OpenBao's KV v2 does, so a binding is never written over (S10, S11).
@@ -173,6 +173,46 @@ for i in $(seq 0 $(($(jq '.documents | length' "$PROJECTED") - 1))); do
     --set-json "organizationContexts=$doc" --namespace seaweedfs
 done
 
+# R12 The list the cluster holds (previousContexts) and the Organizations' sections: what an upgrade removes.
+with_id() { sed "s/\"mode\":\"shared\"/\"mode\":\"shared\",\"organizationId\":\"$1\"/"; }  # a Context of an Organization with this id
+list_of() { q 'select(.kind == "ConfigMap" and .metadata.name == "ob-contexts") | .data' "$1" | yq -o=json -I=0; }   # list_of <render>
+gone() {  # gone <out> <render before> <organizationContexts JSON> [buckets JSON]: the next revision after <render before>
+  render "$1" "${4:-[]}" --set-json "previousContexts=$(list_of "$2")" --set-json "organizationContexts=$3"
+}
+removal() { yq ea -o=json -I=0 '[select(.kind == "Job")] | map([.metadata.annotations["helm.sh/hook"] // "", (.spec.template.spec.containers[0].env | map(select(.name == "MODE" or .name == "DELETE_BUCKET" or .name == "BUCKET") | .value) | join(" "))])' "$1"; }
+names_of() { q 'select(.kind == "ConfigMap" and .metadata.name == "ob-contexts") | .metadata.annotations["catalyst.openova.io/context-namespaces"]' "$1"; }
+render "$TMP/before.yaml" '[]' --set-json "organizationContexts={\"acme\":{\"acme\":[$(ctx acme probe objects)]}}"
+check "R12 the list's annotation names the Organization that holds a bucket" test "$(names_of "$TMP/before.yaml")" = acme
+gone "$TMP/uninstalled.yaml" "$TMP/before.yaml" '{}'
+check "R12 an uninstalled Application: its Job deletes the key and the binding, never the bucket" \
+  test "$(removal "$TMP/uninstalled.yaml")" = "[[\"pre-upgrade\",\"remove $B1\"]]"
+check "R12 the kept bucket stays in the list, with its Organization" \
+  test "$(list_of "$TMP/uninstalled.yaml" | jq -r ".[\"$B1\"]" | jq -c '[.bucket, .kept]') $(names_of "$TMP/uninstalled.yaml")" = "[\"$B1\",true] acme"
+gone "$TMP/still.yaml" "$TMP/uninstalled.yaml" '{}'
+check "R12 the next upgrade keeps it with no second Job, and the same list" \
+  test "$(removal "$TMP/still.yaml") $(list_of "$TMP/still.yaml")" = "[] $(list_of "$TMP/uninstalled.yaml")"
+gone "$TMP/back.yaml" "$TMP/uninstalled.yaml" "{\"acme\":{\"acme\":[$(ctx acme probe objects)]}}"
+check "R12 the Application installed again has its bucket again, no longer marked as kept" \
+  test "$(removal "$TMP/back.yaml") $(list_of "$TMP/back.yaml")" = "[[\"\",\"create $B1\"]] $(list_of "$TMP/before.yaml")"
+for from in before uninstalled; do
+  gone "$TMP/removed-$from.yaml" "$TMP/$from.yaml" '{"acme":{}}'
+  check "R12 a removed Organization (list $from): one Job deletes the bucket too, and the list is empty" \
+    test "$(removal "$TMP/removed-$from.yaml") $(list_of "$TMP/removed-$from.yaml") $(names_of "$TMP/removed-$from.yaml")" = "[[\"pre-upgrade\",\"remove true $B1\"]] null "
+done
+gone "$TMP/other.yaml" "$TMP/before.yaml" "{\"beta\":{},\"acme\":{\"acme\":[$(ctx acme probe objects)]}}"
+check "R12 the removal of another Organization changes nothing for this one" \
+  test "$(removal "$TMP/other.yaml") $(list_of "$TMP/other.yaml")" = "[[\"\",\"create $B1\"]] $(list_of "$TMP/before.yaml")"
+gone "$TMP/platform.yaml" "$TMP/before.yaml" '{"acme":{}}' "[$(ctx acme other logs)]"
+check "R12 a namespace of the release's own buckets is no removed Organization: its bucket is kept" \
+  bash -c 'grep -q -F "\"remove $2\"" <<<"$1" && ! grep -q -F "remove true" <<<"$1"' _ "$(removal "$TMP/platform.yaml")" "$B1"
+gone "$TMP/lockgone.yaml" "$TMP/locked.yaml" '{"acme":{}}'
+check "R12 a bucket with an object lock is never deleted" \
+  test "$(removal "$TMP/lockgone.yaml") $(names_of "$TMP/lockgone.yaml")" = "[[\"pre-upgrade\",\"remove $BL\"]] acme"
+render "$TMP/first.yaml" "[$(ctx acme probe objects | with_id first)]"
+render "$TMP/second.yaml" "[$(ctx acme probe objects | with_id second)]"
+check "R12 an Organization's id is in the bucket's name: a second Organization of the name has another bucket" \
+  test "$(jobenv "$TMP/first.yaml" BUCKET) $(jobenv "$TMP/second.yaml" BUCKET)" = "$(expected_bucket acme probe objects /first) $(expected_bucket acme probe objects /second)"
+
 echo "S  the rendered script against stubs of weed and curl"
 STUB=$TMP/stub
 mkdir -p "$STUB/bin"
@@ -190,6 +230,12 @@ s3.bucket.create)
   b=$(flag name)
   touch "$STATE/buckets/$b"
   case " $rest " in *" -withLock "*) touch "$STATE/locks/$b" "$STATE/versioning/$b" ;; esac ;;
+s3.bucket.delete)
+  # As weed 4.22 (weed/shell/command_s3_bucket_delete.go): the bucket goes with its objects; one that
+  # is not there is an error.
+  b=$(flag name)
+  [ -e "$STATE/buckets/$b" ] || { echo "error: lookup bucket $b: filer: no entry is found in filer store" >&2; exit 0; }
+  [ -e "$STATE/ignore-delete" ] || rm -f "$STATE/buckets/$b" "$STATE/versioning/$b" ;;
 s3.bucket.lock)
   # As weed 4.22 (weed/shell/command_s3_bucket_lock.go): -enable locks an existing bucket too, with
   # versioning, and never unlocks; no -enable prints the state.
@@ -455,6 +501,32 @@ check "S8 it deletes the key and the binding and keeps the bucket" \
   test "$(tail -n 1 "$TMP/s8.out")" = "OBJECT-BUCKET pass acme/probe/objects key of $B1 deleted, binding $P deleted, bucket $B1 kept" \
   -a ! -e "$STATE/users/$B1" -a ! -e "$KV" -a -e "$STATE/buckets/$B1"
 check "S8 the binding is deleted through its metadata, the producer's only delete" grep -q -x "DELETE mounted/metadata/acme/shared/binding-objects/e1" "$STATE/curl.log"
+
+# S13 The Organization is removed (the Job R12 renders for it), then its name is given again.
+reset_state
+runs "$TMP/one.yaml" "$TMP/s13a.out" || true
+echo "object of the first" >"$STATE/buckets/$B1"
+echo 1 >"$STATE/lose-writes"
+check "S13 the removal of an Organization exits 0" runs "$TMP/removed-before.yaml" "$TMP/s13.out"
+check "S13 it deletes the key, the binding, the bucket with its objects and its storage rule" \
+  test "$(tail -n 1 "$TMP/s13.out")" = "OBJECT-BUCKET pass acme/probe/objects key of $B1 deleted, binding $P deleted, bucket $B1 deleted with its objects" \
+  -a -z "$(ls -A "$STATE/buckets" "$STATE/rules" "$STATE/users" | grep -v -e ':$' -e '^$')" -a ! -e "$KV"
+check "S13 a second run finds nothing and exits 0" runs "$TMP/removed-before.yaml" "$TMP/s13b.out"
+check "S13 and says so" test "$(tail -n 1 "$TMP/s13b.out")" = "OBJECT-BUCKET pass acme/probe/objects key of $B1 absent, binding $P absent, bucket $B1 absent"
+check "S13 the next Organization of the name gets an empty bucket" \
+  test "$(runs "$TMP/one.yaml" "$TMP/s13c.out"; echo $?),$(test -e "$STATE/buckets/$B1" -a ! -s "$STATE/buckets/$B1" && echo empty)" = 0,empty
+reset_state
+runs "$TMP/one.yaml" "$TMP/s13d.out" || true
+runs "$TMP/one.yaml" "$TMP/s13e.out" MODE=remove || true
+check "S13 a bucket kept from an uninstalled Application goes with the Organization too" \
+  test "$(runs "$TMP/removed-uninstalled.yaml" "$TMP/s13f.out"; echo $?),$(test ! -e "$STATE/buckets/$B1" && echo gone)" = 0,gone
+for stop in fail-s3.bucket.delete ignore-delete; do
+  reset_state
+  runs "$TMP/one.yaml" "$TMP/s13g.out" || true
+  touch "$STATE/$stop"
+  check "S13 a bucket that is not deleted ($stop): the run fails" fails runs "$TMP/removed-before.yaml" "$TMP/s13h-$stop.out"
+  check "S13 and names the bucket" bash -c 'grep -q -F "OBJECT-BUCKET fail acme/probe/objects delete bucket $2: " "$1"' _ "$TMP/s13h-$stop.out" "$B1"
+done
 
 reset_state
 echo 2 >"$STATE/lose-writes"

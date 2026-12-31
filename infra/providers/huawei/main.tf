@@ -1179,8 +1179,8 @@ locals {
   # is sent (scripts/check-cloudinit-primary-kubeconfig-capture.sh runs it).
   #
   # #5042(b) / CLD-132 — the second item writes the failure-mark helper
-  # /var/lib/catalyst/mark (mode 0700, root only: it carries the bearer
-  # token). The shared template calls it through fail_mark_cmd at every
+  # /var/lib/catalyst/mark (mode 0700, root only). The shared template calls
+  # it through fail_mark_cmd at every
   # fail-loud exit and once at the end: it touches the named marker and
   # echoes it into the log; when the push is configured it then waits a
   # second for the log to flush and pushes /var/log/cloud-init-output.log to
@@ -1189,9 +1189,28 @@ locals {
   # uploader above stopped is otherwise forensic-blind (hw247). The push carries ?node=$(hostname), so
   # a multi-region Sovereign keeps every control plane's log (#6339). The
   # callers append ||true, so a failed push never masks the leg's exit code.
+  #
+  # INF-625 — every send here and in kubeconfig_put_block checks the parent's
+  # certificate, as the other clouds do and as this node's downloads do. The
+  # token never stands in a process argument: curl reads its header from
+  # push.header (root only), written by the shell's own printf. The uploader
+  # removes that file once cloud-init has ended, so the mark helper and the
+  # post-back, which run inside cloud-init, always find it. After
+  # cloud-init-complete it sends once more and stops; the 30 s let the last
+  # call of the mark helper finish.
+  #
+  # INF-628 — the one sender of both is the file push, which holds no token. It
+  # prints a line when the report did not arrive: "log push: HTTP 401" when the
+  # parent answered with anything but a 2xx, "log push: curl: (7) ..." when it
+  # could not be reached. The mark helper runs inside cloud-init, so the line
+  # stands in this node's log. The uploader has no output of its own: it appends
+  # the line, and only when it differs from the last one (curl's " after N ms"
+  # is cut off for that).
   provider_prelude_huawei = <<-EOT
     - |
       if [ -n "${var.deployment_id}" ] && [ -n "${var.kubeconfig_bearer_token}" ] && [ -n "${var.catalyst_api_url}" ]; then
+        (umask 077; printf 'Authorization: Bearer %s\n' '${var.kubeconfig_bearer_token}' >/var/lib/catalyst/push.header)
+        printf '%s\n' 'curl -4 -sS -X PUT -H @/var/lib/catalyst/push.header -H "Content-Type: text/plain" --data-binary @/var/log/cloud-init-output.log --max-time 20 "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/cloudinit-log?node=$(hostname)" -o /dev/null -w "HTTP %%{http_code}\n" 2>&1 | sed "/^HTTP 2/d;s/ after .*//;s/^/log push: /;q"' >/var/lib/catalyst/push
         nohup sh -c '
           n=0
           # #5042: -4 forces IPv4. This loop runs in the prelude BEFORE the
@@ -1201,20 +1220,21 @@ locals {
           # forensic-blind (hw247 GET cloudinit-log 404). 60 iters (~50min) covers
           # a slow 2-region bootstrap.
           while [ "$${n}" -lt 60 ]; do
-            curl -4 -sk -X PUT \
-              -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" \
-              -H "Content-Type: text/plain" \
-              --data-binary @/var/log/cloud-init-output.log \
-              --max-time 20 \
-              "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/cloudinit-log?node=$(hostname)" >/dev/null 2>&1 || true
+            [ ! -e /var/lib/catalyst/cloud-init-complete ] || n=60
+            e=$(sh /var/lib/catalyst/push)
+            [ "$e" = "$p" ] || [ -z "$e" ] || echo "$e" >>/var/log/cloud-init-output.log
+            p=$e
             n=$((n+1))
             sleep 30
           done
+          cloud-init status --wait
+          sleep 30
+          rm -f /var/lib/catalyst/push.header
         ' >/dev/null 2>&1 &
       fi
     - |
       install -m 700 /dev/null /var/lib/catalyst/mark
-      printf '%s\n' 'touch "/var/lib/catalyst/$1"' 'echo "CLOUDINIT-SENTINEL: $1"'%{if var.deployment_id != "" && var.kubeconfig_bearer_token != "" && var.catalyst_api_url != ""} 'sleep 1' 'curl -4 -sk -X PUT -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" -H "Content-Type: text/plain" --data-binary @/var/log/cloud-init-output.log --max-time 20 "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/cloudinit-log?node=$(hostname)" >/dev/null 2>&1'%{endif} >/var/lib/catalyst/mark
+      printf '%s\n' 'touch "/var/lib/catalyst/$1"' 'echo "CLOUDINIT-SENTINEL: $1"'%{if var.deployment_id != "" && var.kubeconfig_bearer_token != "" && var.catalyst_api_url != ""} 'sleep 1' 'sh /var/lib/catalyst/push'%{endif} >/var/lib/catalyst/mark
   EOT
 
   # HCS-specific k3s flags. NO OIDC (HCS Sovereigns don't wire kubectl-SSO at
@@ -1512,7 +1532,6 @@ locals {
         kubeconfig_server_ip        = huaweicloud_vpc_eip.cp[idx == 0 ? local.region_keys[0] : r.code].publicip.0.ip_address
         kubeconfig_primary_host     = "${local.name_prefix}-${local.region_keys[0]}-cp1-${substr(sha256("${var.deployment_id}-${local.region_keys[0]}-cp0-${var.retry_attempt}"), 0, 6)}"
         kubeconfig_channel_node_ip  = true
-        kubeconfig_insecure_tls     = true
         kubeconfig_retries          = 12
         kubeconfig_retry_seconds    = 30
         k3s_node_region             = r.code
@@ -1585,11 +1604,11 @@ locals {
     # SOV-153 (D5): the Hetzner form, rewritten in place (the shared template
     # removes the file later); curl retries 12 x 30 s, any non-2xx retried.
     sed -i "s|https://127.0.0.1:6443|https://${huaweicloud_vpc_eip.cp[local.region_keys[0]].publicip.0.ip_address}:6443|" /var/lib/catalyst/parent-bootstrap.kubeconfig
-    LAST_CODE=$(curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w '%%{http_code}' -X PUT -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" -H "Content-Type: application/x-yaml" --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig")
+    LAST_CODE=$(curl -fsS --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w '%%{http_code}' -X PUT -H @/var/lib/catalyst/push.header -H "Content-Type: application/x-yaml" --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig")
     echo "primary kubeconfig PUT-back -> HTTP $${LAST_CODE}"
     case "$${LAST_CODE}" in 2*) ;; *)
       echo "PRIMARY-KUBECONFIG-CAPTURE-FAILED region=${local.region_keys[0]} lastHTTP=$${LAST_CODE} after 12 retries; GET /api/v1/deployments/${var.deployment_id}/kubeconfig stays 409 until this is repaired"
-      jq -n --arg ip "$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig '{deploymentId:"${var.deployment_id}",regionKey:"${local.region_keys[0]}",kubeconfigYaml:$kc,nodeInternalIp:$ip}' | curl -sSk --max-time 15 -o /dev/null -w 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=${local.region_keys[0]} -> HTTP %%{http_code}\n' -X POST -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" -H "Content-Type: application/json" --data-binary @- "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
+      jq -n --arg ip "$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig '{deploymentId:"${var.deployment_id}",regionKey:"${local.region_keys[0]}",kubeconfigYaml:$kc,nodeInternalIp:$ip}' | curl -sS --max-time 15 -o /dev/null -w 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=${local.region_keys[0]} -> HTTP %%{http_code}\n' -X POST -H @/var/lib/catalyst/push.header -H "Content-Type: application/json" --data-binary @- "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
       sh /var/lib/catalyst/mark kubeconfig-put-FAILED || true;;
     esac
   fi
@@ -1612,7 +1631,7 @@ locals {
   # retries (12 x 30 s, any non-2xx retried, #5012 201 Created accepted).
   if [ -n "${var.deployment_id}" ] && [ -n "${var.kubeconfig_bearer_token}" ] && [ "$${HOSTNAME}" != "$${PRIMARY_HOST}" ] && [ -n "$${MY_REGION}" ] && [ -n "$${MY_EIP}" ]; then
     sed -i "s|https://127.0.0.1:6443|https://$${MY_EIP}:6443|" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig
-    jq -n --arg r "$${MY_REGION}" --arg ip "$${MY_NODE_IP}" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig --rawfile pk /var/lib/catalyst/handover-peer.kubeconfig '{deploymentId:"${var.deployment_id}",regionKey:$r,kubeconfigYaml:$kc,peerKubeconfig:$pk,nodeInternalIp:$ip}' | curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -w 'secondary kubeconfig PUT-back -> HTTP %%{http_code}\n' -X POST -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" -H "Content-Type: application/json" --data-binary @- "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
+    jq -n --arg r "$${MY_REGION}" --arg ip "$${MY_NODE_IP}" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig --rawfile pk /var/lib/catalyst/handover-peer.kubeconfig '{deploymentId:"${var.deployment_id}",regionKey:$r,kubeconfigYaml:$kc,peerKubeconfig:$pk,nodeInternalIp:$ip}' | curl -fsS --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -w 'secondary kubeconfig PUT-back -> HTTP %%{http_code}\n' -X POST -H @/var/lib/catalyst/push.header -H "Content-Type: application/json" --data-binary @- "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
   fi
 %{~endif~}
       PUT

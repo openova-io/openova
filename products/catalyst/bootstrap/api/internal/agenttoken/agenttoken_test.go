@@ -46,7 +46,7 @@ const (
 
 // The conformance entry, the first entry of the default of the chart value
 // agentTokens.callers.
-const chartDefault = `[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}]`
+const chartDefault = `[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe", "correlator", "investigator", "scribe"]}]`
 
 func newSigner(t *testing.T) *handoverjwt.Signer {
 	t.Helper()
@@ -272,7 +272,7 @@ func TestIssueRefusals(t *testing.T) {
 func TestParseCallers(t *testing.T) {
 	got, err := ParseCallers(chartDefault)
 	if err != nil || len(got) != 1 || got[0].Caller != "system:serviceaccount:catalyst-system:catalyst-conformance" ||
-		strings.Join(got[0].Organizations, ",") != "conformance" || got[0].MaxTier != "viewer" || strings.Join(got[0].Agents, ",") != "conformance-probe" {
+		strings.Join(got[0].Organizations, ",") != "conformance" || got[0].MaxTier != "viewer" || strings.Join(got[0].Agents, ",") != "conformance-probe,correlator,investigator,scribe" {
 		t.Fatalf("the chart default parses to %+v, %v", got, err)
 	}
 	for _, bad := range []string{
@@ -457,7 +457,7 @@ func TestAgentTokenThroughTheSessionChain(t *testing.T) {
 
 // The default of the chart value agentTokens.callers: the conformance entry
 // and the entry of the agent workspace of each Organization.
-const shippedDefault = `[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]`
+const shippedDefault = `[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe", "correlator", "investigator", "scribe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]`
 
 // The ServiceAccount the agent workspace runs as, and its agent name.
 const workspaceAccount = "agenity"

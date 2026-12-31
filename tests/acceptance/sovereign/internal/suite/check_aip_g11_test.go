@@ -23,7 +23,8 @@ import (
 )
 
 const (
-	// g11Minted is what the fake console mints; the record must never hold it.
+	// g11Minted begins every token the fake console mints, before the agent it
+	// is for; the record must never hold it.
 	g11Minted = "minted-for-conformance"
 	g11Ready  = `jsonpath={range .status.conditions[?(@.type=="Ready")]}{.status}|{.reason}|{.message}{end}`
 )
@@ -56,9 +57,10 @@ type g11World struct {
 	noAPI     bool
 	noRegion  bool
 	noRoot    bool
-	renewErr  error         // every mint after the first fails with this
+	renewErr  error         // every mint after the first of each agent fails with this
 	renew     time.Duration // how often the token is minted again; 0 is aipG11Renew
 	until     int           // agent-eval runs once the token was minted this many times
+	hangs     string        // every mint after the first of this agent answers only when its context ends
 
 	mints  int            // calls of the mint
 	sends  map[string]int // SendMessage calls per agent
@@ -79,13 +81,14 @@ func newG11World() *g11World {
 	return w
 }
 
-// a2a is the agent runtime: one turn per agent, with the minted token.
+// a2a is the agent runtime: one turn per agent, with the token minted
+// for the agent that is asked.
 func (w *g11World) a2a(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	name, _ := strings.CutPrefix(r.URL.Path, "/agents/conformance/")
 	a := w.agents[name]
-	if a == nil || r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+g11Minted ||
+	if a == nil || r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+g11Minted+"-"+name ||
 		r.Header.Get("Content-Type") != "application/json" || r.Header.Get("A2A-Version") != "1.0" || r.Header.Get("X-User-Id") != aipG08User {
 		w.bad = append(w.bad, fmt.Sprintf("%s %s %v", r.Method, r.URL.Path, r.Header))
 		rw.WriteHeader(http.StatusBadRequest)
@@ -163,20 +166,27 @@ func (w *g11World) run(t *testing.T, id string) *Run {
 		}
 		return addr, func() { w.mu.Lock(); w.stops++; w.mu.Unlock() }, nil
 	}
-	mint := func(_ context.Context, cc *CheckContext, r kube.Region) (string, error) {
-		if cc.API == nil || r.ID != "region-a" {
+	mint := func(ctx context.Context, cc *CheckContext, r kube.Region, agent string) (string, error) {
+		if cc.API == nil || r.ID != "region-a" || !slices.Contains(g11Names, agent) {
 			return "", errors.New("a mint of another run")
+		}
+		w.mu.Lock()
+		hangs := agent == w.hangs && w.mints >= len(g11Names)
+		w.mu.Unlock()
+		if hangs {
+			<-ctx.Done()
+			return "", ctx.Err()
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.mints++
 		switch {
-		case w.mints == 1:
-			return g11Minted, w.mintErr
+		case w.mints <= len(g11Names):
+			return g11Minted + "-" + agent, w.mintErr
 		case w.renewErr != nil:
 			return "", w.renewErr
 		}
-		return fmt.Sprintf("%s-%d", g11Minted, w.mints), nil
+		return fmt.Sprintf("%s-%s-%d", g11Minted, agent, w.mints), nil
 	}
 	build := func(_ context.Context, got, bin string) error {
 		w.mu.Lock()
@@ -205,8 +215,8 @@ func (w *g11World) run(t *testing.T, id string) *Run {
 		}
 		held, err := os.ReadFile(args[5])
 		info, serr := os.Stat(args[5])
-		if err != nil || serr != nil || !strings.HasPrefix(string(held), g11Minted) || info.Mode().Perm() != 0o600 {
-			w.bad = append(w.bad, fmt.Sprintf("the token file %s is not the minted token alone with mode 0600 (%v, %v)", args[5], err, serr))
+		if err != nil || serr != nil || !strings.HasPrefix(string(held), g11Minted+"-"+filepath.Base(args[1])) || info.Mode().Perm() != 0o600 {
+			w.bad = append(w.bad, fmt.Sprintf("the token file %s is not the token minted for the agent alone with mode 0600 (%v, %v)", args[5], err, serr))
 		}
 		for _, name := range g11Names {
 			want := []string{"--run", filepath.Join(root, "products", "agents-service-management", "evals", name),
@@ -287,7 +297,7 @@ func TestAIPG22Check(t *testing.T) {
 			"the Agent conformance/investigator is not Ready: timed out after 300ms; last observed: the Agent has no Ready condition", 0, 0},
 		{"the run has no region", func(w *g11World) { w.noRegion = true }, "the run has no region", 0, 0},
 		{"the run has no console address", func(w *g11World) { w.noAPI = true }, "the run has no console address, which mints the agent token", 0, 0},
-		{"the token cannot be minted", func(w *g11World) { w.mintErr = errors.New("the console answered 403") }, "the agent token: the console answered 403", 0, 0},
+		{"the token cannot be minted", func(w *g11World) { w.mintErr = errors.New("the console answered 403") }, "the agent token of correlator: the console answered 403", 0, 0},
 		{"the forward fails", func(w *g11World) { w.forwarded = errors.New("no Pod of the Service") }, "no Pod of the Service", 0, 0},
 		{"the turn of the investigator fails", func(w *g11World) { w.agents["investigator"].state = aipG08Failed },
 			`the turn of investigator ended TASK_STATE_FAILED (task task-investigator): "status of investigator"`, 3, 1},
@@ -335,7 +345,7 @@ func TestAIPG11Check(t *testing.T) {
 		},
 			"go build ./cmd/agent-eval in tools/guards: exit status 1: undefined: x", 1, [3]int{}, 0},
 		{"the scribe is never found", func(w *g11World) { w.agents["scribe"].missing = 1 << 30 }, "the Agent conformance/scribe is not Ready", 1, [3]int{}, 0},
-		{"the token cannot be minted", func(w *g11World) { w.mintErr = errors.New("the console answered 403") }, "the agent token: the console answered 403", 1, [3]int{}, 0},
+		{"the token cannot be minted", func(w *g11World) { w.mintErr = errors.New("the console answered 403") }, "the agent token of correlator: the console answered 403", 1, [3]int{}, 0},
 		{"the forward fails", func(w *g11World) { w.forwarded = errors.New("no Pod of the Service") }, "no Pod of the Service", 1, [3]int{}, 0},
 		{"the investigator fails its set", func(w *g11World) {
 			w.agents["investigator"].code, w.agents["investigator"].out = 1, "FAIL 004-b.json: 1 of 3 runs accepted\nthe set failed: 18 of 22 cases passed\n"
@@ -387,7 +397,7 @@ func TestAIPG11Check(t *testing.T) {
 	// A token lives 30 minutes: the check mints it again while agent-eval
 	// runs, and never once the check ended.
 	w := newG11World()
-	w.renew, w.until = time.Millisecond, 4
+	w.renew, w.until = time.Millisecond, 40
 	run := w.run(t, aipG11ID)
 	w.mu.Lock()
 	during := w.mints
@@ -399,8 +409,8 @@ func TestAIPG11Check(t *testing.T) {
 	if got := run.Checks[0]; got.Status != Pass {
 		t.Errorf("the token is renewed: %s %q; want PASS", got.Status, got.Reason)
 	}
-	if during < 4 || after != during {
-		t.Errorf("the token is renewed: minted %d times by the end of the check and %d after; want at least 4 and no more after", during, after)
+	if during < 40 || after != during {
+		t.Errorf("the token is renewed: minted %d times by the end of the check and %d after; want at least 40 and no more after", during, after)
 	}
 	for i, name := range g11Names {
 		var renewed int
@@ -420,7 +430,7 @@ func TestAIPG11Check(t *testing.T) {
 
 	// A renewal that failed is named next to the set that failed.
 	w = newG11World()
-	w.renew, w.until, w.renewErr = time.Millisecond, 3, errors.New("the console answered 503")
+	w.renew, w.until, w.renewErr = time.Millisecond, 40, errors.New("the console answered 503")
 	w.agents["correlator"].code, w.agents["correlator"].out = 1, "FAIL 001-a.json: 0 of 3 runs accepted\nthe set failed: 0 of 22 cases passed\n"
 	run = w.run(t, aipG11ID)
 	want := "agent-eval --run exited 1 for the correlator: the set failed: 0 of 22 cases passed; the agent token could not be renewed: the console answered 503"
@@ -428,6 +438,22 @@ func TestAIPG11Check(t *testing.T) {
 		t.Errorf("a renewal fails: %s %q; want a reason that holds %q", got.Status, got.Reason, want)
 	}
 	g11Common(t, "a renewal fails", w, run, 1)
+
+	// One goroutine renews every token: the first agent's mint that hangs does
+	// not keep the others from theirs.
+	w = newG11World()
+	w.renew, w.until, w.hangs = 3*time.Millisecond, 20, g11Names[0]
+	run = w.run(t, aipG11ID)
+	for i, name := range g11Names {
+		renewed := -1
+		if s := g11Step(run, fmt.Sprintf("%s.%d", aipG11ID, 5+i)); s != nil {
+			renewed, _ = s.Evidence["token_renewals"].(int)
+		}
+		if renewed < 0 || (renewed == 0) != (name == w.hangs) {
+			t.Errorf("a renewal hangs: the step of the set of %s records %d renewals; want none for %s and at least 1 for each other", name, renewed, w.hangs)
+		}
+	}
+	g11Common(t, "a renewal hangs", w, run, 1)
 }
 
 // TestAIPG11AgentEval builds agent-eval from this tree as the check does and

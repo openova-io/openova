@@ -339,8 +339,9 @@ func tcpPorts(ports ...string) []any {
 
 // AIP-202 — the callers of the Organization's agent runtime reach its API on
 // port 8083 and nothing else: one ingress rule per caller (catalyst-api's and
-// ops-records' pods by their name label, every pod of ate-system), each
-// naming port 8083 alone, local cluster only. Every rule of the host-side
+// ops-records' pods by their name label, the Substrate's egress gateway in
+// ate-system, where the workers of every Organization run), each naming port
+// 8083 alone, local cluster only. Every rule of the host-side
 // policy that names one of those namespaces or port 8083 is compared, so a
 // wider rule (any port, a whole namespace, another caller) fails. The fence
 // keeps the synced pods closed to them: its ingress deny still spares only
@@ -355,7 +356,7 @@ func TestHostSidePolicy_AgentRuntimeCallersReachPort8083Only(t *testing.T) {
 	want := []any{
 		caller(map[string]any{"k8s:io.kubernetes.pod.namespace": "catalyst-system", "k8s:app.kubernetes.io/name": "catalyst-api"}),
 		caller(map[string]any{"k8s:io.kubernetes.pod.namespace": "ops-records", "k8s:app.kubernetes.io/name": "ops-records"}),
-		caller(map[string]any{"k8s:io.kubernetes.pod.namespace": "ate-system"}),
+		caller(map[string]any{"k8s:io.kubernetes.pod.namespace": "ate-system", "k8s:app": "atenet-egress"}),
 	}
 	var got []any
 	for _, rule := range ingress {

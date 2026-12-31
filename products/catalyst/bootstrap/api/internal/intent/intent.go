@@ -51,6 +51,9 @@ type Deps struct {
 	ClusterID string        // the cache's identifier of the cluster that applies the intent
 	FQDN      string        // this Sovereign's FQDN
 	SyncWait  time.Duration // CATALYST_INTENT_SYNC_WAIT, default 15s
+	// ParentDomains are the domains this Sovereign serves Organizations under; no new Organization takes
+	// a name whose zone is or holds one.
+	ParentDomains []string
 	// MachineFlavors returns the flavors a virtual machine may take (the cloud profile's flavors of role
 	// virtual-machine). Nil refuses the create of a virtual machine and an edit that changes its flavor,
 	// with 503 intent-not-configured; an edit that keeps the flavor reads no profile.
@@ -59,6 +62,19 @@ type Deps struct {
 	// committed change or revoke of a grant calls it. It has no error to give: the grant is changed by
 	// then, so it tries again by itself. Nil ends none.
 	EndSessions func(ctx context.Context, person string)
+	// Committed, when set, is called once for a change that Submit committed:
+	// straight after the commit and before the wait for the cluster, so that
+	// a record of the change does not depend on that wait. It is not called
+	// for a no-op or a refused change.
+	Committed func(Outcome)
+	// Everywhere returns the objects of one kind in one namespace of every region of this Sovereign, from the
+	// informer caches; an error names a region whose cache does not hold the kind yet, so an answer is never
+	// short of a region. Nil: the regions are not looked at (no informer cache).
+	Everywhere func(kind, namespace string) ([]*unstructured.Unstructured, error)
+	// OwnGit lists a repository with catalyst-api's own access to the Git server, never with a robot's: what an
+	// Organization's repository holds once its robot is gone (ApplicationFiles). It commits nothing. Nil: the API has
+	// no such access, and such a repository cannot be read.
+	OwnGit RepoLister
 }
 
 // ObjectCache is the part of the informer cache the package uses. A kind is
@@ -495,6 +511,9 @@ func Submit(ctx context.Context, d Deps, scope gitwrite.Scope, repo gitwrite.Rep
 	if !res.Committed {
 		out.Applied = allDone(d, ws)
 		return withState(out), nil
+	}
+	if d.Committed != nil {
+		d.Committed(out)
 	}
 	out.Applied = await(ctx, d, ws)
 	return withState(out), nil

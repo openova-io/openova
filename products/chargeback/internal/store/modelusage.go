@@ -65,7 +65,9 @@ const (
 	// the engine's clock.
 	HoldInFuture = "in-future"
 	// HoldUnknownOrganization: no source of the engine belongs to the
-	// Organization yet.
+	// Organization yet, or whose record the name's source is waits for the
+	// sovereign-admin, or the call was made before this Organization took the
+	// name over (DESIGN.md §4.2).
 	HoldUnknownOrganization = "unknown-organization"
 	// HoldSourceDisabled: the Organization's source is decommissioned.
 	HoldSourceDisabled = "source-disabled"
@@ -79,7 +81,7 @@ var HoldSentence = map[string]string{
 	HoldBadEvent:            "The event does not read as a model usage event, so nothing of it is booked; an engine that reads it books it from the kept data.",
 	HoldUnknownKind:         "The event is about a resource that is not a model, so nothing of it is booked; an engine that books that kind books it from the kept data.",
 	HoldInFuture:            "The event is dated in the future, so nothing of it is booked yet; it is booked into its hour once that time has come.",
-	HoldUnknownOrganization: "The Organization has no source in the billing engine yet, so nothing of it is booked; it is booked once the Organization is synchronised.",
+	HoldUnknownOrganization: "The Organization has no source in the billing engine yet, so nothing of it is booked; it is booked once the Organization is synchronised, but never when it was made under an earlier Organization of the same name.",
 	HoldSourceDisabled:      "The Organization's source is decommissioned, so nothing of it is booked; it is booked if a sovereign-admin enables the source again.",
 	HoldUnknownMeter:        "A measure has no SKU in this engine, so that measure is not booked; an engine that maps the meter books it from the kept data.",
 }
@@ -228,6 +230,8 @@ func milli(m int64) Decimal {
 type modelSource struct {
 	id, customer, status string
 	found                bool
+	undecided            bool         // whose record it is waits for the sovereign-admin
+	since                sql.NullTime // usage before it belongs to an earlier Organization
 }
 
 // settled is one event decided: its row and the ledger rows it adds.
@@ -268,10 +272,11 @@ func (st *settler) source(ctx context.Context, org string) (modelSource, error) 
 		return s, nil
 	}
 	var s modelSource
-	err := st.q.QueryRowContext(ctx, `SELECT s.id::text, COALESCE(s.customer_id::text, ''), s.status FROM cost_sources s
-		WHERE (s.kind = $2 AND s.customer_id = (SELECT c.id FROM customers c WHERE c.slug = $1))
+	err := st.q.QueryRowContext(ctx, `SELECT s.id::text, COALESCE(s.customer_id::text, ''), s.status, COALESCE(c.org_candidate_uid, '') <> '', c.org_since
+		FROM cost_sources s LEFT JOIN customers c ON c.id = s.customer_id
+		WHERE (s.kind = $2 AND c.slug = $1)
 		   OR (s.internal AND s.customer_id IS NULL AND s.kind = $3 AND s.project_id = $1)
-		ORDER BY (s.kind = $2) DESC, s.created_at, s.id LIMIT 1`, org, SourceKindOrg, SourceKindPlatform).Scan(&s.id, &s.customer, &s.status)
+		ORDER BY (s.kind = $2) DESC, s.created_at, s.id LIMIT 1`, org, SourceKindOrg, SourceKindPlatform).Scan(&s.id, &s.customer, &s.status, &s.undecided, &s.since)
 	switch {
 	case err == sql.ErrNoRows:
 	case err != nil:
@@ -345,6 +350,12 @@ func (st *settler) settle(ctx context.Context, ev ModelUsage, prior []UsageEvent
 	}
 	if !src.found {
 		return hold(HoldUnknownOrganization, fmt.Sprintf("no source of the Organization %q", ev.Organization)), nil
+	}
+	if src.undecided {
+		return hold(HoldUnknownOrganization, fmt.Sprintf("whose customer record %q is waits for the sovereign-admin", ev.Organization)), nil
+	}
+	if src.since.Valid && ev.OccurredAt.Before(src.since.Time) {
+		return hold(HoldUnknownOrganization, fmt.Sprintf("the call is from before this Organization %q began", ev.Organization)), nil
 	}
 	if src.status == StatusDisabled {
 		return hold(HoldSourceDisabled, fmt.Sprintf("the source of the Organization %q is disabled", ev.Organization)), nil

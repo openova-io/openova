@@ -41,6 +41,11 @@ func (h *HTTP) Put(ctx context.Context, path string, body []byte) (int, []byte, 
 	return h.send(ctx, http.MethodPut, path, body)
 }
 
+// Post sends a POST of body to path.
+func (h *HTTP) Post(ctx context.Context, path string, body []byte) (int, []byte, error) {
+	return h.send(ctx, http.MethodPost, path, body)
+}
+
 // WithToken is the same server reached with another bearer token.
 func (h *HTTP) WithToken(token string) *HTTP {
 	return &HTTP{base: h.base, token: strings.TrimSpace(token), client: h.client}

@@ -803,11 +803,15 @@ describe('Session review', () => {
   })
 
   it.each([
-    ['2026-12-02T09:00:00Z', 0, ['The recording is no longer kept for replay: its keeping time ended on 2026-12-02 09:00 UTC. Its removal is due by 2026-12-03 09:00 UTC.']],
-    ['2999-01-01T00:00:00Z', 1, []],
-  ])('offers the recording only inside its keeping time (kept until %s)', async (retainUntil, links, sentences) => {
+    ['2026-12-02T09:00:00Z', undefined, 0, ['The recording is no longer kept for replay: its keeping time ended on 2026-12-02 09:00 UTC. Its removal is due by 2026-12-03 09:00 UTC.']],
+    // Sealed in time: the chunks are the last to be free, up to a day after the keeping time.
+    ['2026-12-02T09:00:00Z', '2026-12-02T09:00:00Z', 0, ['The recording is no longer kept for replay: its keeping time ended on 2026-12-02 09:00 UTC. Its removal is due by 2026-12-03 09:00 UTC.']],
+    // Sealed ten days after its keeping time: the lock of the seal is the last to end (ACC-651).
+    ['2026-12-02T09:00:00Z', '2026-12-13T09:30:00Z', 0, ['The recording is no longer kept for replay: its keeping time ended on 2026-12-02 09:00 UTC. Its removal is due by 2026-12-13 09:30 UTC.']],
+    ['2999-01-01T00:00:00Z', undefined, 1, []],
+  ])('offers the recording only inside its keeping time (kept until %s, locked until %s)', async (retainUntil, lockedUntil, links, sentences) => {
     const s = reviewed([MODEL])
-    s.status!.recording!.retainUntil = retainUntil
+    Object.assign(s.status!.recording!, { retainUntil, lockedUntil })
     routes['GET /k8s/accesssession'] = ok({ items: [s], continue: '' })
     renderAt('/access/sessions/shop/s1')
     await screen.findByTestId('access-review-finding')

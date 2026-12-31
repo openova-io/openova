@@ -20,6 +20,8 @@ import (
 //  3. handler.StartNotificationCallers registers every child whose kubeconfig is stored
 //     here with this Sovereign's notification service, and publishNotifyDomain publishes
 //     the sender domain it offers (ADR-0044).
+//  4. publishOwnMailDomain keeps the mail records of this Sovereign's own domain
+//     equal to what its mail server signs with (SVC-623).
 //
 // Before that work starts it receives the Git writer of the wiring between regions (SOV-650).
 func resumeAfterRestart(ctx context.Context, h *handler.Handler) {
@@ -27,5 +29,6 @@ func resumeAfterRestart(ctx context.Context, h *handler.Handler) {
 	handler.StartRestored(h)
 	h.ResumeInterruptedCutover(ctx)
 	handler.StartNotificationCallers(h)
-	publishNotifyDomain(ctx, handler.PowerDNSZones(h))
+	go publishNotifyDomain(ctx, mailZones{})
+	go publishOwnMailDomain(ctx, mailZones{})
 }

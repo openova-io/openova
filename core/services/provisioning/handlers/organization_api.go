@@ -238,13 +238,18 @@ func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, produ
 	return changeAnswer(fmt.Sprintf("%s %s in %s", op, product, slug), status, answer, err)
 }
 
-// deleteOrganization removes the Organization slug, with its Environments and
-// the Applications they hold, through catalyst-api's internal route, the path
-// that owns them: one call. nil: catalyst-api committed the deletion, or the
-// Organization was already absent (200 absent). Any other answer, or none, is
-// a *changeError classified like a day-2 change (transientChange).
-func (a *OrganizationAPI) deleteOrganization(ctx context.Context, slug string) error {
-	status, answer, err := a.call(ctx, http.MethodDelete, internalOrganizationsPath+"/"+url.PathEscape(slug), nil)
+// deleteOrganization removes the Organization slug of tenant, with its
+// Environments, the Applications they hold and what it has in shared services,
+// through catalyst-api's internal route, the path that owns them: one call.
+// nil: nothing of the Organization stands any more (or it was already absent).
+// While something does the route answers 503, transient like every other 5xx,
+// so the event comes again and the name is not free before. The tenant id
+// keeps a repeat from removing a later Organization of the same name. Any
+// other answer, or none, is a *changeError classified like a day-2 change
+// (transientChange).
+func (a *OrganizationAPI) deleteOrganization(ctx context.Context, slug, tenant string) error {
+	path := internalOrganizationsPath + "/" + url.PathEscape(slug) + "?tenant=" + url.QueryEscape(tenant)
+	status, answer, err := a.call(ctx, http.MethodDelete, path, nil)
 	return changeAnswer("delete the Organization "+slug, status, answer, err)
 }
 

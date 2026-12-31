@@ -32,6 +32,8 @@ import (
 // image. A Job reads the ConfigMap when it runs, as the container's configMapKeyRef does.
 type upgrader struct {
 	t       *testing.T
+	name    string // the ConfigMap a Job reads, and its key
+	key     string
 	channel string
 	image   string
 	c       client.Client
@@ -70,10 +72,10 @@ func (u *upgrader) poll() (jobs int) {
 			continue
 		}
 		cm := &corev1.ConfigMap{}
-		if err := u.c.Get(context.Background(), client.ObjectKey{Namespace: AccessNamespace, Name: AccessConfigMap}, cm); err != nil {
+		if err := u.c.Get(context.Background(), client.ObjectKey{Namespace: AccessNamespace, Name: u.name}, cm); err != nil {
 			u.t.Fatal(err)
 		}
-		u.done[node], u.trusts[node] = digest, cm.Data[AccessKey]
+		u.done[node], u.trusts[node] = digest, cm.Data[u.key]
 		jobs++
 	}
 	return jobs
@@ -96,7 +98,7 @@ func TestAccessChannelRunsEveryNodeForEachKey(t *testing.T) {
 	p := &AccessPublisher{Client: c, Reader: c, OpenBao: bao.URL, HTTP: bao.Client()}
 	srv := httptest.NewServer(&AccessChannel{Reader: c})
 	defer srv.Close()
-	u := &upgrader{t: t, c: c, channel: srv.URL + AccessChannelPath, image: "sovereign-ops:a",
+	u := &upgrader{t: t, name: AccessConfigMap, key: AccessKey, c: c, channel: srv.URL + AccessChannelPath, image: "sovereign-ops:a",
 		done: map[string]string{"node-1": "", "node-2": ""}, trusts: map[string]string{}}
 
 	_ = p.Publish(ctx) // no key yet
@@ -139,6 +141,43 @@ func TestAccessChannelRunsEveryNodeForEachKey(t *testing.T) {
 	}
 }
 
+// The key pair of the etcd snapshots: nothing runs before the first replacement; each
+// replacement runs on every node, the way back to a pair that was in use before included,
+// and a node that joins later runs the version of the day.
+func TestSnapshotKeyChannelRunsEveryNodeForEachReplacement(t *testing.T) {
+	ctx := context.Background()
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: AccessNamespace, Name: EtcdSnapshotKeyConfigMap}}
+	c := accessClient(t, interceptor.Funcs{}, cm)
+	srv := httptest.NewServer(&AccessChannel{Reader: c})
+	defer srv.Close()
+	u := &upgrader{t: t, name: EtcdSnapshotKeyConfigMap, key: EtcdSnapshotKeyVersion, c: c, channel: srv.URL + EtcdSnapshotKeyChannelPath,
+		image: "sovereign-ops:a", done: map[string]string{"cp-1": "", "cp-2": ""}, trusts: map[string]string{}}
+	const first, second = "0123456789abcdef", "fedcba9876543210"
+	for _, step := range []struct {
+		name, version, joins string
+		jobs                 int
+	}{
+		{"before the first replacement", "", "", 0},
+		{"a replacement", second + "-00000001-to", "", 2},
+		{"the same", second + "-00000001-to", "", 0},
+		{"the way back", first + "-00000001-back", "", 2},
+		{"a node joins", first + "-00000001-back", "cp-3", 1},
+		{"a second replacement with the same pair", second + "-00000002-to", "", 3},
+		{"no version is written", "latest", "", 0},
+	} {
+		cm.Data = map[string]string{EtcdSnapshotKeyVersion: step.version}
+		if err := c.Update(ctx, cm); err != nil {
+			t.Fatal(err)
+		}
+		if step.joins != "" {
+			u.done[step.joins] = ""
+		}
+		if n := u.poll(); n != step.jobs {
+			t.Fatalf("%s: %d Jobs, want %d", step.name, n, step.jobs)
+		}
+	}
+}
+
 func accessClient(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -156,6 +195,9 @@ func TestAccessChannelAnswersOnlyWithAKey(t *testing.T) {
 		return errors.New("refused by the test")
 	}}
 	held := map[string]string{AccessKey: `{"a":"b"}`}
+	snapshot := func(version string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: AccessNamespace, Name: EtcdSnapshotKeyConfigMap}, Data: map[string]string{EtcdSnapshotKeyVersion: version}}
+	}
 	for name, tc := range map[string]struct {
 		c            client.Client
 		method, path string
@@ -168,6 +210,13 @@ func TestAccessChannelAnswersOnlyWithAKey(t *testing.T) {
 		"a refused read":  {accessClient(t, refused, object(held)), http.MethodGet, AccessChannelPath, http.StatusServiceUnavailable},
 		"a write":         {accessClient(t, interceptor.Funcs{}, object(held)), http.MethodPost, AccessChannelPath, http.StatusMethodNotAllowed},
 		"another path":    {accessClient(t, interceptor.Funcs{}, object(held)), http.MethodGet, "/", http.StatusNotFound},
+
+		"a version":            {accessClient(t, interceptor.Funcs{}, snapshot("0123456789abcdef-00000001-to")), http.MethodGet, EtcdSnapshotKeyChannelPath, http.StatusFound},
+		"never replaced":       {accessClient(t, interceptor.Funcs{}, object(held)), http.MethodGet, EtcdSnapshotKeyChannelPath, http.StatusServiceUnavailable},
+		"an empty version":     {accessClient(t, interceptor.Funcs{}, snapshot("")), http.MethodGet, EtcdSnapshotKeyChannelPath, http.StatusServiceUnavailable},
+		"no version, a path":   {accessClient(t, interceptor.Funcs{}, snapshot("../x")), http.MethodGet, EtcdSnapshotKeyChannelPath, http.StatusServiceUnavailable},
+		"a refused version":    {accessClient(t, refused), http.MethodGet, EtcdSnapshotKeyChannelPath, http.StatusServiceUnavailable},
+		"a write of a version": {accessClient(t, interceptor.Funcs{}, snapshot("x")), http.MethodPut, EtcdSnapshotKeyChannelPath, http.StatusMethodNotAllowed},
 	} {
 		w := httptest.NewRecorder()
 		(&AccessChannel{Reader: tc.c}).ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
@@ -225,7 +274,12 @@ func TestAccessChannelIsOneAddressInEveryChart(t *testing.T) {
 	for file, wants := range map[string][]string{
 		"system-upgrade-controller/chart/values.yaml": {
 			"  channel: http://" + service + ".machine-ops.svc:" + port + AccessChannelPath + "\n",
+			"  channel: http://" + service + ".machine-ops.svc:" + port + EtcdSnapshotKeyChannelPath + "\n",
 			"    namespace: " + AccessNamespace + "\n    name: " + AccessConfigMap + "\n"},
+		"system-upgrade-controller/chart/templates/etcd-snapshot-key.yaml": {
+			"\n  channel: ", "    upgrade.cattle.io/digest: spec.upgrade.image\n"},
+		"machine-operations/chart/templates/rbac-inventory.yaml": {
+			"    resourceNames: [" + EtcdSnapshotKeyConfigMap + "]\n    verbs: [get]\n"},
 		"system-upgrade-controller/chart/templates/node-ssh-trust.yaml": {
 			"\n  channel: ", "    upgrade.cattle.io/digest: spec.upgrade.image\n"},
 		"machine-operations/chart/templates/service-inventory.yaml": {

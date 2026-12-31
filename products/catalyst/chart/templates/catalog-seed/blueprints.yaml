@@ -231,7 +231,7 @@ spec:
         properties:
           source:
             type: string
-            pattern: ^(oci://[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$
+            pattern: ^((oci://)?[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$
             description: A model image of the Sovereign's registry by digest, or a model of the hub.
           revision:
             type: string
@@ -252,7 +252,7 @@ spec:
         properties:
           source:
             type: string
-            pattern: ^(oci://[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$
+            pattern: ^((oci://)?[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$
           revision:
             type: string
             pattern: ^[a-f0-9]{40}$
@@ -2261,7 +2261,7 @@ spec:
   card:
     title: Agent Runtime
     summary: The agent runtime of an Organization — a kagent controller that runs the Organization's agents in gVisor-isolated workers of the shared Agent Substrate, with models through the model gateway and tools through the platform's tool server.
-    description: kagent 1.0.1 on the Agent Substrate 1.0.0. Once per cluster, in ate-system, the kagent and Substrate definitions and the shared Substrate, with one bootstrap owner, the platform's own principal. Once per Organization, in its namespace, a kagent controller that watches that namespace only, takes its database credential from Pod Certificates, runs its agents in a gVisor WorkerPool, reaches the models by the model gateway's aliases and the tools by the platform's tool server, each with the caller's own token, and serves A2A on port 8083 inside the cluster to the callers it names. ClusterIP only; the Organization release renders no Secret object.
+    description: kagent 1.0.1 on the Agent Substrate 1.0.0. Once per cluster, in ate-system, the kagent and Substrate definitions and the shared Substrate, with one bootstrap owner, the platform's own principal. Once per Organization, in its namespace, a kagent controller that watches that namespace only, signs in to its own database by client certificates, runs its agents in a gVisor WorkerPool, reaches the models by the model gateway's aliases and the tools by the platform's tool server, each with the caller's own token, and serves A2A on port 8083 inside the cluster to the callers it names. ClusterIP only; the Organization release renders no Secret object.
     license: Apache-2.0
     tags: [ai, agent-plane, agents, a2a]
   visibility: unlisted
@@ -3464,7 +3464,7 @@ spec:
   card:
     title: PostgreSQL
     summary: A reusable, shareable PostgreSQL data-instance. Each install is ONE CNPG Cluster — the engine — and a first-class App card. Consumers SHARE it via isolated databases + per-consumer roles (ADR-0010).
-    description: "The binding is pure declarative YAML (a CNPG Database CR + a managed.roles entry + a reflected connection Secret + a Flux dependsOn edge) reconciled by Flux + the CNPG operator. NO custom controller and NO Crossplane. topology: active-hot-standby renders the Pillar-3 synchronous-replication shape (ADR-0004)."
+    description: "The binding is pure declarative YAML (a CNPG Database CR + a managed.roles entry + a reflected connection Secret + a Flux dependsOn edge) reconciled by Flux + the CNPG operator. NO custom controller and NO Crossplane. Who may connect: the applications bound to a database of this instance, the namespaces and service accounts its bindings name, an approved access session, and the platform itself (the instances, the database operator, the secret store and the metrics collector); every other Pod gets no connection, in a pair of two regions from the other region either. topology: active-hot-standby renders the Pillar-3 synchronous-replication shape (ADR-0004)."
     icon: postgres.svg
     license: Apache-2.0
     tags: [database, postgres, sql, data, shareable, cnpg, adr-0010]
@@ -4084,7 +4084,7 @@ spec:
         properties:
           source:
             type: string
-            pattern: ^(oci://[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$
+            pattern: ^((oci://)?[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$
             description: A model image of the Sovereign's registry by digest, or a model of the hub.
           revision:
             type: string

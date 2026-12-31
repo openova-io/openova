@@ -67,6 +67,7 @@ import {
 import type { TokenSet } from '@/shared/lib/oidc'
 import { RequiredActionsModal } from '@/components/RequiredActionsModal'
 import { ConsoleFrame } from '@/pages/sovereign/ConsoleFrame'
+import { CloudKeyNotifier } from '@/widgets/sovereignty'
 import { markAuthed } from '../auth-gate'
 import { OrganizationPageGate } from './OrganizationPageGate'
 
@@ -429,9 +430,12 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
   const requiredActions =
     authState.status === 'cookie-authenticated' ? [] : authState.requiredActions
   const page = children ?? <Outlet />
+  // Only an owner of the Sovereign gets an answer; a session of one
+  // Organization does not even ask.
   const orgScoped = authState.status === 'cookie-authenticated' && authState.claims.orgScoped === true
   return (
     <>
+      {sovereignFQDN && !orgScoped ? <CloudKeyNotifier /> : null}
       {requiredActions.length > 0 ? (
         <RequiredActionsModal
           sovereignFQDN={sovereignFQDN}

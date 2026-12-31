@@ -1,0 +1,21 @@
+apiVersion: policies.kyverno.io/v1
+kind: PolicyException
+metadata:
+  name: agent-worker-pools
+  namespace: catalyst-policy-exceptions
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: policy-exceptions
+spec:
+  policyRefs:
+    - name: probes-present
+      kind: ValidatingPolicy
+    - name: flux-managed
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: scope
+      expression: >-
+        object.kind == 'Deployment' &&
+        object.metadata.?ownerReferences.orValue([]).exists(r,
+        r.?controller.orValue(false) == true && r.kind == 'WorkerPool' && r.apiVersion.startsWith('ate.dev/')) &&
+        (object.metadata.?namespace.orValue('') == 'ate-system' || object.spec.?replicas.orValue(1) == 0)

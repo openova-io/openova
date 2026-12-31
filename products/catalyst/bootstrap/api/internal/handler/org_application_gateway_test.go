@@ -76,10 +76,10 @@ func TestRenderOrganizationOverlay_InitialApplicationsFollowTheConsoleGateway(t 
 	}
 	for _, name := range []string{"bp-wordpress-tenant.yaml", "bp-agenity.yaml", "bp-stalwart-tenant.yaml"} {
 		body := files[name]
-		if !strings.Contains(body, "name: cilium-gateway\n") || !strings.Contains(body, "namespace: kube-system\n") {
+		if !strings.Contains(body, `name: "cilium-gateway"`+"\n") || !strings.Contains(body, `namespace: "kube-system"`+"\n") {
 			t.Errorf("%s: the route must parent kube-system/cilium-gateway:\n%s", name, body)
 		}
-		if strings.Contains(body, "name: cilium-gateway-console") {
+		if strings.Contains(body, `name: "cilium-gateway-console"`) {
 			t.Errorf("%s still parents cilium-gateway-console", name)
 		}
 	}
@@ -90,7 +90,7 @@ func TestRenderOrganizationOverlay_InitialApplicationsFollowTheConsoleGateway(t 
 		t.Fatalf("render: %v", err)
 	}
 	for _, name := range []string{"bp-wordpress-tenant.yaml", "bp-agenity.yaml", "bp-stalwart-tenant.yaml"} {
-		if !strings.Contains(files[name], "name: cilium-gateway-console\n") {
+		if !strings.Contains(files[name], `name: "cilium-gateway-console"`+"\n") {
 			t.Errorf("%s: by default the route must parent cilium-gateway-console", name)
 		}
 	}

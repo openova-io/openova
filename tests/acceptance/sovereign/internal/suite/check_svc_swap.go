@@ -55,11 +55,18 @@ import (
 //
 // The Organization is removed at the end when it was created, through the
 // Organization delete route, which removes its sections first: no region's
-// document then holds a section of the Organization. The journey is
+// document then holds anything of the Organization (an empty section is the
+// mark of the removal), and the route has answered that nothing of it stands,
+// its bucket or database included. An Organization of the same name in the next
+// run therefore starts empty, with binding paths of a later epoch. The journey is
 // the same for every capability with a shared implementation; an svcSwapCase
 // holds what differs. SVC-G02 is svcSwapG02; SVC-G05, PostgreSQL, is in
 // check_svc_postgres.go.
 const svcSwapID = "SVC-G02"
+
+// svcSwapOrgID is the annotation of an Application file that holds the identity
+// of its Organization: absent for an Organization made before there was one.
+const svcSwapOrgID = "catalyst.openova.io/organization-id"
 
 const (
 	svcSwapOrg      = "gate-svc-g02"
@@ -251,7 +258,10 @@ func (c svcSwapCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 			return err
 		}
 		ev["organization"], ev["application"], ev["blueprint"], ev["backing"] = cs.org, cs.app, cs.consumer, cs.backing()
-		return c.install(ctx, cc, cs.org, cs.consumer, cs.app, nil, cs.backing())
+		if err := c.install(ctx, cc, cs.org, cs.consumer, cs.app, nil, cs.backing()); err != nil {
+			return fmt.Errorf("%w; the way of its binding: %s", err, c.stands(ctx, cc.Regions, ev))
+		}
+		return nil
 	})
 	ok = ok && step("the Organization's repository records the binding of "+cs.app+" to "+cs.shared+" with the Context it serves", func(ev Evidence) error {
 		return c.recorded(ctx, region, ev, at)
@@ -288,6 +298,40 @@ func (c svcSwapCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 	return nil
 }
 
+// stands says how far the binding of a consumer that is not Ready has come, in
+// each region: whether the shared implementation's document holds the
+// consumer's Context (the route's commit has reached the region) and what the
+// shared release reports (it has rendered the document's latest state). It only
+// explains a failure and never changes a result.
+func (c svcSwapCheck) stands(ctx context.Context, regions []kube.Region, ev Evidence) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	said := []string{}
+	for _, region := range regions {
+		doc := "its Context is in " + c.cs.section()
+		if out, err := c.kubectl(region, ctx, nil, "-n", svcSwapSectionNS, "get", "configmap", c.cs.section(), "-o", "json"); err != nil {
+			doc = c.cs.section() + " is not read: " + err.Error()
+		} else if held, err := svcSwapLeft(c.cs, out, c.cs.app); err != nil {
+			doc = err.Error()
+		} else if held == "" {
+			doc = "its Context is not in " + c.cs.section()
+		}
+		release := "the release " + c.cs.instance + " is not read"
+		if out, err := c.kubectl(region, ctx, nil, "-n", svcSwapSectionNS, "get", svcSwapReleases, c.cs.instance, "-o", "json"); err != nil {
+			release += ": " + err.Error()
+		} else if hr := (kube.Object{}); json.Unmarshal(out, &hr) == nil {
+			status, reason, _, _ := hr.Condition("Ready")
+			release = "the release " + c.cs.instance + " is Ready=" + nonEmpty(status, "none") + " " + reason
+			if history := hr.Objects("status", "history"); len(history) > 0 {
+				release += fmt.Sprintf(", revision %d deployed %s", history[0].Int("version"), history[0].Str("lastDeployed"))
+			}
+		}
+		said = append(said, "region "+region.ID+": "+doc+", "+release)
+	}
+	ev["binding_way"] = said
+	return strings.Join(said, "; ")
+}
+
 // recorded reads the consumer's file of the Organization's repository and
 // wants its binding of the alias on the shared implementation, with the
 // Context the implementation serves.
@@ -319,6 +363,12 @@ func (c svcSwapCheck) recorded(ctx context.Context, region kube.Region, ev Evide
 				cs.app, served, cs.app, cs.alias, cs.capability, cs.app, cs.consumer, cs.org, path)
 		}
 		at.path, at.context = path, served
+		// The Context in the document also names the identity of the
+		// Organization, which the file carries as an annotation.
+		if id := kube.Object(doc).Str("metadata", "annotations", svcSwapOrgID); id != "" {
+			consumer, _ := co.Get("consumer").(map[string]any)
+			consumer["organizationId"] = id
+		}
 		return true, "", nil
 	})
 	return err
@@ -398,15 +448,16 @@ func svcSwapContexts(cs svcSwapCase, out []byte) (map[string]map[string][]map[st
 
 // svcSwapLeft says what the ConfigMap out still holds of the Organization
 // after a removal: with app, a Context of app in the Organization's section;
-// without, the section itself. "" is nothing.
+// without, the section itself, unless it is empty: that is the mark of a removed
+// Organization, which holds nothing. "" is nothing.
 func svcSwapLeft(cs svcSwapCase, out []byte, app string) (string, error) {
 	contexts, pending, err := svcSwapContexts(cs, out)
 	if err != nil || pending != "" {
 		return pending, err
 	}
-	section, held := contexts[cs.org]
+	section := contexts[cs.org]
 	if app == "" {
-		if held {
+		if len(section) > 0 {
 			return fmt.Sprintf("%s still holds a section of the Organization %s: %v", cs.section(), cs.org, section), nil
 		}
 		return "", nil
@@ -558,40 +609,12 @@ func (c svcSwapCheck) held(ctx context.Context, region kube.Region, ev Evidence,
 // result and wants each to pass; a HelmRelease of the consumer with a
 // dependsOn fails it: a consumer of a shared instance waits on its mount.
 func (c svcSwapCheck) proof(ctx context.Context, region kube.Region, ev Evidence) error {
-	results := map[string]string{}
-	ev["function_tests"] = results
-	_, err := poll(ctx, c.waits.proof, c.waits.every, func() (bool, string, error) {
-		out, err := c.kubectl(region, ctx, nil, "-n", c.cs.org, "get", svcSwapReleases, "-l", secAppAppLabel+"="+c.cs.app, "-o", "json")
-		if err != nil {
-			return false, err.Error(), nil
+	return proofsAwait(ctx, c.kubectl, region, c.waits.proof, c.waits.every, ev, c.cs.org, c.cs.app, func(hr kube.Object) error {
+		if deps := hr.Objects("spec", "dependsOn"); len(deps) > 0 {
+			return fmt.Errorf("the HelmRelease %s of %s depends on %v; a consumer of a shared instance has no dependsOn", hr.Name(), c.cs.app, deps)
 		}
-		var list struct {
-			Items []kube.Object `json:"items"`
-		}
-		if err := json.Unmarshal(out, &list); err != nil {
-			return false, "", fmt.Errorf("the HelmReleases of %s are not JSON: %v", c.cs.app, err)
-		}
-		if len(list.Items) == 0 {
-			return false, fmt.Sprintf("no HelmRelease labelled %s=%s in namespace %s", secAppAppLabel, c.cs.app, c.cs.org), nil
-		}
-		pending := ""
-		for _, hr := range list.Items {
-			if deps := hr.Objects("spec", "dependsOn"); len(deps) > 0 {
-				return false, "", fmt.Errorf("the HelmRelease %s of %s depends on %v; a consumer of a shared instance has no dependsOn", hr.Name(), c.cs.app, deps)
-			}
-			result, why := proofOf(hr)
-			results[hr.Name()] = nonEmpty(why, result)
-			switch result {
-			case proofPass:
-			case proofPending:
-				pending = hr.Name() + ": " + why
-			default:
-				return false, "", fmt.Errorf("the function test of %s is %s: %s", hr.Name(), result, why)
-			}
-		}
-		return pending == "", pending, nil
+		return nil
 	})
-	return err
 }
 
 // alone wants the consumer the one Application of the case in the

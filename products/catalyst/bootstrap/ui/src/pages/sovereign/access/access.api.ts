@@ -80,7 +80,7 @@ export interface AccessSessionObject {
     startedAt?: string
     endedAt?: string
     endReason?: string
-    recording?: { state?: string; retainUntil?: string }
+    recording?: { state?: string; retainUntil?: string; lockedUntil?: string }
     review?: SessionReview
   }
 }
@@ -333,10 +333,17 @@ export function keepingTimeEnded(s: AccessSessionObject): boolean {
   return Date.parse(s.status?.recording?.retainUntil ?? '') <= Date.now()
 }
 
-/** When the removal of a recording is due at the latest: the object lock of its chunks ends up to a day after its keeping time. */
+/**
+ * When the removal of a recording is due at the latest, the later of two ends:
+ * the object locks of its chunks end up to a day after its keeping time, and
+ * the lock of its seal ends at lockedUntil, which is later still for a
+ * recording that was sealed late (ACC-651).
+ */
 export function removalDue(s: AccessSessionObject): string {
   const end = Date.parse(s.status?.recording?.retainUntil ?? '')
-  return Number.isNaN(end) ? '' : when(new Date(end + 24 * 60 * 60 * 1000).toISOString())
+  if (Number.isNaN(end)) return ''
+  const locked = Date.parse(s.status?.recording?.lockedUntil ?? '') || 0
+  return when(new Date(Math.max(end + 24 * 60 * 60 * 1000, locked)).toISOString())
 }
 
 /** The recording player, opened at a moment on the recording's clock (ACC-204). */

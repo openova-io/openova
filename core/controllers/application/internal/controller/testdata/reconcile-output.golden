@@ -40,6 +40,10 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |   interval: 600s
     |   releaseName: site
     |   targetNamespace: acme
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
     |   upgrade:
     |     remediation:
     |       retries: 3
@@ -149,6 +153,10 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |   interval: 600s
     |   releaseName: api
     |   targetNamespace: acme
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
     |   upgrade:
     |     remediation:
     |       retries: 3
@@ -248,6 +256,10 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |   interval: 600s
     |   releaseName: api
     |   targetNamespace: acme
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
     |   upgrade:
     |     remediation:
     |       retries: 3
@@ -355,6 +367,10 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |   interval: 600s
     |   releaseName: db
     |   targetNamespace: acme
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
     |   upgrade:
     |     remediation:
     |       retries: 3
@@ -454,6 +470,10 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |   interval: 600s
     |   releaseName: db
     |   targetNamespace: acme
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
     |   upgrade:
     |     remediation:
     |       retries: 3
@@ -562,6 +582,10 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |   interval: 600s
     |   releaseName: cache
     |   targetNamespace: acme
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
     |   upgrade:
     |     remediation:
     |       retries: 3
@@ -661,6 +685,10 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |   interval: 600s
     |   releaseName: cache
     |   targetNamespace: acme
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
     |   upgrade:
     |     remediation:
     |       retries: 3
@@ -964,6 +992,10 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |   interval: 600s
     |   releaseName: blog
     |   targetNamespace: acme
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
     |   upgrade:
     |     remediation:
     |       retries: 3
@@ -1075,6 +1107,10 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |   interval: 600s
     |   releaseName: shop
     |   targetNamespace: acme
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
     |   upgrade:
     |     remediation:
     |       retries: 3

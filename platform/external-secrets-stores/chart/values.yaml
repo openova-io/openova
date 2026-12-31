@@ -143,8 +143,9 @@ webhookGate:
 # legacyKeyMap lists for the namespace. A second validation admits a reference
 # to the store clusterSecretStore.name only from the namespaces of legacyKeyMap
 # and of ownPrefixNamespaces; the store's spec.conditions serve the same set.
-# Namespaces with the label openova.io/organization are not judged, and the
-# store serves them.
+# Every namespace is judged. A namespace of an Organization stands in neither
+# list, so the store does not serve it: it uses its own SecretStore openbao,
+# which reads the keys of that namespace alone (SEC-632).
 remoteKeyScope:
   # Name of the ValidatingAdmissionPolicy and of its binding.
   name: external-secret-remote-key-scope

@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/openova-io/openova/core/controllers/pkg/cloudkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
@@ -42,12 +43,25 @@ type stored struct {
 
 type fakeStore struct {
 	writes []stored
+	held   map[string]any // what UpdateKVv2 reads
 	err    error
+	fail   string // the one path whose writes fail
+}
+
+func (f *fakeStore) UpdateKVv2(ctx context.Context, mount, path string, change func(map[string]any) (map[string]any, error)) error {
+	data, err := change(f.held)
+	if err != nil || data == nil {
+		return err
+	}
+	return f.PutKVv2(ctx, mount, path, data)
 }
 
 func (f *fakeStore) PutKVv2(_ context.Context, mount, path string, data map[string]any) error {
 	if f.err != nil {
 		return f.err
+	}
+	if f.fail != "" && f.fail == path {
+		return errors.New("sealed")
 	}
 	f.writes = append(f.writes, stored{mount, path, data})
 	return nil
@@ -62,6 +76,10 @@ type rig struct {
 	noStore bool
 	fires   int
 	fireErr error
+	job     *fakeJob
+	pages   Pages
+	cloud   Cloud
+	cloudNo error
 	events  []audit.Event
 	log     bytes.Buffer
 	route   *Route
@@ -79,6 +97,8 @@ func newRig() *rig {
 		},
 		boot:  map[string][]byte{"id": []byte(bootID + "\n"), "sec": []byte(bootSecret)},
 		store: &fakeStore{},
+		job:   &fakeJob{},
+		cloud: Cloud{Provider: "aws", Fields: []string{"access_key", "secret_key"}},
 		now:   time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC),
 	}
 	r.route = New(slog.New(slog.NewTextHandler(&r.log, &slog.HandlerOptions{Level: slog.LevelDebug})), Deps{
@@ -90,8 +110,11 @@ func newRig() *rig {
 			}
 			return r.store
 		},
-		Fire:  func(context.Context) error { r.fires++; return r.fireErr },
-		Audit: func(_ context.Context, ev audit.Event) { r.events = append(r.events, ev) },
+		Fire:        func(context.Context) error { r.fires++; return r.fireErr },
+		Replacement: r.job,
+		Cloud:       func(context.Context) (Cloud, error) { return r.cloud, r.cloudNo },
+		Pages:       func(context.Context, string) Pages { return r.pages },
+		Audit:       func(_ context.Context, ev audit.Event) { r.events = append(r.events, ev) },
 	})
 	r.route.now = func() time.Time { return r.now }
 	return r
@@ -100,13 +123,17 @@ func newRig() *rig {
 var owner = &auth.Claims{Email: "owner@example.test", Tier: "owner"}
 
 func (r *rig) put(claims *auth.Claims, contentType, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/sovereign/cutover/own-cloud-key", strings.NewReader(body))
+	return r.call(r.route.Put, http.MethodPut, claims, contentType, body)
+}
+
+func (r *rig) call(do http.HandlerFunc, method string, claims *auth.Claims, contentType, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, "/api/v1/sovereign/cloud-key", strings.NewReader(body))
 	req.Header.Set("Content-Type", contentType)
 	if claims != nil {
 		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims))
 	}
 	w := httptest.NewRecorder()
-	r.route.Put(w, req)
+	do(w, req)
 	return w
 }
 
@@ -124,15 +151,30 @@ func (r *rig) noKey(t *testing.T, w *httptest.ResponseRecorder) {
 	}
 }
 
+// listedFirst is what is written before a key that something else uses.
+func listedFirst() stored {
+	return stored{"secret", sharedList, map[string]any{"fingerprints": []string{ownPrint()}}}
+}
+
+const (
+	sharedList = "catalyst/cloud/aws/sovereign-shared"
+	nextKey    = "catalyst/cloud/aws/sovereign-next"
+)
+
+// ownPrint is the fingerprint of the key of goodBody.
+func ownPrint() string {
+	return cloudkey.Fingerprint("aws", map[string]string{"access_key": markID, "secret_key": markSecret})
+}
+
 func TestTheKeyIsStoredAndTheChainStarts(t *testing.T) {
 	r := newRig()
 	w := r.put(owner, "application/json; charset=utf-8", `{"credentials":{"access_key":" `+markID+`\n","secret_key":"`+markSecret+`"}}`)
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"result":"stored"}` {
 		t.Fatalf("answer %d %s", w.Code, w.Body)
 	}
-	want := []stored{{"secret", "catalyst/cloud/aws/sovereign", map[string]any{
+	want := []stored{listedFirst(), {"secret", "catalyst/cloud/aws/sovereign", map[string]any{
 		"credentials": map[string]string{"access_key": markID, "secret_key": markSecret},
-		"mode":        "supplied", "storedAt": "2026-12-25T08:00:00Z",
+		"mode":        "supplied", "origin": "owner", "shared": true, "storedAt": "2026-12-25T08:00:00Z", "fingerprint": ownPrint(),
 	}}}
 	if !reflect.DeepEqual(r.store.writes, want) {
 		t.Errorf("stored %+v, want %+v", r.store.writes, want)
@@ -152,8 +194,8 @@ func TestTheKeyIsStoredAndTheChainStarts(t *testing.T) {
 func TestAStartThatFailsDoesNotLoseTheKey(t *testing.T) {
 	r := newRig()
 	r.fireErr = errors.New("engine")
-	if w := r.put(owner, "application/json", goodBody); w.Code != http.StatusOK || len(r.store.writes) != 1 {
-		t.Fatalf("answer %d, writes %d", w.Code, len(r.store.writes))
+	if w := r.put(owner, "application/json", goodBody); w.Code != http.StatusOK || len(r.store.writes) != 2 || !strings.Contains(w.Body.String(), "stored-not-started") {
+		t.Fatalf("answer %d %s, writes %d", w.Code, w.Body, len(r.store.writes))
 	}
 }
 
@@ -170,7 +212,7 @@ func TestAnotherKeyOfTheSameProject(t *testing.T) {
 	r := newRig()
 	withPlace(r)
 	w := r.put(owner, "application/json", `{"credentials":{"access_key":"`+markID+`","project_id":"p-1","secret_key":"`+markSecret+`"}}`)
-	if w.Code != http.StatusOK || len(r.store.writes) != 1 {
+	if w.Code != http.StatusOK || len(r.store.writes) != 2 {
 		t.Fatalf("answer %d %s, writes %d", w.Code, w.Body, len(r.store.writes))
 	}
 	r.noKey(t, w)
@@ -193,9 +235,11 @@ func TestRefusals(t *testing.T) {
 		{"a session without a tier", nil, &auth.Claims{Email: "a@example.test"}, js, goodBody, 403, "owner-only"},
 		{"no store", func(r *rig) { r.noStore = true }, owner, js, goodBody, 503, "store-unavailable"},
 		{"no status", func(r *rig) { r.statErr = errors.New("x") }, owner, js, goodBody, 503, "status-unavailable"},
-		{"not asked for", func(r *rig) { delete(r.status, RequestKey) }, owner, js, goodBody, 409, "not-requested"},
-		{"cutover complete", func(r *rig) { r.status["cutoverComplete"] = "true" }, owner, js, goodBody, 409, "not-requested"},
-		{"a provider that is a path", func(r *rig) { r.status[RequestKey] = `{"provider":"../aws","fields":["a"]}` }, owner, js, goodBody, 409, "not-requested"},
+		{"not asked for", func(r *rig) { delete(r.status, RequestKey); r.status["failedStep"] = "" }, owner, js, goodBody, 409, "not-requested"},
+		{"another step failed", func(r *rig) { delete(r.status, RequestKey); r.status["failedStep"] = "gitea-mirror" }, owner, js, goodBody, 409, "not-requested"},
+		{"a provider that is a path", func(r *rig) {
+			r.status[RequestKey], r.cloud.Provider = `{"provider":"../aws","fields":["a"]}`, "../aws"
+		}, owner, js, goodBody, 503, "cloud-unavailable"},
 		{"the pivot works with the key", func(r *rig) {
 			r.status["failedStep"], r.status[cutoverreconcile.OwnerWaitKey] = "", ""
 		}, owner, js, goodBody, 409, "key-in-use"},
@@ -312,7 +356,7 @@ func TestDepsOf(t *testing.T) {
 			Read: func(context.Context) (map[string]string, error) { calls = append(calls, "read"); return nil, readErr },
 			Fire: func(context.Context) (bool, error) { calls = append(calls, "fire"); return false, nil },
 		}
-	}, func() (kubernetes.Interface, error) { return client, nil }, func() *openbao.Client { return nil }, func() *audit.Bus { return nil })
+	}, func() (kubernetes.Interface, error) { return client, nil }, nil, func() *openbao.Client { return nil }, func() *audit.Bus { return nil })
 	ctx := context.Background()
 	if d.Store() != nil {
 		t.Error("a store that is not wired is not nil")

@@ -493,7 +493,7 @@ highest-power binding.
 |---|---|
 | Auth | `POST /auth/pin/request` · `POST /auth/pin/verify` · `POST /auth/logout` · `GET /auth/me` = `GET /me` (email, `role`, `roles[]`, `permissions{scope: [...]}`, `scopes[]`) |
 | Access (`settings.manage`) | `GET /access/roles` (any principal) · `GET/POST /access/bindings` · `DELETE /access/bindings/{id}` · `GET/PUT /access/group-mappings` — every change audited `access.binding` / `access.mapping` |
-| Customers | `GET/POST /customers` (no price book — see below) · `POST /customers/import` (multipart CSV, raw CSV or JSON array) · `GET/PATCH /customers/{id}` · `POST /customers/{id}/invite` · `GET/POST /customers/{id}/users` · `DELETE /customers/{id}/users/{email}` · `GET /customers/{id}/audit` |
+| Customers | `GET/POST /customers` (no price book — see below) · `POST /customers/import` (multipart CSV, raw CSV or JSON array) · `GET/PATCH /customers/{id}` · `POST /customers/{id}/organization-identity {decision: continue\|close, candidate}` (whose record it is, DESIGN.md §4.2) · `POST /customers/{id}/invite` · `GET/POST /customers/{id}/users` · `DELETE /customers/{id}/users/{email}` · `GET /customers/{id}/audit` |
 | Invites (public by token) | `GET /invites/{token}` · `POST /invites/{token}/activate` |
 | Sources | `GET /sources[?internal=true]` (operator-wide) · `GET/POST /customers/{id}/sources` · `GET/PATCH /customers/{id}/sources/{sid}` · `GET/PATCH /sources/{id}` (region, project_id, scope_token, domain_id, **price_book_id**) · `POST /sources/{id}/credential` (rotate + verify) · `POST /sources/{id}/verify` · `DELETE /sources/{id}` |
 | Usage | `GET /customers/{id}/usage?from&to&group_by=sku\|resource\|day` · `GET /customers/{id}/inventory` |

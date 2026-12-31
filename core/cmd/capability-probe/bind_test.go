@@ -317,7 +317,7 @@ func (k *fakeKube) serveExec(ws *websocket.Conn) {
 type baoVersion struct{ deleted, destroyed bool }
 
 type baoState struct {
-	jwt                                      string
+	jwt, rel                                 string // rel: the binding this server holds, empty: baoRel
 	exists                                   bool
 	current                                  int
 	versions                                 map[int]baoVersion
@@ -330,6 +330,13 @@ type baoState struct {
 type fakeBao struct {
 	mu sync.Mutex
 	s  baoState
+}
+
+func (b *fakeBao) rel() string {
+	if b.s.rel != "" {
+		return b.s.rel
+	}
+	return baoRel
 }
 
 func (b *fakeBao) set(f func(*baoState)) { b.mu.Lock(); defer b.mu.Unlock(); f(&b.s) }
@@ -396,7 +403,7 @@ func (b *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/auth/token/revoke-self":
 		s.revoked++
 		w.WriteHeader(http.StatusNoContent)
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/mounted/metadata/"+baoRel:
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/mounted/metadata/"+b.rel():
 		if !s.exists {
 			reply(http.StatusNotFound, `{"errors":[]}`)
 			return
@@ -411,7 +418,7 @@ func (b *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		raw, _ := json.Marshal(map[string]any{"data": map[string]any{"current_version": s.current, "versions": versions}})
 		reply(http.StatusOK, string(raw))
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/mounted/data/"+baoRel:
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/mounted/data/"+b.rel():
 		var in struct {
 			Options struct {
 				CAS *int `json:"cas"`
@@ -438,10 +445,10 @@ func (b *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(http.StatusOK, fmt.Sprintf(`{"data":{"version":%d}}`, s.current))
-	case r.Method == http.MethodDelete && r.URL.Path == "/v1/mounted/metadata/"+baoRel:
+	case r.Method == http.MethodDelete && r.URL.Path == "/v1/mounted/metadata/"+b.rel():
 		s.reset()
 		w.WriteHeader(http.StatusNoContent)
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/mounted/data/"+baoRel:
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/mounted/data/"+b.rel():
 		s.badReads++
 		reply(http.StatusForbidden, denied)
 	default:
@@ -789,6 +796,90 @@ func TestBindAgainstARealPostgreSQL(t *testing.T) {
 	}
 }
 
+// TestTwoLoginsOfOneContextAgainstARealPostgreSQL walks a move from the shared login to the login of
+// one service account: both work side by side, what either creates is the owner's, so both reach it,
+// and taking the first login away leaves the second one, its sessions and the data alone.
+func TestTwoLoginsOfOneContextAgainstARealPostgreSQL(t *testing.T) {
+	const login, path = "shop_9f8e7d6c", "org-acme/sa/ledger/binding-db/e2"
+	host, port := pgAddr(t)
+	as := func(user, db, sql string) string {
+		t.Helper()
+		code, out, errs := realPsql(host, port, user, db, sql)
+		if code != 0 {
+			t.Fatalf("psql as %s: exit %d: %s", user, code, errs)
+		}
+		return strings.TrimSpace(out)
+	}
+	drop := fmt.Sprintf("DROP DATABASE IF EXISTS \"%s\" WITH (FORCE);\nDROP ROLE IF EXISTS \"%s\";\nDROP ROLE IF EXISTS \"%s\";\n", pgDB, login, pgRole)
+	as("postgres", "postgres", drop+fmt.Sprintf("CREATE ROLE \"%s\" LOGIN;\nCREATE DATABASE \"%s\" OWNER \"%s\";\nCREATE ROLE \"%s\" LOGIN;\n", pgRole, pgDB, pgRole, login))
+	t.Cleanup(func() { _, _, _ = realPsql(host, port, "postgres", "postgres", drop) })
+
+	rig := func() *bindRig {
+		r := newBindRig(t)
+		r.kube.mu.Lock()
+		r.kube.psql = func(script string) (int, string, string) { return realPsql(host, port, "postgres", "postgres", script) }
+		r.kube.mu.Unlock()
+		return r
+	}
+	shared, own := rig(), rig()
+	own.bao.set(func(s *baoState) { s.rel = path })
+	// The wait has room for a first look on a busy machine: a look that the wait itself cuts short has seen
+	// nothing, and then the cut is reported and not the state (waitReady).
+	ownLogin := map[string]string{"binding-path": "mounted/data/" + path, "role": login, "owner": pgRole, "wait": "3s"}
+
+	if code, out := shared.run("bind", nil); code != 0 {
+		t.Fatalf("bind of the shared login: exit %d, output %q", code, out)
+	}
+	as(pgRole, pgDB, "CREATE TABLE before (id int);")
+
+	// A login that is not a member of the owner yet is a state to wait for, not one to write a binding on.
+	code, out := own.run("bind", ownLogin)
+	if want := "role " + login + ", a member of role " + pgRole + ", does not exist yet"; code != 1 || !strings.Contains(out, want) || own.bao.get().writes != 0 {
+		t.Fatalf("no membership: exit %d, output %q, writes %d; want exit 1 naming %q", code, out, own.bao.get().writes, want)
+	}
+	as("postgres", "postgres", fmt.Sprintf("GRANT \"%s\" TO \"%s\";", pgRole, login))
+	if code, out = own.run("bind", ownLogin); code != 0 {
+		t.Fatalf("bind of the account's login: exit %d, output %q", code, out)
+	}
+	if b := own.bao.get().data; b["username"] != login || b["database"] != pgDB || b["password"] == shared.bao.get().data["password"] {
+		t.Errorf("the account's binding names login %q, database %q, or repeats the shared password", b["username"], b["database"])
+	}
+	if code, out = own.run("bind", ownLogin); code != 0 || own.bao.get().writes != 1 {
+		t.Errorf("rerun: exit %d, output %q, writes %d; want the binding kept", code, out, own.bao.get().writes)
+	}
+
+	if got := as(login, pgDB, "SELECT session_user || ' ' || current_user;"); got != login+" "+pgRole {
+		t.Errorf("a session of the account's login reads %q, want it to act as the owner", got)
+	}
+	as(login, pgDB, "INSERT INTO before VALUES (1); ALTER TABLE before ADD COLUMN note text; CREATE TABLE after (id int);")
+	as(pgRole, pgDB, "INSERT INTO after VALUES (1); DROP TABLE after;")
+
+	session := exec.Command("psql", "-X", "-q", "-U", login, "-d", pgDB, "-c", "SELECT pg_catalog.pg_sleep(60)")
+	session.Env = append(os.Environ(), "PGHOST="+host, "PGPORT="+port)
+	if err := session.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Process.Kill(); _ = session.Wait() })
+	count := fmt.Sprintf("SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE usename = '%s'", login)
+	for i := 0; as("postgres", "postgres", count) != "1"; i++ {
+		if i == 100 {
+			t.Fatal("the session of the account's login did not start")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if code, out = shared.run("remove", nil); code != 0 || !strings.Contains(out, "ended 0 of its sessions") {
+		t.Fatalf("remove of the shared login: exit %d, output %q", code, out)
+	}
+	got := as("postgres", "postgres", fmt.Sprintf("SELECT string_agg(rolname || ':' || (rolpassword IS NOT NULL), ' ' ORDER BY rolname) "+
+		"FROM pg_catalog.pg_authid WHERE rolname IN ('%s', '%s')", login, pgRole))
+	if want := pgRole + ":false " + login + ":true"; got != want {
+		t.Errorf("passwords after the move: %q, want %q", got, want)
+	}
+	if n := as("postgres", "postgres", count); n != "1" || as(login, pgDB, "SELECT count(*) FROM before") != "1" {
+		t.Errorf("after the move the account's login has %s sessions, want its 1 session and its data untouched", n)
+	}
+}
+
 func TestBindRewritesEveryStateThatIsNotTheCurrentVersion(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1119,9 +1210,14 @@ func TestBindingRefusesBadFlagsBeforeAnyCall(t *testing.T) {
 		{"bind", map[string]string{"namespace": "Org-Acme"}, nil, ctxName, `--namespace "Org-Acme" is not a namespace`},
 		{"bind", map[string]string{"cluster": "pg_1"}, nil, ctxName, `--cluster "pg_1" is not a cluster name`},
 		{"bind", map[string]string{"binding-path": "mounted/data/org-other/shared/binding-db/e1"}, nil, ctxName,
-			`--binding-path "mounted/data/org-other/shared/binding-db/e1" is not mounted/data/org-acme/shared/binding-<alias>/e<n>`},
+			`--binding-path "mounted/data/org-other/shared/binding-db/e1" is not mounted/data/org-acme/shared/binding-<alias>/e<n> or mounted/data/org-acme/sa/<service account>/binding-<alias>/e<n>`},
 		{"remove", map[string]string{"binding-path": "mounted/data/org-acme/shared/binding-db/../e1"}, nil, ctxName,
-			`--binding-path "mounted/data/org-acme/shared/binding-db/../e1" is not mounted/data/org-acme/shared/binding-<alias>/e<n>`},
+			`--binding-path "mounted/data/org-acme/shared/binding-db/../e1" is not mounted/data/org-acme/shared/binding-<alias>/e<n> or mounted/data/org-acme/sa/<service account>/binding-<alias>/e<n>`},
+		{"bind", map[string]string{"binding-path": "mounted/data/org-acme/sa/Bad_Account/binding-db/e1"}, nil, ctxName,
+			`--binding-path "mounted/data/org-acme/sa/Bad_Account/binding-db/e1" is not mounted/data/org-acme/shared/binding-<alias>/e<n> or mounted/data/org-acme/sa/<service account>/binding-<alias>/e<n>`},
+		{"bind", map[string]string{"binding-path": "mounted/data/org-acme/sa/binding-db/e1"}, nil, ctxName,
+			`--binding-path "mounted/data/org-acme/sa/binding-db/e1" is not mounted/data/org-acme/shared/binding-<alias>/e<n> or mounted/data/org-acme/sa/<service account>/binding-<alias>/e<n>`},
+		{"bind", map[string]string{"owner": "postgres"}, nil, ctxName, `--owner "postgres" is not a role name a Context may own`},
 		{"bind", map[string]string{"role": "postgres"}, nil, ctxName, `--role "postgres" is not a role name a Context may own`},
 		{"remove", map[string]string{"role": "pg_monitor"}, nil, ctxName, `--role "pg_monitor" is not a role name a Context may own`},
 		{"bind", map[string]string{"role": "Shop"}, nil, ctxName, `--role "Shop" is not a role name a Context may own`},

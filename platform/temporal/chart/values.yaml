@@ -268,8 +268,9 @@ catalystOverlay:
       jwksUri: ""       # auto = https://auth.<sovereign.fqdn>/realms/<realm>/protocol/openid-connect/certs
       claimMapper: "default"   # default | noop | <fully-qualified-go-type>
       # G117.5 W3.D2 (#2744): per-app ExternalSecret store + refresh
-      # cadence. Defaults match the platform-wide bp-openbao store.
-      externalSecretStoreName: "vault-region1"
+      # cadence. The store is a SecretStore of the release's namespace (the
+      # platform renders `openbao` into every Organization namespace).
+      externalSecretStoreName: "openbao"
       refreshInterval: "1h"
 
   # ─── NetworkPolicy ───────────────────────────────────────────────────
