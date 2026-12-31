@@ -153,6 +153,17 @@ spec:
         app: org-provisioning
     spec:
       serviceAccountName: provisioning
+      # SEC-639: the token this service shows catalyst-api when it asks for an
+      # Organization (/api/v1/internal/organizations). It is made for that
+      # route alone (the audience); the kubelet renews it.
+      volumes:
+        - name: catalyst-api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: catalyst-organizations
+                  path: token
+                  expirationSeconds: 3600
       imagePullSecrets:
         - name: ghcr-pull
       containers:
@@ -215,8 +226,8 @@ spec:
             # will mint without TenantPublic HTTPRoute", the per-Org console
             # (`console.<slug>.<parentDomain>`) and app (`<app>.<slug>.<parentDomain>`)
             # get NO HTTPRoute, and both return ERR_CONNECTION_REFUSED — the exact
-            # funnel-terminal failure observed on every prior env and
-            # first root-caused driving `walkorg`. Set it to the
+            # funnel-terminal failure observed on every prior environment and
+            # first root-caused by walking the funnel. Set it to the
             # Sovereign's tenant-pool parent domain (domains-canon default
             # `omani.homes`; overridable per-Sovereign via the bootstrap-kit
             # postBuild substitute). Empty preserves the Catalyst-Zero/contabo
@@ -233,6 +244,12 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: CATALOG_URL
+            - name: CATALYST_API_TOKEN_FILE
+              value: /var/run/secrets/catalyst-api/token
+          volumeMounts:
+            - name: catalyst-api-token
+              mountPath: /var/run/secrets/catalyst-api
+              readOnly: true
           resources:
             requests:
               cpu: 25m

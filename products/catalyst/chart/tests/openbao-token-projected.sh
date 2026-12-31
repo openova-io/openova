@@ -32,6 +32,9 @@
 # access-disposition: audience access-disposition, the DispositionAudience the
 # access controller's TokenReview names, at DispositionTokenFile of
 # products/catalyst/bootstrap/api/internal/accessintent/dispositions.go.
+# And the third (SEC-639), cases 1 to 4 for its volume vm-migration-token: audience
+# vm-migration at IdentityFile of
+# products/catalyst/bootstrap/api/internal/migration/machines.go.
 # On the chart before CTL-126 cases 3 and 4 fail for both pods; without the
 # producer entry case 5 fails.
 #
@@ -95,6 +98,10 @@ check catalyst-api catalyst-api products/catalyst/bootstrap/api/internal/accessi
   access-disposition access-disposition /var/run/secrets/access-disposition/token
 audience="$(sed -n 's/^const DispositionAudience = "\([^"]*\)".*$/\1/p' "$REPO/core/controllers/access/internal/broker/internal.go")"
 expect "DispositionAudience in internal/broker/internal.go" "$audience" "access-disposition"
+# The token catalyst-api presents to the controller of machine migrations when
+# it lists the machines of a source (SEC-639).
+check catalyst-api catalyst-api products/catalyst/bootstrap/api/internal/migration/machines.go IdentityFile \
+  vm-migration-token vm-migration /var/run/secrets/vm-migration/token
 
 # identity DEPLOYMENT -> "<namespace> <service account>" of the render. A
 # Deployment that names no namespace lands in the release namespace, the

@@ -10,6 +10,8 @@ the domain it sends from:
   mailDomainEnv       the environment of step 7; refuses values that cannot work
   mailDomainSignStep  step 7 of the setup Job's script
   mailDomainPublishedStep  step 9 of it, only with publishEnabled
+  mailDomainMounts    the token step 9 shows the control-plane API
+  mailDomainVolumes   its volume; both only with publishEnabled
 
 Step 7 makes two DKIM keys, one RSA and one Ed25519, each under its own
 selector. The server makes the key pairs itself and signs nothing with them yet:
@@ -62,6 +64,27 @@ Service as a ClusterIP the domain has no path for mail from outside.
 {{- end -}}
 true
 {{- end -}}
+{{- end -}}
+
+{{- define "bp-stalwart-sovereign.mailDomainMounts" -}}
+{{- if include "bp-stalwart-sovereign.publishEnabled" . }}
+- name: catalyst-api-token
+  mountPath: /var/run/secrets/catalyst-api
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "bp-stalwart-sovereign.mailDomainVolumes" -}}
+{{- if include "bp-stalwart-sovereign.publishEnabled" . }}
+# Made for the status route alone (SEC-639, internal/notifydomain).
+- name: catalyst-api-token
+  projected:
+    sources:
+      - serviceAccountToken:
+          audience: catalyst-mail-records-status
+          expirationSeconds: 3600
+          path: token
+{{- end }}
 {{- end -}}
 
 {{- define "bp-stalwart-sovereign.dmarcRecord" -}}
@@ -298,8 +321,9 @@ log "addresses postmaster and abuse of ${SOVEREIGN_FQDN} present"
 # defines api_login and RECORDS. At most 20 looks of at most 15 s each: with the
 # 420 s of step 1 a run stays below the deadline of the CronJob's runs. The mail
 # server signs with the keys in use as soon as the name server answers with them.
-look() { # <url>: its answer in /tmp/answer.json; sets code
-  code="$(api_login | curl -sS -m 5 -K - --cacert "${CACERT}" -o /tmp/answer.json -w '%{http_code}' "$1")" || code=000
+route_login() { printf 'header = "Authorization: Bearer %s"\n' "$(cat /var/run/secrets/catalyst-api/token)"; }
+look() { # <url> <login>: its answer in /tmp/answer.json; sets code
+  code="$("$2" | curl -sS -m 5 -K - --cacert "${CACERT}" -o /tmp/answer.json -w '%{http_code}' "$1")" || code=000
 }
 value() { # <key>: its string value in /tmp/answer.json
   grep -oE "\"$1\": *\"([^\"\\\\]|\\\\.)*\"" /tmp/answer.json | head -1 | sed 's/^"[^"]*": *"//; s/"$//'
@@ -309,12 +333,12 @@ switched=0
 replaced=""
 why="the control-plane API has reported nothing yet"
 for i in $(seq 1 20); do
-  look "${RECORDS}"
+  look "${RECORDS}" api_login
   wanted="$(value resourceVersion)"
   if [ "${code}" != "200" ] || [ -z "${wanted}" ]; then
     why="the records ConfigMap cannot be read (HTTP ${code})"
   else
-    look {{ .Values.dns.publish.statusURL | squote }}
+    look {{ .Values.dns.publish.statusURL | squote }} route_login
     state="$(value state)"
     if [ "${code}" = "200" ]; then replaced="$(value replaced)"; fi
     if [ "${switched}" = "0" ] && [ "${code}" = "200" ] && [ "$(value observedResourceVersion)" = "${wanted}" ] \

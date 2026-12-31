@@ -2013,6 +2013,12 @@ spec:
             - name: access-disposition
               mountPath: /var/run/secrets/access-disposition
               readOnly: true
+            # vm-migration-token (SEC-639) — this Pod's own service-account
+            # token of audience vm-migration: the Bearer of the machine list
+            # of a migration source (IdentityFile in internal/migration).
+            - name: vm-migration-token
+              mountPath: /var/run/secrets/vm-migration
+              readOnly: true
             # notification-token (ADR-0044) — this Pod's own service-account
             # token of audience notification: the Bearer catalyst-api calls
             # this Sovereign's notification service with
@@ -2121,6 +2127,14 @@ spec:
             sources:
               - serviceAccountToken:
                   audience: access-disposition
+                  expirationSeconds: 3600
+                  path: token
+        # vm-migration-token (SEC-639) — see its volumeMount above.
+        - name: vm-migration-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: vm-migration
                   expirationSeconds: 3600
                   path: token
         # notification-token (ADR-0044) — see its volumeMount above.

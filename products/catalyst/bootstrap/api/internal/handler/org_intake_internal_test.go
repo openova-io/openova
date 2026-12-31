@@ -32,12 +32,14 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller/sacallertest"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -120,7 +122,7 @@ func newIntakeFixture(t *testing.T) *intakeFixture {
 		t.Fatal(err)
 	}
 	f.app = d.Git.(*fluxSim)
-	installTokenReviewReactor(t, f.core, orgintake.ProvisioningServiceAccount)
+	installTokenReviewReactor(t, f.core, orgintake.ProvisioningServiceAccount, orgintake.Audience)
 	orgs := func(ctx context.Context) (intent.Deps, error) {
 		d, err := f.org.deps(ctx)
 		d.Git = intakeGit{sectionsSim: sectionsSim{orgFluxSim: f.org}, app: f.app}
@@ -198,6 +200,36 @@ func intakeJSON(t *testing.T, v any) []byte {
 }
 
 const provisioningBearer = "Bearer provisioning-token"
+
+// TestInternalOrganizationRoutes_TakeTheirOwnToken: each storefront route
+// takes a token made for these routes and refuses one made for another
+// service. An accepted caller with an empty order or name gets the route's
+// next refusal.
+func TestInternalOrganizationRoutes_TakeTheirOwnToken(t *testing.T) {
+	for _, route := range []struct {
+		name, method string
+		handle       func(*orgintake.Route) http.HandlerFunc
+	}{
+		{"create", http.MethodPost, func(r *orgintake.Route) http.HandlerFunc { return r.HandleCreate }},
+		{"applications", http.MethodPost, func(r *orgintake.Route) http.HandlerFunc { return r.HandleApplications }},
+		{"uninstall", http.MethodDelete, func(r *orgintake.Route) http.HandlerFunc { return r.HandleApplications }},
+		{"delete", http.MethodDelete, func(r *orgintake.Route) http.HandlerFunc { return r.HandleDelete }},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			sacallertest.RouteTakesItsOwnToken(t, orgintake.ProvisioningServiceAccount, orgintake.Audience,
+				http.StatusUnprocessableEntity, http.StatusBadGateway, func(t *testing.T, review clienttesting.ReactionFunc) int {
+					f := newIntakeFixture(t)
+					f.core = fakek8s.NewSimpleClientset()
+					f.core.PrependReactor("create", "tokenreviews", review)
+					req := httptest.NewRequest(route.method, "/api/v1/internal/organizations", strings.NewReader("{}"))
+					req.Header.Set("Authorization", provisioningBearer)
+					rec := httptest.NewRecorder()
+					route.handle(f.rt)(rec, req)
+					return rec.Code
+				})
+		})
+	}
+}
 
 // TestInternalOrgCreate_AnOrderIsAcceptedOnce — the one table of the order
 // cases, each a sequence of calls through the real handler: the status of
@@ -427,7 +459,7 @@ func TestInternalOrgCreate_OnlyTheProvisioningServiceMayCall(t *testing.T) {
 			f := newIntakeFixture(t)
 			f.controllerRan(t, "zeta")
 			f.core = fakek8s.NewSimpleClientset()
-			installTokenReviewReactor(t, f.core, tc.reviewed)
+			installTokenReviewReactor(t, f.core, tc.reviewed, orgintake.Audience)
 			code, ans := f.call(t, tc.auth, intakeJSON(t, body), tc.cookie)
 			if code != tc.want || (tc.code != "" && ans["error"] != tc.code) {
 				t.Fatalf("%d %v, want %d %s", code, ans, tc.want, tc.code)
@@ -441,7 +473,7 @@ func TestInternalOrgCreate_OnlyTheProvisioningServiceMayCall(t *testing.T) {
 	f := newIntakeFixture(t)
 	f.controllerRan(t, "zeta")
 	f.core = fakek8s.NewSimpleClientset()
-	installTokenReviewReactor(t, f.core, "system:serviceaccount:org-services:provisioning-next")
+	installTokenReviewReactor(t, f.core, "system:serviceaccount:org-services:provisioning-next", orgintake.Audience)
 	f.env[orgintake.CallersEnv] = " system:serviceaccount:org-services:provisioning-next ,"
 	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, body), false); code != http.StatusCreated {
 		t.Fatalf("a caller CallersEnv names: %d %v", code, ans)

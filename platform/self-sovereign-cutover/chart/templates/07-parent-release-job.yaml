@@ -73,8 +73,11 @@ data:
           - --peer-kubeconfigs-secret={{ .Values.secondaryRegions.kubeconfigSecretName }}
           - --catalyst-api-url={{ .Values.egressTest.independenceProof.apiURL }}
           - --propagate-deadline={{ int .Values.stepTimeouts.parentReleasePropagateSeconds }}s
+        env:
+          - {name: CATALYST_API_TOKEN_FILE, value: /var/run/secrets/catalyst-api/token}
         volumeMounts:
           - {name: work, mountPath: /work}
+          - {name: catalyst-api-token, mountPath: /var/run/secrets/catalyst-api, readOnly: true}
           - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
           - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
           - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
@@ -94,6 +97,14 @@ data:
         projected:
           sources:
             - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}
+      {{- /* SEC-639: made for the two routes of the console API this step calls (the audience). */}}
+      - name: catalyst-api-token
+        projected:
+          sources:
+            - serviceAccountToken:
+                audience: catalyst-parent-release
+                expirationSeconds: 3600
+                path: token
       - {name: openbao-listener-ca, configMap: {name: openbao-listener-ca, optional: true}}
       - name: secondary-kubeconfigs
         secret:
