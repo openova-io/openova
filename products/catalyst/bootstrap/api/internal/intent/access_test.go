@@ -590,7 +590,6 @@ func TestCommittedIsCalledAfterTheCommitAndBeforeTheWait(t *testing.T) {
 	f, c, d := newTest(t)
 	var steps []string
 	d.Cache = watchSpy{c, &steps}
-	d.SyncWait = 20 * time.Millisecond
 	d.Committed = func(out Outcome) {
 		if out.Commit == "" || out.Noop {
 			t.Errorf("called with %+v", out)
@@ -617,7 +616,7 @@ func TestCommittedIsCalledAfterTheCommitAndBeforeTheWait(t *testing.T) {
 	expect("update", err, false, "committed", "wait")
 	_, err = UpdateAccess(ctx, d, "rbac-alice", admin, testUser, gitwrite.ViaAPI)
 	expect("update that changes nothing", err, false)
-	f.off = true
+	f.off, d.SyncWait = true, 20*time.Millisecond
 	out, err := DeleteAccess(ctx, d, "rbac-alice", testUser, gitwrite.ViaAPI)
 	expect("delete that the cluster has not applied", err, false, "committed", "wait")
 	if out.Applied {
