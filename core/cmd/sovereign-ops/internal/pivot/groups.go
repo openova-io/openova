@@ -245,36 +245,25 @@ func (p *pivot) groupPack(ctx context.Context, g CloudGroup) (string, error) {
 	return pack, nil
 }
 
-// groupKey is the cloud key a group is planned with. boot is the key its
-// variables raw hold, the one the cloud was created with; own is the key at the
-// Sovereign's own path of that provider when one is there, as the owner may
-// have written it, and boot when the path is empty (held is then false). A
-// value there that is no whole key is an error: the run writes over nothing.
+// groupKey is the cloud key a group is planned with. boot is the key the cloud
+// was created with (createdWith), and the own key when no place holds that one
+// any more. own is the key at the Sovereign's own path of that provider when
+// one is there, as the owner may have written it, and boot when the path is
+// empty (held is then false). A value there that is no whole key is an error:
+// the run writes over nothing.
 func (p *pivot) groupKey(ctx context.Context, g CloudGroup, pack string, raw []byte) (boot, own map[string]string, held bool, err error) {
-	fields, err := profileFields(pack)
-	if err != nil {
+	if boot, err = p.createdWith(ctx, g, pack, raw); err != nil {
 		return nil, nil, false, err
-	}
-	var doc map[string]interface{}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, nil, false, fmt.Errorf("its variables are not a JSON object")
-	}
-	boot = map[string]string{}
-	for field := range fields {
-		for _, name := range []string{g.Provider + "_" + field, field} {
-			if v, _ := doc[name].(string); strings.TrimSpace(v) != "" {
-				boot[field] = strings.TrimSpace(v)
-				break
-			}
-		}
-	}
-	p.red.add(values(boot)...)
-	if cloudkey.Fingerprint(g.Provider, boot) == "" {
-		return nil, nil, false, fmt.Errorf("its variables hold no whole cloud key of the %s pack", g.Provider)
 	}
 	own, held, err = p.storedKey(ctx, g.Provider)
 	if err != nil {
 		return nil, nil, false, err
+	}
+	if cloudkey.Fingerprint(g.Provider, boot) == "" {
+		if !held {
+			return nil, nil, false, fmt.Errorf("no place holds a whole cloud key of the %s pack: not its variables, not the Secret %s of its first region, not %s/%s", g.Provider, bringUpSecret, kvMount, OwnKeyPath(g.Provider))
+		}
+		return own, own, true, nil
 	}
 	if !held {
 		return boot, boot, false, nil
@@ -367,7 +356,7 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 	if err != nil {
 		return "", err
 	}
-	vars, err := substitute(raw, boot, own)
+	vars, err := placeKey(ctx, p.groupPlace(g, pack, pack), raw, boot, own)
 	if err != nil {
 		return "", err
 	}
@@ -378,7 +367,7 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 			return "", fmt.Errorf("the variables of the bootstrap unit %s: %w", u, err)
 		}
 		p.red.add(secretLeaves(raw)...)
-		if inputs[g.UnitName(u)], err = substitute(raw, boot, own); err != nil {
+		if inputs[g.UnitName(u)], err = placeKey(ctx, p.groupPlace(g, pack, filepath.Join(pack, "day2", u)), raw, boot, own); err != nil {
 			return "", err
 		}
 	}

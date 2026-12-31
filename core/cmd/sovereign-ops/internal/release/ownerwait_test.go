@@ -2,9 +2,12 @@ package release
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -87,6 +90,49 @@ func TestSuppliedChecksWhatEveryRegionHolds(t *testing.T) {
 	f.tookOver()
 	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
 		t.Errorf("a region of another cloud: %v", err)
+	}
+}
+
+// commitSHA is the name of a commit, which every run makes anew.
+var commitSHA = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
+
+// TestTheReleaseNeedsNoKeyInTheArchive: the cloud is asked with the keys the
+// Sovereign holds, and the archive gives only the settings of the call. The
+// release says and does the same whether its variables hold the first key or none.
+func TestTheReleaseNeedsNoKeyInTheArchive(t *testing.T) {
+	var said, probes []string
+	for _, key := range []map[string]string{nil, {"huawei_access_key": "boot-ak", "huawei_secret_key": "boot-sk", "huawei_project_id": "p-1"}} {
+		f := newFixture(t, "supplied")
+		var files map[string]string
+		if err := json.Unmarshal([]byte(f.store.data[custodyPath]["files"].(string)), &files); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := base64.StdEncoding.DecodeString(files[varsName])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var vars map[string]interface{}
+		if err := json.Unmarshal(raw, &vars); err != nil {
+			t.Fatal(err)
+		}
+		if vars["huawei_access_key"] != nil {
+			t.Fatal("the fixture's variables hold a key, so the test compares nothing")
+		}
+		for k, v := range key {
+			vars[k] = v
+		}
+		raw, _ = json.Marshal(vars)
+		files[varsName] = base64.StdEncoding.EncodeToString(raw)
+		raw, _ = json.Marshal(files)
+		f.store.data[custodyPath]["files"] = string(raw)
+		ev, err := run(context.Background(), f.cfg, f.d)
+		if err != nil || f.calls != 1 || f.status()["custodyHolder"] != "self" {
+			t.Fatalf("with %d names of a key: %v, %d calls of the parent", len(key), err, f.calls)
+		}
+		said, probes = append(said, commitSHA.ReplaceAllString(strings.Join(ev, "\n"), "<commit>")), append(probes, fmt.Sprint(f.identity.probes))
+	}
+	if said[0] != said[1] || probes[0] != probes[1] {
+		t.Errorf("the release differs between the two archives:\n%s\n%s\n%s\n%s", said[0], said[1], probes[0], probes[1])
 	}
 }
 
