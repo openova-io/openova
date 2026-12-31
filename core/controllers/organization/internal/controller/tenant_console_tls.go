@@ -641,7 +641,9 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 	// 000 forever. Drift is compared against the fields we OWN only (a subset
 	// match, listenerSatisfies) so an apiserver-defaulted field never reads as
 	// drift and hot-loops the controller.
-	changed := false
+	//
+	// NET-628: the port alone is moved for every Organization's listeners.
+	changed := moveOrganizationListeners(listeners)
 	seen := map[string]bool{}
 	for i, l := range listeners {
 		m, ok := l.(map[string]any)
@@ -651,7 +653,7 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 		n, _ := m["name"].(string)
 		want, mine := desired[n]
 		if !mine {
-			// Another Org's listener, or an apex listener — never touched.
+			// Another Org's listener, or an apex listener — not this pass's.
 			continue
 		}
 		seen[n] = true
@@ -874,9 +876,11 @@ func (r *Reconciler) removeConsoleOrgListener(ctx context.Context, c client.Clie
 	}
 	// NET-195 — and every TLS passthrough listener of the Org.
 	kept, passthroughRemoved := orglistener.MergePassthrough(kept, names.Slug, nil)
-	removed = removed || passthroughRemoved
+	// NET-628 — those that stay move with the Gateway.
+	moved := moveOrganizationListeners(kept)
+	removed = removed || passthroughRemoved || moved
 	if !removed {
-		// No per-Org listener present — idempotent no-op.
+		// No per-Org listener present, none on a port left — idempotent no-op.
 		return false, nil
 	}
 

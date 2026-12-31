@@ -119,6 +119,9 @@ What it promises, a setting for each host or path, the contract already gives: `
    understands would get the mode of the object instead of its own. So Envoy's access filter stands first in both listeners, port 80 included, and refuses each request whose host is
    not a name of letters, digits, dots, hyphens and underscores with at most one port of digits. The place is the trust boundary: what is no well-formed host is refused
    before anything judges it, once, and not in each rule that names a host. An IPv6 address as host is refused on purpose, no route has one.
+   *On HTTPS the host is also the name of the TLS handshake* (NET-628). The certificate and the filter chain go by the TLS name, the route and the rules by the host, and one certificate
+   covers several hosts. A request for another host than its TLS name is answered with 421 (Misdirected Request), on both fronts: a browser that shares one connection between two hosts
+   asks again on a connection of its own. The first filter notes the comparison, the filter behind the rules refuses.
    The registry and Git hosts pass the same filter chain as every other host. They are watched, and `requestBody: pass` lets an image layer or a push of any size through unread.
    A chain of their own that fails open was measured in step 1 and not built: Envoy chooses a chain by the TLS name alone, so it needs a second guard for the `Host`, and it costs 27 to 53 MiB on
    each edge node. The price is stated here: while the filter is crashed on a node, that node's port 443 refuses image pulls too, the pull of a repaired filter included. Step 9 decides with a measurement whether that is acceptable.
@@ -158,11 +161,18 @@ What it promises, a setting for each host or path, the contract already gives: `
    - *Names of the Organizations* come and go while the installation runs. The organization controller, which writes their listeners, derives `spec.organizationHosts` of the object from
      the live Gateway, in every region. No file and no person writes that field. These hosts are a second filter chain with the same filter and the same routes.
      A host whose TLS ends at the Organization's own server cannot be read here: a third chain hands its bytes to the Gateway unread.
+     When the Gateway changes its ports, the listeners of all Organizations move with it, in every region, so that none keeps the Gateway answering on a public port past the front.
+     The organization controller looks at the Gateway of each region once a minute for this: it watches its own cluster only, and an Organization that is Ready has no pass of its own.
    - *Mode.* The storefront blocks from the first day: strangers reach it, and its requests are short. The console, its API and every host of an Organization are watched, and their bodies
      pass unread, so no upload is refused for its size and no application of an Organization for what is in a body.
+     On the storefront one body is not read either: what a sovereign-admin saves in the catalog of the back office, at the addresses of apps, industries and bundles alone. Its texts hold commands and
+     database words, the shipped WordPress entry included, and the gateway and the catalog service ask for the sovereign-admin's session first.
+   - *Proof.* NET-G15 asks each edge node of each region by itself, for every public host of either front, over a forward to the proxy of that node.
+     It also dials the inner ports 8445 and 8082 from outside, which must be refused.
    - *Long connections.* A server-sent event stream and a WebSocket stay open through the front in both modes (`tests/waf/front/console_test.go`, measured in the proxy alone).
    - *Limits.* When an Organization is added or removed, Envoy drains the Organizations' chain: their open connections end within its drain time and the pages connect again. The console's chain is another one
-     and is not touched. The second chain costs the 27 to 53 MiB of step 1 on each edge node. On a standing installation the console, the storefront and the Organizations' hosts do not answer
+     and is not touched, but for the first Organization that comes and the last that goes: then the listener gains or loses that chain and is made new. An object that was deleted and made
+     again has no Organization in it until the controller's next look, about a minute. Memory, measured with the platform's proxy and this rule set, one front against two: 63 MiB more with 2 workers, 53 with 4, 121 with 8, on each edge node (375, 453 and 558 MiB with one front). On a standing installation the console, the storefront and the Organizations' hosts do not answer
      between the moment the Gateway leaves its ports and the moment the front takes them. On Hetzner there is no front (point 11).
 
 **Condition of the acceptance.** The default for new installations comes on only in the last step of the build plan (step 10), and only

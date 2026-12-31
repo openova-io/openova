@@ -4241,6 +4241,7 @@ Off by default ([ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-o
 | every other host of the shared Gateway, for example Grafana | an attack is passed on and written to the log. **A request body of 128 KiB or more is refused with 413**, although the host is only watched, unless the host has `requestBody: pass` |
 | the registry, Git, OpenBao, Grafana, `models.<fqdn>` and `mcp.<fqdn>` | the same for an attack in the address or a header; a body of any size passes and is not read (`requestBody: pass`) |
 | a request whose `Host` is not a well-formed name: letters, digits, dots, hyphens and underscores, then at most one port of digits | refused by the proxy itself on every host and both ports, mostly with 403 (`RBAC: access denied`), whatever state the filter is in. This includes an IPv6 address, for which no route exists |
+| on HTTPS, a request whose host is another name than the one in the TLS handshake | refused with 421, on both firewalls. A browser asks again on a new connection and the user sees nothing. A client that keeps one connection for two hosts, or a balancer that sends a TLS name of its own, has to send the name of the host it asks for |
 | `console.<fqdn>`, `api.<fqdn>`, `marketplace.<fqdn>` and every host of an Organization | **not covered by this firewall**: they use the console Gateway, which has a firewall of its own with its own switch ([below](#the-console-gateways-own-firewall)). An installation without that second Gateway has them on the shared one: there they are watched like every other host, and the 413 above reaches their uploads |
 
 What the firewall does not judge, on purpose:
@@ -4271,7 +4272,7 @@ What the firewall does not judge, on purpose:
 2. For each region, commit two keys to `platform/root/sovereign-variables.yaml` in the region's fleet folder: `SOVEREIGN_GATEWAY_HTTPS_PORT: "8444"` and `SOVEREIGN_GATEWAY_HTTP_PORT: "8081"`. Both together: the chart refuses one without the other. It also refuses the console Gateway's ports and every port from 30000 on. One region after the other.
 3. Follow it: `kubectl -n flux-system get kustomization | grep sovereign-firewall`. The order is `sovereign-firewall-gate` (edge nodes labelled), `sovereign-firewall` (the object), `sovereign-firewall-intent` (what the console has changed, if anything).
 4. `kubectl -n kube-system get webapplicationfirewall cilium-gateway` shows `Ready`.
-5. Run the gate check NET-G15. It sends attacks and ordinary requests to the public hosts of the shared Gateway of every region, by their names. A name leads to any edge node behind it, so read `kubectl get nodes -L catalyst.openova.io/coraza-filter` too: every edge node must have the label.
+5. Run the gate check NET-G15. It sends attacks and ordinary requests to the public hosts of the shared Gateway of every region, by their names. A name leads to any edge node behind it, so its last step asks every edge node by itself, through a port-forward to the proxy there, and names the node and the host that fails. A node that is red there and has no label `catalyst.openova.io/coraza-filter` (`kubectl get nodes -L catalyst.openova.io/coraza-filter`) does not hold the filter file yet.
 
 **On a running installation the hosts of the shared Gateway of that region do not answer between the moment the Gateway leaves 443 and the moment the firewall takes it.** About five minutes is an estimate from the kit's intervals, not a limit and not measured: if no edge node holds the filter file, the hosts stay dark until one does, which is why step 1 comes first. Nobody can sign in to that region then; the console, whose Gateway stays, goes on for those already signed in. A new installation has no users in that time.
 
@@ -4302,7 +4303,7 @@ The console Gateway carries the first pages a customer sees: the storefront, the
 
 | Hosts | Switched on |
 |---|---|
-| `marketplace.<fqdn>`, the storefront with the sign-up and the voucher page | an attack is refused with 403, a body of 128 KiB or more with 413 |
+| `marketplace.<fqdn>`, the storefront with the sign-up and the voucher page | an attack is refused with 403, a body of 128 KiB or more with 413. The body is not read of what a sovereign-admin saves in the back office: an app, an industry or a bundle, under `/api/catalog/admin/`. Its address and headers are judged |
 | `console.<fqdn>` and `api.<fqdn>` | an attack in the address or a header is passed on and written to the log; a body of any size passes and is not read |
 | the hosts of the Organizations | the same as the console. The organization controller writes their names into the object (`spec.organizationHosts`) when an Organization comes or goes. Never write that field by hand: the next pass overwrites it |
 | an Organization's host whose TLS ends at its own server | passed on unread. The firewall cannot see into it |
@@ -4312,6 +4313,7 @@ The console Gateway carries the first pages a customer sees: the storefront, the
 1. The two keys are `CONSOLE_GATEWAY_HTTPS_PORT: "8445"` and `CONSOLE_GATEWAY_HTTP_PORT: "8082"`, both together, one region after the other. The chart refuses the shared Gateway's ports and every port from 30000 on.
 2. The Kustomizations are `sovereign-firewall-gate` (one for both firewalls), `sovereign-console-firewall` and `sovereign-console-firewall-intent`.
 3. `kubectl -n kube-system get webapplicationfirewall cilium-gate-bee0b646` shows `Ready`. Compare the names in its `spec.organizationHosts` with the listeners `console-https-*` of the Gateway: each Organization must be there.
+4. No listener of the Gateway may stay on 8443 or 8080: `kubectl -n kube-system get gateway cilium-gateway-console -o jsonpath='{.spec.listeners[*].port}'`. While one does, the Gateway answers there past the firewall. The organization controller looks at the console Gateway of every region about once a minute and moves the listeners of all Organizations. If they stay, read its log for `move the Organizations' listeners`: it names the region that it cannot reach.
 
 **On a running installation the console, the storefront and every host of an Organization in that region do not answer between the moment the Gateway leaves its ports and the moment the firewall takes them.** Not measured; the estimate is the one above. A customer cannot buy and an Organization's applications cannot be reached in that time. The creation of an Organization waits for its certificate and its name on the front, and repeats the step until both are there.
 
@@ -4332,7 +4334,8 @@ What to know when it is on:
       expires: "<YYYY-MM-DD>"
   ```
 
-- **A new Organization ends the open connections of the others.** The proxy takes the changed list of names as a new listener for the Organizations' hosts and lets the old connections run out. A page with a live feed connects again by itself; a long upload or download can break. The console and the storefront are not touched.
+- **A new Organization ends the open connections of the others.** The proxy takes the changed list of names as a new listener for the Organizations' hosts and lets the old connections run out. A page with a live feed connects again by itself; a long upload or download can break. The console and the storefront are not touched, but for the first Organization that comes and the last that goes: then their connections end once too.
+- **A firewall object that was deleted and made again** has no Organization in it until the controller's next look, about a minute later. Their hosts do not answer in that time.
 - **A page that holds a connection open** (a live feed, a WebSocket) keeps it through the firewall in both modes; without any byte for an hour it is closed.
 
 ### Edge nodes

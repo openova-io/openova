@@ -66,6 +66,17 @@
 # <host> and <host>:*, so it also takes a host with any text behind the colon,
 # while a rule for one host asks for the exact name.
 #
+# On HTTPS a request passes only when its host is the name the client gave in the
+# TLS handshake, whatever the case of its letters and the port behind it (the
+# condition in shadowRules). The certificate and the filter chain go by that
+# name, the route and the rules by the host.
+# Anything else is answered with 421 (Misdirected Request), on which a browser
+# that shares one connection between two hosts of a certificate asks again on a
+# connection of its own. The first filter only notes what the condition gives, in
+# the request's metadata; the third, behind Coraza, refuses what it did not note
+# as allowed. A filter's own refusal is answered before its note is written, and
+# the answer 421 is told from the 403 of a malformed host by that note.
+#
 # The filter is coraza-proxy-wasm 0.6.0 (Coraza 3.3.3, Core Rule Set 4.14.0),
 # the file NET-254 places on every edge node at
 # /var/lib/openova/coraza-filter/. The filter reads its
@@ -122,7 +133,14 @@
 #          compares the address with the client's list. Every other rule judges
 #          these fields. The list is long because this filter knows no pattern
 #          in the name of a field
-#   74     the Core Rule Set
+#   74-75  what a sovereign-admin saves in the back office of the storefront, an
+#          app, an industry or a bundle of the catalog, is not read: its
+#          texts hold commands and database words, and the storefront blocks. The
+#          rule is for the storefront's host and for these addresses alone, with
+#          no other character in them; the gateway behind it and the catalog
+#          service refuse such a request without a sovereign-admin's session.
+#          Its address and headers are judged
+#   76     the Core Rule Set
 #
 # One entry holds one directive, a rule of a chain included.
 #
@@ -267,6 +285,8 @@ spec:
                           - 'SecRule REQUEST_FILENAME "@beginsWith /realms/" "id:10043,phase:1,pass,t:none,nolog,ctl:ruleRemoveTargetById=931100;ARGS:redirect_uri,ctl:ruleRemoveTargetById=934110;ARGS:redirect_uri"'
                           - 'SecRule REQUEST_FILENAME "@rx ^/admin/realms/[^/]+/clients(/[^/]+)?$" "id:10044,phase:1,pass,t:none,nolog,chain"'
                           - 'SecRule REQUEST_METHOD "@within POST PUT" "t:none,ctl:ruleRemoveTargetById=931100;ARGS:json.rootUrl,ctl:ruleRemoveTargetById=934110;ARGS:json.rootUrl,ctl:ruleRemoveTargetById=931100;ARGS:json.baseUrl,ctl:ruleRemoveTargetById=934110;ARGS:json.baseUrl,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.0,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.0,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.1,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.1,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.2,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.2,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.3,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.3,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.4,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.4,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.5,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.5,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.6,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.6,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.7,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.7,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.8,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.8,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.9,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.9,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.10,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.10,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.11,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.11,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.12,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.12,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.13,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.13,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.14,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.14,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.15,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.15,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.16,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.16,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.17,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.17,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.18,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.18,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.19,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.19,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.0,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.0,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.1,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.1,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.2,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.2,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.3,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.3,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.4,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.4,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.5,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.5,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.6,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.6,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.7,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.7,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.8,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.8,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.9,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.9,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.10,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.10,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.11,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.11,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.12,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.12,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.13,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.13,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.14,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.14,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.15,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.15,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.16,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.16,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.17,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.17,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.18,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.18,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.19,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.19"'
+                          - 'SecRule SERVER_NAME "@streq marketplace.${SOVEREIGN_FQDN}" "id:10047,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@rx ^/api/catalog/admin/(apps|industries|bundles)(/[A-Za-z0-9_-]+)?$" "t:none,ctl:requestBodyAccess=Off"'
                           - Include @owasp_crs/*.conf
             - {type: FromCompositeFieldPath, fromFieldPath: spec.requestBodyLimitKb, toFieldPath: 'coraza.directives_map.default[2]', transforms: [{type: math, math: {type: Multiply, multiply: 1024}}, {type: convert, convert: {toType: string}}, {type: string, string: {type: Format, fmt: 'SecRequestBodyLimit %s'}}]}
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: spec.level}, {fromFieldPath: spec.level}, {fromFieldPath: spec.mode}], strategy: string, string: {fmt: 'SecAction "id:10001,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'coraza.directives_map.default[5]'}
@@ -367,6 +387,10 @@ spec:
                             useRemoteAddress: true
                             streamIdleTimeout: 3600s
                             upgradeConfigs: [{upgradeType: websocket}]
+                            localReplyConfig:
+                              mappers:
+                                - statusCode: 421
+                                  filter: {metadataFilter: {matchIfKeyNotFound: false, matcher: {filter: envoy.filters.http.rbac, path: [{key: shadow_engine_result}], value: {stringMatch: {exact: denied}}}}}
                             httpFilters:
                               - name: envoy.filters.http.rbac
                                 typedConfig:
@@ -378,6 +402,18 @@ spec:
                                         principals: [{any: true}]
                                         permissions:
                                           - {header: {name: ':authority', stringMatch: {safeRegex: {regex: '[A-Za-z0-9._-]+(:[0-9]*)?'}}}}
+                                  shadowRules:
+                                    action: ALLOW
+                                    policies:
+                                      host-of-the-tls-name:
+                                        principals: [{any: true}]
+                                        permissions: [{any: true}]
+                                        condition:
+                                          callExpr:
+                                            function: startsWith
+                                            target: {callExpr: {function: _+_, args: [{callExpr: {function: lowerAscii, target: {selectExpr: {operand: {identExpr: {name: request}}, field: host}}}}, {constExpr: {stringValue: ':'}}]}}
+                                            args: [{callExpr: {function: _+_, args: [{selectExpr: {operand: {identExpr: {name: connection}}, field: requested_server_name}}, {constExpr: {stringValue: ':'}}]}}]
+                                        celConfig: {enableStringConcat: true, enableStringFunctions: true}
                               - name: envoy.filters.http.wasm
                                 typedConfig:
                                   '@type': type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
@@ -389,6 +425,16 @@ spec:
                                     configuration:
                                       '@type': type.googleapis.com/google.protobuf.StringValue
                                       value: ''
+                              - name: envoy.filters.http.rbac
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                                  rules:
+                                    action: ALLOW
+                                    policies:
+                                      host-of-the-tls-name:
+                                        principals: [{any: true}]
+                                        permissions:
+                                          - {metadata: {filter: envoy.filters.http.rbac, path: [{key: shadow_engine_result}], value: {stringMatch: {exact: allowed}}}}
                               - name: envoy.filters.http.router
                                 typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
                             rds: {routeConfigName: ""}
@@ -479,6 +525,10 @@ spec:
                               useRemoteAddress: true
                               streamIdleTimeout: 3600s
                               upgradeConfigs: [{upgradeType: websocket}]
+                              localReplyConfig:
+                                mappers:
+                                  - statusCode: 421
+                                    filter: {metadataFilter: {matchIfKeyNotFound: false, matcher: {filter: envoy.filters.http.rbac, path: [{key: shadow_engine_result}], value: {stringMatch: {exact: denied}}}}}
                               httpFilters:
                                 - name: envoy.filters.http.rbac
                                   typedConfig:
@@ -490,6 +540,18 @@ spec:
                                           principals: [{any: true}]
                                           permissions:
                                             - {header: {name: ':authority', stringMatch: {safeRegex: {regex: '[A-Za-z0-9._-]+(:[0-9]*)?'}}}}
+                                    shadowRules:
+                                      action: ALLOW
+                                      policies:
+                                        host-of-the-tls-name:
+                                          principals: [{any: true}]
+                                          permissions: [{any: true}]
+                                          condition:
+                                            callExpr:
+                                              function: startsWith
+                                              target: {callExpr: {function: _+_, args: [{callExpr: {function: lowerAscii, target: {selectExpr: {operand: {identExpr: {name: request}}, field: host}}}}, {constExpr: {stringValue: ':'}}]}}
+                                              args: [{callExpr: {function: _+_, args: [{selectExpr: {operand: {identExpr: {name: connection}}, field: requested_server_name}}, {constExpr: {stringValue: ':'}}]}}]
+                                          celConfig: {enableStringConcat: true, enableStringFunctions: true}
                                 - name: envoy.filters.http.wasm
                                   typedConfig:
                                     '@type': type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
@@ -501,6 +563,16 @@ spec:
                                       configuration:
                                         '@type': type.googleapis.com/google.protobuf.StringValue
                                         value: ''
+                                - name: envoy.filters.http.rbac
+                                  typedConfig:
+                                    '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                                    rules:
+                                      action: ALLOW
+                                      policies:
+                                        host-of-the-tls-name:
+                                          principals: [{any: true}]
+                                          permissions:
+                                            - {metadata: {filter: envoy.filters.http.rbac, path: [{key: shadow_engine_result}], value: {stringMatch: {exact: allowed}}}}
                                 - name: envoy.filters.http.router
                                   typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
                               rds: {routeConfigName: ""}
