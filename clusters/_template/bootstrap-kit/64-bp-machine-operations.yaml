@@ -106,7 +106,7 @@ spec:
     enabled: true
     image: ghcr.io/openova-io/openova/catalyst-api:a502bd8
     runner:
-      image: ghcr.io/openova-io/openova/machine-runner:3bb3914@sha256:ea9e3e52d953874f044d7dd1fce6189d5499a981921a3ae5a52d081d5f26bb11
+      image: ghcr.io/openova-io/openova/machine-runner:a502bd8@sha256:7a437cab18b41668bcdc264cd5eeeaca354af724d5b8c028a21b0b6ac6aba836
     evidence:
       endpoint: http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333
       region: us-east-1
