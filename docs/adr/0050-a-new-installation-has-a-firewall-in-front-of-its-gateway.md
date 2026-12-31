@@ -148,6 +148,9 @@ What it promises, a setting for each host or path, the contract already gives: `
    *The address a sign-in returns to may be a local one.* `kubectl` and `bao` sign in at `http://localhost`, and two rules (931100, 934110) refuse such an address in any field. These two, and no other rule,
    do not judge `redirect_uri` on the sign-in server's own paths, nor the address fields of a client that its admin API saves. The sign-in server compares `redirect_uri` with the client's list and does not call it.
    The address it does call, a client's `adminUrl`, stays judged. The runbook names what stays refused.
+   *Each exception belongs to one host* (NET-631). It names that host whole, in the first rule of its chain, as an entry of `exclusions` does; on any other host, blocking or watched, it does not exist. Those above
+   are for the sign-in host alone. The storefront's host has two of its own, for the texts and the names of the catalog that its back office saves. An Organization cannot write one: they stand in the Composition and in
+   the object, which come from Git. `tests/waf/front/exception_host_test.go` refuses one without a host.
 10. **An edge node takes the front only when it holds the filter file.** A DaemonSet checks the file on its own node and labels the node, and the
    front selects that label. A new edge node without the file has no front and no traffic of its own listener. The hourly proof and NET-G15 ask every edge node and count such a one as red (NET-630).
 11. **A pack without host ports gets no firewall by default.** On Hetzner the gateway first moves to host ports of edge nodes (ADR-0026, CLD-184).
@@ -166,8 +169,7 @@ What it promises, a setting for each host or path, the contract already gives: `
      The organization controller looks at the Gateway of each region once a minute for this: it watches its own cluster only, and an Organization that is Ready has no pass of its own.
    - *Mode.* The storefront blocks from the first day: strangers reach it, and its requests are short. The console, its API and every host of an Organization are watched, and their bodies
      pass unread, so no upload is refused for its size and no application of an Organization for what is in a body.
-     On the storefront one body is not read either: what a sovereign-admin saves in the catalog of the back office, at the addresses of apps, industries and bundles alone. Its texts hold commands and
-     database words, the shipped WordPress entry included, and the gateway and the catalog service ask for the sovereign-admin's session first.
+     What a sovereign-admin saves in the back office on the storefront's host is read and judged; the exceptions for its texts and names are those of point 9.
    - *Proof.* NET-G15 asks each edge node of each region by itself, for every public host of either front, over a forward to the proxy of that node.
      It also dials the inner ports 8445 and 8082 from outside, which must be refused.
    - *Long connections.* A server-sent event stream and a WebSocket stay open through the front in both modes (`tests/waf/front/console_test.go`, measured in the proxy alone).

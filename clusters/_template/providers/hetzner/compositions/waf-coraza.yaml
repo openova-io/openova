@@ -119,28 +119,36 @@
 #          on every host. The rule leaves a line in the log each time
 #   61     PUT, PATCH and DELETE are ordinary methods on every host, as a browser
 #          application saves and deletes with them
-#   62-70  the credentials a person or a program sends to the sign-in server
-#          are neither judged nor written to the log: the fields of its forms
-#          (/realms/, POST, unless the address names one of them as well:
-#          then everything is judged), the credential values of its admin API
-#          (/admin/realms/, POST and PUT), and the body of a whole realm's
+#
+#          Every exception below names the one host it was made for, in the
+#          first rule of its chain, as those of spec.exclusions do. Any other
+#          host is judged as if it did not exist, so a further host goes to
+#          block without a look at them. tests/waf/front fails on one that names
+#          no host (TestEveryExceptionNamesItsHost), with the three rules that
+#          are for every host by name: 10001, 10033 and 10050
+#   62-73  the credentials a person or a program sends to the sign-in server,
+#          auth.<fqdn>, are neither judged nor written to the log: the fields of
+#          its forms (/realms/, POST, unless the address names one of them as
+#          well: then everything is judged), the credential values of its admin
+#          API (/admin/realms/, POST and PUT), and the body of a whole realm's
 #          import (POST /admin/realms). Every other field is judged
-#   71-73  the addresses a sign-in returns to: rules 931100 and 934110, which
-#          refuse a loopback address, do not judge the field redirect_uri under
-#          /realms/, nor rootUrl, baseUrl and the first 20 entries of
-#          redirectUris and webOrigins of a client that the admin API saves.
-#          kubectl and bao sign in at http://localhost, and the sign-in server
-#          compares the address with the client's list. Every other rule judges
-#          these fields. The list is long because this filter knows no pattern
-#          in the name of a field
-#   74-75  what a sovereign-admin saves in the back office of the storefront, an
-#          app, an industry or a bundle of the catalog, is not read: its
-#          texts hold commands and database words, and the storefront blocks. The
-#          rule is for the storefront's host and for these addresses alone, with
-#          no other character in them; the gateway behind it and the catalog
-#          service refuse such a request without a sovereign-admin's session.
-#          Its address and headers are judged
-#   76     the Core Rule Set
+#   74-78  the addresses a sign-in returns to, on auth.<fqdn>: rules 931100 and
+#          934110, which refuse a loopback address, do not judge the field
+#          redirect_uri under /realms/, nor rootUrl, baseUrl and the first 20
+#          entries of redirectUris and webOrigins of a client that the admin API
+#          saves. kubectl and bao sign in at http://localhost, and the sign-in
+#          server compares the address with the client's list. Every other rule
+#          judges these fields. The list is long because this filter knows no
+#          pattern in the name of a field
+#   79-81  the back office on the storefront's host, marketplace.<fqdn>, saves
+#          an app or an industry (POST and PUT): rules 932235, 932370 and 942350
+#          do not judge its tagline and its description. They take an ordinary
+#          sentence with a semicolon or an ampersand for a command
+#   82-84  and saves an app: rule 932260 does not judge its name, its slug and
+#          the first 10 entries of its dependencies. It refuses a field that is
+#          the name of a program, and the catalog has an app mysql, on which
+#          WordPress depends. Every other rule judges these fields
+#   85     the Core Rule Set
 #
 # One entry holds one directive, a rule of a chain included.
 #
@@ -274,19 +282,28 @@ spec:
                           - 'SecRule REQUEST_HEADERS:Content-Type "@rx ^application/grpc" "id:10033,phase:1,pass,t:none,t:lowercase,log,msg:''gRPC, the request body is not inspected'',severity:''WARNING'',ctl:requestBodyAccess=Off"'
                           - 'SecAction "id:10040,phase:1,pass,t:none,nolog,setvar:''tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE''"'
                           - 'SecRule &ARGS_GET:password|&ARGS_GET:password-new|&ARGS_GET:password-confirm|&ARGS_GET:client_secret|&ARGS_GET:otp|&ARGS_GET:totp|&ARGS_GET:totpSecret|&ARGS_GET:recoveryCodeInput|&ARGS_GET:generatedRecoveryAuthnCodes|&ARGS_GET:refresh_token|&ARGS_GET:token|&ARGS_GET:subject_token|&ARGS_GET:client_assertion "@gt 0" "id:10045,phase:1,pass,t:none,nolog,setvar:tx.credential_in_query=1"'
-                          - 'SecRule REQUEST_FILENAME "@beginsWith /realms/" "id:10041,phase:1,pass,t:none,nolog,chain"'
+                          - 'SecRule SERVER_NAME "@streq auth.${SOVEREIGN_FQDN}" "id:10041,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@beginsWith /realms/" "t:none,chain"'
                           - 'SecRule REQUEST_METHOD "@streq POST" "t:none,chain"'
                           - 'SecRule &TX:credential_in_query "@eq 0" "t:none,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:password-new,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:password-confirm,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:client_secret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:otp,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:totp,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:totpSecret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:recoveryCodeInput,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:generatedRecoveryAuthnCodes,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:refresh_token,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:token,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:subject_token,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:client_assertion,ctl:ruleRemoveTargetByTag=OWASP_CRS;REQUEST_BODY"'
-                          - 'SecRule REQUEST_FILENAME "@beginsWith /admin/realms/" "id:10042,phase:1,pass,t:none,nolog,chain"'
+                          - 'SecRule SERVER_NAME "@streq auth.${SOVEREIGN_FQDN}" "id:10042,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@beginsWith /admin/realms/" "t:none,chain"'
                           - 'SecRule REQUEST_METHOD "@within POST PUT" "t:none,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.value,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.secret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.credentials.0.value,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.credentials.1.value,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.smtpServer.password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.config.clientSecret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.bindCredential,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.config.bindCredential.0,ctl:ruleRemoveTargetByTag=OWASP_CRS;REQUEST_BODY"'
-                          - 'SecRule REQUEST_FILENAME "@beginsWith /admin/realms" "id:10046,phase:1,pass,t:none,nolog,chain"'
+                          - 'SecRule SERVER_NAME "@streq auth.${SOVEREIGN_FQDN}" "id:10046,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@beginsWith /admin/realms" "t:none,chain"'
                           - 'SecRule REQUEST_FILENAME "@within /admin/realms/" "t:none,chain"'
                           - 'SecRule REQUEST_METHOD "@streq POST" "t:none,ctl:requestBodyAccess=Off"'
-                          - 'SecRule REQUEST_FILENAME "@beginsWith /realms/" "id:10043,phase:1,pass,t:none,nolog,ctl:ruleRemoveTargetById=931100;ARGS:redirect_uri,ctl:ruleRemoveTargetById=934110;ARGS:redirect_uri"'
-                          - 'SecRule REQUEST_FILENAME "@rx ^/admin/realms/[^/]+/clients(/[^/]+)?$" "id:10044,phase:1,pass,t:none,nolog,chain"'
+                          - 'SecRule SERVER_NAME "@streq auth.${SOVEREIGN_FQDN}" "id:10043,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@beginsWith /realms/" "t:none,ctl:ruleRemoveTargetById=931100;ARGS:redirect_uri,ctl:ruleRemoveTargetById=934110;ARGS:redirect_uri"'
+                          - 'SecRule SERVER_NAME "@streq auth.${SOVEREIGN_FQDN}" "id:10044,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@rx ^/admin/realms/[^/]+/clients(/[^/]+)?$" "t:none,chain"'
                           - 'SecRule REQUEST_METHOD "@within POST PUT" "t:none,ctl:ruleRemoveTargetById=931100;ARGS:json.rootUrl,ctl:ruleRemoveTargetById=934110;ARGS:json.rootUrl,ctl:ruleRemoveTargetById=931100;ARGS:json.baseUrl,ctl:ruleRemoveTargetById=934110;ARGS:json.baseUrl,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.0,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.0,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.1,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.1,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.2,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.2,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.3,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.3,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.4,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.4,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.5,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.5,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.6,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.6,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.7,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.7,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.8,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.8,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.9,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.9,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.10,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.10,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.11,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.11,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.12,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.12,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.13,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.13,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.14,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.14,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.15,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.15,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.16,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.16,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.17,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.17,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.18,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.18,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.19,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.19,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.0,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.0,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.1,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.1,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.2,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.2,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.3,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.3,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.4,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.4,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.5,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.5,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.6,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.6,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.7,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.7,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.8,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.8,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.9,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.9,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.10,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.10,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.11,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.11,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.12,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.12,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.13,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.13,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.14,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.14,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.15,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.15,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.16,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.16,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.17,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.17,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.18,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.18,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.19,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.19"'
                           - 'SecRule SERVER_NAME "@streq marketplace.${SOVEREIGN_FQDN}" "id:10047,phase:1,pass,t:none,t:lowercase,nolog,chain"'
-                          - 'SecRule REQUEST_FILENAME "@rx ^/api/catalog/admin/(apps|industries|bundles)(/[A-Za-z0-9_-]+)?$" "t:none,ctl:requestBodyAccess=Off"'
+                          - 'SecRule REQUEST_FILENAME "@rx ^/api/catalog/admin/(apps|industries)(/[0-9A-Za-z_-]+)?$" "t:none,chain"'
+                          - 'SecRule REQUEST_METHOD "@within POST PUT" "t:none,ctl:ruleRemoveTargetById=932235;ARGS:json.tagline,ctl:ruleRemoveTargetById=932370;ARGS:json.tagline,ctl:ruleRemoveTargetById=942350;ARGS:json.tagline,ctl:ruleRemoveTargetById=932235;ARGS:json.description,ctl:ruleRemoveTargetById=932370;ARGS:json.description,ctl:ruleRemoveTargetById=942350;ARGS:json.description"'
+                          - 'SecRule SERVER_NAME "@streq marketplace.${SOVEREIGN_FQDN}" "id:10048,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@rx ^/api/catalog/admin/apps(/[0-9A-Za-z_-]+)?$" "t:none,chain"'
+                          - 'SecRule REQUEST_METHOD "@within POST PUT" "t:none,ctl:ruleRemoveTargetById=932260;ARGS:json.name,ctl:ruleRemoveTargetById=932260;ARGS:json.slug,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.0,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.1,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.2,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.3,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.4,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.5,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.6,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.7,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.8,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.9"'
                           - Include @owasp_crs/*.conf
             - {type: FromCompositeFieldPath, fromFieldPath: spec.requestBodyLimitKb, toFieldPath: 'coraza.directives_map.default[2]', transforms: [{type: math, math: {type: Multiply, multiply: 1024}}, {type: convert, convert: {toType: string}}, {type: string, string: {type: Format, fmt: 'SecRequestBodyLimit %s'}}]}
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: spec.level}, {fromFieldPath: spec.level}, {fromFieldPath: spec.mode}], strategy: string, string: {fmt: 'SecAction "id:10001,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'coraza.directives_map.default[5]'}
