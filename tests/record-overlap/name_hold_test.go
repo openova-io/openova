@@ -16,6 +16,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/tenant/handlers"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
@@ -52,7 +53,7 @@ func shop(t *testing.T, s *store.Store, paid ...string) *handlers.Handler {
 	t.Cleanup(billing.Close)
 	token := filepath.Join(t.TempDir(), "token")
 	must(t, os.WriteFile(token, []byte("organizations"), 0o600))
-	return &handlers.Handler{Store: s, Producer: &broker{created: map[string]int{}}, ProvisioningURL: platform.URL,
+	return &handlers.Handler{Pool: orgpool.New("homes.example"), Store: s, Producer: &broker{created: map[string]int{}}, ProvisioningURL: platform.URL,
 		BillingURL: billing.URL, BillingTokenFile: token}
 }
 
