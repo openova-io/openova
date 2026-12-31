@@ -260,3 +260,47 @@ func TestMainTestsAreInstallChecks(t *testing.T) {
 		}
 	}
 }
+
+// What poll.sh starts: run-main.sh -commit runs the test on that commit, not on main's head, through
+// host-run.sh and without a status, and writes its run folder down; a commit that is not on main runs nothing.
+func TestRunMainRunsTheCommitItIsGiven(t *testing.T) {
+	dir := t.TempDir()
+	ci, src, here, bin := filepath.Join(dir, "ci"), filepath.Join(dir, "gh"), filepath.Join(dir, "here"), filepath.Join(dir, "bin")
+	put(t, filepath.Join(src, "f"), "1", 0o600)
+	gitIn(t, src, "init", "-q", "-b", "main")
+	first := commitIn(t, src, "first")
+	commitIn(t, src, "second")
+	gitIn(t, src, "checkout", "-q", "-b", "other")
+	other := commitIn(t, src, "not merged")
+	gitIn(t, src, "checkout", "-q", "main")
+	put(t, filepath.Join(ci, "x"), "", 0o600)
+	gitIn(t, ci, "clone", "-q", "--bare", src, "repo.git")
+	put(t, filepath.Join(here, "run-main.sh"), strings.ReplaceAll(slurp(t, filepath.Join("..", "run-main.sh")), "/var/lib/ci", ci), 0o600)
+	put(t, filepath.Join(here, "host-run.sh"), "echo \"$2 dry=$OWNCI_DRY $(git -C \"$1/src\" rev-parse HEAD)\" >> \"$D/ran\"\n", 0o600)
+	put(t, filepath.Join(bin, "curl"), "#!/bin/sh\n", 0o700)
+	put(t, filepath.Join(bin, "jq"), "#!/bin/sh\n", 0o700)
+	put(t, filepath.Join(bin, "ownci"), "#!/bin/sh\n[ \"$1\" != select ] || printf 'run\\ta.yaml\\tj\\thost\\tj\\t-\\t-\\tx\\n'\n", 0o700)
+	record := filepath.Join(dir, "record")
+	run := func(commit string) (string, int) {
+		return runScript("sh \"$D/here/run-main.sh\" -commit "+commit+" a.yaml", bin, "D="+dir, "OWNCI_MAIN_PLACE=1", "OWNCI_MAIN_RECORD="+record)
+	}
+	if out, code := run(first); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if got, want := slurp(t, filepath.Join(dir, "ran")), "a.yaml dry=true "+first+"\n"; got != want {
+		t.Errorf("ran %q, want %q", got, want)
+	}
+	if got := slurp(t, filepath.Join(strings.TrimSpace(slurp(t, record)), "head.env")); !strings.Contains(got, "HEAD_SHA="+first) {
+		t.Errorf("the folder written down holds %q", got)
+	}
+	if out, code := run(other); code == 0 || !strings.Contains(out, "is not on main") {
+		t.Errorf("a commit that is not on main: exit %d, %s", code, out)
+	}
+}
+
+// The way to another machine keeps the run without statuses.
+func TestLightRemoteTakesTheDryRunAlong(t *testing.T) {
+	if !strings.Contains(slurp(t, filepath.Join("..", "light-remote.sh")), "--setenv=OWNCI_DRY='${OWNCI_DRY:-}'") {
+		t.Error("light-remote.sh starts a run of main on another machine without OWNCI_DRY: it would post statuses")
+	}
+}
