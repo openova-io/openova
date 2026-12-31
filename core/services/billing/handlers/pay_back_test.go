@@ -638,28 +638,33 @@ func TestPayBack_TheAmountsAreThoseOfTheLedger(t *testing.T) {
 	}
 }
 
+// orderAgain redeems the voucher again, now worth credit OMR, with a second order of 3 OMR.
+func (s *payBackShop) orderAgain(credit int) {
+	s.Helper()
+	ctx := context.Background()
+	s.exec(fmt.Sprintf(`UPDATE promo_codes SET credit_omr = %d`, credit))
+	var customer string
+	s.scan(&customer, `SELECT id FROM customers`)
+	if _, err := s.h.Store.RedeemPromoCode(ctx, customer, "WELCOME"); err != nil {
+		s.Fatal(err)
+	}
+	s.exec(`INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, amount_baisa, status, promo_code, launch_state)
+		SELECT customer_id, 'org-a', plan_id, 3, 3000, 'completed', 'WELCOME', 'waits' FROM orders`)
+	s.scan(&s.order, `SELECT id FROM orders WHERE amount_baisa = 3000`)
+	if err := s.h.Store.SpendCredit(ctx, customer, s.order, 3000); err != nil {
+		s.Fatal(err)
+	}
+}
+
 // The same voucher is redeemed again after its return, at another value, with
 // another order: the second pay-back reverses the second entry.
 func TestPayBack_AVoucherReturnedTwice(t *testing.T) {
-	ctx := context.Background()
 	s := newPayBackShop(t, setupFailed, isClosed)
 	s.withVoucher()
 	if code, _, body := s.ask(); code != http.StatusOK {
 		t.Fatalf("%d %s", code, body)
 	}
-	s.exec(`UPDATE promo_codes SET credit_omr = 7`)
-	var customer, second string
-	s.scan(&customer, `SELECT id FROM customers`)
-	if _, err := s.h.Store.RedeemPromoCode(ctx, customer, "WELCOME"); err != nil {
-		t.Fatal(err)
-	}
-	s.exec(`INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, amount_baisa, status, promo_code, launch_state)
-		SELECT customer_id, 'org-a', plan_id, 3, 3000, 'completed', 'WELCOME', 'waits' FROM orders`)
-	s.scan(&second, `SELECT id FROM orders WHERE amount_baisa = 3000`)
-	if err := s.h.Store.SpendCredit(ctx, customer, second, 3000); err != nil {
-		t.Fatal(err)
-	}
-	s.order = second
+	s.orderAgain(7)
 	code, p, body := s.ask()
 	if code != http.StatusOK || p.AmountMicroOMR != 3_000_000 || p.VoucherMicroOMR != 7_000_000 {
 		t.Fatalf("%d %s, want 3 and the voucher's 7", code, body)
@@ -680,6 +685,23 @@ func TestPayBack_AVoucherWithoutItsEntry(t *testing.T) {
 	}
 	s.walletIs("paid back", fullWallet)
 	s.count("redemptions", 1, `SELECT count(*) FROM promo_redemptions`)
+}
+
+// The second redemption has no entry: the one of the first, which its return
+// reversed, is not taken a second time.
+func TestPayBack_AnEntryIsReversedOnce(t *testing.T) {
+	s := newPayBackShop(t, setupFailed, isClosed)
+	s.withVoucher()
+	if code, _, body := s.ask(); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	s.orderAgain(7)
+	s.exec(`DELETE FROM credit_ledger WHERE reason = 'promo:WELCOME' AND amount_omr = 7`)
+	if code, p, body := s.ask(); code != http.StatusOK || p.VoucherCode != "" {
+		t.Fatalf("%d %s, want no voucher returned", code, body)
+	}
+	s.walletIs("both paid back", fullWallet)
+	s.reversed("both paid back", "voucher-returned", 1)
 }
 
 // Sixteen requests and sweeps while the organizations service first keeps the
@@ -740,6 +762,22 @@ func TestPayBack_AWithdrawalWaitsForTheCustomersRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	money, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := money.ExecContext(ctx, `SELECT 1 FROM customers FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if err := s.h.Store.WithdrawPayBack(short, s.order, 0); err == nil {
+		t.Error("the withdrawal did not wait for the customer's row")
+	}
+	if err := money.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	s.count("records under the money's transaction", 1, `SELECT count(*) FROM order_pay_backs`)
 	for range 20 {
 		n, _, err := s.h.Store.TryPayBack(ctx, s.order)
 		if err != nil {
