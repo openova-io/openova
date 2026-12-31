@@ -1420,6 +1420,51 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": true
   },
   {
+    "id": "bp-gitea-runner",
+    "slug": "gitea-runner",
+    "title": "Gitea Runner",
+    "summary": "Runs each job of a pushed workflow in a Pod of its own and removes it when the job ends.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "pipeline",
+      "runner",
+      "gitea"
+    ],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-gitea"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-grafana",
     "slug": "grafana",
     "title": "Grafana",
@@ -4542,6 +4587,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/fingate/blueprint.yaml",
   "platform/flux/blueprint.yaml",
   "platform/gateway-api/blueprint.yaml",
+  "platform/gitea-runner/blueprint.yaml",
   "platform/gitea/blueprint.yaml",
   "platform/grafana/blueprint.yaml",
   "platform/guacamole/blueprint.yaml",

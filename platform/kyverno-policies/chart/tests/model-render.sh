@@ -88,6 +88,7 @@ WANT_CHECKS=(
   backup-schedule-declared
   base-workspace-maintenance-window
   certificate-valid
+  ci-job-privilege
   cilium-l7-mtls
   config-audit-critical
   config-audit-high
@@ -291,7 +292,7 @@ assert_follows() {
     fi
   done < <(yq '.checks[] | select(.source == "kyverno") | .id + " " + .valuesKey' "$chart/model/checks.yaml")
   expect "6 each of the $off checks with a values block turned off alone leaves the model and the render" "${bad:-none}" "none"
-  expect "6 the checks with a values block" "$off" "23"
+  expect "6 the checks with a values block" "$off" "24"
   [ -z "$FAILED" ]
 }
 

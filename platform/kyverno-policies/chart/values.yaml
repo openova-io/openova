@@ -538,6 +538,13 @@ compliancePolicies:
       - powerdns
       - powerdns-admin
 
+  # ci-job-privilege (K29, ADR-0064): the Pod of a pipeline job gets no
+  # privilege of its node; a privileged container is admitted only in a
+  # namespace of the class nested, on the nested node group. The action is a
+  # fixed Deny (the template reads no action), and it has no exception list.
+  ciJobPrivilege:
+    enabled: true
+
   # G98 (Refs #2644, 2026-06-01) — MUTATE policy that auto-stamps
   # `catalyst.openova.io/application` label on Pods cluster-wide.
   # Without this label, the Compliance scorecard's per-Application

@@ -293,6 +293,21 @@ checks:
     remediation: >-
       Set the scope's openova.io/org value to your own Organization, or ask
       the owner of the management Organization to sign the grant.
+  - id: ci-job-privilege
+    title: A pipeline job gets no privilege of its node
+    source: kyverno
+    axis: hardening
+    severity: critical
+    mandatory: true
+    ownerSide: sovereign
+    valuesKey: ciJobPrivilege
+    description: >-
+      The Pod of a pipeline job runs without a privileged container, without
+      the network, processes or files of its node and without an added
+      capability. A privileged container is admitted only in the namespace of
+      the class nested and on the nested node group.
+    remediation: >-
+      Take the privilege out of the job, or run it in the class ci-nested.
   # zero-trust (security)
   - id: cilium-l7-mtls
     title: Workloads must be covered by a Cilium L7 policy
