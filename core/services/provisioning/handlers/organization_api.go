@@ -104,11 +104,10 @@ func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) 
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		// Poison pill: ack it, and say so.
 		slog.Error("tenant.created consumer: malformed payload", "tenant_id", event.TenantID, "event_id", event.ID, "error", err)
-		h.publishEvent(ctx, "provision.org_create_failed", event.TenantID, map[string]string{
+		return h.publishEvent(ctx, "provision.org_create_failed", event.TenantID, map[string]string{
 			"event_id": event.ID,
 			"error":    fmt.Sprintf("malformed tenant.created payload: %v", err),
 		})
-		return nil
 	}
 	stale, err := h.staleOrder(ctx, data)
 	if err != nil {
@@ -118,6 +117,16 @@ func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) 
 		slog.Info("tenant.created consumer: an earlier launch of an order that was launched again — nothing to do",
 			"tenant_id", data.ID, "event_id", event.ID)
 		return nil
+	}
+	// The event also comes again while the broker refuses the answer. An
+	// Organization that was made, or refused, is not asked for a second time.
+	if refused, err := h.answered(ctx, "provision.org_create_failed"); err != nil || refused {
+		return err
+	}
+	if made, err := h.answered(ctx, "provision.org_created"); err != nil {
+		return err
+	} else if made {
+		return h.startLaunchedAgain(ctx, data, strings.TrimSpace(data.Slug))
 	}
 	return h.createOrganization(ctx, event.ID, data)
 }
@@ -165,7 +174,7 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 		if err := h.recordRefusedApplications(ctx, data, answer); err != nil {
 			return err
 		}
-		h.publishEvent(ctx, "provision.org_created", data.ID, map[string]string{
+		if err := h.publishEvent(ctx, "provision.org_created", data.ID, map[string]string{
 			"slug":          slug,
 			"tier":          body.Tier,
 			"plan_slug":     plan,
@@ -173,7 +182,9 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 			"order_id":      strings.TrimSpace(data.OrderID),
 			"parent_domain": parentDomain,
 			"sovereign":     h.SovereignFQDN,
-		})
+		}); err != nil {
+			return err
+		}
 		return h.startLaunchedAgain(ctx, data, slug)
 	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		return h.failOrgCreate(ctx, data, slug, fmt.Sprintf("catalyst-api refused the Organization (%d %v): %v", status, answer["error"], answer["detail"]))
@@ -476,17 +487,16 @@ func organizationCommerceBlock(data tenantCreatedPayload) (map[string]any, bool)
 
 // failOrgCreate records the refusal as the end of the launch, publishes
 // `provision.org_create_failed` and returns nil so the broker acks: the input
-// is refused and a new delivery cannot change that. Only a refusal that could
-// not be recorded is delivered again. The slug may be empty when the slug
+// is refused and a new delivery cannot change that. Only a refusal, or its
+// event, that could not be recorded is delivered again. The slug may be empty when the slug
 // itself was refused.
 func (h *Handler) failOrgCreate(ctx context.Context, data tenantCreatedPayload, slug, reason string) error {
 	slog.Error("tenant.created consumer: Organization create rejected", "tenant_id", data.ID, "slug", slug, "reason", reason)
 	if err := h.recordRefusal(ctx, data, slug, reason); err != nil {
 		return fmt.Errorf("record the refusal of Organization %s: %w", slug, err)
 	}
-	h.publishEvent(ctx, "provision.org_create_failed", data.ID, withLaunchRun(map[string]string{
+	return h.publishEvent(ctx, "provision.org_create_failed", data.ID, withLaunchRun(map[string]string{
 		"slug":   slug,
 		"reason": reason,
 	}, data.LaunchRun))
-	return nil
 }

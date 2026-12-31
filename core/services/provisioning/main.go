@@ -45,7 +45,9 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
+	// The outbox looks at what waits when the store or the broker is back.
+	wake := handlers.NewWake()
+	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI).SetServerMonitor(store.WhenBack(wake.Notice)))
 	if err != nil {
 		slog.Error("failed to connect to MongoDB", "error", err)
 		os.Exit(1)
@@ -75,6 +77,7 @@ func main() {
 			os.Exit(1)
 		}
 		natsConn = nc
+		natsConn.OnReconnect(wake.Notice)
 		slog.Info("connected to NATS JetStream", "url", natsURL)
 	}
 	publisher, err := events.NewMultiPublisher(natsConn)
@@ -105,12 +108,18 @@ func main() {
 		slog.Error("failed to create provision indexes", "error", err)
 		os.Exit(1)
 	}
+	if err := provisionStore.EnsureOutboxIndexes(idxCtx); err != nil {
+		idxCancel()
+		slog.Error("failed to create the outbox index", "error", err)
+		os.Exit(1)
+	}
 	idxCancel()
-	slog.Info("provisioning job + provision indexes ensured")
+	slog.Info("provisioning job, provision and outbox indexes ensured")
 
 	h := &handlers.Handler{
 		Store:         provisionStore,
 		Producer:      publisher,
+		Wake:          wake,
 		CatalogURL:    catalogURL,
 		SovereignFQDN: sovereignFQDN,
 		// The domains an Organization's address can be made in.
@@ -150,6 +159,9 @@ func main() {
 
 	consumerCtx, consumerCancel := context.WithCancel(context.Background())
 	defer consumerCancel()
+	// The events an earlier process left, and those the broker refused: sent
+	// at once, and again when the broker or the store is back.
+	go h.RunOutbox(consumerCtx)
 	go func() {
 		if err := h.StartConsumer(consumerCtx, subscriber); err != nil {
 			slog.Error("event consumer stopped", "error", err)

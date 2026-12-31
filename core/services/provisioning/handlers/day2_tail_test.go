@@ -1,6 +1,7 @@
 // day2_tail_test.go: every end of a committed install or removal is announced
-// with the number of the request it is about, also after a panic, and an end
-// that nobody took is announced again.
+// with the number of the request it is about, also after a panic; an end that
+// the store did not keep is told again, and one that the broker refused leaves
+// later.
 
 package handlers
 
@@ -82,7 +83,7 @@ func TestDay2Tail_APanicEndsTheChange(t *testing.T) {
 	} {
 		t.Run(kind, func(t *testing.T) {
 			jobs, pub := newMemJobs(), &recordingPublisher{}
-			h := &Handler{Jobs: &panickingJobs{memJobs: jobs}, Producer: pub}
+			h := &Handler{Jobs: &panickingJobs{memJobs: jobs}, Outbox: &memOutbox{}, Producer: pub}
 			job, data := committed(jobs, kind)
 			h.launchDay2Tail(data, job)
 			waitFor(t, "the Job ends", func() bool { return jobs.get("k").Status == want.status })
@@ -94,18 +95,26 @@ func TestDay2Tail_APanicEndsTheChange(t *testing.T) {
 	}
 }
 
-func TestDay2Tail_AnEndNobodyTookIsRepeated(t *testing.T) {
-	jobs, pub := newMemJobs(), &deafPublisher{}
-	h := &Handler{Jobs: &panickingJobs{memJobs: jobs}, Producer: pub}
-	job, data := committed(jobs, "install")
-	pub.deaf.Store(true)
-	h.failInstall(context.Background(), data, job, "wordpress", "not ready")
-	h.endUninstall(context.Background(), data, job, "ok")
-	if s := jobs.get("k").Status; s != "running" {
-		t.Fatalf("the Job is %s although nobody took its end, want running", s)
+// An end the store does not keep is not told: the Job stays running, so that
+// another process takes the wait over when this one is gone.
+func TestDay2Tail_AnEndNobodyKeptIsRepeated(t *testing.T) {
+	jobs, pub, rows := newMemJobs(), &recordingPublisher{}, &memOutbox{}
+	away := &awayStore{outboxStore: rows}
+	away.away.Store(true)
+	ended := &Handler{Jobs: jobs, Outbox: away, Producer: pub}
+	for _, end := range []func(*store.Job, appChangeData){
+		func(j *store.Job, d appChangeData) {
+			ended.failInstall(context.Background(), d, j, "wordpress", "not ready")
+		},
+		func(j *store.Job, d appChangeData) { ended.endUninstall(context.Background(), d, j, "ok") },
+	} {
+		end(committed(jobs, "install"))
+		if s := jobs.get("k").Status; s != "running" {
+			t.Fatalf("the Job is %s although nobody kept its end, want running", s)
+		}
 	}
 
-	pub.deaf.Store(false)
+	h := &Handler{Jobs: &panickingJobs{memJobs: jobs}, Outbox: rows, Producer: pub}
 	h.resumeAbandonedJobs(context.Background())
 	if len(pub.events()) != 0 || jobs.get("k").Status != "running" {
 		t.Fatal("a Job that just moved was taken over")
@@ -124,7 +133,7 @@ func TestDay2Tail_AnEndNobodyTookIsRepeated(t *testing.T) {
 // announced as the one that was asked for, with all it brought along.
 func TestDay2Tail_ATakenOverInstallSaysWhatWasAskedFor(t *testing.T) {
 	jobs, pub := newMemJobs(), &recordingPublisher{}
-	h := &Handler{Jobs: &panickingJobs{memJobs: jobs}, Producer: pub}
+	h := &Handler{Jobs: &panickingJobs{memJobs: jobs}, Outbox: &memOutbox{}, Producer: pub}
 	data := appChangeData{TenantID: "t-1", TenantSlug: "acme", AppSlug: "agenity", AppID: "id-a", AppRequest: 7,
 		DeployIDs: []string{"id-w", "id-a"}, DeploySlugs: []string{"wordpress", "agenity"}, IdempotencyKey: "k"}
 	j := h.newInstallJob(context.Background(), data)
@@ -152,7 +161,7 @@ func TestDay2Tail_ATakenOverInstallSaysWhatWasAskedFor(t *testing.T) {
 // takes a wait over that goes on.
 func TestDay2Tail_AWaitThatGoesOnIsNotAbandoned(t *testing.T) {
 	jobs, pub := newMemJobs(), &recordingPublisher{}
-	h := &Handler{Jobs: jobs, Producer: pub}
+	h := &Handler{Jobs: jobs, Outbox: &memOutbox{}, Producer: pub}
 	job, data := committed(jobs, "install")
 	data.DeploySlugs = []string{"agenity", "stalwart-mail", "wordpress"}
 	waited := 0
@@ -180,6 +189,19 @@ func (unreadableJobs) TakeAbandonedJob(context.Context, time.Time) (*store.Job, 
 	return nil, errors.New("no database")
 }
 
+// shyJobs cannot be read while it is away.
+type shyJobs struct {
+	*panickingJobs
+	away atomic.Bool
+}
+
+func (s *shyJobs) TakeAbandonedJob(ctx context.Context, before time.Time) (*store.Job, error) {
+	if s.away.Load() {
+		return nil, errors.New("no database")
+	}
+	return s.panickingJobs.TakeAbandonedJob(ctx, before)
+}
+
 // A Job whose process ended is taken over by the next process, also when its
 // lease had not passed at the start; a wait that leaves its Job running, and a
 // read that failed, set one later look each.
@@ -202,10 +224,11 @@ func TestDay2Tail_AnAbandonedJobIsLookedForWhenItsLeaseHasPassed(t *testing.T) {
 		}
 	}
 
-	jobs, pub := newMemJobs(), &deafPublisher{}
+	jobs, rows := newMemJobs(), &memOutbox{}
 	committed(jobs, "install")
-	pub.deaf.Store(true)
-	h := &Handler{Jobs: &panickingJobs{memJobs: jobs}, Producer: pub, after: later}
+	away := &awayStore{outboxStore: rows}
+	away.away.Store(true)
+	h := &Handler{Jobs: &panickingJobs{memJobs: jobs}, Outbox: away, Producer: &recordingPublisher{}, after: later}
 	h.ResumeDay2Jobs(context.Background())
 	look := next()
 	expire := func() {
@@ -215,13 +238,15 @@ func TestDay2Tail_AnAbandonedJobIsLookedForWhenItsLeaseHasPassed(t *testing.T) {
 	}
 
 	expire()
-	look()        // the wait breaks off, and nobody takes its end
-	look = next() // set by that wait
+	look() // the wait breaks off, and nobody keeps its end
+	next() // set by that wait
 	if s := jobs.get("k").Status; s != "running" {
-		t.Fatalf("the Job is %s although nobody took its end, want running", s)
+		t.Fatalf("the Job is %s although nobody kept its end, want running", s)
 	}
-	pub.deaf.Store(false)
-	h.Jobs = &panickingJobs{memJobs: jobs}
+	// That process ends, and with it the end it holds in its memory.
+	h = &Handler{Jobs: &panickingJobs{memJobs: jobs}, Outbox: rows, Producer: &recordingPublisher{}, after: later}
+	h.ResumeDay2Jobs(context.Background())
+	look = next()
 	expire()
 	look()
 	waitFor(t, "the Job ends", func() bool { return jobs.get("k").Status == "failed" })
@@ -232,11 +257,52 @@ func TestDay2Tail_AnAbandonedJobIsLookedForWhenItsLeaseHasPassed(t *testing.T) {
 	next()
 }
 
+// The broker refuses the end of a wait while its connection stays: nobody gives
+// a notice and no received event comes again. The later look sends it, once, and
+// sets one more look for as long as it is refused, also when the Jobs cannot be
+// read.
+func TestDay2Tail_AnEndTheBrokerRefusedLeavesAtALaterLook(t *testing.T) {
+	looks := make(chan func(), 10)
+	jobs, pub := newMemJobs(), &deafPublisher{}
+	shy := &shyJobs{panickingJobs: &panickingJobs{memJobs: jobs}}
+	h := &Handler{Jobs: shy, Outbox: &memOutbox{}, Producer: pub,
+		after: func(_ time.Duration, f func()) { looks <- f }}
+	runOutbox(t, h)
+	job, data := committed(jobs, "install")
+	pub.deaf.Store(true)
+	h.launchDay2Tail(data, job) // ends at once, by the panic
+	waitFor(t, "the wait sets its look", func() bool { return len(looks) == 1 })
+	if s := jobs.get("k").Status; s != "failed" || len(pub.events()) != 0 {
+		t.Fatalf("the Job is %s with %d events, want failed with its event waiting", s, len(pub.events()))
+	}
+
+	(<-looks)()
+	if n := len(looks); n != 1 {
+		t.Fatalf("%d looks set while the event is refused, want 1", n)
+	}
+	shy.away.Store(true)
+	(<-looks)()
+	if n := len(looks); n != 1 {
+		t.Fatalf("%d looks set while the Jobs cannot be read, want 1", n)
+	}
+	shy.away.Store(false)
+
+	pub.deaf.Store(false)
+	(<-looks)()
+	waitFor(t, "the event leaves", func() bool { return noneWaits(t, h) })
+	for len(looks) > 0 { // the last one set, before the event had left
+		(<-looks)()
+	}
+	if e := pub.byType("provision.app_failed"); len(pub.events()) != 1 || requestOf(t, e) != 7 {
+		t.Fatalf("%d events, want the failure of request 7 once", len(pub.events()))
+	}
+}
+
 func TestDay2Tail_TheDeletionOfTheOrganizationIsSilent(t *testing.T) {
 	for _, kind := range []string{"install", "uninstall"} {
 		t.Run(kind, func(t *testing.T) {
 			jobs, pub := newMemJobs(), &recordingPublisher{}
-			h := &Handler{Jobs: jobs, Producer: pub}
+			h := &Handler{Jobs: jobs, Outbox: &memOutbox{}, Producer: pub}
 			job, data := committed(jobs, kind)
 			h.launchDay2Tail(data, job)
 			waitFor(t, "the wait starts", func() bool { return jobs.get("k").Steps[1].Status == "running" })
@@ -249,25 +315,25 @@ func TestDay2Tail_TheDeletionOfTheOrganizationIsSilent(t *testing.T) {
 	}
 }
 
-// A refusal that nobody took leaves the event unacknowledged: it comes again
-// and is announced then.
-func TestDay2Job_ARefusalNobodyTookComesAgain(t *testing.T) {
+// A refusal that the store did not keep leaves the event unacknowledged: it
+// comes again and is announced then.
+func TestDay2Job_ARefusalNobodyKeptComesAgain(t *testing.T) {
 	refusal := answer{http.StatusUnprocessableEntity, `{"error":"no"}`}
 	r := newDay2Rig(t, refusal, refusal)
-	pub := &deafPublisher{}
-	r.h.Producer = pub
-	pub.deaf.Store(true)
+	away := &awayStore{outboxStore: r.h.Outbox}
+	r.h.Outbox = away
+	away.away.Store(true)
 	if err := r.deliver("k"); err == nil {
-		t.Fatal("the event was acknowledged although nobody took the failure")
+		t.Fatal("the event was acknowledged although nobody kept the failure")
 	}
 	if s := r.jobs.get("k").Status; s != "running" {
 		t.Fatalf("the Job is %s, want running", s)
 	}
-	pub.deaf.Store(false)
+	away.away.Store(false)
 	if err := r.deliver("k"); err != nil {
 		t.Fatal(err)
 	}
-	if s := r.jobs.get("k").Status; s != "failed" || pub.byType("provision.app_failed") == nil {
-		t.Fatalf("the Job is %s, announced %v", s, pub.byType("provision.app_failed"))
+	if s := r.jobs.get("k").Status; s != "failed" || r.pub.byType("provision.app_failed") == nil {
+		t.Fatalf("the Job is %s, announced %v", s, r.pub.byType("provision.app_failed"))
 	}
 }

@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -22,7 +21,6 @@ func TestReadsOrganizationEvents(t *testing.T) {
 		method, path string
 		body         map[string]any // the fields the request must carry
 		publishes    string
-		once         bool // a second delivery asks for nothing: its Job is complete
 	}{
 		{
 			subject: "catalyst.tenant.created", status: http.StatusCreated,
@@ -41,11 +39,11 @@ func TestReadsOrganizationEvents(t *testing.T) {
 		{
 			subject: "catalyst.tenant.app_install_requested", status: http.StatusCreated,
 			method: http.MethodPost, path: org + "/acme/applications",
-			body: map[string]any{"product": "wordpress"}, once: true,
+			body: map[string]any{"product": "wordpress"},
 		},
 		{
 			subject: "catalyst.tenant.app_uninstall_requested", status: http.StatusOK,
-			method: http.MethodDelete, path: org + "/acme/applications/wordpress", once: true,
+			method: http.MethodDelete, path: org + "/acme/applications/wordpress",
 		},
 	} {
 		t.Run(c.subject, func(t *testing.T) {
@@ -80,23 +78,13 @@ func TestReadsOrganizationEvents(t *testing.T) {
 				}
 			}
 
-			// Delivery is at-least-once: the same event a second time.
+			// Delivery is at-least-once: the same event a second time asks for
+			// nothing. The Job is complete, or the answer is in the outbox.
 			if err := h.StartConsumer(context.Background(), event); err != nil {
 				t.Fatalf("second delivery: %v", err)
 			}
-			calls = api.calls()
-			if c.once {
-				if len(calls) != 1 {
-					t.Errorf("second delivery: %d requests in all, want 1", len(calls))
-				}
-				return
-			}
-			// Created and deleted are asked again; catalyst-api knows the
-			// request, so it must be the same one.
-			first, _ := json.Marshal(calls[0].body)
-			last, _ := json.Marshal(calls[len(calls)-1].body)
-			if len(calls) != 2 || calls[1].path != c.path || string(first) != string(last) {
-				t.Errorf("second delivery: requests %+v, want the same one again", calls)
+			if n := len(api.calls()); n != 1 {
+				t.Errorf("second delivery: %d requests in all, want 1", n)
 			}
 		})
 	}

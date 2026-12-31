@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
@@ -56,6 +57,8 @@ type Handler struct {
 	// (launch.go) and the two provision reads read (provision_reads.go); nil
 	// means Store.
 	Provisions provisionStore
+	// Outbox keeps the events that have to leave (outbox.go); nil means Store.
+	Outbox outboxStore
 
 	// TenantURL is the tenant service, which says who may change an
 	// Organization (caller.go). Empty: orgroutes.DefaultURL.
@@ -73,6 +76,17 @@ type Handler struct {
 	// workflow did not start because the database failed (launch.go). Zero
 	// value is ready to use.
 	unstarted sync.Map
+
+	// sending holds one lock per Organization, so that its events leave in their
+	// order (outbox.go). Zero value is ready to use.
+	sending sync.Map
+	// Wake asks RunOutbox for one more look at the outbox. Whoever learns that
+	// the broker or the store is back gives it a notice (main.go).
+	Wake Wake
+	// held says that a waiting event could not be sent (outbox.go).
+	held atomic.Bool
+	// unkept holds the ends the store has not taken yet (outbox.go).
+	unkept unkept
 }
 
 // startRequest is the JSON body of a start: the order the caller has paid.
