@@ -285,8 +285,11 @@ func TestRetryCalls_EmptyAndAbsentSurviveAReload(t *testing.T) {
 	st := retryCallStore(t, h)
 	empty := &Deployment{ID: "dep-empty", Status: "ready"}
 	empty.retries.Start()
+	old := &Deployment{ID: "dep-old", Status: "ready"}
+	h.deployments.Store(empty.ID, empty)
+	h.deployments.Store(old.ID, old)
 	h.persistDeployment(empty)
-	h.persistDeployment(&Deployment{ID: "dep-old", Status: "ready"})
+	h.persistDeployment(old)
 
 	if got, ok := reloadedRetryCalls(t, st, "dep-empty"); !ok || got == nil || len(got) != 0 {
 		t.Fatalf("an empty list must reload as an empty list, got %#v served=%v", got, ok)
