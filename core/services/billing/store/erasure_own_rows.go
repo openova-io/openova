@@ -1,0 +1,285 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+)
+
+// Billing's own part in the erasure of a customer (BSS-622). Billing answers
+// the request it published itself, on the same path as every other service:
+// it erases its rows and writes its answer into the outbox in one transaction,
+// so an erasure cut in the middle leaves nothing done and is done again whole.
+
+// ErasureServiceBilling is the name under which billing answers.
+const ErasureServiceBilling = "billing"
+
+// erasureOwnAnswer keeps billing's answer beside the erasure. A repeated
+// request sends it again and changes nothing else. It names no person.
+const erasureOwnAnswer = `ALTER TABLE customer_erasures ADD COLUMN IF NOT EXISTS billing_answer JSONB`
+
+const (
+	erasureLawReason = "The law on invoices asks to keep the records of a purchase."
+
+	erasureUnpaidReason = "An Organization may have been set up from it, and its bill is settled by the order's id. It names the customer only by the row's number."
+
+	erasureUserIDReason = "It names no person by itself. By it a repeated request finds this report, and a session that is still open cannot write the address again."
+
+	erasureOtherAccountReason = "The same mail address belongs to another account, which this request does not name; erase that account too to remove it."
+)
+
+// erasureMention is a column of a record that stays but may name the person:
+// the address inside it becomes the pseudonym of the erasure.
+type erasureMention struct {
+	table, column string
+	json          bool
+}
+
+var erasureMentions = []erasureMention{
+	{"promo_codes", "description", false},
+	{"promo_codes", "revoked_by", false},
+	{"credit_ledger", "reason", false},
+	{"credit_ledger", "metadata", true},
+	{"event_outbox", "ce_subject", false},
+	{"event_outbox", "payload", true},
+	{"event_outbox", "last_error", false},
+}
+
+// erasureRecords are the records of a purchase, which stay for the keeping
+// time of the Sovereign. d is the record and at the date the keeping time
+// counts from. The optional tables are those of the former card checkout:
+// only an older database has them.
+var erasureRecords = []struct {
+	what, table, at, only string
+	optional              bool
+}{
+	{"paid orders", "orders", "d.created_at", " AND d.status = 'completed'", false},
+	{"entries of the credit account", "credit_ledger", "d.created_at", "", false},
+	{"redeemed vouchers", "promo_redemptions", "d.created_at", "", false},
+	{"invoices of the former card checkout", "invoices", "d.created_at", "", true},
+	{"subscriptions of the former card checkout", "subscriptions", "d.updated_at", "", true},
+}
+
+// erasureAddressPattern matches address as a whole address inside a text or
+// the text of a JSON document, never as a part of a longer address.
+func erasureAddressPattern(address string) string {
+	return `(?:(?<=\\[bfnrt])|(?<![A-Za-z0-9._%+\-]))` + regexp.QuoteMeta(address) + `(?![A-Za-z0-9\-]|\.[A-Za-z0-9])`
+}
+
+// EraseCustomer erases the person of a recorded erasure from billing's rows
+// and writes billing's answer into the outbox, in one transaction. An erasure
+// that billing answered before sends the same answer again and changes nothing.
+// Whom to erase and how long to keep is read from billing's own record, never
+// from the event. ErrErasureUnknown when no erasure has this id.
+func (s *Store) EraseCustomer(ctx context.Context, erasureID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: erase: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	e := ownErasure{tx: tx, id: erasureID, out: ErasureAnswer{
+		ErasureID: erasureID, Service: ErasureServiceBilling, Removed: []ErasureRemoved{}, Kept: []ErasureKept{}}}
+	err = tx.QueryRowContext(ctx,
+		`SELECT user_id, keep_months FROM customer_erasures WHERE id = $1`, erasureID).Scan(&e.userID, &e.keepMonths)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrErasureUnknown
+	}
+	if err != nil {
+		return fmt.Errorf("store: erase: read erasure: %w", err)
+	}
+	// The customer's row first, then the erasure's: the order of
+	// RequestErasure. A checkout of the customer waits for the first lock.
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, btrim(email) FROM customers WHERE user_id = $1 FOR UPDATE`, e.userID).Scan(&e.customerID, &e.address)
+	if err != nil {
+		// Billing deletes no customer: a missing row is a fault, not an end.
+		return fmt.Errorf("store: erase: read customer: %w", err)
+	}
+	var answer []byte
+	if err := tx.QueryRowContext(ctx,
+		`SELECT billing_answer FROM customer_erasures WHERE id = $1 FOR UPDATE`, erasureID).Scan(&answer); err != nil {
+		return fmt.Errorf("store: erase: read answer: %w", err)
+	}
+	if answer == nil {
+		if err := e.run(ctx); err != nil {
+			return err
+		}
+		if answer, err = json.Marshal(e.out); err != nil {
+			return fmt.Errorf("store: erase: marshal answer: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE customer_erasures SET billing_answer = $2 WHERE id = $1`, erasureID, answer); err != nil {
+			return fmt.Errorf("store: erase: keep answer: %w", err)
+		}
+	}
+	eventID, err := newOutboxID(time.Now())
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO event_outbox (id, subject, payload) VALUES ($1, $2, $3)`,
+		eventID, ErasureAnsweredSubject, answer); err != nil {
+		return fmt.Errorf("store: erase: write outbox: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: erase: commit: %w", err)
+	}
+	return nil
+}
+
+// ownErasure is one run over billing's rows inside tx.
+type ownErasure struct {
+	tx                              *sql.Tx
+	id, userID, customerID, address string
+	keepMonths                      int
+	out                             ErasureAnswer
+}
+
+func (e *ownErasure) run(ctx context.Context) error {
+	for _, step := range []func(context.Context) error{e.personalFields, e.mentions, e.records, e.identifiers} {
+		if err := step(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// personalFields blanks the address and the card processor's identifiers and
+// deletes the stored keys of the customer's checkouts.
+func (e *ownErasure) personalFields(ctx context.Context) error {
+	hasSubscriptions, err := e.hasTable(ctx, "subscriptions")
+	if err != nil {
+		return err
+	}
+	const card = "identifiers at the former card processor"
+	changes := []struct{ what, query string }{
+		{"mail address", `UPDATE customers SET email = '' WHERE id = $1 AND email <> ''`},
+		{"stored keys of purchases", `DELETE FROM checkout_keys WHERE customer_id = $1`},
+		{card, `UPDATE customers SET stripe_customer_id = NULL WHERE id = $1 AND stripe_customer_id IS NOT NULL`},
+		{card, `UPDATE orders SET stripe_session_id = NULL WHERE customer_id = $1 AND stripe_session_id IS NOT NULL`},
+	}
+	if hasSubscriptions {
+		changes = append(changes, struct{ what, query string }{card,
+			`UPDATE subscriptions SET stripe_subscription_id = NULL WHERE customer_id = $1 AND stripe_subscription_id IS NOT NULL`})
+	}
+	for _, q := range changes {
+		if err := e.remove(ctx, q.what, q.query, e.customerID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mentions replaces the address in the records that stay by the pseudonym of
+// the erasure: what was done stays readable, not who did it. A voucher names
+// who retired it by the user id when that person's session held no address.
+func (e *ownErasure) mentions(ctx context.Context) error {
+	alias := "erased:" + e.id
+	const what = "mentions in the history, now a pseudonym"
+	if err := e.remove(ctx, what, `UPDATE promo_codes SET revoked_by = $2 WHERE revoked_by = $1`, e.userID, alias); err != nil {
+		return err
+	}
+	if e.address == "" {
+		return nil
+	}
+	pattern := erasureAddressPattern(e.address)
+	for _, m := range erasureMentions {
+		cast := ""
+		if m.json {
+			cast = "::jsonb"
+		}
+		if err := e.remove(ctx, what, `UPDATE `+m.table+` SET `+m.column+` = regexp_replace(`+m.column+`::text, $1, $2, 'gi')`+cast+`
+			WHERE `+m.column+`::text ~* $1`, pattern, alias); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// records reports the records of a purchase, with the day their keeping ends.
+func (e *ownErasure) records(ctx context.Context) error {
+	for _, r := range erasureRecords {
+		if r.optional {
+			has, err := e.hasTable(ctx, r.table)
+			if err != nil {
+				return err
+			}
+			if !has {
+				continue
+			}
+		}
+		var n int64
+		var last sql.NullTime
+		if err := e.tx.QueryRowContext(ctx, `SELECT count(*), max(`+r.at+`) FROM `+r.table+` d
+			WHERE d.customer_id = $1`+r.only, e.customerID).Scan(&n, &last); err != nil {
+			return fmt.Errorf("store: erase: %s: %w", r.what, err)
+		}
+		if n > 0 {
+			until := last.Time.UTC().AddDate(0, e.keepMonths, 0).Format(time.DateOnly)
+			e.keep(r.what, n, erasureLawReason, &until)
+		}
+	}
+	var unpaid int64
+	if err := e.tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM orders WHERE customer_id = $1 AND status <> 'completed'`, e.customerID).Scan(&unpaid); err != nil {
+		return fmt.Errorf("store: erase: unpaid orders: %w", err)
+	}
+	e.keep("orders without a payment", unpaid, erasureUnpaidReason, nil)
+	return nil
+}
+
+// identifiers reports what still points to the person: the user id, and the
+// address where another account has it too.
+func (e *ownErasure) identifiers(ctx context.Context) error {
+	e.keep("user id on the customer's row, with the digest of the address in the request of this erasure", 1, erasureUserIDReason, nil)
+	if e.address == "" {
+		return nil
+	}
+	var others int64
+	if err := e.tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM customers WHERE id <> $1 AND lower(btrim(email)) = lower($2)`,
+		e.customerID, e.address).Scan(&others); err != nil {
+		return fmt.Errorf("store: erase: other accounts: %w", err)
+	}
+	e.keep("mail address of another account", others, erasureOtherAccountReason, nil)
+	return nil
+}
+
+func (e *ownErasure) hasTable(ctx context.Context, table string) (has bool, err error) {
+	if err := e.tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&has); err != nil {
+		return false, fmt.Errorf("store: erase: look for table %s: %w", table, err)
+	}
+	return has, nil
+}
+
+// remove runs one change and adds its rows to the answer's line of what.
+func (e *ownErasure) remove(ctx context.Context, what, query string, args ...any) error {
+	res, err := e.tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("store: erase: %s: %w", what, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: erase: %s: %w", what, err)
+	}
+	if n == 0 {
+		return nil
+	}
+	if last := len(e.out.Removed) - 1; last >= 0 && e.out.Removed[last].What == what {
+		e.out.Removed[last].Count += n
+		return nil
+	}
+	e.out.Removed = append(e.out.Removed, ErasureRemoved{What: what, Count: n})
+	return nil
+}
+
+func (e *ownErasure) keep(what string, n int64, reason string, until *string) {
+	if n > 0 {
+		e.out.Kept = append(e.out.Kept, ErasureKept{What: what, Count: n, Reason: reason, Until: until})
+	}
+}
