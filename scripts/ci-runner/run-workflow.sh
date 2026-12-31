@@ -566,7 +566,22 @@ docker events --filter type=container --filter event=create --filter "label=$lab
 events_pid=$!
 sweep_services
 sweep_leftovers
+# The standing installation's workflow changes a running installation: it is never played a second
+# time by itself, whatever ended it (ownci standing keeps the record, a person resumes). Its first
+# run counts as the last, so that a job that failed in its set-up is written as failed.
+once=false
+if [ "$EVENT" != pull_request ] && [ "$wf" = foundation-gate-standing.yaml ]; then
+  once=true
+  attempt=2
+fi
 play || rc=$?
+if [ "$once" = true ]; then
+  case "$rc" in 75 | 76)
+    echo "run-workflow: STOP: $wf ended early (exit $rc: 75 a set-up step failed, 76 the disk was full). It is not started again by itself: look at the installation first"
+    rc=1
+    ;;
+  esac
+fi
 # A job that failed in a step of the runner's making (checkout, setup-*, Post ..., an image
 # pull, a download) wrote no failure: the workflow runs once more, and only that run's
 # failures are written ("failed twice in <step>").

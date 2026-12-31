@@ -344,7 +344,10 @@ matches a file of main is left out of it and listed for a person in
 
 Every job on this machine can reach every file on it (light jobs have the Docker socket, host
 jobs run as root), so a secret on the machine is as safe as the code of the pull requests that
-run: only heads of branches of this repository run (`run-pr.sh` refuses a fork).
+run: only heads of branches of this repository run (`run-pr.sh` refuses a fork). The logins of an
+installation lie in memory for this reason (`/dev/shm/ownci-train`), and a run's own copies of them
+are shredded when it ends; the three of the standing installation stay there while the following
+lasts (`docs/RUNBOOKS.md` 0.10).
 
 ## Push mode: releasing main (`run-push.sh`)
 
@@ -562,7 +565,11 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   dispatches `foundation-gate-standing.yaml` with `step=update`, then twice with `step=gate`, and
   goes on only after a green one. It runs beside a release chain and starts no build. One lock
   (`/var/lib/ci/standing/lock`) allows one update at a time, also for a dispatch by hand, and
-  that one is refused unless the following is stopped. What the installation stands on, and why
+  that one is refused unless the following is stopped. `run-workflow.sh` plays this workflow once,
+  also after a set-up step that failed or a full disk (it plays every other one again), and a
+  record that cannot be written starts nothing. The workflow runs on the machine (`host-jobs.txt`,
+  `bind`): its copies of the logins lie in `/dev/shm/ownci-train/standing-run`, which each job, `ownci
+  standing` after each step and `ownci flight expire` shred. What the installation stands on, and why
   it waits or stopped: `ownci standing show`. How to begin, stop and resume:
   `docs/RUNBOOKS.md` 0.10.
 - **May a release go on?** `ownci chain-judge -log <log of one chain> -workflow <file.yaml>` reads

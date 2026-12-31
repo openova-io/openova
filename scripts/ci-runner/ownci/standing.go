@@ -14,7 +14,8 @@ package main
 //     starts hold it with him. run-push.sh takes the same lock for a dispatch by hand;
 //   - the record goes first: <ci>/standing/standing.json names the step before the step starts. A
 //     record that says a step runs while nobody holds the lock is a run that died: it becomes
-//     `stopped`, and the step is never started again by itself;
+//     `stopped`, and the step is never started again by itself. A record that cannot be written starts
+//     nothing, and run-workflow.sh never plays this workflow a second time;
 //   - a step that is not green in both the chain's exit code and its results stops everything, and
 //     no later candidate is taken until a person says what the installation stands on (resume);
 //   - what it stands on moves only when the update to it is green;
@@ -29,6 +30,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -40,6 +42,11 @@ import (
 )
 
 const standingWorkflow = "foundation-gate-standing.yaml"
+
+// standingRunLogins is the folder in memory, beside the flight store, with the run's own copies of
+// the installation's logins. Each job shreds them; this program does it again after every step and
+// when it finds a run that died.
+const standingRunLogins = "standing-run"
 
 // The exit codes of ownci standing.
 const (
@@ -87,6 +94,7 @@ type standingRecord struct {
 // standing is one call: the runner's folder and the ways out of the program, which tests replace.
 type standing struct {
 	ci       string
+	memory   string // the folder of the logins (/dev/shm/ownci-train)
 	now      func() time.Time
 	dispatch func(args []string, log string, lock *os.File) error
 	pullText func(number string) (string, error)
@@ -162,7 +170,8 @@ func (s *standing) load() (*standingRecord, error) {
 	return r, nil
 }
 
-// writeWhole replaces a file by one rename, after its bytes are on the disk.
+// writeWhole replaces a file by one rename, after its bytes are on the disk, and has the rename on
+// the disk too before it says so: after a power cut the older file would come back.
 func writeWhole(path string, b []byte) error {
 	f, err := os.OpenFile(path+".new", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // G304: a file of the runner's folder
 	if err != nil {
@@ -173,11 +182,28 @@ func writeWhole(path string, b []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(path+".new", path)
+	if err := os.Rename(path+".new", path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path)) //nolint:gosec // G304: the runner's folder
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 // save writes the record, its text and one line of history. Only the holder of the lock calls it.
+// One that fails is a stop: every caller returns with its error, and no step starts after it. What
+// is on the disk then names a step nobody works on (settle), or the time before any step.
 func (s *standing) save(r *standingRecord) error {
+	if err := s.write(r); err != nil {
+		s.say("STOP: the record (%s) cannot be written, so no step is started: %v", r.State, err)
+		return fmt.Errorf("STOP, the record cannot be written and no step is started: %w", err)
+	}
+	return nil
+}
+
+func (s *standing) write(r *standingRecord) error {
 	r.At = s.stamp()
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
@@ -195,7 +221,7 @@ func (s *standing) save(r *standingRecord) error {
 	}
 	_, err = fmt.Fprintf(h, "%s %s stands-on=%s commit=%s target=%s step=%q reason=%q\n",
 		r.At, r.State, r.StandsOn, r.Commit, r.Target, r.Step, r.Reason)
-	return errors.Join(err, h.Close())
+	return errors.Join(err, h.Sync(), h.Close())
 }
 
 // text is the record for a person.
@@ -230,6 +256,9 @@ func (r *standingRecord) stop(reason string) {
 // stop. The caller holds the lock.
 func (s *standing) settle(r *standingRecord) error {
 	if r.State == stUpdating || r.State == stGating {
+		if err := s.shredRunLogins(); err != nil {
+			return err
+		}
 		r.stop(fmt.Sprintf("the run of the step %q for rc/%s ended without a verdict (killed, or the machine restarted). "+
 			"Its Job on the parent may still work: look there first", r.Step, r.Target))
 		if err := s.save(r); err != nil {
@@ -285,36 +314,7 @@ func (s *standing) wanted(r *standingRecord) (string, error) {
 	return "", nil
 }
 
-var (
-	pullRE     = regexp.MustCompile(`(?:\(#([0-9]+)\)$|^Merge pull request #([0-9]+) )`)
-	handStepRE = regexp.MustCompile(`(?i)^hand[ -]steps?\s*:\s*(.*)$`)
-	// A text without the line still says it in its own words, as a heading or the lead of a paragraph.
-	handLeadRE = regexp.MustCompile(`(?i)^(?:(?:manual|hand)[ -]steps?|upgrade notes?|(?:needed |to do |do this )?(?:before|after) (?:the|an|each|every|this)? ?(?:upgrade|update|roll-?out))\b`)
-)
-
-// handSteps are the steps for a person a text names. The line `Hand-Step: <what>` names one;
-// `Hand-Step: none` says that nothing in the text is one.
-func handSteps(text string) []string {
-	var named, leads []string
-	none := false
-	for _, l := range strings.Split(text, "\n") {
-		l = strings.TrimSpace(strings.TrimLeft(l, " \t#*_->"))
-		if m := handStepRE.FindStringSubmatch(l); m != nil {
-			what := strings.Trim(m[1], " \t\r*_`")
-			if strings.EqualFold(strings.TrimSuffix(what, "."), "none") {
-				none = true
-			} else {
-				named = append(named, l)
-			}
-		} else if handLeadRE.MatchString(l) {
-			leads = append(leads, l)
-		}
-	}
-	if len(named) > 0 || none {
-		return named
-	}
-	return leads
-}
+var pullRE = regexp.MustCompile(`(?:\(#([0-9]+)\)$|^Merge pull request #([0-9]+) )`)
 
 // errNoAnswer: GitHub did not give the text of a pull request; the next poll asks again.
 var errNoAnswer = errors.New("a pull request could not be read")
@@ -343,18 +343,16 @@ func (s *standing) hold(r *standingRecord, candidate string) (reason, next strin
 		if sha == "" || r.Done[sha] != "" {
 			continue
 		}
-		steps := handSteps(message)
+		said := message
 		subject, _, _ := strings.Cut(message, "\n")
 		if m := pullRE.FindStringSubmatch(strings.TrimSpace(subject)); m != nil {
 			text, err := s.pullText(m[1] + m[2])
 			if err != nil {
 				return "", "", fmt.Errorf("%w: %s%s: %v", errNoAnswer, m[1], m[2], err)
 			}
-			if t := handSteps(text); len(t) > 0 {
-				steps = t
-			}
+			said += "\n\n" + text
 		}
-		if len(steps) > 0 {
+		if steps := handSteps(said); len(steps) > 0 {
 			open = append(open, fmt.Sprintf("%s (%s): %s", sha, strings.TrimSpace(subject), strings.Join(steps, " / ")))
 			commits = append(commits, sha)
 		}
@@ -452,6 +450,9 @@ func (s *standing) follow(lock *os.File) (int, error) {
 func (s *standing) run(r *standingRecord, step string, lock *os.File) string {
 	args := []string{"-dispatch", standingWorkflow, "candidate_id=" + r.Target, "env=" + r.Env, "execution=parent", "step=" + step}
 	runErr := s.dispatch(args, r.Log, lock)
+	if err := s.shredRunLogins(); err != nil {
+		return err.Error()
+	}
 	code, why, err := judgeChain(r.Log, standingWorkflow)
 	switch {
 	case err != nil:
@@ -462,6 +463,31 @@ func (s *standing) run(r *standingRecord, step string, lock *os.File) string {
 		return "the chain ended with " + runErr.Error()
 	}
 	return ""
+}
+
+// shredRunLogins leaves no copy of a login behind. The caller holds the lock, so no run uses them.
+func (s *standing) shredRunLogins() error {
+	fail := func(err error) error {
+		return fmt.Errorf("the logins of the run in %s are not shredded: %w", filepath.Join(s.memory, standingRunLogins), err)
+	}
+	dir, err := os.OpenRoot(filepath.Join(s.memory, standingRunLogins))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = dir.Close() }()
+	err = fs.WalkDir(dir.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		return shredFact(dir, name)
+	})
+	if err != nil {
+		return fail(err)
+	}
+	return nil
 }
 
 // due tells the poller whether to start follow. It brings the record up to date on the way.
@@ -670,7 +696,7 @@ func runStanding(args []string, stdout, stderr io.Writer) int {
 	if err := fl.Parse(args[1:]); err != nil || fl.NArg() > 0 {
 		return usage()
 	}
-	s := &standing{ci: *ci, now: time.Now, dispatch: runPush(*here), pullText: readPull(*repo, *token), out: stdout}
+	s := &standing{ci: *ci, memory: filepath.Dir(defaultFlightStore), now: time.Now, dispatch: runPush(*here), pullText: readPull(*repo, *token), out: stdout}
 	code, err := s.verb(verb, *env, *candidate, *reason, commits)
 	if errors.Is(err, errLocked) {
 		if verb == "due" {

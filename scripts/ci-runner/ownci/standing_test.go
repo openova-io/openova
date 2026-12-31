@@ -44,7 +44,7 @@ func newStandLab(t *testing.T) *standLab {
 	l.file("docs/ledger/gates.yaml", "checks:\n  - {id: G-1, state: required, runs_in: [cloud]}\n  - {id: G-2, state: required, runs_in: [cloud], delivered_by: T-5}\n"+
 		"  - {id: G-3, state: required, runs_in: [ci], implemented_by: T-4}\n")
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	l.s = &standing{ci: ci, out: &l.out, dispatch: l.dispatch,
+	l.s = &standing{ci: ci, memory: t.TempDir(), out: &l.out, dispatch: l.dispatch,
 		now: func() time.Time { now = now.Add(time.Second); return now },
 		pullText: func(n string) (string, error) {
 			if text, ok := l.pulls[n]; ok {
@@ -289,7 +289,7 @@ func TestStandingStopsAtTheFirstStepThatIsNotGreen(t *testing.T) {
 }
 
 func TestStandingHoldsBeforeAStepForAPerson(t *testing.T) {
-	const none = "**What changes**\nThe step before the upgrade is gone.\n"
+	const none = "**What changes**\nThe step of before is gone.\n"
 	for name, c := range map[string]struct {
 		message, pull string
 		held          bool
@@ -300,6 +300,9 @@ func TestStandingHoldsBeforeAStepForAPerson(t *testing.T) {
 		"in its own words":              {"fix: x (#7)", "## Before the upgrade\nmove the volume", true},
 		"without a pull request":        {"fix: x\n\nHand-Step: move the volume", "", true},
 		"none, said":                    {"fix: x (#7)", "Hand-Step: none\n\nBefore the upgrade nothing is needed", false},
+		"none, for the commit's words":  {"fix: x (#7)\n\nAfter the upgrade it is quicker", "Hand-Step: none", false},
+		"none beside the commit's":      {"fix: x (#7)\n\n1. Hand-Step: move the volume", "Hand-Step: none", true},
+		"a checkbox":                    {"fix: x (#7)", "- [ ] Hand-Step: move the volume", true},
 		"none":                          {"fix: x (#7)", none, false},
 	} {
 		l := newStandLab(t)
@@ -466,23 +469,5 @@ func TestStandingCountsTheTasks(t *testing.T) {
 	}
 	if text := r.text(); !strings.Contains(text, "Of 5 merged tasks 1 are not yet deployed here and 3 not yet validated") || !strings.Contains(text, want.Before) {
 		t.Errorf("the text has no numbers:\n%s", text)
-	}
-}
-
-func TestHandStepsOfAText(t *testing.T) {
-	for text, want := range map[string]int{
-		"Hand-Step: a\nHand-Step: b":                     2,
-		"> * **Hand steps:** a":                          1,
-		"Hand-Step: None.":                               0,
-		"Hand-Step: none\nHand-Step: a":                  1,
-		"### Upgrade notes\nx":                           1,
-		"After the update: restart it":                   1,
-		"Manual steps":                                   1,
-		"The upgrade notes name no hand step: it is one": 0,
-		"Handling of steps":                              0,
-	} {
-		if got := handSteps(text); len(got) != want {
-			t.Errorf("%q names %q, want %d", text, got, want)
-		}
 	}
 }
