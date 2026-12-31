@@ -940,6 +940,13 @@ func startLinkLoop(h *Handler, dep *Deployment) string {
 	return ""
 }
 
+// StopLinkLoops ends the loops of startLinkLoop when the server stops: none starts any
+// more, a pass under way is cut short (each of its steps is safe to repeat, and the next
+// process starts the loop again). It reports false when ctx ended before the last loop.
+func StopLinkLoops(ctx context.Context, h *Handler) bool {
+	return h.loops.End(ctx, loopClusterMesh, loopClusterMeshStartupRetry)
+}
+
 // WaitOrphanReleases blocks until every releaseOrphanedReservation goroutine
 // spawned by restoreFromStore has run to completion — including the trailing
 // persistDeployment write, not just the pdm.Release call.

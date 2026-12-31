@@ -256,6 +256,13 @@ func TestRestoreTakesUpAnOrganizationPoolDomainNotDelegated(t *testing.T) {
 	if err := st.Save(slim.toRecord()); err != nil {
 		t.Fatal(err)
 	}
+	// The restore also starts the delegations of the Sovereigns' own zones, which wait for a PowerDNS client this handler never gets: left behind,
+	// they start in the next test that wires one, and its client gets their requests.
+	t.Cleanup(func() {
+		for _, zone := range []string{"omani.homes", "towed.omani.works", "tdone.omani.works", "tcntr.omani.works", "tadpt.omani.works"} {
+			provisioner.StopDelegation(zone)
+		}
+	})
 	h := NewWithStore(silentLogger(), p, st)
 	h.suppressPostHandoverHooks = true
 	for _, id := range []string{"pool0330owed0000", "pool0330adpt0000"} {
