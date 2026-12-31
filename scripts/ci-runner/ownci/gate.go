@@ -209,5 +209,6 @@ func runSupersede(args []string) error {
 		short = short[:12]
 	}
 	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	p.maxWait = 0 // poll.sh calls this itself and must go on: a spent budget refuses it at once
 	return p.post("ci-gate", "error", "superseded by the new head "+short+": this run was cancelled", "")
 }

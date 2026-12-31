@@ -132,7 +132,12 @@ start and one result that counts:
   900) seconds gives its ticket up (exit 77, nothing of it has run) and waits in the common line again, with its age.
 - A place is held by a workflow that runs, not by one that waits: when another one on that machine holds the service
   containers, kind, a fixed port or a container name that the workflow needs, it gives its place up before anything of
-  it has run (exit 78) and goes to another machine. When no other is left, it waits on its round's machine.
+  it has run (exit 78) and goes to another machine. When no other is left, it waits on its round's machine,
+  and there too without a place (`wait_lock`): its running ticket goes until it has the lock. Of several that wait for
+  one lock the first in the order of the queue gets it. It then takes its place back at once, so a machine can run
+  one workflow over its limit for each lock that was waited for.
+- The lock of the browser port 5173 is for a workflow that names `localhost:5173`, runs `playwright test` or starts a
+  dev or preview server, not for one that builds the front end or runs its unit tests.
 - A machine that does not answer, stops answering or lacks a secret file of the workflow is given up for this
   workflow (exit 78). What still runs there ends by its lease. Its results do not count, because the owner
   fetches them only from the machine it chose last; a status it still posts does not count, because its try began
@@ -221,8 +226,10 @@ minutes at most in all, then it is refused; a caller that must not stand still s
 0 is no wait. Each wait is one line on standard error with the time of the reset.
 Any other 403 is refused at once. A run that is stopped stops waiting and posts nothing more. `ownci watch`
 posts beside its reading of act, in order, so a wait never counts against a job's time limit; it ends, and gives its
-place on the machine back, when its last status is written. A start of a round, a poll that marks an old head and
-the end of a round wait in the same way.
+place on the machine back, when its last status is written. A start of a round and
+the end of a round wait in the same way. The two calls the poll makes itself (`ownci supersede`, `ownci settle`)
+do not wait: they are refused at once and the poll goes on. The next poll calls `ownci settle` again; a mark of an
+old head that was refused is not written again.
 
 While the budget is low, the note "running on ..." is left out (`(left out, budget low)` on standard error): the
 last answer on this machine left fewer than 2,000 calls and its reset is still to come (`/run/ownci/github-budget`,
