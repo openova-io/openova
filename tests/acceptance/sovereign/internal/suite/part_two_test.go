@@ -78,7 +78,7 @@ func worldNeedsAge(t *testing.T, w *partTwoWorld, id string, age time.Duration) 
 	delete(registry, id)
 	RegisterCheck(agedFake{fakeCheck{id: id, run: func(cc *CheckContext, rec StepRecorder) error {
 		rec.Step(id+".1", "the console shows the owner the old data", func(ev Evidence) error {
-			rows, _, err := readRows(context.Background(), cc.API.Get, cc.Deploy.ID, "machinerun", ev)
+			rows, _, err := readRows(context.Background(), cc.getOnce, cc.Deploy.ID, "machinerun", ev)
 			if err == nil && len(rows) == 0 {
 				err = errors.New("no finished scan")
 			}
@@ -146,12 +146,12 @@ func TestPartTwoStartsAtTheAgeOfItsChecks(t *testing.T) {
 }
 
 // Part one names the time from which part two starts: the greatest age counted from
-// the creation of the environment, from its own start when that was not read.
+// the creation of the youngest region, from its own start when that was not read.
 func TestPartTwoFrom(t *testing.T) {
 	began := time.Date(2026, 12, 1, 3, 0, 0, 500, time.FixedZone("x", 3600))
 	born := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	checks := []Check{fakeCheck{id: "a"}, agedFake{fakeCheck{id: "b"}, 20 * time.Hour}, agedFake{fakeCheck{id: "c"}, 30 * time.Hour}}
-	read := &Provision{Installation: &Installation{CreatedAt: born}}
+	read := &Provision{Installation: &Installation{CreatedAt: born.Add(-4 * time.Hour), youngest: born}}
 	for name, c := range map[string]struct {
 		run    *Run
 		checks []Check
@@ -496,7 +496,7 @@ func TestPartTwoSignsInAsTheOwnerOnly(t *testing.T) {
 			w.secrets = append(w.secrets, "another-long-password")
 		},
 		"a file with a key more": func(w *partTwoWorld) {
-			w.file(w.cfg.OwnerMailbox, map[string]any{"address": worldOwner, "imap": "imap.test:993", "password": worldPassword, "session": "x"})
+			w.file(w.cfg.OwnerMailbox, map[string]any{"address": worldOwner, "imap": "imap.test:993", "password": worldPassword, "folder": "Codes", "session": "x"})
 		},
 	}
 	for name, change := range cases {

@@ -76,6 +76,14 @@ func (o oneServer) RoundTrip(req *http.Request) (*http.Response, error) {
 	return res, err
 }
 
+// effSecond is the cluster of the second region of a run of two.
+func effSecond(fault string) string {
+	if fault == "multi workload" {
+		return "dep-rw" // the region that only carries workloads
+	}
+	return "c2"
+}
+
 // effRows is the console's answer for the objects of a kind. It names the kind
 // for none of them. A run of two regions also has a Pod of the first one's name in
 // the second, one hour old.
@@ -105,9 +113,9 @@ func effRows(t *testing.T, name, fault string) map[string]any {
 		body["cluster"] = "c9"
 	}
 	if strings.HasPrefix(fault, "multi") {
-		body["clusters"] = []string{"c1", "c2"}
+		body["clusters"] = []string{"c1", effSecond(fault)}
 		if kind == "Pod" {
-			body["items"] = append(rows, map[string]any{"cluster": "c2", "metadata": map[string]any{"namespace": "app", "name": "web-abc-1",
+			body["items"] = append(rows, map[string]any{"cluster": effSecond(fault), "metadata": map[string]any{"namespace": "app", "name": "web-abc-1",
 				"creationTimestamp": effEnd.Add(-time.Hour).Format(time.RFC3339)}, "status": map[string]any{"phase": "Running"}})
 		}
 	}
@@ -295,7 +303,7 @@ func (a *effAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		regions := []any{map[string]any{"cluster": "c1", "state": "delivered"}}
 		if strings.HasPrefix(f, "multi") {
-			regions = append(regions, map[string]any{"cluster": "c2", "state": "delivered"})
+			regions = append(regions, map[string]any{"cluster": effSecond(f), "state": "delivered"})
 		}
 		switch {
 		case f == "no axis":

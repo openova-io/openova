@@ -118,7 +118,7 @@ func readEffAxis(ctx context.Context, c *api.Client, path string) (string, []str
 			State   string `json:"state"`
 		} `json:"regions"`
 	}
-	if r, err := c.Get(ctx, path, &p); err != nil {
+	if r, err := getOnce(ctx, c, path, &p); err != nil {
 		if r != nil && r.Status == http.StatusNotFound {
 			err = errNoSubject
 		}
@@ -142,7 +142,7 @@ func readEffAxis(ctx context.Context, c *api.Client, path string) (string, []str
 func effRead(ctx context.Context, cc *CheckContext, cluster string, ev Evidence) ([]effObject, error) {
 	var out []effObject
 	for _, k := range effKinds {
-		rows, clusters, err := readRows(ctx, cc.API.Get, cc.Deploy.ID, k.name, ev)
+		rows, clusters, err := readRows(ctx, cc.getOnce, cc.Deploy.ID, k.name, ev)
 		if err != nil {
 			return nil, err
 		}
@@ -437,7 +437,7 @@ func (c efficiencyCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 	})
 	if ok && len(cc.Regions) > 1 {
 		checkStep(rec, effID, 5, "the posture of each other region has no value of the axis efficiency, its usage not delivered", func(ev Evidence) error {
-			others := []string{}
+			others, want := []string{}, len(cc.Regions)-1
 			for _, r := range delivered {
 				if r == cluster {
 					continue
@@ -449,10 +449,13 @@ func (c efficiencyCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 				case a.Value != nil || a.Subjects != 0 || a.NotMeasured > 0 && a.Reason != effNotDelivered:
 					return fmt.Errorf("the axis efficiency of region %s has %s, want no value with the reason %q", r, a, effNotDelivered)
 				}
+				if cc.Workload != nil && r == cc.Deploy.ID+"-"+cc.Workload.Region.ID {
+					want++ // it stands for no other region
+				}
 				others = append(others, r+": "+a.String())
 			}
 			ev["regions"] = others
-			if len(others) < len(cc.Regions)-1 {
+			if len(others) < want {
 				return fmt.Errorf("the posture lists %d other regions delivered on a run of %d regions", len(others), len(cc.Regions))
 			}
 			return nil

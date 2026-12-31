@@ -78,8 +78,13 @@ func readRows(ctx context.Context, get func(ctx context.Context, path string, v 
 
 // clustersOfRegions ties each region to the cluster its rows carry: a further
 // region's cluster is <deployment>-<region>, and the one region left is the
-// cluster left. Any other shape is an error.
-func clustersOfRegions(dep string, regions, clusters []string) (map[string]string, error) {
+// cluster left. The cluster of workload, the region that only carries workloads
+// ("" when there is none), holds no control plane and is tied to no region. Any
+// other shape is an error.
+func clustersOfRegions(dep string, regions, clusters []string, workload string) (map[string]string, error) {
+	if workload != "" {
+		clusters = slices.DeleteFunc(slices.Clone(clusters), func(c string) bool { return c == dep+"-"+workload })
+	}
 	out := map[string]string{}
 	var left []string
 	for _, r := range regions {
@@ -138,8 +143,11 @@ func (p *partTwo) regions(ctx context.Context) bool {
 		if p.releaseRows, clusters, err = p.rows(ctx, "helmrelease", ev); err != nil {
 			return err
 		}
-		if p.clusters, err = clustersOfRegions(p.r.dep, p.one.Regions, clusters); err != nil {
+		if p.clusters, err = clustersOfRegions(p.r.dep, p.one.Regions, clusters, p.workload); err != nil {
 			return err
+		}
+		if p.workload != "" {
+			ev["region_without_a_control_plane"] = p.workload
 		}
 		n, none := p.perRegion(p.releaseRows)
 		ev["releases"] = n
@@ -387,7 +395,7 @@ func notReady(hr kube.Object) string {
 func (p *partTwo) frontDoors(ctx context.Context, cc *CheckContext) error {
 	seen := *cc
 	seen.Prior = append(slices.Clone(cc.Prior), &Step{Journey: "D0", ID: "D0.1", Evidence: Evidence{"sovereignFQDN": p.r.fqdn}})
-	if err := (frontDoorsCheck{transport: p.http.Transport}).Run(ctx, &seen, partTwoRecorder{p, frontDoorsID}); err != nil {
+	if err := (frontDoorsCheck{transport: p.http.Transport}).Run(ctx, &seen, &partTwoRecorder{p: p, check: frontDoorsID}); err != nil {
 		return err
 	}
 	for _, region := range p.one.Regions {

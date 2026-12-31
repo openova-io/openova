@@ -147,6 +147,10 @@ type Installation struct {
 	ReadyAt   time.Time         `json:"ready_at"`
 	Regions   []ProvisionRegion `json:"regions"`
 	Fresh     bool              `json:"fresh"`
+
+	// youngest is the creation of the region that was made last, zero when one was
+	// not read. CreatedAt is that of the first.
+	youngest time.Time
 }
 
 // ProvisionRegion is one region of the installation.

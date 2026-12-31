@@ -1045,11 +1045,13 @@ mint() { # $1 the e-mail, or empty for the owner of the installation; $2 the lif
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
       | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}" ${3:+--tier "$3"}
   else
-    # The owner the create request named, as the installation keeps it; the suite's own default when it keeps none.
-    owner="$(kubectl --kubeconfig "$KA" -n catalyst-system get configmap sovereign-fqdn -o jsonpath='{.data.orgEmail}' 2>/dev/null)" || owner=""
-    [[ "$owner" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]] || owner=""
+    # The owner the create request named, as the installation keeps it, and nobody else: without it there is no session.
+    owner="$(kubectl --kubeconfig "$KA" -n catalyst-system get configmap sovereign-fqdn -o jsonpath='{.data.orgEmail}')" \
+      || { echo "no owner session is made: the owner of the installation could not be read (ConfigMap catalyst-system/sovereign-fqdn, key orgEmail)" >&2; return 1; }
+    [[ "$owner" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]] \
+      || { echo "no owner session is made: the installation names no owner address (ConfigMap catalyst-system/sovereign-fqdn, key orgEmail)" >&2; return 1; }
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-      | sovereign-acceptance mint-session --key - --issuer "$issuer" ${owner:+--email "$owner"}
+      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$owner"
   fi
 }
 
@@ -1357,10 +1359,11 @@ inner_live() {
     ACCEPT_RUN_IN=cloud ACCEPT_REPO_ROOT="$CANDIDATE_ROOT" ACCEPT_CONSOLE="${ACCEPT_CONSOLE:-https://console.$ENV_LABEL.omani.works}"
   mkdir -p "$SCRATCH/record"
   CATALYST_SESSION="$(cat "$SECRET_DIR/session" 2>/dev/null || true)"
-  if [ -z "$CATALYST_SESSION" ] && [ "${ACCEPT_MINT:-0}" = 1 ]; then CATALYST_SESSION="$(mint "")"; fi
+  : > "$SCRATCH/mint.err"
+  if [ -z "$CATALYST_SESSION" ] && [ "${ACCEPT_MINT:-0}" = 1 ]; then CATALYST_SESSION="$(mint "" 2> "$SCRATCH/mint.err")"; fi
   export CATALYST_SESSION
   if [ -z "$CATALYST_SESSION" ]; then
-    echo "the session is empty: no owner session was given and none could be minted" | tee "$SCRATCH/acceptance.log"
+    { echo "the session is empty: no owner session was given and none could be minted"; cat "$SCRATCH/mint.err"; } | tee "$SCRATCH/acceptance.log"
     rc=3
   else
     (cd "$CANDIDATE_ROOT" && sovereign-acceptance run --env "$ENV_LABEL" --record --record-dir "$SCRATCH/record") | tee "$SCRATCH/acceptance.log"
@@ -2463,14 +2466,16 @@ STUB
   grep -q '^gate: the ConfigMap flux-system/sovereign-network-registry of region b (203.0.113.24) could not be read: Error from server (Forbidden)' "$T/w9.out" \
     && grep -q '^outside-addresses: no control-plane node of region a has an ExternalIP address' "$T/w9.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w9.out"
   ok $? "addresses: a region without an outside address is an error that names it"
-  # The session of the owner: minted for the address the installation keeps as its owner, for the suite's default when it
-  # keeps none or cannot be read; and an address given by the caller stays that one.
+  # The session of the owner: minted for the address the installation keeps as its owner and for nobody else. When it keeps
+  # none or cannot be read there is no session, and the reason is said; an address given by the caller stays that one.
   minted() { ( kubectl() { case "$*" in *orgEmail*) [ "$OWNED" != unreadable ] && printf '%s' "$OWNED" ;; *) printf x ;; esac; }
     sovereign-acceptance() { cat > /dev/null; echo "$*"; }; OWNED="$1" KA=ka ENV_LABEL=t1; mint "$2" ); }
   o="mint-session --key - --issuer x"
-  [ "$(minted gate@mail.test '')" = "$o --email gate@mail.test" ] && [ "$(minted '' '')" = "$o" ] && [ "$(minted unreadable '')" = "$o" ] \
-    && [ "$(minted 'no address' '')" = "$o" ] && [ "$(minted gate@mail.test user@t1.test)" = "$o --email user@t1.test --ttl 1h" ]
-  ok $? "the owner session of the gate is the installation's own owner's, and the suite's default when it names none"
+  refused() { minted "$1" '' > "$T/minted.out" 2> "$T/minted.err"; [ "$?" = 1 ] && [ ! -s "$T/minted.out" ] && grep -q "^no owner session is made: $2 (ConfigMap catalyst-system/sovereign-fqdn, key orgEmail)$" "$T/minted.err"; }
+  [ "$(minted gate@mail.test '')" = "$o --email gate@mail.test" ] && [ "$(minted gate@mail.test user@t1.test)" = "$o --email user@t1.test --ttl 1h" ] \
+    && refused unreadable "the owner of the installation could not be read" \
+    && refused '' "the installation names no owner address" && refused 'no address' "the installation names no owner address"
+  ok $? "the owner session of the gate is the installation's own owner's; when it names none or cannot be read, no session is made and the reason is said"
   # An installation created from an older release: its program answers with its usage line and exit 2.
   ( export STUB_OLD_PROGRAM=1 STUB_NO_RECORD=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
     inner_setup; inner_addresses ) > "$T/w11.out" 2>&1

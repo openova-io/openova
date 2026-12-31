@@ -86,8 +86,11 @@ func openGrafana(ctx context.Context, c *api.Client, ev Evidence) (*effGrafana, 
 	var who struct {
 		Login string `json:"login"`
 	}
-	if err := g.get(ctx, "/api/user", &who); err != nil || who.Login == "" {
-		return nil, fmt.Errorf("the owner's sign-in to Grafana ended at %s with HTTP %d and no signed-in user (%v)", at, status, err)
+	if err := g.get(ctx, "/api/user", &who); err != nil {
+		return nil, fmt.Errorf("the owner's sign-in to Grafana ended at %s with HTTP %d and no signed-in user (%w)", at, status, err)
+	}
+	if who.Login == "" {
+		return nil, fmt.Errorf("the owner's sign-in to Grafana ended at %s with HTTP %d and no signed-in user", at, status)
 	}
 	return g, nil
 }
@@ -110,15 +113,15 @@ func (g *effGrafana) read(ctx context.Context, path string) (status int, at stri
 			if errors.As(err, &hop) {
 				return retry.Final, fmt.Errorf("GET Grafana %s: %w", name, hop)
 			}
-			return retry.Unanswered, fmt.Errorf("GET Grafana %s: %s", name, dialWords(err))
+			return retry.Unanswered, unread{fmt.Errorf("GET Grafana %s: %s", name, dialWords(err))}
 		}
 		defer func() { _ = res.Body.Close() }()
 		status, at = res.StatusCode, res.Request.URL.Host+res.Request.URL.Path
 		if body, err = io.ReadAll(io.LimitReader(res.Body, effMostBytes)); err != nil {
-			return retry.Unanswered, fmt.Errorf("GET Grafana %s: the answer ended early", name)
+			return retry.Unanswered, unread{fmt.Errorf("GET Grafana %s: the answer ended early", name)}
 		}
 		if tryLater(status) {
-			return retry.Answered, fmt.Errorf("GET Grafana %s: %s answers HTTP %d %s", name, at, status, api.Snippet(body))
+			return retry.Answered, unread{fmt.Errorf("GET Grafana %s: %s answers HTTP %d %s", name, at, status, api.Snippet(body))}
 		}
 		return retry.Final, nil
 	})

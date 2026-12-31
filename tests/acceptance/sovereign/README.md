@@ -125,7 +125,7 @@ read. It refuses to start with a login to a cluster (`--kubeconfig-a`, `-b`, a w
 | `ACCEPT_PART` (`--part`) | empty: the whole run | `one` or `two`. |
 | `ACCEPT_PARTIAL` (`--partial`) | — | The partial record of part one, `<env>-<run>.partial.json`. Same environment, candidate, run and capabilities, or the run is refused. |
 | `ACCEPT_PARTIAL_SHA256` (`--partial-sha256`) | — | The seal of that record: the SHA-256 of its bytes in 64 hexadecimal digits, made as the last step of part one, after the rows of the checks outside the suite. Other bytes are refused. |
-| `ACCEPT_OWNER_MAILBOX_FILE` (`--owner-mailbox`) | — | The file of the gate's mailbox, one JSON object: `address`, `imap` (`host:port`, TLS), `password`, and `user` (absent: the address) and `folder` (absent: `INBOX`). The folder is opened read only. No value of it is printed. |
+| `ACCEPT_OWNER_MAILBOX_FILE` (`--owner-mailbox`) | — | The file of the gate's mailbox, one JSON object: `address`, `imap` (`host:port`, TLS), `password`, `folder` (the folder the codes are filed in, for example `INBOX`; a file without it is refused) and `user` (absent: the address). The folder is opened read only. No value of it is printed. |
 | `ACCEPT_OLD_LOGINS` (`--old-logins`) | — | The folder with the logins the parent had, one `*.kubeconfig` per region. Part two finds a file by its digest, uses it only for the one question whether it is refused, and deletes the files at its end, also when it refuses to start. A run that is killed leaves them: the caller removes the folder. |
 | `ACCEPT_PARENT_CONSOLE` (`--parent-console`) | — | The parent's console with its path prefix. The owner signs in there too, with a code of its own, and reads the custody report. `--parent-custody <file>` takes its place. |
 | `ACCEPT_CHAIN_WAIT` (`--chain-wait`) | `2h` | How long part two waits for the end of the chain. |
@@ -142,7 +142,7 @@ not PASS fails the run.
 |---|---|---|---|
 | D0.21 to D0.23 the sign-in | `POST /api/v1/auth/pin/issue`, the mailbox, `POST /api/v1/auth/pin/verify`, `GET /api/v1/whoami` | The console mails the code, and its answer does not hold it: an answer with the code fails the step at once. The session is the owner's and names this installation. Only a mail that names this console counts (its sign-in page, or "sign in to" its domain); every new one is looked at. A refused or missing code is followed by a new one, three in all | |
 | D0.24, D0.25 the chain | `GET /api/v1/sovereign/cutover/status` | The chain ended complete; after its end a new code signs in, and the status is read with that session | |
-| D0.26 every region | The console's lists of clusters, HelmReleases and Nodes | Every region of part one is in the answer with its releases, and no further one. Each region shows one Node that is Ready and whose kubelet was heard after `step.parent-release.finishedAt` and at most 15 minutes ago; it is read again for ten minutes. The list keeps the last rows of a region the console lost, so rows without that proof are not taken | |
+| D0.26 every region | The console's lists of clusters, HelmReleases and Nodes | Every region of part one is in the answer with its releases, and no further one but the workload region that part one recorded, which is named and not judged. Each region shows one Node that is Ready and whose kubelet was heard after `step.parent-release.finishedAt` and at most 15 minutes ago; it is read again for ten minutes. The list keeps the last rows of a region the console lost, so rows without that proof are not taken | |
 | D0.27 the same release | The HelmReleases | Every release that part one recorded is there with the same chart version. One that is gone fails, but in the namespace of an Organization as part one recorded them | |
 | SOV-G02 | The status: `overall`, the six step records, `releaseHold.*`, `retryCalls` | Complete, no repeat by hand, the pause as requested, in time, part one ended before the parent release began | The time of the create call, when part one did not record it |
 | SOV-G05 | The parent's `GET /api/v1/deployments/{id}/custody`; the marks `release.*`, `sessionKey.id`, `custodyHolder`; the JWKS; a session of before; each old login at the API server of its region | The report is whole, later than the release and names no hold; every mark is `done` for every cloud; one session key, the new one; the old session is refused; each old login is refused. In the installation's report: no first-boot unit is still set to let an address of the parent in, no region holds the account it signed in with, and no further region holds the first login of its hand-over account (`kube-system/handover-peer`), the second login the parent had to it. That login is not given to this gate, so nothing tries it: the installation's report alone says that its Secret is gone | A fact of the report as said below. An old login when its API server does not answer, does not prove itself by the login's own authority, or answers something that is neither yes nor no |
@@ -151,12 +151,21 @@ not PASS fails the run.
 | FND-G04 | The HelmReleases and Pods of every region | Every release Ready, no crash loop | |
 | FND-G06 | Public HTTPS | Every front door answers with a trusted certificate, and every region serves the console at its own address | |
 | CMP-G27, from 30 hours on | The posture route; the console's lists of Pods, ReplicaSets, Jobs, Deployments, StatefulSets and DaemonSets; the metrics store, the default data source of the installation's Grafana, opened by the owner's single sign-on | The efficiency of a sample of the workloads older than 25 hours is the value recomputed from a day of their usage and their requests, and at least one has a value; a workload with less than a day has none and a reason. A store without a series of any running Pod of the region fails | |
-| INF-G11, from 30 hours on | The console's lists of Machines, MachineRuns and PolicyReports of every region | In each region a scan of the nodes has succeeded, and every node has a vulnerability report that names its database, not older than seven days | |
+| INF-G11, from 30 hours on | The console's lists of Machines, MachineRuns and PolicyReports of every region | In each region a scan of the nodes has succeeded, and every node has a vulnerability report that names its database, not older than seven days. A workload region has no part in it: the step names it in `not_judged` | |
 | P2.1 to P2.5 | The console's API and the Application's address | An Application is installed, opened and removed | |
+
+**Never green without a judgment of its own.** The record passes only with a PASS of part two for every check the
+manifest gives to part two. A check that part two skipped is SKIP and fails the record. Part two refuses to join its
+results, and writes no record, when one of its checks has no result. It refuses a partial record that already
+holds a result of a check that only part two judges, before the first sign-in.
+
+**A second reading.** A read of a check that needs an age may get no answer, or HTTP 429 or 5xx. Part two then reads the whole
+check once more after ten seconds; the second reading is the result, and its steps state the reason in
+`first_reading`. An answer that is wrong is never read again.
 
 **A check that needs an age.** A check that a fresh installation cannot answer has the method `NeedsAge`
 (`internal/suite/registry.go`). Part one never judges it, whatever the manifest says of its part; `one` and `both` are
-refused. Part one writes into its record from when on the installation is old enough for all of them (`part_two_from`),
+refused. Part one writes into its record from when on the youngest region is old enough for all of them (`part_two_from`),
 and part two refuses to start before that, before any mail is asked for: exit code `3` and no record. In a whole run
 the check runs with the others, and fails when the installation is too young. CMP-G27 signs in to Grafana as the owner does in a browser: the first
 such sign-in makes the owner's user there.

@@ -57,20 +57,24 @@ func (vulnReportsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 	if cc.API == nil || cc.Deploy == nil || cc.Deploy.ID == "" || len(cc.Regions) == 0 {
 		return errors.New("the check needs a console session, the deployment identifier and one region")
 	}
-	regions := []string{}
+	regions, read := []string{}, Evidence{}
 	for _, region := range cc.Regions {
 		regions = append(regions, region.ID)
 	}
-	read := Evidence{}
+	workload := ""
+	if cc.Workload != nil {
+		workload = cc.Workload.Region.ID
+		read["not_judged"] = "region " + workload + " only carries workloads"
+	}
 	lists := map[string]map[string][]kube.Object{} // region id -> kind -> objects of catalyst-infra
 	var rerr error
 	for _, kind := range []string{g11Machines, g11Runs, g11Reports} {
-		rows, clusters, err := readRows(ctx, cc.API.Get, cc.Deploy.ID, kind, read)
+		rows, clusters, err := readRows(ctx, cc.getOnce, cc.Deploy.ID, kind, read)
 		if err != nil {
 			rerr = err
 			break
 		}
-		of, err := clustersOfRegions(cc.Deploy.ID, regions, clusters)
+		of, err := clustersOfRegions(cc.Deploy.ID, regions, clusters, workload)
 		if err != nil {
 			rerr = fmt.Errorf("GET %s: %w", kind, err)
 			break

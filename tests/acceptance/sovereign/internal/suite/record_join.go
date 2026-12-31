@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,7 +67,8 @@ type partialFacts struct {
 }
 
 // partTwoFrom is PartTwoFrom for the checks of the run. The age counts from the
-// creation of the environment. When the run did not read that time it counts
+// creation of the youngest region: the nightly work on its machines begins only
+// then. When the run did not read that time it counts
 // from the start of this run, which is later: part two then waits longer than it
 // must, and never judges too early.
 func partTwoFrom(run *Run, checks []Check, out io.Writer) string {
@@ -75,10 +77,10 @@ func partTwoFrom(run *Run, checks []Check, out io.Writer) string {
 		return ""
 	}
 	born := run.StartedAt
-	if run.Provision != nil && run.Provision.Installation != nil && !run.Provision.CreatedAt.IsZero() {
-		born = run.Provision.CreatedAt
+	if run.Provision != nil && run.Provision.Installation != nil && !run.Provision.youngest.IsZero() {
+		born = run.Provision.youngest
 	} else {
-		_, _ = fmt.Fprintln(out, "the creation time of the environment was not read: the age that part two needs counts from the start of this run")
+		_, _ = fmt.Fprintln(out, "the creation time of every region was not read: the age that part two needs counts from the start of this run")
 	}
 	from := born.Add(age).Add(time.Second - 1).Truncate(time.Second).UTC().Format(time.RFC3339)
 	_, _ = fmt.Fprintf(out, "part two judges checks that need an installation of %s: it starts from %s on\n", age, from)
@@ -244,13 +246,22 @@ func sortedList(l []string) string {
 }
 
 // judgedInPartOne refuses a check of both parts, by the manifest, that part one
-// never judged: part two's word alone would then stand for both.
+// never judged: part two's word alone would then stand for both. It refuses also a
+// check of part two alone that part one's record already holds a result of: that
+// result is older than what only part two can judge.
 func judgedInPartOne(one *partialRecord, ids []string, parts map[string]string) error {
-	var missing []string
+	var missing, early []string
 	for _, id := range ids {
-		if parts[id] == partBoth && !slices.ContainsFunc(one.Checks, func(c CheckResult) bool { return c.ID == id }) {
+		there := slices.ContainsFunc(one.Checks, func(c CheckResult) bool { return c.ID == id })
+		switch both := parts[id] == partBoth; {
+		case both && !there:
 			missing = append(missing, id)
+		case !both && there:
+			early = append(early, id)
 		}
+	}
+	if len(early) > 0 {
+		return fmt.Errorf("%w: part two alone judges %s, and the record of part one already holds a result", ErrJoin, strings.Join(early, ", "))
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("%w: the manifest judges %s in both parts, and part one holds no result", ErrJoin, strings.Join(missing, ", "))
@@ -271,6 +282,11 @@ func joinParts(one *partialRecord, two *Run, parts map[string]string) (*Run, err
 	ids := []string{}
 	for _, c := range two.Checks {
 		ids = append(ids, c.ID)
+	}
+	for _, id := range slices.Sorted(maps.Keys(parts)) {
+		if !slices.Contains(ids, id) {
+			return nil, fmt.Errorf("%w: part two was to judge %s and holds no result of it", ErrJoin, id)
+		}
 	}
 	if err := judgedInPartOne(one, ids, parts); err != nil {
 		return nil, err

@@ -69,13 +69,25 @@ func (p *partTwo) again(ctx context.Context, f func() error) error {
 	}
 }
 
+// getOnce reads path of the console's API into v. A read without an answer, or with
+// the answer "later", is an unread.
+func getOnce(ctx context.Context, c *api.Client, path string, v any) (*api.Response, error) {
+	res, err := c.Get(ctx, path, v)
+	if err != nil && (res == nil || tryLater(res.Status)) {
+		err = unread{err}
+	}
+	return res, err
+}
+
+func (cc *CheckContext) getOnce(ctx context.Context, path string, v any) (*api.Response, error) {
+	return getOnce(ctx, cc.API, path, v)
+}
+
 // get reads path of the console's API into v, again after an unread answer.
 func (p *partTwo) get(ctx context.Context, path string, v any) (*api.Response, error) {
 	var res *api.Response
 	err := p.again(ctx, func() (err error) {
-		if res, err = p.r.api.Get(ctx, path, v); err != nil && (res == nil || tryLater(res.Status)) {
-			return unread{err}
-		}
+		res, err = getOnce(ctx, p.r.api, path, v)
 		return err
 	})
 	return res, err
@@ -178,6 +190,7 @@ type partTwo struct {
 	access      *partTwoAccess    // the installation's report about its parent's access
 	accessWhy   error             // why there is none
 	clusters    map[string]string // cluster id of the API's rows -> region id
+	workload    string            // the id of the region that only carries workloads, by part one; "": none
 	releaseRows []clusterRow
 	steps       map[string]int // steps recorded per check
 }
@@ -271,7 +284,7 @@ func executePartTwo(ctx context.Context, cfg Config, out io.Writer, deps partTwo
 	if !r.single {
 		r.B = kube.Region{ID: one.Regions[1]}
 	}
-	p := &partTwo{partTwoDeps: deps, r: r, mail: mail, one: one, secrets: secrets, steps: map[string]int{}}
+	p := &partTwo{partTwoDeps: deps, r: r, mail: mail, one: one, workload: workloadOf(one.Subject), secrets: secrets, steps: map[string]int{}}
 	if err := errors.Join(joinable(one, r.run), one.oldEnough(checks, now)); err != nil {
 		return nil, err
 	}
@@ -304,6 +317,9 @@ func executePartTwo(ctx context.Context, cfg Config, out io.Writer, deps partTwo
 	}
 	cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: r.regions(), API: r.api, Candidate: r.run.Candidate,
 		RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, PreviousWipeOrphans: -1, HoldHours: holdHours}, Caps: map[string]bool{}}
+	if p.workload != "" {
+		cc.Workload = &WorkloadRegion{Region: kube.Region{ID: p.workload}}
+	}
 	for _, c := range r.run.Capabilities {
 		cc.Caps[c] = true
 	}
@@ -613,15 +629,53 @@ func (p *partTwo) judge(check, name string, fn func(ev Evidence) error) {
 // partTwoRecorder records the steps of a check of the suite as steps of part
 // two, so that none has the number of a step of part one.
 type partTwoRecorder struct {
-	p     *partTwo
-	check string
+	p      *partTwo
+	check  string
+	before string  // why the reading before this one was not judged; "": there was none
+	failed []error // the errors of this reading's steps
 }
 
-func (c partTwoRecorder) Step(_, name string, fn func(ev Evidence) error) {
-	c.p.judge(c.check, name, fn)
+func (c *partTwoRecorder) Step(_, name string, fn func(ev Evidence) error) {
+	c.p.judge(c.check, name, func(ev Evidence) error {
+		if c.before != "" {
+			ev["first_reading"] = c.before
+		}
+		err := fn(ev)
+		if err != nil {
+			c.failed = append(c.failed, err)
+		}
+		return err
+	})
 }
 
-func (c partTwoRecorder) Skip(_, name, reason string) {
+// cameThrough says whether every read of the check was answered. A check that also
+// failed for an answer has been judged, and why is then nil.
+func (c *partTwoRecorder) cameThrough() (why error) {
+	for _, err := range c.failed {
+		if u := (unread{}); !errors.As(err, &u) {
+			return nil
+		}
+		why = err
+	}
+	return why
+}
+
+// aged runs a check that needs an age as the owner. When a read of it got no answer
+// it is read once more, whole, and the second reading is the check's result: it
+// states why the first one was not judged. An answer that is wrong stands at once.
+func (p *partTwo) aged(ctx context.Context, c Check, cc *CheckContext) error {
+	first, rec := len(p.r.run.Steps), &partTwoRecorder{p: p, check: c.ID()}
+	err := c.Run(ctx, cc, rec)
+	why := rec.cameThrough()
+	if err != nil || why == nil || p.sleep(ctx, partTwoReadAgain) != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(p.r.out, "  %s is read once more: a read of it got no answer\n", c.ID())
+	p.r.run.Steps, p.steps[c.ID()] = p.r.run.Steps[:first], 0
+	return c.Run(ctx, cc, &partTwoRecorder{p: p, check: c.ID(), before: why.Error()})
+}
+
+func (c *partTwoRecorder) Skip(_, name, reason string) {
 	c.p.judge(c.check, name, func(Evidence) error { return notJudged(reason) })
 }
 
@@ -639,7 +693,7 @@ func (c partTwoCheck) Run(ctx context.Context, cc *CheckContext, _ StepRecorder)
 
 // adapted gives for each selected check the way part two judges it. A check that
 // needs an age reads only what the installation's owner can read (agedCheck), so
-// part two runs it as it is.
+// part two runs it as it is (aged).
 func (p *partTwo) adapted(checks []Check) []Check {
 	known := map[string]func(context.Context, *CheckContext) error{
 		zeroTouchHandoverID: p.handover, parentHoldsNothingID: p.parentHoldsNothing,
@@ -651,7 +705,7 @@ func (p *partTwo) adapted(checks []Check) []Check {
 		id := c.ID()
 		run := known[id]
 		if run == nil && needsAge(c) > 0 {
-			run = func(ctx context.Context, cc *CheckContext) error { return c.Run(ctx, cc, partTwoRecorder{p, id}) }
+			run = func(ctx context.Context, cc *CheckContext) error { return p.aged(ctx, c, cc) }
 		}
 		if run == nil {
 			run = func(context.Context, *CheckContext) error {
