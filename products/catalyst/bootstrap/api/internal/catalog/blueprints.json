@@ -49,6 +49,36 @@
       "hasUserUIEndpoint": true
     },
     {
+      "id": "bp-agenity-hub",
+      "slug": "agenity-hub",
+      "title": "Agenity hub",
+      "summary": "One project for agent workspaces that run in different places. The workspaces meet here, by invitation, and talk over its relay when they cannot reach each other.",
+      "icon": null,
+      "tagline": null,
+      "tags": [
+        "ai",
+        "agents",
+        "hub",
+        "relay"
+      ],
+      "visibility": "unlisted",
+      "class": "platform-component",
+      "lifecycle": "experimental",
+      "version": "0.1.0",
+      "depends": [],
+      "shareable": false,
+      "contextSchema": null,
+      "topology": {
+        "supported": [
+          "singleton"
+        ],
+        "multiRegion": "singleton",
+        "singleRegion": "singleton",
+        "perTopology": {}
+      },
+      "hasUserUIEndpoint": false
+    },
+    {
       "id": "bp-agents-service-management",
       "slug": "agents-service-management",
       "title": "Service Management Agents",

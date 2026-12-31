@@ -443,7 +443,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 	// fired for exactly the CRs most likely to need it.
 	curMode := placementFromSpec(cur)
 	curRegionsRaw, _, _ := unstructured.NestedSlice(cur.Object, "spec", "regions")
-	curRegions := stringsFromAnySlice(curRegionsRaw)
+	curRegions := instances.Strings(curRegionsRaw)
 
 	// spec.regionPinned (package regionpin); ?force=true does not lift it.
 	if p := body.Placement; p != nil {
@@ -461,6 +461,19 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 				"detail": msg,
 				"hint":   "re-issue the PUT with ?force=true to confirm the destructive transition",
 			})
+			return
+		}
+	}
+
+	// The Organization's route accepts its session without a tier; the version and
+	// the values of a platform component stay the sovereign-admin's there too.
+	if h.catalogClient != nil && auth.OrgConfined(r.Context()) && !mayInstallPlatformComponent(r) {
+		toVersion := ""
+		if body.BlueprintRef != nil {
+			toVersion = body.BlueprintRef.Version
+		}
+		if ref := instances.ChangeRefusal(cur.Object, toVersion, body.Parameters != nil, blueprintReader(h.catalogClient, r)); ref != nil {
+			writeJSON(w, ref.Status, map[string]string{"error": ref.Code, "detail": ref.Message})
 			return
 		}
 	}
@@ -501,7 +514,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		// existing parameters are already reconciled and the controller
 		// will surface drift on next pass.
 		if body.Parameters != nil {
-			rep, vErr := validate.Parameters(blueprintConfigSchema(bp), body.Parameters)
+			rep, vErr := validate.Parameters(instances.ConfigSchema(bp.Raw), body.Parameters)
 			if vErr != nil {
 				writeJSON(w, http.StatusBadGateway, map[string]string{
 					"error":  "blueprint-schema-malformed",
@@ -526,7 +539,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 			bp, fetchErr := h.catalogClient.GetVersion(r.Context(), bpName, bpVersion, applicationSessionToken(r))
 			if fetchErr == nil && bp != nil {
 				target = bp.Raw
-				rep, vErr := validate.Parameters(blueprintConfigSchema(bp), body.Parameters)
+				rep, vErr := validate.Parameters(instances.ConfigSchema(bp.Raw), body.Parameters)
 				if vErr == nil && !rep.Valid {
 					// Parameters failed Blueprint.spec.configSchema, so
 					// the transport says 400. The CR is NOT persisted on
@@ -552,7 +565,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 						"detail":     "parameters do not satisfy Blueprint.spec.configSchema",
 						"errors":     rep.Errors,
 						"parameters": body.Parameters,
-						"regions":    stringsFromAnySlice(curRegionsRaw),
+						"regions":    instances.Strings(curRegionsRaw),
 						"message":    fmt.Sprintf("HTTP 400 — Application %q parameters rejected by Blueprint.spec.configSchema; submitted parameters echoed under .parameters for diagnostic round-trip", cur.GetName()),
 					})
 					return
@@ -698,7 +711,7 @@ func applicationUpdateAnswer(updated *unstructured.Unstructured) applicationUpda
 	// then had to invent a posture it was never told.
 	resp.Placement = placementFromSpec(updated)
 	persistedRegions, _, _ := unstructured.NestedSlice(updated.Object, "spec", "regions")
-	resp.Regions = stringsFromAnySlice(persistedRegions)
+	resp.Regions = instances.Strings(persistedRegions)
 	if params, ok, _ := unstructured.NestedMap(updated.Object, "spec", "parameters"); ok {
 		resp.Parameters = params
 	}
@@ -995,7 +1008,7 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 	// migrated CR and the preview overlay then diffed against no posture.
 	curMode := placementFromSpec(cur)
 	curRegionsRaw, _, _ := unstructured.NestedSlice(cur.Object, "spec", "regions")
-	curRegions := stringsFromAnySlice(curRegionsRaw)
+	curRegions := instances.Strings(curRegionsRaw)
 	curParamsRaw, _, _ := unstructured.NestedMap(cur.Object, "spec", "parameters")
 
 	// Compose the effective target.
@@ -1183,15 +1196,19 @@ func topologyTransitionAllowed(curMode string, curRegions []string, newMode stri
 	return "", true
 }
 
-// stringsFromAnySlice — flattens an unstructured `[]any` of region
-// strings into a typed []string. Skips non-string entries (the CRD
-// schema constrains them to strings, but be defensive).
-func stringsFromAnySlice(in []interface{}) []string {
-	out := make([]string, 0, len(in))
-	for _, v := range in {
-		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-			out = append(out, s)
+// blueprintReader reads a Blueprint's document at a version, or the current one
+// when only that version left the catalog; nil when the whole Blueprint did.
+func blueprintReader(c CatalogClient, r *http.Request) func(name, version string) (map[string]interface{}, error) {
+	return func(name, version string) (map[string]interface{}, error) {
+		bp, err := c.GetVersion(r.Context(), name, version, applicationSessionToken(r))
+		if errors.Is(err, ErrBlueprintNotFound) {
+			bp, err = c.Get(r.Context(), name, applicationSessionToken(r))
 		}
+		if errors.Is(err, ErrBlueprintNotFound) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+		return bp.Raw, nil
 	}
-	return out
 }
