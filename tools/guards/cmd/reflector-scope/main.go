@@ -2,8 +2,9 @@
 // namespace, and no chart newly uses the legacy cluster-wide secret store.
 //
 // The reflector copies a Secret with the annotation reflection-auto-enabled into the
-// namespaces its annotation reflection-auto-namespaces lists; an empty list, and no list at
-// all, mean every namespace. A finding is one line of:
+// namespaces its annotation reflection-auto-namespaces lists, and one with reflection-allowed
+// into a namespace of its list reflection-allowed-namespaces that asks for a copy; an empty
+// list, and no list at all, mean every namespace. A finding is one line of:
 //
 //   - a list that is empty or holds a pattern (.* or [a-z]);
 //   - a mark (reflection-auto-enabled set to anything but false) without a list beside it: on
@@ -11,13 +12,21 @@
 //     annotations an operator hands on to its Secrets (inheritedMetadata) are read the same
 //     way. A value the guard cannot read, a template or a variable, may be true and counts; a
 //     list that a template writes only under a further condition is no list;
+//   - outside Go code, the same of reflection-allowed and its list. The namespaces of the
+//     Organizations are made at run time, so a pattern is a list here, unless it admits a
+//     namespace of the platform (the placement table of the kit) or the guard cannot read it.
+//     A Secret whose automatic copies are a finding is not counted a second time;
 //   - in an own chart template that declares an ExternalSecret or a PushSecret, a name: line
 //     that names the store vault-region1.
 //
-// The first two are read in infra/, clusters/, the own chart templates and the Go code without
-// its tests, the third in the own chart templates; comments are left out. A chart in a charts/
-// folder is a vendored one, not an own one. The guard reads lines, not rendered charts: a chart's
-// values file, and a patch that writes the annotation as a JSON pointer, are not read.
+// The first three are read in infra/, clusters/, the templates and the values files of the own
+// charts and the Go code without its tests, the last in the own chart templates; comments are
+// left out. A chart in a charts/ folder is a vendored one, not an own one. An operation of a
+// JSON patch that names an annotation by its path (a JSON pointer) is read like the annotation;
+// its list is another operation of the same patch on the same object.
+//
+// The guard reads lines, not rendered charts. In Go code it does not judge reflection-allowed:
+// the one writer there marks a ConfigMap of public certificates that any namespace may copy.
 //
 // The allow-list scripts/secret-guard-baselines/check-reflector-scope.txt holds one path:count
 // line per file. A count that rises and a path that is not listed fail; a count that falls
@@ -32,6 +41,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,7 +52,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -50,19 +59,46 @@ import (
 const (
 	title     = "G6: no new wide reflector scope and no new use of the legacy cluster-wide store"
 	allowFile = "scripts/secret-guard-baselines/check-reflector-scope.txt"
+	placement = "clusters/_template/bootstrap-kit/placement.yaml"
 )
 
+// scope is one way the reflector copies: the annotation that allows it, and its list.
+type scope struct{ mark, list, value *regexp.Regexp }
+
+func newScope(mark, list string) scope {
+	return scope{
+		mark:  regexp.MustCompile("(?i)" + mark + "(?:\\\\?[\"'`])?\\]?"),
+		list:  regexp.MustCompile(list),
+		value: regexp.MustCompile(list + `\\?"?\]?\s*[:=]\s*(.*)$`),
+	}
+}
+
 var (
-	markName = regexp.MustCompile("(?i)reflection-auto-enabled(?:\\\\?[\"'`])?\\]?")
+	automatic = newScope("reflection-auto-enabled", "reflection-auto-namespaces")
+	onRequest = newScope("reflection-allowed", "reflection-allowed-namespaces")
+
 	// What follows the name decides whether it sets the mark: a key or an assignment, a pair
 	// of a template dict in Go, or a pair of a template dict in a chart.
 	assigned  = regexp.MustCompile(`^\s*[:=]\s*`)
 	turnedOff = regexp.MustCompile("(?i)^(?:\\\\?[\"'`]?false\\b|\\\\?[\"']{2}|#|$)")
 	pairOn    = regexp.MustCompile("(?i)^(?:,\\s*\\\\?[\"'`]?true\\b|\\s+(?:[\"'`]true\\b|[$(]))")
 
-	listName  = regexp.MustCompile(`reflection-auto-namespaces`)
 	emptyPair = regexp.MustCompile("^[\"'`]?\\s+(?:\"\"|'')")
-	listValue = regexp.MustCompile(`reflection-auto-namespaces"?\]?\s*[:=]\s*(.*)$`)
+
+	// An entry of a list: a name, or a pattern, before which a lookahead may refuse names.
+	plainName = regexp.MustCompile(`^[a-z0-9-]+$`)
+	refusing  = regexp.MustCompile(`^\(\?!\(\?:([a-z0-9|-]+)\)\$\)(.+)$`)
+	namespace = regexp.MustCompile(`\bnamespace:\s*"?([a-z0-9][a-z0-9-]*)`)
+
+	// The parts of an operation of a JSON patch, in YAML, in JSON and in a string of either.
+	pointer = regexp.MustCompile("([^\\s\"'`\\\\]*~1reflection-(?:auto-enabled|auto-namespaces|allowed-namespaces|allowed))(?:[^\\w-]|$)")
+	opName  = regexp.MustCompile("(?i)(?:^|[\\s,\"'`-])op\\\\?[\"'`]?\\s*:\\s*\\\\?[\"'`]?(\\w+)")
+	opValue = regexp.MustCompile("(?i)(?:^|[\\s,\"'`-])value\\\\?[\"'`]?\\s*:\\s*(.*)$")
+	opKey   = regexp.MustCompile("(?i)(?:^|[\\s,\"'`-])(?:op|path|value)\\\\?[\"'`]?\\s*:")
+	opens   = regexp.MustCompile(`\[\s*(?:\{|$)`)
+	filled  = regexp.MustCompile(`\{\{.*?\}\}|\$\{[^{}]*\}`) // a template or a variable, not a brace of JSON
+	hide    = strings.NewReplacer("{", "\x01", "}", "\x02")
+	show    = strings.NewReplacer("\x01", "{", "\x02", "}")
 
 	control     = regexp.MustCompile(`(?:\{\{-?|%\{~?)\s*(if|with|range|for|else|end|endif|endfor)\b`)
 	commentOpen = regexp.MustCompile(`\{\{-?\s*/\*`)
@@ -95,8 +131,8 @@ func skipped(lines []string) []bool {
 }
 
 // markAt gives the place in the line where the mark is set, or -1.
-func markAt(line string) int {
-	for _, at := range markName.FindAllStringIndex(line, -1) {
+func (s scope) markAt(line string) int {
+	for _, at := range s.mark.FindAllStringIndex(line, -1) {
 		rest := line[at[1]:]
 		if pairOn.MatchString(rest) {
 			return at[0]
@@ -114,8 +150,8 @@ func markAt(line string) int {
 
 // listAt gives the place in the line that names the list of namespaces, or -1. A dict pair
 // with an empty string is no list.
-func listAt(line string) int {
-	for _, at := range listName.FindAllStringIndex(line, -1) {
+func (s scope) listAt(line string) int {
+	for _, at := range s.list.FindAllStringIndex(line, -1) {
 		if !emptyPair.MatchString(line[at[1]:]) {
 			return at[0]
 		}
@@ -128,10 +164,11 @@ func indent(line string) int { return len(line) - len(strings.TrimLeft(line, " \
 // continues says that a shell statement goes on after this line.
 func continues(line string) bool { return strings.HasSuffix(strings.TrimRight(line, " \t\r"), `\`) }
 
-// hasList says whether the mark at place at of line i has its list of namespaces.
-func hasList(lines []string, skip []bool, i, at int) bool {
-	if listAt(lines[i]) >= 0 {
-		return true
+// beside gives the lines that stand with place at of line i (the same line, the same shell
+// statement, or a key of the same block) and for which place finds something.
+func beside(lines []string, skip []bool, i, at int, place func(string) int) []int {
+	if place(lines[i]) >= 0 {
+		return []int{i}
 	}
 	start, end := i, i
 	for start > 0 && continues(lines[start-1]) {
@@ -140,16 +177,23 @@ func hasList(lines []string, skip []bool, i, at int) bool {
 	for end+1 < len(lines) && continues(lines[end]) {
 		end++
 	}
-	if start != end {
-		return slices.ContainsFunc(lines[start:end+1], func(l string) bool { return listAt(l) >= 0 })
+	if start == end {
+		return append(siblings(lines, skip, i, at, 1, place), siblings(lines, skip, i, at, -1, place)...)
 	}
-	return siblingList(lines, skip, i, at, 1) || siblingList(lines, skip, i, at, -1)
+	var found []int
+	for j := start; j <= end; j++ {
+		if place(lines[j]) >= 0 {
+			found = append(found, j)
+		}
+	}
+	return found
 }
 
-// siblingList looks from line i in one direction for the list as a key of the same block.
-func siblingList(lines []string, skip []bool, i, at, step int) bool {
+// siblings looks from line i in one direction for keys of the same block.
+func siblings(lines []string, skip []bool, i, at, step int, place func(string) int) []int {
 	// What stands before the name is the indent, and in Go the map it is written to.
 	own := quotes.Replace(lines[i][:at])
+	var found []int
 	depth := 0 // template conditions between the mark and line j
 	for j := i + step; j >= 0 && j < len(lines); j += step {
 		l := lines[j]
@@ -162,13 +206,13 @@ func siblingList(lines []string, skip []bool, i, at, step int) bool {
 			continue
 		}
 		if indent(l) < indent(lines[i]) || text == "---" {
-			return false
+			break
 		}
-		if n := listAt(l); n >= 0 && depth == 0 && quotes.Replace(l[:n]) == own {
-			return true
+		if n := place(l); n >= 0 && depth == 0 && quotes.Replace(l[:n]) == own {
+			found = append(found, j)
 		}
 	}
-	return false
+	return found
 }
 
 // depthAfter follows the conditions a template line opens and closes, read in the direction step.
@@ -191,25 +235,180 @@ func depthAfter(line string, depth, step int) int {
 	return depth
 }
 
-// wideReflection gives the lines that let the reflector copy into every namespace.
-func wideReflection(lines []string) []int {
-	var found []int
+// wideCopies gives the lines, counted from 0, that let the reflector copy into every namespace.
+// platform holds the namespaces a pattern in a list of copies on request may not admit; without
+// any, only the automatic copies are judged.
+func wideCopies(lines []string, platform []string) []int {
+	found := map[int]bool{}
 	skip := skipped(lines)
 	for i, l := range lines {
 		if isComment(l) {
 			continue
 		}
-		wide := false
-		if at := markAt(l); at >= 0 && !skip[i] {
-			wide = !hasList(lines, skip, i, at)
+		if at := automatic.markAt(l); at >= 0 && !skip[i] && len(beside(lines, skip, i, at, automatic.listAt)) == 0 {
+			found[i] = true
 		}
-		if m := listValue.FindStringSubmatch(l); m != nil {
+		if m := automatic.value.FindStringSubmatch(l); m != nil {
 			v := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(m[1]), ","))
-			wide = wide || v == "" || v == `""` || v == "''" || strings.Contains(v, ".*") || strings.Contains(v, "[a-z]")
+			if v == "" || v == `""` || v == "''" || strings.Contains(v, ".*") || strings.Contains(v, "[a-z]") {
+				found[i] = true
+			}
 		}
-		if wide {
-			found = append(found, i+1)
+	}
+	if len(platform) == 0 {
+		return sortedKeys(found)
+	}
+	wideToo := func(i, at int) bool {
+		near := append(beside(lines, skip, i, at, automatic.markAt), beside(lines, skip, i, at, automatic.listAt)...)
+		return slices.ContainsFunc(near, func(j int) bool { return found[j] })
+	}
+	var more []int
+	for i, l := range lines {
+		if skip[i] {
+			continue
 		}
+		at := onRequest.markAt(l)
+		wide := at >= 0 && len(beside(lines, skip, i, at, onRequest.listAt)) == 0
+		if m := onRequest.value.FindStringSubmatch(l); m != nil && !wide && admitsPlatform(m[1], platform) {
+			at, wide = onRequest.listAt(l), true
+		}
+		if wide && !wideToo(i, at) {
+			more = append(more, i)
+		}
+	}
+	for _, i := range more {
+		found[i] = true
+	}
+	return sortedKeys(found)
+}
+
+// unquoted gives the text of a value: what its quotes hold, or what stands before the quote that
+// closes "name=value", before a comment, or before a comma at the end.
+func unquoted(value string) string {
+	v := strings.TrimSpace(value)
+	in := strings.TrimPrefix(v, `\`)
+	if in == "" || !strings.ContainsAny(in[:1], "\"'`") {
+		if n := strings.IndexAny(v, "\"'`"); n >= 0 {
+			return v[:n]
+		}
+		v, _, _ = strings.Cut(v, " #")
+		return strings.TrimRight(v, ", \\")
+	}
+	text, _, _ := strings.Cut(in[1:], in[:1])
+	return strings.TrimSuffix(text, `\`)
+}
+
+// admitsPlatform says whether the value of a list of copies on request is empty, or holds a
+// pattern that admits a namespace of the platform or that cannot be read. A name is what its
+// author chose, and a template or a variable is a list the guard cannot see.
+func admitsPlatform(value string, platform []string) bool {
+	list := unquoted(value)
+	if strings.Contains(list, "{{") || strings.Contains(list, "${") || strings.HasPrefix(value, "$") {
+		return false
+	}
+	if strings.HasPrefix(list, ">") || strings.HasPrefix(list, "|") { // the text stands on the next lines
+		return true
+	}
+	empty := true
+	for _, entry := range strings.Split(list, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		empty = false
+		if plainName.MatchString(entry) {
+			continue
+		}
+		var refused []string
+		if m := refusing.FindStringSubmatch(entry); m != nil {
+			refused, entry = strings.Split(m[1], "|"), m[2]
+		}
+		pattern, err := regexp.Compile("^(?:" + entry + ")$")
+		if err != nil || slices.ContainsFunc(platform, func(n string) bool {
+			return pattern.MatchString(n) && !slices.Contains(refused, n)
+		}) {
+			return true
+		}
+	}
+	return empty
+}
+
+// patchKeys writes each operation of a JSON patch that sets an annotation of the reflector by
+// its path as the line "<path>: <value>", so that it is judged like the annotation. A line ---
+// stands between two patches, and a line of a template is kept. from gives the line of the
+// file each one stands for.
+func patchKeys(lines []string) (keys []string, from []int) {
+	if !slices.ContainsFunc(lines, pointer.MatchString) {
+		return nil, nil
+	}
+	var path, does, value string
+	line, base := 0, -1 // base is the indent of the operations of the patch
+	add := func(text string, i int) { keys, from = append(keys, text), append(from, i) }
+	end := func() {
+		if path != "" && does != "remove" && does != "test" {
+			add(path+": "+value, line)
+		}
+		path, does, value = "", "", "unknown"
+	}
+	split := func(i int) {
+		end()
+		add("---", i)
+	}
+	end()
+	skip := skipped(lines)
+	for i, l := range lines {
+		text := strings.TrimSpace(l)
+		if text == "" || skip[i] {
+			continue
+		}
+		if (strings.HasPrefix(text, "{{") || strings.HasPrefix(text, "%{")) && control.MatchString(text) {
+			end()
+			add(text, i)
+			continue
+		}
+		if text == "---" || indent(l) < base {
+			split(i)
+			base = -1
+		}
+		plain := filled.ReplaceAllStringFunc(l, hide.Replace)
+		if opens.MatchString(plain) {
+			split(i)
+		}
+		item := strings.HasPrefix(text, "- ") || text == "-"
+		if (item || strings.HasPrefix(text, "{")) && opKey.MatchString(plain) && indent(l) != base {
+			split(i)
+			base = indent(l)
+		}
+		for n, part := range strings.FieldsFunc("\x00"+plain, func(r rune) bool { return r == '{' || r == '}' }) {
+			if n > 0 || item {
+				end()
+			}
+			part = show.Replace(strings.TrimPrefix(part, "\x00"))
+			if m := opName.FindStringSubmatch(part); m != nil {
+				does = strings.ToLower(m[1])
+			}
+			if m := pointer.FindStringSubmatch(part); m != nil {
+				path, line = m[1], i
+			}
+			if m := opValue.FindStringSubmatch(part); m != nil {
+				value = `"` + unquoted(m[1]) + `"`
+			}
+		}
+	}
+	end()
+	return keys, from
+}
+
+// wideReflection gives the lines of a file, counted from 1, that let the reflector copy into
+// every namespace.
+func wideReflection(lines []string, platform []string) []int {
+	var found []int
+	for _, i := range wideCopies(lines, platform) {
+		found = append(found, i+1)
+	}
+	keys, from := patchKeys(lines)
+	for _, i := range wideCopies(keys, platform) {
+		found = append(found, from[i]+1)
 	}
 	return found
 }
@@ -228,17 +427,37 @@ func legacyStoreUse(lines []string) []int {
 	return found
 }
 
-// ownTemplateFolders gives the template folders of the charts that are not vendored.
-func ownTemplateFolders(files []string) []string {
+// ownCharts gives the folders of the charts that are not vendored.
+func ownCharts(files []string) []string {
 	var out []string
 	for _, f := range files {
 		folder, isChart := strings.CutSuffix(f, "/Chart.yaml")
 		inScope := strings.HasPrefix(f, "platform/") || strings.HasPrefix(f, "products/")
 		if isChart && inScope && !strings.Contains(folder+"/", "/charts/") {
-			out = append(out, folder+"/templates/")
+			out = append(out, folder)
 		}
 	}
 	return out
+}
+
+// isValues says whether f is a values file of the chart in folder: values.yaml, or one beside
+// it that an install names (values-<name>.yaml).
+func isValues(f, folder string) bool {
+	name, inFolder := strings.CutPrefix(f, folder+"/")
+	return inFolder && !strings.Contains(name, "/") && strings.HasPrefix(name, "values") &&
+		(strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml"))
+}
+
+// platformNamespaces gives the namespaces of the kit, and two every cluster has.
+func platformNamespaces(root string) ([]string, error) {
+	lines, err := readLines(root, placement)
+	names := []string{"default", "kube-system"}
+	for _, l := range lines {
+		if m := namespace.FindStringSubmatch(l); m != nil && !isComment(l) {
+			names = append(names, m[1])
+		}
+	}
+	return names, err
 }
 
 // readLines gives the lines of a text file; none for a binary file, a file that is gone, or
@@ -261,24 +480,33 @@ func readLines(root, file string) ([]string, error) {
 
 // scan gives the lines found in each file that holds a finding.
 func scan(root string, files []string) (map[string][]int, error) {
-	folders := ownTemplateFolders(files)
+	charts := ownCharts(files)
+	platform, err := platformNamespaces(root)
+	if err != nil {
+		return nil, err
+	}
 	found := map[string][]int{}
 	for _, f := range files {
-		own := slices.ContainsFunc(folders, func(d string) bool { return strings.HasPrefix(f, d) })
+		own := slices.ContainsFunc(charts, func(d string) bool { return strings.HasPrefix(f, d+"/templates/") })
+		values := slices.ContainsFunc(charts, func(d string) bool { return isValues(f, d) })
 		goCode := strings.HasSuffix(f, ".go") && !strings.HasSuffix(f, "_test.go")
-		if !own && !goCode && !strings.HasPrefix(f, "infra/") && !strings.HasPrefix(f, "clusters/") {
+		if !own && !values && !goCode && !strings.HasPrefix(f, "infra/") && !strings.HasPrefix(f, "clusters/") {
 			continue
 		}
 		lines, err := readLines(root, f)
 		if err != nil {
 			return nil, err
 		}
-		hits := wideReflection(lines)
+		judged := platform
+		if goCode {
+			judged = nil
+		}
+		hits := wideReflection(lines, judged)
 		if own {
 			hits = append(hits, legacyStoreUse(lines)...)
 		}
 		if len(hits) > 0 {
-			sort.Ints(hits)
+			slices.Sort(hits)
 			found[f] = slices.Compact(hits)
 		}
 	}
@@ -306,12 +534,12 @@ func readAllowList(root string) (map[string]int, error) {
 	return allowed, nil
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
+func sortedKeys[K cmp.Ordered, V any](m map[K]V) []K {
+	keys := make([]K, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 

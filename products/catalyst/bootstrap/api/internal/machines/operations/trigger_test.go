@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -152,7 +153,7 @@ func TestTriggerStartsNoRun(t *testing.T) {
 	}
 }
 
-// A machine is ready when it is Active and Enrolled; a policy without a triggers list
+// A virtual machine is ready when it is Active and Enrolled; a policy without a triggers list
 // starts on machine-created and one with an empty list starts on nothing.
 func TestTriggerReadinessAndDefault(t *testing.T) {
 	ready, waiting := vmObject("vm-1", enrolled()), vmObject("vm-1", nil)
@@ -164,7 +165,7 @@ func TestTriggerReadinessAndDefault(t *testing.T) {
 	}
 }
 
-// A machine is ready only in the phase Active with the condition Enrolled true: Stale,
+// A virtual machine is ready only in the phase Active with the condition Enrolled true: Stale,
 // Retired, Enrolled false, no condition and an object that is not a Machine are not.
 func TestTriggerMachineReadyNeedsActiveAndEnrolledTrue(t *testing.T) {
 	cases := map[string]struct {
@@ -257,6 +258,84 @@ func TestTriggerReconcileStartsNoRunOutsideTheWindow(t *testing.T) {
 				t.Fatalf("%d runs started", len(runs))
 			}
 		})
+	}
+}
+
+// newNode is the Machine of a cluster node the inventory created at the given time: Active,
+// with the OS the node reports and no condition Enrolled, because no run has reached it.
+func newNode(name string, created time.Time, quarantined bool) *unstructured.Unstructured {
+	u := machineObject(name, "22.04", quarantined)
+	u.SetCreationTimestamp(metav1.NewTime(created))
+	return u
+}
+
+// A new node without any run gets one scan run of the policy that selects the nodes and
+// names no triggers, aimed at it alone. The Job of the run starts at once, not after the
+// jitter of the schedule, and a second reconcile creates no second run.
+func TestTriggerStartsTheFirstScanOfANewNode(t *testing.T) {
+	spec := policySpec("0 2 * * *", "inventory")
+	spec["jitter"] = "2h"
+	w := newWorld(t, nil, scanPolicy(ns, spec), newNode("node-1", t0.Add(-time.Minute), false))
+	if before := w.runsIn(ns); len(before) != 0 {
+		t.Fatalf("%d runs before the trigger, want none", len(before))
+	}
+	runs := w.trigger("node-1")
+	if len(runs) != 1 {
+		t.Fatalf("%d runs, want 1", len(runs))
+	}
+	run := runs[0]
+	if run.Spec.Kind != v1alpha1.RunKindScan || run.Spec.Reason != ReasonMachineCreated || run.Spec.PolicyRef.Name != "nodes" ||
+		!slices.Equal(run.Spec.Targets, []string{ns + "/node-1"}) {
+		t.Fatalf("the run is not the machine-created scan of node-1: %+v", run.Spec)
+	}
+	if again := w.trigger("node-1"); len(again) != 1 || again[0].Name != run.Name {
+		t.Fatalf("a second reconcile created another run: %d", len(again))
+	}
+	w.step(run.Name)
+	jobs := w.jobs()
+	if len(jobs) != 1 {
+		t.Fatalf("%d Jobs, want 1", len(jobs))
+	}
+	if pod := jobs[0].Spec.Template.Spec; pod.ServiceAccountName != NodeServiceAccount {
+		t.Fatalf("the Job runs as %q, not on the node", pod.ServiceAccountName)
+	}
+}
+
+// The predicate passes the status write that makes a new node Active with its OS, and a
+// new node of the initial list. It drops a node the inventory created before the window,
+// also when it turns Active again after Stale, a quarantined node and a node whose OS is
+// not known; Reconcile starts no run for any of those.
+func TestTriggerNodeWindowCountsFromItsCreation(t *testing.T) {
+	minute, day := t0.Add(-time.Minute), t0.Add(-24*time.Hour)
+	noStatus, noOS := newNode("node-1", minute, false), newNode("node-1", minute, false)
+	unstructured.RemoveNestedField(noStatus.Object, "status")
+	unstructured.RemoveNestedField(noOS.Object, "status", "os")
+	node, old, quarantined := newNode("node-1", minute, false), newNode("node-1", day, false), newNode("node-1", minute, true)
+	p := (&Trigger{Now: func() time.Time { return t0 }}).Predicate()
+	checks := []struct {
+		name      string
+		got, want bool
+	}{
+		{"create without a status", p.Create(event.CreateEvent{Object: noStatus}), false},
+		{"update to Active with an OS", p.Update(event.UpdateEvent{ObjectOld: noStatus, ObjectNew: node}), true},
+		{"update ready to ready", p.Update(event.UpdateEvent{ObjectOld: node, ObjectNew: node}), false},
+		{"initial list, new", p.Create(event.CreateEvent{Object: node, IsInInitialList: true}), true},
+		{"initial list, a day old", p.Create(event.CreateEvent{Object: old, IsInInitialList: true}), false},
+		{"stale to active, a day old", p.Update(event.UpdateEvent{ObjectOld: withPhase(old.DeepCopy(), v1alpha1.PhaseStale), ObjectNew: old}), false},
+		{"quarantined", p.Create(event.CreateEvent{Object: quarantined}), false},
+		{"quarantine cleared", p.Update(event.UpdateEvent{ObjectOld: quarantined, ObjectNew: node}), true},
+		{"OS not known", p.Create(event.CreateEvent{Object: noOS}), false},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("%s: the predicate gives %v, want %v", c.name, c.got, c.want)
+		}
+	}
+	for name, machine := range map[string]*unstructured.Unstructured{"a day old": old, "quarantined": quarantined, "OS not known": noOS} {
+		w := newWorld(t, nil, scanPolicy(ns, policySpec("", "inventory")), machine)
+		if runs := w.trigger("node-1"); len(runs) != 0 {
+			t.Errorf("%s: %d runs started", name, len(runs))
+		}
 	}
 }
 

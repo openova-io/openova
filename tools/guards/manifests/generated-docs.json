@@ -1,0 +1,38 @@
+{
+  "holds": "Every generated file is current",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "set -euo pipefail",
+        "count=0",
+        "for generator in scripts/generators/*.py; do",
+        "  echo \"::group::${generator} --self-test\"",
+        "  python3 \"$generator\" --self-test",
+        "  echo \"::endgroup::\"",
+        "  count=$((count + 1))",
+        "done",
+        "echo \"self-test: ${count} generator(s) passed\""
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "set -euo pipefail",
+        "stale=0",
+        "count=0",
+        "for generator in scripts/generators/*.py; do",
+        "  code=0",
+        "  python3 \"$generator\" --check || code=$?",
+        "  if [ \"$code\" -ne 0 ]; then",
+        "    echo \"::error::${generator} --check ended with exit code ${code}. Run: python3 ${generator}  and commit the file it writes.\"",
+        "    stale=1",
+        "  fi",
+        "  count=$((count + 1))",
+        "done",
+        "echo \"check: ${count} generator(s) run\"",
+        "exit \"$stale\""
+      ]
+    }
+  ]
+}

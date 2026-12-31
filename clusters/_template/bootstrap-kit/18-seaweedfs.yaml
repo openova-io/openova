@@ -108,6 +108,11 @@ spec:
   # refuses every reader. The module of such a pack writes
   # SEAWEEDFS_LOGIN_SECRET. The default names no Secret: beside the store of a
   # cloud this one makes its own key, and never holds the cloud's.
+  # Where the key names a Secret, one more thing changes. The administrator's key of
+  # seaweedfs-s3-secret, which an Application may copy into its namespace
+  # (bp-wordpress-tenant's media store does), is then also the key of the
+  # backups and database archives in this store: settle that before a pack sets
+  # it.
   valuesFrom:
     - kind: Secret
       name: ${SEAWEEDFS_LOGIN_SECRET:=seaweedfs-login}
@@ -172,13 +177,6 @@ spec:
             size: 100Gi
             storageClass: ""
             maxVolumes: ${SEAWEEDFS_VOLUMES_PER_SERVER:=10}
-      # The Job that makes the bucket of the list above. The vendored chart
-      # renders it only when a bucket is named.
-      s3:
-        createBucketsHook:
-          resources:
-            requests: {cpu: 50m, memory: 64Mi}
-            limits: {cpu: 500m, memory: 256Mi}
     # ── The StorageClass seaweedfs-storage — CLD-146 ──
     # On the CSI driver of the Sovereign's cloud: the kit key
     # CLOUD_STORAGE_DRIVER, which the provider pack writes from its profile

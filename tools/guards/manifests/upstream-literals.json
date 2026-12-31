@@ -1,0 +1,48 @@
+{
+  "holds": "No scope holds more source addresses than its baseline",
+  "steps": [
+    {
+      "name": "Self-test of the guard",
+      "run": [
+        "bash scripts/check-upstream-literals.sh --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "No scope holds more source addresses than its baseline",
+      "run": [
+        "bash scripts/check-upstream-literals.sh"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "One address added to a copy of a kit file fails the guard",
+      "run": [
+        "t=\"$(mktemp -d)\"",
+        "trap 'rm -rf \"$t\"' EXIT",
+        "ln -s \"$PWD/infra\" \"$PWD/platform\" \"$PWD/products\" \"$PWD/core\" \"$PWD/scripts\" \"$t/\"",
+        "mkdir -p \"$t/clusters\"",
+        "cp -r clusters/_template \"$t/clusters/_template\"",
+        "printf 'url: oci://ghcr.io/openova-io\\n' >> \"$t/clusters/_template/kustomization.yaml\"",
+        "code=0",
+        "out=\"$(bash scripts/check-upstream-literals.sh --root \"$t\")\" || code=$?",
+        "if [ \"$code\" != 1 ] || ! grep -q -F 'check-upstream-literals: FAIL kit: ' <<<\"$out\"; then",
+        "  printf '%s\\n' \"$out\"",
+        "  echo \"The guard did not fail on the added address (exit code $code).\"",
+        "  exit 1",
+        "fi",
+        "echo \"The guard failed on the added address, as it must.\""
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

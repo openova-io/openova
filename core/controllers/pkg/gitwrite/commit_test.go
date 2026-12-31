@@ -548,6 +548,28 @@ func TestLastCommitUnnamed(t *testing.T) {
 	}
 }
 
+// TestReadRedirected: a redirect is an error, never the answer of the place it
+// names: neither "not found" nor a file.
+func TestReadRedirected(t *testing.T) {
+	followed := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed = true
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := gitwrite.New(gitwrite.Config{BaseURL: srv.URL, Tokens: robotTokens{}, RobotDomain: "robots." + fqdn})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, _, err := c.Read(context.Background(), gitwrite.FleetIntent(fqdn), repo, p("a.yaml")); err == nil || errors.Is(err, gitwrite.ErrNotFound) || followed {
+		t.Fatalf("Read = %v, followed %v; want an error that is not ErrNotFound", err, followed)
+	}
+}
+
 // TestNewChangeID: 26 characters of the ULID alphabet, time first, unique.
 func TestNewChangeID(t *testing.T) {
 	seen := map[string]bool{}

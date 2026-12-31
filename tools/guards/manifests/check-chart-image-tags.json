@@ -1,0 +1,35 @@
+{
+  "holds": "No image tag names a signature or an attestation, the list does not grow",
+  "steps": [
+    {
+      "name": "Self-test of the newest-image-tag helper",
+      "run": [
+        "python3 scripts/latest-image-tag.py --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "Self-test of the guard (every rule can fail)",
+      "run": [
+        "python3 scripts/check-chart-image-tags.py --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-chart-image-tags.py --base HEAD^1"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

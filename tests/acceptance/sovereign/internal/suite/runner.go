@@ -66,11 +66,19 @@ type writtenPost struct {
 
 // Execute runs discover or the requested journeys and returns the record.
 func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
+	if cfg.Part == PartTwo {
+		// Also a part two that is refused below leaves no login behind. The one
+		// that runs says itself when a file could not be deleted.
+		defer func() { _ = removeOldLogins(cfg.OldLogins) }()
+	}
 	if cfg.Env == "" {
 		return nil, errors.New("--env is required (the environment named in the UAT header, e.g. hw307)")
 	}
 	if cfg.Console == "" {
 		cfg.Console = "https://console." + cfg.Env + ".omani.works"
+	}
+	if err := checkPart(cfg, os.Getenv); err != nil {
+		return nil, err
 	}
 	single, err := singleRegionMode(cfg)
 	if err != nil {
@@ -82,6 +90,9 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	}
 	if RunIn(cfg.RunIn) == RunInSelf {
 		return executeSelf(ctx, cfg, out)
+	}
+	if cfg.Part == PartTwo {
+		return executePartTwo(ctx, cfg, out, partTwoDeps{})
 	}
 	if cfg.Session == "" {
 		return nil, errors.New("CATALYST_SESSION is not set (see README: scripts/acceptance-sovereign.sh mints one when ACCEPT_MINT=1)")
@@ -113,7 +124,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		for _, h := range holds {
 			_, _ = fmt.Fprintf(out, "%s runs at expected-fail in the local pack (%s): %s\n", h.ID, PackHoldFile, h.Reason)
 		}
-		if checks, err = SelectChecks(manifest, RunIn(cfg.RunIn)); err != nil {
+		if checks, err = SelectPart(manifest, RunIn(cfg.RunIn), cfg.Part); err != nil {
 			return nil, err
 		}
 	}
@@ -122,6 +133,10 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		return nil, err
 	}
 	providersRequested, err := parseProvidersRequested(cfg.ProvidersRequested)
+	if err != nil {
+		return nil, err
+	}
+	holdHours, err := parseHoldHours(cfg.HoldHours)
 	if err != nil {
 		return nil, err
 	}
@@ -215,13 +230,13 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		// so that no journey sees them.
 		r.run.Steps = append(r.run.Steps, firstLook...)
 		cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: r.regions(), Workload: r.workload, API: r.api,
-			Candidate: r.run.Candidate, RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, NodesRequested: nodesRequested,
+			Candidate: r.run.Candidate, RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, NodesRequested: nodesRequested, HoldHours: holdHours,
 				PreviousDeploymentID: previousID, PreviousWipeOrphans: previousOrphans, Preflight: preflight, APIPortOutside: apiPortOutside,
 				PeerPortsOutside: peerPortsOutside, ParentCustody: parentCustody}, Caps: map[string]bool{}}
 		for _, c := range r.run.Capabilities {
 			cc.Caps[c] = true
 		}
-		r.runChecks(ctx, manifest, checks, cc, ok)
+		r.runChecks(ctx, manifest, accessTruth(cfg.Part, checks), cc, ok)
 	}
 	r.runAtEnd(ctx)
 
@@ -239,6 +254,12 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 			fmt.Fprintln(out, "note: --record ignored in discover mode (a discover run certifies nothing)")
 		case r.run.Result == NotMeasured:
 			_, _ = fmt.Fprintln(out, "not recorded: a NOT-MEASURED run writes no record (reach.go)")
+		case cfg.Part == PartOne:
+			p, err := writePartial(cfg.RecordDir, r.run, r.regions(), r.regionIPs, r.partialFacts(ctx, out))
+			if err != nil {
+				return r.run, fmt.Errorf("partial record: %w", err)
+			}
+			_, _ = fmt.Fprintf(out, "part one wrote %s\n", p)
 		default:
 			p, err := r.run.Write(cfg.RecordDir)
 			if err != nil {

@@ -40,7 +40,17 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
 )
 
-// countingPDNS answers every request with code and counts the requests.
+// emptyZone answers a read with a zone that holds no record set, and says
+// whether r was one.
+func emptyZone(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet {
+		_, _ = w.Write([]byte(`{"rrsets":[]}`))
+	}
+	return r.Method == http.MethodGet
+}
+
+// countingPDNS answers every write with code and counts the writes; its zones
+// are empty.
 type countingPDNS struct {
 	mu   sync.Mutex
 	n    int
@@ -49,7 +59,10 @@ type countingPDNS struct {
 
 func (s *countingPDNS) start(t *testing.T) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if emptyZone(w, r) {
+			return
+		}
 		s.mu.Lock()
 		s.n++
 		s.mu.Unlock()
@@ -81,7 +94,7 @@ func (s *countingPDNS) requests() int {
 //  5. the write answered 204: True RecordsWritten; 404: False ZoneNotServed,
 //     retry; 500: False PowerDNSError, retry.
 //
-// A refused cell sends no request; a written cell sends exactly one.
+// A refused cell sends no write; a written cell sends exactly one.
 func TestDNSReady_EveryCombination(t *testing.T) {
 	type cell struct {
 		names, local, key, address bool
@@ -186,7 +199,9 @@ func TestDNSStep_TheManagerRunsTheStepForAnAnnouncedOrganization(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		if !emptyZone(w, r) {
+			w.WriteHeader(http.StatusNoContent)
+		}
 	}))
 	defer pdns.Close()
 
@@ -289,8 +304,9 @@ func TestDNSStep_TheManagerRunsTheStepForAnAnnouncedOrganization(t *testing.T) {
 		t.Fatalf("the PowerDNS received no request")
 	}
 	for _, w := range written {
-		if w != "PATCH /api/v1/servers/localhost/zones/omani.homes. key=k-local" && w != "PATCH /api/v1/servers/localhost/zones/omani.trade. key=k-local" {
-			t.Fatalf("request %q, want only the PATCH of the zones of acme and beta with the key of the Sovereign's own PowerDNS (none for stopped)", w)
+		_, of, _ := strings.Cut(w, " ")
+		if of != "/api/v1/servers/localhost/zones/omani.homes. key=k-local" && of != "/api/v1/servers/localhost/zones/omani.trade. key=k-local" {
+			t.Fatalf("request %q, want only requests for the zones of acme and beta with the key of the Sovereign's own PowerDNS (none for stopped)", w)
 		}
 	}
 }

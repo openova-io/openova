@@ -28,9 +28,9 @@
 //	200/204 — record deleted (or already absent)
 //	404     — unknown deployment id (also returned on ownership mismatch
 //	          per the issue #689 anti-enumeration posture)
-//	409     — deployment is still in-flight; refuse so the
-//	          runProvisioning goroutine can't try to Commit a row that
-//	          no longer exists
+//	409     — deployment is still in-flight (runProvisioning may still
+//	          Commit the row), or its record keeps the note of a model
+//	          key that may still be valid (AIP-623)
 //	422     — deployment has been adopted by a customer; refuse so the
 //	          handover breadcrumb stays intact
 
@@ -53,8 +53,6 @@ import (
 )
 
 // noteAppend joins a new note fragment onto an existing one with "; ".
-// Refs #3728 — the record-only delete can now surface both a store-delete
-// note and a pdm-release note in the same response.
 func noteAppend(existing, add string) string {
 	if existing == "" {
 		return add
@@ -94,18 +92,14 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 
 	val, ok := h.deployments.Load(id)
 	if !ok {
-		// Per the issue #689 posture: don't differentiate "not found"
-		// from "exists but not yours". Returning 404 here also makes
-		// the endpoint idempotent — a second DELETE after a successful
-		// first one is a clean 404 (matches HTTP DELETE semantics).
+		// Per issue #689 "not found" and "exists but not yours" read
+		// the same, and a second DELETE is a clean 404.
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
 	dep := val.(*Deployment)
 
-	// Ownership check FIRST so a hostile probe walking ids can't tell
-	// "exists but not yours" from "doesn't exist" via timing or body
-	// differences. checkOwnership writes the 404 response for us.
+	// Ownership first, so ids cannot be probed; checkOwnership writes the 404.
 	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
@@ -120,10 +114,8 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	owner, req := dep.OwnerEmail, dep.Request
 	dep.mu.Unlock()
 
-	// Adopted deployments are customer-owned Sovereigns. Don't allow
-	// the operator to strip the handover breadcrumb — they should use
-	// the customer Sovereign's own admin surface to remove the record
-	// on the other side of handover.
+	// Adopted deployments are customer-owned Sovereigns: the handover
+	// breadcrumb stays, the customer Sovereign's own admin surface removes it.
 	if adopted {
 		writeJSON(w, http.StatusUnprocessableEntity, deleteDeploymentResponse{
 			DeploymentID:  id,
@@ -134,9 +126,13 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Refuse to delete a deployment that is still in-flight — the
-	// runProvisioning goroutine may still call Commit on a row that
-	// would suddenly be missing from the in-memory map.
+	// The record is the one place that names a key that may still be valid; the janitor asks again and then removes it.
+	if req.ModelKeyStanding != "" {
+		writeJSON(w, http.StatusConflict, deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only",
+			Note: "nothing was deleted, the record goes by itself once the key is ended: " + req.ModelKeyStanding})
+		return
+	}
+	// runProvisioning may still Commit the row of a deployment in flight.
 	if isInFlightStatus(status) {
 		writeJSON(w, http.StatusConflict, deleteDeploymentResponse{
 			DeploymentID:  id,
@@ -187,10 +183,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	// don't fail the response if the underlying file is already missing.
 	if h.store != nil {
 		if err := h.store.Delete(id); err != nil {
-			// IsNotFound at the store layer is treated as success
-			// (idempotent). Other errors are surfaced as a note but
-			// the in-memory map delete still runs so the admin UI
-			// reflects the operator's intent immediately.
+			// A missing file is success; another error is a note.
 			if !os.IsNotExist(err) {
 				h.log.Warn("delete-deployment: store delete failed",
 					"id", id, "err", err)

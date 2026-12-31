@@ -47,7 +47,7 @@ A single-region install is side=primary and never waits.
      of `<instance>-replica` (no sync fence, no managed roles, no write alias). */ -}}
 {{- $contract := eq (include "bp-postgres.contractActive" .) "true" }}
 {{- $writer := or (not $contract) (eq (include "bp-postgres.contractIsPrimary" .) "true") }}
-{{- $sync := and $ahs (not $demoted) $writer (eq (default "sync" .Values.topology.replication.mode) "sync") }}
+{{- $sync := and $ahs (not $demoted) $writer (eq (include "bp-postgres.syncOn" .) "true") }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -488,39 +488,34 @@ spec:
       active-hot-standby + sync: append the synchronous-replication GUCs
       (ADR-0004). The replica region's externalCluster connects via the
       `streaming_replica` user CNPG provisions automatically.
-      `synchronous_commit = remote_apply` blocks COMMIT until the replica
-      has REPLAYED the WAL — the Pillar-3 zero-tx-loss bar. It is a
-      SETTABLE GUC so it stays a raw parameter.
+      `synchronous_commit` (`bp-postgres.syncCommit` in _helpers.tpl) blocks
+      COMMIT until the standby has the WAL — the Pillar-3 zero-tx-loss bar.
+      It is a SETTABLE GUC so it stays a raw parameter.
 
       `synchronous_standby_names` is NOT settable as a raw parameter — CNPG
       marks it a FIXED configuration parameter and the admission webhook
       REJECTS any explicit set ("Can't set fixed configuration parameter",
       verified live CNPG 1.29.0 hw124 #3195). We therefore declare it via
       CNPG's NATIVE `spec.postgresql.synchronous` block below (CNPG ≥1.24);
-      the operator derives `synchronous_standby_names` from it, matching the
-      replica Cluster CR's name as the standby application_name. This is the
-      exact bp-cnpg-pair primary shape (the old raw-parameter form was the
-      pre-#3195 trap that wedged hw124).
+      the operator derives `synchronous_standby_names` from it (the old
+      raw-parameter form was the pre-#3195 trap that wedged hw124).
       */ -}}
       {{- if $ahs }}
       max_wal_senders: "10"
       max_replication_slots: "10"
       wal_level: "logical"
       {{- if $sync }}
-      synchronous_commit: {{ default "remote_apply" .Values.topology.replication.sync.commit | quote }}
+      synchronous_commit: {{ include "bp-postgres.syncCommit" . | quote }}
       {{- end }}
       {{- end }}
     {{- if $sync }}
     # ── Synchronous replication — CNPG-native (NOT a raw parameter) ────
     # method=first + number=N renders `synchronous_standby_names =
-    # FIRST N (...)`; CNPG fills the standby application_name from the
-    # connected replica Cluster (<instance>-replica). dataDurability=required
-    # strictly enforces the zero-tx-loss bar: COMMIT blocks when fewer than
-    # `number` healthy synchronous standbys are connected (Pillar-3).
+    # FIRST N (...)`. dataDurability=required: COMMIT blocks when fewer than
+    # `number` synchronous standbys are connected. Which standbys count:
+    # `bp-postgres.synchronous` in _helpers.tpl.
     synchronous:
-      method: first
-      number: {{ int (default 1 .Values.topology.replication.sync.numSync) }}
-      dataDurability: required
+      {{- include "bp-postgres.synchronous" . | nindent 6 }}
     {{- end }}
 
   resources:

@@ -25,6 +25,11 @@ import (
 // A host that cannot be dialled within dialBound rests too, from retryPause to
 // retryPauseMax. After dialRounds of them in a row it is not dialled again in
 // this run, and an artifact with no other place fails then (dials).
+//
+// boundClock is the clock of retryBound alone: it is read once at the start of
+// the copy and once for each pause. A test sets a clock of its own there, so
+// that the number of tries it asserts does not depend on how long the machine
+// takes for the rest of the copy.
 var (
 	retryPause    = 5 * time.Second
 	retryPauseMax = 80 * time.Second
@@ -32,6 +37,7 @@ var (
 	restDefault   = time.Minute
 	dialBound     = 10 * time.Second
 	dialHost      = (&net.Dialer{}).DialContext
+	boundClock    = time.Now
 )
 
 const dialRounds = 6
@@ -138,7 +144,7 @@ func (o Options) pause(ctx context.Context, n int, ps places) bool {
 	if rests > d {
 		d = rests + rand.N(retryPause) // #nosec G404 -- the same
 	}
-	if time.Now().Add(d).After(o.until) {
+	if boundClock().Add(d).After(o.until) {
 		return false
 	}
 	t := time.NewTimer(d)

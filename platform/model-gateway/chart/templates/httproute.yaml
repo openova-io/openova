@@ -1,13 +1,19 @@
 {{- include "model-gateway.validate" . }}
 {{- /*
-The gateway published to this Sovereign's children (AIP-321), primary region
-only, when publish.enabled is true: the HTTPRoute model-gateway on the shared
+The gateway published to this Sovereign's children (AIP-321), in every region,
+when publish.enabled is true: the HTTPRoute model-gateway on the shared
 Gateway kube-system/cilium-gateway sends https://<publish.hostname>/ to the
 gateway's Service model-gateway, port 8081, the listener children, never to
 port 8080 (the listener llm of this Sovereign's own callers). The shared
 Gateway serves it directly, never through a node port. The route has no
 sectionName: the shared Gateway's listeners match it by host name (multi-zone
 Sovereigns rename their https listeners).
+
+The host name answers in every region, so a request that enters in a region
+without a gateway needs the route too (AIP-623). There the Service
+model-gateway is the global one without a local endpoint (gateway.yaml), and
+the request goes on to the primary region's listener children, whose policy
+judges it as any other.
 
 The policy model-auth-children (policies.yaml) stands in front of every model
 of listener children: it verifies no agent token and admits only a virtual key
@@ -19,7 +25,7 @@ child by the key the parent issued it at provisioning and no one else. The
 CiliumNetworkPolicy model-gateway admits the shared Gateway on port 8081 only
 while the route is rendered.
 */ -}}
-{{- if and .Values.publish.enabled (not .Values.crdsAndController) (not .Values.secondary) }}
+{{- if and .Values.publish.enabled (not .Values.crdsAndController) }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

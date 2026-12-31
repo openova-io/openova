@@ -26,7 +26,10 @@
 #       object store of their backups: the host of objectStorageEndpoint on
 #       its port and the S3 gateway of SeaweedFS, which admits them. Without
 #       an endpoint only the gateway is named.
-#   F7  The other readers of the Secret object-storage reach that gateway too,
+#   F7  The continuum controller, and no other pod of catalyst-system, may read
+#       the metrics of the instance pods on 9187; both sides state that flow.
+#
+#   F8  The other readers of the Secret object-storage reach that gateway too,
 #       each by its own label and none by its namespace: the snapshot and the
 #       restore drill of OpenBao, the provider pod of Crossplane, the instance
 #       pods of the ops-records database. Both sides are written: the gateway
@@ -149,7 +152,20 @@ want="$(printf '%s' "[{\"fromEndpoints\":[{\"matchLabels\":$instance}],\"toPorts
 [ "$got" = "$want" ] && pass "F6 the S3 gateway admits exactly the instance pods of shared-data" \
   || fail "F6 the S3 gateway admits $got from shared-data, want $want"
 
-# F7 — the readers that are neither Harbor, Velero nor a shared database.
+# F7 — Continuum reads the writer's view of its standby from the instance pods.
+render "shared-data,catalyst-system" "$TMP/ctm.yaml"
+ctm='{"app.kubernetes.io/name":"continuum-controller","io.kubernetes.pod.namespace":"catalyst-system"}'
+m9187='[{"ports":[{"port":"9187","protocol":"TCP"}]}]'
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-shared-data") | .specs[] | {"pods": .endpointSelector.matchLabels, "rule": .ingress[]} | select(.rule.fromEndpoints[].matchLabels."io.kubernetes.pod.namespace" == "catalyst-system")] | sort_keys(..)' "$TMP/ctm.yaml")"
+want="$(printf '%s' "[{\"pods\":$instance,\"rule\":{\"fromEndpoints\":[{\"matchLabels\":$ctm}],\"toPorts\":$m9187}}]" | yq -o=json -I=0 'sort_keys(..)')"
+[ "$got" = "$want" ] && pass "F7 the instance pods admit exactly the continuum controller of catalyst-system, on 9187" \
+  || fail "F7 the instance pods admit $got from catalyst-system, want $want"
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-catalyst-system") | .specs[] | {"pods": .endpointSelector.matchLabels, "rule": .egress[]} | select(.rule.toEndpoints[].matchLabels."io.kubernetes.pod.namespace" == "shared-data")] | sort_keys(..)' "$TMP/ctm.yaml")"
+want="$(printf '%s' "[{\"pods\":$ctm,\"rule\":{\"toEndpoints\":[{\"matchLabels\":$instance}],\"toPorts\":$m9187}}]" | yq -o=json -I=0 'sort_keys(..)')"
+[ "$got" = "$want" ] && pass "F7 the continuum controller alone may dial the instance pods, on 9187" \
+  || fail "F7 catalyst-system may dial $got in shared-data, want $want"
+
+# F8 — the readers that are neither Harbor, Velero nor a shared database.
 render "seaweedfs,openbao,crossplane-system" "$TMP/readers.yaml"
 gwports='[{"ports":[{"port":"8333","protocol":"TCP"}]}]'
 snapshot='{"io.kubernetes.pod.namespace":"openbao","app.kubernetes.io/name":"openbao-backup"}'
@@ -158,8 +174,8 @@ state='{"io.kubernetes.pod.namespace":"crossplane-system","pkg.crossplane.io/pro
 records='{"io.kubernetes.pod.namespace":"ops-records","cnpg.io/podRole":"instance"}'
 got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-seaweedfs") | (.specs // [.spec])[] | .ingress[] | select(.toPorts[].ports[].port == "8333") | .fromEndpoints[].matchLabels | select(."io.kubernetes.pod.namespace" == "openbao" or ."io.kubernetes.pod.namespace" == "crossplane-system" or ."io.kubernetes.pod.namespace" == "ops-records")] | sort_keys(..) | sort_by(to_json)' "$TMP/readers.yaml")"
 want="$(printf '%s' "[$snapshot,$drill,$state,$records]" | yq -o=json -I=0 'sort_keys(..) | sort_by(to_json)')"
-[ "$got" = "$want" ] && pass "F7 the S3 gateway admits the four other readers, each by its label" \
-  || fail "F7 the S3 gateway admits $got from openbao, crossplane-system and ops-records, want $want"
+[ "$got" = "$want" ] && pass "F8 the S3 gateway admits the four other readers, each by its label" \
+  || fail "F8 the S3 gateway admits $got from openbao, crossplane-system and ops-records, want $want"
 dials() { # <allow object> <label key> <label value>: the rules of that pod's own spec that dial the store
   yq ea -o=json -I=0 "[select(.metadata.name == \"$1\") | .specs[] | select(.endpointSelector.matchLabels.\"$2\" == \"$3\") | .egress[] | select(.toEndpoints[].matchLabels.\"io.kubernetes.pod.namespace\" == \"seaweedfs\")] | sort_keys(..)" "$TMP/readers.yaml"
 }
@@ -167,17 +183,17 @@ want="$(printf '%s' "[{\"toEndpoints\":[{\"matchLabels\":{\"io.kubernetes.pod.na
 for line in "allow-openbao app.kubernetes.io/name openbao-backup" "allow-openbao app.kubernetes.io/name openbao-restore-drill" "allow-crossplane-system pkg.crossplane.io/provider provider-opentofu"; do
   # shellcheck disable=SC2086 # three words on purpose
   got="$(dials $line)"
-  [ "$got" = "$want" ] && pass "F7 ${line%% *}: ${line##* } may dial the S3 gateway on 8333" \
-    || fail "F7 ${line%% *}: ${line##* } may dial $got at the store, want $want"
+  [ "$got" = "$want" ] && pass "F8 ${line%% *}: ${line##* } may dial the S3 gateway on 8333" \
+    || fail "F8 ${line%% *}: ${line##* } may dial $got at the store, want $want"
 done
 for line in "allow-openbao 2" "allow-crossplane-system 1"; do
   n="$(yq ea "[select(.metadata.name == \"${line% *}\") | .specs[] | .egress[] | .toEndpoints[] | select(.matchLabels.\"io.kubernetes.pod.namespace\" == \"seaweedfs\")] | length" "$TMP/readers.yaml")"
-  [ "$n" = "${line#* }" ] && pass "F7 ${line% *} names the store $n time(s): no other pod of the namespace may dial it" \
-    || fail "F7 ${line% *} names the store $n times, want ${line#* }"
+  [ "$n" = "${line#* }" ] && pass "F8 ${line% *} names the store $n time(s): no other pod of the namespace may dial it" \
+    || fail "F8 ${line% *} names the store $n times, want ${line#* }"
 done
 
 if [ "$fails" -ne 0 ]; then
-  printf '%d check(s) failed: the store does not reach the shared databases by exactly one flow\n' "$fails"
+  printf '%d check(s) failed: a flow to or from the shared databases is missing or wider than stated\n' "$fails"
   exit 1
 fi
 printf 'all checks passed\n'

@@ -62,6 +62,7 @@ describe('resolveRedeemDestination — which page the visitor lands on', () => {
   it('CONTROL: an anonymous visitor reaches the redeem funnel', async () => {
     const out = await resolveRedeemDestination({
       skipConsoleRedirect: false,
+      voucherCode: '',
       token: '',
       fetchOrgs: orgMesh({ token: '' }),
     });
@@ -74,6 +75,7 @@ describe('resolveRedeemDestination — which page the visitor lands on', () => {
   it('CONTROL: a marketplace-origin (localStorage) owner is handed to the console', async () => {
     const out = await resolveRedeemDestination({
       skipConsoleRedirect: false,
+      voucherCode: '',
       token: 'hs256-org-token',
       fetchOrgs: orgMesh({ token: 'hs256-org-token' }),
     });
@@ -86,6 +88,7 @@ describe('resolveRedeemDestination — which page the visitor lands on', () => {
   it('CONTROL: a demo/partner opt-out Organization stays on the marketplace', async () => {
     const out = await resolveRedeemDestination({
       skipConsoleRedirect: true,
+      voucherCode: '',
       token: 'hs256-org-token',
       fetchOrgs: orgMesh({ token: 'hs256-org-token' }),
     });
@@ -93,10 +96,41 @@ describe('resolveRedeemDestination — which page the visitor lands on', () => {
     expect(out.reason).toBe('opt-out');
   });
 
+  // ── THE VOUCHER LINK ─────────────────────────────────────────────────
+  // A voucher is spent by ordering in the storefront. Handing its holder to
+  // the console lost the code, for exactly the people who are signed in.
+  it('a voucher link keeps an owner with a console session on the redeem page', async () => {
+    const out = await resolveRedeemDestination({
+      skipConsoleRedirect: false,
+      voucherCode: 'WELCOME-5',
+      token: '',
+      fetchOrgs: orgMesh({ token: '', consoleSessionCookie: true }),
+      hint: { org: 'uatco' },
+      host: 'marketplace.t92.omani.works',
+    });
+    expect(out).toEqual({ destination: 'funnel', reason: 'voucher-link' });
+  });
+
+  it('a voucher link keeps an owner with a marketplace token there, without a probe', async () => {
+    let probes = 0;
+    const out = await resolveRedeemDestination({
+      skipConsoleRedirect: false,
+      voucherCode: 'WELCOME-5',
+      token: 'hs256-org-token',
+      fetchOrgs: async () => {
+        probes += 1;
+        return [LIVE_ORG];
+      },
+    });
+    expect(out).toEqual({ destination: 'funnel', reason: 'voucher-link' });
+    expect(probes).toBe(0);
+  });
+
   // ── CONTROL 4 ────────────────────────────────────────────────────────
   it('CONTROL: a signed-in visitor with no live Organization still reaches the funnel', async () => {
     const out = await resolveRedeemDestination({
       skipConsoleRedirect: false,
+      voucherCode: '',
       token: 'hs256-org-token',
       fetchOrgs: async () => [{ id: 'o', slug: 's', status: 'deleted' }],
     });
@@ -119,6 +153,7 @@ describe('resolveRedeemDestination — which page the visitor lands on', () => {
   it('an owner carrying ONLY the console session is handed to the console (#5940)', async () => {
     const out = await resolveRedeemDestination({
       skipConsoleRedirect: false,
+      voucherCode: '',
       token: '', // no marketplace-origin token — the owner authed on console.<sov>
       fetchOrgs: orgMesh({ token: '', consoleSessionCookie: true }),
       hint: { org: 'uatco' },
@@ -135,6 +170,7 @@ describe('resolveRedeemDestination — which page the visitor lands on', () => {
     // The exact hw292 2026-08-10 persona: tier `owner`, no Org scope.
     const out = await resolveRedeemDestination({
       skipConsoleRedirect: false,
+      voucherCode: '',
       token: '',
       fetchOrgs: orgMesh({ token: '', consoleSessionCookie: true }),
       hint: { org: '' },
@@ -150,6 +186,7 @@ describe('resolveRedeemDestination — which page the visitor lands on', () => {
     // no token to redeem.
     return resolveRedeemDestination({
       skipConsoleRedirect: false,
+      voucherCode: '',
       token: '',
       fetchOrgs: orgMesh({ token: '', consoleSessionCookie: true }),
       hint: { org: 'uatco' },
@@ -168,6 +205,7 @@ describe('resolveRedeemDestination — which page the visitor lands on', () => {
   it('CONTROL: with NO hint, the cookie-only visitor is still funnelled as probe-unauthenticated', async () => {
     const out = await resolveRedeemDestination({
       skipConsoleRedirect: false,
+      voucherCode: '',
       token: '',
       fetchOrgs: orgMesh({ token: '', consoleSessionCookie: true }),
       hint: null,
@@ -184,6 +222,7 @@ describe('resolveRedeemDestination — which page the visitor lands on', () => {
   describe('a remembered console host is followed only after the server confirms it (#7922)', () => {
     const STALE = {
       skipConsoleRedirect: false,
+      voucherCode: '',
       token: '',
       fetchOrgs: orgMesh({ token: '', consoleSessionCookie: true }),
       hint: { org: '' },
@@ -242,6 +281,7 @@ describe('resolveRedeemDestination — which page the visitor lands on', () => {
   it('CONTROL: an opt-out Organization is not bounced even WITH a hint', async () => {
     const out = await resolveRedeemDestination({
       skipConsoleRedirect: true,
+      voucherCode: '',
       token: '',
       fetchOrgs: orgMesh({ token: '' }),
       hint: { org: 'uatco' },

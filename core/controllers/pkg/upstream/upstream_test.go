@@ -148,6 +148,41 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+// The hours before the parent lets go stand in a document only when they are
+// not 0, so the document of an installation without them is unchanged.
+func TestParentReleaseAfterHoursIsWrittenOnlyWhenNotZero(t *testing.T) {
+	const key = ParentReleaseAfterHoursKey
+	if _, ok := mustFromMap(t, example()).ToMap()[key]; ok {
+		t.Errorf("ToMap writes %s for a document without it", key)
+	}
+	if v := mustFromMap(t, with(example(), key, "0")); v.ParentReleaseAfterHours != 0 {
+		t.Errorf("%s=0 reads as %d", key, v.ParentReleaseAfterHours)
+	} else if _, ok := v.ToMap()[key]; ok {
+		t.Errorf("ToMap writes %s for 0", key)
+	}
+	for value, want := range map[string]int{"1": 1, "10": 10, "24": 24} {
+		m := with(example(), key, value)
+		v := mustFromMap(t, m)
+		if v.ParentReleaseAfterHours != want {
+			t.Errorf("%s=%s reads as %d", key, value, v.ParentReleaseAfterHours)
+		}
+		if got := v.ToMap(); !reflect.DeepEqual(got, m) {
+			t.Errorf("ToMap(FromMap) with %s=%s differs: %v", key, value, got)
+		}
+		if got := v.Flipped().ToMap()[key]; got != value {
+			t.Errorf("the flip changes %s to %q", key, got)
+		}
+		if _, ok := Served("parent.example.net", v).ToMap()[key]; ok {
+			t.Errorf("a parent's own %s is served to its child", key)
+		}
+	}
+	for _, value := range []string{"", "-1", "25", "1.5", "x", "01", "100"} {
+		if _, err := FromMap(with(example(), key, value)); err == nil {
+			t.Errorf("%s=%q was accepted", key, value)
+		}
+	}
+}
+
 // A document written when the default was tofu-providers reads as the default,
 // and so does the document a parent with it hands to a child; another value stays.
 func TestFormerTofuProvidersPathReadsAsTheDefault(t *testing.T) {

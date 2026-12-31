@@ -21,13 +21,14 @@ import (
 // ReasonMachineCreated is spec.reason of the run the trigger starts.
 const ReasonMachineCreated = "machine-created"
 
-// TriggerWindow is how long after its condition Enrolled turned true a ready Machine still
-// gets the runs of the trigger. A Machine enrolled earlier gets none: neither from the
-// initial list of a controller start, nor when it turns Active again after Stale.
+// TriggerWindow is how long a ready Machine still gets the runs of the trigger: from the
+// time its condition Enrolled turned true, or, for a node, from its creation. A Machine
+// past it gets none: neither from the initial list of a controller start, nor when it
+// turns Active again after Stale.
 const TriggerWindow = time.Hour
 
-// Trigger starts one scan run for a Machine when it first becomes Active with the
-// condition Enrolled, for every ScanPolicy that selects it and carries the trigger
+// Trigger starts one scan run for a Machine when it first becomes ready to be scanned (see
+// MachineReady), for every ScanPolicy that selects it and carries the trigger
 // machine-created.
 type Trigger struct {
 	Client client.Client
@@ -48,8 +49,8 @@ func (g *Trigger) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // Predicate passes a Machine that is created ready and an update that makes a Machine
-// ready, each only while the Machine is within the window after it was enrolled. The
-// initial list of every controller start comes as create events: a Machine enrolled
+// ready, each only while the Machine is within the window (see TriggerWindow). The
+// initial list of every controller start comes as create events: a Machine still
 // within the window may have missed its update while no controller ran, and its run of
 // a policy, if any, still exists, so it gets no second one. Delete and generic events
 // are dropped.
@@ -62,11 +63,16 @@ func (g *Trigger) Predicate() predicate.Funcs {
 	}
 }
 
-// MachineReady reports whether the object is a Machine in the phase Active with the
-// condition Enrolled true and a known OS (see OSKnown).
+// MachineReady reports whether the object is a Machine in the phase Active with a known OS
+// (see OSKnown) that a scan can reach: a node that is not quarantined, or any other
+// Machine with the condition Enrolled true.
 func MachineReady(o client.Object) bool {
 	m, ok := machineOf(o)
-	return ok && ready(m)
+	if !ok {
+		return false
+	}
+	_, ready := readySince(m)
+	return ready
 }
 
 // machineOf reads the object as a Machine.
@@ -79,18 +85,35 @@ func machineOf(o client.Object) (*v1alpha1.Machine, bool) {
 	return m, err == nil
 }
 
-// ready reports whether the Machine is in the phase Active with the condition Enrolled true
-// and a known OS: the scan the trigger starts needs the OS the facts run writes, so the
-// trigger fires only once it is there.
-func ready(m *v1alpha1.Machine) bool {
-	return m.Status.Phase == v1alpha1.PhaseActive && meta.IsStatusConditionTrue(m.Status.Conditions, v1alpha1.ConditionEnrolled) && OSKnown(m)
+// readySince reports whether the Machine is ready (see MachineReady) and the time its
+// window starts. The scan the trigger starts needs the OS, so the trigger fires only once
+// it is there. A Machine reached over SSH gets its OS and the condition Enrolled from its
+// facts run. The scan of a node is a Job on that node: it needs no pinned identity, no run
+// before it ever sets Enrolled, and the inventory writes the OS the node reports, so the
+// window of a node starts at its creation.
+func readySince(m *v1alpha1.Machine) (time.Time, bool) {
+	if m.Status.Phase != v1alpha1.PhaseActive || !OSKnown(m) {
+		return time.Time{}, false
+	}
+	if m.Spec.Class == v1alpha1.ClassNode {
+		return m.CreationTimestamp.Time, !meta.IsStatusConditionTrue(m.Status.Conditions, v1alpha1.ConditionQuarantined)
+	}
+	enrolled := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionEnrolled)
+	if enrolled == nil || enrolled.Status != metav1.ConditionTrue {
+		return time.Time{}, false
+	}
+	return enrolled.LastTransitionTime.Time, true
 }
 
-// due reports whether the object is a ready Machine whose condition Enrolled turned true
-// less than the window ago.
+// due reports whether the object is a ready Machine whose window started less than its
+// length ago.
 func (g *Trigger) due(o client.Object) bool {
 	m, ok := machineOf(o)
-	if !ok || !ready(m) {
+	if !ok {
+		return false
+	}
+	since, ready := readySince(m)
+	if !ready {
 		return false
 	}
 	now, window := time.Now(), TriggerWindow
@@ -100,12 +123,11 @@ func (g *Trigger) due(o client.Object) bool {
 	if g.Retention > 0 {
 		window = min(window, g.Retention)
 	}
-	enrolled := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionEnrolled)
-	return now.Sub(enrolled.LastTransitionTime.Time) < window
+	return now.Sub(since) < window
 }
 
 // Reconcile creates the run of each policy that selects the Machine while it is ready
-// and within the window after it was enrolled.
+// and within the window.
 func (g *Trigger) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	u := newObject(v1alpha1.MachineKind)
 	if err := g.Client.Get(ctx, req.NamespacedName, u); err != nil {

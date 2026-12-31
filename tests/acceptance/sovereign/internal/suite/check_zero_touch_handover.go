@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
@@ -25,7 +26,16 @@ import (
 //     zeroTouchHandoverInterval until then or until the limit has passed, and
 //     never calls anything that moves it. A read that shows a wait for the
 //     owner (ownerWait) fails the step at once, also when the Sovereign would
-//     become Independent later.
+//     become Independent later. An installation that asked for a pause before
+//     the parent's release (releaseAfterHours) records it in the same status
+//     record, and the time of that pause does not count: the limit grows by
+//     exactly the recorded pause, and by nothing else. The pause is only
+//     subtracted when the record holds all of it (zeroTouchHandoverPause):
+//     one that is longer than the hours requested, one that began before the
+//     create call, or one the hand-over did not wait out fails the step. The
+//     status record is no witness for what was asked: a pause that is not the
+//     hours of the create request (--hold-hours), one that nobody told the run
+//     of, and one that was asked for and not recorded fail the step too.
 //  3. The same record reads cutoverComplete "true".
 //  4. In every region of the run (journey L1 creates two) the hand-over
 //     succeeded. In the primary region each of the six hand-over steps reads
@@ -115,7 +125,11 @@ func (c zeroTouchHandoverCheck) Run(ctx context.Context, cc *CheckContext, rec S
 	checkStep(rec, zeroTouchHandoverID, n, "the Sovereign is Independent within "+c.limit.String()+" of the create call", func(ev Evidence) error {
 		var err error
 		status, err = c.await(ctx, cc.Regions, created, ev)
-		return err
+		asked := 0
+		if cc.Deploy != nil {
+			asked = cc.Deploy.HoldHours
+		}
+		return errors.Join(err, zeroTouchHoldAsRequested(status.data, asked, ev))
 	})
 	n++
 	checkStep(rec, zeroTouchHandoverID, n, "the hand-over chain is complete", func(ev Evidence) error {
@@ -202,7 +216,7 @@ func (c zeroTouchHandoverCheck) await(ctx context.Context, regions []kube.Region
 	}
 	deadline := from.Add(c.limit)
 	ev["limit_from"], ev["deadline"] = origin, deadline.UTC().Format(time.RFC3339)
-	var lastErr error
+	var lastErr, pauseErr error
 	for reads := 1; ; reads++ {
 		cm, ok, err := getNamed(ctx, primary, "configmaps", "catalyst", "self-sovereign-cutover-status")
 		switch {
@@ -212,6 +226,13 @@ func (c zeroTouchHandoverCheck) await(ctx context.Context, regions []kube.Region
 			lastErr = fmt.Errorf("the ConfigMap %s does not exist", last.where)
 		default:
 			lastErr, last.data = nil, stringValues(cm.Get("data"))
+			// A pause that cannot be read whole gives no time: the limit stays, and the end fails on it.
+			var pause time.Duration
+			pause, pauseErr = zeroTouchHandoverPause(last.data)
+			deadline = from.Add(c.limit + pause)
+			if pause > 0 {
+				ev["release_pause"], ev["deadline"] = pause.String(), deadline.UTC().Format(time.RFC3339)
+			}
 		}
 		ev["reads"] = reads
 		if wait := last.data["ownerWait"]; lastErr == nil && wait != "" {
@@ -223,7 +244,7 @@ func (c zeroTouchHandoverCheck) await(ctx context.Context, regions []kube.Region
 			return last, zeroTouchHandoverEnded(last.data, created, deadline, ev)
 		}
 		if !c.now().Before(deadline) {
-			return last, c.timedOut(last, lastErr, ev)
+			return last, errors.Join(c.timedOut(last, lastErr, ev), pauseErr)
 		}
 		if err := c.sleep(ctx, c.interval); err != nil {
 			return last, fmt.Errorf("the wait for phase %s ended: %w", zeroTouchHandoverIndependent, err)
@@ -241,8 +262,12 @@ func (c zeroTouchHandoverCheck) timedOut(last zeroTouchHandoverStatus, lastErr e
 		phase = "absent (Bootstrapping)"
 	}
 	ev["phase"] = phase
+	limit := c.limit.String()
+	if pause, ok := ev["release_pause"]; ok {
+		limit += fmt.Sprintf(" and the recorded pause of %v", pause)
+	}
 	err := fmt.Errorf("phase is %s, not %s, %s after the create call (current step %q, failed step %q, last error %q)",
-		phase, zeroTouchHandoverIndependent, c.limit, last.data["currentStep"], last.data["failedStep"], last.data["lastError"])
+		phase, zeroTouchHandoverIndependent, limit, last.data["currentStep"], last.data["failedStep"], last.data["lastError"])
 	if lastErr != nil {
 		return errors.Join(err, fmt.Errorf("the last read failed: %w", lastErr))
 	}
@@ -252,7 +277,10 @@ func (c zeroTouchHandoverCheck) timedOut(last zeroTouchHandoverStatus, lastErr e
 // zeroTouchHandoverEnded judges cutoverFinishedAt, the time the hand-over
 // ended, which the sequencer writes in the same write as phase Independent: it
 // must lie after the create call and not after the deadline. When the record
-// gave no create time (created is zero) only the deadline is judged.
+// gave no create time (created is zero) only the deadline is judged. A recorded
+// pause must be whole (zeroTouchHandoverPause) and lie between the two: the
+// deadline counts it as waited, so one that was not waited out would hide as
+// much of the hand-over's own time.
 func zeroTouchHandoverEnded(data map[string]string, created, deadline time.Time, ev Evidence) error {
 	v, ok := data["cutoverFinishedAt"]
 	if !ok {
@@ -267,10 +295,110 @@ func zeroTouchHandoverEnded(data map[string]string, created, deadline time.Time,
 		return fmt.Errorf("the hand-over ended at %s, not after the create call at %s: the status record is of an earlier Sovereign",
 			v, created.UTC().Format(time.RFC3339))
 	}
+	pause, err := zeroTouchHandoverPause(data)
+	if err != nil {
+		return err
+	}
+	if pause > 0 {
+		// Both parsed in zeroTouchHandoverPause.
+		started, _ := time.Parse(time.RFC3339, data[zeroTouchHoldStarted])
+		until, _ := time.Parse(time.RFC3339, data[zeroTouchHoldUntil])
+		ev[zeroTouchHoldStarted], ev[zeroTouchHoldUntil] = data[zeroTouchHoldStarted], data[zeroTouchHoldUntil]
+		if !created.IsZero() && started.Before(created) {
+			return fmt.Errorf("the recorded pause began at %s, before the create call at %s: the status record is of an earlier Sovereign",
+				data[zeroTouchHoldStarted], created.UTC().Format(time.RFC3339))
+		}
+		if finished.Before(until) {
+			return fmt.Errorf("the hand-over ended at %s, before its recorded pause was over at %s: somebody ended the pause, or the record is not true",
+				v, data[zeroTouchHoldUntil])
+		}
+	}
 	if finished.After(deadline) {
 		return fmt.Errorf("the hand-over ended at %s, after the deadline %s", v, deadline.UTC().Format(time.RFC3339))
 	}
 	return nil
+}
+
+// The keys under which the engine records, once, the pause of an installation
+// that asked for one, when the step before the parent's release has succeeded.
+const (
+	zeroTouchHoldStarted   = "releaseHold.startedAt"
+	zeroTouchHoldUntil     = "releaseHold.until"
+	zeroTouchHoldRequested = "releaseHold.requestedHours"
+)
+
+// zeroTouchHoldMaxHours is the longest pause a deployment request may ask for.
+const zeroTouchHoldMaxHours = 24
+
+// zeroTouchHandoverPause returns the pause the status record holds: until less
+// startedAt, 0 when the record holds none of the three keys (the installation
+// asked for no pause). An error means the pause may not be subtracted: a key is
+// missing or cannot be read, or the pause is longer than the hours requested.
+func zeroTouchHandoverPause(data map[string]string) (time.Duration, error) {
+	keys := []string{zeroTouchHoldStarted, zeroTouchHoldUntil, zeroTouchHoldRequested}
+	missing := []string{}
+	for _, k := range keys {
+		if data[k] == "" {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) == len(keys) {
+		return 0, nil
+	}
+	if len(missing) > 0 {
+		return 0, fmt.Errorf("the recorded pause is not whole: the status record holds no %s", missing[0])
+	}
+	hours, err := strconv.Atoi(data[zeroTouchHoldRequested])
+	if err != nil || hours < 1 || hours > zeroTouchHoldMaxHours {
+		return 0, fmt.Errorf("%s is %q, not a whole number of hours from 1 to %d", zeroTouchHoldRequested, data[zeroTouchHoldRequested], zeroTouchHoldMaxHours)
+	}
+	times := [2]time.Time{}
+	for i, k := range keys[:2] {
+		if times[i], err = time.Parse(time.RFC3339, data[k]); err != nil {
+			return 0, fmt.Errorf("%s of the status record is %q, not a time", k, data[k])
+		}
+	}
+	pause, requested := times[1].Sub(times[0]), time.Duration(hours)*time.Hour
+	if pause <= 0 {
+		return 0, fmt.Errorf("the recorded pause ends at %s, not after its start at %s", data[zeroTouchHoldUntil], data[zeroTouchHoldStarted])
+	}
+	if pause > requested {
+		return 0, fmt.Errorf("the recorded pause of %s is longer than the %s requested", pause, requested)
+	}
+	return pause, nil
+}
+
+// zeroTouchHoldAsRequested holds the pause of the status record data against
+// asked, the hours of the create request (0: it asked for none, or the run was
+// not told). A record that cannot be read whole is zeroTouchHandoverPause's to
+// name; one without a pause is judged once the hand-over has ended.
+func zeroTouchHoldAsRequested(data map[string]string, asked int, ev Evidence) error {
+	pause, err := zeroTouchHandoverPause(data)
+	if err != nil || (pause == 0 && (asked == 0 || data["phase"] != zeroTouchHandoverIndependent)) {
+		return nil
+	}
+	ev["hold_hours_requested"] = asked
+	switch {
+	case asked == 0:
+		return fmt.Errorf("the status record holds a pause of %s, and the run names no hours of the create request to hold it against (--hold-hours)", pause)
+	case pause == 0:
+		return fmt.Errorf("the create request asked for a pause of %d hours, and the status record holds none", asked)
+	case pause != time.Duration(asked)*time.Hour || data[zeroTouchHoldRequested] != strconv.Itoa(asked):
+		return fmt.Errorf("the status record holds a pause of %s for %s requested hours, and the create request asked for %d", pause, data[zeroTouchHoldRequested], asked)
+	}
+	return nil
+}
+
+// parseHoldHours reads the value of --hold-hours; empty is 0.
+func parseHoldHours(v string) (int, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > zeroTouchHoldMaxHours {
+		return 0, fmt.Errorf("--hold-hours is %q, not a whole number of hours from 1 to %d", v, zeroTouchHoldMaxHours)
+	}
+	return n, nil
 }
 
 // value is key of the last read of the status record.

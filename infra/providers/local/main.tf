@@ -556,6 +556,8 @@ locals {
     }
     regions = [for r in var.regions : merge(
       {
+        # No consoleAddress: the console gateway is on port 8443 of the machine,
+        # so no address of this pack serves an Organization's names on 443.
         code            = r.code
         cloudRegion     = r.cloud_region
         az              = r.availability_zone != "" ? r.availability_zone : r.cloud_region

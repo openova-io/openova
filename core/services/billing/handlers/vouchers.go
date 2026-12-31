@@ -37,6 +37,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/billing/store"
 	sharedauth "github.com/openova-io/openova/core/services/shared/auth"
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/shared/voucher"
 )
@@ -259,13 +260,14 @@ func (e *notificationErrorf) Error() string {
 	return "notification service returned status " + http.StatusText(e.status)
 }
 
-// ListVouchers returns all live (not soft-deleted) vouchers.
+// ListVouchers returns every voucher. A revoked one stays in the list with
+// the time (deleted_at) and the person (revoked_by).
 func (h *Handler) ListVouchers(w http.ResponseWriter, r *http.Request) {
 	if err := requireVoucherIssuer(r); err != nil {
 		respond.Error(w, http.StatusForbidden, err.Error())
 		return
 	}
-	list, err := h.Store.ListPromoCodes(r.Context())
+	list, err := h.Store.ListPromoCodesWithRevoked(r.Context())
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to list vouchers")
 		return
@@ -273,9 +275,19 @@ func (h *Handler) ListVouchers(w http.ResponseWriter, r *http.Request) {
 	respond.OK(w, list)
 }
 
+// revokingPerson names the caller from their verified token, never from the
+// request: the email, or the subject where the token carries no email.
+func revokingPerson(r *http.Request) string {
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	if email, _ := claims["email"].(string); strings.TrimSpace(email) != "" {
+		return strings.TrimSpace(email)
+	}
+	return middleware.UserIDFromContext(r.Context())
+}
+
 // RevokeVoucher soft-deletes a voucher (per #91 — preserves the audit
 // trail of past redemptions; the row stays for FK integrity with
-// promo_redemptions and orders.promo_code).
+// promo_redemptions and orders.promo_code) and records who revoked it.
 func (h *Handler) RevokeVoucher(w http.ResponseWriter, r *http.Request) {
 	if err := requireVoucherIssuer(r); err != nil {
 		respond.Error(w, http.StatusForbidden, err.Error())
@@ -286,7 +298,7 @@ func (h *Handler) RevokeVoucher(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "code path parameter is required")
 		return
 	}
-	if err := h.Store.DeletePromoCode(r.Context(), strings.ToUpper(code)); err != nil {
+	if err := h.Store.DeletePromoCode(r.Context(), strings.ToUpper(code), revokingPerson(r)); err != nil {
 		if err == sql.ErrNoRows {
 			respond.Error(w, http.StatusNotFound, "voucher not found")
 			return

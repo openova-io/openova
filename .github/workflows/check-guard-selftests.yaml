@@ -33,6 +33,7 @@ on:
       - 'scripts/chart-tests-pr-matrix.sh'
       - 'tools/guards/cmd/chart-suites/**'
       - 'tools/guards/internal/pathscan/**'
+      - 'tools/guards/manifests/**'
       - 'infra/providers/**'
       - 'platform/**/*.yaml'
       - 'products/**/*.yaml'

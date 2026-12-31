@@ -156,3 +156,55 @@ run "region_of_a_pair_reaches_its_own_balancer" {
     error_message = "The gateway target groups of a region of a pair must set preserve_client_ip to false."
   }
 }
+
+# Every region has a front door of its own for the applications of the
+# Organizations: a console balancer with its address, published as
+# consoleAddress in the network registry. The mock gives every address the
+# same value, so the source lines hold which region's address is published.
+run "every_region_publishes_its_console_address" {
+  command = plan
+
+  variables {
+    regions = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
+  }
+
+  assert {
+    condition     = length(aws_eip.console) == 2 && length(aws_lb.console) == 2
+    error_message = "Two regions need two console addresses and two console balancers."
+  }
+  assert {
+    condition     = join(",", keys(aws_lb_listener.console)) == "http,https,region-b-http,region-b-https" && aws_eip.console[0].tags["Name"] == "${local.name_prefix}-console" && aws_eip.console[1].tags["Name"] == "${local.name_prefix}-region-b-console"
+    error_message = "The first region keeps the names it had; those of a further region carry its code."
+  }
+  assert {
+    condition     = alltrue([for k, i in aws_vpc_security_group_ingress_rule.public : i.from_port == 8443 if endswith(k, "-8443-tcp")]) && length([for k, i in aws_vpc_security_group_ingress_rule.public : k if endswith(k, "-8443-tcp") || endswith(k, "-8080-tcp")]) == 4
+    error_message = "The console gateway's ports 8443 and 8080 must be open in both regions."
+  }
+  assert {
+    condition     = alltrue([for r in jsondecode(output.network_registry).regions : r.consoleAddress == "203.0.113.10"]) && length([for l in split("\n", file("${path.module}/main.tf")) : l if strcontains(l, "for i, code in local.region_keys : code => local.console_enabled ? aws_eip.console[i].public_ip : local.edge_addresses[code]")]) == 1
+    error_message = "network_registry must publish the address of each region's own console balancer."
+  }
+}
+
+run "one_region_keeps_its_one_console_balancer" {
+  command = plan
+
+  assert {
+    condition     = join(",", keys(aws_lb_listener.console)) == "http,https" && length(aws_lb.console) == 1 && length(aws_eip.console) == 1
+    error_message = "A Sovereign of one region keeps the one console balancer it had, under the same keys."
+  }
+}
+
+run "without_console_isolation_the_gateway_serves_the_applications" {
+  command = plan
+
+  variables {
+    console_isolation_enabled = "false"
+    regions                   = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
+  }
+
+  assert {
+    condition     = length(aws_eip.console) == 0 && length(aws_lb.console) == 0 && alltrue([for r in jsondecode(output.network_registry).regions : r.consoleAddress == r.edgeAddress])
+    error_message = "Without console isolation no console balancer exists and consoleAddress is the gateway's own address."
+  }
+}

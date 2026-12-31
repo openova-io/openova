@@ -46,7 +46,7 @@ func registerPublicSovereign(r chi.Router, d routeDeps) {
 	// POSTs to 401, suppressing the D16 fan-out silently. Bytes never
 	// leave the chroot disk or enter logged structs (INVIOLABLE-PRINCIPLES #10).
 	r.Group(func(r chi.Router) {
-		fromParent := newParentCalls(d.log).Only(parentcall.SecondaryKubeconfig)
+		fromParent := newParentCalls(d).Only(parentcall.SecondaryKubeconfig)
 		r.Use(onSovereign(childRegions(d.self.Mothership, fromParent)))
 		r.Post("/api/v1/sovereign/secondary-kubeconfig", h.HandleSovereignSecondaryKubeconfig)
 	})

@@ -302,6 +302,9 @@ export interface Voucher {
   created_at: string
   /** Soft-delete timestamp (revoke); omitted while voucher is live. */
   deleted_at?: string
+  /** The person who revoked it; omitted while live, and on a voucher
+   *  revoked before the person was recorded. */
+  revoked_by?: string
 }
 
 /**
@@ -344,11 +347,9 @@ export interface IssueVoucherRequest {
 const VOUCHERS_BASE = `${API_BASE}/v1/org/billing/vouchers`
 
 /**
- * listVouchers — GET /v1/org/billing/vouchers/list. Returns live + soft-
- * deleted rows (the BE filter omits soft-deleted; the table renders
- * tombstones only when the BE chooses to include them in a future
- * audit-view expansion). Throws on non-2xx so the page can render the
- * error inline.
+ * listVouchers — GET /v1/org/billing/vouchers/list. Returns live and
+ * revoked rows; a revoked one carries `deleted_at` and `revoked_by`.
+ * Throws on non-2xx so the page can render the error inline.
  */
 export async function listVouchers(): Promise<Voucher[]> {
   const res = await authedFetch(`${VOUCHERS_BASE}/list`, {

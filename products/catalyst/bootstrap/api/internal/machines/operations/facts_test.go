@@ -151,6 +151,9 @@ func TestFactsRunPinsTheHostKeysAndQuarantinesOnAChange(t *testing.T) {
 		!slices.Contains(pod.Containers[0].Args, "--openbao-address="+w.runs.Settings.OpenBaoAddress) {
 		t.Fatalf("the Job is not the facts Job of %s: %s %+v", sa, pod.ServiceAccountName, pod.Containers)
 	}
+	if g := pod.TerminationGracePeriodSeconds; g == nil || time.Duration(*g)*time.Second < runner.CancelGrace {
+		t.Fatalf("the pod may be killed before a cancelled run has removed its work folder from the machine: grace period %v", g)
+	}
 	if slices.ContainsFunc(pod.Containers[0].Args, func(a string) bool { return strings.HasPrefix(a, "--pinned-host-keys=") }) {
 		t.Fatal("the first run carries a pin")
 	}

@@ -1,0 +1,17 @@
+{
+  "holds": "The rights of the door of the products that the chart puts in force are those of the one rights file, two for each product and no third",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "product-rights"
+      ],
+      "tree": "product-rights"
+    }
+  ],
+  "test": {
+    "env": {
+      "PRODUCT_RIGHTS_TOOLS": "required"
+    }
+  }
+}

@@ -28,54 +28,59 @@ func (h *Handler) StartConsumer(ctx context.Context, sub Subscriber) error {
 			"event_id", event.ID,
 		)
 
-		switch event.Type {
-		// User / auth events (#69 — notification was subscribing to
-		// org.user.events while auth published to auth.events).
-		case "user.login":
-			return h.handleUserLogin(event)
-
-		// Billing / order events (#69 — billing publishes on
-		// org.order.events, notification used to subscribe only to
-		// org.billing.events).
-		case "payment.received":
-			return h.handlePaymentReceived(event)
-		case "order.placed":
-			return h.handleOrderPlaced(event)
-
-		// Day-1 provisioning lifecycle (unchanged).
-		case "provision.started":
-			return h.handleProvisionStarted(event)
-		case "provision.completed":
-			return h.handleProvisionCompleted(ctx, event)
-		case "provision.failed", "provision.org_create_failed":
-			return h.handleProvisionFailed(ctx, event)
-
-		// Day-2 app lifecycle (#74 — add the three missing emails).
-		case "provision.app_ready":
-			return h.handleAppReady(ctx, event)
-		case "provision.app_removed":
-			return h.handleAppRemoved(ctx, event)
-		case "provision.app_failed":
-			return h.handleAppFailed(ctx, event)
-
-		// Domain events (#70 — domain-service publishes these; nobody
-		// consumed them before).
-		case "domain.registered":
-			return h.handleDomainRegistered(ctx, event)
-		case "domain.verified":
-			return h.handleDomainVerified(ctx, event)
-		case "domain.removed":
-			return h.handleDomainRemoved(ctx, event)
-
-		// Member invitation (unchanged).
-		case "member.invited":
-			return h.handleMemberInvited(event)
-
-		default:
-			slog.Debug("ignoring unhandled event type", "type", event.Type)
-			return nil
-		}
+		return h.once(ctx, event, func() error { return h.dispatch(ctx, event) })
 	})
+}
+
+// dispatch routes one event to its email handler.
+func (h *Handler) dispatch(ctx context.Context, event *events.Event) error {
+	switch event.Type {
+	// User / auth events (#69 — notification was subscribing to
+	// org.user.events while auth published to auth.events).
+	case "user.login":
+		return h.handleUserLogin(event)
+
+	// Billing / order events (#69 — billing publishes on
+	// org.order.events, notification used to subscribe only to
+	// org.billing.events).
+	case "payment.received":
+		return h.handlePaymentReceived(event)
+	case "order.placed":
+		return h.handleOrderPlaced(event)
+
+	// Day-1 provisioning lifecycle (unchanged).
+	case "provision.started":
+		return h.handleProvisionStarted(event)
+	case "provision.completed":
+		return h.handleProvisionCompleted(ctx, event)
+	case "provision.failed", "provision.org_create_failed":
+		return h.handleProvisionFailed(ctx, event)
+
+	// Day-2 app lifecycle (#74 — add the three missing emails).
+	case "provision.app_ready":
+		return h.handleAppReady(ctx, event)
+	case "provision.app_removed":
+		return h.handleAppRemoved(ctx, event)
+	case "provision.app_failed":
+		return h.handleAppFailed(ctx, event)
+
+	// Domain events (#70 — domain-service publishes these; nobody
+	// consumed them before).
+	case "domain.registered":
+		return h.handleDomainRegistered(ctx, event)
+	case "domain.verified":
+		return h.handleDomainVerified(ctx, event)
+	case "domain.removed":
+		return h.handleDomainRemoved(ctx, event)
+
+	// Member invitation (unchanged).
+	case "member.invited":
+		return h.handleMemberInvited(event)
+
+	default:
+		slog.Debug("ignoring unhandled event type", "type", event.Type)
+		return nil
+	}
 }
 
 // Subscriber is the minimal interface StartConsumer needs. It matches
@@ -103,7 +108,7 @@ func (h *Handler) handleUserLogin(event *events.Event) error {
 		return nil
 	}
 	if data.Email == "" {
-		slog.Debug("user.login missing email; skipping welcome email", "event_id", event.ID)
+		slog.Error("user.login missing email; skipping welcome email", "event_id", event.ID)
 		return nil
 	}
 	body := templates.WelcomeEmail(data.Name)
@@ -124,6 +129,8 @@ func (h *Handler) handlePaymentReceived(event *events.Event) error {
 		return err
 	}
 	if data.Email == "" {
+		slog.Error("event names no address; skipping email",
+			"kind", event.Type, "event_id", event.ID, "tenant_id", event.TenantID)
 		return nil
 	}
 	body := templates.PaymentReceivedEmail(data.OrgName, data.Amount)
@@ -158,7 +165,7 @@ func (h *Handler) handleOrderPlaced(event *events.Event) error {
 		}
 	}
 	if data.Email == "" {
-		slog.Warn("order.placed missing email; skipping receipt",
+		slog.Error("order.placed missing email; skipping receipt",
 			"event_id", event.ID, "tenant_id", event.TenantID)
 		return nil
 	}
@@ -184,6 +191,8 @@ func (h *Handler) handleProvisionStarted(event *events.Event) error {
 		return err
 	}
 	if data.Email == "" {
+		slog.Error("event names no address; skipping email",
+			"kind", event.Type, "event_id", event.ID, "tenant_id", event.TenantID)
 		return nil
 	}
 	body := templates.ProvisionStartedEmail(data.OrgName, data.Apps)
@@ -310,7 +319,7 @@ func (h *Handler) handleAppFailed(ctx context.Context, event *events.Event) erro
 // still catches genuine broker/HTTP outages.
 func (h *Handler) enrichOrSkip(ctx context.Context, event *events.Event, kind string) (*TenantInfo, error) {
 	if h.Enricher == nil {
-		slog.Warn("no enricher configured; skipping email",
+		slog.Error("no enricher configured; skipping email",
 			"kind", kind, "event_id", event.ID, "tenant_id", event.TenantID)
 		return nil, nil
 	}
@@ -319,12 +328,12 @@ func (h *Handler) enrichOrSkip(ctx context.Context, event *events.Event, kind st
 		return nil, err
 	}
 	if info == nil {
-		slog.Warn("enricher disabled; skipping email",
+		slog.Error("enricher disabled; skipping email",
 			"kind", kind, "event_id", event.ID, "tenant_id", event.TenantID)
 		return nil, nil
 	}
 	if info.OwnerEmail == "" {
-		slog.Warn("enricher returned empty email; skipping email",
+		slog.Error("enricher returned empty email; skipping email",
 			"kind", kind, "event_id", event.ID, "tenant_id", event.TenantID)
 		return nil, nil
 	}
@@ -388,6 +397,8 @@ func (h *Handler) handleMemberInvited(event *events.Event) error {
 		return err
 	}
 	if data.Email == "" {
+		slog.Error("event names no address; skipping email",
+			"kind", event.Type, "event_id", event.ID, "tenant_id", event.TenantID)
 		return nil
 	}
 	body := templates.InviteMemberEmail(data.OrgName, data.InviterName, data.Role)

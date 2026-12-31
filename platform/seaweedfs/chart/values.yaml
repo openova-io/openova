@@ -5,6 +5,11 @@
 # Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every operationally-
 # meaningful value is configurable; cluster overlays in clusters/<sovereign>/
 # may override any of these without rebuilding the Blueprint OCI artifact.
+#
+# No `affinity: null` for the master, volume and filer servers: the upstream
+# chart keeps two of a kind off one node by its own default, and a null here
+# takes that rule away as soon as an installer gives any value under
+# `seaweedfs:` (Helm 4, which the kit's Flux runs; Helm 3 always).
 
 catalystBlueprint:
   upstream:
@@ -108,7 +113,6 @@ seaweedfs:
     # Master uses internal raft for consensus. nodeSelector/tolerations
     # left empty so master schedules anywhere.
     nodeSelector: null
-    affinity: null
     tolerations: null
     # ServiceMonitor — DEFAULT FALSE per docs/BLUEPRINT-AUTHORING.md §11.2.
     metricsPort: 9327
@@ -188,7 +192,6 @@ seaweedfs:
         memory: 4Gi
         cpu: 2
     nodeSelector: null
-    affinity: null
     tolerations: null
     podSecurityContext:
       enabled: true
@@ -253,7 +256,6 @@ seaweedfs:
         memory: 1Gi
         cpu: 1
     nodeSelector: null
-    affinity: null
     tolerations: null
     podSecurityContext:
       enabled: true
@@ -295,8 +297,21 @@ seaweedfs:
     # with a `reflects` annotation (the destination half). Reflection is
     # on-request only — no auto-namespaces, nothing is copied anywhere a
     # chart did not ask for it.
+    # SEC-643: the namespaces that may ask are `gitea` and those of the
+    # Organizations. An Organization's namespace is made at run time and may
+    # take no name of the platform, so its entry is every name but those. The
+    # guard scripts/check-reflector-scope.sh fails when a namespace of the
+    # kit's placement.yaml is missing from the names refused here. The
+    # reflector splits the list at each comma: write none inside an entry.
     secretAnnotations:
       reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+      reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: 'gitea,(?!(?:ate-system|axon|catalyst|catalyst-system|cert-manager|chargeback|cluster-autoscaler|cnpg|cnpg-system|crossplane-system|default|dragonfly|external-dns|external-secrets-system|falco|flux-system|gitea|grafana|guacamole|harbor|keycloak|kube-node-lease|kube-public|kube-system|kyverno|loki|machine-ops|mimir|model-gateway|model-serving|nats-system|oidc-gate|openbao|opentelemetry|ops-records|org-services|platform|powerdns|powerdns-admin|reflector|reloader|seaweedfs|shared-data|sso-bridge|tempo|trivy-system|valkey|velero|vllm|vpa)$)[a-z][a-z0-9-]*'
+    # The Job that makes the buckets of `createBuckets`; rendered only when one
+    # is named.
+    createBucketsHook:
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: 500m, memory: 256Mi}
     extraEnvironmentVars:
       WEED_FILER_BUCKETS_FOLDER: "/buckets"
     resources:

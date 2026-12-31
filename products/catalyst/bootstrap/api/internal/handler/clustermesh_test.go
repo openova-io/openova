@@ -1021,6 +1021,12 @@ func TestRestoreFromStore_StartupKicksClusterMeshReconcile(t *testing.T) {
 	}
 	dep := val.(*Deployment)
 
+	// Converged, the loop heals on; end it while this test's seams still stand.
+	defer func() {
+		sov340Release(t, h, dep)
+		h.WaitOrphanReleases()
+	}()
+
 	// The startup-kicked loop must observe the mesh and converge —
 	// success event lands on the rehydrated record's durable buffer.
 	waitForClusterMeshEvent(t, dep, 10*time.Second, "info", "fully meshed (2/2 regions)", "reconcile loop complete")
@@ -1220,13 +1226,11 @@ func TestStartupClusterMeshRetry_SelfHealsTransientKubeconfigMiss(t *testing.T) 
 	fx.handler.clusterMeshAttemptTimeout = 5 * time.Second
 	fx.handler.clusterMeshSteadyStateInterval = 20 * time.Millisecond
 
-	// Release the (blocking) steady-state heal once convergence lands so the
-	// establish goroutine returns cleanly.
-	stopSteady := watchAndStopSteadyStateOnConverged(fx)
-	defer stopSteady()
-
 	// Arm the bounded retry — it must NOT establish yet (file still absent).
 	go fx.handler.retryStartupClusterMeshReconcile(fx.dep)
+	// The retry hands over to the establish loop, which heals on after it
+	// converged; end both while this test's seams still stand.
+	defer sov340Release(t, fx.handler, fx.dep)
 
 	// The kubeconfig FILE lands on the PVC shortly after (k8scache dir-load
 	// finishes). The retry's next poll now resolves it, passes the gate, and
@@ -1235,11 +1239,18 @@ func TestStartupClusterMeshRetry_SelfHealsTransientKubeconfigMiss(t *testing.T) 
 	if hasClusterMeshEvent(fx.dep, "info", "reconcile loop complete") {
 		t.Fatalf("establish fired before the kubeconfig landed — retry must not launch while the primary is unresolved")
 	}
+	// TestMain looks for a loop left behind by its name: it must know both.
+	if len(clusterMeshLoopsLeft(0)) == 0 {
+		t.Errorf("clusterMeshLoopsLeft does not see the standing retry loop")
+	}
 	writeFakeKubeconfig(t, fx.dir, fx.dep.ID, "") // re-creates <dir>/<id>.yaml (== fx.primaryKubeconfigPath)
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if hasClusterMeshEvent(fx.dep, "info", "reconcile loop complete") {
+			if len(clusterMeshLoopsLeft(0)) == 0 {
+				t.Errorf("clusterMeshLoopsLeft does not see the standing establish loop")
+			}
 			return
 		}
 		time.Sleep(5 * time.Millisecond)

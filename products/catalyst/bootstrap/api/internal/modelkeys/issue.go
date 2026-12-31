@@ -31,6 +31,13 @@ var childFQDNRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z
 // child, or no child, holds: Issue, Revoke and Check refuse it.
 var ErrNotTheChilds = errors.New("the registry is not this child Sovereign's")
 
+// ErrNoRegistry is the error of the dependencies of a control plane that is no
+// Sovereign: a registry lies under clusters/<the Sovereign's own FQDN> of the
+// fleet repository, so this control plane has none, Issue never gave a key and
+// Revoke has none to end. Dependencies that are only not ready, or that cannot
+// be reached, are never this error.
+var ErrNoRegistry = errors.New("this control plane is no Sovereign and holds no registry of virtual keys")
+
 // ChildFQDN is a child Sovereign's FQDN as its key records it: lower case,
 // without surrounding spaces or a trailing dot.
 func ChildFQDN(childFQDN string) string {
@@ -142,10 +149,16 @@ func (r *Route) Issue(ctx context.Context, childFQDN, deploymentID string) (stri
 // registry, and the registry file with its last entry; the gateway then
 // refuses the key. The provisioner calls it when the child's deployment is
 // wiped (provisioner.SetModelKeyRevoker). A key that is not registered is
-// already revoked: nil, and nothing is committed. A registry that is not the
-// child's is refused as by Issue.
+// already revoked: nil, and nothing is committed. Not registered is what the
+// registry itself shows: its file was read and lacks the name, or the fleet
+// repository was listed and lacks the file (proveAbsent). An answer that shows
+// neither is an error. A registry that is not the child's is refused as by
+// Issue.
 func (r *Route) Revoke(ctx context.Context, childFQDN, deploymentID string) error {
 	q, err := r.child(childFQDN, deploymentID)
+	if errors.Is(err, ErrNoRegistry) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -154,6 +167,9 @@ func (r *Route) Revoke(ctx context.Context, childFQDN, deploymentID string) erro
 			return err
 		}
 		if _, ok := q.entries[q.name]; !ok {
+			if q.sha == gitwrite.AbsentSHA {
+				return r.proveAbsent(ctx, q)
+			}
 			return nil
 		}
 		delete(q.entries, q.name)
@@ -167,6 +183,39 @@ func (r *Route) Revoke(ctx context.Context, childFQDN, deploymentID string) erro
 		r.Log.Info("model key revoked for a child Sovereign", "child", q.owner, "organization", q.org, "name", q.name, "changeId", out.ChangeID, "commit", out.Commit, "applied", out.Applied)
 		return nil
 	}
+}
+
+// proveAbsent returns nil when the fleet repository shows that it holds no file
+// q.path: the listings of the folders above it, from the root of the
+// repository down, name every folder down to the Sovereign's own
+// (clusters/<FQDN>, which every Sovereign's repository has) and then not the
+// next one. A "not found" for the file alone says less: Gitea gives it also for
+// a repository or a branch that is missing or that the robot may not see, and
+// any server gives it for a path it does not know.
+func (r *Route) proveAbsent(ctx context.Context, q request) error {
+	own := "clusters/" + q.deps.FQDN
+	dir := ""
+	for _, part := range strings.Split(q.path, "/") {
+		entries, err := q.deps.Git.List(ctx, q.scope, r.Repo, dir)
+		if err != nil {
+			return fmt.Errorf("the registry %s was not found, and the folder %q above it cannot be listed: %w", q.path, dir, err)
+		}
+		if len(entries) == 0 {
+			return fmt.Errorf("the registry %s was not found, and neither was the folder %q above it: the repository did not answer for it", q.path, dir)
+		}
+		next, listed := strings.TrimPrefix(dir+"/"+part, "/"), false
+		for _, e := range entries {
+			listed = listed || e.Path == next
+		}
+		if !listed {
+			if !strings.HasPrefix(next, own+"/") {
+				return fmt.Errorf("the registry %s was not found, and the repository does not hold %s, the folder of this Sovereign", q.path, own)
+			}
+			return nil
+		}
+		dir = next
+	}
+	return fmt.Errorf("the registry %s was not found, and its folder lists it: read it again", q.path)
 }
 
 // Check reports whether key is the key registered for the child Sovereign's

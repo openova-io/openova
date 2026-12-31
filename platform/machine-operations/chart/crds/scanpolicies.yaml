@@ -114,7 +114,7 @@ spec:
                   default: [machine-created]
                   description: >-
                     The events that start a run outside the schedule. machine-created starts
-                    one run for a selected machine when it first becomes Active and Enrolled;
+                    one run for a selected machine when it first becomes Active and, unless it is a node, Enrolled;
                     patch-finished starts one when a patch run on the machine has finished. An
                     empty list starts runs from the schedule only.
                   items:

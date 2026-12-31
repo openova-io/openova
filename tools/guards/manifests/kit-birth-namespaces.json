@@ -1,0 +1,11 @@
+{
+  "holds": "Kit slot 08 lists in peerTrust.birthNamespaces exactly the namespaces of the kit charts shared mounted values",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "kit-birth-namespaces"
+      ]
+    }
+  ]
+}

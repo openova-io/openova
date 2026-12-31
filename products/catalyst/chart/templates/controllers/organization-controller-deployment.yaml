@@ -307,6 +307,15 @@ spec:
               value: {{ (.Values.sovereign).regionId | default "" | quote }}
             - name: SOVEREIGN_FQDN
               value: {{ .Values.global.sovereignFQDN | default "" | quote }}
+            # The Gateway that carries an Organization's listener pair, its
+            # console route and its redirect: the one the console's own routes
+            # name (ingress.gateway.parentRef, kit key SOVEREIGN_CONSOLE_GATEWAY).
+            # Without console isolation that is the shared cilium-gateway, and a
+            # pair on cilium-gateway-console would take no request.
+            - name: CATALYST_CONSOLE_GATEWAY_NAME
+              value: {{ .Values.ingress.gateway.parentRef.name | default "cilium-gateway-console" | quote }}
+            - name: CATALYST_CONSOLE_GATEWAY_NAMESPACE
+              value: {{ .Values.ingress.gateway.parentRef.namespace | default "kube-system" | quote }}
             # CATALYST_ORG_DNS (SOV-330): the one switch, global.orgDNS; `local` writes every
             # Organization name into the Sovereign's own PowerDNS with the key mounted below
             # and takes the per-Organization certificate from the issuer of the own zone.

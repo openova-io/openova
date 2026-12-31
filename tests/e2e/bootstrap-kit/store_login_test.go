@@ -85,13 +85,7 @@ func TestStoreLogin_RenderedStoreHoldsTheLogin(t *testing.T) {
 	render := func(login map[string]any) string {
 		values := sdSlotValues(t, map[string]string{"CLOUD_STORAGE_DRIVER": "csi.example.test"})
 		if login != nil {
-			s3, _ := ppGet(values, "seaweedfs", "s3").(map[string]any)
-			if s3 == nil {
-				t.Fatal("slot 18 has no values at seaweedfs.s3")
-			}
-			for k, v := range login {
-				s3[k] = v
-			}
+			values["seaweedfs"] = map[string]any{"s3": login}
 		}
 		b, err := yaml.Marshal(values)
 		if err != nil {

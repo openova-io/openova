@@ -125,11 +125,11 @@ func TestOriginCopyBlobs(t *testing.T) {
 	env := map[string]string{"ORIGIN_USER": user, "ORIGIN_TOKEN": pw, "GHCR_USER": "", "GHCR_TOKEN": ""}
 	args := []string{"origin-copy", "-origin", base, "-ghcr", ghcr.URL, "-settle-every", "10ms"}
 
-	// The hosted project: the copy runs again.
+	// The hosted project: the copy runs again, and the blob it left out is sent.
 	for _, image := range []string{"no-config", "no-layer"} {
 		calls, _ := fakeSkopeo(t, "exit 0")
 		rc, out := runWith(t, env, hosted+image+":1\n", args...)
-		want(t, image+" is copied again", rc, 0, out, `(?m)^COPIED `+hosted+image+`:1 sha256:[0-9a-f]{64}$`)
+		want(t, image+" is copied again", rc, 0, out, `(?m)^COPIED `+hosted+image+`:1 sha256:[0-9a-f]{64} \(1 blob\(s\) sent again\)$`)
 		if got := calls(); len(got) != 1 || !strings.HasSuffix(got[0], "/openova-io/openova/"+image+":1") {
 			t.Errorf("%s: skopeo was called as %q, want once", image, got)
 		}

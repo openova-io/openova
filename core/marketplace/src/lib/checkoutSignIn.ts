@@ -59,14 +59,46 @@ export function codeExpiryNotice(expiresInSec?: number | null): string {
  *
  * The server's wording for these is "invalid or expired code" and "code
  * invalidated after too many attempts" (core/services/auth/handlers/
- * handlers.go). In both cases retyping cannot possibly work and the customer
+ * handlers.go); `refusedCodeMessage` turns them into the sentences below, which
+ * count too. In both cases retyping cannot possibly work and the customer
  * needs a fresh code — so the page leads with that instead of leaving them to
- * guess. A plain "invalid code" (wrong digits, code still live) is NOT in this
+ * guess. "Code incorrect" (wrong digits, code still live) is NOT in this
  * set: there the right move is to retype, and pushing a resend would throw
  * away a code that still works.
  */
 export function needsFreshCode(message: string | null | undefined): boolean {
   if (!message) return false;
   const m = message.toLowerCase();
-  return m.includes('expired') || m.includes('invalidated');
+  return m.includes('expired') || m.includes('invalidated') || m.includes('too many wrong attempts');
+}
+
+/**
+ * The sentence for a sign-in code the server refused with a 401, in the words
+ * of the console's own sign-in page; null when the answer is about anything else.
+ *
+ * `body` is the raw answer. `attemptsRemaining` is absent when the server could
+ * not count the attempt, and an older server says only "invalid code": both
+ * read as "Code incorrect." without a number.
+ */
+export function refusedCodeMessage(body: string): string | null {
+  let answer: { error?: unknown; attemptsRemaining?: unknown } | null;
+  try {
+    answer = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  switch (answer?.error) {
+    case 'pin-invalid':
+    case 'invalid code': {
+      const left = answer.attemptsRemaining;
+      if (typeof left !== 'number' || !Number.isInteger(left) || left < 1) return 'Code incorrect.';
+      return `Code incorrect. ${left} ${left === 1 ? 'attempt' : 'attempts'} remaining.`;
+    }
+    case 'code invalidated after too many attempts':
+      return 'Too many wrong attempts. Request a new code.';
+    case 'invalid or expired code':
+      return 'Your sign-in code expired. Request a new one.';
+    default:
+      return null;
+  }
 }
