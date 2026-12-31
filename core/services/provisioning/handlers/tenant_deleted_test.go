@@ -134,3 +134,26 @@ func TestTenantDeleted_TheIDAndTheSlugAreOneOrganization(t *testing.T) {
 		}
 	}
 }
+
+// The Organization controller announces the same deletion with the slug as the
+// id, on every pass of it. That event asks catalyst-api for nothing, leaves the
+// running day-2 waits of an Organization of the name alone and reports nothing.
+func TestTenantDeleted_TheControllersEventRemovesNothing(t *testing.T) {
+	a, api := sequenceClient(t, answer{http.StatusAccepted, `{}`})
+	pub := &recordingPublisher{}
+	h := &Handler{OrganizationAPI: a, Producer: pub, Provisions: &memProvisions{}}
+	wait, cancel := h.day2Cancels.Register(context.Background(), "acme", "job-1")
+	defer cancel()
+	ev, err := events.NewEvent("tenant.deleted", "organization-controller", "acme", tenantDeletedData{ID: "acme", Slug: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := h.handleTenantDeleted(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(api.calls()); n != 0 || wait.Err() != nil || removedEvents(pub) != 0 {
+		t.Fatalf("%d calls to catalyst-api, day-2 wait %v, %d tenant_removed; want nothing touched", n, wait.Err(), removedEvents(pub))
+	}
+}

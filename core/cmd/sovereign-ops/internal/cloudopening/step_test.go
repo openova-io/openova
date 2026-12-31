@@ -67,10 +67,10 @@ func call(t *testing.T, text, command, want string, vars map[string]string) []st
 		}
 		return v
 	})
-	// Fields would cut a variable with several words, so it goes in afterwards.
-	out := strings.Fields(args)
+	// An argument in quotes stays one, also with several words in it or in its variable.
+	out := regexp.MustCompile(`"[^"]*"|\S+`).FindAllString(args, -1)
 	for i, a := range out {
-		if !strings.HasPrefix(a, `"$`) {
+		if !strings.HasPrefix(a, `"`) || !strings.Contains(a, "$") {
 			continue
 		}
 		v, ok := vars[strings.Trim(a, `"`)]
@@ -88,6 +88,7 @@ const kubectlStub = `#!/bin/sh
 region=primary
 if [ "$1" = --kubeconfig ]; then region=$(basename "$2" .yaml); shift 2; fi
 if [ "$1" = -n ]; then shift 2; fi
+if [ "$1" = patch ]; then printf '%s %s\n' "$3" "$6" >>"$CLUSTER/$region/patches"; exit 0; fi
 if [ "$1" = delete ]; then rm -f "$CLUSTER/$region/$2 $3"; exit 0; fi
 [ "$1" = get ] || { echo "unexpected: $*" >&2; exit 1; }
 case "$3" in -*) f="$2" ;; *) f="$2 $3" ;; esac
@@ -119,6 +120,48 @@ type object = map[string]any
 
 func items(all ...any) object { return object{"items": append([]any{}, all...)} }
 
+// ownHostsStayOpen: the hold of each region opens the Sovereign's own hosts by
+// name, so at each address the region's resolver gives, and no closing takes one.
+// The step's own lookups found no address here (its getent answers nothing).
+func ownHostsStayOpen(t *testing.T, region string, hold []byte) {
+	t.Helper()
+	type egress struct {
+		rule
+		ToEndpoints []struct {
+			MatchExpressions []struct{ Key, Operator string } `json:"matchExpressions"`
+		} `json:"toEndpoints"`
+	}
+	var h struct {
+		Spec struct {
+			Egress []egress `json:"egress"`
+		} `json:"spec"`
+		Specs []struct {
+			EgressDeny []egress `json:"egressDeny"`
+		} `json:"specs"`
+	}
+	if err := json.Unmarshal(hold, &h); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Specs) == 0 {
+		t.Errorf("region %s: the hold has no closing", region)
+	}
+	for _, l := range []string{"console", "auth", "registry", "gitea"} {
+		host := l + ".sovereign.example"
+		if !slices.ContainsFunc(h.Spec.Egress, func(e egress) bool {
+			return slices.Contains(e.ToFQDNs, fqdn{MatchName: host}) && len(e.ToPorts) == 1 && slices.Contains(e.ToPorts[0].Ports, port{"443", "TCP"})
+		}) {
+			t.Errorf("region %s: the hold does not open the Sovereign's own host %s by name", region, host)
+		}
+		for _, s := range h.Specs {
+			for _, d := range s.EgressDeny {
+				if len(d.ToEndpoints) != 1 || !slices.Contains(d.ToEndpoints[0].MatchExpressions, struct{ Key, Operator string }{"fqdn:" + host, "DoesNotExist"}) {
+					t.Errorf("region %s: a closing takes the Sovereign's own host %s", region, host)
+				}
+			}
+		}
+	}
+}
+
 // TestTheStepsOwnCommands runs the real subcommands with the arguments and the
 // environment names the chart itself gives them, against a kubectl on the
 // PATH, for a Sovereign on every pack with a second region on another cloud:
@@ -126,7 +169,7 @@ func items(all ...any) object { return object{"items": append([]any{}, all...)} 
 // that names a policy which came later.
 func TestTheStepsOwnCommands(t *testing.T) {
 	text := step(t)
-	for _, name := range []string{"SOVEREIGN_FQDN", "CUTOVER_NAMESPACE", "STATUS_CONFIGMAP", "HOST_PROJECT_MAP", "EXCLUDED_HOSTS", "EXCLUDED_SUBSTRINGS", "LOCAL_REGISTRY_HOST", "FRESH_PULL_EXCLUDE_WORKLOADS"} {
+	for _, name := range []string{"SOVEREIGN_FQDN", "CUTOVER_NAMESPACE", "STATUS_CONFIGMAP", "HOST_PROJECT_MAP", "EXCLUDED_HOSTS", "EXCLUDED_SUBSTRINGS", "LOCAL_REGISTRY_HOST", "FRONT_DOOR_HOSTS", "FRESH_PULL_EXCLUDE_WORKLOADS"} {
 		if !strings.Contains(text, "- name: "+name+"\n") {
 			t.Errorf("the step's Pod has no %s", name)
 		}
@@ -150,7 +193,7 @@ func TestTheStepsOwnCommands(t *testing.T) {
 			}
 			for k, v := range map[string]string{
 				"PATH": bin + ":" + os.Getenv("PATH"), "CLUSTER": root, "SOVEREIGN_FQDN": "sovereign.example",
-				"CUTOVER_NAMESPACE": "catalyst", "STATUS_CONFIGMAP": "status", "LOCAL_REGISTRY_HOST": "registry.sovereign.example",
+				"CUTOVER_NAMESPACE": "catalyst", "STATUS_CONFIGMAP": "status", "LOCAL_REGISTRY_HOST": "registry.sovereign.example", "FRONT_DOOR_HOSTS": "console",
 				"HOST_PROJECT_MAP": "ghcr.io:proxy-ghcr", "EXCLUDED_HOSTS": "", "EXCLUDED_SUBSTRINGS": "", "FRESH_PULL_EXCLUDE_WORKLOADS": "",
 			} {
 				t.Setenv(k, v)
@@ -159,6 +202,7 @@ func TestTheStepsOwnCommands(t *testing.T) {
 			for region, p := range clouds {
 				put(t, root, region, "configmap provider-variables", object{"data": packConstants(t, p, packs[p].vars)})
 				put(t, root, region, "configmap sovereign-variables", object{"data": packs[p].vars})
+				put(t, root, region, "configmap cilium-config", object{"data": object{"enable-ipv6": "false"}})
 				put(t, root, region, clusterWide, items())
 				put(t, root, region, "ciliumnetworkpolicies.cilium.io", items(object{
 					"metadata": object{"name": "registry", "namespace": "registry"},
@@ -213,6 +257,10 @@ func TestTheStepsOwnCommands(t *testing.T) {
 				if err != nil {
 					t.Fatalf("region %s: %v", region, err)
 				}
+				// The step keeps the second evidence for its report.
+				if err := os.WriteFile(filepath.Join(work, "not_proven_"+region+".txt"), []byte(ev[1]+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 				if len(ev) != 4 || !strings.HasSuffix(ev[0], " port-53-everywhere") || !strings.HasPrefix(ev[1], "Pods on the host network") || !strings.HasPrefix(ev[2], "closed for the hold: ") {
 					t.Errorf("region %s: %q, want its list, what it does not prove and two closings", region, ev)
 				}
@@ -224,6 +272,7 @@ func TestTheStepsOwnCommands(t *testing.T) {
 				if err != nil {
 					t.Fatalf("region %s: the hold is no YAML: %v\n%s", region, err, raw)
 				}
+				ownHostsStayOpen(t, region, hold)
 				check := map[string]string{"$@": region}
 				if _, err := ops(egressways.Main, "egress-ways", "--phase check", check); err == nil {
 					t.Errorf("region %s: the check passes without a hold", region)
@@ -239,6 +288,17 @@ func TestTheStepsOwnCommands(t *testing.T) {
 				_, err = ops(egressways.Main, "egress-ways", "--phase check", check)
 				if err == nil || !strings.Contains(err.Error(), "region "+region+": CiliumClusterwideNetworkPolicy late opens a way out to ") {
 					t.Errorf("region %s: a policy that came later: %v", region, err)
+				}
+			}
+
+			report := map[string]string{"${RUN_ID}": "7", "primary ${SECONDARY_POLICY_APPLIED}": "primary  second", "${FRONT_DOOR_JUDGED}": ""}
+			if ev, err := ops(egressways.Main, "egress-ways", "--phase report", report); err != nil || len(ev) != 2 {
+				t.Errorf("report: %q, %v", ev, err)
+			}
+			patches, _ := os.ReadFile(filepath.Join(root, "primary", "patches")) //nolint:gosec // G304: a file of this test
+			for _, want := range []string{"region.primary.notProven", "region.second.notProven"} {
+				if !strings.Contains(string(patches), `status {"data":{"step.egress-block-test.`+want+`":"7:Pods on the host network`) {
+					t.Errorf("the status has no %s of this run: %s", want, patches)
 				}
 			}
 

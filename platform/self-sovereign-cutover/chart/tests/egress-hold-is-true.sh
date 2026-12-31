@@ -46,7 +46,7 @@ done
 # An object over 262144 bytes does not fit the annotation of a client-side apply.
 cat >"${TMP}/kubectl" <<'EOF'
 #!/usr/bin/env bash
-region=primary; verb=""; file=""; hold=""; side=client
+region=primary; verb=""; file=""; hold=""; list=""; side=client
 while [ $# -gt 0 ]; do
   case "$1" in
     --kubeconfig) region=$(basename "$2" .yaml); shift ;;
@@ -55,6 +55,7 @@ while [ $# -gt 0 ]; do
     -f) file=$2; shift ;;
     --server-side) side=server ;;
     cutover-egress-block) hold=yes ;;
+    helmreleases.*) list=yes ;;
   esac
   shift
 done
@@ -62,7 +63,8 @@ case "${verb}" in
   delete)
     [ "${FAIL_DELETE:-}" != "${region}" ] || { echo "Forbidden" >&2; exit 1; }
     rm -f "${D}/live/${region}"; echo "delete ${region}" >>"${D}/order" ;;
-  get) [ -z "${hold}" ] || [ ! -f "${D}/live/${region}" ] || echo "the hold" ;;
+  get) [ -z "${list}" ] || [ ! -f "${D}/notready/${region}" ] || cat "${D}/notready/${region}"
+    [ -z "${hold}" ] || [ ! -f "${D}/live/${region}" ] || echo "the hold" ;;
   apply)
     echo "apply ${region}" >>"${D}/order"
     [ "${side}" = server ] || [ "$(wc -c <"${file}")" -le 262144 ] || { echo "metadata.annotations: Too long: may not be more than 262144 bytes" >&2; exit 1; }
@@ -116,6 +118,13 @@ case "$3" in
       if [ "${UNSAID:-}" = "${r}" ] && [ "${6:-}" = --last ]; then echo '{"result":"failed","evidence":[],"error":"region '"${r}"': Cilium has not said that the hold is valid"}'; exit 1; fi
       [ ! -f "${D}/late/${r}.window" ] || mv "${D}/late/${r}.window" "${D}/late/${r}"
     done
+    echo '{"result":"success","evidence":["region '"$5"': no way out"],"error":""}' ;;
+  report)
+    for r in $7; do
+      s=""; [ "${r}" = primary ] || s="_${r}"
+      echo "${r}: $(cat "$9/not_proven_${r}.txt"); $(cat "$9/baseline_hr${s}.txt"); $(grep "^${r} (" "$9/ws_not_measured.txt"); door=${11}" >>"${D}/report"
+    done
+    [ -z "${UNREPORTED:-}" ] || { echo '{"result":"failed","evidence":[],"error":"no list"}'; exit 1; }
     echo '{"result":"success","evidence":[],"error":""}' ;;
 esac
 EOF
@@ -137,6 +146,7 @@ EOF
 start() {
   D="${TMP}/$1"; export D
   mkdir -p "${D}/work/cloud-opening" "${D}/live" "${D}/late" "${D}/skc"
+  mkdir -p "${D}/notready"
   : >"${D}/skc/second.yaml"; : >"${D}/ops"; : >"${D}/applied"; : >"${D}/order"
   echo base >"${D}/work/egress-deny.yaml"
   : >"${D}/work/cloud-opening/primary.yaml"; : >"${D}/work/cloud-opening/second.yaml"
@@ -295,6 +305,27 @@ for r in primary second; do
   says "RECORD step.egress-block-test.holdLeft=7:region ${r}: the hold cannot be read back" "region ${r}, after an apply whose answer is lost: no release"
   unset UNSERVED
 done
+
+# What the last check and the report write to the status is tested in Go
+# (internal/egressways/report_test.go); here, that the step asks for it, once, at
+# the end of the window, and gives it every record of the run.
+echo "12. the end of the window records its source and all that was not judged"
+start ending; echo 'apps/broken=False' >"${D}/notready/second"; echo 'apps/old=False' >"${D}/notready/primary"
+echo 'second (3 exist, 0 in the baseline)' >"${D}/work/ws_not_measured.txt"; go
+if [ "${rc}" = 0 ] && grep -qx 'new_failures=0' "${D}/out"; then pass "the window ends clean"; else fail "rc=${rc}: $(tail -4 "${D}/out")"; fi
+want="egress-ways --phase check --regions primary --last --run 7
+egress-ways --phase check --regions second --last --run 7
+egress-ways --phase report --run 7 --regions primary  second --work ${D}/work/ --front-door "
+if [ "$(grep -n -e --last -e report "${D}/ops" | cut -d: -f2-)" = "${want}" ]; then pass "each region's last check gets the run, and one report follows"; else fail "the calls: $(cat "${D}/ops")"; fi
+want="primary: Pods on the host network; port 53 of primary; apps/old=False; ; door=
+second: Pods on the host network; port 53 of second; apps/broken=False; second (3 exist, 0 in the baseline); door="
+if [ "$(cat "${D}/report")" = "${want}" ]; then pass "the report finds every record of the run"; else fail "the report: $(cat "${D}/report")"; fi
+start judged; : >"${D}/work/ws_not_measured.txt"; sed -i 's/FRONT_DOOR_JUDGED=""/FRONT_DOOR_JUDGED=yes; front_door_bad() { :; }/' "${D}/run.sh"; go
+if grep -q '^primary: .*door=yes$' "${D}/report"; then pass "the report is told that the front door was judged"; else fail "the report: $(cat "${D}/report")"; fi
+start unreported; export UNREPORTED=yes; go; unset UNREPORTED
+if [ "${rc}" = 1 ]; then pass "a report that is not known fails the step"; else fail "rc=${rc}"; fi
+says 'STEP_FAIL: SOV-695: what the run did not judge is not known: {"result":"failed","evidence":[],"error":"no list"}' "the step says why"
+released "a report that is not known"
 
 if [ "${FAILURES}" -gt 0 ]; then echo "RESULT: FAIL (${FAILURES})"; exit 1; fi
 echo "RESULT: PASS"

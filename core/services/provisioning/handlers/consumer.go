@@ -510,7 +510,16 @@ type tenantDeletedData struct {
 //
 // The event also comes again while the broker refuses tenant_removed. Then the
 // deletion is done already and is not asked for a second time (answered).
+//
+// Only the tenant service's event does this: its id is the Organization's
+// record, which catalyst-api compares. The Organization controller sends the
+// type too, with the slug as id, once the Organization is going already; an
+// Organization without a record has nothing to compare, so that event, late or
+// repeated, would delete a newer one of the same name.
 func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) error {
+	if event.Source == "organization-controller" {
+		return nil
+	}
 	var data tenantDeletedData
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		slog.Error("failed to unmarshal tenant.deleted data", "error", err)
@@ -569,8 +578,7 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 }
 
 // namesItsOwn: the id and the slug of a deletion belong to one Organization. The
-// provision records of the id say so; an id without one, such as the slug that
-// the Organization controller sends as the id, says nothing against it.
+// provision records of the id say so; an id without one says nothing against it.
 func (h *Handler) namesItsOwn(ctx context.Context, data tenantDeletedData) (bool, error) {
 	launches, err := h.provisions().ListProvisionsByTenant(ctx, data.ID)
 	if err != nil {
