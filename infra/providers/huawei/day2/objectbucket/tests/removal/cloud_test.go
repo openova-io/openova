@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -26,6 +27,10 @@ type key struct{ user, secret string }
 type bucket struct {
 	policy  string
 	objects []string
+}
+
+func (b *bucket) grants(user string) bool {
+	return strings.Contains(b.policy, "domain/domain0:user/"+user+`"`)
 }
 
 // cloud stands in for the cloud's identity and object storage services and
@@ -97,6 +102,9 @@ func (c *cloud) connect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *cloud) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.RawQuery, "policy") {
+		time.Sleep(time.Second) // a binding that does not wait for its grant comes first
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if strings.HasPrefix(r.Host, "iam.") {
@@ -281,6 +289,9 @@ func (c *cloud) openbao(w http.ResponseWriter, r *http.Request) {
 			reply(w, 400, map[string]any{"errors": []string{"check-and-set parameter did not match the current version"}})
 			return
 		}
+		if b := c.buckets[in.Data["bucket"]]; b == nil || !b.grants(c.keys[in.Data["access-key-id"]].user) {
+			c.unknown = append(c.unknown, "a binding whose key has no grant yet")
+		}
 		c.bindings[data] = in.Data
 		reply(w, 200, map[string]any{"data": map[string]any{"version": 1}})
 	case isMeta && r.Method == http.MethodDelete:
@@ -318,7 +329,7 @@ func (c *cloud) put(ak, secret, name, object string) error {
 		return fmt.Errorf("403 InvalidAccessKeyId")
 	}
 	b := c.buckets[name]
-	if _, ok := c.users[k.user]; !ok || b == nil || !strings.Contains(b.policy, "domain/domain0:user/"+k.user+`"`) {
+	if _, ok := c.users[k.user]; !ok || b == nil || !b.grants(k.user) {
 		return fmt.Errorf("403 AccessDenied")
 	}
 	if !slices.Contains(b.objects, object) {

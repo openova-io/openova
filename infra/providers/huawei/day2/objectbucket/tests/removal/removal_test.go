@@ -215,6 +215,11 @@ func (o *order) othersStand() {
 func (o *order) deleted(want ...string) {
 	o.t.Helper()
 	got := o.cloud.taken()
+	for i, call := range got {
+		if i > 0 && strings.HasPrefix(call, "binding ") {
+			o.t.Errorf("the binding is not the first that ends: %q", got)
+		}
+	}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
