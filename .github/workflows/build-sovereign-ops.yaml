@@ -193,12 +193,24 @@ jobs:
           test -n "${want}"
           test "${out}" = "provider-identity: ${want}"
 
+      # The stages that run a command of the image itself (apk, apt-get, a program's
+      # version) run under emulation for the platform this machine is not. Go is
+      # compiled on the machine's own.
+      - name: Set up the emulation of the other platform
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v8.1.5
+          platforms: arm64
+          cache-image: false
+
+      # One digest for both platforms: DaemonSets run this image on every node.
       - name: Build the image, and push it on main
         id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: core/cmd/sovereign-ops/Containerfile
+          platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
           labels: |
