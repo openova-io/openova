@@ -534,6 +534,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked,
 			message: fmt.Sprintf("read lease %s: %v", leasePath, err)})
 	}
+	held.Settings = held.SettingsIn(view.Files) // also for the hand-over mark
 	lease := held.LeaseFile
 
 	commits := lease.CommitsOn(now)
@@ -592,8 +593,9 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		ttl = commits.TTL(ttl)
 	}
 
+	settings, setting := transition.NextSettings(lease.Settings, res.Commit, view, commits)
 	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record, HandedOver: held.HandedOver,
-		Gaps: gaps, Promotions: promotions, Commits: commits.With(res.Commit, renewal), Settings: transition.NextSettings(lease.Settings, res.Commit, view, commits)}
+		Gaps: gaps, Promotions: promotions, Commits: commits.With(res.Commit, renewal), Settings: settings, Setting: setting}
 	if !transitioning && res.Commit == nil {
 		next.Holder, next.RenewedAt = "", "" // release: the transition is over (or nothing is moving)
 	}

@@ -2,6 +2,9 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,6 +138,57 @@ func TestLeaseBudget_ADayUnderLoad(t *testing.T) {
 	}
 	if g := leaseOf(t, s).Gaps["acme/wp"]; g.SeenAt == "" {
 		t.Errorf("the gap holds no position: %+v", g)
+	}
+}
+
+// refusingStore answers the first n writes of a region file with err.
+type refusingStore struct {
+	*fakeStore
+	n   int
+	err error
+}
+
+func (s *refusingStore) Write(ctx context.Context, r Repo, p string, d []byte, sha, msg string) error {
+	if s.n > 0 && strings.HasPrefix(p, "regions/") {
+		s.n--
+		return s.err
+	}
+	return s.fakeStore.Write(ctx, r, p, d, sha, msg)
+}
+
+// Git takes the lease and refuses the region file, or the file moved meanwhile:
+// the writer was never made to wait for its standby, so nothing is counted and
+// every tick tries again. Without a refusal the writer waits after six ticks
+// (StandbyHold); each refused commit costs the one tick it was made in, as it
+// does without a bound on the settings.
+func TestLeaseBudget_ARefusedRegionFileIsNoSetting(t *testing.T) {
+	const undisturbed = 6
+	for name, err := range map[string]error{"refused": errors.New("refused"), "lost its swap": ErrConflict} {
+		for _, n := range []int{0, 2, 3, 6} {
+			t.Run(fmt.Sprintf("%s %d times", name, n), func(t *testing.T) {
+				s := pairOf(t, regionA, regionA)
+				s.stream = &transition.StandbyStream{Peer: "db", Streams: transition.True}
+				clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+				ca, cb := budgetPair(s, &clock, []string{regionA, regionB}, []string{regionA, regionB})
+				st := &refusingStore{fakeStore: s.store, n: n, err: err}
+				ca.Store, cb.Store = st, st
+				protected := -1
+				for i := 0; i < 3*360 && (protected < 0 || i < protected+30); i++ {
+					tick(&clock, ca, cb)
+					s.step(t)
+					if protected < 0 && s.fields(regionA).PeerStandby {
+						protected = i
+					}
+				}
+				if protected != undisturbed+n {
+					t.Errorf("the writer waits for its standby after %d ticks, want %d (-1 = not within three hours)", protected, undisturbed+n)
+				}
+				l := leaseOf(t, s)
+				if got := l.SettingsIn(map[string]map[string]transition.FileView{"acme/wp": {regionA: {Exists: true, Fields: s.fields(regionA)}}}); len(got["acme/wp@"+regionA]) != 1 {
+					t.Errorf("one request reached Git, counted are %v", got)
+				}
+			})
+		}
 	}
 }
 

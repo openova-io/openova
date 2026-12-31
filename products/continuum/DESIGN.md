@@ -279,7 +279,10 @@ The number is therefore an aim, not a stop. A day of several faults or of many
 moves may pass it.
 
 A writer that is made to wait for its standby and is released again, over and
-over, is a fault to be seen, not only to be slowed down. An outage that the
+over, is a fault to be seen, not only to be slowed down. A request counts once
+the region file in Git shows it: the lease is written first and only announces
+it (`setting`), so a region-file commit that is refused or loses its swap counts
+for nothing and is tried again at the next tick. An outage that the
 writer itself reports does not count towards the three, so a standby that drops
 out a few times a day is waited for again as soon as it follows; that ends for
 the day when the group has made 100 commits. `RegionLossUnprotected` says how

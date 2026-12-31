@@ -116,25 +116,38 @@ func TestNextSettings(t *testing.T) {
 	v := View{Now: now, Files: map[string]map[string]FileView{"acme/wp": {"a": {Exists: true, Fields: regionfile.TransitionFields{Primary: "a"}}}}}
 	set := &Commit{Member: "acme/wp", Region: "a", Fields: regionfile.TransitionFields{Primary: "a", PeerStandby: true}}
 	stored := map[string][]string{"acme/wp@a": {ts(now.Add(-25 * time.Hour)), ts(now.Add(-time.Hour))}, "acme/wp@b": {ts(now.Add(-30 * time.Hour))}}
-	next := NextSettings(stored, set, v, LeaseCommits{})
-	if len(next) != 1 || len(next["acme/wp@a"]) != 2 || next["acme/wp@a"][1] != ts(now) {
-		t.Errorf("a setting: %v", next)
+	next, step := NextSettings(stored, set, v, LeaseCommits{})
+	if len(next) != 1 || len(next["acme/wp@a"]) != 1 || step == nil || step.At != ts(now) {
+		t.Errorf("a setting that is about to be committed: %v, %+v", next, step)
+	}
+	l := LeaseFile{Settings: next, Setting: step}
+	if got := l.SettingsIn(v.Files); len(got["acme/wp@a"]) != 1 {
+		t.Errorf("a setting that never reached the file: %v", got)
 	}
 	release := &Commit{Member: "acme/wp", Region: "a", Fields: regionfile.TransitionFields{Primary: "a"}}
 	for name, c := range map[string]*Commit{"a release": release, "no commit": nil} {
-		if got := NextSettings(stored, c, v, LeaseCommits{}); len(got["acme/wp@a"]) != 1 {
-			t.Errorf("%s: %v", name, got)
+		if got, step := NextSettings(stored, c, v, LeaseCommits{}); len(got["acme/wp@a"]) != 1 || step != nil {
+			t.Errorf("%s: %v, %+v", name, got, step)
 		}
 	}
 	v.Files["acme/wp"]["a"] = FileView{Exists: true, Fields: regionfile.TransitionFields{Primary: "a", PeerStandby: true}}
-	if got := NextSettings(nil, set, v, LeaseCommits{}); got != nil {
-		t.Errorf("a file that already asks for it: %v", got)
+	for range 2 { // however often it is read
+		if got := l.SettingsIn(v.Files); len(got["acme/wp@a"]) != 2 || got["acme/wp@a"][1] != ts(now) {
+			t.Errorf("a setting that the file shows: %v", got)
+		}
+	}
+	if got := (LeaseFile{Setting: step}).SettingsIn(v.Files); len(got["acme/wp@a"]) != 1 {
+		t.Errorf("the first setting of a group: %v", got)
+	}
+	if got, step := NextSettings(nil, set, v, LeaseCommits{}); got != nil || step != nil {
+		t.Errorf("a file that already asks for it: %v, %+v", got, step)
 	}
 }
 
 // A request taken back because the writer says that its standby is gone does not
 // count; one taken back while it follows, or without a reading, does. Neither
-// does an outage of a standby that has cost half the commits of the day.
+// does an outage of a standby that has cost half the commits of the day. As long
+// as the file still asks for the standby, nothing was taken back.
 func TestNextSettings_AnOutageDoesNotCount(t *testing.T) {
 	now := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
 	release := &Commit{Member: "acme/wp", Region: "a", Fields: regionfile.TransitionFields{Primary: "a"}}
@@ -152,7 +165,13 @@ func TestNextSettings_AnOutageDoesNotCount(t *testing.T) {
 	} {
 		v := View{Now: now, Files: map[string]map[string]FileView{"acme/wp": {"a": {Exists: true, Fields: regionfile.TransitionFields{Primary: "a", PeerStandby: true}}}},
 			Regions: map[string]RegionView{"a": {Members: map[string]MemberStatus{"acme/wp": {DB: DBStatus{Standby: c.standby}}}}}}
-		if got := NextSettings(stored, release, v, LeaseCommits{Count: c.commits}); len(got["acme/wp@a"]) != c.want {
+		next, step := NextSettings(stored, release, v, LeaseCommits{Count: c.commits})
+		l := LeaseFile{Settings: next, Setting: step}
+		if got := l.SettingsIn(v.Files); len(got["acme/wp@a"]) != 2 {
+			t.Errorf("%s, and the release was refused: %v", name, got)
+		}
+		v.Files["acme/wp"]["a"] = FileView{Exists: true, Fields: release.Fields}
+		if got := l.SettingsIn(v.Files); len(got["acme/wp@a"]) != c.want {
 			t.Errorf("%s: %v", name, got)
 		}
 		if len(stored["acme/wp@a"]) != 2 {

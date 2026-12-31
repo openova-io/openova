@@ -73,6 +73,9 @@ type LeaseFile struct {
 	// Settings are the times of the last day at which a writer was made to wait
 	// for its standby, by member key and writer region.
 	Settings map[string][]string `json:"settings,omitempty"`
+	// Setting is what the region-file commit this write fences adds to or takes
+	// from Settings, if it lands (SettingsIn).
+	Setting *SettingStep `json:"setting,omitempty"`
 }
 
 const (

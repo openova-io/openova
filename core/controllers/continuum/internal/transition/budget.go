@@ -18,7 +18,9 @@ package transition
 //   - a text alone is not written;
 //   - a writer that is made to wait for its standby again and again waits
 //     longer for the next time (settingWaits). Taking the request back is never
-//     held up: a writer must not hang on a standby that is gone.
+//     held up: a writer must not hang on a standby that is gone. A request
+//     counts once the region file in Git shows it (SettingsIn): one whose
+//     commit was refused, or lost its swap, never made anybody wait.
 //
 // CommitsPerDay is what these rules come to for one fault that lasts all day.
 // Nothing stops at it: a day of several faults or many moves may pass it, and
@@ -30,6 +32,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -122,36 +126,75 @@ func withoutTexts(r *Record) []byte {
 
 func settingKey(member, writer string) string { return member + "@" + writer }
 
+// SettingStep is what the region-file commit fenced by a write of the lease does
+// to LeaseFile.Settings if it lands. The lease is written before that commit, so
+// it can only say what is meant to happen.
+type SettingStep struct {
+	Member string `json:"member"`
+	Writer string `json:"writer"`
+	// At is when the writer was asked to wait for its standby ("" = the last
+	// request is taken back and does not count).
+	At string `json:"at,omitempty"`
+}
+
+// SettingsIn is Settings with the step the last write announced, if the
+// writer's region file shows that it landed. Every write of the lease settles
+// the step before it, so this looks at the newest commit alone.
+func (l LeaseFile) SettingsIn(files map[string]map[string]FileView) map[string][]string {
+	s := l.Setting
+	if s == nil {
+		return l.Settings
+	}
+	f := files[s.Member][s.Writer]
+	if !f.Exists || f.Fields.Primary != s.Writer || f.Fields.PeerStandby != (s.At != "") {
+		return l.Settings
+	}
+	next := maps.Clone(l.Settings)
+	if next == nil {
+		next = map[string][]string{}
+	}
+	k := settingKey(s.Member, s.Writer)
+	switch times := slices.Clone(next[k]); {
+	case s.At != "":
+		next[k] = append(times, s.At)
+	case len(times) > 1:
+		next[k] = times[:len(times)-1]
+	default:
+		delete(next, k)
+	}
+	return next
+}
+
 // NextSettings is the times of the last day at which a writer was made to wait
-// for its standby, after c, the commit made now (nil = none).
+// for its standby, and what c, the commit about to be made (nil = none), does
+// to them once it is in Git.
 //
 // A request that is taken back because the writer itself reports that its
 // standby does not follow was an ordinary outage and leaves the list, so a
 // standby that drops out now and then is waited for again as soon as it
 // follows. That ends at half the commits of the day (n): one that comes and
 // goes all day is slowed down like any other.
-func NextSettings(stored map[string][]string, c *Commit, v View, n LeaseCommits) map[string][]string {
+func NextSettings(stored map[string][]string, c *Commit, v View, n LeaseCommits) (map[string][]string, *SettingStep) {
 	next := map[string][]string{}
+	var step *SettingStep
 	for k, times := range stored {
 		if kept := recentSettings(times, v.Now); len(kept) > 0 {
 			next[k] = kept
 		}
 	}
 	if c != nil && c.Fields.Primary == c.Region {
-		k, asked := settingKey(c.Member, c.Region), v.Files[c.Member][c.Region].Fields.PeerStandby
-		switch last := len(next[k]) - 1; {
+		asked := v.Files[c.Member][c.Region].Fields.PeerStandby
+		switch {
 		case c.Fields.PeerStandby && !asked:
-			next[k] = append(next[k], ts(v.Now))
-		case !c.Fields.PeerStandby && asked && last >= 0 && n.Count < CommitsPerDay/2 && saysGone(c.Member, c.Region, v):
-			if next[k] = next[k][:last]; last == 0 {
-				delete(next, k)
-			}
+			step = &SettingStep{Member: c.Member, Writer: c.Region, At: ts(v.Now)}
+		case !c.Fields.PeerStandby && asked && n.Count < CommitsPerDay/2 && saysGone(c.Member, c.Region, v):
+			step = &SettingStep{Member: c.Member, Writer: c.Region}
 		}
 	}
 	if len(next) == 0 {
-		return nil
+		next = nil
 	}
-	return next
+	return next, step
 }
 
 // saysGone reports that the writer itself says that its standby does not follow.

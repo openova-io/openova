@@ -395,7 +395,7 @@ type View struct {
 	Regions map[string]RegionView
 	// Standbys: member key → writer region → clock of its standby readings.
 	Standbys map[string]map[string]StandbyClock
-	// Settings: LeaseFile.Settings.
+	// Settings: LeaseFile.SettingsIn of Files.
 	Settings map[string][]string
 }
 
