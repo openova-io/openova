@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -226,7 +225,7 @@ func TestAReadCutShortFindsTheRecordOrFails(t *testing.T) {
 		missing.Store(0)
 		other.Store(0)
 		var readers []func()
-		for range 8 {
+		for reader := range 8 {
 			readers = append(readers, func() {
 				var whole time.Duration // how long a read takes that has all the time
 				for i := range 500 {
@@ -237,7 +236,8 @@ func TestAReadCutShortFindsTheRecordOrFails(t *testing.T) {
 						}
 						whole = time.Since(began)
 					}
-					limit := time.Duration(rand.Int64N(int64(2 * whole)))
+					// The 4000 limits lie evenly between nothing and twice that time.
+					limit := 2 * whole * time.Duration(i%10*400+i/10*8+reader) / 4000
 					ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), onRead{}, noTime), limit)
 					there, err := look(ctx)
 					cancel()
