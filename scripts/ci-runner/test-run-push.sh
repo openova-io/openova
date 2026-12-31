@@ -285,5 +285,8 @@ want "(f) dry push ran" "" "$(ran)"
 shown
 
 rm -rf "$t"
+# Go's caches of the machine: a pull request's workflow gets them, a push never. Here because this job
+# has Go and an ownci (test-ungated-trees.yaml).
+sh "$here/test-go-cache.sh" || rc=1
 if [ "$rc" = 0 ]; then echo "test-run-push: every case passed"; else echo "test-run-push: FAILED"; fi
 exit "$rc"
