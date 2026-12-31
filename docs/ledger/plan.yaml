@@ -72454,3 +72454,30 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "On a pull request the release's check of a chart no longer calls an image a problem when the change itself raises the version of that image and the repository's own build publishes it at the merge: it names the image as owed by the merge. Every other image that its registry does not hold stays a problem, and the check at the release cut is unchanged. A change that raises the image version of a product can show a green round before it merges."
+- id: AIP-634
+  title: "An Agenity workspace shares a namespace with other products, lets guests in past the sign-in gate, and its agents' Pods keep a size and a sign-in"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - products/agenity/**
+  - core/controllers/organization/internal/gitops/plan_quota_plus_platform_stack_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The Agenity chart installs a workspace into a namespace that it shares with other products: the gate has a name of the release, the route joins one listener, the init containers state a size, and a switch closes every way from the workspace into the cluster. Phones and invited Agenities reach a workspace past the sign-in gate on a port that answers nobody else. An agent's Pod asks the cluster for a set size, keeps a person's sign-in on a claim per account, and an install stops while the platform's admission rule for these Pods is missing. An installation brings its own model sources, their keys come as mounted files from the secret store, and helm test asks each of them through an agent."
