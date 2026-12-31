@@ -607,6 +607,30 @@ func (s *Store) TakeAbandonedJob(ctx context.Context, before time.Time) (*Job, e
 	return &j, nil
 }
 
+// JobsBesideAppRequest returns the Jobs of the Organization that the request
+// has to know of before it changes anything: all later ones, and the earlier
+// ones whose first step runs.
+func (s *Store) JobsBesideAppRequest(ctx context.Context, tenantID string, request int64) ([]Job, error) {
+	cursor, err := s.jobs().Find(ctx, bson.D{
+		{Key: "tenant_id", Value: tenantID},
+		{Key: "$or", Value: bson.A{
+			bson.D{{Key: "app_request", Value: bson.D{{Key: "$gt", Value: request}}}},
+			bson.D{
+				{Key: "app_request", Value: bson.D{{Key: "$gt", Value: 0}, {Key: "$lt", Value: request}}},
+				{Key: "steps.0.status", Value: "running"},
+			},
+		}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("store: jobs beside an app request: %w", err)
+	}
+	var jobs []Job
+	if err := cursor.All(ctx, &jobs); err != nil {
+		return nil, fmt.Errorf("store: decode jobs beside an app request: %w", err)
+	}
+	return jobs, nil
+}
+
 // ListJobsByTenant returns Jobs for a tenant, newest first. limit defaults to 50.
 func (s *Store) ListJobsByTenant(ctx context.Context, tenantID string, limit int) ([]Job, error) {
 	if limit <= 0 {

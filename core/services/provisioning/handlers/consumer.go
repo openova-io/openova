@@ -171,6 +171,8 @@ func day2Key(key, eventID string) string {
 //	old or more
 //	refusal               the Job ends failed with the refusal;
 //	                      provision.app_failed: nil
+//	a later request       the Job ends failed (stillWanted); the products no
+//	replaced this one     later request is for hear provision.app_failed: nil
 //	the Job is completed  a duplicate: nil, nothing runs
 //	the Job is held       error: the event comes again
 //
@@ -196,6 +198,17 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 		return nil
 	}
 	reason := err.Error()
+	var replaced *replacedRequest
+	if errors.As(err, &replaced) {
+		slog.Info("day-2 change: replaced by a later request, not carried out", "op", op, "tenant", data.TenantSlug,
+			"app", data.AppSlug, "job_id", job.ID, "app_request", data.AppRequest, "reason", reason)
+		if len(replaced.left) == 0 { // the later request says what became of them
+			h.markJobStep(ctx, job, 0, "failed", reason)
+			h.finalizeJob(ctx, job, "failed", reason)
+			return nil
+		}
+		failed["app_slug"] = replaced.left[0]
+	}
 	if transientChange(err) {
 		if time.Since(job.CreatedAt) < Day2GiveUpAfter {
 			h.markJobStep(ctx, job, 0, "pending", "waiting for catalyst-api, asked again: "+reason)
@@ -294,8 +307,8 @@ const day2ResumeAfter = day2AttemptLease + 5*time.Minute
 // day2AttemptLease has none. A tail of this process that leaves its Job running
 // sets its own timer (launchDay2Tail); nothing reads the Jobs in a loop. Two
 // processes that take the same Job in the same moment both wait and both
-// report: a repeated outcome has the same request number and leaves the same
-// record.
+// report with the same request number: the record keeps the outcome that comes
+// last, which is the same one when both waits end alike.
 func (h *Handler) ResumeDay2Jobs(ctx context.Context) {
 	h.resumeLater(ctx)
 	h.resumeAbandonedJobs(ctx)
