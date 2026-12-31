@@ -28,6 +28,9 @@ type Handler struct {
 	// handlers log and skip instead of erroring so the consumer never
 	// blocks the partition on missing enrichment config.
 	Enricher *Enricher
+	// Ledger knows the events whose mail has gone out. Required by the
+	// consumer: without it an event delivered twice gives two mails.
+	Ledger Ledger
 }
 
 // sendRequest is the JSON body for POST /notification/send.

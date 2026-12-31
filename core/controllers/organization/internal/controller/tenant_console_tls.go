@@ -131,6 +131,15 @@ const (
 	consoleApexListenerHTTPSName = "console-https"
 	consoleApexListenerHTTPName  = "console-http"
 
+	// The apex pair of the SHARED Gateway (bootstrap-kit slot 01 and the
+	// single-zone sovereign-tls listeners name it https / http). It is the
+	// console's Gateway where a Sovereign runs without console isolation
+	// (kit key SOVEREIGN_CONSOLE_GATEWAY=cilium-gateway): its public port is
+	// the one these listeners take, and a per-Org listener on any other port
+	// takes no request. Read only when the console pair is absent.
+	sharedApexListenerHTTPSName = "https"
+	sharedApexListenerHTTPName  = "http"
+
 	// Fallback host ports, used ONLY when the apex pair cannot be read off
 	// the live Gateway. These are the #4718 canonical hostNetwork scheme and
 	// match the catalyst-api BSS-door emitter's fallbacks byte-for-byte
@@ -173,18 +182,19 @@ func listenerPort(l map[string]any) (int64, bool) {
 // consoleApexListenerPorts reads the console Gateway's apex
 // `console-https`/`console-http` listener ports out of the listener slice
 // already fetched from the live Gateway — the ONLY ports the console
-// LoadBalancer actually forwards to (#4732 item 2, #5511). Falls back to the
-// #4718 canonical 8443/8080 pair when an apex listener is absent (fresh
-// install race), so the append still lands on the current canonical scheme
-// rather than resurrecting a dead one.
+// LoadBalancer actually forwards to (#4732 item 2, #5511). Where that pair is
+// absent, the shared Gateway's `https`/`http` pair: the console's Gateway on a
+// Sovereign without console isolation. Falls back to the #4718 canonical
+// 8443/8080 pair when neither is present (fresh install race), so the append
+// still lands on the current canonical scheme rather than resurrecting a dead
+// one.
 //
 // Reading from the passed-in slice rather than issuing its own Get is
 // deliberate: the caller has already read the Gateway, and deriving the port
 // from the SAME read that the append is written back onto makes the port and
 // the listener set consistent by construction.
 func consoleApexListenerPorts(listeners []any) (httpsPort, httpPort int64) {
-	httpsPort = consoleListenerHTTPSPortFallback
-	httpPort = consoleListenerHTTPPortFallback
+	ports := map[string]int64{}
 	for _, l := range listeners {
 		m, ok := l.(map[string]any)
 		if !ok {
@@ -194,14 +204,21 @@ func consoleApexListenerPorts(listeners []any) (httpsPort, httpPort int64) {
 		if !ok {
 			continue
 		}
-		switch n, _ := m["name"].(string); n {
-		case consoleApexListenerHTTPSName:
-			httpsPort = port
-		case consoleApexListenerHTTPName:
-			httpPort = port
+		if n, _ := m["name"].(string); n != "" {
+			ports[n] = port
 		}
 	}
-	return httpsPort, httpPort
+	// pick returns the port of the first of names the Gateway carries.
+	pick := func(fallback int64, names ...string) int64 {
+		for _, n := range names {
+			if p, ok := ports[n]; ok {
+				return p
+			}
+		}
+		return fallback
+	}
+	return pick(consoleListenerHTTPSPortFallback, consoleApexListenerHTTPSName, sharedApexListenerHTTPSName),
+		pick(consoleListenerHTTPPortFallback, consoleApexListenerHTTPName, sharedApexListenerHTTPName)
 }
 
 // dnsDashed converts a DNS name to a Secret/Certificate-safe slug:

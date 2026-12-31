@@ -3,6 +3,7 @@ package handler
 import (
 	"strings"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/consolegateway"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
@@ -337,7 +338,10 @@ func stampAgenityMCPTenantHost(params map[string]interface{}, orgConsoleHost str
 //   - orgConsoleHost is empty (mothership / Catalyst-Zero — the chart's
 //     fail-closed `agenity.<sovereignFqdn>` default holds), or
 //   - the caller already pinned a non-empty httpRoute.hostnames (deference —
-//     an explicit host wins, same as the sibling stamps).
+//     an explicit host wins): then only httpRoute.parentRef is stamped, to
+//     consolegateway.ParentRef unless pinned, as for bp-openova-mcp. The
+//     chart's own default is the isolated console Gateway, which on a
+//     Sovereign without console isolation takes no request.
 func stampAgenityGateHost(params map[string]interface{}, orgConsoleHost string) {
 	host := strings.ToLower(strings.TrimSpace(orgConsoleHost))
 	if host == "" {
@@ -355,22 +359,12 @@ func stampAgenityGateHost(params map[string]interface{}, orgConsoleHost string) 
 	if hr == nil {
 		hr = map[string]interface{}{}
 	}
-	if existing, ok := hr["hostnames"].([]interface{}); ok && len(existing) > 0 {
-		return
+	if existing, ok := hr["hostnames"].([]interface{}); !ok || len(existing) == 0 {
+		hr["hostnames"] = []interface{}{gateHost}
 	}
-	hr["hostnames"] = []interface{}{gateHost}
+	setIfAbsentMap(hr, "parentRef", consolegateway.ParentRef())
 	params["httpRoute"] = hr
 }
-
-// openovaMCPOrgHTTPRouteParentRef is the console-facing Cilium Gateway a
-// per-Org bp-openova-mcp install must parent its HTTPRoute to (#4054 console
-// isolation) — the SAME gateway bp-agenity's own chart hardcodes as ITS
-// default (products/agenity/chart/values.yaml). bp-openova-mcp cannot bake
-// this into its own chart defaults because ONE chart serves both the
-// bootstrap-kit sovereign-mode slot 13d (kube-system/cilium-gateway is
-// correct there) and a per-Org install — so the org-mode gateway override
-// must come from this install-time stamp, not the chart.
-const openovaMCPOrgHTTPRouteParentRef = "cilium-gateway-console"
 
 // stampOpenovaMCPOrgParameters wires a per-Org bp-openova-mcp install
 // (#5206 gap 2 — the Pillar-4 north-star Org→MCP surface) through the SAME
@@ -396,8 +390,8 @@ const openovaMCPOrgHTTPRouteParentRef = "cilium-gateway-console"
 //     X-Tenant-Host (#4116/#4610) exactly like the agenity stamp, so
 //     catalyst-api resolves the caller's OWN Org namespace on every
 //     forwarded tool call.
-//   - httpRoute.hostnames[0] = mcp.<slug>.<pool> + httpRoute.parentRef.name
-//     = cilium-gateway-console — the chart's OWN default
+//   - httpRoute.hostnames[0] = mcp.<slug>.<pool> + httpRoute.parentRef = the
+//     Organization's Gateway (consolegateway.ParentRef) — the chart's OWN default
 //     (cilium-gateway/kube-system + mcp.<sovereignFqdn>) is the Sovereign
 //     slot-13d shape and is the WRONG gateway/host for a per-Org install
 //     (the exact #5206 gap-1 DNS-and-gateway mismatch class, applied here to
@@ -445,7 +439,7 @@ func stampOpenovaMCPTenantHost(params map[string]interface{}, orgConsoleHost str
 // stampOpenovaMCPGateHost sets `parameters.httpRoute.hostnames[0]` to the
 // Org's public MCP host (mcp.<slug>.<pool>, the exact inverse derivation of
 // stampAgenityGateHost's agenity.<slug>.<pool>) and
-// `parameters.httpRoute.parentRef.name` to the console gateway — see
+// `parameters.httpRoute.parentRef` to consolegateway.ParentRef — see
 // stampOpenovaMCPOrgParameters. The parentRef stamp is independent of the
 // hostnames deference: even a caller who pinned their own hostnames still
 // needs the console-gateway parentRef corrected (the chart default parents
@@ -473,9 +467,7 @@ func stampOpenovaMCPGateHost(params map[string]interface{}, orgConsoleHost strin
 	if existing, ok := hr["hostnames"].([]interface{}); !ok || len(existing) == 0 {
 		hr["hostnames"] = []interface{}{gateHost}
 	}
-	setIfAbsentMap(hr, "parentRef", map[string]interface{}{
-		"name": openovaMCPOrgHTTPRouteParentRef,
-	})
+	setIfAbsentMap(hr, "parentRef", consolegateway.ParentRef())
 	params["httpRoute"] = hr
 }
 
