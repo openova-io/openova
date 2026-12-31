@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T17:45:04Z` |
+| Last refreshed | `2026-12-31T18:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -327,6 +327,7 @@ flowchart LR
 | 2026-12-31T14:55 | [#11891](https://github.com/openova-io/openova/pull/11891) | #7087 | test(acceptance): a check judges a Sovereign of one region o |
 | 2026-12-31T17:03 | [#11890](https://github.com/openova-io/openova/pull/11890) | #7087 | fix(cutover): the end is written only when every node that e |
 | 2026-12-31T16:54 | [#11889](https://github.com/openova-io/openova/pull/11889) | #7087 | fix(catalyst-api): a parent's pages show a child only as a c |
+| 2026-12-31T18:11 | [#11888](https://github.com/openova-io/openova/pull/11888) | #7087 | fix(tenant): an Organization starts only when its order is s |
 | 2026-12-31T16:42 | [#11887](https://github.com/openova-io/openova/pull/11887) | #7087 | fix(bss): an order meets no wrong address and no wrong sente |
 | 2026-12-31T17:18 | [#11886](https://github.com/openova-io/openova/pull/11886) | #7087 | fix(cutover): the independence proof closes no more than it  |
 | 2026-12-31T17:24 | [#11885](https://github.com/openova-io/openova/pull/11885) | #7087 | fix(catalyst-api): a deployment record that was removed does |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T13:01 | [#11880](https://github.com/openova-io/openova/pull/11880) | #7087 | fix(postgres): an upgrade alone brings a database without an |
 | 2026-12-31T13:01 | [#11879](https://github.com/openova-io/openova/pull/11879) | #7087 | fix(observability): a login that a database keeps refusing r |
 | 2026-12-31T15:54 | [#11877](https://github.com/openova-io/openova/pull/11877) | #7087 | fix(catalyst-api): a region is ready only when its cloud's C |
-| 2026-12-31T13:20 | [#11876](https://github.com/openova-io/openova/pull/11876) | #7087 | fix(catalyst-api): a Sovereign's own regions are no entries  |
 
 ---
 

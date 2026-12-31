@@ -70,7 +70,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/mimir | bp-mimir | bp-mimir | unlisted | 23 |
 | platform/model-gateway | bp-model-gateway | bp-model-gateway | unlisted | 81, 81a |
 | platform/mothership-ops | - | - | - | - |
-| platform/nats-jetstream | bp-nats-jetstream | bp-nats-jetstream | unlisted | 07 |
+| platform/nats-jetstream | bp-nats-jetstream | bp-nats-jetstream | listed | 07 |
 | platform/nemo-guardrails | bp-nemo-guardrails | bp-nemo-guardrails | unlisted | - |
 | platform/netbird | bp-netbird | bp-netbird | unlisted | - |
 | platform/network-policies | bp-network-policies | bp-network-policies | unlisted | 26 |
