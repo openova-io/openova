@@ -13,6 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 )
@@ -167,25 +169,25 @@ func TestTheOrganizationsMoveBehindTheFrontTogether(t *testing.T) {
 			// the front carries their hosts as they are now.
 			b.kit(inner)
 			b.now = b.now.Add(time.Hour)
-			stays := func(moment string) {
+			stays := func(moment string, look time.Duration) {
 				t.Helper()
-				if again := b.pass(); again <= 0 || again > frontSettles {
-					t.Errorf("%s: the next look is in %s, want one within %s", moment, again, frontSettles)
+				if again := b.pass(); again != look {
+					t.Errorf("%s: the next look is in %s, want %s", moment, again, look)
 				}
 				b.want(moment, public)
 			}
-			stays("the front was not composed")
+			stays("the front was not composed", frontSettles)
 			if h := frontHosts(t, b.r); h["gatewayPort"] != inner[0] || !reflect.DeepEqual(h["passthrough"], []any{"api.acme.omani.homes"}) {
 				t.Errorf("the front hands %v on to %v, want the passthrough host and the Gateway's inner port", h["passthrough"], h["gatewayPort"])
 			}
 			b.now = b.now.Add(frontSettles)
 			b.crossplane("False", 0)
-			stays("the front could not be composed")
+			stays("the front could not be composed", moveSafetyNet)
 			b.crossplane("True", 1)
-			stays("the front was composed in an older form")
+			stays("the front was composed in an older form", moveSafetyNet)
 			b.crossplane("True", 0)
 			b.now = b.now.Add(-time.Second)
-			stays("the proxies had no time to load it")
+			stays("the proxies had no time to load it", time.Second)
 			b.now = b.now.Add(time.Second)
 
 			// zeta's own pass never came: it moves with acme, in one write.
@@ -238,8 +240,8 @@ func TestTheMoveWaitsForEveryHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.now = b.now.Add(time.Hour)
-	if moving, err := b.r.moveOrganizationListeners(context.Background(), b.r.Client); !moving || err != nil {
-		t.Errorf("moving=%v err=%v: a host is missing on the front", moving, err)
+	if wait, _, err := b.r.moveOrganizationListeners(context.Background(), b.r.Client); wait != moveSafetyNet || err != nil {
+		t.Errorf("wait=%v err=%v: a host is missing on the front", wait, err)
 	}
 	b.want("a host is missing on the front", public)
 }
@@ -250,8 +252,8 @@ func TestAPendingMoveWithoutAFirewallMovesNothing(t *testing.T) {
 	t.Parallel()
 	b := newMoveBed(t, [2]int64{8443, 8080}, false)
 	b.kit([2]int64{8445, 8082})
-	if again := b.pass(); again != frontSettles {
-		t.Errorf("the next look is in %s, want %s", again, frontSettles)
+	if again := b.pass(); again != moveSafetyNet {
+		t.Errorf("the next look is in %s, want %s", again, moveSafetyNet)
 	}
 	b.want("no firewall object", [2]int64{8443, 8080})
 }
@@ -268,5 +270,80 @@ func TestAPendingMoveBringsTheNextPass(t *testing.T) {
 	}
 	if res.RequeueAfter <= 0 || res.RequeueAfter > frontSettles {
 		t.Errorf("the next pass is in %s, want one within %s", res.RequeueAfter, frontSettles)
+	}
+}
+
+// The firewall object wakes the Organizations when Crossplane has composed its
+// present form, and at no other change of it.
+func TestTheFirewallObjectWakesAPendingMove(t *testing.T) {
+	t.Parallel()
+	b := newMoveBed(t, [2]int64{8443, 8080}, true)
+	form := func(status string, lag int64) *unstructured.Unstructured {
+		b.crossplane(status, lag)
+		return b.firewall()
+	}
+	failed, older, composed := form("False", 0), form("True", 1), form("True", 0)
+	changed := consoleFrontChanged()
+	for _, c := range []struct {
+		from, to *unstructured.Unstructured
+		want     bool
+	}{{failed, composed, true}, {older, composed, true}, {failed, older, false}, {composed, composed, false}} {
+		if got := changed.Update(event.UpdateEvent{ObjectOld: c.from, ObjectNew: c.to}); got != c.want {
+			t.Errorf("%v to %v wakes: %v, want %v", c.from.Object["status"], c.to.Object["status"], got, c.want)
+		}
+	}
+	if !changed.Create(event.CreateEvent{Object: composed}) {
+		t.Error("the object that comes wakes nobody")
+	}
+	woken := b.r.organizationsForConsoleFront(context.Background(), composed)
+	if want := []reconcile.Request{{NamespacedName: types.NamespacedName{Name: b.org.Name}}}; !reflect.DeepEqual(woken, want) {
+		t.Errorf("it wakes %v, want %v", woken, want)
+	}
+	composed.SetName("cilium-gateway")
+	if woken := b.r.organizationsForConsoleFront(context.Background(), composed); woken != nil {
+		t.Errorf("the firewall of the shared Gateway wakes %v", woken)
+	}
+}
+
+// The watch begins with the first pass that finds the Gateway on inner ports.
+func TestTheWatchOfTheFirewallBeginsWithTheMove(t *testing.T) {
+	t.Parallel()
+	b := newMoveBed(t, [2]int64{8443, 8080}, true)
+	b.r.consoleFront = newPlatformSeen()
+	begun := func() bool {
+		select {
+		case <-b.r.consoleFront.ch:
+			return true
+		default:
+			return false
+		}
+	}
+	b.pass()
+	if begun() {
+		t.Error("no firewall is switched on, and its kind is watched")
+	}
+	b.kit([2]int64{8445, 8082})
+	b.pass()
+	if !begun() {
+		t.Error("the move is pending, and nothing watches the firewall")
+	}
+}
+
+// No watch tells of another region's Gateway: as long as it is not where this
+// cluster's is, the pass comes back for it.
+func TestARegionThatIsNotSwitchedYetIsLookedAtAgain(t *testing.T) {
+	t.Parallel()
+	f := newMultiRegionFixture(t, false, true, regionGatewayListeners(443, 80))
+	b := &moveBed{T: t, r: f.r, org: f.org}
+	if again := f.r.moveConsoleListeners(context.Background(), f.org); again != 0 {
+		t.Errorf("no region is switched, and the next look is in %s", again)
+	}
+	b.kit([2]int64{8445, 8082})
+	if again := f.r.moveConsoleListeners(context.Background(), f.org); again != moveSafetyNet {
+		t.Errorf("one region of two is switched: the next look is in %s, want %s", again, moveSafetyNet)
+	}
+	(&moveBed{T: t, r: &Reconciler{Client: f.region}, org: f.org}).kit([2]int64{8445, 8082})
+	if again := f.r.moveConsoleListeners(context.Background(), f.org); again != 0 {
+		t.Errorf("both regions are switched, and the next look is in %s", again)
 	}
 }

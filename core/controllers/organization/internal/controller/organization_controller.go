@@ -129,6 +129,11 @@ type Reconciler struct {
 	// nil has no watch to tell.
 	agentPlatform *platformSeen
 
+	// consoleFront tells the watch of the console Gateway's firewall object that
+	// the Gateway stands behind it, or is on its way (tenant_console_move.go).
+	// Nil without SetupWithManager.
+	consoleFront *platformSeen
+
 	// ControllerServiceAccount / ControllerNamespace are this controller's own
 	// ServiceAccount, bound per Org namespace for that read (empty = the
 	// chart defaults, gitops.DefaultControllerServiceAccount / Namespace).
@@ -492,7 +497,9 @@ type httpDoer interface {
 // (offer_source.go, BSS-103). So does a change of the image registry in
 // flux-system/sovereign-variables (image_registry.go) and one of the DNS items
 // (tenant_dns_items.go, CTL-824), and a change of an Organization's agent
-// workers enqueues that Organization (agent_workers_watch.go).
+// workers enqueues that Organization (agent_workers_watch.go). A change of the
+// firewall in front of the console Gateway enqueues the Organizations behind
+// it (tenant_console_move.go).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -511,7 +518,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	r.agentPlatform = newPlatformSeen()
-	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).Complete(r)
+	r.consoleFront = newPlatformSeen()
+	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).
+		WatchesRawSource(r.consoleFrontSource(mgr.GetCache())).Complete(r)
 }
 
 // Reconcile is the controller-runtime entry point. It is called for
@@ -740,8 +749,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// withdrawal below, which writes this TLSReady.
 	tlsCond, tlsRepeatIn := r.repeatFailedIssuance(ctx, &org, tlsCond)
 	// The console Gateway may be on its way behind its firewall or back
-	// (NET-629): the listeners follow it, and a pending move is looked at soon.
-	tlsRepeatIn = requeueWithin(ctrl.Result{RequeueAfter: tlsRepeatIn}, r.moveConsoleListeners(ctx, &org)).RequeueAfter
+	// (NET-629): the listeners follow it. A pending move is woken by the
+	// firewall object (tenant_console_move.go) and comes back once its time to
+	// load is over.
+	tlsRepeatIn = sooner(tlsRepeatIn, r.moveConsoleListeners(ctx, &org))
 	// The console route. An Organization with a pool host says whether the route
 	// is in place, ConsoleRouteReady, in the status of a pass that succeeds or
 	// fails. A hold and a pass that ends in an error keep the live status: a True
