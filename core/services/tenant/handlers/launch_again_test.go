@@ -21,7 +21,7 @@ func ended(typ, data string) *events.Event {
 func refusedLaunch(t *testing.T, h *Handler) *oneTenantStore {
 	t.Helper()
 	s := parkedOrder()
-	if _, err := h.launchFrom(context.Background(), s, "t-1", statusPendingPayment, store.Commerce{}); err != nil {
+	if _, err := h.launchFrom(context.Background(), s, "t-1", statusPendingPayment, anOrder); err != nil {
 		t.Fatal(err)
 	}
 	if err := onOrgCreateFailed(context.Background(), s, ended("provision.org_create_failed",
@@ -36,7 +36,7 @@ func press(t *testing.T, h *Handler, s *oneTenantStore) {
 	t.Helper()
 	time.Sleep(2 * time.Millisecond)
 	rec := httptest.NewRecorder()
-	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", s.t.Status, store.Commerce{})
+	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", s.t.Status, anOrder)
 	if rec.Code != http.StatusOK || s.t.Status != statusProvisioning || s.t.LaunchRun == "" {
 		t.Fatalf("launch again = %d, status %q, mark %q", rec.Code, s.t.Status, s.t.LaunchRun)
 	}
@@ -158,7 +158,7 @@ func TestAdminRelaunch_OfAStuckOneNotAnnounced(t *testing.T) {
 	h := &Handler{Producer: deadProducer{}}
 	s := &oneTenantStore{t: store.Tenant{ID: "t-1", Status: statusProvisioning}}
 	rec := httptest.NewRecorder()
-	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusProvisioning, store.Commerce{})
+	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusProvisioning, anOrder)
 	if rec.Code != http.StatusServiceUnavailable || s.t.Status != statusFailed || s.reason == "" {
 		t.Errorf("%d, status %q, reason %q, want 503, failed and why", rec.Code, s.t.Status, s.reason)
 	}
@@ -198,7 +198,7 @@ func TestAdminRelaunch_TheSecondOfTwoPressesIsRefused(t *testing.T) {
 	mark := s.t.LaunchRun
 	time.Sleep(2 * time.Millisecond)
 	rec := httptest.NewRecorder()
-	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, store.Commerce{})
+	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, anOrder)
 	if rec.Code != http.StatusConflict || s.t.LaunchRun != mark {
 		t.Errorf("the second press = %d, mark %q, want 409 and the mark %q", rec.Code, s.t.LaunchRun, mark)
 	}

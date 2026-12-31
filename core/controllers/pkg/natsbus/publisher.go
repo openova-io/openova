@@ -53,11 +53,23 @@ type Publisher struct {
 // missing publisher degrades the Org-delete path to its pre-#5364 behavior,
 // it never wedges the controller).
 func NewPublisher(url string) (*Publisher, error) {
+	return newPublisher(url, false)
+}
+
+// NewWaitingPublisher is NewPublisher for a program that may start before the
+// broker: it returns while the broker is away and goes on dialing it. Until
+// then Publish answers the error of its ctx.
+func NewWaitingPublisher(url string) (*Publisher, error) {
+	return newPublisher(url, true)
+}
+
+func newPublisher(url string, wait bool) (*Publisher, error) {
 	if url == "" {
 		url = nats.DefaultURL
 	}
 	nc, err := nats.Connect(url,
 		nats.Name("catalyst-controllers-publisher"),
+		nats.RetryOnFailedConnect(wait),
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(2*time.Second),
 		nats.PingInterval(20*time.Second),
