@@ -150,6 +150,7 @@ func newTestBoot(t *testing.T, logURL string, change func(Values)) (*boot, *fake
 	put(t, root, contentVersion, "v1\n")
 	put(t, root, k3sKubeconfig, nodeKubeconfig)
 	put(t, root, nodeLog, "boot log line\n")
+	put(t, root, etcdBackup, etcdFile)
 	for _, f := range append([]string{"sovereign-seal-profile.yaml"}, seedSecrets...) {
 		put(t, root, catalystDir+"/"+f, "SECRET-SEED\n")
 	}

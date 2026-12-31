@@ -242,7 +242,7 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
+    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
     error_message = "SEC-040, SEC-153, SEC-154: first boot must create the namespace catalyst-system and no other, the seed Secret after the apply of the seal profile and the cloud-credentials file, shred that file and the seed file on that line once both succeeded, stop the script on the next line when one failed, (exit $?), and shred flux-bootstrap.yaml on the line after its apply."
   }
 
@@ -548,7 +548,7 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
+    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
     error_message = "SEC-040, SEC-153, SEC-154 (huawei branch): first boot must create the namespace catalyst-system and no other, the seed Secret after the apply of the seal profile and the cloud-credentials file, shred that file and the seed file on that line once both succeeded, stop the script on the next line when one failed, (exit $?), and shred flux-bootstrap.yaml on the line after its apply."
   }
 
@@ -729,7 +729,8 @@ run "golden" {
 # FND-182 (ADR-0036 B1, B3): every control-plane server snapshots its etcd to
 # the Sovereign's bucket. The template writes the k3s configuration file
 # /etc/rancher/k3s/config.yaml.d/etcd-s3.yaml: the schedule, the retention,
-# the bucket and the folder etcd/<region>/, and the bucket's key pair. The key
+# the bucket and the folder etcd/<region>, and the bucket's key pair; the server
+# adds its own name to the folder before K3s starts (ADR-0071). The key
 # is in that file only, readable by root alone, and no etcd flag is on the
 # k3s command line.
 run "etcd_snapshots_go_to_the_bucket" {
