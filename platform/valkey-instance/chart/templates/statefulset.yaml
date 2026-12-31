@@ -1,0 +1,123 @@
+{{- $durable := eq (include "valkey-instance.profile" .) "durable" -}}
+{{- $max := int (include "valkey-instance.maxmemory" .) -}}
+{{- $limit := ternary (mul $max 2) (div (mul $max 4) 3) $durable -}}
+{{- $request := ternary $max (div $limit 2) $durable -}}
+{{- $spec := include "valkey-instance.passwordSpec" . | fromYaml -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "valkey-instance.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "valkey-instance.labels" . | nindent 4 }}
+spec:
+  # One server. A second one without a failover would be a second, empty store.
+  replicas: 1
+  serviceName: {{ include "valkey-instance.name" . }}-headless
+  selector:
+    matchLabels:
+      {{- include "valkey-instance.serverLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "valkey-instance.serverLabels" . | nindent 8 }}
+      annotations:
+        # The server reads both only when it starts.
+        checksum/config: {{ include (print .Template.BasePath "/configmap.yaml") . | sha256sum }}
+        catalyst.openova.io/password-epoch: {{ int $spec.epoch | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "valkey-instance.podSecurity" . | nindent 8 }}
+      initContainers:
+        # Writes the server's configuration with the password on a memory
+        # volume. printf is a builtin of the shell, so the password is in no
+        # argument and no environment variable of any process.
+        - name: write-config
+          image: {{ include "valkey-instance.image" . }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              umask 077
+              password=$(cat /mnt/valkey-password/password)
+              case "$password" in
+                "") echo "the mounted password file is empty" >&2; exit 1 ;;
+                *[!A-Za-z0-9._~-]*) echo "the mounted password has a character that the configuration file does not take" >&2; exit 1 ;;
+              esac
+              cat /etc/valkey/valkey.conf > /run/valkey/valkey.conf
+              printf 'requirepass %s\n' "$password" >> /run/valkey/valkey.conf
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 32Mi}
+          securityContext:
+            {{- include "valkey-instance.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: password, mountPath: /mnt/valkey-password, readOnly: true}
+            - {name: config, mountPath: /etc/valkey, readOnly: true}
+            - {name: run, mountPath: /run/valkey}
+      containers:
+        - name: valkey
+          image: {{ include "valkey-instance.image" . }}
+          command: ["valkey-server", "/run/valkey/valkey.conf"]
+          ports:
+            - name: valkey
+              containerPort: 6379
+              protocol: TCP
+          # Ready: the server answers a client that signs in. While it reads
+          # its append-only file it answers LOADING, which is not PONG.
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - test "$(valkey-cli -h 127.0.0.1 --askpass PING < /mnt/valkey-password/password)" = PONG
+            periodSeconds: 10
+            timeoutSeconds: 5
+          # Alive: the port accepts a connection. A long Lua script or the
+          # reading of a large file must not get the server killed.
+          livenessProbe:
+            tcpSocket:
+              port: valkey
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: {{ $request }}Mi
+            limits:
+              cpu: {{ ternary "250m" "100m" $durable }}
+              memory: {{ $limit }}Mi
+          securityContext:
+            {{- include "valkey-instance.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: password, mountPath: /mnt/valkey-password, readOnly: true}
+            - {name: run, mountPath: /run/valkey, readOnly: true}
+            {{- if $durable }}
+            - {name: data, mountPath: /data}
+            {{- end }}
+      volumes:
+        {{- include "valkey-instance.passwordVolume" . | nindent 8 }}
+        - name: config
+          configMap:
+            name: {{ include "valkey-instance.name" . }}
+        - name: run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+  {{- if $durable }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.volume.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ include "valkey-instance.volumeSize" . }}
+  {{- end }}
