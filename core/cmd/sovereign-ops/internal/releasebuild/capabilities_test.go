@@ -189,7 +189,14 @@ func TestBuildRefusesAGateThatMissesASwitch(t *testing.T) {
 // ways, each image that a slot behind the gate starts is one the rule copies for
 // that Sovereign; and with the capabilities off the rule leaves images out. The
 // login that copies such an image later may push where the image lies.
+//
+// It reads the kit some hundred times and builds chart dependencies, which takes
+// 45 seconds, and 400 with -race: it runs with KIT_CHART_DEPS=required, as its two
+// neighbours do, in the guard release-image-list on every pull request.
 func TestTheKitsCapabilitiesHoldWhatTheyStart(t *testing.T) {
+	if os.Getenv("KIT_CHART_DEPS") != "required" {
+		t.Skip("KIT_CHART_DEPS=required is not set: the test builds the dependencies of kit charts (tree-guards.yaml runs it)")
+	}
 	ctx := context.Background()
 	base, err := readValueSets(realTree, defaultValueSets)
 	if err != nil {
