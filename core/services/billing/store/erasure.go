@@ -27,7 +27,7 @@ const (
 // an answer. The list is written into each erasure when it is requested. A
 // service is on it because it holds the data, whether or not it answers yet:
 // left out, a service that keeps a person's data would not be seen.
-var ErasureServices = []string{"auth", "billing", "chargeback", "organization"}
+var ErasureServices = []string{"auth", "billing", "chargeback", "notification", "organization"}
 
 // The keeping time of the records of a purchase, in months.
 const (
