@@ -5,7 +5,7 @@
 #
 # An Organization, Environment or Region in any request/CR must NAME an
 # existing object. Three source shapes manufactured one instead, and each
-# produced an Application that pointed at nothing (hw307, 2026-11-08:
+# produced an Application that pointed at nothing (2026-11-08:
 # Application sovereign/test → organizationRef "sovereign", environmentRef
 # "sovereign-prod", Pending EnvironmentMissing, plus a stray `sovereign`
 # namespace the API created on demand):

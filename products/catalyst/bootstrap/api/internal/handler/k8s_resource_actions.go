@@ -381,7 +381,7 @@ func (h *Handler) handleApplyOrDryRun(w http.ResponseWriter, r *http.Request, dr
 	// optimistic concurrency, so the apiserver 400s with
 	//   metadata.resourceVersion: Invalid value: 0x0: must be specified for
 	//   an update
-	// (caught live on hw228, bp-wordpress Validate(dry-run)). The sibling
+	// (caught live, bp-wordpress Validate(dry-run)). The sibling
 	// PUT-apply handler (k8s_resource_put_apply.go) already Gets the live
 	// object and stamps its resourceVersion when the caller omits one; the
 	// dry-run/apply path never did. Mirror that: when parsed omits an RV,
@@ -409,7 +409,7 @@ func (h *Handler) handleApplyOrDryRun(w http.ResponseWriter, r *http.Request, dr
 			// CLIENT/permission error, not a server fault; surface 403 like
 			// the sibling read path (clusterread's Get) does. Before this
 			// case a Forbidden fell through to the 500 below, which is the
-			// exact "Validate(dry-run) → HTTP 500" symptom seen on hw228
+			// exact "Validate(dry-run) → HTTP 500" symptom seen live
 			// when catalyst-api's SA lacked blueprints get/update (later
 			// granted by #4862, but the handler must still classify the
 			// error correctly for any cluster where the grant is absent).
@@ -462,7 +462,7 @@ func (h *Handler) handleApplyOrDryRun(w http.ResponseWriter, r *http.Request, dr
 		// permission (4xx) error, not a server fault. This case was the one
 		// missing from the switch below, so a Forbidden bubbled to the 500
 		// default and the console saw "Validate(dry-run)/Commit → HTTP 500"
-		// (caught live on hw228, bp-wordpress). Match the sibling PUT path
+		// (caught live, bp-wordpress). Match the sibling PUT path
 		// (writeK8sUpdateError) + scale/restart/delete (writeResourceMutationError).
 		if apierrors.IsForbidden(updErr) {
 			writeJSON(w, http.StatusForbidden, map[string]string{
@@ -514,7 +514,7 @@ func (h *Handler) handleApplyOrDryRun(w http.ResponseWriter, r *http.Request, dr
 //	400 "yaml metadata.name='alloy' does not match URL name='bp-alloy'"
 //
 // even though it names the very same CR, blocking every full-CR IaC commit for
-// bp-prefixed blueprints (hw232, UAT rows 145/148/154).
+// bp-prefixed blueprints (UAT rows 145/148/154).
 //
 // When (and only when) the resource is a Blueprint AND the URL name is exactly
 // "bp-"+parsed.name, the two are the SAME identity: we stamp the URL form onto

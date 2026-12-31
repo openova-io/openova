@@ -61,7 +61,7 @@ func Pod(p PodSpec) *unstructured.Unstructured {
 	containers := []any{
 		map[string]any{
 			"name":      "main",
-			"image":     "ghcr.io/openova-io/test:1",
+			"image":     "test:1",
 			"resources": resources,
 		},
 	}

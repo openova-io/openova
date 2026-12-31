@@ -1,7 +1,7 @@
 // applications_placement_identity_6344.go — how the placement projection
 // decides that a live Pod belongs to the Application it was asked about.
 //
-// THE DEFECT (#6344, measured on hw298 dep 2540d866403f1f7c, owner session,
+// THE DEFECT (#6344, measured on one installation, owner session,
 // one binary, one pass). Four Applications, all `phase: Ready`, all asked the
 // same question on the same endpoint:
 //
@@ -34,8 +34,8 @@
 //     the only term in the whole path that can emit `cluster: ""` — leaving the
 //     lone Standby and `unresolvedPrimary: true` the walk recorded.
 //
-// So the blast radius is not "Catalog-provisioned apps" (the hw296 reading) and
-// not "spine apps" (the hw298 reading). It is every Application whose name does
+// So the blast radius is not "Catalog-provisioned apps" (the first reading) and
+// not "spine apps" (the second reading). It is every Application whose name does
 // not coincide with a label on its own Pods.
 //
 // THE FIX. Stop asking the route id what the workload is called and ask the
