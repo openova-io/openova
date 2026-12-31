@@ -173,6 +173,23 @@ func TestPass_RunsAnOwedPivotDuringTheHold(t *testing.T) {
 	}
 }
 
+// The hold is the time in which the owner can still take the cutover back: a
+// request for it is work for the engine, and a cutover taken back is not lost.
+func TestRests_AWayBackIsWork(t *testing.T) {
+	clock(t, pivotEnd.Add(time.Hour))
+	t.Setenv(EnvHours, "6")
+	if _, rests := Rests(recorded(nil)); !rests {
+		t.Error("the engine must rest during the hold")
+	}
+	if _, rests := Rests(recorded(map[string]string{"wayBack": "requested"})); rests {
+		t.Error("the engine rests although the owner asked for the way back")
+	}
+	f := &fake{status: map[string]string{"wayBack": "done"}, ended: cutoverreconcile.PivotStep}
+	if Restore(context.Background(), f.ops(), silent) || len(f.status) != 1 {
+		t.Errorf("a cutover taken back is restored: %v", f.status)
+	}
+}
+
 // A failure before the hold, a standing hold and a complete cutover are not this pass's.
 func TestPass_ActsOnlyAfterAHold(t *testing.T) {
 	clock(t, pivotEnd.Add(time.Hour))

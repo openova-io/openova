@@ -313,6 +313,25 @@ describe('DecommissionPage', () => {
     expect((submit as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('ends with the error of a wipe that ended failed, and the wipe can be asked again', async () => {
+    vi.restoreAllMocks()
+    let posted = false
+    const error = 'wipe not complete: a disk is left: ask for the wipe again'
+    serve(cloudOfDeployment({
+      'POST /v1/deployments/dep-1/wipe': () => {
+        posted = true
+        return json(202, { deploymentId: 'dep-1', status: 'wiping' })
+      },
+      'GET /v1/deployments/dep-1': () => json(200, posted ? { ...FAILED_STATE, error } : FAILED_STATE),
+    }))
+    renderPage('dep-1')
+    await fillGates()
+    fireEvent.click(screen.getByTestId('decommission-submit'))
+    await waitFor(() => expect(screen.getByTestId('decommission-error').textContent).toContain('a disk is left'))
+    expect(screen.queryByTestId('decommission-success')).toBeNull()
+    expect((screen.getByTestId('decommission-submit') as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('POSTs the credentials map with the backup payload and renders the report by resource kind', async () => {
     vi.restoreAllMocks()
     const fetchSpy = serve(wipeRoutes({ servers: ['s1'], load_balancers: ['lb1', 'lb2'], networks: [] }))

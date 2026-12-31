@@ -307,16 +307,16 @@ func (c *Client) DeleteZone(ctx context.Context, name string) error {
 // REPLACE is idempotent: PowerDNS replaces the entire rrset with the
 // supplied records, so re-calling with the same set is a no-op.
 type RRSet struct {
-	Name       string    `json:"name"`              // e.g. "console.t110.omani.works."
-	Type       string    `json:"type"`              // "A" / "AAAA" / "CNAME" / "TXT"
-	TTL        int       `json:"ttl"`               // seconds
-	ChangeType string    `json:"changetype"`        // "REPLACE" or "DELETE"
-	Records    []Record  `json:"records,omitempty"` // omitempty so DELETE works without empty array
+	Name       string   `json:"name"`              // e.g. "console.t110.omani.works."
+	Type       string   `json:"type"`              // "A" / "AAAA" / "CNAME" / "TXT"
+	TTL        int      `json:"ttl"`               // seconds
+	ChangeType string   `json:"changetype"`        // "REPLACE" or "DELETE"
+	Records    []Record `json:"records,omitempty"` // omitempty so DELETE works without empty array
 }
 
 // Record is a single resource record inside an RRSet.
 type Record struct {
-	Content  string `json:"content"`  // e.g. "49.12.16.160"
+	Content  string `json:"content"` // e.g. "49.12.16.160"
 	Disabled bool   `json:"disabled"`
 }
 
@@ -357,6 +357,34 @@ func (c *Client) PatchRRSets(ctx context.Context, zone string, rrsets []RRSet) e
 	}
 	return fmt.Errorf("powerdns: patch zone %q status %d: %s",
 		zone, resp.StatusCode, truncate(string(respBody), 256))
+}
+
+// ErrZoneGone is what DeleteRRSets reports when the zone itself does not exist:
+// it holds none of the record sets, so there is nothing left to delete. It is
+// an error so that a caller that does not ask for it never reports a success.
+var ErrZoneGone = errors.New("powerdns: the zone does not exist")
+
+// DeleteRRSets sends the deletions rrsets to zone. When they are refused it
+// reads whether the zone exists (SOV-632): a zone that is gone is ErrZoneGone, a
+// zone that exists is the refusal itself, and a zone that could not be read is
+// the refusal with that reason too, never "gone".
+func DeleteRRSets(ctx context.Context, zones interface {
+	ZoneExists(ctx context.Context, name string) (bool, error)
+	PatchRRSets(ctx context.Context, zone string, rrsets []RRSet) error
+}, zone string, rrsets []RRSet) error {
+	err := zones.PatchRRSets(ctx, zone, rrsets)
+	if err == nil {
+		return nil
+	}
+	exists, readErr := zones.ZoneExists(ctx, zone)
+	switch {
+	case readErr != nil:
+		return fmt.Errorf("%w; whether the zone still exists could not be read: %w", err, readErr)
+	case !exists:
+		return fmt.Errorf("%w: %s", ErrZoneGone, zone)
+	default:
+		return err
+	}
 }
 
 func truncate(s string, max int) string {

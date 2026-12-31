@@ -133,6 +133,7 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/sovereign/cutover/events", h.HandleCutoverEvents)
 	// The owner's own cloud key for the ownership pivot: write only, owner only.
 	rg.Put("/api/v1/sovereign/cutover/own-cloud-key", ownerkey.New(d.log, handler.OwnerKeyDeps(h)).Put)
+	rg.Post("/api/v1/sovereign/cutover/way-back", handler.WayBackRoute(h).Post)
 	// Release delivery after cutover (#7922): a sovereign-admin asks for a later
 	// release candidate; one Job merges it into every region's main, prewarms
 	// what it pins with step 03, then fast-forwards main. See internal/lifecycle.

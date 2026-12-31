@@ -178,10 +178,9 @@ func Wipe(sovereignAdmin bool, calls []providergroup.Call) *Refusal {
 		if ref != nil {
 			return ref
 		}
-		// The body of a wipe carries the keys of the first cloud, whichever they
-		// are, and those of no other.
+		// The body of a wipe carries the keys of every cloud, whichever they are.
 		for j := range needs {
-			needs[j].ServerOnly = i > 0
+			needs[j].ServerOnly = false
 		}
 		in.Needs = append(in.Needs, needs...)
 	}

@@ -65,3 +65,46 @@ func TestRegions_DefaultClientReportsABadKubeconfig(t *testing.T) {
 		t.Errorf("Regions = %d regions, missing %q; want the primary and region-b missing", len(regions), missing)
 	}
 }
+
+// TestAskLocal: after a step skipped as done only a region that was never asked
+// is asked; right after the step every value is replaced. A status that does
+// not exist is an error, never an answer.
+func TestAskLocal(t *testing.T) {
+	for _, c := range []struct {
+		name, active     string
+		onlyIfNeverAsked bool
+		want             string
+		asked            bool
+	}{
+		{"after the step", "v1", false, "v2", true},
+		{"after the step, taken back by hand", "rollback", false, "v2", true},
+		{"skipped, first value", "v1", true, "v2", true},
+		{"skipped, no value", "", true, "v2", true},
+		{"skipped, asked before", "v2", true, "v2", false},
+		{"skipped, taken back by hand", "rollback", true, "rollback", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: "st", Namespace: "ns"},
+				Data:       map[string]string{"registriesYamlActive": c.active, "kept": "yes"},
+			}
+			client := fake.NewSimpleClientset(cm)
+			asked, err := AskLocal(t.Context(), Region{Client: client, NS: "ns", Status: "st"}, c.onlyIfNeverAsked)
+			if err != nil || asked != c.asked {
+				t.Fatalf("AskLocal = %v, %v; want %v", asked, err, c.asked)
+			}
+			got, err := client.CoreV1().ConfigMaps("ns").Get(t.Context(), "st", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Data["registriesYamlActive"] != c.want || got.Data["kept"] != "yes" {
+				t.Errorf("the status is %v, want registriesYamlActive=%s and the other keys kept", got.Data, c.want)
+			}
+		})
+	}
+	for _, skipped := range []bool{true, false} {
+		if asked, err := AskLocal(t.Context(), Region{Client: fake.NewSimpleClientset(), NS: "ns", Status: "st"}, skipped); err == nil || asked {
+			t.Errorf("without a status (skipped=%v): AskLocal = %v, %v; want an error", skipped, asked, err)
+		}
+	}
+}

@@ -140,6 +140,7 @@ type Deployment struct {
 
 	// wipeAskedAt is the first wipe request (docs/adr/0047); see store.Record.
 	wipeAskedAt *time.Time
+	disksLeft   bool // store.Record.DisksLeft
 
 	// kubeconfigBearerHash — hex-encoded SHA-256 of the 32-byte bearer
 	// token templated into the new Sovereign's cloud-init (issue #183).
@@ -431,6 +432,7 @@ func (d *Deployment) toRecord() store.Record {
 		KubeconfigBearerHash: d.kubeconfigBearerHash,
 		AdoptedAt:            d.AdoptedAt,
 		WipeAskedAt:          d.wipeAskedAt,
+		DisksLeft:            d.disksLeft,
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
 		RetryCallsSent:       d.retries.Sent(),
@@ -487,6 +489,7 @@ func fromRecord(rec store.Record) *Deployment {
 		kubeconfigBearerHash: bearerHashOf(rec),
 		AdoptedAt:            rec.AdoptedAt,
 		wipeAskedAt:          rec.WipeAskedAt,
+		disksLeft:            rec.DisksLeft,
 		OwnerEmail:           rec.OwnerEmail,
 		custody:              rec.Custody,
 	}

@@ -131,7 +131,7 @@
     "ORIGIN_REGISTRY_SCHEME": "https",
     "REGISTRY_HOST": "ghcr.io",
     "REGISTRY_PATH_CHARTS": "openova-io",
-    "REGISTRY_PATH_NODE_ARTIFACTS": "node-artifacts",
+    "REGISTRY_PATH_NODE_ARTIFACTS": "openova-io/node-artifacts",
     "REGISTRY_PATH_PROVIDER_PACKS": "openova-io/provider-packs",
     "REGISTRY_PATH_RELEASE": "openova-io/release",
     "REGISTRY_PATH_TOFU_PROVIDERS": "openova-io/tofu-providers",

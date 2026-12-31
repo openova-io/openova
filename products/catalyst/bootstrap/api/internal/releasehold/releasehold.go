@@ -16,6 +16,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wayback"
 )
 
 // EnvHours carries PARENT_RELEASE_AFTER_HOURS of the variables document; empty
@@ -43,9 +44,10 @@ func ViewOf(status map[string]string) *View {
 
 // Rests reports whether the engine has nothing to do before the end of the
 // hold. A key the pivot still owes is work: the engine runs for it, and Before
-// stops it again.
+// stops it again. A way back the owner asked for is work too: the hold is the
+// time in which it is still possible.
 func Rests(status map[string]string) (cutoverreconcile.Hold, bool) {
-	if ownerkey.PivotOwed(status, cutoverreconcile.PivotStep) {
+	if ownerkey.PivotOwed(status, cutoverreconcile.PivotStep) || wayback.Pending(status) {
 		return cutoverreconcile.Hold{}, false
 	}
 	return cutoverreconcile.Rests(status, Now())
@@ -137,6 +139,9 @@ func Before(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger, ste
 func lost(ctx context.Context, ops cutoverreconcile.Ops, status map[string]string) bool {
 	if status["cutoverStartedAt"] != "" || status["cutoverComplete"] == "true" {
 		return false
+	}
+	if wayback.Held(status) {
+		return false // the owner took the cutover back: it is emptied on purpose
 	}
 	if hours, err := cutoverreconcile.ParseHoldHours(os.Getenv(EnvHours)); err == nil && hours == 0 {
 		return false

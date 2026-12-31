@@ -22,6 +22,7 @@ import { AlertCircle, Check, CircleDashed, Hourglass, Loader2 } from 'lucide-rea
 import { Button } from '@/shared/ui/button'
 import { OwnerPanel } from './OwnerPanel'
 import { ReleaseHoldPanel } from './ReleaseHoldPanel'
+import { WayBackPanel } from './WayBackPanel'
 import {
   cutoverStepDef,
   cutoverStepRows,
@@ -346,6 +347,8 @@ export function CutoverProgressCard({
           <CutoverStepRow key={rec.step} def={cutoverStepDef(rec.step)} rec={rec} waiting={rec.step === waiting} />
         ))}
       </ol>
+
+      <WayBackPanel status={status} onForward={onResume} forwarding={resuming} forwardError={resumeError} />
 
       {status.state === 'sovereign' ? (
         <SovereigntyAchievedSummary status={status} />

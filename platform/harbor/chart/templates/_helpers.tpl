@@ -93,7 +93,8 @@ one id: one region, no peer.
 bp-harbor.adminReaders (SEC-343) — the service accounts of this chart's pods
 that read the admin password, as a JSON array: the sign-on configurer, the
 pull-robot Job, the registry-projects Job, the proxy-cache check and the Job
-release-sync-login (SOV-520). Each
+release-sync-login (SOV-520); and, only when registryRetention.enabled is set,
+the registry-retention CronJob (SOV-623). Each
 reads it as the file HARBOR_ADMIN_PASSWORD of its own copy below mounted/,
 which the library's birth Job writes from Secret harbor-admin for each name
 here (templates/generated-secrets.yaml passes them as mountedCopies). The
@@ -101,7 +102,9 @@ upstream Harbor core is no such pod: it reads Secret harbor-admin.
 */}}
 {{- define "bp-harbor.adminReaders" -}}
 {{- $r := .Release.Name -}}
-{{- list (printf "%s-sso-configure" $r) (printf "%s-pull-robot" $r) (printf "%s-registry-projects" $r) (printf "%s-proxy-cache-integrity" $r) (printf "%s-release-sync-login" $r) | toJson -}}
+{{- $readers := list (printf "%s-sso-configure" $r) (printf "%s-pull-robot" $r) (printf "%s-registry-projects" $r) (printf "%s-proxy-cache-integrity" $r) (printf "%s-release-sync-login" $r) -}}
+{{- if .Values.registryRetention.enabled -}}{{- $readers = append $readers (printf "%s-registry-retention" $r) -}}{{- end -}}
+{{- $readers | toJson -}}
 {{- end -}}
 
 {{- /*
@@ -149,6 +152,57 @@ HARBOR_ADMIN_PASSWORD, where the scripts read it. Input: the account. */}}
     readOnly: true
     volumeAttributes:
       secretProviderClass: {{ . }}-admin
+{{- end -}}
+
+{{- /* bp-harbor.registryRetentionPod (SOV-623) — the Pod spec of the CronJob
+registry-retention and of the Job that removes its rules when it is switched
+off. Input: dict "ctx" <root context> "serviceAccount" <account> "args" <list>
+"state" <the declared state as JSON>. */}}
+{{- define "bp-harbor.registryRetentionPod" -}}
+{{- $ctx := .ctx -}}
+serviceAccountName: {{ .serviceAccount }}
+automountServiceAccountToken: false
+enableServiceLinks: false
+restartPolicy: Never
+# Longer than the two minutes in which a run that is cut removes its rules.
+terminationGracePeriodSeconds: 150
+imagePullSecrets:
+  - name: ghcr-pull
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  fsGroup: 65534
+  seccompProfile:
+    type: RuntimeDefault
+containers:
+  - name: registry-retention
+    image: {{ printf "%s:%s" $ctx.Values.releaseSyncLogin.image.repository $ctx.Values.releaseSyncLogin.image.tag | quote }}
+    imagePullPolicy: IfNotPresent
+    args: {{ toJson .args }}
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: [ALL]
+    env:
+      - name: HARBOR_CORE_URL
+        value: "http://{{ $ctx.Release.Name }}-core.{{ $ctx.Release.Namespace }}.svc.cluster.local"
+      - name: REGISTRY_RETENTION
+        value: {{ .state | quote }}
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+    volumeMounts:
+      - name: harbor-admin
+        mountPath: /etc/harbor-admin
+        readOnly: true
+volumes:
+  {{- include "bp-harbor.adminPasswordVolume" .serviceAccount | nindent 2 }}
 {{- end -}}
 
 {{- define "bp-harbor.objectStorageCredentialsSecretName" -}}

@@ -21,8 +21,9 @@
 {{- $cloudCredentials := (.Values.catalystApi.cloudCredentials | default dict).secretProviderClass }}
 {{- /* SOV-810: a mothership provisions Sovereigns, so it always mounts its
   cloud credentials; without a class named it takes the class of the
-  mothership's literal manifest. */}}
-{{- if and (not $cloudCredentials) (eq (.Values.global.sovereignMode | default "sovereign") "mothership") }}
+  mothership's literal manifest. SOV-631: so does any installation that names
+  clouds, whose class secretproviderclass-cloud-credentials.yaml renders. */}}
+{{- if and (not $cloudCredentials) (or (.Values.catalystApi.cloudCredentials | default dict).clouds (eq (.Values.global.sovereignMode | default "sovereign") "mothership")) }}
 {{- $cloudCredentials = "catalyst-api-cloud-credentials" }}
 {{- end }}
 {{- /* ADR-0045: a Sovereign with its own mail server whose parent offers its

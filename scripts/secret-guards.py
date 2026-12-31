@@ -131,11 +131,11 @@ def in_files_of_kind(kind, pattern):
 
 
 def derived_credentials(lines):
-    """G4: a line with sha256sum (not a checksum/ annotation) whose own line or
-    one of the four lines above it names a secret, password, token, seed or salt."""
+    """G4: a line with sha256sum (not a checksum/ annotation, nor a `sha256sum -c` check, which derives nothing)
+    whose own line or one of the four lines above it names a secret, password, token, seed or salt."""
     found = []
     for i, l in enumerate(lines):
-        if "sha256sum" in l and "checksum/" not in l:
+        if "sha256sum" in re.sub(r"sha256sum (-c|--check)(?![\w-])", "", l) and "checksum/" not in l:
             if any(CREDENTIAL_WORD.search(x) for x in lines[max(0, i - 4): i + 1]):
                 found.append(i + 1)
     return found
@@ -584,11 +584,11 @@ FIXTURES = {
         "controls": {
             "platform/a/chart/Chart.yaml": CHART,
             "platform/a/chart/templates/d.yaml": 'checksum/secret: {{ include "x" . | sha256sum }}\n',
-            "platform/a/chart/templates/far.yaml": "token: x\n1\n2\n3\n4\nv: {{ .Values.v | sha256sum }}\n",
+            "platform/a/chart/templates/far.yaml": 'token: x\necho "$d  f.sh"|sha256sum -c||{\n2\n3\n4\nv: {{ .Values.v | sha256sum }}\n',
         },
-        "bad": [("sha256sum on its own credential line",
+        "bad": [("sha256sum on its own credential line, beside a check",
                  {"products/b/chart/Chart.yaml": CHART,
-                  "products/b/chart/templates/n.yaml": "password: {{ .Values.p | sha256sum }}\n"}),
+                  "products/b/chart/templates/n.yaml": 'sha256sum -c l; password=$(echo "$s" | sha256sum | cut -c1-32)\n'}),
                 ("sha256sum four lines below a credential word",
                  {"products/b/chart/Chart.yaml": CHART,
                   "products/b/chart/templates/m.yaml": "salt: x\n1\n2\n3\nv: {{ .Values.v | sha256sum }}\n"})],

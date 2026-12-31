@@ -32,8 +32,31 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
+
+// patient is a provider whose wipe takes patientTime and stops with its
+// context, as a tofu destroy and the calls of a cloud API do.
+type patient struct{ s5Fake }
+
+const (
+	patientName = "patient"
+	patientTime = 300 * time.Millisecond
+)
+
+func (patient) Wipe(ctx context.Context, _ providers.WipeSpec, _ func(string)) (*providers.WipeResult, error) {
+	res := &providers.WipeResult{ProviderPurge: map[string][]string{}}
+	select {
+	case <-ctx.Done():
+		res.Errors = []string{ctx.Err().Error()}
+	case <-time.After(patientTime):
+		res.TofuDestroyed, res.VerifiedZeroOrphans = true, true
+	}
+	return res, nil
+}
+
+func init() { providers.RegisterProvider(patientName, patient{s5Fake{name: patientName}}) }
 
 // ── async destroy kickoff ────────────────────────────────────────────
 
@@ -70,7 +93,8 @@ func TestWipeDeployment_RespondsBeforePurgeCompletes(t *testing.T) {
 		Status:    "failed",
 		StartedAt: time.Now().Add(-10 * time.Minute),
 		Request: provisioner.Request{
-			Provider:            "hetzner",
+			Provider:            patientName,
+			Credentials:         map[string]string{"token": "fixture-not-a-secret"},
 			SovereignFQDN:       "otech-async.omani.works",
 			SovereignDomainMode: "pool",
 		},
@@ -141,8 +165,7 @@ func TestWipeDeployment_RespondsBeforePurgeCompletes(t *testing.T) {
 //
 // This test cancels the ORIGINAL request's context immediately after
 // WipeDeployment acks, then asserts the detached purge goroutine still
-// ran its real network call to completion — i.e. its error is the
-// normal (several-second) auth-rejection shape, NOT an instant
+// ran its provider's destroy to completion, and did not end it with the
 // "context canceled" that a request-bound context would have produced.
 func TestWipeDeployment_PurgeSurvivesRequestContextCancellation(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
@@ -152,7 +175,8 @@ func TestWipeDeployment_PurgeSurvivesRequestContextCancellation(t *testing.T) {
 		Status:    "failed",
 		StartedAt: time.Now().Add(-10 * time.Minute),
 		Request: provisioner.Request{
-			Provider:            "hetzner",
+			Provider:            patientName,
+			Credentials:         map[string]string{"token": "fixture-not-a-secret"},
 			SovereignFQDN:       "otech-detached.omani.works",
 			SovereignDomainMode: "pool",
 		},
@@ -198,13 +222,11 @@ func TestWipeDeployment_PurgeSurvivesRequestContextCancellation(t *testing.T) {
 			t.Errorf("purge error carries a context-cancellation shape (%q) — the purge is still tied to the (now-cancelled) request context, the #5193 bug is NOT fixed", e)
 		}
 	}
-	// A request-bound context would have failed every downstream call
-	// instantly (sub-millisecond). The real network round trip this
-	// test environment observes takes on the order of seconds — assert
-	// the purge actually took that long, proving it ran independently
-	// of the cancelled request context rather than aborting instantly.
+	// A request-bound context would have ended the provider's destroy
+	// instantly. It takes patientTime: assert that the purge lasted, so it
+	// ran independently of the cancelled request context.
 	if purgeElapsed < 200*time.Millisecond {
-		t.Errorf("purge completed %v after the request context was cancelled — too fast for a real network round trip, suggests the purge was aborted by the cancellation instead of running detached", purgeElapsed)
+		t.Errorf("purge completed %v after the request context was cancelled — too fast for the provider's destroy, suggests the purge was aborted by the cancellation instead of running detached", purgeElapsed)
 	}
 }
 
@@ -312,7 +334,8 @@ func TestWipeDeployment_StrandedWipingRecordIsReWipeable(t *testing.T) {
 		Status:    "wiping", // left behind by a dead process
 		StartedAt: time.Now().Add(-45 * time.Minute),
 		Request: provisioner.Request{
-			Provider:            "hetzner",
+			Provider:            patientName,
+			Credentials:         map[string]string{"token": "fixture-not-a-secret"},
 			SovereignFQDN:       "hw268-stranded.omani.works",
 			SovereignDomainMode: "pool",
 		},

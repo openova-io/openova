@@ -212,13 +212,7 @@ func renderings(s *slot, from, to int, seen map[string]bool) ([]map[string]inter
 // knownMissing are the images a switch adds and no release lists, by the switch,
 // each with its reason. An entry covers its switch and its images only, and it
 // is refused once the switch no longer adds the image unlisted.
-var knownMissing = map[string][]string{
-	// No program sets it: only a sovereign-admin who runs a model on a machine
-	// with a graphics processor does. Its engine is more than five gigabytes
-	// compressed, and an image of the list is copied into the registry of every
-	// installation: whether each one carries it is a decision of its own.
-	"SOVEREIGN_VLLM_ENABLED=true": {"/vllm/vllm-openai:"},
-}
+var knownMissing = map[string][]string{}
 
 // added is an image that a rendering with a turned switch gives.
 type added struct {

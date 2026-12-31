@@ -46,6 +46,9 @@ func cutoverStepRetryHarness(
 	t *testing.T, ownerEmail, jobName, status string, objs ...k8sruntime.Object,
 ) (*chi.Mux, *Handler, *fakek8s.Clientset, string) {
 	t.Helper()
+	// One region, declared: the cutover never reads "nobody says how many
+	// regions" as a single region.
+	t.Setenv("CATALYST_CONFIGURED_REGIONS", "one-region")
 
 	js, err := jobs.NewStore(t.TempDir())
 	if err != nil {

@@ -67,6 +67,10 @@ on:
       - 'core/controllers/application/internal/controller/dns_items.go'
       - 'core/controllers/pkg/regionfile/**'
       - 'infra/providers/**'
+      # read by the releasebuild package for the files of a first boot and
+      # by its test of the workers' fetch (nodeartifacts_test.go).
+      - 'infra/node-content/manifest.yaml'
+      - 'platform/cluster-autoscaler-*/chart/templates/_worker-cloudinit.tpl'
       # read by the releasebuild package's test of every Blueprint's chart
       # reference (release_forms_test.go).
       - 'platform/*/blueprint.yaml'

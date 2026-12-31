@@ -8,13 +8,15 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverready"
 )
 
 // helmLabel builds the exact `helm.sh/chart` value Helm emits for this chart,
 // so the fixtures cannot drift from the real label shape. Proven against a real
 // `helm template` render in TestCutoverStepCarriesChartVersionFromRealLabelShape.
 func helmLabel(version string) string {
-	return cutoverChartNameForFloor + "-" + version
+	return cutoverready.Chart + "-" + version
 }
 
 func stepAt(name, version string) cutoverStep {

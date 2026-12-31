@@ -71,6 +71,9 @@ func testDeps(reg map[string]string, charts string) deps {
 			return out, copyTree(filepath.Join(charts, path.Base(r.Repo)+"-"+r.Tag), out, "")
 		},
 		render: helmTemplate("helm"),
+		download: func(_ context.Context, url string) ([]byte, error) {
+			return []byte("the file at " + url + "\n"), nil
+		},
 	}
 }
 
@@ -212,6 +215,7 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 	}
 	r := readRelease(t, out)
 	packDigest, packFiles := artifact(t, out, "openova-io/provider-packs/example:1.4.0")
+	node := func(name string) string { return rawArtifact(t, out, "openova-io/node-artifacts/"+name) }
 	got, sources := map[string]bool{}, map[string]string{}
 	var rows []string
 	for _, a := range r.Artifacts {
@@ -228,7 +232,11 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 	}
 	want := []string{
 		"chart openova-io/bp-alpha " + dg("a") + " 1.0.0", "chart openova-io/bp-beta " + dg("b") + " 2.0.0",
-		"chart openova-io/bp-gamma " + dg("c") + " 0.3.0", "image openova-io/openova/beta-worker " + dg("3") + " 0.4.0",
+		"chart openova-io/bp-gamma " + dg("c") + " 0.3.0",
+		"node-artifact openova-io/node-artifacts/flux-install " + node("flux-install:v2.1.0") + " v2.1.0",
+		"node-artifact openova-io/node-artifacts/gateway-api-experimental-install " + node("gateway-api-experimental-install:v1.2.0") + " v1.2.0",
+		"node-artifact openova-io/node-artifacts/k3s-install " + node("k3s-install:v1.32.9-k3s1") + " v1.32.9-k3s1",
+		"image openova-io/openova/beta-worker " + dg("3") + " 0.4.0",
 		"image openova-io/openova/sovereign-ops " + dg("5") + " abc1234", "provider-pack openova-io/provider-packs/example " + packDigest + " 1.4.0",
 		"tofu-provider openova-io/tofu-providers/hashicorp/random sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e 3.9.1",
 		"image proxy-dockerhub/fixture/alpha " + dg("1") + " 1.2.3", "image proxy-dockerhub/library/busybox " + dg("6") + " 1.36",
@@ -263,7 +271,7 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 		!strings.Contains(string(k), "- 03-sovereign-object.yaml\n- sovereign-release.yaml\n") {
 		t.Errorf("sovereign-release.yaml:\n%s\nkustomization.yaml:\n%s", cm, k)
 	}
-	if evidence[0] != "commit "+sha || !strings.Contains(evidence[2], "13 artifacts: 3 chart, 7 image, 1 xpkg, 1 tofu-provider, 1 provider-pack") {
+	if evidence[0] != "commit "+sha || !strings.Contains(evidence[2], "16 artifacts: 3 chart, 7 image, 1 xpkg, 1 tofu-provider, 1 provider-pack, 3 node-artifact") {
 		t.Errorf("evidence %q", evidence)
 	}
 }
@@ -420,6 +428,10 @@ func TestKitOnlyBuildIsTheKitOfTheRelease(t *testing.T) {
 		},
 		render: func(context.Context, string, string, string, string) ([]byte, error) {
 			t.Error("--kit-only rendered")
+			return nil, errors.New("no")
+		},
+		download: func(context.Context, string) ([]byte, error) {
+			t.Error("--kit-only downloaded a file")
 			return nil, errors.New("no")
 		}}
 	evidence, err := mainWith(context.Background(), []string{"--repo", repo, "--commit", sha, "--version", "1.4.0", "--out", only, "--kit-only"}, io.Discard, none)

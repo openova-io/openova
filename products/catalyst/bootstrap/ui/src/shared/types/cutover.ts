@@ -359,6 +359,10 @@ export interface CutoverStatus {
   bootstrapKeyDeadAt?: string
   /** The hold before the parent lets go, once the engine has recorded it (ADR-0061). */
   releaseHold?: CutoverReleaseHold
+  /** The owner's way back: `requested` until the engine has served it, then `done`. */
+  wayBack?: string
+  /** Why the requested way back did not succeed. The engine records it as failed step `way-back`, which is no step of the chain. */
+  wayBackError?: string
 }
 
 /** The hours the Sovereign stands complete before its parent lets go. RFC 3339 UTC. */
@@ -380,9 +384,9 @@ function parseReleaseHold(raw: Record<string, unknown>): CutoverReleaseHold | un
   }
 }
 
-/** Whether the chain rests in the hold: it is recorded, and the parent's step has not begun. */
+/** Whether the chain rests in the hold: it is recorded, the parent's step has not begun, and no way back is asked for. */
 export function releaseHoldStands(status: CutoverStatus): boolean {
-  if (status.releaseHold === undefined || status.state === 'sovereign' || status.failedStep !== undefined) return false
+  if (status.releaseHold === undefined || status.state === 'sovereign' || status.failedStep !== undefined || status.wayBack === 'requested') return false
   const row = (id: KnownCutoverStepID) => status.steps.find((s) => s.step === id)?.status ?? 'pending'
   return row('ownership-pivot') === 'done' && row('parent-release') === 'pending'
 }
@@ -608,6 +612,8 @@ export function parseCutoverStatus(input: unknown): CutoverStatus {
     failedStep: isCutoverStepID(failedStep) ? failedStep : undefined,
     autoRetry: parseAutoRetry(raw, failedStep),
     error: firstString(raw.error, raw.lastError),
+    wayBack: firstString(raw.wayBack, rawKey(raw, 'wayBack')),
+    wayBackError: failedStep === 'way-back' ? (lastError ?? 'No reason was recorded.') : undefined,
     ...parseOwner(raw, cutoverComplete, failedStep),
     releaseHold: parseReleaseHold(raw),
   }

@@ -129,7 +129,9 @@ PY
   render -f "$TMP/6-$set-values.yaml" > "$TMP/6-$set.yaml"
   r6="$(inspect "$TMP/6-$set.yaml")"
   if [ "$set" = full ]; then
-    want="$PUBLIC_DEFAULT | $PRIVATE_DEFAULT | proxy-vulndb | https://ghcr.io"
+    # The full values name the origin's own paths of the node files and of the
+    # provider binaries, whose first segment is the project openova-io.
+    want="$PUBLIC_DEFAULT | openova-io | proxy-vulndb | https://ghcr.io"
   else
     want="$PUBLIC_DEFAULT | $PRIVATE_DEFAULT |  | "
   fi

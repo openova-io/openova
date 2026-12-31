@@ -162,7 +162,7 @@ func TestWipe(t *testing.T) {
 	if got.Provider != Name || got.Credentials[credAccessKey] != "fixture-access" || got.Credentials[credSecretKey] != "fixture-not-a-secret" {
 		t.Fatalf("destroy request %+v", got)
 	}
-	if len(progress) != 1 || !strings.Contains(strings.Join(res.Errors, "\n"), "sweep and verification not run") {
+	if len(progress) != 1 || !strings.Contains(strings.Join(res.Errors, "\n"), "verification not run") {
 		t.Fatalf("progress %v errors %v", progress, res.Errors)
 	}
 

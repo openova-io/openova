@@ -67,6 +67,13 @@ func HoldRecorded(status map[string]string) bool {
 	return status[HoldStartedKey] != "" || status[HoldUntilKey] != ""
 }
 
+// HoldCleared empties the record of the hold in patch: a cutover that is taken
+// back runs its pivot again, and its hold then counts from that later end.
+func HoldCleared(patch map[string]string) map[string]string {
+	patch[HoldStartedKey], patch[HoldUntilKey], patch[HoldHoursKey] = "", "", ""
+	return patch
+}
+
 // HoldOf judges the hold over the status ConfigMap. The hold counts from the
 // end of PivotStep, so a record that could not be written gets the same end
 // when it is written later.

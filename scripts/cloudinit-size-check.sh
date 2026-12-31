@@ -449,6 +449,9 @@ fixture_worker_hetzner() {
     k3s_version                = "v1.31.5+k3s1"
     k3s_token                  = "0123456789abcdef0123456789abcdef"
     cp_private_ip              = "10.0.1.2"
+    origin_registry_scheme       = "https"
+    origin_registry_host         = "registry.example.test"
+    registry_path_node_artifacts = "openova-io/node-artifacts"
     enable_unattended_upgrades = true
     enable_fail2ban            = true
 HCL
@@ -461,6 +464,9 @@ fixture_worker_huawei() {
     k3s_version                = "v1.31.5+k3s1"
     k3s_token                  = "0123456789abcdef0123456789abcdef"
     cp_private_ip              = "10.0.1.2"
+    origin_registry_scheme       = "https"
+    origin_registry_host         = "registry.example.test"
+    registry_path_node_artifacts = "openova-io/node-artifacts"
     region                     = "me-east-215-a"
     enable_unattended_upgrades = true
     enable_fail2ban            = true

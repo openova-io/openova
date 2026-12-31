@@ -311,8 +311,8 @@ var tofuDestroy = func(ctx context.Context, req provisioner.Request, events chan
 // Wipe runs the canonical purge sequence:
 //
 //  0. Before it (CLD-116, wipe_before_destroy.go), by named steps, what the
-//     destroy cannot remove on this cloud: the bucket, the listeners and the
-//     NAT rules; the report names them under before_destroy_<step>.
+//     destroy cannot remove on this cloud: the bucket, the listeners, the
+//     pools with their members and the NAT rules; the report names them under before_destroy_<step>.
 //  1. `tofu destroy` against the per-deployment workdir.
 //  2. Huawei-side orphan sweep — query ECS / VPC / EIP / SG by the
 //     canonical `catalyst.openova.io/deployment-id` tag and delete in
@@ -433,7 +433,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		// clean pass doesn't inherit stale entries from a prior one.
 		out.ResidualOrphans = map[string][]string{}
 		out.VerifiedZeroOrphans = false
-		verifyZeroOrphans(ctx, client, hw, region, scope, progress, out)
+		answered := verifyZeroOrphans(ctx, client, hw, region, scope, progress, out)
 		// #4046 (2026-06-21 live audit): break on the FULL zero-orphans
 		// verdict, not just the 3-kind quota sum (networks/nat_gateways/
 		// floating_ips). The old quota-only condition broke the retry the
@@ -452,6 +452,10 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 			totalResidual += len(names)
 		}
 		if wipeRetryShouldBreak(out) {
+			break
+		}
+		if !answered {
+			progress("the cloud answered none of the lists: no further pass, the wipe is not verified and can be asked again")
 			break
 		}
 		if pass < maxPurgePasses {
@@ -528,8 +532,9 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// buckets whose policies name them.
 	purgeIAMUsers(client, hw, region, scope, progress, out)
 
-	// Step 4 (#5028) — the detached volumes of the storage driver.
-	p.reapDetachedVolumes(ctx, spec, hw, region, progress)
+	// Step 4 (#5028) — the detached volumes of the storage driver, once: nothing
+	// on a free volume says whose it is, so no pass repeats this deletion.
+	p.reapDetachedVolumes(ctx, spec, hw, region, progress, out)
 
 	return out, nil
 }
@@ -562,6 +567,10 @@ func dedupProviderPurge(out *providers.WipeResult) {
 // passes without the pause.
 var purgeSettle = func(pass int) time.Duration { return time.Duration(20*pass) * time.Second }
 
+// computePortsSettle is the pause in which the cloud releases the ports of the
+// servers just deleted. A variable for the same reason.
+var computePortsSettle = 45 * time.Second
+
 // wipeRetryShouldBreak decides whether the Wipe() purge-retry loop may
 // stop. #4046 (2026-06-21 live audit): it returns true ONLY when the
 // post-pass verify found ZERO residual orphans across EVERY resource kind
@@ -592,22 +601,41 @@ func wipeRetryShouldBreak(out *providers.WipeResult) bool {
 //
 // G103 (Refs #2670) acceptance: post-wipe account must contain
 // 0 VPCs / EIPs / NATs / ECSs / keypairs of the deployment.
-func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope, progress func(msg string), out *providers.WipeResult) {
+//
+// A list that failed is an error of out and never a verified wipe. A server of
+// the deployment that still stands keeps its disks, and servers that could not
+// be listed may: both are the DisksLeft of out. answered is false when the cloud
+// answered no list at all.
+func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope, progress func(msg string), out *providers.WipeResult) (answered bool) {
 	progress("verifying zero orphans (G103 #2670 post-wipe gate)")
 	if out.ResidualOrphans == nil {
 		out.ResidualOrphans = map[string][]string{}
 	}
+	unread := 0
+	read := func(kind string, err error) bool {
+		if err != nil {
+			unread++
+			out.Errors = append(out.Errors, "the wipe is not verified, "+kind+" could not be listed: "+err.Error())
+		} else {
+			answered = true
+		}
+		return err == nil
+	}
 
 	// ECS residuals.
-	if servers, err := listECSByNamePrefix(ctx, client, hw, region, scope); err == nil {
-		for _, s := range servers {
-			out.ResidualOrphans["servers"] = append(out.ResidualOrphans["servers"], s.Name)
-		}
+	servers, err := listECSByNamePrefix(ctx, client, hw, region, scope)
+	out.DisksLeft = !read("servers", err) || len(servers) > 0
+	for _, s := range servers {
+		out.ResidualOrphans["servers"] = append(out.ResidualOrphans["servers"], s.Name)
+	}
+	if len(servers) > 0 {
+		out.Errors = append(out.Errors, "servers still stand, with their disks: "+strings.Join(out.ResidualOrphans["servers"], ", "))
 	}
 
 	// EIP residuals — the deployment's bandwidth name.
 	eipSeen := map[string]bool{}
-	if eips, err := listEIPsByNamePrefix(ctx, client, hw, region, scope); err == nil {
+	eips, err := listEIPsByNamePrefix(ctx, client, hw, region, scope)
+	if read("addresses", err) {
 		for _, e := range eips {
 			if eipSeen[e.Address] {
 				continue
@@ -618,35 +646,40 @@ func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, reg
 	}
 
 	// NAT residuals.
-	if nats, err := listNATsByName(ctx, client, hw, region, scope); err == nil {
+	nats, err := listNATsByName(ctx, client, hw, region, scope)
+	if read("NAT gateways", err) {
 		for _, n := range nats {
 			out.ResidualOrphans["nat_gateways"] = append(out.ResidualOrphans["nat_gateways"], n.Name)
 		}
 	}
 
 	// VPC residuals.
-	if vpcs, err := listVPCsByName(ctx, client, hw, region, scope); err == nil {
+	vpcs, err := listVPCsByName(ctx, client, hw, region, scope)
+	if read("networks", err) {
 		for _, v := range vpcs {
 			out.ResidualOrphans["networks"] = append(out.ResidualOrphans["networks"], v.Name)
 		}
 	}
 
 	// SG residuals.
-	if sgs, err := listSGsByName(ctx, client, hw, region, scope); err == nil {
+	sgs, err := listSGsByName(ctx, client, hw, region, scope)
+	if read("security groups", err) {
 		for _, sg := range sgs {
 			out.ResidualOrphans["firewalls"] = append(out.ResidualOrphans["firewalls"], sg.Name)
 		}
 	}
 
 	// ELB residuals.
-	if elbs, err := listELBsByName(ctx, client, hw, region, scope.owns); err == nil {
+	elbs, err := listELBsByName(ctx, client, hw, region, scope.owns)
+	if read("load balancers", err) {
 		for _, lb := range elbs {
 			out.ResidualOrphans["load_balancers"] = append(out.ResidualOrphans["load_balancers"], lb.Name)
 		}
 	}
 
 	// Keypair residuals.
-	if kps := listKeypairs(client, hw, region, scope); len(kps) > 0 {
+	kps, err := listKeypairs(client, hw, region, scope)
+	if read("key pairs", err) && len(kps) > 0 {
 		out.ResidualOrphans["keypairs"] = append(out.ResidualOrphans["keypairs"], kps...)
 	}
 
@@ -656,12 +689,18 @@ func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, reg
 	for _, names := range out.ResidualOrphans {
 		totalResiduals += len(names)
 	}
+	if totalResiduals == 0 && unread > 0 {
+		out.VerifiedZeroOrphans = false
+		out.ResidualOrphans = nil
+		progress(fmt.Sprintf("the wipe is not verified: %d kind(s) of resources could not be listed", unread))
+		return answered
+	}
 	if totalResiduals == 0 {
 		out.VerifiedZeroOrphans = true
 		progress("verified zero orphans — wipe contract honoured")
 		// Drop the empty map so consumers can compare against nil.
 		out.ResidualOrphans = nil
-		return
+		return answered
 	}
 	out.VerifiedZeroOrphans = false
 	out.Errors = append(out.Errors, fmt.Sprintf(
@@ -671,6 +710,7 @@ func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, reg
 	for kind, names := range out.ResidualOrphans {
 		progress(fmt.Sprintf("RESIDUAL ORPHAN: %d %s entries survived wipe: %v", len(names), kind, names))
 	}
+	return answered
 }
 
 // ListServers returns the Huawei-side ECS inventory for one
@@ -1218,9 +1258,18 @@ func sweepNeutronOrphans(ctx context.Context, client *http.Client, hw hwCreds, r
 
 // listKeypairs returns the names of the project's ECS keypairs that carry
 // the deployment's identity.
-func listKeypairs(client *http.Client, hw hwCreds, region string, scope deploymentScope) []string {
+func listKeypairs(client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]string, error) {
 	base := fmt.Sprintf("%s/v2/%s/os-keypairs", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
-	resp, _, _ := doSignedRequest(client, hw, http.MethodGet, base, nil)
+	resp, status, err := doSignedRequest(client, hw, http.MethodGet, base, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status >= 400 {
+		if status == http.StatusNotFound {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("status %d: %s", status, snippet(resp, 240))
+	}
 	var keyList struct {
 		Keypairs []struct {
 			Keypair struct {
@@ -1228,20 +1277,23 @@ func listKeypairs(client *http.Client, hw hwCreds, region string, scope deployme
 			} `json:"keypair"`
 		} `json:"keypairs"`
 	}
-	_ = json.Unmarshal(resp, &keyList)
+	if err := json.Unmarshal(resp, &keyList); err != nil {
+		return nil, err
+	}
 	var names []string
 	for _, k := range keyList.Keypairs {
 		if scope.owns(k.Keypair.Name) {
 			names = append(names, k.Keypair.Name)
 		}
 	}
-	return names
+	return names, nil
 }
 
 // sweepKeypairs removes the ECS keypairs of the deployment. Wave 5.155.
 func sweepKeypairs(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope, progress func(msg string), out *providers.WipeResult) {
 	base := fmt.Sprintf("%s/v2/%s/os-keypairs", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
-	for _, name := range listKeypairs(client, hw, region, scope) {
+	names, _ := listKeypairs(client, hw, region, scope) // a failed list is named by verifyZeroOrphans, which asks again
+	for _, name := range names {
 		_, _, _ = doSignedRequest(client, hw, http.MethodDelete, base+"/"+name, nil)
 		out.ProviderPurge["keypairs"] = append(out.ProviderPurge["keypairs"], name)
 		progress("deleted keypair " + name)
@@ -1571,7 +1623,7 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(45 * time.Second):
+		case <-time.After(computePortsSettle):
 		}
 	}
 
@@ -2341,6 +2393,21 @@ func deleteEVSVolume(ctx context.Context, client *http.Client, hw hwCreds, regio
 // Returns the count of volumes reaped (or would-reap, in log-only mode).
 // Idempotent + safe to run during active provisioning.
 func (p *Provider) SweepOrphanEVS(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+	deleted, _, err := sweepEVS(ctx, hw, region, activeDepIDPrefixes, destructive, progress)
+	return deleted, err
+}
+
+// evsStillLeaving says whether a volume would be reclaimable but for its
+// state: attached to no server, or being detached, and not (yet) available. A
+// volume attached to a server is not: nothing tells whose it is.
+func evsStillLeaving(v hwEVSVolume, activeDepIDPrefixes map[string]struct{}) bool {
+	return v.Status != "available" && (len(v.Attachments) == 0 || v.Status == "detaching") &&
+		isReclaimableOrphanEVS(v.Name, "available", 0, v.Metadata, activeDepIDPrefixes)
+}
+
+// sweepEVS is SweepOrphanEVS that also returns the volumes it leaves behind,
+// each with its reason: one whose delete failed, one that evsStillLeaving names.
+func sweepEVS(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (deleted int, left []string, err error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -2352,20 +2419,22 @@ func (p *Provider) SweepOrphanEVS(ctx context.Context, hw hwCreds, region string
 	listURL := fmt.Sprintf("%s/v2/%s/cloudvolumes/detail", endpointFor("evs", region, hw.Domain), projectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, listURL, nil)
 	if err != nil {
-		return 0, fmt.Errorf("list volumes: %w", err)
+		return 0, nil, fmt.Errorf("list volumes: %w", err)
 	}
 	if status >= 400 {
-		return 0, fmt.Errorf("list volumes: status %d: %s", status, snippet(resp, 240))
+		return 0, nil, fmt.Errorf("list volumes: status %d: %s", status, snippet(resp, 240))
 	}
 	var decoded struct {
 		Volumes []hwEVSVolume `json:"volumes"`
 	}
 	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return 0, fmt.Errorf("decode volumes: %w", err)
+		return 0, nil, fmt.Errorf("decode volumes: %w", err)
 	}
-	deleted := 0
 	for _, v := range decoded.Volumes {
 		if !isReclaimableOrphanEVS(v.Name, v.Status, len(v.Attachments), v.Metadata, activeDepIDPrefixes) {
+			if evsStillLeaving(v, activeDepIDPrefixes) {
+				left = append(left, v.Name+" (status "+v.Status+")")
+			}
 			if strings.HasPrefix(v.Name, "pvc-") {
 				progress(fmt.Sprintf("sweep orphan EVS %s (status=%s, attachments=%d): skipped (in-use or active deployment)", v.Name, v.Status, len(v.Attachments)))
 			}
@@ -2384,26 +2453,29 @@ func (p *Provider) SweepOrphanEVS(ctx context.Context, hw hwCreds, region string
 		// deadline still bounds the pass.
 		select {
 		case <-ctx.Done():
-			return deleted, ctx.Err()
+			return deleted, left, ctx.Err()
 		case <-time.After(evsDeleteSpacing):
 		}
 		dstatus, derr := deleteEVSVolume(ctx, client, hw, region, projectID, v.ID)
 		if derr != nil {
 			progress(fmt.Sprintf("sweep orphan EVS %s: DELETE failed: %v", v.Name, derr))
+			left = append(left, v.Name+" (delete: "+derr.Error()+")")
 			continue
 		}
 		if dstatus == http.StatusTooManyRequests {
 			progress(fmt.Sprintf("sweep orphan EVS %s: still 429 after %d backoff retries — leaving for the next pass", v.Name, evsDelete429MaxRetries))
+			left = append(left, v.Name+" (delete: status 429)")
 			continue
 		}
 		if dstatus >= 400 && dstatus != http.StatusNotFound {
 			progress(fmt.Sprintf("sweep orphan EVS %s: DELETE status %d", v.Name, dstatus))
+			left = append(left, fmt.Sprintf("%s (delete: status %d)", v.Name, dstatus))
 			continue
 		}
 		progress(fmt.Sprintf("sweep orphan EVS %s: deleted", v.Name))
 		deleted++
 	}
-	return deleted, nil
+	return deleted, left, nil
 }
 
 // deleteVPCPeeringsTouching removes every VPC peering whose requester or

@@ -606,6 +606,91 @@ proxyCacheIntegrity:
   schedule: "17 * * * *"
   metricsPort: 9090
 
+# ─── Retention rules and garbage collection (SOV-623) ─────────────────────
+# templates/registry-retention-cronjob.yaml: on schedule a CronJob brings
+# Harbor's retention rules of the projects named here to these values and reads
+# them back. The garbage collection is a switch of its own, below. OFF by
+# default: an
+# installation switches it on in its own values, and from that night on Harbor
+# deletes. A DELETED TAG DOES NOT COME BACK; only a new build brings its image.
+# Look first with Harbor's own dry run of the retention.
+#
+# Harbor keeps an artifact that ANY of these holds for, and deletes the rest:
+#   - a tag that a release's bill of materials names
+#   - a tag that matches keepTags, or no tag at all (named by digest only)
+#   - pulled within pulledWithinDays, or pushed within pushedWithinDays
+#   - one of the newestPerRepository newest builds of its repository
+#
+# WARNING, an image in use can be deleted: Harbor cannot know which digests
+# running workloads use. An image or chart that no release's bill names (a tag
+# set by hand or moved by an automation, a release candidate, a chart version
+# that a customer's Application pins) goes when it was pushed more than
+# pushedWithinDays ago, last pulled more than pulledWithinDays ago and is not
+# among the newest, ALSO WHILE IT RUNS: a node that holds an image does not pull
+# it again. Before switching on compare the dry run with the digests and chart
+# versions that run. Keep pulledWithinDays longer than a node or a workload stays
+# unchanged. A tag immutability rule in Harbor protects a tag for good.
+#
+# WARNING, the newest are counted as builds, not as days: signatures,
+# attestations (sha256-* tags) and artifacts without a tag take no place, but
+# every other tagged artifact does, a test build and an image pushed again too.
+# A repository built ten times a day has 20 newest builds of two days.
+#
+# Harbor would go on by the last rules it holds, so they never outlive the run
+# that keeps them current: a run that fails (a bill that cannot be read, a Harbor
+# that refuses a write) removes the rules it wrote, and the next good run writes
+# them again. Switching off removes them too: the upgrade first runs a Job
+# (pre-upgrade hook) that removes the rules this feature wrote and only those,
+# and an upgrade whose Job fails is refused. Rules that a person had set in a
+# project named here are overwritten and do not come back. What cannot remove
+# them: a Harbor that does not answer, a CronJob that is suspended or whose Pod
+# never starts, and a release that is uninstalled instead of switched off; then
+# delete the projects' retention rules in Harbor by hand.
+#
+# A pull-through project (a cache of an upstream registry) is refused: its rules
+# and its content are never touched.
+#
+# To switch it on, set also harbor.registry.upload_purging to enabled true, age
+# 24h, dryrun false: the registry itself then removes uploads that were not
+# finished within a day. The render refuses without it.
+registryRetention:
+  enabled: false
+  # When the CronJob compares and repairs; it starts no deletion.
+  schedule: "20 * * * *"
+  # Hosted first-party projects to govern, for example [openova-io].
+  projects: []
+  # Repositories <project>/<repository> whose tags are releases' bills of
+  # materials. One that cannot be read fails the run, and the rules are removed.
+  releaseBills: []
+  # True only where no bill lies in this registry and keepTags name every
+  # release; one of the two is required. The keepTags must then hold more than
+  # stable, latest and sha256-*, which name no release: the render refuses it.
+  releasesNamedByKeepTags: false
+  # sha256-* are the tags of signatures and attestations.
+  keepTags: ["stable", "latest", "sha256-*"]
+  # Repositories, without the project, that no rule touches. Before
+  # registryRetention is switched on, protect the node-artifacts packages unless a
+  # release's bill names them, because a node fetches its k3s install file from
+  # there: add "node-artifacts/**" here where they lie inside a governed
+  # project, and leave a project of that name out of `projects`.
+  excludeRepositories: ["release/**", "release-candidates/**", "provider-packs/**"]
+  pulledWithinDays: 90
+  pushedWithinDays: 30
+  # Builds: tagged artifacts without the signatures and attestations.
+  newestPerRepository: 20
+  # Harbor's schedules have six fields, seconds first; the time is UTC.
+  retentionCron: "0 0 1 * * *"
+  # The garbage collection of the whole registry, OFF by default and not switched
+  # on by registryRetention.enabled. A REGISTRY'S PROXY CACHE IS NEVER TOUCHED,
+  # and this collection cannot keep to that: it works on the whole registry, so it
+  # also frees the unreferenced layers inside the proxy caches. It deletes no
+  # artifact. Without it the retention removes the entries of old images, but
+  # their layers stay on the disk. Read only while registryRetention.enabled.
+  collection:
+    enabled: false
+    cron: "0 0 3 * * *"
+    workers: 1
+
 # ─── Catalyst overlay values (consumed by templates/ in this chart) ──────
 # Reserved for Catalyst-side overlays added in a follow-up PR once
 # bp-harbor is consumed in clusters/_template/:

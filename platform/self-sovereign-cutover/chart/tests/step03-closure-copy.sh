@@ -29,7 +29,9 @@
 #       both copies take the platforms of the nodes of BOTH regions and keep whole what a node, a Pod
 #       or a workload without a Pod names in either region, each kind judged alone, the follower's also
 #       what step 03 kept whole; a region whose document, nodes, Pods or workloads cannot be read stops
-#       the step by its name before a Job is made there; a kind the region does not have is not read.
+#       the step by its name before a Job is made there; a kind the region does not have is not read;
+#   (i) a replica region without a mounted kubeconfig fails the step (SOV-622), and a single-region
+#       Sovereign goes on.
 # Before the change step 03 ran the skopeo copy of the enumerated images: (a) fails there.
 #
 # Usage: bash tests/step03-closure-copy.sh [CHART_DIR]
@@ -482,6 +484,20 @@ done
 env -i PATH="${W}/bin:${PATH}" W="${W}" ARGS="${W}/args.none" timeout 60 sh "${W}/copy.sh" >"${W}/copy.out" 2>&1; rc=$?
 [ "${rc}" = 1 ] && grep -q 'FATAL: .* no platforms of the nodes' "${W}/copy.out" && [ ! -e "${W}/args.none" ] \
   && pass "the follower's script stops when it is not told the platforms" || fail "the follower's script without platforms: exit ${rc}, $(paste -sd'|' - <"${W}/copy.out")"
+
+echo "[step03-closure-copy] (i) a replica region needs its kubeconfig; a single region goes on"
+second() { # second <case> <run.sh> <sec_any> <exit code> <words of the output, may be empty>
+  { echo "set -eu"; echo "sec_any=$3"; awk '/^if \[ "\$\{sec_any\}" != "true" \]; then$/{p=1} p {print} p && /^fi$/{exit}' "$2"; } >"${TMP}/second.sh"
+  env -i PATH="${PATH}" timeout 20 sh "${TMP}/second.sh" >"${TMP}/second.out" 2>&1; local rc=$?
+  [ "$(wc -l <"${TMP}/second.sh")" -ge 5 ] && [ "${rc}" = "$4" ] && grep -q -- "$5" <(cat "${TMP}/second.out"; echo) \
+    && pass "run.sh: $1: exit $4" || fail "run.sh: $1: exit ${rc}, $(paste -sd'|' - <"${TMP}/second.out")"
+}
+helm template ssc "${CHART_DIR}" --namespace catalyst --set sovereign.fqdn=sov.example.test \
+  --set secondaryRegions.prewarmSecondaryHarbor=true >"${TMP}/all.yaml" 2>"${TMP}/err" || fail "single-region render: $(cat "${TMP}/err")"
+cm cutover-step-03-harbor-prewarm run.sh >"${TMP}/run-single.sh"
+second "a replica region without a kubeconfig" "${TMP}/run.sh" false 1 "replica region region-b is configured but no secondary-region kubeconfig is mounted"
+second "a replica region with its kubeconfig" "${TMP}/run.sh" true 0 ""
+second "a single region" "${TMP}/run-single.sh" false 0 "no-op"
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "[step03-closure-copy] ${FAILURES} failure(s)"; exit 1; fi

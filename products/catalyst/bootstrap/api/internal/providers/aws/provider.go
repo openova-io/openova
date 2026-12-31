@@ -72,6 +72,8 @@ type Provider struct {
 	ec2 func(region string) string
 	// now is the clock the signatures are dated with.
 	now func() time.Time
+	// wait is the pause between two reads of the disk sweep (volumes.go).
+	wait func(ctx context.Context, d time.Duration) error
 }
 
 // New returns a ready-to-use adapter. Cheap; no I/O.
@@ -84,6 +86,7 @@ func New() *Provider {
 		sts:    func() string { return stsEndpoint },
 		ec2:    func(region string) string { return "https://ec2." + region + ".amazonaws.com" },
 		now:    time.Now,
+		wait:   waitFor,
 	}
 }
 
@@ -209,11 +212,13 @@ func credentialsOf(creds providers.ProviderCreds) (credentials, error) {
 	return c, nil
 }
 
-// Wipe runs `tofu destroy` of the deployment. The sweep of what the state
-// does not hold and the verification that nothing of the deployment is left
-// are not written yet for this pack, so the result says so in Errors and
-// VerifiedZeroOrphans stays false: the wipe handler keeps the workdir and a
-// retried wipe destroys again. An empty FQDN or deployment id is refused
+// Wipe runs `tofu destroy` of the deployment and, when that ended well,
+// deletes the disks its storage driver made, which the state does not hold
+// (volumes.go). A verification that nothing of any other kind is left is not
+// written yet for this pack, so the result says so in Errors and
+// VerifiedZeroOrphans stays false: the wipe handler keeps the workdir. A disk
+// left, or a sweep that did not read every region, sets DisksLeft: the handler
+// then keeps the record too, and a retried wipe sweeps again. An empty FQDN or deployment id is refused
 // before anything runs.
 func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress func(msg string)) (*providers.WipeResult, error) {
 	if progress == nil {
@@ -248,11 +253,12 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	close(events)
 	<-done
 	if derr != nil {
-		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error())
+		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error(), "sweep of the storage driver's disks not run: the destroy did not end well")
 	} else {
 		out.TofuDestroyed = true
+		out.DisksLeft = !p.sweepVolumes(ctx, spec, out, progress)
 	}
-	out.Errors = append(out.Errors, "sweep and verification not run: the aws adapter has no orphan sweep yet, so the workdir is kept for a retried wipe")
+	out.Errors = append(out.Errors, "verification not run: the aws adapter sweeps the storage driver's disks and reads no other kind, so the workdir is kept for a retried wipe")
 	out.WipedAt = time.Now().UTC()
 	return out, nil
 }
