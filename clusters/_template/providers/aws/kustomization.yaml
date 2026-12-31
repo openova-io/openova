@@ -26,3 +26,4 @@ resources:
   - sources
   - ../../bootstrap-kit/55d-bp-aws-ebs-csi.yaml
   - values/provider-values-bp-machine-operations.yaml
+  - values/provider-values-bp-system-upgrade-controller.yaml

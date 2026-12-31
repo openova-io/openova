@@ -30,7 +30,8 @@ the windows below). The measurements behind the choice are in
   The chart refuses a version that is not a k3s release (`v1.31.4+k3s1`), a
   concurrency below one and a window without a day.
 - The Plan `etcd-snapshot-key` (`etcdSnapshotKey.enabled`, off by default), for
-  a Sovereign whose object storage signs with a credential of the cloud
+  a Sovereign whose object storage signs with a key pair, a credential of the
+  cloud or one that the provider pack made for the storage alone
   (ADR-0060, decision 3). When sovereign-ops publishes another version of that
   key pair, `sovereign-ops etcd-snapshot-key` runs on every control-plane node,
   one after the other: it reads the pair from the region's OpenBao, rewrites
