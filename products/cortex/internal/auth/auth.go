@@ -14,7 +14,8 @@
 //
 // The first check that fails ends the call with an *Error; there is no other way to identify a
 // caller. The principals of an accepted token are user:<sub>, user:<email> when email_verified
-// is true, one group:<value> per entry of the groups claim, and org:members.
+// is true, one group:<value> per entry of the groups claim, and org:members when the groups claim
+// names one of the configured member groups (Config.MemberGroups).
 package auth
 
 import (
@@ -51,6 +52,13 @@ const FetchTimeout = 30 * time.Second
 // Algorithms are the signature algorithms a token may use.
 var Algorithms = []string{"RS256", "PS256", "ES256"}
 
+// MemberGroups are the groups whose people are the members of the Organization in a realm of its
+// own, as the groups claim names them: the three the organization-controller creates in every
+// such realm (realmGroups in core/controllers/organization/internal/controller/organization_realm.go).
+// An account in none of them is no member.
+// In a realm that several Organizations share these names say nothing: see Config.MemberGroups.
+var MemberGroups = []string{"org-admins", "org-ops", "org-viewers"}
+
 // Error is a token that failed one check. Check is format, algorithm, signature, issuer,
 // audience or expiry, and for an agent token also type, not-before, organization, agent or
 // acting (agent.go).
@@ -79,6 +87,11 @@ type Config struct {
 	Issuer string           // the realm's issuer, an https address
 	Keys   KeySource        // the realm's key set
 	Now    func() time.Time // nil: time.Now
+
+	// MemberGroups are the groups whose people are org:members. nil: the groups MemberGroups of
+	// a realm of the Organization's own; an empty list: nobody. In a realm that several
+	// Organizations share it is the Organization's own group there and no other.
+	MemberGroups []string
 }
 
 // Checker checks tokens. It is safe for concurrent use.
@@ -104,6 +117,12 @@ func New(cfg Config) (*Checker, error) {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.MemberGroups == nil {
+		cfg.MemberGroups = MemberGroups
+	}
+	if slices.Contains(cfg.MemberGroups, "") {
+		return nil, errors.New("auth: a member group has no name")
 	}
 	return &Checker{cfg: cfg}, nil
 }
@@ -155,7 +174,7 @@ func (c *Checker) Check(ctx context.Context, compact string) (Caller, error) {
 	if err := c.registered(raw, Audience); err != nil {
 		return Caller{}, err
 	}
-	return principals(raw), nil
+	return principals(raw, c.cfg.MemberGroups), nil
 }
 
 // Claims applies the checks of Check in the same order, with audience as the value aud must
@@ -248,8 +267,8 @@ func date(raw map[string]json.RawMessage, name string) (time.Time, bool) {
 }
 
 // principals derives the caller from the claims of an accepted token. A claim of the wrong
-// type counts as absent.
-func principals(raw map[string]json.RawMessage) Caller {
+// type counts as absent. A caller in one of the groups members is org:members.
+func principals(raw map[string]json.RawMessage, members []string) Caller {
 	var cl Caller
 	var email string
 	var verified bool
@@ -269,7 +288,9 @@ func principals(raw map[string]json.RawMessage) Caller {
 			cl.Principals = append(cl.Principals, "group:"+g)
 		}
 	}
-	cl.Principals = append(cl.Principals, "org:members")
+	if slices.ContainsFunc(groups, func(g string) bool { return slices.Contains(members, g) }) {
+		cl.Principals = append(cl.Principals, "org:members")
+	}
 	return cl
 }
 

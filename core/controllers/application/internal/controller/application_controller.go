@@ -69,6 +69,7 @@ import (
 	bpv1alpha1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/projectmark"
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
 	"github.com/openova-io/openova/core/controllers/pkg/regionlocal"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
@@ -1052,7 +1053,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				InstallRetries: &fanoutInstallRetries,
 				UpgradeRetries: &fanoutUpgradeRetries,
 				DisableWait:    fanoutDisableWait,
-				OwnerLabels:    fanoutOwnerLabels(envSpec, app),
+				// An agent may have named this Application, so its release
+				// takes over nothing that stands.
+				DisableTakeOwnership: projectmark.Marked(app),
+				OwnerLabels:          fanoutOwnerLabels(envSpec, app),
 				// #4589 — per-Org params (httpRoute.hostnames, sovereignFqdn,
 				// oidcGate, …) merged OVER the Blueprint manifests.values,
 				// mirroring the non-fanout path so the fan-out HR is
@@ -1264,6 +1268,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			OwnerAppUID:      string(app.GetUID()),
 			OwnerAppGen:      app.GetGeneration(),
 			DisableWait:      bpDisableWait,
+
+			DisableTakeOwnership: projectmark.Marked(app),
 		})
 		if err != nil {
 			return r.markDegraded(ctx, app, ReasonRenderError,
@@ -3777,7 +3783,9 @@ const (
 //   - the issuer host: auth.<SOVEREIGN_FQDN>, Keycloak's frontend host, the
 //     same in every region, so every region's file carries the same values;
 //   - the Sovereign's own Organizations (spec.kind internal): the Sovereign
-//     realm and its broker hint, constants of this file (#7067);
+//     realm and its broker hint, constants of this file (#7067), and the
+//     Organization's group in that shared realm, spec.slug, which the
+//     organization-controller creates there and keeps its members of;
 //   - every other Organization: the realm its organization-controller reports
 //     in status.perOrgRealm, used only with state Ready and a realm name equal
 //     to the Organization's own name; no broker hint.
@@ -3796,7 +3804,8 @@ func (r *Reconciler) resolveOrgIdentity(org *unstructured.Unstructured) (*topo.I
 	issuer := func(realm string) string { return "https://auth." + r.Cfg.SovereignFQDN + "/realms/" + realm }
 	kind, _, _ := unstructured.NestedString(org.Object, "spec", "kind")
 	if strings.EqualFold(strings.TrimSpace(kind), "internal") {
-		return &topo.Identity{Realm: SovereignRealm, IssuerURL: issuer(SovereignRealm), IDPHint: SovereignRealmIDPHint},
+		slug, _, _ := unstructured.NestedString(org.Object, "spec", "slug")
+		return &topo.Identity{Realm: SovereignRealm, IssuerURL: issuer(SovereignRealm), IDPHint: SovereignRealmIDPHint, MemberGroup: slug},
 			condValue{Status: "True", Reason: ReasonIdentitySovereignRealm, Message: fmt.Sprintf(
 				"the Organization %s is the Sovereign's own (spec.kind internal): openova.identity names the Sovereign realm %s, issuer %s",
 				name, SovereignRealm, issuer(SovereignRealm))}

@@ -46,7 +46,7 @@ const cldG14Provider = "hetzner"
 
 // cldG14Check is the life cycle of one single-region Sovereign on one
 // provider. The gate that a run proves and its provider are values, so that
-// every cloud is judged by the same seven steps (CLD-G16 is another one).
+// every cloud is judged by the same seven steps (CLD-G16 and CLD-G20 are the others).
 type cldG14Check struct {
 	id, provider string
 

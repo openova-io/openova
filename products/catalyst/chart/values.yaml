@@ -1195,7 +1195,9 @@ services:
 # section 2.2), as a JSON list in one string. Each entry has exactly the
 # keys caller (the TokenReview user name of the workload), organizations
 # (["*"] or a list of slugs), maxTier (viewer or developer) and agents
-# (["*"] or a list of agent names). An entry of the own-Organization form,
+# (["*"] or a list of agent names), and may have the key project: every
+# token of that caller then creates and changes the Applications of that one
+# project only, whatever the caller asks for. An entry of the own-Organization form,
 # caller system:serviceaccount:{organization}:<name> with organizations
 # ["{organization}"], admits the ServiceAccount <name> of every namespace
 # of an Organization (label openova.io/organization), for that Organization

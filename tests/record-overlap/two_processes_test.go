@@ -14,7 +14,10 @@ import (
 func twoProcesses(t *testing.T) (a, b *store.Store) {
 	t.Helper()
 	db := newDatabase(t)
-	return store.New(client, db), store.New(client, db)
+	a, b = store.New(client, db), store.New(client, db)
+	must(t, a.EnsureIndexes(context.Background()))
+	must(t, b.EnsureIndexes(context.Background()))
+	return a, b
 }
 
 func TestTwoProcessesLaunchOnce(t *testing.T) {

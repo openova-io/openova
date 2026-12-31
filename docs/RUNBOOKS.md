@@ -1584,8 +1584,15 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
    kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}{"\n"}{.spec.backup.barmanObjectStore}{"\n"}'
    kubectl -n <namespace> logs <primary> -c postgres --since=15m | grep -i "archive" | tail -20
    ```
+   A release that carries the setting for the archive brings it to a database that never archived by itself: the followers restart, then the primary restarts where it is (it is away once, some minutes), and the kept segments go to the archive. Act only where the alert stays after the upgrade.
 2. Access refused, unknown host, missing Secret or missing key in it: repair the object store's Secret, its reflection into the namespace, or the network path. Never change the archive name for this.
-   - The log says `cache miss`: the instance started before its login was there and does not read it again. After the repair restart the database: `kubectl -n <namespace> annotate cluster <cluster> kubectl.kubernetes.io/restartedAt=$(date -u +%FT%TZ) --overwrite`.
+   - The log says `cache miss`: the login came after the instance had started. The instance reads it again at any change of its Cluster, so after the repair touch the Cluster with an annotation that means nothing to the operator. Nothing restarts, and PostgreSQL tries the segment again by itself:
+     ```
+     kubectl -n <namespace> annotate cluster <cluster> catalyst.openova.io/archive-login-read=$(date -u +%FT%TZ) --overwrite
+     ```
+     Never use `kubectl.kubernetes.io/restartedAt` for this: it restarts every instance.
+   - Archiving works again, and `kubectl -n <namespace> get backups` still shows a backup in the phase `walArchivingFailing`: the operator holds it for running and starts no other one while the instance runs. Delete that one object, `kubectl -n <namespace> delete backup <backup>`. The schedule makes the next one within some minutes where a scheduled time has passed meanwhile, and otherwise at the next scheduled time. After a restart of the instance the operator ends that backup itself.
+   - After an upgrade one instance that is not the primary never gets ready, and its log repeats `while ensuring all WAL files are archived`: it was the primary until a switchover and still runs with the old setting. Wait until `ContinuousArchiving` is `True`, then delete that one Pod, `kubectl -n <namespace> delete pod <pod>`: it comes back with the new setting and follows. The primary is not touched.
    - The database does not start at all, and `kubectl -n <namespace> describe pod <pod>` shows `FailedMount` with the name of the login Secret: the Secret or the key it names is missing. The instance waits for it on purpose and starts by itself when it comes.
 3. `Expected empty archive`: the Cluster was made again under the name of an earlier archive, without a render of its release (a rollback, or drift correction). Give this life its own archive, a name later than the present one, then force the release:
    ```
@@ -1598,6 +1605,8 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 5. The proof: `ContinuousArchiving` is `True`, the alert ends, and `kubectl -n <namespace> get backups` shows a completed backup of the new life.
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
+
+**To prove the removal of old backups on an object store**, use a database made for the test, with `backup.retentionPolicy: 1d` in its release. The removal runs after each base backup. List the folder `database/<region>/<namespace>/<archive>/base/` in the bucket once there are two backups; more than a day after the second one take a third (`kubectl cnpg backup <cluster> -n <namespace>`, or wait for the schedule) and list it again. Proven is: the folder of the first backup is gone, the second is still there (the time to restore to may lie between it and the third), the Cluster carries no event `RetentionPolicyFailed`, and a Cluster restored from the second backup answers. An object store that refuses the delete request leaves the first folder and that event.
 
 ### 2.31 The hours before the parent lets go (`releaseAfterHours`)
 
@@ -1797,6 +1806,34 @@ An Application is the file `intent/applications/<name>.yaml` in its Organization
 
 An Application the platform itself brings (label `apps.openova.io/bootstrap-owned`) has no file in the Organization's repository; the chart or bootstrap that brings it can create it again.
 
+### 2.39 A database refuses a login
+
+Alert `DatabaseLoginsRefused`. One role was refused again and again for ten minutes: the part of the platform that signs in with it has no data, although its release may read Ready. The alert names the namespace, the PostgreSQL cluster (`entity_name`), the role and the database. It ends about seven minutes after the last refusal. A single mistyped password does not raise it.
+
+1. **Read why, in the words of the database.** Every instance has its own log; the message never holds the password:
+   ```
+   kubectl -n <namespace> logs -l cnpg.io/cluster=<cluster> -c postgres --since=15m --tail=-1 | grep '"sql_state_code":"28' | tail -5
+   ```
+   `connection_from` is the address of the Pod that tries; `kubectl get pods -A -o wide | grep <address>` names the part.
+2. **`password authentication failed`, and `detail` says that the role does not exist:** the role was never made, or the database was restored from a time before it. Look at the state of the managed roles (it shows no password): `kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.managedRolesStatus}'`. Repair the declaration of the role; do not make it by hand.
+3. **`password authentication failed` for a role that exists:** the part and the database hold two passwords.
+   - The password changed after the part started: a Pod reads it at its start. Restart the workload, not the database.
+   - It is still refused after the restart: the database did not take the present password. `managedRolesStatus` says so under `cannotReconcile`; repair what it names.
+   - Never set a password by hand in the database or in a Secret: the next reconcile writes the declared one back. Never print one to compare it.
+4. **`is not permitted to log in`:** the role lost its right to log in; `login: true` belongs into its declaration. **`no pg_hba.conf entry`:** the way in is not allowed, by its address, its database or a missing TLS connection; the message names all three.
+5. **No part of the platform uses the role:** somebody guesses names or passwords. Find the Pod by `connection_from`, and close its way to the database in the network policy.
+6. **The database `replication`** stands for a replica that follows its primary. While it is refused, the cluster has fewer copies than it shows: look at `kubectl -n <namespace> get cluster <cluster>` and at the certificate of `streaming_replica`.
+
+The counts of all databases, in Grafana with the metric store as the source: `sum by (namespace, cluster, database, role) (database_logins_refused_total)`. A total starts again after an hour without a refusal, and when the collector of a node restarts.
+
+**To prove the count on an installation**, let the database refuse one login of a role that does not exist:
+
+```
+kubectl -n <namespace> exec <cluster>-1 -c postgres -- env PGPASSWORD=wrong psql -h 127.0.0.1 -U login-check -d postgres -c 'select 1'
+```
+
+Within a minute or two the query above shows the role `login-check`, with 1 or 2: a client that prefers TLS tries once more without it. No alert follows.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -1906,6 +1943,27 @@ spec:
 ### 3.4 configSchema design
 
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
+
+An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets the number of instances: an integer that this schema declares under `properties` with the name `replicas` or `instances`. Any other parameter, of whatever type, opens to it with the extension key on that very property:
+
+```yaml
+properties:
+  siteTitle:
+    type: string
+    x-catalyst-agent-settable: true
+```
+
+Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value, and where the value decides nothing that a person of the Organization decides: the agent writes into it whatever the schema allows. The key counts for an Application once it runs a version whose schema has it. `x-catalyst-agent-settable: false` closes a count of instances to it. A property called `enabled` is closed to it everywhere, whatever the schema says. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
+
+Such an agent installs only a Blueprint that opens itself to it, and only while it is listed:
+
+```yaml
+spec:
+  visibility: listed
+  agentInstallable: true
+```
+
+Set the field only when every object of the chart lies in the release's own namespace and is called after the Application (its name, or its name and a hyphen first), and when the chart holds no Namespace, no cluster-wide role, no resource definition, no webhook, no Pod with access to its host, no `NodePort` or `LoadBalancer` Service and no route without a host. Flux gives a release every live object of a name it renders, and removes it with the release. The releases of an Application that carries the mark of a project set `disableTakeOwnership` and fail instead; that does not cover the objects of a chart's hooks, so the names stay the first condition. The proof is a test of the chart, `chart/tests/agent-installable.sh`, that runs `scripts/check-agent-installable.sh` with the values catalyst-api sets for an install; without it, with one Application per Organization, or with a public address that is not `{{.AppName}}.`, the tests of catalyst-api refuse the field. Write it into the Blueprint and into the catalog seed. It holds for the version the Blueprint in the cluster carries: the agent installs no other version that the catalog serves.
 
 ### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
 
@@ -3066,7 +3124,7 @@ Common failure modes + first-look diagnostics, condensed from 18 documented inci
 
 **Phase 1 timed out but the Sovereign converged on its own (#6795 / #6799).** The record reads `status=failed`, `phase1Outcome=timeout`, yet both clusters are alive, the bootstrap-kit HelmReleases are Ready and `https://console.<sovereign-fqdn>/` answers 200 (hw307, 2026-09-02). When the cloud is intact and only convergence was late, use the re-watch: `POST /api/v1/deployments/{id}/phases/phase1-watch/retry`. It re-attaches only the HelmRelease watcher (no `tofu`, no cloud writes) and, on convergence, flips the record to `ready` and fires the handover exactly as the first-run watch does. Do not re-run `tofu apply` (a Phase-0 retry) on a converged Sovereign: on kom4dc the NAT-EIP rotation leaves region B's SNAT rule + EIP outside tofu state, so the re-apply plans additions and fails `VPC.20xx` while the record stays `failed`. The re-watch answers 409 with the reason when a watch is already attached, the record is adopted, Phase 0 produced no result, or no kubeconfig exists on the PVC.
 
-**`ready` means every region (#7902).** On a deployment with more than one region, the record stays `phase1-watching` (substate `waiting-for-every-region`) after the primary region's releases are installed. The parent starts its cross-region work at that moment (mesh, database Secrets, admin Secrets, database pair), waits for it to land, and then watches every region that reported in, the primary too, with the Phase-1 watcher. The record becomes `ready`, and the hand-over fires, only when one List of every region, taken together, reads every region as having applied its current desired state with every `bp-*` release installed; suspended releases do not count. The wait is `CATALYST_PHASE1_REGION_GATE_BUDGET` (default 90m; a region's watch runs on while its count of installed releases still rises, never past twice the budget). A wait that ends short gives `status=failed`, `phase1Outcome=timeout` and an `error` that names each region and the releases it is short of. Nothing is torn down: the regions keep converging, and the re-watch above re-evaluates. A declared region that never reported in (no kubeconfig) is not part of this wait; the record says `standby-region-absent` for it.
+**`ready` means every region (#7902).** On a deployment with more than one region, the record stays `phase1-watching` (substate `waiting-for-every-region`) after the primary region's releases are installed. The parent starts its cross-region work at that moment (mesh, database Secrets, admin Secrets, database pair), waits for it to land, and then watches every region that reported in, the primary too, with the Phase-1 watcher. The record becomes `ready`, and the hand-over fires, only when one List of every region, taken together, reads every region as having applied its current desired state (the Kustomizations `bootstrap-kit`, `provider-pack` and `provider-compositions`; a region of a release that has no `provider-compositions` yet is not held for it) with every `bp-*` release installed; suspended releases do not count. The wait is `CATALYST_PHASE1_REGION_GATE_BUDGET` (default 90m; a region's watch runs on while its count of installed releases still rises, never past twice the budget). A wait that ends short gives `status=failed`, `phase1Outcome=timeout` and an `error` that names each region and the releases it is short of. Nothing is torn down: the regions keep converging, and the re-watch above re-evaluates. A declared region that never reported in (no kubeconfig) is not part of this wait; the record says `standby-region-absent` for it.
 
 ### 7.4 Failure decision tree
 
