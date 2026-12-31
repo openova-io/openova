@@ -411,7 +411,8 @@ data:
              (the engine's lastError names no cause); status_record writes every
              step.egress-block-test.* key. hold_release deletes the hold in every region and reads
              back that it is gone (SOV-680). workload_pod_states names each Pod not Ready (all
-             with "all"): node, phase, each container's waiting reason and image.
+             with "all"): node, phase, each container's waiting reason and image. not_ready lists the
+             objects of one kind that are not Ready; what follows the kind goes to kubectl (another region).
             */}}
             # step-record BEGIN
             status_record() {
@@ -464,6 +465,10 @@ data:
                      else "no container status; "
                        + ([$p.status.conditions[]? | select(.status != "True") | "\(.type)=\(.status) \(.reason // "")"] | join(", "))
                      end)' 2>/dev/null || echo "the Pods of $1/$3 could not be read"
+            }
+            not_ready() {
+              nr_kind="$1"; shift
+              kubectl "$@" get "${nr_kind}" -A --request-timeout=30s -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -E '=False$' | sort -u || true
             }
             # step-record END
             status_record step.egress-block-test.lastError ""
@@ -2098,12 +2103,8 @@ data:
             fi
 
             echo "[egress-block-test] capturing baseline NotReady set"
-            baseline_hr=$(kubectl get helmreleases.helm.toolkit.fluxcd.io -A --request-timeout=30s \
-              -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-              | grep -E '=False$' | sort -u || true)
-            baseline_ks=$(kubectl get kustomizations.kustomize.toolkit.fluxcd.io -A --request-timeout=30s \
-              -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-              | grep -E '=False$' | sort -u || true)
+            baseline_hr=$(not_ready helmreleases.helm.toolkit.fluxcd.io)
+            baseline_ks=$(not_ready kustomizations.kustomize.toolkit.fluxcd.io)
             if [ -n "${baseline_hr}${baseline_ks}" ]; then
               echo "[egress-block-test] baseline pre-existing NotReady items (excluded from regression check):"
               [ -n "${baseline_hr}" ] && echo "${baseline_hr}" | sed 's/^/  baseline HR /'
@@ -2127,12 +2128,8 @@ data:
             for sb_kc in /secondary-kubeconfigs/*.yaml; do
               [ -e "${sb_kc}" ] || continue
               sb_region=$(basename "${sb_kc}" .yaml)
-              kubectl --kubeconfig "${sb_kc}" get helmreleases.helm.toolkit.fluxcd.io -A --request-timeout=30s \
-                -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-                | grep -E '=False$' | sort -u > "/work/baseline_hr_${sb_region}.txt" || true
-              kubectl --kubeconfig "${sb_kc}" get kustomizations.kustomize.toolkit.fluxcd.io -A --request-timeout=30s \
-                -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-                | grep -E '=False$' | sort -u > "/work/baseline_ks_${sb_region}.txt" || true
+              not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sb_kc}" 2>/dev/null > "/work/baseline_hr_${sb_region}.txt"
+              not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sb_kc}" 2>/dev/null > "/work/baseline_ks_${sb_region}.txt"
               if [ -s "/work/baseline_hr_${sb_region}.txt" ] || [ -s "/work/baseline_ks_${sb_region}.txt" ]; then
                 echo "[egress-block-test] #5359 baseline (secondary ${sb_region}) pre-existing NotReady items (excluded from regression check):"
                 sed "s/^/  baseline[${sb_region}] HR /" "/work/baseline_hr_${sb_region}.txt" || true
@@ -2163,23 +2160,13 @@ data:
             : > /work/secondary_failed_regions.txt; : > /work/own_region_failed.txt
 
             while [ "$(date +%s)" -lt "${deadline}" ]; do
-              hr_not_ready=$(kubectl get helmreleases.helm.toolkit.fluxcd.io -A --request-timeout=30s \
-                -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-                | grep -E '=False$' | sort -u || true)
-              ks_not_ready=$(kubectl get kustomizations.kustomize.toolkit.fluxcd.io -A --request-timeout=30s \
-                -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-                | grep -E '=False$' | sort -u || true)
+              hr_not_ready=$(not_ready helmreleases.helm.toolkit.fluxcd.io)
+              ks_not_ready=$(not_ready kustomizations.kustomize.toolkit.fluxcd.io)
 
               {{- /*
-               Diff against baseline — only new entries count as a regression.
-               POSIX-safe (#3634): `grep -vxF -f BASELINE CURRENT` emits the
-               CURRENT lines absent from BASELINE — byte-identical to the old
-               `comm -13 <(echo BASELINE) <(echo CURRENT)` but with no bash
-               process substitution (busybox ash /bin/sh rejects `<(...)`).
-               `-x` whole-line, `-F` fixed-string so `/` and `=` in the
-               ns/name=False rows are literal. An empty baseline file makes
-               grep match no patterns → `-v` returns ALL current lines (every
-               not-ready item is new) — same as `comm -13` with an empty A.
+               Only entries that the baseline does not hold count as a regression (the diff
+               of #3634 above): whole lines, as fixed strings, for `/` and `=` are literal. With
+               an empty baseline every item is new.
               */}}
               printf '%s\n' "${hr_not_ready}" > /work/hr_not_ready.txt
               printf '%s\n' "${ks_not_ready}" > /work/ks_not_ready.txt
@@ -2207,12 +2194,8 @@ data:
               for sp_kc in /secondary-kubeconfigs/*.yaml; do
                 [ -e "${sp_kc}" ] || continue
                 sp_region=$(basename "${sp_kc}" .yaml)
-                kubectl --kubeconfig "${sp_kc}" get helmreleases.helm.toolkit.fluxcd.io -A --request-timeout=30s \
-                  -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-                  | grep -E '=False$' | sort -u > "/work/hr_not_ready_${sp_region}.txt" || true
-                kubectl --kubeconfig "${sp_kc}" get kustomizations.kustomize.toolkit.fluxcd.io -A --request-timeout=30s \
-                  -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-                  | grep -E '=False$' | sort -u > "/work/ks_not_ready_${sp_region}.txt" || true
+                not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sp_kc}" 2>/dev/null > "/work/hr_not_ready_${sp_region}.txt"
+                not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sp_kc}" 2>/dev/null > "/work/ks_not_ready_${sp_region}.txt"
                 sp_new_hr=$(grep -vxF -f "/work/baseline_hr_${sp_region}.txt" "/work/hr_not_ready_${sp_region}.txt" || true)
                 sp_new_ks=$(grep -vxF -f "/work/baseline_ks_${sp_region}.txt" "/work/ks_not_ready_${sp_region}.txt" || true)
                 if [ -n "${sp_new_hr}${sp_new_ks}" ]; then

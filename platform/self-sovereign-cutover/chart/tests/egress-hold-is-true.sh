@@ -29,7 +29,7 @@ yq -r '.data.podSpec' "${TMP}/render.yaml" >"${TMP}/pod.yaml" || exit 1
 yq -r '.containers[] | select(.name == "egress-block-test") | .args[0]' "${TMP}/pod.yaml" >"${TMP}/step.sh" || exit 1
 S="${TMP}/step.sh"
 {
-  awk '/^hold_release\(\) \{$/ {f=1} f {print} f && /^\}$/ {exit}' "${S}"
+  awk '/^(hold_release|not_ready)\(\) \{$/ {f=1} f {print} f && /^\}$/ {f=0}' "${S}"
   awk '/# hold-guard BEGIN/ {f=1} f {print} /# hold-guard END/ {exit}' "${S}"
   awk '/# egress-ways BEGIN/ {f=1} f {print} /# egress-ways END/ {exit}' "${S}"
   awk '/# cloud-opening-primary BEGIN/ || /^  if \[ -f \/work\/egress-deny\.yaml \]; then$/ {f=1} f && /^else$/ {exit} f {print}' "${S}"

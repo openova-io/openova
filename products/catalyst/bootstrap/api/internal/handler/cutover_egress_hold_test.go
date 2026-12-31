@@ -16,8 +16,12 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -132,6 +136,15 @@ func newKilledProof(t *testing.T) *killedProof {
 		egressReapPreStatus(),
 		makeFailedJobForStep("egress-block-test"))
 	return p
+}
+
+func (p *killedProof) killedJob(t *testing.T) *batchv1.Job {
+	t.Helper()
+	list, err := p.client.BatchV1().Jobs(cutoverTestNS).List(context.Background(), metav1.ListOptions{})
+	if err != nil || len(list.Items) != 1 {
+		t.Fatalf("jobs = %v, %v", list, err)
+	}
+	return &list.Items[0]
 }
 
 // engine is a fresh catalyst-api process on the same cluster.
@@ -255,18 +268,44 @@ func TestKilledProof_ARestartedEngineOpensWhatIsLeft(t *testing.T) {
 	p.waitLeft(t, "")
 }
 
+// An engine that dies while the step's Job runs leaves nothing but the status:
+// the regions are in it before there is a Job that can close one.
+func TestProof_TheRegionsAreInTheStatusBeforeItsJobIsCreated(t *testing.T) {
+	p := newKilledProof(t)
+	if err := p.client.Tracker().Delete(batchv1.SchemeGroupVersion.WithResource("jobs"), cutoverTestNS, p.killedJob(t).Name); err != nil {
+		t.Fatal(err)
+	}
+	atCreate := make(chan string, 1)
+	installJobReactor(t, p.client, batchv1.JobFailed)
+	p.client.PrependReactor("create", "jobs", func(clienttesting.Action) (bool, k8sruntime.Object, error) {
+		// By the tracker: the client is locked while it answers this call.
+		obj, err := p.client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("configmaps"), cutoverTestNS, cutoverStatusConfigMapName())
+		if err != nil {
+			atCreate <- err.Error()
+		} else {
+			atCreate <- obj.(*corev1.ConfigMap).Data[holdLeftKey]
+		}
+		return false, nil, nil
+	})
+	<-p.runStep(t, p.engine(t))
+	select {
+	case got := <-atCreate:
+		if want := p.secondRegionKey + ",primary"; got != want {
+			t.Errorf("the status names %q when the Job is created, want %q", got, want)
+		}
+	default:
+		t.Fatal("the step created no Job (harness)")
+	}
+	p.waitLeft(t, "")
+}
+
 // The step's Job runs: the hold is the proof itself, a restarted engine leaves
 // it alone.
 func TestRunningProof_ARestartedEngineLeavesTheHold(t *testing.T) {
 	p := newKilledProof(t)
-	jobs := p.client.BatchV1().Jobs(cutoverTestNS)
-	list, err := jobs.List(context.Background(), metav1.ListOptions{})
-	if err != nil || len(list.Items) != 1 {
-		t.Fatalf("jobs = %v, %v", list, err)
-	}
-	job := list.Items[0]
+	job := p.killedJob(t)
 	job.Status.Conditions = nil
-	if _, err := jobs.UpdateStatus(context.Background(), &job, metav1.UpdateOptions{}); err != nil {
+	if _, err := p.client.BatchV1().Jobs(cutoverTestNS).UpdateStatus(context.Background(), job, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	h := p.engine(t)
