@@ -32,7 +32,8 @@ The module `infra/providers/aws/day2/nodepool` makes a launch template and an au
 
 - A smaller `maxReplicas` than the current count, or a larger `minReplicas`, moves the count at once. The cloud does that itself. It ends machines without a drain, so a sovereign-admin who lowers `maxReplicas` under load loses the Pods of those machines until they are placed again.
 - A new image or new boot data reaches the machines that start later. Running ones are not replaced.
-- Each pool gives the region's control-plane role the right to change its own group and no other. No key is stored.
+- Each pool gives the region's control-plane role the right to change its own group and no other. No cloud key is stored.
+- The launch template takes a join token that ends, at most 24 hours ahead, as an input of its own. The module refuses bounds without that token, with the cluster's lasting agent token, with a token that has ended, and with a registry login in the start data; the refused plan destroys nothing. A new token makes a new version of the template, which the machines that start later use. A pool without bounds joins as before.
 - The group names its one machine type itself. The autoscaler then reads the scaling groups, their activities and the sizes of the machine types, and nothing else.
 
 ### 3. The autoscaler is the upstream one, on only while a pool needs it
@@ -43,7 +44,11 @@ It runs from the commit that adds a region's first pool with bounds to the commi
 
 ### 4. A pack says whether it offers bounds
 
-A pack without a node autoscaler refuses them in the API and in the console. AWS is the first that offers them. Only a region with a control plane of its own provider pack and the node-pool route has pools, which today is the primary region.
+A pack without a node autoscaler refuses them in the API and in the console. AWS is the first that has the module and the autoscaler for them.
+
+The API and the console also refuse them, in one sentence, on an installation that does not make and renew the join token that ends. Nothing makes it yet, so no installation offers bounds until the task that does has shipped. A pool that has bounds already can be emptied and removed.
+
+Only a region with a control plane of its own provider pack and the node-pool route has pools, which today is the primary region.
 
 ## Patterns, and the side taken
 
@@ -64,6 +69,7 @@ A pack without a node autoscaler refuses them in the API and in the console. AWS
 - The size of the control plane role's own policies leaves room for about eight pools with bounds in a region.
 - A pool that may shrink to 0 grows again only for Pods whose selectors its tags answer. The label `openova.io/region` is not among them, because no tag on this cloud carries the product's name; a label of the pool that names the product is left out in the same way, and such a taint is refused. A Pod that selects such a label needs a pool with a smallest size of 1.
 - The machines of additional pools, with or without bounds, are not part of the bootstrap module. They are removed before an installation is wiped.
+- A wipe on AWS looks for the installation's scaling groups and launch templates by its own mark and removes them before the machines, because a group that stands starts its machines again. It looks again after the destroy. One that came back, or a list that cannot be read to its end, leaves the wipe not verified and the record kept.
 
 ## Shipped via
 

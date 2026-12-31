@@ -4,11 +4,17 @@
 # between them. A pool without bounds plans nothing of this file.
 #
 # A machine of the group is the machine main.tf makes for a fixed pool: the same
-# image, network, identity, user data and disk. Two things differ. A new image
+# image, network, identity, user data and disk. Three things differ. A new image
 # or new boot data reaches the machines that start after it, never a running
-# one: the group has no instance refresh. And a launch template cannot turn the
+# one: the group has no instance refresh. A launch template cannot turn the
 # source/destination check off: the region's cloud controller does it for each
-# machine, together with the pod route it writes for it.
+# machine, together with the pod route it writes for it. And the token a machine
+# joins with ends.
+#
+# The launch template stands in the cloud as long as the group, not only until a
+# machine has joined. So its user data holds nothing that lasts: join_token ends
+# within a day, and a registry file with a login gets no such pool. A new token
+# is a new version of the template, and the group follows the latest version.
 
 locals {
   scaled = local.bounded ? 1 : 0
@@ -16,6 +22,15 @@ locals {
   # Found by its name, as the pack writes it (../../main.tf): the machine the
   # autoscaler runs on. A region without a control plane has none.
   scaler_region = local.bounded && try(local.entries[var.region_code].control_plane_size, null) != ""
+
+  # Whether join_token_expires is after this plan and at most a day after it.
+  # What is not a time is neither.
+  join_token_ends = try(timecmp(var.join_token_expires, plantimestamp()) > 0 && timecmp(var.join_token_expires, timeadd(plantimestamp(), "24h")) <= 0, false)
+
+  # Whether the node registry file brings no login: its section configs. The
+  # file this module makes for a region on its own registry has none. A file
+  # that cannot be read is not taken.
+  no_registry_login = try(!contains(keys(yamldecode(local.registry_mirror_yaml)), "configs"), false)
 
   # The tags of the group's machines. The provider's default tags reach neither
   # a scaling group nor the machines it starts.
@@ -109,6 +124,18 @@ resource "aws_launch_template" "pool" {
     precondition {
       condition     = local.scaler_region
       error_message = "The region ${var.region_code} has no control plane, so no node autoscaler runs there: a pool of it takes a fixed number of nodes, without min_replicas and max_replicas."
+    }
+    precondition {
+      condition     = can(regex("^(K10[0-9a-f]{64}::)?[a-z0-9]{6}\\.[a-z0-9]{16}$", var.join_token)) && var.join_token != var.k3s_token
+      error_message = "A pool with min_replicas and max_replicas needs join_token, a bootstrap token of the region's cluster: the launch template of its scaling group stands in the cloud as long as the group, so the region's agent token, which has no end, is not taken."
+    }
+    precondition {
+      condition     = local.join_token_ends
+      error_message = "join_token_expires is \"${var.join_token_expires}\"; a pool with min_replicas and max_replicas needs the end of join_token, a time after this plan (${plantimestamp()}) and at most 24 hours after it. A token that has ended is replaced by a new one."
+    }
+    precondition {
+      condition     = local.no_registry_login
+      error_message = "The node registry file of region ${var.region_code} brings the login of a registry, or cannot be read, and the launch template of a scaling group would keep that login. A pool with min_replicas and max_replicas needs a region that pulls from its own registry (sovereign_consume local)."
     }
     # Left out of the tags like a label, a taint would let the autoscaler start
     # machines for Pods that do not tolerate it.

@@ -108,7 +108,11 @@ resources and what the provider calls to create, read back and delete them:
   `iam:DeleteInstanceProfile`.
 
 A node pool with bounds (`day2/nodepool/scaling.tf`, ADR-0068) needs these
-beside them; a Sovereign without such a pool never calls one:
+beside them. A Sovereign without such a pool calls two of them, at its wipe:
+`autoscaling:DescribeAutoScalingGroups` and `ec2:DescribeLaunchTemplates`.
+The wipe looks with them for groups and templates that still stand and removes
+them before the machines. An identity without the two ends the wipe not
+verified, and the record stays:
 
 - the scaling group: `autoscaling:CreateAutoScalingGroup`,
   `autoscaling:UpdateAutoScalingGroup`, `autoscaling:DeleteAutoScalingGroup`,
@@ -127,6 +131,11 @@ beside them; a Sovereign without such a pool never calls one:
   there, `node-group-<pool>`, with the right to change its own group;
 - once in an account that never had a scaling group:
   `iam:CreateServiceLinkedRole` for `autoscaling.amazonaws.com`.
+
+Such a pool also needs a join token that ends (`join_token` and
+`join_token_expires`, at most 24 hours ahead), and the module refuses bounds
+without it. Nothing makes and renews that token yet, so the API and the console
+refuse bounds too.
 
 Limits of such pools: the policies of one role hold 10,240 characters
 together, which leaves room for about eight pools with bounds in a region; the

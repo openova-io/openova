@@ -299,6 +299,10 @@ function AddDialog({ pools, onClose, onDone }: DialogProps & { pools: WorkerPool
             <input type="checkbox" data-testid={`${TEST_ID}-scaled`} checked={size.scaled} onChange={(e) => setSize({ ...size, scaled: e.target.checked })} />
             <span className="text-xs">Add and remove machines by need, between two bounds</span>
           </label>
+        ) : pools.boundsRefused ? (
+          <p data-testid={`${TEST_ID}-bounds-refused`} className="text-xs text-[var(--color-text-dim)]">
+            {pools.boundsRefused}
+          </p>
         ) : null}
         <SizeFields value={size} most={pools.maxReplicas} onChange={setSize} />
         {problem && (name !== '' || size.count !== '1' || size.scaled) ? (

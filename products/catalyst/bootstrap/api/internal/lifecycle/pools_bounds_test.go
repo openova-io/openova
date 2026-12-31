@@ -208,3 +208,59 @@ func TestPoolListShowsTheBounds(t *testing.T) {
 		}
 	}
 }
+
+// Until something makes the join token that ends, no pool gets bounds and none
+// gets new ones; the list says so in the same sentence. A pool with a fixed
+// count is not concerned, and one that has bounds can be emptied and removed.
+func TestPoolBoundsNeedAJoinTokenThatEnds(t *testing.T) {
+	const url = "/api/v1/sovereign/pools"
+	without := plAws
+	without.noJoinToken = true
+	w := plWriter(t)
+	pbAccept(t, w, http.MethodPut, "burst", `{"replicas":1,"flavor":"m7i.xlarge","minReplicas":1,"maxReplicas":2}`)
+	put := func(name, body string) *httptest.ResponseRecorder {
+		return plServe(t, w, without, kkOwner, http.MethodPut, url+"/alpha/"+name, body)
+	}
+
+	var list struct {
+		Bounds        *bool
+		BoundsRefused string
+	}
+	if err := json.Unmarshal(plServe(t, w, without, kkOwner, http.MethodGet, url, "").Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if list.Bounds == nil || *list.Bounds || !strings.Contains(list.BoundsRefused, "a token that ends") {
+		t.Fatalf("the list offers bounds: %+v", list)
+	}
+
+	before := len(w.Commits())
+	for _, c := range [][2]string{
+		{"more", `{"replicas":1,"flavor":"m7i.xlarge","minReplicas":1,"maxReplicas":4}`},
+		{"more", `{"replicas":0,"flavor":"m7i.xlarge","minReplicas":0,"maxReplicas":0}`},
+		{"burst", `{"replicas":1,"minReplicas":1,"maxReplicas":4}`},
+	} {
+		rec := put(c[0], c[1])
+		var body struct{ Error, Field, Detail string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusBadRequest || body.Error != "no-pool-bounds" || body.Field != "maxReplicas" || body.Detail != list.BoundsRefused {
+			t.Errorf("%s %s: status %d, body %s", c[0], c[1], rec.Code, rec.Body)
+		}
+	}
+	if n := len(w.Commits()); n != before {
+		t.Fatalf("%d commits of refused requests", n-before)
+	}
+
+	for _, c := range [][2]string{
+		{"fixed", `{"replicas":2,"flavor":"m7i.xlarge"}`},
+		{"burst", `{"replicas":0,"minReplicas":0,"maxReplicas":0}`},
+	} {
+		if rec := put(c[0], c[1]); rec.Code != http.StatusAccepted {
+			t.Errorf("%s %s: status %d, body %s", c[0], c[1], rec.Code, rec.Body)
+		}
+	}
+	if rec := plServe(t, w, without, kkOwner, http.MethodDelete, url+"/alpha/burst", ""); rec.Code != http.StatusAccepted {
+		t.Errorf("the emptied pool: status %d, body %s", rec.Code, rec.Body)
+	}
+}

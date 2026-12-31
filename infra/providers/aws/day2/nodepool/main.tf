@@ -96,7 +96,7 @@ locals {
     node_taints          = local.taint_args
     region               = var.regions[0].cloud_region # one for every region (variables.tf)
     zone                 = local.zone
-    k3s_token            = var.k3s_token
+    k3s_token            = local.bounded ? var.join_token : var.k3s_token
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
     k3s_version          = var.k3s_version
     registry_mirror_yaml = local.registry_mirror_yaml

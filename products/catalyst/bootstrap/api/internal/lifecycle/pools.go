@@ -15,6 +15,10 @@
 // writes the pack's kit keys into the region's variables document, so the
 // autoscaler runs exactly while such a pool is there.
 //
+// The machines of a pool with bounds join with a token that ends. While nothing
+// makes and renews that token (JoinTokenEnds) the route refuses bounds; a pool
+// that has them already can still be emptied and removed.
+//
 //	GET    /api/v1/sovereign/pools                  the committed pools of every region and the pack's limits
 //	PUT    /api/v1/sovereign/pools/{region}/{name}  {"replicas": n, "flavor": "...", "zone": "...", "minReplicas": a, "maxReplicas": b} adds a pool or sets its count and bounds
 //	DELETE /api/v1/sovereign/pools/{region}/{name}  removes a pool whose count, or largest size, is 0
@@ -95,6 +99,13 @@ func (k *PoolsRoute) scaler() (poolScaler, bool) {
 	return s, ok && err == nil
 }
 
+// boundsNeedToken is why no pool gets bounds while joinTokenEnds is false.
+const boundsNeedToken = "A pool with a smallest and a largest size is not offered yet: its machines join with a token that ends, and this installation does not make one. Give the pool a fixed count."
+
+func (k *PoolsRoute) joinTokenEnds() bool {
+	return k.JoinTokenEnds != nil && k.JoinTokenEnds()
+}
+
 // PoolsRoute serves the routes of node pools. With Git nil (the commit
 // library is not configured) or no FQDN (the name of this Sovereign is not
 // set) a request that passes its own checks is answered 503.
@@ -107,6 +118,10 @@ type PoolsRoute struct {
 	// provider-opentofu and the composition function, so a pool is added in
 	// no other region.
 	Primary func() (string, bool)
+	// JoinTokenEnds reports whether this installation makes and renews the join
+	// token with an end that the machines of a pool with bounds join with
+	// (ADR-0068). Nil is no: the route then refuses bounds.
+	JoinTokenEnds func() bool
 }
 
 // Pool is one committed pool.
@@ -200,7 +215,11 @@ func (k *PoolsRoute) List(w http.ResponseWriter, r *http.Request) {
 		if len(limits.Flavors) > 0 {
 			body["flavors"] = limits.Flavors
 		}
-		_, body["bounds"] = k.scaler()
+		_, scales := k.scaler()
+		body["bounds"] = scales && k.joinTokenEnds()
+		if scales && !k.joinTokenEnds() {
+			body["boundsRefused"] = boundsNeedToken
+		}
 	}
 	writeJSON(w, http.StatusOK, body)
 }
@@ -244,6 +263,10 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		bounds = &PoolBounds{Min: *req.Min, Max: *req.Max}
+		if bounds.Max != 0 && !k.joinTokenEnds() {
+			kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", boundsNeedToken)
+			return
+		}
 		if *req.Replicas < bounds.Min || *req.Replicas > bounds.Max {
 			kitKeyRefuse(w, http.StatusBadRequest, "bad-replicas", "replicas", fmt.Sprintf("replicas is the size the pool starts with, from minReplicas %d to maxReplicas %d", bounds.Min, bounds.Max))
 			return
@@ -285,6 +308,10 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, gitwrite.ErrNotFound):
 		if req.Flavor == nil {
 			kitKeyRefuse(w, http.StatusBadRequest, "bad-flavor", "flavor", "a new pool names its flavor: "+pack.FlavorRule)
+			return
+		}
+		if bounds != nil && !k.joinTokenEnds() {
+			kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", boundsNeedToken)
 			return
 		}
 		// The file must still be absent at the commit: another writer that

@@ -44,6 +44,8 @@ variables {
   min_replicas            = 1
   max_replicas            = 2
   k3s_token               = "agenttoken0123456789"
+  join_token              = "abc123.0123456789abcdef"
+  join_token_expires      = timeadd(timestamp(), "12h")
   region_code             = "region-a"
   subnet_ids_json         = "{\"region-a\":\"subnet-a-0001\"}"
   security_group_ids_json = "{\"region-a\":\"sg-a-0001\"}"
@@ -91,7 +93,8 @@ run "a_pool_with_bounds_is_a_scaling_group" {
   }
 }
 
-# A machine of the group is the machine of a fixed pool.
+# A machine of the group is the machine of a fixed pool; the token it joins with
+# is the one that ends.
 run "a_machine_of_the_group_is_the_machine_of_a_fixed_pool" {
   command = plan
 
@@ -119,12 +122,35 @@ run "a_machine_of_the_group_is_the_machine_of_a_fixed_pool" {
   assert {
     condition = jsonencode(yamldecode(one([for f in yamldecode(base64decode(aws_launch_template.pool[0].user_data)).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))) == jsonencode({
       server      = "https://10.40.1.2:6443"
-      token       = "agenttoken0123456789"
+      token       = "abc123.0123456789abcdef"
       node-label  = ["plat/role=worker", "topology.kubernetes.io/region=eu-central-1", "topology.kubernetes.io/zone=eu-central-1b", "gpu.example.com/kind=a100", "plat/pool=burst", "plat/provider=aws", "plat/region=aws-region-a-rtz-prod"]
       node-taint  = ["dedicated=gpu:NoSchedule"]
       kubelet-arg = ["cloud-provider=external", "provider-id=aws:///eu-central-1b/{{ds.meta_data.instance_id+''}}", "feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
     })
     error_message = "A machine of the group does not join as a machine of a fixed pool does."
+  }
+}
+
+# The launch template stands in the cloud as long as the group: the region's
+# agent token, which has no end, is not in it.
+run "the_start_data_holds_no_lasting_token" {
+  command = plan
+
+  assert {
+    condition     = !strcontains(base64decode(aws_launch_template.pool[0].user_data), var.k3s_token) && strcontains(base64decode(aws_launch_template.pool[0].user_data), "abc123.0123456789abcdef")
+    error_message = "The start data of the group holds a token that has no end, or not the one that ends."
+  }
+}
+
+# New start data is a new version of the template, and the group follows the
+# latest version.
+run "a_new_join_token_reaches_the_next_machines" {
+  command = plan
+  variables { join_token = "K10${sha256("ca")}::def456.0123456789abcdef" }
+
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.pool[0].user_data), "K10${sha256("ca")}::def456.0123456789abcdef") && !strcontains(base64decode(aws_launch_template.pool[0].user_data), "abc123.0123456789abcdef")
+    error_message = "A new token does not reach the machines the group starts next."
   }
 }
 
@@ -241,18 +267,25 @@ run "bounds_of_zero_empty_the_pool" {
 }
 
 # Without bounds nothing of the scaling group is planned, the control plane is
-# not read, and the pool is its instances.
+# not read, and the pool is its instances, which join as before and need no
+# join_token.
 run "without_bounds_the_pool_is_its_instances" {
   command = plan
   variables {
-    replicas     = 2
-    min_replicas = -1
-    max_replicas = -1
+    replicas           = 2
+    min_replicas       = -1
+    max_replicas       = -1
+    join_token         = ""
+    join_token_expires = ""
   }
 
   assert {
     condition     = length(aws_instance.node) == 2 && length(aws_autoscaling_group.pool) == 0 && length(aws_launch_template.pool) == 0 && length(aws_iam_role_policy.scaler) == 0 && length(data.aws_instance.control_plane) == 0 && length(data.aws_ami.pool) == 0
     error_message = "A pool without bounds is something else than its instances."
+  }
+  assert {
+    condition     = strcontains(aws_instance.node[0].user_data, "agenttoken0123456789")
+    error_message = "The boot data of a fixed pool changed."
   }
 }
 
@@ -334,4 +367,77 @@ run "a_label_key_no_tag_can_hold_refused" {
   command = plan
   variables { node_labels = { "aaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaa.example.com/x" = "y" } }
   expect_failures = [aws_launch_template.pool]
+}
+
+# What the start data of a group may hold: a join token that ends within a day,
+# and no login of a registry.
+
+run "no_join_token_refused" {
+  command = plan
+  variables { join_token = "" }
+  expect_failures = [aws_launch_template.pool]
+}
+
+run "the_agent_token_as_join_token_refused" {
+  command = plan
+  variables { join_token = "agenttoken0123456789" }
+  expect_failures = [aws_launch_template.pool]
+}
+
+run "the_agent_token_with_its_server_form_refused" {
+  command = plan
+  variables { join_token = "K10${sha256("ca")}::node:agenttoken0123456789" }
+  expect_failures = [aws_launch_template.pool]
+}
+
+run "an_agent_token_in_the_form_of_a_join_token_refused" {
+  command = plan
+  variables { k3s_token = "abc123.0123456789abcdef" }
+  expect_failures = [aws_launch_template.pool]
+}
+
+run "a_join_token_without_an_end_refused" {
+  command = plan
+  variables { join_token_expires = "" }
+  expect_failures = [aws_launch_template.pool]
+}
+
+run "a_join_token_that_has_ended_refused" {
+  command = plan
+  variables { join_token_expires = timeadd(timestamp(), "-1m") }
+  expect_failures = [aws_launch_template.pool]
+}
+
+run "a_join_token_that_ends_in_two_days_refused" {
+  command = plan
+  variables { join_token_expires = timeadd(timestamp(), "48h") }
+  expect_failures = [aws_launch_template.pool]
+}
+
+run "a_registry_login_in_the_start_data_refused" {
+  command = plan
+  variables { registry_mirror_yaml = "{\"mirrors\":{},\"configs\":{\"registry.example.test\":{\"auth\":{\"username\":\"u\",\"password\":\"p\"}}}}" }
+  expect_failures = [aws_launch_template.pool]
+}
+
+run "a_registry_file_that_cannot_be_read_refused" {
+  command = plan
+  variables { registry_mirror_yaml = "mirrors: [" }
+  expect_failures = [aws_launch_template.pool]
+}
+
+# The same file with a login is no reason once the region pulls from its own
+# registry: the node's file is made here then, without one.
+run "a_region_on_its_own_registry_brings_no_login" {
+  command = plan
+  variables {
+    sovereign_consume    = "local"
+    variables            = { LOCAL_REGISTRY_HOST = "registry.sov.example.test" }
+    registry_mirror_yaml = "{\"mirrors\":{},\"configs\":{\"registry.example.test\":{\"auth\":{\"username\":\"u\",\"password\":\"parentlogin0123\"}}}}"
+  }
+
+  assert {
+    condition     = !strcontains(base64decode(aws_launch_template.pool[0].user_data), "parentlogin0123")
+    error_message = "The start data of the group holds the login of the parent registry."
+  }
 }

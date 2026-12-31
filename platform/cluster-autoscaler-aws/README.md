@@ -35,8 +35,11 @@ region that has a node pool with bounds.
    (`infra/providers/aws/day2/nodepool/scaling.tf`). Without such a pool the
    role has none of these rights and the autoscaler would end at its first
    call, which is why it is off then.
-6. **Turning it on.** The sovereign console and its API write the pool's file
-   and the region's keys in one commit. Whoever commits a pool with bounds by
+6. **Turning it on.** The sovereign console and its API refuse a pool with
+   bounds until the installation makes and renews the join token that ends
+   which its machines need; the pool's module refuses it too. From then on they
+   write the pool's file and the region's keys in one commit.
+   Whoever commits a pool with bounds by
    hand writes both keys too, into
    `clusters/<fqdn>/regions/<region>/platform/root/sovereign-variables.yaml`:
 

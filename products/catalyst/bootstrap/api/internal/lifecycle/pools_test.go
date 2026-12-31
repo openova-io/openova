@@ -45,6 +45,8 @@ type plCase struct {
 	pack    string
 	primary string // "" when the API does not know the primary region
 	git     bool
+	// noJoinToken: nothing makes the join token of pools with bounds.
+	noJoinToken bool
 }
 
 var (
@@ -57,6 +59,9 @@ func plServe(t *testing.T, g gitwrite.Writer, c plCase, claims *auth.Claims, met
 	route := &PoolsRoute{FQDN: kkFQDN, Pack: c.pack, Primary: func() (string, bool) { return c.primary, c.primary != "" }}
 	if c.git {
 		route.Git = g
+	}
+	if !c.noJoinToken {
+		route.JoinTokenEnds = func() bool { return true }
 	}
 	router := chi.NewRouter()
 	router.Get("/api/v1/sovereign/pools", route.List)

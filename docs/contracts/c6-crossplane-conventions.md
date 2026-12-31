@@ -280,7 +280,8 @@ impossible.
   autoscaler alone writes the number between them, `spec.replicas` is the
   number the pool starts with, and the module ignores the number the cloud
   reports. `status.nodeNames` of such a pool is empty: its nodes are those
-  with the pool label. A pack without a node autoscaler refuses bounds.
+  with the pool label. A pack without a node autoscaler refuses bounds, and
+  so does an installation that does not make the join token that ends.
 - Load-balancer membership of the bootstrap nodes is declared by the
   bootstrap module. Membership of nodes that join later is written by the
   cloud controller (CLD-152) and by nothing else.

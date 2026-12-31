@@ -224,6 +224,21 @@ describe('WorkerPoolsPanel, pools with bounds', () => {
     renderPanel()
     fireEvent.click(await screen.findByTestId('cloud-node-pools-added-add'))
     expect(screen.queryByTestId('cloud-node-pools-added-scaled')).toBeNull()
+    expect(screen.queryByTestId('cloud-node-pools-added-bounds-refused')).toBeNull()
+  })
+
+  it('says why bounds are refused in place of the choice, and a fixed pool is still added', async () => {
+    const why = 'Its machines join with a token that ends, and this installation does not make one.'
+    listAnswer = { status: 200, body: { ...SCALED, bounds: false, boundsRefused: why } }
+    renderPanel()
+    fireEvent.click(await screen.findByTestId('cloud-node-pools-added-add'))
+    expect(screen.getByTestId('cloud-node-pools-added-bounds-refused').textContent).toBe(why)
+    expect(screen.queryByTestId('cloud-node-pools-added-scaled')).toBeNull()
+    type('name', 'more')
+    type('flavor', 'm7i.xlarge')
+    fireEvent.click(screen.getByTestId('infrastructure-modal-pool-add-primary'))
+    await screen.findByTestId('cloud-node-pools-added-done')
+    expect(writes()[0].body).toEqual({ flavor: 'm7i.xlarge', replicas: 1 })
   })
 })
 
@@ -240,7 +255,7 @@ describe('workerPools.api', () => {
   })
 
   it('reads a list with absent fields at their empty values', () => {
-    expect(readPools({})).toEqual({ pack: '', primary: '', regions: [], flavorRule: '', maxReplicas: 0, flavors: [], bounds: false, pools: [] })
+    expect(readPools({})).toEqual({ pack: '', primary: '', regions: [], flavorRule: '', maxReplicas: 0, flavors: [], bounds: false, boundsRefused: '', pools: [] })
   })
 
   it('checks a name and a count as the route does', () => {

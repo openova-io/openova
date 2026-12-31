@@ -54,8 +54,10 @@ export interface WorkerPools {
   maxReplicas: number
   /** The flavors of a pack that names them; empty when the pack takes any flavor of the cloud. */
   flavors: string[]
-  /** Whether a pool of this pack may have bounds. */
+  /** Whether a pool of this Sovereign may have bounds. */
   bounds: boolean
+  /** Why not, on a pack that has them; empty when they are offered or the pack has none. */
+  boundsRefused: string
 }
 
 /** The answer of a change: the commit that holds it and the file it wrote. */
@@ -124,6 +126,7 @@ export function readPools(b: Record<string, unknown>): WorkerPools {
     maxReplicas: typeof b.maxReplicas === 'number' ? b.maxReplicas : 0,
     flavors: Array.isArray(b.flavors) ? b.flavors.filter((f): f is string => typeof f === 'string') : [],
     bounds: b.bounds === true,
+    boundsRefused: str(b.boundsRefused),
     pools: pools
       .filter((p) => p !== null && typeof p === 'object')
       .map((p) => ({
