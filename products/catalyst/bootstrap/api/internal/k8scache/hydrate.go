@@ -9,12 +9,12 @@
 //  2. Factory.Start() — BEFORE calling cs.factory.Start(stop) — calls
 //     hydrateAll. For each (cluster, kind) snapshot file on disk:
 //     a. If the file's modification time is older than SnapshotMaxAge,
-//        drop it; the informer's normal LIST will populate the cache.
-//        The snapshot loop renews that time while a kind is unchanged.
+//     drop it; the informer's normal LIST will populate the cache.
+//     The snapshot loop renews that time while a kind is unchanged.
 //     b. Decode the envelope. Push every item into the Indexer via
-//        cache.Indexer.Add with metadata.resourceVersion preserved.
-//        The informer's controller picks up the seeded objects on
-//        the same LIST→WATCH path it would otherwise use.
+//     cache.Indexer.Add with metadata.resourceVersion preserved.
+//     The informer's controller picks up the seeded objects on
+//     the same LIST→WATCH path it would otherwise use.
 //  3. cs.factory.Start(stop) — informers begin LIST+WATCH. The LIST
 //     reconciles the seeded set against the apiserver (so deletes
 //     since the snapshot show up via the cache.Replace path); the

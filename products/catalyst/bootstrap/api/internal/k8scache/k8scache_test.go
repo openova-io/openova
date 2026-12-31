@@ -112,9 +112,9 @@ func TestRegistry_PluralAliasResolution(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
-		query   string
-		want    string // canonical singular Name expected on resolution
+		name  string
+		query string
+		want  string // canonical singular Name expected on resolution
 	}{
 		{name: "singular still works", query: "service", want: "service"},
 		{name: "plural service", query: "services", want: "service"},
@@ -1360,4 +1360,3 @@ users:
 		t.Fatalf("List(depB) expected error after prune, got nil")
 	}
 }
-
