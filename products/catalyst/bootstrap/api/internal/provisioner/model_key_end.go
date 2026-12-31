@@ -60,9 +60,8 @@ func EndModelKey(mu sync.Locker, kept *Request, id string, emit func(phase, leve
 func endModelKey(req Request, bounds ModelKeyEndBounds) error {
 	ctx, cancel := context.WithTimeout(context.Background(), bounds.Total)
 	defer cancel()
-	tries := make(chan error)
+	tries := make(chan error) // never closed: a closed one reads as nil, which says that the key is ended
 	go func() {
-		defer close(tries)
 		for wait := bounds.First; ; wait *= 2 {
 			// A try gets a share of the bound: one that hangs leaves room for the next.
 			tryCtx, end := context.WithTimeout(ctx, bounds.Total/4)
