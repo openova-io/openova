@@ -4269,8 +4269,11 @@ anything is. Run it again after a run that broke off.
 | Disks | One or two empty ones, `ls -l /dev/disk/by-id` |
 | Object store | Address, region, bucket and keys of a store **outside** the server, for the backups. Without one there is no backup (16.1) |
 
-- **The key is kept nowhere.** It is in the memory of the run that uses it. After
-  a restart of the parent's API and for a removal it is asked again. The keys of
+- **The key is written nowhere.** It stays in the memory of the parent's API until
+  the installation is handed over or the API restarts, because a retry needs it.
+  After that a removal asks for it again. A janitor that was switched to delete
+  (`CATALYST_JANITOR_DESTRUCTIVE=true`) can use it meanwhile to take a failed
+  installation off the server. The keys of
   the object store are kept as every pack keeps a cloud's keys: in the variables
   and the state of the deployment at the parent.
 - **When the run says that the server needs a restart:** restart it, wait until it
