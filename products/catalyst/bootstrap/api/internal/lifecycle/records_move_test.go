@@ -594,6 +594,8 @@ func TestCreateOfTheWalksChildNeedsNoPoolManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	provisioner.SetKeyVault(mvVault{})
+	t.Cleanup(func() { provisioner.SetKeyVault(nil) })
 	h := handler.NewWithStore(mvLog(), nil, st)
 	fqdn := "t60." + mvMFQDN
 	body, err := json.Marshal(map[string]any{
@@ -652,3 +654,12 @@ func (f mvRefuse) RoundTrip(*http.Request) (*http.Response, error) {
 	f()
 	return nil, errors.New("refused: no cloud call in this test")
 }
+
+// mvVault is a secret store that takes every entry; this file reads none back.
+type mvVault struct{}
+
+func (mvVault) Seal(context.Context, string, []byte) error { return nil }
+func (mvVault) Open(context.Context, string) ([]byte, error) {
+	return nil, provisioner.ErrNoKeptKeys
+}
+func (mvVault) Remove(context.Context, string) error { return nil }

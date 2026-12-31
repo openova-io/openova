@@ -2,7 +2,8 @@
 // ends also after the program restarted in the middle of it (SOV-631). The
 // record keeps no credential, so after a restart the access to each cloud
 // comes from the request, in the form of a create, or from the parent's
-// mounted files; a wipe without the access to one cloud is refused by that
+// mounted files. That is the way while the secret store, which keeps the keys
+// of the first request (kept_keys_restart_test.go), is silent; a wipe without the access to one cloud is refused by that
 // cloud's name before anything is removed.
 package handler
 
@@ -62,6 +63,9 @@ func wipeRestartedDuring(t *testing.T, id, duringCloud string) (storeDir string)
 
 	copied := make(chan error, 1)
 	s5During(duringCloud, func() {
+		if s5DuringKilled != nil {
+			s5DuringKilled()
+		}
 		err := os.CopyFS(storeDir, os.DirFS(liveStore))
 		if err == nil {
 			err = os.CopyFS(root, os.DirFS(liveRoot))
@@ -102,6 +106,7 @@ func TestWipeOfTwoClouds_EndsAfterARestartInTheMiddle(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			twoCloudFiles(t, nil)
+			useVault(t, newMemVault()).setSilent(true)
 			const id = "dep-two-clouds-restart"
 			storeDir := wipeRestartedDuring(t, id, c.during)
 

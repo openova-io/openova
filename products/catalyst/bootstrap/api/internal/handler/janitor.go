@@ -374,6 +374,16 @@ func (t reapTarget) endHold(h *Handler, dep *Deployment) bool {
 	return t.stands(dep) && h.deployments.CompareAndDelete(t.ID, dep)
 }
 
+// endKeys ends the keys kept for dep while the record that names them stands, so before endHold;
+// the keys of a wipe or a retry that began since dep was judged stay (provisioner.ErrKeysInUse).
+func (t reapTarget) endKeys(h *Handler, dep *Deployment) error {
+	return dep.keys.EndIf(keyOwner(h, dep), func() bool {
+		dep.mu.Lock()
+		defer dep.mu.Unlock()
+		return t.stands(dep)
+	})
+}
+
 type janitorStats struct {
 	Reaped             int
 	ReapErrors         int
@@ -413,6 +423,9 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 			if note := endModelKey(h, dep); note != "" {
 				return errors.New("nothing was reaped, the record keeps the note: " + note)
 			}
+		}
+		if err := t.endKeys(h, dep); err != nil {
+			return fmt.Errorf("nothing was reaped: %w", err)
 		}
 		if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, t.Status, owner, req, tofuWorkDir)); ok && h.store != nil && reason != "failed-too-long" {
 			if err := h.store.KeepDeleted(kept); err != nil {

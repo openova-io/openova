@@ -1113,6 +1113,22 @@ spec:
             # address and never skips the verification.
             - name: CATALYST_OPENBAO_CA_FILE
               value: '{{ if .Values.global.sovereignFQDN }}/etc/openbao-listener-ca/ca.crt{{ end }}'
+            # CATALYST_INSTALL_VAULT_* (SEC-654) — the store of this cluster
+            # that keeps the keys given for an installation or a wipe, sealed,
+            # until that work has ended. Settings of their own, rendered in
+            # every mode: a parent without global.sovereignFQDN has no
+            # CATALYST_OPENBAO_ADDR and installs others. Without a store that
+            # answers here no installation starts. The namespace is the first
+            # segment of the entry's path; the role workload reads only the
+            # subtree of this Pod's namespace and service account.
+            - name: CATALYST_INSTALL_VAULT_ADDR
+              value: {{ .Values.catalystApi.openbaoAddr | default (include "openova.openbao.address" .) | quote }}
+            - name: CATALYST_INSTALL_VAULT_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
+            - name: CATALYST_INSTALL_VAULT_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             # CATALYST_OPENBAO_K8S_AUTH_ROLE (#3376) — Sovereign handover-
             # archive receiver auth. When set, catalyst-api logs in to
             # OpenBao via the Kubernetes auth method using this Pod's
@@ -2021,7 +2037,9 @@ spec:
             # audience openbao, at /var/run/secrets/openova-token/token: the
             # file catalyst-api logs in to OpenBao with (Kubernetes auth, role
             # workload) to read the Gitea token of each robot
-            # (RobotTokenFile in internal/intent/tokens.go).
+            # (RobotTokenFile in internal/intent/tokens.go) and to keep the
+            # keys given for an installation (SEC-654,
+            # internal/modelkeys/installkeys.go).
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
