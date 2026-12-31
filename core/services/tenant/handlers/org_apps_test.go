@@ -73,7 +73,7 @@ func TestCreateOrg_JudgesTheApplications(t *testing.T) {
 			req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
 			req.Header.Set("Authorization", "Bearer the-caller")
 			rec := httptest.NewRecorder()
-			(&Handler{Store: s, Catalog: tc.catalog, ProvisioningURL: provisioning.URL}).CreateOrg(rec, req)
+			(&Handler{Pool: testPool, Store: s, Catalog: tc.catalog, ProvisioningURL: provisioning.URL}).CreateOrg(rec, req)
 			if tc.want == http.StatusOK {
 				if inserts.Load() == 0 {
 					t.Errorf("refused: %d %s", rec.Code, rec.Body)
