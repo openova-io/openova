@@ -265,13 +265,6 @@ func mapStringValue(parent *yaml.Node, key string) string {
 	return c.Value
 }
 
-func boolStr(b bool) string {
-	if b {
-		return "true"
-	}
-	return "false"
-}
-
 // isValidHexColor returns true when s is a 7-char "#RRGGBB" hex string.
 // We accept lowercase + uppercase A-F; reject 3-char shorthand and any
 // prefix the chart's CSS template doesn't safely handle.

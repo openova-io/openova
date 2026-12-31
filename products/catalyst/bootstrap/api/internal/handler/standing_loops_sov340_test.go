@@ -297,7 +297,8 @@ func TestStandingLoops_HealEndsAtTheHandover_SOV340(t *testing.T) {
 	if got := child.requests(t) - before; got != 0 {
 		t.Fatalf("the parent sent %d request(s) to the Sovereign after its hand-over", got)
 	}
-	sov340WantStanding(t, h, child.dep.ID)
+	// The sending of the archive (SOV-661) begins with the hand-over; without a work folder it ends at once.
+	sov340WaitStandingEmpty(t, h, child.dep.ID)
 	if n := logs.count("standing loop ended", "id=sov340heal", "loop=clustermesh", "handover=handed-over"); n != 1 {
 		t.Fatalf("end log lines = %d, want 1", n)
 	}
@@ -337,7 +338,7 @@ func TestStandingLoops_StartupRetryEndsAtTheHandover_SOV340(t *testing.T) {
 	h.fireHandover(dep)
 	sov340Ended(t, done, "the startup retry after the hand-over")
 
-	sov340WantStanding(t, h, dep.ID)
+	sov340WaitStandingEmpty(t, h, dep.ID)
 	if n := logs.count("standing loop ended", "id=sov340retry", "loop=clustermesh-startup-retry"); n != 1 {
 		t.Fatalf("end log lines = %d, want 1", n)
 	}
@@ -474,7 +475,7 @@ func TestStandingLoops_HandoverOfOneChildEndsOnlyItsLoops_SOV340(t *testing.T) {
 	if got := first.requests(t) - beforeFirst; got != 0 {
 		t.Fatalf("the parent sent %d request(s) to the first child after its hand-over", got)
 	}
-	sov340WantStanding(t, h, first.dep.ID)
+	sov340WaitStandingEmpty(t, h, first.dep.ID)
 	sov340WantStanding(t, h, second.dep.ID, loopClusterMesh)
 
 	beforeSecond := second.requests(t)

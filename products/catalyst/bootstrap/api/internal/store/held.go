@@ -37,16 +37,12 @@ var ErrEnded = errors.New("store: another process has ended the deployment since
 // ended is ErrEnded when the file of rec is not the one this Store last wrote or
 // read and is gone, or tells of an end that rec does not know.
 func (s *Store) ended(rec Record) error {
-	was := s.seen[rec.ID]
-	final, err := s.path(rec.ID)
-	if was == nil || err != nil {
-		return nil // never seen: the record arrives here
-	}
-	now, err := os.Stat(final)
-	if errors.Is(err, os.ErrNotExist) {
+	moved, gone := s.moved(rec.ID)
+	if gone {
 		return fmt.Errorf("%w: its record was removed", ErrEnded)
 	}
-	if err != nil || (os.SameFile(was, now) && was.ModTime().Equal(now.ModTime())) {
+	final, err := s.path(rec.ID)
+	if !moved || err != nil {
 		return nil
 	}
 	var there struct {
@@ -60,6 +56,31 @@ func (s *Store) ended(rec Record) error {
 		return fmt.Errorf("%w: its record says %q", ErrEnded, there.Status)
 	}
 	return nil
+}
+
+// Moved reports whether another process wrote or removed the file of record id
+// since this Store last wrote or read it.
+func (s *Store) Moved(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	moved, _ := s.moved(id)
+	return moved
+}
+
+// moved is Moved with s.mu held; gone: the file is no longer there. A record
+// this Store never saw arrives here and has not moved.
+func (s *Store) moved(id string) (moved, gone bool) {
+	was := s.seen[id]
+	final, err := s.path(id)
+	if was == nil || err != nil {
+		return false, false
+	}
+	now, err := os.Stat(final)
+	if err != nil {
+		gone = errors.Is(err, os.ErrNotExist)
+		return gone, gone
+	}
+	return !os.SameFile(was, now) || !was.ModTime().Equal(now.ModTime()), false
 }
 
 // see notes the file of record id as the one this Store knows. Called with s.mu held.

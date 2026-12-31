@@ -690,6 +690,13 @@ func takeUpDelegation(h *Handler, dep *Deployment) {
 // and the deployment says so; what that one left counts then, not the copy of the record from before.
 func takeUpWipe(h *Handler, dep *Deployment) {
 	_, end, err := beginRemoval(h, dep, removal.ByWipe, nil, func() bool { return false })
+	if errors.Is(err, removal.ErrOver) || errors.Is(err, removal.ErrMoved) {
+		// Another process had the wipe since this one read the records: its record stands here now (lockRemoval).
+		if v, _ := h.deployments.Load(dep.ID); v != nil && v != any(dep) && v.(*Deployment).Status == "wiping" {
+			takeUpWipe(h, v.(*Deployment))
+		}
+		return
+	}
 	if !errors.Is(err, removal.ErrRuns) {
 		go goOnWithWipe(h, dep, end, err)
 		return

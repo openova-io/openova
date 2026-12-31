@@ -389,14 +389,17 @@ type janitorStats struct {
 func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 	id, reason := t.ID, t.Reason
 	defer lifecycle.LockRelease(id)() // a release and a reap of one child never overlap
-	release, err := removal.Lock(h.store, id)
+	var req provisioner.Request
+	v, _ := h.deployments.Load(id)
+	dep, _ := v.(*Deployment)
+	if dep != nil && leftToItsWipe(h, id, dep, reason == "failed-too-long") {
+		return errors.New("nothing was reaped: only a wipe removes this deployment")
+	}
+	release, err := lockRemoval(h, id, dep)
 	if err != nil {
 		return fmt.Errorf("nothing was reaped: %w", err)
 	}
 	defer release()
-	var req provisioner.Request
-	v, _ := h.deployments.Load(id)
-	dep, _ := v.(*Deployment)
 	if dep != nil {
 		dep.mu.Lock()
 		stands, owner := t.stands(dep), dep.OwnerEmail
@@ -448,6 +451,14 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 	return firstErr
 }
 
+// leftToItsWipe: the clean-up never touches the installation this API runs on, nor a failed deployment whose wipe was ordered.
+func leftToItsWipe(h *Handler, id string, dep *Deployment, failed bool) bool {
+	dep.mu.Lock()
+	ordered, req := dep.wipeOrder != nil, dep.Request
+	dep.mu.Unlock()
+	return (failed && ordered) || ownRecord(h, id, req)
+}
+
 // gateFailedReap decides whether a "failed-too-long" reap target may proceed
 // to reapDeployment (#5327). The reap deletes the record, the tofu workdir
 // INCLUDING STATE (the only handle that can ever destroy the env) and the
@@ -455,6 +466,7 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 // (DEBUG-BEFORE-WIPE): ungated it left live servers without an owner.
 //
 // Contract (every ambiguity PROTECTS, mirroring cleanGhostRecords):
+//   - a wipe of its own was ordered, or it is this API's Sovereign → false.
 //   - infra GONE → true: today's reap is correct local cleanup.
 //   - a disk left (store.Record.DisksLeft) or a wipe asked and not ended counts as ALIVE.
 //   - infra ALIVE, log-only (default) → false: ONE loud Warn; the record +
@@ -478,15 +490,14 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 	}
 	dep.mu.Lock()
 	status, wipeInFlight, disksLeft, wipeAsked := dep.Status, dep.wipeInFlight, dep.disksLeft, dep.wipeAskedAt != nil
-	req := dep.Request
 	dep.mu.Unlock()
 	if status != "failed" || wipeInFlight {
 		// Status moved since the Range snapshot (operator retry / wipe took
 		// ownership) — this pass must not touch it; next pass re-evaluates.
 		return false
 	}
-	if ownRecord(h, id, req) {
-		h.log.Warn("[JANITOR] the failed record is that of this installation: nothing of it is removed", "id", id)
+	if leftToItsWipe(h, id, dep, true) {
+		h.log.Warn("[JANITOR] failed record left alone: it has a wipe of its own, ask that again, or it is the Sovereign this API runs on", "id", id)
 		return false
 	}
 

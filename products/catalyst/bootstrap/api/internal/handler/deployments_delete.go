@@ -148,7 +148,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, out)
 		return
 	}
-	release, err := removal.Lock(h.store, id) // a removal in another process
+	release, err := lockRemoval(h, id, dep) // a removal in another process
 	if err != nil {
 		out.Note = "nothing was deleted: " + err.Error() + "; ask again later"
 		writeJSON(w, http.StatusConflict, out)
@@ -234,7 +234,8 @@ func removeDeployment(h *Handler, id string) (out lifecycle.RecordFiles, note st
 		// Another row takes its place: background work that holds the old one reads that it is gone (holdsRecord).
 		h.deployments.Store(id, fromRecord(rec))
 	}
-	h.Loops.Wake(id) // its standing loops end now
+	h.Loops.Wake(id)       // whatever holds the old row ends now,
+	defer h.Loops.Wake(id) // and what goes by the id, once the row is gone
 	return lifecycle.RemoveRecordFiles(custodyChildren{h: h}.Places(), id, wiped, func(left []lifecycle.RemainingFile) error {
 		if h.k8sCache != nil {
 			h.k8sCache.RemoveDeployment(id)

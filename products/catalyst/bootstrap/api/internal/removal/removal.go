@@ -33,10 +33,12 @@ const (
 )
 
 // ErrRuns: another removal of the record runs. ErrOver: the record on disk says
-// that another process ended the deployment. In both cases the caller removes nothing.
+// that another process ended the deployment. ErrMoved: another process had a wipe
+// of it since this one read the record. In each case the caller removes nothing.
 var (
-	ErrRuns = errors.New("a removal of this deployment is running")
-	ErrOver = errors.New("another process has ended this deployment")
+	ErrRuns  = errors.New("a removal of this deployment is running")
+	ErrOver  = errors.New("another process has ended this deployment")
+	ErrMoved = errors.New("another process has had a wipe of this deployment since its record was read here")
 )
 
 // Running says in plain words what run does to the record; nil is a removal that
@@ -133,17 +135,24 @@ func flock(f *os.File, how int) error {
 }
 
 // Over returns ErrOver when the record on disk is released or wiped and the
-// caller, who knows it with another status, has not heard of that. Asked with the
-// lock held. A record that cannot be read says nothing.
+// caller, who knows it with another status, has not heard of that, and ErrMoved
+// when another process wrote the record since and a wipe was ordered for it: the
+// caller judged a copy from before. Asked with the lock held. A record that cannot
+// be read says nothing.
 func Over(st *store.Store, id, status string) error {
 	if st == nil {
 		return nil
 	}
 	rec, err := st.Load(id)
-	if err != nil || rec.Status == status || (rec.Status != store.StatusReleased && rec.Status != "wiped") {
+	switch {
+	case err != nil:
 		return nil
+	case rec.Status != status && (rec.Status == store.StatusReleased || rec.Status == "wiped"):
+		return fmt.Errorf("%w: its record says %q", ErrOver, rec.Status)
+	case rec.WipeOrder != nil && st.Moved(id):
+		return fmt.Errorf("%w: it says %q now", ErrMoved, rec.Status)
 	}
-	return fmt.Errorf("%w: its record says %q", ErrOver, rec.Status)
+	return nil
 }
 
 // Refuse answers a wipe that must not begin because of err, and reports whether it did.
@@ -153,7 +162,7 @@ func Refuse(w http.ResponseWriter, err error) bool {
 		return false
 	case errors.Is(err, ErrRuns):
 		http.Error(w, "wipe already in progress for this deployment, nothing was started: "+strings.TrimPrefix(err.Error(), ErrRuns.Error()+": ")+"; wait for its end", http.StatusConflict)
-	case errors.Is(err, ErrOver):
+	case errors.Is(err, ErrOver), errors.Is(err, ErrMoved):
 		http.Error(w, "nothing was destroyed: "+err.Error()+"; read the list of deployments again", http.StatusConflict)
 	default:
 		http.Error(w, "the wipe could not be saved to the deployment record, nothing was destroyed; run it again", http.StatusInternalServerError)

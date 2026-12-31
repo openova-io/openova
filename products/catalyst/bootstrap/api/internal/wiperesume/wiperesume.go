@@ -106,13 +106,10 @@ func Decide(w Wipe) Plan {
 		p.Stopped = "the record names no cloud provider"
 		return p
 	}
-	// While the API is down no other deployment takes the name. Only a record
-	// from before the order may have stood long enough for that.
-	if w.Order == nil {
-		if other := provisioner.NameHolder(w.Others, fqdn); other != "" {
-			p.Stopped = "the name " + fqdn + " is also that of deployment " + other + ", whose names and addresses the wipe could remove"
-			return p
-		}
+	// Asked with an order too: the name may have gone to another one while the wipe stood still.
+	if other := provisioner.NameHolder(w.Others, fqdn); other != "" {
+		p.Stopped = "the name " + fqdn + " is also that of deployment " + other + ", whose names and addresses the wipe could remove"
+		return p
 	}
 	if order.TakenUp > maxTakenUp {
 		p.Stopped = fmt.Sprintf("it was taken up %d times and the API restarted during it each time", maxTakenUp)
@@ -181,4 +178,20 @@ func (w Wipe) TakeUp(log *slog.Logger, save func(*store.WipeOrder) error) ([]pro
 	}
 	r.RetainRecord(w.ID)
 	return nil, r
+}
+
+// ParentZones are the zones that hold the DNS records of the Sovereign of req:
+// its parent domains, or without one the domain above its own name.
+func ParentZones(req provisioner.Request) (zones []string) {
+	for _, pd := range req.ParentDomains {
+		if pd.Name != "" {
+			zones = append(zones, pd.Name)
+		}
+	}
+	if len(zones) == 0 {
+		if idx := strings.IndexByte(req.SovereignFQDN, '.'); idx > 0 {
+			zones = append(zones, req.SovereignFQDN[idx+1:])
+		}
+	}
+	return zones
 }
