@@ -800,6 +800,8 @@ func emitWipeGroupSummary(emit func(phase, level, msg string), g providergroup.R
 		emit("wipe", "info", g.Provider+" G103 verification: zero orphans — wipe contract honoured")
 	} else if residualTotal := wipereport.PurgeTotal(g.ResidualOrphans); residualTotal > 0 {
 		emit("wipe", "error", g.Provider+" G103 verification: "+itoa(residualTotal)+" catalyst-* resource(s) survived wipe (bastion-* excluded): "+kindCountSummary(g.ResidualOrphans))
+	} else {
+		emit("wipe", "warn", g.Provider+" G103 verification: not done, so it is not known whether something is left there; run the wipe again")
 	}
 }
 

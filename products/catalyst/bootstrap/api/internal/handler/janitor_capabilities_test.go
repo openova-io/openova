@@ -23,6 +23,9 @@ var (
 	stubJanitorMu    sync.Mutex
 	stubJanitorSweep []providers.SweepInput
 	stubJanitorAlive bool
+	// What the sweep answers beside its count.
+	stubJanitorRemaining map[string][]string
+	stubJanitorErr       error
 )
 
 type stubJanitorProvider struct{}
@@ -46,7 +49,13 @@ func (stubJanitorProvider) SweepOrphans(_ context.Context, in providers.SweepInp
 	stubJanitorMu.Lock()
 	defer stubJanitorMu.Unlock()
 	stubJanitorSweep = append(stubJanitorSweep, in)
-	return providers.SweepResult{Deleted: map[string]int{"Widgets": 3}}, nil
+	notSearched := map[string]string{}
+	for _, e := range in.Ended {
+		if len(e.CloudRegions) == 0 {
+			notSearched[e.ID] = "no region"
+		}
+	}
+	return providers.SweepResult{Deleted: map[string]int{"Widgets": 3}, Remaining: stubJanitorRemaining, NotSearched: notSearched}, stubJanitorErr
 }
 func (stubJanitorProvider) HasLiveInfrastructure(context.Context, string, string, providers.ProviderCreds) (bool, error) {
 	stubJanitorMu.Lock()

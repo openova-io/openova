@@ -1953,12 +1953,12 @@ func listEIPsByTag(ctx context.Context, client *http.Client, hw hwCreds, region,
 
 func deleteEIP(ctx context.Context, client *http.Client, hw hwCreds, region, id string) error {
 	url := fmt.Sprintf("%s/v1/%s/publicips/%s", endpointFor("vpc", region, hw.Domain), hw.ProjectID, id)
-	_, status, err := doSignedRequest(client, hw, http.MethodDelete, url, nil)
+	body, status, err := doSignedRequest(client, hw, http.MethodDelete, url, nil)
 	if err != nil {
 		return err
 	}
 	if status >= 400 && status != http.StatusNotFound {
-		return fmt.Errorf("status %d", status)
+		return refusal(status, body)
 	}
 	return nil
 }
@@ -1994,8 +1994,9 @@ func deleteEIP(ctx context.Context, client *http.Client, hw hwCreds, region, id 
 // performs NO delete — so "deletes prod infra" is opt-in, not the default.
 // The b9f9590b self-reap would have been caught in this log-only window
 // before any node died. The return value is the count of would-reap (or
-// actually-reaped, when destructive) EIPs.
-func (p *Provider) SweepOrphanEIPs(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+// actually-reaped, when destructive) EIPs. Only an address that sel takes
+// (reclaim.go) is considered, here and in the four sweeps below.
+func (p *Provider) SweepOrphanEIPs(ctx context.Context, hw hwCreds, region string, sel reclaim, destructive bool, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -2029,7 +2030,7 @@ func (p *Provider) SweepOrphanEIPs(ctx context.Context, hw hwCreds, region strin
 		if e.Status != "DOWN" || bound {
 			continue
 		}
-		if !strings.HasPrefix(e.BandwidthName, "catalyst-") {
+		if !strings.HasPrefix(e.BandwidthName, "catalyst-") || !sel.takes(e.BandwidthName) {
 			continue
 		}
 		// G15 (Refs #2553): skip EIPs whose bandwidth_name carries the
@@ -2039,9 +2040,9 @@ func (p *Provider) SweepOrphanEIPs(ctx context.Context, hw hwCreds, region strin
 		// Without this guard the sweep eats freshly-created EIPs from
 		// in-flight `tofu apply` runs — they sit DOWN+unbound for the
 		// few minutes between EIP allocation and ECS/NAT bind.
-		if len(activeDepIDPrefixes) > 0 {
+		if len(sel.protected) > 0 {
 			skip := false
-			for prefix := range activeDepIDPrefixes {
+			for prefix := range sel.protected {
 				if strings.Contains(e.BandwidthName, "-"+prefix+"-") {
 					skip = true
 					break
@@ -2087,11 +2088,11 @@ func (p *Provider) SweepOrphanEIPs(ctx context.Context, hw hwCreds, region strin
 // Returns the count of keypairs deleted. activeDepIDPrefixes is a set
 // of 8-char prefixes of in-flight deployment IDs (status one of
 // pending / provisioning / tofu-applying / flux-bootstrapping /
-// phase1-watching / wiping). Empty = no protection (post-wipe sweep).
+// phase1-watching / wiping). Empty = none in use.
 //
 // #4466: `destructive` gates the real delete (default false → log-only
 // `would-reap`). See SweepOrphanEIPs for the rationale.
-func (p *Provider) SweepOrphanKeypairs(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+func (p *Provider) SweepOrphanKeypairs(ctx context.Context, hw hwCreds, region string, sel reclaim, destructive bool, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -2129,16 +2130,16 @@ func (p *Provider) SweepOrphanKeypairs(ctx context.Context, hw hwCreds, region s
 		}
 		// Only sweep catalyst-prefixed keypairs. Naming shape per
 		// infra/providers/huawei/main.tf: `catalyst-<sovereign-dashed>-<purpose>`.
-		if !strings.HasPrefix(name, "catalyst-") {
+		if !strings.HasPrefix(name, "catalyst-") || !sel.takes(name) {
 			continue
 		}
 		// Skip keypairs of any in-flight deployment. The 8-char
 		// deployment-ID prefix appears in keypair names rendered for
 		// the per-region cluster bootstrap, mirroring the EIP
 		// bandwidth-name protection pattern in SweepOrphanEIPs.
-		if len(activeDepIDPrefixes) > 0 {
+		if len(sel.protected) > 0 {
 			skip := false
-			for prefix := range activeDepIDPrefixes {
+			for prefix := range sel.protected {
 				if strings.Contains(name, "-"+prefix+"-") || strings.Contains(name, "-"+prefix) {
 					skip = true
 					break
@@ -2155,13 +2156,13 @@ func (p *Provider) SweepOrphanKeypairs(ctx context.Context, hw hwCreds, region s
 			continue
 		}
 		delURL := fmt.Sprintf("%s/%s", listURL, name)
-		_, dstatus, derr := doSignedRequest(client, hw, http.MethodDelete, delURL, nil)
+		body, dstatus, derr := doSignedRequest(client, hw, http.MethodDelete, delURL, nil)
 		if derr != nil {
 			progress(fmt.Sprintf("sweep orphan keypair %s: DELETE failed: %v", name, derr))
 			continue
 		}
 		if dstatus >= 400 && dstatus != http.StatusNotFound {
-			progress(fmt.Sprintf("sweep orphan keypair %s: DELETE status %d", name, dstatus))
+			progress(fmt.Sprintf("sweep orphan keypair %s: DELETE failed: %v", name, refusal(dstatus, body)))
 			continue
 		}
 		progress(fmt.Sprintf("sweep orphan keypair %s: deleted", name))
@@ -2214,7 +2215,15 @@ func (p *Provider) SweepOrphanKeypairs(ctx context.Context, hw hwCreds, region s
 // log-only `would-reap`). VPC reaping cascade-deleted the live dep's
 // peering/EIPs on b9f9590b, so the log-only window matters most here. See
 // SweepOrphanEIPs for the rationale.
+//
+// This form acts for the quota check before a provision: it takes every VPC
+// whose name carries a deployment-ID prefix, and none that is protected. The search for what ended
+// installations left runs sweepOrphanVPCs with their marks.
 func (p *Provider) SweepOrphanVPCs(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+	return p.sweepOrphanVPCs(ctx, hw, region, reclaim{protected: activeDepIDPrefixes, anyEnded: true}, destructive, progress)
+}
+
+func (p *Provider) sweepOrphanVPCs(ctx context.Context, hw hwCreds, region string, sel reclaim, destructive bool, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -2240,7 +2249,10 @@ func (p *Provider) SweepOrphanVPCs(ctx context.Context, hw hwCreds, region strin
 	}
 	deleted := 0
 	for _, v := range decoded.VPCs {
-		if !isReclaimableOrphanVPC(v.Name, activeDepIDPrefixes) {
+		if !sel.takes(v.Name) {
+			continue
+		}
+		if !isReclaimableOrphanVPC(v.Name, sel.protected) {
 			if v.Name != "" && strings.HasPrefix(v.Name, "catalyst-") {
 				progress(fmt.Sprintf("sweep orphan VPC %s: skipped (active deployment)", v.Name))
 			}
@@ -2280,7 +2292,8 @@ func (p *Provider) SweepOrphanVPCs(ctx context.Context, hw hwCreds, region strin
 // (so a live `tofu apply`'s VPC is never swept). Bastion is doubly
 // guarded: any name containing "bastion" is protected even if it somehow
 // carried the catalyst- prefix. Extracted as a free function so the
-// decision is unit-testable without an HCS endpoint seam.
+// decision is unit-testable without an HCS endpoint seam. A name that holds
+// no deployment-ID prefix at all says nothing about its owner: that VPC stays.
 func isReclaimableOrphanVPC(name string, activeDepIDPrefixes map[string]struct{}) bool {
 	if name == "" {
 		return false
@@ -2288,6 +2301,9 @@ func isReclaimableOrphanVPC(name string, activeDepIDPrefixes map[string]struct{}
 	// Hard-protect bastion-* and any non-catalyst VPC — operator-owned,
 	// never part of a catalyst deployment.
 	if strings.Contains(name, "bastion") || !strings.HasPrefix(name, "catalyst-") {
+		return false
+	}
+	if !deploymentInName.MatchString(name) {
 		return false
 	}
 	// Skip VPCs of any in-flight deployment. The 8-char deployment-ID
@@ -2380,31 +2396,29 @@ var (
 
 // deleteEVSVolume issues DELETE /v2/{project}/cloudvolumes/{id} with
 // retry-with-backoff on HTTP 429 (the HCS EVS hard rate-limit, #5028).
-// Returns the final HTTP status. A transport error aborts immediately; a
+// Returns the final HTTP status and the cloud's answer. A transport error aborts immediately; a
 // non-429 status (incl. 404 already-gone) returns straight away. Honours ctx
 // cancellation between retries so a wipe/janitor deadline is respected.
-func deleteEVSVolume(ctx context.Context, client *http.Client, hw hwCreds, region, projectID, volID string) (int, error) {
+func deleteEVSVolume(ctx context.Context, client *http.Client, hw hwCreds, region, projectID, volID string) (int, []byte, error) {
 	delURL := fmt.Sprintf("%s/v2/%s/cloudvolumes/%s", endpointFor("evs", region, hw.Domain), projectID, volID)
 	backoff := evsDelete429BaseBackoff
-	var status int
-	var err error
 	for attempt := 0; ; attempt++ {
-		_, status, err = doSignedRequest(client, hw, http.MethodDelete, delURL, nil)
+		body, status, err := doSignedRequest(client, hw, http.MethodDelete, delURL, nil)
 		if err != nil {
-			return status, err
+			return status, body, err
 		}
 		if status != http.StatusTooManyRequests {
-			return status, nil
+			return status, body, nil
 		}
 		// 429 — the rate-limit the un-throttled bulk reap tripped. Back off
 		// (exponential) and retry, unless we've exhausted the budget (the
 		// caller logs the residual 429; the periodic janitor retries later).
 		if attempt >= evsDelete429MaxRetries {
-			return status, nil
+			return status, body, nil
 		}
 		select {
 		case <-ctx.Done():
-			return status, ctx.Err()
+			return status, body, ctx.Err()
 		case <-time.After(backoff):
 		}
 		backoff *= 2
@@ -2425,8 +2439,8 @@ func deleteEVSVolume(ctx context.Context, client *http.Client, hw hwCreds, regio
 // the protect-by-default set of in-flight deployment-ID 8-char prefixes.
 // Returns the count of volumes reaped (or would-reap, in log-only mode).
 // Idempotent + safe to run during active provisioning.
-func (p *Provider) SweepOrphanEVS(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
-	deleted, _, err := sweepEVS(ctx, hw, region, activeDepIDPrefixes, destructive, progress)
+func (p *Provider) SweepOrphanEVS(ctx context.Context, hw hwCreds, region string, sel reclaim, destructive bool, progress func(msg string)) (int, error) {
+	deleted, _, err := sweepEVS(ctx, hw, region, sel, destructive, progress)
 	return deleted, err
 }
 
@@ -2440,7 +2454,7 @@ func evsStillLeaving(v hwEVSVolume, activeDepIDPrefixes map[string]struct{}) boo
 
 // sweepEVS is SweepOrphanEVS that also returns the volumes it leaves behind,
 // each with its reason: one whose delete failed, one that evsStillLeaving names.
-func sweepEVS(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (deleted int, left []string, err error) {
+func sweepEVS(ctx context.Context, hw hwCreds, region string, sel reclaim, destructive bool, progress func(msg string)) (deleted int, left []string, err error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -2464,8 +2478,11 @@ func sweepEVS(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixe
 		return 0, nil, fmt.Errorf("decode volumes: %w", err)
 	}
 	for _, v := range decoded.Volumes {
-		if !isReclaimableOrphanEVS(v.Name, v.Status, len(v.Attachments), v.Metadata, activeDepIDPrefixes) {
-			if evsStillLeaving(v, activeDepIDPrefixes) {
+		if !sel.takesDisk(v) {
+			continue
+		}
+		if !isReclaimableOrphanEVS(v.Name, v.Status, len(v.Attachments), v.Metadata, sel.protected) {
+			if evsStillLeaving(v, sel.protected) {
 				left = append(left, v.Name+" (status "+v.Status+")")
 			}
 			if strings.HasPrefix(v.Name, "pvc-") {
@@ -2489,7 +2506,7 @@ func sweepEVS(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixe
 			return deleted, left, ctx.Err()
 		case <-time.After(evsDeleteSpacing):
 		}
-		dstatus, derr := deleteEVSVolume(ctx, client, hw, region, projectID, v.ID)
+		dstatus, answer, derr := deleteEVSVolume(ctx, client, hw, region, projectID, v.ID)
 		if derr != nil {
 			progress(fmt.Sprintf("sweep orphan EVS %s: DELETE failed: %v", v.Name, derr))
 			left = append(left, v.Name+" (delete: "+derr.Error()+")")
@@ -2501,8 +2518,8 @@ func sweepEVS(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixe
 			continue
 		}
 		if dstatus >= 400 && dstatus != http.StatusNotFound {
-			progress(fmt.Sprintf("sweep orphan EVS %s: DELETE status %d", v.Name, dstatus))
-			left = append(left, fmt.Sprintf("%s (delete: status %d)", v.Name, dstatus))
+			progress(fmt.Sprintf("sweep orphan EVS %s: DELETE %v", v.Name, refusal(dstatus, answer)))
+			left = append(left, fmt.Sprintf("%s (delete: %v)", v.Name, refusal(dstatus, answer)))
 			continue
 		}
 		progress(fmt.Sprintf("sweep orphan EVS %s: deleted", v.Name))
@@ -2736,13 +2753,13 @@ func purgeVPCPeerings(ctx context.Context, client *http.Client, hw hwCreds, regi
 			continue
 		}
 		delURL := fmt.Sprintf("%s/v2.0/vpc/peerings/%s", endpointFor("vpc", region, hw.Domain), pr.ID)
-		_, dStatus, dErr := doSignedRequest(client, hw, http.MethodDelete, delURL, nil)
+		body, dStatus, dErr := doSignedRequest(client, hw, http.MethodDelete, delURL, nil)
 		if dErr != nil {
 			out.Errors = append(out.Errors, fmt.Sprintf("delete VPC peering %s: %s", pr.Name, dErr))
 			continue
 		}
 		if dStatus >= 400 && dStatus != http.StatusNotFound {
-			out.Errors = append(out.Errors, fmt.Sprintf("delete VPC peering %s: status %d", pr.Name, dStatus))
+			out.Errors = append(out.Errors, fmt.Sprintf("delete VPC peering %s: %v", pr.Name, refusal(dStatus, body)))
 			continue
 		}
 		out.ProviderPurge["vpc_peerings"] = append(out.ProviderPurge["vpc_peerings"], pr.Name)
@@ -2783,13 +2800,13 @@ func purgeIAMUsers(client *http.Client, hw hwCreds, region string, scope deploym
 		if !scope.ownsObjectBucket(u.Name) {
 			continue
 		}
-		_, dStatus, dErr := doSignedRequest(client, hw, http.MethodDelete, base+"/"+u.ID, nil)
+		body, dStatus, dErr := doSignedRequest(client, hw, http.MethodDelete, base+"/"+u.ID, nil)
 		if dErr != nil {
 			out.Errors = append(out.Errors, fmt.Sprintf("delete IAM user %s: %s", u.Name, dErr))
 			continue
 		}
 		if dStatus >= 400 && dStatus != http.StatusNotFound {
-			out.Errors = append(out.Errors, fmt.Sprintf("delete IAM user %s: status %d", u.Name, dStatus))
+			out.Errors = append(out.Errors, fmt.Sprintf("delete IAM user %s: %v", u.Name, refusal(dStatus, body)))
 			continue
 		}
 		out.ProviderPurge["iam_users"] = append(out.ProviderPurge["iam_users"], u.Name)
@@ -3024,7 +3041,7 @@ func isReclaimableOrphanOBSBucket(name string, activeDepIDPrefixes map[string]st
 // the janitor wires this sweep exactly like its siblings. Returns the count
 // reaped (or would-reap, in log-only mode). Idempotent + safe to run during
 // active provisioning.
-func (p *Provider) SweepOrphanOBSBuckets(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+func (p *Provider) SweepOrphanOBSBuckets(ctx context.Context, hw hwCreds, region string, sel reclaim, destructive bool, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -3037,9 +3054,10 @@ func (p *Provider) SweepOrphanOBSBuckets(ctx context.Context, hw hwCreds, region
 	}
 	endpoint := obsEndpointFor(region, hw.Domain)
 	client, err := minio.New(endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(ak, sk, ""),
-		Secure: true,
-		Region: region,
+		Creds:     credentials.NewStaticV4(ak, sk, ""),
+		Secure:    true,
+		Region:    region,
+		Transport: httpClientFor(hw).Transport, // honours the installation's insecureTLS
 	})
 	if err != nil {
 		return 0, fmt.Errorf("construct minio client: %w", err)
@@ -3050,7 +3068,10 @@ func (p *Provider) SweepOrphanOBSBuckets(ctx context.Context, hw hwCreds, region
 	}
 	reaped := 0
 	for _, b := range buckets {
-		if !isReclaimableOrphanOBSBucket(b.Name, activeDepIDPrefixes) {
+		if !sel.takes(b.Name) {
+			continue
+		}
+		if !isReclaimableOrphanOBSBucket(b.Name, sel.protected) {
 			if strings.HasPrefix(b.Name, "catalyst-") {
 				progress(fmt.Sprintf("sweep orphan OBS bucket %s: skipped (in-flight deployment or protected)", b.Name))
 			}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,7 +24,7 @@ var (
 )
 
 // sweepFunc is the shape of the five SweepOrphan* methods.
-type sweepFunc func(p *Provider, ctx context.Context, hw hwCreds, region string, protected map[string]struct{}, destructive bool, progress func(msg string)) (int, error)
+type sweepFunc func(p *Provider, ctx context.Context, hw hwCreds, region string, sel reclaim, destructive bool, progress func(msg string)) (int, error)
 
 // sweepKind is one kind of SweepOrphans: its stable name (the janitor logs
 // orphan<name>Deleted or orphan<name>WouldReap), the time it may take, and
@@ -42,9 +43,96 @@ type sweepKind struct {
 var sweepKinds = []sweepKind{
 	{"EIPs", 2 * time.Minute, (*Provider).SweepOrphanEIPs},
 	{"Keypairs", 2 * time.Minute, (*Provider).SweepOrphanKeypairs},
-	{"VPCs", 5 * time.Minute, (*Provider).SweepOrphanVPCs},
+	{"VPCs", 5 * time.Minute, (*Provider).sweepOrphanVPCs},
 	{"EVS", 10 * time.Minute, (*Provider).SweepOrphanEVS},
 	{"OBSBuckets", 5 * time.Minute, (*Provider).SweepOrphanOBSBuckets},
+}
+
+// rest is what the project still holds after the sweeps.
+type rest struct {
+	remaining map[string][]string // id of an ended installation to "kind item"
+	// purge names the ended installations with something left that is not a
+	// disk: the wipe's own calls, which select by name, remove it.
+	purge map[string]bool
+	lines []string // what is not touched, for progress
+}
+
+// readRest lists every kind of leftoverListings and the buckets once and says
+// whose each item is. A list that cannot be read is an error: nobody may then
+// say that nothing is left. A package variable for the same reason as
+// sweepKinds.
+var readRest = func(ctx context.Context, hw hwCreds, sel reclaim) (rest, error) {
+	client := httpClientFor(hw)
+	out := rest{remaining: map[string][]string{}, purge: map[string]bool{}}
+	var errs []error
+	sortOut := func(kind string, items []map[string]any, err error) {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the %s are not known: %w", kind, err))
+			return
+		}
+		var others, unmarked []string
+		for _, it := range items {
+			label, marks := itemMarks(it)
+			e, ended := sel.owner(marks...)
+			switch {
+			case ended:
+				out.remaining[e.id] = append(out.remaining[e.id], kind+" "+label)
+				out.purge[e.id] = out.purge[e.id] || kind != "volumes"
+			case slices.ContainsFunc(marks, func(m string) bool { return strings.HasPrefix(m, "catalyst-") }):
+				others = append(others, label)
+			default:
+				unmarked = append(unmarked, label)
+			}
+		}
+		if len(others) > 0 {
+			out.lines = append(out.lines, providers.NotTouched(kind, providers.OfAnother, others))
+		}
+		if len(unmarked) > 0 {
+			out.lines = append(out.lines, providers.NotTouched(kind, providers.WithoutMark, unmarked))
+		}
+	}
+	for _, l := range leftoverListings {
+		items, _, err := listItems(ctx, client, hw, l)
+		sortOut(l.kind, items, err)
+	}
+	items, err := listBuckets(ctx, client.Transport, hw, hw.Region)
+	sortOut("buckets", items, err)
+	return out, errors.Join(errs...)
+}
+
+// itemMarks returns the label of a listed item and the texts that can name an
+// installation: its name, the bandwidth of an address, the metadata of a disk.
+func itemMarks(it map[string]any) (string, []string) {
+	if kp, ok := it["keypair"].(map[string]any); ok {
+		it = kp
+	}
+	label, marks := itemString(it, "name"), []string{itemString(it, "name")}
+	if address := itemString(it, "public_ip_address"); address != "" {
+		label, marks = address, []string{itemString(it, "bandwidth_name")}
+	}
+	meta, _ := it["metadata"].(map[string]any)
+	for key := range meta {
+		marks = append(marks, itemString(meta, key))
+	}
+	return label, marks
+}
+
+// purgeEnded removes what the five sweeps do not know (servers, balancers, NAT
+// gateways, security groups, peerings, IAM users) of one ended installation,
+// with the calls of its wipe, which select by the same scope. A package
+// variable for the same reason as sweepKinds.
+var purgeEnded = func(ctx context.Context, hw hwCreds, e endedScope, progress func(msg string)) error {
+	client := httpClientFor(hw)
+	out := &providers.WipeResult{ProviderPurge: map[string][]string{}}
+	if err := purgeHuaweiResources(ctx, client, hw, hw.Region, e.deploymentScope, e.id, progress, out); err != nil {
+		out.Errors = append(out.Errors, err.Error())
+	}
+	purgeIAMUsers(client, hw, hw.Region, e.deploymentScope, progress, out)
+	var errs []error
+	for _, line := range out.Errors {
+		errs = append(errs, errors.New(line))
+	}
+	return errors.Join(errs...)
 }
 
 // SweepKinds implements providers.OrphanSweeper.
@@ -56,12 +144,16 @@ func (p *Provider) SweepKinds() []string {
 	return out
 }
 
-// SweepOrphans implements providers.OrphanSweeper: every kind of sweepKinds
-// in turn, each within its budget, with the protected prefixes and the
-// destructive gate of in. A kind that fails does not stop the next; the
-// errors are joined. The region is in.CloudRegion, else the credentials',
-// else the default region. A nil in.ProtectedIDs is refused before any call:
-// every sweep would treat every catalyst resource as an orphan.
+// SweepOrphans implements providers.OrphanSweeper: every kind of sweepKinds in
+// turn, each within its budget, then the read of everything the project still
+// holds. Only an item whose name carries the identity of an installation of
+// in.Ended is removed (reclaim.go). What another installation owns and what no
+// installation marked, a free disk of a storage driver included, is reported
+// and not touched. What the five sweeps do not know of an ended installation is
+// removed with the calls of its wipe, and then everything is read again. A kind
+// that fails does not stop the next; the errors are joined. The region is
+// in.CloudRegion, else the credentials'. A nil in.ProtectedIDs is refused
+// before any call.
 func (p *Provider) SweepOrphans(ctx context.Context, in providers.SweepInput) (providers.SweepResult, error) {
 	progress := in.Progress
 	if progress == nil {
@@ -74,23 +166,58 @@ func (p *Provider) SweepOrphans(ctx context.Context, in providers.SweepInput) (p
 	if err != nil {
 		return providers.SweepResult{}, err
 	}
-	region := strings.TrimSpace(in.CloudRegion)
-	if region == "" {
-		region = hw.Region
+	if region := strings.TrimSpace(in.CloudRegion); region != "" {
+		hw.Region = region
 	}
-	res := providers.SweepResult{Deleted: map[string]int{}}
+	sel, passed := newReclaim(in)
+	res := providers.SweepResult{Deleted: map[string]int{}, NotSearched: passed}
 	var errs []error
 	for _, k := range sweepKinds {
 		kctx, cancel := context.WithTimeout(ctx, k.budget)
-		n, serr := k.sweep(p, kctx, hw, region, in.ProtectedIDs, in.Destructive, progress)
+		n, serr := k.sweep(p, kctx, hw, hw.Region, sel, in.Destructive, progress)
 		cancel()
 		res.Deleted[k.name] = n
 		if serr != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", k.name, serr))
 		}
 	}
+	read := func() (rest, error) {
+		rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		return readRest(rctx, hw, sel)
+	}
+	left, rerr := read()
+	if in.Destructive && len(left.purge) > 0 {
+		pctx, cancel := context.WithTimeout(ctx, purgeEndedBudget)
+		for _, e := range sel.ended {
+			if !left.purge[e.id] {
+				continue
+			}
+			if perr := purgeEnded(pctx, hw, e, progress); perr != nil {
+				errs = append(errs, fmt.Errorf("the remains of %s: %w", e.id, perr))
+			}
+		}
+		cancel()
+		left, rerr = read()
+	}
+	if rerr != nil {
+		errs = append(errs, rerr)
+	}
+	res.Remaining = left.remaining
+	for _, line := range left.lines {
+		progress("huawei " + hw.Region + ": " + line)
+	}
+	for _, e := range sel.ended {
+		if items := left.remaining[e.id]; len(items) > 0 {
+			progress(fmt.Sprintf("huawei %s: still there of the ended installation %s: %s", hw.Region, e.id, strings.Join(items, ", ")))
+		}
+	}
 	return res, errors.Join(errs...)
 }
+
+// purgeEndedBudget is the time purgeEnded may take for all installations of one
+// sweep. The next sweep goes on where it stopped.
+const purgeEndedBudget = 10 * time.Minute
 
 // HasLiveInfrastructure implements providers.LivenessProber: whether any ECS
 // still bears the deployment's name prefix (HasServersByNamePrefix, #5327).
@@ -130,7 +257,7 @@ func (p *Provider) reapDetachedVolumes(ctx context.Context, spec providers.WipeS
 	if len(spec.DeploymentID) >= 8 {
 		delete(protected, spec.DeploymentID[:8])
 	}
-	reaped, left, err := sweepEVS(ctx, hw, region, protected, true, func(msg string) {
+	reaped, left, err := sweepEVS(ctx, hw, region, reclaim{protected: protected, anyEnded: true}, true, func(msg string) {
 		progress("post-destroy EVS backstop: " + msg)
 	})
 	if err != nil {
