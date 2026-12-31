@@ -282,6 +282,39 @@ controller fetches them itself and does not read the machines' registry file.
 `host-metrics.sh` samples the machine during an install (network bytes, load and CPU every 10
 seconds; the image events of the pack's clusters every minute) into the run folder.
 
+## The merge
+
+The runner merges, not a person (`docs/PROTOCOL.md` 12.2, step 4). `ownci merge` is the queue. It runs on the
+first machine of `/etc/ownci/machines`, one at a time, after every round that ended and after every poll, and
+writes `/var/lib/ci/merge.log`. It looks at everything anew each time, so a start that is missed costs nothing.
+
+**What merges.** An open pull request of this repository into `main`, from a branch `wp/`, `fix/` or
+`plan/update-`, that is no draft, whose `ci-gate` is `success`, and whose results hold for what lands on `main`. It is a squash merge
+of exactly the head that was tested; the pull request's text becomes the commit's.
+
+**When a result holds.** At its end a round records which workflows were green, and on which main
+(`ownci tested`, `/var/lib/ci/tested/<head>.tsv`). When main is another one now, the queue compares the tree
+that was tested with the tree that would land. A workflow whose `paths` the difference does not touch keeps
+its result. Every other one runs once more, and so does every workflow without a path filter. The files that timers write to main every
+few minutes (`notJudged` in `merge.go`: the tracker, the dashboard and its pictures) do not count: no check
+reads them.
+
+**Why two rounds are enough.** The second round runs on the main the pull request will land on. The queue is
+a train of up to 8: the first member is tested on main, the next on main with the first merged into it, all at
+the same time (`OWNCI_ON`, the file `.again` in the head's folder, started by the next poll), and they land
+in that order. Nobody lands in front of a train. A second round starts over only when a member in front goes red, gets a new
+head or is held, or when something else writes to main: a merge by hand, a release cut.
+
+**To hold one:** the label `hold` (or `hold/<why>`), for example while a second reader is at work. **To hold
+all:** the file `/var/lib/ci/queue/merge.hold`. Nothing merges while a release cut runs. `ownci merge -dry`
+prints what would happen.
+
+**When it does not merge.** A pull request that GitHub refuses three times, or whose second round ended three times
+without a result, is left until it has a new head (`.not-merged` in the head's folder says why; removing the file
+lets the queue try again). A refusal of the login ends the queue with an error; the next start tries again. GitHub guards the head of a merge and
+not its base: a push to main in the second between the queue's last look and the merge is seen right after it and reported
+as an error. The install checks are judged on main after the merge and are not part of any of this.
+
 ## What one run does
 
 `sh run-pr.sh <pull request number> [workflow file ...]`, as root (the timer, or by hand):
@@ -649,13 +682,14 @@ For the release that makes `test-mesh-hermetic` and `registry-drain` install che
 - **Statuses are not check runs.** `ci-gate.yaml` judges the Actions API's check runs, which
   never hold these statuses; it is not run, and `ownci gate` posts `ci-gate` in its place.
 - **merge_group, schedule.** The `pull_request` event is played by the timer, `push` and
-  `workflow_dispatch` by `run-push.sh` by hand; the merge queue's own checks and the scheduled
-  workflows are not.
+  `workflow_dispatch` by `run-push.sh` by hand; the scheduled workflows and GitHub's own merge queue
+  are not (the runner's queue: "The merge" above).
 - **Secrets** other than those of `job-secrets.txt` are absent from pull request runs (the
   release keys and the Harbor robot token are only in push mode): every step that uses
   them is conditioned on another event, except where noted in a workflow's own log.
 - **GitHub does not enforce the statuses.** The live `main` has no branch protection and no
-  active ruleset (`GET rules/branches/main` is empty), so whatever merges must read them.
+  active ruleset (`GET rules/branches/main` is empty), so whatever
+  merges must read them, as `ownci merge` does. A merge by hand is checked by nobody.
 - **`concurrency:`** of a workflow is not applied by act; the timer's superseding takes its
   place for new heads.
 - **Artifacts and step summaries** stay on the machine (`run-*/artifacts/`).
