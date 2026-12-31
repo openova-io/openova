@@ -35,7 +35,7 @@ func cleanAnswers() map[string]string {
 		"/security-groups":     `{"security_groups":[{"name":"default"}]}`,
 		"/os-keypairs":         `{"keypairs":[{"keypair":{"name":"bastion-openova-kp"}}]}`,
 		"/vpc/peerings":        `{"peerings":[]}`,
-		"/v3/users":            `{"users":[{"name":"admin"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}]}`,
+		"/v3/users":            `{"users":[{"name":"admin"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}],"links":{"next":null}}`,
 		"/":                    buckets("catalyst-t1-omani-works-0123abce"),
 	}
 }
@@ -115,7 +115,7 @@ func TestListLeftoversNamesEveryKind(t *testing.T) {
 	a["/security-groups"] = `{"security_groups":[{"name":"` + lp + `-a-sg"}]}`
 	a["/os-keypairs"] = `{"keypairs":[{"keypair":{"name":"` + lp + `-key"}}]}`
 	a["/vpc/peerings"] = `{"peerings":[{"name":"` + lp + `-peer-1"}]}`
-	a["/v3/users"] = `{"users":[{"name":"catalyst-0123abcd-ob-54ac6b0bf93"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}]}`
+	a["/v3/users"] = `{"users":[{"name":"catalyst-0123abcd-ob-54ac6b0bf93"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}],"links":{"next":null}}`
 	a["/"] = buckets(lp, "catalyst-t1-omani-works-0123abce")
 	fakeCloud(t, a)
 	r, err := New().ListLeftovers(context.Background(), leftoverSpec)
@@ -175,6 +175,10 @@ func TestListLeftoversFailsClosed(t *testing.T) {
 		"a list cut short":           {"/cloudvolumes/detail", `{"count":3,"volumes":[{"name":"a"}]}`},
 		"the bucket listing fails":   {"/", "!500 "},
 		"the IAM user listing fails": {"/v3/users", `!403 {"users":[]}`},
+		"users without their links":  {"/v3/users", `{"users":[{"name":"admin"}]}`},
+		"users with empty links":     {"/v3/users", `{"users":[{"name":"admin"}],"links":null}`},
+		"users that repeat a page":   {"/v3/users", `{"users":[],"links":{"next":"https://iam.example.test/v3/users?marker=2"}}`},
+		"a next page without a text": {"/v3/users", `{"users":[],"links":{"next":7}}`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

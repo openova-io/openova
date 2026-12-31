@@ -339,6 +339,13 @@ func pagedCloud(t *testing.T, path, key, mode string, total int, ignoresPaging b
 		case mode == "marker" && q.Get("marker") != "":
 			start, _ = strconv.Atoi(strings.TrimPrefix(q.Get("marker"), "id-"))
 			start++
+		case mode == "name" && q.Get("marker") != "": // the name of the last key pair
+			start = total
+			if n, err := strconv.Atoi(strings.TrimPrefix(q.Get("marker"), "other-")); err == nil {
+				start = n + 1
+			}
+		case mode == "link":
+			start, _ = strconv.Atoi(q.Get("from"))
 		}
 		list := []map[string]any{}
 		for i := start; i < total && i < start+limit; i++ {
@@ -346,9 +353,21 @@ func pagedCloud(t *testing.T, path, key, mode string, total int, ignoresPaging b
 			if i == total-1 {
 				name = lp + "-last"
 			}
+			if mode == "name" {
+				list = append(list, map[string]any{"keypair": map[string]any{"name": name}})
+				continue
+			}
 			list = append(list, map[string]any{"id": "id-" + strconv.Itoa(i), "name": name, "bandwidth_name": name, "public_ip_address": name})
 		}
-		bdAnswer(w, 200, map[string]any{key: list})
+		answer := map[string]any{key: list}
+		if mode == "link" {
+			links := map[string]any{"next": nil}
+			if start+limit < total {
+				links["next"] = "https://iam.example.test/v3/users?from=" + strconv.Itoa(start+limit)
+			}
+			answer["links"] = links
+		}
+		bdAnswer(w, 200, answer)
 	}))
 }
 
@@ -362,6 +381,10 @@ func TestSweep_ReadsEveryPage(t *testing.T) {
 		{"load_balancers", "/elb/loadbalancers", "loadbalancers", "marker"},
 		{"nat_gateways", "/nat_gateways", "nat_gateways", "marker"},
 		{"networks", "/vpcs", "vpcs", "marker"},
+		{"security_groups", "/security-groups", "security_groups", "marker"},
+		{"keypairs", "/os-keypairs", "keypairs", "name"},
+		{"peerings", "/vpc/peerings", "peerings", "marker"},
+		{"iam_users", "/v3/users", "users", "link"},
 	} {
 		t.Run(c.kind, func(t *testing.T) {
 			for _, total := range []int{400, 450} {
@@ -381,23 +404,5 @@ func TestSweep_ReadsEveryPage(t *testing.T) {
 				t.Errorf("a cloud that ignores the paging: report %+v, error %v; want no report and an error", r, err)
 			}
 		})
-	}
-}
-
-// A kind asked without a page size says that its list may be cut, unless the
-// answer counts its own items.
-func TestSweep_SaysWhichListMayBeCut(t *testing.T) {
-	a := cleanAnswers()
-	a["/security-groups"] = `{"count":1,"security_groups":[{"name":"default"}]}`
-	fakeCloud(t, a)
-	r, err := New().ListLeftovers(context.Background(), leftoverSpec)
-	if err != nil {
-		t.Fatalf("ListLeftovers: %v", err)
-	}
-	for _, k := range r.Kinds {
-		want := k.Kind == "keypairs" || k.Kind == "peerings" || k.Kind == "iam_users"
-		if got := strings.Contains(k.Note, "may be cut"); got != want {
-			t.Errorf("%s: note %q; says that the list may be cut: %v, want %v", k.Kind, k.Note, got, want)
-		}
 	}
 }

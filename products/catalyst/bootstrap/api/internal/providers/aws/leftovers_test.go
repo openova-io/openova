@@ -40,9 +40,14 @@ func iamAnswer(action, list, items string) string {
 	return wrap(items, action+"Response", action+"Result", list)
 }
 
+func elbAnswer(action, list, items string) string {
+	return wrap(items, action+"Response", action+"Result", list)
+}
+
 // cleanAccount answers every call of an account that holds things of another
 // deployment and nothing of ours. A key is <service>:<call>, with "/<name>"
-// for the read of one thing's tags and "#<token>" for a further page.
+// for the read of one thing's tags and "#<token>" for a further page. The
+// service "classic" is the older version of the load balancers' service.
 func cleanAccount() map[string]string {
 	return map[string]string{
 		"ec2:DescribeInstances": ec2Answer("DescribeInstances", "reservationSet", "<item><instancesSet>"+
@@ -63,8 +68,14 @@ func cleanAccount() map[string]string {
 		"ec2:DescribeImages":           ec2Answer("DescribeImages", "imagesSet", ""),
 		"elasticloadbalancing:DescribeLoadBalancers": wrap("<member><LoadBalancerArn>arn-other</LoadBalancerArn><LoadBalancerName>other</LoadBalancerName></member>",
 			"DescribeLoadBalancersResponse", "DescribeLoadBalancersResult", "LoadBalancers"),
-		"elasticloadbalancing:DescribeTags": wrap("<member><ResourceArn>arn-other</ResourceArn><Tags/></member>",
-			"DescribeTagsResponse", "DescribeTagsResult", "TagDescriptions"),
+		"elasticloadbalancing:DescribeTags/arn-other": elbAnswer("DescribeTags", "TagDescriptions", "<member><ResourceArn>arn-other</ResourceArn><Tags/></member>"),
+		"elasticloadbalancing:DescribeTargetGroups": elbAnswer("DescribeTargetGroups", "TargetGroups",
+			"<member><TargetGroupArn>tg-other</TargetGroupArn><TargetGroupName>other</TargetGroupName></member>"),
+		"elasticloadbalancing:DescribeTags/tg-other": elbAnswer("DescribeTags", "TagDescriptions", "<member><ResourceArn>tg-other</ResourceArn><Tags/></member>"),
+		"classic:DescribeLoadBalancers":              elbAnswer("DescribeLoadBalancers", "LoadBalancerDescriptions", "<member><LoadBalancerName>other</LoadBalancerName></member>"),
+		"classic:DescribeTags/other":                 elbAnswer("DescribeTags", "TagDescriptions", "<member><LoadBalancerName>other</LoadBalancerName><Tags/></member>"),
+		"ec2:DescribeSnapshots": ec2Answer("DescribeSnapshots", "snapshotSet",
+			"<item><snapshotId>snap-other</snapshotId><tagSet>"+otherTag+"</tagSet></item>"),
 		"iam:ListUsers":            iamAnswer("ListUsers", "Users", ""),
 		"iam:ListRoles":            iamAnswer("ListRoles", "Roles", "<member><RoleName>service</RoleName></member>"),
 		"iam:ListRoleTags/service": iamAnswer("ListRoleTags", "Tags", ""),
@@ -83,6 +94,9 @@ func fakeAccount(t *testing.T, answers map[string]string) *Provider {
 		service, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		q := r.URL.Query()
 		key := service + ":" + q.Get("Action")
+		if service == elbService && q.Get("Version") == "2012-06-01" {
+			key = "classic:" + q.Get("Action")
+		}
 		switch service {
 		case s3Service:
 			key = service + ":/" + path
@@ -102,7 +116,7 @@ func fakeAccount(t *testing.T, answers map[string]string) *Provider {
 		if r.Header.Get("Authorization") == "" {
 			t.Errorf("%s was called without a signature", key)
 		}
-		for _, name := range []string{"UserName", "RoleName", "InstanceProfileName"} {
+		for _, name := range []string{"UserName", "RoleName", "InstanceProfileName", "ResourceArns.member.1", "LoadBalancerNames.member.1"} {
 			if v := q.Get(name); v != "" {
 				key += "/" + v
 			}
@@ -158,7 +172,8 @@ func TestAWSLeftoversCleanAccount(t *testing.T) {
 		t.Errorf("name prefix %q, want %q", rep.NamePrefix, leftoverPrefix)
 	}
 	want := map[string]int{"servers": 1, "volumes": 2, "addresses": 2, "load_balancers": 1, "networks": 1, "security_groups": 1,
-		"buckets": 1, "gateways": 0, "endpoints": 0, "identities": 1, "key_pairs": 0, "images": 0}
+		"buckets": 1, "gateways": 0, "endpoints": 0, "identities": 1, "key_pairs": 0, "images": 0,
+		"target_groups": 1, "classic_load_balancers": 1, "snapshots": 1}
 	if len(rep.Kinds) != len(want) {
 		t.Errorf("%d kinds, want %d", len(rep.Kinds), len(want))
 	}
@@ -187,15 +202,25 @@ func TestAWSLeftoversNamesEveryKind(t *testing.T) {
 			"<item><instancesSet><item><instanceId>i-1</instanceId>"+tagged+"</item></instancesSet></item>")}},
 		{"volume", "volumes", "vol-1", map[string]string{"ec2:DescribeVolumes": ec2Answer("DescribeVolumes", "volumeSet",
 			"<item><volumeId>vol-1</volumeId><status>available</status>"+tagged+"</item>")}},
-		{"free volume of a storage driver that names no deployment", "volumes", "vol-2", map[string]string{"ec2:DescribeVolumes": ec2Answer("DescribeVolumes", "volumeSet",
-			"<item><volumeId>vol-2</volumeId><status>available</status><tagSet>"+driverTag+"</tagSet></item>")}},
+		{"snapshot on the second page", "snapshots", "snap-1", map[string]string{
+			"ec2:DescribeSnapshots": wrap("<snapshotSet><item><snapshotId>snap-0</snapshotId></item></snapshotSet><nextToken>p2</nextToken>", "DescribeSnapshotsResponse"),
+			"ec2:DescribeSnapshots#p2": ec2Answer("DescribeSnapshots", "snapshotSet",
+				"<item><snapshotId>snap-1</snapshotId>"+tagged+"</item>")}},
+		{"target group on the second page", "target_groups", "tg-1", map[string]string{
+			"elasticloadbalancing:DescribeTargetGroups": wrap("<TargetGroups/><NextMarker>p2</NextMarker>", "DescribeTargetGroupsResponse", "DescribeTargetGroupsResult"),
+			"elasticloadbalancing:DescribeTargetGroups#p2": elbAnswer("DescribeTargetGroups", "TargetGroups",
+				"<member><TargetGroupArn>arn-tg-1</TargetGroupArn><TargetGroupName>tg-1</TargetGroupName></member>"),
+			"elasticloadbalancing:DescribeTags/arn-tg-1": elbAnswer("DescribeTags", "TagDescriptions", "<member><ResourceArn>arn-tg-1</ResourceArn><Tags>"+iamTag+"</Tags></member>")}},
+		{"classic load balancer on the second page", "classic_load_balancers", "a0123", map[string]string{
+			"classic:DescribeLoadBalancers":    wrap("<LoadBalancerDescriptions/><NextMarker>p2</NextMarker>", "DescribeLoadBalancersResponse", "DescribeLoadBalancersResult"),
+			"classic:DescribeLoadBalancers#p2": elbAnswer("DescribeLoadBalancers", "LoadBalancerDescriptions", "<member><LoadBalancerName>a0123</LoadBalancerName></member>"),
+			"classic:DescribeTags/a0123":       elbAnswer("DescribeTags", "TagDescriptions", "<member><LoadBalancerName>a0123</LoadBalancerName><Tags>"+iamTag+"</Tags></member>")}},
 		{"address", "addresses", "eip-1", map[string]string{"ec2:DescribeAddresses": ec2Answer("DescribeAddresses", "addressesSet",
 			"<item><allocationId>eip-1</allocationId>"+tagged+"</item>")}},
 		{"load balancer", "load_balancers", "c0123-gw", map[string]string{
 			"elasticloadbalancing:DescribeLoadBalancers": wrap("<member><LoadBalancerArn>arn-1</LoadBalancerArn><LoadBalancerName>c0123-gw</LoadBalancerName></member>",
 				"DescribeLoadBalancersResponse", "DescribeLoadBalancersResult", "LoadBalancers"),
-			"elasticloadbalancing:DescribeTags": wrap("<member><ResourceArn>arn-1</ResourceArn><Tags>"+iamTag+"</Tags></member>",
-				"DescribeTagsResponse", "DescribeTagsResult", "TagDescriptions")}},
+			"elasticloadbalancing:DescribeTags/arn-1": elbAnswer("DescribeTags", "TagDescriptions", "<member><ResourceArn>arn-1</ResourceArn><Tags>"+iamTag+"</Tags></member>")}},
 		{"network by its name alone", "networks", "vpc-1 (" + leftoverPrefix + "-eu1)", map[string]string{"ec2:DescribeVpcs": ec2Answer("DescribeVpcs", "vpcSet",
 			"<item><vpcId>vpc-1</vpcId><tagSet><item><key>Name</key><value>"+leftoverPrefix+"-eu1</value></item></tagSet></item>")}},
 		{"security group", "security_groups", "sg-2 (" + leftoverPrefix + "-eu1)", map[string]string{"ec2:DescribeSecurityGroups": ec2Answer("DescribeSecurityGroups", "securityGroupInfo",
@@ -248,6 +273,31 @@ func TestAWSLeftoversNamesEveryKind(t *testing.T) {
 	}
 }
 
+// A disk that is in no use is the deployment's only where it says so. One that
+// names no deployment is named apart, one of another deployment is not named.
+func TestAWSLeftoversFreeDisks(t *testing.T) {
+	disk := func(id, status, tags string) string {
+		return "<item><volumeId>" + id + "</volumeId><status>" + status + "</status><tagSet>" + tags + "</tagSet></item>"
+	}
+	answers := cleanAccount()
+	answers["ec2:DescribeVolumes"] = ec2Answer("DescribeVolumes", "volumeSet", disk("vol-own", "available", driverTag+ownTag)+
+		disk("vol-unnamed", "available", driverTag)+disk("vol-plain", "available", "")+disk("vol-other", "available", driverTag+otherTag)+disk("vol-used", "in-use", driverTag))
+	renamed := leftoverSpec()
+	renamed.Creds = fixtureCreds()
+	renamed.Creds.Raw = maps.Clone(renamed.Creds.Raw)
+	renamed.Creds.Raw["tag_key_prefix"] = "lab" // the storage driver's tag keeps its own key
+	for name, spec := range map[string]providers.LeftoverSpec{"the pack's tag key": leftoverSpec(), "another tag key": renamed} {
+		rep, err := fakeAccount(t, answers).ListLeftovers(context.Background(), spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k := kindNamed(t, rep, "volumes")
+		if !slices.Equal(k.Leftovers, []string{"vol-own"}) || !slices.Equal(k.NotCounted, []string{"vol-plain", "vol-unnamed"}) || !strings.Contains(k.Note, "name no deployment") {
+			t.Errorf("%s: leftovers %q, named apart %q (%q); want vol-own, and vol-plain and vol-unnamed with a note", name, k.Leftovers, k.NotCounted, k.Note)
+		}
+	}
+}
+
 func TestAWSLeftoversFailsClosed(t *testing.T) {
 	refused := "!403 <Error><Code>AccessDenied</Code></Error>"
 	type failure struct {
@@ -256,7 +306,8 @@ func TestAWSLeftoversFailsClosed(t *testing.T) {
 	var cases []failure
 	for key := range cleanAccount() {
 		want := strings.NewReplacer("s3:/other", "s3:GetBucketTagging other", "s3:/", "s3:ListBuckets",
-			"servicequotas:", "servicequotas:GetServiceQuota ", "ListRoleTags/service", "ListRoleTags").Replace(key)
+			"servicequotas:", "servicequotas:GetServiceQuota ", "ListRoleTags/service", "ListRoleTags", "classic:", "elasticloadbalancing:",
+			"DescribeTags/arn-other", "DescribeTags", "DescribeTags/tg-other", "DescribeTags", "DescribeTags/other", "DescribeTags").Replace(key)
 		cases = append(cases, failure{"refused " + key, key, refused, want})
 	}
 	vpcs := func(inner string) string { return wrap(inner, "DescribeVpcsResponse") }
@@ -267,7 +318,7 @@ func TestAWSLeftoversFailsClosed(t *testing.T) {
 		failure{"a page that repeats itself", "ec2:DescribeVpcs", vpcs("<vpcSet><item><vpcId>v</vpcId></item></vpcSet><nextToken>p2</nextToken>"), "list networks"},
 		failure{"a list without an end", "ec2:DescribeVpcs", vpcs("<vpcSet/><nextToken>p2</nextToken>"), "does not end"},
 		failure{"a cut list that names no next page", "iam:ListUsers", wrap("<Users/><IsTruncated>true</IsTruncated>", "ListUsersResponse", "ListUsersResult"), "iam:ListUsers"},
-		failure{"tags of a load balancer missing", "elasticloadbalancing:DescribeTags", wrap("", "DescribeTagsResponse", "DescribeTagsResult", "TagDescriptions"), "arn-other"},
+		failure{"tags of a load balancer missing", "elasticloadbalancing:DescribeTags/arn-other", elbAnswer("DescribeTags", "TagDescriptions", ""), "arn-other"},
 		failure{"a limit without a value", "servicequotas:vpc", `{"Quota":{}}`, "servicequotas:GetServiceQuota"},
 		failure{"a bucket that is gone", "s3:/other", "!404 <Error><Code>NoSuchBucket</Code></Error>", "s3:GetBucketTagging"},
 	)
