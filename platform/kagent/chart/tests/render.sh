@@ -141,8 +141,9 @@ is "every object of the Organization release is in its namespace" "$(yq -N '.met
 is "the Organization release names the controller's objects as upstream" \
   "$(names "$TMP/org.yaml" Deployment)$(names "$TMP/org.yaml" Service)$(names "$TMP/org.yaml" ServiceAccount)" \
   "kagent-controller kagent-controller kagent-controller kagent-default "
-is "the release substrate-crds renders the 11 kagent and Substrate CRDs and nothing else" "$(yq -N '.kind' "$TMP/crds.yaml" | grep -v -x null | sort -u | tr '\n' ' ')/$(count "$TMP/crds.yaml" CustomResourceDefinition)" "CustomResourceDefinition /11"
-is "the CRDs are those of api.kagent.dev and ate.dev" "$(yq -N '.spec.group' "$TMP/crds.yaml" | sort -u | tr '\n' ' ')" "api.kagent.dev ate.dev "
+is "the release substrate-crds renders the 11 kagent and Substrate CRDs, the admission policy of ate-system and nothing else" "$(yq -N '.kind' "$TMP/crds.yaml" | grep -v -x null | sort -u | tr '\n' ' ')/$(count "$TMP/crds.yaml" CustomResourceDefinition)/$(names "$TMP/crds.yaml" ValidatingAdmissionPolicy)$(names "$TMP/crds.yaml" ValidatingAdmissionPolicyBinding)" \
+  "CustomResourceDefinition ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding /11/agent-worker-namespace-only agent-worker-namespace-only "
+is "the CRDs are those of api.kagent.dev and ate.dev" "$(yq -N 'select(.kind == "CustomResourceDefinition") | .spec.group' "$TMP/crds.yaml" | sort -u | tr '\n' ' ')" "api.kagent.dev ate.dev "
 is "the release substrate renders no CRD" "$(count "$TMP/sub.yaml" CustomResourceDefinition)" "0"
 is "the release substrate renders the Substrate's API, controller, identity provider, router, egress gateway, credential provider and object store" \
   "$(names "$TMP/sub.yaml" Deployment)" "ate-api-server ate-controller ate-idp-server atenet-egress atenet-router k8s-credential-provider podcertificate-controller rustfs "
@@ -319,6 +320,13 @@ refuses "workerPool.replicas 11" 'workerPool.replicas must be a whole number fro
 refuses "workerPool.replicas a fraction" 'workerPool.replicas must be a whole number from 1 to 10, not "1.5"' org "$NS" --set workerPool.replicas=1.5
 refuses "workerPool.replicas a word" 'workerPool.replicas must be a whole number from 1 to 10, not "two"' org "$NS" --set workerPool.replicas=two
 refuses "networkPolicy.enabled not a boolean" 'networkPolicy.enabled must be true or false, not "yes"' org "$NS" --set-string networkPolicy.enabled=yes
+
+NA=(substrate-crds ate-system --set cluster=true --set clusterSubstrate=false --set)
+refuses "namespaceAdmission.ownRegistryHost with a path" 'namespaceAdmission.ownRegistryHost must be a registry host with an optional port, not "registry.example/x"' "${NA[@]}" namespaceAdmission.ownRegistryHost=registry.example/x
+refuses "an earlier worker image by a tag" 'the digest of a worker image must be sha256:<64 hex digits>, not "v1.0.0"' "${NA[@]}" 'namespaceAdmission.previousWorkerDigests={v1.0.0}'
+refuses "the worker image by no digest in the policy" 'the digest of a worker image must be sha256:<64 hex digits>, not "latest"' "${NA[@]}" workerPool.image.digest=latest
+refuses "the worker image with a tag in the policy" 'workerPool.image.repository must be <registry>/<path>, with no tag or digest, not "registry.example/x:1"' "${NA[@]}" workerPool.image.repository=registry.example/x:1
+refuses "a part's image without a registry in the policy" 'of rustfs names no registry and repository' "${NA[@]}" substrate.images.rustfs=rustfs
 
 # Every refusal of _helpers.tpl has a case above: the longest fixed part of each
 # message must appear in the collected errors.
