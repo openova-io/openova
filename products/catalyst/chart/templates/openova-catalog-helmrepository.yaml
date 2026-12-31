@@ -70,8 +70,8 @@ WHY `flux-system` (matches controller default `SOURCE_NAMESPACE`):
   ServiceAccount or RBAC plumbing.
 
 WHY type=oci (matches blueprint-release.yaml publish path):
-  blueprint-release.yaml pushes every chart as an OCI artifact via
-  `helm push <chart>.tgz oci://ghcr.io/openova-io`. The matching
+  blueprint-release.yaml pushes every chart as an OCI artifact to the
+  registry that `.Values.catalog.helmRepository.url` names. The matching
   HelmRepository MUST set `spec.type: oci` so Flux source-controller
   uses the OCI client; the default (`http`) would 404 on a chart pull.
 

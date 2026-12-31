@@ -42,6 +42,8 @@ spec:
         {{- end }}
         {{- if .Values.two }}
         - {name: two, image: "quay.io/fixture/cap-two:1"}
+        - {name: later, image: "ghcr.io/fixture/gamma:0.3.0"}
+        - {name: large, image: "docker.io/michaelf34/infinity:1"}
         {{- end }}
         {{- if and .Values.one .Values.two }}
         - {name: pair, image: "quay.io/fixture/cap-pair:1"}
@@ -106,13 +108,17 @@ func capabilityRegistry() map[string]string {
 	for _, n := range []string{"one", "two", "either", "pair", "named"} {
 		reg["quay.io/fixture/cap-"+n+":1"] = dg("f")
 	}
+	reg["docker.io/michaelf34/infinity:1"] = dg("0")
 	return reg
 }
 
 // TestBuildLabelsWhatOnlyACapabilityStarts: an image carries the switches that
 // start it alone, also when the values of its chart name it with the switch off.
 // An image that the base starts too, one that no single switch starts and one
-// that only the values name carry none, so no cutover leaves them out.
+// that only the values name carry none, so no cutover leaves them out. The base
+// wins whether its chart is read before this one (alpha) or after it (gamma),
+// and an image over the size limit, which lies at its own origin, is labelled as
+// every other.
 func TestBuildLabelsWhatOnlyACapabilityStarts(t *testing.T) {
 	label := func(t *testing.T, tree, charts string) map[string][]string {
 		t.Helper()
@@ -122,14 +128,17 @@ func TestBuildLabelsWhatOnlyACapabilityStarts(t *testing.T) {
 		}
 		got := map[string][]string{}
 		for _, a := range readRelease(t, out).Artifacts {
-			if name := path.Base(a.Path); a.Kind == release.KindImage && (strings.HasPrefix(name, "cap-") || name == "alpha") {
+			if name := path.Base(a.Path); a.Kind == release.KindImage && (strings.HasPrefix(name, "cap-") || name == "alpha" || name == "gamma" || name == "infinity") {
 				got[name] = a.Capabilities
+				if large := a.Fetch == release.FetchOrigin; large != (name == "infinity") {
+					t.Errorf("%s is read at its own origin: %v", name, large)
+				}
 			}
 		}
 		return got
 	}
-	base := map[string][]string{"alpha": nil, "cap-one": nil, "cap-two": nil, "cap-either": nil, "cap-pair": nil, "cap-named": nil}
-	labelled := map[string][]string{"alpha": nil, "cap-one": {"CAP_ONE"}, "cap-two": {"CAP_TWO"}, "cap-either": {"CAP_ONE", "CAP_TWO"},
+	base := map[string][]string{"alpha": nil, "gamma": nil, "infinity": nil, "cap-one": nil, "cap-two": nil, "cap-either": nil, "cap-pair": nil, "cap-named": nil}
+	labelled := map[string][]string{"alpha": nil, "gamma": nil, "infinity": {"CAP_TWO"}, "cap-one": {"CAP_ONE"}, "cap-two": {"CAP_TWO"}, "cap-either": {"CAP_ONE", "CAP_TWO"},
 		"cap-pair": nil, "cap-named": nil}
 	const cap05 = "clusters/_template/bootstrap-kit/05-cap.yaml"
 	for name, c := range map[string]struct {
