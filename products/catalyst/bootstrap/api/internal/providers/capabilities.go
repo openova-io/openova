@@ -10,6 +10,8 @@ package providers
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -112,12 +114,60 @@ type SweepInput struct {
 	Creds        ProviderCreds
 	CloudRegion  string
 	ProtectedIDs map[string]struct{}
-	Destructive  bool
-	Progress     func(msg string)
+	// Ended are the installations of this provider whose record says that they
+	// were wiped. An adapter whose mark names one installation removes only what
+	// carries the mark of one of these.
+	Ended       []EndedInstallation
+	Destructive bool
+	Progress    func(msg string)
+}
+
+// EndedInstallation is an installation that no longer exists.
+type EndedInstallation struct {
+	ID   string
+	FQDN string
+	// FQDNIsOwn is false when an installation that has not ended has the same
+	// domain, or could have it. An adapter whose mark is the domain then reports
+	// what it finds and removes nothing.
+	FQDNIsOwn bool
+	// EndedAt is when the wipe ended, zero when that is not known. A later
+	// installation may have the same domain, also one that no record names: an
+	// adapter whose mark is the domain removes only what was made before it.
+	EndedAt      time.Time
+	CloudRegions []string
 }
 
 // SweepResult is the result of OrphanSweeper.SweepOrphans.
-type SweepResult struct{ Deleted map[string]int } // kind -> count
+type SweepResult struct {
+	// Deleted is the count of each kind; without SweepInput.Destructive the
+	// count of what would have been deleted.
+	Deleted map[string]int
+	// Remaining is what is still there of each installation of
+	// SweepInput.Ended: its id -> the items.
+	Remaining map[string][]string
+	// NotSearched is why nobody looked for an installation of SweepInput.Ended:
+	// its id -> the reason. An adapter names here each one it passes over.
+	NotSearched map[string]string
+}
+
+// namedPerLine is the most items one progress line of a sweep names.
+const namedPerLine = 20
+
+// NotTouched is the progress line of a sweep for the items of one kind that it
+// leaves alone: their count, why, and at most namedPerLine of them.
+func NotTouched(kind, why string, items []string) string {
+	named, more := slices.Sorted(slices.Values(items)), ""
+	if len(named) > namedPerLine {
+		named, more = named[:namedPerLine], fmt.Sprintf(" and %d more", len(items)-namedPerLine)
+	}
+	return fmt.Sprintf("%d %s %s, not touched: %s%s", len(items), kind, why, strings.Join(named, ", "), more)
+}
+
+// WithoutMark is the why of NotTouched for what no installation marked.
+const WithoutMark = "without the mark of an installation"
+
+// OfAnother is the why of NotTouched for what another installation marked.
+const OfAnother = "of an installation that has not ended or is not known here"
 
 // LivenessProber replaces HasServersByNamePrefix and the janitor's
 // provider-name branch. It answers "does this deployment still own cloud
