@@ -404,10 +404,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   tag stayed `""`). `build-projector.yaml` is not run: no Sovereign runs its image (the catalyst
   chart ships it off).
   Nineteen more, from `access-controller-build.yaml` to `build-vm-migration.yaml`, had no line,
-  so a push to their paths ended "not run here" and their images stayed old. Four that publish
+  so a push to their paths ended "not run here" and their images stayed old. Three that publish
   are not run and say why in a `#` line: `mirror-crossplane-packages.yaml` (third-party
-  packages, not an image built here), `foundation-gate-standing.yaml`,
-  `pool-domain-manager-build.yaml` and `build-d31-acceptance.yaml`. `ownci publishes` holds the
+  packages, not an image built here), `pool-domain-manager-build.yaml` and `build-d31-acceptance.yaml`. `ownci publishes` holds the
   list: it reads every job of every workflow (a `packages` or `write-all` permission, a
   `docker push`/`helm push`/`oras push`/`skopeo copy`/`cosign sign`-type command, a pushing
   `docker/build-push-action`, a local action or reusable workflow that does one of these) and
@@ -489,8 +488,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   pull-only robot every node reads that Harbor with; only `release-fill.yaml` gets it, and that
   workflow does not start while the file is missing or empty. `release-train.yaml` does not name
   it and starts without the file. The other workflows
-  that name the robot (`foundation-gate.yaml`, `foundation-gate-standing.yaml`,
-  `mirror-crossplane-packages.yaml`) are not run here and receive nothing. Only the two registry and API names are
+  that name the robot (`foundation-gate.yaml`, `mirror-crossplane-packages.yaml`) are not run
+  here and receive nothing. Only the two registry and API names are
   given to every workflow (`*`); a signing name is given per workflow, to those whose file names
   it (`secrets.<NAME>`), and `ownci publishes` fails on a `*` signing line or on a name given to
   a workflow whose file does not declare it. A line of `cut-release-candidate.yaml` (the one
@@ -557,6 +556,15 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   failure stands until a later try has a result of that same combination. One that started and had
   no end when the workflow was run again has a line `error`, which stands in the same way. Without
   the line `end` it is pending, so an attempt that was cut short does not pass.
+- **The standing installation follows the releases** (`ownci standing`, FND-670). A green run of
+  `release-train.yaml` writes its candidate into `/var/lib/ci/push/staged`. Each poll asks `ownci
+  standing due`; when a newer candidate is there it starts the unit `ownci-standing`, which
+  dispatches `foundation-gate-standing.yaml` with `step=update`, then twice with `step=gate`, and
+  goes on only after a green one. It runs beside a release chain and starts no build. One lock
+  (`/var/lib/ci/standing/lock`) allows one update at a time, also for a dispatch by hand, and
+  that one is refused unless the following is stopped. What the installation stands on, and why
+  it waits or stopped: `ownci standing show`. How to begin, stop and resume:
+  `docs/RUNBOOKS.md` 0.10.
 - **May a release go on?** `ownci chain-judge -log <log of one chain> -workflow <file.yaml>` reads
   the chain's log and the table of each run it dispatched. Exit 0: green, go on. 1: red (the chain
   stopped, did not run the workflow, or a job did not pass; the reasons are printed). 2: wrong
@@ -639,7 +647,7 @@ so scripts and binary change together; it exits 1 naming the machine when a stag
 fails, and a failed stage switches none. `/opt/ownci/deployed` names each machine's commit; the
 poller copies no script or binary and logs a machine that runs another release. A release chain
 that runs keeps its own `run-push.sh` but runs the new release for its next workflows: deploy
-when no `ownci-push-*` unit runs, or check that chain's verdict after.
+when no `ownci-push-*` and no `ownci-standing` unit runs, or check that chain's verdict after.
 
 **A change under `scripts/ci-runner/image/` needs `install.sh` as well, on every machine.**
 `deploy-runner.sh` replaces the scripts and `ownci`; it does not build the job image

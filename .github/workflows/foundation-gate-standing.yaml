@@ -25,6 +25,10 @@ name: foundation-gate-standing
 #              after the images of the Job are built or found.
 #   gate-1     the first run of foundation-gate.yaml; records-1: one valid record of this run on main.
 #   gate-2     the second run, only when records-1 passed; records-2: two valid records of this run.
+# The input step cuts the run where the repository's own runner needs it, which gives one run 12 hours
+# (scripts/ci-runner/push-run.txt): update ends after the job regions; gate is gate-1 and records-1
+# alone, with the job live bound to 540 minutes, and foundation-gate.yaml verifies the candidate itself.
+# `ownci standing follow` sends update, then gate twice, and goes on only after a green one.
 # A record of this run has producer.run_id equal to this run's id (a called workflow runs under the
 # caller's run). Start a new run instead of re-running jobs: a re-run adds records.
 
@@ -42,6 +46,11 @@ on:
         type: choice
         options: [hosted, parent]
         default: hosted
+      step:
+        description: "all: the update, then two gate runs; update: the update and the check of both regions; gate: one gate run on what the installation carries"
+        type: choice
+        options: [all, update, gate]
+        default: all
   pull_request:
     paths:
       - 'scripts/standing-gate.py'
@@ -72,7 +81,7 @@ jobs:
   candidate:
     name: verify the candidate
     needs: test
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.step != 'gate'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -118,7 +127,7 @@ jobs:
   update:
     name: update the regions through the release route
     needs: candidate
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.step != 'gate'
     runs-on: ubuntu-latest
     environment: gate
     timeout-minutes: 350
@@ -205,7 +214,7 @@ jobs:
   regions:
     name: the regions carry the candidate and have converged
     needs: [candidate, update]
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.step != 'gate'
     runs-on: ubuntu-latest
     environment: gate
     timeout-minutes: 190
@@ -320,7 +329,11 @@ jobs:
 
   gate-1:
     name: gate run 1
-    needs: regions
+    needs: [test, regions]
+    # After a green job regions, or alone when the step is gate.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.step != 'update' &&
+      needs.test.result == 'success' && !(needs.regions.result != 'success' && inputs.step != 'gate') }}
     permissions:
       actions: read
       contents: read
@@ -331,12 +344,21 @@ jobs:
       env: ${{ inputs.env }}
       candidate_id: ${{ inputs.candidate_id }}
       execution: ${{ inputs.execution }}
-    secrets: inherit
+      live_minutes: ${{ inputs.step == 'gate' && 540 || 1080 }} # 1080: the default of foundation-gate.yaml
+    # By name, never inherited: the runner gives only what push-secrets.txt names for this workflow.
+    secrets:
+      ACCEPTANCE_KUBECONFIG_A: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
+      ACCEPTANCE_KUBECONFIG_B: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
+      ACCEPTANCE_PARENT_KUBECONFIG: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+      ACCEPTANCE_CATALYST_SESSION: ${{ secrets.ACCEPTANCE_CATALYST_SESSION }}
+      RELEASE_WRITER_KEY: ${{ secrets.RELEASE_WRITER_KEY }}
+      BASTION_HARBOR_ROBOT_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
 
   records-1:
     name: gate run 1 wrote a valid record
-    needs: [regions, gate-1]
-    if: ${{ !cancelled() && needs.regions.result == 'success' }}
+    needs: [gate-1]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.step != 'update' && needs.gate-1.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -359,7 +381,7 @@ jobs:
   gate-2:
     name: gate run 2
     needs: [records-1]
-    if: ${{ !cancelled() && needs.records-1.result == 'success' }}
+    if: ${{ !cancelled() && inputs.step != 'gate' && needs.records-1.result == 'success' }}
     permissions:
       actions: read
       contents: read
@@ -370,12 +392,19 @@ jobs:
       env: ${{ inputs.env }}
       candidate_id: ${{ inputs.candidate_id }}
       execution: ${{ inputs.execution }}
-    secrets: inherit
+    secrets:
+      ACCEPTANCE_KUBECONFIG_A: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
+      ACCEPTANCE_KUBECONFIG_B: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
+      ACCEPTANCE_PARENT_KUBECONFIG: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+      ACCEPTANCE_CATALYST_SESSION: ${{ secrets.ACCEPTANCE_CATALYST_SESSION }}
+      RELEASE_WRITER_KEY: ${{ secrets.RELEASE_WRITER_KEY }}
+      BASTION_HARBOR_ROBOT_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
 
   records-2:
     name: both gate runs wrote a valid record
     needs: [records-1, gate-2]
-    if: ${{ !cancelled() && needs.records-1.result == 'success' }}
+    if: ${{ !cancelled() && inputs.step != 'gate' && needs.records-1.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

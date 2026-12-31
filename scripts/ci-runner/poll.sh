@@ -508,6 +508,19 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
   fi
 fi
 
+# FND-670: the standing installation follows the releases in place. `ownci standing due` (standing.go)
+# says whether a newer candidate is staged and nothing holds the following; the unit does the rest,
+# under a lock of its own, beside a release chain that may run.
+if [ "$DRY" != 1 ] && ownci standing due -ci "$CI"; then
+  systemctl reset-failed ownci-standing > /dev/null 2>&1 || true
+  if systemd-run --quiet --unit=ownci-standing --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
+    --property=StandardOutput="append:$CI/standing/follow.log" --property=StandardError="append:$CI/standing/follow.log" \
+    --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
+    /usr/local/bin/ownci standing follow -ci "$CI" -here "$here"; then
+    log "the standing installation takes the newest candidate (ownci-standing, $CI/standing/STANDING.md)"
+  fi
+fi
+
 log "started $started run(s); per machine: $(awk '{printf "%s %d runs, %d installs; ", $1, $3, $2}' "$tmp/load")$waiting head(s) wait for a free run"
 
 # Installs held while the hold stood: once it is lifted, each current head whose run left its

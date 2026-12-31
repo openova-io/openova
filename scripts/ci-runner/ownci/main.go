@@ -21,6 +21,7 @@
 //	ownci timeout  how long one run of a workflow may take: push-run.txt's timeout=, else the machine's (timeout.go)
 //	ownci flight   the local flight store in /dev/shm: put, get, end, expire (sovereign-lifecycle.sh, run-workflow.sh, poll.sh; flight.go)
 //	ownci chain-judge  may a release go on after this chain of run-push.sh (exit 0: yes; chainjudge.go)
+//	ownci standing  one standing installation follows the releases of main in place (poll.sh, run-push.sh, a person; standing.go)
 //	ownci installs  the install checks of host-jobs.txt, or those a pull request changes the own inputs of (installs.go)
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
@@ -34,7 +35,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|standing|installs [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -83,6 +84,8 @@ func main() {
 		os.Exit(runFlight(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "chain-judge":
 		os.Exit(runChainJudge(os.Args[2:], os.Stdout, os.Stderr))
+	case "standing":
+		os.Exit(runStanding(os.Args[2:], os.Stdout, os.Stderr))
 	case "installs":
 		os.Exit(runInstalls(os.Args[2:], os.Stdout, os.Stderr))
 	default:

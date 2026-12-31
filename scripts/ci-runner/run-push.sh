@@ -51,6 +51,15 @@
 # version it would publish (from the registry, read only), the sites its release commit moves,
 # and the follow-ons.
 # OWNCI_PUSH_CI: the runner's folder, /var/lib/ci by default (test-run-push.sh uses a scratch one).
+#
+# The standing installation (FND-670): a green dispatch of release-train.yaml writes its candidate
+# into $CI/push/staged, and `ownci standing follow` (standing.go) takes the newest line of it.
+# foundation-gate-standing.yaml changes that installation, so this script starts it only while it
+# holds $CI/standing/lock, and by hand only while the following is stopped: a second update never
+# runs beside the first, and the record of what the installation stands on stays true.
+# OWNCI_PUSH_BESIDE=1 (ownci standing sets it, with OWNCI_STANDING_LOCKED=1 for the lock it holds):
+# the update and the gate take hours, so that one dispatch does not take push.lock, and it leaves
+# the release commits of main to the release chain that may run beside it.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/versions.env"
@@ -75,8 +84,15 @@ OWNED_CHECK=check-release-owned-lines.yaml
 # The folders a release is made of.
 SHIPPED="clusters core infra platform products"
 
+STANDING=foundation-gate-standing.yaml
+BESIDE="${OWNCI_PUSH_BESIDE:-0}"
+if [ "$BESIDE" = 1 ] && { [ "$first" != -dispatch ] || [ "${1:-}" != "$STANDING" ]; }; then
+  log "OWNCI_PUSH_BESIDE is for the dispatch of $STANDING alone"
+  exit 2
+fi
+
 mkdir -p "$CI/push"
-if [ "$DRY" != 1 ] && [ "${OWNCI_PUSH_LOCKED:-}" != 1 ]; then
+if [ "$DRY" != 1 ] && [ "${OWNCI_PUSH_LOCKED:-}" != 1 ] && [ "$BESIDE" != 1 ]; then
   exec 8> "$CI/push.lock"
   if ! flock -n 8; then
     log "another release chain runs on this machine: this one waits for it"
@@ -96,7 +112,8 @@ fetch_main() {
 }
 
 fetch_main
-api "repos/$REPO" > "$CI/push/repo.json"
+api "repos/$REPO" > "$CI/push/repo.json.$$"
+mv "$CI/push/repo.json.$$" "$CI/push/repo.json" # whole at any moment: two of these may run
 chain="$(mktemp)"
 trap 'rm -f "$chain"' EXIT
 if [ "$first" = -dispatch ]; then
@@ -194,6 +211,23 @@ skips() {
   case "$(git -C "$CI/repo.git" log -1 --format=%B "$1")" in
     *"[skip ci]"* | *"[ci skip]"* | *"[no ci]"* | *"[skip actions]"* | *"[actions skip]"*) return 0 ;;
   esac
+  return 1
+}
+
+# standing_free: nobody else changes the standing installation, and no record of it goes stale by
+# this run. The lock (descriptor 7) stands until this script ends.
+standing_free() {
+  [ "${OWNCI_STANDING_LOCKED:-}" != 1 ] || return 0
+  mkdir -p "$CI/standing"
+  exec 7>> "$CI/standing/lock"
+  if ! flock -n 7; then
+    log "$STANDING is not started: another run holds the standing installation ($CI/standing/STANDING.md)"
+    return 1
+  fi
+  [ -e "$CI/standing/standing.json" ] || return 0
+  state="$(jq -r .state "$CI/standing/standing.json")" || state=unreadable
+  [ "$state" != stopped ] || return 0
+  log "$STANDING is not started: the standing installation is $state: first ownci standing stop -reason <why>"
   return 1
 }
 
@@ -384,6 +418,10 @@ while [ -s "$chain" ]; do
       log "WITHHELD: $wf ($event of $sha): a commit $OWNED_CHECK refused selects it; $CI/push/$sha/to-rerun runs it"
       continue
     fi
+    if [ "$wf" = "$STANDING" ] && ! standing_free; then
+      failed="$wf ($event of $sha), run $run"
+      break 2
+    fi
     log "runs $wf ($event of $sha)"
     rc=0
     OWNCI_EVENT="$event" OWNCI_DRY=true OWNCI_PRIORITY=0.00000 OWNCI_CONCURRENT_JOBS=1 \
@@ -405,6 +443,7 @@ while [ -s "$chain" ]; do
     done
     fetch_main
     for c in $(git -C "$CI/repo.git" rev-list --reverse "$main_before..refs/heads/main"); do
+      [ "$BESIDE" != 1 ] || break # they are the release chain's
       s="$(git -C "$CI/repo.git" log -1 --format=%s "$c")"
       b="$(git -C "$CI/repo.git" log -1 --format=%B "$c")"
       case "$s" in deploy*) ;; *) continue ;; esac
@@ -439,6 +478,11 @@ while [ -s "$chain" ]; do
         failed="ownci push-judge ($event of $sha), run $run"
         break 2
       }
+    fi
+    if [ "$wf" = release-train.yaml ] && [ "$event" = workflow_dispatch ]; then
+      # Staged and signed: the candidate the standing installation may take.
+      id="$(jq -r '.inputs.candidate_id // empty' "$run/event.json")"
+      [ -z "$id" ] || echo "$id" >> "$CI/push/staged"
     fi
   done
   done_items=$((done_items + 1))

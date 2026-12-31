@@ -12,6 +12,8 @@
 #   7. OWNCI_POLL_DRY=1 stops, starts, marks and writes nothing.
 #   8. GitHub's budget of the login is spent at the first read: the poll ends 0 with one line that names the
 #      reset, and stops, starts and marks nothing; any other 403 is a fault.
+#   9. a batch of merges starts its release chain by itself.
+#  10. a candidate the standing installation may take starts the unit ownci-standing, once; a dry poll does not.
 # Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -73,8 +75,13 @@ echo "$*" >> "$LAB/started"
 for a; do case "$a" in --unit=*) echo "start ${a#--unit=}" >> "$LAB/list"; echo "${a#--unit=}" >> "$LAB/units" ;; esac; done
 EOF
 # ownci supersede -repo <r> -sha <old> -by <new>; with $LAB/end the poll that asks is ended there.
+# ownci standing due: 0 while $LAB/due exists, else 3 (nothing to do).
 cat > "$LAB/bin/ownci" << 'EOF'
 #!/bin/sh
+if [ "$1" = standing ]; then
+  [ "$2" = due ] && [ -e "$LAB/due" ] && exit 0
+  exit 3
+fi
 [ "$1" = supersede ] || exit 0
 if [ -e "$LAB/end" ]; then
   rm "$LAB/end"
@@ -244,6 +251,19 @@ printf '%040d\n' 9 > "$LAB/ci/push/built-to"
 poll
 [ "$(cat "$LAB/ci/push/built-to")" = "$(printf '%040d' 9)" ] && [ "$(cat "$LAB/ci/push/last-main")" = "$(printf '%040d' 2)" ]
 verdict "9 ... and a gap that an earlier chain left is not forgotten" $?
+
+# 10: the standing installation takes a newer candidate, and only then.
+: > "$LAB/started"
+poll
+! grep -q ownci-standing "$LAB/started"
+verdict "10 nothing is due: the following of the standing installation is not started" $?
+: > "$LAB/due"
+poll OWNCI_POLL_DRY=1
+! grep -q ownci-standing "$LAB/started"
+verdict "10 ... nor by a dry poll" $?
+poll
+[ "$(grep -c -e "--unit=ownci-standing .* standing follow -ci $LAB/ci -here $LAB/src\$" "$LAB/started")" -eq 1 ]
+verdict "10 a candidate is due: one unit takes it" $?
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"
