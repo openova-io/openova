@@ -218,8 +218,8 @@ run "one_worker_gives_the_database_operator_two_replicas" {
   }
 
   assert {
-    condition     = alltrue([for c, r in local.control_plane_render : one([for f in yamldecode(r).write_files : yamldecode(jsondecode(f.content).provider_substitutes_yaml).CNPG_OPERATOR_REPLICAS if f.path == "/var/lib/node-firstboot/values.json"]) == "2"])
-    error_message = "CNPG_OPERATOR_REPLICAS must be \"2\" here: a second replica of the database operator needs a second machine."
+    condition     = alltrue([for c, r in local.control_plane_render : one([for f in yamldecode(r).write_files : yamldecode(jsondecode(f.content).provider_substitutes_yaml).CNPG_OPERATORS if f.path == "/var/lib/node-firstboot/values.json"]) == "2"])
+    error_message = "CNPG_OPERATORS must be \"2\" here: a second replica of the database operator needs a second machine."
   }
 }
 
@@ -231,7 +231,7 @@ run "a_single_machine_keeps_one_database_operator" {
   }
 
   assert {
-    condition     = alltrue([for c, r in local.control_plane_render : one([for f in yamldecode(r).write_files : yamldecode(jsondecode(f.content).provider_substitutes_yaml).CNPG_OPERATOR_REPLICAS if f.path == "/var/lib/node-firstboot/values.json"]) == "1"])
-    error_message = "CNPG_OPERATOR_REPLICAS must be \"1\" here: a second replica of the database operator needs a second machine."
+    condition     = alltrue([for c, r in local.control_plane_render : one([for f in yamldecode(r).write_files : yamldecode(jsondecode(f.content).provider_substitutes_yaml).CNPG_OPERATORS if f.path == "/var/lib/node-firstboot/values.json"]) == "1"])
+    error_message = "CNPG_OPERATORS must be \"1\" here: a second replica of the database operator needs a second machine."
   }
 }

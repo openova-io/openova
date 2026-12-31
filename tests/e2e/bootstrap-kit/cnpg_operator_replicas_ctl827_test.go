@@ -1,7 +1,7 @@
 package bootstrapkit
 
 // The database operator's replicas (CTL-827): kit slot 16 hands the kit key
-// CNPG_OPERATOR_REPLICAS to bp-cnpg. The slot is substituted as Flux does and
+// CNPG_OPERATORS to bp-cnpg. The slot is substituted as Flux does and
 // the chart rendered with the result: two replicas, never on one machine,
 // where the provider module writes 2; one replica without the key.
 //
@@ -66,8 +66,8 @@ func TestDatabaseOperatorReplicasCTL827(t *testing.T) {
 		want int
 	}{
 		{"no key", map[string]string{}, 1},
-		{"a single machine", map[string]string{"CNPG_OPERATOR_REPLICAS": "1"}, 1},
-		{"two machines", map[string]string{"CNPG_OPERATOR_REPLICAS": "2"}, 2},
+		{"a single machine", map[string]string{"CNPG_OPERATORS": "1"}, 1},
+		{"two machines", map[string]string{"CNPG_OPERATORS": "2"}, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			docs, msg := mpeRender(t, helmBin, chart, mpeSlot(t, string(text), c.vars))

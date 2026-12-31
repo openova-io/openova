@@ -443,8 +443,8 @@ run "three_region_mgmt_fsn_hel" {
   # CTL-827: a second replica of the database operator needs a second worker;
   # the control plane takes no workload beside a worker.
   assert {
-    condition     = strcontains(local.control_plane_flux_bootstrap, "CNPG_OPERATOR_REPLICAS: \"2\"") && length(local.secondary_region_flux_bootstrap) == 2 && alltrue([for k, b in local.secondary_region_flux_bootstrap : strcontains(b, "CNPG_OPERATOR_REPLICAS: \"2\"")])
-    error_message = "A region with two workers must render CNPG_OPERATOR_REPLICAS \"2\"."
+    condition     = strcontains(local.control_plane_flux_bootstrap, "CNPG_OPERATORS: \"2\"") && length(local.secondary_region_flux_bootstrap) == 2 && alltrue([for k, b in local.secondary_region_flux_bootstrap : strcontains(b, "CNPG_OPERATORS: \"2\"")])
+    error_message = "A region with two workers must render CNPG_OPERATORS \"2\"."
   }
 
   assert {
@@ -808,8 +808,8 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
   # ── Secondary nbg1-1 cloud-init must carry nbg1's own values, NOT hel1's ──
   # CTL-827: one worker is one machine that takes workloads.
   assert {
-    condition     = length(local.secondary_region_flux_bootstrap) == 2 && alltrue([for k, b in local.secondary_region_flux_bootstrap : strcontains(b, "CNPG_OPERATOR_REPLICAS: \"1\"")])
-    error_message = "A region with one worker must render CNPG_OPERATOR_REPLICAS \"1\"."
+    condition     = length(local.secondary_region_flux_bootstrap) == 2 && alltrue([for k, b in local.secondary_region_flux_bootstrap : strcontains(b, "CNPG_OPERATORS: \"1\"")])
+    error_message = "A region with one worker must render CNPG_OPERATORS \"1\"."
   }
 
   assert {

@@ -163,4 +163,4 @@ spec:
       # another machine, where the region has two machines that take
       # workloads: the provider module writes the key from the region's
       # machine count. One without the key: a single machine.
-      replicaCount: ${CNPG_OPERATOR_REPLICAS:=1}
+      replicaCount: ${CNPG_OPERATORS:=1}

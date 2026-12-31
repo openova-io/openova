@@ -244,7 +244,7 @@ var variableClasses = map[string]varClass{
 	"CILIUM_NATIVE_ROUTING_CIDR": classComputed, // pod_supernet :209 / :102
 	"SOVEREIGN_CNPG_INSTANCES":   classComputed, // :1379 / :916
 	"CONTINUUM_ENABLED":          classComputed, // :1380 / :917
-	"CNPG_OPERATOR_REPLICAS":     classComputed, // provider_substitutes_yaml, from the region's workers
+	"CNPG_OPERATORS":             classComputed, // provider_substitutes_yaml, from the region's workers
 	"SOVEREIGN_PRIMARY_REGION":   classComputed, // :1350 / :888
 	"SOVEREIGN_REPLICA_REGION":   classComputed, // :1351 / :889-891
 	"SOVEREIGN_GITEA_PG_HOST":    classComputed, // tftpl:750, on the replica
@@ -898,7 +898,7 @@ func countKeys(primary, template *varsDoc, docs []*varsDoc, nr newRegion, lbKey 
 	// The second replica of the database operator needs a second machine that
 	// takes workloads. Two workers are that on every cloud; one worker is not
 	// where the control plane takes none.
-	put("CNPG_OPERATOR_REPLICAS", map[bool]string{true: "2", false: "1"}[nr.workers >= 2])
+	put("CNPG_OPERATORS", map[bool]string{true: "2", false: "1"}[nr.workers >= 2])
 	// The lists, every region in order with the new one appended by
 	// appendRegionLists: :1363-1372 and :922-925.
 	out[regionsJSONKey], out[configuredRegionsKey] = template.str(regionsJSONKey), template.str(configuredRegionsKey)
