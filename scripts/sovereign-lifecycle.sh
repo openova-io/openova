@@ -1296,6 +1296,12 @@ self_test() {
   EVID_DIR="$d/n9" FLIGHT_DIR="$d/fl3" case_ "cloudinit-log: a log of the second cloud counts for its own region" 0 "200 @onlyb;200 @logB" cloudinit_log cc33
   [ "$(sed -n 's/: NO LOG of its own.*//p' "$d/n9/cc33-cloudinit-nodes.txt" | tr '\n' ' ')" = "one-a-cp1 " ] \
     && echo "ok   cloudinit-log: only the control plane of the first cloud is named without a log" || { echo "FAIL record of the second cloud: $(cat "$d/n9/cc33-cloudinit-nodes.txt")"; failed=1; }
+  # High availability holds for the first region of each document, also when it is not the first document.
+  mkdir -p "$d/fl4"; echo '{"provider":"pw","ha_enabled":true,"regions":[{"code":"two-b","cloud_region":"two","worker_count":1}]}' > "$d/fl4/cc33-vars.json"
+  echo '{"provider":"ph","ha_enabled":true,"regions":[{"code":"one-a","cloud_region":"one","worker_count":1}]}' > "$d/fl4/cc33-vars.2.json"
+  EVID_DIR="$d/n10" FLIGHT_DIR="$d/fl4" case_ "cloudinit-log: two clouds with high availability pass" 0 "404 @nolog" cloudinit_log cc33
+  [ "$(grep -o '^[^:]*' "$d/n10/cc33-cloudinit-nodes.txt" | tr '\n' ' ')" = "two-b-cp1 two-b-w1 one-a-cp1 one-a-cp2 one-a-cp3 one-a-w1 " ] \
+    && echo "ok   cloudinit-log: the control planes of the second cloud are named, each by its number" || { echo "FAIL high availability of the second cloud: $(cat "$d/n10/cc33-cloudinit-nodes.txt")"; failed=1; }
   # Which control plane has no log: a log counts for one region only, so it never hides the missing log of another.
   lost_() { # lost_ <name> <control planes without a log> <regions> <provider> <ha> <nodes whose log is kept>
     local lost; printf '{"provider":"%s","ha_enabled":%s,"regions":[%s]}\n' "$4" "$5" "$3" > "$d/lost.json"
