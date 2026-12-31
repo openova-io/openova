@@ -37,9 +37,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/dynamic"
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -379,8 +377,8 @@ type applicationDeleteResponse = appmanage.DeleteAnswer
 // /api/v1/sovereigns/{id}/applications/{name}
 //
 // Accepts a partial body. The edit is committed to Git (an Organization's
-// Application: its file; a chart-seeded one: its placement), and a spine
-// Application is updated in the cluster; the controllers reconcile the rest.
+// Application and a spine one: its file; a chart-seeded one: its placement);
+// Flux applies it and the controllers reconcile the rest.
 func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "id")
 	name := chi.URLParam(r, "name")
@@ -605,15 +603,31 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 			intent.WriteRefusal(w, err)
 			return
 		}
-		intent.AnswerUpdate(w, d, out, cur.GetNamespace(), committed, applicationUpdateAnswer)
+		intent.AnswerUpdate(w, d, out, intent.TenantRepo(cur.GetNamespace()), committed, applicationUpdateAnswer)
 		return
 	}
 	// The platform's own: a chart-seeded Application commits its placement to Git
-	// (CTL-174); a spine one is updated in the cluster, a conflict being a 409.
+	// (CTL-174), a spine one the edit to its file (CTL-650).
 	patched := cur.DeepCopy()
 	applicationUpdatePatch(patched, body)
 	if !intent.EditPlacement(w, r, h.appIntent, intent.PlacementEdit{Live: cur, Edited: patched, Placement: body.Placement != nil, Other: body.Parameters != nil || body.BlueprintRef != nil || strings.TrimSpace(body.DisplayName) != "", Answer: applicationUpdateAnswer(cur)}, intentAuthor(r.Context())) {
-		updateApplicationInCluster(h, w, r, client, patched, depID, name)
+		d, err := intent.Ready(r.Context(), h.appIntent, intent.PlatformOrg)
+		var out intent.Outcome
+		var committed *unstructured.Unstructured
+		if err == nil {
+			out, err = intent.UpdatePlatformApplication(r.Context(), d, cur, strings.Trim(r.Header.Get("If-Match"), `" `),
+				func(f *unstructured.Unstructured) error {
+					applicationUpdatePatch(f, body)
+					committed = f
+					return nil
+				}, intentAuthor(r.Context()))
+		}
+		if err != nil {
+			h.log.Warn("application update: commit failed", "depId", depID, "name", name, "err", err)
+			intent.WriteRefusal(w, err)
+			return
+		}
+		intent.AnswerUpdate(w, d, out, intent.OfferRepo, committed, applicationUpdateAnswer)
 	}
 }
 
@@ -665,30 +679,6 @@ func applicationUpdatePatch(patched *unstructured.Unstructured, body application
 	if dn := strings.TrimSpace(body.DisplayName); dn != "" {
 		_ = unstructured.SetNestedField(patched.Object, dn, "spec", "displayName")
 	}
-}
-
-// updateApplicationInCluster writes a spine Application of the platform.
-func updateApplicationInCluster(h *Handler, w http.ResponseWriter, r *http.Request, client dynamic.Interface, patched *unstructured.Unstructured, depID, name string) {
-	updated, updErr := client.Resource(ApplicationGVR()).Namespace(patched.GetNamespace()).Update(
-		r.Context(), patched, metav1.UpdateOptions{})
-	if updErr != nil {
-		if apierrors.IsConflict(updErr) {
-			writeJSON(w, http.StatusConflict, map[string]string{
-				"error":  "application-conflict",
-				"detail": updErr.Error(),
-			})
-			return
-		}
-		h.log.Warn("application update: failed",
-			"depId", depID, "name", name, "err", updErr)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error":  "application-update-failed",
-			"detail": updErr.Error(),
-		})
-		return
-	}
-
-	writeJSON(w, http.StatusOK, applicationUpdateAnswer(updated))
 }
 
 // applicationUpdateAnswer is the 200 body of an update, read from updated.
@@ -804,7 +794,8 @@ func (h *Handler) HandleApplicationDelete(w http.ResponseWriter, r *http.Request
 	}
 
 	// CTL-162 — the file is deleted (a live one without is adopted first), Flux
-	// prunes the object; the platform's own are deleted in the cluster as before.
+	// prunes the object. So it is for a spine one (CTL-650); a chart-seeded one is
+	// its HelmRelease's to remove.
 	if !intent.PlatformOwned(cur) {
 		d, out, ref, err := binding.DeleteApplication(r.Context(), h.appIntent, h.endpointDeps.CapabilityIndex, cur, name, intentAuthor(r.Context()))
 		if ref != nil {
@@ -825,27 +816,24 @@ func (h *Handler) HandleApplicationDelete(w http.ResponseWriter, r *http.Request
 		intent.Answer(w, out, intent.TenantRepo(cur.GetNamespace()), code, answer)
 		return
 	}
-	if delErr := client.Resource(ApplicationGVR()).Namespace(cur.GetNamespace()).Delete(
-		r.Context(), name, metav1.DeleteOptions{}); delErr != nil {
-		if apierrors.IsNotFound(delErr) {
-			// Already gone — idempotent success.
-			writeAlreadyDeleted(w, name, cur.GetNamespace(), " (cascade complete)")
-			return
-		}
-		h.log.Warn("application delete: failed",
-			"depId", depID, "name", name, "err", delErr)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error":  "application-delete-failed",
-			"detail": delErr.Error(),
-		})
+	if intent.RefuseChartSeededDelete(w, cur) {
 		return
 	}
-
-	// The delete was accepted; the object is gone only once the controller
-	// releases its finalizer. Answer what the read-back shows (appmanage).
-	left, readErr := client.Resource(ApplicationGVR()).Namespace(cur.GetNamespace()).Get(r.Context(), name, metav1.GetOptions{})
-	code, answer := appmanage.DeleteOutcome(name, cur.GetNamespace(), left, readErr)
-	writeJSON(w, code, answer)
+	d, err := intent.Ready(r.Context(), h.appIntent, intent.PlatformOrg)
+	var out intent.Outcome
+	if err == nil {
+		out, err = intent.DeletePlatformApplication(r.Context(), d, cur, intentAuthor(r.Context()))
+	}
+	if err != nil {
+		h.log.Warn("application delete: commit failed", "depId", depID, "name", name, "err", err)
+		intent.WriteRefusal(w, err)
+		return
+	}
+	code, answer := 0, any(nil)
+	if out.State == "" {
+		code, answer = appmanage.DeleteOutcome(name, cur.GetNamespace(), d.Cache.Get(d.ClusterID, "application", cur.GetNamespace(), name), nil)
+	}
+	intent.Answer(w, out, intent.OfferRepo, code, answer)
 }
 
 // ── HTTP handler — topology preview (POST) ──────────────────────────

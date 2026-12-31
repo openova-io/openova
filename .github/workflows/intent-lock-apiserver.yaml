@@ -168,6 +168,32 @@ jobs:
       - name: The PostgresInstance definition on the API server
         run: bash platform/crossplane-claims/chart/tests/postgresinstance-apiserver.sh platform/crossplane-claims/chart --apiserver
 
+      - name: The fields of a platform Application after a change of its writer
+        run: |
+          set -euo pipefail
+          manifest() {
+            printf '{"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"name":"%s","namespace":"default"},"spec":{"bootstrap":true,"blueprintRef":{"name":"bp-writer-change","version":"1.0.0"},"parameters":{"stays":"1"%s}}}\n' "$1" "$2"
+          }
+          old() { $KUBECTL apply --server-side --field-manager=catalyst-api/spine-application-producer -f -; }
+          flux() { $KUBECTL apply --server-side --force-conflicts --field-manager=kustomize-controller -f -; }
+          dropped() { $KUBECTL get applications.apps.openova.io "$1" -n default -o 'jsonpath={.spec.parameters.dropped}'; }
+          $KUBECTL apply --server-side -f - < products/catalyst/chart/crds/application.yaml
+          $KUBECTL wait --for=condition=Established --timeout=60s crd/applications.apps.openova.io
+          for name in control released; do
+            manifest "$name" ',"dropped":"1"' | old
+            manifest "$name" ',"dropped":"1"' | flux
+          done
+          # The old writer gives its fields back on one of the two objects.
+          $KUBECTL patch applications.apps.openova.io released -n default --type=json -p '[{"op":"test","path":"/metadata/managedFields/0/manager","value":"catalyst-api/spine-application-producer"},{"op":"remove","path":"/metadata/managedFields/0"}]'
+          for name in control released; do
+            manifest "$name" '' | flux
+          done
+          echo "control keeps: '$(dropped control)', released keeps: '$(dropped released)'"
+          test "$(dropped control)" = 1
+          test -z "$(dropped released)"
+          $KUBECTL delete applications.apps.openova.io control released -n default
+          $KUBECTL delete crd applications.apps.openova.io
+
       - name: The chart test of the lock, render and API server
         run: bash products/catalyst/chart/tests/intent-lock.sh products/catalyst/chart --apiserver
 

@@ -806,7 +806,6 @@ func (h *Handler) restoreFromStore() {
 	resumed := 0
 	meshReconciles := 0
 	meshRetries := 0
-	spineReconciles := 0
 	for _, rec := range records {
 		dep := fromRecord(rec)
 		h.deployments.Store(dep.ID, dep)
@@ -898,17 +897,6 @@ func (h *Handler) restoreFromStore() {
 			h.restored.Go(func() { latehandover.ResumeInstallation(installationLoop(h, dep)) })
 		}
 
-		// #4212 — level-triggered spine Application-CR enrollment on startup.
-		// The spine producer (runPostHandoverSpineApplications) is otherwise
-		// one-shot, so a Sovereign that handed over before the producer shipped
-		// never enrolls its DR-capable spine and mints no Continuum CR. Independent
-		// of the rescue hook above, which a normally-handed-over record never
-		// enters. Idempotent (force:true server-side-apply).
-		if h.shouldStartupSpineReconcile(dep) {
-			spineReconciles++
-			h.restored.Go(func() { h.runPostHandoverSpineApplications(dep) })
-		}
-
 		// #1907 — bake-time top-up of the canonical .omani.X org-pool: the record of
 		// an import on a prior Pod may still be short of entries. No-op on the
 		// mothership, idempotent. See chroot_parent_domains_seed.go.
@@ -919,7 +907,6 @@ func (h *Handler) restoreFromStore() {
 		"resumed", resumed,
 		"clusterMeshReconciles", meshReconciles,
 		"clusterMeshRetries", meshRetries,
-		"spineReconciles", spineReconciles,
 		"dir", h.store.Dir(),
 	)
 }

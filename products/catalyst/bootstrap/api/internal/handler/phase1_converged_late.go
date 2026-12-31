@@ -186,8 +186,6 @@ func convergedLateHandOver(h *Handler, dep *Deployment) bool {
 	h.runHandoverJobSweep(dep)
 	// Deliver what the Sovereign reads after the hand-over on this path too.
 	go h.runPostHandoverStateDelivery(dep)
-	// #4212 — enroll the DR-capable spine into the object model on this path too.
-	go h.runPostHandoverSpineApplications(dep)
 	return true
 }
 
