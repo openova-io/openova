@@ -135,16 +135,15 @@ func helmTemplate(t *testing.T, chart string, args ...string) []byte {
 	return out
 }
 
-// render returns the policy, with the defaults of the API server, and its binding.
-func render(t *testing.T, name string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
+// render returns the policy, with the defaults of the API server, and its
+// binding. values are further arguments of helm.
+func render(t *testing.T, name string, values ...string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
 	t.Helper()
 	chart, args := chartDir, []string{"kyverno-policies", "--namespace", "kyverno"}
 	if name == namespace {
-		chart, args = kagentChart, []string{"substrate-crds", "--namespace", "ate-system", "--set", "cluster=true,clusterSubstrate=false",
-			"--set", "namespaceAdmission.ownRegistryHost=" + strings.TrimSuffix(ownRegistry, "/"),
-			"--set", "namespaceAdmission.previousWorkerDigests={" + earlier + "}"}
+		chart, args = kagentChart, append(kitReleases(t)["substrate-crds"], "--set", "namespaceAdmission.previousWorkerDigests={"+earlier+"}")
 	}
-	out := helmTemplate(t, chart, append(args, "--show-only", templates[name])...)
+	out := helmTemplate(t, chart, append(append(args, values...), "--show-only", templates[name])...)
 	pol, bind := &admissionregistrationv1.ValidatingAdmissionPolicy{}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
 	var kinds []string
 	for _, doc := range decode(t, out) {
@@ -737,6 +736,7 @@ func TestEachRuleIsNeeded(t *testing.T) {
 		{namespace, "the worker's account", inValidation(workerForm, "variables.account == variables.pool", "true")},
 		{namespace, "the name of a pool", inValidation(workerForm, "variables.pool.startsWith('agents-')", "true")},
 		{namespace, "the worker's image", inValidation(workerForm, "c.image in variables.workerImages", "true")},
+		{namespace, "the worker's image in full", inValidation(workerForm, "c.image in variables.workerImages", "variables.workerImages.exists(i, c.image.startsWith(i.substring(0, i.indexOf('@'))))")},
 		{namespace, "the accounts of the parts", inValidation(partForm, "variables.account in variables.partImages", "true")},
 		{namespace, "the moving tag of a part", inValidation(partForm, "['', ':latest']", "[':none']")},
 		{namespace, "the image as a volume", inValidation(hostPath, "!has(v.image)", "true")},

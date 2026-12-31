@@ -2,15 +2,18 @@ package agentadmission
 
 // The rule on the namespace of the agent workers (SEC-636). What must run there
 // is not written down here a second time: it is what platform/kagent/chart
-// renders for the kit's releases and for an Organization's release. Only the
+// renders for the kit's releases, at the values of the kit's own slot, and for an
+// Organization's release. Only the
 // Pods and Jobs of the database operator and the Deployment of a worker, which
 // no chart renders, are written by hand.
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +24,7 @@ import (
 
 const (
 	kagentChart = "../../../../platform/kagent/chart"
+	kagentSlot  = "../../../../clusters/_template/bootstrap-kit/86-bp-kagent.yaml"
 	namespace   = "agent-worker-namespace-only"
 
 	person      = "someone@example.test"
@@ -58,11 +62,64 @@ func kagentRelease(t *testing.T, args ...string) []*unstructured.Unstructured {
 	return objects
 }
 
-// workerPool is the pool of an Organization's workers in ate-system, as the
-// Organization's release writes it.
-func workerPool(t *testing.T) *unstructured.Unstructured {
+var slotVariable = regexp.MustCompile(`\$\{([A-Z0-9_]+)(:?[-=]([^}]*))?\}`)
+
+// installation is what an installation itself puts into the kit's slot.
+var installation = map[string]string{
+	"LOCAL_REGISTRY_HOST":              strings.TrimSuffix(ownRegistry, "/"),
+	"SOVEREIGN_REGION_CANONICAL_LABEL": "primary",
+}
+
+// kitReleases holds, by the name of the release, the arguments of helm for each
+// release of the kit's slot: its namespace and its values. A variable outside
+// installation has the default the slot gives it.
+func kitReleases(t *testing.T) map[string][]string {
 	t.Helper()
-	for _, o := range kagentRelease(t, "bp-kagent", "--namespace", "acme", "--set", "workerPool.namespace=ate-system") {
+	raw, err := os.ReadFile(kagentSlot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := slotVariable.ReplaceAllStringFunc(string(raw), func(s string) string {
+		m := slotVariable.FindStringSubmatch(s)
+		if v, given := installation[m[1]]; given {
+			return v
+		}
+		if m[2] == "" {
+			t.Fatalf("the slot gives %s no default", s)
+		}
+		return m[3]
+	})
+	out := map[string][]string{}
+	for _, doc := range decode(t, []byte(text)) {
+		o := unstructured.Unstructured{Object: doc}
+		if o.GetKind() != "HelmRelease" {
+			continue
+		}
+		spec := doc["spec"].(fields)
+		values, err := json.Marshal(spec["values"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(t.TempDir(), "values.json")
+		if err := os.WriteFile(file, values, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		name := spec["releaseName"].(string)
+		out[name] = []string{name, "--namespace", spec["targetNamespace"].(string), "--values", file}
+		from, _ := spec["valuesFrom"].([]any)
+		for _, x := range from {
+			// The value is in a Secret of the installation: any word stands for it.
+			out[name] = append(out[name], "--set", x.(fields)["targetPath"].(string)+"=from-a-secret")
+		}
+	}
+	return out
+}
+
+// workerPool is the pool of an Organization's workers in ate-system, as the
+// Organization's release writes it. values are further arguments of helm.
+func workerPool(t *testing.T, values ...string) *unstructured.Unstructured {
+	t.Helper()
+	for _, o := range kagentRelease(t, append([]string{"bp-kagent", "--namespace", "acme", "--set", "workerPool.namespace=ate-system"}, values...)...) {
 		if o.GetKind() == "WorkerPool" && o.GetNamespace() == "ate-system" {
 			return o
 		}
@@ -175,9 +232,9 @@ func databasePod() *unstructured.Unstructured {
 
 // workerDeployment is the Deployment the Substrate controller writes for the
 // pool of the Organization's release.
-func workerDeployment(t *testing.T) *unstructured.Unstructured {
+func workerDeployment(t *testing.T, values ...string) *unstructured.Unstructured {
 	t.Helper()
-	pool := workerPool(t)
+	pool := workerPool(t, values...)
 	ref := pool.Object["spec"].(fields)["workerImage"].(string)
 	return pooled(deployment(t, pool.GetName(), image(ref)), pool.GetName())
 }
@@ -186,11 +243,7 @@ func workerDeployment(t *testing.T) *unstructured.Unstructured {
 func parts(t *testing.T) map[string]*unstructured.Unstructured {
 	t.Helper()
 	out := map[string]*unstructured.Unstructured{}
-	for _, args := range [][]string{
-		{"substrate-crds", "--namespace", "ate-system", "--set", "cluster=true,clusterSubstrate=false"},
-		{"substrate-atelet", "--namespace", "ate-system", "--set", "cluster=true,clusterCRDs=false,clusterSubstrate=false,clusterAtelet=true"},
-		{"substrate", "--namespace", "ate-system", "--set", "cluster=true,clusterCRDs=false"},
-	} {
+	for _, args := range kitReleases(t) {
 		for _, o := range kagentRelease(t, args...) {
 			if slices.Contains([]string{"Pod", "Deployment", "DaemonSet", "ReplicaSet", "StatefulSet", "Job", "CronJob", "ReplicationController"}, o.GetKind()) {
 				out[o.GetKind()+" "+o.GetName()] = o
@@ -298,6 +351,8 @@ func namespaceTable(t *testing.T) []request {
 		request{"a part as a CronJob by the release", flux, as("CronJob", store), nil, writer},
 		request{"a part as a StatefulSet by the release", flux, as("StatefulSet", store), nil, writer},
 		request{"a Pod by another account of kube-system", kubeSys + "default", pod, nil, writer},
+		request{"a Pod by an account of kube-system named any", kubeSys + "any", pod, nil, writer},
+		request{"a ReplicaSet by an account of kube-system named any", kubeSys + "any", set, nil, writer},
 		request{"a Pod by an account of the same name elsewhere", "system:serviceaccount:acme:replicaset-controller", pod, nil, writer},
 		request{"a Pod by the ReplicationController's controller", kubeSys + "replication-controller", pod, nil, writer},
 		request{"a debug container in a worker", person, but(pod, extra("ephemeralContainers", shell)), pod, writer},
@@ -320,6 +375,9 @@ func namespaceTable(t *testing.T) []request {
 		request{"the worker image by another digest", pods, but(pod, runs(repository+"@"+other)), nil, workerForm},
 		request{"the worker image of another registry", pods, but(pod, runs(strings.Replace(genuine, origin, "registry.example.org/", 1))), nil, workerForm},
 		request{"the worker image of another repository", pods, but(pod, runs(strings.Replace(genuine, "/kagent-dev/", "/someone/", 1))), nil, workerForm},
+		request{"an image whose name begins like the worker's", pods, but(pod, runs(strings.Replace(genuine, "@", "-other@", 1))), nil, workerForm},
+		request{"an image below the worker's", pods, but(pod, runs(strings.Replace(genuine, "@", "/other@", 1))), nil, workerForm},
+		request{"the worker's name behind another path", pods, but(pod, runs(strings.Replace(genuine, origin, origin+"other/", 1))), nil, workerForm},
 		request{"the worker of another class", substrate, but(worker, runs(strings.Replace(genuine, "gvisor", "microvm", 1))), nil, workerForm},
 		request{"an init container with another image", pods, but(pod, extra("initContainers", shell)), nil, workerForm},
 		request{"a second container with another image", pods, but(pod, extra("containers", shell)), nil, workerForm},
@@ -379,6 +437,67 @@ func namespaceTable(t *testing.T) []request {
 		out = append(out, request{o.GetKind() + " " + o.GetName() + " scaled and restarted", person, scaled(o), o, notJudged})
 	}
 	return out
+}
+
+// The rule and an Organization's release take the worker image from one place,
+// workerPool.image of the chart: an image written there is admitted with no other
+// edit, and the one before it only from the list of earlier digests.
+func TestTheRuleFollowsTheWorkerImage(t *testing.T) {
+	next := "sha256:" + strings.Repeat("e", 64)
+	moved := []string{"--set", "workerPool.image.digest=" + next}
+	pod := func(values ...string) *unstructured.Unstructured {
+		return as("Pod", workerDeployment(t, values...))
+	}
+	digest := func(o *unstructured.Unstructured) string {
+		_, d, _ := strings.Cut(templateOf(o)["spec"].(fields)["containers"].([]any)[0].(fields)["image"].(string), "@")
+		return d
+	}
+	former := pod()
+	renamed := []string{"--set", "workerPool.image.repository=" + origin + "substrate/ateworker-next"}
+	kept := append([]string{"--set", "namespaceAdmission.previousWorkerDigests={" + digest(former) + "}"}, moved...)
+	by := kubeSys + "replicaset-controller"
+	for _, x := range []struct {
+		name   string
+		values []string
+		table  []request
+	}{
+		{"another digest", moved, []request{
+			{"the new worker", by, pod(moved...), nil, admitted},
+			{"the new worker from the own registry", by, fromOwnRegistry(pod(moved...)), nil, admitted},
+			{"the former worker", by, former, nil, workerForm},
+		}},
+		{"another digest, the former one kept", kept, []request{
+			{"the new worker", by, pod(moved...), nil, admitted},
+			{"the former worker", by, former, nil, admitted},
+			{"the former worker from the own registry", by, fromOwnRegistry(former), nil, admitted},
+		}},
+		{"another repository", renamed, []request{
+			{"the new worker", by, pod(renamed...), nil, admitted},
+			{"the former worker", by, former, nil, workerForm},
+		}},
+	} {
+		pol, _ := render(t, namespace, x.values...)
+		if bad := wrong(compile(pol, true), x.table); len(bad) > 0 {
+			t.Errorf("%s:\n%s", x.name, strings.Join(bad, "\n"))
+		}
+	}
+}
+
+// The kit's slot restates no worker image and no earlier digest: the guard
+// worker-image-moves reads both from the values of the chart alone.
+func TestTheSlotNamesNoWorkerImage(t *testing.T) {
+	raw, err := os.ReadFile(kagentSlot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range decode(t, raw) {
+		o := unstructured.Unstructured{Object: doc}
+		for _, path := range [][]string{{"workerPool", "image"}, {"namespaceAdmission", "previousWorkerDigests"}} {
+			if v, found, _ := unstructured.NestedFieldNoCopy(doc, append([]string{"spec", "values"}, path...)...); found {
+				t.Errorf("%s %s gives %s = %v; it belongs in %s/values.yaml", o.GetKind(), o.GetName(), strings.Join(path, "."), v, kagentChart)
+			}
+		}
+	}
 }
 
 // labelledBeside is o with one more label, the others kept.

@@ -145,9 +145,11 @@ spec:
         variables.pod.?ephemeralContainers.orValue([])
     - name: writer
       expression: "request.userInfo.?username.orValue('')"
+    # '*' is the one controller manager, which runs every controller. No account
+    # can have that name, so none stands for all of them.
     - name: clusterController
       expression: >-
-        variables.writer == 'system:kube-controller-manager' ? 'any' :
+        variables.writer == 'system:kube-controller-manager' ? '*' :
         variables.writer.startsWith('system:serviceaccount:kube-system:') ?
         variables.writer.substring('system:serviceaccount:kube-system:'.size()) : ''
     - name: workerImages
@@ -168,9 +170,9 @@ spec:
         object.kind == 'DaemonSet' ? !variables.worker && variables.writer == 'system:serviceaccount:flux-system:helm-controller' :
         object.kind == 'Job' ? !variables.worker && variables.writer == (variables.database ?
         '{{ $a.databaseOperator.account }}' : 'system:serviceaccount:flux-system:helm-controller') :
-        object.kind == 'ReplicaSet' ? variables.clusterController in ['any', 'deployment-controller'] :
+        object.kind == 'ReplicaSet' ? variables.clusterController in ['*', 'deployment-controller'] :
         object.kind == 'Pod' && request.operation == 'CREATE' &&
-        (variables.clusterController in ['any', 'replicaset-controller', 'daemon-set-controller', 'job-controller'] ||
+        (variables.clusterController in ['*', 'replicaset-controller', 'daemon-set-controller', 'job-controller'] ||
         (variables.database && variables.writer == '{{ $a.databaseOperator.account }}'))
       message: "in ate-system only the platform's own controllers start or change a workload: a worker comes from the WorkerPool of its Organization, everything else from the release. No Pod by hand, no debug container, no CronJob, no StatefulSet"
       reason: Forbidden
