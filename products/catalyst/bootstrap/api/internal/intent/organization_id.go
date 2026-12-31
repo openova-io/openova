@@ -163,7 +163,7 @@ func DeleteApplications(ctx context.Context, d Deps, org string, author gitwrite
 	for _, p := range paths {
 		change.Files = append(change.Files, gitwrite.FileChange{Path: p, Op: gitwrite.OpDelete})
 	}
-	_, err = d.Git.Commit(ctx, change)
+	_, err = commitApplications(ctx, d.Git, org, change)
 	if noRobot(err) {
 		return fmt.Errorf("%w: %w", ErrNoRobotToken, err)
 	}

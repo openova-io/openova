@@ -126,17 +126,23 @@ type Tenant struct {
 	// judge a later one.
 	LaunchRun string `bson:"launch_run,omitempty" json:"-"`
 	// AnnounceBy: the launch is written and its announcement is not out yet;
-	// after this moment another caller announces it (launch_announcement.go).
+	// it is due at this moment, by the clock of the process that wrote it
+	// (launch_announcement.go).
 	AnnounceBy *time.Time `bson:"announce_by,omitempty" json:"-"`
+	// AnnounceClaim counts who had an announcement of this record; it only grows.
+	AnnounceClaim int64 `bson:"announce_claim,omitempty" json:"-"`
 	// LaunchGivenUp: the workflow that waited for the launch of this order has
 	// ended, so its launch needs a new one (GiveUpLaunch). It says nothing about
 	// a payment: only billing knows whether the order is paid. The mark ends
 	// when a launch is announced, and with every other end of the order.
 	LaunchGivenUp bool `bson:"launch_given_up,omitempty" json:"launch_given_up,omitempty"`
 	// Version counts the changes of this record (organization_change.go).
-	Version   int64     `bson:"version,omitempty" json:"-"`
-	CreatedAt time.Time `bson:"created_at" json:"created_at"`
-	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
+	Version int64 `bson:"version,omitempty" json:"-"`
+	// VersionKey is that version as a value the database holds once
+	// (closed_version.go).
+	VersionKey string    `bson:"version_key,omitempty" json:"-"`
+	CreatedAt  time.Time `bson:"created_at" json:"created_at"`
+	UpdatedAt  time.Time `bson:"updated_at" json:"updated_at"`
 }
 
 // UnmarshalBSON reads a stored record. An Organization's address is set once, at
@@ -163,14 +169,28 @@ type Member struct {
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.
 type Store struct {
-	db    *mongo.Database
-	locks organizationLocks
-	seen  seenClaims
+	db          *mongo.Database
+	locks       organizationLocks
+	seen        seenClaims
+	unannounced seenAnnouncements
+	clock       func() time.Time // nil: the machine's
 }
 
 // New creates a Store backed by the given database.
 func New(client *mongo.Client, dbName string) *Store {
 	return &Store{db: client.Database(dbName)}
+}
+
+// SetClock gives the store another clock than the machine's, before its first
+// use: the tests run two processes whose clocks disagree.
+func (s *Store) SetClock(now func() time.Time) { s.clock = now }
+
+// now is the time by which this process waits for others and marks its launches.
+func (s *Store) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
 
 func (s *Store) tenants() *mongo.Collection { return s.db.Collection("tenants") }
@@ -231,7 +251,7 @@ func (o *LockedOrganization) ReplaceUnpaidTenant(ctx context.Context, t *Tenant,
 	t.UpdatedAt = time.Now().UTC()
 	t.fillEmptyLists()
 	done, err := o.change(ctx, unpaidFilter(t, unpaid), func(ctx context.Context, c fencedChange) (bool, error) {
-		t.Version = c.version
+		t.Version, t.VersionKey, t.AnnounceClaim = c.version, c.key(), c.current.AnnounceClaim
 		// The marks of a launch stay, whatever is ordered now: its workflow stays
 		// gone, and the order stays one that was paid (LaunchedOnce).
 		t.LaunchGivenUp, t.LaunchRun = c.current.LaunchGivenUp, c.current.LaunchRun
@@ -394,11 +414,11 @@ func (o *LockedOrganization) LaunchTenant(ctx context.Context, id, from, to, run
 		return nil, err
 	}
 	t, err := o.updateAndRead(ctx, launchFilter(id, from, run), func(cur *Tenant) bson.D {
-		now, mark := time.Now().UTC(), run
+		now, mark := o.store.now().UTC(), run
 		if mark == "" && cur.LaunchGivenUp {
 			mark = NewLaunchRun(now)
 		}
-		return withField(withLaunchRun(launchUpdate(c, to, now), mark), "$set", "announce_by", now.Add(AnnounceLimit))
+		return toAnnounce(withLaunchRun(launchUpdate(c, to, now), mark), cur, now)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store: launch tenant %s (%s to %s): %w", id, from, to, err)
@@ -611,9 +631,9 @@ func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit f
 	_, err := o.change(ctx, bson.D{{Key: "_id", Value: id}}, func(ctx context.Context, c fencedChange) (bool, error) {
 		t := c.current
 		if refused = edit(t); refused != nil {
-			return true, nil
+			return false, errNothingToWrite
 		}
-		t.UpdatedAt, t.Version = time.Now().UTC(), c.version
+		t.UpdatedAt, t.Version, t.VersionKey = time.Now().UTC(), c.version, c.key()
 		update := bson.D{{Key: "$set", Value: t}}
 		if t.Status == "deleted" { // waits for no launch any more
 			t.LaunchGivenUp = false
@@ -821,12 +841,16 @@ func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) error 
 	if err != nil {
 		return fmt.Errorf("store: delete tenant %s: %w", id, err)
 	}
+	// A late write finds no record any more, so its version need not stay closed.
+	if _, err := o.store.tenants().DeleteMany(ctx, bson.D{{Key: "closed_for", Value: id}}); err != nil {
+		return fmt.Errorf("store: delete the closed versions of tenant %s: %w", id, err)
+	}
 	return nil
 }
 
 // ListAllTenants returns a paginated list of all tenants and the total count (admin).
 func (s *Store) ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant, int64, error) {
-	total, err := s.tenants().CountDocuments(ctx, bson.D{})
+	total, err := s.tenants().CountDocuments(ctx, organizationsOnly)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: count tenants: %w", err)
 	}
@@ -835,7 +859,7 @@ func (s *Store) ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant
 		SetSort(bson.D{{Key: "created_at", Value: -1}}).
 		SetSkip(int64(offset)).
 		SetLimit(int64(limit))
-	cursor, err := s.tenants().Find(ctx, bson.D{}, opts)
+	cursor, err := s.tenants().Find(ctx, organizationsOnly, opts)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list all tenants: %w", err)
 	}

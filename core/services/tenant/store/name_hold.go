@@ -59,6 +59,10 @@ func (o *LockedOrganization) EndOrder(ctx context.Context, id, is string, unchan
 	if _, err := o.DeleteMembersByTenant(ctx, id); err != nil {
 		return true, err
 	}
+	// A late write finds no record any more, so its version need not stay closed.
+	if _, err := o.store.tenants().DeleteMany(ctx, bson.D{{Key: "closed_for", Value: id}}); err != nil {
+		return true, fmt.Errorf("store: delete the closed versions of the order %s: %w", id, err)
+	}
 	return true, nil
 }
 
