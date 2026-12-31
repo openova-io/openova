@@ -142,12 +142,6 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The record is the one place that names a key that may still be valid; the janitor asks again and then removes it.
-	if req.ModelKeyStanding != "" {
-		out.Note = "nothing was deleted, the record goes by itself once the key is ended: " + req.ModelKeyStanding
-		writeJSON(w, http.StatusConflict, out)
-		return
-	}
 	// runProvisioning may still Commit the row of a deployment in flight.
 	if isInFlightStatus(status) {
 		out.Note = "deployment is still in-flight (status=" + status + "); wait for terminal state or use POST /wipe to destroy + delete in one shot"
@@ -157,6 +151,17 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	// The record is where a wipe writes what it could not destroy.
 	if wiping {
 		out.Note = "nothing was deleted: a wipe of this deployment is running; wait for its end"
+		writeJSON(w, http.StatusConflict, out)
+		return
+	}
+	// The record is the one place that names a model key that may still be valid. No wipe and no pass of the janitor
+	// closes the record of an unknown account (providergroup.ErrAccountUnknown), so this step ends the key itself.
+	standing := req.ModelKeyStanding
+	if destroyedTerminalStatus(status) {
+		standing = provisioner.EndModelKeyOfRequest(&dep.mu, &dep.Request, id, func(_, _, msg string) { h.log.Error("delete-deployment: "+msg, "id", id) }, func() { h.persistDeployment(dep) })
+	}
+	if standing != "" {
+		out.Note = "nothing was deleted; delete the record again once the gateway answers: " + standing
 		writeJSON(w, http.StatusConflict, out)
 		return
 	}
