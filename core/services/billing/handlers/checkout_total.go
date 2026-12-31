@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -59,5 +60,32 @@ func refuseAnotherTotal(w http.ResponseWriter, req checkoutRequest, quote *Quote
 	slog.Info("checkout: refused, not the price the customer was shown", "code", code,
 		"total_baisa", quote.AmountBaisa, "currency", quote.Currency, "offer_version", quote.OfferVersion)
 	respond.JSON(w, http.StatusConflict, map[string]any{"error": msg, "code": code, "quote": quote})
+	return true
+}
+
+// refuseAnotherCurrency answers 409 with the code credit-currency when the
+// order would be paid from credit that is kept in another currency than the
+// quote, and reports whether it did. The ledger counts in one currency and the
+// platform holds no exchange rate, so the number of the total is no amount of
+// that credit. The answer names the credit's currency beside the quote.
+//
+// Checkout calls it after refuseAnotherTotal: a total that changed is answered
+// first. It too comes after the look at the key and before the customer row, the
+// voucher and the debit, so nothing is written and the key stays free.
+//
+// An order that costs nothing takes no credit and passes, except in grow mode:
+// its usage is taken from the same credit later.
+func refuseAnotherCurrency(w http.ResponseWriter, quote *QuoteResponse) bool {
+	needsCredit := quote.AmountBaisa > 0 || quote.OverageMode == store.OverageModeGrow
+	if !needsCredit || moneyOf(quote.AmountBaisa, quote.Currency) == moneyOf(quote.AmountBaisa, store.CreditCurrency) {
+		return false
+	}
+	slog.Info("checkout: refused, the credit is kept in another currency than the offer",
+		"total_baisa", quote.AmountBaisa, "currency", quote.Currency, "credit_currency", store.CreditCurrency)
+	respond.JSON(w, http.StatusConflict, map[string]any{
+		"error": fmt.Sprintf("this offer is priced in %s and credit is kept in %s, so credit cannot pay it; nothing was ordered or paid",
+			quote.Currency, store.CreditCurrency),
+		"code": "credit-currency", "credit_currency": store.CreditCurrency, "quote": quote,
+	})
 	return true
 }

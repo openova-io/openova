@@ -189,6 +189,7 @@ order is charged.
 | checkout: `expected_total_baisa` in `expected_currency` is not the total billing works out now | 409 | `{"error": "<sentence>", "code": "total-changed", "quote": <the quote of this order now>}` |
 | checkout in grow mode: the total is the same, `expected_offer_version` is not the version of the offer now | 409 | the same with the code `offer-changed` |
 | checkout: no `expected_total_baisa` or no `expected_currency`; in grow mode also no `expected_offer_version` | 409 | the same with the code `total-required` |
+| checkout: the quote is not in the currency credit is kept in, and the order needs credit | 409 | `{"error": "<sentence>", "code": "credit-currency", "credit_currency": "OMR", "quote": <the quote of this order now>}` |
 
 A copy past its 60 s is never used, so an offer that cannot be read is
 visible within a minute. Pricing runs BEFORE the voucher is redeemed and
@@ -225,6 +226,17 @@ refused as well: what its customer saw is not known. The three fields are not
 part of the content an `Idempotency-Key` stands for, and
 the key is looked up first, so a repeat of a paid order gets the first answer
 also after the price changed.
+
+### Credit pays only an offer in its own currency
+
+The credit ledger is kept in one currency, `store.CreditCurrency` (OMR), and the
+offer states its own. The platform holds no exchange rate, so when the two
+differ the number of the total is no amount of that credit: billing answers 409
+`credit-currency`, also when the customer agreed to exactly that total, and
+nothing is written. The question comes after the look at the key and after the
+comparison above. An order with the total 0 takes no credit and passes, but not
+in grow mode, whose usage is taken from the same credit later. The checkout page
+names both currencies and offers no button that orders.
 
 ### Amounts on the row
 

@@ -179,6 +179,16 @@ export function changedTotal(e: Refusal): QuoteResponse | null {
   return typeof quote?.amount_baisa === 'number' ? quote : null;
 }
 
+/**
+ * The quote and the currency credit is kept in, if billing refused the order
+ * because credit cannot pay an offer in another currency. No second press helps.
+ */
+export function anotherCreditCurrency(e: Refusal): { quote: QuoteResponse; creditCurrency: string } | null {
+  if (e?.status !== 409 || codeOf(e) !== 'credit-currency') return null;
+  const { quote, credit_currency: creditCurrency } = JSON.parse(e.body ?? '');
+  return typeof quote?.currency === 'string' && typeof creditCurrency === 'string' ? { quote, creditCurrency } : null;
+}
+
 export const ATTEMPT_STRINGS = {
   title: 'Your order was sent, but its answer did not arrive',
   detail: 'Ask for the answer below. The same order is sent again, and you pay for it once, also if the first one went through. If it went through, your Organization starts by itself, also if you never press.',

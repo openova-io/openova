@@ -3,12 +3,12 @@
   import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
   import { ADDRESS_STRINGS as AS, checkAddress, isAlreadyPaid, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, type AddressCheck, type Pool } from '../lib/address';
-  import { formatMoney, formatOMR } from '../lib/currency';
+  import { CREDIT_CURRENCY, formatMoney, formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { alreadyOrdered, ATTEMPT_STRINGS, changedTotal, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
-  import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
+  import { alreadyOrdered, anotherCreditCurrency, ATTEMPT_STRINGS, changedTotal, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
+  import { creditCoversOrder, creditCurrencyProblem, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
 
@@ -280,6 +280,13 @@
   // rules), or null. It holds Purchase: the order could only be refused. When
   // the credit could not be read there is no answer here and billing decides.
   const problem = $derived(quote && !creditReading ? paymentProblem(totalCost, balanceBaisa, voucher) : null);
+  // Credit cannot pay this offer at all, because it is kept in another currency:
+  // then no balance and no voucher helps, and the page has no button that orders.
+  let creditCurrency = $state(CREDIT_CURRENCY); // or what billing says it is
+  const unpayable = $derived(creditCurrencyProblem(quote, creditCurrency));
+  // What the one alert says. The page may open with an offer that cannot be paid:
+  // it is said when the credit is read, so the alert has stood in the page before.
+  const refusal = $derived(unpayable && !unanswered ? (creditReading ? '' : unpayable) : provisionError);
 
   function redirectToConsole(slug?: string) {
     const tok = localStorage.getItem('org-token') || '';
@@ -759,9 +766,12 @@
         voucher = { kind: 'refused', problem: e.problem };
         voucherError = null;
       }
-      const now = changedTotal(e);
+      const otherCurrency = anotherCreditCurrency(e);
+      if (otherCurrency) creditCurrency = otherCurrency.creditCurrency;
+      const now = changedTotal(e) ?? otherCurrency?.quote;
       if (now) {
-        // Nothing is ordered until the customer presses at the new total.
+        // Nothing is ordered until the customer presses at the new total, and
+        // nothing at all when his credit cannot pay it.
         if (JSON.stringify(quoteRequestFor(cart)) === pricedKey) {
           quote = now;
           quotedKey = pricedKey;
@@ -770,7 +780,7 @@
         const [from, to] = [agreed, now].map((q) => formatMoney(q.amount_baisa, q.currency));
         const unitWord: Record<string, string> = PACKAGE_STRINGS.grow.unitWord;
         const rates = now.overage_mode === 'grow' ? now.overage_rates ?? [] : [];
-        provisionError = [
+        provisionError = creditCurrencyProblem(now, creditCurrency) ?? [
           from === to ? CART_STRINGS.offerChanged(to) : CART_STRINGS.totalChanged(from, to),
           ...(rates.length ? [CART_STRINGS.usageRates(rates.map((r) => `${now.currency} ${r.price_month} per ${unitWord[r.key] ?? r.unit}`))] : []),
         ].join(' ');
@@ -1049,6 +1059,7 @@
                 <span>Credit available</span>
                 <span>{formatOMR(-creditBaisa)}</span>
               </div>
+              {#if !unpayable}
               <div class="flex justify-between border-t border-dashed border-[var(--color-border)] pt-2 text-sm font-semibold">
                 <span class="text-[var(--color-text-strong)]">{problem && !creditCovers ? 'Still missing' : 'Due now'}</span>
                 <span class="text-[var(--color-text-strong)]">
@@ -1057,6 +1068,7 @@
               </div>
               {#if creditCovers}
                 <p class="text-xs text-[var(--color-success)]">✓ Credit covers this order — no card charge needed.</p>
+              {/if}
               {/if}
             {/if}
             {#if creditError}
@@ -1070,7 +1082,7 @@
         <!-- How the order is paid: from credit — the balance plus this voucher,
              the only payment billing takes. Stays visible on a fully-covered
              order so a mistyped code can still be corrected or cleared. -->
-        {#if totalCost > 0 || problem}
+        {#if !unpayable && (totalCost > 0 || problem)}
           <div class="mb-6">
             <div class="mt-4 rounded-xl border border-dashed border-[var(--color-border)] bg-[var(--color-bg)] p-3">
               <label class="flex items-center gap-2 text-xs font-medium text-[var(--color-text-dim)]">
@@ -1100,7 +1112,7 @@
         <!-- The one place of a refusal. It stands here empty from the start and
              only its text changes: a screen reader announces a change inside an
              alert it knows, not surely an alert that arrives with its text. -->
-        <p class={[provisionError && 'mb-4', 'text-center text-sm text-[var(--color-danger)]']} role="alert" data-testid="checkout-error">{provisionError}</p>
+        <p class={[refusal && 'mb-4', 'text-center text-sm text-[var(--color-danger)]']} role="alert" data-testid="checkout-error">{refusal}</p>
         {#if paidOrganization}
           {@const paid = paidOrganization}
           <div class="mb-4 text-center text-sm text-[var(--color-text)]" role="status" data-testid="checkout-paid-next">
@@ -1130,6 +1142,7 @@
           {ATTEMPT_STRINGS.openOrdered}
         </button>
         {/if}
+        {#if !unpayable}
         <button
           onclick={() => handleCheckout(ordered?.orderId)}
           disabled={!quote || creditReading || problem !== null || pool.state === 'loading' || addressProblem !== null}
@@ -1137,7 +1150,8 @@
         >
           {ATTEMPT_STRINGS.orderOneMore} · {priced(totalCost)}
         </button>
-        {:else}
+        {/if}
+        {:else if !unpayable}
         <button
           onclick={() => handleCheckout()}
           disabled={checkoutLoading || !cart.packageSku || cart.apps.length === 0 || !quote || creditReading || problem !== null || pool.state === 'loading' || addressProblem !== null}

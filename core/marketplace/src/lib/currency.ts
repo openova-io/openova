@@ -11,6 +11,9 @@
 // A figure of a quote goes through `formatMoney(amount, quote.currency)`: the
 // offer states its currency. The customer's credit is in OMR: `formatOMR(baisa)`.
 
+/** The currency billing keeps credit in (store.CreditCurrency, core/services/billing). */
+export const CREDIT_CURRENCY = 'OMR';
+
 /** formatMoney renders thousandths of a currency's unit as "OMR 12.345". */
 export function formatMoney(thousandths: number | null | undefined, currency: string, opts: { signed?: boolean } = {}): string {
   const n = typeof thousandths === 'number' && isFinite(thousandths) ? thousandths : 0;
@@ -21,5 +24,5 @@ export function formatMoney(thousandths: number | null | undefined, currency: st
 
 /** formatOMR renders a baisa value as "OMR 12.345". See console/lib/currency.ts. */
 export function formatOMR(baisa: number | null | undefined, opts: { signed?: boolean } = {}): string {
-  return formatMoney(baisa, 'OMR', opts);
+  return formatMoney(baisa, CREDIT_CURRENCY, opts);
 }

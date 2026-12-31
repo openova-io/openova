@@ -382,7 +382,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	quote := priced.response(req.PlanID)
-	if refuseAnotherTotal(w, req, quote) {
+	if refuseAnotherTotal(w, req, quote) || refuseAnotherCurrency(w, quote) {
 		return
 	}
 
