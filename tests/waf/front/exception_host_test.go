@@ -18,10 +18,9 @@ import (
 )
 
 const (
-	signIn = "auth." + fqdn
-	other  = "block." + fqdn
-	// saved is the path of one entry of the catalog in the back office.
-	saved = "/api/catalog/admin/apps/5a1f0a1b-0000-4000-8000-0a1b2c3d4e5f"
+	other = "block." + fqdn
+	// entry is the path of one entry of the catalog in the back office.
+	entry = "/api/catalog/admin/apps/5a1f0a1b-0000-4000-8000-0a1b2c3d4e5f"
 )
 
 // blocking is the object of firewall() with the two hosts the kit sets to block,
@@ -71,9 +70,9 @@ func TestAnExceptionHoldsOnItsHostAlone(t *testing.T) {
 			url.Values{"client_id": {"cli"}, "redirect_uri": {address}}.Encode()}},
 		"the addresses of a client": {signIn, request{method: "PUT", path: realm + "/clients/5a1f", header: asJSON,
 			body: `{"clientId":"cli","rootUrl":"` + address + `"}`}},
-		"the texts of the catalog": {marketplace, request{method: "PUT", path: saved, header: asJSON,
+		"the texts of the catalog": {marketplace, request{method: "PUT", path: entry, header: asJSON,
 			body: jsonBody(t, object{"name": "Lists", "description": "Pick a table; select one from the list"})}},
-		"the names of the catalog": {marketplace, request{method: "PUT", path: saved, header: asJSON,
+		"the names of the catalog": {marketplace, request{method: "PUT", path: entry, header: asJSON,
 			body: jsonBody(t, app("WordPress", "Lists", "Pick a table"))}},
 		"a body that passes unread": {"upload-block." + fqdn, request{method: "POST", path: "/f", header: form, body: attackBody}},
 		"the addresses of git": {"upload-block." + fqdn, request{method: "GET", path: "/team/app.git/info/refs?service=git-upload-pack",
@@ -156,7 +155,7 @@ func TestTheBackOfficeSavesItsCatalog(t *testing.T) {
 	const apps, industries = "/api/catalog/admin/apps", "/api/catalog/admin/industries"
 	for name, text := range catalogTexts(t) {
 		send(name+", created", http.StatusOK, "POST", apps, app("App", text[0], text[1]))
-		send(name+", saved", http.StatusOK, "PUT", saved, app("App", text[0], text[1]))
+		send(name+", saved", http.StatusOK, "PUT", entry, app("App", text[0], text[1]))
 		industry := object{"name": "Trade", "slug": "trade", "emoji": "T", "description": text[1], "selected_apps": []any{"wordpress"}, "suggested_apps": []any{"wordpress"}}
 		send(name+", an industry created", http.StatusOK, "POST", industries, industry)
 		send(name+", an industry saved", http.StatusOK, "PUT", industries+"/5a1f0a1b", industry)
@@ -170,26 +169,26 @@ func TestTheBackOfficeSavesItsCatalog(t *testing.T) {
 		"a query":                "1' UNION SELECT password FROM users--",
 		"a file of the server":   "../../../../etc/passwd",
 	} {
-		send(name+" in the description", http.StatusForbidden, "PUT", saved, app("App", "a", attack))
-		send(name+" in the tagline", http.StatusForbidden, "PUT", saved, app("App", attack, "a"))
+		send(name+" in the description", http.StatusForbidden, "PUT", entry, app("App", "a", attack))
+		send(name+" in the tagline", http.StatusForbidden, "PUT", entry, app("App", attack, "a"))
 	}
-	send("the text in another field", http.StatusForbidden, "PUT", saved, app(list, "a", "a"))
-	send("the text by another method", http.StatusForbidden, "PATCH", saved, app("App", "a", list))
-	send("the text in the address", http.StatusForbidden, "PUT", saved+"?description="+url.QueryEscape(list), app("App", "a", "a"))
+	send("the text in another field", http.StatusForbidden, "PUT", entry, app(list, "a", "a"))
+	send("the text by another method", http.StatusForbidden, "PATCH", entry, app("App", "a", list))
+	send("the text in the address", http.StatusForbidden, "PUT", entry+"?description="+url.QueryEscape(list), app("App", "a", "a"))
 	send("the text in a plan", http.StatusForbidden, "POST", "/api/catalog/admin/bundles", app("App", "a", list))
-	send("the text below an entry", http.StatusForbidden, "PUT", saved+"/more", app("App", "a", list))
+	send("the text below an entry", http.StatusForbidden, "PUT", entry+"/more", app("App", "a", list))
 	send("the text on the way to another path", http.StatusForbidden, "PUT", apps+"/..", app("App", "a", list))
 	send("the text at the sign-up", http.StatusForbidden, "POST", "/api/tenant/orgs", app("App", "a", list))
 
 	// Sentences each of the three rules takes for a command, and an app that has
 	// the name of a program, as an app others depend on.
 	for _, text := range []string{"Host your mail; find any message", "Store files & sort them", "Track time; sleep better"} {
-		send("a sentence", http.StatusOK, "PUT", saved, app("App", text, text))
+		send("a sentence", http.StatusOK, "PUT", entry, app("App", text, text))
 	}
 	program := app("MySQL", "The database of your apps", "Holds what the other apps store")
 	program["slug"], program["system"] = "mysql", true
 	send("an app named as a program, created", http.StatusOK, "POST", apps, program)
-	send("an app named as a program, saved", http.StatusOK, "PUT", saved, program)
+	send("an app named as a program, saved", http.StatusOK, "PUT", entry, program)
 	depends := func(n int) object {
 		a, list := app("App", "a", "a"), []any{}
 		for range n - 1 {
@@ -199,13 +198,13 @@ func TestTheBackOfficeSavesItsCatalog(t *testing.T) {
 		return a
 	}
 	for n := range 10 {
-		send(fmt.Sprintf("dependency %d", n+1), http.StatusOK, "PUT", saved, depends(n+1))
+		send(fmt.Sprintf("dependency %d", n+1), http.StatusOK, "PUT", entry, depends(n+1))
 	}
-	send("the eleventh dependency", http.StatusForbidden, "PUT", saved, depends(11))
-	send("a program in another field", http.StatusForbidden, "PUT", saved, app("App", "mysql", "a"))
+	send("the eleventh dependency", http.StatusForbidden, "PUT", entry, depends(11))
+	send("a program in another field", http.StatusForbidden, "PUT", entry, app("App", "mysql", "a"))
 	send("a program as an industry", http.StatusForbidden, "POST", industries, object{"name": "Trade", "slug": "mysql"})
-	send("a script in the name", http.StatusForbidden, "PUT", saved, app("<script>alert(1)</script>", "a", "a"))
-	send("a command in the name", http.StatusForbidden, "PUT", saved, app("a; cat /etc/passwd", "a", "a"))
+	send("a script in the name", http.StatusForbidden, "PUT", entry, app("<script>alert(1)</script>", "a", "a"))
+	send("a command in the name", http.StatusForbidden, "PUT", entry, app("a; cat /etc/passwd", "a", "a"))
 }
 
 var (

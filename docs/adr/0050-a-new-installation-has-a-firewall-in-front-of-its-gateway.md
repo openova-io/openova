@@ -145,9 +145,14 @@ What it promises, a setting for each host or path, the contract already gives: `
    The runbook (`docs/RUNBOOKS.md` section 16) describes the list. Every other field is judged, a secret in a partial import included,
    and a password in the form of another application can stand in the log where it looks like an attack: an exception for any field of that name on any host would hide attacks there. The methods `PUT`,
    `PATCH` and `DELETE` are ordinary on every host: a browser application saves and deletes with them. The rule set's own list has only `GET`, `HEAD`, `POST` and `OPTIONS`.
-   *The address a sign-in returns to may be a local one.* `kubectl` and `bao` sign in at `http://localhost`, and two rules (931100, 934110) refuse such an address in any field. These two, and no other rule,
-   do not judge `redirect_uri` on the sign-in server's own paths, nor the address fields of a client that its admin API saves. The sign-in server compares `redirect_uri` with the client's list and does not call it.
-   The address it does call, a client's `adminUrl`, stays judged. The runbook names what stays refused.
+   *The addresses of the sign-in server's clients are judged by host* (NET-636). `kubectl` and `bao` sign in at `http://localhost`, and general rules (931100, 934110, 932130) refuse
+   such an address, or its form `[::1]`, in any field. On the sign-in host alone they do not judge the return addresses under `/realms/`, nor the addresses of a client that the admin API saves,
+   whether a person or a controller sends it. The sign-in server compares these with the client's list and does not call them. What 932130 refuses otherwise stays refused in these
+   fields by a rule of our own. On any other host nothing is lifted: a field of the same name in an Organization's application is judged as before.
+   A built-in client keeps the one variable it holds in its root address and its name; any other variable is refused.
+   The addresses the server does call (`adminUrl`, back-channel logout, `jwks.url`) may be of digits, but not of its own machine or network link, nor relative behind such a root address.
+   The rule sees one request: a local root address and a relative `adminUrl` saved in two separate requests are not seen together. That gives a sovereign-admin nothing new, as a host name may
+   point to any address; what the sign-in server can reach is for its network policy to decide. No host has to leave mode `block` to save a client. The runbook names what stays refused.
    *Each exception belongs to one host* (NET-631). It names that host whole, in the first rule of its chain, as an entry of `exclusions` does; on any other host, blocking or watched, it does not exist. Those above
    are for the sign-in host alone. The storefront's host has two of its own, for the texts and the names of the catalog that its back office saves. An Organization cannot write one: they stand in the Composition and in
    the object, which come from Git. `tests/waf/front/exception_host_test.go` refuses one without a host.

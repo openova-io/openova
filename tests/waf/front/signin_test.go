@@ -129,7 +129,7 @@ func TestTheSignInHostTakesWhatItsUsersSend(t *testing.T) {
 // clients of the kit's realm, sign in that way, and an administrator saves such
 // a client. Rules 931100 and 934110 refuse these addresses anywhere else.
 func TestTheSignInHostTakesTheAddressesOfItsClients(t *testing.T) {
-	f := start(t, blocking(), nil, nil)
+	f := start(t, signInFirewall(), nil, nil)
 	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
 	json := map[string]string{"Content-Type": "application/json"}
 	const (
