@@ -802,6 +802,9 @@ func listAllResources(ctx context.Context, token, path, listKey string) ([]hetzn
 		}
 
 		entries, err := body.list(listKey)
+		if _, ok := body.raw[listKey]; !ok {
+			err = errors.New("the answer has no " + listKey)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("hetzner list %s: %w", path, err)
 		}
@@ -826,6 +829,9 @@ type hetznerResource struct {
 	Server *int64 `json:"server"`
 	// Labels are the labels the resource carries.
 	Labels map[string]string `json:"labels"`
+	// Created is when the resource was made, in the API's own text: a time that
+	// cannot be read must not lose the whole list.
+	Created string `json:"created"`
 }
 
 // keepAttachedVolume reports whether volume r is attached to a server: the
