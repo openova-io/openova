@@ -39,6 +39,12 @@
 # Refs #5559 #4432 #960
 
 unpublished:
+  # PRD-803 adds this chart at 0.1.0. Its card is unlisted. The change that removes this row, after the
+  # release that publishes the chart, makes the card listed.
+  - chart: bp-cinova
+    version: "0.1.0"
+    issue: 7087
+    reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"
   # SVC-366 adds this chart at 0.1.0. A new chart is published by the next cut of
   # a release candidate; until that cut its seed pin has no tag and this gate is
   # red. Its seed entry is unlisted, so no Organization can order it. The cut that

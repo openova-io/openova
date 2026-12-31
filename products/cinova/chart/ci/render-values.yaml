@@ -1,0 +1,26 @@
+# What the platform writes for one Application in namespace org, and every key switched on: the values the
+# chart is linted and rendered with. nodeport-render-values.yaml holds the same for namespace default.
+global:
+  imageRegistry: registry.example.org
+bindings:
+  db:
+    capability: postgres
+    contract: v1
+    path: mounted/data/org/shared/binding-db/e1
+    mountPath: /bindings/db
+openova:
+  endpoints:
+    - name: api
+      hostname: cinova.example.org
+      port: 443
+      tls: true
+api:
+  image: {tag: "0000000", digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+ingestion:
+  image: {tag: "0000000", digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+cache: {instance: films-cache-rtz-a}
+modelKey: {enabled: true}
+credentials:
+  tmdb: {enabled: true}
+  youtube: {enabled: true}
+  expo: {enabled: true}
