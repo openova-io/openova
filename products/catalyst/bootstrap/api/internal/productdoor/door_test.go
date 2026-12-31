@@ -391,6 +391,12 @@ func TestOrderBody(t *testing.T) {
 			}
 		})
 	}
+
+	// What the platform sets for a backup is refused with what to send instead.
+	for _, own := range []string{`"objectStore":{"bucket":"b"}`, `"objectStore":null`, `"region":"region-a"`} {
+		want(t, newFixture(rightsFile).order(tokenFor("shop"), shop, swap(`"backup":{`, `"backup":{`+own+`,`)), http.StatusBadRequest,
+			"leave out objectStore and region and give schedule and retentionPolicy only")
+	}
 }
 
 func TestParseRights(t *testing.T) {

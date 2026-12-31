@@ -110,6 +110,28 @@ func TestWithBackupStores_LeavesOtherReleasesByteForByte(t *testing.T) {
 	}
 }
 
+// An object store of the order's own never wins over the ordered bucket: an
+// inline value beats valuesFrom, so any part of it that stayed would send the
+// archive elsewhere. What else the order says of its backup stays.
+func TestBackupStoreReplacesAnObjectStoreOfTheOrder(t *testing.T) {
+	values := backupParameters(shopBackupPath)
+	values["backup"] = map[string]interface{}{"schedule": "0 0 3 * * *", "objectStore": map[string]interface{}{
+		"bucket": "own", "endpoint": "https://s3.example", "secretName": "own-login",
+	}}
+	hr := &unstructured.Unstructured{Object: map[string]interface{}{"kind": "HelmRelease",
+		"metadata": map[string]interface{}{"name": "shop", "namespace": "acme"},
+		"spec":     map[string]interface{}{"values": values}}}
+	if _, err := topo.BackupStore(hr, "r-a"); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := unstructured.NestedMap(hr.Object, "spec", "values", "backup")
+	want := map[string]interface{}{"schedule": "0 0 3 * * *", "region": "r-a",
+		"objectStore": map[string]interface{}{"secretName": "shop-backup-store"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("values.backup = %v, want %v", got, want)
+	}
+}
+
 // What is not a path of this release's own backup, or a release that has no
 // place for the Secret, stops the render: nothing is delivered half.
 func TestBackupStoreRefuses(t *testing.T) {

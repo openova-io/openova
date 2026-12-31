@@ -130,10 +130,20 @@ type dbLogin struct {
 
 // backup orders a backup of the item's database. The platform makes the bucket
 // and delivers its login to the database operator (Door.order), so an order
-// names neither: the product never holds the key of its backup.
+// names neither: no login of the backup is taken from a product or given to it.
 type backup struct {
-	Schedule        string `json:"schedule,omitempty"`
-	RetentionPolicy string `json:"retentionPolicy,omitempty"`
+	Schedule        string       `json:"schedule,omitempty"`
+	RetentionPolicy string       `json:"retentionPolicy,omitempty"`
+	ObjectStore     platformsOwn `json:"objectStore,omitzero"`
+	Region          platformsOwn `json:"region,omitzero"`
+}
+
+// platformsOwn is a value of a backup that the platform sets: an order that
+// holds one is refused with what to send instead.
+type platformsOwn struct{}
+
+func (*platformsOwn) UnmarshalJSON([]byte) error {
+	return errors.New("the platform makes the bucket of a backup and sets its region, so leave out objectStore and region and give schedule and retentionPolicy only")
 }
 
 // backupBucket orders the bucket of the item's backup: the entry of its
