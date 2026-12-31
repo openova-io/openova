@@ -3986,8 +3986,8 @@ The controller tests only a Machine of class virtual machine or host, in phase `
 
 ### 13.5 Kill and re-arm
 
-- A sovereign-admin of tier admin or owner kills a scope with `POST /api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill`. The route records the request in the audit stream, then writes its time to the annotation `machines.openova.io/kill-requested-at`. The controller deletes the Jobs and egress policies of every unfinished run of the scope, the runs end `Killed`, and `status.killedAt` holds the time. A run made while the scope is killed ends `Killed` without a Job.
-- The kill holds until a Git commit sets `spec.rearmAfter` to a time later than the kill and that time has passed. The annotation is the only field the route writes, and Git never sets it: Flux would replace the route's value with the Git value at the next reconcile.
+- A sovereign-admin of tier admin or owner kills a scope with `POST /api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill`. The route records the request in the audit stream, then writes its time to `status.killedAt` of the scope. The controller deletes the Jobs and egress policies of every unfinished run of the scope, and the runs end `Killed`. A run made while the scope is killed ends `Killed` without a Job.
+- The kill holds until a Git commit sets `spec.rearmAfter` to a time later than the kill and that time has passed. `status.killedAt` is the only field the route writes, through the status subresource, and Flux never writes it, so no reconcile takes a kill back. A recorded time later than the request is kept.
 - One test run is cancelled by setting `spec.cancelRequested` of the MachineRun. The kill route is the only route that stops test runs: the cancellation route of the run routes serves patch runs only.
 
 ### 13.6 Proof and known limits
