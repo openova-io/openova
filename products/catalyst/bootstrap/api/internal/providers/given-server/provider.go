@@ -11,7 +11,7 @@
 //	Preflight   machine-check: a look that changes nothing. A machine that
 //	            does not fit is refused before the plan, with the repair.
 //	PostApply   machine-prepare, machine-content, then the first boot.
-//	Wipe        tofu destroy, then machine-remove. The owner's data stays.
+//	Wipe        machine-remove, then tofu destroy. The owner's data stays.
 //
 // Each act may be run again: the program keeps a record on the machine and
 // goes on where a broken run stopped.
@@ -93,6 +93,7 @@ var (
 	_ providers.LivenessProber = (*Provider)(nil)
 	_ providers.KeyProber      = (*Provider)(nil)
 	_ providers.KeptVolumes    = (*Provider)(nil)
+	_ providers.MachineNamer   = (*Provider)(nil)
 
 	_ providers.ObjectStorageNamer = (*Provider)(nil)
 )
@@ -503,16 +504,35 @@ func (p *Provider) ListServers(ctx context.Context, deploymentID, sovereignFQDN 
 // claim before Wipe, and machine-remove without --erase-data keeps the data.
 func (p *Provider) VolumesStay() {}
 
-// Wipe ends the deployment's OpenTofu state and takes the cluster off the
-// server. The data of the volumes and the key that opens the secret store
-// stay: they are the owner's, and the last words of the progress say how he
-// erases them. Another installation on the server is not touched.
+// MachineFields: the address and the host key are the server. A wipe that
+// names another one would find nothing there and call this one removed.
+func (p *Provider) MachineFields() []string { return []string{fieldAddress, fieldHostKey} }
+
+// Wipe takes the cluster off the server and, only when that ended well, ends
+// the deployment's OpenTofu state. The engine forgets a deployment whose state
+// is destroyed, so a server that does not answer, a missing key or anything
+// left there destroys nothing and the wipe can be asked again. The data of
+// the volumes and the key that opens the secret store stay: they are the
+// owner's, and the last words of the progress say how he erases them. Another
+// installation on the server is not touched.
 func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress func(msg string)) (*providers.WipeResult, error) {
 	progress = said(progress)
 	if strings.TrimSpace(spec.DeploymentID) == "" || strings.TrimSpace(spec.SovereignFQDN) == "" {
 		return nil, errors.New("given-server: the Sovereign FQDN and the deployment id are both required for a wipe")
 	}
 	out := &providers.WipeResult{DeploymentID: spec.DeploymentID, SovereignFQDN: spec.SovereignFQDN, ProviderPurge: map[string][]string{}}
+
+	removed, err := p.removeCluster(ctx, spec, progress)
+	if err != nil {
+		out.Errors = append(out.Errors, "take the cluster off the server: "+err.Error())
+		out.ResidualOrphans = map[string][]string{"servers": {spec.Creds.Get(fieldAddress)}}
+		out.WipedAt = time.Now().UTC()
+		return out, nil
+	}
+	out.VerifiedZeroOrphans = true
+	if removed {
+		out.ProviderPurge["clusters"] = []string{spec.SovereignFQDN}
+	}
 
 	// The engine's request can be written down; the key is not in it.
 	creds := maps.Clone(spec.Creds.Raw)
@@ -524,7 +544,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 			progress("tofu: " + ev.Message)
 		}
 	}()
-	err := p.destroy(ctx, provisioner.Request{
+	err = p.destroy(ctx, provisioner.Request{
 		Provider: Name, DeploymentID: spec.DeploymentID, SovereignFQDN: spec.SovereignFQDN,
 		Recorded: &spec.Recorded, Credentials: creds,
 	}, events)
@@ -534,17 +554,6 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		out.Errors = append(out.Errors, "tofu destroy: "+err.Error())
 	} else {
 		out.TofuDestroyed = true
-	}
-
-	switch removed, err := p.removeCluster(ctx, spec, progress); {
-	case err != nil:
-		out.Errors = append(out.Errors, "take the cluster off the server: "+err.Error())
-		out.ResidualOrphans = map[string][]string{"servers": {spec.Creds.Get(fieldAddress)}}
-	default:
-		out.VerifiedZeroOrphans = true
-		if removed {
-			out.ProviderPurge["clusters"] = []string{spec.SovereignFQDN}
-		}
 	}
 	out.WipedAt = time.Now().UTC()
 	return out, nil

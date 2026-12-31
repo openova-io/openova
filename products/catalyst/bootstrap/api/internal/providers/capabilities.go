@@ -145,6 +145,14 @@ type KeptVolumes interface {
 	VolumesStay()
 }
 
+// MachineNamer marks an adapter whose deployment stands on one given machine.
+// MachineFields are the credential fields that say which one. A call for an
+// existing deployment that gives another value than its record is refused
+// before anything is touched (providergroup.CallCredentials).
+type MachineNamer interface {
+	MachineFields() []string
+}
+
 // ShortNamer gives the short name of the cloud that its error texts and its
 // operators use. The engine puts it in a message that sends a person to that
 // cloud's quotas; without it the message says "the cloud".

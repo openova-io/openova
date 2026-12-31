@@ -4283,6 +4283,10 @@ anything is. Run it again after a run that broke off.
   `sovereign-ops firstboot machine-remove --installation=<id> --erase-data` with the
   id of the deployment; the last lines hold the call. Until then the server takes
   no new installation.
+- **A wipe that cannot finish forgets nothing.** When the server does not answer,
+  the key is missing or something is left, the parent keeps the deployment's
+  record, state and name: repair the cause and ask for the wipe again. It needs
+  the key only. Another address or host key than the recorded one is refused.
 - **Encryption between nodes** is off only when the machine's kernel has no
   WireGuard: the first boot writes that one word for the one node. Every other
   installation keeps it on.

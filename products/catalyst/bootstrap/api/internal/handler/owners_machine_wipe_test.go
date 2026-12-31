@@ -4,14 +4,24 @@ package handler
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	givenserver "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/given-server"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // omFake is the real adapter of the pack with every capability it states; only
@@ -75,8 +85,105 @@ func TestOnlyThePackOfAnOwnersMachineKeepsItsVolumes(t *testing.T) {
 	}
 	for _, name := range names {
 		_, kept, err := providers.As[providers.KeptVolumes](name)
-		if want := name == givenserver.Name || name == omName; err != nil || kept != want {
-			t.Errorf("%s: keeps its volumes = %v (%v), want %v", name, kept, err, want)
+		_, fixed, _ := providers.As[providers.MachineNamer](name)
+		if want := name == givenserver.Name || name == omName; err != nil || kept != want || fixed != want {
+			t.Errorf("%s: keeps its volumes = %v, names its machine = %v (%v), want %v", name, kept, fixed, err, want)
 		}
 	}
+}
+
+// omWipe asks the handler for the wipe of a deployment of the real pack whose
+// recorded server does not answer. extra is laid over the key in the body.
+func omWipe(t *testing.T, extra map[string]string) (*Handler, *store.Store, *fakePDM, *Deployment, int, string) {
+	t.Helper()
+	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(storeDirForBackgroundWriters(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := &fakePDM{}
+	h := NewWithStoreAndKubeconfigsDir(silentLogger(), pool, st, t.TempDir())
+	dep := s5Dep("1a2b3c4d5e6f7a8b", false)
+	dep.Request.Provider = givenserver.Name
+	dep.Request.Regions = []provisioner.RegionSpec{{Provider: givenserver.Name, CloudRegion: "site-1"}}
+	dep.Request.SovereignDomainMode = "pool"
+	dep.pdmPoolDomain, dep.pdmSubdomain = "pool.example", dep.ID
+	dep.Request.Credentials = map[string]string{
+		"server_address":  "127.0.0.1:1",
+		"server_host_key": "SHA256:" + strings.Repeat("a", 43),
+		"server_key":      provisioner.RedactedMarker,
+		"server_disks":    "/dev/disk/by-id/nvme-EXAMPLE",
+	}
+	h.deployments.Store(dep.ID, dep)
+	h.persistDeployment(dep)
+	creds := map[string]string{"server_key": string(pem.EncodeToMemory(block))}
+	for k, v := range extra {
+		creds[k] = v
+	}
+	body, err := json.Marshal(map[string]any{"credentials": creds})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := callWipeDeployment(h, dep.ID, "", string(body))
+	return h, st, pool, dep, w.Code, w.Body.String()
+}
+
+// The server is away: its cluster stands, so the parent forgets nothing.
+func TestWipe_OwnersServerAwayKeepsTheRecordAndTheName(t *testing.T) {
+	h, st, pool, dep, code, answer := omWipe(t, nil)
+	if code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", code, answer)
+	}
+	waitForWipeDone(t, dep, 60*time.Second)
+	report := reportOf(t, dep)
+	if report["tofuDestroyed"] != false || report["recordRetained"] != true {
+		t.Errorf("report %v", report)
+	}
+	if _, ok := h.deployments.Load(dep.ID); !ok {
+		t.Error("the API no longer knows the deployment")
+	}
+	if rec, err := st.Load(dep.ID); err != nil || rec.Status != "failed" {
+		t.Errorf("stored record: %+v, %v", rec.Status, err)
+	}
+	if got := pool.snapshotReleases(); len(got) != 0 {
+		t.Errorf("the pool name was released: %v", got)
+	}
+}
+
+// Another address or another host key than the recorded one is another machine:
+// refused before anything is done, and the answer holds no value.
+func TestWipe_AnotherServerThanTheRecordedOneIsRefused(t *testing.T) {
+	for field, value := range map[string]string{
+		"server_address":  "192.0.2.77",
+		"server_host_key": "SHA256:" + strings.Repeat("b", 43),
+	} {
+		t.Run(field, func(t *testing.T) {
+			_, _, _, dep, code, answer := omWipe(t, map[string]string{field: value})
+			if code != http.StatusBadRequest || !strings.Contains(answer, `"field":"`+field+`"`) || !strings.Contains(answer, "another machine") {
+				t.Fatalf("status %d: %s", code, answer)
+			}
+			if strings.Contains(answer, value) || strings.Contains(answer, "PRIVATE KEY") {
+				t.Errorf("the answer holds a given value: %s", answer)
+			}
+			dep.mu.Lock()
+			defer dep.mu.Unlock()
+			if dep.Status != "failed" || dep.lastWipeReport != nil {
+				t.Errorf("a wipe began: status %q, report %v", dep.Status, dep.lastWipeReport)
+			}
+		})
+	}
+	// The recorded values, given again, are no other machine.
+	_, _, _, dep, code, answer := omWipe(t, map[string]string{"server_address": " 127.0.0.1:1 "})
+	if code != http.StatusAccepted {
+		t.Fatalf("the recorded address: status %d: %s", code, answer)
+	}
+	waitForWipeDone(t, dep, 60*time.Second)
 }

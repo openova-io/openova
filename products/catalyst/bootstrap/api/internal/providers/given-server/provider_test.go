@@ -378,14 +378,17 @@ func TestWipe(t *testing.T) {
 			m.record, m.hasProgram, m.says["machine-remove"] = recordOf(testID, false), true, failed("this is left of the cluster: /run/k3s")
 		}, true, false, ""},
 		{"no key", func(_ *standIn, s *providers.WipeSpec) { delete(s.Creds.Raw, fieldKey) }, false, false, ""},
+		{"the server is away", func(_ *standIn, s *providers.WipeSpec) { s.Creds.Raw[fieldAddress] = "127.0.0.1:1" }, false, false, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			m, r := newStandIn(t), newRegistry(t, "amd64", false)
 			p := adapter(t, r)
 			var asked provisioner.Request
+			destroys, actionsBefore := 0, 0
 			p.destroy = func(_ context.Context, req provisioner.Request, _ chan<- provisioner.Event) error {
-				asked = req
+				asked, actionsBefore = req, len(m.actions())
+				destroys++
 				return nil
 			}
 			spec := providers.WipeSpec{DeploymentID: testID, SovereignFQDN: "sov.example.test", Creds: m.creds()}
@@ -405,6 +408,15 @@ func TestWipe(t *testing.T) {
 			if !strings.Contains(strings.Join(said, "\n"), c.says) {
 				t.Fatalf("said %v, want %q", said, c.says)
 			}
+			if !c.clean {
+				if destroys != 0 || out.TofuDestroyed || len(out.ResidualOrphans["servers"]) != 1 {
+					t.Fatalf("the cluster is still there: %d destroys, result %+v", destroys, out)
+				}
+				return
+			}
+			if destroys != 1 || !out.TofuDestroyed || actionsBefore != len(m.actions()) {
+				t.Fatalf("%d destroys, the first after %d of the actions %v, result %+v", destroys, actionsBefore, m.actions(), out)
+			}
 			if _, has := asked.Credentials[fieldKey]; has || asked.DeploymentID != testID {
 				t.Fatalf("the engine's request: %v", asked.DeploymentID)
 			}
@@ -412,6 +424,28 @@ func TestWipe(t *testing.T) {
 	}
 	if _, err := New().Wipe(context.Background(), providers.WipeSpec{DeploymentID: testID}, nil); err == nil {
 		t.Fatal("a wipe without a name")
+	}
+}
+
+// A destroy that fails after the removal is reported, and the next wipe, which
+// finds the cluster gone, runs it again.
+func TestWipeAgainAfterAFailedDestroy(t *testing.T) {
+	m := newStandIn(t)
+	m.record, m.hasProgram = recordOf(testID, false), true
+	p := adapter(t, newRegistry(t, "amd64", false))
+	var fails error = errors.New("no state")
+	p.destroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error { return fails }
+	spec := providers.WipeSpec{DeploymentID: testID, SovereignFQDN: "sov.example.test", Creds: m.creds()}
+	out, err := p.Wipe(context.Background(), spec, nil)
+	must(t, err)
+	if out.TofuDestroyed || !out.VerifiedZeroOrphans || len(out.Errors) != 1 {
+		t.Fatalf("first wipe: %+v", out)
+	}
+	m.record, fails = recordOf(testID, true), nil
+	out, err = p.Wipe(context.Background(), spec, nil)
+	must(t, err)
+	if !out.TofuDestroyed || len(out.Errors) != 0 || len(m.actions()) != 1 {
+		t.Fatalf("second wipe: %+v, actions %v", out, m.actions())
 	}
 }
 
