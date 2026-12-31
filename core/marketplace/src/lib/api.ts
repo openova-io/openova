@@ -13,7 +13,7 @@ import {
   type VoucherProblem,
 } from './checkoutPaymentGate';
 import { forgetVoucherCodes } from './checkoutAttempt';
-import { refusedCodeMessage } from './checkoutSignIn';
+import { signInRefusalMessage, signInUnansweredMessage } from './checkoutSignIn';
 import { endBothSessions } from './signOut';
 
 const API_BASE = '/api';
@@ -337,24 +337,26 @@ export const getIndustries = async (): Promise<Industry[]> => {
 // state it instead of hardcoding a number that drifts (UAT row 84). Optional:
 // a server predating the field simply omits it and the client falls back.
 export const sendMagicLink = (email: string) =>
-  request<{ message: string; expires_in_sec?: number }>('/auth/magic-link', {
-    method: 'POST',
-    body: JSON.stringify({ email }),
-  });
+  codeRequest<{ message: string; expires_in_sec?: number }>('/auth/magic-link', { email }, 'code-request');
 
-// A refused code reaches the customer as a sentence; any other failure keeps its text.
-export const verifyMagicLink = async (email: string, code: string): Promise<AuthResponse> => {
+export const verifyMagicLink = (email: string, code: string) =>
+  codeRequest<AuthResponse>('/auth/verify', { email, code }, 'code-entry');
+
+// Every refusal on the two sign-in code routes reaches the customer as a
+// sentence, never as a status code or a raw answer.
+async function codeRequest<T>(path: string, body: Record<string, string>, subject: 'code-request' | 'code-entry'): Promise<T> {
   try {
-    return await request<AuthResponse>('/auth/verify', {
-      method: 'POST',
-      body: JSON.stringify({ email, code }),
-    });
+    return await request<T>(path, { method: 'POST', body: JSON.stringify(body) });
   } catch (e) {
-    const sentence = e instanceof RequestError && e.status === 401 ? refusedCodeMessage(e.body) : null;
-    if (sentence) throw new RequestError(sentence, 401, (e as RequestError).body);
-    throw e;
+    if (e instanceof RateLimitError) {
+      throw new RateLimitError(rateLimitMessage({ retry_after: e.retryAfterSec }, subject), e.retryAfterSec);
+    }
+    if (e instanceof RequestError) {
+      throw new RequestError(signInRefusalMessage(e.status, e.body, subject), e.status, e.body);
+    }
+    throw new Error(signInUnansweredMessage(subject));
   }
-};
+}
 
 export const getMe = async (): Promise<User> => {
   const data = await request<{ user: User }>('/auth/me');

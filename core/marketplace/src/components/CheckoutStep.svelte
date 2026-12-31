@@ -312,7 +312,7 @@
       codeExpiresInSec = typeof res?.expires_in_sec === 'number' ? res.expires_in_sec : null;
       authMode = 'verify';
     } catch (e: any) {
-      authError = e instanceof RateLimitError ? e.message : 'We could not send the code. Please try again in a minute.';
+      authError = e.message;
     }
     authLoading = false;
   }
@@ -350,7 +350,7 @@
       pinResetCounter += 1;
       user = res.user;
     } catch (e: any) {
-      authError = e.message || 'Invalid code';
+      authError = e.message;
       // Clear the boxes so the user can retype without backspace-chasing.
       code = '';
       pinResetCounter += 1;
