@@ -20,9 +20,8 @@ import (
 //
 // Implementation calls the tenant and auth services over the internal
 // cluster network using a short-lived superadmin JWT minted with the
-// shared JWT_SECRET. Only services inside the org-services namespace can
-// hit these endpoints; the gateway does not expose /tenant/admin or
-// /auth/admin.
+// shared JWT_SECRET. The gateway forwards /tenant/admin and /auth/admin,
+// so the superadmin role each handler there demands is what guards them.
 type Enricher struct {
 	TenantURL string // e.g. http://tenant.org-services.svc.cluster.local:8083
 	AuthURL   string // e.g. http://auth.org-services.svc.cluster.local:8081

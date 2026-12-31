@@ -1,5 +1,6 @@
 import { API_BASE, CHECKOUT_URL, MARKETPLACE_HOME_URL, path } from './config';
 import { plansFromOffer, type Plan } from './offer';
+import { endBothSessions } from './signOut';
 
 export { planFor, type Plan, type PlanShape } from './offer';
 
@@ -39,15 +40,13 @@ async function tryRefresh(): Promise<void> {
     if (res.ok) {
       const data = await res.json();
       setAuthTokens(data.token, data.refresh_token);
-    } else {
+    } else if (res.status === 401 || res.status === 403) {
       localStorage.removeItem('org-token');
       localStorage.removeItem('org-refresh-token');
       notifyAuthChanged();
     }
   } catch {
-    localStorage.removeItem('org-token');
-    localStorage.removeItem('org-refresh-token');
-    notifyAuthChanged();
+    // Not reached: the session is not refused, the caller reports the failure.
   }
 }
 
@@ -81,6 +80,8 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
       if (!retry.ok) throw new Error(`${retry.status}: ${await retry.text()}`);
       return retry.json();
     }
+    // The refresh was not refused, only not answered: still signed in.
+    if (localStorage.getItem('org-refresh-token')) throw new Error('503: the session cannot be checked now');
     // Refresh didn't yield a new token — bounce.
     clearSessionState();
     window.location.href = CHECKOUT_URL;
@@ -101,16 +102,6 @@ export const getMe = async (): Promise<User> => {
   return data.user;
 };
 function clearSessionState() {
-  const rt = localStorage.getItem('org-refresh-token');
-  if (rt) {
-    // Best-effort server-side revocation — don't block logout on it.
-    fetch(`${API_BASE}/auth/logout`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: rt }),
-      keepalive: true,
-    }).catch(() => {});
-  }
   localStorage.removeItem('org-token');
   localStorage.removeItem('org-refresh-token');
   localStorage.removeItem('org-active-org');
@@ -128,14 +119,15 @@ function clearSessionState() {
   notifyAuthChanged();
 }
 
-export const logout = () => {
+/** Ends both sessions on the server; throws, and keeps the tokens, when one was not ended. */
+export const logout = async (): Promise<void> => {
+  await endBothSessions(API_BASE, localStorage.getItem('org-token'), localStorage.getItem('org-refresh-token'));
   clearSessionState();
   window.location.href = MARKETPLACE_HOME_URL;
 };
 
 // Revoke every refresh token for the current user — "sign out everywhere"
-// (#88). Other devices bounce back to checkout on their next API call
-// once their (≤15-min) access token expires.
+// (#88). Other devices bounce back to checkout on their next API call.
 export const logoutAll = () =>
   request<{ message: string }>('/auth/logout-all', { method: 'POST' });
 

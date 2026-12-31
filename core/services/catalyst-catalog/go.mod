@@ -19,8 +19,17 @@ module github.com/openova-io/openova/core/services/catalyst-catalog
 go 1.25
 
 require (
+	github.com/golang-jwt/jwt/v5 v5.2.1
 	github.com/openova-io/openova/core/controllers v0.0.0-00010101000000-000000000000
+	github.com/openova-io/openova/core/services/shared v0.0.0-00010101000000-000000000000
 	sigs.k8s.io/yaml v1.4.0
 )
 
+require (
+	github.com/valkey-io/valkey-go v1.0.47 // indirect
+	golang.org/x/sys v0.30.0 // indirect
+)
+
 replace github.com/openova-io/openova/core/controllers => ../../controllers
+
+replace github.com/openova-io/openova/core/services/shared => ../shared

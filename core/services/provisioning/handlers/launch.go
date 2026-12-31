@@ -29,6 +29,7 @@ import (
 type provisionStore interface {
 	provisionDedupStore
 	GetProvision(ctx context.Context, id string) (*store.Provision, error)
+	GetProvisionByTenant(ctx context.Context, tenantID string) (*store.Provision, error)
 	ListProvisionsByTenant(ctx context.Context, tenantID string) ([]store.Provision, error)
 	CreateProvision(ctx context.Context, p *store.Provision) error
 	EndProvision(ctx context.Context, id string, p *store.Provision) (bool, error)

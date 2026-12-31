@@ -14,6 +14,9 @@
  *      the OpenOva 6-digit PIN flow (issue #688 + #1089). Keycloak
  *      remains the IdP behind catalyst-api but its hosted UI must never
  *      surface to the operator.
+ *      If 5xx, nobody can say whether the visitor is signed in: the page says
+ *      that sign-in is not available and asks again. The login page would not
+ *      help, a new session cannot be checked either.
  *   3. After login, if the id_token contains required actions
  *      (UPDATE_PASSWORD / configure-passkey / CONFIGURE_TOTP), shows the
  *      RequiredActionsModal before rendering the console.
@@ -55,6 +58,7 @@ import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { API_BASE, BASE, isCatalystZeroURL } from '@/shared/config/urls'
 import { currentPathRelativeToBasepath } from '@/shared/lib/basepathRelative'
 import {
+  clearTokens,
   loadTokens,
   isTokenExpired,
   silentRefresh,
@@ -64,6 +68,7 @@ import type { TokenSet } from '@/shared/lib/oidc'
 import { RequiredActionsModal } from '@/components/RequiredActionsModal'
 import { ConsoleFrame } from '@/pages/sovereign/ConsoleFrame'
 import { markAuthed } from '../auth-gate'
+import { OrganizationPageGate } from './OrganizationPageGate'
 
 /**
  * Build the basepath-aware URL prefix so the redirect target works both
@@ -120,7 +125,8 @@ interface WhoamiClaims {
  * UX half of the hide-AND-enforce contract — never the only guard.
  *
  * Allowed for an Org session (NOT in this list): /apps, /catalog, /users,
- * /settings, /login, /auth/*.
+ * /settings (the Organization's own settings), /login, /auth/*. The pages that
+ * say in a sentence whose they are stand in OrganizationPageGate.
  */
 const SOVEREIGN_ONLY_PATH_RES: readonly RegExp[] = [
   /^\/dashboard(\/|$)/,
@@ -148,6 +154,7 @@ function pathIsSovereignOnly(p: string): boolean {
 type AuthState =
   | { status: 'loading' }
   | { status: 'unauthenticated' }
+  | { status: 'unavailable' }
   | { status: 'authenticated'; tokens: TokenSet; requiredActions: string[] }
   | { status: 'cookie-authenticated'; claims: WhoamiClaims }
 
@@ -155,26 +162,30 @@ type AuthState =
  * Probe GET /api/v1/whoami to detect a server-side catalyst_session
  * cookie.
  *
- * Returns the claims on 200, null on 401 (no/invalid cookie), and null on
- * any other error so the caller falls through to the OIDC path —
- * 5xx/network failures must NOT redirect the operator to Keycloak with a
- * fresh PKCE flow when the cookie might still be valid; the next
- * request will retry. Surfacing the failure as "no cookie" is the safe
- * default because the OIDC fallback is itself idempotent.
+ * Returns the claims on 200, 'refused' on 401 (no/invalid/ended session;
+ * the call also carries this tab's realm token, see authedFetch.ts, so a 401
+ * refuses that token as well), 'unavailable' on 5xx (a session cannot be
+ * checked at the moment), and null on any other answer so the caller falls
+ * through to the OIDC path, which is itself idempotent.
  */
-async function probeSessionCookie(): Promise<WhoamiClaims | null> {
+async function probeSession(): Promise<WhoamiClaims | 'refused' | 'unavailable' | null> {
   try {
     const res = await fetch(`${API_BASE}/v1/whoami`, {
       method: 'GET',
       credentials: 'include',
       headers: { Accept: 'application/json' },
     })
+    if (res.status === 401) return 'refused'
+    if (res.status >= 500) return 'unavailable'
     if (res.status !== 200) return null
     return (await res.json()) as WhoamiClaims
   } catch {
     return null
   }
 }
+
+/** How often the layout asks again while a session cannot be checked. */
+const UNAVAILABLE_RETRY_MS = 5_000
 
 interface SovereignConsoleLayoutProps {
   /** Shown in place of the route outlet (the page for an unknown address). */
@@ -183,7 +194,14 @@ interface SovereignConsoleLayoutProps {
 
 export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps = {}) {
   const [authState, setAuthState] = useState<AuthState>({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
   const sovereignFQDN = DETECTED_MODE.sovereignFQDN ?? ''
+
+  useEffect(() => {
+    if (authState.status !== 'unavailable') return
+    const timer = setTimeout(() => setAttempt((n) => n + 1), UNAVAILABLE_RETRY_MS)
+    return () => clearTimeout(timer)
+  }, [authState])
 
   useEffect(() => {
     async function initAuth() {
@@ -203,8 +221,12 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
       // "Authenticating…" spinner forever because the early-return on
       // !sovereignFQDN never navigated.
       if (!sovereignFQDN) {
-        const cookieClaims = await probeSessionCookie()
-        if (cookieClaims) {
+        const cookieClaims = await probeSession()
+        if (cookieClaims === 'unavailable') {
+          setAuthState({ status: 'unavailable' })
+          return
+        }
+        if (cookieClaims && cookieClaims !== 'refused') {
           // Mark the rootRoute auth gate (#1090 cluster A2) as satisfied.
           markAuthed()
           setAuthState({ status: 'cookie-authenticated', claims: cookieClaims })
@@ -231,8 +253,12 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
       // cookie is valid, render the console — never redirect to
       // Keycloak's hosted login when the operator already has a
       // server-issued session.
-      const cookieClaims = await probeSessionCookie()
-      if (cookieClaims) {
+      const cookieClaims = await probeSession()
+      if (cookieClaims === 'unavailable') {
+        setAuthState({ status: 'unavailable' })
+        return
+      }
+      if (cookieClaims && cookieClaims !== 'refused') {
         markAuthed()
         setAuthState({ status: 'cookie-authenticated', claims: cookieClaims })
         return
@@ -245,7 +271,15 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
       // (#1089). The previous behaviour here was to call initiateLogin()
       // which redirected to Keycloak's hosted login — that surface is
       // forbidden for operator-facing flows.
-      const existing = loadTokens()
+      //
+      // A token that has not expired and is refused belongs to a session
+      // that was ended (a sign-out in another tab, a right taken away): it
+      // is dropped, and the console's frame is never drawn on its strength.
+      let existing = loadTokens()
+      if (existing && cookieClaims === 'refused' && !isTokenExpired(existing)) {
+        clearTokens()
+        existing = null
+      }
       if (!existing) {
         // #5460 (hw290 row-29): this is the PIN-cookie EXPIRY path — the
         // cookie probe 401'd and there are no OIDC tokens. Two duties the
@@ -300,7 +334,8 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
 
       if (isTokenExpired(existing)) {
         const refreshed = await silentRefresh(sovereignFQDN)
-        if (!refreshed) {
+        if (!refreshed || (await probeSession()) === 'refused') {
+          clearTokens()
           setAuthState({ status: 'unauthenticated' })
           redirectToLogin()
           return
@@ -315,7 +350,7 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
     }
 
     void initAuth()
-  }, [sovereignFQDN])
+  }, [sovereignFQDN, attempt])
 
   // #4110 — Org-console scope redirect. When the resolved session is an
   // Org-scoped customer session and the operator has deep-linked / bookmarked
@@ -335,6 +370,25 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
 
   function handleRequiredActionsComplete(tokens: TokenSet) {
     setAuthState({ status: 'authenticated', tokens, requiredActions: [] })
+  }
+
+  if (authState.status === 'unavailable') {
+    return (
+      <div
+        role="alert"
+        className="flex h-screen flex-col items-center justify-center gap-3 bg-[var(--color-bg)] text-[var(--color-text-dim)]"
+        data-testid="sov-auth-unavailable"
+      >
+        <p className="text-sm">Sign-in is not available for the moment. This page tries again by itself.</p>
+        <button
+          type="button"
+          className="rounded border border-[var(--color-border)] px-3 py-1.5 text-sm"
+          onClick={() => setAttempt((n) => n + 1)}
+        >
+          Try again
+        </button>
+      </div>
+    )
   }
 
   // Loading — blank page while we probe /whoami and (if needed)
@@ -374,6 +428,8 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
   // named in consoleFrame.test.tsx.
   const requiredActions =
     authState.status === 'cookie-authenticated' ? [] : authState.requiredActions
+  const page = children ?? <Outlet />
+  const orgScoped = authState.status === 'cookie-authenticated' && authState.claims.orgScoped === true
   return (
     <>
       {requiredActions.length > 0 ? (
@@ -383,7 +439,7 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
           onComplete={handleRequiredActionsComplete}
         />
       ) : null}
-      <ConsoleFrame>{children ?? <Outlet />}</ConsoleFrame>
+      <ConsoleFrame>{orgScoped ? <OrganizationPageGate>{page}</OrganizationPageGate> : page}</ConsoleFrame>
     </>
   )
 }

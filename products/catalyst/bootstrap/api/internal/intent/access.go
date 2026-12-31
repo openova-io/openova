@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -418,6 +419,7 @@ func UpdateAccess(ctx context.Context, d Deps, name string, mutate func(*unstruc
 		if err != nil {
 			return Outcome{}, err
 		}
+		before := obj.DeepCopy()
 		if err := mutate(obj); err != nil {
 			return Outcome{}, err
 		}
@@ -429,6 +431,9 @@ func UpdateAccess(ctx context.Context, d Deps, name string, mutate func(*unstruc
 			accessSummary("Change", name), author, via, sha, nil)
 		if gitwrite.IsConflict(err) && try < updateRetries {
 			continue
+		}
+		if !reflect.DeepEqual(before.Object["spec"], obj.Object["spec"]) {
+			endSessionsOf(ctx, d, before, out, err)
 		}
 		return out, err
 	}
@@ -442,13 +447,29 @@ func DeleteAccess(ctx context.Context, d Deps, name string, author gitwrite.Iden
 	if err := organizationDeps(d); err != nil {
 		return Outcome{}, err
 	}
-	_, sha, err := accessFile(ctx, d, name)
+	obj, sha, err := accessFile(ctx, d, name)
 	if err != nil {
 		return Outcome{}, err
 	}
 	target := Target{APIVersion: "access.openova.io/v1alpha1", Kind: "UserAccess", Name: name, Path: AccessPath(d.FQDN, name)}
 	d.Cache = deleting{d.Cache}
-	return Submit(ctx, d, gitwrite.FleetIntent(d.FQDN), OfferRepo, nil, []Target{target}, nil, accessSummary("Revoke", name), author, via, sha, nil)
+	out, err := Submit(ctx, d, gitwrite.FleetIntent(d.FQDN), OfferRepo, nil, []Target{target}, nil, accessSummary("Revoke", name), author, via, sha, nil)
+	endSessionsOf(ctx, d, obj, out, err)
+	return out, err
+}
+
+// endSessionsOf ends every session of the person that grant named before its
+// change, as a consequence of the committed change: out and err are the answer
+// of Submit, and a change that was refused or committed nothing ends no
+// session, because the right still stands. The change is in Git by then, so a
+// caller who goes away does not stop it. A grant of Keycloak groups names no
+// person.
+func endSessionsOf(ctx context.Context, d Deps, grant *unstructured.Unstructured, out Outcome, err error) {
+	person, _, _ := unstructured.NestedString(grant.Object, "spec", "user", "keycloakSubject")
+	if err != nil || out.Noop || d.EndSessions == nil || person == "" {
+		return
+	}
+	d.EndSessions(context.WithoutCancel(ctx), person)
 }
 
 // accessFile reads the file of grant name and its blob SHA. A live grant of

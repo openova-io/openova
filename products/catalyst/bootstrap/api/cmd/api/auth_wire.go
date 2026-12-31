@@ -4,6 +4,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/openova-io/openova/core/services/shared/sessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
@@ -24,7 +25,7 @@ func sessionCheck(kcAddr string, signer *handoverjwt.Signer) (cfg *auth.Config, 
 		LocalIssuer:  handler.SessionIssuer(),
 		RedirectURI:  os.Getenv("CATALYST_KC_REDIRECT_URI"),
 		CookieSecret: os.Getenv("CATALYST_SESSION_COOKIE_SECRET"),
-		JWKSCache:    auth.NewJWKSCache(kcAddr+"/realms/"+realm+"/protocol/openid-connect/certs", 10*time.Minute),
+		JWKSCache:    sessions.NewJWKSCache(kcAddr+"/realms/"+realm+"/protocol/openid-connect/certs", 10*time.Minute),
 	}
 	if signer != nil {
 		if _, err := signer.PublicRSAKey(); err == nil {

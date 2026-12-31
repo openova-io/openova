@@ -54,19 +54,9 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
-
-// orgHandoverClaims is the subset of the marketplace member-session token
-// (HS256, signed with org-services-secrets/JWT_SECRET) this handler relies on. The
-// marketplace `auth` service stamps {sub, email, role:member, typ:session,
-// iat, exp}; we only need sub/email + standard registered claims.
-type orgHandoverClaims struct {
-	jwt.RegisteredClaims
-	Email string `json:"email"`
-	Role  string `json:"role"`
-	Typ   string `json:"typ"`
-}
 
 // AuthOrgHandover handles GET /auth/org-handover?token=<member-jwt>.
 //
@@ -132,20 +122,14 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ── 3. Validate the member token (HS256, org-services-secrets/JWT_SECRET) ────
-	var claims orgHandoverClaims
-	tok, perr := jwt.ParseWithClaims(raw, &claims,
-		func(t *jwt.Token) (any, error) {
-			if _, methodOK := t.Method.(*jwt.SigningMethodHMAC); !methodOK {
-				return nil, jwt.ErrTokenSignatureInvalid
-			}
-			return h.orgJWTSecret, nil
-		},
-		jwt.WithValidMethods([]string{"HS256"}),
-		jwt.WithExpirationRequired(),
-	)
-	if perr != nil || tok == nil || !tok.Valid {
-		h.log.Warn("auth_org_handover: member token invalid", "err", perr)
+	claims, err := orgaccess.ParseMember(h.orgJWTSecret, raw)
+	if err != nil {
+		h.log.Warn("auth_org_handover: member token invalid", "err", err)
 		writeAuthError(w, "invalid token")
+		return
+	}
+	// A copy of the token of a sign-in that has ended opens no new session.
+	if h.authConfig != nil && middleware.RefuseEnded(w, r, h.authConfig.Ended, raw, claims.Named()) {
 		return
 	}
 
@@ -195,6 +179,10 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 		"typ":    "session",
 		"org":    scope.Org,
 		"org_id": scope.Org,
+	}
+	// One sign-in, two sessions: the sign-out of either ends both.
+	if claims.Sid != "" {
+		sessionClaims["sid"] = claims.Sid
 	}
 	accessToken, serr := h.handoverSigner.SignCustomClaims(sessionClaims)
 	if serr != nil {

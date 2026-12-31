@@ -2,12 +2,14 @@ package main
 
 import (
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
 	"time"
 
 	"github.com/openova-io/openova/core/services/shared/db"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/valkey-io/valkey-go"
@@ -75,8 +77,9 @@ func main() {
 	}
 
 	rl := NewRateLimiter(valkeyClient, rateLimit, redeemRateLimit, redeemRateWindow, trustedProxies)
-	proxy := NewProxyHandler(routes, []byte(jwtSecret), trustedProxies)
-	stream := NewStreamHandler([]byte(jwtSecret), tenantURL, catalystAPIURL, catalystAPITokenFile)
+	ended := endedsessions.ForServices(slog.Default())
+	proxy := NewProxyHandler(routes, []byte(jwtSecret), ended, trustedProxies)
+	stream := NewStreamHandler([]byte(jwtSecret), ended, tenantURL, catalystAPIURL, catalystAPITokenFile)
 
 	// A header-read limit and no write limit: a state stream stays open.
 	srv := &http.Server{Addr: ":" + port, Handler: newMux(proxy, stream, rl, corsOrigin), ReadHeaderTimeout: 10 * time.Second}
@@ -118,9 +121,9 @@ func apiRoutes(u upstreams) []Route {
 		{PathPrefix: "/api/tenant/check-slug/", Upstream: tenantURL, StripPrefix: "/api", Public: true},
 		// naming-guard: alias — legacy `/api/tenant/*`, one-release deprecation.
 		{PathPrefix: "/api/tenant/", Upstream: tenantURL, StripPrefix: "/api", Public: false},
-		// Provisioning — status polling is public, admin/start require auth.
-		{PathPrefix: "/api/provisioning/status/", Upstream: provisioningURL, StripPrefix: "/api", Public: true},
-		{PathPrefix: "/api/provisioning/tenant/", Upstream: provisioningURL, StripPrefix: "/api", Public: true},
+		// Provisioning — everything but console-ready requires auth. The two
+		// reads of a provision (status/{id}, tenant/{tenantId}) go to a member of
+		// the Organization only; the service itself judges the membership.
 		// #5205 — same-origin readiness proxy the funnel completion
 		// interstitial polls instead of a cross-origin no-cors fetch straight
 		// at the per-Org console host (whose opaque Response the browser can
@@ -153,8 +156,9 @@ func apiRoutes(u upstreams) []Route {
 	}
 }
 
-// newMux is the route table of the gateway.
-func newMux(proxy, stream http.Handler, rl *RateLimiter, corsOrigin string) *http.ServeMux {
+// newMux is the gateway's handler: its routes behind the one reading of a
+// request's path (canonical.go).
+func newMux(proxy, stream http.Handler, rl *RateLimiter, corsOrigin string) http.Handler {
 	// Build handler chain: outermost listed first.
 	handler := middleware.Chain(
 		proxy,
@@ -181,7 +185,7 @@ func newMux(proxy, stream http.Handler, rl *RateLimiter, corsOrigin string) *htt
 	mux.Handle("/healthz", health.Handler())
 	mux.Handle(streamPrefix, streamed)
 	mux.Handle("/", handler)
-	return mux
+	return withCanonicalPath(mux)
 }
 
 func getEnv(key, fallback string) string {

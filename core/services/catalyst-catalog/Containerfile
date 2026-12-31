@@ -20,6 +20,12 @@ COPY core/controllers/go.mod core/controllers/go.sum core/controllers/
 COPY core/controllers/internal/ core/controllers/internal/
 COPY core/controllers/pkg/ core/controllers/pkg/
 
+# The packages that check a session, shared with the control-plane API; also a
+# replace directive.
+COPY core/services/shared/go.mod core/services/shared/go.sum core/services/shared/
+COPY core/services/shared/endedsessions/ core/services/shared/endedsessions/
+COPY core/services/shared/sessions/ core/services/shared/sessions/
+
 # Pre-stage the catalog go.mod / go.sum for cached dep resolution.
 COPY core/services/catalyst-catalog/go.mod core/services/catalyst-catalog/go.sum core/services/catalyst-catalog/
 

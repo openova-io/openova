@@ -21,6 +21,7 @@ import (
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
+	"github.com/openova-io/openova/core/services/shared/sessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
@@ -243,6 +244,31 @@ func TestThePublishedKeysHoldTheNewKeyAndNoReplacedOne(t *testing.T) {
 	f = newFixture(t, testCaller, "") // nothing is published
 	if code, _, msg := f.call(t, "projected"); code != http.StatusOK {
 		t.Fatalf("renew without the Secret = %d %s", code, msg)
+	}
+}
+
+// TestTheServicesGetTheNewKey: a service that takes a session itself reads the
+// session check from the published Secret; after the renewal it accepts what
+// this process accepts and nothing of the replaced key.
+func TestTheServicesGetTheNewKey(t *testing.T) {
+	f := newFixture(t, testCaller, parentKey)
+	old := f.session(t)
+	if code, _, msg := f.call(t, "projected"); code != http.StatusOK {
+		t.Fatalf("renew = %d %s", code, msg)
+	}
+	sec, err := f.cluster.CoreV1().Secrets("catalyst-system").Get(context.Background(), "catalyst-handover-jwt-public", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := sessions.NewVerifier([]byte(sec.StringData[sessions.DocumentKey]), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Verify(context.Background(), old); err == nil {
+		t.Error("a service accepts a session of the replaced key")
+	}
+	if err := service.Verify(context.Background(), f.session(t)); err != nil {
+		t.Errorf("a service refuses a session of the new key: %v", err)
 	}
 }
 

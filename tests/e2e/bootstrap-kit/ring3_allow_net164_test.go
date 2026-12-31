@@ -306,6 +306,10 @@ var n164Edges = []n164Edge{
 	// of each one's own chart admits it.
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "ops-records/app.kubernetes.io/name=ops-records", port: 8081},
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "vm-migration-system/app.kubernetes.io/name=bp-vm-migration,app.kubernetes.io/component=controller", port: 8080},
+	// ACC-617: the record of ended sign-in sessions in this region's Valkey:
+	// catalyst-api writes and reads it, the catalog service reads it.
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "valkey", port: 6379},
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-catalog", to: "valkey", port: 6379},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "catalyst-system", to: "entity:remote-node", port: 6443},
@@ -430,6 +434,7 @@ var n164Unconfigured = []n164Edge{
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-guacamole-region", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
 	{from: "oidc-gate/catalyst.openova.io/peer-gate=chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
+	{from: "catalyst-system", to: "valkey", port: 6379},
 	{from: "default", to: "keycloak", port: 8080},
 	{from: "default", to: "oidc-gate", port: 4180},
 	{from: "default", to: "cnpg", port: 5432},

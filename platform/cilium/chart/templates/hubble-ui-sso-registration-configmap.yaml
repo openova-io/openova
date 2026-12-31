@@ -62,7 +62,7 @@ data:
   client.json: |
     {
       "clientId": "hubble-ui",
-      "name": "Cilium Hubble UI (Tier-2 silent-SSO)",
+      "name": "Cilium Hubble UI",
       "enabled": true,
       "publicClient": false,
       "standardFlowEnabled": true,

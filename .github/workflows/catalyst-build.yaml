@@ -12,9 +12,13 @@ on:
       - 'core/console/**'
       - 'core/admin/**'
       - 'core/marketplace/**'
+      - 'core/services/shared/endedsessions/**'
       - 'products/catalyst/bootstrap/**'
       # The package the API writes the hand-over archive with (SOV-655).
       - 'core/controllers/pkg/custodybundle/**'
+      # The session check of the API, shared with the catalog service (ACC-617).
+      - 'core/services/shared/sessions/**'
+      - 'core/services/shared/endedsessions/**'
       - 'products/catalyst/chart/**'
       - 'infra/providers/**'
       - 'scripts/check-console-bundle.sh'

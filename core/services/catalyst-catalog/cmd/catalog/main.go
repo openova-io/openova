@@ -20,10 +20,12 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/services/catalyst-catalog/internal/auth"
 	"github.com/openova-io/openova/core/services/catalyst-catalog/internal/cache"
 	"github.com/openova-io/openova/core/services/catalyst-catalog/internal/config"
 	"github.com/openova-io/openova/core/services/catalyst-catalog/internal/handler"
 	"github.com/openova-io/openova/core/services/catalyst-catalog/internal/source"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 )
 
 func main() {
@@ -50,7 +52,8 @@ func main() {
 
 	c := cache.New(cfg.CacheCapacity, cfg.CacheTTL)
 	r := source.NewResolver(gc, cfg.PublicCatalogOrg, cfg.SovereignCatalogOrg, cfg.OrgPrivateRepoSuffix, c)
-	h := handler.New(cfg, r, c, logger)
+	check := auth.NewSessionCheck(cfg.SessionCheckFile, endedsessions.FromEnvironment(logger))
+	h := handler.New(cfg, r, c, check, logger)
 
 	mux := h.Routes()
 

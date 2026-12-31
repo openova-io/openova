@@ -182,6 +182,14 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: NATS_URL
+            # The record of ended sessions (ACC-625): a request whose session
+            # ended is refused, and none is served without the record.
+            - name: VALKEY_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: VALKEY_ADDR
+            {{- include "catalyst.orgValkeyPasswordEnv" . }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -207,8 +215,8 @@ spec:
             # will mint without TenantPublic HTTPRoute", the per-Org console
             # (`console.<slug>.<parentDomain>`) and app (`<app>.<slug>.<parentDomain>`)
             # get NO HTTPRoute, and both return ERR_CONNECTION_REFUSED — the exact
-            # funnel-terminal failure observed on every prior env (hw159 Acme) and
-            # first root-caused driving `walkorg` on hw167. Set it to the
+            # funnel-terminal failure observed on every prior env and
+            # first root-caused driving `walkorg`. Set it to the
             # Sovereign's tenant-pool parent domain (domains-canon default
             # `omani.homes`; overridable per-Sovereign via the bootstrap-kit
             # postBuild substitute). Empty preserves the Catalyst-Zero/contabo

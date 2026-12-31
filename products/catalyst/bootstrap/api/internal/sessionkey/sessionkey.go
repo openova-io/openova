@@ -40,6 +40,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/openova-io/openova/core/services/shared/sessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
@@ -177,7 +178,7 @@ func (rt *Route) renew(ctx context.Context, core kubernetes.Interface, cfg *auth
 		return Renewal{}, fmt.Errorf("mark the release on the volume: %w", err)
 	}
 	replaced, key, err := rt.signer.Renew(func(keys ...[]byte) error {
-		return rt.publish(ctx, core, keys...)
+		return rt.publish(ctx, core, cfg, keys...)
 	})
 	if err != nil {
 		return Renewal{}, err
@@ -223,7 +224,11 @@ func caller() string {
 // (internal/released). The parent's key stays in public.jwk; where that entry
 // holds a key of this process, the newest takes its place. A Sovereign without
 // the Secret has published no key.
-func (rt *Route) publish(ctx context.Context, core kubernetes.Interface, keys ...[]byte) error {
+//
+// With the same write goes the session check for the services that take a
+// session themselves (sessions.DocumentKey): it names the one key in use, so
+// they refuse a session of the replaced key as this process does.
+func (rt *Route) publish(ctx context.Context, core kubernetes.Interface, cfg *auth.Config, keys ...[]byte) error {
 	ns, name, key := Target()
 	cur, err := core.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -245,6 +250,11 @@ func (rt *Route) publish(ctx context.Context, core kubernetes.Interface, keys ..
 		return err
 	}
 	data[signersKey] = string(doc)
+	check, err := json.Marshal(cfg.Verifier().Document())
+	if err != nil {
+		return err
+	}
+	data[sessions.DocumentKey] = string(check)
 	patch, err := json.Marshal(map[string]any{"stringData": data})
 	if err != nil {
 		return err

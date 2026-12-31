@@ -219,7 +219,7 @@ paths:
       tags: [endpoints]
       operationId: listAppEndpoints
       summary: List all endpoints for an Application
-      description: Returns the resolved endpoints (template evaluated against this instance's context) with current cert + Ingress status. Powers the Endpoints tab on the Application detail page.
+      description: Returns the resolved endpoints (template evaluated against this instance's context) with current cert + Ingress status. Powers the Endpoints tab on the Application detail page. A session of one Organization finds its own Applications only (404 otherwise) and gets no address outside the Organization's own domain.
       responses:
         '200':
           description: Endpoints

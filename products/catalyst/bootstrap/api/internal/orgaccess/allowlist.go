@@ -23,6 +23,7 @@ import (
 //   - /api/v1/tenant/discover   — host → Organization bootstrap (public anyway)
 //   - /api/v1/org/users         — the Org's OWN users (scoped by X-Tenant-Host)
 //   - /api/v1/org/roles         — the Org's OWN role assignments
+//   - /api/v1/org/settings      — the Org's OWN settings (a change: its owners)
 //   - /api/v1/org/apps          — the Org's OWN application estate
 //   - /api/v1/org/applications  — alias of the above
 //   - /api/v1/org/self          — the Org's identity card
@@ -63,6 +64,7 @@ var orgSafePathPrefixes = []string{
 	"/api/v1/tenant/discover",
 	"/api/v1/org/users",
 	"/api/v1/org/roles",
+	"/api/v1/org/settings",
 	"/api/v1/org/apps",
 	"/api/v1/org/applications",
 	"/api/v1/org/self",
@@ -135,13 +137,12 @@ var orgSafeExactReadPaths = []string{
 //     confine an Org-scoped session to its OWN Organization (list filter /
 //     403 forbidden-cross-org); the region registry is not Org-specific.
 //   - /catalyst/v1/apps/{id}/launch-url — the address the console opens for an
-//     application, the agent workspace of the menu included. HandleGetLaunchURL
-//     looks the id up in the caller's own Organization namespace only and
-//     answers 404 for everything else; the endpoint list beside it
-//     (/catalyst/v1/apps/{id}/endpoints) searches every namespace and stays
-//     closed.
+//     application, the agent workspace of the menu included — and
+//     /catalyst/v1/apps/{id}/endpoints, the list of its addresses. Both handlers
+//     look the id up in the caller's own Organization namespace only, answer 404
+//     for everything else and name no address outside the Organization's domain.
 var orgSafeReadPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`^/catalyst/v1/apps/[^/]+/launch-url$`),
+	regexp.MustCompile(`^/catalyst/v1/apps/[^/]+/(launch-url|endpoints)$`),
 	regexp.MustCompile(`^/api/v1/sovereigns/[^/]+/console-ui/sidebar-entries$`),
 	regexp.MustCompile(`^/api/v1/refs/(organizations|organizations/[^/]+/environments|regions)$`),
 }

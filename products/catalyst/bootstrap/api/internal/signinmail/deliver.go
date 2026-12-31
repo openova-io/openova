@@ -15,7 +15,8 @@ var Patience = 5 * time.Second
 // way to the mail service is no failure. It answers nil when the mail was
 // handed over, ErrUnconfirmed while nobody knows, and otherwise the failure.
 // takeBack runs once when the mail failed, also when that shows only after
-// Deliver has answered; it never runs while the mail may still go out.
+// Deliver has answered; it never runs while the mail may still go out. A failure
+// after the answer is what HandleLateFailure tells the waiting page.
 func Deliver(log *slog.Logger, send func(to, pin string) error, to, pin, requestID string, takeBack func()) error {
 	settled := make(chan error, 1)
 	go func() {
@@ -54,7 +55,9 @@ func follow(log *slog.Logger, settled <-chan error, requestID string, takeBack f
 	case errors.Is(err, ErrUnconfirmed):
 		log.Error("sign-in code: the mail's outcome stays unknown, the code stays valid", "requestID", requestID, "err", err)
 	default:
+		// The code goes first: a page told of the failure may ask for a new one at once.
 		takeBack()
+		lateFailures.add(requestID)
 		log.Error("sign-in code: the send failed after the page was answered, the code is taken back", "requestID", requestID, "err", err)
 	}
 }

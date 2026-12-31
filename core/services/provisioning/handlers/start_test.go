@@ -81,7 +81,7 @@ func TestStart_OnlyThePaidOrderOfTheCaller(t *testing.T) {
 				req.Header.Set("Authorization", bearerOf(t, c.user))
 			}
 			rec := httptest.NewRecorder()
-			Serve(h.Routes(), []byte(callerTestSecret)).ServeHTTP(rec, req)
+			Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
 			if rec.Code != c.want || !strings.Contains(rec.Body.String(), c.nameTheReason) {
 				t.Errorf("answered %d %s, want %d %q", rec.Code, rec.Body.String(), c.want, c.nameTheReason)
 			}
@@ -99,7 +99,7 @@ func TestStart_LaunchesWhatWasPaid(t *testing.T) {
 		`{"tenant_id":"org-a","order_id":"order-1","plan_id":"larger","apps":["app-paid","app-free"]}`))
 	req.Header.Set("Authorization", bearerOf(t, "u-owner"))
 	rec := httptest.NewRecorder()
-	Serve(h.Routes(), []byte(callerTestSecret)).ServeHTTP(rec, req)
+	Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("answered %d %s", rec.Code, rec.Body.String())
 	}

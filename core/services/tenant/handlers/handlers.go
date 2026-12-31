@@ -398,6 +398,18 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		}
 		parked = holder
 	}
+	// The name may be held by an Organization that has no row here. The caller's
+	// own unpaid order launched nothing, so it is asked for too.
+	taken, err := h.organizationNameTaken(r.Context(), body.Slug, r.Header.Get("Authorization"))
+	if err != nil {
+		slog.Error("organization name check failed", "slug", body.Slug, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable, "the name cannot be checked right now, please try again")
+		return
+	}
+	if taken {
+		respond.Error(w, http.StatusConflict, slugTaken)
+		return
+	}
 
 	// Owner email is derived from the caller's JWT claim and persisted on the
 	// tenant so the DEFERRED-launch path (#4956) can emit tenant.created with a

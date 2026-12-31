@@ -143,6 +143,8 @@ crossRegion:
 # ── Gated app instances ──────────────────────────────────────────────
 # instances:
 #   - name: openova-flow            # instance name (DNS-safe)
+#     displayName: ""               # what the sign-in page calls it; empty:
+#                                   # the instance name in capitalised words
 #     enabled: true
 #     clientId: openova-flow        # KC client (sovereign realm)
 #     hostname: ""                  # default <name>.<sovereignFQDN>

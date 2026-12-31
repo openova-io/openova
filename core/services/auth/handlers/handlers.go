@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,6 +25,7 @@ import (
 	"github.com/valkey-io/valkey-go"
 
 	"github.com/openova-io/openova/core/services/auth/store"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/mailsettings"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
@@ -30,8 +33,10 @@ import (
 
 // Handler holds dependencies for auth HTTP handlers.
 type Handler struct {
-	Store              *store.Store
-	Valkey             valkey.Client
+	Store  *store.Store
+	Valkey valkey.Client
+	// Ended is the installation's record of sessions that ended before their expiry.
+	Ended              *endedsessions.Record
 	JWTSecret          []byte
 	JWTRefreshSecret   []byte
 	GoogleClientID     string
@@ -298,7 +303,7 @@ func (h *Handler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Issue tokens.
-	resp, err := h.issueTokens(ctx, user)
+	resp, err := h.issueTokens(ctx, user, uuid.New().String())
 	if err != nil {
 		slog.Error("failed to issue tokens", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "internal error")
@@ -324,13 +329,34 @@ func (h *Handler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	tokenHash := hashToken(req.RefreshToken)
 
 	userID, err := h.Store.ValidateRefreshToken(ctx, tokenHash)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		respond.Error(w, http.StatusUnauthorized, "invalid or expired refresh token")
 		return
 	}
+	if err != nil {
+		slog.Error("refresh: the refresh token cannot be looked up", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 
-	// Delete old token (rotation).
-	h.Store.DeleteRefreshToken(ctx, tokenHash)
+	sid := signInOf(req.RefreshToken)
+	if sid == "" {
+		sid = uuid.New().String()
+	} else if err := h.Ended.Check(ctx, wholeSignIn(sid)); errors.Is(err, endedsessions.ErrEnded) {
+		respond.Error(w, http.StatusUnauthorized, "session ended")
+		return
+	} else if err != nil {
+		slog.Error("refresh: the record of ended sessions cannot be read", "error", err)
+		middleware.RespondSessionCheckUnavailable(w)
+		return
+	}
+
+	// Delete old token (rotation). One that stays could be used again.
+	if err := h.Store.DeleteRefreshToken(ctx, tokenHash); err != nil {
+		slog.Error("refresh: the used refresh token cannot be removed", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 
 	user, err := h.Store.GetUserByID(ctx, userID)
 	if err != nil || user == nil {
@@ -338,7 +364,7 @@ func (h *Handler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.issueTokens(ctx, user)
+	resp, err := h.issueTokens(ctx, user, sid)
 	if err != nil {
 		slog.Error("failed to issue tokens", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "internal error")
@@ -403,7 +429,7 @@ func (h *Handler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Issue tokens.
-	resp, err := h.issueTokens(ctx, user)
+	resp, err := h.issueTokens(ctx, user, uuid.New().String())
 	if err != nil {
 		slog.Error("failed to issue tokens", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "internal error")
@@ -437,7 +463,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.issueTokens(r.Context(), user)
+	resp, err := h.issueTokens(r.Context(), user, uuid.New().String())
 	if err != nil {
 		slog.Error("failed to issue tokens", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "internal error")
@@ -498,40 +524,131 @@ func (h *Handler) AdminGetUser(w http.ResponseWriter, r *http.Request) {
 	respond.OK(w, map[string]any{"user": user})
 }
 
-// Logout deletes the provided refresh token.
+// Logout ends the sign-in of the presented refresh token: every access token
+// given under it is refused from now on, and the refresh token is removed. The
+// access token of the request, if there is one, names the sign-in too: the
+// refresh token may already have been used up by somebody who holds a copy.
+//
+// The record is written before the refresh token is removed, so a failure
+// leaves the caller able to try again; it is answered as an error.
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	var req logoutRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respond.Error(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if req.RefreshToken == "" {
+	presented, hasPresented := h.presentedSession(r)
+	if req.RefreshToken == "" && !hasPresented {
 		respond.Error(w, http.StatusBadRequest, "refresh_token is required")
 		return
 	}
 
+	ctx := r.Context()
 	tokenHash := hashToken(req.RefreshToken)
-	h.Store.DeleteRefreshToken(r.Context(), tokenHash)
+	_, err := h.Store.ValidateRefreshToken(ctx, tokenHash)
+	known := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		slog.Error("sign-out: the refresh token cannot be looked up", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 
+	var sessions []endedsessions.Session
+	if sid := signInOf(req.RefreshToken); known && sid != "" {
+		sessions = append(sessions, wholeSignIn(sid))
+	}
+	if hasPresented {
+		sessions = append(sessions, presented)
+	}
+	for _, session := range sessions {
+		if err := h.Ended.End(ctx, session); err != nil {
+			slog.Error("sign-out: the session cannot be ended", "error", err)
+			middleware.RespondSessionCheckUnavailable(w)
+			return
+		}
+	}
+
+	if known {
+		if err := h.Store.DeleteRefreshToken(ctx, tokenHash); err != nil {
+			slog.Error("sign-out: the refresh token cannot be removed", "error", err)
+			respond.Error(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
 	respond.OK(w, map[string]string{"message": "logged out"})
 }
 
 // LogoutAll revokes every refresh token for the authenticated user so a
 // stolen token on another device can't keep the session alive after the
-// primary device signs out (#88). Requires a valid access token — the
-// JWT middleware extracts the user ID from `sub`.
+// primary device signs out (#88), and ends every session the user holds now.
+// Requires a valid access token — the JWT middleware extracts the user from
+// it. The refresh tokens go first: the caller's own access token must stay
+// good for a second try until they are gone.
 func (h *Handler) LogoutAll(w http.ResponseWriter, r *http.Request) {
-	userID := middleware.UserIDFromContext(r.Context())
+	ctx := r.Context()
+	userID := middleware.UserIDFromContext(ctx)
 	if userID == "" {
 		respond.Error(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	if err := h.Store.DeleteUserRefreshTokens(r.Context(), userID); err != nil {
+	if err := h.Store.DeleteUserRefreshTokens(ctx, userID); err != nil {
 		slog.Error("failed to revoke user refresh tokens", "error", err, "user_id", userID)
 		respond.Error(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	// One name, one write: the address, which the user's control-plane
+	// sessions carry as well as these tokens. It reaches those sessions where
+	// the control plane reads the same store; the parent's has its own.
+	claims, _ := middleware.ClaimsFromContext(ctx)
+	person, _ := claims["email"].(string)
+	if person == "" {
+		person = userID
+	}
+	if err := h.Ended.EndPerson(ctx, person); err != nil {
+		slog.Error("failed to end the user's sessions", "error", err, "user_id", userID)
+		middleware.RespondSessionCheckUnavailable(w)
+		return
+	}
 	respond.OK(w, map[string]string{"message": "all sessions signed out"})
+}
+
+// refreshTokenLife is the longest time a sign-in can be carried on without
+// its user: the life of a refresh token.
+const refreshTokenLife = endedsessions.SignInLife
+
+// signInOf returns the id of the sign-in that a refresh token belongs to
+// ("<sign-in>.<random>"), or "" for a token given before sign-ins had one.
+func signInOf(refreshToken string) string {
+	sid, _, found := strings.Cut(refreshToken, ".")
+	if !found {
+		return ""
+	}
+	return sid
+}
+
+// wholeSignIn is the sign-in sid with all its tokens. Its end is remembered as
+// long as a refresh token lives, so that no copy of one brings it back.
+func wholeSignIn(sid string) endedsessions.Session {
+	return endedsessions.Session{ID: endedsessions.SignIn(sid), Expires: time.Now().Add(refreshTokenLife)}
+}
+
+// presentedSession returns the session of the access token in the request. An
+// expired token counts: it is still proof of who asks to sign out.
+func (h *Handler) presentedSession(r *http.Request) (endedsessions.Session, bool) {
+	raw, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !found {
+		return endedsessions.Session{}, false
+	}
+	claims := jwt.MapClaims{}
+	_, err := jwt.ParseWithClaims(raw, claims, func(*jwt.Token) (any, error) { return h.JWTSecret, nil },
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithoutClaimsValidation())
+	if err != nil || claims["typ"] != "session" {
+		return endedsessions.Session{}, false
+	}
+	if sid, _ := claims["sid"].(string); sid != "" {
+		return wholeSignIn(sid), true
+	}
+	return endedsessions.OfToken(raw, claims), true
 }
 
 // --- Helpers ---
@@ -613,7 +730,10 @@ func (h *Handler) findOrCreateUser(ctx context.Context, email, name, avatarURL s
 // tokens (catalyst-api session path) carry the populated claims via
 // the realm's `org` protocolMapper added in the same PR. Wave 4 wires
 // the per-user capability projection here.
-func (h *Handler) issueTokens(ctx context.Context, user *store.User) (*tokenResponse, error) {
+//
+// sid names the sign-in: both tokens carry it, a refresh hands it on, and a
+// sign-out ends all of them by it.
+func (h *Handler) issueTokens(ctx context.Context, user *store.User, sid string) (*tokenResponse, error) {
 	now := time.Now()
 
 	// Access token: 15 minutes.
@@ -624,6 +744,7 @@ func (h *Handler) issueTokens(ctx context.Context, user *store.User) (*tokenResp
 		"iat":   now.Unix(),
 		"exp":   now.Add(15 * time.Minute).Unix(),
 		"typ":   "session",
+		"sid":   sid,
 		// Wave 1b cross-service claim shape (see
 		// core/services/shared/auth/claims.go). Fields are emitted only
 		// when populated so existing /auth/me consumers that don't
@@ -637,10 +758,10 @@ func (h *Handler) issueTokens(ctx context.Context, user *store.User) (*tokenResp
 		return nil, fmt.Errorf("sign access token: %w", err)
 	}
 
-	// Refresh token: random UUID, stored hashed in DB, 30 days.
-	refreshRaw := uuid.New().String()
+	// Refresh token: the sign-in and a random UUID, stored hashed in DB.
+	refreshRaw := sid + "." + uuid.New().String()
 	refreshHash := hashToken(refreshRaw)
-	expiresAt := now.Add(30 * 24 * time.Hour)
+	expiresAt := now.Add(refreshTokenLife)
 
 	if err := h.Store.StoreRefreshToken(ctx, user.ID, refreshHash, expiresAt); err != nil {
 		return nil, fmt.Errorf("store refresh token: %w", err)

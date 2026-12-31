@@ -13,6 +13,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/domain/handlers"
 	"github.com/openova-io/openova/core/services/domain/store"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
@@ -117,7 +118,7 @@ func main() {
 	// for tenant-membership authorization (issue #79). The availability check
 	// endpoint is public so the console can query it pre-login.
 	domainRoutes := h.Routes()
-	jwtMiddleware := middleware.JWTAuth(jwtSecret)
+	jwtMiddleware := middleware.JWTAuth(jwtSecret, endedsessions.ForServices(slog.Default()))
 	mux.Handle("/domain/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/domain/check/") {
 			domainRoutes.ServeHTTP(w, r)

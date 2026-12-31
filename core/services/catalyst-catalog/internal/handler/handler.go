@@ -31,15 +31,16 @@ type Handler struct {
 	Cfg      config.Config
 	Resolver *source.Resolver
 	Cache    *cache.LRU
+	Sessions *auth.SessionCheck
 	Logger   *slog.Logger
 }
 
-// New returns a Handler.
-func New(cfg config.Config, resolver *source.Resolver, c *cache.LRU, logger *slog.Logger) *Handler {
+// New returns a Handler. sessions checks every token; nil refuses them all.
+func New(cfg config.Config, resolver *source.Resolver, c *cache.LRU, sessions *auth.SessionCheck, logger *slog.Logger) *Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Handler{Cfg: cfg, Resolver: resolver, Cache: c, Logger: logger}
+	return &Handler{Cfg: cfg, Resolver: resolver, Cache: c, Sessions: sessions, Logger: logger}
 }
 
 // Routes installs the handler on a fresh http.ServeMux. Caller is
@@ -70,10 +71,10 @@ func writeError(w http.ResponseWriter, code int, errCode, msg string) {
 	writeJSON(w, code, errorResponse{Error: errCode, Message: msg})
 }
 
-// authenticate extracts and parses Claims from the request. Returns
-// (claims, true) when a valid session is present, (nil, false) when
-// the caller is anonymous + AnonymousReads is allowed, or writes a
-// 401 and returns (nil, false) otherwise.
+// authenticate returns the claims of the caller's session. Without a session
+// it returns (nil, true) when AnonymousReads is on. Otherwise it writes the
+// refusal and returns (nil, false): 401 for a token that is no session, 503
+// when that cannot be told.
 func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (*auth.Claims, bool) {
 	tok, err := auth.ExtractFromRequest(r, h.Cfg.SessionCookieName)
 	if errors.Is(err, auth.ErrNoSession) {
@@ -87,9 +88,16 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (*auth.Cl
 		writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
 		return nil, false
 	}
-	c, err := auth.ParseClaims(tok)
+	c, err := h.Sessions.Session(r.Context(), tok)
+	if errors.Is(err, auth.ErrCheckUnavailable) {
+		h.Logger.Error("the session check is not available", "err", err)
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusServiceUnavailable, "session-check-unavailable", "sign-in cannot be checked at the moment; try again")
+		return nil, false
+	}
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+		h.Logger.Info("a token was refused", "err", err)
+		writeError(w, http.StatusUnauthorized, "unauthorized", "not a valid session")
 		return nil, false
 	}
 	return c, true
@@ -115,7 +123,7 @@ type listResponse struct {
 
 // List handles GET /api/v1/catalog?org=<slug>. The optional ?org=
 // query parameter restricts the per-Org private fan-out to a single
-// Org (still subject to caller permission).
+// Org the caller belongs to; an anonymous caller belongs to none.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	claims, ok := h.authenticate(w, r)
 	if !ok {
@@ -123,7 +131,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	visible := auth.VisibleOrgs(claims)
 	if filterOrg := strings.TrimSpace(r.URL.Query().Get("org")); filterOrg != "" {
-		if !auth.HasOrg(claims, filterOrg) && !h.Cfg.AnonymousReads {
+		if !auth.HasOrg(claims, filterOrg) {
 			writeError(w, http.StatusForbidden, "forbidden", "caller has no access to org "+filterOrg)
 			return
 		}

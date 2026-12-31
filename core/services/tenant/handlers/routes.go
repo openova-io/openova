@@ -82,10 +82,9 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /tenant/orgs/{id}/apps", deprecatedAlias("/api/organizations/{id}/apps", h.InstallApp))
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/apps/{slug}", deprecatedAlias("/api/organizations/{id}/apps/{slug}", h.UninstallApp))
 	mux.HandleFunc("GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview", deprecatedAlias("/api/organizations/{id}/apps/{slug}/uninstall-preview", h.UninstallPreview))
-	mux.HandleFunc("GET /tenant/orgs/{id}/backing-services", deprecatedAlias("/api/organizations/{id}/backing-services", h.ListBackingServices))
 
-	// Internal — unauthenticated service-to-service lookups. Expected to be
-	// reachable only via the in-cluster service IP (no gateway / ingress),
+	// Internal — unauthenticated service-to-service lookups. Reachable only via
+	// the in-cluster service IP (the gateway answers 404 to an internal path),
 	// same security model as the catalog HTTP API used by tenant + billing.
 	// Only returns the safe public subset; used by billing to enrich
 	// order.placed events with the tenant's subdomain (issue #105).
@@ -97,8 +96,8 @@ func (h *Handler) Routes() http.Handler {
 	// store (PR #2043) and the rendered manifest.
 	mux.HandleFunc("GET /tenant/internal/tenants/{id}/app-configs", h.InternalGetAppConfigs)
 	// #4956 — billing calls this after a checkout settles (credit-only or
-	// Stripe webhook) to launch a DEFERRED (pending_payment) funnel Org. Gated
-	// to in-cluster callers by the gateway 401 on /tenant/internal/* (same
+	// Stripe webhook) to launch a DEFERRED (pending_payment) funnel Org. Kept
+	// to in-cluster callers by the gateway's 404 on an internal path (same
 	// posture as the two GETs above), so the browser can never self-launch to
 	// skip payment. Idempotent.
 	mux.HandleFunc("POST /tenant/internal/tenants/{id}/launch", h.InternalLaunchTenant)

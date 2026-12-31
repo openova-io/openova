@@ -38,6 +38,10 @@ const STATUSES = '/api/organizations/t-1/app-statuses';
 // a path without an answer is a 404.
 let answers: Record<string, unknown> = {};
 let reads: string[] = [];
+// The Authorization of each read, and the paths that refuse an ended token.
+let bearers: Array<[string, string | undefined]> = [];
+const bearerOf = (path: string) => bearers.filter(([p]) => p === path).map(([, b]) => b);
+let ended = '';
 const count = (path: string) => reads.filter((p) => p === path).length;
 const later = () => {
   let answer!: (body: unknown) => void;
@@ -63,10 +67,17 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   Source.all = [];
   reads = [];
+  bearers = [];
+  ended = '';
   vi.stubGlobal('EventSource', Source);
-  vi.stubGlobal('fetch', async (input: string) => {
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
     reads.push(path);
+    const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
+    bearers.push([path, bearer]);
+    if (ended && bearer === `Bearer ${ended}`) {
+      return { ok: false, status: 401, headers: new Headers(), json: async () => ({}), text: async () => '{}' };
+    }
     const a = answers[path];
     const body = typeof a === 'function' ? await a() : a;
     const status = body === undefined ? 404 : 200;
@@ -130,6 +141,25 @@ describe('LaunchingStep', () => {
     expect(text()).toContain('they can start the setup again');
     expect(document.querySelector('a[href="/checkout"]')).toBeNull();
     expect(Source.all[0].readyState).toBe(2);
+    expect(bearerOf(PROV)).toEqual(['Bearer tok-hand', 'Bearer tok-hand']);
+    unmount(page);
+  });
+
+  it('reads the launch in the name of the signed-in customer, also after the session was renewed', async () => {
+    localStorage.setItem('org-refresh-token', 'r-1');
+    answers['/api/auth/refresh'] = { token: 'tok-2', refresh_token: 'r-2' };
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    Source.all[0].send(READY);
+    await settle();
+    expect(bearerOf(PROV)).toEqual(['Bearer tok-1']);
+    ended = 'tok-1';
+    answers[PROV] = { status: 'provisioning', steps: [{ name: 'Deploying WordPress', status: 'running' }] };
+    Source.all[0].send(PROVISION);
+    await wait(500);
+    await settle();
+    expect(bearerOf(PROV)).toEqual(['Bearer tok-1', 'Bearer tok-1', 'Bearer tok-2']);
+    expect(text()).toContain('Deploying WordPress');
     unmount(page);
   });
 
