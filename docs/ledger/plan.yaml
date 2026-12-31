@@ -72629,3 +72629,29 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "An installation whose object store is the kit's own can give that store the login its readers already hold, and the store's own Job makes the bucket, so databases archive, the registry stores images and the secret store keeps its snapshots there; the store's servers keep the rule that no two of them share a node, whichever Helm renders the slot."
+- id: CTL-844
+  title: "The test of a committed change's order does not depend on the speed of the machine"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - products/catalyst/bootstrap/api/internal/intent/access_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check round of a pull request that touches the platform's API no longer turns red because the check machine is busy. The test that a committed change is noted after its commit and before the wait for the cluster gave the cluster 20 milliseconds, as long as its stand-in for Flux took to apply the change. Now each step of the test waits for the change itself to arrive. Proof: the test passes 300 of 300 times alone and 300 of 300 times on an overloaded machine, and it is red when the note is written after the wait."
