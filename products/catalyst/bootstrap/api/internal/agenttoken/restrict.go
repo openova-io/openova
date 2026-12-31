@@ -1,13 +1,18 @@
 package agenttoken
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterwrite"
 )
 
 // ProjectRule says what an entry of MutationsAllowed is to a token that is
@@ -80,52 +85,115 @@ func ActsForAdmin(claims *auth.Claims) bool {
 		strings.TrimSpace(claims.ActingPerson.Email) != ""
 }
 
+// Operation is the name of the audited operation of a change that Restrict
+// records itself: the audit type is operation-agent-change.
+const Operation = "agent-change"
+
 // Restrict is the middleware of the session route group that runs after
 // the Organization scope guard. It does nothing for a request whose
 // session claims are not those of an agent token (typ is not "agent").
 // For an agent token:
 //
 //  1. an audience without catalyst-api: 401 agent-token-wrong-audience;
-//  2. GET, HEAD and OPTIONS pass;
-//  3. any other method passes only when an entry of MutationsAllowed
+//  2. a token that acts for a person has, at every request, no more than that
+//     person has at that moment: orgs reads the role anew, and nothing of it
+//     is kept. A person the Organization does not list, or an Organization
+//     that is gone: 403 acting-person-not-admin, a read too. A role that
+//     cannot be read: 503 organization-read-failed;
+//  3. GET, HEAD and OPTIONS pass;
+//  4. a change for a person who no longer holds admin or owner:
+//     403 acting-person-not-admin;
+//  5. any other method passes only when an entry of MutationsAllowed
 //     matches the method, the path and the tier, and, for an entry with
 //     Acting, the token acts for a person of tier admin, and, for an entry
 //     without Acting, the token carries no claim acting_person, and the
 //     entry's Project admits the token's limit; otherwise
 //     403 agent-token-forbidden.
 //
+// Every audit event of the request names the agent, the person and the
+// token (audit.WithAgent). A change is in the audit trail of bus before it is
+// made, else 503 audit-unavailable: that of a token limited to a project by
+// package agentproject, which knows its Application, any other here. cluster
+// names the deployment of that event.
+//
 // The Organization scope guard has already confined the token to the
 // Organization of its claim org_id (claimsAreOrgScoped in
 // internal/handler/org_scope.go).
-func Restrict(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		claims := auth.ClaimsFromContext(r.Context())
-		if claims == nil || !strings.EqualFold(strings.TrimSpace(claims.Typ), Type) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if !slices.Contains(claims.Audience, AudienceAPI) {
-			writeError(w, http.StatusUnauthorized, "agent-token-wrong-audience", "the audience of this agent token does not hold "+AudienceAPI)
-			return
-		}
-		switch r.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions:
-			next.ServeHTTP(w, r)
-			return
-		}
-		for _, m := range MutationsAllowed {
-			if (m.Acting && !ActsForAdmin(claims)) || (!m.Acting && claims.ActingPerson != nil) || !m.Project.admits(claims.Project) {
-				continue
-			}
-			if m.Method == r.Method && m.Path.MatchString(r.URL.Path) && tierRank[claims.Tier] >= tierRank[m.MinTier] && tierRank[m.MinTier] > 0 {
+func Restrict(orgs Organizations, bus *audit.Bus, cluster func(*http.Request) string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := auth.ClaimsFromContext(r.Context())
+			if claims == nil || !strings.EqualFold(strings.TrimSpace(claims.Typ), Type) {
 				next.ServeHTTP(w, r)
 				return
 			}
+			if !slices.Contains(claims.Audience, AudienceAPI) {
+				writeError(w, http.StatusUnauthorized, "agent-token-wrong-audience", "the audience of this agent token does not hold "+AudienceAPI)
+				return
+			}
+			agent := audit.Agent{Name: claims.Sub, TokenID: claims.TokenID, Environment: claims.Environment}
+			personRole := ""
+			if claims.ActingPerson != nil {
+				agent.ActingPerson = claims.ActingPerson.Email
+				var err error
+				if personRole, err = roleIn(r.Context(), orgs, claims.Org, claims.ActingPerson.Email); err != nil {
+					writeError(w, http.StatusServiceUnavailable, "organization-read-failed", err.Error())
+					return
+				}
+				if personRole == "" {
+					writeError(w, http.StatusForbidden, "acting-person-not-admin", fmt.Sprintf("the person this agent acts for is not in Organization %s", claims.Org))
+					return
+				}
+			}
+			r = r.WithContext(audit.WithAgent(r.Context(), agent))
+			switch r.Method {
+			case http.MethodGet, http.MethodHead, http.MethodOptions:
+				next.ServeHTTP(w, r)
+				return
+			}
+			if claims.ActingPerson != nil && !actingRoles[personRole] {
+				writeError(w, http.StatusForbidden, "acting-person-not-admin", fmt.Sprintf("the person this agent acts for now holds %q in Organization %s, not admin or owner, so the agent changes nothing", personRole, claims.Org))
+				return
+			}
+			if !allowed(claims, r) {
+				detail := "an agent token may not " + r.Method + " " + r.URL.Path
+				if claims.Project.Set {
+					detail += fmt.Sprintf("; this one is limited to project %q: acting for an admin it creates Applications of that project and changes them, and nothing else", claims.Project.Name)
+				}
+				writeError(w, http.StatusForbidden, "agent-token-forbidden", detail)
+				return
+			}
+			if claims.Project.Set {
+				next.ServeHTTP(w, r)
+				return
+			}
+			finish, recorded := clusterwrite.Operation(w, r, bus, clusterwrite.Op{Cluster: cluster(r), Name: Operation,
+				Target: fmt.Sprintf("%s %s organization=%s", r.Method, r.URL.Path, claims.Org)})
+			if !recorded {
+				return
+			}
+			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+			next.ServeHTTP(ww, r)
+			var err error
+			if status := ww.Status(); status >= http.StatusMultipleChoices {
+				err = fmt.Errorf("answered %d", status)
+			}
+			// The change stands also when the caller has gone; so does its record.
+			finish(context.WithoutCancel(r.Context()), err)
+		})
+	}
+}
+
+// allowed reports whether an entry of MutationsAllowed admits the request r of
+// the agent token with these claims.
+func allowed(claims *auth.Claims, r *http.Request) bool {
+	for _, m := range MutationsAllowed {
+		if (m.Acting && !ActsForAdmin(claims)) || (!m.Acting && claims.ActingPerson != nil) || !m.Project.admits(claims.Project) {
+			continue
 		}
-		detail := "an agent token may not " + r.Method + " " + r.URL.Path
-		if claims.Project.Set {
-			detail += fmt.Sprintf("; this one is limited to project %q: acting for an admin it creates Applications of that project and changes them, and nothing else", claims.Project.Name)
+		if m.Method == r.Method && m.Path.MatchString(r.URL.Path) && tierRank[claims.Tier] >= tierRank[m.MinTier] && tierRank[m.MinTier] > 0 {
+			return true
 		}
-		writeError(w, http.StatusForbidden, "agent-token-forbidden", detail)
-	})
+	}
+	return false
 }

@@ -159,6 +159,11 @@ toolIdentity:
   # agents create Applications in the Organization and change none.
   # readOnly: true wins over it.
   project: ""
+  # The one Environment of the Organization the agents' tools create and
+  # change Applications in. Empty = the Organization's one Environment of its
+  # default type. An Organization with several of that type names one here:
+  # until then its agents read and change nothing. readOnly: true wins over it.
+  environment: ""
   # The bearer's life in seconds, 60 to 3600; renewed every third of it.
   ttlSeconds: 3600
   # The Organization asked for. Empty = the release namespace, which is named
@@ -168,7 +173,8 @@ toolIdentity:
   # the Organization, read from spec.owners of the Organization object when
   # the chart is installed. catalyst-api writes the acting person into the
   # token only while that person holds admin or owner in the Organization,
-  # and only such a token may call create_application.
+  # and only such a token may call create_application. It reads the role again
+  # at every call: a person who is lowered or removed takes the agent along.
   actingPerson: ""
   # requests == limits: the per-Org plan LimitRange admits no other ratio.
   resources:
