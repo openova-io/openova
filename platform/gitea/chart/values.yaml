@@ -107,6 +107,16 @@ gitea:
       # other webhook host.
       webhook:
         ALLOWED_HOST_LIST: webhook-receiver.flux-system.svc.cluster.local
+      # Gitea Actions (ADR-0064), OFF. ENABLED is the one setting: true lets a
+      # push of a workflow file queue its jobs for a Gitea runner. The false is
+      # said, because Gitea's own default is true: without the key every pushed
+      # workflow file queued jobs that no runner takes. What a change does to
+      # repositories that exist: README.md, section Gitea Actions.
+      # WORKFLOW_DIRS: only this folder is read. Gitea's default also reads
+      # .github/workflows, so a mirrored GitHub repository would queue its jobs.
+      actions:
+        ENABLED: false
+        WORKFLOW_DIRS: .gitea/workflows
       # G91.gitea (#2653) — global OAuth2-client toggles. Per-provider
       # config (clientId/secret/autoDiscoverUrl) lives under `gitea.oauth`
       # below; these are the global app.ini knobs.
