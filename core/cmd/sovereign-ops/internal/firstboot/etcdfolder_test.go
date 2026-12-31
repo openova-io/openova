@@ -18,7 +18,8 @@ import (
 const regionFolder = "etcd/region-a"
 
 // etcdFile is the file as user data writes it: the same on every
-// control-plane server of a region.
+// control-plane server of a region. Its two keys hold every text the shell form
+// looks for in the generated files: a key is given by the cloud and stays as it is.
 const etcdFile = `etcd-snapshot-schedule-cron: "0 */12 * * *"
 etcd-snapshot-retention: 5
 etcd-s3: true
@@ -26,8 +27,8 @@ etcd-s3-endpoint: "s3.example.test"
 etcd-s3-region: "region-1"
 etcd-s3-bucket: "etcd-s3-folder"
 etcd-s3-folder: "` + regionFolder + `"
-etcd-s3-access-key: "AK"
-etcd-s3-secret-key: "SK"
+etcd-s3-access-key: "podA_/A_/K"
+etcd-s3-secret-key: "S,A_/config-folder:A_"
 `
 
 // snapshotStore is the bucket: the time of every object by its key.
@@ -130,14 +131,16 @@ func imageForm(t *testing.T, node string) string {
 }
 
 // shellForm runs the lines of the template's runcmd that touch the file. The
-// line edits two more files, which must keep every line but the node's address.
+// line edits two more files, which must keep every line but the node's address
+// and the short form of the AppArmor annotation.
 func shellForm(t *testing.T, node string) string {
 	root, bin := t.TempDir(), t.TempDir()
 	put(t, root, etcdBackup, etcdFile)
 	work := filepath.Join(root, "var/lib/catalyst")
 	others := []string{"cilium-values.yaml", "flux-bootstrap.yaml"}
+	const prefix = "container.apparmor.security.beta.kubernetes.io/"
 	for _, name := range others {
-		put(t, work, name, "path: \"a\"\nhost: \"NODE_IP_PLACEHOLDER\"\n")
+		put(t, work, name, "path: \"a\"\nhost: \"NODE_IP_PLACEHOLDER\"\npodAnnotations: {A_/a: &u b,A_/c: *u}\n")
 	}
 	// #nosec G306 -- a program of the test
 	if err := os.WriteFile(filepath.Join(bin, "hostname"), []byte("#!/bin/sh\necho "+node+"\n"), 0o700); err != nil {
@@ -170,7 +173,7 @@ func shellForm(t *testing.T, node string) string {
 	}
 	for _, name := range others {
 		data, err := os.ReadFile(filepath.Join(work, name)) // #nosec G304 -- a file of the test's own fake root
-		if want := "path: \"a\"\nhost: \"192.0.2.7\"\n"; err != nil || string(data) != want {
+		if want := "path: \"a\"\nhost: \"192.0.2.7\"\npodAnnotations: {" + prefix + "a: &u b," + prefix + "c: *u}\n"; err != nil || string(data) != want {
 			t.Errorf("%s: %q %v, want %q", name, data, err, want)
 		}
 	}

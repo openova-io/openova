@@ -1024,10 +1024,11 @@ runcmd:
     # The last expression gives the server its own folder for its etcd snapshots
     # (ADR-0071): it adds /<node> to the value of etcd-s3-folder in the one file
     # etcd-s3.yaml. It stands in this one sed because a call of its own costs 13
-    # bytes more; each of the three expressions meets only the text of its own
-    # file.
+    # bytes more. That file also holds the keys of the object store, which stay as
+    # they were given: every line of it begins with e, so the second expression,
+    # bound to lines that begin with p (podAnnotations), never meets a key.
     cd /var/lib/catalyst
-    sed -i "s|NODE_IP_PLACEHOLDER|$NODE_IP|g;s|A_/|container.apparmor.security.beta.kubernetes.io/|g;/-folder: /s|\"$|/$(hostname)&|" cilium-values.yaml flux-bootstrap.yaml /etc/rancher/k3s/*/etcd*
+    sed -i "s|NODE_IP_PLACEHOLDER|$NODE_IP|g;/^p/s|A_|container.apparmor.security.beta.kubernetes.io|g;/-folder: /s|\"$|/$(hostname)&|" cilium-values.yaml flux-bootstrap.yaml /etc/rancher/k3s/*/etcd*
     # #5042: k3s is the bootstrap foundation. Old `curl get.k3s.io | ... sh -`
     # silently no-ops on a transient DNS/CDN miss (pipe masks curl's exit; empty
     # stdin → `sh -` exit 0 → k3s never installs → healthz spins forever, hw247
