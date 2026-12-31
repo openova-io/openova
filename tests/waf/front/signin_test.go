@@ -129,7 +129,7 @@ func TestTheSignInHostTakesWhatItsUsersSend(t *testing.T) {
 // clients of the kit's realm, sign in that way, and an administrator saves such
 // a client. Rules 931100 and 934110 refuse these addresses anywhere else.
 func TestTheSignInHostTakesTheAddressesOfItsClients(t *testing.T) {
-	f := start(t, firewall(), nil, nil)
+	f := start(t, signInFirewall(), nil, nil)
 	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
 	json := map[string]string{"Content-Type": "application/json"}
 	const (
@@ -148,7 +148,7 @@ func TestTheSignInHostTakesTheAddressesOfItsClients(t *testing.T) {
 			name, root, root, fqdn, redirect, redirect+"/*", root)
 	}
 	everyWayOn := func(name string, code int, r request) {
-		r.host = "block." + fqdn
+		r.host = signIn
 		for _, h2 := range []bool{false, true} {
 			r.h2 = h2
 			t.Run(name, func(t *testing.T) { f.want(t, code, r) })
@@ -158,7 +158,7 @@ func TestTheSignInHostTakesTheAddressesOfItsClients(t *testing.T) {
 	for _, address := range []string{kubectl, bao, loopback} {
 		everyWayOn("sign-in "+address, http.StatusOK, request{path: oidc + "auth?" + query("redirect_uri", address)})
 		everyWayOn("the login form after it "+address, http.StatusOK, request{method: "POST", path: "/realms/one/login-actions/authenticate?session_code=abc&client_id=cli",
-			header: map[string]string{"Content-Type": form["Content-Type"], "Referer": "https://block." + fqdn + oidc + "auth?" + query("redirect_uri", address)}, body: "username=ada&password=a"})
+			header: map[string]string{"Content-Type": form["Content-Type"], "Referer": "https://" + signIn + oidc + "auth?" + query("redirect_uri", address)}, body: "username=ada&password=a"})
 		everyWayOn("code to token "+address, http.StatusOK, request{method: "POST", path: oidc + "token", header: form,
 			body: url.Values{"grant_type": {"authorization_code"}, "client_id": {"cli"}, "code": {"5a1f"}, "code_verifier": {"abc"}, "redirect_uri": {address}}.Encode()})
 		everyWayOn("a new client "+address, http.StatusOK, request{method: "POST", path: clients, header: json, body: client("cli", address, address)})
