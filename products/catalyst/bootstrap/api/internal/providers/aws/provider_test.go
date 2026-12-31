@@ -152,7 +152,7 @@ func TestWipe(t *testing.T) {
 		return nil
 	}
 	var progress []string
-	res, err := p.Wipe(context.Background(), providers.WipeSpec{DeploymentID: "0a1b2c3d", SovereignFQDN: "t01.omani.works", Creds: fixtureCreds()}, func(m string) { progress = append(progress, m) })
+	res, err := p.Wipe(context.Background(), providers.WipeSpec{DeploymentID: "0a1b2c3d4e5f6071", SovereignFQDN: "t01.omani.works", Creds: fixtureCreds()}, func(m string) { progress = append(progress, m) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,15 +169,22 @@ func TestWipe(t *testing.T) {
 	p.destroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error {
 		return errors.New("recorded")
 	}
-	res, err = p.Wipe(context.Background(), providers.WipeSpec{DeploymentID: "0a1b2c3d", SovereignFQDN: "t01.omani.works", Creds: fixtureCreds()}, nil)
+	res, err = p.Wipe(context.Background(), providers.WipeSpec{DeploymentID: "0a1b2c3d4e5f6071", SovereignFQDN: "t01.omani.works", Creds: fixtureCreds()}, nil)
 	if err != nil || res.TofuDestroyed {
 		t.Fatalf("a failed destroy: %+v, %v", res, err)
 	}
 
 	called := false
 	p.destroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error { called = true; return nil }
-	if _, err := p.Wipe(context.Background(), providers.WipeSpec{DeploymentID: "0a1b2c3d"}, nil); err == nil || called {
-		t.Fatalf("a wipe without the FQDN: %v, destroy called %v", err, called)
+	for _, spec := range []providers.WipeSpec{
+		{DeploymentID: "0a1b2c3d4e5f6071"},
+		{SovereignFQDN: "t01.omani.works"},
+		{SovereignFQDN: "t01.omani.works", DeploymentID: "0a1b2c3d"},
+		{SovereignFQDN: "t01.omani.works", DeploymentID: "0a1b2c3d4e5f607*"},
+	} {
+		if _, err := p.Wipe(context.Background(), spec, nil); err == nil || called {
+			t.Fatalf("a wipe of %q %q: %v, destroy called %v", spec.SovereignFQDN, spec.DeploymentID, err, called)
+		}
 	}
 }
 

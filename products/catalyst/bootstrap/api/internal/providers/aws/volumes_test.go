@@ -41,6 +41,11 @@ type diskCloud struct {
 func (f *diskCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.calls++
 	region := strings.Trim(r.URL.Path, "/")
+	action := r.URL.Query().Get("Action")
+	if empty := emptyAnswer(region, action); empty != "" && action != "DescribeVolumes" {
+		_, _ = fmt.Fprint(w, empty)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		f.t.Errorf("the request cannot be read: %v", err)
 	}
@@ -55,7 +60,9 @@ func (f *diskCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, n := range []string{"Filter.1", "Filter.2"} {
-			f.filters = append(f.filters, r.Form.Get(n+".Name")+"="+r.Form.Get(n+".Value.1"))
+			if name := r.Form.Get(n + ".Name"); name != "" {
+				f.filters = append(f.filters, name+"="+r.Form.Get(n+".Value.1"))
+			}
 		}
 		_, _ = fmt.Fprint(w, "<DescribeVolumesResponse><volumeSet>")
 		for _, d := range f.disks {
@@ -96,7 +103,11 @@ func wipeWith(t *testing.T, f *diskCloud, destroyed error, regions ...string) *p
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	p := New()
-	p.client, p.ec2 = srv.Client(), func(region string) string { return srv.URL + "/" + region }
+	p.client, p.ec2 = onlyLocal(srv.Client()), func(region string) string { return srv.URL + "/" + region }
+	p.iam = func() string { return srv.URL + "/iam" }
+	kept := leftoverEndpoint
+	defer func() { leftoverEndpoint = kept }()
+	leftoverEndpoint = func(service, _ string) string { return srv.URL + "/" + service }
 	p.destroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error { return destroyed }
 	p.wait = func(context.Context, time.Duration) error {
 		f.waits++
@@ -115,8 +126,8 @@ func wipeWith(t *testing.T, f *diskCloud, destroyed error, regions ...string) *p
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.VerifiedZeroOrphans {
-		t.Fatal("the adapter reads disks alone and still verified the wipe")
+	if clean := len(res.Errors) == 0 && len(res.ResidualOrphans) == 0; res.VerifiedZeroOrphans != clean {
+		t.Fatalf("verified %t with the errors %v and the remains %v", res.VerifiedZeroOrphans, res.Errors, res.ResidualOrphans)
 	}
 	return res
 }
@@ -128,7 +139,8 @@ func namesError(res *providers.WipeResult, parts ...string) bool {
 }
 
 // A wipe deletes the free disks of its own deployment in every region of the
-// record, waits for one that is still attached, and touches no other disk.
+// record, waits for one that is still attached, and touches no other disk. A
+// disk that the storage driver did not make is deleted by the search at the end.
 func TestWipe_DeletesTheDisksOfTheStorageDriver(t *testing.T) {
 	f := &diskCloud{disks: []*fakeDisk{
 		{region: "eu-west-1", id: "vol-free", state: volumeFree, deployment: sweptDeployment},
@@ -140,10 +152,10 @@ func TestWipe_DeletesTheDisksOfTheStorageDriver(t *testing.T) {
 	}}
 	res := wipeWith(t, f, nil, "eu-west-1", "eu-central-1", "eu-west-1")
 
-	if want := []string{"vol-free", "vol-late", "vol-second"}; !slices.Equal(res.ProviderPurge[volumeKind], want) {
+	if want := []string{"vol-free", "vol-late", "vol-second", "vol-module"}; !slices.Equal(res.ProviderPurge[volumeKind], want) {
 		t.Errorf("deleted %v, want %v", res.ProviderPurge[volumeKind], want)
 	}
-	if want := []string{"eu-west-1/vol-free", "eu-west-1/vol-late", "eu-central-1/vol-second"}; !slices.Equal(f.deletes, want) {
+	if want := []string{"eu-west-1/vol-free", "eu-west-1/vol-late", "eu-central-1/vol-second", "eu-west-1/vol-module"}; !slices.Equal(f.deletes, want) {
 		t.Errorf("delete calls %v, want %v", f.deletes, want)
 	}
 	if len(res.ResidualOrphans) != 0 || res.DisksLeft {
@@ -174,8 +186,9 @@ func TestWipe_NamesTheDisksItLeaves(t *testing.T) {
 	if slices.Contains(f.deletes, "eu-west-1/vol-used") {
 		t.Error("a disk in use was sent a delete")
 	}
-	if f.waits != volumeSweepReads-1 {
-		t.Errorf("%d waits, want %d: the sweep is bounded", f.waits, volumeSweepReads-1)
+	// The disks of the driver in one region, then the search in both.
+	if want := 3 * (volumeSweepReads - 1); f.waits != want {
+		t.Errorf("%d waits, want %d: the sweep is bounded", f.waits, want)
 	}
 	for _, parts := range [][]string{
 		{"eu-west-1", "vol-used", "in-use"},

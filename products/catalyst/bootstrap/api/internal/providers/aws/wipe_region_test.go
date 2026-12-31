@@ -33,12 +33,15 @@ func TestWipe_DestroysInTheCreatedRegion(t *testing.T) {
 	}
 	t.Cleanup(func() { provisioner.OwnVariables = variables })
 
-	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("<DescribeVolumesResponse><volumeSet/></DescribeVolumesResponse>"))
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(emptyAnswer(strings.Trim(r.URL.Path, "/"), r.URL.Query().Get("Action"))))
 	}))
 	t.Cleanup(cloud.Close)
+	kept := leftoverEndpoint
+	t.Cleanup(func() { leftoverEndpoint = kept })
+	leftoverEndpoint = func(service, _ string) string { return cloud.URL + "/" + service }
 
-	const id, created = "0a1b2c3d", "eu-west-1"
+	const id, created = "0a1b2c3d4e5f6071", "eu-west-1"
 	region := func(name string) []providers.RegionSpec {
 		return []providers.RegionSpec{{CloudRegion: name, ControlPlaneSize: "m6i.xlarge", WorkerSize: "m6i.xlarge", WorkerCount: 3}}
 	}
@@ -70,7 +73,8 @@ func TestWipe_DestroysInTheCreatedRegion(t *testing.T) {
 			}
 
 			p := New()
-			p.client, p.ec2 = cloud.Client(), func(string) string { return cloud.URL }
+			p.client, p.ec2 = onlyLocal(cloud.Client()), func(string) string { return cloud.URL }
+			p.iam = func() string { return cloud.URL + "/iam" }
 			res, err := p.Wipe(context.Background(), providers.WipeSpec{DeploymentID: id, SovereignFQDN: "t01.omani.works", Creds: fixtureCreds(), Recorded: tc.recorded}, nil)
 			if err != nil {
 				t.Fatal(err)
