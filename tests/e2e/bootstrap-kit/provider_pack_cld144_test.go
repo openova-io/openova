@@ -233,14 +233,14 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 // of its default, which does not exist; a path that is not an overlay has no
 // component overlay-check, or is that component. The parent of the overlays
 // fails before the component is read: several packs hold the ConfigMap
-// provider-values-bp-machine-operations.
+// provider-values-bp-system-upgrade-controller.
 func TestProviderPack_FailsClosed(t *testing.T) {
 	tree := ppRead(t)
 	spec, components := ppPackSpec(t)
 	cases := map[string]struct{ value, want string }{
 		"the key empty or unset":      {"", "PROVIDER_OVERLAY_PATH-is-empty"},
 		"the kit":                     {"./" + ppKit, "overlay-check"},
-		"the parent of the overlays":  {"./" + ppProviders, "already registered id: ConfigMap.v1.[noGrp]/provider-values-bp-machine-operations"},
+		"the parent of the overlays":  {"./" + ppProviders, "already registered id: ConfigMap.v1.[noGrp]/provider-values-bp-system-upgrade-controller"},
 		"a root folder of an overlay": {"./" + ppProviders + "/hetzner/root/primary", "overlay-check"},
 		"the kit of the local pack":   {"./" + ppProviders + "/local/kit", "overlay-check"},
 		"the mark of an overlay":      {"./" + ppProviders + "/hetzner/overlay-check", "overlay-check"},
