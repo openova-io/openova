@@ -174,7 +174,7 @@ func (c wafCheck) frontNode(ctx context.Context, node kube.Object, host string, 
 	if err != nil {
 		return found(wafNodeNoAnswer, wafTrafficRefused, err.Error())
 	}
-	defer stop()
+	defer func() { stop() }()
 	c.transport = c.via(addr)
 	client, k := c.client(), wafConnections(wafWorkers(node))
 	passed, refused, lost, sent, code := 0, 0, 0, 0, 0
@@ -184,11 +184,19 @@ func (c wafCheck) frontNode(ctx context.Context, node kube.Object, host string, 
 		got, err := c.ask(ctx, client, host, wafNodeAttack, "")
 		switch {
 		case err != nil:
-			lost, last = lost+1, err
-			select { // a port-forward that ended starts again on the same address
-			case <-ctx.Done():
-			case <-time.After(c.again):
+			if lost, last = lost+1, err; lost > 1 {
+				continue
 			}
+			// A port-forward ends with a connection it lost: take a new way, which
+			// is there when reach returns.
+			stop()
+			if addr, stop, err = reach(ctx, node, port); err != nil {
+				stop = func() {}
+				lost, last = lost+1, err
+				continue
+			}
+			c.transport = c.via(addr)
+			client = c.client()
 		case got == http.StatusForbidden:
 		case got >= http.StatusInternalServerError:
 			refused, code = refused+1, got

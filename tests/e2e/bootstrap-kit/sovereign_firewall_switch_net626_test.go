@@ -155,6 +155,21 @@ func (r *fsRegion) gateway(ports [2]int64) {
 			map[string]any{"type": "Programmed", "status": "False", "reason": "AddressNotAssigned", "observedGeneration": int64(3)}}}}}
 }
 
+// fsKubeVersion is the Kubernetes version the nodes of an installation run: the
+// one line k3sVersion of infra/node-content/manifest.yaml, without k3s's own part.
+func fsKubeVersion(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "node-content", "manifest.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^k3sVersion: (v[0-9]+\.[0-9]+\.[0-9]+)\+k3s[0-9]+$`).FindAllSubmatch(b, -1)
+	if len(m) != 1 {
+		t.Fatalf("infra/node-content/manifest.yaml names %d k3s versions, want one", len(m))
+	}
+	return string(m[0][1])
+}
+
 // release upgrades the release bp-sovereign-tls-vars with the two ports; the
 // other Gateway keeps its own.
 func (r *fsRegion) release(ports [2]int64) {
@@ -172,7 +187,7 @@ func (r *fsRegion) release(ports [2]int64) {
 		r.t.Fatal(err)
 	}
 	args := []string{"template", "sovereign-tls-vars", r.chart, "--namespace", "flux-system", "--dry-run=server",
-		"--kube-version", "v1.35.10", "--api-versions", fsAPI, "--set", "global.sovereignFQDN=" + fsFQDN,
+		"--kube-version", fsKubeVersion(r.t), "--api-versions", fsAPI, "--set", "global.sovereignFQDN=" + fsFQDN,
 		"--set", strings.Join(set, ",")}
 	cmd := exec.Command(sdHelm(r.t), append(args, r.words(dir)...)...) //nolint:gosec // G204: the helm of the job, the chart of the tree
 	cmd.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig, "HELM_CACHE_HOME="+dir)

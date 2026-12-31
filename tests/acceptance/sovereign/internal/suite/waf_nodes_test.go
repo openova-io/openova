@@ -211,7 +211,7 @@ func gateNodes(t *testing.T, first, second func(int) (int, error), logs map[stri
 	pod := func(name, node string) obj {
 		return obj{"metadata": obj{"name": name, "namespace": "kube-system"}, "spec": obj{"nodeName": node}}
 	}
-	stopped := 0
+	opened, stopped := 0, 0
 	c := wafCheck{scheme: "http",
 		kubectl: func(_ kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
 			switch q := strings.Join(args, " "); q {
@@ -232,14 +232,15 @@ func gateNodes(t *testing.T, first, second func(int) (int, error), logs map[stri
 			if namespace != "kube-system" || port != 443 {
 				t.Errorf("a way to %s/%s port %d", namespace, target, port)
 			}
+			opened++
 			return "127.0.0.1:" + strings.TrimPrefix(target, "pod/envoy-"), func() { stopped++ }, nil
 		}}
 	ev := Evidence{}
 	err = c.nodesStep(context.Background(), kube.Region{ID: "region-a"}, kube.Object{"spec": obj{"gatewayRef": obj{"name": "gw"}}},
 		[]string{"a.example", "b.example"}, map[string]string{"a.example": "detect", "b.example": "block"}, ev)
 	nodes, _ = ev["nodes"].([]wafNode)
-	if stopped != 2 || fronts["127.0.0.1:1"].host != "b.example" {
-		t.Errorf("%d of 2 ways were closed; the attack went to %q, want the host in mode block", stopped, fronts["127.0.0.1:1"].host)
+	if opened < 2 || stopped != opened || fronts["127.0.0.1:1"].host != "b.example" {
+		t.Errorf("%d of %d ways were closed, want all of two or more; the attack went to %q, want the host in mode block", stopped, opened, fronts["127.0.0.1:1"].host)
 	}
 	return nodes, read, err
 }
@@ -272,6 +273,34 @@ func TestWAFNodesOldLineAndChangedLog(t *testing.T) {
 	_, _, err = gateNodes(t, nil, silent, map[string]string{"envoy-2": refused + "\n[critical][wasm] Plugin coraza-filter failed to load\n"})
 	if err == nil || !strings.Contains(err.Error(), "NoAnswer, traffic through the node is Refused") || !strings.Contains(err.Error(), "its Envoy wrote: "+refused) {
 		t.Errorf("a filter that refused its rules: %v", err)
+	}
+}
+
+// TestWAFNodeTakesANewWay: a connection that is lost takes its port-forward with
+// it, so the next one goes a new way. A way that cannot be had again is the
+// second loss: the node gives no answer.
+func TestWAFNodeTakesANewWay(t *testing.T) {
+	for want, again := range map[string]error{wafNodeRunning: nil, wafNodeNoAnswer: errors.New("no way")} {
+		opened, open := 0, 0
+		reach := func(context.Context, kube.Object, int) (string, func(), error) {
+			if opened++; opened > 1 && again != nil {
+				return "", nil, again
+			}
+			open++
+			return strconv.Itoa(opened), func() { open-- }, nil
+		}
+		c := wafCheck{scheme: "http", via: func(addr string) http.RoundTripper {
+			return &edgeFront{t: t, answer: func(k int) (int, error) {
+				if addr == "1" && k >= 3 { // the first way is dead for good
+					return silent(k)
+				}
+				return http.StatusForbidden, nil
+			}}
+		}}
+		got := c.frontNode(context.Background(), kube.Object(wafEdgeNode("edge-1", "10.0.0.1", 4)), "a.example", 443, reach)
+		if got.State != want || opened != 2 || open != 0 {
+			t.Errorf("the node is %v after %d ways of which %d are still open, want %s after 2 and none", got, opened, open, want)
+		}
 	}
 }
 

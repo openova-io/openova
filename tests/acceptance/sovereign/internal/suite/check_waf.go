@@ -116,7 +116,7 @@ func (c wafCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) e
 	return nil
 }
 
-// object runs WAF-1 to WAF-6 for one object, whose hosts the markers number from numbered+1, and returns the last step and host numbers.
+// object runs WAF-1 to WAF-7 for one object, whose hosts the markers number from numbered+1, and returns the last step and host numbers.
 func (c wafCheck) object(ctx context.Context, cc *CheckContext, rec StepRecorder, region kube.Region, o kube.Object, corpus []wafEntry, run string, numbered, n int) (int, int) {
 	ns, gw, impl := o.Namespace(), o.Str("spec", "gatewayRef", "name"), o.Str("status", "implementation")
 	of := " (WebApplicationFirewall " + ns + "/" + o.Name() + ", region " + region.ID + ")"
