@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T21:30:09Z` |
+| Last refreshed | `2026-12-31T21:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -318,6 +318,7 @@ flowchart LR
 | 2026-12-31T18:46 | [#11980](https://github.com/openova-io/openova/pull/11980) | #7087 | fix(notification): remove what a deleted Organization or an  |
 | 2026-12-31T17:07 | [#11978](https://github.com/openova-io/openova/pull/11978) | #7087 | docs(plan): 32 new tasks from the evening's second readers,  |
 | 2026-12-31T20:05 | [#11976](https://github.com/openova-io/openova/pull/11976) | #7087 | fix(guards): a test that hangs is ended and named, a busy ma |
+| 2026-12-31T21:37 | [#11975](https://github.com/openova-io/openova/pull/11975) | #7087 | fix(billing): an order is taken only at the total the custom |
 | 2026-12-31T20:31 | [#11972](https://github.com/openova-io/openova/pull/11972) | #7087 | fix(tenant): the record of an Organization's applications fo |
 | 2026-12-31T17:28 | [#11971](https://github.com/openova-io/openova/pull/11971) | #7087 | test(gate): two tests judge by what happened and not by when |
 | 2026-12-31T20:42 | [#11967](https://github.com/openova-io/openova/pull/11967) | #7087 | fix(auth): a sign-in code opens one session |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T21:00 | [#11942](https://github.com/openova-io/openova/pull/11942) | #7087 | fix(catalyst-api): the loop that keeps the links runs until  |
 | 2026-12-31T20:12 | [#11938](https://github.com/openova-io/openova/pull/11938) | #7087 | fix(gitea): Actions is one setting of the chart, off by defa |
 | 2026-12-31T18:16 | [#11932](https://github.com/openova-io/openova/pull/11932) | #7087 | feat(nats): an own JetStream instance for a product, with a  |
-| 2026-12-31T16:17 | [#11927](https://github.com/openova-io/openova/pull/11927) | #7087 | fix(catalyst-api): the test of a committed change's order wa |
 
 ---
 
