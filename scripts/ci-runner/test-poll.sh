@@ -12,6 +12,9 @@
 #   7. OWNCI_POLL_DRY=1 stops, starts, marks and writes nothing.
 #   8. GitHub's budget of the login is spent at the first read: the poll ends 0 with one line that names the
 #      reset, and stops, starts and marks nothing; any other 403 is a fault.
+#   9. a batch of merges starts its release chain, which cuts the release; a batch that is not built stays on record.
+#  10. a second round the queue that merges asked for starts once, with its main and its workflows; one that
+#      runs on another main is stopped first; every poll starts that queue.
 # Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -75,6 +78,7 @@ EOF
 # ownci supersede -repo <r> -sha <old> -by <new>; with $LAB/end the poll that asks is ended there.
 cat > "$LAB/bin/ownci" << 'EOF'
 #!/bin/sh
+[ "$1" != merge ] || echo "$*" >> "$LAB/queue"
 [ "$1" = supersede ] || exit 0
 if [ -e "$LAB/end" ]; then
   rm "$LAB/end"
@@ -95,6 +99,8 @@ verdict() { # <what> <0 = as expected>
 }
 poll() {
   : > "$LAB/list"
+  : > "$LAB/started"
+  : > "$LAB/queue"
   env -u OWNCI_REPO -u OWNCI_MAX_ACTIVE PATH="$LAB/bin:$PATH" TMPDIR="$LAB/tmp" "$@" sh "$LAB/src/poll.sh" > "$LAB/out" 2>&1
 }
 # pulls "<number> <head> <branch>"...: the open pull requests; the lower number is the older one.
@@ -232,7 +238,6 @@ printf '%040d\n' 1 > "$LAB/ci/push/last-main"
 printf '%040d\trefs/heads/main\n' 3 > "$LAB/main"
 jq -n '{commits: [{sha: ("0" * 39 + "2"), commit: {message: "Merge pull request"}},
   {sha: ("0" * 39 + "3"), commit: {message: "docs(tracker): refresh [skip ci]"}}]}' > "$LAB/compare.json"
-: > "$LAB/started"
 poll
 grep -F -e "--unit=ownci-push-00000000-auto" "$LAB/started" | grep -F -e "--setenv=OWNCI_PUSH_CUT=1" |
   grep -q -F "run-push.sh $(printf '%040d' 2)"
@@ -244,6 +249,41 @@ printf '%040d\n' 9 > "$LAB/ci/push/built-to"
 poll
 [ "$(cat "$LAB/ci/push/built-to")" = "$(printf '%040d' 9)" ] && [ "$(cat "$LAB/ci/push/last-main")" = "$(printf '%040d' 2)" ]
 verdict "9 ... and a gap that an earlier chain left is not forgotten" $?
+
+main=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+# asks <main>: the queue asks for a second round of 11.
+asks() { printf '%s\n%s\n%s\n' "$1" "a.yaml tree.yaml" "1 0 1" > "$LAB/ci/11/bbbbbbbbbbb1/.again"; }
+round="start ownci-run-11-bbbbbbbbbbb1;"
+fresh
+old 11 bbbbbbbbbbb1
+: > "$LAB/units"
+: > "$LAB/ci/11/bbbbbbbbbbb1/.done"
+pulls "11 bbbbbbbbbbb1 wp/X-1"
+poll
+list "" && [ "$(cat "$LAB/queue")" = "merge -start" ]
+verdict "10 a poll starts the queue that merges" $?
+asks "$main+cccc"
+poll OWNCI_POLL_DRY=1
+list "" && [ -e "$LAB/ci/11/bbbbbbbbbbb1/.again" ] && [ ! -s "$LAB/queue" ]
+verdict "10 the dry mode starts neither the queue nor a second round" $?
+poll
+list "$round" && grep -q -e "OWNCI_ON=$main+cccc /bin/sh /opt/ownci/src/run-pr.sh 11 a.yaml tree.yaml$" "$LAB/started" &&
+  [ ! -e "$LAB/ci/11/bbbbbbbbbbb1/.done" ] && [ -e "$LAB/ci/11/bbbbbbbbbbb1/.again-started" ]
+verdict "10 the second round that was asked for starts, on its main, with its workflows" $?
+poll
+list ""
+verdict "10 ... once" $?
+asks "$main"
+sed -i 's/tree.yaml/tree.yaml;x/' "$LAB/ci/11/bbbbbbbbbbb1/.again"
+poll
+grep -q -e "run-pr.sh 11 a.yaml tree.yamlx$" "$LAB/started"
+verdict "10 a workflow name brings no command with it" $?
+list "stop ownci-run-11-bbbbbbbbbbb1;$round" && grep -q -e "OWNCI_ON=$main /bin/sh" "$LAB/started"
+verdict "10 the one on another main is stopped, and it starts on the new one" $?
+: > "$LAB/units"
+poll
+list "$round" && grep -q -e "OWNCI_ON= /bin/sh /opt/ownci/src/run-pr.sh 11 *$" "$LAB/started" && [ ! -e "$LAB/ci/11/bbbbbbbbbbb1/.again-started" ]
+verdict "10 a second round that was lost: the head gets a whole round" $?
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

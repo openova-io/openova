@@ -8,6 +8,8 @@
 //	ownci settle  ends the wait of a try that died before it had a result (poll.sh; settle.go)
 //	ownci status  posts one commit status
 //	ownci gate    posts ci-gate: success only when every other status of the head is success
+//	ownci tested  records which workflows of a round were green, on which main, and starts the queue (run-pr.sh; tested.go)
+//	ownci merge   the queue: merges what is green on the main it lands on, asks for the second round of the rest (merge.go)
 //	ownci supersede  marks an old head as superseded: its ci-gate becomes error
 //	ownci match   tells whether a path matches a filter pattern of GitHub (for the self-test)
 //	ownci claim   one run of a head at a time across the machines (exit 3: another run holds it)
@@ -35,7 +37,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs|main-judge [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|tested|merge|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs|main-judge [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -60,6 +62,10 @@ func main() {
 		err = runRestate(os.Args[2:])
 	case "results":
 		err = runResults(os.Args[2:])
+	case "tested":
+		err = runTested(os.Args[2:])
+	case "merge":
+		err = runMerge(os.Args[2:])
 	case "supersede":
 		err = runSupersede(os.Args[2:])
 	case "match":

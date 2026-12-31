@@ -24,7 +24,10 @@
 #     began (OWNCI_WAIT_LIMIT, ownci settle): the newest result counts again, or error without one;
 #   - starts run-pr.sh for each head that has no run yet, in its own systemd unit, at most
 #     OWNCI_MAX_ACTIVE (12) runs at once on each machine, in this order: the priority file,
-#     branches fix/, then the oldest pull request first.
+#     branches fix/, then the oldest pull request first;
+#   - starts the second rounds the queue that merges asked for (.again in the head's folder: the main
+#     the head will land on, and the workflows whose result does not hold there), and starts that queue
+#     itself (ownci merge): it runs after every round too, a poll only makes sure that none is missed.
 # It also judges the long tests of main-tests.txt on main, once per batch of merges (ownci main-judge):
 # when main moved, or a run of one ended, it starts the next run (unit ownci-main-<test>-<commit>,
 # run-main.sh; the test itself runs on the machine where it starts soonest), and starts a cut that
@@ -315,7 +318,7 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     if [ "$n" -ge "$LOST_POLLS" ] && [ "$DRY" != 1 ]; then
       log "pull request $pr: $m did not answer $n polls: its run of $sha is queued again"
       ownci claim -pr "$pr" -sha "$sha" -machine "$m" -mode drop < /dev/null || log "pull request $pr: the claim of $sha by $m could not be dropped"
-      rm -f "$h/.started" "$h/.machine" "$h/.unanswered"
+      rm -f "$h/.started" "$h/.machine" "$h/.unanswered" "$h/.again" "$h/.again-started"
     fi
     continue
   fi
@@ -332,7 +335,7 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     log "pull request $pr: the run of $sha on $m ended; its logs are here"
   elif [ "$DRY" != 1 ]; then
     log "pull request $pr: the run of $sha on $m was lost (its unit is gone without an end): queued again"
-    rm -f "$h/.started" "$h/.machine"
+    rm -f "$h/.started" "$h/.machine" "$h/.again" "$h/.again-started"
   fi
 done < "$tmp/prs.tsv"
 
@@ -380,7 +383,7 @@ if [ -s "$tmp/priority-hold" ]; then
     done
     [ "$DRY" != 1 ] || continue
     if [ ! -f "$CI/$pr/$sha/.done" ] || grep -q -x -F "$m $(unit_of "$pr" "$sha")" "$tmp/units"; then
-      rm -f "$CI/$pr/$sha/.started" "$CI/$pr/$sha/.machine" "$CI/$pr/$sha/.done"
+      rm -f "$CI/$pr/$sha/.started" "$CI/$pr/$sha/.machine" "$CI/$pr/$sha/.done" "$CI/$pr/$sha/.again" "$CI/$pr/$sha/.again-started"
     fi
   done < "$tmp/prs.tsv"
 fi
@@ -407,6 +410,48 @@ done < "$tmp/up"
 pick() { sort -k3,3n -k2,2n "$tmp/load" | head -n 1; }
 bump() { awk -v m="$1" '$1 == m {$2 += 1; $3 += 1} {print}' "$tmp/load" > "$tmp/load.new" && mv "$tmp/load.new" "$tmp/load"; }
 
+# start_run <machine> <priority> <pull request> <head> [<base> <workflow>...]: starts a round in its own
+# unit on a machine; with a base, the second round the queue asked for.
+start_run() {
+  a="$(addr_of "$1")"
+  dir="$CI/$3/$4"
+  on="$(printf '%s' "${5:-}" | tr -cd '0-9a-f+')"
+  u="$(unit_of "$3" "$4")"
+  prio="$2"
+  p="$3"
+  s="$4"
+  if [ $# -gt 5 ]; then shift 5; else set --; fi
+  on "$a" "mkdir -p '$dir' && rm -f '$dir/.done' && systemd-run --quiet --unit='$u' --collect \
+    --property=TimeoutStopSec=180 --property=KillMode=control-group \
+    --property=StandardOutput='append:$dir/run-pr.out' --property=StandardError='append:$dir/run-pr.out' \
+    --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
+    --setenv=OWNCI_PRIORITY='$prio' --setenv=OWNCI_EXPECT_SHA='$s' --setenv=OWNCI_STARTED_BY=poll --setenv=OWNCI_ON='$on' \
+    /bin/sh /opt/ownci/src/run-pr.sh '$p' $*" < /dev/null
+}
+
+# The second rounds first, beyond the limit: the queue asks for a few at a time, and what is behind one
+# in the queue waits for it. A round of the same head on another main that still runs is stopped.
+while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
+  h="$CI/$pr/$sha"
+  [ -s "$h/.again" ] && [ -f "$h/.started" ] && [ -s "$tmp/load" ] || continue
+  [ ! -s "$tmp/priority-hold" ] || [ "${prio#0.0}" != "$prio" ] || continue
+  m="$(pick | cut -d ' ' -f 1)"
+  u="$(unit_of "$pr" "$sha")"
+  if [ "$DRY" = 1 ]; then log "would start the second round $u on $m"; continue; fi
+  old="$(machine_of "$pr" "$sha")"
+  if grep -q -x -F "$old $u" "$tmp/units"; then stop_unit "$old" "$u"; fi
+  rm -f "$h/.done"
+  # shellcheck disable=SC2046 # the workflow names are words
+  if start_run "$m" "$prio" "$pr" "$sha" $(sed -n '1,2p' "$h/.again" | tr -cd 'A-Za-z0-9._+ \n-'); then
+    echo "$m" > "$h/.machine"
+    mv "$h/.again" "$h/.again-started"
+    log "pull request $pr ($ref): its second round starts on $m: $(sed -n 2p "$h/.again-started")"
+    bump "$m"
+  else
+    log "pull request $pr ($ref): the second round $u could not be started on $m"
+  fi
+done < "$tmp/queue.tsv"
+
 started=0
 waiting=0
 while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
@@ -427,7 +472,6 @@ EOF
     waiting=$((waiting + 1))
     continue
   fi
-  a="$(addr_of "$m")"
   u="$(unit_of "$pr" "$sha")"
   if [ "$DRY" = 1 ]; then
     log "would start $u on $m (priority $prio, $ref)"
@@ -436,12 +480,7 @@ EOF
     continue
   fi
   mkdir -p "$CI/$pr/$sha"
-  if on "$a" "mkdir -p '$CI/$pr/$sha' && rm -f '$CI/$pr/$sha/.done' && systemd-run --quiet --unit='$u' --collect \
-    --property=TimeoutStopSec=180 --property=KillMode=control-group \
-    --property=StandardOutput='append:$CI/$pr/$sha/run-pr.out' --property=StandardError='append:$CI/$pr/$sha/run-pr.out' \
-    --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
-    --setenv=OWNCI_PRIORITY='$prio' --setenv=OWNCI_EXPECT_SHA='$sha' --setenv=OWNCI_STARTED_BY=poll \
-    /bin/sh /opt/ownci/src/run-pr.sh '$pr'" < /dev/null; then
+  if start_run "$m" "$prio" "$pr" "$sha"; then
     echo "$m" > "$CI/$pr/$sha/.machine"
     : > "$CI/$pr/$sha/.started"
     log "pull request $pr ($ref): started $u on $m (priority $prio)"
@@ -451,6 +490,8 @@ EOF
     log "pull request $pr ($ref): $u could not be started on $m"
   fi
 done < "$tmp/queue.tsv"
+[ "$DRY" = 1 ] || ownci merge -start < /dev/null || log "the queue that merges could not be started"
+
 # Main's head moved: the release side runs as GitHub's push workflows would (run-push.sh), here
 # (releases stay on this machine), one chain at a time (unit ownci-push-<commit>). The chain
 # runs the newest commit GitHub would start workflows for, with the paths every push since the
