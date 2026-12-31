@@ -123,13 +123,22 @@ func TestCreateOrganizationCommitsAGrantPerOwnerInTheSameCommit(t *testing.T) {
 		t.Fatalf("the pass after the create: %v, %v, %d commits; want nothing committed", names, err, len(f.Commits()))
 	}
 	bad := organization("gamma")
-	bad.Object["spec"].(map[string]interface{})["owners"] = []interface{}{map[string]interface{}{"email": "o'brien@gamma.test", "role": "owner"}}
+	bad.Object["spec"].(map[string]interface{})["owners"] = []interface{}{map[string]interface{}{"email": ".", "role": "owner"}}
 	var schema *SchemaError
 	if _, err := CreateOrganization(context.Background(), d, bad, testUser, gitwrite.ViaEvent); !errors.As(err, &schema) {
 		t.Fatalf("an owner whose e-mail makes no object name: %v; want a SchemaError", err)
 	}
 	if n := len(f.Commits()); n != 1 {
 		t.Fatalf("%d commits; want the first create alone", n)
+	}
+	// An address with an apostrophe has its grant.
+	bad.Object["spec"].(map[string]interface{})["owners"] = []interface{}{map[string]interface{}{"email": "o'brien@gamma.test", "role": "owner"}}
+	if _, err := CreateOrganization(context.Background(), d, bad, testUser, gitwrite.ViaEvent); err != nil {
+		t.Fatal(err)
+	}
+	want = []string{orgDir + "/gamma.yaml", access + OwnerGrants(bad)[0].GetName() + ".yaml"}
+	if commits := f.Commits(); len(commits) != 2 || !reflect.DeepEqual(commits[1].Paths, want) {
+		t.Fatalf("commits %+v; want a second one of %v", commits, want)
 	}
 }
 
@@ -256,7 +265,7 @@ func TestDeleteOrganizationKeepsTheGrantsOfOthers(t *testing.T) {
 	if last := commits[len(commits)-1]; !reflect.DeepEqual(last.Paths, []string{orgDir + "/acme.yaml", acmeOwnerGrant}) {
 		t.Fatalf("the delete changes %v; want acme and its owner's grant alone", last.Paths)
 	}
-	for _, kept := range []string{"acme-labs-owner-at-acme-labs-test", "acme-reader"} {
+	for _, kept := range []string{OwnerGrants(organization("acme-labs"))[0].GetName(), "acme-reader"} {
 		if scheduleFileAt(t, f, AccessPath(d.FQDN, kept)) == nil {
 			t.Errorf("the file of %s is gone; want it kept", kept)
 		}

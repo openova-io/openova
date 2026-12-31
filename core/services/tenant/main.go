@@ -95,6 +95,7 @@ func main() {
 		ProvisioningURL: provisioningURL,
 		BillingURL:      billingURL,
 		Pool:            pool,
+		SignInRealm:     os.Getenv("CATALYST_KC_REALM"),
 	}
 	slog.Info("catalog client configured", "url", catalogURL)
 	slog.Info("provisioning URL configured", "url", provisioningURL)

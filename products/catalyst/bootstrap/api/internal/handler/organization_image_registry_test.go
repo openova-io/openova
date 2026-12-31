@@ -68,7 +68,7 @@ func TestRenderOrganizationOverlay_ImageRegistryFollowsTheCutover(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if body := files["bp-wordpress-tenant.yaml"]; !strings.Contains(body, "imageRegistry: "+tc.want+"/proxy-dockerhub") {
+			if body := files["bp-wordpress-tenant.yaml"]; !strings.Contains(body, `imageRegistry: "`+tc.want+`/proxy-dockerhub"`) {
 				t.Fatalf("the release does not name %s:\n%s", tc.want, body)
 			}
 			if tc.want != "origin.example.org" {

@@ -139,6 +139,10 @@ spec:
             # SOV-330: the pool domains this Sovereign serves (global.orgPoolDomains), the only funnel picks honoured.
             - name: TENANT_POOL_DOMAINS
               value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary "" .Values.orgServices.provisioning.seededPoolDomains) | quote }}
+            # The name of this Sovereign's own sign-in realm, which no Organization may take
+            # (the value catalyst-api reads, api-deployment.yaml).
+            - name: CATALYST_KC_REALM
+              value: {{ .Values.keycloakHostBridge.realmName | default "sovereign" | quote }}
           resources:
             requests:
               cpu: 25m

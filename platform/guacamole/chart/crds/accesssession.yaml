@@ -116,6 +116,7 @@ spec:
                     manifestSHA256: {type: string, maxLength: 64}
                     sealedAt: {type: string, format: date-time}
                     retainUntil: {type: string, format: date-time}
+                    lockedUntil: {type: string, format: date-time, description: 'When the object locks of the manifest and its signature have ended; later than retainUntil for a recording that was sealed late.'}
                 # ACC-202: absent until the first finding; the verdict is the highest severity among the findings.
                 review:
                   type: object

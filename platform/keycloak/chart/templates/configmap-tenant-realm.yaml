@@ -183,9 +183,9 @@ metadata:
 data:
   sovereign-realm.json: |
     {
-      "realm": {{ $t.realmName | quote }},
+      "realm": {{ include "bp-keycloak.importLiteral" $t.realmName }},
       "enabled": true,
-      "displayName": {{ ($t.displayName | default $t.realmName) | quote }},
+      "displayName": {{ include "bp-keycloak.importLiteral" ($t.displayName | default $t.realmName) }},
       "sslRequired": "external",
       "registrationAllowed": false,
       "loginWithEmailAllowed": true,
@@ -205,27 +205,27 @@ data:
       },
       {{- if and .Values.smtp .Values.smtp.host }}
       "smtpServer": {
-        "host": {{ .Values.smtp.host | quote }},
-        "port": {{ .Values.smtp.port | default "587" | quote }},
-        "from": {{ .Values.smtp.from | default (printf "noreply@%s" $defaultZone) | quote }},
-        "fromDisplayName": {{ ($t.displayName | default $t.realmName) | quote }},
-        "ssl": {{ .Values.smtp.ssl | default "false" | quote }},
-        "starttls": {{ .Values.smtp.starttls | default "true" | quote }},
-        "auth": {{ .Values.smtp.auth | default "true" | quote }}
+        "host": {{ include "bp-keycloak.importLiteral" .Values.smtp.host }},
+        "port": {{ include "bp-keycloak.importLiteral" (.Values.smtp.port | default "587") }},
+        "from": {{ include "bp-keycloak.importLiteral" (.Values.smtp.from | default (printf "noreply@%s" $defaultZone)) }},
+        "fromDisplayName": {{ include "bp-keycloak.importLiteral" ($t.displayName | default $t.realmName) }},
+        "ssl": {{ include "bp-keycloak.importLiteral" (.Values.smtp.ssl | default "false") }},
+        "starttls": {{ include "bp-keycloak.importLiteral" (.Values.smtp.starttls | default "true") }},
+        "auth": {{ include "bp-keycloak.importLiteral" (.Values.smtp.auth | default "true") }}
         {{- if .Values.smtp.user }},
-        "user": {{ .Values.smtp.user | quote }}
+        "user": {{ include "bp-keycloak.importLiteral" .Values.smtp.user }}
         {{- end }}
       },
       {{- end }}
       {{- if $defaultGroup }}
       "defaultGroups": [
-        {{ printf "/%s" $defaultGroup | quote }}
+        {{ include "bp-keycloak.importLiteral" (printf "/%s" $defaultGroup) }}
       ],
       {{- end }}
       "groups": [
         {{- range $i, $g := $t.groups }}
         {{- if $i }},{{ end }}
-        { "name": {{ $g | quote }} }
+        { "name": {{ include "bp-keycloak.importLiteral" $g }} }
         {{- end }}
       ],
       "requiredActions": [
@@ -296,7 +296,7 @@ data:
                  is varchar(255); the config-cli import batch aborts on overflow
                  (g117-e2e-realm-client-description-255-cap.sh). Full rationale
                  in the orchestrator comment + #4054/#4070/#3374. */ -}}
-          "description": "Public PKCE client for the per-Org operator console SPA at https://{{ $consoleHost }}. Required so console OIDC login does not 400 (Refs #4054 #4070 #3374).",
+          "description": {{ include "bp-keycloak.importLiteral" (printf "Public PKCE client for the per-Org operator console SPA at https://%s. Required so console OIDC login does not 400 (Refs #4054 #4070 #3374)." $consoleHost) }},
           "enabled": true,
           "publicClient": true,
           "standardFlowEnabled": true,
@@ -304,8 +304,8 @@ data:
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": false,
           "redirectUris": [
-            {{ printf "https://%s/*" $consoleHost | quote }},
-            {{ printf "https://*.%s/*" $defaultZone | quote }}
+            {{ include "bp-keycloak.importLiteral" (printf "https://%s/*" $consoleHost) }},
+            {{ include "bp-keycloak.importLiteral" (printf "https://*.%s/*" $defaultZone) }}
           ],
           "webOrigins": [
             "+"
@@ -328,11 +328,11 @@ data:
           "attributes": {
             "pkce.code.challenge.method": "S256",
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": {{ printf "https://%s/*" $consoleHost | quote }}
+            "post.logout.redirect.uris": {{ include "bp-keycloak.importLiteral" (printf "https://%s/*" $consoleHost) }}
           }
         },
         {
-          "clientId": {{ ($t.wordpress.clientID | default "wordpress") | quote }},
+          "clientId": {{ include "bp-keycloak.importLiteral" ($t.wordpress.clientID | default "wordpress") }},
           "name": "WordPress (Organization tenant — openid-connect-generic plugin)",
           "description": "Confidential OIDC client for the Organization WordPress. Auth-code flow; redirect URIs cover the openid-connect-generic plugin admin-ajax.php callback plus /wp-login.php fallback.",
           "enabled": true,
@@ -341,15 +341,15 @@ data:
           "directAccessGrantsEnabled": false,
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": false,
-          "secret": {{ $wpSecret | quote }},
+          "secret": {{ include "bp-keycloak.importLiteral" $wpSecret }},
           "redirectUris": [
             {{- range $i, $u := $wpRedirects }}
             {{- if $i }},{{ end }}
-            {{ $u | quote }}
+            {{ include "bp-keycloak.importLiteral" $u }}
             {{- end }}
           ],
           "webOrigins": [
-            {{ printf "https://%s" $wpHost | quote }}
+            {{ include "bp-keycloak.importLiteral" (printf "https://%s" $wpHost) }}
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -368,11 +368,11 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": {{ printf "https://%s/*" $wpHost | quote }}
+            "post.logout.redirect.uris": {{ include "bp-keycloak.importLiteral" (printf "https://%s/*" $wpHost) }}
           }
         },
         {
-          "clientId": {{ ($t.openclaw.clientID | default "openclaw") | quote }},
+          "clientId": {{ include "bp-keycloak.importLiteral" ($t.openclaw.clientID | default "openclaw") }},
           "name": "OpenClaw (Organization tenant — Claude UI)",
           "description": "Confidential OIDC client for the Organization tenant's OpenClaw deployment. Auth-code flow; redirect URI per #915 spec is /oauth/callback.",
           "enabled": true,
@@ -381,15 +381,15 @@ data:
           "directAccessGrantsEnabled": false,
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": false,
-          "secret": {{ $ocSecret | quote }},
+          "secret": {{ include "bp-keycloak.importLiteral" $ocSecret }},
           "redirectUris": [
             {{- range $i, $u := $ocRedirects }}
             {{- if $i }},{{ end }}
-            {{ $u | quote }}
+            {{ include "bp-keycloak.importLiteral" $u }}
             {{- end }}
           ],
           "webOrigins": [
-            {{ printf "https://%s" $ocHost | quote }}
+            {{ include "bp-keycloak.importLiteral" (printf "https://%s" $ocHost) }}
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -409,11 +409,11 @@ data:
           "attributes": {
             "pkce.code.challenge.method": "S256",
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": {{ printf "https://%s/*" $ocHost | quote }}
+            "post.logout.redirect.uris": {{ include "bp-keycloak.importLiteral" (printf "https://%s/*" $ocHost) }}
           }
         },
         {
-          "clientId": {{ ($t.stalwart.clientID | default "stalwart") | quote }},
+          "clientId": {{ include "bp-keycloak.importLiteral" ($t.stalwart.clientID | default "stalwart") }},
           "name": "Stalwart (Organization tenant — mail server OIDC)",
           "description": "Confidential OIDC client for Organization tenant Stalwart mail (client_credentials for IMAP/SMTP introspect + auth-code for webmail).",
           "enabled": true,
@@ -423,15 +423,15 @@ data:
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": true,
           "authorizationServicesEnabled": false,
-          "secret": {{ $swSecret | quote }},
+          "secret": {{ include "bp-keycloak.importLiteral" $swSecret }},
           "redirectUris": [
             {{- range $i, $u := $swRedirects }}
             {{- if $i }},{{ end }}
-            {{ $u | quote }}
+            {{ include "bp-keycloak.importLiteral" $u }}
             {{- end }}
           ],
           "webOrigins": [
-            {{ printf "https://%s" $swHost | quote }}
+            {{ include "bp-keycloak.importLiteral" (printf "https://%s" $swHost) }}
           ],
           "defaultClientScopes": [
             "web-origins",
@@ -456,7 +456,7 @@ data:
       "clientScopeMappings": {
         "realm-management": [
           {
-            "client": {{ ($t.stalwart.clientID | default "stalwart") | quote }},
+            "client": {{ include "bp-keycloak.importLiteral" ($t.stalwart.clientID | default "stalwart") }},
             "roles": [
               "view-users",
               "query-users"
@@ -466,9 +466,9 @@ data:
       },
       "users": [
         {
-          "username": {{ printf "service-account-%s" ($t.stalwart.clientID | default "stalwart") | quote }},
+          "username": {{ include "bp-keycloak.importLiteral" (printf "service-account-%s" ($t.stalwart.clientID | default "stalwart")) }},
           "enabled": true,
-          "serviceAccountClientId": {{ ($t.stalwart.clientID | default "stalwart") | quote }},
+          "serviceAccountClientId": {{ include "bp-keycloak.importLiteral" ($t.stalwart.clientID | default "stalwart") }},
           "clientRoles": {
             "realm-management": [
               "view-users",
@@ -476,17 +476,23 @@ data:
             ]
           }
         }
-        {{- if $t.adminEmail }},
+        {{- if $t.adminEmail }}
+        {{- /* The first owner's last name is the Organization's name where the
+        server takes it as a person's name, else the realm's name. */ -}}
+        {{- $ownerLastName := $t.displayName | default $t.realmName | toString }}
+        {{- if not (regexMatch `^[^<>&"$%!#?§;*~/\\|^=\[\]{}()\x00-\x1f\x7f-\x{9f}\x{2028}\x{2029}]+$` $ownerLastName) }}
+        {{- $ownerLastName = $t.realmName }}
+        {{- end }},
         {
           "username": "admin",
           "enabled": true,
-          "email": {{ $t.adminEmail | quote }},
+          "email": {{ include "bp-keycloak.importLiteral" $t.adminEmail }},
           "emailVerified": false,
           "firstName": "Admin",
-          "lastName": {{ ($t.displayName | default $t.realmName) | quote }},
+          "lastName": {{ include "bp-keycloak.importLiteral" $ownerLastName }},
           "groups": [
             {{- if $defaultGroup }}
-            {{ $defaultGroup | quote }}
+            {{ include "bp-keycloak.importLiteral" $defaultGroup }}
             {{- end }}
           ],
           "requiredActions": [

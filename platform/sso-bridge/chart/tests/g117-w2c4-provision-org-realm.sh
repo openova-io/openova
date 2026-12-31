@@ -125,7 +125,7 @@ assert_contains '/realms/\$\{slug\}/broker/sovereign-broker/endpoint' \
 echo "  PASS"
 
 echo "[g117-w2c4-provision-org-realm] Case 8: OpenBao secret path namespaced under org slug"
-assert_contains 'org/\$\{slug\}/keycloak/sovereign-broker-secret' \
+assert_contains 'org/\$1/keycloak/sovereign-broker-secret' \
   "OpenBao path MUST be namespaced under org slug to prevent cross-Org collision"
 echo "  PASS"
 
@@ -134,8 +134,8 @@ assert_contains 'missing org-slug label; skipping' \
   "must guard against ConfigMap with missing slug label"
 assert_contains 'missing data.org-realm.json; skipping' \
   "must guard against ConfigMap with missing realm JSON"
-assert_contains 'no sovereign-broker clientSecret; skipping' \
-  "must guard against realm JSON with missing broker secret (chart misrender)"
+assert_contains 'no sovereign-broker identity provider; skipping' \
+  "must guard against realm JSON with missing broker identity provider (chart misrender)"
 echo "  PASS"
 
 echo "[g117-w2c4-provision-org-realm] Case 10: anti-theater — no time.Sleep stand-in for KC ready"
@@ -151,7 +151,7 @@ echo "  PASS"
 echo "[g117-w2c4-provision-org-realm] Case 11: idempotent broker Client upsert (PUT on existing)"
 assert_contains 'PUT' \
   "must PUT existing broker Client (idempotent upsert by clientId)"
-assert_contains 'clientId=\$\{broker_client_id\}' \
+assert_contains 'app_reg_lookup "\$\{KC_REALM\}" "\$\{broker_client_id\}"' \
   "must look up existing broker Client by clientId (natural key)"
 echo "  PASS"
 
