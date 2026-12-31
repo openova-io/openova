@@ -152,7 +152,8 @@ func TestAUnitWithoutItsStateStopsStatePush(t *testing.T) {
 
 // TestAUnitSecretUnlikeTheBaseIsRefused: the unit reads its secrets from the
 // base's secret inputs, so a unit run with another secret is refused before
-// anything is committed.
+// anything is committed. The cloud's key is no such secret: whatever key the
+// parent ran the unit with, the unit gets the Sovereign's own.
 func TestAUnitSecretUnlikeTheBaseIsRefused(t *testing.T) {
 	w := unitWorld(t)
 	var vars map[string]interface{}
@@ -161,8 +162,14 @@ func TestAUnitSecretUnlikeTheBaseIsRefused(t *testing.T) {
 	b, _ := json.Marshal(vars)
 	w.addCustody(map[string][]byte{"tofu-state/" + unitFix + "/tofu.auto.tfvars.json": b})
 	_, err := w.run()
-	if err == nil || !strings.Contains(err.Error(), "the secret variable huawei_secret_key of the bootstrap unit provisioner-access is not the base's secret input huawei_secret_key") ||
-		strings.Contains(err.Error(), "another-sk") {
+	must(t, err)
+	w = unitWorld(t)
+	vars["dynadot_key"] = "another-dns/Fixture+Value=0008"
+	b, _ = json.Marshal(vars)
+	w.addCustody(map[string][]byte{"tofu-state/" + unitFix + "/tofu.auto.tfvars.json": b})
+	_, err = w.run()
+	if err == nil || !strings.Contains(err.Error(), "the secret variable dynadot_key of the bootstrap unit provisioner-access is not the base's secret input dynadot_key") ||
+		strings.Contains(err.Error(), "another-") {
 		t.Errorf("the run gave %v", err)
 	}
 	if st := w.status(); st["pivot.base-commit"] != "" || len(w.repo.Commits()) != 0 {
