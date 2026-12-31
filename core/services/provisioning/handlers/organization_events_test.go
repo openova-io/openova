@@ -35,7 +35,7 @@ func TestReadsOrganizationEvents(t *testing.T) {
 		},
 		{
 			subject: "catalyst.tenant.deleted", status: http.StatusOK,
-			method: http.MethodDelete, path: org + "/acme",
+			method: http.MethodDelete, path: org + "/acme?tenant=org-0001",
 			publishes: "provision.tenant_removed",
 		},
 		{
