@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -204,7 +205,7 @@ func npSubset(sel any, labels map[string]string) bool {
 // npAdmits reports whether the ingress of the NetworkPolicy np admits, on TCP
 // port, a pod with podLabels in the namespace ns. The policy's own namespace
 // is policyNS: a peer with a podSelector alone selects pods there.
-func npAdmits(np map[string]any, policyNS, ns string, podLabels map[string]string, port int) bool {
+func npAdmits(np map[string]any, policyNS, ns string, podLabels map[string]string, port any) bool {
 	nsLabels := map[string]string{"kubernetes.io/metadata.name": ns}
 	for _, r := range k86List(k86Get(np, "spec", "ingress")) {
 		portOK := len(k86List(k86Get(r, "ports"))) == 0
@@ -314,6 +315,81 @@ func TestOrganizationAgentSpace_AdmittedByTheAPIServer(t *testing.T) {
 	}
 }
 
+// The removal of an Organization clears its snapshots in the object store of
+// slot 86 (agent_snapshots.go): the store admits the agent-space Pods, and not
+// the main organization-controller, on the port of the address they are given.
+func TestOrganizationAgentSpace_AdmittedByTheSnapshotStore(t *testing.T) {
+	deps := renderOrgDeployments(t)
+	as, ctl := deps["catalyst-organization-agent-space"], deps["catalyst-organization-controller"]
+	if as == nil || ctl == nil {
+		t.Fatalf("the two Deployments of the organization-controller are not rendered (got %d)", len(deps))
+	}
+	raw := orgEnv(orgPodSpec(t, as))["CATALYST_AGENT_SNAPSHOT_STORE_URL"]
+	u, err := url.Parse(raw)
+	if err != nil || u.Port() == "" {
+		t.Fatalf("CATALYST_AGENT_SNAPSHOT_STORE_URL %q carries no host:port", raw)
+	}
+	host := strings.Split(u.Hostname(), ".")
+	if len(host) < 2 || host[1] != k86NS {
+		t.Fatalf("CATALYST_AGENT_SNAPSHOT_STORE_URL %q is not a Service of %s", raw, k86NS)
+	}
+	k := k86Load(t)
+	sub, err := k86PostRender(t, k.upstream["substrate"], k.releases["substrate"].renders)
+	if err != nil {
+		t.Fatalf("the postRenderers of slot 86 fail: %v", err)
+	}
+	var port any
+	for _, p := range k86List(k86Get(k86Find(sub, "Service", host[0]), "spec", "ports")) {
+		if fmt.Sprint(k86Get(p, "port")) == u.Port() {
+			port = k86Get(p, "targetPort")
+		}
+	}
+	// The policy names the container's port; the Service may name its number.
+	for _, c := range k86List(k86Get(k86Find(sub, "Deployment", host[0]), "spec", "template", "spec", "containers")) {
+		for _, p := range k86List(k86Get(c, "ports")) {
+			if fmt.Sprint(k86Get(p, "containerPort")) == fmt.Sprint(port) {
+				port = k86Get(p, "name")
+			}
+		}
+	}
+	np := k86Find(sub, "NetworkPolicy", host[0])
+	if port == nil || np == nil {
+		t.Fatalf("slot 86 renders no Service %s with port %s, or no NetworkPolicy of that name", host[0], u.Port())
+	}
+	if !npAdmits(np, k86NS, "catalyst-system", podLabels(as), port) {
+		t.Errorf("the NetworkPolicy %s does not admit the agent-space Pods on %v: no removal of an Organization would end; ingress %v",
+			host[0], port, k86Norm(k86Get(np, "spec", "ingress")))
+	}
+	if npAdmits(np, k86NS, "catalyst-system", podLabels(ctl), port) {
+		t.Errorf("the NetworkPolicy %s admits the main organization-controller Pods, which do not call the store", host[0])
+	}
+}
+
+// The path the Harness writes to is the path the removal clears.
+func TestOrganizationAgentSpace_ClearsThePathTheHarnessNames(t *testing.T) {
+	src, err := os.ReadFile("../../../core/controllers/organization/internal/controller/agent_snapshots.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^\t(agentSnapshot(?:Bucket|Root))\s*= "([^"]+)"`).FindAllStringSubmatch(string(src), -1) {
+		c[m[1]] = m[2]
+	}
+	place := "s3://" + c["agentSnapshotBucket"] + "/" + c["agentSnapshotRoot"]
+	for file, want := range map[string]string{
+		"harness.yaml":                        "location: " + place + "{{ .Release.Namespace }}/\n",
+		"agent-snapshot-location-policy.yaml": "location == '" + place + "' + object.metadata.namespace + '/'",
+	} {
+		got, err := os.ReadFile("../../../platform/kagent/chart/templates/" + file) //nolint:gosec // G304: a chart template of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(c) != 2 || !strings.Contains(string(got), want) {
+			t.Errorf("%s does not hold %q, which the controller clears (constants %v)", file, want, c)
+		}
+	}
+}
+
 func TestOrganizationAgentSpace_RendersOnlyWhenEnabled(t *testing.T) {
 	if deps := renderOrgDeployments(t, "controllers.organization.agentSpace.enabled=false"); deps["catalyst-organization-agent-space"] != nil {
 		t.Errorf("catalyst-organization-agent-space rendered with agentSpace.enabled=false")
@@ -336,6 +412,9 @@ func TestOrganizationAgentSpace_RendersOnlyWhenEnabled(t *testing.T) {
 	}
 	if v := orgEnv(pod)["CATALYST_AGENT_SPACE_API_URL"]; v != "https://api.ate-system.svc:443" {
 		t.Errorf("CATALYST_AGENT_SPACE_API_URL = %q, want https://api.ate-system.svc:443", v)
+	}
+	if v := orgEnv(pod)["CATALYST_AGENT_SNAPSHOT_STORE_URL"]; v != "http://rustfs.ate-system.svc:9000" {
+		t.Errorf("CATALYST_AGENT_SNAPSHOT_STORE_URL = %q, want http://rustfs.ate-system.svc:9000", v)
 	}
 	cs, _ := pod["containers"].([]any)
 	ctr, _ := cs[0].(map[string]any)
