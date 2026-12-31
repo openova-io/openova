@@ -65,7 +65,7 @@ export function withoutMember<M extends TeamMember>(members: readonly M[], membe
 
 /**
  * An application of the Organization signs people in with the Organization's own realm, and that realm holds
- * the people of the Organization's owners list (docs/adr/0050). An invitation and a removal on this page
+ * the people of the Organization's owners list (docs/adr/0069). An invitation and a removal on this page
  * change that list.
  */
 export const SIGN_IN_NOTE =
