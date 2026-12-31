@@ -111,7 +111,7 @@ What it promises, a setting for each host or path, the contract already gives: `
    ports again. The file in the fleet intent folder stays in Git and is not applied while the firewall is off; switched on again, it holds again.
 3. **Detect first, with one host that blocks.** `mode` is `detect` at level 1. The sign-in host blocks from the first day through
    `hostOverrides`: it is the most attacked host. The test `tests/waf/front` sends it what an ordinary user and an administrator send: a save, a
-   delete, and passwords with punctuation signs. All other hosts **of the shared Gateway** are watched and not yet protected. The hosts of
+   delete, passwords with punctuation signs, and the sign-in of `kubectl` and `bao`, which returns to `localhost`. All other hosts **of the shared Gateway** are watched and not yet protected. The hosts of
    the console Gateway, those of the Organizations included, are neither watched nor protected. The sovereign-admin turns a host to `block` by commit once its log shows no false match.
 4. **Fail closed.** `failureMode` stays `closed`, and a change is a commit of the sovereign-admin.
    *Only a well-formed host gets as far as the rules.* The route table and the firewall's rules both decide by the request's host, and they read it differently: Cilium gives each
@@ -142,6 +142,9 @@ What it promises, a setting for each host or path, the contract already gives: `
    The runbook (`docs/RUNBOOKS.md` section 16) describes the list. Every other field is judged, a secret in a partial import included,
    and a password in the form of another application can stand in the log where it looks like an attack: an exception for any field of that name on any host would hide attacks there. The methods `PUT`,
    `PATCH` and `DELETE` are ordinary on every host: a browser application saves and deletes with them. The rule set's own list has only `GET`, `HEAD`, `POST` and `OPTIONS`.
+   *The address a sign-in returns to may be a local one.* `kubectl` and `bao` sign in at `http://localhost`, and two rules (931100, 934110) refuse such an address in any field. These two, and no other rule,
+   do not judge `redirect_uri` on the sign-in server's own paths, nor the address fields of a client that its admin API saves. The sign-in server compares `redirect_uri` with the client's list and does not call it.
+   The address it does call, a client's `adminUrl`, stays judged. The runbook names what stays refused.
 10. **An edge node takes the front only when it holds the filter file.** A DaemonSet checks the file on its own node and labels the node, and the
    front selects that label. A new edge node without the file has no front and no traffic of its own listener. That the proof asks every edge node and counts such a one as red is NET-630.
 11. **A pack without host ports gets no firewall by default.** On Hetzner the gateway first moves to host ports of edge nodes (ADR-0026, CLD-184).

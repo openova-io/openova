@@ -123,3 +123,68 @@ func TestTheSignInHostTakesWhatItsUsersSend(t *testing.T) {
 		everyWayOn(http.StatusForbidden, r)
 	}
 }
+
+// TestTheSignInHostTakesTheAddressesOfItsClients: a program on a person's own
+// machine is given its answer at a loopback address. kubectl and bao, two
+// clients of the kit's realm, sign in that way, and an administrator saves such
+// a client. Rules 931100 and 934110 refuse these addresses anywhere else.
+func TestTheSignInHostTakesTheAddressesOfItsClients(t *testing.T) {
+	f := start(t, firewall(), nil, nil)
+	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+	json := map[string]string{"Content-Type": "application/json"}
+	const (
+		kubectl  = "http://localhost:8000"
+		bao      = "http://localhost:8250/oidc/callback"
+		loopback = "http://127.0.0.1:53682/callback"
+		evil     = "<script>alert(1)</script>"
+		clients  = "/admin/realms/one/clients"
+	)
+	oidc := "/realms/one/protocol/openid-connect/"
+	query := func(field, value string) string {
+		return url.Values{"client_id": {"cli"}, "response_type": {"code"}, "scope": {"openid"}, "state": {"5a1f"}, field: {value}}.Encode()
+	}
+	client := func(name, root, redirect string) string {
+		return fmt.Sprintf(`{"clientId":"cli","name":%q,"rootUrl":%q,"baseUrl":%q,"redirectUris":["https://app.%s/*","urn:ietf:wg:oauth:2.0:oob",%q,%q],"webOrigins":["+",%q]}`,
+			name, root, root, fqdn, redirect, redirect+"/*", root)
+	}
+	everyWayOn := func(name string, code int, r request) {
+		r.host = "block." + fqdn
+		for _, h2 := range []bool{false, true} {
+			r.h2 = h2
+			t.Run(name, func(t *testing.T) { f.want(t, code, r) })
+		}
+	}
+
+	for _, address := range []string{kubectl, bao, loopback} {
+		everyWayOn("sign-in "+address, http.StatusOK, request{path: oidc + "auth?" + query("redirect_uri", address)})
+		everyWayOn("the login form after it "+address, http.StatusOK, request{method: "POST", path: "/realms/one/login-actions/authenticate?session_code=abc&client_id=cli",
+			header: map[string]string{"Content-Type": form["Content-Type"], "Referer": "https://block." + fqdn + oidc + "auth?" + query("redirect_uri", address)}, body: "username=ada&password=a"})
+		everyWayOn("code to token "+address, http.StatusOK, request{method: "POST", path: oidc + "token", header: form,
+			body: url.Values{"grant_type": {"authorization_code"}, "client_id": {"cli"}, "code": {"5a1f"}, "code_verifier": {"abc"}, "redirect_uri": {address}}.Encode()})
+		everyWayOn("a new client "+address, http.StatusOK, request{method: "POST", path: clients, header: json, body: client("cli", address, address)})
+		everyWayOn("a client saved "+address, http.StatusOK, request{method: "PUT", path: clients + "/5a1f", header: json, body: client("cli", address, address)})
+	}
+
+	app := "https://app." + fqdn
+	entry := func(n int) string {
+		return `{"clientId":"cli","redirectUris":[` + strings.Repeat(`"`+app+`/*",`, n-1) + `"` + bao + `"]}`
+	}
+	everyWayOn("the last entry of the list", http.StatusOK, request{method: "PUT", path: clients + "/5a1f", header: json, body: entry(20)})
+
+	// Every other rule still judges these fields, and these two every other field.
+	for name, r := range map[string]request{
+		"an attack in the return address":           {path: oidc + "auth?" + query("redirect_uri", kubectl+"/"+evil)},
+		"an attack in the return address of a form": {method: "POST", path: oidc + "token", header: form, body: query("redirect_uri", kubectl+"/"+evil)},
+		"the address in another field":              {path: oidc + "auth?" + query("next", kubectl)},
+		"the address in another field of a form":    {method: "POST", path: oidc + "token", header: form, body: query("next", loopback)},
+		"the return address on another path":        {path: "/other?" + query("redirect_uri", kubectl)},
+		"an attack in a client's address":           {method: "PUT", path: clients + "/5a1f", header: json, body: client("cli", app, kubectl+"/"+evil)},
+		"the address in a client's name":            {method: "PUT", path: clients + "/5a1f", header: json, body: client(kubectl, app, app)},
+		"the address the server itself calls":       {method: "PUT", path: clients + "/5a1f", header: json, body: `{"clientId":"cli","adminUrl":"` + kubectl + `"}`},
+		"a client's field of another object":        {method: "PUT", path: "/admin/realms/one/users/5a1f", header: json, body: client("cli", app, kubectl)},
+		"an entry behind the list":                  {method: "PUT", path: clients + "/5a1f", header: json, body: entry(21)},
+		"a built-in client's variable":              {method: "PUT", path: clients + "/5a1f", header: json, body: client("cli", "${authBaseUrl}", "/realms/one/account")},
+	} {
+		everyWayOn(name, http.StatusForbidden, r)
+	}
+}

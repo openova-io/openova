@@ -4183,6 +4183,11 @@ What the firewall does not judge, on purpose:
   The list is exact: a secret under another name or on another path is judged, for example in a partial import (`/admin/realms/<realm>/partialImport`).
 
   An attack placed in one of them is not seen either. **Every other field is judged, a password of another application included.** Where such a value looks like an attack, the log holds the part that matched, and on a host in `block` the request is refused. So is a secret in an address, on every host. The list was measured with a stand-in behind the proxy, not with the real applications.
+- The addresses a sign-in returns to, by two rules only: 931100 and 934110, which refuse `localhost` and an address made of digits. `kubectl` and `bao login` sign in that way (`http://localhost:8000`, `http://localhost:8250/oidc/callback`). Every other rule judges these fields:
+  - on the paths under `/realms/`: `redirect_uri`, in the address and in a form;
+  - when the admin console creates or saves a client (`/admin/realms/<realm>/clients`): `rootUrl`, `baseUrl` and the first 20 entries of `redirectUris` and of `webOrigins`.
+
+  **Still refused on the sign-in host, with 403:** a local address in any other field, among them `post_logout_redirect_uri` (the return after a sign-out), a client's list of such addresses, its `adminUrl` and its logout address, which the sign-in server calls itself, the addresses of an identity provider, and a client that registers itself; and saving one of the built-in clients whose address holds a variable such as `${authBaseUrl}` (rules 932130 and 933135). To save one of these, set the sign-in host to `detect` in `hostOverrides` by commit, save, and set it back to `block`.
 - gRPC on a host that is only watched: its body passes, and the log has a line of rule 10033.
 
 **Before a host goes from `detect` to `block`**, read the matches in the log of `cilium-envoy` on every edge node. A host with `requestBody: pass` shows no match for its bodies: before that is taken away, know that a body of 128 KiB or more is refused from then on. A line names the path (`uri`), not the host that was asked: its field `hostname` is the server's own address.
