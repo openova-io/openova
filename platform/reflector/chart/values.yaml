@@ -9,7 +9,7 @@
 catalystBlueprint:
   upstream:
     chart: reflector
-    version: "7.1.288"
+    version: "10.0.81"
     repo: "https://emberstack.github.io/helm-charts"
 
 # ─── Upstream chart values (subchart key: reflector) ──────────────────────
@@ -28,15 +28,17 @@ reflector:
   replicaCount: 1
 
   # A watch session of the copier ends after at most this many seconds, and the
-  # next one lists every Secret, ConfigMap and Namespace again. That list is
-  # what puts back a copy the copier missed: reflector 7.1.288 fills a new
-  # namespace in one pass, the pass stops when any Secret is deleted while it
-  # runs, and only the end of the Secret session starts a full comparison.
-  # Upstream's default (empty) leaves the length to the API server, 30 to 60
-  # minutes, and a namespace stood without its pull login for 44 of them
-  # (Refs #7087, SOV-656). A session's end costs one re-list, the same load as
-  # a start of this Pod, which the memory limit below is sized for.
-  # Held by tests/watch-session-bounded.sh.
+  # next one lists every Secret, ConfigMap and Namespace again (SOV-656).
+  # Reflector 10.0.81 no longer needs it for a new namespace: its pass goes on
+  # when a Secret ends meanwhile (SOV-662). It still needs it for one case. A
+  # source and its copy are removed together, the copier finds the copy gone
+  # when it comes to delete it, and that answer ends its handling of Secrets
+  # (ResourceMirror.cs, OnResourceDelete is not guarded; the reader task in
+  # WatcherBackgroundService.cs ends without a word) until the session ends.
+  # Upstream's default (empty) is one hour. A session's end costs one re-list,
+  # the same load as a start of this Pod, which the memory limit below is sized
+  # for. Held by tests/watch-session-bounded.sh; test L3 of tests/copier-live
+  # turns red when upstream no longer needs it.
   configuration:
     watcher:
       timeout: 300
@@ -63,10 +65,9 @@ reflector:
   # about 2x headroom for the Secret volume to keep growing (every
   # Organization and Application adds Helm release Secrets).
   #
-  # Narrowing the watch is NOT possible on this upstream: reflector 7.1.288
-  # exposes only configuration.watcher.timeout (ES_Reflector__Watcher__Timeout);
-  # it has no namespace, label or field selector, and its ClusterRole is
-  # cluster-wide by design. ADR-0015 D1 kubeconfig mirroring and the
+  # Narrowing the watch does not make it smaller: reflector 10.0.81 has
+  # configuration.watcher.excludedNamespaces, but drops those objects only after
+  # it has received them, and its ClusterRole is cluster-wide by design. ADR-0015 D1 kubeconfig mirroring and the
   # secondary-region ghcr-pull fan-out both depend on this Pod staying up.
   resources:
     requests:
