@@ -269,7 +269,8 @@ batch() {
   release_cut "${args[@]}" "${GUARD_ARGS[@]}"
 }
 
-# node_content <commit>: the node content of a commit given with --commit (batch judges its own).
+# node_content <commit>: the node content of a commit given with --commit (batch judges its own):
+# its pin is whole, and no file it is built from changed after the commit it was built from.
 node_content() { release_cut node-content -repo "$ROOT" -commit "$1"; }
 
 # guards <commit>: the release guards on a commit given with --commit (batch runs them itself).

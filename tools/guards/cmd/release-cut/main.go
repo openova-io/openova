@@ -28,7 +28,8 @@
 //	    them: they name the images built from H, whose build ended behind a later merge.
 //	    The node content the result pins is then judged as the API judges it (nodecontent.go): a
 //	    provider's profile that needs it and a pair of values that is empty or incomplete refuse
-//	    the cut, named with the build that fills them.
+//	    the cut, named with the build that fills them. So does content that is older than the files
+//	    it is built from (builtfrom.go), named with the files and the commits that changed them.
 //	(b) the release set is what -content-check (scripts/check-chart-content-after-version.py)
 //	    lists on the result; leaves first, the umbrella products/catalyst/chart last. Each chart
 //	    gets the registry's highest version + 1 unless the registry holds a version whose content

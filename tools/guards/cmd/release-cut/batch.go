@@ -408,7 +408,7 @@ func makeCut(o cutOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := checkNodeContent(w, judged); err != nil {
+	if err := checkNodeContent(w, judged, head); err != nil {
 		return "", err
 	}
 	if err := pins.readPins(o, w); err != nil {
