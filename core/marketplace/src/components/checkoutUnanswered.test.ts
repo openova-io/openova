@@ -134,7 +134,7 @@ function server(path: string, method: string, body: any, key: string | null): { 
     // The customer's own Organization that nobody paid is his to order.
     if (taken?.status === 'pending_payment') return { status: 201, body: taken };
     if (taken) return { status: 409, body: { error: 'slug is already taken' } };
-    const o = { id: `tenant-${++created}`, slug: body.slug, status: 'pending_payment' };
+    const o = { id: `tenant-${++created}`, slug: body.slug, status: 'pending_payment', parent_domain: body.parent_domain };
     orgs.push(o);
     return { status: 201, body: o };
   }
@@ -775,7 +775,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
 
     // The browser made this Organization earlier and nobody paid for it yet.
     function knownOrganization() {
-      orgs.push({ id: 'tenant-1', slug: 'demo-co', status: 'pending_payment' });
+      orgs.push({ id: 'tenant-1', slug: 'demo-co', status: 'pending_payment', parent_domain: CART.tld });
       created = 1;
       localStorage.setItem(tenantCacheKey('user-1', 'm', 'demo-co'), 'tenant-1');
     }

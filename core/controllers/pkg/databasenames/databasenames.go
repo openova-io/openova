@@ -1,4 +1,7 @@
-package render
+// Package databasenames names the CNPG Clusters of an Application, as its
+// Blueprint declares them. The application-controller fences releases with it,
+// and catalyst-api asks with it whose database a name is.
+package databasenames
 
 import (
 	"crypto/sha256"
@@ -49,14 +52,14 @@ type chartFullnameRule struct {
 	Overridable bool `json:"overridable,omitempty"`
 }
 
-// DatabaseClusterNames are the CNPG Clusters one release of bp owns, by the
+// Of returns the CNPG Clusters one release of bp owns, by the
 // declaration of the Blueprint. regions are the region ids of the Sovereign:
 // a chart that names a Cluster per region gets the name of every one, so a
 // move between regions cuts no database. declared is false for a Blueprint
 // without the declaration (and for no Blueprint): it may have a database, and
 // only a read of the cluster can name it. A declaration that cannot be read,
 // or that gives no name, is an error, never an empty answer.
-func DatabaseClusterNames(bp *unstructured.Unstructured, release string, values map[string]interface{}, regions []string) (names []string, declared bool, err error) {
+func Of(bp *unstructured.Unstructured, release string, values map[string]interface{}, regions []string) (names []string, declared bool, err error) {
 	if bp == nil {
 		return nil, false, nil
 	}

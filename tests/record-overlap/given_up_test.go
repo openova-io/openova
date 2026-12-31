@@ -207,6 +207,8 @@ func TestAnAnnouncementIsTakenOverWithWhatWasPaid(t *testing.T) {
 	ctx := context.Background()
 	name := newDatabase(t)
 	s := store.New(client, name)
+	var ahead time.Duration
+	s.SetClock(func() time.Time { return time.Now().Add(ahead) })
 	o := newOrganization(t, s, unpaid)
 	paid := store.Commerce{PlanID: "s", OrderID: "order-1", Cart: &store.Cart{Apps: []string{paidApp}}}
 	_, err := s.LaunchTenant(ctx, o.ID, unpaid, launched, "", paid)
@@ -223,7 +225,12 @@ func TestAnAnnouncementIsTakenOverWithWhatWasPaid(t *testing.T) {
 	if o = read(t, s, o.ID); o.PlanID != "xl" {
 		t.Errorf("before its time the plan became %q", o.PlanID)
 	}
-	set(bson.D{{Key: "announce_by", Value: time.Now().Add(-time.Second)}})
+	// Another machine's clock says that it is overdue; that decides nothing.
+	set(bson.D{{Key: "announce_by", Value: time.Now().Add(-time.Hour)}})
+	if l, err := s.TakeOverAnnouncement(ctx, o.ID, launched, paid); err != nil || l != nil {
+		t.Fatalf("by the other clock: %v, %v, want nothing", l, err)
+	}
+	ahead = store.AnnounceLimit
 	l, err := s.TakeOverAnnouncement(ctx, o.ID, launched, paid)
 	must(t, err)
 	o = read(t, s, o.ID)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
@@ -16,15 +17,21 @@ import (
 // what readEpochs reads, so a caller that rebuilds a projection from the Organization's decisions sees the
 // Contexts the duplicate rule saw.
 func Applications(ctx context.Context, d Deps, org string) ([]*unstructured.Unstructured, error) {
+	apps, _, err := ReadApplications(ctx, d, org)
+	return apps, err
+}
+
+// ReadApplications is Applications together with the paths of the files it leaves out because they do not
+// parse, for a caller to whom such a file is no absence: nobody can tell what it would install.
+func ReadApplications(ctx context.Context, d Deps, org string) (apps []*unstructured.Unstructured, unread []string, err error) {
 	scope, repo := gitwrite.OrgIntent(org), TenantRepo(org)
 	entries, err := d.Git.List(ctx, scope, repo, ApplicationsDir)
 	if errors.Is(err, gitwrite.ErrNotFound) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []*unstructured.Unstructured
 	for _, en := range entries {
 		if en.IsDir || (!strings.HasSuffix(en.Path, ".yaml") && !strings.HasSuffix(en.Path, ".yml")) {
 			continue
@@ -34,12 +41,14 @@ func Applications(ctx context.Context, d Deps, org string) ([]*unstructured.Unst
 			continue // removed between the listing and the read: the repository no longer holds it
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if o, ok := parseFile(b); ok {
-			out = append(out, o)
+			apps = append(apps, o)
+		} else if yaml.Unmarshal(b, &map[string]any{}) != nil { // an empty file is none
+			unread = append(unread, en.Path)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].GetName() < out[j].GetName() })
-	return out, nil
+	sort.Slice(apps, func(i, j int) bool { return apps[i].GetName() < apps[j].GetName() })
+	return apps, unread, nil
 }
