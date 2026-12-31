@@ -16,7 +16,7 @@ var _ providers.AccountMatcher = (*Provider)(nil)
 // the account it stands in; GetCallerIdentity, which no policy can deny, names
 // the one of the key. A state without an arn is matched by the key itself.
 func (p *Provider) MatchAccount(ctx context.Context, creds providers.ProviderCreds, made providers.Made) error {
-	status, body, err := p.callerIdentity(ctx, creds)
+	status, body, _, err := p.callerIdentity(ctx, creds)
 	if err != nil {
 		return err
 	}
