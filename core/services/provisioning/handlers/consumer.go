@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -122,6 +123,10 @@ type appChangeData struct {
 	// per-Org console's zone (console==apps invariant under the honored TLD).
 	// Empty → the apps fall back to the Sovereign's primary apps pool, unchanged.
 	ParentDomain string `json:"parent_domain"`
+	// AppRequest is the tenant service's number of this request. Every outcome
+	// carries it back (day2Outcome), so that the record of the Organization
+	// tells the outcome of the last request from one that was replaced.
+	AppRequest int64 `json:"app_request"`
 }
 
 func (h *Handler) handleAppInstallRequested(ctx context.Context, event *events.Event) error {
@@ -166,8 +171,13 @@ func day2Key(key, eventID string) string {
 //	old or more
 //	refusal               the Job ends failed with the refusal;
 //	                      provision.app_failed: nil
+//	a later request       the Job ends failed (stillWanted); the products no
+//	replaced this one     later request is for hear provision.app_failed: nil
 //	the Job is completed  a duplicate: nil, nothing runs
 //	the Job is held       error: the event comes again
+//
+// A failure that nobody takes leaves the Job open too: the event comes again,
+// so the Organization's record always hears how the change ended.
 //
 // failed is the payload of provision.app_failed; "error" is added.
 func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string, fresh *store.Job, failed map[string]any, tail func(*store.Job)) error {
@@ -188,6 +198,17 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 		return nil
 	}
 	reason := err.Error()
+	var replaced *replacedRequest
+	if errors.As(err, &replaced) {
+		slog.Info("day-2 change: replaced by a later request, not carried out", "op", op, "tenant", data.TenantSlug,
+			"app", data.AppSlug, "job_id", job.ID, "app_request", data.AppRequest, "reason", reason)
+		if len(replaced.left) == 0 { // the later request says what became of them
+			h.markJobStep(ctx, job, 0, "failed", reason)
+			h.finalizeJob(ctx, job, "failed", reason)
+			return nil
+		}
+		failed["app_slug"] = replaced.left[0]
+	}
 	if transientChange(err) {
 		if time.Since(job.CreatedAt) < Day2GiveUpAfter {
 			h.markJobStep(ctx, job, 0, "pending", "waiting for catalyst-api, asked again: "+reason)
@@ -197,10 +218,13 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 		}
 		reason = fmt.Sprintf("catalyst-api did not commit the change in the %v after it was asked for; its last answer: %s", Day2GiveUpAfter, reason)
 	}
+	failed["error"] = reason
+	if err := h.sendEvent("provision.app_failed", data.TenantID, failed); err != nil {
+		h.markJobStep(ctx, job, 0, "pending", reason)
+		return fmt.Errorf("the failure of the %s of %s is not announced: %w", op, data.AppSlug, err)
+	}
 	h.markJobStep(ctx, job, 0, "failed", reason)
 	h.finalizeJob(ctx, job, "failed", reason)
-	failed["error"] = reason
-	h.publishEvent(ctx, "provision.app_failed", data.TenantID, failed)
 	return nil
 }
 
@@ -217,25 +241,131 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 // CancelAllFor(slug) at the top of teardown so in-flight waits for a doomed
 // tenant stop immediately instead of polling a terminating namespace.
 func (h *Handler) runInstallJob(ctx context.Context, data appChangeData) error {
-	return h.runDay2Job(ctx, data, "install", h.newInstallJob(ctx, data), map[string]any{
-		"app_slug":   data.AppSlug,
-		"app_id":     data.AppID,
-		"deploy_ids": data.DeployIDs,
-		"action":     "install",
-	}, func(job *store.Job) { h.launchInstallWaitTail(data, job) })
+	return h.runDay2Job(ctx, data, "install", h.newInstallJob(ctx, data), day2Outcome(data, "install"),
+		func(job *store.Job) { h.launchDay2Tail(data, job) })
 }
 
-// launchInstallWaitTail forks the async tail of an install (steps 1-2: pod-ready
-// wait + terminal event publish) after catalyst-api has committed the
-// Applications. Detached from the caller ctx so the consumer ack can happen
-// immediately; registered in day2Cancels so handleTenantDeleted can preempt.
-func (h *Handler) launchInstallWaitTail(data appChangeData, job *store.Job) {
+// day2Outcome is what every outcome of a day-2 change says.
+func day2Outcome(data appChangeData, op string) map[string]any {
+	out := map[string]any{
+		"app_slug":    data.AppSlug,
+		"app_id":      data.AppID,
+		"action":      op,
+		"app_request": data.AppRequest,
+	}
+	if op == "install" {
+		out["deploy_ids"] = data.DeployIDs
+	}
+	return out
+}
+
+// launchDay2Tail forks the async tail of a change that catalyst-api has
+// committed (steps 1-2: the wait and the terminal event). Detached from the
+// caller ctx so the consumer ack can happen immediately; registered in
+// day2Cancels so handleTenantDeleted can preempt.
+//
+// A tail that panics ends like any other: the panic is logged and the change
+// gets its outcome, so no app stays "installing" for ever.
+func (h *Handler) launchDay2Tail(data appChangeData, job *store.Job) {
 	waitCtx, cancel := h.day2Cancels.Register(context.Background(), data.TenantSlug, job.ID)
+	uninstall := job.Kind == "uninstall"
 	go func() {
+		// The end may not have been taken, or not written to the Job.
+		defer h.resumeLater(context.Background())
 		defer cancel()
 		defer h.day2Cancels.Unregister(data.TenantSlug, job.ID)
+		defer func() {
+			r := recover()
+			if r == nil {
+				return
+			}
+			slog.Error("day-2 change: the wait panicked", "tenant", data.TenantSlug, "app", data.AppSlug,
+				"job_id", job.ID, "panic", r, "stack", string(debug.Stack()))
+			if uninstall {
+				h.endUninstall(waitCtx, data, job, "still reconciling")
+				return
+			}
+			h.failInstall(waitCtx, data, job, data.AppSlug, "the wait for the app broke off")
+		}()
+		if uninstall {
+			h.waitAndFinalizeUninstall(waitCtx, data, job)
+			return
+		}
 		h.waitAndFinalizeInstall(waitCtx, data, job)
 	}()
+}
+
+// day2ResumeAfter is when a wait that left its Job running is taken over: the
+// lease has passed, with room for a process that a rollout still lets run
+// beside the new one.
+const day2ResumeAfter = day2AttemptLease + 5*time.Minute
+
+// ResumeDay2Jobs takes over the committed changes whose tail is gone with an
+// earlier process: at the start those whose lease has passed, and once more
+// when the lease of every other one has. A tail writes to its Job at least
+// every 10 minutes (one product's wait), so a Job that did not move for
+// day2AttemptLease has none. A tail of this process that leaves its Job running
+// sets its own timer (launchDay2Tail); nothing reads the Jobs in a loop. Two
+// processes that take the same Job in the same moment both wait and both
+// report with the same request number: the record keeps the outcome that comes
+// last, which is the same one when both waits end alike. A Job that is taken
+// over is only waited for and announced: catalyst-api is not asked again, so
+// two processes never carry out one change here (TakeAbandonedJob).
+func (h *Handler) ResumeDay2Jobs(ctx context.Context) {
+	h.resumeLater(ctx)
+	h.resumeAbandonedJobs(ctx)
+}
+
+// resumeLater looks for abandoned Jobs once, when the lease of a Job that
+// moved just now has passed.
+func (h *Handler) resumeLater(ctx context.Context) {
+	after := h.after
+	if after == nil {
+		after = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
+	}
+	after(day2ResumeAfter, func() { h.resumeAbandonedJobs(ctx) })
+}
+
+func (h *Handler) resumeAbandonedJobs(ctx context.Context) {
+	for ctx.Err() == nil {
+		job, err := h.jobs().TakeAbandonedJob(ctx, time.Now().UTC().Add(-day2AttemptLease))
+		if err != nil {
+			slog.Error("day-2 change: the abandoned Jobs cannot be read", "error", err)
+			h.resumeLater(ctx)
+			return
+		}
+		if job == nil {
+			return
+		}
+		slog.Warn("day-2 change: an abandoned wait is taken over", "tenant", job.TenantSlug, "app", job.AppSlug, "job_id", job.ID)
+		h.launchDay2Tail(appChangeData{
+			TenantID: job.TenantID, TenantSlug: job.TenantSlug, AppSlug: job.AppSlug, AppID: job.AppID,
+			DeployIDs: job.DeployIDs, DeploySlugs: job.DeploySlugs, AppRequest: job.AppRequest,
+		}, job)
+	}
+}
+
+// cancelDay2 ends the Job of a wait that the deletion of its Organization
+// stopped. Nothing is announced: the record goes away. The writes outlive the
+// cancelled ctx.
+func (h *Handler) cancelDay2(ctx context.Context, job *store.Job) {
+	const reason = "canceled: tenant deletion preempted wait"
+	ctx = context.WithoutCancel(ctx)
+	h.markJobStep(ctx, job, 1, "failed", reason)
+	h.finalizeJob(ctx, job, "failed", reason)
+}
+
+// failInstall announces that slug, a product of the install, did not come up,
+// and then ends the Job. An announcement that nobody took leaves the Job
+// running: resumeLater repeats the tail.
+func (h *Handler) failInstall(ctx context.Context, data appChangeData, job *store.Job, slug, reason string) {
+	failed := day2Outcome(data, "install")
+	failed["app_slug"], failed["error"] = slug, reason
+	if err := h.sendEvent("provision.app_failed", data.TenantID, failed); err != nil {
+		return
+	}
+	h.markJobStep(ctx, job, 1, "failed", reason)
+	h.finalizeJob(ctx, job, "failed", reason)
 }
 
 // waitAndFinalizeInstall runs the async tail of an install job: wait for each
@@ -253,42 +383,36 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 	// step 0 asked catalyst-api for.
 	waitSlugs, err := day2Products(data, "install")
 	if err != nil {
-		h.markJobStep(ctx, job, 1, "failed", err.Error())
-		h.finalizeJob(ctx, job, "failed", err.Error())
+		h.failInstall(ctx, data, job, data.AppSlug, err.Error())
 		return
 	}
+	ready := h.ready
+	if ready == nil {
+		ready = h.waitForVclusterApp
+	}
 	for _, slug := range waitSlugs {
-		if err := h.waitForVclusterApp(ctx, hostNS, slug, 10*time.Minute); err != nil {
+		if err := ready(ctx, hostNS, slug, 10*time.Minute); err != nil {
 			if ctx.Err() != nil {
 				slog.Warn("day-2 install: wait canceled — tenant delete preempted",
 					"tenant", data.TenantSlug, "app", slug, "job_id", job.ID)
-				h.markJobStep(ctx, job, 1, "failed", "canceled: tenant deletion preempted wait")
-				h.finalizeJob(ctx, job, "failed", "canceled: tenant deletion preempted wait")
+				h.cancelDay2(ctx, job)
 				return
 			}
 			slog.Error("day-2 install: pod not ready", "tenant", data.TenantSlug, "app", slug, "error", err)
-			h.markJobStep(ctx, job, 1, "failed", err.Error())
-			h.finalizeJob(ctx, job, "failed", err.Error())
-			h.publishEvent(ctx, "provision.app_failed", data.TenantID, map[string]any{
-				"app_slug":   slug,
-				"app_id":     data.AppID,
-				"deploy_ids": data.DeployIDs,
-				"action":     "install",
-				"error":      err.Error(),
-			})
+			h.failInstall(ctx, data, job, slug, err.Error())
 			return
 		}
+		// The Job moves with every product: this wait is not abandoned.
+		if err := h.jobs().UpdateJobStep(ctx, job.ID, 1, job.Steps[1]); err != nil {
+			slog.Error("update job step", "job_id", job.ID, "idx", 1, "error", err)
+		}
+	}
+	if err := h.sendEvent("provision.app_ready", data.TenantID, day2Outcome(data, "install")); err != nil {
+		return // resumeLater repeats the tail.
 	}
 	h.markJobStep(ctx, job, 1, "completed", "ok")
 	h.markJobStep(ctx, job, 2, "completed", "ok")
-	job.Status = "succeeded"
 	h.finalizeJob(ctx, job, "succeeded", "")
-	h.publishEvent(ctx, "provision.app_ready", data.TenantID, map[string]any{
-		"app_slug":   data.AppSlug,
-		"app_id":     data.AppID,
-		"deploy_ids": data.DeployIDs,
-		"action":     "install",
-	})
 
 	slog.Info("day-2 install completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
 }
@@ -323,19 +447,8 @@ func (h *Handler) handleAppUninstallRequested(ctx context.Context, event *events
 // Same Job rules as runInstallJob (runDay2Job).
 func (h *Handler) runUninstallJob(ctx context.Context, data appChangeData) error {
 	purged, retained := h.computePurgeRetention(ctx, data)
-	return h.runDay2Job(ctx, data, "uninstall", h.newUninstallJob(ctx, data, purged, retained), map[string]any{
-		"app_slug": data.AppSlug,
-		"app_id":   data.AppID,
-		"action":   "uninstall",
-	}, func(job *store.Job) {
-		// Steps 1-2 ASYNC: pod-gone wait + terminal event publish.
-		waitCtx, cancel := h.day2Cancels.Register(context.Background(), data.TenantSlug, job.ID)
-		go func() {
-			defer cancel()
-			defer h.day2Cancels.Unregister(data.TenantSlug, job.ID)
-			h.waitAndFinalizeUninstall(waitCtx, data, job)
-		}()
-	})
+	return h.runDay2Job(ctx, data, "uninstall", h.newUninstallJob(ctx, data, purged, retained), day2Outcome(data, "uninstall"),
+		func(job *store.Job) { h.launchDay2Tail(data, job) })
 }
 
 // waitAndFinalizeUninstall runs the async tail of an uninstall job: wait for
@@ -355,8 +468,7 @@ func (h *Handler) waitAndFinalizeUninstall(ctx context.Context, data appChangeDa
 		if ctx.Err() != nil {
 			slog.Warn("day-2 uninstall: wait canceled — tenant delete preempted",
 				"tenant", data.TenantSlug, "app", data.AppSlug, "job_id", job.ID)
-			h.markJobStep(ctx, job, 1, "failed", "canceled: tenant deletion preempted wait")
-			h.finalizeJob(ctx, job, "failed", "canceled: tenant deletion preempted wait")
+			h.cancelDay2(ctx, job)
 			return
 		}
 		slog.Warn("day-2 uninstall: pod still present after wait — Flux will continue reconciling",
@@ -364,18 +476,21 @@ func (h *Handler) waitAndFinalizeUninstall(ctx context.Context, data appChangeDa
 		// Don't fail the job — Flux will continue reconciling and pods go away
 		// shortly after. The UI already reflects "removed" once this step
 		// completes; users don't need to block on a slow prune.
-		h.markJobStep(ctx, job, 1, "completed", "still reconciling")
-	} else {
-		h.markJobStep(ctx, job, 1, "completed", "ok")
+		h.endUninstall(ctx, data, job, "still reconciling")
+		return
 	}
+	h.endUninstall(ctx, data, job, "ok")
+}
+
+// endUninstall announces the removal and then ends the Job. An announcement
+// that nobody took leaves the Job running: resumeLater repeats the tail.
+func (h *Handler) endUninstall(ctx context.Context, data appChangeData, job *store.Job, waited string) {
+	if err := h.sendEvent("provision.app_removed", data.TenantID, day2Outcome(data, "uninstall")); err != nil {
+		return
+	}
+	h.markJobStep(ctx, job, 1, "completed", waited)
 	h.markJobStep(ctx, job, 2, "completed", "ok")
-	job.Status = "succeeded"
 	h.finalizeJob(ctx, job, "succeeded", "")
-	h.publishEvent(ctx, "provision.app_removed", data.TenantID, map[string]any{
-		"app_slug": data.AppSlug,
-		"app_id":   data.AppID,
-		"action":   "uninstall",
-	})
 	slog.Info("day-2 uninstall completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
 }
 
@@ -1095,16 +1210,24 @@ func (h *Handler) updateProgress(ctx context.Context, provisionID string, progre
 }
 
 func (h *Handler) publishEvent(_ context.Context, eventType, tenantID string, data any) {
+	_ = h.sendEvent(eventType, tenantID, data)
+}
+
+// sendEvent publishes an event and says whether the broker took it. It logs
+// the error.
+func (h *Handler) sendEvent(eventType, tenantID string, data any) error {
 	event, err := events.NewEvent(eventType, "provisioning", tenantID, data)
 	if err != nil {
 		slog.Error("failed to create event", "type", eventType, "error", err)
-		return
+		return err
 	}
 	pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := h.Producer.Publish(pubCtx, topicProvisionEvents, event); err != nil {
 		slog.Error("failed to publish event", "type", eventType, "error", err)
+		return err
 	}
+	return nil
 }
 
 // buildProvisionSteps returns the provisioning timeline exactly as the funnel
