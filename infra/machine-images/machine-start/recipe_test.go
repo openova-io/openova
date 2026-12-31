@@ -23,30 +23,34 @@ var firmwareWriters = map[string]struct {
 	"csiostor": {"pci:v00001425d00006692sv00001425sd00000000bc01sc00i00", []string{"alias=pci:v00001425d00006692sv*sd*bc*sc*i*", "softdep=pre: cxgb4"}},
 }
 
-const steps = "../openeuler-24.03-arm64/steps"
-
-// stepFiles gives the files that the steps of the recipe put into one folder of the image.
-func stepFiles(t *testing.T, folder string) []string {
+// run runs one of the scripts below in the folder of the recipe's steps. The programs of the package
+// kmod are not on the PATH of every ordinary user.
+func run(t *testing.T, script *exec.Cmd) string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(steps, "*", "root", folder, "*.conf"))
+	script.Dir = "../openeuler-24.03-arm64/steps"
+	script.Env = append(script.Environ(), "PATH="+os.Getenv("PATH")+":/usr/sbin:/sbin")
+	out, err := script.CombinedOutput()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v: %s", err, out)
 	}
-	return files
+	return string(out)
 }
 
 // module gives the smallest file that depmod and modprobe take for a driver: it only says about
 // itself what is in modinfo.
 func module(t *testing.T, modinfo []string) []byte {
 	t.Helper()
-	info := strings.Join(modinfo, "\x00") + "\x00"
-	names := "\x00.modinfo\x00.shstrtab\x00"
+	const names = "\x00.modinfo\x00.shstrtab\x00"
 	const head, section = 64, 64
+	var info [256]byte
+	if n := copy(info[:], strings.Join(modinfo, "\x00")); n == len(info) {
+		t.Fatal("the text about the driver is too long for this test")
+	}
 	h := elf.Header64{Type: uint16(elf.ET_REL), Machine: uint16(elf.EM_AARCH64), Version: 1, Ehsize: head, Shentsize: section, Shnum: 3, Shstrndx: 2,
 		Shoff: uint64(head + len(info) + len(names))}
 	copy(h.Ident[:], []byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)})
 	var b bytes.Buffer
-	for _, part := range []any{h, []byte(info), []byte(names), elf.Section64{},
+	for _, part := range []any{h, info, []byte(names), elf.Section64{},
 		elf.Section64{Name: 1, Type: uint32(elf.SHT_PROGBITS), Off: head, Size: uint64(len(info)), Addralign: 1},
 		elf.Section64{Name: 10, Type: uint32(elf.SHT_STRTAB), Off: uint64(head + len(info)), Size: uint64(len(names)), Addralign: 1}} {
 		if err := binary.Write(&b, binary.LittleEndian, part); err != nil {
@@ -58,47 +62,34 @@ func module(t *testing.T, modinfo []string) []byte {
 
 func write(t *testing.T, file string, content []byte) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(file, content, 0o644); err != nil {
+	if err := os.WriteFile(file, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// kmod runs a program of the package kmod, which is not on the PATH of every ordinary user.
-func kmod(t *testing.T, program string, args ...string) string {
-	t.Helper()
-	path, err := exec.LookPath(program)
-	if err != nil {
-		path = filepath.Join("/usr/sbin", program)
-	}
-	out, err := exec.Command(path, args...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("%s: %v: %s", program, err, out)
-	}
-	return string(out)
 }
 
 // The real modprobe is asked for the driver of a card, with the image's own settings and drivers
 // that say the same about themselves as those of the kernel. Only usr/lib/modprobe.d counts: dracut
 // leaves etc/modprobe.d out of a start-up image that is made for other machines.
 func TestNoDriverWritesFirmwareByItself(t *testing.T) {
-	const kernel = "6.6.0"
-	root, none, ours := t.TempDir(), t.TempDir(), t.TempDir()
+	const (
+		index = `depmod -b "$ROOT" 6.6.0`
+		// SETTINGS is a pattern: every folder that it names counts.
+		ask  = `for d in $SETTINGS; do c+=(-C "$d"); done; modprobe "${c[@]}" -d "$ROOT" -S 6.6.0 -n -v "$NAME"`
+		ours = "*/root/usr/lib/modprobe.d"
+	)
+	root, none := t.TempDir(), t.TempDir()
 	for name, driver := range firmwareWriters {
-		write(t, filepath.Join(root, "lib/modules", kernel, "kernel", name+".ko"), module(t, driver.modinfo))
+		write(t, filepath.Join(root, "lib/modules/6.6.0/kernel", name+".ko"), module(t, driver.modinfo))
 	}
-	kmod(t, "depmod", "-b", root, kernel)
-	for _, file := range stepFiles(t, "usr/lib/modprobe.d") {
-		b, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(ours, filepath.Base(file)), b)
-	}
+	t.Setenv("ROOT", root)
+	run(t, exec.Command("bash", "-c", index))
 	loads := func(settings, name, driver string) (bool, string) {
-		out := kmod(t, "modprobe", "-C", settings, "-d", root, "-S", kernel, "-n", "-v", name)
+		t.Setenv("SETTINGS", settings)
+		t.Setenv("NAME", name)
+		out := run(t, exec.Command("bash", "-c", ask))
 		return strings.Contains(out, "/"+driver+".ko"), out
 	}
 	for name, driver := range firmwareWriters {
@@ -122,18 +113,14 @@ func TestNoDriverWritesFirmwareByItself(t *testing.T) {
 // worked out as dracut 059 does it: a name that is also asked for stays in.
 func TestStartUpImageLeavesFirmwareWritersOut(t *testing.T) {
 	const omitted = `
-for f in $(printf '%s\n' "$@" | awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2); do . "$f"; done
+for f in $(printf '%s\n' */root/etc/dracut.conf.d/*.conf | awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2); do . "$f"; done
 for d in $omit_drivers; do
   [[ " $drivers $add_drivers " == *\ $d\ * ]] && continue
   [[ " $drivers $force_drivers " == *\ $d\ * ]] && continue
   omit+="^$d$|"
 done
 echo "${omit%|}"`
-	out, err := exec.Command("bash", append([]string{"-c", omitted, "omitted"}, stepFiles(t, "etc/dracut.conf.d")...)...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	pattern := strings.TrimSpace(string(out))
+	pattern := strings.TrimSpace(run(t, exec.Command("bash", "-c", omitted)))
 	left := regexp.MustCompile(pattern)
 	for name := range firmwareWriters {
 		if pattern == "" || !left.MatchString(name) {
