@@ -112,6 +112,7 @@ type node struct {
 	calls   [][]string
 	sshdOut string
 	sshdErr error
+	sshd    func(args []string) ([]byte, error) // answers in place of sshdOut and sshdErr; nil: nobody
 	addErr  error
 	signals []int
 	sigErr  error
@@ -136,6 +137,9 @@ func newNode(t *testing.T, passwd string) *node {
 		n.calls = append(n.calls, append([]string{name}, args...))
 		if name == useradd {
 			return []byte("useradd said no"), n.addErr
+		}
+		if n.sshd != nil {
+			return n.sshd(args)
 		}
 		return []byte(n.sshdOut), n.sshdErr
 	}
@@ -184,6 +188,7 @@ func TestTrustAFreshNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := [][]string{
+		{sshd, "-T", "-C", "user=catalyst,host=localhost,addr=127.0.0.1"},
 		{useradd, "--create-home", "--shell", "/bin/bash", "--password", "*", "catalyst"},
 		{sshd, "-T", "-C", "user=catalyst,host=localhost,addr=127.0.0.1"},
 	}
@@ -224,7 +229,7 @@ func TestTrustAgainChangesNothingAndSignals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(n.calls) != 1 || n.calls[0][0] != sshd {
+	if len(n.calls) != 2 || n.calls[0][0] != sshd || n.calls[1][0] != sshd {
 		t.Errorf("calls %q, want sshd -T alone: the login exists", n.calls)
 	}
 	joined := strings.Join(ev, "\n")
@@ -333,7 +338,7 @@ func TestTrustANodeThatReadsNoDropIn(t *testing.T) {
 func TestTrustPutsTheConfigurationBack(t *testing.T) {
 	n := newNode(t, passwd)
 	n.file(t, MainFile, "Port 22\n")
-	n.sshdErr = errors.New("exit status 255")
+	n.sshd = n.reads(t, false)
 	if _, err := Trust(context.Background(), n.root, "catalyst", "acc.guacamole.catalyst", []string{caKey}); err == nil {
 		t.Fatal("a configuration sshd refuses is accepted")
 	}
@@ -342,6 +347,9 @@ func TestTrustPutsTheConfigurationBack(t *testing.T) {
 	}
 	if _, _, ok := n.read(t, KeptMain); ok {
 		t.Error("a kept file is left behind")
+	}
+	if _, _, ok := n.read(t, DropIn); ok {
+		t.Error("the drop-in is left behind")
 	}
 }
 
