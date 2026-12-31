@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,5 +156,81 @@ func TestBeginFailsWithoutItsNote(t *testing.T) {
 	}
 	if !Idle() || calls.Load() != 0 {
 		t.Errorf("a removal runs, %d calls", calls.Load())
+	}
+}
+
+// TestAFailedRemovalWaitsWithoutRunning: in the pause after a failure nothing
+// runs for the child, however many children wait, and none holds another back.
+func TestAFailedRemovalWaitsWithoutRunning(t *testing.T) {
+	var status atomic.Int32
+	r, _ := removalFixture(t, &status)
+	OwnService = func() *Client { return nil }
+	RetryDelay = func(int) time.Duration { return time.Hour }
+	const children = 200
+	before := runtime.NumGoroutine()
+	tried := make([]atomic.Bool, children)
+	for i := range children {
+		id := "child" + strconv.Itoa(i)
+		if err := r.Begin(id); err != nil {
+			t.Fatal(err)
+		}
+		r.End(id, func() error { tried[i].Store(true); return errors.New("a file is left") })
+	}
+	for i := range tried {
+		until(t, "each child is tried", tried[i].Load)
+	}
+	until(t, "nothing runs in the pauses", func() bool { return runtime.NumGoroutine() < before+children/10 })
+	if !exists(r, "child0") || !r.Removing("child199") {
+		t.Error("a removal is forgotten in its pause")
+	}
+	for i := range children {
+		r.End("child"+strconv.Itoa(i), nil)
+	}
+	until(t, "the end", Idle)
+}
+
+// TestARequestEndsThePause: a new request is served at once, the pause it
+// ended brings no round of its own, and the next failure pauses from the start.
+func TestARequestEndsThePause(t *testing.T) {
+	var status, pauses atomic.Int32
+	var longest atomic.Int64
+	status.Store(http.StatusServiceUnavailable)
+	r, calls := removalFixture(t, &status)
+	RetryDelay = func(try int) time.Duration {
+		if int64(try) > longest.Load() {
+			longest.Store(int64(try))
+		}
+		pauses.Add(1)
+		return time.Hour
+	}
+	for n := range int32(3) {
+		r.Remove("child")
+		until(t, "the request is served", func() bool { return calls.Load() == n+1 })
+		until(t, "the pause", func() bool { return pauses.Load() == n+1 })
+	}
+	status.Store(http.StatusNoContent)
+	r.Remove("child")
+	until(t, "the end", Idle)
+	if calls.Load() != 4 || longest.Load() != 0 || exists(r, "child") {
+		t.Errorf("%d calls, pause of try %d, note %t; want 4, 0, false", calls.Load(), longest.Load(), exists(r, "child"))
+	}
+}
+
+// TestARequestDuringARoundIsNotLost: the round that runs has not seen it, so another follows without a pause.
+func TestARequestDuringARoundIsNotLost(t *testing.T) {
+	var status atomic.Int32
+	r, _ := removalFixture(t, &status)
+	OwnService = func() *Client { return nil }
+	RetryDelay = func(int) time.Duration { return time.Hour }
+	if err := r.Begin("child"); err != nil {
+		t.Fatal(err)
+	}
+	r.End("child", func() error {
+		r.End("child", func() error { return nil })
+		return errors.New("a file is left")
+	})
+	until(t, "the end", Idle)
+	if exists(r, "child") {
+		t.Error("the note outlives the removal")
 	}
 }

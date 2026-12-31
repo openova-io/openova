@@ -28,13 +28,18 @@ type note struct {
 	Record bool `json:"record"`
 }
 
-// removal is a note with its running loop. mu of removals guards it.
+// removal is a note with what settles it: rounds that begin with a request, with
+// the end of the files (End) or, after a failure, with the end of a pause.
+// Between two rounds nothing runs. mu of removals guards it.
 type removal struct {
 	note
 	noted  bool         // the note is on the volume
 	asked  int          // counts the requests: a step begun before the last one settles nothing
 	finish func() error // removes the files and the record; nil while the caller of Begin does it
-	wake   chan struct{}
+	busy   bool         // a round runs
+	again  bool         // what the round that runs may not have seen: another one follows at once
+	try    int          // the rounds that failed since the last request
+	retry  *time.Timer  // the pause after a failure, else nil
 }
 
 var removals = struct {
@@ -101,7 +106,7 @@ func (r Registrar) End(id string, finish func() error) {
 		return
 	}
 	run.Record, run.finish = finish != nil, finish
-	run.awake()
+	r.ask(run)
 }
 
 // Resume takes up every removal a previous process left, and gives the children
@@ -129,7 +134,9 @@ func (r Registrar) Resume() (records []string) {
 			continue
 		}
 		if removals.run[r.notePath(id)] == nil {
-			r.start(&removal{note: n, noted: true, wake: make(chan struct{}, 1)})
+			run := &removal{note: n, noted: true}
+			removals.run[r.notePath(id)] = run
+			r.ask(run)
 		}
 		if n.Record {
 			records = append(records, id)
@@ -138,7 +145,7 @@ func (r Registrar) Resume() (records []string) {
 	return records
 }
 
-// open notes a removal and starts its loop, or gives the running one the new request.
+// open notes a removal and begins it, or gives the one that has begun the new request.
 func (r Registrar) open(id string, record bool) error {
 	removals.mu.Lock()
 	defer removals.mu.Unlock()
@@ -157,48 +164,62 @@ func (r Registrar) open(id string, record bool) error {
 		return err
 	}
 	if run == nil {
-		run = &removal{wake: make(chan struct{}, 1)}
-		defer r.start(run)
+		run = &removal{}
+		removals.run[r.notePath(id)] = run
 	}
 	run.note, run.noted, run.finish = n, err == nil, nil
 	run.asked++
-	run.awake()
+	r.ask(run)
 	return err
 }
 
-func (r *removal) awake() {
-	select {
-	case r.wake <- struct{}{}:
-	default:
+// ask begins a round at once, also in the pause after a failure. A round that
+// runs is followed by another. The caller holds removals.mu.
+func (r Registrar) ask(run *removal) {
+	if run.retry != nil {
+		run.retry.Stop()
+		run.retry = nil
+	}
+	run.try = 0
+	if run.busy {
+		run.again = true
+		return
+	}
+	run.busy = true
+	go r.settle(run)
+}
+
+// settle does one round. Only one that failed sets a timer, for the repeat of
+// its own calls: compareDelay grows it and gives it its jitter.
+func (r Registrar) settle(run *removal) {
+	ended, failed := r.round(run)
+	removals.mu.Lock()
+	defer removals.mu.Unlock()
+	run.busy = false
+	switch {
+	case ended:
+	case run.again:
+		run.again = false
+		r.ask(run)
+	case failed:
+		var pause *time.Timer
+		pause = time.AfterFunc(compareDelay(run.try), func() {
+			removals.mu.Lock()
+			defer removals.mu.Unlock()
+			if run.retry == pause { // else a request came first
+				run.retry, run.busy = nil, true
+				go r.settle(run)
+			}
+		})
+		run.retry = pause
+		run.try++
 	}
 }
 
-// start registers the loop of run and starts it; the caller holds removals.mu.
-func (r Registrar) start(run *removal) {
-	removals.run[r.notePath(run.ID)] = run
-	go func() {
-		for try := 0; ; try++ {
-			ended, failed := r.round(run, try)
-			if ended {
-				return
-			}
-			var pause <-chan time.Time // without a failure only End or a new request brings work
-			if failed {
-				pause = time.After(compareDelay(try))
-			}
-			select {
-			case <-run.wake:
-				try = -1
-			case <-pause:
-			}
-		}
-	}()
-}
-
 // round tries what is left of run once.
-func (r Registrar) round(run *removal, try int) (ended, failed bool) {
+func (r Registrar) round(run *removal) (ended, failed bool) {
 	removals.mu.Lock()
-	n, finish, asked := run.note, run.finish, run.asked
+	n, finish, asked, try := run.note, run.finish, run.asked, run.try
 	removals.mu.Unlock()
 
 	client := OwnService()
