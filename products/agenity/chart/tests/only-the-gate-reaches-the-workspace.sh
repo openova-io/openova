@@ -10,6 +10,9 @@
 #      The whole rule is compared: a word more or less can open it.
 #   2. With the gate, no policy of this chart admits anybody to the workspace.
 #   3. Without the gate, the gateway is admitted as before and nothing is denied.
+#   4. The rule of case 1 does not depend on networkPolicy.ingress.allowGatewayEntity:
+#      that switch is for the gateway's own way in, and without the rule the
+#      workspace is open.
 #
 # What Cilium does with the policy is not proven here: this reads the render.
 #
@@ -93,5 +96,10 @@ got="$(policies ingressDeny)"
 [ -z "$got" ] || fail "without the gate a policy denies: $got"
 got="$(policies ingress | yq -p json '[.spec.ingress[].fromEntities[]] | join(" ")')"
 [ "$got" = ingress ] || fail "without the gate the gateway is not admitted: '$got'"
+
+echo "[only-the-gate] Case 4: the rule stays without allowGatewayEntity"
+out="$(render --set networkPolicy.ingress.allowGatewayEntity=false)"
+got="$(policies ingressDeny)"
+[ "$got" = "$deny" ] || fail "with allowGatewayEntity=false the rule is another one: '${got:-none}'"
 
 echo "[only-the-gate] PASS"

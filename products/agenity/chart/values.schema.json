@@ -1,0 +1,161 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "bp-agenity: the settings for a release that shares its namespace, and for agents in Pods of their own",
+  "description": "Only these settings are described. Every other value passes as it did without this file.",
+  "type": "object",
+  "properties": {
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "egress": {
+          "type": "object",
+          "description": "denyCluster closes something, so a misspelt name must not pass for it: no other name here begins with deny.",
+          "required": [
+            "denyCluster"
+          ],
+          "propertyNames": {
+            "anyOf": [
+              {
+                "const": "denyCluster"
+              },
+              {
+                "not": {
+                  "pattern": "^[dD][eE][nN][yY]"
+                }
+              }
+            ]
+          },
+          "properties": {
+            "denyCluster": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "oidcGate": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "A label of the gate is this name and seven letters more, and a label has at most 63.",
+          "maxLength": 56,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
+        }
+      }
+    },
+    "httpRoute": {
+      "type": "object",
+      "properties": {
+        "parentRef": {
+          "type": "object",
+          "properties": {
+            "sectionName": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "initResources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "type": "object"
+        },
+        "limits": {
+          "type": "object"
+        }
+      }
+    },
+    "livenessProbe": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "failureThreshold": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "agentPods": {
+      "type": "object",
+      "description": "A misspelt limit must not leave the larger default in place.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^([a-z]([-a-z0-9]*[a-z0-9])?)?$"
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "most": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpus": {},
+            "memoryMiB": {},
+            "disk": {},
+            "pods": {}
+          }
+        },
+        "ask": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": {
+              "type": "string",
+              "pattern": "^([1-9][0-9]*m)?$"
+            },
+            "memoryMiB": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "signIns": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "storageClass": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$"
+            },
+            "size": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(Mi|Gi)$"
+            }
+          }
+        },
+        "resources": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
