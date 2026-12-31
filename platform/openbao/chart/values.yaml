@@ -494,11 +494,14 @@ handoverReaders:
 transitKeys: []
 
 # SVC-638: the id and the secret of each Git client a product declares. true:
-# the producer organization-controller also writes +/sa/+/git-client-*, that is
-# git-client-<declaration>/e1 below the subtree of the declared service account,
-# in every region's OpenBao: with peers its policy mints the identity token of
-# the peers' role git-client, whose policy holds that one pattern, and the
-# ingress admits the peers' controller. false: none of it is rendered. Switch it
+# the producer organization-controller also writes +/sa/+/git-client-* and
+# +/sa/+/git-grant-* (ACC-640), that is git-client-<declaration>/<person> and
+# git-grant-<declaration>/<person> below the subtree of the declared service
+# account, in every region's OpenBao: with peers its policy mints the identity
+# token of the peers' role git-client, whose policy holds those two patterns, and
+# the ingress admits the peers' controller. false: none of it is rendered. Policy
+# workload lets an account update its own git-grant-* either way; without the
+# switch no such place exists and the account cannot make one. Switch it
 # together with controllers.organization.gitClients.enabled of
 # bp-catalyst-platform, never before what docs/SECURITY.md section 5.5 asks for.
 gitClients:
@@ -538,7 +541,12 @@ gitClients:
 #                 workload (CTL-126). The Organization's slug comes first in
 #                 the robot's name, so gitea-robot-* is the narrowest pattern
 #                 of the grammar that holds both. gitClients.enabled above
-#                 adds one more pattern.
+#                 adds two more: the id and secret of each Git client a
+#                 product declares (SVC-638), at
+#                 git-client-<declaration>/<person> below the subtree of the
+#                 declared service account, and beside it the empty place
+#                 git-grant-<declaration>/<person> in which the product keeps
+#                 what that person allowed it (ACC-640).
 #   model-upstream-key
 #                 the Job model-meter-upstream-key of bp-model-gateway
 #                 (platform/model-gateway), on a Sovereign that uses its

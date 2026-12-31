@@ -183,6 +183,10 @@ type Reconciler struct {
 	// server (git_members.go); 0 is DefaultGitSignInSource.
 	GitSignInSource int64
 
+	// gitMembersChanged tells the Git clients of the products who came or
+	// left (git_client.go); nil without them.
+	gitMembersChanged *offerEvents
+
 	// GitWriter is the commit library every Git write of the reconciler
 	// goes through (production: gitwrite.Client with the shared token).
 	GitWriter gitwrite.Writer

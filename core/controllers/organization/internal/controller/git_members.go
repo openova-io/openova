@@ -116,14 +116,28 @@ func (r *Reconciler) gitMembersCondition(ctx context.Context, org *orgapi.Organi
 		cond.Reason = "GitMembersFailed"
 		cond.Message = strings.Join(append([]string{strings.ReplaceAll(err.Error(), "\n", "; ")}, open...), "; ")
 	case len(open) > 0:
-		cond.Reason = "GitMembersIncomplete"
+		cond.Reason = gitMembersIncomplete
 		cond.Message = strings.Join(open, "; ")
 	default:
 		cond.Status = "True"
-		cond.Reason = "GitMembersSynced"
+		cond.Reason = gitMembersSynced
 		cond.Message = "every person of the Organization is a member at the Git server, and nobody else"
 	}
 	return cond, len(open) > 0, err
+}
+
+// The two reasons of a pass that went through: whoever is not a member at the
+// Git server is none.
+const (
+	gitMembersSynced     = "GitMembersSynced"
+	gitMembersIncomplete = "GitMembersIncomplete"
+)
+
+// gitMembersBrought says whether the last pass over the people went through.
+func gitMembersBrought(org *orgapi.Organization) bool {
+	return slices.ContainsFunc(org.Status.Conditions, func(c orgapi.Condition) bool {
+		return c.Type == GitMembersReadyCondition && (c.Reason == gitMembersSynced || c.Reason == gitMembersIncomplete)
+	})
 }
 
 // ensureWorkRepository creates the work repository. Nothing is written into
@@ -184,6 +198,15 @@ func (r *Reconciler) syncGitMembers(ctx context.Context, org *orgapi.Organizatio
 		}
 	}
 
+	// Who came or left gets or loses the Git clients of the products
+	// (git_client.go), also when this step ends with an error.
+	changed := false
+	defer func() {
+		if changed {
+			r.sayGitMembersChanged()
+		}
+	}()
+
 	// Leavers first: their removal waits for nobody's account.
 	source := r.gitSignInSource()
 	for _, name := range slices.Sorted(maps.Keys(accounts)) {
@@ -193,7 +216,9 @@ func (r *Reconciler) syncGitMembers(ctx context.Context, org *orgapi.Organizatio
 		}
 		if err := r.GiteaClient.RemoveOrgMember(ctx, gitOrg, name); err != nil {
 			errs = append(errs, err)
+			continue
 		}
+		changed = true
 	}
 
 	for _, subject := range slices.Sorted(maps.Keys(people)) {
@@ -220,6 +245,7 @@ func (r *Reconciler) syncGitMembers(ctx context.Context, org *orgapi.Organizatio
 				errs = append(errs, err)
 				continue
 			}
+			changed = true
 		}
 		for _, old := range slices.Sorted(maps.Keys(in[account.Username])) {
 			if old == teamID {
@@ -231,6 +257,13 @@ func (r *Reconciler) syncGitMembers(ctx context.Context, org *orgapi.Organizatio
 		}
 	}
 	return open, errors.Join(errs...)
+}
+
+// sayGitMembersChanged starts a pass over the Git clients of the products.
+func (r *Reconciler) sayGitMembersChanged() {
+	if r.gitMembersChanged != nil {
+		r.gitMembersChanged.notify()
+	}
 }
 
 // gitPeople joins the roster with the identities of the Organization's group

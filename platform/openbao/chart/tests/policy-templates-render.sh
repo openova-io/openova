@@ -21,7 +21,8 @@
 #       no policy of these has sudo except sovereign-admin on lease lookup;
 #       workload (PRD-607) updates transit/sign/<ns>.<sa>.* and reads
 #       transit/keys/<ns>.<sa>.* of the caller, also with engines.db null,
-#       and neither line with engines.transit null;
+#       and neither line with engines.transit null; it updates only
+#       git-grant-* of the caller's own account below mounted/ (ACC-640);
 #   T3  auth roles workload (any service account, audience openbao), eso-ns,
 #       tofu-state-mint and tofu-state (stateKey.jobIdentities, audience
 #       openbao), 15m / 1h; tofu-state-backup only when
@@ -51,7 +52,7 @@
 #       1h); policy workload reads the caller's own db/creds/<ns>.<sa>.* and
 #       db/static-creds/<ns>.<sa>.* and (SEC-291) the copies of a static
 #       role at secret/data/openova/apps/+/db.static/<ns>/<sa>/; with engines.db null no db/ mount, no
-#       policy or role db-binder, and workload is the two mounted/ lines and
+#       policy or role db-binder, and workload is the three mounted/ lines and
 #       the transit lines.
 #   T9  the client certificate a product's process presents to a partner
 #       (PRD-512): with the PKI on, in the primary and the secondary region,
@@ -142,14 +143,14 @@ NS='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_
 SA='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}'
 want_policy() {  # $1 name $2 key name -> the exact text the chart must render
   case "$1" in
-    workload-notransit) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\npath "db/creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "db/static-creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/+/db.static/%s/%s/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" "$NS" "$SA" "$NS" "$SA" "$NS" "$SA" ;;
+    workload-notransit) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/sa/%s/git-grant-*" {\n  capabilities = ["read", "update"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\npath "db/creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "db/static-creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/+/db.static/%s/%s/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" "$SA" "$NS" "$NS" "$SA" "$NS" "$SA" "$NS" "$SA" ;;
     transit-lines) printf 'path "transit/sign/%s.%s.*" {\n  capabilities = ["update"]\n}\n' "$NS" "$SA"; want_policy transit-read "${2-}" ;;
     transit-read) printf 'path "transit/keys/%s.%s.*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" ;;
     transit-keys-peer) printf 'path "transit/keys/{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-%s).metadata.openova_namespace}}.{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-%s).metadata.openova_service_account}}.*" {\n  capabilities = ["read"]\n}\n' "$2" "$2" ;;
     workload) want_policy workload-notransit "${2-}"; want_policy transit-lines "${2-}" ;;
     workload-peers) want_policy workload "${2-}"; printf 'path "identity/oidc/token/openbao-peer-transit-keys" {\n  capabilities = ["read"]\n}\n' ;;
     workload-pki) want_policy workload "${2-}"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
-    workload-nodb) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS"; want_policy transit-lines "${2-}" ;;
+    workload-nodb) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/sa/%s/git-grant-*" {\n  capabilities = ["read", "update"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" "$SA" "$NS"; want_policy transit-lines "${2-}" ;;
     workload-nodb-pki) want_policy workload-nodb "${2-}"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
     db-binder) printf 'path "db/config/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/roles/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/static-roles/%s.*" {\n  capabilities = ["create", "update", "read", "delete"]\n}\npath "db/rotate-role/%s.*" {\n  capabilities = ["update"]\n}\npath "secret/data/openova/apps/%s/db.regions/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$NS" "$NS" "$NS" "$NS" ;;
     postgres-binding) printf 'path "mounted/data/%s/shared/binding-*" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s/shared/binding-*" {\n  capabilities = ["read", "delete"]\n}\npath "mounted/data/%s/sa/+/binding-*" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s/sa/+/binding-*" {\n  capabilities = ["read", "delete"]\n}\n' "$NS" "$NS" "$NS" "$NS" ;;
@@ -270,7 +271,7 @@ if [ ! -e "$TMP/ndb/sys.mounts.db.json" ] && ! grep -q -F 'sys/mounts/db' "$TMP/
   && [ ! -e "$TMP/ndb/sys.policies.acl.db-binder.json" ] && [ ! -e "$TMP/ndb/auth.kubernetes.role.db-binder.json" ] \
   && ! policy "$TMP/ndb" openbao-config-admin | grep -F 'sys/mounts/db' >/dev/null \
   && policy "$TMP/ndb" workload > "$TMP/got-nodb.hcl" && cmp -s "$TMP/want-nodb.hcl" "$TMP/got-nodb.hcl"; then
-  pass "T8 engines.db null: no db/ mount or grant, no policy or role db-binder, workload reads mounted/ only"
+  pass "T8 engines.db null: no db/ mount or grant, no policy or role db-binder, workload has mounted/ only"
 else fail "T8 engines.db null: $(tr '\n' ' ' < "$TMP/ndb/manifest" | grep -o 'sys/mounts/db' || true) workload $(policy "$TMP/ndb" workload | tr '\n' ' ')"; fi
 want_policy postgres-binding tofu-state > "$TMP/want-pgb.hcl"
 if policy "$TMP/ndb" postgres-binding > "$TMP/got-pgb.hcl" && [ -s "$TMP/got-pgb.hcl" ] && cmp -s "$TMP/want-pgb.hcl" "$TMP/got-pgb.hcl" \
