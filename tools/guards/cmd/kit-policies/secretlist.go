@@ -69,9 +69,10 @@ func readReaders(root string) ([]readerLine, error) {
 			cells[j] = strings.TrimSpace(strings.ReplaceAll(cells[j], "`", ""))
 		}
 		line := readerLine{reader: cells[0], names: cells[1], verbs: cells[2]}
-		if line.names == "all" {
+		switch line.names {
+		case "all":
 			line.names = ""
-		} else if line.names == "" {
+		case "":
 			return nil, fmt.Errorf("%s: the line of %s names no Secret", readersFile, line.reader)
 		}
 		key := readerLine{reader: line.reader, names: line.names}
