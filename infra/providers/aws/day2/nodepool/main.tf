@@ -9,7 +9,7 @@
 # pool's own machines are read, never written.
 #
 # A pool with bounds (min_replicas, max_replicas) has no instance here: its
-# machines belong to a scaling group of the cloud, in scaling.tf (ADR-0065).
+# machines belong to a scaling group of the cloud, in scaling.tf (ADR-0066).
 
 locals {
   # The per-region facts; one that is not a JSON object decodes to no entry.

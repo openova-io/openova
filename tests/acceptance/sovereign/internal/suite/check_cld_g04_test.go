@@ -818,7 +818,7 @@ func TestCLDG04Templates(t *testing.T) {
 	declared := regexp.MustCompile(`(?m)^(variable|output) "([a-z0-9_]+)"`)
 	for pack, files := range map[string][]any{"local": {facts, inputs}, "huawei": {facts, secret, inputs}, "aws": {facts, secret, inputs}} {
 		t.Run(pack, func(t *testing.T) {
-			// Only AWS has bounds (ADR-0065); -1 is a pool without them.
+			// Only AWS has bounds (ADR-0066); -1 is a pool without them.
 			fields := maps.Clone(every)
 			if pack == "aws" {
 				fields["min_replicas"] = field{from: "spec.minReplicas", initial: "-1", transforms: toString}

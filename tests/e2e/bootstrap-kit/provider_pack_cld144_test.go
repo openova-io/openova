@@ -194,7 +194,7 @@ func ppGet(d map[string]any, keys ...string) any {
 
 // ppSwitched are the releases of an overlay that a commit of the Sovereign
 // turns on: the node autoscaler runs only beside a node pool with bounds, and
-// the commit that adds the first one writes its key (ADR-0065).
+// the commit that adds the first one writes its key (ADR-0066).
 var ppSwitched = map[string]any{"55f-bp-cluster-autoscaler-aws.yaml": "${REGION_NODE_AUTOSCALER:=false}"}
 
 // TestProviderPack_OverlaysBuildAsFlux: each overlay builds with the load

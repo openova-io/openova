@@ -13,7 +13,7 @@ region that has a node pool with bounds.
    `kube-system`, on the control-plane node). It is the AWS counterpart of
    `bp-cluster-autoscaler-hcloud`. It writes one thing: the number of machines
    of a pool with bounds, between the bounds the pool's file sets
-   ([ADR-0065](../../docs/adr/0065-node-pool-bounds-autoscaler-writes-the-count.md)).
+   ([ADR-0066](../../docs/adr/0066-node-pool-bounds-autoscaler-writes-the-count.md)).
 3. **Canonical docs.** [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md)
    (provider packs) and
    [`docs/contracts/c6-crossplane-conventions.md`](../../docs/contracts/c6-crossplane-conventions.md)
@@ -30,7 +30,8 @@ region that has a node pool with bounds.
    group.
 5. **Identity.** It runs on the host network of the control plane and calls the
    cloud with that machine's role. The module of each pool with bounds gives the
-   role the reads and the two writes on that pool's group alone
+   role the two writes on that pool's group alone and three reads: the scaling
+   groups, their activities and the machine types' sizes
    (`infra/providers/aws/day2/nodepool/scaling.tf`). Without such a pool the
    role has none of these rights and the autoscaler would end at its first
    call, which is why it is off then.
@@ -55,7 +56,7 @@ region that has a node pool with bounds.
    machines is started for a Pod that asks for the pool's labels, but not for
    one that requires `openova.io/region`: that key may not stand in a tag of
    this cloud, so the autoscaler does not know that a new machine will carry
-   it. Give such a pool a smallest size of 1.
+   it. The same holds for any label of the pool that names the product. Give such a pool a smallest size of 1.
 8. **Operations.** One Deployment with one Pod. Its decisions are events of the
    Pods it helps (`TriggeredScaleUp`, `NotTriggerScaleUp`) and the ConfigMap
    `cluster-autoscaler-status` in `kube-system`. Chart test:

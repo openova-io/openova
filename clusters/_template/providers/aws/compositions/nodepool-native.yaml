@@ -14,7 +14,7 @@
 # now, so a node born after the switch never asks the origin, whatever the
 # inputs of the bootstrap say. min_replicas and max_replicas are the pool's
 # minReplicas and maxReplicas; a pool that gives neither keeps the -1 of the
-# base below, the module's word for a fixed number of nodes (ADR-0065). The
+# base below, the module's word for a fixed number of nodes (ADR-0066). The
 # variable files are the module's, in its order: the facts, the bootstrap
 # module's secret inputs (the cloud credential) and inputs. The join token is
 # Secret k3s-join of the pool's namespace. A node takes labels, taints and the

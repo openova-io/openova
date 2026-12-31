@@ -19,7 +19,9 @@ cluster-autoscaler:
   cloudProvider: aws
   # By digest, through the node's registry mirror like every other
   # registry.k8s.io image of the kit; the line of the cluster's Kubernetes
-  # (1.35), as the autoscaler simulates that version's scheduler.
+  # (1.35), as the autoscaler simulates that version's scheduler. The rights of
+  # its identity are the calls this version makes (scaling.tf of the pool's
+  # module): read its AWS provider again before a new one.
   image:
     repository: registry.k8s.io/autoscaling/cluster-autoscaler
     tag: "v1.35.3@sha256:d45370bcadf7ae5e7a52281ccd79f7c0a72d0cf983b036bdc4f1afb2c34eebe3"

@@ -1,4 +1,4 @@
-# ADR-0065 — A node pool may carry bounds: a commit writes them, the node autoscaler writes the count
+# ADR-0066 — A node pool may carry bounds: a commit writes them, the node autoscaler writes the count
 
 Status: Accepted
 Date: 2026-12-31
@@ -33,6 +33,7 @@ The module `infra/providers/aws/day2/nodepool` makes a launch template and an au
 - A smaller `maxReplicas` than the current count, or a larger `minReplicas`, moves the count at once. The cloud does that itself. It ends machines without a drain, so a sovereign-admin who lowers `maxReplicas` under load loses the Pods of those machines until they are placed again.
 - A new image or new boot data reaches the machines that start later. Running ones are not replaced.
 - Each pool gives the region's control-plane role the right to change its own group and no other. No key is stored.
+- The group names its one machine type itself. The autoscaler then reads the scaling groups, their activities and the sizes of the machine types, and nothing else.
 
 ### 3. The autoscaler is the upstream one, on only while a pool needs it
 
@@ -48,7 +49,7 @@ A pack without a node autoscaler refuses them in the API and in the console. AWS
 
 - **Single writer per field.** The bounds and the count are two fields with one writer each. The other way, a merge of two writers of one field, is what ADR-0017 turned down.
 - **Desired state in Git, a controller inside it.** Git holds the policy and the autoscaler the momentary value, as a HorizontalPodAutoscaler does with a Deployment.
-- **Least privilege per pool.** The right to end machines names one group.
+- **Least privilege per pool.** The right to end machines names one group. The reads, for which the cloud knows no narrower resource, are a closed list that the module's test holds.
 
 ## Alternatives weighed
 
@@ -60,8 +61,8 @@ A pack without a node autoscaler refuses them in the API and in the console. AWS
 ## Consequences
 
 - `status.nodeNames` of a pool with bounds is empty: its machines come and go. Its nodes are the ones with the pool's label.
-- The size of the control plane role's own policies leaves room for about six pools with bounds in a region.
-- A pool that may shrink to 0 grows again only for Pods whose selectors its tags answer. The label `openova.io/region` is not among them, because no tag on this cloud carries the product's name. A Pod that selects it needs a pool with a smallest size of 1.
+- The size of the control plane role's own policies leaves room for about eight pools with bounds in a region.
+- A pool that may shrink to 0 grows again only for Pods whose selectors its tags answer. The label `openova.io/region` is not among them, because no tag on this cloud carries the product's name; a label of the pool that names the product is left out in the same way, and such a taint is refused. A Pod that selects such a label needs a pool with a smallest size of 1.
 - The machines of additional pools, with or without bounds, are not part of the bootstrap module. They are removed before an installation is wiped.
 
 ## Shipped via

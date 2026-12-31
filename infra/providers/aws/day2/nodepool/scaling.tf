@@ -1,4 +1,4 @@
-# A pool with bounds (ADR-0065): a scaling group of the cloud holds the
+# A pool with bounds (ADR-0066): a scaling group of the cloud holds the
 # machines, this module writes its smallest and largest size, and the node
 # autoscaler of the region (bootstrap-kit slot 55f) alone writes the number
 # between them. A pool without bounds plans nothing of this file.
@@ -27,15 +27,18 @@ locals {
   # What the autoscaler reads on the group: that it is its own (the region's
   # autoscaler asks for the installation's id), and what a node of a pool that
   # has none now would carry. The label openova.io/region is not here: its key
-  # names the product, which no tag of this cloud may. Of two taints with one
-  # key a tag holds one.
+  # names the product, which no tag of this cloud may. A label of the pool that
+  # names it is left out for the same reason: the nodes carry it all the same.
+  # Of two taints with one key a tag holds one.
   scaler_prefix = "k8s.io/cluster-autoscaler"
+  product_words = "(?i)openova|catalyst"
+  scaler_labels = { for k, v in local.labels : k => v if !contains(keys(var.node_labels), k) || !can(regex(local.product_words, "${k}=${v}")) }
   scaler_tags = merge(
     {
       "${local.scaler_prefix}/enabled"              = "true"
       "${local.scaler_prefix}/${var.deployment_id}" = "owned"
     },
-    { for k, v in merge(local.labels, { "${local.tag_key_prefix}/role" = "worker" }) : "${local.scaler_prefix}/node-template/label/${k}" => v },
+    { for k, v in merge(local.scaler_labels, { "${local.tag_key_prefix}/role" = "worker" }) : "${local.scaler_prefix}/node-template/label/${k}" => v },
     { for k, v in { for t in var.node_taints : t.key => "${t.value}:${t.effect}"... } : "${local.scaler_prefix}/node-template/taint/${k}" => v[0] },
   )
 }
@@ -107,6 +110,12 @@ resource "aws_launch_template" "pool" {
       condition     = local.scaler_region
       error_message = "The region ${var.region_code} has no control plane, so no node autoscaler runs there: a pool of it takes a fixed number of nodes, without min_replicas and max_replicas."
     }
+    # Left out of the tags like a label, a taint would let the autoscaler start
+    # machines for Pods that do not tolerate it.
+    precondition {
+      condition     = alltrue([for t in var.node_taints : !can(regex(local.product_words, "${t.key}=${t.value}"))])
+      error_message = "The taints of a pool with bounds are tags of its scaling group, and no tag of this cloud names the product: give taints with keys and values of your own."
+    }
     # The cloud's own limits for tags: 50 for one group, 128 characters for a key.
     precondition {
       condition     = length(local.machine_tags) + length(local.scaler_tags) <= 50 && alltrue([for k in keys(local.scaler_tags) : length(k) <= 128])
@@ -137,9 +146,23 @@ resource "aws_autoscaling_group" "pool" {
   # number meanwhile, and the nodes themselves show whether they joined.
   wait_for_capacity_timeout = "0"
 
-  launch_template {
-    id      = aws_launch_template.pool[0].id
-    version = aws_launch_template.pool[0].latest_version
+  # The group itself names its one machine type, the template's, and every
+  # machine is on demand. The autoscaler takes the type from the group then, so
+  # it reads the groups and nothing they are made from (its rights below).
+  mixed_instances_policy {
+    instances_distribution {
+      on_demand_base_capacity                  = 0
+      on_demand_percentage_above_base_capacity = 100
+    }
+    launch_template {
+      launch_template_specification {
+        launch_template_id = aws_launch_template.pool[0].id
+        version            = aws_launch_template.pool[0].latest_version
+      }
+      override {
+        instance_type = var.flavor
+      }
+    }
   }
 
   dynamic "tag" {
@@ -160,8 +183,13 @@ resource "aws_autoscaling_group" "pool" {
 
 # The autoscaler runs on the region's control plane and calls the cloud with
 # that machine's role, as the cloud controller does: no key is stored. Each
-# pool gives that role the right to change its own group and no other. The
-# reads take no resource-level right in this cloud.
+# pool gives that role the right to change its own group and no other.
+#
+# The reads take no resource-level right in this cloud, so they are the three
+# the pinned autoscaler makes for such a group and no more: the groups, their
+# scaling activities, and the sizes of the machine types. The test
+# tests/scaling.tftest.hcl holds the list; a new autoscaler version that asks
+# for another read needs a decision, not a line here.
 data "aws_instance" "control_plane" {
   count = local.scaler_region ? 1 : 0
   filter {
@@ -190,14 +218,8 @@ resource "aws_iam_role_policy" "scaler" {
       Effect = "Allow"
       Action = [
         "autoscaling:DescribeAutoScalingGroups",
-        "autoscaling:DescribeAutoScalingInstances",
-        "autoscaling:DescribeLaunchConfigurations",
         "autoscaling:DescribeScalingActivities",
-        "autoscaling:DescribeTags",
-        "ec2:DescribeImages",
         "ec2:DescribeInstanceTypes",
-        "ec2:DescribeLaunchTemplateVersions",
-        "ec2:GetInstanceTypesFromInstanceRequirements",
       ]
       Resource = "*"
       }, {

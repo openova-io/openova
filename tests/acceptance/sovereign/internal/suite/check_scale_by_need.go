@@ -12,7 +12,7 @@ import (
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/api"
 )
 
-// Steps 7 to 10 of check SOV-G10: a pool with bounds (ADR-0065), which the
+// Steps 7 to 10 of check SOV-G10: a pool with bounds (ADR-0066), which the
 // region's node autoscaler sizes. They run where the route says that the pack's
 // pools take bounds, whatever steps 2 to 6 did, on a pool of their own.
 //

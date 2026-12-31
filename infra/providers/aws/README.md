@@ -107,7 +107,7 @@ resources and what the provider calls to create, read back and delete them:
   `iam:AddRoleToInstanceProfile`, `iam:RemoveRoleFromInstanceProfile`,
   `iam:DeleteInstanceProfile`.
 
-A node pool with bounds (`day2/nodepool/scaling.tf`, ADR-0065) needs these
+A node pool with bounds (`day2/nodepool/scaling.tf`, ADR-0066) needs these
 beside them; a Sovereign without such a pool never calls one:
 
 - the scaling group: `autoscaling:CreateAutoScalingGroup`,
@@ -129,7 +129,7 @@ beside them; a Sovereign without such a pool never calls one:
   `iam:CreateServiceLinkedRole` for `autoscaling.amazonaws.com`.
 
 Limits of such pools: the policies of one role hold 10,240 characters
-together, which leaves room for about six pools with bounds in a region; the
+together, which leaves room for about eight pools with bounds in a region; the
 cloud refuses the next one and the pool's Workspace says so. A pool's machines
 are no part of the bootstrap module, so remove every additional pool, with or
 without bounds, before the installation is wiped.

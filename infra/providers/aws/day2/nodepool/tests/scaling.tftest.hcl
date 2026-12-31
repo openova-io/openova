@@ -1,4 +1,4 @@
-# Plan runs of a pool with bounds (scaling.tf, ADR-0065), against a mock of the
+# Plan runs of a pool with bounds (scaling.tf, ADR-0066), against a mock of the
 # cloud: no machine is made and no endpoint is called. Run from the module
 # directory:
 #   tofu init -backend=false && tofu test
@@ -78,6 +78,12 @@ run "a_pool_with_bounds_is_a_scaling_group" {
   assert {
     condition     = aws_autoscaling_group.pool[0].vpc_zone_identifier == toset(["subnet-a-0001"]) && aws_autoscaling_group.pool[0].name == "plat-t01-omani-works-0123abcd-burst"
     error_message = "The group is not on the region's subnet of the facts, or is not named <name_prefix>-<pool_name>."
+  }
+  # The type stands in the group, so the autoscaler needs no read of what the
+  # group is made from; one type and on demand alone, as a fixed pool.
+  assert {
+    condition     = length(aws_autoscaling_group.pool[0].launch_template) == 0 && [for o in one(one(aws_autoscaling_group.pool[0].mixed_instances_policy).launch_template).override : o.instance_type] == ["m7i.xlarge"] && one(one(aws_autoscaling_group.pool[0].mixed_instances_policy).instances_distribution).on_demand_percentage_above_base_capacity == 100
+    error_message = "The group does not name exactly the pool's flavor as its machine type, on demand."
   }
   assert {
     condition     = output.node_names == [] && output.cloud_ids == []
@@ -159,9 +165,32 @@ run "the_tags_of_the_group_and_of_its_machines" {
   }
 }
 
-# The autoscaler's identity is the control plane's role of the region; it may
-# change this group alone.
-run "the_autoscaler_may_change_this_group_alone" {
+# The product's name stands in no tag of this cloud, also when a label of the
+# pool brings it: the node carries the label, the group does not.
+run "a_label_that_names_the_product_is_no_tag" {
+  command = plan
+  variables { node_labels = { "catalyst.openova.io/kind" = "gpu", "gpu.example.com/kind" = "OpenOva" } }
+
+  assert {
+    condition     = length(regexall("(?i)catalyst|openova", join(" ", [for t in aws_autoscaling_group.pool[0].tag : "${t.key}=${t.value}"]))) == 0
+    error_message = "A tag of the group names the product."
+  }
+  assert {
+    condition     = length(setsubtract(["catalyst.openova.io/kind=gpu", "gpu.example.com/kind=OpenOva"], yamldecode(one([for f in yamldecode(base64decode(aws_launch_template.pool[0].user_data)).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["node-label"])) == 0
+    error_message = "A node of the group joins without a label of its pool."
+  }
+}
+
+run "a_taint_that_names_the_product_refused" {
+  command = plan
+  variables { node_taints = [{ key = "catalyst.openova.io/pool", value = "gpu", effect = "NoSchedule" }] }
+  expect_failures = [aws_launch_template.pool]
+}
+
+# The autoscaler's identity is the control plane's role of the region. The
+# whole policy is written here, the reads too: a right more or less than these
+# is a red test.
+run "the_autoscaler_has_exactly_these_rights" {
   command = apply
 
   assert {
@@ -169,12 +198,19 @@ run "the_autoscaler_may_change_this_group_alone" {
     error_message = "The right is not a policy of the region's control-plane role, one for each pool."
   }
   assert {
-    condition = [for s in jsondecode(aws_iam_role_policy.scaler[0].policy).Statement : s if length([for a in flatten([s.Action]) : a if !can(regex("^(autoscaling|ec2):(Describe|Get)", a))]) > 0] == [{
-      Action   = ["autoscaling:SetDesiredCapacity", "autoscaling:TerminateInstanceInAutoScalingGroup"]
-      Effect   = "Allow"
-      Resource = aws_autoscaling_group.pool[0].arn
-    }]
-    error_message = "The policy allows a change of something else than the pool's own group."
+    condition = jsondecode(aws_iam_role_policy.scaler[0].policy).Statement == [
+      {
+        Action   = ["autoscaling:DescribeAutoScalingGroups", "autoscaling:DescribeScalingActivities", "ec2:DescribeInstanceTypes"]
+        Effect   = "Allow"
+        Resource = "*"
+      },
+      {
+        Action   = ["autoscaling:SetDesiredCapacity", "autoscaling:TerminateInstanceInAutoScalingGroup"]
+        Effect   = "Allow"
+        Resource = aws_autoscaling_group.pool[0].arn
+      },
+    ]
+    error_message = "The policy is not exactly the three reads and the change of the pool's own group."
   }
 }
 
