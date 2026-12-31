@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -241,6 +242,87 @@ func TestWhatCannotBeRemovedIsNamed(t *testing.T) {
 	out, err := s.m.remove(context.Background(), true)
 	if err == nil || !strings.Contains(strings.Join(out, "\n"), `"check":"left","state":"refused","subject":"cilium_host"`) {
 		t.Errorf("%v, %v", out, err)
+	}
+}
+
+// The scripts k3s leaves behind take the owner's own network away by pattern:
+// they are deleted as files, and what is left to do is done without a shell.
+func TestTheRemovalRunsNoScript(t *testing.T) {
+	for _, erase := range []bool{false, true} {
+		s := newStandIn(t) // it fails the test at any shell and at any program by its path
+		s.ready(testPlan(diskA))
+		s.install()
+		s.rules = strings.Replace(s.rules, "COMMIT", "-A FORWARD -j CNI-FORWARD\n-A FORWARD -m comment --comment \"flannel of the owner\" -j ACCEPT\nCOMMIT", 1)
+		s.put("/etc/yum.repos.d/rancher-k3s-common.repo", "of the owner")
+		s.put("/run/netns/cni-owner", "")
+		s.cmds = nil
+		_, err := s.m.remove(context.Background(), erase)
+		s.must(err)
+		for _, p := range []string{"/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh", wants + "/k3s.service", "/etc/systemd/system/k3s.service"} {
+			if s.m.exists(p) {
+				t.Errorf("%s is left", p)
+			}
+		}
+		for _, p := range []string{"/etc/yum.repos.d/rancher-k3s-common.repo", "/run/netns/cni-owner"} {
+			if !s.m.exists(p) {
+				t.Errorf("%s of the owner is gone", p)
+			}
+		}
+		if !strings.Contains(s.rules, "CNI-FORWARD") || !strings.Contains(s.rules, "flannel of the owner") || strings.Contains(s.rules, "CILIUM_") {
+			t.Errorf("packet rules: %q", s.rules)
+		}
+		if i, j := slices.Index(s.cmds, "systemctl stop k3s"), slices.Index(s.cmds, "systemctl disable k3s"); i < 0 || j < i {
+			t.Errorf("k3s is not stopped and then switched off: %v", s.cmds)
+		}
+	}
+}
+
+// Stopping k3s leaves the programs that held its containers alive.
+func TestOnlyTheShimsOfK3sAreEnded(t *testing.T) {
+	s := newStandIn(t)
+	s.ready(testPlan(diskA))
+	s.install()
+	const bin = shimsDir + "/0123abcd/bin"
+	runs := func(pid, program string, there bool) {
+		if there {
+			s.put(program, "a program")
+		}
+		s.must(os.MkdirAll(filepath.Join(s.root, "/proc", pid), 0o750))
+		s.must(os.Symlink(filepath.Join(s.root, program), filepath.Join(s.root, "/proc", pid, "exe")))
+	}
+	runs("4711", bin+"/containerd-shim-runc-v2", true)
+	runs("4712", bin+"/containerd-shim-runc-v2", true)
+	runs("5001", "/usr/bin/containerd-shim-runc-v2", true)
+	runs("5002", "/var/lib/rancher-of-the-owner/k3s/data/x/bin/containerd-shim-runc-v2", true)
+	runs("5003", bin+"/another", true)
+	runs("5004", shimsDir+"/of-a-container/bin/containerd-shim-runc-v2", false) // the same path, no such file here
+	var killed []int
+	s.m.kill = func(pid int) error {
+		killed = append(killed, pid)
+		return os.RemoveAll(filepath.Join(s.root, "/proc", strconv.Itoa(pid)))
+	}
+	_, err := s.m.remove(context.Background(), true)
+	s.must(err)
+	if !slices.Equal(killed, []int{4711, 4712}) {
+		t.Errorf("ended: %v", killed)
+	}
+}
+
+// One that does not end holds the data: the run stops before it deletes.
+func TestAShimThatStaysStopsTheRemoval(t *testing.T) {
+	s := newStandIn(t)
+	s.ready(testPlan(diskA))
+	s.install()
+	const program = shimsDir + "/0123abcd/bin/containerd-shim-runc-v2"
+	s.put(program, "a program")
+	s.must(os.MkdirAll(filepath.Join(s.root, "/proc/4711"), 0o750))
+	s.must(os.Symlink(filepath.Join(s.root, program), filepath.Join(s.root, "/proc/4711/exe")))
+	before := s.state("/proc", "/sys", catalystDir)
+	if _, err := s.m.remove(context.Background(), true); err == nil || !strings.Contains(err.Error(), "still ending") {
+		t.Fatalf("%v", err)
+	}
+	if d := diff(before, s.state("/proc", "/sys", catalystDir)); d != nil {
+		t.Errorf("deleted or changed: %v", d)
 	}
 }
 

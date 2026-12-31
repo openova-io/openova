@@ -22,6 +22,7 @@ import (
 var clusterPlaces = []string{
 	"/etc/rancher", "/etc/cni", "/opt/cni", "/var/lib/cni", "/run/k3s", "/run/flannel", "/run/cilium", "/sys/fs/bpf/cilium",
 	"/usr/local/bin/k3s", "/usr/local/bin/kubectl", "/usr/local/bin/crictl", "/usr/local/bin/ctr", "/usr/local/bin/helm",
+	// Deleted and never run: they delete by pattern, on the owner's network too.
 	"/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh",
 	"/etc/systemd/system/k3s.service", "/etc/systemd/system/k3s.service.env", "/etc/systemd/system/k3s.service.d",
 	"/etc/sysctl.d/99-zzz-override_cilium.conf", "/etc/node-content", "/usr/local/share/node-content",
@@ -150,12 +151,16 @@ func removedLine(f *findings, clean string) string {
 }
 
 func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) error {
-	if m.exists("/etc/systemd/system/k3s.service") {
+	unit := m.exists("/etc/systemd/system/k3s.service")
+	if unit {
 		if err := m.run(ctx, "systemctl", "stop", "k3s"); err != nil {
 			return err
 		}
 	}
 	if err := m.again(ctx, m.endContainers); err != nil {
+		return err
+	}
+	if err := m.again(ctx, m.endShims); err != nil {
 		return err
 	}
 	// A volume of an Application is mounted into its Pod's folder. Deleting
@@ -164,15 +169,10 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 	if err := m.unmountBelow(ctx, append([]string{"/run/k3s", "/run/cilium"}, dataDirs...)); err != nil {
 		return err
 	}
-	for _, s := range []string{"/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh"} {
-		if m.exists(s) {
-			if err := m.run(ctx, "sh", m.path(s)); err != nil {
-				m.logf("%v", err) // what it left is looked for below
-			}
+	if unit {
+		if err := m.run(ctx, "systemctl", "disable", "k3s"); err != nil {
+			return err
 		}
-	}
-	if err := m.unmountBelow(ctx, append([]string{"/run/k3s", "/run/cilium"}, dataDirs...)); err != nil {
-		return err
 	}
 	if err := m.removeNetwork(ctx); err != nil {
 		return err
@@ -211,7 +211,7 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 		}
 		return fmt.Errorf("this is left of the cluster: %s", strings.Join(left, ", "))
 	}
-	reason := "kernel modules that were loaded, kernel settings and the network's policy routes (ip rule) stay in memory until the next restart"
+	reason := "kernel modules that were loaded, kernel settings, the network's policy routes (ip rule) and the network name spaces of the Pods (/run/netns) stay in memory until the next restart"
 	if restart {
 		reason += ", and the kernel line is as it was before only from then on"
 	}
@@ -257,6 +257,45 @@ func (m *machine) endContainers() error {
 	}
 	if found > 0 {
 		return fmt.Errorf("%d processes of the containers are still ending", found)
+	}
+	return nil
+}
+
+// shimsDir holds the programs k3s unpacked for itself.
+const shimsDir = rancherDir + "/k3s/data"
+
+// endShims kills the programs that held k3s' containers. They run in the group
+// of k3s' own unit, which a stop of the unit leaves alive. One of another
+// container system is another file, also where a container shows it under the
+// same path: so the file itself is compared, not only its name.
+func (m *machine) endShims() error {
+	list, err := os.ReadDir(m.path("/proc"))
+	if err != nil {
+		return err
+	}
+	found := 0
+	for _, e := range list {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid < 2 {
+			continue
+		}
+		exe := m.path("/proc/" + e.Name() + "/exe")
+		file, err := os.Readlink(exe)
+		if err != nil || !below(file, m.path(shimsDir)) || !strings.HasPrefix(path.Base(file), "containerd-shim") {
+			continue // it ended, or it is a part of the kernel or somebody else's
+		}
+		runs, errRuns := os.Stat(exe)
+		ours, errOurs := os.Stat(file)
+		if errRuns != nil || errOurs != nil || !os.SameFile(runs, ours) {
+			continue
+		}
+		found++
+		if err := m.kill(pid); err != nil && !errors.Is(err, unix.ESRCH) {
+			return err
+		}
+	}
+	if found > 0 {
+		return fmt.Errorf("%d programs that held the containers are still ending", found)
 	}
 	return nil
 }

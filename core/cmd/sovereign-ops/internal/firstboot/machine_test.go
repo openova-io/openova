@@ -113,7 +113,7 @@ func newStandIn(t *testing.T) *standIn {
 	s.put("/usr/local/bin/sovereign-ops", "the program")
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/eth0"), 0o750))
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/lxcbr0"), 0o750))
-	for _, d := range []string{"/var/lib", "/opt", "/usr/bin", "/etc/NetworkManager/conf.d", "/etc/sysctl.d", "/etc/modules-load.d", "/etc/systemd/system", "/etc/systemd/resolved.conf.d", "/var/log"} {
+	for _, d := range []string{"/var/lib", "/opt", "/usr/bin", "/etc/NetworkManager/conf.d", "/etc/sysctl.d", "/etc/modules-load.d", wants, "/etc/systemd/resolved.conf.d", "/var/log"} {
 		s.must(os.MkdirAll(filepath.Join(s.root, d), 0o750))
 	}
 	for _, p := range append([]string{"grub2-mkconfig", "iptables-save", "blkid"}, neededPrograms...) {
@@ -183,6 +183,8 @@ func (s *standIn) Run(ctx context.Context, c Cmd) ([]byte, error) {
 			}
 		case "stop":
 			s.units[last] = false
+		case "disable":
+			s.must(os.RemoveAll(filepath.Join(s.root, wants, last+".service")))
 		}
 	case "timedatectl":
 		if s.noClock {
@@ -254,11 +256,11 @@ func (s *standIn) Run(ctx context.Context, c Cmd) ([]byte, error) {
 		return []byte(s.rules), nil
 	case "iptables-restore":
 		s.rules = string(c.Stdin)
-	case "sh":
-		if strings.HasSuffix(last, "k3s-uninstall.sh") {
-			for _, p := range []string{"/usr/local/bin/k3s", "/usr/local/bin/k3s-uninstall.sh", "/usr/local/bin/k3s-killall.sh", "/etc/systemd/system/k3s.service"} {
-				s.must(os.RemoveAll(filepath.Join(s.root, p)))
-			}
+	case "sh", "bash", "dash", "env":
+		s.t.Errorf("a shell was run: %s", line)
+	default:
+		if strings.Contains(c.Name, "/") {
+			s.t.Errorf("a program by its path was run: %s", line)
 		}
 	}
 	return nil, nil
@@ -616,8 +618,14 @@ func diff(a, b map[string]string) []string {
 	return out
 }
 
+// wants is the folder in which systemd keeps what it starts with the machine.
+const wants = "/etc/systemd/system/multi-user.target.wants"
+
 // install leaves on the machine what the first boot and a cluster leave.
 func (s *standIn) install() {
+	s.must(os.MkdirAll(filepath.Join(s.root, wants), 0o750))
+	_ = os.Remove(filepath.Join(s.root, wants, "k3s.service"))
+	s.must(os.Symlink("/etc/systemd/system/k3s.service", filepath.Join(s.root, wants, "k3s.service")))
 	for _, p := range []string{"/usr/local/bin/k3s", "/usr/local/bin/kubectl", "/usr/local/bin/helm", "/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh",
 		"/etc/systemd/system/k3s.service", "/etc/rancher/k3s/k3s.yaml", "/etc/node-content/version", "/opt/cni/bin/cilium-cni", "/etc/cni/net.d/05-cilium.conflist",
 		rancherDir + "/k3s/server/db/state", kubeletDir + "/pods/one/file", volumesDir + "/pvc-one/data", catalystDir + "/variables.env", doneDir + "/complete",
