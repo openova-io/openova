@@ -286,7 +286,11 @@ func TestTheOutcomeOfALostRequestStays(t *testing.T) {
 			a := newAppChanges(t)
 			var request int64
 			_, err := a.s.UpdateTenant(t.Context(), a.org, func(o *store.Tenant) error {
+				// Beside it another app waits, so the record's lists do not get empty.
+				o.BeginAppRequest("installing", "another-app")
+				o.Version++
 				request = o.BeginAppRequest("installing", paidApp)
+				o.Version--
 				return nil
 			})
 			must(t, err)
