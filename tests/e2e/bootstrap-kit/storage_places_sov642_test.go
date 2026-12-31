@@ -74,7 +74,6 @@ var spHooks = map[string]string{
 // spUnrendered are the releases whose chart ftbRender cannot render with the
 // kit's values alone, each with the reason and with what it was read to hold.
 var spUnrendered = map[string]string{
-	"bp-velero":                  "a targetPath of its valuesFrom has an index; it writes to the object store and claims no volume",
 	"bp-huawei-cloud-controller": "it needs the values of its cloud; a controller without a volume",
 }
 

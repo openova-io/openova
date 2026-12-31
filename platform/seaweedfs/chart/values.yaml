@@ -304,6 +304,15 @@ seaweedfs:
     secretAnnotations:
       reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
       reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: 'gitea,(?!(?:ate-system|axon|catalyst|catalyst-system|cert-manager|chargeback|cluster-autoscaler|cnpg|cnpg-system|crossplane-system|default|dragonfly|external-dns|external-secrets-system|falco|flux-system|gitea|grafana|guacamole|harbor|keycloak|kube-node-lease|kube-public|kube-system|kyverno|loki|machine-ops|mimir|model-gateway|model-serving|nats-system|oidc-gate|openbao|opentelemetry|ops-records|org-services|platform|powerdns|powerdns-admin|reflector|reloader|seaweedfs|shared-data|sso-bridge|tempo|trivy-system|valkey|velero|vllm|vpa)$)[a-z][a-z0-9-]*'
+    # The Job that makes the buckets of `createBuckets`; rendered only when one
+    # is named. Its size stands here and not in the kit's slot 18: with the
+    # Helm 4 of Flux any value an installer gives under `seaweedfs:` makes the
+    # `affinity: null` of the servers count, which takes the upstream rule
+    # "never two on one node" off them.
+    createBucketsHook:
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: 500m, memory: 256Mi}
     extraEnvironmentVars:
       WEED_FILER_BUCKETS_FOLDER: "/buckets"
     resources:
