@@ -417,6 +417,12 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	}
 	if !changed {
 		say(o.stderr, "batch: nothing to apply and nothing to release; the cut is at main %s\n", short(head))
+		if err := o.step("guards"); err != nil {
+			return "", false, err
+		}
+		if err := judge(w, o.stderr, o.guards, head, head); err != nil {
+			return "", false, err
+		}
 		if err := p.publish(o, w, head); err != nil {
 			return "", false, err
 		}
@@ -467,14 +473,8 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	if err := o.step("guards"); err != nil {
 		return "", false, err
 	}
-	if _, err := w.run("checkout", "--quiet", "--detach", commit); err != nil {
+	if err := judge(w, o.stderr, o.guards, commit, head); err != nil {
 		return "", false, err
-	}
-	for _, guard := range o.guards {
-		say(o.stderr, "batch: guard on %s: %s\n", short(commit), guard)
-		if _, err := shell(wt, o.stderr, []string{"CUT_COMMIT=" + commit, "CUT_BASE=" + head}, guard); err != nil {
-			return "", false, refuse("the guard %q fails on the cut's commit %s (%v); nothing is published and nothing is pushed", guard, short(commit), err)
-		}
 	}
 	if !o.dry && len(p.jobs) > 0 {
 		// A main that moved while the guards ran refuses the push below: the cut looks now, before
