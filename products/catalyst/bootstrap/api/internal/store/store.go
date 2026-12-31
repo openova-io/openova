@@ -106,6 +106,11 @@ type Record struct {
 	// repeated wipe ends such a record (docs/adr/0047).
 	WipeAskedAt *time.Time `json:"wipeAskedAt,omitempty"`
 
+	// Removal says who removes what the deployment made, while that runs. After a
+	// restart it is what the ended process left; whether a removal still runs is
+	// answered by the lock beside the record (package removal), never by this field.
+	Removal *Removal `json:"removal,omitempty"`
+
 	// DisksLeft: the last destroy left a disk, or could not look for one. The
 	// record is what still names it, so the janitor keeps the record until a
 	// wipe leaves none.
@@ -155,6 +160,13 @@ type Record struct {
 	// The parent looks again until nothing is owed (Settled), after a restart
 	// too (lifecycle.InstallationLoop). A Sovereign does not hold it.
 	Installation *InstallationDelivery `json:"installationDelivery,omitempty"`
+}
+
+// Removal is a running removal of a deployment: a wipe that a person asked for or
+// the clean-up of a failed deployment (removal.ByWipe, removal.ByCleanUp).
+type Removal struct {
+	By    string    `json:"by"`
+	Since time.Time `json:"since"`
 }
 
 // InstallationDelivery is one look at the installation document in every

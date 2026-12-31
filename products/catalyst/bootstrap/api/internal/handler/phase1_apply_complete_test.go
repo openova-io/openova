@@ -138,7 +138,6 @@ func TestASuccessfulApplyStartsTheRegionLinksWhateverRanBefore(t *testing.T) {
 // loop.
 func TestTheMeshLoopStartedInTheWatchIsNotStartedAgainAtItsEnd(t *testing.T) {
 	fx, _ := newRegistryFixture(t)
-	fx.h.clusterMeshRetryBudget = time.Hour // the loop outlives the watch, waiting for its second attempt
 	fx.h.clusterMeshRetryInitialBackoff = time.Hour
 	fx.h.clusterMeshAttemptTimeout = 200 * time.Millisecond
 	result := engineResult(fx.dep)

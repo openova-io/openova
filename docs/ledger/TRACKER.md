@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T20:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2026-12-31T21:00:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-31T20:56 | [#12002](https://github.com/openova-io/openova/pull/12002) | #7087 | fix(catalyst-api): a wipe refuses the installation it runs o |
 | 2026-12-31T19:54 | [#12000](https://github.com/openova-io/openova/pull/12000) | #7087 | fix(billing): an erased address is found in every form and w |
 | 2026-12-31T20:11 | [#11997](https://github.com/openova-io/openova/pull/11997) | #7087 | style(catalyst-api): 68 Go files take the form of gofmt |
 | 2026-12-31T19:02 | [#11996](https://github.com/openova-io/openova/pull/11996) | #7087 | docs(plan): 31 new tasks from the night's second readers, an |
@@ -331,12 +332,11 @@ flowchart LR
 | 2026-12-31T15:39 | [#11947](https://github.com/openova-io/openova/pull/11947) | #7087 | fix(ci): the check round's time limits fit today's tests |
 | 2026-12-31T16:01 | [#11946](https://github.com/openova-io/openova/pull/11946) | #7087 | fix: 2 finished repairs joined onto today's main (agent work |
 | 2026-12-31T16:59 | [#11944](https://github.com/openova-io/openova/pull/11944) | #7087 | fix(cutover): the network the independence proof closed is o |
+| 2026-12-31T21:00 | [#11942](https://github.com/openova-io/openova/pull/11942) | #7087 | fix(catalyst-api): the loop that keeps the links runs until  |
 | 2026-12-31T20:12 | [#11938](https://github.com/openova-io/openova/pull/11938) | #7087 | fix(gitea): Actions is one setting of the chart, off by defa |
 | 2026-12-31T18:16 | [#11932](https://github.com/openova-io/openova/pull/11932) | #7087 | feat(nats): an own JetStream instance for a product, with a  |
 | 2026-12-31T16:17 | [#11927](https://github.com/openova-io/openova/pull/11927) | #7087 | fix(catalyst-api): the test of a committed change's order wa |
 | 2026-12-31T13:41 | [#11926](https://github.com/openova-io/openova/pull/11926) | #7087 | docs(plan): row CTL-844, a test that depends on the speed of |
-| 2026-12-31T16:49 | [#11921](https://github.com/openova-io/openova/pull/11921) | #7087 | fix: 1 finished repairs joined onto today's main (object sto |
-| 2026-12-31T20:22 | [#11909](https://github.com/openova-io/openova/pull/11909) | #7087 | docs(adr): settle notebooks and the tracking of experiments  |
 
 ---
 

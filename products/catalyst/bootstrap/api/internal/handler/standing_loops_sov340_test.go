@@ -173,7 +173,6 @@ func sov340Handler(t *testing.T, dir string) (*Handler, *sov340Log) {
 	logs := sov340Capture(h)
 	h.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	h.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	h.clusterMeshRetryBudget = 2 * time.Hour
 	h.clusterMeshAttemptTimeout = 5 * time.Second
 	h.clusterMeshSteadyStateInterval = time.Hour
 	return h, logs
@@ -193,6 +192,7 @@ func sov340CanHandOver(t *testing.T, h *Handler) {
 // wipe does and waits for it.
 func sov340Go(t *testing.T, h *Handler, dep *Deployment, loop func(*Deployment)) <-chan struct{} {
 	t.Helper()
+	h.deployments.Store(dep.ID, dep)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
