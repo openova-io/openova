@@ -32,7 +32,8 @@
 //	          Commit the row), a wipe of it runs, a retry has just begun, or
 //	          its record names a model key that may still be valid (AIP-623)
 //	422     — deployment has been adopted by a customer; refuse so the
-//	          handover breadcrumb stays intact
+//	          handover breadcrumb stays intact; or the id is the Sovereign's
+//	          own or one of its regions'
 
 package handler
 
@@ -47,6 +48,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudkeyuse"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -94,17 +96,29 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	if _, known := h.deployments.Load(id); known {
 		defer lifecycle.LockRelease(id)()
 	}
-	val, ok := h.deployments.Load(id)
-	if !ok {
+	val, _ := h.deployments.Load(id)
+	dep, _ := val.(*Deployment)
+	// A region has no record: who may ask about it is read from the Sovereign's.
+	ids, self := ownDeployment(h)
+	own := k8scache.BelongsTo(ids, id)
+	if dep == nil && own {
+		dep = self
+	}
+	if dep == nil {
 		// Per issue #689 "not found" and "exists but not yours" read
 		// the same, and a second DELETE is a clean 404.
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
-	dep := val.(*Deployment)
 
 	// Ownership first, so ids cannot be probed; checkOwnership writes the 404.
 	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
+		return
+	}
+	// The files under an own id are this Sovereign's access to its own regions.
+	if own || h.chrootServesDeployment(dep) {
+		writeJSON(w, http.StatusUnprocessableEntity, deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")), Mode: "record-only",
+			Note: "nothing was deleted: this id belongs to the Sovereign you are signed in to or to one of its regions, not to an installation created from it"})
 		return
 	}
 
