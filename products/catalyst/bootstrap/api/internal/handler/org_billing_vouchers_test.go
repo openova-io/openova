@@ -16,6 +16,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // issueVoucherUpstream stands up a stub Organization gateway that records
@@ -140,5 +142,45 @@ func TestHandleIssueOrgBillingVoucher_OmittedCodeAutoGenForwarded(t *testing.T) 
 	}
 	if !hit {
 		t.Fatalf("upstream was NOT reached — the omitted-code auto-generate path must be forwarded")
+	}
+}
+
+// The revoke call carries the code in the body, so a code with any character
+// reaches the billing service as it was issued.
+func TestHandleRevokeOrgBillingVoucher_CodeTravelsInTheBody(t *testing.T) {
+	var got []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Code string `json:"code"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("upstream body: %v", err)
+		}
+		got = append(got, r.Method+" "+r.RequestURI+" "+body.Code)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"revoked"}`))
+	}))
+	defer upstream.Close()
+	t.Setenv(orgGatewayURLEnv, upstream.URL)
+
+	h := &Handler{orgJWTSecret: orgBillingTestSecret}
+	router := chi.NewRouter()
+	router.Post("/revoke/{code}", h.HandleRevokeOrgBillingVoucher)
+	router.Delete("/revoke/{code}", h.HandleRevokeOrgBillingVoucher)
+	for target, code := range map[string]string{
+		"/revoke/STRONGVOUCHER42":  "STRONGVOUCHER42",
+		"/revoke/SUMMER%2F2027":    "SUMMER/2027",
+		"/revoke/50%25%20OFF":      "50% OFF",
+		"/revoke/50%25%2FOFF%252F": "50%/OFF%2F",
+	} {
+		for _, method := range []string{http.MethodDelete, http.MethodPost} {
+			got = nil
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, withSovereignAdminClaims(httptest.NewRequest(method, target, nil)))
+			want := "POST /api/billing/vouchers/revoke " + code
+			if w.Code != http.StatusOK || strings.Join(got, "|") != want {
+				t.Errorf("%s %s: answered %d %s, the gateway got %q, want %q", method, target, w.Code, w.Body, got, want)
+			}
+		}
 	}
 }

@@ -64,22 +64,49 @@ const (
 // changes.
 func NeedsIdentity(path string) bool {
 	return strings.HasPrefix(path, "/provisioning/admin/") || path == "/provisioning/start" ||
-		path == "/provisioning/apps/install" || path == "/provisioning/apps/uninstall"
+		path == "/provisioning/apps/install" || path == "/provisioning/apps/uninstall" ||
+		path == "/provisioning/jobs"
 }
 
 // Serve is the /provisioning/ handler main.go mounts: a path NeedsIdentity
 // names passes middleware.JWTAuth(jwtSecret) first; status and tenant lookups
-// stay public (the frontend polls them).
+// stay public (the frontend polls them) and know their caller when he brings
+// a valid token, because the record goes only to a member (provision_reads.go).
 func Serve(routes http.Handler, jwtSecret []byte) http.Handler {
 	gated := middleware.JWTAuth(jwtSecret)(routes)
+	known := identified(routes, jwtSecret)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if NeedsIdentity(r.URL.Path) {
 			gated.ServeHTTP(w, r)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/provisioning/status/") || strings.HasPrefix(r.URL.Path, "/provisioning/tenant/") {
+			known.ServeHTTP(w, r)
+			return
+		}
 		routes.ServeHTTP(w, r)
 	})
 }
+
+// identified serves next to everybody, with the claims of the caller in the
+// context when middleware.JWTAuth accepts his token and without them otherwise.
+func identified(next http.Handler, jwtSecret []byte) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accepted := r
+		middleware.JWTAuth(jwtSecret)(http.HandlerFunc(func(_ http.ResponseWriter, withClaims *http.Request) {
+			accepted = withClaims
+		})).ServeHTTP(unsent{http.Header{}}, r)
+		next.ServeHTTP(w, accepted)
+	})
+}
+
+// unsent takes the refusal of a check that decides nothing but who the caller
+// is; it goes to nobody.
+type unsent struct{ header http.Header }
+
+func (u unsent) Header() http.Header         { return u.header }
+func (u unsent) Write(b []byte) (int, error) { return len(b), nil }
+func (u unsent) WriteHeader(int)             {}
 
 // callerRefusal is why a change is refused before it runs.
 type callerRefusal struct {
@@ -90,31 +117,9 @@ type callerRefusal struct {
 // callerOrganization is the slug of the Organization orgID when the verified
 // caller of r is its owner or admin and bodySlug, when given, is that slug.
 func (h *Handler) callerOrganization(r *http.Request, orgID, bodySlug string) (string, *callerRefusal) {
-	userID := middleware.UserIDFromContext(r.Context())
-	if userID == "" {
-		return "", &callerRefusal{http.StatusUnauthorized, "missing user identity"}
-	}
-	if strings.TrimSpace(orgID) == "" {
-		return "", &callerRefusal{http.StatusBadRequest, "tenant_id is required"}
-	}
-	bearer := r.Header.Get("Authorization")
-	base := strings.TrimRight(h.TenantURL, "/")
-	if base == "" {
-		base = DefaultTenantURL
-	}
-
-	var members []struct {
-		UserID string `json:"user_id"`
-		Role   string `json:"role"`
-	}
-	if refusal := ask(r.Context(), tenantService, base+orgroutes.Path(orgroutes.Members, orgID), bearer, notAMember, &members); refusal != nil {
+	role, refusal := h.callerRole(r, orgID)
+	if refusal != nil {
 		return "", refusal
-	}
-	role := ""
-	for _, m := range members {
-		if m.UserID == userID {
-			role = m.Role
-		}
 	}
 	if role != "owner" && role != "admin" {
 		return "", &callerRefusal{http.StatusForbidden, "owner or admin role required"}
@@ -123,7 +128,7 @@ func (h *Handler) callerOrganization(r *http.Request, orgID, bodySlug string) (s
 	var record struct {
 		Slug string `json:"slug"`
 	}
-	if refusal := ask(r.Context(), tenantService, base+orgroutes.Path(orgroutes.Organization, orgID), bearer, notAMember, &record); refusal != nil {
+	if refusal := ask(r.Context(), tenantService, h.tenantBase()+orgroutes.Path(orgroutes.Organization, orgID), r.Header.Get("Authorization"), notAMember, &record); refusal != nil {
 		return "", refusal
 	}
 	if record.Slug == "" {
@@ -195,4 +200,37 @@ func ask(ctx context.Context, service, address, bearer, refused string, v any) *
 		return &callerRefusal{http.StatusBadGateway, fmt.Sprintf("the answer of %s is not read: %v", service, err)}
 	}
 	return nil
+}
+
+// tenantBase is the address of the tenant service.
+func (h *Handler) tenantBase() string {
+	if base := strings.TrimRight(h.TenantURL, "/"); base != "" {
+		return base
+	}
+	return DefaultTenantURL
+}
+
+// callerRole is the role the verified caller of r has in the Organization
+// orgID, never empty: a caller who is not a member of it is refused.
+func (h *Handler) callerRole(r *http.Request, orgID string) (string, *callerRefusal) {
+	userID := middleware.UserIDFromContext(r.Context())
+	if userID == "" {
+		return "", &callerRefusal{http.StatusUnauthorized, "missing user identity"}
+	}
+	if strings.TrimSpace(orgID) == "" {
+		return "", &callerRefusal{http.StatusBadRequest, "tenant_id is required"}
+	}
+	var members []struct {
+		UserID string `json:"user_id"`
+		Role   string `json:"role"`
+	}
+	if refusal := ask(r.Context(), tenantService, h.tenantBase()+orgroutes.Path(orgroutes.Members, orgID), r.Header.Get("Authorization"), notAMember, &members); refusal != nil {
+		return "", refusal
+	}
+	for _, m := range members {
+		if m.UserID == userID && m.Role != "" {
+			return m.Role, nil
+		}
+	}
+	return "", &callerRefusal{http.StatusForbidden, notAMember}
 }

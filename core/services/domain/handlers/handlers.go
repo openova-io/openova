@@ -16,6 +16,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
+	"github.com/openova-io/openova/core/services/shared/orgroutes"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -60,7 +61,7 @@ func (h *Handler) checkTenantMembership(ctx context.Context, authHeader, tenantI
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	url := strings.TrimRight(h.TenantURL, "/") + "/tenant/orgs/" + tenantID
+	url := strings.TrimRight(h.TenantURL, "/") + orgroutes.Path(orgroutes.Organization, tenantID)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return false, "build membership request: " + err.Error()
@@ -84,9 +85,14 @@ func (h *Handler) checkTenantMembership(ctx context.Context, authHeader, tenantI
 	}
 }
 
+// tenantIDRe is the form of the ids the tenant service issues: a UUID, written
+// in lower case. An id of another form names no Organization.
+var tenantIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 // authorizeTenantAccess enforces that the caller may act on resources owned
 // by tenantID. Superadmin role (from the JWT) always passes; otherwise the
-// tenant service is consulted for membership. Writes the appropriate error
+// id must have the form of an issued one (400) and the tenant service is
+// consulted for membership. Writes the appropriate error
 // response and returns false when access is denied.
 func (h *Handler) authorizeTenantAccess(w http.ResponseWriter, r *http.Request, tenantID string) bool {
 	if tenantID == "" {
@@ -100,6 +106,10 @@ func (h *Handler) authorizeTenantAccess(w http.ResponseWriter, r *http.Request, 
 	}
 	if middleware.RoleFromContext(r.Context()) == "superadmin" {
 		return true
+	}
+	if !tenantIDRe.MatchString(tenantID) {
+		respond.Error(w, http.StatusBadRequest, "tenant id is not valid")
+		return false
 	}
 	ok, reason := h.checkTenantMembership(r.Context(), r.Header.Get("Authorization"), tenantID)
 	if ok {

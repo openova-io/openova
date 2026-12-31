@@ -35,7 +35,7 @@ type BackingServiceStatus struct {
 // Response:
 //
 //	200 { services: [ { slug, pod_status, ready_replicas, total_replicas, image } ] }
-//	400 missing slug/services
+//	400 missing slug/services, or a slug that is not an Organization's
 //
 // This endpoint has no persistent state — the tenant service proxies it so
 // the per-tenant "Backing services" view can show runtime status without
@@ -45,6 +45,11 @@ func (h *Handler) GetTenantBackingServices(w http.ResponseWriter, r *http.Reques
 	servicesQ := strings.TrimSpace(r.URL.Query().Get("services"))
 	if slug == "" {
 		respond.Error(w, http.StatusBadRequest, "slug is required")
+		return
+	}
+	// The slug becomes a part of a cluster API path below.
+	if !validTenantSlug(slug) {
+		respond.Error(w, http.StatusBadRequest, "slug is not valid")
 		return
 	}
 	if servicesQ == "" {
@@ -111,7 +116,7 @@ func (h *Handler) GetTenantBackingServices(w http.ResponseWriter, r *http.Reques
 	// The inner namespace is NOT a constant. This used to hardcode
 	// `-x-apps-x-vcluster`, but since #4290 the inner namespace is the Org slug,
 	// so real pods look like `umami-7c4df67dc6-vdwb7-x-theta-corp-x-vcluster`.
-	// Verified live on hw290: ZERO pods across the whole cluster carried the
+	// Verified on a running Sovereign: ZERO pods across the whole cluster carried the
 	// hardcoded `-x-apps-x-vcluster` form, so this matched nothing and every
 	// service reported "not_found" — a silent, total miss that looked like an
 	// answer.

@@ -6,7 +6,8 @@ import "net/http"
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 
-	// Public — provision status polling.
+	// Public — provision status polling. The record itself goes only to a member
+	// of the Organization (provision_reads.go).
 	mux.HandleFunc("GET /provisioning/status/{id}", h.GetStatus)
 	mux.HandleFunc("GET /provisioning/tenant/{tenantId}", h.GetByTenant)
 	// Public — #5205 same-origin readiness proxy for the marketplace funnel
@@ -30,9 +31,8 @@ func (h *Handler) Routes() http.Handler {
 	// alongside the initial provision.
 	mux.HandleFunc("GET /provisioning/jobs", h.ListJobs)
 	// Internal — backing-service pod status used by the tenant service to
-	// build the per-tenant "Backing services" view. Safe to keep under the
-	// authenticated /provisioning/ prefix at the gateway (no PII in the
-	// response, but the kube-API data is non-public).
+	// build the per-tenant "Backing services" view, by its Service name. The
+	// gateway does not serve it (gateway notServed).
 	mux.HandleFunc("GET /provisioning/backing-services", h.GetTenantBackingServices)
 
 	return mux

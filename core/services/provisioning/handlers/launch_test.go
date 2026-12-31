@@ -88,6 +88,19 @@ func (m *memProvisions) GetProvision(_ context.Context, id string) (*store.Provi
 	return nil, nil
 }
 
+// GetProvisionByTenant is the newest row of the tenant, as the store's.
+func (m *memProvisions) GetProvisionByTenant(_ context.Context, tenantID string) (*store.Provision, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.rows) - 1; i >= 0; i-- {
+		if p := m.rows[i]; p.TenantID == tenantID {
+			p.Steps = append([]store.ProvisionStep(nil), p.Steps...)
+			return &p, nil
+		}
+	}
+	return nil, nil
+}
+
 func (m *memProvisions) ListProvisionsByTenant(_ context.Context, tenantID string) ([]store.Provision, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

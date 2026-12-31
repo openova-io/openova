@@ -15,11 +15,16 @@ import (
 
 // ListJobs handles GET /provisioning/jobs?tenant_id=X&limit=N. Returns the
 // tenant's day-2 install/uninstall jobs newest-first so the console Jobs page
-// can render them alongside the initial tenant provision.
+// can render them alongside the initial tenant provision. Only a member of the
+// Organization, of any role, reads them.
 func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 	tenantID := r.URL.Query().Get("tenant_id")
 	if tenantID == "" {
 		respond.Error(w, http.StatusBadRequest, "tenant_id is required")
+		return
+	}
+	if _, refusal := h.callerRole(r, tenantID); refusal != nil {
+		respond.Error(w, refusal.status, refusal.msg)
 		return
 	}
 	limit := 50

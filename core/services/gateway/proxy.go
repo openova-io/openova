@@ -66,8 +66,14 @@ func NewProxyHandler(routes []Route, jwtSecret []byte, trustedProxies []*net.IPN
 	}
 }
 
-// ServeHTTP matches the request path to a route and proxies the request.
+// ServeHTTP matches the request path, which is the canonical one
+// (withCanonicalPath), to a route and proxies the request. A path that is not
+// served answers as an unknown one, with or without a token.
 func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if notServed(r.URL.Path) {
+		respond.Error(w, http.StatusNotFound, "no route matched")
+		return
+	}
 	for _, route := range ph.routes {
 		if !strings.HasPrefix(r.URL.Path, route.PathPrefix) {
 			continue
@@ -90,14 +96,6 @@ func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Forward the Authorization header so upstream services can validate if needed.
 		}
 
-		// Strip prefix from path before forwarding.
-		if route.StripPrefix != "" {
-			r.URL.Path = strings.TrimPrefix(r.URL.Path, route.StripPrefix)
-			if r.URL.RawPath != "" {
-				r.URL.RawPath = strings.TrimPrefix(r.URL.RawPath, route.StripPrefix)
-			}
-		}
-
 		// Propagate client IP to upstreams via X-Forwarded-For, but only
 		// after stripping any forged value (clientIP consults the header
 		// only when the direct peer is a trusted proxy).
@@ -106,8 +104,9 @@ func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// X-Request-ID is already set by the RequestID middleware.
 
+		// The service gets the path that was judged, without the prefix.
 		proxy := ph.proxies[route.Upstream]
-		proxy.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, requestAt(r, strings.TrimPrefix(r.URL.Path, route.StripPrefix)))
 		return
 	}
 

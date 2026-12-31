@@ -175,10 +175,11 @@ func routes(h *handlers.Handler, jwtSecret []byte, corsOrigin string, ready *ato
 		// JWT bypass here was never wired, so billing's
 		// dispatchOrderPlaced lookupTenantSubdomain got a 401 and
 		// shipped an empty subdomain into order.placed, which
-		// provisioning then rejected as "invalid subdomain". Both
-		// gateways already 401 /tenant/internal/* externally, so the
-		// bypass only opens the path to in-cluster callers (the
-		// documented threat model — subdomain values are public DNS).
+		// provisioning then rejected as "invalid subdomain". The
+		// gateway answers 404 to /api/<service>/internal/* (gateway
+		// notServed), so a caller from outside does not reach these
+		// paths; this service itself asks an in-cluster caller for no
+		// identity.
 		if strings.HasPrefix(r.URL.Path, "/tenant/check-slug/") ||
 			strings.HasPrefix(r.URL.Path, "/tenant/internal/") {
 			tenantRoutes.ServeHTTP(w, r)
