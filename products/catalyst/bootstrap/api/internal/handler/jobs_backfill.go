@@ -15,25 +15,25 @@
 //
 //   - The fix has three halves:
 //
-//       1. Bridge.SeedJobsFromInformerList — given a snapshot of the
-//          informer's local cache (one entry per bp-* HelmRelease at
-//          HasSynced time), the bridge writes a Job per HR plus a
-//          synthetic-log-line Execution for every terminal HR. This
-//          method is idempotent so it is safe to call on every
-//          helmwatch start (resume-after-restart, on-demand
-//          /refresh-watch, etc.).
+//     1. Bridge.SeedJobsFromInformerList — given a snapshot of the
+//     informer's local cache (one entry per bp-* HelmRelease at
+//     HasSynced time), the bridge writes a Job per HR plus a
+//     synthetic-log-line Execution for every terminal HR. This
+//     method is idempotent so it is safe to call on every
+//     helmwatch start (resume-after-restart, on-demand
+//     /refresh-watch, etc.).
 //
-//       2. helmwatch.Watcher.OnInitialListSynced — the canonical
-//          subscription point the handler uses to wire (1) into
-//          every Watcher it constructs. Combined with
-//          SnapshotComponents(), this gives the /components/state
-//          endpoint a stateless read against the in-memory cache.
+//     2. helmwatch.Watcher.OnInitialListSynced — the canonical
+//     subscription point the handler uses to wire (1) into
+//     every Watcher it constructs. Combined with
+//     SnapshotComponents(), this gives the /components/state
+//     endpoint a stateless read against the in-memory cache.
 //
-//       3. POST /refresh-watch — explicit handshake the FE uses
-//          after a Pod restart or after the wizard cleared a stale
-//          "skipped" cache. 202 acks "watcher running, seed
-//          fired"; 200 acks "already running, no new watcher
-//          started"; 409 acks "kubeconfig missing, retry later".
+//     3. POST /refresh-watch — explicit handshake the FE uses
+//     after a Pod restart or after the wizard cleared a stale
+//     "skipped" cache. 202 acks "watcher running, seed
+//     fired"; 200 acks "already running, no new watcher
+//     started"; 409 acks "kubeconfig missing, retry later".
 //
 // Backwards compat — the existing `/api/v1/deployments/{id}/events`
 // SSE feed and the existing `/api/v1/deployments/{depId}/jobs` REST

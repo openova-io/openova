@@ -41,7 +41,7 @@ func (stubJanitorProvider) ListServers(context.Context, string, string, provider
 	return nil, nil
 }
 func (stubJanitorProvider) ValidateCreds(context.Context, providers.ProviderCreds) error { return nil }
-func (stubJanitorProvider) SweepKinds() []string                                          { return []string{"Widgets"} }
+func (stubJanitorProvider) SweepKinds() []string                                         { return []string{"Widgets"} }
 func (stubJanitorProvider) SweepOrphans(_ context.Context, in providers.SweepInput) (providers.SweepResult, error) {
 	stubJanitorMu.Lock()
 	defer stubJanitorMu.Unlock()

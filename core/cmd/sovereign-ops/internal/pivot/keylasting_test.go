@@ -49,8 +49,7 @@ func (c *ckWorld) works(ak string) bool { k := c.cloud.keys[ak]; return k != nil
 // on again in the next run, not after the days without a reader that misses it.
 func TestMarkedWhileSwitchedOff(t *testing.T) {
 	t.Parallel()
-	c := newCkWorld(t)
-	c.upTo(9)
+	c := ckWorldAt(t, 9)
 	c.now = c.now.Add(10 * time.Minute)
 	c.say(ckListShared, ownKeyFix)
 	if c.check(); !c.works(firstAK) || c.notice() != whyShared || c.status()[ckKeyDisabledAt] != "" {
@@ -200,10 +199,12 @@ func TestUnmeasured(t *testing.T) {
 		}
 	})
 	told := func(t *testing.T) *ckWorld {
-		c := newCkWorld(t)
+		c := ckPrepared(t, "the owner is told that the use is not measured", func(c *ckWorld) {
+			c.cloud.measured = false
+			c.upTo(7)
+			c.until(6*hour, 9*day, "told", func() bool { return c.notice() == whyUnread })
+		})
 		c.cloud.measured = false
-		c.upTo(7)
-		c.until(6*hour, 9*day, "told", func() bool { return c.notice() == whyUnread })
 		return c
 	}
 	t.Run("the owner says that nothing else uses it", func(t *testing.T) {
@@ -248,11 +249,12 @@ func TestUnmeasured(t *testing.T) {
 func TestMistypedKeyInAReplacement(t *testing.T) {
 	t.Parallel()
 	for step := 3; step <= 7; step++ {
-		c := newCkWorld(t)
+		var c *ckWorld
 		if step == 3 {
+			c = newCkWorld(t)
 			c.monthly() // records the replacement and makes nothing
 		} else {
-			c.upTo(step)
+			c = ckWorldAt(t, step)
 		}
 		c.enter(key3Fix, false)
 		c.slots(1, 10*time.Minute)
@@ -280,8 +282,7 @@ func TestMistypedKeyInAReplacement(t *testing.T) {
 func TestStopOnTheWayBack(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *ckWorld {
-		c := newCkWorld(t)
-		c.upTo(7)
+		c := ckWorldAt(t, 7)
 		c.knows(key3Fix, "entered", "u")
 		c.enter(key3Fix, false)
 		c.effects = 0
@@ -333,10 +334,8 @@ func TestStoreLosesAnAnswer(t *testing.T) {
 
 // ownStorage gives the object storage a key of its own, as another pack does.
 func (c *ckWorld) ownStorage() {
-	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", "huawei", "main.tf"))
-	must(c.t, err)
 	c.opts.bucket = func(_, _, name, _, _ string) bucket.Reader { return ckBucket{c, strings.TrimPrefix(name, "bucket-")} }
-	c.packs["huawei"]["main.tf"] = storageLine.ReplaceAllStringFunc(string(b), func(l string) string {
+	c.packs["huawei"]["main.tf"] = storageLine.ReplaceAllStringFunc(huaweiPack(c.t).storage, func(l string) string {
 		return strings.ReplaceAll(strings.ReplaceAll(l, "var.huawei_access_key", "x_key.obj.id"), "var.huawei_secret_key", "x_key.obj.secret")
 	})
 }
@@ -418,9 +417,20 @@ func TestAWorkingKeyStays(t *testing.T) {
 	t.Parallel()
 	entered := []string{"another key", "a mistyped one after it", "none"}
 	start := func(t *testing.T, kind string, own bool) *ckWorld {
-		c := newCkWorld(t)
+		step := 7
+		if kind == "none" {
+			step = 0
+		}
+		c := ckPrepared(t, fmt.Sprintf("step %d, own storage key %v", step, own), func(c *ckWorld) {
+			if own {
+				c.ownStorage()
+			}
+			if step > 0 {
+				c.upTo(step)
+			}
+		})
 		if own {
-			c.ownStorage()
+			c.ownStorage() // the calls are of this world
 		}
 		// whole asks for more than can be true once the first key has ended.
 		c.unchecked = true
@@ -428,7 +438,6 @@ func TestAWorkingKeyStays(t *testing.T) {
 			c.up[peerID].refusedAK = newAK // the way back begins by itself
 			return c
 		}
-		c.upTo(7)
 		c.knows(key3Fix, "entered", "u")
 		c.enter(key3Fix, false)
 		if kind != entered[0] {
@@ -906,8 +915,7 @@ func TestSharedOnceStaysProtected(t *testing.T) {
 // a replacement runs, no route listed it, and the cloud refuses it. It is listed.
 func TestSharedKeyRefusedInAReplacement(t *testing.T) {
 	t.Parallel()
-	c := newCkWorld(t)
-	c.upTo(7)
+	c := ckWorldAt(t, 7)
 	c.enter(key3Fix, true) // The cloud does not know it.
 	c.slots(1, 10*time.Minute)
 	if c.kv[c.ownPath()+"-next"] != nil || !strings.Contains(c.listed(ckListShared), fpOf(key3Fix)) {

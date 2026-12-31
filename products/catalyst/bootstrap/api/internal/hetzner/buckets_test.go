@@ -209,12 +209,12 @@ type fakeS3 struct {
 
 	bucket      string
 	exists      bool
-	versions    []fakeS3Version  // pending versions to return on Versions list
-	uploads     []fakeS3Upload   // pending multipart uploads
-	deletedKeys []fakeS3Deleted  // versionId-aware deletes received
-	abortedUps  []fakeS3Upload   // multipart aborts received
-	bucketDel   atomic.Bool      // RemoveBucket received
-	versionsCnt atomic.Int32     // count of ListObjectVersions calls
+	versions    []fakeS3Version // pending versions to return on Versions list
+	uploads     []fakeS3Upload  // pending multipart uploads
+	deletedKeys []fakeS3Deleted // versionId-aware deletes received
+	abortedUps  []fakeS3Upload  // multipart aborts received
+	bucketDel   atomic.Bool     // RemoveBucket received
+	versionsCnt atomic.Int32    // count of ListObjectVersions calls
 }
 
 type fakeS3Version struct {

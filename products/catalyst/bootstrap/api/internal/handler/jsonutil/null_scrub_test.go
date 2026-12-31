@@ -9,10 +9,10 @@ import (
 
 func TestScrubNulls_RemovesNullMapEntries(t *testing.T) {
 	in := map[string]interface{}{
-		"a":                       1,
+		"a":                        1,
 		"deprecatedFirstTimestamp": nil,
-		"series":                  nil,
-		"name":                    "qa-wp",
+		"series":                   nil,
+		"name":                     "qa-wp",
 	}
 	out, ok := ScrubNulls(in).(map[string]interface{})
 	if !ok {
@@ -35,7 +35,7 @@ func TestScrubNulls_RemovesNullMapEntries(t *testing.T) {
 func TestScrubNulls_RecursesIntoNestedMaps(t *testing.T) {
 	in := map[string]interface{}{
 		"metadata": map[string]interface{}{
-			"name":             "qa-wp-0",
+			"name":              "qa-wp-0",
 			"deletionTimestamp": nil,
 			"labels": map[string]interface{}{
 				"app":                "qa-wp",

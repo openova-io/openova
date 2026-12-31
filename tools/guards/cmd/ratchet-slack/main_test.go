@@ -235,7 +235,7 @@ func gitAt(t *testing.T, root string, at time.Time, args ...string) string {
 	date := at.Format(time.RFC3339)
 	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
 		"GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date,
-		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=commit.gpgsign", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=core.autocrlf", "GIT_CONFIG_VALUE_1=false")
+		"GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_2=core.compression", "GIT_CONFIG_VALUE_2=0", "GIT_CONFIG_KEY_0=commit.gpgsign", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=core.autocrlf", "GIT_CONFIG_VALUE_1=false")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -243,7 +243,8 @@ func gitAt(t *testing.T, root string, at time.Time, args ...string) string {
 	return string(out)
 }
 
-// copyTree copies the files git lists of this repository, as they are now.
+// copyTree copies the files git lists of this repository, as they are now, without
+// the pictures: no ratchet reads one, and they are two thirds of the tree.
 func copyTree(t *testing.T) string {
 	t.Helper()
 	top, err := git(".", "rev-parse", "--show-toplevel")
@@ -258,6 +259,9 @@ func copyTree(t *testing.T) string {
 	}
 	root := t.TempDir()
 	for _, name := range strings.Split(strings.TrimSuffix(string(listed), "\x00"), "\x00") {
+		if strings.HasSuffix(name, ".png") {
+			continue
+		}
 		copyFile(t, filepath.Join(top, name), filepath.Join(root, name))
 	}
 	return root
