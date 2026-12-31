@@ -221,7 +221,8 @@ func TestWipeOfAnotherProgram_IsLeftAlone(t *testing.T) {
 	}
 }
 
-// Another program holds the removal and has not written the record yet: what this one knows of it is not saved.
+// Another program holds the removal and has not written the record yet: what this one knows of it is not saved,
+// and a removal of its own that is asked again takes nothing away before the other one ended.
 func TestSave_LeavesARecordToTheProgramThatRemovesIt(t *testing.T) {
 	const id = "dep-being-removed"
 	dir := storeDirForBackgroundWriters(t)
@@ -247,9 +248,21 @@ func TestSave_LeavesARecordToTheProgramThatRemovesIt(t *testing.T) {
 	if err := saveDeployment(h, dep); !errors.Is(err, removal.ErrRuns) {
 		t.Errorf("saved over a removal of another program: %v", err)
 	}
+	if err := finishRemoval(h, id)(); !errors.Is(err, removal.ErrRuns) {
+		t.Errorf("removed beside a removal of another program: %v", err)
+	}
+	if _, err := stores[1].Load(id); err != nil {
+		t.Errorf("the record of a running removal is gone: %v", err)
+	}
 	release()
 	if err := saveDeployment(h, dep); err != nil {
 		t.Errorf("not saved after that removal: %v", err)
+	}
+	if err := finishRemoval(h, id)(); err != nil {
+		t.Errorf("not removed after that removal: %v", err)
+	}
+	if _, err := stores[1].Load(id); err == nil {
+		t.Error("the record stays after its removal")
 	}
 }
 
