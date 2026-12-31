@@ -29,7 +29,7 @@
 //	404     — unknown deployment id (also returned on ownership mismatch
 //	          per the issue #689 anti-enumeration posture)
 //	409     — deployment is still in-flight (runProvisioning may still
-//	          Commit the row), a wipe of it runs, a retry has just begun, or
+//	          Commit the row), a wipe or the clean-up removes it, a retry has just begun, or
 //	          its record names a model key that may still be valid (AIP-623)
 //	422     — deployment has been adopted by a customer; refuse so the
 //	          handover breadcrumb stays intact; or the id is the Sovereign's
@@ -52,6 +52,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/removal"
 )
 
 // noteAppend joins a new note fragment onto an existing one with "; ".
@@ -130,7 +131,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	subdomain := dep.pdmSubdomain
 	domainMode := dep.Request.SovereignDomainMode
 	owner, req := dep.OwnerEmail, dep.Request
-	wiping, seen := dep.wipeInFlight, reapTarget{ID: id, Status: status, FinishedAt: dep.FinishedAt}
+	wiping, run, seen := dep.wipeInFlight, dep.removal, reapTarget{ID: id, Status: status, FinishedAt: dep.FinishedAt}
 	dep.mu.Unlock()
 	out := deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only"}
 
@@ -156,10 +157,17 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	// The record is where a wipe writes what it could not destroy.
 	if wiping {
-		out.Note = "nothing was deleted: a wipe of this deployment is running; wait for its end"
+		out.Note = "nothing was deleted: " + removal.Running(run) + "; wait for its end"
 		writeJSON(w, http.StatusConflict, out)
 		return
 	}
+	release, err := removal.Lock(h.store, id) // a removal in another process
+	if err != nil {
+		out.Note = "nothing was deleted: " + err.Error() + "; ask again later"
+		writeJSON(w, http.StatusConflict, out)
+		return
+	}
+	defer release()
 
 	// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
 	if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {

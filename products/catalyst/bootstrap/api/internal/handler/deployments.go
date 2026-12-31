@@ -223,18 +223,11 @@ type Deployment struct {
 	regionGate        *crossregion.Verdict
 	crossRegionLanded crossregion.Signal
 
-	// wipeInFlight — #5193. True only while THIS catalyst-api process's
-	// goroutine owns an active tofu-destroy purge for this deployment.
-	// Guarded by mu. Deliberately in-memory-only (never persisted via
-	// toRecord/fromRecord): a Deployment rehydrated after a Pod roll
-	// always starts with wipeInFlight=false even when the persisted
-	// Status is still "wiping" from a purge the OLD process abandoned
-	// mid-destroy (nginx 60s proxy-timeout killing a request-bound
-	// destroy, or the roll itself). That is what makes a stranded
-	// `wiping` record re-wipeable: the single-flight guard in
-	// WipeDeployment only refuses a genuinely-running goroutine in
-	// THIS process, never a bare status string left over from a dead
-	// one.
+	// wipeInFlight is true while a goroutine of this process removes what the
+	// deployment made, a wipe or the clean-up; removal says which, also in the
+	// record. beginRemoval sets both, guarded by mu. A loaded record starts
+	// without them: its process ended, so it can be wiped again (#5193).
+	removal      *store.Removal
 	wipeInFlight bool
 
 	// custody is the record's custody fields (SOV-430): the account, the
@@ -432,6 +425,7 @@ func (d *Deployment) toRecord() store.Record {
 		KubeconfigBearerHash: d.kubeconfigBearerHash,
 		AdoptedAt:            d.AdoptedAt,
 		WipeAskedAt:          d.wipeAskedAt,
+		Removal:              d.removal,
 		DisksLeft:            d.disksLeft,
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
@@ -1243,6 +1237,9 @@ func (d *Deployment) State() map[string]any {
 	}
 	if d.Error != "" {
 		out["error"] = d.Error
+	}
+	if d.removal != nil {
+		out["removal"] = d.removal // who removes it now, and since when
 	}
 	// #5193 — surface the most recent async wipe purge report so GET
 	// /deployments/{id} carries the same detail the old synchronous
