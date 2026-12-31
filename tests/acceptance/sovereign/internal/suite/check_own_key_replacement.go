@@ -17,8 +17,8 @@ import (
 
 // Check SOV-G20, the Sovereign replaces its own cloud key (decision record
 // 0060). It runs against a Sovereign that was created with a cloud user of its
-// own, one key and cloudCredentialShared: false; the run declares that with the
-// capability own-cloud-key.
+// own, one key and cloudCredentialShared: false; the run says so by giving the
+// list of that user's keys (ownKeyListEnv).
 //
 //  1. The status ConfigMap of the first region says that the key serves this
 //     Sovereign alone, shows no notice, and records the time at which every
@@ -46,8 +46,10 @@ import (
 // key was ended all the same. SOV-G21 judges it where no replacement was made.
 //
 // The list comes from the run (ownKeyListEnv), as every reading of a cloud
-// account does: the suite holds no cloud key. Before the end is due, and for a
-// key that is kept, a run may leave it out. The check refuses a list that was
+// account does: the suite holds no cloud key. A run without a list never passes:
+// the Sovereign's own record can still show a fault, such as a first key that
+// was not switched off when both waits were over, and that is red; else the
+// result is SKIP and says what was not proven. The check refuses a list that was
 // signed with the first key, because such a call starts the quiet time again.
 // The check changes nothing and ends no key.
 const ownKeyReplacementID = "SOV-G20"
@@ -90,6 +92,7 @@ const (
 	ownKeyEnds     ownKeyFate = iota // it was replaced, and the Sovereign ends it
 	ownKeyKept                       // it is not replaced: it is shared or has no mark
 	ownKeyLeftOver                   // it was replaced and is left, something else uses it
+	ownKeyUnasked                    // no replacement is recorded, and the run gave no list
 )
 
 // ownKeyEntry is one key of the cloud's list.
@@ -137,6 +140,8 @@ func (c ownKeyReplacementCheck) Run(ctx context.Context, cc *CheckContext, rec S
 		return errors.New("the Sovereign has no region")
 	}
 	first := cc.Regions[0]
+	const ends = "the cloud refuses the first key"
+	listed := strings.TrimSpace(c.env(ownKeyListEnv)) != ""
 	var status map[string]any
 	var fate ownKeyFate
 	if !checkStep(rec, ownKeyReplacementID, 1, "region "+first.ID+" records what became of the first cloud key", func(ev Evidence) error {
@@ -144,12 +149,18 @@ func (c ownKeyReplacementCheck) Run(ctx context.Context, cc *CheckContext, rec S
 		if status, err = c.data(ctx, first, credentialRotationNamespace, credentialRotationStatus); err != nil {
 			return err
 		}
-		fate, err = ownKeyFirst(status, ev)
+		if fate = ownKeyUnasked; listed || ownKeyText(status, ownKeyReplacedAt)+ownKeyText(status, ownKeyDisabledAt)+ownKeyText(status, ownKeyEndedAt) != "" ||
+			ownKeyText(status, ownKeyShared) == "true" {
+			fate, err = ownKeyFirst(status, ev)
+		}
 		return err
 	}) {
 		return nil
 	}
-	const ends = "the cloud refuses the first key"
+	if fate == ownKeyUnasked {
+		rec.Skip(ownKeyReplacementID+".2", ends, "not judged: this run gave no list of the user's keys ("+ownKeyListEnv+"), and the Sovereign records no replacement of its first key; "+credentialRotationID+" judges whether one should have been made")
+		return nil
+	}
 	if fate == ownKeyKept {
 		rec.Skip(ownKeyReplacementID+".2", ends, "the first key is kept: something else uses it, or nobody said that nothing else does, so the Sovereign neither replaces nor ends it; "+sharedKeyKeptID+" judges that it is unchanged")
 		return nil
@@ -157,7 +168,6 @@ func (c ownKeyReplacementCheck) Run(ctx context.Context, cc *CheckContext, rec S
 	good := checkStep(rec, ownKeyReplacementID, 2, "every control-plane node takes its etcd snapshots with the new key", func(ev Evidence) error {
 		return c.snapshots(ctx, cc.Regions, ev)
 	})
-	listed := strings.TrimSpace(c.env(ownKeyListEnv)) != ""
 	if fate == ownKeyLeftOver {
 		read := "this run gave no list of the user's keys"
 		if listed {
@@ -185,7 +195,15 @@ func (c ownKeyReplacementCheck) Run(ctx context.Context, cc *CheckContext, rec S
 		return err
 	}) && good
 	young := c.now().Before(due)
-	if listed || !young {
+	if !listed && !young && good {
+		good = checkStep(rec, ownKeyReplacementID, 4, "the Sovereign records that it ended the first key", func(Evidence) error {
+			if ownKeyText(status, ownKeyDisabledAt) == "" {
+				return fmt.Errorf("both waits were over at %s and the Sovereign records no switch-off of the first key", due.UTC().Format(time.RFC3339))
+			}
+			return nil
+		})
+	}
+	if listed {
 		good = checkStep(rec, ownKeyReplacementID, 4, "the cloud's list of the user's keys agrees", func(ev Evidence) error {
 			if due.IsZero() {
 				return errors.New("the two waits are not known")
@@ -208,6 +226,8 @@ func (c ownKeyReplacementCheck) Run(ctx context.Context, cc *CheckContext, rec S
 		checkStep(rec, ownKeyReplacementID, 5, "no notice stands", func(Evidence) error {
 			return fmt.Errorf("the Sovereign waits for its owner: %s", n)
 		})
+	} else if !listed && good {
+		rec.Skip(ownKeyReplacementID+".5", ends, "not proven: the Sovereign records that it switched the first key off, and this run gave no list of the user's keys ("+ownKeyListEnv+") that shows it")
 	}
 	return nil
 }

@@ -130,12 +130,10 @@ AREAS = ("ACC", "AIP", "BSS", "CLD", "CMP", "CTL", "FND", "INF", "MIG", "NET", "
 # the input `capabilities` of the gate workflow holds it. disaster-recovery: the run claims that its
 # regions are separate failure domains; a check that needs it is recorded as SKIP, not run, in a run
 # that does not declare it, and a record that declares it must state provision.separation zone or site.
-# own-cloud-key: the Sovereign was created with a cloud user of its own, one key and
-# cloudCredentialShared: false (check SOV-G20).
 CAPABILITIES = ("multi-region", "upgrade-path", "previous-wipe", "model-simulation", "model-selfhosted",
                 "host-security-service", "nested-virtualization", "vsphere-lab", "windows-target",
                 "product-ai-hub", "model-transcription", "product-open-banking", "gpu", "node-reboot",
-                "disaster-recovery", "single-region", "own-cloud-key")
+                "disaster-recovery", "single-region")
 TITLE_MAX = 100
 CHECK_ID = re.compile(r"^[A-Z]{3}-G[0-9]{2}$")
 PACKAGE_ID = re.compile(r"^[A-Z]{3}-([0-9]{3}|S[0-9])$")

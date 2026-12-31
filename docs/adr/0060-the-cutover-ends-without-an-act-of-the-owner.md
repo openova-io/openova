@@ -283,7 +283,7 @@ This section records where the first build of package B and of `roll-storage-nod
 
 **The saga (decision 3, package B1).**
 
-1. SOV-G20 and SOV-G21 are written in the acceptance suite but do not stand in the gate's list yet; only a plan change can add them. The suite reads the list of the user's keys from a file named by `ACCEPT_CLOUD_KEY_LIST`. (2026-12-31: SOV-G20 judges the end from the moment both waits are over, at the earliest eight days after `cloudKey.replacedAt`: the first key must then be switched off or gone. Before that, and for a first key that is kept because it is shared or has no mark, its result is SKIP with the reason, neither passed nor failed.)
+1. SOV-G20 and SOV-G21 are written in the acceptance suite but do not stand in the gate's list yet; only a plan change can add them. The suite reads the list of the user's keys from a file named by `ACCEPT_CLOUD_KEY_LIST`. (2026-12-31: SOV-G20 judges the end from the moment both waits are over, at the earliest eight days after `cloudKey.replacedAt`: the first key must then be switched off or gone. Before that, and for a first key that is kept because it is shared or has no mark, its result is SKIP with the reason, neither passed nor failed. A run that gives no list never passes it.)
 2. The delay and the rounding of the last use are one value of the adapter, `lastUseAccuracy`. It is empty until it is measured, and while it is empty step 9 is not reached.
 3. The record names no field of the create request for the two times and the two addresses. They have defaults and are changed in the variables document.
 4. "Each day-2 unit has reconciled once" has no reading that proves it. It is judged by the units being Synced and Ready after a fixed hour.

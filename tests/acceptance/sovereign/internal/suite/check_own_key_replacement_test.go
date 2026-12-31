@@ -128,7 +128,11 @@ func TestOwnKeyEndIsJudgedWhenItIsDue(t *testing.T) {
 	okSkip(t, "a notice of a wait", run(2*day, held, on), from(2*day), "reader-held")
 
 	okWant(t, "the eighth day, the first key works", run(8*day, nil, on), "the first key still works")
-	okWant(t, "the eighth day, without a list", run(8*day, nil, ""), "names no file")
+	okWant(t, "the eighth day, without a list, never switched off", run(8*day, nil, ""), "records no switch-off")
+	okSkip(t, "the eighth day, without a list, switched off", run(8*day, switched, ""), "not proven", ownKeyListEnv)
+	okSkip(t, "no replacement and no list", run(0, obj{ownKeyReplacedAt: "", ownKeyNoticeKey: `{"reason":"no-api"}`}, ""), "not judged", ownKeyListEnv, "SOV-G13")
+	okWant(t, "ended without a replacement, no list", run(0, obj{ownKeyReplacedAt: "", ownKeyEndedAt: okAgo(day)}, ""), "cloudKey.replacedAt is missing")
+	okWant(t, "ended too early, no list", run(3*day, obj{ownKeyDisabledAt: okAgo(3*day - time.Hour)}, ""), "less than 24h0m0s after")
 	okWant(t, "the eighth day, it is switched off", run(8*day, switched, off), "")
 	okWant(t, "the eighth day, a notice stands", run(8*day, obj{ownKeyDisabledAt: okAgo(6 * day), ownKeyNoticeKey: `{"reason":"end-refused"}`}, off), "end-refused")
 	okWant(t, "the ninth day, it is deleted", run(9*day, obj{ownKeyDisabledAt: okAgo(8 * day), ownKeyEndedAt: okAgo(day)}, gone), "")
@@ -202,7 +206,6 @@ func TestOwnKeyReplacementCheck(t *testing.T) {
 		"off, not recorded":         {okLists(3*day, nil), off, "does not say so"},
 		"recorded off, and on":      {okLists(3*day, obj{ownKeyDisabledAt: okAgo(day)}), both, "lists it as switched on"},
 		"no new key":                {okLists(time.Hour, nil), okFile("KEY-FIRST", fresh+"|OTHER|KEY-FIRST on"), "no new key"},
-		"no list":                   {okLists(9*day, nil), "", "names no file"},
 		"the list is not read":      {okLists(time.Hour, nil), "gone", "no such file"},
 		"the list has no readings":  {okLists(time.Hour, nil), okFile("KEY-FIRST"), "holds no reading"},
 		"the first key is unnamed":  {okLists(time.Hour, nil), okFile("", fresh+"|KEY-NEW|KEY-NEW on"), "does not name the first key"},
