@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -171,6 +172,44 @@ func (m *machine) unnamedFault(kernel string, erasing bool) string {
 	return ""
 }
 
+// diskFault says why d is not proven to be the disk this program prepared, or
+// must not be written although it is. While an erasing is under way the file
+// systems go one after the other, and the table, which goes last, is the proof.
+func (m *machine) diskFault(ctx context.Context, d disk, r recordDisk) string {
+	if fault := m.tableFault(ctx, d, r); fault != "" {
+		return fault
+	}
+	const none = "the record names nothing that proves it is the installation's own"
+	if r.Table == "" && !slices.ContainsFunc(r.Parts, func(p recordPart) bool { return p.Formatted }) {
+		return none
+	}
+	made, fault := m.partsFault(ctx, d, r)
+	if fault == "" && !made && r.Table == "" {
+		return none
+	}
+	return fault
+}
+
+// eraseDisks writes the installation's own disks with zeros, so that they are
+// empty again. A disk that is not proven to be one of them is not touched.
+func (m *machine) eraseDisks(ctx context.Context, f *findings, rec *record) error {
+	for len(rec.Disks) > 0 {
+		r := &rec.Disks[0]
+		if d, err := m.disk(r.Name); err != nil {
+			f.add(foundLeft, findingStated, r.Name, "the machine does not have this disk any more: it was not erased", "")
+		} else if err := m.eraseDisk(ctx, f, rec, r, d); err != nil {
+			return err
+		} else {
+			f.add("disk", findingStated, r.Name, "it is empty", "")
+		}
+		rec.Disks = rec.Disks[1:]
+		if err := m.save(rec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // diskUsed says who uses a disk or one of its partitions; "" is nobody.
 func (m *machine) diskUsed(kernel string) string {
 	for _, k := range append([]string{kernel}, m.partitions(kernel)...) {
@@ -183,6 +222,169 @@ func (m *machine) diskUsed(kernel string) string {
 		}
 	}
 	return ""
+}
+
+// movedFault says why the held disk h is not the one that the record's name and
+// the kernel's name mean now.
+func (m *machine) movedFault(h heldDisk, d disk, r recordDisk) string {
+	number, err := h.number()
+	if err != nil {
+		return "it cannot be told which disk it is: " + err.Error()
+	}
+	if now, err := m.disk(r.Name); err != nil || now != d || number != m.sysBlock(d.kernel, "dev") {
+		return "another disk has its name now, or none"
+	}
+	return ""
+}
+
+// heldFault is the whole proof that the held disk h may be written: which disk
+// it is, that nobody uses it, and that all that is on it is the installation's.
+func (m *machine) heldFault(ctx context.Context, h heldDisk, d disk, r recordDisk) string {
+	if fault := m.movedFault(h, d, r); fault != "" {
+		return fault
+	}
+	if use := m.diskUsed(d.kernel); use != "" {
+		return use
+	}
+	return m.diskFault(ctx, d, r)
+}
+
+const nothingWritten = "nothing on it was written"
+
+func (m *machine) notErased(f *findings, r recordDisk, fault, written string) error {
+	name := r.Name
+	byHand := "when nothing on this one is needed, erase it yourself (blkdiscard --zeroout " + name + ") and run it again"
+	if d, err := m.disk(name); err != nil || m.anotherDisk(d, r) != "" { // it would be refused, empty, too
+		byHand = "take this one out of the machine and run it again"
+	}
+	f.add("disk", findingRefused, name, fault+": "+written,
+		"bring the installation's own disk back, end what uses it, and run machine-remove --erase-data again (it erases every disk of the installation); or, "+byHand+"; or, when this disk is needed or is empty already, move the folder "+catalystDir+" away: then this program knows of no disk any more")
+	return fmt.Errorf("%s: %s, so it was not erased: %s", name, fault, written)
+}
+
+func (m *machine) eraseDisk(ctx context.Context, f *findings, rec *record, r *recordDisk, d disk) error {
+	if use := m.diskUsed(d.kernel); use != "" {
+		return m.notErased(f, *r, use, nothingWritten)
+	}
+	// Proof and writing go to the device itself: the name could mean another
+	// disk a moment later. The kernel may still show a table that is gone, and it
+	// reads the table only while nobody holds the disk.
+	device := m.path("/dev/" + d.kernel)
+	if err := m.reread(ctx, device); err != nil {
+		return err
+	}
+	if err := m.eraseHeld(ctx, f, rec, r, d, device); err != nil {
+		return err
+	}
+	if err := m.reread(ctx, device); err != nil {
+		return err
+	}
+	if _, reason, _ := m.unfitDisk(r.Name); reason != "" {
+		return fmt.Errorf("%s was written with zeros, and still %s", r.Name, reason)
+	}
+	return nil
+}
+
+// eraseHeld holds the disk from the proof to the last zero.
+func (m *machine) eraseHeld(ctx context.Context, f *findings, rec *record, r *recordDisk, d disk, device string) error {
+	var h heldDisk
+	if err := m.again(ctx, func() (err error) {
+		h, err = m.hold(device)
+		return err
+	}); err != nil {
+		return m.notErased(f, *r, "this program cannot have it for itself alone: "+err.Error(), nothingWritten)
+	}
+	defer func() { _ = h.Close() }()
+	// Another disk can be empty too: which disk it is comes first.
+	fault := m.movedFault(h, d, *r)
+	if fault == "" {
+		fault = m.anotherDisk(d, *r)
+	}
+	if fault == "" {
+		if _, reason, _ := m.unfitDisk(r.Name); reason != "" {
+			fault = m.diskFault(ctx, d, *r)
+		} else if r.Hardware == "" && r.Partitioned && !r.Erasing {
+			fault = "it is empty, and no identity of its own tells whether it is the installation's disk or another one"
+		} else {
+			return nil
+		}
+	}
+	if fault != "" {
+		return m.notErased(f, *r, fault, nothingWritten)
+	}
+	if !r.Erasing || r.Table == "" {
+		if r.Table == "" {
+			on, err := m.look(ctx, d.kernel)
+			if err != nil {
+				return fmt.Errorf("%s: %w", r.Name, err)
+			}
+			if r.Table = on["PTUUID"]; r.Table == "" {
+				return fmt.Errorf("%s: its partition table has no identifier, so it was not erased", r.Name)
+			}
+		}
+		for i := range r.Parts {
+			on, err := m.look(ctx, partitionName(d.kernel, i+1))
+			if err != nil {
+				return fmt.Errorf("%s: %w", r.Name, err)
+			}
+			p := &r.Parts[i]
+			p.Made = p.Made || !p.Formatted && same(on["UUID"], p.UUID)
+		}
+		r.Erasing = true
+		if err := m.save(rec); err != nil {
+			return err
+		}
+	}
+	return m.fillDisk(ctx, f, h, d, *r)
+}
+
+// fillDisk writes zeros over the whole held disk, a step at a time, none after
+// ctx has ended, and none without the whole proof right before it: in the hours
+// this takes the disk can be pulled, or used again. The first MiB holds the
+// table and no file system. It goes last: a run that breaks off before leaves
+// the disk provable, and the next one starts from the beginning. Where this one
+// stood is not written down: the disk may have been used since.
+func (m *machine) fillDisk(ctx context.Context, f *findings, h heldDisk, d disk, r recordDisk) error {
+	const head = mib
+	m.logf("%s: writing zeros over %d GiB, this can take hours", r.Name, d.bytes/gib)
+	var starts []int64
+	for _, k := range m.partitions(d.kernel) {
+		n, err := strconv.ParseInt(m.sysBlock(k, "start"), 10, 64)
+		if err != nil {
+			return fmt.Errorf("%s: %s: where it begins cannot be read: %w", r.Name, k, err)
+		}
+		starts = append(starts, n*512)
+	}
+	fill := func(at, length int64) error {
+		stand := fmt.Sprintf("the erase broke off at %d of %d GiB, and nothing writes to the disk any more", at/gib, d.bytes/gib)
+		err := ctx.Err()
+		if err == nil {
+			fault := m.heldFault(ctx, h, d, r)
+			if err = ctx.Err(); err == nil && fault != "" { // a look that was ended is no fault of the disk
+				return m.notErased(f, r, fault, stand)
+			}
+		}
+		if err == nil {
+			err = h.zero(at, length)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %s; the next machine-remove --erase-data starts it from the beginning: %w", r.Name, stand, err)
+		}
+		return nil
+	}
+	for at := head; at < d.bytes; {
+		end := min(at+m.fill, d.bytes)
+		for _, s := range starts { // see unnamedFault
+			if s > at && s < end {
+				end = s
+			}
+		}
+		if err := fill(at, end-at); err != nil {
+			return err
+		}
+		at = end
+	}
+	return fill(0, head)
 }
 
 // machineID is the identity the system gave itself at its installation.

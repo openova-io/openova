@@ -48,6 +48,7 @@ type standIn struct {
 	routes  string
 	filters []string // of the traffic control on the card eth0
 	badMenu bool
+	boots   int
 	formats []string
 	after   func(line string) // looks at every command and every step of zeros that has run; nil: nobody
 	held    map[string]bool   // disks that a run has for itself alone
@@ -122,7 +123,7 @@ func newStandIn(t *testing.T) *standIn {
 	s.put("/usr/local/bin/sovereign-ops", "the program")
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/eth0"), 0o750))
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/lxcbr0"), 0o750))
-	for _, d := range []string{"/var/lib", "/opt", "/usr/bin", "/etc/NetworkManager/conf.d", "/etc/sysctl.d", "/etc/modules-load.d", "/etc/systemd/system", "/etc/systemd/resolved.conf.d", "/var/log"} {
+	for _, d := range []string{"/var/lib", "/opt", "/usr/bin", "/etc/NetworkManager/conf.d", "/etc/sysctl.d", "/etc/modules-load.d", wants, "/root/.config", "/root/.cache", "/root/.local/share", "/etc/systemd/resolved.conf.d", "/var/log"} {
 		s.must(os.MkdirAll(filepath.Join(s.root, d), 0o750))
 	}
 	for _, p := range append([]string{"grub2-mkconfig", "iptables-save", "blkid"}, neededPrograms...) {
@@ -192,6 +193,8 @@ func (s *standIn) Run(ctx context.Context, c Cmd) ([]byte, error) {
 			}
 		case "stop":
 			s.units[last] = false
+		case "disable":
+			s.must(os.RemoveAll(filepath.Join(s.root, wants, last+".service")))
 		}
 	case "timedatectl":
 		if s.noClock {
@@ -263,11 +266,11 @@ func (s *standIn) Run(ctx context.Context, c Cmd) ([]byte, error) {
 		return []byte(s.rules), nil
 	case "iptables-restore":
 		s.rules = string(c.Stdin)
-	case "sh":
-		if strings.HasSuffix(last, "k3s-uninstall.sh") {
-			for _, p := range []string{"/usr/local/bin/k3s", "/usr/local/bin/k3s-uninstall.sh", "/usr/local/bin/k3s-killall.sh", "/etc/systemd/system/k3s.service"} {
-				s.must(os.RemoveAll(filepath.Join(s.root, p)))
-			}
+	case "sh", "bash", "dash", "env":
+		s.t.Errorf("a shell was run: %s", line)
+	default:
+		if strings.Contains(c.Name, "/") {
+			s.t.Errorf("a program by its path was run: %s", line)
 		}
 	}
 	return nil, nil
@@ -544,6 +547,30 @@ func (s *standIn) umount(point string) error {
 	return nil
 }
 
+// restart starts the machine again from its boot menu.
+func (s *standIn) restart() {
+	for _, d := range dataDirs {
+		_ = s.umount(d)
+	}
+	s.boots++
+	s.put("/proc/sys/kernel/random/boot_id", fmt.Sprintf("boot-%d\n", s.boots))
+	entry, err := s.m.defaultEntry(testMenu, s.read(testMenu))
+	s.must(err)
+	for _, l := range entry.lines {
+		if line, ok := strings.CutPrefix(l, "linux "); ok {
+			s.put("/proc/cmdline", "BOOT_IMAGE="+line+"\n")
+		}
+	}
+	if strings.Contains(s.read("/proc/cmdline"), kernelWord) {
+		s.put("/sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory hugetlb pids\n")
+	}
+	for _, d := range dataDirs {
+		if strings.Contains(s.read("/etc/fstab"), " "+d+" ") {
+			s.must(s.mount("", d))
+		}
+	}
+}
+
 // versionOne makes it a machine with control groups version 1.
 func (s *standIn) versionOne() {
 	s.must(os.Remove(filepath.Join(s.root, "/sys/fs/cgroup/cgroup.controllers")))
@@ -599,6 +626,55 @@ func diff(a, b map[string]string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// homeOfTheFirstBoot is what its kubectl and its helm keep for root, beside
+// helm's list.
+var homeOfTheFirstBoot = []string{"/root/.kube/cache/discovery/127.0.0.1_6443/v1/serverresources.json", "/root/.kube/cache/http/0123abcd",
+	"/root/.cache/helm/repository/cilium-index.yaml", "/root/.cache/helm/repository/cilium-charts.txt", "/root/.cache/helm/repository/cilium-1.20.4.tgz"}
+
+// ownEntry is the first boot's entry of helm's list, as helm writes it.
+const ownEntry = `- caFile: ""
+  certFile: ""
+  insecure_skip_tls_verify: false
+  keyFile: ""
+  name: cilium
+  pass_credentials_all: false
+  password: ""
+  url: https://helm.cilium.io/
+  username: ""
+`
+
+func helmList(entries ...string) string {
+	return "apiVersion: \"\"\ngenerated: \"0001-01-01T00:00:00Z\"\nrepositories:\n" + strings.Join(entries, "")
+}
+
+// wants is the folder in which systemd keeps what it starts with the machine.
+const wants = "/etc/systemd/system/multi-user.target.wants"
+
+// install leaves on the machine what the first boot and a cluster leave.
+func (s *standIn) install() {
+	s.must(os.MkdirAll(filepath.Join(s.root, wants), 0o750))
+	_ = os.Remove(filepath.Join(s.root, wants, "k3s.service"))
+	s.must(os.Symlink("/etc/systemd/system/k3s.service", filepath.Join(s.root, wants, "k3s.service")))
+	for _, p := range []string{"/usr/local/bin/k3s", "/usr/local/bin/kubectl", "/usr/local/bin/helm", "/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh",
+		"/etc/systemd/system/k3s.service", "/etc/rancher/k3s/k3s.yaml", "/etc/node-content/version", "/opt/cni/bin/cilium-cni", "/etc/cni/net.d/05-cilium.conflist",
+		rancherDir + "/k3s/server/db/state", kubeletDir + "/pods/one/file", volumesDir + "/pvc-one/data", catalystDir + "/variables.env", doneDir + "/complete",
+		"/var/log/pods/one/0.log", machineBootLog, "/etc/sysctl.d/99-zzz-override_cilium.conf", "/etc/systemd/resolved.conf.d/90-no-stub.conf"} {
+		s.put(p, "of the cluster")
+	}
+	for _, p := range homeOfTheFirstBoot {
+		s.put(p, "of the first boot")
+	}
+	s.put("/root/.config/helm/repositories.lock", "")
+	s.put("/root/.config/helm/repositories.yaml", helmList(ownEntry))
+	s.put("/etc/resolv.conf", "nameserver 192.0.2.53\n")
+	s.units["k3s"] = true
+	s.rules = "*filter\n:INPUT ACCEPT\n:CILIUM_INPUT -\n-A INPUT -j CILIUM_INPUT\n-A INPUT -j OWNER\nCOMMIT\n"
+	for _, n := range []string{"cilium_host", "lxc_health", "lxc0123456789ab"} {
+		s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net", n), 0o750))
+	}
+	s.addMount("259:3", kubeletDir+"/pods/one/volumes/pvc-one", "/dev/bound")
 }
 
 func (s *standIn) ready(p machinePlan) {
@@ -753,6 +829,190 @@ func TestMissingWireguardIsStatedNotRefused(t *testing.T) {
 	}
 	if !slices.ContainsFunc(f, func(x finding) bool { return x.Check == "wireguard" && x.State == findingStated }) {
 		t.Fatal("the owner is not told")
+	}
+}
+
+func TestPrepareThenRemoveLeavesTheMachineAsItWas(t *testing.T) {
+	for name, disks := range map[string][]string{"one disk": {diskA}, "two disks": {diskA, diskB}} {
+		t.Run(name, func(t *testing.T) {
+			s := newStandIn(t)
+			p := testPlan(disks...)
+			s.versionOne()
+			s.put("/proc/swaps", "Filename Type Size Used Priority\n/dev/sdz2 partition 1 0 -1\n")
+			s.put("/sys/fs/selinux/enforce", "1")
+			s.put("/etc/selinux/config", "# text\nSELINUX=enforcing\nSELINUXTYPE=targeted\n")
+			p.SELinuxPermissive = true
+			p.NameServers = []string{"192.0.2.54", "192.0.2.55"}
+			before := s.state("/proc", "/sys", "/usr/local")
+
+			out, err := s.m.prepare(context.Background(), p)
+			if err != nil || !strings.HasPrefix(out[len(out)-1], machineRestart) {
+				t.Fatalf("version 1 needs one restart: %v, %v", out, err)
+			}
+			b := &boot{root: s.root}
+			if _, err := b.givenMachine(); err == nil {
+				t.Fatal("the first boot would run on a machine that is not ready")
+			}
+			// Without the restart nothing gets better, and nothing is done twice.
+			if out, err = s.m.prepare(context.Background(), p); err != nil || !strings.HasPrefix(out[len(out)-1], machineRestart) {
+				t.Fatalf("%v, %v", out, err)
+			}
+			s.restart()
+			s.ready(p)
+			s.ready(p)
+			if given, err := b.givenMachine(); !given || err != nil {
+				t.Fatalf("%v %v", given, err)
+			}
+			if len(s.formats) != 3 {
+				t.Errorf("three file systems are made once: %v", s.formats)
+			}
+			if list, _ := s.m.mounts(); len(list) != 4 {
+				t.Errorf("the data folders are not mounted: %v", list)
+			}
+			if got := s.read("/etc/resolv.conf"); got != "nameserver 192.0.2.54\nnameserver 192.0.2.55\n" {
+				t.Errorf("name servers: %q", got)
+			}
+			if s.m.swapInUse() || strings.TrimSpace(s.read("/sys/fs/selinux/enforce")) != "0" {
+				t.Error("swap or SELinux is still on")
+			}
+
+			s.install()
+			out, err = s.m.remove(context.Background(), true)
+			if err != nil || !strings.HasPrefix(out[len(out)-1], machineRemoved) {
+				t.Fatalf("%v, %v", out, err)
+			}
+			if d := diff(before, s.state("/proc", "/sys", "/usr/local")); d != nil {
+				t.Errorf("this is left: %v", d)
+			}
+			if s.m.exists("/usr/local/bin/k3s") || s.m.exists("/usr/local/bin/helm") || s.m.exists("/usr/local/bin/sovereign-ops") {
+				t.Error("programs are left")
+			}
+			if strings.Contains(s.rules, "CILIUM") || !strings.Contains(s.rules, "OWNER") {
+				t.Errorf("packet rules: %q", s.rules)
+			}
+			if !s.m.exists("/sys/class/net/lxcbr0") || s.m.exists("/sys/class/net/cilium_host") {
+				t.Error("network interfaces")
+			}
+			if !s.m.swapInUse() || s.read("/sys/fs/selinux/enforce") != "1" {
+				t.Error("swap or SELinux is not on again")
+			}
+			if out, err = s.m.remove(context.Background(), true); err != nil {
+				t.Errorf("a second removal: %v, %v", out, err)
+			}
+		})
+	}
+}
+
+// Every command is once the place where a run breaks off; the next run ends it.
+func TestARunThatBrokeOffIsFinishedByTheNext(t *testing.T) {
+	for n := 0; ; n++ {
+		s := newStandIn(t)
+		s.versionOne()
+		p := testPlan(diskA, diskB)
+		before := s.state("/proc", "/sys", "/usr/local")
+		s.stopAt = n
+		_, err := s.m.prepare(context.Background(), p)
+		if err == nil {
+			if n < 40 {
+				t.Fatalf("only %d commands were tried", n)
+			}
+			break
+		}
+		s.stopAt = -1
+		if out, err := s.m.prepare(context.Background(), p); err != nil || !strings.HasPrefix(out[len(out)-1], machineRestart) {
+			t.Fatalf("broken off at command %d (%s): %v, %v", n, s.cmds[n], out, err)
+		}
+		s.restart()
+		s.ready(p)
+		s.install()
+
+		// The removal breaks off as well, a little further each time.
+		s.cmds, s.stopAt = nil, n%25
+		_, _ = s.m.remove(context.Background(), true)
+		s.stopAt = -1
+		if out, err := s.m.remove(context.Background(), true); err != nil {
+			t.Fatalf("the removal broke off at command %d: %v, %v", n%25, out, err)
+		}
+		if d := diff(before, s.state("/proc", "/sys", "/usr/local")); d != nil {
+			t.Fatalf("broken off at %d, this is left: %v", n, d)
+		}
+	}
+}
+
+func TestRemoveAfterAHalfPreparationLeavesNothing(t *testing.T) {
+	for n := 0; n < 60; n++ {
+		s := newStandIn(t)
+		s.versionOne()
+		before := s.state("/proc", "/sys", "/usr/local")
+		s.stopAt = n
+		_, _ = s.m.prepare(context.Background(), testPlan(diskA))
+		s.stopAt = -1
+		if out, err := s.m.remove(context.Background(), true); err != nil {
+			t.Fatalf("broken off at command %d: %v, %v", n, out, err)
+		}
+		if d := diff(before, s.state("/proc", "/sys", "/usr/local")); d != nil {
+			t.Fatalf("broken off at command %d, this is left: %v", n, d)
+		}
+	}
+}
+
+func TestDataIsKeptWithoutTheWord(t *testing.T) {
+	s := newStandIn(t)
+	p := testPlan(diskA)
+	s.ready(p)
+	s.install()
+	out, err := s.m.remove(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := strings.Join(out, "\n"); !strings.Contains(text, diskA) || !strings.Contains(text, "--erase-data") {
+		t.Errorf("the owner is not told where the data is: %s", text)
+	}
+	data, _ := filepath.Glob(filepath.Join(s.store, "*", "pvc-one", "data"))
+	state, _ := filepath.Glob(filepath.Join(s.store, "*", "k3s"))
+	if len(data) != 1 || state != nil {
+		t.Errorf("volumes kept %v, the cluster's own state left %v", data, state)
+	}
+	for _, l := range s.cmds {
+		if strings.HasPrefix(l, zeroStep) {
+			t.Error("a disk was erased without the word")
+		}
+	}
+	if list, _ := os.ReadDir(filepath.Join(s.root, catalystDir)); len(list) != 1 {
+		t.Errorf("more than the record is left: %v", list)
+	}
+	if _, err := s.m.prepare(context.Background(), p); err == nil || !strings.Contains(err.Error(), "data was kept") {
+		t.Errorf("a new installation would take the kept disk: %v", err)
+	}
+	if _, err := s.m.remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if s.m.exists(catalystDir) {
+		t.Error("the record is left")
+	}
+	s.ready(p)
+}
+
+func TestABoundVolumeStopsTheRemovalBeforeAnythingIsDeleted(t *testing.T) {
+	s := newStandIn(t)
+	s.ready(testPlan(diskA))
+	s.install()
+	s.broken["umount "+kubeletDir+"/pods/one/volumes/pvc-one"] = true
+	before := s.state("/proc", "/sys", catalystDir)
+	if _, err := s.m.remove(context.Background(), true); err == nil || !strings.Contains(err.Error(), "still in use") {
+		t.Fatalf("the volume would have been deleted through its mount: %v", err)
+	}
+	if d := diff(before, s.state("/proc", "/sys", catalystDir)); d != nil {
+		t.Errorf("deleted or changed: %v", d)
+	}
+}
+
+func TestADiskThatIsNotAsThisProgramLeftItIsNotErased(t *testing.T) {
+	s := newStandIn(t)
+	s.ready(testPlan(diskA))
+	s.put("/sys/class/block/nvme0n1p1/uevent", "PARTNAME=somebody\n")
+	if _, err := s.m.remove(context.Background(), true); err == nil || !strings.Contains(err.Error(), "did not make") {
+		t.Fatalf("%v", err)
 	}
 }
 
@@ -917,6 +1177,18 @@ func TestARestartFromAnotherMenuIsSaidNotRepeated(t *testing.T) {
 	}
 }
 
+func TestRemoveWithoutARecordTouchesNothing(t *testing.T) {
+	s := newStandIn(t)
+	s.put("/etc/rancher/k3s/k3s.yaml", "of the owner")
+	before := s.state()
+	if _, err := s.m.remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if d := diff(before, s.state()); d != nil || s.cmds != nil {
+		t.Errorf("%v %v", d, s.cmds)
+	}
+}
+
 func TestGivenMachineKeepsItsCloudInit(t *testing.T) {
 	s := newStandIn(t)
 	s.ready(testPlan(diskA))
@@ -935,6 +1207,9 @@ func TestMachineActionsAreReachable(t *testing.T) {
 	out, err := Main(context.Background(), []string{"machine-check", "--root=" + root, "--plan=" + filepath.Join(root, "plan.json")}, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "the machine does not fit") || len(out) == 0 {
 		t.Fatalf("machine-check: %v, %v", out, err)
+	}
+	if _, err := Main(context.Background(), []string{"machine-remove", "--root=" + root}, io.Discard); err != nil {
+		t.Fatalf("machine-remove: %v", err)
 	}
 	for _, args := range [][]string{{"machine-check"}, {"machine-prepare"}, {"machine-prepare", "--plan=x", "--erase-data"}, {"machine-other", "--plan=" + filepath.Join(root, "plan.json")}} {
 		if _, err := Main(context.Background(), append(args, "--root="+root), io.Discard); err == nil {

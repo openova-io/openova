@@ -415,3 +415,34 @@ func (m *machine) dropKernelWord() error {
 	})
 	return err
 }
+
+// undoKernelLine takes the word out again and tells whether the next start
+// goes without it. A menu that cannot be written is a finding, not a stop: with
+// the word the machine starts as it runs.
+func (m *machine) undoKernelLine(ctx context.Context, f *findings, rec *record) (bool, error) {
+	if !rec.KernelLine {
+		return false, nil
+	}
+	if err := m.dropKernelWord(); err != nil {
+		return false, err
+	}
+	menu, err := m.menuFile()
+	switch {
+	case err != nil:
+		menu = "/etc/default/grub"
+	case !slices.Contains(strings.Fields(m.text(menu)), kernelWord):
+		return true, nil
+	case m.menuProgram() == "":
+		err = errors.New("the program grub2-mkconfig is missing")
+	default:
+		if err = m.writeMenu(ctx, rec, menu, false); err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, errMenu) {
+			return false, err
+		}
+	}
+	f.add(foundLeft, findingStated, menu, "the boot menu may still hold the word "+kernelWord+", which this program had added, and it was not written: "+err.Error()+". With it the machine starts as it runs now",
+		"when you want the word out: take it out of /etc/default/grub and write the menu anew with the machine's own program (grub2-mkconfig)")
+	return false, nil
+}

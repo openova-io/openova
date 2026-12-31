@@ -55,7 +55,7 @@ func (m *machine) prepare(ctx context.Context, p machinePlan) ([]string, error) 
 	first := rec == nil
 	if first {
 		rec = &record{Machine: m.machineID(), NodeIP: p.NodeIP, Installation: p.Installation}
-		for _, x := range slices.Concat(clusterPlaces, emptiedPlaces) {
+		for _, x := range slices.Concat(clusterPlaces, homeFolders, emptiedPlaces) {
 			if m.exists(x) {
 				rec.Before = append(rec.Before, x)
 			}
@@ -325,7 +325,7 @@ func (m *machine) prepareDisks(ctx context.Context, p machinePlan, rec *record) 
 				_, use = m.partsFault(ctx, d, *r)
 			}
 			if use != "" {
-				next := "run machine-remove --erase-data (it erases every disk of the installation)"
+				next := "run " + rec.eraseCall() + " (it erases every disk of the installation)"
 				if r.Hardware == "" { // the removal cannot tell it, empty, from another empty disk
 					next = "move the folder " + catalystDir + " away (what this program changed on the system disk then stays)"
 				}
