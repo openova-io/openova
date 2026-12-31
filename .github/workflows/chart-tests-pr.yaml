@@ -114,6 +114,7 @@ on:
       - 'products/catalyst/bootstrap/api/internal/signinmail/**'
       - '.github/workflows/blueprint-release.yaml'
       - '.github/workflows/mirror-model-images.yaml'
+      - '.github/workflows/build-bp-notification.yaml'
       - '.github/workflows/services-build.yaml'
       - 'clusters/_template/**'
       - 'core/cmd/sovereign-ops/internal/flip/flip.go'

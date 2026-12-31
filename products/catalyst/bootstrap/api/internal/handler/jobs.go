@@ -453,7 +453,7 @@ func (h *Handler) chrootSeedJobsStoreIfEmpty(ctx context.Context, dep *Deploymen
 	// Cutover EXECUTION projection (issue #3646). The helmwatch seed above
 	// only surfaces the DORMANT bp-self-sovereign-cutover chart install as
 	// an "install-self-sovereign-cutover" leaf — which reads "Succeeded"
-	// the instant the chart lands, regardless of whether the 11-step
+	// the instant the chart lands, regardless of whether the
 	// cutover ever ran. Project the real execution state from the cutover
 	// status ConfigMap into a distinct `Cutover` group so an operator
 	// opening /jobs long after handover (when the engine goroutine is gone)

@@ -1388,7 +1388,7 @@ func (d *Deployment) regionHealthForStateLocked() (regions []provisioner.RegionH
 	if !primaryAttached && !secondariesAttached {
 		// #5600 — prefer the LIVE re-derivation over the frozen Phase-1
 		// snapshot. Result.Regions describes the cluster as it was when
-		// Phase 1 ended; every HelmRelease the 11-step cutover suspended,
+		// Phase 1 ended; every HelmRelease the cutover suspended,
 		// installed or patched afterwards is invisible to it.
 		if len(d.liveRegionCensus) > 0 {
 			return d.liveRegionCensus, d.liveRegionCensusDegraded,
@@ -1436,7 +1436,7 @@ func (d *Deployment) regionHealthForStateLocked() (regions []provisioner.RegionH
 //
 // The Phase-1 snapshot is ALWAYS stale — it is written once at Phase-1
 // termination and never refreshed, so by the time anything reads it the
-// cluster has moved on (once by an entire 11-step cutover). A live-list
+// cluster has moved on (once by an entire cutover). A live-list
 // census goes stale only after liveRegionCensusStaleAfter, which is several
 // refresh TTLs, so one failed refresh does not flap the flag. The watcher
 // path is never stale — it IS the informer cache.
