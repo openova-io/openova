@@ -2,7 +2,7 @@ apiVersion: v2
 name: bp-seaweedfs
 description: |
   Catalyst Blueprint umbrella chart for SeaweedFS. The upstream
-  `seaweedfs/seaweedfs` 4.22.0 chart is VENDORED (committed bytes under
+  `seaweedfs/seaweedfs` 4.59.0 chart is VENDORED (committed bytes under
   `chart/charts/seaweedfs/`) rather than declared as a `dependencies:`
   entry. Catalyst-curated values flow into the vendored subchart under the
   `seaweedfs:` key in values.yaml.
@@ -16,20 +16,14 @@ description: |
   (Cloudflare R2 / AWS S3 Glacier / Hetzner Object Storage) configured at
   Sovereign provisioning time.
 
-  Why vendored (issue #340):
-    Upstream 4.22.0 ships templates/shared/security-configmap.yaml that
-    calls `fromToml` (Sprig function added in Helm 3.13). Flux v1.x
-    helm-controller bundles a Helm SDK older than 3.13 and PARSES every
-    template before any `{{- if .Values.global.seaweedfs.enableSecurity }}`
-    gate fires — so the chart fails install with `function "fromToml" not
-    defined` even though enableSecurity defaults to false. Vendoring the
-    chart and deleting the offending template removes the dependency on a
-    Helm runtime feature we don't control. The deleted file is only
-    referenced by other templates inside `{{- if enableSecurity }}` blocks,
-    so removing it is a no-op for our default deployment shape (Catalyst
-    SeaweedFS does not enable JWT/TLS — auth happens at the S3 layer via
-    IAM credentials sourced from External Secrets, not via the upstream
-    chart's TLS/JWT machinery).
+  Why vendored:
+    The vendored copy carries four small edits of ours (named at its version
+    in charts/seaweedfs/Chart.yaml), and Flux's helm-controller PARSES every
+    template before any gate fires, so a template function its Helm SDK does
+    not know fails the install even where the template renders nothing
+    (issue #340: upstream 4.22.0 called `fromToml`, upstream 4.59.0 no longer
+    does). A re-vendor is therefore a reviewed change, tested by
+    tests/no-fromtoml.sh.
 type: application
 # 1.2.3 (#3971): seaweedfs-storage SC default provisioner local-path ->
 # csi.hetzner.cloud (durable). local-path is FORBIDDEN (k3s
@@ -55,7 +49,7 @@ type: application
 #   credentials of its media store (bp-gitea objectStorage precedent).
 # After 1.3.3: the filer announces its stable Pod name
 #   (${POD_NAME}.seaweedfs-filer.<ns>) to the master instead of ${POD_IP}
-#   (vendored filer-statefulset.yaml edit). The 4.22 S3 gateway never drops a
+#   (vendored filer-statefulset.yaml edit). The S3 gateway of 4.22 never drops a
 #   filer address it learned from the master, so a moved filer left a dead IP
 #   that every upload dialled for ~20 s (hw307 journey J2). The S3 Pod template
 #   carries checksum/filer-advertise, so an in-place upgrade restarts the
@@ -63,8 +57,14 @@ type: application
 # After 1.3.9: the function test takes its bound from
 #   functionTest.timeoutSeconds and waits for the S3 endpoint until 60 seconds
 #   before it; the kit gives it the install limit.
+# After 1.3.12: SeaweedFS 4.22 -> 4.59, chart and image. The vendored template
+#   security-configmap.yaml is back as upstream ships it (no fromToml any more;
+#   it renders nothing here); upstream's new optional networkpolicy.yaml is not
+#   copied. s3.lancePort is 0, so the gateway serves the same
+#   ports as before. The version label changes, so every SeaweedFS Pod restarts
+#   once. README.md "Moving to another version" holds the order and the way back.
 version: 1.3.12
-appVersion: "4.22"
+appVersion: "4.59"
 keywords: [catalyst, blueprint, seaweedfs, s3, object-storage, storage]
 maintainers:
   - name: OpenOva Catalyst
@@ -72,7 +72,7 @@ maintainers:
 
 # The vendored subchart at chart/charts/seaweedfs/ is committed bytes — it
 # is NEVER re-pulled from the mutable upstream Helm repo (doing so would
-# re-introduce the broken `security-configmap.yaml`, issue #340). We still
+# lose our edits). We still
 # DECLARE it under `dependencies:` below so the umbrella is a well-formed
 # Helm chart: `helm lint` rejects any chart that carries a subchart under
 # charts/ with no matching `dependencies:` entry ("chart metadata is
@@ -85,24 +85,25 @@ maintainers:
 # bearing part: `helm dependency build` (run by blueprint-release.yaml and
 # the chart-annotations GUARD 2) resolves the dep from the LOCAL committed
 # bytes — verified to succeed with the network fully unreachable — so it
-# can never reach upstream and never re-introduce the fromToml template. It
-# re-packs the local dir into charts/seaweedfs-<ver>.tgz and leaves the
-# unpacked dir (and the deleted security-configmap.yaml) untouched.
+# can never reach upstream. It re-packs the local dir into
+# charts/seaweedfs-<ver>.tgz and leaves the unpacked dir untouched.
 #
 # To bump SeaweedFS:
 #   1. helm pull seaweedfs --version <X.Y.Z> --repo https://seaweedfs.github.io/seaweedfs/helm
-#   2. tar -xzf seaweedfs-<X.Y.Z>.tgz -C chart/charts/ (replacing seaweedfs/)
-#   3. rm chart/charts/seaweedfs/templates/shared/security-configmap.yaml
-#      (until upstream stops using fromToml or we move to Helm 3.13+ in
-#      helm-controller — track via fluxcd/helm-controller releases)
-#   4. Bump the dependencies[0].version + the version: field here + open PR
+#   2. tar -xzf seaweedfs-<X.Y.Z>.tgz -C chart/charts/ (replacing seaweedfs/),
+#      without upstream's ci/ and tests/ folders
+#   3. carry the edits marked "OpenOva vendored edit" over; tests/ fails for each
+#      one that is missing
+#   4. set the versions in charts/seaweedfs/Chart.yaml (+openova.<n>),
+#      dependencies[0].version, appVersion and the annotation here, and the image
+#      in values.yaml, in platform/object-bucket, platform/gitea and the tests
+#      that start this store
 dependencies:
   - name: seaweedfs
-    version: "4.22.0+openova.1"
+    version: "4.59.0+openova.1"
     # Local vendored copy (see note above) — NEVER the upstream repo, so
-    # `helm dependency build` resolves offline and the deleted
-    # security-configmap.yaml (issue #340) is never re-pulled.
+    # `helm dependency build` resolves offline and keeps our edits.
     repository: "file://charts/seaweedfs"
 annotations:
-  catalyst.openova.io/vendored-subchart: "seaweedfs@4.22.0"
-  catalyst.openova.io/vendored-reason: "issue #340 — upstream uses fromToml (Helm 3.13+)"
+  catalyst.openova.io/vendored-subchart: "seaweedfs@4.59.0"
+  catalyst.openova.io/vendored-reason: "our edits of the filer address and of the S3 Secret; a reviewed copy (issue #340)"

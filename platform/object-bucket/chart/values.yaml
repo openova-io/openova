@@ -54,7 +54,7 @@ seaweedfs:
   # PEM bundle written as ca.crt; empty while the endpoint is HTTP.
   caBundle: ""
   # The kit's SeaweedFS image: weed shell and curl.
-  image: harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.22
+  image: harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.59
 
 openbao:
   # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).

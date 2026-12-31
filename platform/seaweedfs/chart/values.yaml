@@ -9,7 +9,7 @@
 catalystBlueprint:
   upstream:
     chart: seaweedfs
-    version: "4.22.0"
+    version: "4.59.0"
     repo: "https://seaweedfs.github.io/seaweedfs/helm"
 
 # ─── Upstream chart values (subchart key: seaweedfs) ─────────────────────
@@ -22,19 +22,16 @@ seaweedfs:
   enableNamePrefix: true
 
   global:
-    # SECURITY DISABLED for v1.0.x — upstream's templates/shared/security-configmap.yaml
-    # uses Helm template `fromToml` which is unsupported by the helm-controller
-    # v1.1.0 helm SDK on otech.omani.works. Re-enable when fluxcd/helm-controller
-    # is bumped to a version with helm SDK >= 3.13. JWT signing + HTTPS-internal
-    # are off here; the SeaweedFS API is reached internally via cluster-IP only,
-    # so disabling chart-level security is acceptable on Sovereign-1. To enable:
-    # set enableSecurity: true after upgrading helm-controller.
+    # JWT signing and TLS between the components are off: the SeaweedFS API is
+    # reached inside the cluster only, and every S3 consumer authenticates with
+    # its own key. Switching this on needs cert-manager and a security.toml that
+    # every component mounts (upstream's templates/shared/security-configmap.yaml).
     enableSecurity: false
     # Pin upstream image tag — DO NOT use floating tags per
     # docs/INVIOLABLE-PRINCIPLES.md #4.
     # NOTE: registry must NOT have a trailing slash — the vendored chart's
     # _helpers.tpl seaweedfs.image renders `printf "%s/%s:%s" registry name tag`.
-    # A trailing slash in registry produces a double slash: "chrislusf//seaweedfs:4.22"
+    # A trailing slash in registry produces a double slash: "chrislusf//seaweedfs:4.59"
     # which is an invalid image reference (issue #568).
     # #4347 — route through the Sovereign-local Harbor proxy-cache so the
     # host-ns Kyverno `harbor-proxy-pull` Enforce ClusterPolicy admits it (after
@@ -42,12 +39,13 @@ seaweedfs:
     # `chrislusf/seaweedfs` (dockerhub) matches no allowed glob. The registry
     # field carries the proxy prefix UP TO the chrislusf org segment so the
     # `printf "%s/%s:%s" registry imageName imageTag` helper composes
-    # `harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.22` (matches
+    # `harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.59` (matches
     # `*/proxy-*/*`).
     registry: "harbor.openova.io/proxy-dockerhub/chrislusf"
     repository: ""
     imageName: seaweedfs
-    imageTag: "4.22"
+    # The vendored chart takes the tag from its own appVersion; keep both equal.
+    imageTag: "4.59"
     imagePullPolicy: IfNotPresent
     # Cluster role label — used by upstream chart for affinity rules.
     serviceAccountName: "seaweedfs"
@@ -278,6 +276,7 @@ seaweedfs:
     replicas: 2
     port: 8333
     httpsPort: 0                # 0 = HTTP; per-Sovereign overlay flips to 8443 with cert
+    lancePort: 0                # the Lance Namespace listener (upstream default 9101): nothing here uses it
     metricsPort: 9327
     allowEmptyFolder: false
     enableAuth: true            # CRITICAL: every consumer authenticates with access/secret keys
