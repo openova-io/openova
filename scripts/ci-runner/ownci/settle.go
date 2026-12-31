@@ -52,7 +52,7 @@ func runSettle(args []string) error {
 	sha := fs.String("sha", "", "the commit")
 	selPath := fs.String("select", "", "output of ownci select of the head's run")
 	exclude := fs.String("exclude", "", "contexts the gate does not judge, comma-separated (the install checks): left as they are")
-	limit := fs.Duration("limit", 12*time.Hour, "how long a try may be without a result")
+	limit := fs.Duration("limit", waitLimit, "how long a try may be without a result")
 	dir := fs.String("dir", ledgerDir, "folder of the ledgers")
 	tokenFile := fs.String("token-file", "/root/.config/ownci/token", "file with the token")
 	dry := fs.Bool("dry", false, "print the statuses, do not post them")
@@ -69,8 +69,9 @@ func runSettle(args []string) error {
 	ex := contextSet(*exclude)
 	p := newPoster(*repo, *sha, *tokenFile, *dry)
 	p.maxWait = 0 // poll.sh calls this itself and must go on: a spent budget refuses it at once
-	gate := func() error { return postVerdict(p, "ci-gate", ex) }
-	return settle(p, *dir, sharedContexts(all), ex, time.Now().Add(-*limit).UnixMilli(), gate)
+	before := time.Now().Add(-*limit).UnixMilli()
+	gate := func() error { return postVerdict(p, "ci-gate", judgeOf(*selPath, "ci-gate", ex, before)) }
+	return settle(p, *dir, sharedContexts(all), ex, before, gate)
 }
 
 // settle ends the waits that are too old. It posts first and writes the ledger last: a post that

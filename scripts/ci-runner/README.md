@@ -231,6 +231,23 @@ the end of a round wait in the same way. The two calls the poll makes itself (`o
 do not wait: they are refused at once and the poll goes on. The next poll calls `ownci settle` again; a mark of an
 old head that was refused is not written again.
 
+**What `ci-gate` judges.** The round, not the page. `ownci gate -select <run folder>/selection-all.tsv` takes every job
+selected for the head and wants two things of each: a status at the head that is `success`, and a green result in the
+newest run folder of the head on this machine that took its workflow on (a held install and `relight.sh` have a run
+folder of their own). It reads files and the statuses it reads anyway, so it costs no call more.
+
+| What the gate finds | `ci-gate` |
+|---|---|
+| A selected job without a status: GitHub refused its `pending`, or it was never posted | `pending` |
+| A selected job without a result: it waits or runs, whatever an older round's status says | `pending` |
+| A selected job whose workflow no run on this machine took on (a run by name on another machine) | `pending`: run it on the machine that has the head's run |
+| A status of no selected job | Not judged; its name is in the description when it is no success |
+| A status the runner writes about the head itself, `ownci secret-leak` or `ownci ledger (...)` | Judged like a check |
+| No selection, or one that cannot be read: a round started by an older `run-pr.sh`, `end-run.sh` | A red is `failure`, all else `pending`, never `success`: run the head again |
+
+A run that began more than 12 hours ago and has no result of a job gets none any more: the run before it counts, as in
+`ownci settle`. `pending` is the safe side each time: it merges nothing, and a run of the head ends it.
+
 **What a round costs of that budget.** A round of 47 checks costs 95 calls, 137 before 31 December
 (`TestARoundOf47ChecksCostsAtMost100Calls` counts them and holds 100):
 
@@ -337,7 +354,7 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    output and its artifacts (a token by its first 8 characters); a hit posts the failure
    status `ownci secret-leak`.
 7. `ownci gate` posts `ci-gate` once the head's jobs have ended: `success` only when every
-   other status of the head is `success`; the description names the red ones.
+   job selected for the head has ended green; the description names the red ones.
 
 Files: `/var/lib/ci/<pr>/<head sha>/<check name>.<time>-<pid>.<machine>.<n>.log` (one per job
 and try; the run (`run-<time>-<pid>`) and the machine that wrote it are in the name, so two runs

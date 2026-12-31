@@ -310,7 +310,9 @@ done < "$run/light-workflows.txt" | OWNCI_PARALLEL="$PARALLEL" xargs -r -P 0 -L 
 
 # 5. ci-gate, without the install checks (the install-after-merge rule: an install is judged on main after
 # merges, it is no gate for a merge), but for those whose own inputs the pull request changes
-# (install-own.txt): success when every other status of the head is success; its description
+# (install-own.txt): success when every job selected for the head (selection-all.tsv, also in a run of
+# named workflows) has ended green, by its status and by the results on this machine; a job without
+# either is pending (ownci/gateround.go). Its description
 # names the state of the ones left out. The mark of a workflow without the ledger is left out only
 # when the install is all that was selected of it. Posted when the light workflows have ended, and
 # again when the host workflows have.
@@ -323,11 +325,11 @@ excl="$(awk -v own="$run/install-own.txt" 'BEGIN {while ((getline w < own) > 0) 
 # run's results first: a part that ran on another machine was not known to the other's watcher.
 [ ! -e "$run/stopped" ] || exit 143
 ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+ownci gate -repo "$REPO" -sha "$head_sha" -select "$run/selection-all.tsv" -exclude "$excl" || log "ci-gate could not be posted"
 wait "$host_pid" || true
 [ ! -e "$run/stopped" ] || exit 143
 ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+ownci gate -repo "$REPO" -sha "$head_sha" -select "$run/selection-all.tsv" -exclude "$excl" || log "ci-gate could not be posted"
 
 # 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"

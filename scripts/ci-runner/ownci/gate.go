@@ -99,36 +99,67 @@ func gateVerdict(self string, all []commitStatus) (string, string) {
 }
 
 // gateVerdictWithout judges the statuses other than those of the contexts in exclude (the
-// install checks: the install-after-merge rule, the install is no gate for a merge), and names their state.
+// install checks: the install-after-merge rule, the install is no gate for a merge), and names their
+// state. It knows only what stands at the commit: headRound judges what should.
 func gateVerdictWithout(self string, all []commitStatus, exclude map[string]bool) (string, string) {
-	var red, waiting, side []string
-	n := 0
+	t := tally{states: map[string]string{}}
 	for _, s := range all {
-		if s.Context == self {
-			continue
-		}
-		if exclude[s.Context] {
-			side = append(side, s.Context+" "+s.State)
-			continue
-		}
-		n++
-		switch s.State {
-		case "failure", "error":
-			red = append(red, s.Context)
-		case "pending":
-			waiting = append(waiting, s.Context)
+		switch {
+		case s.Context == self:
+		case exclude[s.Context]:
+			t.side = append(t.side, s.Context+" "+s.State)
+		default:
+			t.add(s.Context, s.State)
 		}
 	}
-	sort.Strings(red)
-	sort.Strings(waiting)
-	sort.Strings(side)
-	note := ""
-	if len(exclude) > 0 {
-		if len(side) == 0 {
-			note = " (install: none)"
-		} else {
-			note = " (not judged, install: " + strings.Join(side, ", ") + ")"
+	return t.verdict(len(exclude) > 0)
+}
+
+// tally is what a gate counted: the state of every context it judges, and what it does not judge.
+type tally struct {
+	states  map[string]string
+	side    []string // the install checks
+	strange []string // statuses of no selected job that are no success
+}
+
+// add counts a state of a context, the worst of several. No state is pending: nothing was said yet. One
+// that is neither a pass nor pending is red, whatever its name.
+func (t *tally) add(context, state string) {
+	switch {
+	case state == "":
+		state = "pending"
+	case passed(state):
+		state = "success"
+	case state != "pending":
+		state = "failure"
+	}
+	if was, ok := t.states[context]; !ok || stateRank[state] > stateRank[was] {
+		t.states[context] = state
+	}
+}
+
+func (t *tally) verdict(install bool) (string, string) {
+	var red, waiting []string
+	for c, s := range t.states {
+		switch s {
+		case "failure":
+			red = append(red, c)
+		case "pending":
+			waiting = append(waiting, c)
 		}
+	}
+	for _, l := range [][]string{red, waiting, t.side, t.strange} {
+		sort.Strings(l)
+	}
+	n, note := len(t.states), ""
+	switch {
+	case len(t.side) > 0:
+		note = " (not judged, install: " + strings.Join(t.side, ", ") + ")"
+	case install:
+		note = " (install: none)"
+	}
+	if len(t.strange) > 0 {
+		note += " (not selected: " + strings.Join(t.strange, ", ") + ")"
 	}
 	switch {
 	case n == 0:
@@ -143,7 +174,8 @@ func gateVerdictWithout(self string, all []commitStatus, exclude map[string]bool
 }
 
 // runGate posts the aggregate status ci-gate of a head: what scripts/ci-gate.py judges on
-// GitHub from check runs, judged here from the commit statuses this runner writes.
+// GitHub from check runs, judged here from the jobs selected for the head, their results on this
+// machine and the commit statuses this runner writes (headRound).
 func runGate(args []string) error {
 	fs := flag.NewFlagSet("gate", flag.ContinueOnError)
 	repo := fs.String("repo", "openova-io/openova", "owner/name")
@@ -152,6 +184,7 @@ func runGate(args []string) error {
 	context := fs.String("context", "ci-gate", "the gate's own context")
 	dry := fs.Bool("dry", false, "print, do not post")
 	exclude := fs.String("exclude", "", "contexts that are not judged, comma-separated (the install checks); their state is named")
+	selection := fs.String("select", "", "selection-all.tsv in the folder of a run of the head: the jobs that must have ended green; without it the gate is never success")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -159,7 +192,7 @@ func runGate(args []string) error {
 		return fmt.Errorf("gate needs -sha")
 	}
 	p := newPoster(*repo, *sha, *tokenFile, *dry)
-	return postVerdict(p, *context, contextSet(*exclude))
+	return postVerdict(p, *context, judgeOf(*selection, *context, contextSet(*exclude), time.Now().Add(-waitLimit).UnixMilli()))
 }
 
 // contextSet is the set of a comma-separated list of contexts.
@@ -176,7 +209,7 @@ func contextSet(list string) map[string]bool {
 // postVerdict posts the verdict and looks again: when another run of the head wrote a newer
 // result between the look and the post, the gate posted here is older than that run's own gate
 // and is posted once more from the newer statuses (at most convergeTries times).
-func postVerdict(p *poster, context string, ex map[string]bool) error {
+func postVerdict(p *poster, context string, judge func([]commitStatus) (state, desc string)) error {
 	last := ""
 	for i := 0; i < convergeTries; i++ {
 		all, err := p.latest()
@@ -186,7 +219,7 @@ func postVerdict(p *poster, context string, ex map[string]bool) error {
 			}
 			return err
 		}
-		state, desc := gateVerdictWithout(context, all, ex)
+		state, desc := judge(all)
 		if state+desc == last {
 			return nil
 		}

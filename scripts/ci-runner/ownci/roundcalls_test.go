@@ -76,7 +76,11 @@ func (c *countedPage) RoundTrip(r *http.Request) (*http.Response, error) {
 	for _, n := range c.order {
 		list = append(list, c.statuses[n])
 	}
-	b, err := json.Marshal(map[string]any{"total_count": len(list), "statuses": list})
+	page := 1
+	_, _ = fmt.Sscan(r.URL.Query().Get("page"), &page)
+	total := len(list)
+	list = list[min((page-1)*100, total):min(page*100, total)]
+	b, err := json.Marshal(map[string]any{"total_count": total, "statuses": list})
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +118,13 @@ func (c *countedPage) posterOf(t *testing.T, led *ledger) *poster {
 // runFolder is a run folder with the name run-pr.sh gives it, of a run that began then.
 func runFolder(t *testing.T, began time.Time) string {
 	t.Helper()
-	run := filepath.Join(t.TempDir(), "run-"+began.UTC().Format("20060102T150405Z")+"-1")
+	return runIn(t, t.TempDir(), began)
+}
+
+// runIn is runFolder among the other run folders of a head.
+func runIn(t *testing.T, work string, began time.Time) string {
+	t.Helper()
+	run := filepath.Join(work, "run-"+began.UTC().Format("20060102T150405Z")+"-1")
 	if err := os.MkdirAll(filepath.Join(run, "state"), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +169,7 @@ func TestARoundOf47ChecksCostsAtMost100Calls(t *testing.T) {
 	for _, j := range slices.Concat(named, skipped, []*selJob{legs}) {
 		all = append(all, *j)
 	}
+	sel := takesOn(t, run, all, all)
 	queueAll(process(), all, run, "m", runStart(run))
 	if err := process().post("ci-gate", "pending", "waits", ""); err != nil {
 		t.Fatal(err)
@@ -200,7 +211,7 @@ func TestARoundOf47ChecksCostsAtMost100Calls(t *testing.T) {
 		if err := restate(process(), all, filepath.Join(run, "results.tsv")); err != nil {
 			t.Fatal(err)
 		}
-		if err := postVerdict(process(), "ci-gate", nil); err != nil {
+		if err := postVerdict(process(), "ci-gate", judgeOf(sel, "ci-gate", nil, 0)); err != nil {
 			t.Fatal(err)
 		}
 	}

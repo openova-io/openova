@@ -7,7 +7,7 @@
 //	ownci ledger  the newest result of each job of a commit, kept on the home machine (ledger.go)
 //	ownci settle  ends the wait of a try that died before it had a result (poll.sh; settle.go)
 //	ownci status  posts one commit status
-//	ownci gate    posts ci-gate: success only when every other status of the head is success
+//	ownci gate    posts ci-gate: success only when every job selected for the head has ended green
 //	ownci supersede  marks an old head as superseded: its ci-gate becomes error
 //	ownci match   tells whether a path matches a filter pattern of GitHub (for the self-test)
 //	ownci claim   one run of a head at a time across the machines (exit 3: another run holds it)
