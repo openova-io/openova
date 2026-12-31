@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
@@ -74,6 +75,13 @@ type Handler struct {
 	// sending holds one lock per Organization, so that its events leave in their
 	// order (outbox.go). Zero value is ready to use.
 	sending sync.Map
+	// Wake asks RunOutbox for one more look at the outbox. Whoever learns that
+	// the broker or the store is back gives it a notice (main.go).
+	Wake Wake
+	// held says that a waiting event could not be sent (outbox.go).
+	held atomic.Bool
+	// unkept holds the ends the store has not taken yet (outbox.go).
+	unkept unkept
 }
 
 // startRequest is the JSON body of a start: the order the caller has paid.

@@ -266,7 +266,7 @@ func (h *Handler) takeUnstarted(rows []store.Provision, orderID, run string) *st
 // completeProvision ends a provision as completed and says so. A row that has
 // already ended, or whose launch was refused or replaced, says nothing (writeEnd).
 func (h *Handler) completeProvision(ctx context.Context, provisionID, tenantID, subdomain string) {
-	persist("provision "+provisionID, func() error {
+	h.persist("provision "+provisionID, func() error {
 		p, err := h.provisions().GetProvision(ctx, provisionID)
 		if err != nil {
 			return err

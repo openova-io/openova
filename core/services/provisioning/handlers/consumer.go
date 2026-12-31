@@ -280,7 +280,7 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 				"action":     "install",
 				"error":      err.Error(),
 			}
-			persist("install "+job.ID, func() error {
+			h.persist("install "+job.ID, func() error {
 				return h.publishEvent(ctx, "provision.app_failed", data.TenantID, failed, endOfJob(job))
 			})
 			return
@@ -295,7 +295,7 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 		"deploy_ids": data.DeployIDs,
 		"action":     "install",
 	}
-	persist("install "+job.ID, func() error {
+	h.persist("install "+job.ID, func() error {
 		return h.publishEvent(ctx, "provision.app_ready", data.TenantID, ready, endOfJob(job))
 	})
 
@@ -384,7 +384,7 @@ func (h *Handler) waitAndFinalizeUninstall(ctx context.Context, data appChangeDa
 		"app_id":   data.AppID,
 		"action":   "uninstall",
 	}
-	persist("uninstall "+job.ID, func() error {
+	h.persist("uninstall "+job.ID, func() error {
 		return h.publishEvent(ctx, "provision.app_removed", data.TenantID, removed, endOfJob(job))
 	})
 	slog.Info("day-2 uninstall completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
@@ -1069,7 +1069,7 @@ func (h *Handler) failStep(ctx context.Context, provisionID, tenantID string, id
 // the true cause with a timeout: then nothing is said (writeEnd).
 func (h *Handler) failProvision(ctx context.Context, provisionID, tenantID string, stepIndex int, message string) {
 	slog.Error("provisioning failed", "provision_id", provisionID, "step", stepIndex, "error", message)
-	persist("provision "+provisionID, func() error {
+	h.persist("provision "+provisionID, func() error {
 		p, err := h.provisions().GetProvision(ctx, provisionID)
 		if err != nil {
 			return err

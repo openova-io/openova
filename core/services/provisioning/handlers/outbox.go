@@ -24,7 +24,14 @@ package handlers
 // Organization, and nobody else's. Step 1 waits for no broker: the console shows
 // an end although its event has not left.
 //
-// A received event is acknowledged when no answer to it waits any more (consume).
+// What sends a waiting row again is an event, never a clock:
+//
+//   - the received event that caused it: that one is acknowledged only when no
+//     answer to it waits any more (consume), so the broker delivers it again;
+//   - the start of a process (RunOutbox);
+//   - a notice of Handler.Wake: the broker's or the store's connection is back;
+//   - the next event this process sends after one was refused: the broker takes
+//     events again (sentAgain).
 
 import (
 	"context"
@@ -50,6 +57,54 @@ type outboxStore interface {
 	FinishOutgoing(ctx context.Context, id, outcome string) error
 }
 
+// Wake asks RunOutbox to look at the outbox. It holds one notice: a notice that
+// comes while a look is under way is answered by one more look. The zero value
+// takes no notice.
+type Wake chan struct{}
+
+// NewWake returns a Wake that holds a notice until RunOutbox takes it.
+func NewWake() Wake { return make(Wake, 1) }
+
+// Notice never waits.
+func (w Wake) Notice() {
+	select {
+	case w <- struct{}{}:
+	default:
+	}
+}
+
+// keeping is an end that the store has not taken yet.
+type keeping struct {
+	what string
+	keep func() error
+}
+
+// unkept holds the ends that the store refused, in the memory of this process.
+type unkept struct {
+	mu   sync.Mutex
+	ends []keeping
+}
+
+func (u *unkept) add(k keeping) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.ends = append(u.ends, k)
+}
+
+func (u *unkept) take() []keeping {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	ends := u.ends
+	u.ends = nil
+	return ends
+}
+
+func (u *unkept) any() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.ends) > 0
+}
+
 func (h *Handler) outbox() outboxStore {
 	if h.Outbox != nil {
 		return h.Outbox
@@ -60,9 +115,6 @@ func (h *Handler) outbox() outboxStore {
 const (
 	publishTimeout = 3 * time.Second
 	storeTimeout   = 10 * time.Second
-	// outboxInterval is how often this service looks into its own outbox for
-	// events that were refused, or left by a process that ended.
-	outboxInterval = 15 * time.Second
 	// outboxSenders is how many Organizations are served at the same time.
 	outboxSenders = 8
 )
@@ -147,6 +199,9 @@ func (h *Handler) record(ctx context.Context, event *events.Event, tells []endin
 	if err := h.outbox().AddOutgoing(addCtx, row); err != nil {
 		return fmt.Errorf("%s of %s is not kept: %w", event.Type, event.TenantID, err)
 	}
+	if h.unkept.any() {
+		h.Wake.Notice() // the store takes rows again
+	}
 	if err := h.sendOrganization(ctx, event.TenantID); err != nil {
 		slog.Warn("an event has not left yet; it is kept and sent again", "type", event.Type,
 			"event_id", event.ID, "tenant_id", event.TenantID, "error", err)
@@ -154,23 +209,34 @@ func (h *Handler) record(ctx context.Context, event *events.Event, tells []endin
 	return nil
 }
 
-// persist repeats an end that no received event brings again until it is kept.
-// It runs in the goroutine whose work ended.
-func persist(what string, keep func() error) {
-	for wait := time.Second; ; wait = min(2*wait, time.Minute) {
-		err := keep()
-		if err == nil {
-			return
-		}
-		slog.Error("an end is not kept yet; tried again", "end", what, "again_in", wait.String(), "error", err)
-		time.Sleep(wait)
+// persist keeps an end that no received event brings again: the event that began
+// the work was acknowledged long before. An end the store refuses stays in the
+// memory of this process, and RunOutbox keeps it at its next notice. The first
+// one is given here: the store may have come back since the refusal.
+func (h *Handler) persist(what string, keep func() error) {
+	if !h.keep(keeping{what, keep}) {
+		h.Wake.Notice()
 	}
+}
+
+func (h *Handler) keep(k keeping) bool {
+	err := k.keep()
+	if err != nil {
+		slog.Error("an end is not kept yet; it is kept when the store answers again", "end", k.what, "error", err)
+		h.unkept.add(k)
+	}
+	return err == nil
 }
 
 // sendOrganization writes the ends the waiting events of one Organization tell,
 // then sends the events in their order and stops at the first that does not
 // leave. nil: none waits.
-func (h *Handler) sendOrganization(ctx context.Context, organization string) error {
+func (h *Handler) sendOrganization(ctx context.Context, organization string) (err error) {
+	defer func() {
+		if err != nil {
+			h.held.Store(true)
+		}
+	}()
 	lock, _ := h.sending.LoadOrStore(organization, &sync.Mutex{})
 	lock.(*sync.Mutex).Lock()
 	defer lock.(*sync.Mutex).Unlock()
@@ -215,7 +281,20 @@ func (h *Handler) send(ctx context.Context, row *store.Outgoing) error {
 	}
 	doneCtx, cancelDone := context.WithTimeout(ctx, storeTimeout)
 	defer cancelDone()
-	return h.outbox().FinishOutgoing(doneCtx, row.ID, store.OutgoingSent)
+	if err := h.outbox().FinishOutgoing(doneCtx, row.ID, store.OutgoingSent); err != nil {
+		return err
+	}
+	h.sentAgain()
+	return nil
+}
+
+// sentAgain gives a notice when an event has left after another one did not.
+// Each notice is paid for by a row that is finished, so an event that is refused
+// for ever cannot keep RunOutbox busy.
+func (h *Handler) sentAgain() {
+	if h.held.CompareAndSwap(true, false) {
+		h.Wake.Notice()
+	}
 }
 
 // writeEnd writes the end a row carries to the Job or the provision it ends. It
@@ -252,17 +331,18 @@ func (h *Handler) writeEnd(ctx context.Context, row *store.Outgoing) (bool, erro
 	return true, nil
 }
 
-// RunOutbox sends what waits in the outbox, at once and then every
-// outboxInterval, until ctx ends.
+// RunOutbox sends what waits in the outbox, at once and then at every notice of
+// Wake, until ctx ends. The first look finds what an earlier process left.
 func (h *Handler) RunOutbox(ctx context.Context) {
-	tick := time.NewTicker(outboxInterval)
-	defer tick.Stop()
 	for {
+		for _, k := range h.unkept.take() {
+			h.keep(k)
+		}
 		h.sendWaiting(ctx)
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-h.Wake:
 		}
 	}
 }
@@ -273,7 +353,8 @@ func (h *Handler) sendWaiting(ctx context.Context) {
 	defer cancel()
 	waiting, err := h.outbox().OrganizationsWaiting(listCtx, "")
 	if err != nil {
-		slog.Error("the outbox cannot be read; it is read again", "again_in", outboxInterval.String(), "error", err)
+		h.held.Store(true)
+		slog.Error("the outbox cannot be read; it is read at the next notice", "error", err)
 		return
 	}
 	var all sync.WaitGroup
