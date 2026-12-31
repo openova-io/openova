@@ -54,7 +54,11 @@ hits this step, it waits for the DaemonSet's
 the way back), then treats that as step success. A node acks only what it
 checked: every operation returned success and its file is the one the ack
 names (SOV-250); a failed one writes no ack and is applied again each sweep,
-in both directions. The DaemonSet is shipped
+in both directions. catalyst-api judges the nodes that exist: one that never
+answered is named, and the ack of a node that is gone counts for nothing. A step
+that an earlier run recorded as done is asked for its acks again, and before the
+cutover is written as complete every node of every region must be at local-only,
+without the tolerance (cutoverAckTolerance) the steps have (SOV-685). The DaemonSet is shipped
 HERE by the chart so it is already running by the time catalyst-api
 stamps the wait.
 

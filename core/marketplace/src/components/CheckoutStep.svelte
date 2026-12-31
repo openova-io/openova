@@ -203,7 +203,8 @@
     const domain = tld;
     if (slugTimer) { clearTimeout(slugTimer); slugTimer = null; }
     const s = derivedSlug();
-    if (!s || !domain) { slugCheck = { status: 'idle' }; slugChecked = ''; return; }
+    if (!s || !domain || pool.state !== 'ready') { slugCheck = { status: 'idle' }; slugChecked = ''; return; }
+    const domains = pool.domains;
     slugChecked = s;
     if (s.length < 3) { slugCheck = { status: 'invalid' }; return; }
     slugCheck = { status: 'checking' };
@@ -211,7 +212,7 @@
     // also when only the customer changed and the address did not.
     let stale = false;
     slugTimer = setTimeout(async () => {
-      const answer = await checkAddress(s, domain);
+      const answer = await checkAddress(s, domain, domains);
       if (!stale) slugCheck = answer;
     }, 400);
     return () => { stale = true; };

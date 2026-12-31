@@ -344,6 +344,28 @@ with audience `organizations-internal` (volume `organizations-token` in
 `billing.yaml`, read at every call because the kubelet renews it), and the
 service judges it with a `TokenReview`.
 
+### The erasure of a customer
+
+A sovereign-admin erases a customer with `POST /billing/admin/erasures`
+(`handlers/erasure.go`); every service erases its own rows and answers on the
+bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
+(`store/erasure_own_rows.go`) runs on the same event as the others:
+
+- **Goes:** the mail address, the stored keys of purchases, the identifiers and
+  invoice links at the former card processor. A mention of the address in a
+  voucher, the credit ledger, the outbox or as the one who requested an earlier
+  erasure becomes `erased:<erasure id>`.
+- **Stays, and the report says so:** orders, ledger entries, redeemed
+  vouchers and the invoices of the former card checkout (amount, period, date),
+  each with the day on which the keeping time of this Sovereign ends; the user
+  id, also where it is itself a mail address; the address of another account
+  that has the same one. No job removes the records on the named day yet.
+- **Repeated or cut:** the rows, the answer and its event are one transaction. A
+  repeated request sends the first answer again and changes nothing.
+
+A new table or column is judged in `erasureColumns`
+(`store/erasure_own_rows_integration_test.go`); without it the test is red.
+
 ### Configuration
 
 | Env | Default | Source |

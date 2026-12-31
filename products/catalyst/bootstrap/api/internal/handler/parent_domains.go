@@ -8,17 +8,18 @@
 //   - the primary domain serving console.<primary>, api.<primary>, etc.
 //   - zero-or-more "org-pool" domains offered to Organization tenants for free
 //     subdomain allocation
+//
 // A post-handover surface in the Sovereign Console lets the operator add
 // MORE parent domains over time (e.g. acquired a new portfolio domain).
 //
 // This file owns the four endpoints for that admin surface:
 //
-//   GET    /api/v1/sovereign/parent-domains              — list current pool
-//   POST   /api/v1/sovereign/parent-domains              — add a new domain
-//   DELETE /api/v1/sovereign/parent-domains/{name}       — remove a domain
-//   GET    /api/v1/sovereign/parent-domains/{name}/propagation
-//                                                        — per-resolver
-//                                                          NS-flip propagation
+//	GET    /api/v1/sovereign/parent-domains              — list current pool
+//	POST   /api/v1/sovereign/parent-domains              — add a new domain
+//	DELETE /api/v1/sovereign/parent-domains/{name}       — remove a domain
+//	GET    /api/v1/sovereign/parent-domains/{name}/propagation
+//	                                                     — per-resolver
+//	                                                       NS-flip propagation
 //
 // Persistence (issue #837)
 // ------------------------
@@ -58,19 +59,20 @@
 // stateless — every request fans out fresh.
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md:
-//   #1 (waterfall, target-state shape): the wire shape this file emits is
-//       the final shape — `parentDomains[]` with role + flipStatus +
-//       perResolverPropagation. Persistence shape is the canonical
-//       provisioner.ParentDomain on the deployment record.
-//   #4 (never hardcode): the resolver list lives in `defaultResolvers`,
-//       overridable via `CATALYST_DNS_PROPAGATION_RESOLVERS` env. The
-//       per-query timeout + poll-rate are also env-tunable.
-//   #10 (credential hygiene): registrar API credentials submitted in the
-//       AddParentDomain POST are forwarded byte-for-byte to PDM via the
-//       existing /set-ns proxy seam in registrar.go — they never enter a
-//       struct that gets logged AND never get persisted onto the
-//       deployment record (only the non-secret RegistrarKind +
-//       RegistrarCredsRef fields are durable).
+//
+//	#1 (waterfall, target-state shape): the wire shape this file emits is
+//	    the final shape — `parentDomains[]` with role + flipStatus +
+//	    perResolverPropagation. Persistence shape is the canonical
+//	    provisioner.ParentDomain on the deployment record.
+//	#4 (never hardcode): the resolver list lives in `defaultResolvers`,
+//	    overridable via `CATALYST_DNS_PROPAGATION_RESOLVERS` env. The
+//	    per-query timeout + poll-rate are also env-tunable.
+//	#10 (credential hygiene): registrar API credentials submitted in the
+//	    AddParentDomain POST are forwarded byte-for-byte to PDM via the
+//	    existing /set-ns proxy seam in registrar.go — they never enter a
+//	    struct that gets logged AND never get persisted onto the
+//	    deployment record (only the non-secret RegistrarKind +
+//	    RegistrarCredsRef fields are durable).
 package handler
 
 import (
@@ -196,47 +198,26 @@ func validateDomainName(name string) error {
 	return nil
 }
 
-// activeDeployment returns the adopted Deployment whose
-// Request.ParentDomains is the durable parent-domain pool for this
-// Sovereign. The catalyst-api running on a Sovereign post-handover has
-// exactly one adopted deployment (the operator's own); the lookup
-// below picks it deterministically.
+// activeDeployment returns the Sovereign's own adopted Deployment, whose
+// Request.ParentDomains is the durable parent-domain pool. A Sovereign that
+// is itself a parent also holds the records of its children, and a child that
+// was handed over is adopted as well: the own record is therefore known by its
+// identity (resolveCutoverDeployment), never by its place among the names.
 //
-// On Catalyst-Zero (no adopted deployment) the function returns nil —
-// the admin parent-domains panel only makes sense on an adopted
-// Sovereign, so callers respond with an empty pool when this is nil
-// (matching the legacy behaviour where the in-memory store was simply
-// empty).
-//
-// When multiple adopted deployments exist (rare — typically only the
-// home Sovereign reaches that state), returns the lexically-first by
-// SovereignFQDN for determinism. This mirrors the same selection
-// policy lookupPrimaryDomain has used since #829 shipped.
+// On Catalyst-Zero, which runs on none of its deployments, and before the own
+// record has arrived the function returns nil, and callers respond with the
+// pool the environment gives.
 func (h *Handler) activeDeployment() *Deployment {
-	type candidate struct {
-		fqdn string
-		dep  *Deployment
-	}
-	var candidates []candidate
-	h.deployments.Range(func(_, v any) bool {
-		dep, ok := v.(*Deployment)
-		if !ok {
-			return true
-		}
-		dep.mu.Lock()
-		fqdn := strings.TrimSpace(dep.Request.SovereignFQDN)
-		adopted := dep.AdoptedAt != nil
-		dep.mu.Unlock()
-		if fqdn != "" && adopted {
-			candidates = append(candidates, candidate{fqdn: fqdn, dep: dep})
-		}
-		return true
-	})
-	if len(candidates) == 0 {
+	own := h.resolveCutoverDeployment()
+	if own == nil {
 		return nil
 	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].fqdn < candidates[j].fqdn })
-	return candidates[0].dep
+	own.mu.Lock()
+	defer own.mu.Unlock()
+	if own.AdoptedAt == nil {
+		return nil
+	}
+	return own
 }
 
 // listParentDomainsFromActive snapshots the adopted Deployment's
@@ -428,71 +409,44 @@ func (h *Handler) ListParentDomains(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// lookupPrimaryDomain returns the SovereignFQDN of any adopted deployment
-// (i.e. the operator has finalised handover). For the Catalyst-Zero case
-// where no deployment has been adopted yet, returns the empty string.
-//
-// Best-effort: when multiple adopted deployments exist (rare — typically
-// only the home Sovereign reaches that state), returns the lexically
-// first one for determinism.
+// lookupPrimaryDomain returns the SovereignFQDN of the Sovereign's own adopted
+// deployment (activeDeployment), else what the environment names, else the
+// empty string.
 func (h *Handler) lookupPrimaryDomain() string {
-	var candidates []string
-	h.deployments.Range(func(_, v any) bool {
-		dep, ok := v.(*Deployment)
-		if !ok {
-			return true
-		}
-		dep.mu.Lock()
-		fqdn := strings.TrimSpace(dep.Request.SovereignFQDN)
-		adopted := dep.AdoptedAt != nil
-		dep.mu.Unlock()
-		if fqdn != "" && adopted {
-			candidates = append(candidates, fqdn)
-		}
-		return true
-	})
-	if len(candidates) == 0 {
-		// Fallback chain (issue #879 Bug 4):
-		//   1. CATALYST_PRIMARY_DOMAIN — explicit override for tests /
-		//      single-Sovereign sandboxes.
-		//   2. SOVEREIGN_FQDN — the Sovereign's public FQDN, already
-		//      wired into every catalyst-api Pod via the sovereign-fqdn
-		//      ConfigMap (api-deployment.yaml). On a post-handover
-		//      Sovereign no Deployment record is persisted (handover is
-		//      JWT-only — no wizard-run on the Sovereign-side that
-		//      writes one), so without this fallback GET
-		//      /parent-domains returns {"items":[]} and the propagation
-		//      panel shows expectedNs:null. Caught live on otech103,
-		//      2026-05-05. Reading the ALREADY-wired SOVEREIGN_FQDN env
-		//      makes the implicit primary visible without touching
-		//      anything else.
-		if v := strings.TrimSpace(os.Getenv("CATALYST_PRIMARY_DOMAIN")); v != "" {
-			return v
-		}
-		if v := strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")); v != "" {
-			return v
-		}
-		return ""
+	if own := h.activeDeployment(); own != nil {
+		own.mu.Lock()
+		defer own.mu.Unlock()
+		return strings.TrimSpace(own.Request.SovereignFQDN)
 	}
-	sort.Strings(candidates)
-	return candidates[0]
+	// Fallback chain (issue #879 Bug 4):
+	//   1. CATALYST_PRIMARY_DOMAIN: explicit override for tests and
+	//      single-Sovereign sandboxes.
+	//   2. SOVEREIGN_FQDN: the Sovereign's public FQDN, wired into every
+	//      catalyst-api Pod via the sovereign-fqdn ConfigMap
+	//      (api-deployment.yaml). Without it GET /parent-domains returns
+	//      {"items":[]} and the propagation panel shows expectedNs:null on a
+	//      Sovereign that holds no record of its own.
+	if v := strings.TrimSpace(os.Getenv("CATALYST_PRIMARY_DOMAIN")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
 }
 
 // AddParentDomain handles POST /api/v1/sovereign/parent-domains.
 //
 // Pipeline (sequential, so the UI can render a per-step progress bar):
-//   1. Validate the request body (name shape, role enum, creds present).
-//   2. Reject duplicates against the adopted Deployment's persistent
-//      Request.ParentDomains[] (idempotency at the durable boundary,
-//      not just in-memory — issue #837).
-//   3. Run the per-domain step pipeline through
-//      provisioner.ProvisionParentDomain (#826's reusable contract).
-//      Today three steps are wired: registrar-flip → powerdns-zone-create
-//      → cert-manager-cert. Day-1 wizard signup runs the same step list
-//      from inside cloud-init; Day-2 add-domain runs it in-process.
-//   4. Append the canonical provisioner.ParentDomain to the active
-//      deployment's persistent record + persist the deployment so a
-//      Pod restart re-reads the pool intact.
+//  1. Validate the request body (name shape, role enum, creds present).
+//  2. Reject duplicates against the adopted Deployment's persistent
+//     Request.ParentDomains[] (idempotency at the durable boundary,
+//     not just in-memory — issue #837).
+//  3. Run the per-domain step pipeline through
+//     provisioner.ProvisionParentDomain (#826's reusable contract).
+//     Today three steps are wired: registrar-flip → powerdns-zone-create
+//     → cert-manager-cert. Day-1 wizard signup runs the same step list
+//     from inside cloud-init; Day-2 add-domain runs it in-process.
+//  4. Append the canonical provisioner.ParentDomain to the active
+//     deployment's persistent record + persist the deployment so a
+//     Pod restart re-reads the pool intact.
 //
 // All external calls are bounded by a per-call context with the
 // request context as parent so a client cancel propagates.
@@ -1037,9 +991,8 @@ func (h *Handler) pdmFlipNS(ctx context.Context, registrarKind, domain, token st
 	//   1. SOVEREIGN_LB_IP env var (api-deployment.yaml mounts this from
 	//      the sovereign-fqdn ConfigMap key `lbIP`, which the chart
 	//      renders from `global.sovereignLBIP`).
-	//   2. The adopted Deployment's Result.LoadBalancerIP (when running
-	//      on Catalyst-Zero / contabo where SOVEREIGN_LB_IP is empty
-	//      but a deployment record exists with the result captured).
+	//   2. The Result.LoadBalancerIP of the Sovereign's own adopted
+	//      record, when SOVEREIGN_LB_IP is empty.
 	//   3. Empty — non-Dynadot adapters ignore the field; Dynadot
 	//      adapter falls through and set_ns runs as-is. This preserves
 	//      backward compat with pre-#900 deployments while making the
@@ -1060,9 +1013,8 @@ func (h *Handler) pdmFlipNS(ctx context.Context, registrarKind, domain, token st
 //     `sovereign-fqdn` ConfigMap key `lbIP` (chart renders from
 //     `global.sovereignLBIP`). This is the post-handover canonical
 //     source.
-//  2. Any adopted deployment's Result.LoadBalancerIP — covers the
-//     Catalyst-Zero (contabo) path where SOVEREIGN_LB_IP is unset
-//     but a finalised deployment record exists with the LB captured.
+//  2. The Sovereign's own adopted record's Result.LoadBalancerIP, for a
+//     Sovereign whose ConfigMap carries no lbIP. Never a child's.
 //  3. "" — no Sovereign LB IP available. Day-2 add-domain still
 //     proceeds (legacy plain set_ns); Dynadot will reject only if
 //     the host hasn't been registered manually first.
@@ -1073,26 +1025,16 @@ func (h *Handler) lookupSovereignLBIP() string {
 	if v := strings.TrimSpace(os.Getenv("SOVEREIGN_LB_IP")); v != "" {
 		return v
 	}
-	var picked string
-	h.deployments.Range(func(_, v any) bool {
-		dep, ok := v.(*Deployment)
-		if !ok {
-			return true
-		}
-		dep.mu.Lock()
-		adopted := dep.AdoptedAt != nil
-		var lb string
-		if dep.Result != nil {
-			lb = strings.TrimSpace(dep.Result.LoadBalancerIP)
-		}
-		dep.mu.Unlock()
-		if adopted && lb != "" {
-			picked = lb
-			return false
-		}
-		return true
-	})
-	return picked
+	own := h.activeDeployment()
+	if own == nil {
+		return ""
+	}
+	own.mu.Lock()
+	defer own.mu.Unlock()
+	if own.Result == nil {
+		return ""
+	}
+	return strings.TrimSpace(own.Result.LoadBalancerIP)
 }
 
 // nsAlreadyMatches returns true when domain's current NS records (per
