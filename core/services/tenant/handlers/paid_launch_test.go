@@ -233,6 +233,36 @@ func TestLaunchFrom_NotAnnouncedCanBeLaunchedAgain(t *testing.T) {
 	}
 }
 
+// The broker takes the Organization and one application of two: the launch stays,
+// the caller is told, and the other application was sent all the same.
+func TestLaunchFrom_ACartThatIsNotSentKeepsTheLaunchDue(t *testing.T) {
+	prod := &oneCartEventLost{}
+	h := &Handler{Producer: prod}
+	s := parkedOrder()
+	if _, err := h.launchFrom(context.Background(), s, "t-1", statusPendingPayment, anOrder); !errors.Is(err, errCartNotSent) {
+		t.Fatalf("err = %v, want errCartNotSent", err)
+	}
+	if s.t.Status != statusProvisioning || s.t.AnnounceBy == nil {
+		t.Errorf("status %q, due %v, want the launch, still to be announced", s.t.Status, s.t.AnnounceBy)
+	}
+	if slugs, _ := cartSlugs(t, prod.published); len(slugs) != 1 {
+		t.Errorf("sent %v, want the other application", slugs)
+	}
+}
+
+type oneCartEventLost struct {
+	recordingProducer
+	lost bool
+}
+
+func (p *oneCartEventLost) Publish(ctx context.Context, topic string, e *events.Event) error {
+	if e.Type == "tenant.app_install_requested" && !p.lost {
+		p.lost = true
+		return errors.New("not taken")
+	}
+	return p.recordingProducer.Publish(ctx, topic, e)
+}
+
 // Provisioning refused a paid Organization: the tenant says failed and why,
 // and the administrator launches it again.
 func TestRefusedByProvisioning_FailsAndIsLaunchedAgain(t *testing.T) {

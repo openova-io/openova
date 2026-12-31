@@ -96,6 +96,11 @@ func (h *Handler) launchFrom(ctx context.Context, s launchStore, id, from string
 // nobody working on it. A tenant that was at provisioning already gets failed:
 // nothing ends the launch that was just given up. When another process has taken
 // the announcement over meanwhile, the launch is its own and stays.
+//
+// When only installs of the cart were not taken (errCartNotSent), the
+// Organization is being made already and the launch stays. It is not noted as
+// announced either, so the next offer of the order announces all of it again
+// (finishLaunch); what arrived the first time is known by its key and number.
 func (h *Handler) announceLaunch(ctx context.Context, s launchStore, t *store.Tenant, back string) error {
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), announceTime)
 	defer cancel()
@@ -110,6 +115,11 @@ func (h *Handler) announceLaunch(ctx context.Context, s launchStore, t *store.Te
 			slog.Warn("launch: announced, but not noted", "tenant_id", t.ID, "error", err)
 		}
 		return nil
+	}
+	if errors.Is(pubErr, errCartNotSent) {
+		slog.Error("launch: the Organization is announced, not all its applications are; the next offer of the order sends them",
+			"tenant_id", t.ID, "error", pubErr)
+		return pubErr
 	}
 	if _, err := s.TakeBackLaunch(noteCtx, t, back, "the launch could not be announced"); err != nil {
 		slog.Error("launch: not announced and not taken back; the next offer of the order announces it",
@@ -157,8 +167,9 @@ func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, or
 // again because it also mails the receipt.
 //
 // An error means that not everything went out. The launch is announced again as a
-// whole then; what did go out is known by its order and its keys. The error is an
-// *announcedError when tenant.created went out: the Organization is being made.
+// whole then; what did go out is known by its order and its keys. The error is
+// errCartNotSent when tenant.created went out and an install of the cart did
+// not: the Organization is being made.
 func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run string) error {
 	if t == nil {
 		return nil
@@ -197,6 +208,7 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 	if run != "" {
 		payload.LaunchRun, payload.Apps = run, t.Apps
 	}
+	payload.AppRequest = t.LaunchAppRequest()
 	evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, payload)
 	if err != nil {
 		return fmt.Errorf("tenant.created for %s: %w", t.ID, err)
@@ -211,15 +223,13 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 	// per-Org gitops tree. Absent here, the customer's purchased apps never land
 	// (the vcluster/apps tree carried only networkpolicy.yaml).
 	if err := h.dispatchFunnelCartInstall(ctx, t, run); err != nil {
-		return &announcedError{err}
+		return fmt.Errorf("%w for %s: %w", errCartNotSent, t.ID, err)
 	}
 	return nil
 }
 
-// announcedError: the launch failed after its tenant.created went out.
-type announcedError struct{ error }
-
-func (e *announcedError) Unwrap() error { return e.error }
+// errCartNotSent: the broker took tenant.created and not every install of the cart.
+var errCartNotSent = errors.New("not every application of the order was sent")
 
 // InternalLaunchTenant transitions a DEFERRED (pending_payment) Org to
 // provisioning and fires its launch — the settlement gate for #4956. It is
@@ -273,10 +283,9 @@ func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore
 			"tenant_id", id, "order_id", launch.OrderID, "error", err)
 		// Billing keeps `announced`: from then on the customer may have used the
 		// Organization, and no money goes back by itself.
-		var announced *announcedError
 		respond.JSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error":     "the Organization could not be launched, try again",
-			"announced": errors.As(err, &announced),
+			"announced": errors.Is(err, errCartNotSent),
 		})
 		return
 	}

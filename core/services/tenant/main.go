@@ -140,7 +140,7 @@ func main() {
 	defer s.prov.Close()
 	defer s.members.Close()
 
-	consumerHandler := &handlers.ConsumerHandler{Store: tenantStore}
+	consumerHandler := &handlers.ConsumerHandler{Store: tenantStore, Producer: producer}
 	go func() {
 		if err := consumerHandler.Start(context.Background(), s.prov); err != nil {
 			slog.Error("provision consumer stopped", "error", err)

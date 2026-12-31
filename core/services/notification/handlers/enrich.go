@@ -14,7 +14,7 @@ import (
 
 // Enricher looks up supplementary fields (tenant name, owner email) that
 // are not carried in cross-service event payloads. Provisioning day-2
-// events (provision.app_ready / app_removed / app_failed) only carry
+// events (tenant.app_result.v1) only carry
 // tenant_id + app_slug; the email template needs the human-readable org
 // name and the recipient address.
 //

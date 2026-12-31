@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -46,6 +47,35 @@ func TestTenantCreated_ARefusedApplicationEndsWithItsReason(t *testing.T) {
 	}
 	if count["provision.app_failed"] != 1 || count["provision.org_created"] != 2 || count["provision.org_create_failed"] != 0 {
 		t.Errorf("events = %v, want one app_failed and org_created of each delivery", count)
+	}
+}
+
+// The refusal has the number of its launch, so the failure of the app's own
+// install is the same result; an order from before that number has 1.
+func TestTenantCreated_ARefusalHasTheNumberOfItsLaunch(t *testing.T) {
+	for launch, want := range map[int64]int64{8: 8, 0: 1} {
+		h, _, pub := apiHarness(t, http.StatusCreated, refusedAnswer)
+		h.Jobs = newMemJobs()
+		order := orderPayload
+		order.AppRequest = launch
+		if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, order)); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range pub.events() {
+			var p struct {
+				AppRequest int64 `json:"app_request"`
+			}
+			if e.Type != "provision.app_failed" {
+				continue
+			}
+			if err := json.Unmarshal(e.Data, &p); err != nil || p.AppRequest != want {
+				t.Errorf("launch %d: the refusal has the number %d, %v, want %d", launch, p.AppRequest, err, want)
+			}
+			want = -1
+		}
+		if want != -1 {
+			t.Errorf("launch %d: no refusal was sent", launch)
+		}
 	}
 }
 

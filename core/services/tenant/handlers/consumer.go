@@ -1,11 +1,16 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
+	"strconv"
 	"sync/atomic"
+	"time"
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -15,6 +20,8 @@ import (
 // in sync — e.g., marking a tenant "active" once provisioning completes.
 type ConsumerHandler struct {
 	Store *store.Store
+	// Producer sends the results of installs and uninstalls (tellAppResults).
+	Producer events.BrokerPublisher
 
 	// unmarshalErrors is a process-local counter of malformed event payloads.
 	// Exposed via MalformedPayloadCount for tests + future /metrics scraping.
@@ -208,28 +215,120 @@ type appEventPayload struct {
 	AppRequest int64 `json:"app_request"`
 }
 
-// endAppRequest writes the outcome of a request for the apps ids, in one change
-// of the record. For an app that somebody has asked something newer for since,
-// it changes nothing: events come in any order and more than once.
-func (c *ConsumerHandler) endAppRequest(ctx context.Context, event *events.Event, request int64, became store.AppOutcome, ids []string) error {
-	var replaced []string
+// errNothingNew leaves the record as it is.
+var errNothingNew = errors.New("the outcome changes nothing on the record")
+
+// endAppRequest writes the outcome of a request on the record and tells it, once.
+//
+// The events of provisioning are delivered at least once and in any order. The
+// record decides, in the one change that writes it (store.AppRequestEnded): the
+// first outcome of the newest request counts, every other one changes nothing
+// and is told to nobody. The result that is to be told is written in the same
+// change (transactional outbox), and taken off the record once its event is
+// taken. Any failure on the way returns an error: the broker delivers the
+// outcome again, which writes nothing, and what is still on the record goes out
+// under the same event ID, so its reader acts on it once.
+func (c *ConsumerHandler) endAppRequest(ctx context.Context, event *events.Event, p appEventPayload, outcome string, became store.AppOutcome) error {
+	ids, bySlug := appIDs(p), false
+	if len(ids) == 0 && p.AppSlug != "" {
+		ids, bySlug = []string{p.AppSlug}, true // the catalogue did not name its id
+	}
+	if len(ids) == 0 {
+		slog.Warn("the outcome of an app names no app, payload may be drifted",
+			"type", event.Type, "tenant_id", event.TenantID, "event_id", event.ID)
+		return nil
+	}
+	var written []string
+	var toTell []store.AppResult
 	_, err := c.Store.UpdateTenant(ctx, event.TenantID, func(t *store.Tenant) error {
-		replaced = t.AppRequestEnded(request, became, ids...)
+		became := became
+		if bySlug && !slices.Contains(t.Apps, p.AppSlug) {
+			became = func(*store.AppEntry) {} // the record lists it by its id or not at all: only its number ends
+		}
+		written = t.AppRequestEnded(p.AppRequest, became, ids...)
+		if tellsOf(written, ids, p.AppID) {
+			t.TellAppResult(store.AppResult{
+				ID: appResultID(event, p, ids), Outcome: outcome,
+				AppSlug: p.AppSlug, AppID: p.AppID, Action: p.Action, Error: p.Error,
+			})
+		}
+		toTell = slices.Clone(t.AppResults)
+		if len(written) == 0 {
+			return errNothingNew
+		}
 		return nil
 	})
 	switch {
 	case errors.Is(err, store.ErrTenantNotFound):
 		slog.Info("the outcome of an app is about an Organization that is gone", "type", event.Type, "tenant_id", event.TenantID)
 		return nil
+	case errors.Is(err, errNothingNew):
+		slog.Info("the outcome of an app changes nothing: its request has ended or was replaced", "type", event.Type,
+			"tenant_id", event.TenantID, "app_ids", ids, "app_request", p.AppRequest)
 	case err != nil:
 		slog.Error("failed to write the outcome of an app", "type", event.Type, "tenant_id", event.TenantID, "app_ids", ids, "error", err)
 		return err
+	default:
+		slog.Info("the outcome of an app is on the record", "type", event.Type, "tenant_id", event.TenantID,
+			"app", p.AppSlug, "app_ids", written, "app_request", p.AppRequest, "action", p.Action, "error", p.Error)
 	}
-	if len(replaced) > 0 {
-		slog.Info("the outcome of a replaced request changes nothing", "type", event.Type,
-			"tenant_id", event.TenantID, "app_ids", replaced, "app_request", request)
+	return c.tellAppResults(ctx, event.TenantID, toTell)
+}
+
+// tellsOf reports whether the outcome was written for the app it is about, and
+// not only for a backing service that came along.
+func tellsOf(written, ids []string, app string) bool {
+	if slices.Contains(ids, app) {
+		return slices.Contains(written, app)
 	}
-	return nil
+	return len(written) > 0
+}
+
+// appResultID is the same for every outcome of one request for one app.
+func appResultID(event *events.Event, p appEventPayload, ids []string) string {
+	app, request := cmp.Or(p.AppSlug, ids[0]), strconv.FormatInt(p.AppRequest, 10)
+	if p.AppRequest == 0 {
+		request = event.ID // no number: the event is all that names the request
+	}
+	return "app-result:" + event.TenantID + ":" + request + ":" + app
+}
+
+// tellAppResults sends the results that wait on the record and takes them off it.
+func (c *ConsumerHandler) tellAppResults(ctx context.Context, tenantID string, results []store.AppResult) error {
+	if len(results) == 0 {
+		return nil
+	}
+	var told []string
+	var failed error
+	for _, r := range results {
+		evt, err := events.NewEvent("tenant.app_result.v1", "tenant-service", tenantID, events.AppResultPayload{
+			Outcome: r.Outcome, AppSlug: r.AppSlug, AppID: r.AppID, Action: r.Action, Error: r.Error,
+		})
+		if err == nil {
+			evt.ID = r.ID
+			pubCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			err = c.Producer.Publish(pubCtx, "org.tenant.events", evt)
+			cancel()
+		}
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("tell the result %s: %w", r.ID, err))
+			continue
+		}
+		told = append(told, r.ID)
+	}
+	if len(told) > 0 {
+		_, err := c.Store.UpdateTenant(ctx, tenantID, func(t *store.Tenant) error {
+			before := len(t.AppResults)
+			if t.AppResultsTold(told...); len(t.AppResults) == before {
+				return errNothingNew // another delivery took them off
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, errNothingNew) && !errors.Is(err, store.ErrTenantNotFound) {
+			failed = errors.Join(failed, fmt.Errorf("note the told results of %s: %w", tenantID, err))
+		}
+	}
+	return failed
 }
 
 // onAppReady clears the "installing" / "uninstalling" state for the app so the
@@ -249,12 +348,6 @@ func (c *ConsumerHandler) onAppReady(ctx context.Context, event *events.Event) e
 	if !c.unmarshalPayload(event, "provision.app_ready", &p) {
 		return nil
 	}
-	ids := appIDs(p)
-	if len(ids) == 0 {
-		slog.Warn("provision.app_ready had no app ids — payload may be drifted",
-			"tenant_id", event.TenantID, "event_id", event.ID)
-		return nil
-	}
 	// Ensure every ready app id is in tenant.Apps — including backing
 	// services (postgres/mysql/redis) that come along as dependencies
 	// of user-selected apps. Without this the console Deployments tab
@@ -262,11 +355,7 @@ func (c *ConsumerHandler) onAppReady(ctx context.Context, event *events.Event) e
 	// user's apps actually depend on. Observed live on tenant emrah5:
 	// mysql + postgres pods running but no database cards in console
 	// because tenant.Apps held only [wordpress, formbricks]. Issue #118.
-	if err := c.endAppRequest(ctx, event, p.AppRequest, store.AppReady, ids); err != nil {
-		return err
-	}
-	slog.Info("app ready", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
-	return nil
+	return c.endAppRequest(ctx, event, p, "ready", store.AppReady)
 }
 
 // onAppRemoved pulls the app from Apps and clears its AppStates entry so the
@@ -279,17 +368,7 @@ func (c *ConsumerHandler) onAppRemoved(ctx context.Context, event *events.Event)
 	if !c.unmarshalPayload(event, "provision.app_removed", &p) {
 		return nil
 	}
-	ids := appIDs(p)
-	if len(ids) == 0 {
-		slog.Warn("provision.app_removed had no app ids — payload may be drifted",
-			"tenant_id", event.TenantID, "event_id", event.ID)
-		return nil
-	}
-	if err := c.endAppRequest(ctx, event, p.AppRequest, store.AppRemoved, ids); err != nil {
-		return err
-	}
-	slog.Info("app removed", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
-	return nil
+	return c.endAppRequest(ctx, event, p, "removed", store.AppRemoved)
 }
 
 // onAppFailed marks the app state as "failed" so the console can surface it.
@@ -304,17 +383,7 @@ func (c *ConsumerHandler) onAppFailed(ctx context.Context, event *events.Event) 
 	if !c.unmarshalPayload(event, "provision.app_failed", &p) {
 		return nil
 	}
-	ids := appIDs(p)
-	if len(ids) == 0 {
-		slog.Warn("provision.app_failed had no app ids — payload may be drifted",
-			"tenant_id", event.TenantID, "event_id", event.ID)
-		return nil
-	}
-	if err := c.endAppRequest(ctx, event, p.AppRequest, store.AppFailed, ids); err != nil {
-		return err
-	}
-	slog.Warn("app failed", "tenant_id", event.TenantID, "app_id", p.AppID, "action", p.Action, "error", p.Error)
-	return nil
+	return c.endAppRequest(ctx, event, p, "failed", store.AppFailed)
 }
 
 // onTenantRemoved fires once provisioning has fully torn the tenant down
