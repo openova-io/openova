@@ -26,7 +26,7 @@ func orgsGone(t *testing.T, db *sql.DB) {
 }
 
 // erase requests the erasure of a user and runs billing's part.
-func erase(t *testing.T, s *Store, user string, months int) *ErasureReport {
+func eraseKeeping(t *testing.T, s *Store, user string, months int) *ErasureReport {
 	t.Helper()
 	ctx := context.Background()
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, months); err != nil {
@@ -170,7 +170,7 @@ func TestDeleteEndedRecords_YesterdayTodayTomorrow(t *testing.T) {
 	mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason, created_at) VALUES
 		($1, 10, 'grant', '2026-05-09T00:00:00Z'), ($1, -3, 'order', '2026-05-11T00:00:00Z')`, c.ID)
 	orgsGone(t, db)
-	erase(t, s, "user-c1", 12)
+	eraseKeeping(t, s, "user-c1", 12)
 
 	if got, want := runOn(t, s, "2027-05-10"), (map[string]int64{"paid orders": 2, "orders without a payment": 2}); !maps.Equal(got, want) {
 		t.Fatalf("today %v went, want %v", got, want)
@@ -214,7 +214,7 @@ func TestDeleteEndedRecords_AnOrderThatIsStillDebitedStays(t *testing.T) {
 		VALUES ('0a000000-0000-4000-8000-00000000000a', $1, 'org', 'm', 1, 'completed', '2026-01-10T00:00:00Z')`, c.ID)
 	mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason, created_at) VALUES ($1, 10, 'grant', '2026-01-10T00:00:00Z')`, c.ID)
 	orgsGone(t, db)
-	erase(t, s, "user-c1", 12)
+	eraseKeeping(t, s, "user-c1", 12)
 	mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id, external_ref, created_at)
 		VALUES ($1, -1, 'usage', '0A000000-0000-4000-8000-00000000000A', 'st-1', '2026-12-31T00:00:00Z')`, c.ID)
 
@@ -281,7 +281,7 @@ func TestDeleteEndedRecords_ARunningOrganizationKeepsItsOrderAndCredit(t *testin
 				mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id, created_at) VALUES ($1, -1, 'usage', '`+endedOrder+`', $2)`, customer.ID, c.debit)
 				credit, entries = 49, 2
 			}
-			erase(t, s, "user-c1", c.months)
+			eraseKeeping(t, s, "user-c1", c.months)
 			kind := "paid orders"
 			if c.status != "completed" {
 				kind = erasureUnpaidOrders
@@ -317,15 +317,17 @@ func TestDeleteEndedRecords_ARunningOrganizationKeepsItsOrderAndCredit(t *testin
 	}
 }
 
-// What an erased account buys through a session that is still open is the
-// purchase of a running Organization too.
+// What an erased account bought through a session that was still open is the
+// purchase of a running Organization too. The order stands for one written
+// before the database refused it, so a rule of the table does not judge it.
 func TestDeleteEndedRecords_APurchaseAfterTheErasureStays(t *testing.T) {
-	s, _, cleanup := freshSchema(t)
+	s, db, cleanup := freshSchema(t)
 	defer cleanup()
 	ctx := context.Background()
 	c := mkCustomer(t, s, "c1")
 	mkPromo(t, s, "GIFT", 20, 0)
-	erase(t, s, "user-c1", 1)
+	eraseKeeping(t, s, "user-c1", 1)
+	mustExec(t, db, `ALTER TABLE orders DISABLE TRIGGER USER`)
 	if _, err := s.CreditOnlyCheckout(ctx, &Order{CustomerID: c.ID, TenantID: "org-new", PlanID: "m", AmountOMR: 5, Status: "completed", PromoCode: "GIFT", PriceSource: "catalog"}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +349,7 @@ func TestDeleteEndedRecords_AnOlderReportWithoutAnEndDayHolds(t *testing.T) {
 	mustExec(t, db, `INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at) VALUES
 		($1, 'org', 'm', 1, 'pending', '2026-01-10T00:00:00Z'), ($1, 'org', 'm', 1, 'completed', '2026-01-10T00:00:00Z')`, c.ID)
 	orgsGone(t, db)
-	rep := erase(t, s, "user-c1", 12)
+	rep := eraseKeeping(t, s, "user-c1", 12)
 	mustExec(t, db, `UPDATE customer_erasures SET billing_answer = jsonb_set(billing_answer, '{kept,1,until}', 'null')
 		WHERE billing_answer->'kept'->1->>'what' = 'orders without a payment'`)
 	if got, want := runOn(t, s, "2027-01-10"), (map[string]int64{"paid orders": 1}); !maps.Equal(got, want) {
@@ -370,7 +372,7 @@ func TestDeleteEndedRecords_TodayIsTheDayOfTheDatabase(t *testing.T) {
 		SELECT $1, org, 'm', 1, 'completed', (date_trunc('day', now(), 'UTC') + since) - interval '48 months' FROM (VALUES
 			('today', interval '23 hours 59 minutes'), ('tomorrow', interval '24 hours')) v(org, since)`, c.ID)
 	orgsGone(t, db)
-	erase(t, s, "user-c1", 48)
+	eraseKeeping(t, s, "user-c1", 48)
 	for i, zone := range []string{"Pacific/Kiritimati", "Pacific/Pago_Pago"} {
 		mustExec(t, db, `SET timezone = '`+zone+`'`)
 		deleted, err := s.DeleteEndedRecords(context.Background())
@@ -404,7 +406,7 @@ func TestDeleteEndedRecords_TwoReplicasAndACut(t *testing.T) {
 	ctx := context.Background()
 	seedPerson(t, s, db)
 	orgsGone(t, db)
-	first, second := erase(t, s, "user-c1", 84), erase(t, s, "user-c2", 84)
+	first, second := eraseKeeping(t, s, "user-c1", 84), eraseKeeping(t, s, "user-c2", 84)
 	mustExec(t, db, `ALTER TABLE customer_erasure_ended ADD CONSTRAINT cut CHECK (erasure_id <> '`+first.ID+`' OR what <> 'orders without a payment')`)
 	before := contents(t, db)["credit_ledger"]
 	deleted, err := s.deleteEndedRecords(ctx, `'2040-01-01'::date`)
@@ -458,10 +460,10 @@ func TestDeleteEndedRecords_TheLongerKeepingTimeCounts(t *testing.T) {
 	mustExec(t, db, `INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at)
 		VALUES ($1, 'org', 'm', 1, 'completed', '2026-01-10T00:00:00Z')`, c.ID)
 	orgsGone(t, db)
-	first := erase(t, s, "user-c1", 24)
+	first := eraseKeeping(t, s, "user-c1", 24)
 	mustExec(t, db, `UPDATE customer_erasures SET completed_at = now()`)
 	mustExec(t, db, `UPDATE customers SET email = 'c1@example.com'`)
-	second := erase(t, s, "user-c1", 12)
+	second := eraseKeeping(t, s, "user-c1", 12)
 	if first.ID == second.ID {
 		t.Fatal("one erasure, want two")
 	}
@@ -481,7 +483,7 @@ func TestErasureReport_NamesEveryAccountOfThePerson(t *testing.T) {
 	mkCustomer(t, s, "c1")
 	mkCustomer(t, s, "c2")
 	mustExec(t, db, `INSERT INTO customers (user_id, tenant_id, email) VALUES ('second', 'org-2', ' C1@example.com ')`)
-	first := erase(t, s, "user-c1", 12)
+	first := eraseKeeping(t, s, "user-c1", 12)
 	accounts := func(id string) string {
 		t.Helper()
 		rep, err := s.GetErasure(ctx, id)
@@ -502,7 +504,7 @@ func TestErasureReport_NamesEveryAccountOfThePerson(t *testing.T) {
 		t.Fatalf("accounts: %s, want %s", got, want)
 	}
 	// The first account has no address any more; the second erasure still finds it.
-	second := erase(t, s, "second", 12)
+	second := eraseKeeping(t, s, "second", 12)
 	if got, want := accounts(second.ID), "second true "+second.ID+", user-c1 true "+first.ID; got != want {
 		t.Fatalf("accounts: %s, want %s", got, want)
 	}
