@@ -17,6 +17,8 @@ import (
 	"github.com/openova-io/openova/core/services/notification/internal/catalogue"
 	"github.com/openova-io/openova/core/services/notification/internal/channel"
 	"github.com/openova-io/openova/core/services/notification/internal/clock"
+	"github.com/openova-io/openova/core/services/notification/internal/credential"
+	"github.com/openova-io/openova/core/services/notification/internal/notice"
 	"github.com/openova-io/openova/core/services/notification/internal/quota"
 	"github.com/openova-io/openova/core/services/notification/internal/store"
 	"github.com/openova-io/openova/core/services/shared/db"
@@ -112,7 +114,7 @@ func TestANewOrganizationInheritsNothing(t *testing.T) {
 		t.Fatalf("the first Organization sends: %d, and its counter does not move", status)
 	}
 
-	deletion := &events.Event{ID: "e1", Type: "tenant.deleted", Timestamp: time.Now().UTC(), Data: json.RawMessage(`{"id":"acme","slug":"acme"}`)}
+	deletion := &events.Event{ID: "e1", Type: "tenant.deleted", Source: "organization-controller", Timestamp: time.Now().UTC(), Data: json.RawMessage(`{"id":"acme","slug":"acme"}`)}
 	for range 2 {
 		if err := gone.organizationDeleted(deletion); err != nil {
 			t.Fatal(err)
@@ -149,6 +151,64 @@ func TestANewOrganizationInheritsNothing(t *testing.T) {
 	}
 }
 
+type forgetful struct{ calls int }
+
+func (f *forgetful) Forget(context.Context, []string, []string) error { f.calls++; return nil }
+
+// An unpaid or refused order is deleted that has the name of a living
+// Organization: only the Organization's own deletion removes anything.
+func TestTheDeletionOfAnotherRecordRemovesNothing(t *testing.T) {
+	database, _ := testDatabase(t)
+	ctx, counts := context.Background(), &forgetful{}
+	gone := newLeaving(database, clock.System{}, "", counts, nil)
+	shop := caller.Caller{ID: "organization/acme/shop", Kind: caller.Organization, DisplayName: "acme"}
+	if err := gone.products.Put(ctx, shop, "welcome", []byte(`{"defaultLanguage":"en","texts":{"en":{"subject":"Welcome","text":"Hello"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	welcome, err := gone.products.Get(ctx, shop, "welcome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.NewID(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gone.notices.Accept(ctx, store.New{
+		ID: id, Caller: shop, TypeID: welcome.ID, Request: notice.Request{Notice: "welcome", To: notice.Recipient{Mail: "owner@example.org"}},
+		RecipientHash: []byte{9}, IdempotencyKey: id, RequestMAC: credential.MAC{KeyID: "k1", Sum: []byte{7}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const order = "0b9f8a52-6a0e-4c43-9d53-0f6c2f4e7a10"
+	for _, tc := range []struct {
+		name, source, id string
+		left             int
+	}{
+		{"an order", "tenant-service", order, 3},
+		{"an order whose id is the name", "tenant-service", "acme", 3},
+		{"no source", "", "acme", 3},
+		{"the controller with another id", "organization-controller", order, 3},
+		{"the Organization itself", "organization-controller", "acme", 0},
+	} {
+		data, err := json.Marshal(map[string]string{"id": tc.id, "slug": "acme"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &events.Event{ID: "e1", Type: "tenant.deleted", Source: tc.source, TenantID: tc.id, Timestamp: time.Now().UTC().Add(time.Second), Data: data}
+		if err := gone.organizationDeleted(e); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		var left int
+		if err := database.QueryRow(`SELECT (SELECT count(*) FROM product_callers) + (SELECT count(*) FROM notice_types)
+			+ (SELECT count(*) FROM notices)`).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		if left != tc.left || (counts.calls == 0) != (tc.left == 3) {
+			t.Errorf("%s: %d rows are left, want %d; counters cleared %d times", tc.name, left, tc.left, counts.calls)
+		}
+	}
+}
+
 type deaf struct{}
 
 func (deaf) Forget(context.Context, []string, []string) error { return errors.New("away") }
@@ -164,11 +224,11 @@ func TestLeavingAnswersTheBroker(t *testing.T) {
 		event  events.Event
 		again  bool
 	}{
-		"no slug":           {gone.organizationDeleted, events.Event{Timestamp: now, Data: json.RawMessage(`{"id":"x"}`)}, false},
-		"no time":           {gone.organizationDeleted, events.Event{Data: json.RawMessage(`{"slug":"acme"}`)}, false},
-		"not an object":     {gone.organizationDeleted, events.Event{Timestamp: now, Data: json.RawMessage(`"acme"`)}, false},
-		"nothing held":      {gone.organizationDeleted, events.Event{Timestamp: now, Data: json.RawMessage(`{"slug":"other"}`)}, false},
-		"counters away":     {gone.organizationDeleted, events.Event{Timestamp: now, Data: json.RawMessage(`{"slug":"acme"}`)}, true},
+		"no slug":           {gone.organizationDeleted, events.Event{Source: organizations, Timestamp: now, Data: json.RawMessage(`{}`)}, false},
+		"no time":           {gone.organizationDeleted, events.Event{Source: organizations, Data: json.RawMessage(`{"id":"acme","slug":"acme"}`)}, false},
+		"not an object":     {gone.organizationDeleted, events.Event{Source: organizations, Timestamp: now, Data: json.RawMessage(`"acme"`)}, false},
+		"nothing held":      {gone.organizationDeleted, events.Event{Source: organizations, Timestamp: now, Data: json.RawMessage(`{"id":"other","slug":"other"}`)}, false},
+		"counters away":     {gone.organizationDeleted, events.Event{Source: organizations, Timestamp: now, Data: json.RawMessage(`{"id":"acme","slug":"acme"}`)}, true},
 		"no digest":         {gone.erasureRequested, events.Event{Data: json.RawMessage(`{"erasureId":"` + id + `"}`)}, false},
 		"erasure of nobody": {gone.erasureRequested, events.Event{Data: json.RawMessage(`{"erasureId":"` + id + `","userId":"u","addressDigest":"` + strings.Repeat("a", 64) + `","keepMonths":1}`)}, false},
 	} {

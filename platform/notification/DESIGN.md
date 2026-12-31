@@ -44,7 +44,9 @@ limit for each child, and an open relay after one mistake).
   earliest and when no notice needs it any more. The name of a caller without a type goes when
   another caller needs the room. Neither holds a recipient or a value.
 - When an Organization is deleted (`catalyst.tenant.deleted`), the notices, types and names of its
-  callers and their counters go with it. Only what is older than the deletion goes, so an
+  callers and their counters go with it. Only the event of the organization-controller counts: the
+  tenant service sends the same type for an order, which can have the name of an Organization that
+  is not its own. Only what is older than the deletion goes, so an
   Organization that takes the name later keeps what it sends and registers itself.
 - When a person is erased (`catalyst.erasure.requested.v1`), every notice to the address goes, with
   its hash, and the service answers what it removed. The request carries a digest, never the

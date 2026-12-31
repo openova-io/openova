@@ -23,6 +23,8 @@ const (
 	// leavingFor is how long a failing try is repeated: the age at which the
 	// Stream drops the event itself.
 	leavingFor = 14 * 24 * time.Hour
+	// organizations is the source of the events about the Organization itself.
+	organizations = "organization-controller"
 )
 
 // counters forgets the counters of callers that are gone.
@@ -51,16 +53,25 @@ func newLeaving(database *sql.DB, c clock.Clock, source string, count counters, 
 	return l
 }
 
-// organizationDeleted handles catalyst.tenant.deleted. An event that cannot be
-// read is reported and done: the next delivery would say the same.
+// organizationDeleted handles catalyst.tenant.deleted. The tenant service sends
+// the same type when an order is deleted, and an order can have the name of an
+// Organization that is not its own. So only the event of the controller that
+// removes the Organization counts; it names the Organization by its slug alone.
+// An event that cannot be read is reported and done: the next delivery would
+// say the same.
 func (l *leaving) organizationDeleted(e *events.Event) error {
 	var data struct {
+		ID   string `json:"id"`
 		Slug string `json:"slug"`
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), leavingTimeout)
 	defer cancel()
 	err := product.ErrNoOrganization
 	if json.Unmarshal(e.Data, &data) == nil {
+		if e.Source != organizations || data.ID != data.Slug {
+			slog.Info("a deletion is not the Organization's own; nothing is removed", "event", e.ID, "source", e.Source, "organization", data.Slug)
+			return nil
+		}
 		err = l.products.DeleteOrganization(ctx, data.Slug, e.Timestamp, func(ctx context.Context, callers []string) error {
 			return l.counters.Forget(ctx, callers, l.channels)
 		})

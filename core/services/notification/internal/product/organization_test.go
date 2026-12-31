@@ -97,6 +97,9 @@ func TestADeletedOrganizationLeavesNothing(t *testing.T) {
 	if n := count(t, db, `SELECT count(*) FROM outbox WHERE notice_id IS NULL AND kind = 'event'`); n != 2 {
 		t.Errorf("%d waiting events stay, want one of each notice", n)
 	}
+	if got, err := p.Get(ctx, near, "welcome"); err != nil || got.CallerName != "Near" {
+		t.Errorf("the type of acme-two is not in use any more: %+v, %v", got, err)
+	}
 	// What is left belongs to the two others: a caller, a type, and for each a
 	// notice, a key, a delivery and an event.
 	if n := count(t, db, everything); n != 10 {
