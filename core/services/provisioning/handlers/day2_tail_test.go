@@ -328,6 +328,33 @@ func TestDay2Tail_AnEndTheStoreRefusedIsKeptAtALaterLook(t *testing.T) {
 	}
 }
 
+// A look that falls into the moment in which the end is tried again still sees
+// that it waits, and sets the next look.
+func TestDay2Tail_AnEndThatIsTriedAgainStillWaits(t *testing.T) {
+	looks := make(chan func(), 10)
+	h := &Handler{Jobs: newMemJobs(), Outbox: &memOutbox{}, Producer: &recordingPublisher{}, Wake: NewWake(),
+		after: func(_ time.Duration, f func()) { looks <- f }}
+	trying, refused := make(chan bool, 2), make(chan bool)
+	h.unkept.add(keeping{"end", func() error {
+		trying <- true
+		<-refused
+		return errors.New("the store does not answer")
+	}})
+	h.resumeLater(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan bool)
+	go func() { h.RunOutbox(ctx); close(done) }()
+	<-trying
+	(<-looks)()
+	set := len(looks)
+	cancel()
+	close(refused)
+	<-done
+	if set != 1 {
+		t.Errorf("%d looks set while the end is tried again, want 1", set)
+	}
+}
+
 func TestDay2Tail_TheDeletionOfTheOrganizationIsSilent(t *testing.T) {
 	for _, kind := range []string{"install", "uninstall"} {
 		t.Run(kind, func(t *testing.T) {

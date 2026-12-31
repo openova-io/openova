@@ -81,8 +81,9 @@ type keeping struct {
 
 // unkept holds the ends that the store refused, in the memory of this process.
 type unkept struct {
-	mu   sync.Mutex
-	ends []keeping
+	mu     sync.Mutex
+	ends   []keeping
+	trying bool // RunOutbox has taken ends out and tries them now
 }
 
 func (u *unkept) add(k keeping) {
@@ -95,14 +96,27 @@ func (u *unkept) take() []keeping {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	ends := u.ends
-	u.ends = nil
+	u.ends, u.trying = nil, true
 	return ends
+}
+
+func (u *unkept) tried() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.trying = false
 }
 
 func (u *unkept) any() bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return len(u.ends) > 0
+}
+
+// waits is any, also while the ends are tried again: a refusal puts them back.
+func (u *unkept) waits() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.trying || len(u.ends) > 0
 }
 
 func (h *Handler) outbox() outboxStore {
@@ -338,6 +352,7 @@ func (h *Handler) RunOutbox(ctx context.Context) {
 		for _, k := range h.unkept.take() {
 			h.keep(k)
 		}
+		h.unkept.tried()
 		h.sendWaiting(ctx)
 		select {
 		case <-ctx.Done():

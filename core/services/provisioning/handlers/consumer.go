@@ -334,7 +334,7 @@ func (h *Handler) resumeLater(ctx context.Context) {
 	}
 	after(day2ResumeAfter, func() {
 		set := h.resumeAbandonedJobs(ctx)
-		if ctx.Err() != nil || !h.held.Load() && !h.unkept.any() {
+		if ctx.Err() != nil || !h.held.Load() && !h.unkept.waits() {
 			return
 		}
 		h.Wake.Notice()
