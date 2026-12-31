@@ -23,6 +23,10 @@ export const ADDRESS_STRINGS = {
   taken: (address: string) => `${address} is already taken. Please choose another name.`,
   heldUnder: (slug: string, tld: string) =>
     `You already hold "${slug}" under ".${tld}" from an order that is not paid yet. Choose that domain again, or another name.`,
+  heldUnderGone: (slug: string) =>
+    `You already hold "${slug}" from an order that is not paid yet, under a domain that is no longer offered. Choose another name.`,
+  heldWithoutDomain: (slug: string) =>
+    `You already hold "${slug}" from an order that is not paid yet and names no domain. Choose another name.`,
   changed: 'Your address changed since this page was opened. Check it, then press Purchase again.',
   notAsOrdered: (ordered: string, made: string) =>
     `You ordered ${ordered}, but the address prepared was ${made}. Nothing was charged. Please choose your address again.`,
@@ -79,9 +83,12 @@ export type AddressCheck =
 /**
  * Is `<slug>.<tld>` free for this customer? A name held by his own order that
  * is not paid yet is his (the tenant service takes that order up again), but
- * only under the domain it was ordered with.
+ * only under the domain it was ordered with. He is told to take that domain again
+ * only when it is still one of `domains`, the installation's; an old order may
+ * name none. The tenant service refuses with the same sentences
+ * (takenSlugRefusal).
  */
-export async function checkAddress(slug: string, tld: string): Promise<AddressCheck> {
+export async function checkAddress(slug: string, tld: string, domains: string[]): Promise<AddressCheck> {
   try {
     if ((await checkSlug(slug)).available) return { status: 'available' };
   } catch {
@@ -92,7 +99,9 @@ export async function checkAddress(slug: string, tld: string): Promise<AddressCh
   try {
     const mine = ((await getMyOrgs()) ?? []).find(o => o.slug === slug && o.status === 'pending_payment');
     if (!mine) return taken;
-    if (!mine.parent_domain || mine.parent_domain === tld) return { status: 'yours' };
+    if (mine.parent_domain === tld) return { status: 'yours' };
+    if (!mine.parent_domain) return { status: 'taken', reason: ADDRESS_STRINGS.heldWithoutDomain(slug) };
+    if (!domains.includes(mine.parent_domain)) return { status: 'taken', reason: ADDRESS_STRINGS.heldUnderGone(slug) };
     return { status: 'taken', reason: ADDRESS_STRINGS.heldUnder(slug, mine.parent_domain) };
   } catch {
     // Who holds it could not be read; that it is held is known.

@@ -33,13 +33,13 @@ answers through the mesh — so the Deployment's native `Available` condition
 reads "replication streaming" vs not, and the gauge's age (time() -
 offset/1e9) reads lag.
 
-Exit codes, from upstream SeaweedFS 4.22 weed/command/filer_sync.go: at
+Exit codes, from upstream SeaweedFS 4.59 weed/command/filer_sync.go: at
 start the sync reads the signature of filer A (the peer), then of filer B
 (the local filer), over gRPC; when either read fails it logs
-`get filer 'a'|'b' signature ...` and returns true (lines 193-203), and
+`get filer 'a'|'b' signature ...` and returns true (lines 214-225), and
 weed.go exit() then exits with status 0. Once streaming, the subscribe loop
-retries a lost filer by itself and never returns (lines 234-265, `select {}`
-at 312). So the CLASS of an exit is decided by what upstream does, not by a
+retries a lost filer by itself and never returns (lines 259-295, `select {}`
+at 345). So the CLASS of an exit is decided by what upstream does, not by a
 second probe: an exit with status 0 that the supervisor did not cause by
 forwarding a signal is a failed start, whichever filer refused, even if that
 filer accepts again a moment later. Each one was a restart counted on the Pod

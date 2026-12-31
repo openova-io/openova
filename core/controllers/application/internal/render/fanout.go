@@ -32,14 +32,13 @@
 package render
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/openova-io/openova/core/controllers/internal/clusterregistry"
+	"github.com/openova-io/openova/core/controllers/pkg/databasenames"
 	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
+	"github.com/openova-io/openova/core/controllers/pkg/releasename"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -48,9 +47,8 @@ import (
 )
 
 // HRName63 is the K8s DNS-1123 label cap that HelmRelease.metadata.name
-// must respect. We compose `<app>-<cluster>` and truncate + hash-suffix
-// when the combined length exceeds the cap.
-const HRName63 = 63
+// must respect.
+const HRName63 = releasename.MaxLength
 
 // FanoutInputs carries everything FanoutHRs needs to produce per-cluster
 // HelmReleases. Kept as a struct (rather than positional args) so the
@@ -147,7 +145,7 @@ type FanoutInputs struct {
 	// helm-controller's default of 5 MINUTES.
 	//
 	// #3988 (UAT row 222): 5 minutes is not enough for a per-Org
-	// Application on a cold Sovereign. Measured on hw296 2026-08-14, ns
+	// Application on a cold Sovereign. Measured live on 2026-08-14, ns
 	// walkthree: `uat-agent-wp-rtz-a` (bp-wordpress-tenant@0.4.23)
 	// lastDeployed 00:24:21Z, InstallFailed 00:29:21Z — exactly 300s —
 	// with `context deadline exceeded`. The Org's pre-existing
@@ -173,7 +171,7 @@ type FanoutInputs struct {
 	// release entirely — a transient (cold image pull, a dependency not yet
 	// Ready, an in-flight webhook) becomes permanent and the Application can
 	// never self-heal. Observed verbatim on every failing HR in ns
-	// walkthree on hw296. The same wound is already documented in-tree at
+	// walkthree. The same wound is already documented in-tree at
 	// core/controllers/organization/internal/gitops/manifests.go:252.
 	//
 	// This is a SEPARATE defect from TimeoutSeconds and neither fix
@@ -199,9 +197,18 @@ type FanoutInputs struct {
 	// (core/controllers/pkg/render/manifests.go:412) but FanoutInputs had no
 	// field for it, so on the fan-out path a Blueprint declaring
 	// disableWait: true had it silently dropped. bp-agenity declares it
-	// (live Blueprint CR on hw296: spec.manifests.helmRelease.disableWait =
+	// (live Blueprint CR: spec.manifests.helmRelease.disableWait =
 	// true) — exactly the class of chart that then times out.
 	DisableWait bool
+
+	// DisableTakeOwnership stamps `install.disableTakeOwnership` and
+	// `upgrade.disableTakeOwnership`. By default helm-controller lets a release
+	// take over every live object of a name it renders, whoever made it, and
+	// removes it with the release. With the field Helm refuses the install or
+	// the upgrade before it writes anything, unless the object carries the
+	// metadata of this very release. Set for an Application of a project
+	// (projectmark), whose name an agent may have given.
+	DisableTakeOwnership bool
 
 	// OwnerLabels — extra labels merged onto every HR. The
 	// reconciler typically passes org / env-type / app-uid here
@@ -483,10 +490,10 @@ func renderOneHR(in FanoutInputs, cluster, name string, contract TopologyContrac
 	}
 	// `unstructured` only accepts int64 for integers — an `int` here panics
 	// the DeepCopy the dynamic client performs on upsert.
-	if install := remediationBlock(in.DisableWait, in.InstallRetries); len(install) > 0 {
+	if install := actionBlock(in, in.InstallRetries); len(install) > 0 {
 		spec["install"] = install
 	}
-	if upgrade := remediationBlock(in.DisableWait, in.UpgradeRetries); len(upgrade) > 0 {
+	if upgrade := actionBlock(in, in.UpgradeRetries); len(upgrade) > 0 {
 		spec["upgrade"] = upgrade
 	}
 
@@ -565,14 +572,17 @@ func renderOneHR(in FanoutInputs, cluster, name string, contract TopologyContrac
 	return hr
 }
 
-// remediationBlock builds one `spec.install` / `spec.upgrade` map. Returns
-// an EMPTY map when neither knob is set, so the caller can omit the field
+// actionBlock builds one `spec.install` / `spec.upgrade` map. Returns
+// an EMPTY map when no knob is set, so the caller can omit the field
 // entirely and a caller that passes nothing gets no install/upgrade block,
 // as before #3988.
-func remediationBlock(disableWait bool, retries *int) map[string]interface{} {
+func actionBlock(in FanoutInputs, retries *int) map[string]interface{} {
 	block := map[string]interface{}{}
-	if disableWait {
+	if in.DisableWait {
 		block["disableWait"] = true
+	}
+	if in.DisableTakeOwnership {
+		block["disableTakeOwnership"] = true
 	}
 	if retries != nil {
 		// int64: `unstructured` rejects a bare int at DeepCopy time.
@@ -583,49 +593,14 @@ func remediationBlock(disableWait bool, retries *int) map[string]interface{} {
 	return block
 }
 
-// HRNameFor composes the per-cluster HR name. K8s DNS-1123 caps names
-// at 63 chars; we truncate the combined `<app>-<token>` to 57 chars
-// and append a 5-char hash suffix when the combined would overflow,
-// matching the brief's "`<app-name>-<cluster-short>` (≤ 63 chars;
-// truncate + 5-char suffix hash on overflow)" spec.
-//
-// The token is clusterregistry.ReleaseToken(cluster): a bare region (`A`,
-// the identifier form since NET-227) gets the prefix `rtz-` back, the name
-// every release derived from a controller-written identifier has carried
-// (`<app>-rtz-a`), and the old prefixed form of a stored object (`rtz-A`,
-// `mgmt-A`) or any other cluster name is used as given. This is the name of
-// a FIRST install: a release that already exists keeps the name it has
-// (releaseNames), so stripping the prefix from the Blueprint data renames no
-// release (a renamed release would uninstall the Application and install it
-// afresh).
-//
-// The hash is sha256(app+"\x00"+token) hex-encoded first 5 chars —
-// cheap, stable across reconciles, and collision-resistant within a
-// single Sovereign.
-func HRNameFor(app, cluster string) string {
-	token := clusterregistry.ReleaseToken(cluster)
-	// HelmRelease names are k8s object names → must be RFC-1123 DNS
-	// labels: lowercase only. The token can carry an uppercase region
-	// marker ("rtz-A"), which would render an invalid name like
-	// `agenity-rtz-A`. Lowercase the composed name (#4079). Labels
-	// keep their original case (label values permit uppercase); only
-	// the object NAME is constrained.
-	combined := strings.ToLower(fmt.Sprintf("%s-%s", app, token))
-	if len(combined) <= HRName63 {
-		return combined
-	}
-	h := sha256.Sum256([]byte(app + "\x00" + token))
-	suffix := hex.EncodeToString(h[:])[:5]
-	// Reserve 6 chars for "-" + 5-hash; truncate combined to 57.
-	maxBody := HRName63 - 6
-	if maxBody < 1 {
-		// Pathological — should never happen at HRName63=63.
-		maxBody = 1
-	}
-	truncated := combined[:maxBody]
-	truncated = strings.TrimRight(truncated, "-")
-	return fmt.Sprintf("%s-%s", truncated, suffix)
+// DatabaseClusterNames is databasenames.Of, which catalyst-api shares.
+func DatabaseClusterNames(bp *unstructured.Unstructured, release string, values map[string]interface{}, regions []string) (names []string, declared bool, err error) {
+	return databasenames.Of(bp, release, values, regions)
 }
+
+// HRNameFor is the name of a FIRST install of app in cluster: releasename.For,
+// which catalyst-api shares.
+func HRNameFor(app, cluster string) string { return releasename.For(app, cluster) }
 
 // StandbyMarker is the canonical top-level Openova standby signal
 // (docs/EPICS-1-6-unified-design.md §5). Charts whose standby semantic is

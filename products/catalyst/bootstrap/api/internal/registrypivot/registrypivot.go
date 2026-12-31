@@ -55,7 +55,8 @@ const (
 // change what another one accepts.
 func Pivoted() []string { return []string{AckV2, AckLocalOnly} }
 
-// LocalOnly returns the ack upstream-flip waits for.
+// LocalOnly returns the ack upstream-flip and the end of the cutover wait for:
+// the final state of a node.
 func LocalOnly() []string { return []string{AckLocalOnly} }
 
 // Count counts the node ack keys in the status map whose value is exactly one
@@ -70,17 +71,19 @@ func Count(status map[string]string, accepted []string) int {
 	return n
 }
 
-// Unacked returns the node names present as ack keys whose value is NOT one of
-// accepted (still v1, unset or not yet local-only), for the diagnostics of a
-// gate that proceeds within its tolerance.
-func Unacked(status map[string]string, accepted []string) []string {
-	var out []string
-	for k, v := range status {
-		if isAck(k) && !slices.Contains(accepted, v) {
-			out = append(out, strings.TrimSuffix(strings.TrimPrefix(k, ackPrefix), ackSuffix))
+// lagging returns the nodes that have not acked one of accepted: those whose
+// ack is another value, and those that never answered. Only the given nodes are
+// judged, so the ack of a node that is gone counts for nothing.
+func lagging(status map[string]string, nodes, accepted []string) (other, silent []string) {
+	for _, node := range nodes {
+		switch v := status[ackPrefix+node+ackSuffix]; {
+		case v == "":
+			silent = append(silent, node)
+		case !slices.Contains(accepted, v):
+			other = append(other, node)
 		}
 	}
-	return out
+	return other, silent
 }
 
 func isAck(key string) bool {
@@ -170,11 +173,12 @@ func StatusEvidence(ctx context.Context, r Region) (map[string]string, string, e
 	return cm.Data, "", nil
 }
 
-// NodeEvidence proves that every node the region's DaemonSet schedules acked
-// one of the accepted values. #4674 — a bounded number of laggard nodes is
-// tolerated (tolerance 0 = every node); the level-triggered reconciler re-runs
-// the cutover so a laggard that recovers still converges. Un-acked nodes are
-// logged by name.
+// NodeEvidence proves that every node of the region acked one of the accepted
+// values. The nodes are those the API server lists (the DaemonSet tolerates
+// every taint and selects no node, so each of them has to answer), never the
+// number of acks: a node that was replaced leaves its ack behind, which would
+// stand for a new node that never answered. #4674: a bounded number of laggard
+// nodes is tolerated (tolerance 0 = every node); they are logged by name.
 func NodeEvidence(ctx context.Context, r Region, accepted []string, tolerance int) (string, error) {
 	status, missing, err := StatusEvidence(ctx, r)
 	if missing != "" || err != nil {
@@ -187,25 +191,41 @@ func NodeEvidence(ctx context.Context, r Region, accepted []string, tolerance in
 	if err != nil {
 		return fmt.Sprintf("the DaemonSet %s/%s cannot be read: %v", r.NS, r.DS, err), nil
 	}
-	desired := int(ds.Status.DesiredNumberScheduled)
-	if desired == 0 {
+	if ds.Status.DesiredNumberScheduled == 0 {
 		return fmt.Sprintf("the DaemonSet %s/%s schedules no node yet", r.NS, r.DS), nil
 	}
-	acks := Count(status, accepted)
-	if desired-acks > tolerance {
-		unacked := Unacked(status, accepted)
-		if len(unacked) == 0 {
-			unacked = []string{"none"}
-		}
-		return fmt.Sprintf("%d of %d nodes acked %s in %s/%s (nodes with another ack: %s)",
-			acks, desired, strings.Join(accepted, " or "), r.NS, r.Status, strings.Join(unacked, ",")), nil
+	list, err := r.Client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Sprintf("the nodes cannot be listed: %v", err), nil
 	}
-	if acks < desired {
+	if len(list.Items) == 0 {
+		return "the list of the nodes is empty", nil
+	}
+	nodes := make([]string, 0, len(list.Items))
+	for _, n := range list.Items {
+		nodes = append(nodes, n.Name)
+	}
+	sort.Strings(nodes)
+	other, silent := lagging(status, nodes, accepted)
+	behind := len(other) + len(silent)
+	if behind > tolerance {
+		var names []string
+		if len(other) > 0 {
+			names = append(names, "nodes with another ack: "+strings.Join(other, ","))
+		}
+		if len(silent) > 0 {
+			names = append(names, "nodes that never answered: "+strings.Join(silent, ","))
+		}
+		return fmt.Sprintf("%d of %d nodes acked %s in %s/%s (%s)",
+			len(nodes)-behind, len(nodes), strings.Join(accepted, " or "), r.NS, r.Status, strings.Join(names, "; ")), nil
+	}
+	if behind > 0 {
 		slog.Warn("cutover: proceeding past registry-pivot ack-gate with laggard node(s) within tolerance",
-			"region", r.Name, "acked", acks, "desired", desired,
+			"region", r.Name, "nodes", len(nodes),
 			"accepted", strings.Join(accepted, ","),
 			"tolerance", tolerance,
-			"unackedNodes", strings.Join(Unacked(status, accepted), ","),
+			"otherAck", strings.Join(other, ","),
+			"neverAnswered", strings.Join(silent, ","),
 		)
 	}
 	return "", nil
@@ -242,16 +262,6 @@ func Await(ctx context.Context, timeout time.Duration, regions RegionsFunc, prob
 func AwaitAcks(ctx context.Context, timeout time.Duration, regions RegionsFunc, accepted []string, tolerance int) error {
 	return Await(ctx, timeout, regions, func(c context.Context, r Region) (string, error) {
 		return NodeEvidence(c, r, accepted, tolerance)
-	})
-}
-
-// AwaitStatus waits until the status of every region says
-// registriesYamlActive=v2. A region whose status is missing is waited for,
-// then fails — it is never read as "done".
-func AwaitStatus(ctx context.Context, timeout time.Duration, regions RegionsFunc) error {
-	return Await(ctx, timeout, regions, func(c context.Context, r Region) (string, error) {
-		_, missing, err := StatusEvidence(c, r)
-		return missing, err
 	})
 }
 
