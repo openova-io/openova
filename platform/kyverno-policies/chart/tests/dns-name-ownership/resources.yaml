@@ -55,7 +55,7 @@ metadata:
   name: own-names-with-spaces
   namespace: acme
   annotations:
-    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example, imap.acme.orgs.example,"
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example, imap.acme.orgs.example"
 spec:
   type: ExternalName
   externalName: target.example.net
@@ -512,6 +512,224 @@ kind: HTTPRoute
 metadata:
   name: no-name
   namespace: acme
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames: [blog.acme.orgs.example]
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: own-name-in-its-xn-form
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "xn--mnchen-3ya.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: label-of-63
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mail-server
+  namespace: platform
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.cloud.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mail-server-names-acme
+  namespace: platform
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: comma-too-many
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example,,imap.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: comma-at-the-end
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/internal-hostname: "db.acme.orgs.example,"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: only-a-space
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: " "
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-comma-at-the-end
+  namespace: powerdns
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "ns1.cloud.example,"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-with-a-port
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example:443"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-of-beta-in-other-letters
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.b\u0435ta.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: zone-that-looks-like-its-own
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.xn--cme-7cd.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: label-of-64
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-longer-than-253
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-empty-name
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: ""
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames: [blog.acme.orgs.example]
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-only-a-space
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: " "
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames: [blog.acme.orgs.example]
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-comma-at-the-end
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "www.acme.orgs.example,"
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames: [blog.acme.orgs.example]
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-comma-too-many
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "www.acme.orgs.example,,docs.acme.orgs.example"
+spec:
+  parentRefs:
+    - {name: cilium-gateway-console, namespace: kube-system}
+  hostnames: [blog.acme.orgs.example]
+  rules:
+    - backendRefs:
+        - {name: web, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-platform-empty-name
+  namespace: powerdns
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: ""
 spec:
   parentRefs:
     - {name: cilium-gateway-console, namespace: kube-system}

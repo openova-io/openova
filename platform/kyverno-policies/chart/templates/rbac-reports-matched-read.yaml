@@ -20,7 +20,9 @@ and `view` does not grant persistentvolumes. HelmReleases
 reach `view` only through Flux's own `flux-view` role (Flux's install manifest
 aggregates it), which neither Kyverno chart renders, so substrate-stays-on-host
 gets its read here too instead of from another Blueprint's RBAC, and so does
-route-host-ownership for the kinds of the Gateway API.
+route-host-ownership for the kinds of the Gateway API. dns-name-ownership also
+matches the status of a Service: the controller asks for a subresource by its
+own name, `services/status`, and it is granted here by that name.
 
 A lookup's read is another class with its own roles (rbac-storageclass-read,
 rbac-cilium-read, rbac-gateway-read). tests/apicall-rbac-correspondence.sh (C5) fails when a kind
@@ -69,6 +71,12 @@ rules:
   # dns-name-ownership (baseline/29-dns-name-ownership.yaml)
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if $dnsNames }}
+  # dns-name-ownership (baseline/29-dns-name-ownership.yaml)
+  - apiGroups: [""]
+    resources: ["services/status"]
     verbs: ["get", "list", "watch"]
   {{- end }}
 {{- end }}
