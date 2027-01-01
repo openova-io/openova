@@ -64,7 +64,7 @@ echo "[function-test] Case 6: the Gitea token is a file of the optional Secret, 
 [ "$(yq ea "[$DEP | .containers[].env[] | select(.valueFrom.secretKeyRef != null)] | length" "$TMP/on.yaml")" = 0 ] || fail "a variable of the controller is read from a Secret at start"
 yq -e "$DEP | .containers[0].env[] | select(.name == \"GITEA_TOKEN_FILE\" and .value == \"/var/run/continuum/git/token\")" "$TMP/on.yaml" > /dev/null || fail "GITEA_TOKEN_FILE is not /var/run/continuum/git/token"
 yq -e "$DEP | .containers[0].volumeMounts[] | select(.name == \"git-token\" and .mountPath == \"/var/run/continuum/git\" and .readOnly == true and (has(\"subPath\") | not))" "$TMP/on.yaml" > /dev/null || fail "the controller does not mount the volume git-token read-only and whole (a subPath is never updated)"
-yq -e "$DEP | .volumes[] | select(.name == \"git-token\" and .secret.secretName == \"catalyst-gitea-token\" and .secret.optional == true and (.secret.items | length) == 1 and .secret.items[0].key == \"token\" and .secret.items[0].path == \"token\")" "$TMP/on.yaml" > /dev/null || fail "the volume git-token is not the key token alone of the optional Secret catalyst-gitea-token"
+yq -e "$DEP | .volumes[] | select(.name == \"git-token\" and .secret.secretName == \"catalyst-gitea-token\" and .secret.optional == true and (.secret.items | length) == 1 and .secret.items[0].key == \"continuum-token\" and .secret.items[0].path == \"token\")" "$TMP/on.yaml" > /dev/null || fail "the volume git-token is not the key continuum-token alone of the optional Secret catalyst-gitea-token: Continuum's own token, not the control plane's"
 helm template continuum . --namespace catalyst-system "${ON[@]}" --set continuum.git.tokenSecret.name=other-token > "$TMP/token.yaml"
 yq -e "$DEP | .volumes[] | select(.name == \"git-token\" and .secret.secretName == \"other-token\")" "$TMP/token.yaml" > /dev/null || fail "the volume git-token does not follow continuum.git.tokenSecret.name"
 
@@ -75,7 +75,7 @@ A=xx-one-rtz-prod B=xx-two-rtz-prod
 for c in "$A $A catalyst-gitea-token" "$A $B continuum-writer-gitea-token" "$B $B catalyst-gitea-token" "$B $A continuum-writer-gitea-token"; do
   read -r writer own want <<< "$c"
   helm template continuum . --namespace catalyst-system --set continuum.enabled=true --set "continuum.region=$own" --set "continuum.git.writerRegionID=$writer" > "$TMP/role.yaml"
-  got="$(yq ea "[$DEP | .volumes[] | select(.name == \"git-token\" and .secret.optional == true and (.secret.items | length) == 1 and .secret.items[0].key == \"token\") | .secret.secretName] | join(\",\")" "$TMP/role.yaml")"
+  got="$(yq ea "[$DEP | .volumes[] | select(.name == \"git-token\" and .secret.optional == true and (.secret.items | length) == 1 and .secret.items[0].key == \"continuum-token\") | .secret.secretName] | join(\",\")" "$TMP/role.yaml")"
   [ "$got" = "$want" ] || fail "writer $writer, own region $own: the token comes from the Secret '$got', want $want"
 done
 echo "function-test-render: all cases passed"

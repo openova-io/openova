@@ -285,6 +285,7 @@ func TestReconcileIacBootstrap_ReadyState(t *testing.T) {
 	// and makes no repository, file or branch-protection call.
 	wantCalls := []string{
 		"EnsureOrg/acme",
+		"AddCollaborator/acme/catalyst-tenant/catalyst-continuum-bot",
 		"DeleteAdminUser/acme-iac-bot",
 		"CreateAdminUser/acme-iac-bot",
 		"AddCollaborator/acme/catalyst-tenant/acme-iac-bot",
