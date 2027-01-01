@@ -20,7 +20,8 @@ import (
 )
 
 // memJobs is the job store in memory, with the store's own rules: one Job per
-// IdempotencyKey, UpdatedAt moved by every write, ClaimJob a compare on it.
+// IdempotencyKey, UpdatedAt moved by every write, ClaimJob a compare on it, a Job
+// that has ended stays as it ended.
 type memJobs struct {
 	mu    sync.Mutex
 	byKey map[string]*store.Job
@@ -33,6 +34,8 @@ func copyJob(j *store.Job) *store.Job {
 	c.Steps = append([]store.JobStep(nil), j.Steps...)
 	return &c
 }
+
+func hasEnded(j *store.Job) bool { return j.Status == "succeeded" || j.Status == "failed" }
 
 func (m *memJobs) find(id string) *store.Job {
 	for _, j := range m.byKey {
@@ -83,7 +86,7 @@ func (m *memJobs) ClaimJob(_ context.Context, id string, seen time.Time) (bool, 
 func (m *memJobs) UpdateJob(_ context.Context, id string, j *store.Job) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if old := m.find(id); old != nil {
+	if old := m.find(id); old != nil && !hasEnded(old) {
 		c := copyJob(j)
 		c.CreatedAt, c.UpdatedAt = old.CreatedAt, time.Now().UTC()
 		m.byKey[old.IdempotencyKey] = c
@@ -94,7 +97,7 @@ func (m *memJobs) UpdateJob(_ context.Context, id string, j *store.Job) error {
 func (m *memJobs) UpdateJobStep(_ context.Context, id string, idx int, step store.JobStep) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if j := m.find(id); j != nil && idx < len(j.Steps) {
+	if j := m.find(id); j != nil && !hasEnded(j) && idx < len(j.Steps) {
 		j.Steps[idx], j.UpdatedAt = step, time.Now().UTC()
 	}
 	return nil
@@ -171,7 +174,7 @@ type day2Rig struct {
 func newDay2Rig(t *testing.T, answers ...answer) *day2Rig {
 	a, api := sequenceClient(t, answers...)
 	r := &day2Rig{a: a, api: api, jobs: newMemJobs(), pub: &recordingPublisher{}}
-	r.h = &Handler{OrganizationAPI: a, Jobs: r.jobs, Producer: r.pub}
+	r.h = &Handler{OrganizationAPI: a, Jobs: r.jobs, Outbox: &memOutbox{}, Producer: r.pub}
 	return r
 }
 

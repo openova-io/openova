@@ -355,10 +355,6 @@ accepted:
     path: scripts/check-cutover-version-floor.py
     reason: not changed in 30 days; owed (read by
       products/catalyst/bootstrap/api/internal/handler/cutover_chart_floor_test.go:366)
-  - workflow: .github/workflows/test-bootstrap-api.yaml
-    path: platform/keycloak/chart/templates/configmap-tenant-realm.yaml
-    reason: not changed in 30 days; owed (read by
-      products/catalyst/bootstrap/api/internal/handler/organization_gitops.go:259)
   - workflow: .github/workflows/test-mesh-hermetic.yaml
     path: clusters/_template/bootstrap-kit
     reason: heavy (its longest job took 30 to 66 minutes in its last six

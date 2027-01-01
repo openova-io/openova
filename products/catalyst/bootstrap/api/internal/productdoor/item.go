@@ -14,6 +14,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
 // itemCapability is what an item is: a database of the product's own.
@@ -127,18 +128,27 @@ type dbLogin struct {
 	TTL            string `json:"ttl,omitempty"`
 }
 
+// backup orders a backup of the item's database. The platform makes the bucket
+// and delivers its login to the database operator (Door.order), so an order
+// names neither: no login of the backup is taken from a product or given to it.
 type backup struct {
 	Schedule        string       `json:"schedule,omitempty"`
 	RetentionPolicy string       `json:"retentionPolicy,omitempty"`
-	Region          string       `json:"region,omitempty"`
-	ObjectStore     *objectStore `json:"objectStore,omitempty"`
+	ObjectStore     platformsOwn `json:"objectStore,omitzero"`
+	Region          platformsOwn `json:"region,omitzero"`
 }
 
-type objectStore struct {
-	Bucket     string `json:"bucket"`
-	Endpoint   string `json:"endpoint"`
-	SecretName string `json:"secretName"`
+// platformsOwn is a value of a backup that the platform sets: an order that
+// holds one is refused with what to send instead.
+type platformsOwn struct{}
+
+func (*platformsOwn) UnmarshalJSON([]byte) error {
+	return errors.New("the platform makes the bucket of a backup and sets its region, so leave out objectStore and region and give schedule and retentionPolicy only")
 }
+
+// backupBucket orders the bucket of the item's backup: the entry of its
+// Blueprint's requires list that names a backup (platform/postgres/blueprint.yaml).
+var backupBucket = instances.BackingSelection{Capability: "object-storage", Alias: "backup"}
 
 var (
 	// plainRE is a name without a separator of a path, a list or a template:
@@ -202,11 +212,6 @@ func (it itemRequest) check(p Product) error {
 			if err := l.check(p); err != nil {
 				return fmt.Errorf("databaseCredentials, entry %d: %w", i, err)
 			}
-		}
-	}
-	if v.Backup != nil {
-		if err := v.Backup.check(p); err != nil {
-			return fmt.Errorf("backup: %w", err)
 		}
 	}
 	return v.checkChart()
@@ -347,26 +352,6 @@ func (db database) checkContext(namespace string) error {
 	base := "mounted/data/" + namespace + "/shared/binding-" + db.Alias + "/"
 	if db.Binding == nil || !strings.HasPrefix(db.Binding.Path, base) || !epochRE.MatchString(db.Binding.Path[len(base):]) {
 		return fmt.Errorf("binding.path is not %se<N>", base)
-	}
-	return nil
-}
-
-// check refuses a backup that is not the product's, that the chart cannot
-// render, or that the chart would leave out without a word.
-func (b backup) check(p Product) error {
-	o := b.ObjectStore
-	if o == nil {
-		return nil
-	}
-	if !p.owns(o.SecretName) {
-		return fmt.Errorf("objectStore.secretName %q is not a name of %s", o.SecretName, p.Name)
-	}
-	if o.Bucket == "" || o.Endpoint == "" {
-		return errors.New("objectStore needs a bucket and an endpoint")
-	}
-	// The region is one part of the path the copies are written to.
-	if !labelRE.MatchString(b.Region) {
-		return fmt.Errorf("region %q is no DNS label", b.Region)
 	}
 	return nil
 }

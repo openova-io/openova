@@ -199,6 +199,11 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
     verbs: ["get", "list", "watch"]
+  # The ranges of this cluster's Services: with the nodes above they say which
+  # addresses are this installation's own (internal/providers/outbound).
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["servicecidrs"]
+    verbs: ["get", "list"]
   # NetworkPolicy (networking.k8s.io) — TBD-A14 (t24 zero-touch, 2026-05-18,
   # issue #1843). Without these read verbs the chroot in-cluster fallback
   # (k8sCache.Factory reflector + the /networking-policies aggregator) gets
@@ -423,12 +428,15 @@ rules:
   - apiGroups: ["machines.openova.io"]
     resources: ["scanpolicies", "hardeningbaselines"]
     verbs: ["get", "list", "watch"]
-  # INF-515 — the test scopes (k8scache kind testscope). The kill route stops
-  # every test run of a scope by patching one annotation of it
-  # (machines.openova.io/kill-requested-at); the rest changes through Git.
+  # INF-515 — the test scopes (k8scache kind testscope), read-only: spec and
+  # metadata change through Git alone. The kill route stops every test run of a
+  # scope by patching status.killedAt, the one right it has on a scope.
   - apiGroups: ["machines.openova.io"]
     resources: ["testscopes"]
-    verbs: ["get", "list", "watch", "patch"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["machines.openova.io"]
+    resources: ["testscopes/status"]
+    verbs: ["patch"]
   # INF-260 — the VirtualMachine claims of bp-crossplane-claims (k8scache kind
   # virtualmachine). The Virtual machines page reads them through the state
   # stream; without this rule the informer is refused and the page stays empty.
@@ -648,6 +656,13 @@ rules:
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters", "databases"]
     verbs: ["get", "list", "watch"]
+  # SVC-672 — an order of storage is compared with what the plan of the
+  # Organization has left before it is written (internal/planstorage): the
+  # one quota of an Organization's volumes, read by its name.
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    resourceNames: ["plan-storage"]
+    verbs: ["get"]
   # CMP-111 — rule B of the compliance model reads the backup objects from
   # the informer cache: the scheduled backups and backups of the database
   # operator and the schedules, backups and storage locations of the backup

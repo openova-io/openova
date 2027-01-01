@@ -37,6 +37,12 @@ PARALLEL="${OWNCI_PARALLEL:-10}"
 pr="${1:?usage: run-pr.sh <pull request number> [workflow file ...]}"
 shift
 only="$*"
+case "$pr" in
+  *[!0-9]* | 0*)
+    echo "run-pr: '$pr' is no number of a pull request"
+    exit 2
+    ;;
+esac
 
 log() { printf '%s run-pr %s: %s\n' "$(date -u +%H:%M:%S)" "$pr" "$*"; }
 

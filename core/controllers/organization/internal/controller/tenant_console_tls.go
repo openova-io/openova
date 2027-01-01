@@ -337,6 +337,22 @@ func orgConsoleTLSNamesFor(subdomain, parentDomain string) orgConsoleTLSNames {
 	}
 }
 
+// copyAnnotations lets bp-reflector keep a copy of the issued Secret in the
+// Organization's own namespace and in no other, so that a product which ends
+// TLS itself reads the certificate the Organization already has (SOV-665). The
+// copy has the name of the source, and a renewal rewrites it. The mail chart
+// computes that name from the mail domain (platform/stalwart-tenant/chart/
+// templates/_helpers.tpl, bp-stalwart-tenant.organizationTLSSecretName). The
+// namespace is Slug, as for the listener (NET-191).
+func (n orgConsoleTLSNames) copyAnnotations() map[string]any {
+	return map[string]any{
+		"reflector.v1.k8s.emberstack.com/reflection-allowed":            "true",
+		"reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces": n.Slug,
+		"reflector.v1.k8s.emberstack.com/reflection-auto-enabled":       "true",
+		"reflector.v1.k8s.emberstack.com/reflection-auto-namespaces":    n.Slug,
+	}
+}
+
 // reconcileTenantConsoleTLS issues the per-pool wildcard Certificate and
 // appends the matching `*.<parentDomain>` listener pair to the console
 // Gateway, so the console Gateway can terminate TLS for
@@ -486,6 +502,9 @@ func (r *Reconciler) reconcileOrgWildcardCert(ctx context.Context, org *orgapi.O
 			"kind": "ClusterIssuer",
 			"name": r.consoleTLSClusterIssuer(),
 		},
+		// cert-manager writes these on the issued Secret, and on one that is
+		// already issued without asking for a new certificate.
+		"secretTemplate": map[string]any{"annotations": names.copyAnnotations()},
 	}
 
 	desired := unstructured.Unstructured{}

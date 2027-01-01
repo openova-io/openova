@@ -730,6 +730,7 @@ has "$("${CURL[@]}" "${O[@]}" "$AR")" '"data":{"bundle":"b"}' && [ "$(code "${O[
   && pass "L10 sovereign-ops reads the hand-over archive and its metadata and cannot rewrite it" || fail "L10 sovereign-ops archive read, or it rewrote the archive"
 # SOV-655: the parts of the archive lie below its index.
 has "$("${CURL[@]}" "${O[@]}" "$AR/0a/000")" '"data":{"bundle":"b"}' && [ "$(code "${O[@]}" -X POST -d '{"data":{"bundle":"x"}}' "$AR/0a/000")" = 403 ] \
+  && [ "$(code "${O[@]}" -X LIST "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 200 ] \
   && [ "$(code "${O[@]}" -X LIST "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive/0a")" = 200 ] \
   && pass "L10 sovereign-ops reads and lists the parts of the hand-over archive and cannot rewrite one" || fail "L10 sovereign-ops archive part read or list, or it rewrote a part"
 [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/data/catalyst/other/x")" = 403 ] && [ "$(code "${O[@]}" -X POST -d '{"data":{"k":"v"}}' "$BAO_ADDR/v1/secret/data/catalyst/other/x")" = 403 ] \

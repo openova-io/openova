@@ -58,7 +58,7 @@ const (
 // loginsBeside are the files beside the store that let somebody in: the three a person lays down,
 // and what a flight, part two of the gate or a run of the standing installation writes for one run
 // and shreds itself unless it is killed. The folder standing is not among them: its three files last
-// as long as the following (docs/RUNBOOKS.md 0.10).
+// as long as the following (docs/RUNBOOKS.md 0.11).
 var loginsBeside = []string{"mothership-key", "parent-kubeconfig", "owner-mailbox", "run", "part-two", standingRunLogins}
 
 // loginsInStore are the facts of the store that let somebody in. Its other facts hold no key.

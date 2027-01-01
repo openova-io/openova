@@ -23,7 +23,25 @@ HOME="${HOME:-/root}"
 export HOME
 # This machine's own limits (for example the light machine: OWNCI_MAX_LIGHT=14).
 if [ -f /etc/ownci/machine.env ]; then . /etc/ownci/machine.env; fi
+PR=""
 . "$run/head.env"
+# The number names the folders of the run and of its pull request: without a plain one, two pull requests
+# would share them, or a run would pass for one of main (0).
+case "$PR" in
+  "" | *[!0-9]* | 0?*)
+    echo "run-workflow: '$PR' is no number of a pull request: $wf does not run"
+    exit 2
+    ;;
+esac
+# A misspelt "own" must not mean the machine's service in silence.
+case "${OWNCI_JOB_DOCKER:-}" in
+  "" | own) ;;
+  *)
+    echo "run-workflow: OWNCI_JOB_DOCKER='$OWNCI_JOB_DOCKER' is neither own nor empty (/etc/ownci/machine.env): $wf does not run"
+    exit 2
+    ;;
+esac
+. "$here/job-folder.sh"
 stem="${wf%.y*ml}"
 file="$run/src/.github/workflows/$wf"
 # The event act plays: pull_request (run-pr.sh), push or workflow_dispatch (run-push.sh, the
@@ -136,6 +154,25 @@ else
   platforms="-P ubuntu-latest=$RUNNER_IMAGE -P ubuntu-24.04=$RUNNER_IMAGE -P ubuntu-22.04=$RUNNER_IMAGE"
 fi
 
+# A run of a pull request's workflow keeps apart from every other one: it has folders of its own
+# (job-folder.sh), and on a machine with OWNCI_JOB_DOCKER=own a job in a job container does not get the
+# machine's container service.
+apart=false
+[ "$EVENT" != pull_request ] || [ "$PR" = 0 ] || apart=true
+service=machine
+if [ "$apart" = true ] && [ "$onhost" != true ] && [ "${OWNCI_JOB_DOCKER:-}" = own ]; then
+  service="$(job_docker_kind "$wf" "$file")"
+fi
+# The machine that signs the releases runs no pull request's job on itself or with its container service:
+# either reaches every file of the machine. The common line of all machines asks another one (light-run.sh).
+if [ "$apart" = true ] && [ "$service" = machine ] && [ "${OWNCI_JOB_DOCKER:-}" = own ] && [ -e /etc/ownci/release-cosign.key ]; then
+  if [ -n "${OWNCI_TURN:-}" ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ]; then
+    echo "run-workflow: $(hostname) signs the releases, and $wf needs the machine itself: another machine is asked"
+    exit 78
+  fi
+  echo "run-workflow: $wf runs on $(hostname), which signs the releases: no other machine took it"
+fi
+
 # The secrets of this workflow (job-secrets.txt; push-secrets.txt in push mode): act reads each one named by -s NAME from its
 # own environment, so a value never passes through a dotenv file (a regex would be mangled)
 # and never sits on a command line. A job gets no GITHUB_TOKEN unless its workflow has a line
@@ -241,6 +278,32 @@ play() {
   set -- --env "GITHUB_WORKFLOW=$WF_NAME" --env "GITHUB_WORKFLOW_REF=$REPO/.github/workflows/$wf@$ref" \
     --env "GITHUB_RUN_ID=$(date +%s)$$"
   copts="--label $label"
+  # act shares one tool folder among all jobs of the machine, those of a release too: its volume
+  # act-toolcache on /opt/hostedtoolcache. No job in a container sees it: a folder in memory lies over it, and
+  # the setup actions keep their tools in a volume of the job's own container, which goes with it.
+  if [ "$onhost" != true ]; then
+    copts="$copts --tmpfs /opt/hostedtoolcache:exec,size=2g -v /opt/ownci/tools"
+    set -- "$@" --env RUNNER_TOOL_CACHE=/opt/ownci/tools --env AGENT_TOOLSDIRECTORY=/opt/ownci/tools
+  fi
+  # The actions act fetches. For a job in a container act alone writes them, by the action's name and
+  # commit; for a job on the machine its workspace and its tool folder lie there too.
+  actions=/var/lib/ci/actions
+  if [ -n "$JOB" ]; then
+    actions=/var/lib/ci/actions-pr
+    copts="$copts --label ownci.job=$job_id"
+    if [ "$onhost" = true ]; then
+      actions="$JOB/actions"
+      set -- "$@" --env "HOME=$JOB/home" --env "TMPDIR=$JOB/tmp"
+    fi
+  fi
+  case "$service" in
+    none) set -- "$@" --container-daemon-socket - ;;
+    own)
+      set -- "$@" --container-daemon-socket "unix://$JOB/docker/run/docker.sock"
+      # Not act's --network: act cuts container:<name> down to "container" there.
+      copts="$copts --network container:$job_docker"
+      ;;
+  esac
   if [ "$EVENT" != pull_request ]; then
     # gh workflow run is recorded here for the runner (image/gh-dispatch.sh).
     if [ "$onhost" = true ]; then
@@ -298,7 +361,8 @@ EOF
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "$wf_timeout" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
-    -timeouts "$run/timeouts-$stem.txt" -called "$run/called-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" -- \
+    -timeouts "$run/timeouts-$stem.txt" -called "$run/called-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" \
+    ${JOB:+-folder "$JOB" -folder-gb "$job_gb"} -- \
     act "$EVENT" \
     -C "${SRC:-$run/src}" \
     -W "$file" \
@@ -319,8 +383,8 @@ EOF
     --artifact-server-port 0 \
     --cache-server-addr "${SERVE_ADDR:-127.0.0.1}" \
     --network "${ACT_NETWORK:-host}" \
-    --cache-server-path /var/lib/ci/cache \
-    --action-cache-path /var/lib/ci/actions \
+    --cache-server-path "${JOB:-/var/lib/ci}/cache" \
+    --action-cache-path "$actions" \
     --use-new-action-cache \
     --container-options "$copts"
 }
@@ -370,7 +434,7 @@ pack_leftovers() {
 remove_containers() {
   ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
   # shellcheck disable=SC2086 # a list of ids
-  [ -z "$ids" ] || docker rm -f $ids > /dev/null 2>&1 || true
+  [ -z "$ids" ] || docker rm -f -v $ids > /dev/null 2>&1 || true
   if [ -s "${names_file:-}" ]; then
     while read -r c; do
       docker volume rm "$c" > /dev/null 2>&1 || true
@@ -392,6 +456,7 @@ cleanup() {
   [ -z "${events_pid:-}" ] || kill "$events_pid" 2> /dev/null || true
   [ -z "${names_file:-}" ] || rm -f "$names_file"
   go_cache_leave
+  job_folder_leave
   # Only a host run that held the machine may clear the pack's machines: a run still waiting in
   # the queue that is stopped must not touch the machines of the install that runs (it did once,
   # on pull request 9493, and cut that install short).
@@ -515,13 +580,14 @@ take_lock() {
 }
 
 # sweep_leftovers: before each attempt, the containers no running job can own go: neither an
-# act job container nor a registry cache (ownci-regcache-*), and created before the oldest job
+# act job container, a registry cache (ownci-regcache-*) nor the container service of a run
+# (ownci-docker-*, which goes with the run's folder), and created before the oldest job
 # that runs on this machine (an ownci watch) started; and a container of a fixed name of this
 # workflow (cnames), whose lock this run holds.
 sweep_leftovers() {
   oldest="$(ps -eo etimes=,args= | awk '$2 ~ /(^|\/)ownci$/ && $3 == "watch" {print $1}' | sort -n | tail -n 1)"
   cutoff=$(($(date +%s) - ${oldest:-0} - 60))
-  docker ps -a --format '{{.ID}} {{.Names}} {{.CreatedAt}}' | awk '$2 !~ /^act-/ && $2 !~ /^ownci-regcache-/' |
+  docker ps -a --format '{{.ID}} {{.Names}} {{.CreatedAt}}' | awk '$2 !~ /^act-/ && $2 !~ /^ownci-(regcache|docker)-/' |
     while read -r id name created; do
       c="$(date -d "$(printf '%s' "$created" | awk '{print $1, $2, $3}')" +%s 2> /dev/null)" || continue
       [ "$c" -lt "$cutoff" ] || continue
@@ -597,7 +663,32 @@ fi
 GO_CACHE=""
 job_cpus=""
 if [ "$EVENT" = pull_request ] && [ "$PR" != 0 ]; then
+  # The folders of runs that were killed, or that a restart of the machine ended, go now.
+  ownci jobs -dir "$jobs_dir" || true
+  if ! job_room; then
+    if [ -n "${OWNCI_TURN:-}" ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ]; then
+      echo "run-workflow: $wf gives its place up on $(hostname): $free GB free, and a run needs ${OWNCI_MIN_DISK_GB:-40}"
+      echo "$(date +%s%3N) $mode $wf $PR back" >> "$QD/admitted.log"
+      cleanup
+      exit 78
+    fi
+    echo "run-workflow: $wf starts with $free GB free on $(hostname), under ${OWNCI_MIN_DISK_GB:-40}: no other machine took it"
+  fi
+  job_folder_take || {
+    echo "run-workflow: $wf does not run: no folder of its own could be made under $jobs_dir"
+    cleanup
+    exit 1
+  }
+  [ "$onhost" != true ] || job_home
+  job_gb="${OWNCI_JOB_DISK_GB:-60}"
+  case "$job_gb" in
+    *[!0-9]* | 0*)
+      echo "run-workflow: OWNCI_JOB_DISK_GB=$job_gb is no whole number: the bound is 60"
+      job_gb=60
+      ;;
+  esac
   go_cache_take
+  [ -n "$GO_CACHE" ] || GO_CACHE="$JOB/go"
   [ "$onhost" = true ] || job_cpus="${OWNCI_JOB_CPUS:-0}"
 fi
 [ -z "$GO_CACHE" ] || echo "run-workflow: $wf uses Go's caches of $(hostname) ($GO_CACHE)"
@@ -618,8 +709,19 @@ rc=0
 attempt=1
 # The names of this run's job containers, as docker creates them: cleanup removes their volumes.
 names_file="$run/containers-$stem.$$"
-docker events --filter type=container --filter event=create --filter "label=$label" --format '{{.Actor.Attributes.name}}' > "$names_file" 2> /dev/null &
+# Without the descriptors of the run's folders: left behind by a killed run, it would hold them.
+docker events --filter type=container --filter event=create --filter "label=$label" --format '{{.Actor.Attributes.name}}' > "$names_file" 2> /dev/null 3>&- 9>&- &
 events_pid=$!
+# own_service: the container service of the run's own, before each attempt.
+own_service() {
+  job_docker_start || {
+    echo "run-workflow: $wf does not run: its own container service did not start"
+    docker logs --tail 20 "$job_docker" 2>&1 || true
+    cleanup
+    exit 1
+  }
+}
+[ "${service:-machine}" != own ] || own_service
 sweep_services
 sweep_leftovers
 # The standing installation's workflow changes a running installation: it is never played a second
@@ -652,6 +754,7 @@ if [ "$rc" -eq 75 ]; then
     done
   fi
   remove_containers
+  [ "${service:-machine}" != own ] || own_service
   sweep_services
   sweep_leftovers
   play || rc=$?

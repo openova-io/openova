@@ -12,7 +12,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +23,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/infrastructure"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -158,9 +158,8 @@ func (h *Handler) GetInfrastructureTopology(w http.ResponseWriter, r *http.Reque
 }
 
 // GetInfrastructureCompute — legacy compute view. Kept while the FE
-// migrates to the unified topology endpoint. Composes from the same
-// deployment record fields the topology loader does, but emits the
-// pre-existing flat shape.
+// migrates to the unified topology endpoint. Reads the same topology
+// and emits the pre-existing flat shape.
 func (h *Handler) GetInfrastructureCompute(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "depId")
 	dep, ok := h.lookupDeploymentForInfra(depID)
@@ -174,7 +173,7 @@ func (h *Handler) GetInfrastructureCompute(w http.ResponseWriter, r *http.Reques
 	if !readableHere(h, w, r, dep) {
 		return
 	}
-	writeJSON(w, http.StatusOK, buildInfraCompute(dep))
+	writeJSON(w, http.StatusOK, flattenCompute(infrastructure.Load(r.Context(), h.loaderInputFor(dep)).Topology.Regions))
 }
 
 // GetInfrastructureStorage — legacy storage view. Today returns the
@@ -400,17 +399,7 @@ func (h *Handler) tryDynamicClientLocked(dep *Deployment) dynamic.Interface {
 // decodeMutationBody reads + decodes the body. Returns false (after writing
 // a 400) when decode fails so the caller can early-return.
 func decodeMutationBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if r.Body == nil {
-		writeBadRequest(w, "empty-body", "request body is required")
-		return false
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		writeBadRequest(w, "invalid-body", err.Error())
-		return false
-	}
-	return true
+	return httpanswer.DecodeBody(w, r, dst)
 }
 
 // readMutationBody reads the request body for callers that need to do
@@ -440,18 +429,10 @@ func readMutationBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	return body, false
 }
 
-func writeNotFound(w http.ResponseWriter, depID string) {
-	writeJSON(w, http.StatusNotFound, map[string]string{
-		"error":  "deployment-not-found",
-		"detail": "no deployment with id " + depID,
-	})
-}
+func writeNotFound(w http.ResponseWriter, depID string) { httpanswer.DeploymentNotFound(w, depID) }
 
 func writeBadRequest(w http.ResponseWriter, code, detail string) {
-	writeJSON(w, http.StatusBadRequest, map[string]string{
-		"error":  code,
-		"detail": detail,
-	})
+	httpanswer.BadRequest(w, code, detail)
 }
 
 /* ── Legacy helpers (read endpoints) ───────────────────────────── */
@@ -512,100 +493,30 @@ func firstProvider(req provisioner.Request) string {
 	return req.Provider
 }
 
-// totalWorkerCount sums every Regions slot's WorkerCount, falling back
-// to the legacy singular field.
-func totalWorkerCount(req provisioner.Request) int {
-	if len(req.Regions) > 0 {
-		n := 0
-		for _, rg := range req.Regions {
-			n += rg.WorkerCount
-		}
-		return n
-	}
-	return req.WorkerCount
-}
-
-func buildInfraCompute(dep *Deployment) infraComputeResponse {
-	dep.mu.Lock()
-	defer dep.mu.Unlock()
-
-	region := firstRegion(dep.Request)
-	status := statusForDeployment(dep)
-	fqdn := dep.Request.SovereignFQDN
-
-	clusterName := fqdn
-	if clusterName == "" {
-		clusterName = "cluster-" + dep.ID[:minLen(dep.ID, 8)]
-	}
-	cluster := infraClusterItem{
-		ID:           "cluster-" + dep.ID,
-		Name:         clusterName,
-		ControlPlane: "k3s",
-		Version:      "v1.30",
-		Region:       region,
-		NodeCount:    totalWorkerCount(dep.Request) + 1,
-		Status:       status,
-	}
-
-	nodes := []infraNodeItem{}
-	if len(dep.Request.Regions) > 0 {
-		for ri, rg := range dep.Request.Regions {
-			cpIP := ""
-			if dep.Result != nil && ri == 0 {
-				cpIP = dep.Result.ControlPlaneIP
-			}
-			nodes = append(nodes, infraNodeItem{
-				ID:     "node-cp-" + rg.CloudRegion,
-				Name:   "control-plane-" + rg.CloudRegion,
-				SKU:    rg.ControlPlaneSize,
-				Region: rg.CloudRegion,
-				Role:   "control-plane",
-				IP:     cpIP,
-				Status: status,
+// flattenCompute maps the clusters and Nodes of the topology to the flat
+// legacy shape.
+func flattenCompute(regions []infrastructure.Region) infraComputeResponse {
+	out := infraComputeResponse{Clusters: []infraClusterItem{}, Nodes: []infraNodeItem{}}
+	for _, region := range regions {
+		for _, c := range region.Clusters {
+			out.Clusters = append(out.Clusters, infraClusterItem{
+				ID:           c.ID,
+				Name:         c.Name,
+				ControlPlane: "k3s",
+				Version:      c.Version,
+				Region:       region.Name,
+				NodeCount:    c.NodeCount,
+				Status:       c.Status,
 			})
-			for i := 0; i < rg.WorkerCount; i++ {
-				nodes = append(nodes, infraNodeItem{
-					ID:     "node-w" + itoa(ri) + "-" + itoa(i) + "-" + rg.CloudRegion,
-					Name:   "worker-" + itoa(i+1) + "-" + rg.CloudRegion,
-					SKU:    rg.WorkerSize,
-					Region: rg.CloudRegion,
-					Role:   "worker",
-					IP:     "",
-					Status: status,
+			for _, n := range c.Nodes {
+				out.Nodes = append(out.Nodes, infraNodeItem{
+					ID: n.ID, Name: n.Name, SKU: n.SKU, Region: n.Region,
+					Role: n.Role, IP: n.IP, Status: n.Status,
 				})
 			}
 		}
-	} else {
-		cpIP := ""
-		if dep.Result != nil {
-			cpIP = dep.Result.ControlPlaneIP
-		}
-		nodes = append(nodes, infraNodeItem{
-			ID:     "node-cp-" + dep.ID,
-			Name:   "control-plane",
-			SKU:    dep.Request.ControlPlaneSize,
-			Region: region,
-			Role:   "control-plane",
-			IP:     cpIP,
-			Status: status,
-		})
-		for i := 0; i < dep.Request.WorkerCount; i++ {
-			nodes = append(nodes, infraNodeItem{
-				ID:     "node-w-" + itoa(i) + "-" + dep.ID,
-				Name:   "worker-" + itoa(i+1),
-				SKU:    dep.Request.WorkerSize,
-				Region: region,
-				Role:   "worker",
-				IP:     "",
-				Status: status,
-			})
-		}
 	}
-
-	return infraComputeResponse{
-		Clusters: []infraClusterItem{cluster},
-		Nodes:    nodes,
-	}
+	return out
 }
 
 func buildInfraNetwork(dep *Deployment) infraNetworkResponse {
@@ -638,13 +549,6 @@ func buildInfraNetwork(dep *Deployment) infraNetworkResponse {
 		DRGs:          []infraDRGItem{},
 		Peerings:      []infraPeeringItem{},
 	}
-}
-
-func minLen(s string, max int) int {
-	if len(s) < max {
-		return len(s)
-	}
-	return max
 }
 
 // itoa avoids strconv just for the int→string formatting.

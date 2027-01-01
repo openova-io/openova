@@ -65,7 +65,7 @@ func (f *fixture) freeze(t *testing.T, file string) *pivot.StoredState {
 }
 
 // hand puts one state into the custody bundle, as the parent does when it sends
-// a newer one.
+// a newer one, and with a new unit its variables.
 func (f *fixture) hand(t *testing.T, file, lineage string, serial int) {
 	t.Helper()
 	var files map[string]string
@@ -73,6 +73,9 @@ func (f *fixture) hand(t *testing.T, file, lineage string, serial int) {
 		t.Fatal(err)
 	}
 	files[file] = base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf(`{"version":4,"serial":%d,"lineage":%q}`, serial, lineage)))
+	if vars := strings.TrimSuffix(file, stateName) + varsName; files[vars] == "" {
+		files[vars] = base64.StdEncoding.EncodeToString([]byte(unitVars))
+	}
 	b, _ := json.Marshal(files)
 	f.store.data[custodyPath]["files"] = string(b)
 }

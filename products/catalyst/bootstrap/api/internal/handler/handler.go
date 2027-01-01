@@ -3,11 +3,9 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
-	"strconv"
 	"sync"
 	"time"
 
@@ -22,6 +20,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/egresshold"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobwatch"
@@ -66,13 +65,13 @@ type Handler struct {
 	dynadotAPIKey    string
 	dynadotAPISecret string
 
-	// loops is the one list of the loops this process runs for a deployment
+	// Loops is the one list of the loops this process runs for a deployment
 	// now (SOV-340): the cluster-mesh loop and its startup retry add
 	// themselves when they start and remove themselves when they return.
 	// Start refuses a second copy of a loop that runs already (#4811), so the
 	// startup retry racing markPhase1Done / converged-late, or two restore
 	// passes, is a cheap no-op. standingLoops reads it.
-	loops lifecycle.Loops
+	Loops lifecycle.Loops
 	// followerDeliveries — when a pass last changed a follower region's inputs (#7902, crossregion.InputSync).
 	followerDeliveries crossregion.Deliveries
 	// WiringGit — commits the wiring of this Sovereign's regions once Flux owns it (SOV-650); nil without a commit library.
@@ -327,10 +326,10 @@ type Handler struct {
 	// runAutoEstablishClusterMesh wrapper re-runs the idempotent
 	// AutoEstablishClusterMesh until every region is fully meshed:
 	// exponential backoff from InitialBackoff doubling to MaxBackoff,
-	// one attempt bounded by AttemptTimeout. Zero falls back to the
-	// clusterMeshRetry*Default constants in clustermesh.go. Tests inject
-	// sub-second values so the retry loop converges in milliseconds;
-	// production leaves all three at zero.
+	// one attempt bounded by AttemptTimeout, the loop itself by no time.
+	// Zero falls back to the clusterMeshRetry*Default constants in
+	// clustermesh.go. Tests inject sub-second values so the retry loop
+	// converges in milliseconds; production leaves all three at zero.
 	clusterMeshRetryInitialBackoff time.Duration
 	clusterMeshRetryMaxBackoff     time.Duration
 	clusterMeshAttemptTimeout      time.Duration
@@ -390,7 +389,7 @@ type Handler struct {
 	// the deployment is still in `phase1-watching` (i.e. mid-converge).
 	// The operator can override with `?force=true` query param. Zero
 	// falls back to env var (CATALYST_WIPE_MIN_LIFE_PROTECTION) →
-	// DefaultWipeMinLifeProtection (30m). Tests inject a tiny value
+	// lifecycle.DefaultWipeMinLife (30m). Tests inject a tiny value
 	// (e.g. 100ms) to exercise the protection path in milliseconds.
 	//
 	// The threshold is sized vs the Phase-1 watcher's overall budget
@@ -603,17 +602,6 @@ type Handler struct {
 	// from CATALYST_CATALOG_URL; tests inject a stub via
 	// SetCatalogClient.
 	catalogClient CatalogClient
-
-	// ── Keycloak admin proxy (EPIC-3 #1098 slice U2/U3/U4) ─────────
-	// kcAdminClient — proxy seam the keycloak_proxy.go handlers
-	// consume to satisfy U2 (user search), U3 (group browser), U4
-	// (role browser). Nil-tolerant: when nil the proxy handlers
-	// resolve via h.keycloakClientFor() (auth_handover.go); when both
-	// are nil the endpoints return 503 ("keycloak-not-configured").
-	// Tests inject a stub directly via SetKCAdminClient — production
-	// leaves this nil and lets the lazy resolver in keycloak_proxy.go
-	// build the client from env on first call.
-	kcAdminClient KeycloakAdminClient
 
 	// ── Blueprint publishing (EPIC-2 #1097 slice T+O+P) ───────────
 	// giteaClient — the unified Gitea client used by the
@@ -994,82 +982,4 @@ func (h *Handler) SetMimirURL(u string) { h.mimirURL = u }
 func (h *Handler) SetMimirHTTPClient(c *http.Client) { h.mimirHTTPClient = c }
 
 // writeJSON serializes v as JSON with the given status code.
-//
-// For error responses (code >= 400), the body is enriched at the seam with
-// two extra fields — `status` (numeric, e.g. 403) and `code` (string token,
-// e.g. "403") — so debuggers, non-Playwright clients, and assertion frameworks
-// that scan the body for the literal status code (matrix tests, curl pipes,
-// log greps) can find it without parsing HTTP headers separately. This is API
-// best-practice: the status code belongs in BOTH the header and the body.
-//
-// Backward-compat: existing fields (`error`, `detail`, etc.) are preserved
-// untouched. Enrichment only adds `status` / `code` when they are not already
-// present and only applies to map[string]any / map[string]string / structs.
-// Non-object bodies (slices, scalars) are left unchanged — those have no key
-// space to enrich without breaking the JSON shape.
-//
-// 2xx/3xx responses are NEVER enriched (they typically carry domain payloads
-// where injecting an HTTP status field would be confusing).
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	if code >= 400 {
-		v = enrichErrorBody(code, v)
-	}
-	json.NewEncoder(w).Encode(v) //nolint:errcheck
-}
-
-// enrichErrorBody injects `status` (int) and `code` (string) fields into the
-// JSON body for error responses, when the body is a map or convertible to one.
-// If the body is already a map containing those keys, the original values win
-// (caller intent is preserved). Non-object bodies pass through unchanged.
-func enrichErrorBody(code int, v any) any {
-	codeStr := strconv.Itoa(code)
-	switch m := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(m)+2)
-		for k, val := range m {
-			out[k] = val
-		}
-		if _, ok := out["status"]; !ok {
-			out["status"] = code
-		}
-		if _, ok := out["code"]; !ok {
-			out["code"] = codeStr
-		}
-		return out
-	case map[string]string:
-		out := make(map[string]any, len(m)+2)
-		for k, val := range m {
-			out[k] = val
-		}
-		if _, ok := out["status"]; !ok {
-			out["status"] = code
-		}
-		if _, ok := out["code"]; !ok {
-			out["code"] = codeStr
-		}
-		return out
-	case nil:
-		return map[string]any{"status": code, "code": codeStr}
-	default:
-		// Struct or other shape — round-trip through JSON to inject fields.
-		// If marshalling fails or the result is not an object, fall back to
-		// the original value (don't break existing contracts).
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return v
-		}
-		var asMap map[string]any
-		if err := json.Unmarshal(raw, &asMap); err != nil || asMap == nil {
-			return v
-		}
-		if _, ok := asMap["status"]; !ok {
-			asMap["status"] = code
-		}
-		if _, ok := asMap["code"]; !ok {
-			asMap["code"] = codeStr
-		}
-		return asMap
-	}
-}
+func writeJSON(w http.ResponseWriter, code int, v any) { httpanswer.JSON(w, code, v) }

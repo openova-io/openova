@@ -7,7 +7,9 @@
  * traffic-on. Everything is read from the Continuum CRs' OWN status as
  * the live k8s stream delivers them (one copy per region): the Ready
  * condition and status.activity[] are rendered verbatim through the D7
- * StatusBadge / StatusReason — no derivation here. Each member links to
+ * StatusBadge / StatusReason — no derivation here. Whether the loss of a
+ * region is covered comes from the condition RegionLossCovered, per database
+ * and, on top, for the installation (the worst of them). Each member links to
  * its own resource pages (the Application and its Continuum).
  *
  * There is no action on this page. A transition is started by changing the
@@ -17,10 +19,23 @@
 import { useMemo } from 'react'
 import { useCloud } from '../CloudPage'
 import type { K8sObject } from '@/widgets/architecture-graph/useK8sCacheStream'
-import { TRANSITION_PHASES, groupContinuums, phaseEntry } from './continuumDashboard.model'
+import { TRANSITION_PHASES, groupContinuums, installationRegionLoss, phaseEntry, type RegionLoss } from './continuumDashboard.model'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { StatusBadge, StatusReason } from '@/components/status/StatusBadge'
 import { resourceDetailHref } from './resource.api'
+
+/** The answer, since when it stands, and why. */
+function RegionLossCell({ loss, testId }: { loss: RegionLoss; testId: string }) {
+  return (
+    <>
+      <StatusBadge status={loss} testId={`${testId}-state`} />
+      <div className="text-xs text-[var(--color-text-dim)]">
+        {loss.since ? <div data-testid={`${testId}-since`}>since {loss.since}</div> : null}
+        <StatusReason status={{ message: loss.message }} testId={`${testId}-why`} />
+      </div>
+    </>
+  )
+}
 
 export function ContinuumDashboard() {
   const { k8sSnapshot, k8sStatus, k8sRevision, deploymentId } = useCloud()
@@ -36,6 +51,7 @@ export function ContinuumDashboard() {
     return groupContinuums(objs)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [k8sSnapshot, k8sRevision])
+  const installation = installationRegionLoss(groups)
 
   return (
     <div data-testid="continuum-dashboard">
@@ -46,6 +62,12 @@ export function ContinuumDashboard() {
           Continuum; a move is started by changing Primary in the Application's placement.
         </p>
       </div>
+      {installation ? (
+        <section className="mb-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-2)] p-4" data-testid="continuum-region-loss">
+          <h3 className="mb-1 text-sm font-semibold">Loss of a region</h3>
+          <RegionLossCell loss={installation} testId="continuum-region-loss" />
+        </section>
+      ) : null}
       {groups.length === 0 ? (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-2)] p-6 text-sm text-[var(--color-text-dim)]" data-testid="continuum-dashboard-empty">
           {k8sStatus === 'connecting' ? 'Connecting to live cluster stream…' : 'No Continuum objects — no Application is placed across regions with a primary to move.'}
@@ -97,6 +119,7 @@ export function ContinuumDashboard() {
                     <th className="px-2 py-1 text-left font-medium">Member</th>
                     <th className="px-2 py-1 text-left font-medium">Status</th>
                     <th className="px-2 py-1 text-left font-medium">Primary</th>
+                    <th className="px-2 py-1 text-left font-medium">Region loss</th>
                     {TRANSITION_PHASES.map((p) => (
                       <th key={p} className="px-2 py-1 text-left font-medium">{p}</th>
                     ))}
@@ -132,6 +155,13 @@ export function ContinuumDashboard() {
                       <td className="px-2 py-1 font-mono text-xs">
                         <div>{m.committed ?? '—'}</div>
                         {m.desired && m.desired !== m.committed ? <div className="text-[var(--color-text-dim)]">→ {m.desired}</div> : null}
+                      </td>
+                      <td className="px-2 py-1" data-testid={`continuum-member-${m.namespace}-${m.name}-region-loss`}>
+                        {m.regionLoss ? (
+                          <RegionLossCell loss={m.regionLoss} testId={`continuum-member-${m.namespace}-${m.name}-region-loss`} />
+                        ) : (
+                          <span className="text-[var(--color-text-dim)]">—</span>
+                        )}
                       </td>
                       {TRANSITION_PHASES.map((p) => {
                         const e = phaseEntry(m, p)

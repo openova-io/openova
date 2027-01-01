@@ -54,7 +54,8 @@ replica Cluster pins its client CA to the shared `-primary-ca`
 {{- $activePrimary := "" }}
 {{- if $planned }}{{- $activePrimary = include "cnpg-pair.activePrimary" . }}{{- end }}
 {{- $selfPrimary := or (not $planned) (eq $activePrimary (include "cnpg-pair.primaryName" .)) }}
-{{- $syncFence := and (not $demoted) $selfPrimary }}
+{{- $fence := dict "ctx" . "instances" .Values.cnpgPair.primary.instances "peer" (include "cnpg-pair.replicaName" .) }}
+{{- $syncFence := and (not $demoted) $selfPrimary (include "cnpg-pair.syncOn" $fence) }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -70,6 +71,9 @@ metadata:
     catalyst.openova.io/cnpg-pair-name: {{ include "cnpg-pair.fullname" . | quote }}
     {{- with (include "cnpg-pair.topologyAnnotations" . | trim) }}
     {{- . | nindent 4 }}
+    {{- end }}
+    {{- if (include "cnpg-pair.peerRule" $fence) }}
+    openova.io/peer-standby-rule: "true"
     {{- end }}
 spec:
   {{- if .Values.cnpgPair.application.enabled }}
@@ -295,6 +299,10 @@ spec:
       by default, which equals `cnpg-pair.replicaName` (verified live:
       application_name=cnpg-pair-bp-cnpg-pair-replica).
 
+      Under the topology contract a local instance confirms too, never instead
+      of the other region while that one is asked for: ADR-0054 and
+      cnpg-pair.synchronous in _helpers.tpl.
+
       Mode "async" exists for forensic / lab use only; the rendered
       manifest then omits both the parameter AND the synchronous block,
       falling back to the PostgreSQL default (synchronous_commit=on,
@@ -309,10 +317,10 @@ spec:
       (replica-cluster.yaml renders the mirror block naming THIS cluster
       when region-B is the designated primary).
       */ -}}
-      {{- if and $syncFence (eq (default "sync" .Values.cnpgPair.replication.mode) "sync") }}
-      synchronous_commit: {{ default "remote_apply" .Values.cnpgPair.replication.sync.commit | quote }}
+      {{- if $syncFence }}
+      synchronous_commit: {{ include "cnpg-pair.syncCommit" $fence | quote }}
       {{- end }}
-    {{- if and $syncFence (eq (default "sync" .Values.cnpgPair.replication.mode) "sync") }}
+    {{- if $syncFence }}
     # ── Synchronous replication — CNPG-native (NOT a raw parameter) ────
     # method=first + number=N + standbyNamesPre:[<replica>] +
     # maxStandbyNamesFromCluster:0 renders
@@ -322,18 +330,12 @@ spec:
     # zero-tx-loss bar: COMMIT blocks when fewer than `number` healthy
     # synchronous standbys are connected (the Pillar-3 durability claim).
     # See the #3740 note above for why standbyNamesPre is REQUIRED here.
+    # The other region's member streams under its Cluster name
+    # (cnpg-pair.replicaName). Without the topology contract it is the only
+    # synchronous target; under the contract the write waits for it and for one
+    # local instance once Continuum has seen it follow (ADR-0054).
     synchronous:
-      method: first
-      number: {{ int (default 1 .Values.cnpgPair.replication.sync.numSync) }}
-      dataDurability: required
-      # Exclude the local cluster's own Pods from synchronous_standby_names
-      # so the cross-region replica is the ONLY synchronous target (a local
-      # region-A HA peer acking sync would leave the replica async → RPO>0).
-      maxStandbyNamesFromCluster: 0
-      # The cross-region replica's application_name == its Cluster CR name
-      # (CNPG externalCluster streaming default) == cnpg-pair.replicaName.
-      standbyNamesPre:
-        - {{ include "cnpg-pair.replicaName" . | quote }}
+      {{- include "cnpg-pair.synchronous" $fence | nindent 6 }}
     {{- end }}
 
   # ── Replication-source Service (managed by CNPG, annotated for ──────

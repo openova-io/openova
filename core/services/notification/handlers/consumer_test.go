@@ -141,8 +141,9 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 			wantSub: "Payment confirmation",
 		},
 		{
-			name: "provision.app_ready enriches and sends",
-			event: mkEventTenant(t, "provision.app_ready", "tenant-abc", map[string]any{
+			name: "tenant.app_result.v1 ready: enriches and sends",
+			event: mkEventTenant(t, "tenant.app_result.v1", "tenant-abc", map[string]any{
+				"outcome":  "ready",
 				"app_slug": "ghost",
 				"app_id":   "app-1",
 				"action":   "install",
@@ -151,8 +152,9 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 			wantSub: "ghost is ready on Acme Inc",
 		},
 		{
-			name: "provision.app_removed enriches and sends",
-			event: mkEventTenant(t, "provision.app_removed", "tenant-abc", map[string]any{
+			name: "tenant.app_result.v1 removed: enriches and sends",
+			event: mkEventTenant(t, "tenant.app_result.v1", "tenant-abc", map[string]any{
+				"outcome":  "removed",
 				"app_slug": "wordpress",
 				"action":   "uninstall",
 			}),
@@ -160,14 +162,19 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 			wantSub: "wordpress uninstalled from Acme Inc",
 		},
 		{
-			name: "provision.app_failed surfaces error",
-			event: mkEventTenant(t, "provision.app_failed", "tenant-abc", map[string]any{
+			name: "tenant.app_result.v1 failed: surfaces error",
+			event: mkEventTenant(t, "tenant.app_result.v1", "tenant-abc", map[string]any{
+				"outcome":  "failed",
 				"app_slug": "redis",
 				"action":   "install",
 				"error":    "pod crashed",
 			}),
 			wantTo:  "owner@acme.example",
 			wantSub: "redis install failed on Acme Inc",
+		},
+		{
+			name:  "provision.app_ready is no result and sends nothing",
+			event: mkEventTenant(t, "provision.app_ready", "tenant-abc", map[string]any{"app_slug": "ghost"}),
 		},
 		{
 			name: "provision.completed tells the owner",
@@ -228,6 +235,7 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 			cap.mu.Lock()
 			cap.sent = nil
 			cap.mu.Unlock()
+			tc.event.ID = tc.name // three outcomes are one type, not one event
 			sub := &scriptedSubscriber{events: []*events.Event{tc.event}}
 			if err := h.StartConsumer(context.Background(), sub); err != nil && err != errStopIteration {
 				t.Fatalf("unexpected err: %v", err)
@@ -265,7 +273,7 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 // disabled by configuration.
 func TestHandler_AppReadyWithoutEnricher(t *testing.T) {
 	h := &Handler{Mailer: &captureMailer{}, Enricher: nil, Ledger: newMemoryLedger()}
-	evt := mkEventTenant(t, "provision.app_ready", "tenant-xyz", map[string]any{"app_slug": "ghost"})
+	evt := mkEventTenant(t, "tenant.app_result.v1", "tenant-xyz", map[string]any{"outcome": "ready", "app_slug": "ghost"})
 	sub := &scriptedSubscriber{events: []*events.Event{evt}}
 	if err := h.StartConsumer(context.Background(), sub); err != nil && err != errStopIteration {
 		t.Fatalf("unexpected err: %v", err)

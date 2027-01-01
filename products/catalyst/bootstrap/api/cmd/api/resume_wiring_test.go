@@ -165,6 +165,25 @@ func TestResumeAfterRestartStartsRestoredWork(t *testing.T) {
 		"statement of its body — main's only path to start the restored work is gone")
 }
 
+// TestResumeAfterRestartFinishesTheReleases: the start goes on from the notes
+// of the released children, after the restored work has started.
+func TestResumeAfterRestartFinishesTheReleases(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "resume.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse resume.go: %v", err)
+	}
+	started := false
+	for _, stmt := range findFunc(file, "resumeAfterRestart").Body.List {
+		if stmtCalls(stmt, func(c *ast.CallExpr) bool { return isMethodCall(c, "StartRestored") }) {
+			started = true
+		}
+		if g, ok := stmt.(*ast.GoStmt); ok && started && isMethodCall(g.Call, "Resume") {
+			return
+		}
+	}
+	t.Fatal("resumeAfterRestart does not start Custody.Resume after StartRestored: what a release left to remove stays")
+}
+
 func findFunc(file *ast.File, name string) *ast.FuncDecl {
 	for _, decl := range file.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == name {

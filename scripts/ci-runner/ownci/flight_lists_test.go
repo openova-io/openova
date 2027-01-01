@@ -13,12 +13,14 @@ import (
 const (
 	flightWorkflow = "release-flight.yaml"
 	gateWorkflow   = gateOfAnInstallation
+	nightWorkflow  = "release-night-end.yaml"
 )
 
 // The names that can wipe or reach a Sovereign: the mothership's key and the kubeconfigs of the
 // parent and of the two regions, and the mailbox that gets the owner's sign-in code. Only the
-// flight and the gate of an installation receive them, and the update of the standing installation
-// the three kubeconfigs of that installation, from its own folder. It never gets the mothership's key.
+// flight and the gate of an installation receive them, the removal of a night's installation the key
+// alone, and the update of the standing installation the three kubeconfigs of that installation, from
+// its own folder. It never gets the mothership's key.
 var wipeCapable = []string{"ACCEPTANCE_KUBECONFIG_A", "ACCEPTANCE_KUBECONFIG_B", "ACCEPTANCE_OWNER_ADDRESS", "ACCEPTANCE_OWNER_MAILBOX", "ACCEPTANCE_PARENT_KUBECONFIG", "CATALYST_MOTHERSHIP_KEY"}
 
 // What push-secrets.txt hands a dispatch of the flight, of the gate and of the standing one: exactly their named
@@ -26,6 +28,7 @@ var wipeCapable = []string{"ACCEPTANCE_KUBECONFIG_A", "ACCEPTANCE_KUBECONFIG_B",
 var flightAndGateSecrets = map[string]string{
 	flightWorkflow:   "ACCEPTANCE_OWNER_ADDRESS ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN CATALYST_MOTHERSHIP_KEY GITHUB_TOKEN OWNCI_REGISTRY_TOKEN",
 	gateWorkflow:     "ACCEPTANCE_KUBECONFIG_A ACCEPTANCE_KUBECONFIG_B ACCEPTANCE_OWNER_MAILBOX ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_WRITER_KEY",
+	nightWorkflow:    "CATALYST_MOTHERSHIP_KEY GITHUB_TOKEN OWNCI_REGISTRY_TOKEN",
 	standingWorkflow: "ACCEPTANCE_KUBECONFIG_A ACCEPTANCE_KUBECONFIG_B ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_WRITER_KEY",
 }
 
@@ -57,7 +60,8 @@ func TestAWipeCapableSecretGoesToTheFlightAndTheGateOnly(t *testing.T) {
 		}
 		// The standing installation: its three kubeconfigs alone, from the folder no flight fills.
 		standing := l.workflow == standingWorkflow && strings.Contains(l.name, "_KUBECONFIG")
-		if l.workflow != flightWorkflow && l.workflow != gateWorkflow && !standing {
+		night := l.workflow == nightWorkflow && l.name == "CATALYST_MOTHERSHIP_KEY"
+		if l.workflow != flightWorkflow && l.workflow != gateWorkflow && !standing && !night {
 			t.Errorf("push-secrets.txt gives %s to %q: only %s and %s may receive it", l.name, l.workflow, flightWorkflow, gateWorkflow)
 		}
 		if standing != strings.HasPrefix(l.file, "/dev/shm/ownci-train/standing/") {

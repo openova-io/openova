@@ -277,6 +277,7 @@ spec:
           readinessProbe: {tcpSocket: {port: 81}}
           {{- end }}
 `,
+	readersFile: secretList(""),
 	"clusters/_template/bootstrap-kit/kustomization.yaml": "resources:\n  - 01-engine.yaml\n  - 02-policies.yaml\n  - 03-app.yaml\n",
 }
 

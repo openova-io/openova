@@ -21,7 +21,14 @@
 #      it is mounted, and it lives the shortest time a kubelet gives;
 #  11. kit slot 13, filled as Flux fills it, gives the API the parent's address
 #      and its token, and without an address the own service's address;
-#  12. the literal manifest beside the template names both, empty: no caller.
+#  12. the literal manifest beside the template, which the Flux object of a
+#      parent applies: both addresses come from one optional ConfigMap and
+#      from nowhere else (without it nothing is offered), a change of it
+#      restarts the API, it is no caller of
+#      another parent, and it mounts the token of its own service exactly as
+#      the template does, where the API reads it;
+#  13. with the namespace of that manifest as api.namespace, the notification
+#      chart admits this Pod and lets its account register callers.
 # Usage: bash tests/notification-offer.sh [CHART_DIR]
 set -euo pipefail
 
@@ -109,7 +116,7 @@ for bad in http://notices.example.org https://notices.example.org/ https://notic
 done
 
 # 10. The wanted values are read from the parent's code, never written here.
-constant() { sed -n "s/^[[:space:]]*$2[[:space:]]*= \"\([^\"]*\)\"\$/\1/p" "$1"; } # FILE NAME
+constant() { sed -n "s/^[[:space:]]*$2[[:space:]]*= \"\([^\"]*\)\"\( *\/\/.*\)\{0,1\}\$/\1/p" "$1"; } # FILE NAME
 callers_path="$(constant "$root/core/services/notification/internal/caller/tokens.go" callersPath)"
 api_subject="$(constant "$root/products/catalyst/bootstrap/api/internal/notifycallers/notifycallers.go" APISubject)"
 if [ -z "$callers_path" ] || [ -z "$api_subject" ]; then
@@ -146,7 +153,38 @@ expect "slot 13 without a parent's address: no token" "$(pod "$TMP/slot-none.yam
 
 # 12
 literal=templates/api-deployment-kustomize.yaml
-expect "the literal manifest: no address" "$(value "$literal" CATALYST_NOTIFICATION_URL)" "CATALYST_NOTIFICATION_URL="
+offer_entry() { # NAME: the whole env entry, so a literal value beside the reference is seen
+  pod "$literal" ".containers[] | select(.name == \"catalyst-api\") | .env[] | select(.name == \"$1\")" | yq -o=json -I=0 '.'
+}
+from_offer() { printf '{"name":"%s","valueFrom":{"configMapKeyRef":{"name":"notification-offer","key":"%s","optional":true}}}' "$1" "$2"; }
+expect "the literal manifest: the service's address" "$(offer_entry CATALYST_NOTIFICATION_URL)" "$(from_offer CATALYST_NOTIFICATION_URL url)"
+expect "the literal manifest: the address for the children" "$(offer_entry CATALYST_NOTIFICATION_PUBLIC_URL)" "$(from_offer CATALYST_NOTIFICATION_PUBLIC_URL publicURL)"
+expect "the literal manifest: a change of the offer restarts the API" \
+  "$(yq '.metadata.annotations["configmap.reloader.stakater.com/reload"]' "$literal" | tr ',' '\n' | grep -c -x notification-offer || true)" 1
 expect "the literal manifest: no caller token" "$(value "$literal" CATALYST_NOTIFICATION_TOKEN_FILE)" "CATALYST_NOTIFICATION_TOKEN_FILE="
+own_volume='.volumes[] | select(.name == "notification-token")'
+own_mount='.containers[] | select(.name == "catalyst-api") | .volumeMounts[] | select(.name == "notification-token")'
+for part in "$own_volume" "$own_mount"; do
+  expect "the literal manifest: the token as in the template" "$(pod "$literal" "$part" | yq -o=json -I=0 '.')" "$(pod "$TMP/none.yaml" "$part" | yq -o=json -I=0 '.')"
+done
+token_file="$(constant "$root/products/catalyst/bootstrap/api/internal/notifycallers/notifycallers.go" DefaultTokenFile)"
+expect "the literal manifest: the token is where the API reads it" "$(pod "$literal" "$own_mount | .mountPath")/$(pod "$literal" "$own_volume | .projected.sources[] | .serviceAccountToken.path")" "$token_file"
+
+# 13
+api_namespace="$(yq '.namespace' templates/kustomization.yaml)"
+notification="$TMP/platform/notification/chart" # a copy beside its library: the tree stays as it is
+mkdir -p "$TMP/platform/notification/chart" "$TMP/platform/secrets-lib/chart"
+cp -r "$root/platform/notification/chart/." "$notification"
+cp -r "$root/platform/secrets-lib/chart/." "$TMP/platform/secrets-lib/chart"
+(cd "$root" && bash scripts/helm-dep.sh build "$notification") > /dev/null
+helm template notification "$notification" --namespace notification --set global.sovereignFQDN=t01.example.org \
+  --api-versions apps/v1/Deployment --api-versions postgresql.cnpg.io/v1 --api-versions cilium.io/v2 \
+  --set "api.namespace=$api_namespace" > "$TMP/service.yaml"
+expect "the service admits the Pod of the literal manifest" \
+  "$(yq -N 'select(.kind == "CiliumNetworkPolicy" and .metadata.name == "notification") | .spec.ingress[0].fromEndpoints[] | .matchLabels["k8s:io.kubernetes.pod.namespace"] + "/" + .matchLabels["k8s:app.kubernetes.io/name"]' "$TMP/service.yaml")" \
+  "$api_namespace/$(yq 'select(.kind == "Deployment" and .metadata.name == "catalyst-api") | .spec.template.metadata.labels["app.kubernetes.io/name"]' "$literal")"
+expect "the account of the literal manifest registers callers" \
+  "$(yq -N 'select(.kind == "Deployment" and .metadata.name == "notification") | .spec.template.spec.containers[0].env[] | select(.name == "NOTIFICATION_ADMIN_SUBJECTS") | .value' "$TMP/service.yaml")" \
+  "system:serviceaccount:$api_namespace:$(pod "$literal" .serviceAccountName)"
 
 exit "$fail"

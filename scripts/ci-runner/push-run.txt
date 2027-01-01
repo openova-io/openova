@@ -112,6 +112,9 @@ release-gate.yaml timeout=12h
 # any other dispatch is a rehearsal: it does every read and check and stops before the wipe. Its jobs end inside 640 minutes (rules 90, flight 240, ready 300, end 10), so
 # the 12 hours never kill its last job, which shreds the keys.
 release-flight.yaml timeout=12h
+# Dispatched by `ownci night` only (docs/RUNBOOKS.md 0.10): it removes the installation that night made, by its mark.
+# Its one job ends inside 200 minutes, so the 4 hours of the machine never kill the step that shreds the key.
+release-night-end.yaml
 # Started by `run-push.sh -dispatch warmup-bastion-harbor.yaml ref=<ref>` (no push trigger; the
 # cut's commit carries [skip ci]) and run as the job warmup-bastion-harbor of catalyst-build and
 # blueprint-release: it copies every first-party image the ref pins from ghcr into the parent

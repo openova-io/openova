@@ -66,6 +66,7 @@ func (c *ckWorld) copyTo(n *ckWorld) *ckWorld {
 	}
 	// The cloud.
 	n.cloud.names, n.cloud.log, n.cloud.gone = maps.Clone(c.cloud.names), slices.Clone(c.cloud.log), maps.Clone(c.cloud.gone)
+	n.cloud.address = c.cloud.address
 	n.cloud.keys = map[string]*ckCloudKey{}
 	for ak, k := range c.cloud.keys {
 		of := *k

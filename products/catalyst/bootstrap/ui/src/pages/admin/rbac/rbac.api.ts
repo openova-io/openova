@@ -19,6 +19,7 @@
 
 import { API_BASE } from '@/shared/config/urls'
 import { authedFetch } from '@/shared/lib/authedFetch'
+import { ReadError } from '@/shared/lib/refusedRead'
 
 /* ── Tier vocab ───────────────────────────────────────────────────── */
 
@@ -436,7 +437,7 @@ export async function getAccessMatrix(
   const res = await authedFetch(url, { headers: { Accept: 'application/json' } })
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
-    throw new Error(`rbac/access-matrix: HTTP ${res.status} ${detail}`)
+    throw new ReadError(res.status, `rbac/access-matrix: HTTP ${res.status} ${detail}`)
   }
   return res.json()
 }
@@ -503,7 +504,7 @@ export async function listRBACAudit(
   const res = await authedFetch(url, { headers: { Accept: 'application/json' } })
   if (!res.ok && res.status !== 503) {
     const detail = await res.text().catch(() => '')
-    throw new Error(`audit/rbac: HTTP ${res.status} ${detail}`)
+    throw new ReadError(res.status, `audit/rbac: HTTP ${res.status} ${detail}`)
   }
   if (res.status === 503) {
     // Audit bus not wired — surface as empty list. The UI renders an

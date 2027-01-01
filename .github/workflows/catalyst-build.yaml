@@ -59,6 +59,9 @@ on:
       - 'package-lock.json'
       # The package the API writes the hand-over archive with (SOV-655).
       - 'core/controllers/pkg/custodybundle/**'
+      # The rule of an Organization's own sign-in, which the two controllers read
+      # too (ACC-657).
+      - 'core/controllers/pkg/orgsignin/**'
       # The session check of the API, shared with the catalog service (ACC-617).
       - 'core/services/shared/sessions/**'
       - 'core/services/shared/endedsessions/**'

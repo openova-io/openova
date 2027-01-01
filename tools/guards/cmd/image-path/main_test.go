@@ -121,7 +121,7 @@ func TestProbe(t *testing.T) {
 	want(t, "first-party image absent from the hosted project", rc, 1, out, `(?m)^IMAGE-PATH FAIL 1/1: ghcr.io/openova-io/openova/gone:920753e \(MISSING AT THE ORIGIN\)$`)
 
 	rc, out = runWith(t, env, "ghcr.io/openova-io/openova/multi:1\n", fast...)
-	want(t, "a first-party index with its child", rc, 0, out, `(?m)^PASS ghcr.io/openova-io/openova/multi:1 -> .*/openova-io/openova/multi:1 child=sha256:[0-9a-f]{12} blobs=2$`)
+	want(t, "a first-party index with its child", rc, 0, out, `(?m)^PASS ghcr.io/openova-io/openova/multi:1 -> .*/openova-io/openova/multi:1 child=sha256:[0-9a-f]{12} blobs=2 linux/arm64 child=sha256:[0-9a-f]{12} blobs=3$`)
 
 	rc, out = runWith(t, env, "ghcr.io/openova-io/openova/half:1\n", fast...)
 	want(t, "a hosted index whose child is absent is missing at the origin", rc, 1, out, `(?m)^IMAGE-PATH FAIL 1/1: ghcr.io/openova-io/openova/half:1 \(MISSING AT THE ORIGIN\)$`)
@@ -360,7 +360,7 @@ func TestOriginHasBlobs(t *testing.T) {
 	rc, out := runWith(t, env, "ghcr.io/openova-io/openova/no-config:1\n", args...)
 	want(t, "a manifest without its config", rc, 1, out, `(?m)^MISSING AT THE ORIGIN ghcr.io/openova-io/openova/no-config:1: .*/openova-io/openova/no-config:1 serves the manifest sha256:[0-9a-f]+ but not 1 of its 2 blobs, first the config `+stubConfig[:19]+`: copy it again$`)
 	rc, out = runWith(t, env, "ghcr.io/openova-io/openova/no-layer:1\n", args...)
-	want(t, "an index whose child lacks a layer", rc, 1, out, `(?m)^MISSING AT THE ORIGIN ghcr.io/openova-io/openova/no-layer:1: .* but not 1 of its 2 blobs, first layer `+stubLayer1[:19]+`: copy it again$`)
+	want(t, "an index whose child lacks a layer", rc, 1, out, `(?m)^MISSING AT THE ORIGIN ghcr.io/openova-io/openova/no-layer:1: .* but not 1 of its 3 blobs, first layer `+stubLayer1[:19]+`: copy it again$`)
 	rc, out = runWith(t, env, "ghcr.io/openova-io/agenity:1\nghcr.io/openova-io/openova/catalyst-api:1\n", args...)
 	want(t, "a config absent from the pull-through project", rc, 1, out, `(?m)^MISSING AT THE ORIGIN ghcr.io/openova-io/agenity:1: .*/proxy-ghcr/openova-io/agenity:1 serves the manifest`)
 	want(t, "  and only that image is named", rc, 1, out, `(?m)^ORIGIN-HAS FAIL 1/2 `)

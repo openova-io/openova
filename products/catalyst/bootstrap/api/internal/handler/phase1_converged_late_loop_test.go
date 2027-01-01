@@ -42,8 +42,8 @@ func lateFixture(t *testing.T, id string, landed bool, before ...func(*gateFixtu
 		fx.dep.mu.Lock()
 		fx.dep.Status = "wiped"
 		fx.dep.mu.Unlock()
-		for end := time.Now().Add(15 * time.Second); len(fx.h.loops.Standing(id)) > 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-			fx.h.loops.Wake(id)
+		for end := time.Now().Add(15 * time.Second); len(fx.h.Loops.Standing(id)) > 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			fx.h.Loops.Wake(id)
 		}
 		censusHelmReleases = orig
 	})
@@ -155,7 +155,7 @@ func TestConvergedLate_EndsWithTheDeletedRecord(t *testing.T) {
 	lateWait(t, "the first look", func() bool { return looks.Load() >= 1 })
 	fx.h.deployments.Delete(fx.dep.ID)
 	lateWait(t, "the end of the loop", func() bool {
-		return !slices.Contains(fx.h.loops.Standing(fx.dep.ID), "converged-late")
+		return !slices.Contains(fx.h.Loops.Standing(fx.dep.ID), "converged-late")
 	})
 }
 

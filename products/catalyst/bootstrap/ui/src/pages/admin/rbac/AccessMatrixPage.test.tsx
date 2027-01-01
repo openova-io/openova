@@ -138,3 +138,16 @@ describe('MatrixCell', () => {
     expect(screen.getByTestId('t').textContent).toContain('*')
   })
 })
+
+describe('AccessMatrixPage without a list', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('says that the role may not see it, without an empty table beside it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"error":"forbidden"}', { status: 403 })))
+    const { container } = render(withQuery(<AccessMatrixPage initialDeploymentId="dep-1" />))
+    expect((await screen.findByTestId('matrix-err')).textContent).toBe('Your role may not see the access matrix.')
+    expect(container.textContent).not.toMatch(/HTTP|403|forbidden/)
+    expect(screen.queryByTestId('matrix-empty')).toBeNull()
+    expect(container.querySelector('table')).toBeNull()
+  })
+})

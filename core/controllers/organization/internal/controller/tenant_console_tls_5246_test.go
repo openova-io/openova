@@ -472,6 +472,39 @@ func TestConsoleOrgListener_LandsInEverySecondaryRegion_5246(t *testing.T) {
 	if changed {
 		t.Errorf("second pass reported changed=true on a converged 2-region Sovereign — the fan-out is not idempotent")
 	}
+
+	// The peer region's copy goes on into the Organization's namespace there. A
+	// copy written before that rule gets it without a renewal, and a renewed
+	// certificate reaches the region with it.
+	const auto = "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"
+	key := client.ObjectKey{Namespace: consoleTLSDefaultCertNamespace, Name: f.names.CertName}
+	if got := mirrored.Annotations[auto]; got != f.names.Slug {
+		t.Errorf("mirrored TLS Secret is copied into namespace %q, want %q", got, f.names.Slug)
+	}
+	mirrored.Annotations = nil
+	if err := f.region.Update(context.Background(), mirrored); err != nil {
+		t.Fatalf("take the annotations off: %v", err)
+	}
+	for _, crt := range []string{"CERT-BYTES", "RENEWED-BYTES"} {
+		issued := &corev1.Secret{}
+		if err := f.r.Get(context.Background(), key, issued); err != nil {
+			t.Fatalf("read the issued Secret: %v", err)
+		}
+		issued.Data["tls.crt"] = []byte(crt)
+		if err := f.r.Update(context.Background(), issued); err != nil {
+			t.Fatalf("renew: %v", err)
+		}
+		if _, err := f.r.reconcileTenantConsoleTLS(context.Background(), f.org); err != nil {
+			t.Fatalf("pass with %s: %v", crt, err)
+		}
+		got := &corev1.Secret{}
+		if err := f.region.Get(context.Background(), key, got); err != nil {
+			t.Fatalf("read the copy: %v", err)
+		}
+		if string(got.Data["tls.crt"]) != crt || got.Annotations[auto] != f.names.Slug {
+			t.Errorf("copy holds %q for namespace %q, want %q for %q", got.Data["tls.crt"], got.Annotations[auto], crt, f.names.Slug)
+		}
+	}
 }
 
 // ── 2. an unconverged secondary region holds the Org back ────────────────────

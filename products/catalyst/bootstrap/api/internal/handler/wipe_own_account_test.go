@@ -131,6 +131,75 @@ func TestWipe_TheAccessOfAnotherAccountIsRefused(t *testing.T) {
 	}
 }
 
+// After a restart the access is the kept one: the comparison sees it before the
+// platform's own access to the cloud, also in a wipe that goes on by itself.
+func TestWipe_TheKeptAccessIsComparedAfterARestart(t *testing.T) {
+	for _, c := range []struct {
+		name, status, kept, mounted string
+		ends                        string
+	}{
+		{"asked for, the kept access is the installation's", "failed", "OWN-VALUE", "b-secret", "wiped"},
+		{"asked for, the kept access is another account's", "failed", "b-secret", "OWN-VALUE", "refused"},
+		{"it goes on, the kept access is the installation's", "wiping", "OWN-VALUE", "b-secret", "wiped"},
+		{"it goes on, the kept access is another account's", "wiping", "b-secret", "OWN-VALUE", "failed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			useBounds(t, func(*provisioner.KeptKeysBounds) {})
+			useVault(t, newMemVault())
+			h, dep, records := ownInstallation(t, "0a1b2c3d4e5f6d01", ownState, nil)
+			twoCloudFiles(t, map[string]string{"cloud-credential." + accountCloud + ".access_key": c.mounted})
+			req := dep.Request
+			req.Credentials = map[string]string{"access_key": c.kept}
+			if err := keepKeys(h, dep, req, false); err != nil {
+				t.Fatal(err)
+			}
+			dep.mu.Lock()
+			dep.Status, dep.FinishedAt = c.status, time.Now() // the keys of a failed one stay for a day from here
+			dep.mu.Unlock()
+			h.persistDeployment(dep)
+
+			st, err := store.New(records)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h = NewWithStore(silentLogger(), &fakePDM{}, st)
+			dep = loaded(t, h, dep.ID)
+			if c.status == "failed" {
+				w := callWipeDeployment(h, dep.ID, "", `{}`)
+				if c.ends == "refused" {
+					refusedWipe(t, w, dep, twoRoots(t, dep), "credentials.access_key")
+				} else if w.Code != http.StatusAccepted {
+					t.Fatalf("the wipe answered %d: %s", w.Code, w.Body)
+				}
+			}
+			switch c.ends {
+			case "failed": // it did not begin, so it left no report
+				inAMinute(t, "the wipe stopped", func() bool {
+					dep.mu.Lock()
+					defer dep.mu.Unlock()
+					return dep.Status != "wiping" && !dep.wipeInFlight
+				})
+			case "wiped":
+				waitForWipeDone(t, dep, 60*time.Second)
+			}
+			status, text := stateOf(dep)
+			standing, wipes := accountFake.counts()
+			if c.ends == "wiped" {
+				if status != "wiped" || standing != 0 || wipes != 1 || recordStands(t, records, dep.ID) {
+					t.Errorf("status %q (%s), %d objects after %d wipes; want wiped, 0 after 1 and the record closed", status, text, standing, wipes)
+				}
+				return
+			}
+			if status != "failed" || standing != 3 || wipes != 0 || !recordStands(t, records, dep.ID) {
+				t.Errorf("status %q (%s), %d of 3 objects after %d wipes; want failed, 3 after 0 and the record kept", status, text, standing, wipes)
+			}
+			if c.ends == "failed" && !strings.Contains(text, "another account") {
+				t.Errorf("the record does not say why the wipe did not go on: %s", text)
+			}
+		})
+	}
+}
+
 // twoRoots is the work root of dep as refusedWipe reads it, which looks for the
 // folders of two clouds: the second one is written beside the first here.
 func twoRoots(t *testing.T, dep *Deployment) string {

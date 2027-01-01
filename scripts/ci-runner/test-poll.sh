@@ -16,6 +16,7 @@
 #  10. a second round the queue that merges asked for starts once, with its main and its workflows; one that
 #      runs on another main is stopped first; every poll starts that queue.
 #  11. a candidate the standing installation may take starts the unit ownci-standing, once; a dry poll does not.
+#  12. the next step of the night is asked for once a poll, never in a dry one, and its fault stops no run.
 # Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -90,6 +91,7 @@ if [ "$1" = standing ]; then
   [ "$2" = due ] && [ -e "$LAB/due" ] && exit 0
   exit 3
 fi
+if [ "$1" = night ]; then echo "$*" >> "$LAB/nights"; [ ! -e "$LAB/night-red" ]; exit; fi
 [ "$1" = supersede ] || exit 0
 if [ -e "$LAB/end" ]; then
   rm "$LAB/end"
@@ -308,6 +310,23 @@ verdict "11 ... nor by a dry poll" $?
 poll
 [ "$(grep -c -e "--unit=ownci-standing .* standing follow -ci $LAB/ci -here $LAB/src\$" "$LAB/started")" -eq 1 ]
 verdict "11 a candidate is due: one unit takes it" $?
+
+# 12: the poll starts the next step of the night, and a night that cannot go on stops no pull request.
+two
+: > "$LAB/nights"
+poll
+[ "$(cat "$LAB/nights")" = "night poll -ci $LAB/ci -dir $LAB/ci/night -runner $LAB/src" ]
+verdict "12 a poll asks for the next step of the night, once" $?
+two
+touch "$LAB/night-red"
+poll && [ "$(grep -c '^start' "$LAB/list")" -eq 2 ] && grep -q "the night could not go on" "$LAB/out"
+verdict "12 ... a night that cannot go on is said, and the runs still start" $?
+rm "$LAB/night-red"
+two
+: > "$LAB/nights"
+poll OWNCI_POLL_DRY=1
+[ ! -s "$LAB/nights" ]
+verdict "12 ... and a dry poll asks nothing" $?
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

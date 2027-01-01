@@ -66,6 +66,10 @@ type Requirement struct {
 	// ServiceAccount is the one service account of the consumer that reads the binding; empty: every service
 	// account of the consumer's namespace reads it. CheckServiceAccount says which kinds offer it.
 	ServiceAccount string `json:"serviceAccount,omitempty" yaml:"serviceAccount,omitempty"`
+	// BackupOf is the name of the database (the CNPG Cluster the consumer's chart brings) whose backup the bucket
+	// of this entry holds; empty: the bucket is the Application's own. The binding of a backup lies in the backup
+	// tier of the store, which no Pod's role reads (docs/adr/0053). CheckBackupOf says which kinds offer it.
+	BackupOf string `json:"backupOf,omitempty" yaml:"backupOf,omitempty"`
 }
 
 // accountCapability is the one kind whose binding can belong to one service account, and bp-postgres
@@ -76,12 +80,23 @@ const accountCapability = "postgres"
 // account: every release after it keeps one. An installed Application stays on its version until its own update.
 var lastWithoutAccounts = []int{0, 2, 55}
 
+// lastWithoutBackups is the last released chart of bp-object-bucket-managed that refuses the binding of a
+// database's backup. Its shared instance is written once and stays on its version until somebody updates it.
+var lastWithoutBackups = []int{0, 1, 1}
+
 // KeepsAccountBindings reports whether bp-postgres at this version keeps a binding for one service
 // account. A version it cannot read does not.
-func KeepsAccountBindings(version string) bool {
+func KeepsAccountBindings(version string) bool { return releasedAfter(version, lastWithoutAccounts) }
+
+// KeepsBackupBindings reports whether bp-object-bucket-managed at this version writes the binding of a
+// database's backup. A version it cannot read does not.
+func KeepsBackupBindings(version string) bool { return releasedAfter(version, lastWithoutBackups) }
+
+// releasedAfter reports whether version, a chart's x.y.z, is later than last; one it cannot read is not.
+func releasedAfter(version string, last []int) bool {
 	core, _, _ := strings.Cut(version, "-")
 	parts := strings.Split(core, ".")
-	if len(parts) != len(lastWithoutAccounts) {
+	if len(parts) != len(last) {
 		return false
 	}
 	numbers := make([]int, len(parts))
@@ -92,7 +107,7 @@ func KeepsAccountBindings(version string) bool {
 		}
 		numbers[i] = n
 	}
-	return slices.Compare(numbers, lastWithoutAccounts) > 0
+	return slices.Compare(numbers, last) > 0
 }
 
 var serviceAccountName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
@@ -113,6 +128,26 @@ func (r Requirement) CheckServiceAccount(implementation string) error {
 	case implementation != "" && !instances.IsPostgres(implementation):
 		return fmt.Errorf("%q names the service account %s, and %s cannot keep a binding for one service account; choose bp-postgres",
 			r.Alias, r.ServiceAccount, implementation)
+	}
+	return nil
+}
+
+// backupCapability is the one kind that holds the backup of a database: a bucket.
+const backupCapability = "object-storage"
+
+// databaseName is the name of a CNPG Cluster: a DNS label of at most 50 characters, the most CNPG admits.
+var databaseName = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,48}[a-z0-9])?$`)
+
+// CheckBackupOf refuses a backupOf of a requires entry whose kind holds no backup, and one that is not the name
+// of a database. An entry without a backupOf always passes.
+func (r Requirement) CheckBackupOf() error {
+	switch {
+	case r.BackupOf == "":
+		return nil
+	case !databaseName.MatchString(r.BackupOf):
+		return fmt.Errorf("backupOf %q of %q is not the name of a database (a lower-case letter, then lower-case letters, digits and '-', at most 50)", r.BackupOf, r.Alias)
+	case r.Capability != backupCapability:
+		return fmt.Errorf("%q holds the backup of the database %s, and the capability %s holds no backup; only %s does", r.Alias, r.BackupOf, r.Capability, backupCapability)
 	}
 	return nil
 }

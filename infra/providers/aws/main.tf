@@ -856,11 +856,13 @@ locals {
     # REGION_CLOUD_ROUTES turns that controller on; it comes with the range
     # and with the cluster tags of this module, so an installation built
     # before either keeps the controller off (slot 55e's default).
+    # CNPG_OPERATORS (slot 16, CTL-827) is 2 with a worker: the
+    # control plane takes workloads too, so the region has two machines.
     provider_substitutes_yaml = join("", [templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
       default_storage_class  = var.default_storage_class
       clustermesh_proxy_port = var.clustermesh_proxy_port
       node_external_ip_value = aws_eip.cp[r.code].public_ip
-    }), local.site_tunnel_substitutes, "REGION_POD_CIDR: \"${local.region_pod_cidr[r.code]}\"\nREGION_CLOUD_ROUTES: \"true\"\n"])
+    }), local.site_tunnel_substitutes, "REGION_POD_CIDR: \"${local.region_pod_cidr[r.code]}\"\nREGION_CLOUD_ROUTES: \"true\"\nCNPG_OPERATORS: \"${r.worker_count >= 1 ? 2 : 1}\"\n"])
     mesh_peers_json            = local.mesh_peers_json[r.code]
     node_content_version       = var.node_content_version
     parent_defaults_from_image = local.parent_defaults_from_image

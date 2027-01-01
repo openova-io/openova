@@ -39,6 +39,8 @@ on:
       # which holds the packages of every pack).
       - 'core/services/shared/go.mod'
       - 'core/services/shared/go.sum'
+      - 'core/services/shared/endedsessions/**'
+      - 'core/services/shared/sessions/**'
       - 'products/catalyst/bootstrap/api/go.mod'
       - 'products/catalyst/bootstrap/api/go.sum'
       - 'products/catalyst/bootstrap/api/cmd/provider-identity/**'
@@ -65,8 +67,11 @@ on:
       - 'core/controllers/pkg/release/**'
       - 'core/controllers/pkg/upstream/**'
       - 'platform/harbor/chart/templates/release-sync-login-job.yaml'
+      - 'platform/openbao/chart/templates/_config.tpl'
       - 'core/services/shared/go.mod'
       - 'core/services/shared/go.sum'
+      - 'core/services/shared/endedsessions/**'
+      - 'core/services/shared/sessions/**'
       - 'products/catalyst/bootstrap/api/go.mod'
       - 'products/catalyst/bootstrap/api/go.sum'
       - 'products/catalyst/bootstrap/api/cmd/provider-identity/**'
@@ -245,6 +250,7 @@ jobs:
         with:
           ref: ${{ env.IMAGE }}
           digest: ${{ steps.build.outputs.digest }}
+          platforms: linux/amd64,linux/arm64
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
 

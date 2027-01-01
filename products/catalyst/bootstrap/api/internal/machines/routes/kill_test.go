@@ -18,7 +18,6 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 )
 
 const ksPath = "/api/v1/sovereigns/alpha/test-scopes/shop/smoke/kill"
@@ -42,7 +41,7 @@ type ksReply struct {
 }
 
 // ksKill sends a kill and returns the status, the answer and the number of
-// patches sent to the cluster.
+// patches sent to the cluster, each of which must go to the status alone.
 func (f *prFix) ksKill(t *testing.T, tier, path string) (int, ksReply, int) {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, path, nil)
@@ -59,14 +58,17 @@ func (f *prFix) ksKill(t *testing.T, tier, path string) (int, ksReply, int) {
 	for _, act := range f.dyn.Actions() {
 		if act.GetVerb() == "patch" {
 			patches++
+			if act.GetSubresource() != "status" {
+				t.Errorf("the kill patches the scope itself, not its status: %v", act)
+			}
 		}
 	}
 	return w.Code, a, patches
 }
 
-// ksAnnotation is the kill time stored on the scope, read past the reactors;
-// the scope's other annotation must be kept.
-func (f *prFix) ksAnnotation(t *testing.T) string {
+// ksKilledAt is status.killedAt stored on the scope, read past the reactors;
+// the scope's annotations must be kept and none added.
+func (f *prFix) ksKilledAt(t *testing.T) string {
 	t.Helper()
 	o, err := f.dyn.Tracker().Get(testScopes, "shop", "smoke")
 	if err != nil {
@@ -76,35 +78,72 @@ func (f *prFix) ksAnnotation(t *testing.T) string {
 	if !ok {
 		t.Fatalf("the scope is a %T", o)
 	}
-	if u.GetAnnotations()["team"] != "qa" {
-		t.Errorf("the kill dropped the scope's other annotations: %v", u.GetAnnotations())
+	if a := u.GetAnnotations(); len(a) != 1 || a["team"] != "qa" {
+		t.Errorf("the kill changed the scope's annotations: %v", a)
 	}
-	return u.GetAnnotations()[v1alpha1.AnnotationKillRequestedAt]
+	at, _, err := unstructured.NestedString(u.Object, "status", "killedAt")
+	if err != nil {
+		t.Fatalf("read status.killedAt: %v", err)
+	}
+	return at
 }
 
 // TestKillWritesTheTimeOfNow: a sovereign-admin's kill writes the time of the
-// request to the scope's annotation, recorded in the audit stream first, and a
-// second kill writes its own time.
+// request to status.killedAt of the scope, recorded in the audit stream first,
+// and a second kill writes its own time.
 func TestKillWritesTheTimeOfNow(t *testing.T) {
 	f := ksNew()
 	status, got, patches := f.ksKill(t, "admin", ksPath)
 	if status != 200 || got.Error != "" || patches != 1 || got.Namespace != "shop" || got.Name != "smoke" || got.RequestedAt != "2026-12-16T10:00:00Z" || got.RearmAfter != "" {
 		t.Fatalf("kill = %d %+v with %d patches, want 200 shop/smoke at 2026-12-16T10:00:00Z with 1 patch and no re-arm", status, got, patches)
 	}
-	if at := f.ksAnnotation(t); at != got.RequestedAt {
-		t.Errorf("annotation = %q, want %q", at, got.RequestedAt)
+	if at := f.ksKilledAt(t); at != got.RequestedAt {
+		t.Errorf("status.killedAt = %q, want %q", at, got.RequestedAt)
 	}
 	prOperation(t, f.pub.events, "kill testscopes shop/smoke", prOwner, "ok")
-	// The second clock reads in Muscat time: the annotation is still UTC.
+	// The second clock reads in Muscat time: the time written is still UTC.
 	later := prNow.Add(90*time.Minute + 500*time.Millisecond).In(time.FixedZone("UTC+4", 4*60*60))
 	f.rt.Now = func() time.Time { return later }
 	if status, got, patches = f.ksKill(t, "owner", ksPath); status != 200 || patches != 2 || got.RequestedAt != "2026-12-16T11:30:00Z" {
 		t.Errorf("second kill = %d %+v with %d patches, want 200 at 2026-12-16T11:30:00Z", status, got, patches)
 	}
-	if at := f.ksAnnotation(t); at != "2026-12-16T11:30:00Z" {
-		t.Errorf("annotation after the second kill = %q", at)
+	if at := f.ksKilledAt(t); at != "2026-12-16T11:30:00Z" {
+		t.Errorf("status.killedAt after the second kill = %q", at)
 	}
 	prOperation(t, f.pub.events[2:], "kill testscopes shop/smoke", prOwner, "ok")
+}
+
+// TestKillKeepsALaterTime: a time recorded in status.killedAt that is later than
+// now is kept, and it decides which spec.rearmAfter the answer names; an earlier
+// or an unreadable one gives way to the time of now.
+func TestKillKeepsALaterTime(t *testing.T) {
+	const now, rearm = "2026-12-16T10:00:00Z", "2026-12-16T11:00:00Z"
+	for _, c := range []struct{ recorded, want, rearm string }{
+		{"2026-12-16T12:00:00Z", "2026-12-16T12:00:00Z", ""},
+		{"2026-12-16T09:00:00Z", now, rearm},
+		{"yesterday", now, rearm},
+	} {
+		f := ksNew()
+		o, err := f.dyn.Tracker().Get(testScopes, "shop", "smoke")
+		if err != nil {
+			t.Fatalf("read the scope: %v", err)
+		}
+		u := o.(*unstructured.Unstructured)
+		if err := errors.Join(
+			unstructured.SetNestedField(u.Object, c.recorded, "status", "killedAt"),
+			unstructured.SetNestedField(u.Object, rearm, "spec", "rearmAfter"),
+			f.dyn.Tracker().Update(testScopes, u, "shop")); err != nil {
+			t.Fatalf("record a kill at %s: %v", c.recorded, err)
+		}
+		status, got, patches := f.ksKill(t, "owner", ksPath)
+		if status != 200 || patches != 1 || got.RequestedAt != c.want || got.RearmAfter != c.rearm {
+			t.Errorf("kill of a scope killed at %s = %d %+v with %d patches, want 200 at %s, re-arm %q", c.recorded, status, got, patches, c.want, c.rearm)
+		}
+		if at := f.ksKilledAt(t); at != c.want {
+			t.Errorf("status.killedAt after a kill at %s = %q, want %q", c.recorded, at, c.want)
+		}
+		prOperation(t, f.pub.events, "kill testscopes shop/smoke", prOwner, "ok")
+	}
 }
 
 // TestKillNamesTheRearmThatEndsIt: a spec.rearmAfter later than the kill is
@@ -185,7 +224,7 @@ func TestKillRefusals(t *testing.T) {
 			t.Errorf("%s: the audit result does not record the error: %+v", c.name, f.pub.events)
 		}
 		if c.patches == 0 && c.status != 200 {
-			if at := f.ksAnnotation(t); at != "" {
+			if at := f.ksKilledAt(t); at != "" {
 				t.Errorf("%s: the scope was killed at %s", c.name, at)
 			}
 		}

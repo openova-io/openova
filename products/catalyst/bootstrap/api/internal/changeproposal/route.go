@@ -18,6 +18,9 @@
 //	422 invalid-application   a file that is not one Application of this
 //	                          Organization named by its path, one the
 //	                          platform owns, or a retired product
+//	403 outside-environment   an agent's file is for another Environment than
+//	                          the one its token names, as proposed, live or in
+//	                          main
 //	503 intent-not-*          the Application cache or Git is not wired or
 //	                          not synced (intent.Ready)
 //	422 invalid-application   the Application of a path is the platform's as
@@ -151,12 +154,23 @@ func (rt *Route) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid-application", msg)
 		return
 	}
+	agent := (*auth.Claims)(nil)
+	if strings.EqualFold(strings.TrimSpace(claims.Typ), agentType) {
+		agent = claims
+	}
+	if msg := outside(agent, objs...); msg != "" {
+		rt.refuseEnvironment(w, agent, msg)
+		return
+	}
 	d, err := intent.Ready(r.Context(), rt.deps, org)
 	if err != nil {
 		intent.WriteRefusal(w, err)
 		return
 	}
-	if msg, err := refusedNow(r.Context(), d, org, objs, strings.EqualFold(strings.TrimSpace(claims.Typ), agentType)); err != nil {
+	if msg, err := refusedNow(r.Context(), d, org, objs, agent); errors.Is(err, errEnvironment) {
+		rt.refuseEnvironment(w, agent, msg)
+		return
+	} else if err != nil {
 		intent.WriteRefusal(w, err)
 		return
 	} else if msg != "" {
@@ -360,11 +374,14 @@ const platformOwnedSentence = "the platform owns this Application; a proposal do
 // of an agent is also refused when it sets a project's mark that the file in
 // main does not carry (agentproject.Forged). It returns the reason of a
 // refusal, or "", or the error of a read of main that is not "no such file".
-func refusedNow(ctx context.Context, d intent.Deps, org string, objs []*unstructured.Unstructured, agent bool) (string, error) {
+// An Application that stands in another Environment than the one the agent's
+// token names is refused with errEnvironment. agent is nil for a person.
+func refusedNow(ctx context.Context, d intent.Deps, org string, objs []*unstructured.Unstructured, agent *auth.Claims) (string, error) {
 	for _, obj := range objs {
 		name := obj.GetName()
 		p := intent.ApplicationPath(name)
-		if live := d.Cache.Get(d.ClusterID, "application", org, name); live != nil && intent.PlatformOwned(live) {
+		live := d.Cache.Get(d.ClusterID, "application", org, name)
+		if live != nil && intent.PlatformOwned(live) {
 			return p + ": " + platformOwnedSentence, nil
 		}
 		content, _, err := d.Git.Read(ctx, gitwrite.OrgIntent(org), intent.TenantRepo(org), p)
@@ -381,11 +398,44 @@ func refusedNow(ctx context.Context, d intent.Deps, org string, objs []*unstruct
 		if intent.PlatformOwned(main) {
 			return p + ": " + platformOwnedSentence, nil
 		}
-		if agent && agentproject.Forged(obj, main) {
+		if msg := outside(agent, live, main); msg != "" {
+			return msg, errEnvironment
+		}
+		if agent != nil && agentproject.Forged(obj, main) {
 			return p + ": the label " + agentproject.Label + " says which project an Application belongs to; a person sets it, not an agent", nil
 		}
 	}
 	return "", nil
+}
+
+// errEnvironment marks a refusal of refusedNow as one of outside.
+var errEnvironment = errors.New("another Environment")
+
+// outside says why the agent proposes nothing for one of these Applications:
+// it is of another Environment than the one the agent's token names. An
+// Application that is not there (nil, or one without a spec) is of none.
+func outside(agent *auth.Claims, objs ...*unstructured.Unstructured) string {
+	if agent == nil {
+		return ""
+	}
+	for _, obj := range objs {
+		if obj == nil || obj.Object["spec"] == nil {
+			continue
+		}
+		environment, _, _ := unstructured.NestedString(obj.Object, "spec", "environmentRef")
+		if msg := agentproject.OutsideEnvironment(agent, environment); msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+// refuseEnvironment answers a refusal of outside and logs it with the
+// identifier of the token.
+func (rt *Route) refuseEnvironment(w http.ResponseWriter, agent *auth.Claims, msg string) {
+	rt.log.Warn("change proposal: refused", "code", "outside-environment", "organization", agent.Org, "agent", agent.Agent,
+		"tokenId", agent.TokenID, "environment", agent.Environment)
+	writeError(w, http.StatusForbidden, "outside-environment", msg)
 }
 
 // application parses the content of f as one YAML document holding an

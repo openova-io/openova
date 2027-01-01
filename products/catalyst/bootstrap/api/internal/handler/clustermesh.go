@@ -92,7 +92,8 @@ const (
 // handover), so a healthy cluster stayed partially meshed forever — and
 // the #3236 cnpg-pair flip correctly refused forever with it. The runAutoEstablishClusterMesh
 // wrapper therefore loops until fully meshed: exponential backoff from
-// the initial value, capped at the max, with no end of its own.
+// the initial value, capped at the max, for as long as the deployment can be
+// meshed and the server runs (CTL-622: no total time ends the loop).
 // The Handler fields clusterMeshRetry* override these for tests; zero
 // falls back to the defaults below.
 const (
@@ -1653,8 +1654,8 @@ func (h *Handler) resolvePrimaryKubeconfigPath(dep *Deployment) (string, bool) {
 // partially-meshed Sovereign would warn "primary kubeconfig path empty" and
 // skip the mesh reconcile forever. The guard stays warn-and-skip, not
 // fail: a record whose file was genuinely lost across the restart (PVC
-// unmount / wipe race) returns false rather than retrying
-// without an end. Fully-meshed deployments pass this check too — the
+// unmount / wipe race) returns false rather than spinning the loop
+// for nothing. Fully-meshed deployments pass this check too — the
 // loop's first attempt is a cheap idempotent re-run that confirms full
 // mesh and exits.
 func (h *Handler) shouldStartupClusterMeshReconcile(dep *Deployment) bool {
@@ -1755,8 +1756,8 @@ func (h *Handler) clusterMeshReconcileStatusGate(dep *Deployment) bool {
 // fix. Three separate places re-read dep.Status and stop the work, and two of
 // them live INSIDE the loops rather than at the entry:
 //
-//	runAutoEstablishClusterMesh    stops the bounded retry loop  (phase1_watch.go)
-//	runClusterMeshSteadyStateHeal  stops the unbounded heal loop (phase1_watch.go)
+//	runAutoEstablishClusterMesh    stops the retry loop (phase1_watch.go)
+//	runClusterMeshSteadyStateHeal  stops the heal loop  (phase1_watch.go)
 //
 // Both previously tested `status != "ready"`, so a record admitted by the
 // widened entry gate would still have abandoned the mesh after a single
@@ -1778,7 +1779,7 @@ func clusterMeshLoopMayContinue(status string) bool {
 	}
 }
 
-// The names of the parent's standing loops in h.loops (SOV-340).
+// The names of the parent's standing loops in h.Loops (SOV-340).
 const (
 	loopClusterMesh             = "clustermesh"
 	loopClusterMeshStartupRetry = "clustermesh-startup-retry"
@@ -1788,22 +1789,24 @@ const (
 // deployment id, sorted; empty when none runs. It is the one list a reader
 // asks (SOV-340).
 func (h *Handler) standingLoops(id string) []string {
-	return h.loops.Standing(id)
+	return h.Loops.Standing(id)
 }
 
 // parentLoopPass says what loop does at its next pass for dep (SOV-340). On
 // the Sovereign itself (chrootServesDeployment) the loops are its own and run
-// on. On the parent a deleted record ends the loop; else it reads THAT
-// Sovereign's hand-over state: handed over ends the loop, not handed over runs
-// the pass, not known dials nothing and reads again at the next pass
-// (lifecycle.NextPass logs the end or the skip).
-func (h *Handler) parentLoopPass(dep *Deployment, loop string) lifecycle.Pass {
+// on. On the parent it reads THAT Sovereign's hand-over state: handed over
+// ends the loop, not handed over runs the pass, not known dials nothing and
+// reads again at the next pass (lifecycle.NextPass logs the end or the skip).
+// Everywhere the loop goes on with the record held now (*held), and ends with it.
+func (h *Handler) parentLoopPass(held **Deployment, loop string) lifecycle.Pass {
+	dep, ok := heldRecord(h, *held)
+	if !ok {
+		h.log.Info("standing loop ended: the record is gone", "id", dep.ID, "loop", loop)
+		return lifecycle.PassEnd
+	}
+	*held = dep
 	if h.chrootServesDeployment(dep) {
 		return lifecycle.PassRun
-	}
-	if _, held := h.deployments.Load(dep.ID); !held {
-		h.log.Info("standing loop ended: the record was deleted", "id", dep.ID, "loop", loop)
-		return lifecycle.PassEnd
 	}
 	dep.mu.Lock()
 	state := lifecycle.ReadHandover(dep.Result)
@@ -1824,7 +1827,7 @@ func (h *Handler) parentLoopPass(dep *Deployment, loop string) lifecycle.Pass {
 // This goroutine re-evaluates shouldStartupClusterMeshReconcile(dep) on
 // clusterMeshStartupRetryInterval and launches runAutoEstablishClusterMesh the
 // FIRST time it passes, then returns (the establish loop owns convergence +
-// steady-state from there; h.loops makes any double-start a no-op). On the
+// steady-state from there; h.Loops makes any double-start a no-op). On the
 // parent it ends at the Sovereign's hand-over and launches nothing while that
 // state is not known (SOV-340, parentLoopPass). It stops when the deployment
 // leaves the ready/rescuable-timeout status gate (a wipe landed mid-wait — the
@@ -1836,45 +1839,31 @@ func (h *Handler) parentLoopPass(dep *Deployment, loop string) lifecycle.Pass {
 // dir-load race) OR structurally unresolved until materialized (the #5131
 // chroot case, where the mothership never posts the local region's kubeconfig)
 // keeps re-checking until it resolves and self-heals without a pod restart. The
-// only terminal edges are "resolved → launch establish" and "no longer a mesh
-// candidate → stop"; the budget field is repurposed as a heartbeat-log cadence.
+// only terminal edges are "resolved → launch establish", "no longer a mesh
+// candidate → stop", "the record is gone → stop" and the stop of the server
+// (h.Loops.Context); a panic in one check ends that check only. The budget
+// field is repurposed as a heartbeat-log cadence.
 func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
-	wake, started := h.loops.Start(dep.ID, loopClusterMeshStartupRetry)
+	wake, started := h.Loops.Start(dep.ID, loopClusterMeshStartupRetry)
 	if !started {
 		return
 	}
-	defer h.loops.Stop(dep.ID, loopClusterMeshStartupRetry)
-	defer func() {
-		if r := recover(); r != nil {
-			h.log.Error("clustermesh: startup reconcile retry panic recovered",
-				"id", dep.ID,
-				"panic", r,
-			)
-		}
-	}()
+	defer h.Loops.Stop(dep.ID, loopClusterMeshStartupRetry)
+	defer lifecycle.LogPanic(h.log, dep.ID, loopClusterMeshStartupRetry)
 
 	interval := h.clusterMeshStartupRetryInterval
 	if interval <= 0 {
 		interval = clusterMeshStartupRetryIntervalDefault
 	}
-	// #5131 — the retry is LEVEL-triggered, not a one-shot budget. It
-	// re-evaluates the gate every `interval` and returns ONLY on a terminal
-	// edge: the deployment leaving the ready/rescuable-timeout candidate set (a
-	// wipe removed the kubeconfigs → nothing left to mesh), or the establish
-	// loop launching. It NEVER gives up "until a catalyst-api restart" — a
-	// transient miss (or, the #5131 chroot case, a primary kubeconfig that must
-	// first be materialized from the in-cluster ServiceAccount) self-heals
-	// without a pod restart. `clusterMeshStartupRetryBudget` is repurposed as
-	// the heartbeat cadence: how often an unresolved-but-still-candidate
-	// deployment re-logs that it is still waiting, so the level-triggered spin
-	// stays observable without logging on every interval.
+	// #5131 — not a budget: how often an unresolved deployment logs that it waits.
 	heartbeat := h.clusterMeshStartupRetryBudget
 	if heartbeat <= 0 {
 		heartbeat = clusterMeshStartupRetryBudgetDefault
 	}
 
-	// It ends with the process (StopLinkLoops) or at the candidate gate below, never at a deadline.
-	ctx := h.loops.Context()
+	// No deadline (#5131): the candidate gate below or the stop of the
+	// server (StopLinkLoops) ends the retry, never a time.
+	ctx := h.Loops.Context()
 
 	h.log.Info("clustermesh: startup reconcile deferred — primary kubeconfig unresolved at restore; retrying (level-triggered) until it resolves or the deployment leaves the mesh-candidate set",
 		"id", dep.ID,
@@ -1893,14 +1882,21 @@ func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
 			)
 			return
 		}
-		switch h.parentLoopPass(dep, loopClusterMeshStartupRetry) {
+		switch h.parentLoopPass(&dep, loopClusterMeshStartupRetry) {
 		case lifecycle.PassEnd:
 			return
 		case lifecycle.PassSkip:
-			_ = lifecycle.Wait(ctx, interval, wake)
+			if lifecycle.Wait(ctx, interval, wake) != nil {
+				return // the server stops
+			}
 			continue
 		}
-		if h.shouldStartupClusterMeshReconcile(dep) {
+		ready := false // a panic in the check counts as "not yet"
+		_ = lifecycle.Caught(h.log, dep.ID, loopClusterMeshStartupRetry, func() error {
+			ready = h.shouldStartupClusterMeshReconcile(dep)
+			return nil
+		})
+		if ready {
 			h.log.Info("clustermesh: startup reconcile primary kubeconfig resolved — launching establish loop",
 				"id", dep.ID,
 				"attempt", attempt,
@@ -1915,21 +1911,29 @@ func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
 			)
 			lastHeartbeat = time.Now()
 		}
-		_ = lifecycle.Wait(ctx, interval, wake)
+		if lifecycle.Wait(ctx, interval, wake) != nil {
+			return // the server stops
+		}
 	}
 }
 
 // emitClusterMeshProgress pushes a typed SSE event onto the deployment
-// event bus so the canvas can render per-peer progress in real time.
-// Phase is hardcoded to clusterMeshPhase ("clustermesh-progress") so
-// the canvas reducer can filter on it.
+// event bus so the canvas can render per-peer progress in real time. The
+// canvas reducer filters on clusterMeshPhase. A line that a quiet pass repeats
+// (lifecycle.Told), and one for a record no longer held, goes to the log only.
 func (h *Handler) emitClusterMeshProgress(dep *Deployment, level, msg string) {
-	h.emitWatchEvent(dep, provisioner.Event{
-		Time:    time.Now().UTC().Format(time.RFC3339),
-		Phase:   clusterMeshPhase,
-		Level:   level,
-		Message: msg,
-	})
+	if !holdsRecord(h, dep) || dep.meshTold.Repeats(level, msg) {
+		h.log.Info("clustermesh: progress not written to the record (a repeat, or the record is gone)", "id", dep.ID, "level", level, "message", msg)
+		return
+	}
+	h.emitWatchEvent(dep, provisioner.Event{Time: time.Now().UTC().Format(time.RFC3339), Phase: clusterMeshPhase, Level: level, Message: msg})
+	// Every removal empties h.deployments before it deletes the file: one that
+	// came since the check above is seen here, and the file saved again goes.
+	if _, held := heldRecord(h, dep); !held && h.store != nil {
+		if err := h.store.Delete(dep.ID); err != nil {
+			h.log.Error("clustermesh: a removed record was written back and could not be deleted", "id", dep.ID, "err", err)
+		}
+	}
 }
 
 // ── small helpers ───────────────────────────────────────────────────

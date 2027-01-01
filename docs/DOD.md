@@ -173,21 +173,21 @@ OpenOva mothership and the public registries in **nine** places (full map in
 | 8 | OS package mirrors during cloud-init (`apt`, `get.k3s.io`) | P2 (cold-start only) |
 | 9 | OpenTofu provider binaries of the cloud Workspaces and of the provisioning engine from `registry.opentofu.org` | P1 |
 
-Tether 9 is moved by steps 03 (harbor-prewarm copies the listed provider
-packages into the Sovereign's registry) and 11 (crossplane-provider-pivot moves
-the OCI mirror of the OpenTofu CLI configuration there), and proven by step 08:
-before the hold that configuration may name only the Sovereign's registry, and
-a cloud Workspace that is Ready and Synced before the hold must stay so in it.
+Tether 9 is moved by two steps: `harbor-prewarm` copies the listed provider
+packages into the Sovereign's registry, and `upstream-flip` moves the OCI mirror
+of the OpenTofu CLI configuration there. `egress-block-test` proves it: before
+the hold that configuration may name only the Sovereign's registry, and a cloud
+Workspace that is Ready and Synced before the hold must stay so in it.
 
 `bp-self-sovereign-cutover` installs **dormant** at bootstrap-kit slot 06a
 during Phase 1 and is triggered post-handover by the operator's "Achieve True
-Sovereignty" CTA. An **11-step chain** (templates 01-11) pivots the 9 tethers
-in dependency order; **step 08 is a 10-minute deny-egress NetworkPolicy hold**
-against `github.com`, `ghcr.io`, and `harbor.openova.io` (the sovereignty
-proof), with steps 09-11 (gitea-token-mint, vcluster-registry-pivot,
-crossplane-provider-pivot) running after it. `cutoverComplete=true` is set only
-if all 11 steps succeed AND the cluster reconciles green during the step-08
-hold. **No cutover claim without the egress-block proof.** Full
+Sovereignty" CTA. A **6-step chain** pivots the 9 tethers in dependency order:
+`harbor-prewarm`, `registry-pivot`, `upstream-flip`, `ownership-pivot`,
+`parent-release`, `egress-block-test`. The last step is a **10-minute
+deny-egress NetworkPolicy hold** against `github.com`, `ghcr.io`, and
+`harbor.openova.io` (the sovereignty proof). `cutoverComplete=true` is set only
+if all 6 steps succeed AND the cluster reconciles green during that hold.
+**No cutover claim without the egress-block proof.** Full
 choreography in §7 below.
 
 The nine tethers, the cutover that pivots them, and the proof that gates the claim:
@@ -206,8 +206,8 @@ graph LR
     t8["OS package mirrors (cold-start)"]
     t9["OpenTofu providers → registry.opentofu.org"]
   end
-  T -->|"bp-self-sovereign-cutover<br/>11-step chain, dependency order"| PIVOT["local Gitea + Harbor"]
-  PIVOT --> HOLD["Step 08 of 11: 10-min deny-egress hold<br/>github.com · ghcr.io · harbor.openova.io"]
+  T -->|"bp-self-sovereign-cutover<br/>6-step chain, dependency order"| PIVOT["local Gitea + Harbor"]
+  PIVOT --> HOLD["Step 6 of 6: 10-min deny-egress hold<br/>github.com · ghcr.io · harbor.openova.io"]
   HOLD -->|"cluster reconciles green"| DONE["cutoverComplete=true"]
 ```
 
@@ -999,22 +999,21 @@ operate independently of the OpenOva mothership.
    pivots active.
 2. Post-handover, the operator clicks the "Achieve True Sovereignty" CTA in
    the Sovereign Console.
-3. The Blueprint runs an **11-step chain** (templates 01-11), pivoting the 9
+3. The Blueprint runs a **6-step chain**, pivoting the 9
    tethers listed in §1 Pillar 5. Tethers are pivoted in dependency order so
    the cluster never loses its ability to pull what it needs at each step
-   (e.g. Harbor proxy-cache is warmed before containerd registries.yaml
-   flips).
-4. **Step 08 is a 10-minute deny-egress NetworkPolicy hold** against
-   `github.com`, `ghcr.io`, and `harbor.openova.io` (the sovereignty proof;
-   steps 09-11 — gitea-token-mint, vcluster-registry-pivot,
-   crossplane-provider-pivot — run after it). During the hold:
+   (e.g. `harbor-prewarm` fills the local Harbor before `registry-pivot`
+   points the nodes at it).
+4. **The last step, `egress-block-test`, is a 10-minute deny-egress NetworkPolicy
+   hold** against `github.com`, `ghcr.io`, and `harbor.openova.io` (the
+   sovereignty proof). During the hold:
    - Flux must continue to reconcile (sources are now local Gitea + Harbor).
    - All HelmReleases must remain Ready=True.
    - Every cloud Workspace that was Ready and Synced before the hold must stay
      so (tether 9: its providers come from the Sovereign's registry).
    - No image-pull errors, no Git fetch errors, no upstream registry hits.
-5. `cutoverComplete=true` is set **only if** all 11 steps succeed AND the
-   cluster reconciles green during the full 10-minute step-08 hold. Any hiccup =
+5. `cutoverComplete=true` is set **only if** all 6 steps succeed AND the
+   cluster reconciles green during the full 10-minute hold. Any hiccup =
    the cutover failed; rollback
    to pre-cutover state, fix the root cause, re-run.
 
@@ -1025,8 +1024,8 @@ stateDiagram-v2
   [*] --> Dormant
   Dormant: installed dormant at bootstrap-kit slot 06a
   Dormant --> Pivoting: operator clicks Achieve-True-Sovereignty CTA
-  Pivoting --> EgressHold: steps 01-07 of the 11-step chain pivot tethers in dependency order
-  EgressHold --> Complete: step 08 deny-egress hold green, steps 09-11 finish
+  Pivoting --> EgressHold: steps 1-5 of the 6-step chain pivot tethers in dependency order
+  EgressHold --> Complete: step 6, the deny-egress hold, green
   EgressHold --> Rollback: any hiccup during the hold
   Rollback --> Dormant: fix root cause, re-run
   Complete --> [*]: cutoverComplete=true, egress-block proof recorded

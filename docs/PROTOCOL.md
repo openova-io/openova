@@ -36,7 +36,7 @@ flowchart TD
 
 ### 1.1 North star (unchanged, restated)
 
-1. **Keystone**: `cutoverComplete=true` proven **ZERO-TOUCH** on a **fresh 2-region Huawei kom4dc Sovereign** — full 11-step chain (`platform/self-sovereign-cutover/chart`) including the 10-minute deny-egress hold against `github.com`, `ghcr.io`, `harbor.openova.io`.
+1. **Keystone**: `cutoverComplete=true` proven **ZERO-TOUCH** on a **fresh 2-region Huawei kom4dc Sovereign** — full 6-step chain (`platform/self-sovereign-cutover/chart`) including the 10-minute deny-egress hold against `github.com`, `ghcr.io`, `harbor.openova.io`.
 2. **Then**: Agenity running on the environment + provisioning applications through Agenity with MCP integration (#4111, #4277).
 3. **Then**: the ~286-row UAT ledger (`docs/ledger/UAT.md`) walked green with live evidence.
 
@@ -76,7 +76,7 @@ No other item on this plan needs founder signal. Everything else is agent-execut
 ```
 CP-0  Bootstrap forensics + retry class fix (#4752 + #5042, ONE PR)
       └─ every subsequent fire is coin-flip-wedged AND forensic-blind without it
-CP-1  Offline 11-step cutover rehearsal harness (CI)
+CP-1  Offline cutover rehearsal harness (CI)
       └─ converts defect discovery from 1/prov-fire to N/CI-run
 CP-2  Converged-env cutover RE-FIRE proving #5038 live — ON THE NAMED ENV,
       ONLY AFTER Lane B evidence extraction on that env is committed (§2.1a)
@@ -90,7 +90,7 @@ The same serial chain, with the gating reason on each edge:
 ```mermaid
 graph TD
   CP0["CP-0 Bootstrap forensics + retry-class fix<br/>#4752 + #5042 — ONE PR"]
-  CP1["CP-1 Offline 11-step cutover rehearsal harness (CI)"]
+  CP1["CP-1 Offline cutover rehearsal harness (CI)"]
   CP2["CP-2 Converged-env cutover RE-FIRE proving #5038 live<br/>on the NAMED env"]
   CP3["CP-3 Release-train fresh prov: zero-touch fire →<br/>cutoverComplete=true + deny-egress-hold  ← KEYSTONE"]
   CP4["CP-4 Post-keystone UAT completion sweep — SAME env"]
@@ -338,7 +338,7 @@ flowchart TD
 | `~/.claude/skills/` | Procedures, not facts. The `/close` skill now runs `gh issue close` for verified items (the agent owns the full close cycle) — the only-the-user-closes rule was repealed 2026-06-05 and the skill was updated to match | Session-local; must never contradict repo canon |
 | `~/.claude/projects/.../memory/` | Session heuristics, live-env quirks, in-flight investigation state. On writing any rule-shaped memory: same session must open the PR moving it to its repo surface above | Fable-session-local ONLY |
 
-**Continuity test**: a fresh Opus container with ONLY the repo checkout must be able to (a) recite the STONE principles, (b) run the pre-flight gate, (c) produce a #3370-grade ticket from the template, (d) know the 11-step cutover is the spec, (e) re-derive live state via Step 0 (§1.0) instead of trusting the snapshot table, and (f) find the disposition of any in-flight branch in `docs/sessions/*/wip-disposition.md`. If any of those requires auto-memory, the mapping is broken — file it as a canon defect.
+**Continuity test**: a fresh Opus container with ONLY the repo checkout must be able to (a) recite the STONE principles, (b) run the pre-flight gate, (c) produce a #3370-grade ticket from the template, (d) know the 6-step cutover is the spec, (e) re-derive live state via Step 0 (§1.0) instead of trusting the snapshot table, and (f) find the disposition of any in-flight branch in `docs/sessions/*/wip-disposition.md`. If any of those requires auto-memory, the mapping is broken — file it as a canon defect.
 
 ---
 
@@ -346,7 +346,7 @@ flowchart TD
 
 | # | Cause | Counter-measure | Enforcement surface |
 |---|---|---|---|
-| C1 | One-defect-per-prov treadmill | Offline 11-step Job-execution harness in CI (CP-1), seeded from `cutover-contract.sh`; cutover-FIRST prov sequence; weekly rework% row whose 2-week breach forces a harness/ADR cycle | `.github/workflows/cutover-harness.yaml` + `docs/RUNBOOKS.md` + `docs/ledger/TRACKER.md` |
+| C1 | One-defect-per-prov treadmill | Offline Job-execution harness in CI (CP-1), seeded from `cutover-contract.sh`; cutover-FIRST prov sequence; weekly rework% row whose 2-week breach forces a harness/ADR cycle | `.github/workflows/cutover-harness.yaml` + `docs/RUNBOOKS.md` + `docs/ledger/TRACKER.md` |
 | C2 | Forensic-blind single-shot bootstrap | ONE class-fix PR closing #4752+#5042: rt-retry all network-dependent runcmd stages (`cloudinit-control-plane.tftpl:1579/:1584` + peers), FAILED sentinels, "flux never installed" terminal state, PUT-gate decoupling (`cloudinit_log.go:58-62`), until-loop uploader (`huawei/main.tf`), `scripts/lint-cloudinit.sh` CI rule | `infra/providers/_shared/cloudinit-control-plane.tftpl` + `.github/` CI |
 | C3 | Self-inflicted substrate destruction | Refuse-fire-over-reclaim in `provisioner.go:1997-2021`; protect-set seeds from the §5.0 **repo-tracked named protect-list** and cross-checks **live cloud inventory**, never the in-memory store alone (closes #4675); converged-env wipe gate on the wipe endpoint; protect-by-default regression tests extending `reclaim_protect_4614_test.go` | `docs/RUNBOOKS.md` §protect-list + `products/catalyst/bootstrap/api/internal/provisioner/provisioner.go` + required CI check on janitor/reclaim/wipe paths |
 | C4 | Unenforced hygiene gates | `fire()` execs `prov-preflight.sh` as hard exit-gate (auto-COOK); VPC/EVS/EIP checks + 20-min headroom poll + protect-list check; `EVSQuotaHook`/`EIPQuotaHook` server-side twins; CI wiring-regression check | `scripts/sovereign-lifecycle.sh` + `provisioner.go` + `.github/` CI |
@@ -586,7 +586,7 @@ The conclusion both sessions share: work waited, waiting made joining, and joini
 | # | Step | The rule |
 |---|---|---|
 | 1 | **A task begins as an issue.** | One issue is one task is one pull request. A program makes the plan row from the issue (identifier, points, order); nobody writes a row by hand or by a pull request. What a public issue may not say stands in an issue of the private repository. The rows that stand are not moved. |
-| 2 | **Before a push: two minutes.** | Format, lint and tests of the changed module, and the guard against names. That guard is not optional in a public repository: a pushed branch is published. No longer run before a push: the whole guard set and the long self-tests. The round runs them. |
+| 2 | **Before a push: two minutes.** | One command, `bash scripts/before-push.sh`: format, lint and tests of the changed module, and the guard against names. It ends at two minutes: a part that is still running is named, and the round finishes it (exit code 3: push). That guard is not optional in a public repository: a pushed branch is published. No longer run before a push: the whole guard set and the long self-tests. The round runs them. |
 | 3 | **One round.** | The checks the change affects. Each job gets a runner of its own, started for it and gone after it: a Pod on Kubernetes ([ADR-0064](adr/0064-the-delivery-pipeline-runs-as-gitea-actions-jobs-each-a-pod-on-kubernetes.md)); until that is in force, the earlier runner with one common line. No check runs twice and none is lost. The long install tests are not part of it. |
 | 4 | **Merge at the minute of green.** | The runner merges, not a person. A change is tested on the main it lands on, so two changes that are green alone cannot turn main red together. At most two rounds per task; a third means the task is cut smaller. A hold exists only while a second reader is at work. |
 | 5 | **A second reader only where a mistake is costly.** | Keys, access, data, money, and what cannot be undone: every change is read by an independent reader who tries to refute it. Ordinary work: one read per joined batch, none per single change. A reader reads at most twice; a third read means the task is cut smaller. Nothing merges with a must-fix open. |
@@ -636,7 +636,7 @@ The same two scripts that gave 12.1 are run again on 6 January 2027 and after ev
 | Step | State on 30 December 2026 | Plan row |
 |---|---|---|
 | 1 issue first, row by a program | being built; until then a row is added by a plan change | FND-668 |
-| 2 two minutes before a push | in force for ordinary work by the session's own tool; one command in this repository being built | FND-667 |
+| 2 two minutes before a push | in force: `scripts/before-push.sh` | FND-667 |
 | 3 a runner per job, on Kubernetes | being built; until then the earlier runner with one common line (FND-662) | FND-674 to FND-695 |
 | 4 merge at green | the runner's own queue is built (`scripts/ci-runner/README.md`, "The merge"); in force once it is deployed on the check machines, until then a loop that watches one head | FND-666 |
 | 5 second reader | in force | |

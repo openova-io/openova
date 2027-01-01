@@ -53,8 +53,8 @@ import (
 // that gains a mutation without a verb is caught here rather than on a Sovereign.
 //
 // The interceptor denies ONLY Delete, and only for the one Secret. Reads stay
-// permitted, mirroring the real grant exactly (`secrets: get,list,watch` with no
-// `delete`). That fidelity matters: consoleRegionTargets Gets two Secrets to
+// permitted (the reads against the chart's rules: secret_reads_test.go). That
+// matters: consoleRegionTargets Gets two Secrets to
 // resolve the region set, so a blanket Secret denial would fail the teardown in
 // a DIFFERENT place and the test would pass for the wrong reason.
 //

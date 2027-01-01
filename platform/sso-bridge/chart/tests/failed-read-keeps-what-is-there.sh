@@ -57,7 +57,7 @@ awk '
 sed -n '1,/^# ─── main loop/p' "${TMP}/reconcile.sh" >"${TMP}/funcs.sh"
 sed -n '/^# ─── main loop/,$p' "${TMP}/reconcile.sh" >"${TMP}/loop.sh"
 for f in mint_kc_token openbao_login refresh_kc_credentials operator_email sovereign_fqdn reconcile_one \
-  reconcile_per_org_realms upsert_per_org_client openbao_put upsert_client emit_external_secret k_retry; do
+  upsert_per_org_client openbao_put upsert_client emit_external_secret k_retry; do
   grep -q "^${f}() {" "${TMP}/funcs.sh" || { echo "FAIL: reconcile.sh no longer defines ${f}, which this test replaces or calls"; exit 1; }
 done
 
@@ -69,7 +69,6 @@ openbao_login() { :; }
 refresh_kc_credentials() { :; }
 operator_email() { :; }
 sovereign_fqdn() { echo sov.example.test; }
-reconcile_per_org_realms() { :; }
 reconcile_one() { printf '%s\n' "$1" | jq -r '.metadata.name' >>"${T_DIR}/reconciled"; }
 upsert_per_org_client() { printf '%s\n' "$1" | jq -r '.metadata.name' >>"${T_DIR}/upserted"; return 1; }
 openbao_put() { printf '%s %s\n' "$1" "$2" >>"${T_DIR}/openbao"; }

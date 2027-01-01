@@ -138,7 +138,7 @@ func (p *pivot) archiveKeys(ctx context.Context) error {
 	}
 	providers := map[string]string{"": p.kit.provider}
 	for _, g := range groups {
-		providers[g.folder(p.kit.deploymentID)] = g.Provider
+		providers[g.Folder(p.kit.deploymentID)] = g.Provider
 	}
 	for _, name := range sortedNames(p.custody) {
 		if filepath.Base(name) != varsName {

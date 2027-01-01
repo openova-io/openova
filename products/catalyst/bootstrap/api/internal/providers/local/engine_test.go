@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound/outboundtest"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -188,6 +189,7 @@ func TestValidateCreds(t *testing.T) {
 	ok := serve(t, &fakeEngine{ping: "OK"})
 	wrong := serve(t, &fakeEngine{ping: "nope"})
 	broken := serve(t, &fakeEngine{ping: "OK", fail: map[string]int{"GET /_ping": http.StatusInternalServerError}})
+	outboundtest.StandIns(t)
 	tcp := httptest.NewServer(&fakeEngine{ping: "OK"})
 	defer tcp.Close()
 
@@ -349,9 +351,9 @@ func (d *fakeDestroy) run(_ context.Context, req provisioner.Request, events cha
 // TestWipe: one row for every combination of the destroy step (it succeeds
 // or fails) and the machine driver (every object removed, one removal
 // refused, one removal answered 404 while the object stays, a listing that
-// fails, an address that cannot be used). The destroy always runs, the sweep
-// runs whatever the destroy did, and the verification decides
-// VerifiedZeroOrphans.
+// fails). The destroy always runs, the sweep runs whatever the destroy did, and
+// the verification decides VerifiedZeroOrphans. An address that cannot be used
+// ends the wipe before the destroy: TestNoPathReachesTheInstallationItself.
 func TestWipe(t *testing.T) {
 	ours := map[string][]string{
 		kindMachines: {testPrefix + "-region-a-cp1", testPrefix + "-region-a-w1", testPrefix + "-region-b-cp1"},
@@ -369,7 +371,6 @@ func TestWipe(t *testing.T) {
 		name       string
 		destroyErr error
 		fail       map[string]int
-		unusable   bool // the credential names an address of a scheme the adapter cannot use
 		purged     map[string][]string
 		residual   map[string][]string
 		verified   bool
@@ -392,18 +393,12 @@ func TestWipe(t *testing.T) {
 			errs: []string{failed, "list the objects of " + testPrefix, "verify the wipe of " + testPrefix}},
 		{name: "destroyed, the machine listing fails", fail: machineListing, purged: map[string][]string{}, noDelete: true,
 			errs: []string{"list the objects of " + testPrefix + ": GET /containers/json: status 500", "verify the wipe of " + testPrefix + ": GET /containers/json: status 500"}},
-		{name: "destroyed, an address that cannot be used", unusable: true, purged: map[string][]string{}, errs: []string{"sweep and verification not run"}},
-		{name: "destroy failed, an address that cannot be used", destroyErr: errors.New("variables invalid"), unusable: true, purged: map[string][]string{},
-			errs: []string{failed, "sweep and verification not run"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := deployment()
 			f.fail = tc.fail
 			addr := serve(t, f)
-			if tc.unusable {
-				addr = "ssh://user@host"
-			}
 			d := &fakeDestroy{err: tc.destroyErr}
 			p := New()
 			p.destroy = d.run

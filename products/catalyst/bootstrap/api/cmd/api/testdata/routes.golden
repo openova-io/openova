@@ -100,6 +100,8 @@ GET /api/v1/org/compliance/subjects Deps.(closure) 3
 GET /api/v1/org/compliance/subjects/{cluster}/{namespace}/{kind}/{name} Deps.(closure) 3
 GET /api/v1/org/compliance/vulnerabilities Deps.(closure) 3
 GET /api/v1/org/orders handler.(*Handler).HandleListOrgOrders-fm 3
+GET /api/v1/org/orders/{id}/pay-back orgpayback.(*Routes).Look-fm 3
+GET /api/v1/org/self/agent-standing agenttoken.HandleStanding 3
 GET /api/v1/org/settings orgsettings.(*Route).Get-fm 3
 GET /api/v1/org/users handler.(*Handler).HandleListOrgUsers-fm 3
 GET /api/v1/organizations handler.(*Handler).HandleListOrganizations-fm 4
@@ -218,7 +220,7 @@ POST /api/v1/auth/session handler.(*Handler).HandleAuthSessionLogout-fm 1
 POST /api/v1/auth/test-session handler.(*Handler).HandleAuthTestSession-fm 1
 POST /api/v1/billing/purchase handler.(*Handler).HandleOrgBillingPurchase-fm 3
 POST /api/v1/credentials/object-storage/validate handler.(*Handler).ValidateObjectStorageCredentials-fm 1
-POST /api/v1/credentials/validate handler.(*Handler).ValidateCredentials-fm 1
+POST /api/v1/credentials/validate Guard.(closure) 1
 POST /api/v1/deployments handler.(*Handler).CreateDeployment-fm 7
 POST /api/v1/deployments/{depId}/admin/user-access handler.(*Handler).CreateUserAccess-fm 6
 POST /api/v1/deployments/{depId}/jobs/{jobId}/retry handler.(*Handler).RetryJob-fm 3
@@ -243,6 +245,7 @@ POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleA
 POST /api/v1/internal/organizations/{org}/products/{product}/items productdoor.(*Door).HandleItem-fm 1
 POST /api/v1/internal/region-logins/renew crossregion.(*LoginRoute).HandleRenew-fm 1
 POST /api/v1/internal/session-key/renew sessionkey.(*Route).HandleRenew-fm 1
+POST /api/v1/internal/sign-in-codes signinrelay.(*Route).HandleCode-fm 1
 POST /api/v1/migration/migrations/{name}/accept migration.(*Route).Accept-fm 3
 POST /api/v1/migration/migrations/{name}/cancel migration.(*Route).Cancel-fm 3
 POST /api/v1/migration/migrations/{name}/cutover migration.(*Route).Cutover-fm 3
@@ -261,6 +264,7 @@ POST /api/v1/org/commerce/{kind} handler.(*Handler).HandleOrgCommerceCreate-fm 3
 POST /api/v1/org/compliance/decisions RegisterOrg.(closure) 3
 POST /api/v1/org/compliance/decisions/{name}/revocation RegisterOrg.(closure) 3
 POST /api/v1/org/machine-test-runs routes.(*Runs).RequestTest-fm 3
+POST /api/v1/org/orders/{id}/pay-back orgpayback.(*Routes).PayBack-fm 3
 POST /api/v1/org/organizations/{slug}/enter handler.(*Handler).HandleEnterOrg-fm 3
 POST /api/v1/org/users handler.(*Handler).HandleCreateOrgUser-fm 3
 POST /api/v1/organizations handler.(*Handler).HandleCreateOrganization-fm 5
@@ -354,10 +358,10 @@ PUT /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/scale handler.(*Handler).Hand
 PUT /api/v1/sovereigns/{id}/keycloak/groups/{groupId} handler.(*Handler).HandleKeycloakGroupsUpdate-fm 3
 chain 1: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm
 chain 2: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm Only.(closure)
-chain 3: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict
-chain 4: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict RequireSovereignAdminOrOwnOrg.(closure)
-chain 5: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict handler.RequireSovereignAdmin
-chain 6: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict orgaccess.RequireGrantAdmin
-chain 7: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict sovself.(*Route).MothershipOnly-fm
+chain 3: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm Restrict.(closure)
+chain 4: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm Restrict.(closure) RequireSovereignAdminOrOwnOrg.(closure)
+chain 5: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm Restrict.(closure) handler.RequireSovereignAdmin
+chain 6: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm Restrict.(closure) orgaccess.RequireGrantAdmin
+chain 7: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm Restrict.(closure) sovself.(*Route).MothershipOnly-fm
 chain 8: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm main.(func literal)
 chain 9: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer api.signOutCORS cors.(*Cors).Handler-fm sovself.(*Route).MothershipOnly-fm

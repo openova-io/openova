@@ -25,6 +25,7 @@
 //	ownci flight   the local flight store in /dev/shm: put, get, end, expire (sovereign-lifecycle.sh, run-workflow.sh, poll.sh; flight.go)
 //	ownci chain-judge  may a release go on after this chain of run-push.sh (exit 0: yes; chainjudge.go)
 //	ownci standing  one standing installation follows the releases of main in place (poll.sh, run-push.sh, a person; standing.go)
+//	ownci night     one installation from zero every night: made, judged, counted, removed (night.go)
 //	ownci installs  the install checks of host-jobs.txt, or those a pull request changes the own inputs of (installs.go)
 //	ownci main-judge  the long tests on main: which run starts next, which change broke main, is a release held (poll.sh, run-push.sh; mainjudge.go)
 //
@@ -39,7 +40,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|skip|status|gate|tested|merge|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|standing|installs|main-judge [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|skip|status|gate|tested|merge|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|night|chain-judge|standing|installs|main-judge|jobs [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -92,8 +93,12 @@ func main() {
 		os.Exit(runVars(os.Args[2:], os.Stdout, os.Stderr))
 	case "timeout":
 		os.Exit(runTimeout(os.Args[2:], os.Stdout, os.Stderr))
+	case "night":
+		os.Exit(runNight(os.Args[2:], os.Stdout, os.Stderr))
 	case "flight":
 		os.Exit(runFlight(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	case "jobs":
+		err = runJobs(os.Args[2:])
 	case "chain-judge":
 		os.Exit(runChainJudge(os.Args[2:], os.Stdout, os.Stderr))
 	case "standing":

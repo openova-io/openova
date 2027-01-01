@@ -98,8 +98,9 @@ func drainOnSignal(
 			"budget", budget.String())
 	}
 
-	// When the runs used up the budget the loops are still told to end; only the
-	// wait for them is over.
+	// Only now: a provisioning run joined above can wait for the regions a link
+	// loop links. When the runs used up the budget the loops are still told to
+	// end; only the wait for them is over.
 	if stopLinks(ctx) {
 		log.Info("the loops of the links between regions ended")
 	} else {

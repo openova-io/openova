@@ -109,6 +109,113 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-agenity-hub
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  class: platform-component
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: Agenity hub
+    summary: One project for agent workspaces that run in different places. The workspaces meet here, by invitation, and talk over its relay when they cannot reach each other.
+    description: "A workspace of Agenity runs in one place. The hub brings workspaces of\ndifferent places into one project: a member invites another workspace, and\nthe two exchange messages directly or, when their networks do not allow\nit, over the hub's relay.\n\nA sovereign-admin installs it. It needs a host name behind the platform's\ngateway and a reserved public IPv4 address for the relay, which speaks UDP.\nIt keeps no data: the projects live in the workspaces.\n"
+    license: MIT
+    tags: [ai, agents, hub, relay]
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+  configSchema:
+    type: object
+    additionalProperties: false
+    required: [httpRoute, relay]
+    properties:
+      httpRoute:
+        type: object
+        additionalProperties: false
+        required: [hostnames]
+        properties:
+          hostnames:
+            type: array
+            minItems: 1
+            items:
+              type: string
+            description: The name that the workspaces call, behind the platform's gateway.
+      relay:
+        type: object
+        additionalProperties: false
+        required: [publicAddress]
+        properties:
+          publicAddress:
+            type: string
+            format: ipv4
+            description: The reserved public IPv4 address of the relay's load balancer.
+          serviceAnnotations:
+            type: object
+            additionalProperties:
+              type: string
+            default: {}
+            description: What makes the load balancer of this Sovereign take that address.
+          minPort:
+            type: integer
+            minimum: 1024
+            maximum: 65535
+            default: 49160
+            description: First UDP port of the relay's range.
+          maxPort:
+            type: integer
+            minimum: 1024
+            maximum: 65535
+            default: 49199
+            description: Last UDP port of the relay's range, at most 99 above the first.
+      forwardedAddress:
+        type: object
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: false
+            description: Read the caller's address from X-Forwarded-For. Only where the proxy in front sets that header itself and sees the caller's real address.
+      global:
+        type: object
+        additionalProperties: false
+        properties:
+          imageRegistry:
+            type: string
+            default: ""
+            description: The Sovereign's own registry, from which both images are pulled. Empty pulls each image from its public registry.
+      generatedSecrets:
+        type: object
+        additionalProperties: false
+        properties:
+          turn-secret:
+            type: object
+            additionalProperties: false
+            properties:
+              epoch:
+                type: integer
+                minimum: 1
+                default: 1
+                description: A higher number gives the relay a new shared secret. Calls that run at that moment ask for new credentials.
+  manifests:
+    chart: bp-agenity-hub
+  source:
+    kind: HelmRepository
+    type: oci
+    url: {{ $.Values.catalog.helmRepository.url }}
+    chart: bp-agenity-hub
+    version: 0.1.0
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-agents-service-management
   labels:
     catalyst.openova.io/managed-by: catalog-seed
@@ -148,6 +255,99 @@ spec:
       single-region: singleton
   multiInstance:
     enabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-arsvp
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  class: application
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: ARSVP
+    summary: Clean pages for the ARSVP reading extension, also where its own clean-up fails.
+    description: ARSVP is a browser extension that shows a page as an adaptive reading stream, word for word. This is its helper on the server. When the extension cannot tell the article from the menus and adverts around it, the helper asks a language model which blocks of the page are not the article. It answers with numbers, never with text, so the author's words cannot change. Each reader signs in with an account of the Organization and has a number of pages a day. While the Organization has no sign-in realm, every page is refused.
+    tags: [reading, accessibility, browser-extension]
+    icon: data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect x='4' y='4' width='120' height='120' rx='28' fill='%230f1115'/%3E%3Cpath d='M64 26v12M64 90v12' stroke='%23e6e6e6' stroke-width='7' stroke-linecap='round'/%3E%3Crect x='38' y='55' width='64' height='18' rx='9' fill='%237aa7ff'/%3E%3Crect x='17' y='59' width='14' height='10' rx='5' fill='%237aa7ff'/%3E%3C/svg%3E
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+  depends:
+  - blueprint: bp-axon
+  manifests:
+    chart: bp-arsvp
+  source:
+    kind: HelmRepository
+    type: oci
+    url: {{ $.Values.catalog.helmRepository.url }}
+    chart: bp-arsvp
+    version: 0.1.0
+  endpoints:
+  - name: api
+    hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}"
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+    launchDefault: false
+    ssoEnabled: false
+  sso:
+    realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
+    protocolMapper: oidc
+    waitForRealm: true
+  configSchema:
+    type: object
+    additionalProperties: false
+    properties:
+      modelKey:
+        type: object
+        title: Key of the model gateway
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            title: The key is stored
+            description: Switch it on after a sovereign-admin issued the key for this Application. Before that the Application would not start. While it is off, no page is sent to a model.
+            default: false
+          name:
+            type: string
+            title: Name of the key
+            description: The name under which a sovereign-admin issued the key. Have a new key issued first, then change the name. The Application starts anew with it, and stays away while the key is not there.
+            pattern: ^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$
+            default: arsvp
+      model:
+        type: object
+        title: Language model
+        additionalProperties: false
+        properties:
+          alias:
+            type: string
+            title: Model
+            description: The model gateway's name for the model. A small, fast one is enough.
+            pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$
+            default: agent-fast
+      limits:
+        type: object
+        title: Limits
+        additionalProperties: false
+        properties:
+          pagesPerDay:
+            type: integer
+            title: Pages per reader and day
+            description: Only pages that are sent to the model count.
+            minimum: 0
+            maximum: 100000
+            default: 20
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
@@ -1064,6 +1264,7 @@ spec:
   sso:
     realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
     protocolMapper: oidc
+    waitForRealm: true
   configSchema:
     type: object
     required: [models]
@@ -1590,6 +1791,10 @@ spec:
     url: oci://ghcr.io/openova-io
     chart: bp-fingate
     version: 0.1.9
+  sso:
+    realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
+    protocolMapper: oidc
+    waitForRealm: true
   topology:
     supported: [singleton]
     defaults:
@@ -3646,6 +3851,12 @@ spec:
   - capability: postgres
     contract: v1
     implementation: in-cluster
+  requires:
+  - capability: object-storage
+    contract: v1
+    alias: backup
+    backupOf: postgres
+    optional: true
   shareable: true
   contextSchema:
     kind: db
@@ -5360,19 +5571,83 @@ spec:
     properties:
       orgDomain:
         type: string
+        x-catalyst-ui-hint: hidden
         description: Organization domain (e.g. acme.<sov-fqdn>).
-      replicas:
-        type: integer
-        default: 1
-        minimum: 1
-        maximum: 8
+      wordpress:
+        type: object
+        title: Website
+        properties:
+          replicas:
+            type: integer
+            title: Copies of the website
+            description: How many copies answer visitors at the same time. More copies carry more visitors and count against the plan.
+            default: 1
+            minimum: 1
+            maximum: 8
       adminUser:
         type: object
+        x-catalyst-ui-hint: hidden
         required: [email]
         properties:
           email:
             type: string
             description: Admin email (must match Keycloak realm email claim).
+      databaseCredentials:
+        type: object
+        x-catalyst-ui-hint: hidden
+        description: Short-lived logins to the Application's own database, beside the one WordPress uses.
+        properties:
+          dynamic:
+            type: array
+            description: One entry per login. Only in a single region.
+            items:
+              type: object
+              required: [serviceAccount, database, mode]
+              properties:
+                serviceAccount:
+                  type: string
+                  description: The service account of this namespace whose pod reads the login.
+                database:
+                  type: string
+                  description: The database the login opens.
+                mode:
+                  type: string
+                  enum: [ro, rw]
+                  description: ro reads, rw reads and writes.
+                ttl:
+                  type: string
+                  description: How long a login lives, e.g. 30m; one hour when left out, at most 24h.
+      database:
+        type: object
+        title: Database
+        properties:
+          cluster:
+            type: object
+            title: Size
+            properties:
+              instances:
+                type: integer
+                title: Database copies in each region
+                description: Copies the Organization orders and pays for. On two regions the platform keeps three without charge.
+                default: 1
+                minimum: 1
+                maximum: 5
+              storageSize:
+                type: string
+                title: Database storage
+                description: From 10Gi to 250Gi for each copy, a whole number followed by Gi. It can grow later and never shrink.
+                default: 10Gi
+                pattern: ^(1[0-9]|[2-9][0-9]|1[0-9]{2}|2[0-4][0-9]|250)Gi$
+          topology:
+            type: object
+            x-catalyst-ui-hint: hidden
+            properties:
+              haInstances:
+                type: integer
+                default: 3
+                minimum: 1
+                maximum: 3
+                description: Database instances per region of a pair that the platform keeps. More are ordered with database.cluster.instances.
   placementSchema:
     modes: [single-region, singleton, active-passive, active-hot-standby]
     default: single-region
@@ -5456,6 +5731,7 @@ spec:
     realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
     protocolMapper: oidc
     silentLogin: true
+    waitForRealm: true
   multiInstance:
     enabled: true
     maxPerOrg: 10

@@ -1,38 +1,27 @@
 {{- /*
 Step 08 — egress-block-test.
 
-The proof-of-sovereignty step. Holds every region under a default-deny
-egress policy for .Values.egressTest.durationSeconds and asserts every
-HelmRelease + Kustomization stays Ready throughout. SOV-680: the allow
-rules of all policies add up, so the hold also denies, by name, each way
-out another policy opens (sovereign-ops egress-ways), and the step fails
-when one appears that it does not close. A Pod on the host network has
-its node's identity and is selected by no part of the hold: the step names
-those Pods and proves where their images come from (image-hosts), not
-their own connections. All of it is one object, removed on every exit,
-so nothing that Flux applies is changed. SOV-344: before
-the hold the OpenTofu CLI configuration may name only the Sovereign's
-registry, and a cloud Workspace Ready and Synced before it must stay so.
+The proof-of-sovereignty step. Holds every region under a default-deny egress policy for
+.Values.egressTest.durationSeconds and asserts every HelmRelease + Kustomization stays Ready throughout. SOV-680: the
+allow rules of all policies add up, so the hold also denies, by name, each way out another policy opens (sovereign-ops
+egress-ways), and the step fails when one appears that it does not close. A Pod on the host network has its node's
+identity and is selected by no part of the hold: the step names those Pods and proves where their images come from
+(image-hosts), not their own connections. All of it is one object, removed on every exit, so nothing that Flux applies
+is changed. SOV-344: before the hold the OpenTofu CLI configuration may name only the Sovereign's registry, and a
+cloud Workspace Ready and Synced before it must stay so.
 
-#5359 — SECONDARY-REGION legs. On a 2-region Sovereign the hold is
-ALSO applied to every secondary region's cluster (kubeconfigs from the
-optional /secondary-kubeconfigs mount; empty on single-region = block
-inert), immediately before the survival window, with the SAME manifest
-(ALLOW_CIDRS inherited; SOV-679: the opening to the cloud's API and object
-storage is each region's own, read from that region's variables)
-plus a mesh-wide toEndpoints allow (cross-cluster pod identities that
-toCIDR never matches) and the Sovereign's OWN registry./gitea. gateway
-IPs. Every region's Flux must stay regression-free through the window
-or the proof FAILS — a region-A-only hold certified hw288 sovereign
-while region-B still pulled github/ghcr/quay (false-positive cc=true).
-Per-region verdicts land as step.egress-block-test.region.<key>.* on
-the status ConfigMap. Teardown covers every region on pass, fail, and
-trap paths, and is read back; after a SIGKILL or a lost watch the
-catalyst-api opens every region, until each is read back as open (SOV-694,
-internal/egresshold).
-The region-A fresh-pull/call-home proofs stay region-A-scoped; the
-region-B node-image pivot (step-04 leg) is the remaining #5359
-increment and is NOT silently faked here.
+#5359 — SECONDARY-REGION legs. On a 2-region Sovereign the hold is ALSO applied to every secondary region's cluster
+(kubeconfigs from the optional /secondary-kubeconfigs mount; empty on single-region = block inert), immediately before
+the survival window, with the SAME manifest (ALLOW_CIDRS inherited; SOV-679: the opening to the cloud's API and object
+storage is each region's own, read from that region's variables) plus a mesh-wide toEndpoints allow (cross-cluster pod
+identities that toCIDR never matches) and the Sovereign's OWN registry./gitea. gateway IPs. Every region's Flux must
+stay regression-free through the window or the proof FAILS — a region-A-only hold certified hw288 sovereign while
+region-B still pulled github/ghcr/quay (false-positive cc=true). Per-region verdicts land as
+step.egress-block-test.region.<key>.* on the status ConfigMap. Teardown covers every region on pass, fail, and trap
+paths, and is read back; after a SIGKILL, a lost watch or a next Pod that cannot start the catalyst-api opens every
+region, until each is read back as open (SOV-694, SOV-733, internal/egresshold). The region-A fresh-pull/call-home
+proofs stay region-A-scoped; the region-B node-image pivot (step-04 leg) is the remaining #5359 increment and is NOT
+silently faked here.
 
 Image phase: post.
 */ -}}
@@ -158,7 +147,7 @@ data:
           {{- /* SOV-270 independence proof inside the hold (values.yaml egressTest.independenceProof); empty is off. */}}
           {{- $ip := .Values.egressTest.independenceProof }}
           - name: PROOF_ARGS
-            value: {{ ternary (printf "--variables-namespace %s --variables-name %s --pull-secret-namespace %s --cert-namespace %s --cert-timeout %s --api-url %s --plan-slug %s --org-timeout %s" $ip.variablesNamespace $ip.variablesName $ip.pullSecretNamespace $ip.certNamespace $ip.certTimeout $ip.apiURL $ip.planSlug $ip.orgTimeout) "" (eq (toString $ip.enabled) "true") | quote }}
+            value: {{ ternary (printf "--variables-namespace %s --variables-name %s --pull-secret-namespace %s --cert-namespace %s --cert-timeout %s --api-url %s --plan-slug %s --org-timeout %s --token-file /var/run/secrets/catalyst-api/token" $ip.variablesNamespace $ip.variablesName $ip.pullSecretNamespace $ip.certNamespace $ip.certTimeout $ip.apiURL $ip.planSlug $ip.orgTimeout) "" (eq (toString $ip.enabled) "true") | quote }}
           {{- /* #3695 host GitOps loop gate: the Kustomizations, and how long a progressing one is waited for. */}}
           - name: HOST_KS_GATE_ENABLED
             value: {{ eq (toString .Values.egressTest.hostKustomizationGate.enabled) "true" | quote }}
@@ -385,20 +374,17 @@ data:
            hold passed without a proof). closure-copy makes its work folder under /tmp,
            with --verify-only too (tests/closure-copy-has-a-work-folder.sh).
           */}}
-          - name: work
-            mountPath: /work
+          - {name: work, mountPath: /work}
           - {name: tmp, mountPath: /tmp}
+          {{- /* SEC-639: the token the independence proof shows catalyst-api. */}}
+          - {name: catalyst-api-token, mountPath: /var/run/secrets/catalyst-api, readOnly: true}
           {{- /* The sovereign-ops binary of the pre-hold closure check. */}}
-          - name: ops
-            mountPath: /ops
-            readOnly: true
+          - {name: ops, mountPath: /ops, readOnly: true}
           {{- /*
            #5359 — optional secondary-region kubeconfigs (empty on a
            single-region Sovereign; the secondary hold legs no-op).
           */}}
-          - name: secondary-kubeconfigs
-            mountPath: /secondary-kubeconfigs
-            readOnly: true
+          - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
         command: ["/bin/sh", "-c"]
         args:
           - |
@@ -467,7 +453,8 @@ data:
             }
             not_ready() {
               nr_kind="$1"; shift
-              kubectl "$@" get "${nr_kind}" -A --request-timeout=30s -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -E '=False$' | sort -u || true
+              nr_got=$(kubectl "$@" get "${nr_kind}" -A --request-timeout=30s -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}') || nr_got="NOT MEASURED: the ${nr_kind} could not be read"
+              printf '%s\n' "${nr_got}" | grep -E '=False$|^NOT MEASURED' | sort -u || true
             }
             # step-record END
             status_record step.egress-block-test.lastError ""
@@ -2119,29 +2106,24 @@ data:
             printf '%s\n' "${baseline_hr}" > /work/baseline_hr.txt
             printf '%s\n' "${baseline_ks}" > /work/baseline_ks.txt
 
-            {{- /*
-             #5359 — per-secondary baselines (same only-NEW-regressions
-             criterion as region-A; a secondary's pre-existing NotReady set
-             is excluded, a NEW NotReady during the hold fails the proof).
-            */}}
+            {{- /* #5359 — per-secondary baselines (same only-NEW-regressions criterion as region-A; a secondary's
+             pre-existing NotReady set is excluded, a NEW NotReady during the hold fails the proof). */}}
             for sb_kc in /secondary-kubeconfigs/*.yaml; do
               [ -e "${sb_kc}" ] || continue
               sb_region=$(basename "${sb_kc}" .yaml)
-              not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sb_kc}" 2>/dev/null > "/work/baseline_hr_${sb_region}.txt"
-              not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sb_kc}" 2>/dev/null > "/work/baseline_ks_${sb_region}.txt"
+              not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sb_kc}" > "/work/baseline_hr_${sb_region}.txt"
+              not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sb_kc}" > "/work/baseline_ks_${sb_region}.txt"
               if [ -s "/work/baseline_hr_${sb_region}.txt" ] || [ -s "/work/baseline_ks_${sb_region}.txt" ]; then
                 echo "[egress-block-test] #5359 baseline (secondary ${sb_region}) pre-existing NotReady items (excluded from regression check):"
                 sed "s/^/  baseline[${sb_region}] HR /" "/work/baseline_hr_${sb_region}.txt" || true
                 sed "s/^/  baseline[${sb_region}] KS /" "/work/baseline_ks_${sb_region}.txt" || true
               fi
-              {{- /*
-               Normalize a 0-byte baseline to the single-newline shape the
-               region-A files carry (printf '%s\n' "") so `grep -vxF -f`
-               behaves identically across grep flavors.
-              */}}
+              {{- /* Normalize a 0-byte baseline to the single-newline shape the region-A files carry
+               (printf '%s\n' "") so `grep -vxF -f` behaves identically across grep flavors. */}}
               [ -s "/work/baseline_hr_${sb_region}.txt" ] || printf '\n' > "/work/baseline_hr_${sb_region}.txt"
               [ -s "/work/baseline_ks_${sb_region}.txt" ] || printf '\n' > "/work/baseline_ks_${sb_region}.txt"
             done
+            if unread=$(grep -H '^NOT MEASURED' /work/baseline_hr*.txt /work/baseline_ks*.txt); then step_fail "SOV-733: what was not Ready before the window is not known (a file without a region's name is the primary's): ${unread}"; fi
 
             {{- /* SOV-270: each region's hold is read back from its own apiserver before the window opens. */}}
             if [ -n "${PROOF_ARGS}" ] && [ "${POLICY_APPLIED}" = "yes" ]; then
@@ -2193,8 +2175,8 @@ data:
               for sp_kc in /secondary-kubeconfigs/*.yaml; do
                 [ -e "${sp_kc}" ] || continue
                 sp_region=$(basename "${sp_kc}" .yaml)
-                not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sp_kc}" 2>/dev/null > "/work/hr_not_ready_${sp_region}.txt"
-                not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sp_kc}" 2>/dev/null > "/work/ks_not_ready_${sp_region}.txt"
+                not_ready helmreleases.helm.toolkit.fluxcd.io --kubeconfig "${sp_kc}" > "/work/hr_not_ready_${sp_region}.txt"
+                not_ready kustomizations.kustomize.toolkit.fluxcd.io --kubeconfig "${sp_kc}" > "/work/ks_not_ready_${sp_region}.txt"
                 sp_new_hr=$(grep -vxF -f "/work/baseline_hr_${sp_region}.txt" "/work/hr_not_ready_${sp_region}.txt" || true)
                 sp_new_ks=$(grep -vxF -f "/work/baseline_ks_${sp_region}.txt" "/work/ks_not_ready_${sp_region}.txt" || true)
                 if [ -n "${sp_new_hr}${sp_new_ks}" ]; then
@@ -2340,6 +2322,8 @@ data:
           capabilities:
             drop: ["ALL"]
     volumes:
+      {{- /* SEC-639: made for /api/v1/internal/organizations alone (the audience). */}}
+      - {name: catalyst-api-token, projected: {sources: [{serviceAccountToken: {audience: catalyst-organizations, path: token, expirationSeconds: 3600}}]}}
       {{- /*
        The two writable places of the step (volumeMounts above). The egressDeny CCNP
        is generated inline and written to /work; no ConfigMap carries it.

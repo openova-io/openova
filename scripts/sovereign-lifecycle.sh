@@ -112,9 +112,10 @@ keep_log() {
   rm -f "$in"; echo "${EVID_DIR} cannot be written"; return 1
 }
 
-# log_nodes <provider> — what the module of one provider (in the tree pack_nodes reads) says about the nodes that
-# cloudinit_record counts, as one JSON object: ha, the control planes of the first region with high availability; w, the
-# workers of a region that asks for none; further, whether the node name of a further region holds <cloud region>-<index>.
+# log_nodes <provider> — what the module of one provider (in the tree of the product, as nodes: PREFLIGHT_PRODUCT_ROOT,
+# else this tree) says about the nodes that cloudinit_record counts, as one JSON object: ha, the control planes of the
+# first region with high availability; w, the workers of a region that asks for none; further, whether the node name of a
+# further region holds <cloud region>-<index>. Read from the text, not from the program of nodes: that one gives a sum.
 # What the module does not say is 1, 0 and false: one control plane, the workers that are asked for.
 log_nodes() {
   local m="${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT}/infra/providers/$1/main.tf" ha w further=false
@@ -125,22 +126,22 @@ log_nodes() {
 }
 
 # cloudinit_record <id> <dir> <request body> <nodes whose log is kept> — the record of cloudinit-log, one line per node.
-# The requested nodes are read from the kept variables document of <id>, else from <request body> when it is given (never
-# from FIRE_BODY by itself: before a wipe that is the body of the next install). Per region, as the module of its provider
-# makes them (log_nodes): the control planes (more than 1 only in the first region of an install with high availability) and
-# the workers. A log belongs to at most one region, by its node name, between dashes: the <cloud region>-<index> some modules
+# The requested nodes are read from every kept variables document of <id> (kept_vars: one per provider group, each with the
+# regions of its own provider), else from <request body> when it is given (never from FIRE_BODY by itself: before a wipe
+# that is the body of the next install). Per region, as the module of its provider makes them (log_nodes): the control
+# planes (more than 1 only in the first region of a document or body with high availability) and the workers. A log belongs to at most one region, by its node name, between dashes: the <cloud region>-<index> some modules
 # put before the -cp<N> of a further region; else the region's code, first right before -cp<N>, then anywhere; else its cloud region, when no
 # other region is in it. The longest match wins (ab-c before ab). A log that fits none counts for none, so a control plane
 # is then named without a log, never passed over. A control plane without a log is named <region>-cp<N>, a worker, which sends
 # none, <region>-w<N>. A node without a log stops no wipe: a machine that never started has none to wait for. Exit 3: the
 # record cannot be written.
 cloudinit_record() {
-  local id="$1" at="${2:-$EVID_DIR}" doc="${FLIGHT_DIR}/${1}-vars.json" rec p packs='{}'
-  [ -s "$doc" ] || doc="$3"
+  local id="$1" at="${2:-$EVID_DIR}" rec p packs='{}' docs VARS
+  kept_vars "$id"; docs=("${VARS[@]}"); [ -s "${docs[0]}" ] || docs=("$3")
   while IFS= read -r p; do
     [ -z "$p" ] || packs="$(jq -c --arg p "$p" --argjson m "$(log_nodes "$p")" '.[$p] = $m' <<<"$packs")"
-  done <<<"$(jq -r '[.provider, .regions[]?.provider] | map(strings | select(test("^[a-z0-9-]+$"))) | unique | .[]' "$doc" 2>/dev/null)"
-  rec="$(jq -r --arg id "$id" --arg kept "$4" --argjson packs "$packs" '
+  done <<<"$(jq -r '[.provider, .regions[]?.provider] | map(strings | select(test("^[a-z0-9-]+$"))) | unique | .[]' "${docs[@]}" 2>/dev/null)"
+  rec="$(jq -rs --arg id "$id" --arg kept "$4" --argjson packs "$packs" '
     def key: ascii_downcase | gsub("[^a-z0-9-]+"; "-") | gsub("^-+|-+$"; "");
     def longest($tag; f): map(select(.[$tag] != "" and f)) | max_by(.[$tag] | length) | .i;
     def owner($r): ("-" + . + "-") as $k | $r
@@ -148,21 +149,21 @@ cloudinit_record() {
         // longest("code"; .code as $c | $k | test("-" + $c + "-cp[0-9]+-"))
         // longest("code"; .code as $c | $k | contains("-" + $c + "-"))
         // longest("cloud"; .cloud as $c | ([$r[] | select(.cloud == $c)] | length) == 1 and ($k | contains("-" + $c + "-")));
-    . as $d | [.regions[]] | if length == 0 then error("no region") else . end
-    | [to_entries[] | .key as $i | .value
+    [.[] | . as $d | [.regions[]] | if length == 0 then error("no region") else . end
+      | to_entries[] | .key as $i | .value
       | ($packs[.provider // $d.provider // ""] // {ha: 1, w: 0, further: false}) as $m
       | (.code // "" | key) as $code | (.cloud_region // .cloudRegion // "" | key) as $cloud | (.worker_count // .workerCount // 0) as $w
-      | {i: $i, code: $code, cloud: $cloud, secondary: (if $i > 0 and $m.further and $cloud != "" then "\($cloud)-\($i)" else "" end),
+      | {code: $code, cloud: $cloud, secondary: (if $i > 0 and $m.further and $cloud != "" then "\($cloud)-\($i)" else "" end),
          name: (if $code != "" then $code elif $cloud != "" then $cloud else "region\($i + 1)" end),
          cp: (if $i == 0 and ($d.ha_enabled // $d.haEnabled // false) then $m.ha else 1 end),
-         w: (if $w == 0 then $m.w else $w end)}] as $r
+         w: (if $w == 0 then $m.w else $w end)}] | [to_entries[] | .value + {i: .key}] as $r
     | ($kept | split(" ") | map(select(. != ""))) as $keys
     | ($keys | map({k: ., i: owner($r)})) as $owned
     | ($keys[] | "\(.): log kept, \($id)-cloudinit-\(.).log"),
       ($r[] | .name as $n | .i as $i | [$owned[] | select(.i == $i) | .k] as $got
         | [$got[] | capture("-cp(?<n>[0-9]+)(-|$)").n | tonumber] as $nums
         | (([range(1; .cp + 1)] - $nums)[(($got | length) - ($nums | length)):][] | "\($n)-cp\(.): NO LOG of its own: the API holds none of this control plane"),
-          (range(1; .w + 1) | "\($n)-w\(.): no log of its own: a worker sends none"))' "$doc" 2>/dev/null)" || rec=""
+          (range(1; .w + 1) | "\($n)-w\(.): no log of its own: a worker sends none"))' "${docs[@]}" 2>/dev/null)" || rec=""
   if [ -z "$rec" ]; then
     echo "the nodes requested for ${id} are not known (no variables document or request body with regions): the record names only the nodes that sent a log"
     [ -n "$4" ] || return 0
@@ -1286,6 +1287,21 @@ self_test() {
   if grep -q -x -F "CLOUD-INIT LOG NOT MEASURED cc33: the API names a node with characters outside a-z, 0-9 and -" "$d/out" && ! grep -q -F '?node=' "$d/plan.urls"; then
     echo "ok   cloudinit-log: the bad node name is the reason given, and no log is asked for under it"
   else echo "FAIL cloudinit-log bad node name: $(tr '\n' ' ' < "$d/out") $(tr '\n' ' ' < "$d/plan.urls")"; failed=1; fi
+  # A deployment on two clouds keeps one variables document per provider group: the record names the nodes of both.
+  mkdir -p "$d/fl3"; echo '{"provider":"ph","ha_enabled":false,"regions":[{"code":"one-a","cloud_region":"one","worker_count":1}]}' > "$d/fl3/cc33-vars.json"
+  echo '{"provider":"pw","ha_enabled":false,"regions":[{"code":"two-b","cloud_region":"two","worker_count":0}]}' > "$d/fl3/cc33-vars.2.json"
+  EVID_DIR="$d/n8" FLIGHT_DIR="$d/fl3" case_ "wipe: a deployment on two clouds is wiped once the logs are kept" 0 "404 @nolog;202 @none" wipe cc33 t1.omani.works
+  [ "$(grep -o '^[^:]*' "$d/n8/cc33-cloudinit-nodes.txt" | tr '\n' ' ')" = "one-a-cp1 one-a-w1 two-b-cp1 two-b-w1 two-b-w2 two-b-w3 " ] \
+    && echo "ok   wipe: the record names the nodes of the document of every provider group" || { echo "FAIL record of two provider groups: $(cat "$d/n8/cc33-cloudinit-nodes.txt")"; failed=1; }
+  EVID_DIR="$d/n9" FLIGHT_DIR="$d/fl3" case_ "cloudinit-log: a log of the second cloud counts for its own region" 0 "200 @onlyb;200 @logB" cloudinit_log cc33
+  [ "$(sed -n 's/: NO LOG of its own.*//p' "$d/n9/cc33-cloudinit-nodes.txt" | tr '\n' ' ')" = "one-a-cp1 " ] \
+    && echo "ok   cloudinit-log: only the control plane of the first cloud is named without a log" || { echo "FAIL record of the second cloud: $(cat "$d/n9/cc33-cloudinit-nodes.txt")"; failed=1; }
+  # High availability holds for the first region of each document, also when it is not the first document.
+  mkdir -p "$d/fl4"; echo '{"provider":"pw","ha_enabled":true,"regions":[{"code":"two-b","cloud_region":"two","worker_count":1}]}' > "$d/fl4/cc33-vars.json"
+  echo '{"provider":"ph","ha_enabled":true,"regions":[{"code":"one-a","cloud_region":"one","worker_count":1}]}' > "$d/fl4/cc33-vars.2.json"
+  EVID_DIR="$d/n10" FLIGHT_DIR="$d/fl4" case_ "cloudinit-log: two clouds with high availability pass" 0 "404 @nolog" cloudinit_log cc33
+  [ "$(grep -o '^[^:]*' "$d/n10/cc33-cloudinit-nodes.txt" | tr '\n' ' ')" = "two-b-cp1 two-b-w1 one-a-cp1 one-a-cp2 one-a-cp3 one-a-w1 " ] \
+    && echo "ok   cloudinit-log: the control planes of the second cloud are named, each by its number" || { echo "FAIL high availability of the second cloud: $(cat "$d/n10/cc33-cloudinit-nodes.txt")"; failed=1; }
   # Which control plane has no log: a log counts for one region only, so it never hides the missing log of another.
   lost_() { # lost_ <name> <control planes without a log> <regions> <provider> <ha> <nodes whose log is kept>
     local lost; printf '{"provider":"%s","ha_enabled":%s,"regions":[%s]}\n' "$4" "$5" "$3" > "$d/lost.json"

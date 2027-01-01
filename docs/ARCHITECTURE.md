@@ -222,14 +222,14 @@ The **same upstream technology** can serve in multiple categories. For example: 
 | Organization isolation | **vCluster** | Strong boundary without per-Org control-plane overhead |
 | Event spine | **NATS JetStream** | Streams + KV; replaces both Kafka and Redis for control-plane traffic. Per-Org Accounts. Apache 2.0 |
 | Operational data (SQL) | **CNPG** Postgres | Per-Sovereign primary on `mgt`; per-region siblings |
-| Operational data (multi-region zero-tx-loss) | **bp-cnpg-pair** (synchronous `remote_apply`) + **bp-continuum** (failover orchestrator) | Two Cluster CRs (primary + ReplicaCluster) across Cilium ClusterMesh; sync replication for zero-tx-loss; lease-based orchestrated switchover. PR [#2071](https://github.com/openova-io/openova/pull/2071) wired sync repl; PR [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093) added pre-merge guards |
+| Operational data (multi-region zero-tx-loss) | **bp-cnpg-pair** (synchronous, [ADR-0054](adr/0054-paired-database-write-confirmation.md)) + **bp-continuum** (failover orchestrator) | Two Cluster CRs (primary + ReplicaCluster) across Cilium ClusterMesh; sync replication for zero-tx-loss; lease-based orchestrated switchover. PR [#2071](https://github.com/openova-io/openova/pull/2071) wired sync repl; PR [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093) added pre-merge guards |
 | Document store | **FerretDB on CNPG** | MongoDB wire protocol; one backing store, not two |
 | KV / cache | **Valkey** | Sessions, rate-limit counters, idempotency keys, ephemeral pubsub |
 | Object storage | **SeaweedFS** | Unified S3 with hot/warm/cold tiering, single endpoint per Sovereign |
 | Secret backend | **OpenBao** + **external-secrets operator** | Vault-compatible, MPL-2.0, reflector for cross-ns mirror. Region-local Raft. Bootstrap-only sealed-secrets bridges until ESO+OpenBao online |
-| Workload identity | **Cilium WireGuard** (transport) + **K8s ServiceAccount TokenReview** (auth) | Kernel-level east-west encryption + audience-scoped 1h bound-tokens. Replaced SPIRE per PR [#665](https://github.com/openova-io/openova/pull/665) |
+| Workload identity | **Cilium WireGuard** (transport) + **K8s ServiceAccount TokenReview** (auth) | Kernel-level east-west encryption + audience-scoped 1h bound-tokens. Replaced SPIRE per PR [#665](https://github.com/openova-io/openova/pull/665). Every internal route names an audience of its own and its callers project a token for it; the guard `internal-route-audience` holds the register |
 | Workload identity (DEFERRED) | **SPIRE / SPIFFE** | DEFERRED / opt-in only. `platform/spire/` chart retained; re-enable triggers in [`SECURITY.md`](SECURITY.md) §2; roadmap in TBD-V29 ([#2055](https://github.com/openova-io/openova/issues/2055)) |
-| User identity | **Keycloak** | Per-Org realm (SME) or per-Sovereign realm (corporate); federates Azure SSO / Okta / generic OIDC |
+| User identity | **Keycloak** | One realm per Organization, kept by the organization-controller, federating to the Sovereign's realm (ADR-0069); that one federates Azure SSO / Okta / generic OIDC |
 | Policy / admission | **Kyverno** | Single engine for admission, mutation, generation. `validationFailureAction: Audit` for permissive, `Enforce` for enforcing — same YAML |
 | Runtime security | **Falco** (eBPF) | DROP-class detection at kernel level |
 | Supply chain | **Sigstore** + **cosign** + **Syft+Grype** + **Trivy** | Signature verification, SBOM, image+IaC vuln scan. SLSA-3 build provenance |
@@ -413,7 +413,7 @@ These extend [`PRINCIPLES.md`](PRINCIPLES.md) and ADR-0001.
 4. **K8s itself is the database for cluster state.** No shadow store mirrors pods/deployments/services into a separate database. `catalyst-api` holds an in-process informer cache (`internal/k8scache.Factory`) that is rebuilt from the kube-apiserver on cold start.
 5. **Event-driven, never polling.** State observed via K8s watch streams. UI updates via SSE. No `time.Tick` poll loops. No `setInterval` HTTP polls anywhere in the read path.
 6. **Tenancy is K8s-native.** An `Organization` is `namespace + vCluster + Keycloak group + Organization CR`. Per-Org isolation lives in the vCluster layer. Resource names below the namespace never embed the Org slug.
-7. **Identity is Keycloak.** Per-Sovereign realm (corporate) or per-Org realm (SME). OIDC tokens flow end-to-end; the Sovereign's K8s api-server validates them via `--oidc-*` flags. Corporate Sovereigns federate Azure SSO via Keycloak Identity Provider broker.
+7. **Identity is Keycloak.** One realm for the Sovereign and one for each Organization that federates to it (ADR-0069). OIDC tokens flow end-to-end; the Sovereign's K8s api-server validates them via `--oidc-*` flags. Corporate Sovereigns federate Azure SSO via Keycloak Identity Provider broker.
 8. **Browser access is via Guacamole.** Bastion sessions, pod consoles, RDP/VNC. One protocol, one audit log. Session recording is target, not built ([ADR-0033](adr/0033-access-plane.md)).
 9. **Catalyst events flow on NATS JetStream.** Audit log, user actions, billing, cross-replica fan-out, cross-region Mirror streams.
 10. **IaC always — every parameter is a variable.** No region, replica count, TTL, weight, retention, or other knob is hardcoded. UI surfaces them; CRDs persist them in Gitea.
@@ -622,8 +622,8 @@ the vCluster, and a `NamespacedValidatingPolicy`
 `platform-quota` scoped `PriorityClass In [catalyst-org-platform]` = vcluster-0
 + platform stack + transient headroom (largest hook pod + one surge replica):
 3360m / 6048Mi requests and limits on every plan (the funnel no longer
-installs bp-newapi or bp-openclaw, ADR-0030), and 3560m / 6432Mi requests,
-7110m / 7328Mi limits where the Organization has its agent runtime (bp-kagent,
+installs bp-newapi or bp-openclaw, ADR-0030), and 3570m / 6464Mi requests,
+7610m / 7456Mi limits where the Organization has its agent runtime (bp-kagent,
 its controller and database); and `plan-quota`
 scoped `NotIn` = plan + the synced coredns + **what every Organization is
 given in that scope**: the website and mail server the funnel installs for
@@ -638,26 +638,38 @@ the platform pods admitted before the class existed, which the always-scoped
 `plan-quota` charges, recomputed by the organization-controller on every
 reconcile from the namespace's pods and shrinking to zero as they are
 replaced (pods not listable → the hard never shrinks: max of the live hard and
-plan + coredns + the given applications + vcluster-0 + the whole stack). The BSS door sizes the website and mail server it delivers (bp-stalwart-tenant,
+plan + coredns + the given applications + the further instances of a paired
+database (ADR-0054) + vcluster-0 + the whole stack). The BSS door sizes the website and mail server it delivers (bp-stalwart-tenant,
 bp-wordpress-tenant) at request = limit ÷ the plan overcommit, the LimitRange
 rule, so the request side never refuses a purchase whose limits fit. Usage above the headline
 is billed in arrears by BSS. The ResourceQuota and LimitRange carry
 `openova.io/overage-mode` and, in grow, `openova.io/grow-ceiling`.
 
-**Disk.** The host `plan-quota` carries no storage term in either mode: the
-per-Organization platform stack's database volume (keycloak PostgreSQL)
-and the vCluster's own data volume live in the host `<slug>`
-namespace on the same StorageClass as the customer's synced claims, so a host
-cap could not tell them apart. The customer's application storage is capped
-**inside the vCluster** instead: the organization-controller renders a
-ResourceQuota `app-storage` into the apps tree (`vcluster/apps/storagequota.yaml`,
+**Disk.** The storage of the Organization's namespace is counted against its
+plan by a third host quota, `plan-storage` (`requests.storage`, without a
+scope, because Kubernetes counts storage only in a quota without one):
+the plan's disk, plus the volumes the platform runs there (the vCluster's,
+Keycloak's database, the agent workspace, and the agent runtime's database
+where it runs), plus the volumes of the website and mail server every
+Organization is given (on a pair also the further instances that the platform
+adds to the database of every website, at the size they have), each figure of a
+default pinned to the chart that orders it
+(`core/controllers/organization/internal/gitops/plan_storage.go`): 84Gi on S,
+109Gi on M. What is left for what the customer orders, a larger website
+included, is the disk the plan sells. The sovereign-admin API compares the
+storage of a website's database with what is left before it writes an install
+or a change, and refuses one that does not fit with a sentence that names what
+is left (`products/catalyst/bootstrap/api/internal/planstorage`). A claim above
+the quota is refused; a volume that exists is never touched. An Application's claims are also capped **inside
+the vCluster**: the organization-controller renders a ResourceQuota
+`app-storage` into the apps tree (`vcluster/apps/storagequota.yaml`,
 applied through the apps Kustomization's kubeConfig into the namespace every
 Application install targets) with `requests.storage` = the package disk
 (`planQuotaTable` S 25Gi / M 50Gi / L 100Gi / XL 250Gi) in `capped`, and the
 `growCeiling.diskGB` ceiling (default the XL disk, twice it on XL, clamped the
 same way) in `grow` (`gitops.QuotaDiskFor`). A customer with kube-API access
-could create a second in-vCluster namespace this quota does not cover; disk
-there is still metered by BSS from the PVC meter.
+could create a second in-vCluster namespace `app-storage` does not cover; its
+claims are synced to the host namespace, where `plan-storage` counts them.
 
 **The spend limit stops usage.** BSS evaluates the period's accrued usage above
 the package; when it reaches `spendLimitMonth` it calls the sovereign-admin
@@ -721,7 +733,7 @@ All Go binaries under `core/controllers/<name>/cmd/main.go`, `controller-runtime
 
 | Controller | Watches | Reconciles | Where |
 |---|---|---|---|
-| `organization-controller` | `Organization` | vCluster + Keycloak group + Gitea Org + base RBAC | primary region |
+| `organization-controller` | `Organization` | vCluster + Keycloak group and realm + Gitea Org + base RBAC | primary region |
 | `environment-controller` | `Environment` | per-app Gitea repo branches + per-vCluster Flux GitRepository + JetStream subjects | primary region |
 | `blueprint-controller` | `Blueprint` | catalog mirror (public → sovereign-curated → per-Org) | primary region |
 | `application-controller` | `Application` | per-region Gitea manifest writes; honors Placement | primary region |
@@ -737,7 +749,7 @@ Each CRD is driven to `Ready` by exactly one reconciler that renders its downstr
 
 ```mermaid
 graph LR
-  ORG["Organization CR"] --> OC["organization-controller"] --> OO["vCluster + Keycloak group + Gitea Org + RBAC"]
+  ORG["Organization CR"] --> OC["organization-controller"] --> OO["vCluster + Keycloak group and realm + Gitea Org + RBAC"]
   ENV["Environment CR"] --> EC["environment-controller"] --> EO["per-app repo branches + Flux GitRepository + JetStream subjects"]
   APP["Application CR"] --> AC["application-controller"] --> AO["per-region Gitea manifests (honors Placement)"]
   BP["Blueprint CR"] --> BC["blueprint-controller"] --> BO["catalog mirror: public → curated → per-Org"]
@@ -751,45 +763,39 @@ A franchised Sovereign emerging from Phase 1 is operationally tethered to the Op
 
 The cutover follows a **30/70 model**:
 
-- **OpenTofu provisions ~30%** — k3s install, Cilium, the cold-start `registries.yaml` v1 (routing pulls through `harbor.openova.io` to absorb docker.io rate limits), Flux pointed at `github.com/openova-io/openova`, and bootstrap-kit slots 01–15 + 19. The dormant `bp-self-sovereign-cutover` Blueprint is installed at slot 06a — JobTemplate ConfigMaps + RBAC + status ConfigMap are present, but the eleven cutover Jobs are NOT created during Phase 1.
+- **OpenTofu provisions ~30%** — k3s install, Cilium, the cold-start `registries.yaml` v1 (routing pulls through `harbor.openova.io` to absorb docker.io rate limits), Flux pointed at `github.com/openova-io/openova`, and bootstrap-kit slots 01–15 + 19. The dormant `bp-self-sovereign-cutover` Blueprint is installed at slot 06a — JobTemplate ConfigMaps + RBAC + status ConfigMap are present, but the cutover Jobs are NOT created during Phase 1.
 - **The Sovereign's own ecosystem provisions the remaining ~70%** post-cutover. Once the customer's local Gitea and local Harbor have absorbed the mothership tether, every subsequent reconcile (slots 16–48, day-2 Crossplane operations, Catalyst-platform updates, customer Application installs) flows through the Sovereign's own infrastructure.
 
-The seam is a single Helm chart running an **11-step chain** (templates 01..11), triggered POST-HANDOVER by a sovereign-admin click on **"Achieve True Sovereignty"** in the admin console (or, optionally, by `catalyst-api` auto-fire on first login). The 11 steps are the canonical implementation of the nine-tether map:
+The seam is a single Helm chart running a **6-step chain**, triggered POST-HANDOVER by a sovereign-admin click on **"Achieve True Sovereignty"** in the admin console (or, optionally, by `catalyst-api` auto-fire on first login). The steps run in ascending order of the label `bp.openova.io/cutover-order` on each step ConfigMap; the number in a template's file name is not the order. The 6 steps are the canonical implementation of the nine-tether map:
 
-| # | Job | Pivots tether |
+| # | Step | Pivots tether |
 |---|---|---|
-| 1 | `gitea-mirror` | Mirrors `github.com/openova-io/openova` → local Gitea |
-| 2 | `harbor-projects` | Creates 7 proxy-cache projects on local Harbor |
-| 3 | `harbor-prewarm` | Pre-pulls all bootstrap-kit images through local Harbor, and copies the listed OpenTofu provider packages by digest (tether 9) |
-| 4 | `registry-pivot` | DaemonSet rewrites `/etc/rancher/k3s/registries.yaml` (mothership Harbor → local Harbor) |
-| 5 | `flux-gitrepository-patch` | Flips Flux source to local Gitea |
-| 6 | `helmrepository-patches` | Flips 38 HelmRepositories to local Harbor |
-| 7 | `catalyst-api-env-patch` | Removes upstream fallback in `catalyst-api` |
-| 8 | `egress-block-test` | NetworkPolicy deny-egress hold for 10 min — the sovereignty DoD proof (steps 9–11 follow it); a cloud Workspace Ready and Synced before the hold must stay so, and the OpenTofu CLI configuration may name only the local registry |
-| 9 | `gitea-token-mint` | Mints the local Gitea token for the host GitOps loop |
-| 10 | `vcluster-registry-pivot` | Pivots vcluster control-plane images to the local registry |
-| 11 | `crossplane-provider-pivot` | Pivots Crossplane provider packages off `xpkg.upbound.io`, and the OpenTofu CLI configuration's mirror off the origin (tether 9) |
+| 1 | `harbor-prewarm` | Copies the images, charts and packages of the release into the local Harbor, among them the listed OpenTofu provider packages by digest (tether 9) |
+| 2 | `registry-pivot` | DaemonSet writes the containerd `certs.d` files of every node (mothership Harbor → local Harbor) |
+| 3 | `upstream-flip` | One commit to the Sovereign's own Git repository sets `SOVEREIGN_CONSUME=local` and the registry host in every region's variables. Every Flux source, every Crossplane package and the OpenTofu CLI configuration's mirror (tether 9) follow; the step waits until no source or Crossplane package names the origin registry |
+| 4 | `ownership-pivot` | Moves the custody of the Sovereign's own infrastructure to the Sovereign: credentials, OpenTofu state, the base Workspace |
+| 5 | `parent-release` | Revokes the parent's access, asks the parent to delete what it holds and proves that it holds nothing; the cloud key of the creation is ended only where the Sovereign has minted its own (ADR-0060) |
+| 6 | `egress-block-test` | NetworkPolicy deny-egress hold for 10 min — the sovereignty DoD proof and the last step; a cloud Workspace Ready and Synced before the hold must stay so, and the OpenTofu CLI configuration may name only the local registry |
+
+The local Gitea and the Harbor projects are not steps: the bootstrap kit seeds them in Phase 1.
 
 ```mermaid
 flowchart LR
   P0[Phase 0<br/>OpenTofu<br/>k3s + cold-start] --> P1[Phase 1<br/>Bootstrap-kit<br/>slots 01-15+19]
   P1 --> H[Handover<br/>JWT redirect<br/>sovereign-admin lands]
-  H --> P2[Phase 2<br/>Cutover<br/>11 steps + DoD]
+  H --> P2[Phase 2<br/>Cutover<br/>6 steps + DoD]
   P2 --> D2[Day-2<br/>local Gitea<br/>local Harbor<br/>Crossplane]
 ```
 
-The Phase 2 cutover itself is the 11-step chain that pivots the 9 tethers — the egress-block hold (step 08) is the DoD proof, and `cutoverComplete=true` is set only if the cluster reconciles green while github.com / ghcr.io / harbor.openova.io are denied (steps 09–11 run after the hold):
+The Phase 2 cutover itself is the 6-step chain that pivots the 9 tethers — the egress-block hold, the last step, is the DoD proof, and `cutoverComplete=true` is set only if the cluster reconciles green while github.com / ghcr.io / harbor.openova.io are denied:
 
 ```mermaid
 stateDiagram-v2
   [*] --> Tethered: Phase 1 installs cutover chart DORMANT (slot 06a)
-  Tethered --> Mirror: sovereign-admin clicks "Achieve True Sovereignty"
-  Mirror --> Registry: 01 gitea-mirror → 02 harbor-projects → 03 harbor-prewarm
-  Registry --> Patch: 04 registry-pivot → 05 flux-gitrepository-patch
-  Patch --> Local: 06 helmrepository-patches (38 HelmRepositories) → 07 catalyst-api-env-patch
-  Local --> Proof: 08 egress-block-test (deny github.com + ghcr.io + harbor.openova.io, 10 min)
-  Proof --> Pivot: 09 gitea-token-mint → 10 vcluster-registry-pivot → 11 crossplane-provider-pivot
-  Pivot --> Sovereign: cutoverComplete=true only if it reconciled green during the hold
+  Tethered --> Local: sovereign-admin clicks "Achieve True Sovereignty"
+  Local --> Owned: 1 harbor-prewarm → 2 registry-pivot → 3 upstream-flip
+  Owned --> Proof: 4 ownership-pivot → 5 parent-release
+  Proof --> Sovereign: 6 egress-block-test (deny github.com + ghcr.io + harbor.openova.io, 10 min) held green → cutoverComplete=true
   Sovereign --> [*]
 ```
 
@@ -1065,7 +1071,7 @@ Optional and à la carte. Users install them as Applications when they need them
 | Blueprint | Purpose | Multi-region replication |
 |---|---|---|
 | `bp-cnpg` | PostgreSQL operator | WAL streaming (async primary-replica) |
-| `bp-cnpg-pair` | **Active-hot-standby PG pair** — primary in region A, ReplicaCluster in region B over Cilium ClusterMesh. **Synchronous `remote_apply`** for zero-tx-loss multi-region (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards added by PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Orchestrated by `bp-continuum` | Synchronous |
+| `bp-cnpg-pair` | **Active-hot-standby PG pair** — primary in region A, ReplicaCluster in region B over Cilium ClusterMesh. **Synchronous**: a write is confirmed by the other region and one more local instance (ADR-0054), for zero-tx-loss multi-region (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards added by PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Orchestrated by `bp-continuum` | Synchronous |
 | `bp-ferretdb` | MongoDB wire protocol on PostgreSQL | Via CNPG WAL streaming |
 | `bp-valkey` | Redis-compatible cache | REPLICAOF |
 | `bp-clickhouse` | OLAP analytics | ReplicatedMergeTree |
@@ -1139,7 +1145,7 @@ Each region is its own failure domain. OpenBao Raft is **intra-region only**; cr
 
 When fsn becomes unavailable, `hz-hel-rtz-prod` serves all traffic for Applications with `placement: active-active` or `active-hotstandby`. The cluster name does not change. PowerDNS lua-record `ifurlup` health check fails for the fsn backend and the authoritative answer drops it within the configured probe window. Recovery is a routing event, not a renaming event.
 
-For zero-tx-loss `active-hotstandby`: `bp-cnpg-pair` runs synchronous `remote_apply` across ClusterMesh. `bp-continuum` holds a lease (Cloudflare KV witness, 3-DNS quorum fallback; 10s renew / 30s TTL), watches replication metrics, and on failover:
+For zero-tx-loss `active-hotstandby`: `bp-cnpg-pair` confirms a write when the other region (over ClusterMesh) and one more instance of its own region hold it ([ADR-0054](adr/0054-paired-database-write-confirmation.md)). `bp-continuum` holds a lease (Cloudflare KV witness, 3-DNS quorum fallback; 10s renew / 30s TTL), watches replication metrics, and on failover:
 
 1. Validate lease holder is current primary (or assume control on lease loss + witness quorum).
 2. Cordon old primary writes (CNPG operator demotes primary, promotes standby).
@@ -1237,10 +1243,10 @@ Console at `console.{location-code}.{sovereign-domain}`.
 
 Phase 2  Self-Sovereignty Cutover (sovereign-admin click "Achieve True Sovereignty")
 ─────────────────────────────────────────────────────────────────────
-An 11-step chain pivots the 9 tethers — see §5.6.
-Egress-block-test (step 08) holds NetworkPolicy deny-egress against
+A 6-step chain pivots the 9 tethers — see §5.6.
+Egress-block-test (the last step) holds NetworkPolicy deny-egress against
 github.com / ghcr.io / harbor.openova.io for 10 min. The Sovereign
-must reconcile green during this hold (steps 09–11 run after it);
+must reconcile green during this hold;
 otherwise cutoverComplete=false.
 
 Phase 3  Steady-state operation
@@ -1267,7 +1273,7 @@ sequenceDiagram
   MS->>PDM: /v1/commit — zone + 6 records + NS delegation
   Sov->>Sov: Phase 1 — Crossplane adopts OpenTofu state
   Sov-->>Op: handover JWT redirect → console (status ready)
-  Op->>Sov: Phase 2 — "Achieve True Sovereignty" (11 steps + egress proof)
+  Op->>Sov: Phase 2 — "Achieve True Sovereignty" (6 steps, the last the egress proof)
   Note over Op,Sov: Phase 3 — steady state, no runtime dependency on mothership
 ```
 
@@ -1784,7 +1790,7 @@ graph TB
 
 Lands the cross-cutting primitives every later EPIC keys off. **Single team, serial.** Deliverables: ADR-0001 ratification; CRD set (§5.4); seven controllers (§5.5); Keycloak full-CRUD + Valkey claim cache; useraccess-controller (replaces Crossplane Composition); label-vocabulary Kyverno mutate + validate policies; vCluster scaffold via thin controller; 3 Hetzner regions provisioned by OpenTofu (today only `var.regions[0]` is wired end-to-end — Phase 0 wires all); cleanup of nine known P0 bugs (Cilium 1.16.5 vs 1.19.3 drift; `omantel.omani.works/`+`otech.omani.works/` template drift; `provisioningstate.yaml` CRD schema; NATS chart `templates/` Stream+KV CRs; OTel Operator HelmRelease; `local-path` → `hcloud-volumes` CSI default for stateful; Hubble relay+UI on; default-deny CCNP baseline; delete orphaned `provider-kubernetes` reference).
 
-**Acceptance**: All 8+ CRDs present (`kubectl explain` works; schema rejects malformed inputs). All 7 controllers reconciling. Demo Org bring-up via single API call: vCluster + Keycloak group + Gitea Org + base RBAC within 60s. Demo Application install via single API call: Blueprint resolved, manifests in Gitea, Flux reconciles, Pod Ready in <3 min on `hz-fsn-rtz-prod`. Cilium ClusterMesh: Service in vCluster-acme on fsn reachable via cross-cluster FQDN from a Pod in vCluster-acme on hel. 2× consecutive GREEN qa-loop.
+**Acceptance**: All 8+ CRDs present (`kubectl explain` works; schema rejects malformed inputs). All 7 controllers reconciling. Demo Org bring-up via single API call: vCluster + Keycloak group and realm + Gitea Org + base RBAC within 60s. Demo Application install via single API call: Blueprint resolved, manifests in Gitea, Flux reconciles, Pod Ready in <3 min on `hz-fsn-rtz-prod`. Cilium ClusterMesh: Service in vCluster-acme on fsn reachable via cross-cluster FQDN from a Pod in vCluster-acme on hel. 2× consecutive GREEN qa-loop.
 
 ### §10.2 EPIC-1 Compliance
 
@@ -1852,7 +1858,7 @@ Inter-Sovereign mesh: control plane in the primary region's cluster, agents on e
 
 Builds on Phase-0 substrate (3 regions + ClusterMesh).
 
-`bp-cnpg-pair` Blueprint: primary CNPG Cluster in `hz-fsn-rtz-prod`, replica `externalCluster` in `hz-hel-rtz-prod` using WAL streaming over Cilium ClusterMesh (no public exposure). **Synchronous `remote_apply`** for zero-tx-loss (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards in PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Replica becomes promotable when WAL lag < threshold.
+`bp-cnpg-pair` Blueprint: primary CNPG Cluster in `hz-fsn-rtz-prod`, replica `externalCluster` in `hz-hel-rtz-prod` using WAL streaming over Cilium ClusterMesh (no public exposure). **Synchronous** (ADR-0054) for zero-tx-loss (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards in PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Replica becomes promotable when WAL lag < threshold.
 
 Continuum controller (`core/controllers/continuum/`; the `bp-continuum` chart + Cloudflare KV witness worker live at `products/continuum/`): goroutine per CR maintains lease (10s renew, 30s TTL), watches replication metrics, drives the switchover sequence (§8.2). Lease witness = Cloudflare KV; fallback = 3-DNS-witness quorum (8.8.8.8 + 1.1.1.1 + 9.9.9.9, 2-of-3). Lua-record body synthesizer writes `{ifurlup, pickclosest}` lua bodies via PDM.
 
@@ -1882,7 +1888,7 @@ Application-page topology UI: editor (`single-region` | `active-active` | `activ
 | Workload identity | Cilium WireGuard + K8s SA TokenReview replace static long-lived SA secret-tokens. SPIRE/SVID is DEFERRED / opt-in |
 | Independent failure domains | OpenBao Raft per region. vCluster per Org. Keycloak per Org (SME) or per Sovereign (corporate) |
 | Lease-based failover | Continuum + Cloudflare KV witness (DNS-quorum fallback) prevents split-brain |
-| Zero-tx-loss multi-region | bp-cnpg-pair synchronous `remote_apply` over Cilium ClusterMesh |
+| Zero-tx-loss multi-region | bp-cnpg-pair, synchronous over Cilium ClusterMesh (ADR-0054) |
 
 ---
 
@@ -1892,9 +1898,9 @@ Each major Blueprint folder ships a `DESIGN.md` capturing the architectural deci
 
 | Chart | DESIGN.md |
 |---|---|
-| bp-cnpg-pair | [`platform/cnpg-pair/DESIGN.md`](../platform/cnpg-pair/DESIGN.md) — synchronous `remote_apply` ReplicaCluster, ClusterMesh wiring, pre-merge guards (PRs #2087/#2093) |
+| bp-cnpg-pair | [`platform/cnpg-pair/DESIGN.md`](../platform/cnpg-pair/DESIGN.md) — synchronous ReplicaCluster (ADR-0054), ClusterMesh wiring, pre-merge guards (PRs #2087/#2093) |
 | bp-continuum | [`products/continuum/DESIGN.md`](../products/continuum/DESIGN.md) — lease + witness, switchover sequence, PDM integration |
-| bp-self-sovereign-cutover | [`platform/self-sovereign-cutover/chart/README.md`](../platform/self-sovereign-cutover/chart/README.md) — 9-tether pivot, 11-step chain, egress-block DoD test |
+| bp-self-sovereign-cutover | [`platform/self-sovereign-cutover/chart/README.md`](../platform/self-sovereign-cutover/chart/README.md) — 9-tether pivot, 6-step chain, egress-block DoD test |
 | bp-agenity | [`products/agenity/README.md`](../products/agenity/README.md) — per-Org **Agenity** workspace (Pillar 4); auto-attaches `bp-openova-mcp` with full org knowledge |
 | bp-openova-mcp | [`products/openova-mcp/README.md`](../products/openova-mcp/README.md) — RBAC-scoped OpenOva MCP server with mutating tools (e.g. `create_application`) |
 | bp-kyverno | [`platform/kyverno/README.md`](../platform/kyverno/README.md) — label-vocab mutate + validate ClusterPolicies, audit ↔ enforce toggle |

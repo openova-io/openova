@@ -316,6 +316,7 @@ func TestRestoreFromStore_KicksClusterMeshOnComponentCensusFailure6040(t *testin
 	h.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	h.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
 	h.clusterMeshAttemptTimeout = 5 * time.Second
+	endLoopsWithTest(t, h)
 
 	h.restoreFromStore()
 

@@ -411,21 +411,23 @@ func apiCertificate(names orgConsoleTLSNames, state string) *unstructured.Unstru
 // TestTLSStep_AdoptsWhatCatalystAPIWrote runs the step on an Organization of a
 // running Sovereign, as catalyst-api left it before CTL-204: the step requests
 // no second certificate when one exists, writes no Secret of the host region,
-// rewrites no copy whose data is right, and never deletes one, so the listener
-// never points at a missing Secret.
+// keeps the bytes of a copy whose data is right and never deletes one, so the
+// listener never points at a missing Secret. What it adds, once, is the copy
+// into the Organization's own namespace (copyAnnotations): on the Certificate's
+// secretTemplate and on the peer's copy.
 func TestTLSStep_AdoptsWhatCatalystAPIWrote(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		cert          string // "" = no Certificate
-		secret        string // the bytes of the host Secret and of the peer's copy, "" = none
-		reason        string
-		certCreates   int
-		peerSecretOps int
+		name        string
+		cert        string // "" = no Certificate
+		secret      string // the bytes of the host Secret and of the peer's copy, "" = none
+		reason      string
+		certCreates int
+		peerUpdates int
 	}{
-		{"an old Secret, issued", "issued", "OLD-CERT", "CertificateIssued", 0, 0},
+		{"an old Secret, issued", "issued", "OLD-CERT", "CertificateIssued", 0, 1},
 		{"no Secret, no Certificate", "", "", "CertificateIssuing", 1, 0},
-		{"an expired Secret", "expired", "EXPIRED-CERT", "CertificateExpired", 0, 0},
-		{"a Secret whose Certificate is gone", "", "OLD-CERT", "CertificateIssuing", 1, 0},
+		{"an expired Secret", "expired", "EXPIRED-CERT", "CertificateExpired", 0, 1},
+		{"a Secret whose Certificate is gone", "", "OLD-CERT", "CertificateIssuing", 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -469,6 +471,9 @@ func TestTLSStep_AdoptsWhatCatalystAPIWrote(t *testing.T) {
 			if cond.Reason != tc.reason {
 				t.Fatalf("TLSReady = %+v, want the reason %s", cond, tc.reason)
 			}
+			if again, _ := r.tlsStep(ctx, org); again.Reason != tc.reason {
+				t.Fatalf("second pass: TLSReady = %+v, want the reason %s", again, tc.reason)
+			}
 			if n := host.n("create Certificate"); n != tc.certCreates {
 				t.Fatalf("%d Certificates created, want %d: no second certificate is requested when one exists", n, tc.certCreates)
 			}
@@ -476,8 +481,10 @@ func TestTLSStep_AdoptsWhatCatalystAPIWrote(t *testing.T) {
 			if len(certs) != 1 {
 				t.Fatalf("%d Certificates, want 1", len(certs))
 			}
-			if spec := certs[0].Object["spec"]; tc.cert != "" && !specEqual(spec, apiCertificate(names, tc.cert).Object["spec"]) {
-				t.Fatalf("the adopted Certificate's spec changed: %v", spec)
+			want := apiCertificate(names, tc.cert).Object["spec"].(map[string]any)
+			want["secretTemplate"] = map[string]any{"annotations": names.copyAnnotations()}
+			if spec := certs[0].Object["spec"]; tc.cert != "" && !specEqual(spec, want) {
+				t.Fatalf("the adopted Certificate's spec changed in more than its secretTemplate: %v", spec)
 			}
 			if secretName, _, _ := unstructured.NestedString(certs[0].Object, "spec", "secretName"); secretName != names.CertName {
 				t.Fatalf("the Certificate names the Secret %q, want the existing %q", secretName, names.CertName)
@@ -489,9 +496,16 @@ func TestTLSStep_AdoptsWhatCatalystAPIWrote(t *testing.T) {
 				if n := host.n(verb + " Secret"); n != 0 {
 					t.Fatalf("the step made %d %s of a Secret in the host region; cert-manager is its one writer", n, verb)
 				}
-				if n := region.n(verb + " Secret"); n != tc.peerSecretOps {
-					t.Fatalf("the step made %d %s of the peer's copy whose bytes were right, want %d", n, verb, tc.peerSecretOps)
+				want := 0
+				if verb == "update" {
+					want = tc.peerUpdates
 				}
+				if n := region.n(verb + " Secret"); n != want {
+					t.Fatalf("two passes made %d %s of the peer's copy whose bytes were right, want %d", n, verb, want)
+				}
+			}
+			if cp := secretIn(t, peer, names.CertName); tc.secret != "" && (cp == nil || string(cp.Data["tls.crt"]) != tc.secret) {
+				t.Fatalf("the peer's copy after the pass: %+v, want the bytes %q", cp, tc.secret)
 			}
 			if got := secretIn(t, r.Client, names.CertName); (got == nil) != (hostSecret == nil) {
 				t.Fatalf("host Secret after the pass: %+v", got)

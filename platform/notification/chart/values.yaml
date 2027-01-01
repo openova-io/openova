@@ -14,9 +14,9 @@ global:
   # The Sovereign's own name: the event source, the public host.
   sovereignFQDN: sovereign.invalid
 
-# The digest names a signed build of core/services/notification from main
-# (c0cf65fd is the build of commit 1ccb896);
-# .github/workflows/build-bp-notification.yaml writes a later one here.
+# The digest names a signed build of core/services/notification from main. After
+# each build the job pin-notification of .github/workflows/services-build.yaml
+# writes the new one, which arrives here with the next cut.
 image:
   repository: ghcr.io/openova-io/openova/services-notification
   digest: sha256:c0cf65fd6a2e01192c703f127d7e889a0b977c1ee7d230af44a79a0cb167397c
@@ -81,10 +81,17 @@ parent:
   callerId: ""
   tokenExpirationSeconds: 600
 
+# Where the API of this Sovereign (catalyst-api) runs: the network policy admits
+# it from this namespace, and its account there may register callers. A parent
+# whose Flux object applies the literal manifest of the API names the namespace
+# of that object here.
+api:
+  namespace: catalyst-system
+
 # Who may register callers (PUT and DELETE /v1/callers/<id>), as the user name
-# that a token review returns.
+# that a token review returns. An entry may refer to a value of this chart.
 adminSubjects:
-  - system:serviceaccount:catalyst-system:catalyst-api-cutover-driver
+  - system:serviceaccount:{{ .Values.api.namespace }}:catalyst-api-cutover-driver
 
 # A product may send its own notices from a domain of its own, once it has
 # published the records the service asks for.

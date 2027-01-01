@@ -44,3 +44,6 @@ release-flight.yaml rules bind
 # run's copies of its logins in /dev/shm of the machine and shred them. In a job container they would
 # lie on the disk of the machine, and stay.
 foundation-gate-standing.yaml update bind
+# The end of a night reads the mothership key in /dev/shm and the record of the night on the machine,
+# and shreds the key.
+release-night-end.yaml end bind

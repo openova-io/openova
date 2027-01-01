@@ -150,8 +150,13 @@ itself alone (the resource `arn:aws:iam::<account>:user/${aws:username}`):
 them, and with a key that is said to serve this Sovereign alone, the Sovereign
 replaces the key it was created with after its cutover: it makes a second key of
 the same user, moves every reader to it, waits until the first one is no longer
-used, switches it off, and deletes it after seven days. It needs a user with one
-key: the cloud lets a user hold two. Without the rights, with the account's root
+used, switches it off, and deletes it after seven days. The last two come only
+when `spec.identity.ownKey.measured` of `profile.yaml` records how this cloud
+behaves with a key that is ended (`docs/RUNBOOKS.md` 2.37); until then the first
+key stays valid and the console says why. The user of a measurement needs the six
+rights too, and two that only read, one for each other kind of call:
+`ec2:DescribeRegions` and `s3:ListAllMyBuckets`. The replacement needs a user with one key: the
+cloud lets a user hold two. Without the rights, with the account's root
 or with a role's session nothing is changed, and the console asks the owner for a
 new key.
 
@@ -231,6 +236,19 @@ reads this block from here.
 The identity that applies the pack needs `iam:CreateAccessKey`,
 `iam:ListAccessKeys` and `iam:DeleteAccessKey` on the user of the object storage
 (`*-obj`). It already uses them to make and to destroy an installation.
+
+The object store has a key of its own: the module makes a user for it
+(`aws_iam_user.obj`, its name ends in `-obj`), and `profile.yaml` says so with
+`spec.identity.objectStorageKey.source: installation`. That user may use its
+buckets alone, so the cloud key signs the calls on its keys. To read, switch off
+and end one (`provider-identity storage-key-inspect`, `storage-key-disable`,
+`storage-key-delete`) the cloud key's identity needs `iam:ListAccessKeys`,
+`iam:GetAccessKeyLastUsed`, `iam:UpdateAccessKey` and `iam:DeleteAccessKey` on
+that user. A key that carries no mark as this installation's alone is never
+switched off, and none is ended before it was switched off for seven days; both
+need `spec.identity.ownKey.measured`. The key is a resource of the module: an
+apply that still lists it switches it on or makes it again, so whoever ends a
+key takes it out of the module's inputs too.
 
 The pinned node content reaches the pack as two inputs of the
 provider contract, `node_content_digest` and `node_content_version`, which the

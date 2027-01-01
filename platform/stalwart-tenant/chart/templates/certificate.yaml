@@ -5,9 +5,14 @@ The bootstrap config.toml's `[certificate.default]` block reads the cert
 + key from `/etc/stalwart/tls/{tls.crt,tls.key}` at parse time. Stalwart
 presents this leaf on the implicit-TLS / STARTTLS listeners (submissions
 465, imaps 993, https 8443, plus STARTTLS on 587/143). The StatefulSet
-mounts the `stalwart.tls.secretName` Secret read-only at /etc/stalwart/tls;
-this cert-manager Certificate materialises that Secret zero-touch on a
-fresh prov so the pod never CrashLoops on a missing cert file.
+mounts the Secret of bp-stalwart-tenant.tlsSecretName read-only at
+/etc/stalwart/tls.
+
+An Organization at <slug>.<parent> already has a certificate for both names
+below: the mail server reads that one and this template renders nothing, so
+the Organization takes one public certificate and the mail server does not
+wait for a second (SOV-665). This Certificate is for a mail domain the
+Organization's certificate does not cover: a domain of its own.
 
 Two SANs:
   - mail.<tenant-domain>  — the webmail host (matches webmailHost helper);
@@ -18,13 +23,14 @@ Two SANs:
 Rendered ONLY when:
   - stalwart.enabled
   - stalwart.tls.certificate.enabled
+  - the Organization's own certificate does not serve the mail server, or
+    `stalwart.tls.secretName` names a Secret to write
   - the tenant domain resolves (empty → smoke-render-safe skip, mirroring
     ingress-webmail.yaml's empty-host gate so CI's default-values render
     stays valid).
 
-Operators who would rather reflect an existing per-Org wildcard Secret
-set `stalwart.tls.certificate.enabled=false` and point
-`stalwart.tls.secretName` at that Secret (Inviolable Principle #4).
+A sovereign-admin who brings a certificate sets
+`stalwart.tls.certificate.enabled=false` and `stalwart.tls.secretName`.
 */}}
 {{- if and .Values.stalwart.enabled .Values.stalwart.tls.certificate.enabled }}
 {{- $domain := include "bp-stalwart-tenant.tenantDomain" . -}}
@@ -37,7 +43,8 @@ set `stalwart.tls.certificate.enabled=false` and point
  self-signed fallback of #6483 is gone). On a cluster that does not serve
  cert-manager.io/v1 the install stops at "no matches for kind Certificate".
 */}}
-{{- if and $domain $host }}
+{{- $secret := include "bp-stalwart-tenant.tlsSecretName" . -}}
+{{- if and $domain $host (ne $secret (include "bp-stalwart-tenant.organizationTLSSecretName" .)) }}
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -45,7 +52,7 @@ metadata:
   labels:
     {{- include "bp-stalwart-tenant.labels" . | nindent 4 }}
 spec:
-  secretName: {{ .Values.stalwart.tls.secretName | quote }}
+  secretName: {{ $secret | quote }}
   duration: {{ .Values.stalwart.tls.certificate.duration | quote }}
   renewBefore: {{ .Values.stalwart.tls.certificate.renewBefore | quote }}
   privateKey:

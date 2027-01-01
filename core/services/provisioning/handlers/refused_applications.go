@@ -10,6 +10,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -98,27 +99,28 @@ func (h *Handler) recordRefusedApplications(ctx context.Context, data tenantCrea
 		job.Steps[0].Status = "failed"
 		job.Steps[0].Message = sentence + " Reason: " + reason
 		job.Steps[0].StartedAt, job.Steps[0].DoneAt = now, now
-		err := h.jobs().CreateJobIfAbsent(ctx, job)
-		if errors.Is(err, store.ErrJobExists) {
-			continue // recorded by an earlier delivery of the same order
-		}
-		if err != nil {
+		// A Job of an earlier delivery stays as it is; its event has the same id
+		// again, and goes out only if that delivery did not come as far.
+		if err := h.jobs().CreateJobIfAbsent(ctx, job); err != nil && !errors.Is(err, store.ErrJobExists) {
 			return fmt.Errorf("record the refused Application %s of %s: %w", r.Name, data.Slug, err)
 		}
 		deployIDs := []string{}
 		if job.AppID != "" {
 			deployIDs = append(deployIDs, job.AppID)
 		}
-		h.publishEvent(ctx, "provision.app_failed", data.ID, map[string]any{
+		if err := h.publishEvent(ctx, "provision.app_failed", data.ID, map[string]any{
 			"app_slug":   product,
 			"app_id":     job.AppID,
 			"deploy_ids": deployIDs,
 			"action":     "install",
 			"error":      sentence,
-			// Lower than the number of every request made on the record: an
-			// Organization is refused an app only when it is created.
-			"app_request": 1,
-		})
+			// The number of this launch, which the app's own install has too: the
+			// two failures are one result, told once. 1 is lower than every number
+			// made on the record.
+			"app_request": cmp.Or(data.AppRequest, 1),
+		}, named(job.IdempotencyKey)); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -140,12 +142,13 @@ func (h *Handler) refusedAtSignup(ctx context.Context, tenantID, product string)
 // waitForOrderedApp waits for one app of an order. refused is the sentence of
 // a product that was refused for good: it never becomes ready, and it does not
 // fail the rest of the order. The refusal is read again after a failed wait,
-// because the Organization's create and this wait run beside each other.
-func (h *Handler) waitForOrderedApp(ctx context.Context, tenantID, hostNS, product string, timeout time.Duration) (refused string, err error) {
+// because the Organization's create and this wait run beside each other. say is
+// told the sentence the step shows meanwhile (appWait).
+func (h *Handler) waitForOrderedApp(ctx context.Context, tenantID, hostNS, product string, timeout time.Duration, say func(string)) (refused string, err error) {
 	if sentence, ok := h.refusedAtSignup(ctx, tenantID, product); ok {
 		return sentence, nil
 	}
-	if err := h.waitForVclusterApp(ctx, hostNS, product, timeout); err != nil {
+	if err := h.waitForVclusterApp(ctx, hostNS, product, timeout, say); err != nil {
 		if sentence, ok := h.refusedAtSignup(ctx, tenantID, product); ok {
 			return sentence, nil
 		}

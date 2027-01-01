@@ -165,6 +165,11 @@ spec:
 
   monitoring:
     enablePodMonitor: false
+    {{- with .Values.orgPostgres.cluster.eventOutboxDatabases }}
+    customQueriesConfigMap:
+      - name: {{ $.Values.orgPostgres.cluster.name | default "org-pg" }}-event-outbox
+        key: queries
+    {{- end }}
   {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
   {{- $backup := (dict "backup" .Values.orgPostgres.backup "name" (.Values.orgPostgres.cluster.name | default "org-pg") "namespace" (.Values.orgPostgres.cluster.namespace | default "org-services")) }}
   {{- with include "bp-catalyst-platform.cnpgBackupSpec" $backup }}
@@ -173,6 +178,23 @@ spec:
 {{- with include "bp-catalyst-platform.cnpgBackupSchedule" $backup }}
 ---
 {{ . }}
+{{- end }}
+{{- /* The age of the oldest event that has not left an outbox: the query of the
+metrics exporter, the same file as in platform/postgres/chart. */}}
+{{- with .Values.orgPostgres.cluster.eventOutboxDatabases }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $.Values.orgPostgres.cluster.name | default "org-pg" }}-event-outbox
+  namespace: {{ $.Values.orgPostgres.cluster.namespace | default "org-services" }}
+  labels:
+    cnpg.io/reload: "true"
+data:
+  queries: |
+    {{- $.Files.Get "files/event-outbox-queries.yaml" | trim | nindent 4 }}
+      target_databases:
+        {{- toYaml . | nindent 8 }}
 {{- end }}
 {{- end }}
 {{- end }}
