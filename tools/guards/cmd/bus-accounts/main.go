@@ -85,6 +85,7 @@ type account struct {
 	Reason         string   `json:"reason"`
 	Reads          []reader `json:"reads"`
 	Publish        []string `json:"publish"`
+	Inbox          string   `json:"inbox"`
 }
 
 type shared struct {
@@ -188,6 +189,7 @@ func judge(reg register, acc accounts, source func(string) (string, error), used
 	}
 	byComponent := map[string][]int{}
 	names, workloads := map[string]bool{}, map[string]string{}
+	inboxOf := ""
 	for i, a := range append(append([]account(nil), acc.Accounts...), acc.PlatformAccounts...) {
 		if !plainName.MatchString(a.Name) || a.Name == "unsigned" {
 			bad("account %q: a name is lower-case letters, digits and single dashes, and not \"unsigned\"", a.Name)
@@ -210,6 +212,9 @@ func judge(reg register, acc accounts, source func(string) (string, error), used
 			if silent && a.Reason == "" {
 				bad("account %s: publishes: false and connects: false need a reason", a.Name)
 			}
+			if a.Inbox != "" {
+				bad("account %s: inbox is only for platformAccounts; a service sets the prefix _INBOX_%s", a.Name, a.Name)
+			}
 			if len(a.Publish) > 0 {
 				bad("account %s: its rights come from the register; publish is only for platformAccounts", a.Name)
 			}
@@ -224,6 +229,15 @@ func judge(reg register, acc accounts, source func(string) (string, error), used
 		}
 		if a.Reason == "" || len(a.Publish) == 0 || len(a.Reads) > 0 || a.Component != "" {
 			bad("platform account %s needs a reason and publish, and takes no component and no reads", a.Name)
+		}
+		if a.Inbox != "" {
+			if a.Inbox != clientInbox {
+				bad("platform account %s: inbox is %s, the prefix of a client that sets none, and not %q", a.Name, clientInbox, a.Inbox)
+			}
+			if inboxOf != "" {
+				bad("platform accounts %s and %s have the same inbox %s", inboxOf, a.Name, clientInbox)
+			}
+			inboxOf = a.Name
 		}
 		for _, p := range a.Publish {
 			if strings.HasPrefix(p, "catalyst.") || strings.HasPrefix(p, ">") || strings.HasPrefix(p, "*") ||
@@ -402,7 +416,7 @@ func judge(reg register, acc accounts, source func(string) (string, error), used
 	sort.Strings(known)
 	var out []right
 	for _, a := range all {
-		r := right{name: a.Name, publish: sorted(a.subjects), reads: []string{inbox(a.Name)}}
+		r := right{name: a.Name, publish: sorted(a.subjects), reads: []string{inbox(a.account)}}
 		api := func(format string, v ...any) { r.publish = append(r.publish, fmt.Sprintf(format, v...)) }
 		stream := reg.Stream
 		ordered := false
@@ -461,12 +475,21 @@ func judge(reg register, acc accounts, source func(string) (string, error), used
 		out = append(out, r)
 	}
 	for _, a := range acc.PlatformAccounts {
-		out = append(out, right{name: a.Name, publish: a.Publish, reads: []string{inbox(a.Name)}})
+		out = append(out, right{name: a.Name, publish: a.Publish, reads: []string{inbox(a)}})
 	}
 	return out, nil
 }
 
-func inbox(name string) string { return "_INBOX_" + name + ".>" }
+// clientInbox is the prefix of every client of the bus that sets none.
+const clientInbox = "_INBOX"
+
+// inbox is where the answers to an account arrive, and no other account's.
+func inbox(a account) string {
+	if a.Inbox != "" {
+		return a.Inbox + ".>"
+	}
+	return clientInbox + "_" + a.Name + ".>"
+}
 
 const head = `{{- /*
 Written by tools/guards/cmd/bus-accounts from docs/contracts/C3-event-subjects.yaml and

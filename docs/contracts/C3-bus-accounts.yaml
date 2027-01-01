@@ -22,6 +22,8 @@
 #     patterns      core only: a subject with * for one token that the reader subscribes to. The account
 #                   must read every subject of the register that it takes.
 #     in            the source file that holds the group's or the durable's name
+#   inbox           platformAccounts only, one at most: _INBOX, the prefix of a client that sets none, for a
+#                   program that has no setting for it. Every other account listens on _INBOX_<name>.
 #
 # A subject has one publisher. sharedPublishers names each subject that has more, and why.
 schema: openova.io/bus-accounts/v1
@@ -160,10 +162,13 @@ accounts:
 # of them is a subject of the register.
 platformAccounts:
   - name: stream-controller
-    reason: The JetStream controller makes the stream from its object and keeps it so; it never reads a message.
+    reason: >-
+      The JetStream controller makes the stream from its object and keeps it so; it never reads a message. Its
+      program has no setting for the prefix of its inbox.
     namespace: nats-system
     serviceAccount: jetstream-controller
     epoch: 1
+    inbox: _INBOX
     publish:
       - $JS.API.INFO
       - $JS.API.STREAM.INFO.CATALYST_ORG

@@ -143,15 +143,26 @@ func startBus(t *testing.T, accounts string) *bus {
 
 	stream := CatalystOrg
 	stream.Storage = jetstream.MemoryStorage
-	if _, err := b.js(t, "stream-controller").CreateStream(t.Context(), stream); err != nil {
+	if _, err := b.js(t, streamController).CreateStream(t.Context(), stream); err != nil {
 		t.Fatalf("the account stream-controller makes the stream: %v", err)
 	}
 	return b
 }
 
+// streamController is the account of the JetStream controller, whose program is
+// not ours: it connects with a user and a password and has no setting for the
+// prefix of its inbox (createNatsConn in internal/controller/client.go of nack).
+const streamController = "stream-controller"
+
+// dial connects as the program of the account does.
 func (b *bus) dial(account, password string) (*nats.Conn, error) {
-	return nats.Connect(b.URL, nats.UserInfo(account, password), nats.CustomInboxPrefix("_INBOX_"+account),
-		nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+	opts := []nats.Option{nats.UserInfo(account, password), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {})}
+	if account == streamController {
+		opts = append(opts, nats.MaxReconnects(-1))
+	} else {
+		opts = append(opts, nats.CustomInboxPrefix("_INBOX_"+account))
+	}
+	return nats.Connect(b.URL, opts...)
 }
 
 func (b *bus) as(t *testing.T, account string) *nats.Conn {
@@ -328,6 +339,9 @@ func TestEachAccountReadsTheSubjectsOfItsServiceAndNoOther(t *testing.T) {
 			}
 		}
 		for _, wide := range []string{">", "*", "catalyst.>", "catalyst.*.>", "catalyst.tenant.*", "_INBOX.>", "_INBOX_>", "_INBOX_nobody.>", "$JS.>", "$JS.EVENT.ADVISORY.>", "$SYS.>"} {
+			if wide == "_INBOX.>" && a.Name == streamController {
+				continue // its own, and no other account's
+			}
 			if !refusesSubscribe(t, nc, wide) {
 				t.Errorf("%s subscribes to %s and the bus does not refuse it", a.Name, wide)
 			}

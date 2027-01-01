@@ -656,7 +656,7 @@ stream-controller:
     - "$JS.API.STREAM.CREATE.CATALYST_ORG"
     - "$JS.API.STREAM.UPDATE.CATALYST_ORG"
   subscribe:
-    - "_INBOX_stream-controller.>"
+    - "_INBOX.>"
 function-test:
   publish:
     - "function-test.probe"

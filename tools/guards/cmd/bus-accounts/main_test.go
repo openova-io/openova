@@ -128,6 +128,17 @@ func TestRefusals(t *testing.T) {
 		"a platform account with a subject of the register": {func(_ *register, a *accounts, _ map[string]bool) {
 			a.PlatformAccounts = []account{{Name: "tool", Namespace: "bus", ServiceAccount: "tool", Epoch: 1, Reason: "r", Publish: []string{"catalyst.order.placed"}}}
 		}, "reaches subjects of the register"},
+		"a service with the inbox of every client": {func(_ *register, a *accounts, _ map[string]bool) {
+			a.Accounts[1].Inbox = "_INBOX"
+		}, "account mail: inbox is only for platformAccounts"},
+		"an inbox with another name": {func(_ *register, a *accounts, _ map[string]bool) {
+			a.PlatformAccounts = []account{{Name: "tool", Namespace: "bus", ServiceAccount: "tool", Epoch: 1, Reason: "r", Publish: []string{"x"}, Inbox: "_INBOX_mail"}}
+		}, `and not "_INBOX_mail"`},
+		"two accounts with the same inbox": {func(_ *register, a *accounts, _ map[string]bool) {
+			for _, n := range []string{"tool", "other"} {
+				a.PlatformAccounts = append(a.PlatformAccounts, account{Name: n, Namespace: "bus", ServiceAccount: n, Epoch: 1, Reason: "r", Publish: []string{"x"}, Inbox: "_INBOX"})
+			}
+		}, "platform accounts tool and other have the same inbox"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reg, acc, used := base()
@@ -137,6 +148,22 @@ func TestRefusals(t *testing.T) {
 				t.Errorf("got %q, want a line with %q", wrong, c.want)
 			}
 		})
+	}
+}
+
+// An account listens on an inbox of its own name; the one program that cannot set a prefix, on the client's.
+func TestInboxes(t *testing.T) {
+	reg, acc, used := base()
+	acc.PlatformAccounts = []account{{Name: "tool", Namespace: "bus", ServiceAccount: "tool", Epoch: 1, Reason: "r", Publish: []string{"x"}, Inbox: "_INBOX"}}
+	rights, wrong := judge(reg, acc, source, used)
+	if len(wrong) > 0 {
+		t.Fatal(wrong)
+	}
+	want := map[string]string{"billing": "_INBOX_billing.>", "mail": "_INBOX_mail.>", "api": "_INBOX_api.>", "tool": "_INBOX.>"}
+	for _, r := range rights {
+		if r.reads[0] != want[r.name] {
+			t.Errorf("%s listens on %s, want %s", r.name, r.reads[0], want[r.name])
+		}
 	}
 }
 

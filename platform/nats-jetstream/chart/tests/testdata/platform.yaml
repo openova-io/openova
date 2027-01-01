@@ -471,7 +471,7 @@ data:
         {
           user: "stream-controller"
           password: $BUS_PASSWORD_STREAM_CONTROLLER
-          permissions: {"publish":{"allow":["$JS.API.INFO","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.STREAM.CREATE.CATALYST_ORG","$JS.API.STREAM.UPDATE.CATALYST_ORG"]},"subscribe":{"allow":["_INBOX_stream-controller.>"]}}
+          permissions: {"publish":{"allow":["$JS.API.INFO","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.STREAM.CREATE.CATALYST_ORG","$JS.API.STREAM.UPDATE.CATALYST_ORG"]},"subscribe":{"allow":["_INBOX.>"]}}
         }
         {
           user: "vm-migration-controller"
@@ -786,7 +786,7 @@ spec:
   template:
     metadata:
       annotations:
-        catalyst.openova.io/bus-accounts: 0ad209b7bb88e5323a1b3b7df6f0f283e0655948a700898334fc1b7cf3b110bd
+        catalyst.openova.io/bus-accounts: c11a0514db3d6ea07fe8aeab9d93a5667343c2e27b72c4f6c92bbe39ec76661b
         checksum/config: 4ca49b89f1aa66cf98c21c2c5c0a6d511eff83b7044cbd522a2bb38209d63598
       labels:
         app.kubernetes.io/component: nats
