@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -116,6 +117,23 @@ func TestForget_AnUnreadableOutboxRemovesNothing(t *testing.T) {
 	}
 	if !hasJob(t, h, "k") {
 		t.Error("the job is removed although nobody knows whether its event waits")
+	}
+}
+
+type noForgetting struct{ jobStore }
+
+func (noForgetting) ForgetJobs(context.Context, time.Time, []string) (int64, error) {
+	return 1, errors.New("the store does not answer")
+}
+
+// Jobs that cannot be removed do not keep the events, and what is gone is told.
+func TestForget_EventsGoAlsoWhenJobsStay(t *testing.T) {
+	h := &Handler{Jobs: noForgetting{newMemJobs()}, Provisions: newMemProvisions(), Outbox: &memOutbox{}, Producer: &broker{}}
+	if err := endInstall(h, openJobRow(t, h, "org-a", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, gone, err := h.forgetFinished(context.Background(), time.Now().Add(time.Hour)); err == nil || jobs != 1 || gone != 1 {
+		t.Errorf("removed %d jobs and %d events (%v), want 1 and 1 and the error", jobs, gone, err)
 	}
 }
 

@@ -102,21 +102,21 @@ func (s *Store) endJob(ctx context.Context, id string, j *Job) error {
 const RefusedJobPrefix = "order-refused-"
 
 // ForgetJobs removes the Jobs that ended before the given time, and says how
-// many. The Jobs named in keep stay, and so does each refusal for good.
+// many, also beside an error. The Jobs named in keep stay, and so does each refusal for good.
 func (s *Store) ForgetJobs(ctx context.Context, before time.Time, keep []string) (int64, error) {
 	if keep == nil {
 		keep = []string{}
 	}
-	res, err := s.jobs().DeleteMany(ctx, bson.D{
+	n, err := deletePortions(ctx, s.jobs(), bson.D{
 		{Key: "status", Value: bson.D{{Key: "$in", Value: bson.A{"succeeded", "failed"}}}},
 		{Key: "updated_at", Value: bson.D{{Key: "$lt", Value: before}}},
 		{Key: "_id", Value: bson.D{{Key: "$nin", Value: keep}}},
 		{Key: "idempotency_key", Value: bson.D{{Key: "$not", Value: bson.Regex{Pattern: "^" + RefusedJobPrefix}}}},
 	})
 	if err != nil {
-		return 0, fmt.Errorf("store: remove the finished jobs: %w", err)
+		return n, fmt.Errorf("store: remove the finished jobs: %w", err)
 	}
-	return res.DeletedCount, nil
+	return n, nil
 }
 
 // ClaimJob takes an open Job for one attempt: it moves updated_at to now and

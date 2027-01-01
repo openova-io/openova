@@ -113,18 +113,25 @@ jobs:
           docker run -d --name "$ferretdb" --network "container:$pg" \
             -e FERRETDB_POSTGRESQL_URL='postgres://postgres@127.0.0.1:5432/org_documents?sslmode=disable' \
             -e FERRETDB_TELEMETRY=disable "$FERRETDB_IMAGE"
-          # Asked inside the container: docker's own proxy accepts a connection
-          # to the published port before FerretDB listens.
-          for _ in $(seq 1 60); do
-            if docker exec "$ferretdb" /ferretdb ping >/dev/null 2>&1; then
-              port="$(docker port "$pg" 27017/tcp | sed -n 1p)"
-              echo "PROVISIONING_TEST_MONGO_URI=mongodb://127.0.0.1:${port##*:}/" >> "$GITHUB_ENV"
+          port="$(docker port "$pg" 27017/tcp | sed -n 1p)"
+          echo "PROVISIONING_TEST_MONGO_URI=mongodb://127.0.0.1:${port##*:}/" >> "$GITHUB_ENV"
+
+      # Ready is the store that keeps a row and gives it back, on the address the
+      # tests use. An open port is not enough (docker's own proxy opens it), and
+      # neither is `ferretdb ping`: without a set-up database it asks nothing.
+      - name: Wait until the document store answers
+        run: |
+          set -euo pipefail
+          said="$(mktemp)"
+          for _ in $(seq 1 40); do
+            if go test -count=1 -run '^TestDocuments_Answer$' ./store/ > "$said" 2>&1; then
               exit 0
             fi
             sleep 1
           done
-          docker logs "$pg" 2>&1 | tail -30
-          docker logs "$ferretdb" 2>&1 | tail -30
+          cat "$said"
+          docker logs "provisioning-pg-${GITHUB_RUN_ID}" 2>&1 | tail -30 || true
+          docker logs "provisioning-ferretdb-${GITHUB_RUN_ID}" 2>&1 | tail -30 || true
           echo "::error::the document store did not become ready"
           exit 1
 
