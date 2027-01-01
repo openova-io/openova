@@ -87,6 +87,9 @@ on:
       # files of this slot must stay what the controller derives for no
       # Organization.
       - 'clusters/_template/bootstrap-kit/86-bp-kagent.yaml'
+      # Read by access_token_lifetime_test.go of internal/controller: how long a
+      # token counts is written there.
+      - 'docs/RUNBOOKS.md'
       # Read by secret_reads_test.go of internal/controller: the rights to
       # Secrets the controller's reads run against, and the Receiver whose
       # token it reads.

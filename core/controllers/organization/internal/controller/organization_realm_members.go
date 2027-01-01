@@ -8,7 +8,9 @@ package controller
 // the application made that account and answers for it, and nothing here
 // deletes it or gives it a member group. One that holds an owner's address is
 // switched off and parted from the owner's sign-in (switchOff). A link to an
-// owner that stands on any account but the owner's own goes too (links).
+// owner that stands on any account but the owner's own goes too (links). The
+// account of a program is never switched off: it is no person's, Keycloak lets
+// nobody sign in to it, and the program would stop.
 //
 // The mark tells them apart: the attribute organizationAttribute, set in the
 // request that creates the account. The realm's user profile lets only an
@@ -209,7 +211,7 @@ func (p *realmPass) links(ctx context.Context, want map[string]RealmMember, acco
 // none yet.
 func (p *realmPass) linksOf(ctx context.Context, want map[string]RealmMember, email string, own kcUser) error {
 	person, err := p.sovereign.userIDByEmail(ctx, p.sovereignTok, url.PathEscape(p.sovereign.realm), email)
-	if errors.Is(err, errAddressNotProven) {
+	if errors.Is(err, errAddressNotProven) || errors.Is(err, errProgramsAddress) {
 		// Whose address it is nobody has shown, so there is nothing to compare
 		// with. The groups' step reports it, and the provider lets nobody in.
 		return nil
@@ -375,13 +377,19 @@ func (p *realmPass) addMember(ctx context.Context, email, group string) error {
 // first sign-in through the Sovereign's realm: Keycloak links the two by the
 // address and calls it proven, and whoever has the account's password would
 // share it with the owner. In a realm without the mark the account may be a
-// member's, so nothing is changed.
+// member's, so nothing is changed. A program's account is refused and left as it
+// is, in every realm; so is one of which Keycloak does not say whose it is.
 //
 // The order matters: an account that is on could be linked again at once. Every
 // pass repeats the parting while the account holds the address, also for one
 // somebody else switched off: nothing in Keycloak tells whether an earlier pass
 // came to its end.
 func (p *realmPass) switchOff(ctx context.Context, u kcUser) error {
+	if program, err := p.master.programs(ctx, p.masterTok, p.base, u); err != nil {
+		return err
+	} else if program {
+		return errProgramsAddress
+	}
 	if !p.marked {
 		return errAddressTaken
 	}

@@ -776,3 +776,69 @@ func TestIntegrationTheOnlyOwnersNewAddressIsTaken(t *testing.T) {
 		t.Errorf("the customer's account: %+v, was %+v", now, customer)
 	}
 }
+
+// TestIntegrationAProgramWithAnOwnersAddress: the client "Robot" signs in by
+// itself, and its account carries an owner's address, in the Organization's realm
+// or in the Sovereign's. The program goes on, the owner does not land in its
+// account, and the owner gets in once the address is off it.
+func TestIntegrationAProgramWithAnOwnersAddress(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug = "it-program"
+	e.drop(slug)
+	dev := RealmMember{Email: itDev, Group: realmGroupOps}
+	e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{dev}})
+	e.blog(t, slug)
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: itOwner, Group: realmGroupAdmins}}}
+	signsIn := func(realm string) {
+		t.Helper()
+		if _, err := NewLiveKeycloak(e.addr, realm, "Robot", "robot-test").serviceAccountToken(e.ctx); err != nil {
+			t.Errorf("the program does not sign in to %s any more: %v", realm, err)
+		}
+	}
+	programWithTheAddress := func(realm string) string {
+		e.serviceClient(realm, "Robot", "robot-test")
+		id := e.accountOf(realm, "Robot")
+		e.in(realm).edit("users/"+id, func(u map[string]any) { u["email"], u["emailVerified"] = itOwner, true })
+		return id
+	}
+	account := func(realm, id string) (read string) {
+		var u map[string]any
+		e.in(realm).get("users/"+id, &u)
+		return fmt.Sprint(u)
+	}
+
+	inRealm := programWithTheAddress(slug)
+	e.person(itOwner, itPassword)
+	was := account(slug, inRealm)
+	for _, pass := range []string{"first", "second"} {
+		if _, err := e.realms.EnsureRealm(e.ctx, want); !errors.Is(err, errProgramsAddress) || !strings.Contains(err.Error(), itOwner) {
+			t.Fatalf("the %s pass: %v", pass, err)
+		}
+		if now := account(slug, inRealm); now != was {
+			t.Errorf("after the %s pass the program's account is %s, was %s", pass, now, was)
+		}
+		signsIn(slug)
+		if claims, _ := e.signIn(t, slug, "blog", "blog-test", itOwner, itPassword); claims != nil {
+			t.Errorf("after the %s pass the owner signed in as %v", pass, claims["sub"])
+		}
+	}
+	e.in(slug).edit("users/"+inRealm, func(u map[string]any) { u["email"] = "" })
+	e.ensure(want)
+	if groups, in := e.signsIn(t, slug, itOwner, itPassword); !in || !sameGroups(groups, realmGroupAdmins) {
+		t.Errorf("the owner signed in %v with %v", in, groups)
+	}
+
+	e.in(e.sovereign).raw(http.MethodDelete, "users/"+mustUser(t, e, itOwner).ID, nil)
+	inSovereign := programWithTheAddress(e.sovereign)
+	was = account(e.sovereign, inSovereign)
+	if err := e.ownerJoins(slug, itOwner); !errors.Is(err, errProgramsAddress) {
+		t.Errorf("a program of the Sovereign was taken for the owner: %v", err)
+	}
+	if now := account(e.sovereign, inSovereign); now != was {
+		t.Errorf("the program's account at the Sovereign is %s, was %s", now, was)
+	}
+	if groups := e.groupsOf(e.sovereign); groups[itOwner] != "" {
+		t.Errorf("the program is in the group %s", groups[itOwner])
+	}
+	signsIn(e.sovereign)
+}
