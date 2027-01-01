@@ -15,9 +15,10 @@ alone; every other request passes it by:
      to see whether the name is taken, since it may read no Secret there.
 
 The data of a Secret reach the rule in base64, and the rules of the API server
-have no function that decodes it. So the group is compared in base64, and the end, always 20 characters (2027-01-02T03:04:05Z), is decoded by
-hand: sextets are the 6-bit numbers of its 28 characters, and end puts three
-characters together from four of them. An end of any other form is an error.
+have no function that decodes it. So the group is compared in base64, and the
+end, always 20 characters (2027-01-02T03:04:05Z), is decoded by hand: sextets
+are the 6-bit numbers of its 28 characters, and end puts three characters
+together from four of them. An end of any other form is refused.
 
 failurePolicy Fail: a rule that cannot be evaluated refuses the request, of this
 one account. The policy is part of the API server and calls no webhook.
