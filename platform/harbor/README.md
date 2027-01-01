@@ -388,7 +388,8 @@ pre-upgrade hooks, only when the running version differs):
    with the label `catalyst.openova.io/before-harbor`. An attempt within 24 hours
    uses a completed one again, because the attempt before may have migrated the
    schema; an older one is left alone and a new one is made. Backups that failed
-   stay as objects: delete them by that label when the cause is repaired.
+   stay as objects: delete those whose phase is `failed` when the cause is
+   repaired, never the completed one. It is the way back.
 2. It runs the new image of the session store once, on the node of the running
    store. Harbor opens a session for every request, so while the one store Pod is
    replaced the registry answers 503, also to pulls. After the cutover the nodes

@@ -2072,9 +2072,11 @@ kubectl -n harbor logs deployment/harbor-core --tail=50
 
 **What the way back costs.** All that the registry wrote down after the copy is lost: projects, robots, rules, and the record of each image pushed since. Push those images again. Everyone signs in again. An image that a garbage collection removed since is listed again but cannot be pulled. From step 5 to step 7 the registry answers nobody, and after the cutover it is the only source of images: steps 1 to 4 change nothing and run while the rest of it still answers.
 
-Two regions on one shared database go back together: the change was made for both. Do steps 1, 2, 5 and 7 in each region, and use the earlier of the two records, which may lie in the second region; its copy then belongs to `shared-pg-replica`, and steps 3 and 4 run there. Two regions with a registry each go back one by one.
+Two regions on one shared database go back together: the change was made for both. Do steps 1, 2, 5, 7 and 10 and the second block of step 9 in each region, and use the earlier of the two records, which may lie in the second region; its copy then belongs to `shared-pg-replica`, and steps 3 and 4 run there. Two regions with a registry each go back one by one.
 
-1. Hold the release, so that the engine does not go forward again. A `kubectl patch` instead is undone by the kit:
+**Each block can be pasted twice.** `ON_ERROR_STOP=1` ends `psql` at the first statement that fails, and `&&` runs the next command only after one that succeeded. What deletes or renames stands behind the proof of what it relies on. Go to the next step only when the last command ended without an error.
+
+1. Hold the release at once, so that the engine does not go forward again. A `kubectl patch` instead is undone by the kit:
    ```
    flux suspend helmrelease bp-harbor -n flux-system
    ```
@@ -2101,27 +2103,30 @@ Two regions on one shared database go back together: the change was made for bot
    ```
    - `recovery ended before configured recovery target was reached` in the log of its Pod: the archive does not reach that time yet. Run `select pg_switch_wal()` on the running database, delete `harbor-before` and create it again.
    - The archive has a gap after the copy: put `{"targetImmediate": true, "backupID": "<status.backupId of the Backup>"}` in the place of `targetTime`.
-4. See that it is the state of before the change: `171` and `f`. If it says more, the record is of a later try: take the record before it. Then take the registry's database out of it, into a file that only you can read, and see that the file is whole:
+4. See that it is the state of before the change: `171` and `f`. If it says more, the record is of a later try: delete `harbor-before` and do step 3 with the record before it. Then take the registry's database out of it, into a file that only you can read. The file gets its name `registry.dump` only after `pg_restore` has read it to its end:
    ```
    umask 077
    kubectl -n $DB exec harbor-before-1 -c postgres -- psql -d registry -Atc 'select version, dirty from schema_migrations'
-   kubectl -n $DB exec harbor-before-1 -c postgres -- pg_dump --format=custom registry > registry.dump
-   kubectl -n $DB exec -i harbor-before-1 -c postgres -- pg_restore --list < registry.dump | grep -c 'TABLE DATA'
+   kubectl -n $DB exec harbor-before-1 -c postgres -- pg_dump --format=custom registry > registry.new &&
+     kubectl -n $DB exec -i harbor-before-1 -c postgres -- pg_restore -f /dev/null < registry.new &&
+     mv registry.new registry.dump && ls -l registry.dump
    ```
-   The list of a file that was cut short looks whole, so compare the exit codes and load nothing after an error. The running database needs room for a second copy of the registry's database (`df -h /var/lib/postgresql/data` in its Pod; the size: `select pg_size_pretty(pg_database_size('registry'))`): enlarge the volume first when it has not.
-5. Stop what writes, in every region of the shared database. From here on the registry is down:
+   Without the line of `ls` at the end there is no whole copy: do not go on to step 5. `could not read from input file: end of file` is a file that was cut short; `pg_restore --list` does not see that. The running database needs room for a second copy of the registry's database (`df -h /var/lib/postgresql/data` in its Pod; the size: `select pg_size_pretty(pg_database_size('registry'))`): enlarge the volume first when it has not.
+5. Stop what writes, in every region of the shared database. Note the number of copies that the first line prints; the way out needs it. From here on the registry is down:
    ```
+   kubectl -n harbor get deployment harbor-core harbor-jobservice
    kubectl -n harbor scale deployment harbor-core harbor-jobservice --replicas=0
    kubectl -n harbor wait pod -l 'component in (core,jobservice)' --for=delete --timeout=5m
    ```
 6. Put the changed database aside under another name and load the file, in the Cluster that takes writes (`W` and `CLUSTER` are in the primary region). Nothing is deleted yet: the database put aside is the way out of a way back that fails.
    ```
    W=$(kubectl -n $DB get cluster $CLUSTER -o jsonpath='{.status.currentPrimary}')
-   kubectl -n $DB exec $W -c postgres -- psql -d postgres -v ON_ERROR_STOP=1 -c 'alter database registry with allow_connections false' -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'registry'" -c 'alter database registry rename to registry_after'
-   kubectl -n $DB exec -i $W -c postgres -- pg_restore --exit-on-error --create -d postgres < registry.dump
-   kubectl -n $DB exec $W -c postgres -- psql -d registry -Atc 'select version, dirty from schema_migrations'
+   test -s registry.dump &&
+     kubectl -n $DB exec $W -c postgres -- psql -d postgres -v ON_ERROR_STOP=1 -c "select 1 / (1 - count(*)) as nothing_put_aside_yet from pg_database where datname = 'registry_after'" -c 'alter database registry with allow_connections false' -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'registry'" -c 'alter database registry rename to registry_after' &&
+     kubectl -n $DB exec -i $W -c postgres -- pg_restore --exit-on-error --create -d postgres < registry.dump &&
+     kubectl -n $DB exec $W -c postgres -- psql -d registry -Atc 'select version, dirty from schema_migrations'
    ```
-   `database "registry_after" already exists`: an earlier try got this far. Do not drop it before you know which of the two holds which schema; `registry` refuses connections until `alter database registry with allow_connections true`.
+   `division by zero`: `registry_after` is there already, an earlier try got this far, and nothing was changed now. Did that try print `171` and `f` at its end? Then go on. Otherwise its load did not end, also when the schema reads 171: run the first command of the way out below, then this step again.
 7. Put the old release back, with the revision of step 2. Helm 3 and Helm 4 both do it, and both copies of the core are started again:
    ```
    helm rollback harbor <revision> -n flux-system
@@ -2129,22 +2134,30 @@ Two regions on one shared database go back together: the change was made for bot
    kubectl -n harbor rollout status deployment/harbor-jobservice --timeout=10m
    ```
 8. The proof: an image that was stored before the upgrade can be pulled, by a node that does not have it or with `crane pull` and an ordinary login, and a new one can be pushed. `bash platform/harbor/tests/upgrade-filled-registry.sh back <state dir>` shows more, where `fill` ran before the upgrade (`HARBOR_URL` and `HARBOR_LOGIN_FILE` as its head says).
-9. Only after the proof, remove what is left over, and uncordon the nodes. The label comes off the Backup, so that the next upgrade takes a new copy and does not use this one:
+9. Only after the proof, remove what is left over, and uncordon the nodes. The database put aside goes first. The command looks into the running `registry` before it drops the other one, and `division by zero` says that it does not hold the old schema: remove nothing then.
    ```
-   kubectl -n $DB exec $W -c postgres -- psql -d postgres -c 'drop database registry_after'
-   kubectl -n $DB delete cluster harbor-before
-   kubectl -n $DB label backup $BACKUP catalyst.openova.io/before-harbor-
-   kubectl -n harbor delete configmap $BACKUP
-   rm registry.dump harbor-before.json
+   kubectl -n $DB exec $W -c postgres -- psql -d registry -v ON_ERROR_STOP=1 -c 'select 1 / count(*) as old_schema_is_back from schema_migrations where version = 171 and not dirty' -c 'drop database if exists registry_after'
    ```
+   When that ended without an error, in every region of the shared database:
+   ```
+   kubectl -n $DB delete clusters.postgresql.cnpg.io harbor-before --ignore-not-found
+   kubectl -n $DB label backups.postgresql.cnpg.io -l catalyst.openova.io/before-harbor catalyst.openova.io/before-harbor-
+   kubectl -n harbor delete configmap -l catalyst.openova.io/before-harbor
+   rm -f registry.dump registry.new harbor-before.json
+   ```
+   The label comes off every Backup, not only off the one you used. An upgrade to the same version within 24 hours would otherwise take a labelled one again instead of a new copy, and the copy of a later try holds the new schema. The Backups themselves stay until their retention ends.
 10. Keep the release held until the kit brings a version of `bp-harbor` that repairs the fault: resumed earlier, the engine upgrades to the same version again. Until then no other change of the kit reaches the registry, and a HelmRelease that was not Ready when it was held keeps those waiting that depend on it. Then: `flux resume helmrelease bp-harbor -n flux-system`.
 
-**The way out**, when step 6 or 7 fails: the changed database is still there. Scale both Deployments to 0 as in step 5, drop `registry` if the load had begun, give the other its name back, and resume: the engine goes forward to the new version again.
+**The way out**, when step 6 or 7 fails: the changed database is still there. Scale both Deployments to 0 as in step 5. The first command opens the database put aside, which fails when there is none; only then it drops the `registry` of the load and gives the other its name back. Then resume, in each region: the engine goes forward to the new version again.
 
 ```
-kubectl -n $DB exec $W -c postgres -- psql -d postgres -v ON_ERROR_STOP=1 -c 'drop database if exists registry' -c 'alter database registry_after rename to registry' -c 'alter database registry with allow_connections true'
+kubectl -n $DB exec $W -c postgres -- psql -d postgres -v ON_ERROR_STOP=1 -c 'alter database registry_after with allow_connections true' -c 'drop database if exists registry' -c 'alter database registry_after rename to registry'
+```
+```
 flux resume helmrelease bp-harbor -n flux-system
 ```
+
+`database "registry_after" does not exist`: step 6 stopped before its rename, or the way out is done already. `registry` is the changed database and nothing was dropped; run only `alter database registry with allow_connections true` in the same way, then resume. `is being accessed by other users`: a core still runs; scale it to 0 and run the command again.
 
 After step 7 the release stands on the old version, and resuming it starts a whole upgrade. Before step 7 the release still says the new one: scale the two Deployments back to the copies they had.
 
