@@ -6,6 +6,8 @@
 # checkout: the workflows it has not started yet copy it. Prints the space before and after.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
+# This machine's own limits, also for a run by hand or by a timer.
+if [ -f "${OWNCI_MACHINE_ENV:-/etc/ownci/machine.env}" ]; then . "${OWNCI_MACHINE_ENV:-/etc/ownci/machine.env}"; fi
 echo "free-disk: before: $(df -h / | awk 'NR == 2 {print $4 " free of " $2}')"
 active="$(mktemp)"
 ps -eo args | grep -o -E '/var/lib/ci/[^ ]*/run-[0-9TZ]+-[0-9]+(-[0-9]+)?' | sort -u > "$active"
@@ -26,6 +28,8 @@ v=0
 for vol in $(docker volume ls -q --filter dangling=true 2> /dev/null | grep -E '^act-.*-[0-9a-f]{64}(-env)?$' || true); do
   docker volume rm "$vol" > /dev/null 2>&1 && v=$((v + 1))
 done
+# The folders of runs that no longer run (job-folder.sh).
+ownci jobs -dir /var/lib/ci/jobs || true
 docker image prune -f > /dev/null 2>&1 || true
 # The build cache (26 GB on ci-runner-1 on 3 December); a build that runs keeps what it uses.
 docker builder prune -af > /dev/null 2>&1 || true
