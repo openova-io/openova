@@ -23,6 +23,7 @@ import (
 var reasons = []string{
 	"shared-key", "no-api", "unsuitable-identity", "right-missing", "limit-reached", "unconfirmed-key",
 	"new-key-refused", "no-key-accepted", "reader-held", "still-used", "use-unreadable", "end-refused", "first-key-still-valid",
+	"cloud-not-measured",
 }
 
 type fakeJob struct {
@@ -74,7 +75,7 @@ func (r *rig) check(claims *auth.Claims) *httptest.ResponseRecorder {
 
 func TestTheNoticeOfEachReason(t *testing.T) {
 	ends := map[string]bool{"end-refused": true, "first-key-still-valid": true}
-	noForm := map[string]bool{"use-unreadable": true, "reader-held": true, "still-used": true, "end-refused": true, "first-key-still-valid": true}
+	noForm := map[string]bool{"cloud-not-measured": true, "use-unreadable": true, "reader-held": true, "still-used": true, "end-refused": true, "first-key-still-valid": true}
 	if len(acts) != len(reasons) {
 		t.Errorf("%d reasons are judged, the record names %d", len(acts), len(reasons))
 	}

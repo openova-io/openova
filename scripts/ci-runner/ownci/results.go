@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -252,31 +253,22 @@ func unjudged(all []selJob, rs []result, wf string) []selJob {
 		if wf != "" && j.File != wf {
 			continue
 		}
-		prefix := j.Name
-		if i := strings.Index(prefix, "${{"); i >= 0 {
-			prefix = prefix[:i]
-		}
-		found := false
-		for _, r := range rs {
-			if r.Workflow != j.File {
-				continue
-			}
-			if r.Job != "" {
-				if r.Job == j.ID {
-					found = true
-					break
-				}
-				continue
-			}
-			if r.Context == j.Name || strings.HasPrefix(r.Context, j.Name+" (") ||
-				(prefix != j.Name && prefix != "" && strings.HasPrefix(r.Context, prefix)) {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.ContainsFunc(rs, j.has) {
 			out = append(out, j)
 		}
 	}
 	return out
+}
+
+// has says that a result is of this job (unjudged).
+func (j selJob) has(r result) bool {
+	if r.Workflow != j.File {
+		return false
+	}
+	if r.Job != "" {
+		return r.Job == j.ID
+	}
+	prefix, _, template := strings.Cut(j.Name, "${{")
+	return r.Context == j.Name || strings.HasPrefix(r.Context, j.Name+" (") ||
+		template && prefix != "" && strings.HasPrefix(r.Context, prefix)
 }

@@ -124,6 +124,14 @@ func (w *WorkloadRegion) evidence() map[string]string {
 	return map[string]string{"region": w.Region.ID, "class": w.Class.Name, "class_file": w.ClassFile}
 }
 
+// workloadOf is the id of the workload region that the subject of a record names,
+// "" when it names none.
+func workloadOf(subject Evidence) string {
+	named, _ := subject[workloadRegionKey].(map[string]any)
+	id, _ := named["region"].(string)
+	return id
+}
+
 // oneRegionApp: the Application of the run lives in one region.
 func (r *runner) oneRegionApp() bool { return r.single || r.workload != nil }
 

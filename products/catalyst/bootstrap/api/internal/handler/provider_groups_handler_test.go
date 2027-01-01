@@ -44,6 +44,8 @@ var (
 	s5Seen  []s5Call
 	s5Fails = map[string]bool{}
 	s5Hooks = map[string]func(){} // run at the start of a provider's wipe
+
+	s5DuringKilled func() // run by wipeRestartedDuring at the moment its program is killed
 )
 
 func s5During(provider string, hook func()) {
@@ -128,7 +130,7 @@ func (p s5Fake) Wipe(_ context.Context, spec providers.WipeSpec, _ func(msg stri
 	if s5Record("wipe", p.name, spec.DeploymentID, spec.Creds.Raw, spec.Recorded) {
 		return &providers.WipeResult{ProviderPurge: map[string][]string{}, Errors: []string{p.name + " destroy failed"}}, nil
 	}
-	return &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, ProviderPurge: map[string][]string{}}, nil
+	return &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, KindsRead: []string{"servers"}, ProviderPurge: map[string][]string{}}, nil
 }
 
 func (p s5Fake) ListServers(_ context.Context, depID, _ string, creds providers.ProviderCreds) ([]providers.ServerInfo, error) {
@@ -140,7 +142,10 @@ func (s5Fake) ValidateCreds(context.Context, providers.ProviderCreds) error { re
 
 func (s5Fake) Normalize(*providers.ProvisionSpec, *cloudprofile.Profile) error { return nil }
 
-func (s5Fake) TfVars(providers.ProvisionSpec, *cloudprofile.Profile) (map[string]any, error) {
+func (p s5Fake) RegionLabel(_, cloudRegion string) string { return p.name + "-" + cloudRegion }
+
+func (p s5Fake) TfVars(spec providers.ProvisionSpec, _ *cloudprofile.Profile) (map[string]any, error) {
+	s5Record("variables", p.name, spec.DeploymentID, spec.Creds.Raw)
 	return map[string]any{}, nil
 }
 

@@ -83,6 +83,9 @@ export interface OrgRow {
    *  the renderers show an em dash rather than guessing. */
   isolation: OrgIsolation | 'cluster' | ''
   status: OrgStatus
+  /** Why the platform cannot bring the Organization to ready, in its own
+   *  words; '' when there is nothing to say. */
+  lastError?: string
   /** True for the sovereign-root row (parentOrg empty). The Enter-org
    *  button is hidden on this row (#3378 §5: "you are already inside it"). */
   isParent: boolean
@@ -315,6 +318,7 @@ export function subOrgRowFromRecord(t: OrgRecord): OrgRow {
     billingMode: normalizeBillingMode(t.billingMode, kind),
     isolation: normalizeIsolation(t.isolation),
     status: t.status,
+    lastError: t.lastError,
     isParent: false,
     ownerEmail: t.ownerEmail,
     consoleHost: t.consoleHost,

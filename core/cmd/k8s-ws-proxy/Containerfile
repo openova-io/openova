@@ -10,11 +10,16 @@
 # repository ROOT as the build context (NOT this directory). The
 # COPY paths below assume that.
 #
-# Two stages:
-#   build  — golang:1.23-alpine, vendored stdlib + module cache
+# One image index serves linux/amd64 and linux/arm64. The build stages run on
+# the build machine's own platform; the final stage runs no command, so the
+# build needs no emulation of the other platform.
+#
+# Three stages:
+#   build  — golang:1.23-alpine, compiles for the platform being built
+#   data   — alpine:3.20, the CA bundle and the time zones, files of no platform
 #   final  — alpine:3.20 minimal runtime (CA certs + the binary)
 
-FROM docker.io/library/golang:1.23-alpine AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.23-alpine AS build
 WORKDIR /workspace
 
 # Stage 1: cache module downloads.
@@ -26,17 +31,21 @@ RUN go mod download
 # Stage 2: copy source + build.
 COPY core/cmd/k8s-ws-proxy /workspace/core/cmd/k8s-ws-proxy
 
-RUN CGO_ENABLED=0 GOOS=linux go build \
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -ldflags="-s -w" \
     -o /k8s-ws-proxy .
+
+# ca-certificates so the apiserver TLS verifies. tzdata so logs render
+# in the reader's time zone.
+FROM --platform=$BUILDPLATFORM docker.io/library/alpine:3.20 AS data
+RUN apk add --no-cache ca-certificates tzdata
 
 # Stage 3: minimal runtime.
 FROM docker.io/library/alpine:3.20
 
-# ca-certificates so the apiserver TLS verifies. tzdata so logs render
-# in operator-friendly timezones.
-RUN apk add --no-cache ca-certificates tzdata
-
+COPY --from=data /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=data /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=build /k8s-ws-proxy /k8s-ws-proxy
 
 # UID 65534 is `nobody`. Reuse rather than create a duplicate `nonroot`

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/consolegateway"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
@@ -108,6 +109,8 @@ type orgTenantTemplateData struct {
 	// The Gateway the routes parent to: consolegateway.Get.
 	Gateway          string
 	GatewayNamespace string
+	// SignInIssuer: the address of the Organization's own sign-in (orgsignin).
+	SignInIssuer string
 }
 
 // originImageRegistry stands for an unset CATALYST_VCLUSTER_IMAGE_REGISTRY.
@@ -181,6 +184,7 @@ func renderOrganizationOverlayFor(rec store.OrganizationProvisionRecord, version
 		Purchase:              purchaseShapes(),
 		Gateway:               gateway,
 		GatewayNamespace:      gatewayNamespace,
+		SignInIssuer:          orgsignin.Issuer(rec.Subdomain, orgsignin.Pool(rec.ParentDomain, rec.OTECHFQDN, "")),
 	}
 
 	out := map[string]string{}
@@ -307,19 +311,16 @@ spec:
     # which the chart consumes nowhere → WordPress would fall back to the
     # default wordpress.org.local host).
     orgDomain: {{if .IsBYO}}{{yaml .BYODomain}}{{else}}{{yaml (printf "%s.%s" .Subdomain .ParentDomain)}}{{end}}
-    # Canonical OIDC block (chart >= 0.2.0).
+    # Canonical OIDC block (chart >= 0.2.0). No issuer is named here: the
+    # application-controller gives the chart the Organization's realm
+    # (openova.identity, ADR-0069), and an issuer among these values would win
+    # over it.
     oidc:
       enabled: true
-      issuerURL: {{yaml (printf "https://keycloak.%s.%s/realms/org-%s" .Subdomain .ParentDomain .Subdomain)}}
       clientId: wordpress
       clientSecretName: wordpress-oidc-client-secret
       defaultRole: subscriber
       identityKey: preferred_username
-    # Legacy alias (chart 0.1.x back-compat). Removed in chart 0.3.0.
-    keycloak:
-      realmURL: {{yaml (printf "https://keycloak.%s.%s/realms/org-%s" .Subdomain .ParentDomain .Subdomain)}}
-      clientID: wordpress
-      clientSecretName: wordpress-oidc-client-secret
     adminUser:
       email: {{yaml .AdminEmail}}
       displayName: {{yaml .CompanyName}}
@@ -614,7 +615,7 @@ spec:
     # Both chart paths that would write that Secret instead are off: the
     # ExternalSecret (its chart default is on) and the generated fallback.
     keycloak:
-      realmURL: {{yaml (printf "https://keycloak.%s.%s/realms/org-%s" .Subdomain .ParentDomain .Subdomain)}}
+      realmURL: {{yaml .SignInIssuer}}
       clientID: stalwart
       clientSecretName: stalwart-oidc-client-secret
       oidcExternalSecret:

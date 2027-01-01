@@ -12,6 +12,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgerasure"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgpayback"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgsettings"
 )
 
@@ -143,6 +144,10 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// first paint (INVIOLABLE-PRINCIPLES.md #1). The non-empty
 	// projection lands with the marketplace/billing wire.
 	rg.Get("/api/v1/org/orders", h.HandleListOrgOrders)
+	// A paid order that cannot be launched is paid back (BSS-629).
+	payBack := &orgpayback.Routes{Forward: h.ProxyOrgBilling}
+	rg.Get("/api/v1/org/orders/{id}/pay-back", payBack.Look)
+	rg.Post("/api/v1/org/orders/{id}/pay-back", payBack.PayBack)
 	// naming-guard: alias — legacy Organization path, one-release deprecation.
 
 	// BSS Revenue rollup (Wave 6 PR 4). Read-only feed for the

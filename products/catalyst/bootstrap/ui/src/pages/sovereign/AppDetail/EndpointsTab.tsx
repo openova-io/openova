@@ -17,6 +17,13 @@ import { listEndpoints, type ResolvedEndpoint } from '@/lib/catalog.api'
 import { useLiveQuery } from '@/lib/useLiveQuery'
 import { ENDPOINTS_KINDS, reduceEndpoints } from './appDetailLive'
 
+/** What a cell says when no source reported its value. */
+const NOT_KNOWN = 'Not known'
+
+function yesNo(value: boolean | undefined, no: string): string {
+  return value === undefined ? NOT_KNOWN : value ? 'yes' : no
+}
+
 interface EndpointsTabProps {
   applicationName: string
   /** The Sovereign whose state stream carries the Application (CTL-370). */
@@ -51,8 +58,14 @@ export function EndpointsTab({
   const fallbackHost = externalURL
     ? externalURL.replace(/^https?:\/\//, '').replace(/\/$/, '')
     : ''
+  const fallbackScheme = externalURL.startsWith('https://')
+    ? 'https'
+    : externalURL.startsWith('http://')
+      ? 'http'
+      : undefined
   // Synthesize a single read-only row from externalURL when the API
-  // returns none (apps that only expose a front-door HTTPRoute).
+  // returns none (apps that only expose a front-door HTTPRoute). The URL
+  // says host and scheme; nothing else about the row is known.
   const synthesized = items.length === 0 && !!fallbackHost
   const rows: ResolvedEndpoint[] =
     items.length > 0
@@ -63,12 +76,13 @@ export function EndpointsTab({
               name: applicationName,
               hostnameTemplate: fallbackHost,
               hostname: fallbackHost,
-              protocol: 'https',
-              tls: true,
-              status: 'Ready',
+              protocol: fallbackScheme,
+              tls: fallbackScheme === undefined ? undefined : fallbackScheme === 'https',
             },
           ]
         : []
+  // Only an answered call can say how many endpoints there are.
+  const answered = endpointsQuery.isSuccess
 
   return (
     <div data-testid="app-tab-endpoints-body">
@@ -82,7 +96,9 @@ export function EndpointsTab({
             marginBottom: '0.4rem',
           }}
         >
-          <h2 style={{ margin: 0 }}>Endpoints &amp; Ingress ({rows.length})</h2>
+          <h2 style={{ margin: 0 }}>
+            Endpoints &amp; Ingress{answered || rows.length > 0 ? ` (${rows.length})` : ''}
+          </h2>
         </div>
         <p className="section-hint" style={{ margin: '0 0 0.6rem' }}>
           External HTTPRoute(s) exposing <code>{applicationName}</code> on this Sovereign.
@@ -123,15 +139,13 @@ export function EndpointsTab({
                     <code>{ep.hostname}</code>
                   </td>
                   <td style={{ padding: '0.3rem 0.4rem' }}>
-                    {ep.protocol ?? 'https'}
+                    {ep.protocol ?? NOT_KNOWN}
                     {ep.port ? `:${ep.port}` : ''}
                   </td>
+                  <td style={{ padding: '0.3rem 0.4rem' }}>{yesNo(ep.tls, 'none')}</td>
+                  <td style={{ padding: '0.3rem 0.4rem' }}>{yesNo(ep.ssoEnabled, 'no')}</td>
                   <td style={{ padding: '0.3rem 0.4rem' }}>
-                    {ep.tls === false ? 'none' : "Let's Encrypt"}
-                  </td>
-                  <td style={{ padding: '0.3rem 0.4rem' }}>{ep.ssoEnabled ? 'yes' : 'no'}</td>
-                  <td style={{ padding: '0.3rem 0.4rem' }}>
-                    <span className="chip chip-cat">{ep.status || 'Ready'}</span>
+                    <span className="chip chip-cat">{!ep.status || ep.status === 'Unknown' ? NOT_KNOWN : ep.status}</span>
                   </td>
                   <td style={{ padding: '0.3rem 0.4rem', whiteSpace: 'nowrap' }}>
                     <a
@@ -148,6 +162,10 @@ export function EndpointsTab({
               ))}
             </tbody>
           </table>
+        ) : !answered ? (
+          <p className="section-hint" data-testid="sov-endpoints-unknown" style={{ margin: 0 }}>
+            Whether this Application exposes an endpoint is not known.
+          </p>
         ) : (
           <p className="section-hint" data-testid="sov-endpoints-empty" style={{ margin: 0 }}>
             This Application exposes no external HTTPRoute. Internal-only services are reachable

@@ -31,6 +31,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/handshake"
+	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/shipper"
 )
 
 const uid = "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11"
@@ -252,7 +253,7 @@ func exitCode(t *testing.T, code <-chan int) int {
 // TestChain runs handshake, relay and shipper against the fake guacd and the
 // fake ingest: ready first, then the chunks whose bytes are the files guacd
 // wrote, in order and with their digests (the chain's inputs), then closed
-// with reason user.
+// with reason user and the number, the bytes and the chain of each stream.
 func TestChain(t *testing.T) {
 	w := newWorld(t, 64)
 	ln, code := w.run(t)
@@ -269,13 +270,18 @@ func TestChain(t *testing.T) {
 	if first := calls[0]; first != (call{"POST", base + "/ready", "", `{"credentialID":"0a:0b"}`}) {
 		t.Fatalf("the first call is %+v, want ready with the certificate's serial", first)
 	}
-	if last := calls[len(calls)-1]; last != (call{"POST", base + "/closed", "", `{"reason":"user"}`}) {
-		t.Fatalf("the last call is %+v, want closed with reason user", last)
+	var closed struct {
+		Reason  string
+		Streams []shipper.Stream
+	}
+	if last := calls[len(calls)-1]; last.path != base+"/closed" || json.Unmarshal([]byte(last.body), &closed) != nil || closed.Reason != "user" || len(closed.Streams) != 3 {
+		t.Fatalf("the last call is %+v, want closed with reason user and three streams", last)
 	}
 	streams := map[string]string{"screen-1": "screen-1", "typescript-1": "typescript-1", "typescript-timing-1": "typescript-1.timing"}
 	for stream, file := range streams {
 		var joined strings.Builder
 		n := 0
+		chain := sha256.Sum256([]byte("openova-access-recording-v1\n" + uid + "\n" + stream))
 		for _, c := range calls[1 : len(calls)-1] {
 			seq, ok := strings.CutPrefix(c.path, base+"/streams/"+stream+"/chunks/")
 			if !ok {
@@ -287,6 +293,10 @@ func TestChain(t *testing.T) {
 				t.Fatalf("chunk %d of %s: %s %s, digest %s, %d bytes", n, stream, c.method, c.path, c.sum, len(c.body))
 			}
 			joined.WriteString(c.body)
+			chain = sha256.Sum256(append(chain[:], sum[:]...))
+		}
+		if want := (shipper.Stream{Name: stream, Chunks: int64(n), Bytes: int64(joined.Len()), Chain: hex.EncodeToString(chain[:])}); !slices.Contains(closed.Streams, want) {
+			t.Fatalf("closed states %+v, want %+v among them", closed.Streams, want)
 		}
 		if joined.String() != recordedFiles[file] {
 			t.Fatalf("stream %s shipped %q, want the file %s, %q", stream, joined.String(), file, recordedFiles[file])

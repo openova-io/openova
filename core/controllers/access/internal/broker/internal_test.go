@@ -45,6 +45,14 @@ func TestInternal_Routes(t *testing.T) {
 		{"closed with the mount's token accessor", "POST", closed, "10.0.0.7", `{"reason": "user", "tokenAccessor": "Xy7.ab-3"}`, "10.0.0.7", true, true, 204, ""},
 		{"a token accessor that is not one", "POST", ready, "10.0.0.7", `{"credentialID": "1a:2b", "tokenAccessor": "../x"}`, "10.0.0.7", true, false, 400, "bad-body"},
 		{"an empty token accessor", "POST", closed, "10.0.0.7", `{"reason": "user", "tokenAccessor": ""}`, "10.0.0.7", true, false, 400, "bad-body"},
+		{"closed with what was recorded", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "typescript-0", "chunks": 2, "bytes": 11, "chain": "` + c2Hex + `"}]}`, "10.0.0.7", true, true, 204, ""},
+		{"closed with nothing recorded", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": []}`, "10.0.0.7", true, true, 204, ""},
+		{"closed with a stream of no kind", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "audio-0", "chunks": 2, "bytes": 11, "chain": "` + c2Hex + `"}]}`, "10.0.0.7", true, false, 400, "bad-body"},
+		{"closed with a chain that is none", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "typescript-0", "chunks": 2, "bytes": 11, "chain": "a5df"}]}`, "10.0.0.7", true, false, 400, "bad-body"},
+		{"closed with a stream of no chunk", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "typescript-0", "chunks": 0, "bytes": 11, "chain": "` + c2Hex + `"}]}`, "10.0.0.7", true, false, 400, "bad-body"},
+		{"closed with a stream named twice", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "typescript-0", "chunks": 2, "bytes": 11, "chain": "` + c2Hex + `"}, {"name": "typescript-0", "chunks": 2, "bytes": 11, "chain": "` + c2Hex + `"}]}`, "10.0.0.7", true, false, 400, "bad-body"},
+		{"closed with the controller's own mark", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "typescript-0", "chunks": 2, "bytes": 11, "chain": "` + c2Hex + `", "unconfirmed": 1}]}`, "10.0.0.7", true, false, 400, "bad-body"},
+		{"ready with what was recorded", "POST", ready, "10.0.0.7", `{"credentialID": "1a:2b", "streams": []}`, "10.0.0.7", true, false, 400, "bad-body"},
 		{"GET", "GET", ready, "10.0.0.7", ``, "10.0.0.7", true, false, 405, "method-not-allowed"},
 		{"another route", "POST", "/internal/v1/sessions/" + uid + "/chunks", "10.0.0.7", `{}`, "10.0.0.7", true, false, 404, "not-found"},
 	} {
@@ -75,6 +83,14 @@ func TestInternal_Routes(t *testing.T) {
 		}
 		if want := map[bool]string{true: "Xy7.ab-3"}[strings.Contains(c.body, "tokenAccessor")]; c.apply && seen.TokenAccessor != want {
 			t.Errorf("%s: the reconciler saw the token accessor %q; want %q", c.name, seen.TokenAccessor, want)
+		}
+		// A report without the field states nothing; an empty one states that nothing was recorded.
+		if stated := strings.Contains(c.body, "streams"); c.apply && stated != (seen.Recorded != nil) {
+			t.Errorf("%s: the reconciler saw the recorded streams %+v", c.name, seen.Recorded)
+		}
+		if strings.Contains(c.body, c2Hex) && c.apply && (len(*seen.Recorded) != 1 ||
+			(*seen.Recorded)[0] != (accessv1.RecordingStream{Name: "typescript-0", Chunks: 2, Bytes: 11, Chain: c2Hex})) {
+			t.Errorf("%s: the reconciler saw %+v", c.name, *seen.Recorded)
 		}
 	}
 }

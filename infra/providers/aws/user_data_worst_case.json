@@ -55,7 +55,7 @@
       "boot": {"$perRegion": {"content": {"$filler": [{"$cat": ["boot-document-", {"$var": "code"}]}, 64, "alnum"]}}}
     },
     "aws_iam_access_key": {
-      "obj": {"id": {"$cat": ["AKFILLER", {"$filler": ["aws-obj-ak", 12, "upperAlnum"]}]}, "secret": {"$filler": ["aws-obj-sk", 40, "alnum"]}}
+      "obj": {"1": {"id": {"$cat": ["AKFILLER", {"$filler": ["aws-obj-ak", 12, "upperAlnum"]}]}, "secret": {"$filler": ["aws-obj-sk", 40, "alnum"]}}}
     },
     "random_password": {
       "k3s_server_token": {"$perRegion": {"result": {"$filler": [{"$cat": ["k3s-server-", {"$var": "code"}]}, 64, "alnum"]}}},

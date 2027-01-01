@@ -17,6 +17,8 @@
 #   R4  The public route carries the three published requests and nothing
 #       else, above all not the registration of callers.
 #   R5  Every refusal of _helpers.tpl (notification.validate).
+#   R6  The API of this Sovereign: one value, api.namespace, says from where
+#       it is admitted and which account registers callers.
 #
 # Run: bash platform/notification/chart/tests/render.sh [chart dir]. CI runs
 # every chart/tests/*.sh as `bash <script> <chart dir>` under yq v4.44.3: no
@@ -70,6 +72,8 @@ out unpublished "${OFFER[@]}" --set offer.publicRoute=false
 out pivoted "${OFFER[@]}" --set global.imageRegistry=local.example.org
 out reserved "${OFFER[@]}" --set "senderDomains.reserved={homes.example.net,rest.example.com}"
 out defaults
+out otherapi "${OFFER[@]}" --set api.namespace=other
+out ownsubjects "${OFFER[@]}" --set api.namespace=other --set "adminSubjects[0]=system:serviceaccount:a:b"
 
 echo "R1  mode own with an offer"
 is "two replicas" "$(get offer Deployment notification .spec.replicas)" 2
@@ -192,12 +196,25 @@ refuses "a parent domain that is no map" "parentDomains: each entry needs a name
 refuses "a parent domain that is no domain name" "is a domain name, not \"*.example.net\"" "${BASE[@]}" --set-json 'parentDomains=[{"name":"*.example.net"}]'
 refuses "a reserved domain that is none" "senderDomains.reserved: \"*.example.net\" is no domain name" "${BASE[@]}" --set "senderDomains.reserved={*.example.net}"
 refuses "no administrator" "adminSubjects must name at least one identity" "${BASE[@]}" --set adminSubjects=null
+for ns in "" "Other" "a.b" "a,b"; do
+  refuses "the namespace of the API: '$ns'" "api.namespace must be the name of a namespace" "${BASE[@]}" --set "api.namespace=${ns/,/\\,}"
+done
 refuses "a current key that does not exist" "vaultKeys.current must be one of vaultKeys.ids" "${BASE[@]}" --set vaultKeys.current=k9
 refuses "a key without its generated value" "generatedSecrets.notification-vault-k2 is missing" "${BASE[@]}" --set vaultKeys.ids[0]=k1 --set vaultKeys.ids[1]=k2
 if helm template notification "$CHART_DIR" --namespace notification "${BASE[@]}" --api-versions apps/v1/Deployment --api-versions postgresql.cnpg.io/v1 > "$TMP/refused" 2>&1; then
   fail "a cluster without Cilium: it renders"
 elif grep -qF "does not serve cilium.io/v2" "$TMP/refused"; then pass "a cluster without Cilium"
 else fail "a cluster without Cilium: another message"; fi
+
+echo "R6  the API of this Sovereign"
+APIPOD='.spec.ingress[0].fromEndpoints[].matchLabels | .["k8s:io.kubernetes.pod.namespace"] + "/" + .["k8s:app.kubernetes.io/name"]'
+ACCOUNT=catalyst-api-cutover-driver
+is "the API is admitted from catalyst-system" "$(get offer CiliumNetworkPolicy notification "$APIPOD")" catalyst-system/catalyst-api
+is "its account registers callers" "$(envof offer NOTIFICATION_ADMIN_SUBJECTS)" "system:serviceaccount:catalyst-system:$ACCOUNT"
+is "another namespace: the API is admitted from there alone" "$(get otherapi CiliumNetworkPolicy notification "$APIPOD")" other/catalyst-api
+is "another namespace: the account there alone registers callers" "$(envof otherapi NOTIFICATION_ADMIN_SUBJECTS)" "system:serviceaccount:other:$ACCOUNT"
+is "another namespace: the fixed one is nowhere" "$(grep -c 'catalyst-system' "$TMP/otherapi.yaml" || true)" 0
+is "identities given by name stay as given" "$(envof ownsubjects NOTIFICATION_ADMIN_SUBJECTS)" system:serviceaccount:a:b
 
 [ "$FAIL" = 0 ] || die "render.sh: at least one check failed"
 echo "render.sh: all checks passed"

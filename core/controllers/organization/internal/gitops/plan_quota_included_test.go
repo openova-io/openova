@@ -350,8 +350,12 @@ func TestIncludedStack_PinnedToSources(t *testing.T) {
 	pinShape(t, wlWordPressDB+" instance (purchase)", db.Containers[0], fig["wordpress-db"])
 	pinShape(t, wlWordPressDB+" bootstrap-controller init", db.Inits[0], shapeAt(t, wp, "database", "cluster", "resources"))
 	one(wv, "database", "cluster", "instances")
+	// On a pair the database runs its local standbys beside that one (ADR-0054).
+	if got := scalarAt(t, wv, "database", "topology", "haInstances"); got != strconv.Itoa(pairedStandbys+1) {
+		t.Errorf("wordpress-tenant database.topology.haInstances = %s, the plan-quota credits %d instances", got, pairedStandbys+1)
+	}
 	cnpg := readRepo(t, "platform", "wordpress-tenant", "chart", "templates", "cnpg-cluster.yaml")
-	for _, s := range []string{"kind: Cluster", "instances: {{ .Values.database.cluster.instances }}", "{{- toYaml .Values.database.cluster.resources | nindent 4 }}"} {
+	for _, s := range []string{"kind: Cluster", "instances: {{ $instances }}", "{{- toYaml .Values.database.cluster.resources | nindent 4 }}"} {
 		if !strings.Contains(cnpg, s) {
 			t.Errorf("cnpg-cluster.yaml no longer renders %q — re-point the database pin", s)
 		}
@@ -722,6 +726,40 @@ func TestPlanQuota_AcceptanceApplicationFitsItsPlan(t *testing.T) {
 		}
 		if ok, _ := fits(s); ok {
 			t.Errorf("ISO-9's Application fits plan %s, smaller than isoPlanA %s — give A the smallest plan that holds it", s, plan)
+		}
+	}
+}
+
+// TestPlanQuota_PairedRegionsCreditTheDatabaseStandbys: on a Sovereign of two
+// regions the website's database runs two local standbys (ADR-0054). The
+// plan-quota holds exactly those two pods more than on one region, on every
+// plan, so they take nothing from the customer's part.
+func TestPlanQuota_PairedRegionsCreditTheDatabaseStandbys(t *testing.T) {
+	t.Parallel()
+	hard := func(plan string, paired bool) map[string]string {
+		out, err := Render(Inputs{
+			Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: plan, SovereignFQDN: "x.example",
+			HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls", PairedRegions: paired,
+		})
+		if err != nil {
+			t.Fatalf("Render(%s, paired=%v): %v", plan, paired, err)
+		}
+		return parseRQ(t, out).Spec.Hard
+	}
+	fig := purchaseFigures(t)["wordpress-db"]
+	for plan := range planQuotaTable {
+		one, two := hard(plan, false), hard(plan, true)
+		for key, each := range map[string]string{
+			"requests.cpu": fig.RequestsCPU, "requests.memory": fig.RequestsMemory,
+			"limits.cpu": fig.LimitsCPU, "limits.memory": fig.LimitsMemory,
+		} {
+			want := mustQ(t, key, one[key])
+			for range pairedStandbys {
+				want.Add(mustQ(t, key, each))
+			}
+			if got := mustQ(t, key, two[key]); got.Cmp(want) != 0 {
+				t.Errorf("plan %s %s: %s on a pair, want %s (one region %s and two instances of %s)", plan, key, got.String(), want.String(), one[key], each)
+			}
 		}
 	}
 }

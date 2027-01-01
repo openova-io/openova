@@ -141,6 +141,7 @@ carries its notice in the envelope, and the mail server is one of the cluster. *
 {{- if not $v.mail.host }}{{ fail "mail.host is required when offer.domain is set" }}{{ end -}}
 {{- if not (has $v.mail.envelopeSender (list "notice" "sender")) }}{{ fail (printf "mail.envelopeSender must be notice or sender, not %q" ($v.mail.envelopeSender | toString)) }}{{ end -}}
 {{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" ($v.api.namespace | toString)) }}{{ fail "api.namespace must be the name of a namespace: the one the API of this Sovereign runs in" }}{{ end -}}
 {{- if and $v.offer.domain (not $v.parentDomains) }}{{ fail "parentDomains is required when offer.domain is set: it names the domains below which the Sovereign gives names to Organizations, and no product may send from those" }}{{ end -}}
 {{- range $domain := $v.parentDomains -}}
 {{- $name := "" -}}

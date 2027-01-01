@@ -9,14 +9,15 @@ import (
 )
 
 // reservedSlugs are the slugs no Organization may take: platform names,
-// provider codes, retired zone codes, environment types, and every namespace
-// of the bootstrap kit, the groups and roles of the Sovereign's realm (the
-// slug also names the Organization's group there), and the sign-in realms the
-// platform owns (the slug also names the Organization's own realm; a Sovereign
-// whose realm has another name gives it in Handler.SignInRealm of the tenant
-// service and in CATALYST_KC_REALM of the API). An Organization's slug names
-// its namespace on the host cluster, so a slug equal to a platform namespace
-// would take that namespace over. The words are those of the not.enum list of spec.slug in
+// provider codes, retired zone codes, environment types, every namespace of
+// the bootstrap kit and those the platform and Kubernetes make beside it, the
+// groups and roles of the Sovereign's realm (the slug also names the
+// Organization's group there), and the platform's own sign-in realms and Gitea
+// Orgs (a Sovereign whose realm has another name gives it in
+// Handler.SignInRealm of the tenant service and in CATALYST_KC_REALM of the
+// API). An Organization's slug names its namespace on the host cluster, its
+// sign-in realm and its Gitea Org, so a slug equal to one of the platform's
+// would take that one over. The words are those of the not.enum list of spec.slug in
 // products/catalyst/chart/crds/organization.yaml without the words that name
 // a cloud provider: the Organization kind refuses those on its own, and
 // shared code names no provider. scripts/check-reserved-slugs.py keeps both
@@ -29,7 +30,7 @@ var reservedSlugs = func() map[string]bool {
 		oci aws gcp azure contabo
 		rtz dmz mgt mgmt prod stg uat dev poc
 		monitoring ingress default edge platform org-services
-		alloy ate-system axon catalyst-infra catalyst-system cert-manager chargeback cluster-autoscaler
+		alloy ate-system atespaces axon catalyst-infra catalyst-system cert-manager chargeback cluster-autoscaler
 		cnpg cnpg-system coraza crossplane-system dragonfly external-dns
 		external-secrets-system falco flux-system grafana guacamole harbor
 		keycloak kube-system kyverno loki machine-ops mimir model-gateway model-serving nats-system newapi notification
@@ -39,7 +40,9 @@ var reservedSlugs = func() map[string]bool {
 		admin catalyst-admin catalyst-developer catalyst-operator catalyst-owner catalyst-viewer
 		developer openova-users operator org-admin org-admins org-ops org-viewers owner sovereign-admin sovereign-admins sovereign-ops
 		sovereign-viewers viewer
-		sovereign master openova
+		sovereign master openova catalog-sovereign
+		catalyst-policy-exceptions gateway-system knative-serving kube-node-lease kube-public
+		local-path-storage openova-system vcluster-system
 	`) {
 		m[s] = true
 	}

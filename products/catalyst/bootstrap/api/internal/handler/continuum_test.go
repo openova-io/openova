@@ -49,6 +49,8 @@ func continuumListKinds() map[schema.GroupVersionResource]string {
 		// dynamic client must know the list-kind for every resource the
 		// handlers LIST, else it panics.
 		cnpgClusterGVR: "ClusterList",
+		// The quorum handler LISTs the witness objects.
+		{Group: "dr.openova.io", Version: "v1", Resource: "pdms"}: "PDMList",
 	}
 }
 
@@ -215,7 +217,6 @@ func TestHandleContinuumGet_404WhenMissing(t *testing.T) {
 		t.Fatalf("status: got %d want 404; body=%s", rec.Code, rec.Body.String())
 	}
 }
-
 
 // A live record is only derived for a GENUINE 2-region pair. A single
 // region (both halves same region) must NOT fabricate a cross-region DR

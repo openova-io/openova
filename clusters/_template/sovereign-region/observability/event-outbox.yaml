@@ -1,0 +1,57 @@
+# The alert on the outbox of the services. A service writes an event with its own
+# change into the table event_outbox of its database, and a relay sends the rows
+# in their order. One that cannot leave holds back all that follow, while the
+# service goes on answering its callers.
+#
+#   EventOutboxStandsStill   the oldest event that has not left is older than
+#                            five minutes. The relay looks every few seconds, so
+#                            that is no delay of its own. The age is the wait:
+#                            the rule adds none, because a wait would begin again
+#                            with each new subject at the head
+#
+# The series is read in the database and not in the relay: it grows also when the
+# relay or its service does not run. It comes from the query
+# platform/postgres/chart/files/event-outbox-queries.yaml of the metrics exporter
+# of each instance, through the receiver prometheus/cnpg of the collector
+# (platform/opentelemetry/chart/values.yaml). The primary alone reports it.
+#
+# What to do on the alert: docs/RUNBOOKS.md, "An event does not leave the outbox".
+#
+# The rule reaches the ruler through the rule loader of bp-mimir, and an alert
+# names its entity with entity_kind and entity_name, as the objectives beside
+# this file do. The file is JSON once its comment lines are left out; the test is
+# tests/acceptance/sovereign/internal/suite/check_event_outbox_rules_test.go.
+{
+  "apiVersion": "monitoring.coreos.com/v1",
+  "kind": "PrometheusRule",
+  "metadata": {
+    "name": "event-outbox",
+    "namespace": "mimir",
+    "labels": {
+      "catalyst.openova.io/component": "event-outbox"
+    }
+  },
+  "spec": {
+    "groups": [
+      {
+        "name": "event-outbox",
+        "interval": "1m",
+        "rules": [
+          {
+            "alert": "EventOutboxStandsStill",
+            "expr": "max by (namespace, cluster, datname, subject) (cnpg_outbox_oldest_unsent_age_seconds) > 300",
+            "labels": {
+              "severity": "critical",
+              "namespace": "{{ $labels.namespace }}",
+              "entity_kind": "Cluster",
+              "entity_name": "{{ $labels.cluster }}"
+            },
+            "annotations": {
+              "summary": "The event {{ $labels.subject }} has waited {{ $value | humanizeDuration }} in the outbox of the database {{ $labels.namespace }}/{{ $labels.cluster }} ({{ $labels.datname }}): it and every later event have not left."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

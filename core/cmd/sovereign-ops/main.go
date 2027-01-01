@@ -24,6 +24,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fluxfirst"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/imagehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/listenerca"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodehosts"
@@ -41,6 +42,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaseowners"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasesync"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/restore"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/secretlessapi"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/seedrepo"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/sovereignobject"
 	storageroll "github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storageroll/command"
@@ -53,47 +55,54 @@ import (
 // bundle-load are the two ends of one offline bundle. decommission, and
 // decommission-check, which destroys nothing, share the scratch OpenBao of
 // restore-drill and run on the owner's machine, never in a Pod.
+// api-without-secrets is no action: it serves beside another program until its
+// Pod ends.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
-	"api-admission-gate": admissiongate.Main,
-	"bundle-load":        bundle.LoadMain,
-	"bundle-make":        bundle.MakeMain,
-	"actor-pools":        capools.ActorPoolsMain,
-	"ca-pools":           capools.Main,
-	"postgres-client-ca": capools.PostgresClientCAMain,
-	"closure-copy":       closure.Main,
-	"cloud-opening":      cloudopening.Main,
-	"decommission":       restore.DecommissionMain,
-	"decommission-check": restore.CheckMain,
-	"egress-ways":        egressways.Main,
-	"etcd-snapshot-key":  etcdsnapshotkey.Main,
-	"file-place":         fileplace.Main,
-	"firstboot":          firstboot.Main,
-	"image-hosts":        imagehosts.Main,
-	"independence-begin": proof.BeginMain,
-	"independence-proof": proof.Main,
-	"listener-ca":        listenerca.Main,
-	"node-packages":      nodepackages.Main,
-	"node-registries":    noderegistries.Main,
-	"node-registry-pin":  nodehosts.Main,
-	"node-ssh-trust":     nodesshtrust.Main,
-	"old-test-pods":      oldtestpods.Main,
-	"origin-login-drop":  proof.DropMain,
-	"ownership-pivot":    pivot.Main,
-	"pack-push":          closure.PackMain,
-	"parent-release":     release.Main,
-	"registry-retention": registryretention.Main,
-	"release-build":      releasebuild.Main,
-	"release-chart":      releasebuild.ChartCheck,
-	"release-login":      releaselogin.Main,
-	"release-owners":     releaseowners.Main,
-	"release-refs":       releasebuild.KitRefs,
-	"release-sync":       releasesync.Main,
-	"restore-drill":      restore.Main,
-	"roll-storage-nodes": storageroll.Main,
-	"rotate-credential":  pivot.RotateMain,
-	"seed-repo":          seedrepo.Main,
-	"sovereign-object":   sovereignobject.Main,
-	"upstream-flip":      flip.Main,
+	"agent-snapshot-key":  capools.AgentSnapshotKeyMain,
+	"api-admission-gate":  admissiongate.Main,
+	"api-without-secrets": secretlessapi.Main,
+	"bundle-load":         bundle.LoadMain,
+	"bundle-make":         bundle.MakeMain,
+	"actor-pools":         capools.ActorPoolsMain,
+	"ca-pools":            capools.Main,
+	"postgres-client-ca":  capools.PostgresClientCAMain,
+	"capability-images":   releasesync.CapabilityImagesMain,
+	"closure-copy":        closure.Main,
+	"cloud-opening":       cloudopening.Main,
+	"decommission":        restore.DecommissionMain,
+	"decommission-check":  restore.CheckMain,
+	"egress-ways":         egressways.Main,
+	"etcd-snapshot-key":   etcdsnapshotkey.Main,
+	"file-place":          fileplace.Main,
+	"firstboot":           firstboot.Main,
+	"flux-first":          fluxfirst.Main,
+	"image-hosts":         imagehosts.Main,
+	"independence-begin":  proof.BeginMain,
+	"independence-proof":  proof.Main,
+	"listener-ca":         listenerca.Main,
+	"measure-cloud-key":   pivot.MeasureMain,
+	"node-packages":       nodepackages.Main,
+	"node-registries":     noderegistries.Main,
+	"node-registry-pin":   nodehosts.Main,
+	"node-ssh-trust":      nodesshtrust.Main,
+	"old-test-pods":       oldtestpods.Main,
+	"origin-login-drop":   proof.DropMain,
+	"ownership-pivot":     pivot.Main,
+	"pack-push":           closure.PackMain,
+	"parent-release":      release.Main,
+	"registry-retention":  registryretention.Main,
+	"release-build":       releasebuild.Main,
+	"release-chart":       releasebuild.ChartCheck,
+	"release-login":       releaselogin.Main,
+	"release-owners":      releaseowners.Main,
+	"release-refs":        releasebuild.KitRefs,
+	"release-sync":        releasesync.Main,
+	"restore-drill":       restore.Main,
+	"roll-storage-nodes":  storageroll.Main,
+	"rotate-credential":   pivot.RotateMain,
+	"seed-repo":           seedrepo.Main,
+	"sovereign-object":    sovereignobject.Main,
+	"upstream-flip":       flip.Main,
 }
 
 func main() {

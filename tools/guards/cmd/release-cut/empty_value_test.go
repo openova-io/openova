@@ -16,6 +16,7 @@ import (
 // tag: "") writes its commit into the tag; hold takes that move as a pin, in double and in single
 // quotes and with a trailing comment.
 func TestHoldPinsAnEmptyQuotedTag(t *testing.T) {
+	t.Parallel()
 	const site = "services/a/values.yaml"
 	for _, c := range []struct{ name, from, to string }{
 		{"double quotes", `tag: ""`, `tag: "abc1234"`},
@@ -23,7 +24,6 @@ func TestHoldPinsAnEmptyQuotedTag(t *testing.T) {
 		{"a trailing comment", `tag: "" # the build writes the commit`, `tag: "abc1234" # the build writes the commit`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			setGitEnv(t)
 			origin, work := scratchRemote(t)
 			writeFile(t, work, site, "image:\n  "+c.from+"\nname: a\n")
 			commitAll(t, work, "a service")
@@ -48,6 +48,7 @@ func TestHoldPinsAnEmptyQuotedTag(t *testing.T) {
 // null) holds no slot, a name is not a version value, and a moved key is more than a value. Each is
 // refused (exit 1) and release/pending is not written.
 func TestHoldRefusesMoreThanAnEmptyValueMoved(t *testing.T) {
+	t.Parallel()
 	const site = "services/a/values.yaml"
 	for _, c := range []struct{ name, from, to string }{
 		{"a bare empty value", "tag:", `tag: "abc1234"`},
@@ -55,7 +56,6 @@ func TestHoldRefusesMoreThanAnEmptyValueMoved(t *testing.T) {
 		{"a moved key", `tag: ""`, `image: "abc1234"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			setGitEnv(t)
 			origin, work := scratchRemote(t)
 			writeFile(t, work, site, c.from+"\nname: a\n")
 			commitAll(t, work, "a service")
@@ -136,6 +136,7 @@ func asChartVersion(line, key string) string {
 // empty value, a trailing comment. The Python tool reads each row through its own pr command: the
 // row's lines are the version: of a chart before and after a commit.
 func TestValueLinesBothTools(t *testing.T) {
+	t.Parallel()
 	rows := valueRows(t)
 	for _, r := range rows {
 		if got := lineVerdict(r.before, r.after); got != r.verdict {
@@ -145,7 +146,6 @@ func TestValueLinesBothTools(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Fatal("python3 is not on PATH: the Python tool cannot be compared")
 	}
-	setGitEnv(t)
 	_, work := scratchRemote(t)
 	chart := func(i int) string { return fmt.Sprintf("platform/row%02d/chart/Chart.yaml", i) }
 	keys := make([]string, len(rows))

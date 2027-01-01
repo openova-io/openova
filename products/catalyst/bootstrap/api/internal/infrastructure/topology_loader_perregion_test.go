@@ -86,8 +86,8 @@ func TestLoad_PerRegionLiveClientFanOut(t *testing.T) {
 	secondaryClient := vclusterRoleNamespaceClient(t, "secondary-mgmt")
 
 	cache := &fakeK8sCache{clients: map[string]dynamic.Interface{
-		depID:                          primaryClient,   // bare-depID = primary
-		depID + "-me-east-215-b-1":     secondaryClient, // materialised secondary
+		depID:                      primaryClient,   // bare-depID = primary
+		depID + "-me-east-215-b-1": secondaryClient, // materialised secondary
 	}}
 
 	in := LoaderInput{

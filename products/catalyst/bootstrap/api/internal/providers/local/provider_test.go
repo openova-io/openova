@@ -360,9 +360,10 @@ func TestRegisteredWithLivenessAndIdentityOnly(t *testing.T) {
 	_, has["LeftoverLister"] = cp.(providers.LeftoverLister)
 	_, has["KeyProber"] = cp.(providers.KeyProber)
 	_, has["IdentityManager"] = cp.(providers.IdentityManager)
+	_, has["AddressNamer"] = cp.(providers.AddressNamer)
 	want := map[string]bool{"LivenessProber": true, "Preflighter": false, "PostApplier": false, "ApplyErrorClassifier": false, "OrphanSweeper": false,
 		"FrontDoorReconciler": false, "ObjectStorageValidator": false, "ObjectStorageNamer": false, "LeftoverLister": false,
-		"KeyProber": true, "IdentityManager": true}
+		"KeyProber": true, "IdentityManager": true, "AddressNamer": true}
 	if !reflect.DeepEqual(has, want) {
 		t.Fatalf("capabilities %v, want %v", has, want)
 	}

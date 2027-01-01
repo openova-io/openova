@@ -70,7 +70,9 @@ func TestPinStore_VerifyWrongPINIncrementsAttempts(t *testing.T) {
 }
 
 func TestPinStore_VerifyLocksOnThirdWrong(t *testing.T) {
+	now, advance := frozenClock(time.Now())
 	s := newPinStoreNoSweeper()
+	s.now = now
 	s.put("op@example.com", "123456", "req-1")
 	for i := 0; i < 2; i++ {
 		s.verify("op@example.com", "000000", "req-1")
@@ -79,14 +81,54 @@ func TestPinStore_VerifyLocksOnThirdWrong(t *testing.T) {
 	if r != verifyAttemptsLocked {
 		t.Fatalf("third wrong: got %v want verifyAttemptsLocked", r)
 	}
-	if s.size() != 0 {
-		t.Fatalf("size after lock: got %d want 0", s.size())
+	// Neither the right code nor none signs in after the lock.
+	for _, pin := range []string{"123456", ""} {
+		if r, _ = s.verify("op@example.com", pin, "req-1"); r != verifyNotFound {
+			t.Fatalf("verify %q after lock: got %v want verifyNotFound", pin, r)
+		}
 	}
-	// A subsequent verify with the correct PIN must NOT succeed — the
-	// entry has been deleted.
-	r, _ = s.verify("op@example.com", "123456", "req-1")
-	if r != verifyNotFound {
-		t.Fatalf("verify after lock: got %v want verifyNotFound", r)
+	// The wait for the next code stands, also after more tries, and ends.
+	advance(pinIssueCooldown - time.Second)
+	if ok, retry := s.tryReserve("op@example.com"); ok || retry != time.Second {
+		t.Fatalf("a new code after the lock: got %v, wait %v, want a wait of 1s", ok, retry)
+	}
+	advance(time.Second)
+	if ok, _ := s.tryReserve("op@example.com"); !ok {
+		t.Fatal("the wait after the lock did not end")
+	}
+	s.put("op@example.com", "654321", "req-2")
+	if r, _ = s.verify("op@example.com", "654321", "req-2"); r != verifyOK {
+		t.Fatalf("the next code: got %v want verifyOK", r)
+	}
+}
+
+// Between tryReserve and put no code waits: a try is neither compared nor
+// counted, and the wait stays.
+func TestPinStore_AReservedPlaceHasNoCode(t *testing.T) {
+	s := newPinStoreNoSweeper()
+	s.tryReserve("op@example.com")
+	for range pinMaxAttempts + 1 {
+		if r, _ := s.verify("op@example.com", "", ""); r != verifyNotFound {
+			t.Fatalf("verify: got %v want verifyNotFound", r)
+		}
+	}
+	if ok, _ := s.canIssue("op@example.com"); ok {
+		t.Fatal("the tries took the wait away")
+	}
+}
+
+// A code taken by the last wrong try is swept like any other.
+func TestPinStore_ALockedEntryIsSwept(t *testing.T) {
+	now, advance := frozenClock(time.Now())
+	s := newPinStoreNoSweeper()
+	s.now = now
+	s.put("op@example.com", "123456", "req-1")
+	for range pinMaxAttempts {
+		s.verify("op@example.com", "000000", "req-1")
+	}
+	advance(pinTTL)
+	if s.sweep() != 1 || s.size() != 0 {
+		t.Fatalf("%d entries stay after their expiry", s.size())
 	}
 }
 

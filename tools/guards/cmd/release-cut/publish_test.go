@@ -74,7 +74,7 @@ func TestCutNeverPushesAVersionTwice(t *testing.T) {
 // the version was chosen is not replaced. With this content it is signed, with other content the
 // cut stops and names the chart.
 func TestPublishReadsTheRegistryRightBeforeThePush(t *testing.T) {
-	setGitEnv(t)
+	t.Parallel()
 	dir := t.TempDir()
 	mustGit(t, dir, "init", "--quiet")
 	writeFile(t, dir, appDir+"/Chart.yaml", "apiVersion: v2\nname: bp-app\nversion: 1.0.1\n")
@@ -189,18 +189,126 @@ func TestTheCutRunsTheCoherenceCheckBeforeThePush(t *testing.T) {
 	}
 }
 
+// imagedPR is a pull request that brings a chart whose Chart.yaml names the image.
+func imagedPR(image string) map[string]string {
+	return map[string]string{
+		"core/cmd/sovereign-ops/main.go": "package main\n",
+		appDir + "/templates/app.yaml":   "kind: Deployment\nimage: " + image + "\n",
+	}
+}
+
+// FND-652: the cut judges the whole release of its commit before its first publish. A chart that
+// names an image that does not exist refuses the cut with the chart and the image, and nothing is
+// published or pushed. The guard is the line of scripts/release-candidate.sh itself. A stand-in of
+// go answers for the builder: it reads each chart of CUT_PUBLISHES at the commit named beside it, as
+// the builder does, and knows the one image that exists.
+func TestTheCutRefusesAChartWithAnImageThatDoesNotExist(t *testing.T) {
+	needTools(t, "bash")
+	var builder []string
+	for _, g := range cutGuards(t) {
+		if strings.Contains(g, "release-build") {
+			builder = append(builder, g)
+		}
+	}
+	if len(builder) != 1 {
+		t.Fatalf("CUT_GUARDS runs the release builder %d times, want once: %q", len(builder), builder)
+	}
+	bin := t.TempDir()
+	writeFile(t, bin, "go", `#!/bin/sh
+case "$*" in *" --tofu-providers") exit 0 ;; esac
+[ "$GOTOOLCHAIN $1 $2 $3 $4 $5 $6 $7 $8 $9" = "auto run . release-build --repo ../../.. --commit $CUT_COMMIT --version 0.0.0" ] || exit 9
+shift 9
+[ "$#" = 2 ] && [ "$1" = --before-publish ] || exit 8
+printf '%s\n' "$2" | while read -r name version dir commit; do
+  image="$(git -C ../../.. show "$commit:$dir/templates/app.yaml" 2>/dev/null | sed -n 's/^image: //p')"
+  case "$image" in "" | ghcr.io/fixture/there:1) continue ;; esac
+  echo "$name $version: $image: the registry does not hold it"
+  exit 1
+done
+`)
+	if err := os.Chmod(filepath.Join(bin, "go"), 0o700); err != nil { //nolint:gosec // G302: the stand-in go the guard runs, so executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, c := range []struct {
+		image   string
+		refused bool
+	}{{"ghcr.io/fixture/there:1", false}, {"ghcr.io/fixture/gone:1", true}} {
+		t.Run(c.image, func(t *testing.T) {
+			f := cutFixture(t, imagedPR(c.image), "1.0.0")
+			o := f.options(t)
+			var log bytes.Buffer
+			o.guards, o.stderr = builder, &log
+			_, err := cut(o)
+			if !c.refused {
+				if err != nil || len(f.reg.order) != 2 {
+					t.Fatalf("cut returned %v and published %q, want both charts published\n%s", err, f.reg.order, log.String())
+				}
+				return
+			}
+			var r refusal
+			if !errors.As(err, &r) {
+				t.Errorf("cut returned %v, want a refusal", err)
+			}
+			if !strings.Contains(log.String(), "bp-app 1.0.1: "+c.image) {
+				t.Errorf("the log does not name the chart and the image:\n%s", log.String())
+			}
+			if main := f.ref(t, "main"); main != f.p || len(f.reg.order) != 0 {
+				t.Errorf("main is %s (was %s), published %q; want nothing pushed or published", main, f.p, f.reg.order)
+			}
+		})
+	}
+}
+
+// CUT_PUBLISHES names each chart with the commit it is packaged from: the cut's own, or the earlier
+// cut that is completed. A version that is only signed is in the registry and is not named.
+func TestPublishesNamesTheChartsOnlyTheCutPushes(t *testing.T) {
+	p := &plan{jobs: []job{{at: "c1", dir: "platform/a/chart", name: "bp-a", version: "1.0.1"},
+		{dir: "platform/b/chart", name: "bp-b", version: "2.0.0", signOnly: true}, {dir: appDir, name: "bp-app", version: "1.0.2"}}}
+	want := "bp-a 1.0.1 platform/a/chart c1\nbp-app 1.0.2 " + appDir + " c2"
+	if got := p.publishes("c2"); got != want {
+		t.Errorf("publishes = %q, want %q", got, want)
+	}
+}
+
+// A head of main that needs no commit of the cut is judged like one that does, and so is a head that
+// is itself a cut: every cut runs the guards on the one commit it takes.
+func TestCutWithNothingToWriteJudgesTheHead(t *testing.T) {
+	f := cutFixture(t, appPR, "1.0.0")
+	f.writer(t)
+	o := f.signed(t)
+	sha, err := cut(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.guards = []string{`test -z "$CUT_PUBLISHES"`}
+	if again, err := cut(o); err != nil || again != sha {
+		t.Errorf("a cut on a whole cut returned %s, %v; want %s and no chart to publish", again, err, sha)
+	}
+	o.guards = []string{"exit 3"}
+	var r refusal
+	if _, err := cut(o); !errors.As(err, &r) {
+		t.Errorf("a cut on a cut whose guard refuses: %v, want its refusal", err)
+	}
+	mustGit(t, f.work, "reset", "--quiet", "--hard", sha)
+	f.onMain(t, "docs: a page", map[string]string{"docs/page.md": "a page\n"})
+	if _, err := cut(o); !errors.As(err, &r) {
+		t.Errorf("a head the guards never judged: %v, want their refusal", err)
+	}
+}
+
 // SOV-672: a listed OpenTofu provider package that the origin lacks, or that could not be read
 // there, stops the cut before its first publish, and the log names it. The guard is the line of
 // scripts/release-candidate.sh itself; a stand-in of go answers for the release builder.
 func TestTheCutAsksForTheProviderPackagesBeforeThePush(t *testing.T) {
 	needTools(t, "bash")
-	const line = "cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit HEAD --version 0.0.0 --tofu-providers >&2"
-	if guards := cutGuards(t); !contains(guards, line) {
+	const line = "cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit \"$CUT_COMMIT\" --version 0.0.0 --before-publish \"$CUT_PUBLISHES\" >&2"
+	if guards := cutGuards(t); !contains(guards, line) { // the whole builder asks for them too
 		t.Fatalf("CUT_GUARDS does not ask for the provider packages: %q", guards)
 	}
 	bin := t.TempDir()
 	writeFile(t, bin, "go", `#!/bin/sh
-[ "$GOTOOLCHAIN $*" = "auto run . release-build --repo ../../.. --commit HEAD --version 0.0.0 --tofu-providers" ] || exit 9
+[ "$GOTOOLCHAIN $*" = "auto run . release-build --repo ../../.. --commit $CUT_COMMIT --version 0.0.0 --before-publish $CUT_PUBLISHES" ] || exit 9
 [ "$(git -C ../../.. rev-parse HEAD)" = "$CUT_COMMIT" ] || exit 8
 echo "$ANSWER"
 exit "$CODE"

@@ -1,0 +1,49 @@
+# The constant kit keys of this pack (CLD-202), read first by bootstrap-kit.
+# A later source wins: a key in sovereign-variables keeps its value there.
+#
+# The one machine is its own front door: every port below is a host port on it,
+# and nothing makes a node port. No load-balancer pool is given: a pool that
+# holds the machine's own address takes that address away from the machine.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-variables
+  namespace: flux-system
+data:
+  CILIUM_CLUSTERMESH_PROXY_ENABLED: "true"
+  CILIUM_GATEWAY_HOSTNETWORK_ENABLED: "true"
+  # The DNS server binds host port 53 on the node that carries the label
+  # catalyst.openova.io/node-role=edge, which is the one machine.
+  POWERDNS_DNSDIST_HOSTPORT: "true"
+  POWERDNS_DNSDIST_EDGE_ONLY: "true"
+  # The console Gateway shares the machine with the Sovereign's Gateway, so it
+  # takes other ports.
+  CONSOLE_GATEWAY_HTTPS_PORT: "8443"
+  CONSOLE_GATEWAY_HTTP_PORT: "8080"
+  SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
+  SOVEREIGN_GATEWAY_HTTP_PORT: "80"
+  # bp-chargeback (slot 13f) refuses an empty cloud domain at its start. There is
+  # no cloud here: a name that never resolves (RFC 6761).
+  CLOUD_API_DOMAIN: "no-cloud.invalid"
+  # The release of this pack that brings the default StorageClass; storage-ready
+  # (slot 15b) waits for it.
+  STORAGE_DRIVER_RELEASE: "lvm-localpv"
+  # That driver serves the control-plane machine like every other, and a region
+  # may have no other: the API (slot 13) runs there.
+  CATALYST_API_AVOID_CONTROL_PLANE: "false"
+  # One machine takes one volume server of the object store (slot 18), and that
+  # one holds the places for volumes that three hold elsewhere.
+  SEAWEEDFS_VOLUME_SERVERS: "1"
+  SEAWEEDFS_VOLUMES_PER_SERVER: "30"
+  # The backup release (slot 34) runs with the object store outside the machine
+  # that the pack asks its owner for: the module writes "false" into
+  # sovereign-variables for it. Without that word there is nowhere to put a
+  # backup, and the release is left out.
+  BACKUP_HR_SUSPEND: "true"
+  # The repository openova/provider-pack carries the OpenTofu modules that the
+  # Workspaces of a cloud read. This pack has none (no folder day2: a given
+  # machine makes no other), so nothing fills the repository (slot 06c).
+  PACK_PUSH_SUSPEND: "true"
+  # The deny-egress hold of the cutover leaves nothing open to a cloud here
+  # (SOV-679). The empty list says so; without the key the step refuses to begin.
+  PROVIDER_API_ENDPOINTS_YAML: '[]'

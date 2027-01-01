@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/openova-io/openova/core/controllers/continuum/internal/controller"
 )
 
 // Margin is how long before the Worker's expiry a holder stops acting: a
@@ -27,6 +29,12 @@ type Holder struct {
 	found    bool
 	held     bool
 	deadline time.Time
+	// term counts the holds of this region: one that ended, by a refusal or on
+	// this region's clock, and began again is another term.
+	term uint64
+	// otherUntil is until when a slot that names another holder may be taken for
+	// true: a holder that lives writes the slot anew before that.
+	otherUntil time.Time
 }
 
 func (h *Holder) now() time.Time {
@@ -44,6 +52,35 @@ func (h *Holder) Holds() bool {
 	return h.held && now.Before(h.deadline)
 }
 
+// Writer is who holds the slot now, as far as this region can know it on its own
+// clock. This region is the holder only while its own hold lasts. Another one is
+// it only for so long after its last write as it may act on it itself: that time
+// begins when the read that first showed the write was sent, so a slot that
+// nobody writes any more, or that this region cannot read any more, names nobody
+// after it, however far the two clocks are apart.
+func (h *Holder) Writer() controller.WriterHold {
+	now := h.now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case h.held && now.Before(h.deadline):
+		return controller.WriterHold{Region: h.Region, Term: h.term}
+	case !h.found || h.seen.Holder == h.Region || !now.Before(h.otherUntil) || !h.seen.HeldAt(now):
+		return controller.WriterHold{}
+	}
+	return controller.WriterHold{Region: h.seen.Holder}
+}
+
+// note keeps the slot as an answer to a request sent at start showed it.
+func (h *Holder) note(l Lease, found bool, start time.Time) {
+	if l.Holder == "" || !found {
+		h.otherUntil = time.Time{}
+	} else if l.Generation != h.seen.Generation || l.Holder != h.seen.Holder {
+		h.otherUntil = start.Add(h.TTL - Margin)
+	}
+	h.seen, h.found = l, found
+}
+
 // Seen is the slot as last read or written; found is false while the slot has
 // never been held.
 func (h *Holder) Seen() (Lease, bool) {
@@ -55,13 +92,14 @@ func (h *Holder) Seen() (Lease, bool) {
 // Refresh reads the slot. A slot that names another holder, or none, ends this
 // region's hold.
 func (h *Holder) Refresh(ctx context.Context) (Lease, bool, error) {
+	start := h.now()
 	l, found, err := h.Client.Get(ctx, h.Slot)
 	if err != nil {
 		return Lease{}, false, err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.seen, h.found = l, found
+	h.note(l, found, start)
 	if !found || l.Holder != h.Region {
 		h.held = false
 	}
@@ -92,9 +130,12 @@ func (h *Holder) put(ctx context.Context, op putFunc) error {
 		var lost *LostError
 		if errors.As(err, &lost) {
 			h.held = false
-			h.seen, h.found = lost.Current, lost.Found
+			h.note(lost.Current, lost.Found, start)
 		}
 		return err
+	}
+	if !h.held || !start.Before(h.deadline) {
+		h.term++
 	}
 	h.seen, h.found, h.held = l, true, true
 	h.deadline = start.Add(h.TTL - Margin)
@@ -107,6 +148,7 @@ func (h *Holder) Release(ctx context.Context) error {
 	h.held = false
 	gen := h.seen.Generation
 	h.mu.Unlock()
+	start := h.now()
 	err := h.Client.Release(ctx, h.Slot, h.Region, gen)
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -115,7 +157,7 @@ func (h *Holder) Release(ctx context.Context) error {
 	case err == nil:
 		h.seen = Lease{Generation: gen + 1}
 	case errors.As(err, &lost):
-		h.seen, h.found = lost.Current, lost.Found
+		h.note(lost.Current, lost.Found, start)
 	}
 	return err
 }

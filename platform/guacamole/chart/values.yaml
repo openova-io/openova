@@ -89,6 +89,12 @@ access:
       digest: "sha256:a326fe17e485eba04fd609d66441daec01fc96ef3adcca5ca6f40c4a16142614"
     imagePullSecrets:
       - name: ghcr-pull
+    # The renderer's own binding of the recordings bucket (SEC-637), the
+    # binding.path of the Context frames of kit slot 63: its key reads the
+    # recordings and writes only under frames/. The class access-frames
+    # mounts it in the renderer alone. A binding not of the form
+    # binding-frames/e<N> fails the render; a new epoch rolls the renderer.
+    binding: binding-frames/e1
     resources:
       requests:
         cpu: 100m
@@ -190,7 +196,7 @@ access:
   # the Context guacamole of kit slot 63, as files at /bindings/recordings
   # of the controller alone, through OpenBao role workload, with no Secret
   # object. A binding not of the form binding-recordings/e<N> fails the
-  # render. A new epoch rolls the controller and the frame renderer. The
+  # render. A new epoch rolls the controller. The
   # epoch e2 is the binding of the bucket with object lock. The controller
   # signs each manifest with transitKey, logged in to openbaoAddress as
   # openbaoRole with a projected token of audience openbao. Without the

@@ -26,7 +26,7 @@ const (
 // bucket key pair. The custody bundle holds the aws run in a folder of its own.
 func mixedWorld(w *world, awsMap string) {
 	w.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("huawei", "aws")
-	w.packs = map[string]map[string]string{"aws": {"main.tf": "# the aws pack\n", "profile.yaml": awsProfile(w.t)}}
+	w.packs = map[string]map[string]string{"aws": {"main.tf": "# the aws pack\n", "variables.tf": packFile(w.t, "aws", "variables.tf"), "profile.yaml": awsProfile(w.t)}}
 	w.addCustody(map[string][]byte{awsFolder + "terraform.tfstate": stateDoc(awsLineage, 5, 2), awsFolder + varsName: awsTfvars()})
 	if awsMap != "" {
 		w.packs["aws"]["workspaces/cloud-values.yaml"] = awsMap
@@ -197,7 +197,7 @@ func TestObjectStorageFields(t *testing.T) {
 	for prov, want := range map[string]map[string]string{
 		"huawei":  {bringup.StorageAccessKey: "access_key", bringup.StorageSecretKey: "secret_key"},
 		"hetzner": {bringup.StorageAccessKey: "object_storage_access_key", bringup.StorageSecretKey: "object_storage_secret_key"},
-		"aws":     {}, "local": {},
+		"aws":     {}, "local": {}, "given-server": {},
 	} {
 		got, err := packObjectStorageFields(filepath.Join(repoRoot, "infra", "providers", prov), prov)
 		if err != nil || !reflect.DeepEqual(got, want) {

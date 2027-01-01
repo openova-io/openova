@@ -23,9 +23,9 @@ import (
 // convergedLateLoop wires the standing look at one record (latehandover.Loop).
 func convergedLateLoop(h *Handler, dep *Deployment) latehandover.Loop {
 	return latehandover.Loop{
-		Loops: &h.loops, Log: h.log, ID: dep.ID, Interval: h.convergedLateInterval,
+		Loops: &h.Loops, Log: h.log, ID: dep.ID, Interval: h.convergedLateInterval,
 		Candidate: func() bool { return lateHandoverDue(h, dep) },
-		Pass:      func(loop string) lifecycle.Pass { return h.parentLoopPass(dep, loop) },
+		Pass:      func(loop string) lifecycle.Pass { held := dep; return h.parentLoopPass(&held, loop) },
 		Short: func() string {
 			// The hand-over ends the parent's link loop: the link stands first.
 			if len(dep.Request.Regions) > 1 && !dep.crossRegionLanded.IsSet() {
@@ -42,7 +42,7 @@ func convergedLateLoop(h *Handler, dep *Deployment) latehandover.Loop {
 // record, a way into its cluster, and nobody asked to wipe it.
 func installationLoop(h *Handler, dep *Deployment) lifecycle.InstallationLoop {
 	return lifecycle.InstallationLoop{
-		Loops: &h.loops, Log: h.log, ID: dep.ID, Clusters: h.k8sCache, State: &dep.installation,
+		Loops: &h.Loops, Log: h.log, ID: dep.ID, Clusters: h.k8sCache, State: &dep.installation,
 		Request: func() *provisioner.Request {
 			dep.mu.Lock()
 			defer dep.mu.Unlock()

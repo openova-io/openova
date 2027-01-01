@@ -20,6 +20,8 @@
 #   9. the repository's own receive hooks still run and can refuse
 #  10. the wiring of the pod: the folder is mounted, not optional, executable,
 #      in each container that has the environment
+#  11. the decision record of this rule is accepted and in the index, and the
+#      hook and the controllers name it
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
@@ -172,5 +174,13 @@ yq '(.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | s
 yq '(.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | select((.volumeMounts // [])[] | select(.name == "mirror-hooks" and .mountPath == "/etc/gitea-mirror-hooks")) | .name' "$TMP/deploy.yaml" | sort -u > "$TMP/with-mount"
 grep -qx gitea "$TMP/with-env" || fail "the Gitea container does not set core.hooksPath"
 [ "$(cat "$TMP/with-env")" = "$(cat "$TMP/with-mount")" ] || fail "containers with core.hooksPath: $(tr '\n' ' ' < "$TMP/with-env"); with the folder: $(tr '\n' ' ' < "$TMP/with-mount")"
+
+echo "[mirror-hooks] Case 11: the decision record"
+REPO="$(cd "$CHART_DIR/../../.." && pwd)"
+grep -qx 'Status: Accepted' "$REPO/docs/adr/0059-a-git-mirror-asks-before-it-pushes.md" || fail "decision record 0059 is missing or not accepted"
+grep -qF "| [0059](0059-a-git-mirror-asks-before-it-pushes.md) |" "$REPO/docs/adr/README.md" || fail "decision record 0059 is not in the index"
+for f in platform/gitea/chart/templates/mirror-hooks.yaml core/controllers/pkg/gitea/followers.go; do
+  grep -qF 'decision record 0059' "$REPO/$f" || fail "$f does not name decision record 0059"
+done
 
 echo "PASS: a push mirror leaves a follower region that is ahead as it is and names it"

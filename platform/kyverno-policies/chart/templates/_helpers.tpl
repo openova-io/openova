@@ -126,3 +126,33 @@ Usage, under metadata.annotations:
 {{- define "bp-kyverno-policies.reportsReadChecksum" -}}
 {{- include (print .Template.BasePath "/rbac-reports-matched-read.yaml") . | sha256sum | trunc 16 -}}
 {{- end -}}
+
+{{- /*
+bp-kyverno-policies.listenerVariables — three variables of a ValidatingPolicy:
+the platform's Gateways and, read from their listeners, the platform's hosts
+and the Organizations' listeners. The policies route-host-ownership and
+dns-name-ownership take the owner of a name from here, so it is stated once.
+The argument is the namespace of the Gateways.
+
+Usage, under spec.variables:
+
+    {{- include "bp-kyverno-policies.listenerVariables" .gatewayNamespace | nindent 4 }}
+*/ -}}
+{{- define "bp-kyverno-policies.listenerVariables" -}}
+- name: gateways
+  expression: >-
+    dyn(resource.List("gateway.networking.k8s.io/v1", "gateways", "{{ . }}").items)
+# The hosts of the platform's own listeners, one list for each Gateway.
+- name: platformHosts
+  expression: >-
+    variables.gateways.map(g, g.spec.?listeners.orValue([]).filter(l,
+    !l.name.startsWith('console-https-') && !l.name.startsWith('console-http-') && !l.name.startsWith('console-tls-'))
+    .map(l, l.?hostname.orValue('')))
+# The listeners of the Organizations' zones, one list for each Gateway. A
+# zone that is, or holds, a host of the platform is no Organization's.
+- name: organizationListeners
+  expression: >-
+    variables.gateways.map(g, g.spec.?listeners.orValue([]).filter(l,
+    l.name.startsWith('console-https-') && l.?hostname.orValue('').startsWith('*.') &&
+    !variables.platformHosts.exists(hosts, hosts.exists(p, p == l.hostname || p.endsWith(l.hostname.substring(1))))))
+{{- end -}}

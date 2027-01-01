@@ -22,6 +22,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
 )
 
@@ -101,7 +102,7 @@ func (rt *LoginRoute) HandleRenew(w http.ResponseWriter, r *http.Request) {
 		loginError(w, http.StatusBadGateway, "token-review-failed", err.Error())
 		return
 	}
-	user, err := sacaller.Validate(r.Context(), core, bearer)
+	user, err := sacaller.Validate(r.Context(), core, released.CallerAudience, bearer)
 	if err != nil {
 		loginError(w, http.StatusBadGateway, "token-review-failed", err.Error())
 		return

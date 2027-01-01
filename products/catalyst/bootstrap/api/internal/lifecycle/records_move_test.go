@@ -446,6 +446,14 @@ func TestMoveSendsOnlyTombstonesSigned(t *testing.T) {
 			t.Errorf("the owner reads %s, want adoptedAt, sovereignFQDN g1.omani.works and status released", w.Body)
 		}
 	}
+	// The replacement parent's own note of what is to be removed is no other
+	// content: the same bundle is taken again.
+	if err := handler.Custody(m.h).Strike(mvGone, store.RemoveHolds); err != nil {
+		t.Fatal(err)
+	}
+	if w := m.importBody(t, m.sent[0]); w.Code != http.StatusOK {
+		t.Errorf("the same bundle after the note changed: %d %s", w.Code, w.Body)
+	}
 	// After a restart the imported child is its tombstone and nothing runs.
 	again := handler.NewWithStore(mvLog(), nil, m.st)
 	again.WaitOrphanReleases()
@@ -594,6 +602,8 @@ func TestCreateOfTheWalksChildNeedsNoPoolManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	provisioner.SetKeyVault(mvVault{})
+	t.Cleanup(func() { provisioner.SetKeyVault(nil) })
 	h := handler.NewWithStore(mvLog(), nil, st)
 	fqdn := "t60." + mvMFQDN
 	body, err := json.Marshal(map[string]any{
@@ -652,3 +662,12 @@ func (f mvRefuse) RoundTrip(*http.Request) (*http.Response, error) {
 	f()
 	return nil, errors.New("refused: no cloud call in this test")
 }
+
+// mvVault is a secret store that takes every entry; this file reads none back.
+type mvVault struct{}
+
+func (mvVault) Seal(context.Context, string, []byte) error { return nil }
+func (mvVault) Open(context.Context, string) ([]byte, error) {
+	return nil, provisioner.ErrNoKeptKeys
+}
+func (mvVault) Remove(context.Context, string) error { return nil }

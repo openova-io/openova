@@ -45,6 +45,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -57,20 +58,10 @@ import (
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
-	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
+	"github.com/openova-io/openova/core/controllers/pkg/orgend"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch"
 )
-
-// TenantEventPublisher is the narrow publish seam the deletion path uses to
-// emit the canonical `tenant.deleted` domain event (#5364). *natsbus.Publisher
-// satisfies it in production; unit tests inject a fake. The interface (rather
-// than a concrete *natsbus.Publisher field) keeps the Reconciler testable and
-// lets main.go leave the field nil on a no-NATS install (Catalyst-Zero), where
-// the emit degrades to a logged no-op.
-type TenantEventPublisher interface {
-	Publish(ctx context.Context, subject string, ev *natsbus.Event) error
-}
 
 // userAccessGVR is the CLUSTER-scoped UserAccess CR group/version/kind
 // the reconciler reads per Org owner (catalyst-api commits it). Defined in
@@ -129,6 +120,11 @@ type Reconciler struct {
 	// nil has no watch to tell.
 	agentPlatform *platformSeen
 
+	// consoleFront tells the watch of the console Gateway's firewall object that
+	// the Gateway stands behind it, or is on its way (tenant_console_move.go).
+	// Nil without SetupWithManager.
+	consoleFront *platformSeen
+
 	// ControllerServiceAccount / ControllerNamespace are this controller's own
 	// ServiceAccount, bound per Org namespace for that read (empty = the
 	// chart defaults, gitops.DefaultControllerServiceAccount / Namespace).
@@ -142,26 +138,28 @@ type Reconciler struct {
 	// Keycloak is the Keycloak Admin client (interface for testability).
 	Keycloak KeycloakClient
 
-	// TenantEventPublisher publishes the canonical `tenant.deleted` domain
-	// event on Org-CR finalizer teardown (#5364). The services that keep rows
-	// by the Organization's name remove them on it, today the notification
-	// service. The Organization's own files are not its business: catalyst-api
-	// removes them on the tenant-service's event, which names the
-	// Organization's record. Nil on a no-NATS install (Catalyst-Zero /
-	// NATS_URL unset) — the publish then degrades to a logged no-op, matching
-	// pre-#5364 behavior. Interface for testability + nil-safety.
-	TenantEventPublisher TenantEventPublisher
+	// Ends is the outbox the deletion path records the end of an Organization
+	// in; OrganizationEndReconciler sends it as `tenant.deleted`. The event is a
+	// REPORT, not an order: the provisioning service cancels the running install
+	// waits of the Organization's record, the tenant service drops the record's
+	// member rows and the notification service removes the rows it keeps by the
+	// Organization's name; none calls the control plane for it. The
+	// Organization's own files are not its business: catalyst-api removes them
+	// on the tenant service's event. Nil without a bus (NATS_URL unset): there is
+	// no service to tell, and nothing is recorded.
+	Ends *orgend.Outbox
 
-	// PerOrgRealmEnabled gates the per-Org Keycloak realm auto-wiring
-	// (#3084 Part 2). When true, Reconcile find-or-creates a realm named
-	// after the Org slug (alongside the always-on Sovereign-realm group)
-	// and the finalizer tears it down on Org delete. Defaults to false
-	// (cmd/main.go reads CATALYST_PER_ORG_REALM_ENABLED with
-	// envBoolDefaultFalse: unset == disabled); the unit-test Reconciler
-	// leaves it false unless a test opts in. When false the controller
-	// surfaces status.perOrgRealm.state=Disabled, and an Organization that
-	// asks for a realm profile gets RealmProfileApplied=False, RealmDisabled.
+	// PerOrgRealmEnabled turns the Organization's own realm on (ADR-0069):
+	// Reconcile then keeps the realm named after the slug through Realms, and
+	// the finalizer erases it when the Organization is deleted. When false the
+	// controller surfaces status.perOrgRealm.state=Disabled, and an
+	// Organization that asks for a realm profile gets
+	// RealmProfileApplied=False, RealmDisabled.
 	PerOrgRealmEnabled bool
+
+	// Realms writes and reads back the realms of Organizations. Required when
+	// PerOrgRealmEnabled is true.
+	Realms OrganizationRealms
 
 	// AgentSpaceEnabled says whether the agent-space Deployment
 	// (AgentSpaceReconciler, AIP-204) is installed: the chart passes
@@ -236,8 +234,8 @@ type Reconciler struct {
 	// Empty = read from OpenBaoAddr (gitops.Inputs.OpenBaoListenerStage).
 	OpenBaoListenerStage string
 
-	// OrgKeycloakChartVersion (CTL-208) OVERRIDES the bp-keycloak version of a
-	// signup-funnel Organization's own Keycloak (env
+	// OrgKeycloakChartVersion (CTL-208) OVERRIDES the bp-keycloak version of an
+	// Organization's own Keycloak (env
 	// CATALYST_ORG_BP_KEYCLOAK_VER, empty by default). Empty is the normal
 	// state: the version is read from the bootstrap kit's HelmRelease
 	// flux-system/bp-keycloak (keycloakChartVersion), the one source. A range
@@ -489,7 +487,11 @@ type httpDoer interface {
 // (offer_source.go, BSS-103). So does a change of the image registry in
 // flux-system/sovereign-variables (image_registry.go) and one of the DNS items
 // (tenant_dns_items.go, CTL-824), and a change of an Organization's agent
-// workers enqueues that Organization (agent_workers_watch.go).
+// workers enqueues that Organization (agent_workers_watch.go). Beside a second
+// region so does a change of the copies the platform adds to its databases
+// (platform_standbys_watch.go, SVC-672). A change of the firewall in front of
+// the console Gateway enqueues the Organizations behind it
+// (tenant_console_move.go).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -507,8 +509,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if b, err = r.watchDNSItems(mgr, b); err != nil {
 		return err
 	}
+	if r.Regions.Len() > 1 { // only then does the platform add copies
+		b = b.WatchesRawSource(r.databasesSource(mgr.GetCache()))
+	}
+	if err := r.addConsoleFollower(mgr); err != nil {
+		return err
+	}
 	r.agentPlatform = newPlatformSeen()
-	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).Complete(r)
+	r.consoleFront = newPlatformSeen()
+	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).
+		WatchesRawSource(r.consoleFrontSource(mgr.GetCache())).Complete(r)
 }
 
 // Reconcile is the controller-runtime entry point. It is called for
@@ -536,16 +546,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// before the Keycloak/Gitea ensure steps prevents recreating
 	// artifacts we're about to delete.
 	if !org.DeletionTimestamp.IsZero() {
-		// #5364 — emit the canonical `tenant.deleted` event: the services that
-		// keep rows by the Organization's name remove them on it (see
-		// TenantEventPublisher).
-		//
-		// Published FIRST (before dropping any finalizer) + BEST-EFFORT: a nil
-		// publisher (no NATS) or a publish failure logs + continues — it NEVER
-		// blocks finalizer removal, so a NATS hiccup cannot wedge the CR in
-		// Terminating. A duplicate publish across finalizer-requeue passes is
-		// harmless (the consumers are idempotent and go by the event's time).
-		r.publishTenantDeleted(ctx, &org)
+		// Record the end of the Organization before any finalizer goes: after
+		// the last one nobody knows of it any more. Only the API server is
+		// asked, never the bus, so a bus that is away does not hold the
+		// Organization.
+		if err := r.recordEnd(ctx, &org); err != nil {
+			return ctrl.Result{}, err
+		}
 
 		// Per-Org vCluster Flux teardown (PR #3700 §4.3). The Flux CR pair
 		// carries NO ownerRef (cross-namespace GC trap), so the GC won't
@@ -556,13 +563,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.teardownPerOrgFlux(ctx, &org); err != nil {
 			// A wait for Flux sets one timer, at its deadline: the
 			// HelmRelease watch (organizationsForHelmRelease) wakes the
-			// Organization when its Keycloak release is deleted. Any other
-			// error is retried in 30 s.
+			// Organization when its Keycloak release or its agent runtime's
+			// is deleted, the WorkerPool watch (organizationsForWorkerPool)
+			// when its agent workers are. Any other error is retried in 30 s.
 			after := 30 * time.Second
 			var wait *fluxPruneWait
 			if errors.As(err, &wait) {
 				log.Info("per-org-flux teardown waits for Flux", "for", wait.msg)
-				r.noteTeardownWait(ctx, &org, wait.msg)
+				r.noteTeardown(ctx, &org, wait.reason, wait.msg)
 				after = max(time.Until(wait.deadline), time.Second)
 			} else {
 				log.Error(err, "per-org-flux teardown")
@@ -620,10 +628,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		// Per-Org realm teardown (#3084 Part 2): delete the realm AFTER
 		// the iac-bootstrap teardown so the auth boundary is the last
-		// artifact removed. DeleteRealm is absent-as-success.
+		// artifact removed. DeleteRealm is absent-as-success. The finalizer
+		// decides, not PerOrgRealmEnabled (teardownPerOrgRealm).
 		if containsFinalizer(org.Finalizers, PerOrgRealmFinalizer) {
 			if err := r.teardownPerOrgRealm(ctx, &org); err != nil {
 				log.Error(err, "per-org-realm teardown")
+				r.noteTeardown(ctx, &org, "WaitingForRealm",
+					"the Organization's sign-in realm with its people's accounts is not removed yet: "+err.Error())
 				return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 			}
 			if _, uerr := r.writeFinalizers(ctx, &org, removePerOrgRealmFinalizer); uerr != nil {
@@ -727,6 +738,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// until it is due bounds the requeue of this pass. It comes before the
 	// withdrawal below, which writes this TLSReady.
 	tlsCond, tlsRepeatIn := r.repeatFailedIssuance(ctx, &org, tlsCond)
+	// The console Gateway may be on its way behind its firewall or back
+	// (NET-629): the listeners follow it. A pending move is woken by the
+	// firewall object (tenant_console_move.go) and comes back once its time to
+	// load is over.
+	tlsRepeatIn = sooner(tlsRepeatIn, r.moveConsoleListeners(ctx, &org))
 	// The console route. An Organization with a pool host says whether the route
 	// is in place, ConsoleRouteReady, in the status of a pass that succeeds or
 	// fails. A hold and a pass that ends in an error keep the live status: a True
@@ -736,8 +752,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.withdrawServing(ctx, &org, append([]orgapi.Condition{tlsCond}, routeConds...)); err != nil {
 		return ctrl.Result{}, err
 	}
-	fail := func(reason, message string) (ctrl.Result, error) {
-		res, err := r.fail(ctx, &org, reason, message, append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)...)
+	// What was last read of the Organization's own realm: the live status until
+	// step 1b has run, that step's result from then on. A step that fails says
+	// nothing about the realm, so its status carries this. The applications take
+	// their sign-in values from it and would lose them with an empty one.
+	realmStatus := org.Status.PerOrgRealm
+	fail := func(reason, message string, more ...orgapi.Condition) (ctrl.Result, error) {
+		conds := append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)
+		st := r.failed(&org, reason, message, append(conds, more...)...)
+		st.PerOrgRealm = realmStatus
+		res, err := r.failWith(ctx, &org, reason, st)
 		return requeueWithin(res, tlsRepeatIn), err
 	}
 	consoleServingDegraded := routeDegraded || dnsDegraded || idDegraded || tlsDegraded
@@ -747,25 +771,38 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		"org":  {org.Spec.Slug},
 		"tier": {org.Spec.Tier},
 	}
-	kcID, kcPath, kcRealm, err := r.Keycloak.EnsureGroup(ctx, "/"+org.Spec.Slug, kcAttrs)
-	if err != nil {
-		return fail("KeycloakGroupFailed", err.Error())
-	}
-	// Its members are the owner roster: the `groups` claim of a sign-in
-	// carries the group's name, and the workspace's gate admits by it.
-	if err := r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org)); err != nil {
-		return fail("KeycloakGroupMembersFailed", err.Error())
+	kcID, kcPath, kcRealm, groupErr := r.Keycloak.EnsureGroup(ctx, "/"+org.Spec.Slug, kcAttrs)
+	groupReason := "KeycloakGroupFailed"
+	if groupErr == nil {
+		// Its members are the owner roster: the `groups` claim of a sign-in
+		// carries the group's name, and the workspace's gate admits by it.
+		groupReason = "KeycloakGroupMembersFailed"
+		groupErr = r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org))
 	}
 
-	// 1b. Per-Org Keycloak realm (#3084 Part 2). Find-or-create a realm
-	// named after the Org slug so Tier-3 per-Org SSO has its own
-	// isolation boundary (distinct from the Sovereign-realm group above).
-	// The realm is auth-critical — a hard failure fails the whole
-	// reconcile so it requeues (unlike iac-bootstrap which is non-fatal).
-	// When the feature flag is off this returns State=Disabled / ok=true.
-	realmStatus, realmOK := r.reconcilePerOrgRealm(ctx, &org)
+	// 1b. The Organization's own realm (ADR-0069), after the members above:
+	// EnsureGroupMembers has created every person of the roster in the
+	// Sovereign realm, whose verified address the realm's sign-in links to.
+	// Applications sign in with the realm, so a failure fails the reconcile,
+	// which is tried again. Switched off, it returns State=Disabled, ok=true.
+	//
+	// It runs also after a refusal above, which is reported behind it: the
+	// refusal of one owner must not leave an account to somebody who was taken
+	// off the roster.
+	var realmOK bool
+	realmStatus, realmOK = r.reconcilePerOrgRealm(ctx, &org, rosterAfter(realmMembers(&org), groupErr))
+	if groupErr != nil && realmOK {
+		return fail(groupReason, groupErr.Error())
+	}
 	if !realmOK {
-		return fail("PerOrgRealmFailed", realmStatus.LastError)
+		reason, message := "PerOrgRealmFailed", realmStatus.LastError
+		if groupErr != nil {
+			reason = groupReason
+			message = groupErr.Error() + "; the Organization's own realm: " + message
+		}
+		// realmStatus keeps a realm Ready that was read so before and could not
+		// be looked at now; the condition says that this look failed, and why.
+		return fail(reason, message, realmFailedCondition(realmStatus))
 	}
 
 	// 1c. The realm profile the Organization's registration asks for
@@ -843,6 +880,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	} else if credit.Pods > 0 {
 		r.Log.Info("classless platform credit on plan-quota", "org", org.Spec.Slug, "credit", credit.String())
 	}
+	// SVC-672 — the copies the platform adds to the websites' databases.
+	var standbys resource.Quantity
+	standbysKnown := true
+	var liveStorageHard map[string]string
+	if r.Regions.Len() > 1 {
+		standbys, standbysKnown, liveStorageHard, err = r.platformStandbyStorage(ctx, org.Spec.Slug)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("storage of the added database copies unknown, nothing written: %w", err)
+		}
+	}
 	if len(retiringLive) > 0 {
 		r.Log.Info("retiring releases still running; platform-quota keeps their rows", "org", org.Spec.Slug, "releases", retiringLive)
 	}
@@ -872,8 +919,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.holdStatus(ctx, &org, statusCondition("Ready", "OfferUnknown", msg))
 	}
 	// The same rule for the registry: written from a guess, the origin's host
-	// would go back into Git after the cutover.
+	// would go back into Git after the cutover. A document that has not been
+	// read yet, or that is missing after the switch, is no state of the
+	// Organization: the status stays and the queue retries.
 	imageRegistry, err := r.vclusterImageRegistry()
+	if upstreamwatch.Passes(err) {
+		return ctrl.Result{}, fmt.Errorf("the image registry is not known yet, nothing written: %w", err)
+	}
 	if err != nil {
 		msg := "the image registry is unknown, nothing written: " + err.Error()
 		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
@@ -916,6 +968,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
 		AuthzListener:             authzListener,
 		AgentPodModelProvider:     org.Spec.AgentPodModelProvider,
+		PairedRegions:             r.Regions.Len() > 1,
+		PlatformStandbys:          standbys,
+		StandbysUnknown:           !standbysKnown,
+		LivePlanStorageHard:       liveStorageHard,
 		OpenBaoAddr:               r.OpenBaoAddr,
 		OpenBaoListenerStage:      r.OpenBaoListenerStage,
 	})
@@ -1257,6 +1313,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	conds = append(conds, routeConds...)
 	runtimeCond, runtimeErr := r.agentRuntimeReadyCondition(ctx, org.Spec.Slug, runtime)
 	conds = append(conds, runtimeCond)
+	// SOV-737 - a Secret of another program stands where a copy belongs.
+	copiesConds, copiesOpen := r.secretCopiesNotInPlace(ctx, org.Spec.Slug)
+	conds = append(conds, copiesConds...)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1291,21 +1350,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// asking again every 30 seconds. A Ready or observedGeneration change of a
 	// HelmRelease labelled openova.io/organization=<slug> (the vCluster HR) and
 	// a Programmed change of the console Gateway enqueue the Org at once
-	// (organization_watches.go). A steady-state (Ready) Org needs no periodic
-	// requeue: the Organization watch re-triggers on spec changes.
+	// (organization_watches.go). The Organization watch re-triggers on spec
+	// changes. A Ready Org is read again once an hour (realmResync) for its realm
+	// alone: Keycloak announces no change of a realm.
 	//
 	// The requeue below is the safety net, ten minutes, for what no watch
 	// announces: a transient failure of the console-serving trio (#4999) or of
 	// the DNS, identity and TLS steps (CTL-202, CTL-203, CTL-204), a provisioning
 	// postcondition that is missing or could not be verified (#5395), and the
-	// console Gateways of the other regions. It is still what
+	// console Gateways of the other regions, and a region without the registrar
+	// of the Organization's applications (PeerRegionsError). It is still what
 	// makes the #5395 check self-healing rather than merely diagnostic: each
 	// pass re-runs reconcileConsoleServing (which re-appends a listener that was
 	// never written or was rewritten away) and re-reads the boundary tree, and
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
 	// applies enqueues the Organization (organization_watches.go).
-	if !vcReady || consoleServingDegraded ||
+	if !vcReady || consoleServingDegraded || copiesOpen || (realmStatus.State == "Ready" && realmStatus.LastError != "") ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return requeueWithin(ctrl.Result{RequeueAfter: 10 * time.Minute}, tlsRepeatIn), nil
 	}
@@ -1313,60 +1374,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// next billing-period start). Nothing else would wake this Org then, so
 	// requeue exactly at it (plus a second, so the clock is past it) and the
 	// next render returns the quota to the grow ceiling.
+	//
+	// Keycloak announces no change of a realm to anybody, so the realm is read
+	// again after realmResync: a setting changed by hand is put back then.
+	var next time.Duration
 	if stopLifts > 0 {
-		return ctrl.Result{RequeueAfter: stopLifts + time.Second}, nil
+		next = stopLifts + time.Second
 	}
-	return ctrl.Result{}, nil
+	if r.PerOrgRealmEnabled && (next == 0 || realmResync < next) {
+		next = realmResync
+	}
+	return requeueWithin(ctrl.Result{RequeueAfter: next}, tlsRepeatIn), nil
 }
 
-// publishTenantDeleted best-effort emits the canonical `tenant.deleted` domain
-// event (#5364). See the TenantEventPublisher field doc for who acts on it.
-//
-// Contract (all enforced here so callers stay a single line):
-//   - Nil publisher (no NATS / Catalyst-Zero) → silent no-op: the Org-delete
-//     path degrades to its pre-#5364 behavior, never a wedge.
-//   - The payload carries {id, slug} both set to the Org slug; `id` is set
-//     non-empty so the envelope matches what tenant-service emits.
-//   - The publish is BOUNDED (5s ctx) and BEST-EFFORT: a marshal error, a nil
-//     typed publisher, a broker stall, or a Nak all log a warning and RETURN —
-//     the finalizer removal in the caller proceeds regardless, so a NATS hiccup
-//     can never strand the CR in Terminating. The next pass of the deletion
-//     publishes again.
-func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organization) {
-	if r.TenantEventPublisher == nil {
-		// No NATS wired (NATS_URL unset) — degrade to pre-#5364 behavior. The
-		// org-controller half of teardown still runs; only what other services
-		// remove on the event stays.
-		return
-	}
-	slug := org.Spec.Slug
-	if slug == "" {
-		slug = org.Name
-	}
-	ev, err := natsbus.NewEvent("tenant.deleted", "organization-controller", slug,
-		map[string]string{
-			// id is set to the slug so the envelope is non-empty +
-			// shape-compatible with tenant-service.
-			"id":   slug,
-			"slug": slug,
-		})
-	if err != nil {
-		r.Log.Error(err, "tenant.deleted: build event failed — skipping publish (finalizer proceeds; #5364)",
-			"slug", slug)
-		return
-	}
-	// Bound the wait so a broker stall cannot hang the delete. On timeout/err we
-	// log + continue — the finalizer must not wedge on a NATS hiccup.
-	pubCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := r.TenantEventPublisher.Publish(pubCtx, natsbus.SubjectTenantDeleted, ev); err != nil {
-		r.Log.Error(err, "tenant.deleted: publish failed — the next pass of the deletion publishes again (finalizer still proceeds; #5364)",
-			"slug", slug, "subject", natsbus.SubjectTenantDeleted)
-		return
-	}
-	r.Log.Info("tenant.deleted published (#5364)",
-		"slug", slug, "subject", natsbus.SubjectTenantDeleted)
-}
+// realmResync is how long a change made by hand in an Organization's realm can
+// stand before the controller puts the desired state back.
+const realmResync = time.Hour
 
 // reconcileConsoleServing brings up the last piece of the per-Org customer
 // console EDGE — the console HTTPRoute (which wires /auth/org-handover →
@@ -1545,14 +1568,21 @@ func patchFinalizers(ctx context.Context, c client.Client, org *orgapi.Organizat
 // fail records a Failed condition + non-zero observedGeneration so the
 // operator console can surface the error, followed by the conditions of the
 // steps this pass already ran (DNSReady, CTL-202; IdentityReady, CTL-203;
-// TLSReady, CTL-204).
+// TLSReady, CTL-204). perOrgRealm stays as the status has it (failed).
 // Returns a controller-runtime requeue so transient failures (network blips)
 // self-heal.
 func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) (ctrl.Result, error) {
+	return r.failWith(ctx, org, reason, r.failed(org, reason, message, ran...))
+}
+
+// failed logs a failure and is the status fail writes for it. It keeps the live
+// perOrgRealm: a failure elsewhere is no news of the realm. A pass that has read
+// the realm replaces it with what it read (Reconcile).
+func (r *Reconciler) failed(org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) orgapi.OrganizationStatus {
 	r.Log.Error(errors.New(reason), message,
 		"organization", org.Name,
 		"slug", org.Spec.Slug)
-	return r.failWith(ctx, org, reason, orgapi.OrganizationStatus{
+	return orgapi.OrganizationStatus{
 		Conditions: append([]orgapi.Condition{
 			{
 				Type:               "Ready",
@@ -1562,8 +1592,9 @@ func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason,
 				LastTransitionTime: metav1.NewTime(time.Now()),
 			},
 		}, ran...),
+		PerOrgRealm:        org.Status.PerOrgRealm,
 		ObservedGeneration: org.Generation,
-	})
+	}
 }
 
 // failWith writes the status of a reconcile that fails closed and returns its
@@ -1585,10 +1616,10 @@ func (r *Reconciler) failWith(ctx context.Context, org *orgapi.Organization, rea
 // holdStatus is the status of a reconcile that fails closed before anything is
 // written to Git (BSS-103: the committed offer is unknown, or a plan slug is
 // not a label value). Unlike fail, which rebuilds the status from one Ready
-// condition and so wipes what earlier reconciles established, it keeps every
-// field as it was — vcluster, keycloakGroup, perOrgRealm, giteaOrg,
-// iacBootstrap, observedGeneration and every other condition — and replaces
-// (or adds) only the conditions it is given. A TLSReady or ConsoleRouteReady
+// condition and perOrgRealm and so wipes the rest of what earlier reconciles
+// established, it keeps every field as it was — vcluster, keycloakGroup,
+// perOrgRealm, giteaOrg, iacBootstrap, observedGeneration and every other
+// condition — and replaces (or adds) only the conditions it is given. A TLSReady or ConsoleRouteReady
 // that is no longer true was withdrawn before (withdrawServing). It returns through
 // failWith, so it requeues in 30 s like fail; the offer source also enqueues
 // every Organization when the offer arrives or changes.
@@ -1923,6 +1954,13 @@ func federationAlias(provider, slug string) string {
 	return fmt.Sprintf("%s-%s", provider, slug)
 }
 
+// knownAccountFlow is the first sign-in through a company's sign-in service,
+// kept by the keycloak chart in the Sovereign's realm: it links an account that
+// exists after a proof and never makes one. An account made there would carry
+// an address nobody proved. A realm without the flow refuses the sign-in
+// service, and the condition says so.
+const knownAccountFlow = "first broker login known account"
+
 // reconcileFederation is the F2 wire-up. Returns the two status
 // conditions (IdentityProviderConfigured + IdentityProviderClaimMappersConfigured)
 // and a non-nil error iff the reconcile failed in a way that should
@@ -1999,7 +2037,7 @@ func (r *Reconciler) reconcileFederation(ctx context.Context, org *orgapi.Organi
 		DisplayName:               displayName,
 		ProviderID:                "oidc",
 		Enabled:                   true,
-		FirstBrokerLoginFlowAlias: "first broker login",
+		FirstBrokerLoginFlowAlias: knownAccountFlow,
 		Config:                    buildIdPConfig(cfg, clientSecret),
 	}
 

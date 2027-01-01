@@ -79,9 +79,9 @@ func (h *Handler) AdminListBackingServices(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) backingServices(w http.ResponseWriter, r *http.Request, tenantID string) {
-	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
+	tenant, err := h.organizations().GetTenant(r.Context(), tenantID)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to load tenant")
+		storeFailed(w, err, "failed to load tenant")
 		return
 	}
 	if tenant == nil {
@@ -146,7 +146,7 @@ func (h *Handler) backingServices(w http.ResponseWriter, r *http.Request, tenant
 	for _, a := range installed {
 		slugs = append(slugs, a.Slug)
 	}
-	statuses := h.fetchPodStatuses(r, tenant.ID, tenant.Slug, slugs)
+	statuses, _ := h.fetchPodStatuses(r, tenant.ID, tenant.Slug, slugs)
 
 	out := make([]BackingService, 0, len(installed))
 	for _, a := range installed {
@@ -212,10 +212,13 @@ type podStatus struct {
 // fetchPodStatuses asks the provisioning service for live pod state, in the
 // name of r's caller: provisioning judges that caller itself. We keep
 // the timeout short (3s) so the UI never hangs on a slow kube-API — any
-// failure yields an empty map, and the caller renders "unknown" rows.
-func (h *Handler) fetchPodStatuses(r *http.Request, tenantID, slug string, services []string) map[string]podStatus {
+// failure yields an empty map, and the caller renders "unknown" rows. The
+// second value is the state of the Organization's sign-in, "unknown" on any
+// failure.
+func (h *Handler) fetchPodStatuses(r *http.Request, tenantID, slug string, services []string) (map[string]podStatus, string) {
+	const unknown = "unknown"
 	if h.ProvisioningURL == "" || slug == "" || len(services) == 0 {
-		return nil
+		return nil, unknown
 	}
 	reqCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
@@ -227,26 +230,30 @@ func (h *Handler) fetchPodStatuses(r *http.Request, tenantID, slug string, servi
 	fullURL := fmt.Sprintf("%s/provisioning/backing-services?%s", h.ProvisioningURL, q.Encode())
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, fullURL, nil)
 	if err != nil {
-		return nil
+		return nil, unknown
 	}
 	req.Header.Set("Authorization", r.Header.Get("Authorization"))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil
+		return nil, unknown
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil
+		return nil, unknown
 	}
 	var body struct {
 		Services []podStatus `json:"services"`
+		SignIn   string      `json:"sign_in"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil
+		return nil, unknown
 	}
 	out := make(map[string]podStatus, len(body.Services))
 	for _, s := range body.Services {
 		out[s.Slug] = s
 	}
-	return out
+	if body.SignIn == "" {
+		body.SignIn = unknown
+	}
+	return out, body.SignIn
 }

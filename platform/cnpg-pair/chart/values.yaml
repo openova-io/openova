@@ -181,6 +181,11 @@ cnpgPair:
   #     This is by design — losing availability is the price of
   #     zero-tx-loss durability.
   #
+  # Under the topology contract with one or at least three instances ADR-0054
+  # replaces this: the replica region AND one local instance confirm a write,
+  # on disk, and the loss of that region stops writes only until Continuum has
+  # recorded it. The text above is the fence of every other pair.
+  #
   # Mode "async" exists for forensic / lab use only; production
   # deployments MUST run "sync" to honour the pillar.
   replication:
@@ -306,6 +311,8 @@ cnpgPair:
     # the cert but the connection was still NetworkPolicy-dropped). Empty
     # namespace → the carve-out is omitted (byte-identical to pre-#5311). The
     # labels AND to the controller Pod alone (namespaceSelector+podSelector).
+    # The same controller is admitted to operatorMetricsPort of BOTH halves:
+    # it decides there whether a write waits for the other region (ADR-0054).
     continuumControllerNamespace: catalyst-system
     continuumControllerPodLabels:
       app.kubernetes.io/name: continuum-controller

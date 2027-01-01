@@ -28,7 +28,8 @@ The console uses this service only in the mode `parent`. With `relay` it keeps i
 | `parent.tokenExpirationSeconds` | life of the token shown to the parent, 600 |
 | `mail.*` | host, port, namespace and Pod labels of the mail server. An empty `mail.namespace` = a relay outside the cluster, admitted by its host name |
 | `mail.envelopeSender` | `notice` (default): each mail leaves as `<notice id>@<offer.domain>`, so that a bounce names its notice and the notice says `waiting`, `delivered` or `failed` afterwards (the mail server hands its delivery reports to port 2525); the mail server must let the login send as every address of that domain. `sender`: each mail leaves as the sender address itself, for a mail server that lets a login send only as its own address; a later bounce then goes to that mailbox and is not attributed to its notice, which stays `sent`. Not for the platform's own mail server with its domain for notices, which has no such mailbox (`DESIGN.md`, Risks) |
-| `adminSubjects` | the identities that may register callers |
+| `api.namespace` | the namespace of this Sovereign's catalyst-api, `catalyst-system`: the network policy admits the API from there |
+| `adminSubjects` | the identities that may register callers; the default is the account of catalyst-api in `api.namespace` |
 | `parentDomains` | the parent domains of the Sovereign, `[{name: <apex>, role: <primary\|org-pool>}]`: pass the kit's `PARENT_DOMAINS_YAML`. No product may send from one of them, from the Sovereign's own name or from `offer.domain`, nor from a name above or below. With `offer.domain` and an empty list the render stops |
 | `senderDomains.reserved` | more domains that no product may send from |
 | `vaultKeys.current`, `vaultKeys.ids` | the key that seals now, and every key that may still open a value |
@@ -54,6 +55,8 @@ Each step is proven before the next one starts. The parent comes before the chil
 | 9 | child | The owner asks for a sign-in code | the code is in the inbox; the notice is `sent` at the child and at the parent; the sealed values are gone in both databases | as step 8 |
 
 `MAIL_MODE=parent` takes the child's own mail server away in step 8. **Its volume claim must stay until step 9 is proven**, or the way back in step 8 starts with an empty mail store.
+
+**A parent whose catalyst-api is applied from the literal manifest** (`products/catalyst/chart/templates/api-deployment-kustomize.yaml`, namespace `catalyst`) has no kit variables. It installs this chart with `api.namespace: catalyst` and keeps in its Git desired state the ConfigMap `notification-offer` in the namespace of the API, with both keys: `url`, the service's address inside the cluster, for example `http://notification.notification.svc.cluster.local:8080`, and `publicURL`, `https://<host>` without port or path, the address its children call. The token of the API is part of the manifest. Without the ConfigMap nothing is offered; with `publicURL` alone the children would be sent to a service that does not know them.
 
 ## A product's own notices
 
@@ -108,7 +111,7 @@ A product may send its own notices from a domain of its Organization. Take a nam
 - **Scaling.** Two replicas; the worker takes notices with row locks, so more replicas share the work. The database has one instance.
 - **Regions.** One installation in the primary region. The console of the other region calls the same Service name over the cluster mesh; the stub is `services.notification` of [bp-catalyst-edge-routes](../catalyst-edge-routes).
 - **Backup.** A notice lives 15 minutes at most and its content is deleted once it is sent, so nothing in the database must be restored for service. What a restore would bring back is the register of callers (step 6 writes it again), the notice types of the products (each product registers them again at its start), the sender domains and the record of past notices. A sender domain that is lost with the database is named again by its product and gets a new key, so its DKIM record is published anew; meanwhile the notices leave from the environment's sender.
-- **A deleted Organization.** Its notices, notice types, caller names, sender domains with their private keys, and counters go when the organization-controller's event of the deletion arrives, also when it arrives again or late. While NATS or Valkey does not answer the removal waits and is repeated for up to 14 days; the log says so with the Organization's name.
+- **A deleted Organization.** Its notices, notice types, caller names, sender domains with their private keys, and counters go when the organization-controller's event of the deletion arrives, also when it arrives again or late, or when NATS was away for the whole removal. While NATS or Valkey does not answer the removal waits and is repeated for up to 14 days; the log says so with the Organization's name.
 - **New vault key.** Add `notification-vault-<id>` to `generatedSecrets` and the id to `vaultKeys.ids`; when it is mounted set `vaultKeys.current`; remove the old id after two hours: by then no notice needs it and the hourly check has sealed the key of each sender domain with the new one.
 
 ## Tests

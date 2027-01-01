@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # bp-reflector: a copy the copier missed comes within minutes (SOV-656).
 #
-# Reflector 7.1.288 compares every source with every namespace only when its
-# Secret (or ConfigMap) watch session starts. Without a timeout the API server
-# picks the session's length, 30 to 60 minutes, and a new namespace whose
-# first pass broke off waits that long for its pull login.
+# Reflector compares every source with every namespace when its Secret (or
+# ConfigMap) watch session starts. In 10.0.81 a copy that is gone before the
+# copier deletes it still stops its handling of Secrets until the session ends
+# (test L3 of copier-live), and without a timeout a session lasts one hour.
 #
 #   W1  the copier's Deployment sets ES_Reflector__Watcher__Timeout once, to a
 #       whole number of seconds from 60 to 300, with the chart's defaults;

@@ -48,93 +48,45 @@ func paymentRefusal(t *store.Tenant) string {
 	}
 }
 
-// launchStore is the part of the store a launch needs.
-type launchStore interface {
-	LaunchTenant(ctx context.Context, id, from, to, run string, c store.Commerce) (*store.Tenant, error)
-	LaunchAnnounced(ctx context.Context, id, run string) error
-	TakeOverAnnouncement(ctx context.Context, id, launched string, c store.Commerce) (*store.Tenant, error)
-	TakeBackLaunch(ctx context.Context, t *store.Tenant, to, reason string) (bool, error)
-	EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error)
-	GiveUpLaunch(ctx context.Context, id, run, reason string, is store.LaunchStatuses) (string, error)
-}
+// launchStore is what the start and the end of a launch write.
+type launchStore = store.LaunchWrites
 
-// announceTime is how long the announcement of a launch may take; it ends
-// before another caller may take it over (store.AnnounceLimit).
-const announceTime = 20 * time.Second
+var launchStatuses = store.LaunchStatuses{Unpaid: statusPendingPayment, Launched: statusProvisioning, Failed: statusFailed}
 
-// launchFrom launches a tenant that has the status `from`: the status and the
-// purchase change in one conditional call, then the events go out for the
-// record as that call left it. nil without an error: another call was
-// first, or the tenant has another status. An error says "unknown", never "not
-// launched": the caller asks again and gets what holds then.
-//
+// launchFrom launches a tenant that has the status `from`, see store.Launch.
 // The settledOrder is the rule of the start (settled_order.go).
-//
-// Every launch after the first has a mark, written onto the record and carried
-// by its events: what an earlier launch still sends does not end this one.
 func (h *Handler) launchFrom(ctx context.Context, s launchStore, id, from string, order settledOrder) (*store.Tenant, error) {
 	if err := order.check(); err != nil {
 		return nil, err
 	}
-	run, back := "", from
-	if from != statusPendingPayment {
-		run, back = store.NewLaunchRun(time.Now()), statusFailed
-	}
-	t, err := s.LaunchTenant(ctx, id, from, statusProvisioning, run, order.purchase)
-	if err != nil || t == nil {
-		return nil, err
-	}
-	return t, h.announceLaunch(ctx, s, t, back)
+	return store.Launch(ctx, s, id, from, launchStatuses, order.purchase, h.sendLaunch)
 }
 
-// announceLaunch sends the events of the launch that is written on the record,
-// also when the caller has hung up meanwhile: nobody else knows of it.
-//
-// When the broker does not take tenant.created, the tenant gets the status
-// `back` and the caller an error, so the next attempt (billing's reconciler, or
-// the administrator) launches it. Otherwise it would stay at provisioning with
-// nobody working on it. A tenant that was at provisioning already gets failed:
-// nothing ends the launch that was just given up. When another process has taken
-// the announcement over meanwhile, the launch is its own and stays.
-func (h *Handler) announceLaunch(ctx context.Context, s launchStore, t *store.Tenant, back string) error {
-	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), announceTime)
-	defer cancel()
-	pubErr := h.launchTenantRun(sendCtx, t, t.LaunchRun)
-
-	noteCtx, cancelNote := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancelNote()
-	if pubErr == nil {
-		// Without the note the launch is announced a second time, and its
-		// receivers know it by its key.
-		if err := s.LaunchAnnounced(noteCtx, t.ID, t.LaunchRun); err != nil {
-			slog.Warn("launch: announced, but not noted", "tenant_id", t.ID, "error", err)
-		}
-		return nil
-	}
-	if _, err := s.TakeBackLaunch(noteCtx, t, back, "the launch could not be announced"); err != nil {
-		slog.Error("launch: not announced and not taken back; the next offer of the order announces it",
-			"tenant_id", t.ID, "error", err)
-	}
-	return pubErr
-}
-
-// finishLaunch announces a launch that was written and never announced: its
-// process ended in between. It announces what the settled order bought, which is
-// written onto the record again: the record may have been changed since the launch. nil
-// without an error: there is none.
+// finishLaunch announces a launch whose process ended before it did, with what
+// the settled order bought, see store.FinishLaunch.
 func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, order settledOrder) (*store.Tenant, error) {
 	if err := order.check(); err != nil {
 		return nil, err
 	}
-	t, err := s.TakeOverAnnouncement(ctx, id, statusProvisioning, order.again().purchase)
-	if err != nil || t == nil {
+	return store.FinishLaunch(ctx, s, id, launchStatuses, order.again().purchase, h.sendLaunch)
+}
+
+// launchCorrected stores the corrected address of the owner on the order t and
+// sends an order that was launched before again, with what its settled order
+// bought, see store.CorrectOwner. An order that waits for its settlement only
+// gets the address.
+func (h *Handler) launchCorrected(ctx context.Context, s ownerCorrector, t *store.Tenant, address string, order settledOrder) (*store.Tenant, error) {
+	if t.Status == statusPendingPayment {
+		return s.CorrectOwner(ctx, t, address, store.Commerce{}, launchStatuses, h.sendLaunch)
+	}
+	if err := order.check(); err != nil {
 		return nil, err
 	}
-	back := statusFailed
-	if t.LaunchRun == "" || t.LaunchGivenUp {
-		back = statusPendingPayment
-	}
-	return t, h.announceLaunch(ctx, s, t, back)
+	return s.CorrectOwner(ctx, t, address, order.again().purchase, launchStatuses, h.sendLaunch)
+}
+
+func (h *Handler) sendLaunch(ctx context.Context, t *store.Tenant) error {
+	return h.launchTenantRun(ctx, t, t.LaunchRun)
 }
 
 // launchTenantRun fires the provisioning triggers for a tenant: the
@@ -144,7 +96,7 @@ func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, or
 // per-Org gitops tree).
 //
 // #4956 — this is the SINGLE place an Organization is provisioned from, and
-// only announceLaunch calls it, for a launch that a settled order wrote onto
+// only sendLaunch calls it, for a launch that a settled order wrote onto
 // the record. owner_email is read off the persisted tenant: the settlement runs
 // server-to-server with no user context.
 //
@@ -156,7 +108,10 @@ func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, or
 // launch has that workflow from billing's order.placed, which is not sent
 // again because it also mails the receipt.
 //
-// An error means tenant.created did not go out; nothing else was sent then.
+// An error means that not everything went out. The launch is announced again as a
+// whole then; what did go out is known by its order and its keys. The error is
+// errCartNotSent when tenant.created went out and an install of the cart did
+// not: the Organization is being made.
 func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run string) error {
 	if t == nil {
 		return nil
@@ -195,6 +150,7 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 	if run != "" {
 		payload.LaunchRun, payload.Apps = run, t.Apps
 	}
+	payload.AppRequest = t.LaunchAppRequest()
 	evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, payload)
 	if err != nil {
 		return fmt.Errorf("tenant.created for %s: %w", t.ID, err)
@@ -208,9 +164,14 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 	// Funnel cart-placement (#4360): render each deployable cart app into the
 	// per-Org gitops tree. Absent here, the customer's purchased apps never land
 	// (the vcluster/apps tree carried only networkpolicy.yaml).
-	h.dispatchFunnelCartInstall(ctx, t, run)
+	if err := h.dispatchFunnelCartInstall(ctx, t, run); err != nil {
+		return fmt.Errorf("%w for %s: %w", errCartNotSent, t.ID, err)
+	}
 	return nil
 }
+
+// errCartNotSent: the broker took tenant.created and not every install of the cart.
+var errCartNotSent = store.ErrCartNotSent
 
 // InternalLaunchTenant transitions a DEFERRED (pending_payment) Org to
 // provisioning and fires its launch — the settlement gate for #4956. It is
@@ -244,7 +205,8 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 	}
 	launch := decodeLaunchRequest(r.Body, id)
 
-	h.launchPaid(w, r, h.Store, id, launch)
+	orgs := h.organizations()
+	h.over(orgs.Events()).launchPaid(w, r, orgs.Launches(), id, launch)
 }
 
 // launchPaid launches the paid order, or finishes the launch it has already.
@@ -262,7 +224,12 @@ func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore
 	if err != nil {
 		slog.Error("internal launch: not launched, billing tries again",
 			"tenant_id", id, "order_id", launch.OrderID, "error", err)
-		respond.Error(w, http.StatusServiceUnavailable, "the Organization could not be launched, try again")
+		// Billing keeps `announced`: from then on the customer may have used the
+		// Organization, and no money goes back by itself.
+		respond.JSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":     "the Organization could not be launched, try again",
+			"announced": errors.Is(err, errCartNotSent),
+		})
 		return
 	}
 	if t != nil {
@@ -277,7 +244,7 @@ func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore
 
 	t, err = s.GetTenant(r.Context(), id)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to fetch tenant")
+		storeFailed(w, err, "failed to fetch tenant")
 		return
 	}
 	if t == nil {
@@ -293,10 +260,7 @@ func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore
 }
 
 // paidStore is what a settlement needs of the store.
-type paidStore interface {
-	launchStore
-	GetTenant(ctx context.Context, id string) (*store.Tenant, error)
-}
+type paidStore = store.LaunchRecords
 
 // launchRequest is the POST /tenant/internal/tenants/{id}/launch
 // body billing sends at settlement (#6971 item 8): the settled order's

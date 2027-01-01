@@ -141,7 +141,7 @@ func (rt *Route) HandleRenew(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "token-review-failed", err.Error())
 		return
 	}
-	user, err := sacaller.Validate(r.Context(), core, bearer)
+	user, err := sacaller.Validate(r.Context(), core, released.CallerAudience, bearer)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "token-review-failed", err.Error())
 		return

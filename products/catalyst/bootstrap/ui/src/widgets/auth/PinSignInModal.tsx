@@ -379,7 +379,7 @@ export function PinSignInModal({
                   style={{
                     margin: '4px 0 0',
                     fontSize: 12,
-                    color: 'var(--wiz-text-sub, #94a3b8)',
+                    color: 'var(--wiz-text-md, #e2e8f0)',
                     lineHeight: 1.4,
                   }}
                 >
@@ -416,6 +416,7 @@ export function PinSignInModal({
                 label="Email"
                 type="email"
                 placeholder="you@company.com"
+                className="placeholder:text-[var(--color-text-dim)]"
                 autoComplete="email"
                 autoFocus
                 value={email}
@@ -531,7 +532,7 @@ export function PinSignInModal({
                 style={{
                   margin: '2px 0 0',
                   fontSize: 11,
-                  color: 'var(--wiz-text-sub, #94a3b8)',
+                  color: 'var(--wiz-text-md, #e2e8f0)',
                   textAlign: 'center',
                   lineHeight: 1.5,
                 }}
@@ -559,7 +560,7 @@ export function PinSignInModal({
           {/* Stage 3 — Magic link sent (PIN endpoint unavailable fallback) */}
           {stage === 'magic-link-sent' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <p style={{ fontSize: 12, color: 'var(--wiz-text-sub, #94a3b8)', margin: 0, lineHeight: 1.5 }}>
+              <p style={{ fontSize: 12, color: 'var(--wiz-text-md, #e2e8f0)', margin: 0, lineHeight: 1.5 }}>
                 Click the link in your email to finish signing in. Once you're signed in, return
                 to this tab and click Launch again.
               </p>

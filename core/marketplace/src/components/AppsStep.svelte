@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getApps, getIndustries, type App, type Industry } from '../lib/api';
-  import { readCart, toggleApp, writeCart } from '../lib/cart';
+  import { keepOfferedApps, readCart, toggleApp, writeCart } from '../lib/cart';
 
   let apps = $state<App[]>([]);
   let allApps = $state<App[]>([]); // includes system apps, for dependency name lookup
@@ -44,6 +44,7 @@
         // the toggle is disabled so they can't be chosen directly (they
         // always come bundled with the app that needs them). #106 / #112.
         apps = a;
+        cart = keepOfferedApps(a.map((app) => app.id));
         industries = i;
         loading = false;
       })

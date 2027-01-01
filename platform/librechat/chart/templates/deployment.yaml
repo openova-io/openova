@@ -58,6 +58,9 @@ spec:
             # orderEndpointsConfig in packages/data-provider/src/parsers.ts of v0.8.8).
             - name: ENDPOINTS
               value: "custom"
+            # No local account: the first one registered would be LibreChat's administrator.
+            - name: ALLOW_REGISTRATION
+              value: "false"
             {{- if and .Values.keycloak.enabled $issuer }}
             - name: ALLOW_SOCIAL_LOGIN
               value: {{ .Values.keycloak.allowSocialLogin | quote }}

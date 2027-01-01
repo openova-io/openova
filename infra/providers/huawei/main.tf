@@ -1037,6 +1037,10 @@ resource "huaweicloud_vpc_eip" "nat" {
   lifecycle {
     ignore_changes = [tags]
   }
+
+  # CLD-605: the control planes' addresses are asked for first. When the cloud
+  # has no address left, the next try asks only for what the state lacks.
+  depends_on = [huaweicloud_vpc_eip.cp]
 }
 
 # HCS NAT plane has eventual consistency with the EIP service — the EIP
@@ -1501,7 +1505,9 @@ locals {
       # with a fixed set of variables stay valid. CILIUM_MTU is appended the
       # same way, and only in a region with a site tunnel
       # (local.cilium_mtu_substitute is "" otherwise).
-      provider_substitutes_yaml = format("%s\nPOWERDNS_DNSDIST_EDGE_ONLY: \"%t\"\n%s", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
+      # CNPG_OPERATORS (slot 16, CTL-827) is always 2: a region of
+      # this module has a control plane that takes workloads and a worker.
+      provider_substitutes_yaml = format("%s\nPOWERDNS_DNSDIST_EDGE_ONLY: \"%t\"\nCNPG_OPERATORS: \"2\"\n%s", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
         region                 = r.code
         default_storage_class  = var.default_storage_class
         node_external_ip_value = huaweicloud_vpc_eip.cp[r.code].publicip.0.ip_address
@@ -1955,6 +1961,10 @@ resource "huaweicloud_vpc_eip" "elb_primary" {
     size        = 300
     charge_mode = "traffic"
   }
+
+  # CLD-605: the control planes' addresses are asked for first. When the cloud
+  # has no address left, the next try asks only for what the state lacks.
+  depends_on = [huaweicloud_vpc_eip.cp]
 }
 
 moved {
@@ -2283,6 +2293,10 @@ resource "huaweicloud_vpc_eip" "elb_console" {
     size        = 300
     charge_mode = "traffic"
   }
+
+  # CLD-605: the control planes' addresses are asked for first. When the cloud
+  # has no address left, the next try asks only for what the state lacks.
+  depends_on = [huaweicloud_vpc_eip.cp]
 }
 
 resource "huaweicloud_elb_loadbalancer" "console" {

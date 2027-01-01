@@ -8,7 +8,7 @@ name: release flight
 # before it fails. Every job is a host job of the runner (scripts/ci-runner/host-jobs.txt) on the one
 # machine that takes no pull-request head.
 #
-# Started only by hand: `sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml
+# Started by hand, or for a night by the runner (the input night, last paragraph): `sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml
 # wipe_existing=<id> candidate_id=<id> confirm_wipe=<id>` (docs/RUNBOOKS.md 0.8). No schedule, and
 # nothing resumes or retries a failed wipe or install by itself: read the first-boot log first.
 #
@@ -33,10 +33,19 @@ name: release flight
 # runner's flight store (ownci flight, bound to the run flight-<wipe_existing>); the gate is then a
 # separate dispatch of release-gate.yaml (the line the job ready prints, with flight_run), which
 # refuses a store of another flight and shreds the store when it ends.
+#
+# A night (docs/RUNBOOKS.md 0.10): ownci night dispatches this workflow with night=<id>, resume=true and, as wipe_existing
+# and confirm_wipe, the deployment removed last. It is a resume without a stored body: it wipes nothing (every step of a
+# wipe is left out of a resume), names a new installation, builds its body with the mark of the night as orgName, sweeps what
+# the removed one left and fires. Each step reports to the record of the night. Without night this workflow is as it was.
 
 on:
   workflow_dispatch:
     inputs:
+      night:
+        description: 'The night this flight belongs to (ownci night dispatches it, docs/RUNBOOKS.md 0.10); never given by hand'
+        type: string
+        default: ''
       wipe_existing:
         description: 'The deployment id the flight wipes (on a resume: the one its flight wiped)'
         required: true
@@ -119,6 +128,10 @@ jobs:
       label: ${{ steps.target.outputs.label }}
       # The one result every step and job that can change the deployment or the cloud reads.
       wipe: ${{ steps.confirm.outputs.wipe }}
+      mark: ${{ steps.target.outputs.mark }}
+      protected: ${{ steps.target.outputs.protected }}
+      keep: ${{ steps.target.outputs.keep }}
+      last_vars: ${{ steps.target.outputs.last_vars }}
       why: ${{ steps.confirm.outputs.why }}
       standing_commit: ${{ steps.records.outputs.commit }}
       installs: ${{ steps.records.outputs.installs }}
@@ -155,6 +168,7 @@ jobs:
         run: bash scripts/sovereign-lifecycle.sh --self-test
       - name: The fresh installation of the standing deployment and the flights of its candidate in a row, from the records on main
         id: records
+        if: inputs.night == ''
         env:
           K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
           WIPE: ${{ inputs.wipe_existing }}
@@ -181,11 +195,17 @@ jobs:
           BIRTH_ID: ${{ steps.records.outputs.candidate_id }}
           BIRTH_COMMIT: ${{ steps.records.outputs.commit }}
           INSTALLS: ${{ steps.records.outputs.installs }}
+          NIGHT: ${{ inputs.night }}
         run: |
           set -euo pipefail
           if [ -z "$K" ]; then echo "::error::the secret CATALYST_MOTHERSHIP_KEY of the environment gate is not set"; exit 2; fi
           umask 077; export CATALYST_MOTHERSHIP_KEY="$RUN/mothership.pem"; trap 'rm -f "$CATALYST_MOTHERSHIP_KEY"' EXIT
           printf '%s\n' "$K" > "$CATALYST_MOTHERSHIP_KEY"
+          if [ -n "$NIGHT" ]; then
+            [ "$RESUME" = true ] || { echo "::error::A night wipes nothing: it is dispatched with resume=true (ownci night). Nothing was wiped or created."; exit 1; }
+            ownci night target -night "$NIGHT" -api "$(sed -n 's/^API="\(.*\)"$/\1/p' scripts/sovereign-lifecycle.sh)" > "$RUN/target" || { echo "::error::No installation tonight (the line above says why). Nothing was wiped or created."; exit 1; }
+            cat "$RUN/target" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           bash scripts/sovereign-lifecycle.sh standing > "$RUN/standing"
           { echo '### Live deployments'; echo '```'; cat "$RUN/standing"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           mode=flight; [ "$RESUME" != true ] || mode=resume
@@ -226,7 +246,7 @@ jobs:
           { echo "why=$why"; echo "wipe=$wipe"; } >> "$GITHUB_OUTPUT"
       - name: "Resume: the flight it continues, stored before its wipe (the body and the sealed variables document)"
         id: stored
-        if: github.event_name == 'workflow_dispatch' && inputs.resume
+        if: github.event_name == 'workflow_dispatch' && inputs.resume && inputs.night == ''
         env:
           K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
           GH_TOKEN: ${{ github.token }}
@@ -353,6 +373,7 @@ jobs:
       GITOPS_BRANCH: rc/${{ needs.rules.outputs.candidate_id }}
       COMMIT: ${{ needs.rules.outputs.commit }}
       STAGE_EXIT: ${{ inputs.stage_exit }}
+      NIGHT: ${{ inputs.night }}
       TRAIN_SSH_PUBLIC_KEY: ${{ vars.TRAIN_SSH_PUBLIC_KEY }}
       GH_TOKEN: ${{ github.token }}
     outputs:
@@ -432,11 +453,14 @@ jobs:
             echo "PREFLIGHT_RELEASE=$CANDIDATE_ID"; echo "ORAS=$RUNNER_TEMP/tools/oras"; echo "COSIGN=$RUNNER_TEMP/tools/cosign"
             echo "STORED=$RUN/stored"; echo "PREFLIGHT_PRODUCT_ROOT=$GITHUB_WORKSPACE/.candidate"; echo "FIRE_REQUEST=$(jq -c . <<< "$TRAIN_PROVISION_REQUEST")"; } >> "$GITHUB_ENV"
       - name: "Before the wipe: the complete fire body (a field the API requires is empty, an SSH key first: no flight)"
-        if: ${{ !inputs.resume }}
+        if: ${{ !inputs.resume || inputs.night != '' }}
         env:
           PREVIOUS_RELEASE: ${{ inputs.previous_release }}
+          MARK: ${{ needs.rules.outputs.mark }}
         run: |
           set -euo pipefail
+          # The mark by which the installation of a night, and nothing else, is removed again (ownci night may-remove).
+          [ -z "$NIGHT" ] || { [ -n "$MARK" ] && FIRE_REQUEST="$(jq -ce --arg m "$MARK" '. + {orgName: $m}' <<< "$FIRE_REQUEST")" && export FIRE_REQUEST; } || { echo "::error::the night has no mark: no flight"; exit 1; }
           bash scripts/sovereign-lifecycle.sh request-body "${FQDN%%.*}" "${FQDN#*.}" > "$RUN/body.request"
           # SOV-510: the parent installs the candidate staged above, its kit read from the candidates repository and
           # verified there by digest and the release key; a parent that does not read that repository refuses it.
@@ -452,7 +476,7 @@ jobs:
           jq -c --arg v "$v" '. + {releaseVersion: $v}' "$RUN/body.request" > "$RUN/body.json"
           echo "FIRE_BODY=$RUN/body.json" >> "$GITHUB_ENV"
       - name: "Resume: the body and the variables document the flight stored before its wipe"
-        if: ${{ inputs.resume }}
+        if: ${{ inputs.resume && inputs.night == '' }}
         env:
           STORED_BODY: ${{ needs.rules.outputs.stored_body }}
           STORED_VARS: ${{ needs.rules.outputs.stored_vars }}
@@ -482,19 +506,19 @@ jobs:
           set -euo pipefail
           bash scripts/sovereign-lifecycle.sh preflight "${FQDN%%.*}" "${FQDN#*.}"
           bash scripts/sovereign-lifecycle.sh rules kept "$STAGE_EXIT" "$COMMIT" "$FLIGHT_DIR/$PREV_ID-vars.json" "$STANDING_COMMIT" "$INSTALLS"
-      - name: "Before the wipe: the cloud-init log of the deployment, sealed (debug before wipe: kept, or the mothership answers it holds none; else no wipe)"
+      - name: "Before the wipe: the cloud-init log of every node that sent one, sealed (debug before wipe: kept, or the mothership answers it holds none; else no wipe)"
         id: cilog
         if: ${{ !inputs.resume }}
         run: |
           set -euo pipefail
-          bash scripts/sovereign-lifecycle.sh cloudinit-log "$PREV_ID" "$RUN/cilog"
-          if [ -s "$RUN/cilog/$PREV_ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
-      - name: "Before the wipe: keep the sealed cloud-init log"
+          bash scripts/sovereign-lifecycle.sh cloudinit-log "$PREV_ID" "$RUN/cilog/$PREV_ID"
+          if [ -s "$RUN/cilog/$PREV_ID/$PREV_ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
+      - name: "Before the wipe: keep the sealed cloud-init logs and the record of the nodes"
         if: ${{ !inputs.resume && steps.cilog.outputs.sealed == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cloudinit-log-${{ needs.rules.outputs.wipe_id }}
-          path: ${{ env.RUN }}/cilog/${{ needs.rules.outputs.wipe_id }}-cloudinit.log.sealed
+          path: ${{ env.RUN }}/cilog/${{ needs.rules.outputs.wipe_id }}/
           if-no-files-found: error
           retention-days: 7
       - name: "Rehearsal: stop before the wipe (confirm_wipe does not name exactly the deployment it wipes)"
@@ -516,8 +540,19 @@ jobs:
           # Its exit names what happened when the API did not answer 202 (it reads the deployment then); the next step reads it.
           rc=0; bash scripts/sovereign-lifecycle.sh wipe "$PREV_ID" "$FQDN" || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
+      - name: "Night: what stands beside it is protected, and the variables document of the deployment removed last"
+        if: ${{ needs.rules.outputs.wipe == 'true' && inputs.night != '' }}
+        env:
+          PROTECTED: ${{ needs.rules.outputs.protected }}
+          KEEP: ${{ needs.rules.outputs.keep }}
+          LAST_VARS: ${{ needs.rules.outputs.last_vars }}
+        run: |
+          set -euo pipefail
+          bash scripts/sovereign-lifecycle.sh unseal "$LAST_VARS" "$FLIGHT_DIR/$PREV_ID-vars.json"
+          ownci flight begin -store "$OWNCI_FLIGHT_STORE" -run "$OWNCI_FLIGHT_RUN" > /dev/null
+          { echo "PREFLIGHT_PROTECTED=$PROTECTED"; echo "PREFLIGHT_KEEP_EIPS=$KEEP"; } >> "$GITHUB_ENV"
       - name: The end of the wipe
-        if: ${{ needs.rules.outputs.wipe == 'true' }}
+        if: ${{ needs.rules.outputs.wipe == 'true' && inputs.night == '' }}
         run: bash scripts/sovereign-lifecycle.sh wipe-result "$PREV_ID"
       - name: Sweep what the wipe left
         if: ${{ needs.rules.outputs.wipe == 'true' }}
@@ -526,19 +561,47 @@ jobs:
         if: ${{ needs.rules.outputs.wipe == 'true' }}
         id: fire
         run: |
-          set -uo pipefail
+          set +e -uo pipefail # the runner starts bash with -e: the exit of the fire is read below
+          # A night: from here on the request may have been sent, and its record says so.
+          [ -z "$NIGHT" ] || ownci night firing -night "$NIGHT" || exit 1
           bash scripts/sovereign-lifecycle.sh fire "${FQDN%%.*}" "${FQDN#*.}" | tee "$RUN/fire.log"
-          rc=${PIPESTATUS[0]}
-          if [ "$rc" != 0 ]; then echo "The fire was refused (exit $rc); its log is above."; exit 1; fi
+          rcs=("${PIPESTATUS[@]}"); rc="${rcs[0]}"
+          if [ "$rc" != 0 ]; then
+            # Not sent only when the whole log is there and lacks the line the script prints before the request.
+            if [ -n "$NIGHT" ] && [ "$rc" = 1 ] && [ "${rcs[1]}" = 0 ] && ! grep -q '^== firing ' "$RUN/fire.log"; then ownci night unfired -night "$NIGHT"; fi
+            echo "The fire was refused (exit $rc); its log is above."; exit 1
+          fi
           id="$(sed -n 's/^DEPLOYMENT_ID=//p' "$RUN/fire.log")"
+          [ -z "$NIGHT" ] || ownci night fired -night "$NIGHT" -deployment "$id" || exit 1
           { echo "deployment_id=$id"; sed -n 's/^PREFLIGHT=/preflight=/p; s/^LEFTOVERS=/leftovers=/p' "$RUN/fire.log"; } >> "$GITHUB_OUTPUT"
           { echo "### Flight: $FQDN fired as deployment $id from rc/$CANDIDATE_ID after the wipe of $PREV_ID"; echo '```'; grep -E '^(SWEEP PASS|PREFLIGHT=|LEFTOVERS=|DEPLOYMENT_ID=)' "$RUN/fire.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: "Night: keep the variables document of the new installation, sealed (its removal is swept with it)"
+        if: ${{ needs.rules.outputs.wipe == 'true' && inputs.night != '' }}
+        env:
+          NEW: ${{ steps.fire.outputs.deployment_id }}
+          OWNCI_FLIGHT_STORE: ""
+        run: |
+          set -uo pipefail
+          for _ in $(seq 10); do
+            bash scripts/sovereign-lifecycle.sh capture "$NEW" || true
+            [ ! -s "$FLIGHT_DIR/$NEW-vars.json" ] || break
+            sleep 60
+          done
+          # capture leaves a clear copy of the first-boot log in the checkout; the sealed one is kept before a removal.
+          [ ! -d docs/sessions ] || find docs/sessions -name "$NEW-cloudinit.log" -exec shred -fu -- {} +
+          if ! PREV_ID="$NEW" bash scripts/sovereign-lifecycle.sh store "$RUN/night" || ! ownci night keep-vars -night "$NIGHT" -from "$RUN/night/vars.sealed"; then
+            echo "::warning::The variables document of $NEW is not kept: its removal is refused until a person keeps it (docs/RUNBOOKS.md 0.10)"
+          fi
       - name: The next step
         if: failure()
         env:
           RESUME: ${{ inputs.resume }}
           WIPE_RC: ${{ steps.wipe.outputs.rc }}
         run: |
+          if [ -n "$NIGHT" ]; then
+            m="The flight of $NIGHT did not end. This flight wiped nothing; ownci night show says whether an installation stands, and docs/RUNBOOKS.md 0.10 what to do then."
+            echo "::error::$m"; echo "**$m**" >> "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
           resume="sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml resume=true wipe_existing=$PREV_ID candidate_id=$CANDIDATE_ID confirm_wipe=$PREV_ID"
           # The exit of the wipe: 0 the API took it; 4 no 202, but the deployment is wiping or wiped; 3 no 202, and its
           # state cannot be read; 1, or no wipe call (a refusal before it), nothing was wiped.
@@ -601,27 +664,34 @@ jobs:
       - name: Wait until the deployment is ready
         id: wait
         run: bash scripts/sovereign-lifecycle.sh wait-ready "$ID"
-      - name: "Not ready: its cloud-init log, sealed, before anything wipes it"
+      - name: "Not ready: the cloud-init log of every node that sent one, sealed, before anything wipes it"
         id: cilog
         if: failure() && steps.wait.outcome == 'failure'
         run: |
           set -euo pipefail
-          bash scripts/sovereign-lifecycle.sh cloudinit-log "$ID" "$RUN/cilog"
-          if [ -s "$RUN/cilog/$ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
-      - name: "Not ready: keep the sealed cloud-init log"
+          # A log that is not measured fails this step, and the logs kept before it are still stored.
+          rc=0; bash scripts/sovereign-lifecycle.sh cloudinit-log "$ID" "$RUN/cilog/$ID" "$FIRE_BODY" || rc=$?
+          if [ -s "$RUN/cilog/$ID/$ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
+          exit "$rc"
+      - name: "Not ready: keep the sealed cloud-init logs and the record of the nodes"
         if: failure() && steps.cilog.outputs.sealed == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cloudinit-log-${{ needs.flight.outputs.deployment_id }}
-          path: ${{ env.RUN }}/cilog/${{ needs.flight.outputs.deployment_id }}-cloudinit.log.sealed
+          path: ${{ env.RUN }}/cilog/${{ needs.flight.outputs.deployment_id }}/
           if-no-files-found: error
           retention-days: 7
       - name: "Not ready: the next step"
         if: failure() && steps.wait.outcome == 'failure'
         env:
           CANDIDATE_ID: ${{ needs.rules.outputs.candidate_id }}
+          NIGHT: ${{ inputs.night }}
         run: |
-          m="The install of $ID is not ready. Read its cloud-init log first: the artifact cloudinit-log-$ID of this run, sealed, kept 7 days (docs/RUNBOOKS.md section 0.8 says how to open it; none when the mothership held no log, and the step above says when it could not read it). The next flight stores it again before its wipe and replaces the install: sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml wipe_existing=$ID candidate_id=$CANDIDATE_ID confirm_wipe=$ID, once the rules of a flight allow it (docs/RUNBOOKS.md section 0.8)."
+          if [ -n "$NIGHT" ]; then
+            m="The installation $ID of $NIGHT is not ready. It stands until its first-boot log was read, and no other night starts: docs/RUNBOOKS.md 0.10."
+            echo "::error::$m"; echo "**$m**" >> "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
+          m="The install of $ID is not ready. Read its cloud-init logs first: the artifact cloudinit-log-$ID of this run, one file per node that sent a log, sealed, and the record $ID-cloudinit-nodes.txt, kept 7 days (docs/RUNBOOKS.md section 0.8 says how to open it; none when the mothership held no log, and the step above says when it could not read it). The next flight stores it again before its wipe and replaces the install: sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml wipe_existing=$ID candidate_id=$CANDIDATE_ID confirm_wipe=$ID, once the rules of a flight allow it (docs/RUNBOOKS.md section 0.8)."
           echo "::error::$m"; echo "**$m**" >> "$GITHUB_STEP_SUMMARY"
       - name: The gate's region kubeconfigs name the deployment
         run: |
@@ -643,6 +713,7 @@ jobs:
           NODES: ${{ needs.flight.outputs.nodes_requested }}
           PROVIDERS: ${{ needs.flight.outputs.providers_requested }}
           CAPS: ${{ needs.rules.outputs.capabilities }}
+          NIGHT: ${{ inputs.night }}
         run: |
           set -euo pipefail
           put() { [ -z "$2" ] || printf '%s' "$2" | ownci flight put -store "$OWNCI_FLIGHT_STORE" -run "$OWNCI_FLIGHT_RUN" -name "$1" -from - > /dev/null; }
@@ -662,6 +733,9 @@ jobs:
             echo "sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=$OWNCI_FLIGHT_RUN env=$LABEL deployment_id=$ID candidate_id=$CANDIDATE_ID previous_deployment_id=$PREV_ID previous_wipe_orphans='$LEFTOVERS' preflight='$PREFLIGHT' nodes_requested='$NODES' providers_requested='$PROVIDERS' capabilities='$CAPS' part=$part hold_hours=$HOURS"
             [ -z "$part" ] || echo "# once part one is sealed, from 4 hours before the end of the pause on: the same line with part=two"
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # A night dispatches that gate itself, once this run has ended.
+          [ -z "$NIGHT" ] || ownci night ready -night "$NIGHT" -- flight_run="$OWNCI_FLIGHT_RUN" env="$LABEL" deployment_id="$ID" candidate_id="$CANDIDATE_ID" previous_deployment_id="$PREV_ID" \
+            previous_wipe_orphans="$LEFTOVERS" preflight="$PREFLIGHT" nodes_requested="$NODES" providers_requested="$PROVIDERS" capabilities="$CAPS" part="$part" hold_hours="$HOURS"
 
   end:
     name: shred the keys of the flight (also when a job before fails)
@@ -675,13 +749,17 @@ jobs:
       - name: Shred the run directory and the mothership key; the parent kubeconfig, the mailbox and the region kubeconfigs too, unless the gate of this flight follows
         env:
           HANDED: ${{ needs.ready.result == 'success' }}
+          NIGHT: ${{ inputs.night }}
         run: |
           rc=0
           gone() { [ ! -e "$1" ] || shred -fu -- "$1" || { echo "::error::$1 is not shredded"; rc=1; }; }
           if [ -d "$RUN" ]; then find "$RUN" -type f -exec shred -fu -- {} + || rc=1; rm -rf -- "$RUN" || rc=1; fi
-          gone "$KEYS/mothership-key"
+          # A night that is handed on keeps the key for its removal (release-night-end.yaml shreds it; at the latest ownci flight expire).
+          [ -n "$NIGHT" ] && [ "$HANDED" = true ] || gone "$KEYS/mothership-key"
           if [ "$HANDED" != true ]; then
             gone "$KEYS/parent-kubeconfig"; gone "$KEYS/owner-mailbox"
             gone "$OWNCI_FLIGHT_STORE/kubeconfig-a"; gone "$OWNCI_FLIGHT_STORE/kubeconfig-b"
+            # Nothing resumes the flight of a night: its record holds what its removal needs.
+            [ -z "$NIGHT" ] || [ ! -d "$OWNCI_FLIGHT_STORE" ] || ownci flight end -store "$OWNCI_FLIGHT_STORE" || rc=1
           fi
           exit "$rc"

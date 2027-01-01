@@ -67,8 +67,8 @@ func readLines(path string) ([]string, error) {
 }
 
 // readPackList reads infra/providers/<pack>/tofu-providers.txt: list lines, with
-// blank lines and lines starting with # left out. A pack without the file lists
-// nothing.
+// blank lines, lines starting with # and the lines of the platforms (zipFacts)
+// left out. A pack without the file lists nothing.
 func readPackList(root, rel string) ([]entry, []string, error) {
 	lines, err := readLines(filepath.Join(root, rel))
 	if os.IsNotExist(err) {
@@ -81,7 +81,7 @@ func readPackList(root, rel string) ([]entry, []string, error) {
 	var nos []int
 	for i, l := range lines {
 		t := strings.TrimSpace(l)
-		if t == "" || strings.HasPrefix(t, "#") {
+		if t == "" || strings.HasPrefix(t, "#") || indented(l) {
 			continue
 		}
 		keep, nos = append(keep, t), append(nos, i+1)
@@ -135,8 +135,10 @@ func renderList(union []entry) string {
 #
 # crossplane-system/opentofu-providers (SOV-342): the OpenTofu provider packages the
 # OCI provider mirror holds, one line each: source address, version, digest of the
-# package's OCI index. The workflow mirror-tofu-providers publishes each one at
-# ghcr.io/openova-io/tofu-providers/<namespace>/<type>:<version> when the change
+# package's OCI index, which holds the zip for linux/amd64 and the one for linux/arm64
+# (a pack's list says why where its authors publish none for one of them).
+# The workflow mirror-tofu-providers publishes each one at
+# ghcr.io/openova-io/tofu-providers-2/<namespace>/<type>:<version> when the change
 # that lists it is on main, and fails when a digest it builds or finds there differs.
 # The provider pod installs providers only from that mirror (opentofu-cli-config.yaml);
 # a version that is not listed is not installed, never fetched from the public registry.
@@ -569,7 +571,11 @@ func check(root string) (result, error) {
 			res.requirements += len(reqs)
 			res.findings = append(res.findings, checkConstraints(reqs, ownBy, own)...)
 		}
+		sums := map[string]map[string]bool{}
 		for _, l := range locks {
+			if err := addLockSums(root, l, sums); err != nil {
+				return res, err
+			}
 			pins, err := lockPins(root, l)
 			if err != nil {
 				return res, err
@@ -587,6 +593,16 @@ func check(root string) (result, error) {
 				}
 			}
 		}
+		facts, problems, err := zipFacts(root, own)
+		if err != nil {
+			return res, err
+		}
+		res.findings = append(res.findings, problems...)
+		problems, err = checkZips(own, lists[own], facts, sums)
+		if err != nil {
+			return res, err
+		}
+		res.findings = append(res.findings, problems...)
 		sources, err := packSources(root, p.dir+"/pack.yaml")
 		if err != nil {
 			return res, err
