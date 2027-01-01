@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -156,12 +157,18 @@ func TestAWrittenSignInHoldsItsPlaceUntilFluxHasJudgedIt(t *testing.T) {
 	}
 	// The others are never read; asking again does not renew their places.
 	now = now.Add(signInPickUp - time.Minute)
-	if got := admitted(); len(got) != signInsAtATime+1 {
-		t.Fatalf("admitted before the time is over: %v", got)
+	before := admitted()
+	if len(before) != signInsAtATime+1 {
+		t.Fatalf("admitted before the time is over: %v", before)
 	}
+	// Who waited gets in, whoever asks first. One that was written before may wait
+	// again then; its release stays in Git as it is.
 	now = now.Add(2 * time.Minute)
-	if got := admitted(); len(got) <= signInsAtATime+1 {
-		t.Fatalf("a repository that Flux does not read holds the others up: %v", got)
+	got := admitted()
+	for _, s := range slugs {
+		if !slices.Contains(before, s) && !slices.Contains(got, s) {
+			t.Errorf("a repository that Flux does not read holds %s up: %v", s, got)
+		}
 	}
 }
 
