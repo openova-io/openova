@@ -188,6 +188,51 @@ func TestRunJudgesEachCloud(t *testing.T) {
 	}
 }
 
+// recordOf writes the document of one cloud whose record of the deployment
+// counts and names regions as given.
+func recordOf(t *testing.T, provider, record string) string {
+	t.Helper()
+	return doc(t, `{"provider":"`+provider+`","sovereign_fqdn":"t1.omani.works","deployment_id":"0123abcd","regions":[{"cloud_region":"r"}],`+record+`}`)
+}
+
+// The record of a deployment names every cloud it ran in: a cloud of the record
+// that no document was given for is named, and nothing is listed.
+func TestRunNamesACloudOfTheRecordThatWasNotAsked(t *testing.T) {
+	two := `"region_count_total":2,"regions_total_json":"[{\"provider\":\"a\"},{\"provider\":\"b\"}]"`
+	three := `"region_count_total":3,"regions_total_json":"[{\"provider\":\"a\"},{\"provider\":\"b\"},{\"provider\":\"c\"}]"`
+	a, b := recordOf(t, "a", two), recordOf(t, "b", two)
+	for _, c := range []struct {
+		name   string
+		docs   []string
+		want   int
+		stderr string
+	}{
+		{"both clouds of the record", []string{a, b}, 0, ""},
+		{"the first cloud alone", []string{a}, 3, "not measured: the cloud b was not asked"},
+		{"the second cloud alone", []string{b}, 3, "not measured: the cloud a was not asked"},
+		{"two of three clouds", []string{recordOf(t, "a", three), recordOf(t, "b", three)}, 3, "not measured: the cloud c was not asked"},
+		{"only the second document has the record", []string{recordOf(t, "a", `"x":1`), recordOf(t, "b", three)}, 3, "the cloud c was not asked"},
+		{"one cloud with an empty record", []string{recordOf(t, "a", `"region_count_total":0,"regions_total_json":""`)}, 0, ""},
+		{"more regions counted than described", []string{recordOf(t, "a", `"region_count_total":2`)}, 3, "counts 2 regions and names the cloud of 1"},
+		{"more regions counted than named", []string{recordOf(t, "a", `"region_count_total":2,"regions_total_json":"[{\"provider\":\"a\"}]"`)}, 3, "counts 2 regions and names the cloud of 1"},
+		{"a region without a cloud", []string{recordOf(t, "a", `"regions_total_json":"[{\"provider\":\"a\"},{}]"`)}, 3, "counts 2 regions and names the cloud of 1"},
+		{"regions that are no list", []string{recordOf(t, "a", `"regions_total_json":"{"`)}, 2, "regions_total_json"},
+		{"regions that are no text", []string{recordOf(t, "a", `"regions_total_json":[]`)}, 2, "regions_total_json"},
+		{"a count that is no number", []string{recordOf(t, "a", `"region_count_total":"2"`)}, 2, "region_count_total"},
+	} {
+		var args []string
+		for _, d := range c.docs {
+			args = append(args, "-vars", d)
+		}
+		clean := lister{rep: rep()}
+		var out, errb bytes.Buffer
+		got := run(args, &out, &errb, cloudsOf(map[string]providers.CloudProvider{"a": clean, "b": clean, "c": clean}), noDNS)
+		if got != c.want || !strings.Contains(errb.String(), c.stderr) || (out.Len() != 0) != (c.want == 0) {
+			t.Errorf("%s: exit %d, want %d; stderr %q, want %q in it; stdout %q", c.name, got, c.want, errb.String(), c.stderr, out.String())
+		}
+	}
+}
+
 func TestRunCountsDNSOnce(t *testing.T) {
 	asked := 0
 	dns := func(_ context.Context, fqdn string) (*dnsKind, error) {

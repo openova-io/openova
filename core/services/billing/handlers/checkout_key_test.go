@@ -91,8 +91,8 @@ func TestCheckoutKey_FingerprintIsTheContent(t *testing.T) {
 		if err := json.Unmarshal(raw, &changed); err != nil {
 			t.Fatalf("%s: %v", tag, err)
 		}
-		// The agreed total is a condition of the order, not a part of it.
-		if same := of(changed) == of(base); same != (tag == "expected_total_baisa") {
+		// The agreed price is a condition of the order, not a part of it.
+		if same := of(changed) == of(base); same != strings.HasPrefix(tag, "expected_") {
 			t.Errorf("another %s is the same content: %v", tag, same)
 		}
 	}

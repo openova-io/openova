@@ -225,6 +225,11 @@ export const CART_STRINGS = {
   /** The offer changed after the quote: billing refused the order at the old total. */
   totalChanged: (from: string, to: string) =>
     `The total of this order changed from ${from} to ${to}. The order was not placed and nothing was paid. Press again if you want to order at the new total.`,
+  /** The same for a grow order whose total stayed: its usage prices may be others. */
+  offerChanged: (total: string) =>
+    `The offer changed since you opened this page. The total of this order is still ${total}. The order was not placed and nothing was paid. Press again if you want to order.`,
+  /** Said with either of them for a grow order: usage is in no total. */
+  usageRates: (rates: string[]) => `Usage above your package now costs, per month: ${rates.join(', ')}.`,
 } as const;
 
 /** What settleCart did: the cart now names an offer package, or it was emptied. */

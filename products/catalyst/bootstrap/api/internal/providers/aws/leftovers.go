@@ -6,8 +6,9 @@
 // (<tag key prefix>/deployment = the deployment id), or, for a kind that
 // carries a name, the module's name prefix. The tag finds what the name does
 // not: the node identities and the first-boot bucket have fixed name prefixes.
-// A free volume that a cluster's storage driver made names no deployment: it may
-// be this one's and counts. A free address without the tag is named apart.
+// The storage driver of a cluster tags its disks with volumeDeploymentTag. A free
+// disk or a free address that names no deployment is named apart
+// (LeftoverKind.NotCounted) and never counted.
 //
 // The kinds are listed in the region LeftoverSpec.CloudRegion, where the
 // module builds everything it builds; the identities are the account's.
@@ -32,6 +33,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,11 +50,12 @@ const (
 
 	iamRegion              = "us-east-1"
 	elbService, elbVersion = "elasticloadbalancing", "2015-12-01"
+	classicVersion         = "2012-06-01" // the version that lists the classic load balancers
 	s3Service              = "s3"
 	quotaService           = "servicequotas"
 	quotaTarget            = "ServiceQuotasV20190624.GetServiceQuota"
 
-	// tagsPerCall is the most load balancers one elasticloadbalancing:DescribeTags takes.
+	// tagsPerCall is the most items one elasticloadbalancing:DescribeTags takes.
 	tagsPerCall = 20
 )
 
@@ -72,13 +75,13 @@ type sweep struct {
 	namePrefix           string
 }
 
-// resource is one listed item. counts is set where the item may be the
-// deployment's though it names none, free where it is only named apart.
+// resource is one listed item. free is set where the item is in no use and
+// names no deployment: it is named apart.
 type resource struct {
 	id, name string
 	tags     map[string]string
 
-	counts, free bool
+	free bool
 }
 
 // ListLeftovers implements providers.LeftoverLister.
@@ -104,9 +107,12 @@ func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpe
 		note  string    // what a free item that is named apart is
 	}{
 		{name: "servers", list: s.ec2("DescribeInstances", "reservationSet/item/instancesSet/item", "instanceId", "", "instanceState/name", "terminated", "")},
-		{name: "volumes", list: s.volumes},
+		{name: "volumes", list: s.volumes, note: "disks that are in no use and name no deployment"},
+		{name: "snapshots", list: s.ec2("DescribeSnapshots", "snapshotSet/item", "snapshotId", "", "", "", "Owner.1=self")},
 		{name: "addresses", list: s.addresses, quota: [2]string{"ec2", "L-0263D0A3"}, note: "addresses that are in no use and carry no deployment tag"},
-		{name: "load_balancers", list: s.loadBalancers},
+		{name: "load_balancers", list: s.balancing(elbVersion, "DescribeLoadBalancers", "LoadBalancers", "LoadBalancerName", "LoadBalancerArn", "ResourceArn")},
+		{name: "target_groups", list: s.balancing(elbVersion, "DescribeTargetGroups", "TargetGroups", "TargetGroupName", "TargetGroupArn", "ResourceArn")},
+		{name: "classic_load_balancers", list: s.balancing(classicVersion, "DescribeLoadBalancers", "LoadBalancerDescriptions", "LoadBalancerName", "LoadBalancerName", "LoadBalancerName")},
 		{name: "networks", list: s.ec2("DescribeVpcs", "vpcSet/item", "vpcId", "", "", "", ""), quota: [2]string{"vpc", "L-F678F1CE"}},
 		{name: "security_groups", list: s.ec2("DescribeSecurityGroups", "securityGroupInfo/item", "groupId", "groupName", "", "", "")},
 		{name: "buckets", list: s.buckets},
@@ -160,7 +166,7 @@ func (s sweep) judge(kind string, found []resource) (providers.LeftoverKind, err
 			label += " (" + name + ")"
 		}
 		switch {
-		case r.counts || r.tags[s.tagKey] == s.deploymentID || s.ownsName(name):
+		case r.tags[s.tagKey] == s.deploymentID || s.ownsName(name):
 			k.Leftovers = append(k.Leftovers, label)
 		case r.free:
 			k.NotCounted = append(k.NotCounted, label)
@@ -234,8 +240,8 @@ func (s sweep) volumes(ctx context.Context) ([]resource, error) {
 	var out []resource
 	for _, it := range found {
 		tags := it.tags("tagSet/item", "key", "value")
-		_, driver := tags[volumeDriverTag]
-		out = append(out, resource{id: it.text("volumeId"), tags: tags, counts: driver && tags[s.tagKey] == "" && it.text("status") == "available"})
+		tags[s.tagKey] = cmp.Or(tags[s.tagKey], tags[volumeDeploymentTag])
+		out = append(out, resource{id: it.text("volumeId"), tags: tags, free: tags[s.tagKey] == "" && it.text("status") == "available"})
 	}
 	return out, nil
 }
@@ -252,39 +258,43 @@ func (s sweep) addresses(ctx context.Context) ([]resource, error) {
 	return out, nil
 }
 
-func (s sweep) loadBalancers(ctx context.Context) ([]resource, error) {
-	c := call{service: elbService, version: elbVersion, action: "DescribeLoadBalancers"}
-	found, err := s.pages(ctx, c, url.Values{}, "Marker", "DescribeLoadBalancersResult/LoadBalancers/member", "DescribeLoadBalancersResult/LoadBalancers",
-		func(root node) (string, error) { return root.text("DescribeLoadBalancersResult/NextMarker"), nil })
-	if err != nil {
-		return nil, err
-	}
-	var out []resource
-	for start := 0; start < len(found); start += tagsPerCall {
-		part := found[start:min(start+tagsPerCall, len(found))]
-		q := url.Values{}
-		for i, lb := range part {
-			q.Set("ResourceArns.member."+strconv.Itoa(i+1), lb.text("LoadBalancerArn"))
-		}
-		c := call{service: elbService, version: elbVersion, action: "DescribeTags"}
-		root, err := s.query(ctx, c, q)
+// balancing lists one kind of the load balancers' service with its tags. list is
+// the list in the answer of action, name and key are fields of an item, and
+// tagged is the field that holds the key in an answer of DescribeTags, whose
+// parameter is its plural.
+func (s sweep) balancing(version, action, list, name, key, tagged string) func(context.Context) ([]resource, error) {
+	return func(ctx context.Context) ([]resource, error) {
+		result := action + "Result/"
+		found, err := s.pages(ctx, call{service: elbService, version: version, action: action}, url.Values{}, "Marker", result+list+"/member", result+list,
+			func(root node) (string, error) { return root.text(result + "NextMarker"), nil })
 		if err != nil {
 			return nil, err
 		}
-		tags := map[string]map[string]string{}
-		for _, d := range root.all("DescribeTagsResult/TagDescriptions/member") {
-			tags[d.text("ResourceArn")] = d.tags("Tags/member", "Key", "Value")
-		}
-		for _, lb := range part {
-			arn := lb.text("LoadBalancerArn")
-			t, ok := tags[arn]
-			if !ok {
-				return nil, fmt.Errorf("%s: the answer lacks the tags of %q", c, arn)
+		var out []resource
+		for part := range slices.Chunk(found, tagsPerCall) {
+			q := url.Values{}
+			for i, it := range part {
+				q.Set(tagged+"s.member."+strconv.Itoa(i+1), it.text(key))
 			}
-			out = append(out, resource{id: lb.text("LoadBalancerName"), tags: t})
+			c := call{service: elbService, version: version, action: "DescribeTags"}
+			root, err := s.query(ctx, c, q)
+			if err != nil {
+				return nil, err
+			}
+			tags := map[string]map[string]string{}
+			for _, d := range root.all("DescribeTagsResult/TagDescriptions/member") {
+				tags[d.text(tagged)] = d.tags("Tags/member", "Key", "Value")
+			}
+			for _, it := range part {
+				t, ok := tags[it.text(key)]
+				if !ok {
+					return nil, fmt.Errorf("%s: the answer lacks the tags of %q", c, it.text(key))
+				}
+				out = append(out, resource{id: it.text(name), tags: t})
+			}
 		}
+		return out, nil
 	}
-	return out, nil
 }
 
 // identities lists one kind of identity. The tags are read for a name that
