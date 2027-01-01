@@ -45,6 +45,16 @@ type memoryTeam struct {
 	asked atomic.Int32
 	// bindFails is what BindInvitation answers instead of binding.
 	bindFails error
+	// rowsWait: another change holds the rows until the caller's wait ends.
+	rowsWait bool
+}
+
+// rowWait is what a write of a row meets before it lands.
+func (m *memoryTeam) rowWait(ctx context.Context) error {
+	if m.rowsWait {
+		<-ctx.Done()
+	}
+	return ctx.Err()
 }
 
 func (m *memoryTeam) LockTeam(ctx context.Context, _ string) (func(), error) {
@@ -108,7 +118,10 @@ func (m *memoryTeam) AddMember(_ context.Context, row *store.Member) error {
 	return nil
 }
 
-func (m *memoryTeam) SetMemberRole(_ context.Context, tenantID, memberID, email, role string) error {
+func (m *memoryTeam) SetMemberRole(ctx context.Context, tenantID, memberID, email, role string) error {
+	if err := m.rowWait(ctx); err != nil {
+		return err
+	}
 	for i := range m.rows {
 		if m.rows[i].ID == memberID && m.rows[i].TenantID == tenantID {
 			m.rows[i].Email, m.rows[i].Role = email, role
@@ -119,7 +132,10 @@ func (m *memoryTeam) SetMemberRole(_ context.Context, tenantID, memberID, email,
 	return errors.New("no such row")
 }
 
-func (m *memoryTeam) RemoveMemberByID(_ context.Context, tenantID, memberID string) error {
+func (m *memoryTeam) RemoveMemberByID(ctx context.Context, tenantID, memberID string) error {
+	if err := m.rowWait(ctx); err != nil {
+		return err
+	}
 	for i, r := range m.rows {
 		if r.ID == memberID && r.TenantID == tenantID {
 			m.rows = append(m.rows[:i:i], m.rows[i+1:]...)
@@ -165,6 +181,8 @@ type teamFixture struct {
 	answer  int
 	body    string
 	token   string
+	// recorded runs when the record has taken a change.
+	recorded func()
 }
 
 func newTeamFixture(t *testing.T) *teamFixture {
@@ -188,6 +206,9 @@ func newTeamFixture(t *testing.T) *teamFixture {
 			}
 			f.changes = append(f.changes, recordedChange{path, r.Header.Get("Authorization"), change})
 			f.team.steps = append(f.team.steps, "record "+change.Email)
+			if f.recorded != nil {
+				f.recorded()
+			}
 			w.WriteHeader(f.answer)
 			_, _ = w.Write([]byte(f.body))
 		})
@@ -373,7 +394,7 @@ func TestTeam_WhatTheRecordDoesNotTakeIsNotShownAsDone(t *testing.T) {
 		f := newTeamFixture(t)
 		f.answer = http.StatusServiceUnavailable
 		code, body := f.invite("new@example.test", "member")
-		if code != http.StatusBadGateway || !strings.Contains(body, "cannot sign in to the applications yet") || !f.has("new@example.test") {
+		if code != http.StatusBadGateway || !strings.Contains(body, "cannot sign in to the applications yet") || !strings.Contains(body, `"code":"invitation-unfinished"`) || !f.has("new@example.test") {
 			t.Errorf("%d %s rows %+v", code, body, f.team.rows)
 		}
 		f.answer = http.StatusOK
