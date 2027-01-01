@@ -46,12 +46,12 @@ func TestGetBalance_ExactMicroAndRoundedDownViews(t *testing.T) {
 
 			expectCustomer(mock, "user-bal", "cust-bal", "org-bal")
 			mock.ExpectQuery(regexp.QuoteMeta(
-				"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
+				"SELECT currency, CAST(SUM(amount_omr) AS BIGINT) * 1000000",
 			)).WithArgs("cust-bal").
-				WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(c.micro))
+				WillReturnRows(sqlmock.NewRows([]string{"currency", "balance"}).AddRow("OMR", c.micro).AddRow("USD", int64(7000000)))
 			mock.ExpectQuery(regexp.QuoteMeta(
 				"SELECT id, amount_omr, amount_micro_omr, reason, COALESCE(order_id, ''), created_at",
-			)).WithArgs("cust-bal", 20).
+			)).WithArgs("cust-bal", 20, "OMR").
 				WillReturnRows(sqlmock.NewRows([]string{"id", "amount_omr", "amount_micro_omr", "reason", "order_id", "created_at"}).
 					AddRow("row-debit", 0, int64(-10500000), "order-payment", "order-m", time.Now()).
 					AddRow("row-grant", 11, int64(0), "promo:ELEVEN", "", time.Now()))

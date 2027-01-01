@@ -238,6 +238,7 @@ func (req checkoutRequest) order(customerID, topology string, priced *pricedOrde
 		PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
 		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
 		PrepaidBaisa: priced.PrepaidBaisa,
+		Setup:        store.OrderSetup{Currency: moneyOf(0, priced.Currency).currency},
 	}
 }
 
@@ -274,8 +275,8 @@ func (h *Handler) checkoutCustomer(ctx context.Context, userID, tenantID string)
 // A promo code is redeemed as credit inside the checkout transaction, before
 // the balance is read under the customer lock — it only adds credit. There is
 // no card payment: when the balance is short of the total the answer is 402
-// {"error":"insufficient-credit","missing_micro":n}, n the exact shortfall in
-// micro-OMR, and the transaction rolls back: no order, no debit, and the
+// {"error":"insufficient-credit","missing_micro":n,"currency":c}, n the exact
+// shortfall in millionths of c, and the transaction rolls back: no order, no debit, and the
 // voucher is not redeemed.
 //
 // A repeated request is paid once and gets the first one's answer
@@ -395,7 +396,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	quote := priced.response(req.PlanID)
-	if refuseAnotherTotal(w, req, quote) || refuseAnotherCurrency(w, quote) {
+	if refuseAnotherTotal(w, req, quote) || refuseUsageInAnotherCurrency(w, quote) {
 		return
 	}
 
@@ -512,13 +513,18 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		var other *store.CreditCurrencyError
+		if errors.As(err, &other) {
+			answerAnotherCurrency(w, quote, other.Currency, wrongCurrencyMessage(quote, other))
+			return
+		}
 		var short *store.InsufficientCreditError
 		if errors.As(err, &short) {
 			slog.Info("checkout: insufficient credit",
 				"customer_id", cust.ID, "total_baisa", priced.TotalBaisa,
 				"missing_micro", short.MissingMicro, "promo_code", req.PromoCode)
 			respond.JSON(w, http.StatusPaymentRequired, map[string]any{
-				"error": "insufficient-credit", "missing_micro": short.MissingMicro,
+				"error": "insufficient-credit", "missing_micro": short.MissingMicro, "currency": quote.Currency,
 			})
 			return
 		}
@@ -600,14 +606,30 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 			"credit_omr":   0,
 			"credit_baisa": 0,
 			"credit_micro": 0,
+			"credits":      []any{},
 			"entries":      []any{},
 		})
 		return
 	}
-	bal, err := h.Store.GetCreditBalanceMicroOMR(ctx, cust.ID)
+	balances, err := h.Store.CreditBalances(ctx, cust.ID)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to get balance")
 		return
+	}
+	// credits has every currency; the fields beside it and the entries are the
+	// ones in store.CreditCurrency alone, which their readers print with them.
+	type creditView struct {
+		Currency string `json:"currency"`
+		Baisa    int64  `json:"credit_baisa"`
+		Micro    int64  `json:"credit_micro"`
+	}
+	var bal int64
+	credits := make([]creditView, 0, len(balances))
+	for _, b := range balances {
+		if b.Currency == store.CreditCurrency {
+			bal = b.Micro
+		}
+		credits = append(credits, creditView{b.Currency, store.FloorDiv(b.Micro, store.MicroPerBaisa), b.Micro})
 	}
 	entries, err := h.Store.ListCreditEntries(ctx, cust.ID, 20)
 	if err != nil {
@@ -643,6 +665,7 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 		"credit_omr":   store.FloorDiv(bal, store.MicroPerOMR),
 		"credit_baisa": store.FloorDiv(bal, store.MicroPerBaisa),
 		"credit_micro": bal,
+		"credits":      credits,
 		"entries":      view,
 	})
 }
@@ -770,6 +793,9 @@ func (h *Handler) AdminUpsertPromo(w http.ResponseWriter, r *http.Request) {
 			respond.Error(w, http.StatusBadRequest, "code must contain only alphanumeric characters, '-', or '_'")
 			return
 		}
+	}
+	if !creditCurrencyOf(w, &p) {
+		return
 	}
 	if err := h.Store.UpsertPromoCode(r.Context(), &p); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to save promo")

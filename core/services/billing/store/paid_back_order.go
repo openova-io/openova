@@ -16,6 +16,7 @@ type PaidBackOrder struct {
 	Reason          string     `json:"reason"`
 	RequestedAt     time.Time  `json:"requested_at"`
 	PaidAt          *time.Time `json:"paid_at"`
+	Currency        string     `json:"currency"`
 	AmountMicroOMR  int64      `json:"amount_micro_omr"`
 	VoucherCode     string     `json:"voucher_code,omitempty"`
 	VoucherMicroOMR int64      `json:"voucher_micro_omr"`
@@ -27,13 +28,13 @@ type PaidBackOrder struct {
 func (s *Store) PaidBackOrderOfTenant(ctx context.Context, tenantID string) (*PaidBackOrder, error) {
 	var p PaidBackOrder
 	err := s.db.QueryRowContext(ctx,
-		`SELECT o.customer_id, o.id, b.reason, b.requested_at, b.paid_at, b.amount_micro_omr,
+		`SELECT o.customer_id, o.id, b.reason, b.requested_at, b.paid_at, o.currency, b.amount_micro_omr,
 		        b.voucher_code, b.voucher_micro_omr
 		   FROM orders o JOIN order_pay_backs b ON b.order_id = o.id
 		  WHERE o.tenant_id = $1
 		    AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.tenant_id = $1 AND o.status = 'completed' AND NOT `+payingBack+`)
 		  ORDER BY b.requested_at DESC LIMIT 1`, tenantID).
-		Scan(&p.CustomerID, &p.OrderID, &p.Reason, &p.RequestedAt, &p.PaidAt, &p.AmountMicroOMR, &p.VoucherCode, &p.VoucherMicroOMR)
+		Scan(&p.CustomerID, &p.OrderID, &p.Reason, &p.RequestedAt, &p.PaidAt, &p.Currency, &p.AmountMicroOMR, &p.VoucherCode, &p.VoucherMicroOMR)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

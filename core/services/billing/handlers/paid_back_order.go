@@ -32,8 +32,5 @@ func (h *Handler) PaidBackOrder(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusNotFound, "no order was paid back")
 		return
 	}
-	respond.OK(w, struct {
-		*store.PaidBackOrder
-		Currency string `json:"currency"`
-	}{back, store.CreditCurrency})
+	respond.OK(w, back)
 }

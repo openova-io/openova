@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -180,6 +181,7 @@ func renderTemplate(tmpl, subject string, data json.RawMessage) (string, string,
 		var d struct {
 			Code          string `json:"code"`
 			CreditOMR     int    `json:"credit_omr"`
+			Currency      string `json:"currency"` // none from a billing that is older than it: OMR
 			Description   string `json:"description"`
 			SovereignFQDN string `json:"sovereign_fqdn"`
 			ValidityHint  string `json:"validity_hint"`
@@ -190,7 +192,7 @@ func renderTemplate(tmpl, subject string, data json.RawMessage) (string, string,
 		if subject == "" {
 			subject = "You've been gifted a voucher for OpenOva"
 		}
-		return templates.VoucherIssuedEmail(d.Code, d.CreditOMR, d.Description, d.SovereignFQDN, d.ValidityHint), subject, nil
+		return templates.VoucherIssuedEmail(d.Code, d.CreditOMR, cmp.Or(d.Currency, "OMR"), d.Description, d.SovereignFQDN, d.ValidityHint), subject, nil
 
 	default:
 		return "", "", fmt.Errorf("unknown template: %s", tmpl)

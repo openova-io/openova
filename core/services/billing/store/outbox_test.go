@@ -104,7 +104,7 @@ func (a jsonArg) Match(v driver.Value) bool {
 
 func expectBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000`)).
-		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(micro))
+		WithArgs(custID, "OMR").WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(micro))
 }
 
 // expectRedeemBegins opens a RedeemPromoCode transaction: the customer's row is
@@ -215,8 +215,8 @@ func TestCreditOnlyCheckout_VoucherCovers_WritesWalletCreditedAfterTheOrder(t *t
 	expectBalance(mock, "cust", 15000000)
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO orders`)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-v", time.Now()))
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)`)).
-		WithArgs("cust", int64(-13990000), "order-payment", "order-v").
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, currency)`)).
+		WithArgs("cust", int64(-13990000), "order-payment", "order-v", "OMR").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectWalletCredited(mock, "cust", []string{"order-v"}, WalletCredited{
 		OrderIDs: []string{"order-v"}, AmountMicro: 10000000, BalanceAfterMicro: 1010000, Cause: "voucher",
@@ -326,8 +326,8 @@ func expectOrderInsert(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {
 }
 
 func expectCheckoutDebit(mock sqlmock.Sqlmock) *sqlmock.ExpectedExec {
-	return mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)`)).
-		WithArgs("cust", int64(-13990000), "order-payment", "order-v")
+	return mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, currency)`)).
+		WithArgs("cust", int64(-13990000), "order-payment", "order-v", "OMR")
 }
 
 func orderRow() *sqlmock.Rows {
@@ -380,10 +380,10 @@ func TestCreditOnlyCheckout_CreditAndEventCommitTogether(t *testing.T) {
 		}},
 		{"no event without its credit: the voucher credit fails", func(m sqlmock.Sqlmock) {
 			expectLockCustomer(m)
-			m.ExpectQuery(regexp.QuoteMeta(`SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at FROM promo_codes WHERE code = $1 FOR UPDATE`)).
+			m.ExpectQuery(regexp.QuoteMeta(`SELECT credit_omr, currency, active, max_redemptions, times_redeemed, deleted_at FROM promo_codes WHERE code = $1 FOR UPDATE`)).
 				WithArgs("TENOFF").
-				WillReturnRows(sqlmock.NewRows([]string{"credit_omr", "active", "max_redemptions", "times_redeemed", "deleted_at"}).
-					AddRow(10, true, 1, 0, nil))
+				WillReturnRows(sqlmock.NewRows([]string{"credit_omr", "currency", "active", "max_redemptions", "times_redeemed", "deleted_at"}).
+					AddRow(10, "OMR", true, 1, 0, nil))
 			m.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*) FROM promo_redemptions`)).
 				WithArgs("cust", "TENOFF").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 			m.ExpectExec(regexp.QuoteMeta(`INSERT INTO promo_redemptions`)).

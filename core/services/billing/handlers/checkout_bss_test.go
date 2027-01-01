@@ -78,7 +78,7 @@ func postCheckout(t *testing.T, h *Handler, req checkoutRequest, userID string) 
 func expectBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 	mock.ExpectQuery(regexp.QuoteMeta(
 		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
-	)).WithArgs(custID).
+	)).WithArgs(custID, "OMR").
 		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(micro))
 }
 
@@ -328,11 +328,12 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 			int64(5990), // prepaid_baisa: M 4.490 + backup 1.500
 			int64(7),    // offer_version
 			nil,         // org_change: no change of a running Organization
+			"OMR",
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-bss", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
-		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
-	)).WithArgs("cust-bss", int64(-5990000), "order-payment", "order-bss").
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, currency)",
+	)).WithArgs("cust-bss", int64(-5990000), "order-payment", "order-bss", "OMR").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	var placed capturedPayload
 	expectOrderPlaced(mock, "org-bss", &placed)
@@ -415,8 +416,8 @@ func TestCheckout_ExactBalance_CoversSubOMRTotal(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-exact", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
-		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
-	)).WithArgs("cust-exact", int64(-5990000), "order-payment", "order-exact").
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, currency)",
+	)).WithArgs("cust-exact", int64(-5990000), "order-payment", "order-exact", "OMR").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectOrderPlaced(mock, "org-exact", sqlmock.AnyArg())
 	expectKeyKeptAndCommit(mock)

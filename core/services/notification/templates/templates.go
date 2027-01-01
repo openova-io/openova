@@ -287,7 +287,7 @@ func DomainRemovedEmail(orgName, domain string) string {
 // validityHint is optional copy like "Use within 30 days" — kept loose so
 // the operator UI in D28b can compose the hint from MaxRedemptions / end
 // date / campaign name without the template caring about the math.
-func VoucherIssuedEmail(code string, creditOMR int, description, sovereignFQDN, validityHint string) string {
+func VoucherIssuedEmail(code string, credit int, currency, description, sovereignFQDN, validityHint string) string {
 	redeemURL := fmt.Sprintf("https://marketplace.%s/redeem/?code=%s", sovereignFQDN, code)
 	descBlock := ""
 	if description != "" {
@@ -303,7 +303,7 @@ func VoucherIssuedEmail(code string, creditOMR int, description, sovereignFQDN, 
 	}
 	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">You've been gifted a voucher</h2>
 <p style="margin:0 0 16px;color:#3f3f46;font-size:15px;line-height:1.6;">
-  Someone has gifted you <strong>%d OMR</strong> in credit on OpenOva. Redeem the code below to apply it to your subscription.
+  Someone has gifted you <strong>%d %s</strong> in credit on OpenOva. Redeem the code below to apply it to your subscription.
 </p>
 %s
 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 auto 24px;">
@@ -316,7 +316,7 @@ func VoucherIssuedEmail(code string, creditOMR int, description, sovereignFQDN, 
 %s
 %s
 <p style="margin:0;color:#71717a;font-size:13px;">If you weren't expecting this voucher, you can safely ignore this email.</p>`,
-		creditOMR, descBlock, brandColor, code, button("Redeem voucher", redeemURL), validityBlock)
+		credit, html.EscapeString(currency), descBlock, brandColor, code, button("Redeem voucher", redeemURL), validityBlock)
 	return layout("You've been gifted a voucher for OpenOva", body)
 }
 
