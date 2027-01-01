@@ -174,6 +174,14 @@ type Reconciler struct {
 	// GiteaClient is the Gitea Admin client.
 	GiteaClient *gitea.Client
 
+	// GitSignInSource is the id of the single sign-on source at the Git
+	// server (git_members.go); 0 is DefaultGitSignInSource.
+	GitSignInSource int64
+
+	// gitMembersChanged tells the Git clients of the products who came or
+	// left (git_client.go); nil without them.
+	gitMembersChanged *offerEvents
+
 	// GitWriter is the commit library every Git write of the reconciler
 	// goes through (production: gitwrite.Client with the shared token).
 	GitWriter gitwrite.Writer
@@ -554,6 +562,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 
+		// The people of the Organization leave the Git server and its work
+		// repository goes, in every region, before anything that may wait
+		// (ACC-639). A fault holds no other teardown: the finalizer stays, so
+		// the name is not free before this has succeeded.
+		var gitErr error
+		if containsFinalizer(org.Finalizers, GitMembersFinalizer) {
+			if gitErr = r.closeGitOrganization(ctx, org.Name); gitErr != nil {
+				log.Error(gitErr, "git-members teardown")
+			} else if _, err := r.writeFinalizers(ctx, &org, removeGitMembersFinalizer); err != nil {
+				return ctrl.Result{}, fmt.Errorf("remove git-members finalizer: %w", err)
+			} else if len(org.Finalizers) == 0 {
+				return ctrl.Result{}, nil // it was the last one: the object is gone
+			}
+		}
+
 		// Per-Org vCluster Flux teardown (PR #3700 §4.3). The Flux CR pair
 		// carries NO ownerRef (cross-namespace GC trap), so the GC won't
 		// reap it — delete explicitly. Best-effort + absent-as-success +
@@ -646,6 +669,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.releaseAgentSpaceFinalizer(ctx, &org); err != nil {
 			return ctrl.Result{}, err
 		}
+		// Only here, after the teardowns that write a wait of their own into
+		// the same condition: two writers in one pass would wake each other.
+		if gitErr != nil {
+			r.noteTeardown(ctx, &org, GitAccessNotClosedReason, gitAccessNotClosedMessage(gitErr))
+			return ctrl.Result{}, fmt.Errorf("git-members teardown: %w", gitErr)
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -702,6 +731,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if changed {
 			return ctrl.Result{Requeue: true}, nil
 		}
+	}
+
+	// Every Organization gets people and a work repository at the Git server,
+	// so every one holds this finalizer before either exists. The patch renews
+	// org in place; the pass goes on with it.
+	if _, err := r.writeFinalizers(ctx, &org, ensureGitMembersFinalizer); err != nil {
+		return ctrl.Result{}, fmt.Errorf("add git-members finalizer: %w", err)
 	}
 
 	// ── Console-serving FIRST (issue #4999) ─────────────────────────────
@@ -791,8 +827,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// off the roster.
 	var realmOK bool
 	realmStatus, realmOK = r.reconcilePerOrgRealm(ctx, &org, rosterAfter(realmMembers(&org), groupErr))
+	// The people at the Git server, for the same reason: this pass ends below.
+	var gitMembersConds []orgapi.Condition
+	if groupErr != nil || !realmOK {
+		gitMembersConds = r.gitMembersOfAFailedPass(ctx, &org, kcID, groupErr)
+	}
 	if groupErr != nil && realmOK {
-		return fail(groupReason, groupErr.Error())
+		return fail(groupReason, groupErr.Error(), gitMembersConds...)
 	}
 	if !realmOK {
 		reason, message := "PerOrgRealmFailed", realmStatus.LastError
@@ -802,7 +843,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		// realmStatus keeps a realm Ready that was read so before and could not
 		// be looked at now; the condition says that this look failed, and why.
-		return fail(reason, message, realmFailedCondition(realmStatus))
+		return fail(reason, message, append(gitMembersConds, realmFailedCondition(realmStatus))...)
 	}
 
 	// 1c. The realm profile the Organization's registration asks for
@@ -1157,6 +1198,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// lock of stage access refuses such a write at deny.
 	grantsCond := r.ownerGrantsCondition(ctx, &org)
 
+	// 4a. The people of the Organization at the Git server and their work
+	// repository (git_members.go). A fault here is one person's or the Git
+	// server's: it is reported and tried again after the status is written,
+	// and the other steps go on.
+	gitMembersCond, gitMembersWaiting, gitMembersErr := r.gitMembersCondition(ctx, &org, kcID, gOrg.Username)
+
 	// 5. Federation IdP wire-up (slice F2). When
 	// `spec.identity.federationProvider` is set, reconcile the per-Org
 	// Keycloak IdP + claim mappers into the Sovereign realm. When empty,
@@ -1304,6 +1351,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		tlsCond,
 		planKnownCondition(committed, org.Spec.Kind, org.Spec.PlanSlug),
 		grantsCond,
+		gitMembersCond,
 	}
 	// CTL-208 — an own-domain funnel Organization says whether its domain
 	// points at this Sovereign (the check the signup ran, ValidateBYOCNAME).
@@ -1326,7 +1374,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		PerOrgRealm: realmStatus,
 		GiteaOrg: orgapi.GiteaOrgStatus{
 			Name:  gOrg.Username,
-			Repos: []string{repoName},
+			Repos: []string{repoName, workRepoName},
 		},
 		IacBootstrap:       iacStatus,
 		Conditions:         withSuspendedCondition(withRealmProfileCondition(conds, profileCond, profileAsked), &org),
@@ -1366,7 +1414,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
 	// applies enqueues the Organization (organization_watches.go).
-	if !vcReady || consoleServingDegraded || copiesOpen || (realmStatus.State == "Ready" && realmStatus.LastError != "") ||
+	// A person who cannot be a member at the Git server yet (the address is
+	// not verified, another account holds it) and a follower region that does
+	// not answer are announced by nothing either (ACC-639); a call that failed
+	// goes to the work queue, which waits longer each time.
+	if gitMembersErr != nil {
+		return ctrl.Result{}, fmt.Errorf("people at the Git server: %w", gitMembersErr)
+	}
+	if !vcReady || consoleServingDegraded || copiesOpen || gitMembersWaiting ||
+		(realmStatus.State == "Ready" && realmStatus.LastError != "") ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return requeueWithin(ctrl.Result{RequeueAfter: 10 * time.Minute}, tlsRepeatIn), nil
 	}
