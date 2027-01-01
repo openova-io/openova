@@ -130,6 +130,11 @@
   <div class="flex min-h-screen">
     <Sidebar {user} {org} {orgs} {activePage} onSwitchOrg={switchOrg} />
     <main class="ml-56 flex-1 p-8">
+      {#if org?.status === 'deletion_failed'}
+        <div role="alert" class="mb-6 rounded-lg border border-[var(--color-danger)] p-4 text-sm text-[var(--color-danger)]">
+          {org.status_message ?? 'This Organization could not be deleted and is still running. Contact the administrator.'}
+        </div>
+      {/if}
       {@render children(user, org)}
     </main>
   </div>

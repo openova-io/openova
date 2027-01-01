@@ -19,8 +19,16 @@ metadata:
 # So a bug in teardown that points at the wrong slug can't wipe flux-system
 # Kustomization CRs or tenant CRs for tenants this SA wasn't invited into.
 #
-# Permissions to touch flux-system's own kustomizations + read (never
-# write) the kubeconfig secrets live in a Role bound in flux-system (below).
+# Permissions to touch flux-system's own kustomizations live in a Role bound
+# in flux-system (below).
+#
+# Secrets: none here. The service reads one Secret of each Organization,
+# `tenant-<slug>-kubeconfig`, in `<slug>` and in flux-system. The
+# organization-controller writes a Role by that name for each of the two into
+# the Organization's Git tree, and Flux applies them with the Organization and
+# prunes them with it (core/controllers/organization/internal/gitops:
+# provisioningRBACTemplate, kubeconfigMirrorTemplate). The guard kit-policies
+# is red when a chart gives this account more.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -63,13 +71,11 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch", "patch", "delete"]
-  # Secrets: read only. The provisioning service waits for an
-  # Organization's `tenant-<slug>-kubeconfig` Secret in the Organization's
-  # namespace and in flux-system. It writes no Secret anywhere (the Role
-  # below is read only too).
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
+  # Applications: read only. While an ordered Application waits for the
+  # Organization's sign-in, the order's step says so (ACC-657).
+  - apiGroups: ["apps.openova.io"]
+    resources: ["applications"]
+    verbs: ["get"]
   # Organizations (orgs.openova.io): the tenant.created consumer
   # creates one Organization CR per voucher checkout (D29 step 5). Without
   # this rule the consumer 403s in a 5s NAK-retry loop forever and the
@@ -93,10 +99,10 @@ subjects:
     namespace: org-services
 ---
 # flux-system-scoped Role: patch/delete the per-tenant Kustomization CRs that
-# live here (see #97 for why they live here and not in the tenant NS), and
-# read the kubeconfig Secrets those CRs reference. The service writes no
-# Secret here: bp-reflector copies each Organization's kubeconfig into
-# flux-system (core/controllers/organization/internal/gitops/region_local.go).
+# live here (see #97 for why they live here and not in the tenant NS). The
+# kubeconfig Secret that each CR references is read under the Organization's
+# own Role (above); bp-reflector writes it
+# (core/controllers/organization/internal/gitops/region_local.go).
 #
 # Previously these rights were cluster-wide — a bug that resolved the wrong
 # CR name could have deleted flux-system/flux-system itself and taken all
@@ -112,9 +118,6 @@ rules:
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
     verbs: ["get", "list", "watch", "patch", "delete"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
   # SOV-183: the service reads and watches the variables document, the one
   # ConfigMap its emitted chart sources and pull Secret come from.
   - apiGroups: [""]
@@ -153,6 +156,17 @@ spec:
         app: org-provisioning
     spec:
       serviceAccountName: provisioning
+      # SEC-639: the token this service shows catalyst-api when it asks for an
+      # Organization (/api/v1/internal/organizations). It is made for that
+      # route alone (the audience); the kubelet renews it.
+      volumes:
+        - name: catalyst-api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: catalyst-organizations
+                  path: token
+                  expirationSeconds: 3600
       imagePullSecrets:
         - name: ghcr-pull
       containers:
@@ -215,24 +229,24 @@ spec:
             # will mint without TenantPublic HTTPRoute", the per-Org console
             # (`console.<slug>.<parentDomain>`) and app (`<app>.<slug>.<parentDomain>`)
             # get NO HTTPRoute, and both return ERR_CONNECTION_REFUSED — the exact
-            # funnel-terminal failure observed on every prior env and
-            # first root-caused driving `walkorg`. Set it to the
+            # funnel-terminal failure observed on every prior environment and
+            # first root-caused by walking the funnel. Set it to the
             # Sovereign's tenant-pool parent domain (domains-canon default
             # `omani.homes`; overridable per-Sovereign via the bootstrap-kit
-            # postBuild substitute). Empty preserves the Catalyst-Zero/contabo
-            # behaviour (no per-Org public route).
-            # SOV-330: without an org-pool entry, the first pool domain this Sovereign serves;
-            # a local Sovereign given none takes its own zone (global.sovereignFQDN), which its PowerDNS serves.
-            - name: TENANT_PARENT_DOMAIN
-              value: {{ .Values.orgServices.provisioning.tenantParentDomain | default (.Values.global.orgPoolDomains | default "" | splitList "," | first) | default (eq (.Values.global.orgDNS | default "central") "local" | ternary (.Values.global.sovereignFQDN | default "") "") | quote }}
-            # SOV-330: the pool domains this Sovereign serves (global.orgPoolDomains), the only funnel picks honoured.
-            - name: TENANT_POOL_DOMAINS
-              value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary "" .Values.orgServices.provisioning.seededPoolDomains) | quote }}
+            # postBuild substitute). Without any domain (catalyst.orgPoolDomains) the
+            # order is refused, never made without an address.
+            {{- include "catalyst.orgPoolDomainsEnv" . }}
             - name: CATALOG_URL
               valueFrom:
                 configMapKeyRef:
                   name: org-services-config
                   key: CATALOG_URL
+            - name: CATALYST_API_TOKEN_FILE
+              value: /var/run/secrets/catalyst-api/token
+          volumeMounts:
+            - name: catalyst-api-token
+              mountPath: /var/run/secrets/catalyst-api
+              readOnly: true
           resources:
             requests:
               cpu: 25m

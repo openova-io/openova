@@ -102,7 +102,7 @@ spec:
     runAsGroup: 2000
     seccompProfile:
       type: RuntimeDefault
-  {{- with include "bp-stalwart-sovereign.notifyVolumes" . | trim }}
+  {{- with printf "%s\n%s" (include "bp-stalwart-sovereign.mailDomainVolumes" . | trim) (include "bp-stalwart-sovereign.notifyVolumes" . | trim) | trim }}
   volumes:
     {{- . | nindent 4 }}
   {{- end }}
@@ -164,7 +164,7 @@ spec:
         {{- with include "bp-stalwart-sovereign.notifyEnv" . | trim }}
         {{- . | nindent 8 }}
         {{- end }}
-      {{- with include "bp-stalwart-sovereign.notifyMounts" . | trim }}
+      {{- with printf "%s\n%s" (include "bp-stalwart-sovereign.mailDomainMounts" . | trim) (include "bp-stalwart-sovereign.notifyMounts" . | trim) | trim }}
       volumeMounts:
         {{- . | nindent 8 }}
       {{- end }}

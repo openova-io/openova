@@ -2,8 +2,10 @@
 // the object-storage bucket of bp-guacamole's capability binding: each chunk
 // of a stream locked in compliance mode and chained to the one before it,
 // then a manifest of the streams signed by the transit key access-recordings
-// of OpenBao. Only the access controller holds the bucket's key; a session
-// pod sends its chunks to the controller's internal port.
+// of OpenBao. Only the access controller holds the key that writes a
+// recording; the frame renderer has a key of its own that reads the bucket and
+// writes only under frames/. A session pod sends its chunks to the
+// controller's internal port.
 package recording
 
 import (

@@ -368,7 +368,20 @@ func TestHandOver_AStuckMoveOnMainEndsWhenThePrimaryIsSetBack(t *testing.T) {
 	w := newHandOverWorld(t, false, false, false)
 	w.store.files[mainLease] = leaseBody(t, held(regionA, w.clock, moveRecord(regionA, regionB, transition.OutcomeTransitioning)))
 	w.store.files[regionfile.AppPath(regionA, "wp")] = regionFile(t, regionA, regionB, regionB)
+	// The renewals of a day are bounded, so their number does not say that the
+	// lease was kept: the file does, as each tick of the hour finds it.
+	kept := func() transition.LeaseFile {
+		l, err := transition.ParseLease(w.store.files[mainLease])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.Holder != regionA || l.Expired(w.clock) {
+			t.Fatalf("%s into the move region A does not hold its lease: %+v", w.clock.Sub(handOverClock), l)
+		}
+		return l
+	}
 	for i := 0; i < 360; i++ { // an hour in which Flux applies nothing
+		kept()
 		for _, c := range w.order {
 			if err := c.Reconcile(context.Background()); err != nil {
 				t.Fatal(err)
@@ -376,8 +389,9 @@ func TestHandOver_AStuckMoveOnMainEndsWhenThePrimaryIsSetBack(t *testing.T) {
 		}
 		w.clock = w.clock.Add(10 * time.Second)
 	}
-	if c := conditionOf(t, w.order[0], "Ready"); c["reason"] != "TransitionFailed" || w.commitsOn(mainLease) < 100 {
-		t.Fatalf("want a Failed move that renews on main, got %d commits and %v", w.commitsOn(mainLease), c)
+	l := kept()
+	if c := conditionOf(t, w.order[0], "Ready"); c["reason"] != "TransitionFailed" || w.commitsOn(mainLease) < 40 {
+		t.Fatalf("want a Failed move that renews on main, got %d commits, the lease %+v and %v", w.commitsOn(mainLease), l, c)
 	}
 	want := func(desired string) {
 		for _, r := range []string{regionA, regionB} {

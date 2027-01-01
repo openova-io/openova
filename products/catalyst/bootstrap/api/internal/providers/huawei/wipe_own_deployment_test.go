@@ -126,6 +126,8 @@ func (c *owCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bdAnswer(w, 200, map[string]any{key: list})
 	}
 	switch {
+	case m == http.MethodGet && (last == "scaling_group" || last == "scaling_configuration"): // none: wipe_scaling_groups_test.go has them
+		bdAnswer(w, 200, map[string]any{last + "s": []any{}, "total_number": 0})
 	case m == http.MethodPost && last == "action": // the server listing by tag: tags are off on HCS
 		bdAnswer(w, 200, map[string]any{"resources": []any{}})
 	case m == http.MethodGet && strings.HasSuffix(p, "/cloudservers/detail"):
@@ -231,7 +233,11 @@ func (c *owCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case m == http.MethodDelete && len(seg) >= 2 && seg[len(seg)-2] == "os-keypairs":
 		c.touch(w, "keypair", last, call)
 	case m == http.MethodGet && strings.HasSuffix(p, "/v3/users"):
-		named("user", "users")
+		list := []map[string]any{}
+		for _, x := range c.alive("user") {
+			list = append(list, map[string]any{"id": x.id, "name": x.name})
+		}
+		bdAnswer(w, 200, map[string]any{"users": list, "links": map[string]any{"next": nil}})
 	case m == http.MethodDelete && len(seg) >= 3 && seg[len(seg)-3] == "v3" && seg[len(seg)-2] == "users":
 		c.touch(w, "user", last, call)
 	default:

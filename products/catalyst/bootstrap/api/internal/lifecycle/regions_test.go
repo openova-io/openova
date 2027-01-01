@@ -786,7 +786,7 @@ func TestRegionVariableClasses(t *testing.T) {
 		}
 	}
 	for _, k := range []string{"CILIUM_K8S_SERVICE_HOST", "CILIUM_LB_IPAM_CIDRS", "SOVEREIGN_LB_IP", "SOVEREIGN_CONTROL_PLANE_IP",
-		"REGION_POD_CIDR", "REGION_CLOUD_ROUTES"} {
+		"REGION_POD_CIDR", "REGION_CLOUD_ROUTES", "REGION_NODE_AUTOSCALER", "REGION_CLOUD_CONTROLLERS"} {
 		if variableClasses[k] != classLeftOut {
 			t.Errorf("%s is a region's own, known only when it exists: class %d", k, variableClasses[k])
 		}
@@ -796,15 +796,15 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 114 || count[classComputed] != 40 || count[classLeftOut] != 6 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 114, 40, 6", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 121 || count[classComputed] != 41 || count[classLeftOut] != 8 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 121, 41, 8", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }
 
 // ckCountKeys are the keys a module line feeds from the number of regions or a region's position in their
 // list (infra/providers/<cloud>/main.tf and _shared/cloudinit-control-plane.tftpl).
-var ckCountKeys = []string{"CILIUM_NATIVE_ROUTING_CIDR", "SOVEREIGN_CNPG_INSTANCES", "CONTINUUM_ENABLED",
+var ckCountKeys = []string{"CILIUM_NATIVE_ROUTING_CIDR", "SOVEREIGN_CNPG_INSTANCES", "CONTINUUM_ENABLED", "CNPG_OPERATORS",
 	"SOVEREIGN_PRIMARY_REGION", "SOVEREIGN_REPLICA_REGION", "SOVEREIGN_GITEA_PG_HOST", "SOVEREIGN_HARBOR_PG_HOST",
 	"SOVEREIGN_KEYCLOAK_PG_HOST", "CILIUM_MESH_ENABLED", "CILIUM_MESH_AUTH_MODE", regionsJSONKey, configuredRegionsKey,
 	"CLOUD_REGION", "OBJECT_STORAGE_ENDPOINT", "OBJECT_STORAGE_REGION"}
@@ -826,7 +826,8 @@ var ckFirst = map[string]string{"CLOUD_REGION": "me-east-1", "OBJECT_STORAGE_END
 // key in sorted order as replica (hetzner :889-891 over :552-556), writes no peer, no mesh switch, no CLOUD_REGION.
 func ckModule(names, locs []string, shared, second bool) map[string]string {
 	n := len(names)
-	m := map[string]string{"SOVEREIGN_PRIMARY_REGION": names[0], "SOVEREIGN_REPLICA_REGION": ""}
+	// CNPG_OPERATORS: the module's value for the three workers of ckAdd.
+	m := map[string]string{"SOVEREIGN_PRIMARY_REGION": names[0], "SOVEREIGN_REPLICA_REGION": "", "CNPG_OPERATORS": "2"}
 	// pod_supernet: huawei :209, hetzner :102.
 	m["CILIUM_NATIVE_ROUTING_CIDR"] = map[bool]string{true: "10.42.0.0/15", false: "10.40.0.0/13"}[n <= 2]
 	// huawei :1379-1380, hetzner :916-917.
@@ -931,7 +932,7 @@ func ckAdd(t *testing.T, docs []*varsDoc, n int, loc string) (map[string]interfa
 		}
 	}
 	out, ref := newVariables(docs[0], docs[1], docs, newRegion{id: id, role: "secondary", cloudRegion: loc,
-		meshName: fmt.Sprintf("mesh-r%d", n-1), meshID: fmt.Sprint(n), count: n}, "c1")
+		meshName: fmt.Sprintf("mesh-r%d", n-1), meshID: fmt.Sprint(n), count: n, workers: 3}, "c1")
 	if ref != nil {
 		return nil, ref
 	}
@@ -940,6 +941,42 @@ func ckAdd(t *testing.T, docs []*varsDoc, n int, loc string) (map[string]interfa
 		t.Fatal(err)
 	}
 	return data, nil
+}
+
+// CTL-827: the database operator's replicas follow the new region's own machines, not the template region's; a
+// Sovereign without the key gets none.
+func TestRegionOperatorReplicas(t *testing.T) {
+	const key = "CNPG_OPERATORS"
+	for _, c := range []struct {
+		held    bool
+		workers int
+		want    string
+	}{{true, 0, "1"}, {true, 1, "1"}, {true, 2, "2"}, {true, 3, "2"}, {false, 3, ""}} {
+		docs := ckDocs(t, 2, true, false)
+		// The opposite of what the new region needs, so a copy is seen.
+		docs[1].data[key] = map[string]string{"1": "2", "2": "1"}[c.want]
+		if !c.held {
+			delete(docs[1].data, key)
+		}
+		id := ckName(2)
+		for _, d := range docs {
+			if err := appendRegionLists(d, id, c.workers); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, ref := newVariables(docs[0], docs[1], docs, newRegion{id: id, role: "secondary", cloudRegion: "me-east-1",
+			meshName: "mesh-r2", meshID: "3", count: 3, workers: c.workers}, "c1")
+		if ref != nil {
+			t.Fatalf("refused %d %s: %s", ref.status, ref.code, ref.detail)
+		}
+		_, data, err := readVariablesDoc(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, held := data[key]; held != c.held || held && got != c.want {
+			t.Errorf("template holds the key %t, %d workers: %v (held %t), want %q", c.held, c.workers, got, held, c.want)
+		}
+	}
 }
 
 // Every key in ckCountKeys is the module's value for the regions after the addition, on both clouds, for 3, 4

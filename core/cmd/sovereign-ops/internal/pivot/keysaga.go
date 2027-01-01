@@ -383,25 +383,7 @@ func (c *ckRun) prepare(ctx context.Context) error {
 	if _, err := c.d.lookPath(c.d.identityBin); err != nil {
 		return fmt.Errorf("the binary %s (--provider-identity) is not on PATH: %w", c.d.identityBin, err)
 	}
-	dir, err := c.fetchTree(ctx)
-	if err != nil {
-		return err
-	}
-	c.dir = dir
-	if c.pack, err = readOwnKey(dir); err != nil {
-		return err
-	}
-	fields, err := profileFields(dir)
-	if err != nil {
-		return err
-	}
-	c.fields = nil
-	names := map[string]string{}
-	for f := range fields {
-		names[f] = ""
-	}
-	c.fields = sortedKeys(names)
-	if c.storage, err = packObjectStorageFields(dir, c.kit.provider); err != nil {
+	if err := c.describe(ctx); err != nil {
 		return err
 	}
 	plain, err := c.d.cluster.configMap(ctx, baseNamespace, inputsName)
@@ -412,6 +394,50 @@ func (c *ckRun) prepare(ctx context.Context) error {
 		return fmt.Errorf("ConfigMap %s/%s has no value %s", baseNamespace, inputsName, plainInputsKey)
 	}
 	return nil
+}
+
+// describe reads the description of the pack. While the first key is switched off
+// nothing can look after its readers without it, so a description that cannot be
+// read turns the key on again. A Git that does not answer may be a short fault: it
+// does so once the readers were not looked at for ckGap.
+func (c *ckRun) describe(ctx context.Context) error {
+	dir, err := c.fetchTree(ctx)
+	seen := time.Time{}
+	if err != nil && c.saga != nil {
+		seen = when(c.saga.HealthyAt)
+	}
+	if err == nil {
+		err = c.readPack(dir)
+	}
+	if err == nil || !c.saga.off() || c.saga.DeletedAt != "" || !seen.IsZero() && c.now().Sub(seen) <= ckGap {
+		return err
+	}
+	switch serr := c.switchOn(ctx); {
+	case ckCode(serr) == codeNoKey:
+		return fmt.Errorf("%w; the old key does not exist any more", err)
+	case serr != nil:
+		return fmt.Errorf("%w; switching the old key on again failed: %v", err, serr)
+	}
+	return fmt.Errorf("%w; the old key was switched off and is switched on again", err)
+}
+
+func (c *ckRun) readPack(dir string) error {
+	c.dir = dir
+	var err error
+	if c.pack, err = readOwnKey(dir); err != nil {
+		return err
+	}
+	fields, err := profileFields(dir)
+	if err != nil {
+		return err
+	}
+	names := map[string]string{}
+	for f := range fields {
+		names[f] = ""
+	}
+	c.fields = sortedKeys(names)
+	c.storage, err = packObjectStorageFields(dir, c.kit.provider)
+	return err
 }
 
 // carry starts a replacement where one is due and carries the running one on
@@ -446,6 +472,11 @@ func (c *ckRun) ask(ctx context.Context) error {
 	}
 	state := c.status[ckKeyState]
 	if c.saga != nil && !c.saga.over() || c.saga == nil && (state == ckReplacing || state == ckDisabled) {
+		if c.saga != nil && c.saga.ReplacedAt != "" {
+			if why, _ := c.unmeasured(ctx, c.saga.Credentials); why != "" {
+				return nothing("a replacement of the cloud key is under way: every reader runs on the new key, and the old one stays valid: %s", why)
+			}
+		}
 		return nothing("a replacement of the cloud key is under way; the CronJob cloud-key-replacement carries it on")
 	}
 	cur, err := c.inUse(ctx)
@@ -458,6 +489,10 @@ func (c *ckRun) ask(ctx context.Context) error {
 		}
 		if m, why := c.mark(ctx, cur.creds); m != ckAlone {
 			return nothing("the cloud key counts as shared (%s); it is not touched", why)
+		}
+		// A new key every month would leave one more valid key each time.
+		if why, _ := c.unmeasured(ctx, cur.creds); why != "" {
+			return nothing("the cloud key is not replaced, because the old one could not be ended afterwards: %s", why)
 		}
 	}
 	if c.saga != nil {

@@ -27,12 +27,18 @@ const (
 	stampLayout = "2006-01-02T15:04:05Z"
 	maxError    = 4000 // characters of an error that the record keeps
 	lastLines   = 5    // lines of an unfinished step that its error quotes
+	// nothing is the Plan line of a plan that makes, changes and ends no object: every other
+	// count, and a count of another kind (to import, to forget), makes another line.
+	nothing = "Plan: 0 to add, 0 to change, 0 to destroy."
 )
 
 var (
 	groupLine = regexp.MustCompile(`^CLD-G12 group (r[0-9]+) ([a-z0-9-]+)$`)
 	markLine  = regexp.MustCompile(`^CLD-G12 (begin|end|line|abort|group) ?(.*)$`)
-	stampForm = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
+	// actionLine is what OpenTofu says of an object it makes, changes, ends or reads; an object
+	// that moved and changes too has such a line, and none that says it moved.
+	actionLine = regexp.MustCompile(` (will|must) be `)
+	stampForm  = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
 )
 
 // step is one step of the result, in the form acceptance-gate.py merge-check reads.
@@ -230,15 +236,22 @@ func (tr transcript) judgeStep(s spec, now string) step {
 }
 
 // judgePlan reads a finished plan. Exit code 0 alone is no pass: the line "No changes." is asked
-// for too. Exit code 2 is a plan with changes, and every planned action is evidence.
+// for too. Exit code 2 is a plan with changes, and every planned action is evidence. OpenTofu
+// also answers 2 when all that it plans is to record objects under another address (a moved
+// block): that is no change, and the addresses are evidence of the pass. One other line beside
+// them, another count or a changed output is a change.
 func judgePlan(s spec, code int, lines []string) (status, why string, evidence map[string]any) {
-	actions, summary, errs, none := []string{}, "no Plan line was printed", []string{}, false
+	actions, moved, summary, errs, none, outputs := []string{}, []string{}, "no Plan line was printed", []string{}, false, false
 	for _, l := range lines {
 		switch {
+		case strings.HasPrefix(l, "  # ") && strings.Contains(l, " has moved to ") && !actionLine.MatchString(l):
+			moved = append(moved, strings.TrimSpace(l))
 		case strings.HasPrefix(l, "  # "):
 			actions = append(actions, strings.TrimSpace(l))
 		case strings.HasPrefix(l, "Plan: ") && !strings.HasPrefix(summary, "Plan: "):
 			summary = l
+		case strings.HasPrefix(l, "Changes to Outputs:"):
+			outputs = true
 		case strings.HasPrefix(l, "Error: "):
 			errs = append(errs, l)
 		}
@@ -246,9 +259,20 @@ func judgePlan(s spec, code int, lines []string) (status, why string, evidence m
 			none = true
 		}
 	}
+	evidence = map[string]any{}
+	if len(moved) > 0 {
+		evidence["moved"] = moved
+	}
+	if outputs {
+		summary += " And changes to outputs."
+	}
+	onlyMoved := code == 2 && len(moved) > 0 && len(actions) == 0 && summary == nothing
 	switch {
-	case code == 0 && none:
-		evidence = map[string]any{"plan": "No changes."}
+	case code == 0 && none, onlyMoved:
+		evidence["plan"] = "No changes."
+		if onlyMoved {
+			evidence["plan"] = nothing
+		}
 		if s.provider != "" {
 			evidence["provider"] = s.provider
 		}
@@ -256,7 +280,8 @@ func judgePlan(s spec, code int, lines []string) (status, why string, evidence m
 	case code == 0:
 		return fail, "tofu plan exited 0 without the line No changes.", nil
 	case code == 2:
-		return fail, "the plan shows changes: " + summary, map[string]any{"actions": actions}
+		evidence["actions"] = actions
+		return fail, "the plan shows changes: " + summary, evidence
 	}
 	return fail, fmt.Sprintf("tofu plan exit code %d: %s", code, joined(errs, "no error was printed")), nil
 }
@@ -276,9 +301,10 @@ func show(w io.Writer, res result) {
 		if s.Error != "" {
 			text += ": " + s.Error
 		}
-		if actions, ok := s.Evidence["actions"].([]string); ok {
-			for _, a := range actions {
-				text += "\n    " + a
+		for _, kind := range []string{"actions", "moved"} {
+			lines, _ := s.Evidence[kind].([]string)
+			for _, l := range lines {
+				text += "\n    " + l
 			}
 		}
 		_, _ = fmt.Fprintln(w, text)

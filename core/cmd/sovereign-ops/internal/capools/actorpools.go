@@ -122,18 +122,11 @@ func actorAttempt(ctx context.Context, c actorConfig, client *http.Client) ([]st
 	if err != nil {
 		return nil, err
 	}
-	var doc struct {
-		Data struct {
-			Data map[string]string `json:"data"`
-		} `json:"data"`
-	}
-	what := "read back mounted/" + master.path
-	if found, err := read.call(ctx, what, http.MethodGet, "/v1/mounted/data/"+master.path, nil, &doc); err != nil {
+	data, err := read.value(ctx, master.mount, master.path)
+	if err != nil {
 		return nil, err
-	} else if !found {
-		return nil, fmt.Errorf("%s: the answer is status 404", what)
 	}
-	copies, err := c.copies(doc.Data.Data)
+	copies, err := c.copies(data)
 	if err != nil {
 		return nil, fmt.Errorf("mounted/%s: %w", master.path, err)
 	}
@@ -145,6 +138,22 @@ func actorAttempt(ctx context.Context, c actorConfig, client *http.Client) ([]st
 		evidence = append(evidence, line)
 	}
 	return evidence, nil
+}
+
+// value is the newest version of an entry.
+func (s store) value(ctx context.Context, mount, path string) (map[string]string, error) {
+	var doc struct {
+		Data struct {
+			Data map[string]string `json:"data"`
+		} `json:"data"`
+	}
+	what := "read back " + mount + "/" + path
+	if found, err := s.call(ctx, what, http.MethodGet, "/v1/"+mount+"/data/"+path, nil, &doc); err != nil {
+		return nil, err
+	} else if !found {
+		return nil, fmt.Errorf("%s: the answer is status 404", what)
+	}
+	return doc.Data.Data, nil
 }
 
 func createOnce(ctx context.Context, s store, e entry, data func() (map[string]string, error)) (string, error) {

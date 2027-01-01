@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,6 +47,22 @@ func TestAnEditOfTheOrganizationNeverUndoesItsLaunch(t *testing.T) {
 	}
 }
 
+// changeApp puts the application and its state into the record, as the service
+// does it: through the one seam.
+func changeApp(ctx context.Context, s *store.Store, id, app, state string) error {
+	_, err := s.Organizations(nil).Change(ctx, id, store.Change{Edit: func(t *store.Tenant) error {
+		if !slices.Contains(t.Apps, app) {
+			t.Apps = append(t.Apps, app)
+		}
+		if t.AppStates == nil {
+			t.AppStates = map[string]string{}
+		}
+		t.AppStates[app] = state
+		return nil
+	}})
+	return err
+}
+
 // Two Applications of one Organization change at the same time: an install is
 // asked for while another one reports its end. Neither takes the other away.
 func TestTwoApplicationChangesAtOnceBothStay(t *testing.T) {
@@ -55,11 +72,11 @@ func TestTwoApplicationChangesAtOnceBothStay(t *testing.T) {
 	for range rounds {
 		o := newOrganization(t, s, active)
 		atOnce(func() {
-			if err := s.AtomicAppendApps(ctx, o.ID, []string{"second"}, map[string]string{"second": "installing"}); err != nil {
+			if err := changeApp(ctx, s, o.ID, "second", "installing"); err != nil {
 				t.Error(err)
 			}
 		}, func() {
-			if err := s.SetAppState(ctx, o.ID, unpaidApp, "installed"); err != nil {
+			if err := changeApp(ctx, s, o.ID, unpaidApp, "installed"); err != nil {
 				t.Error(err)
 			}
 		})

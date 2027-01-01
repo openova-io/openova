@@ -127,6 +127,7 @@ spec:
       # import per-Org realms (emitted by bp-keycloak 1.4.12 tenantRealms[])
       # via KC Admin API + register matching <slug>-broker Client in the
       # sovereign realm + persist broker secret in OpenBao kv/org/<slug>/...
+      # (Removed by ADR-0069: the organization-controller keeps the realms.)
       # 0.1.1 (G91-fu, Refs #2659, edc55c08 PR #2676): adds realm-role
       # grant + skipClientUpsert opt-out for charts whose Keycloak Client
       # is realm-imported at bp-keycloak install time (catalyst-ui etc.).

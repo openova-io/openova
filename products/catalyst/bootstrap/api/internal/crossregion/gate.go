@@ -80,6 +80,14 @@ const (
 	// it is never absent from a settled region, and it has applied only when
 	// it is Ready.
 	overlayKustomization = "provider-pack"
+	// compositionsKustomization is the Flux Kustomization that applies the
+	// Compositions of the region's cloud (clusters/_template/root/base-primary/
+	// provider-compositions.yaml, SOV-643) once Crossplane's kinds are there:
+	// without them a claim for a cloud resource finds nothing that answers it.
+	// A region waits until it is Ready. A region of a release before SOV-643
+	// does not have it, there the Compositions are in the overlay, so an absent
+	// one is not waited for.
+	compositionsKustomization = "provider-compositions"
 	// DefaultRespin is the first pause before the regions are looked at
 	// again when a look ended without the wanted state (a closed watch, a
 	// List taken in the instant between two controllers, a region that
@@ -89,6 +97,11 @@ const (
 	DefaultRespin = 2 * time.Second
 	maxRespin     = time.Minute
 )
+
+// regionKustomizations are the Kustomizations a region is judged by, in the
+// order they are waited for: the Compositions need Crossplane, a release of
+// the kit.
+var regionKustomizations = []string{kitKustomization, overlayKustomization, compositionsKustomization}
 
 var kustomizationGVR = schema.GroupVersionResource{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Resource: "kustomizations"}
 
@@ -290,11 +303,14 @@ type Census struct {
 //   - the overlay Kustomization provider-pack is absent, has not applied its
 //     current desired state, or is not Ready: the releases only this cloud
 //     runs come from it, so a region without it is never settled;
+//   - the Kustomization provider-compositions is there and has not applied its
+//     current desired state, or is not Ready: the first cloud resource ordered
+//     in the region would find no Composition;
 //   - a Blueprint release that is not suspended and is not installed, or
 //     whose current generation helm-controller has not observed.
 func ReadCensus(ctx context.Context, dyn dynamic.Interface, callTimeout time.Duration) (Census, error) {
 	var out Census
-	for _, name := range []string{kitKustomization, overlayKustomization} {
+	for _, name := range regionKustomizations {
 		getCtx, cancelGet := context.WithTimeout(ctx, callTimeout)
 		ks, err := dyn.Resource(kustomizationGVR).Namespace(helmwatch.FluxNamespace).Get(getCtx, name, metav1.GetOptions{})
 		cancelGet()
@@ -539,20 +555,19 @@ func (g Gate) census(ctx context.Context, regions []gateRegion, landed bool) *Ve
 	return v
 }
 
-// watchRegion waits until the region's kit Kustomization and its overlay
-// Kustomization have applied their current desired state, then runs one
-// Phase-1 watcher on the region until its releases are all terminal or the
-// time is up. The watcher's result is
-// not kept: the census that follows decides. The watcher is what makes the
-// wait a watch.
+// watchRegion waits until the region's Kustomizations (regionKustomizations)
+// have applied their current desired state, then runs one Phase-1 watcher on
+// the region until its releases are all terminal or the time is up. The
+// watcher's result is not kept: the census that follows decides. The watcher
+// is what makes the wait a watch.
 func (g Gate) watchRegion(ctx context.Context, r gateRegion, budget time.Duration) {
 	dyn, err := g.Dynamic(r.path)
 	if err != nil {
 		return
 	}
-	// The wait for the kit and the overlay Kustomization has the watch's own
-	// time: a region whose overlay never applies ends this look, and the
-	// census that follows names it.
+	// The wait for the Kustomizations has the watch's own time: a region whose
+	// overlay or Compositions never apply ends this look, and the census that
+	// follows names them.
 	waitCtx, cancelWait := context.WithTimeout(ctx, budget)
 	g.awaitKitApplied(waitCtx, dyn)
 	waited := waitCtx.Err() != nil
@@ -583,8 +598,9 @@ func (g Gate) watchRegion(ctx context.Context, r gateRegion, budget time.Duratio
 
 // kustomizationPending returns why the region's Kustomization name keeps the
 // region from settled, or "": ks and err are the result of reading it. An
-// absent kit leaves the decision to the releases; an absent overlay
-// Kustomization is pending, and so is one that is not Ready.
+// absent kit leaves the decision to the releases, and absent Compositions are
+// a region of an older release; an absent overlay Kustomization is pending.
+// The overlay and the Compositions are pending too while they are not Ready.
 func kustomizationPending(name string, ks *unstructured.Unstructured, err error) string {
 	if err != nil {
 		if name == overlayKustomization {
@@ -592,7 +608,7 @@ func kustomizationPending(name string, ks *unstructured.Unstructured, err error)
 		}
 		return ""
 	}
-	if why := KustomizationUnsettled(ks); why != "" || name != overlayKustomization {
+	if why := KustomizationUnsettled(ks); why != "" || name == kitKustomization {
 		return why
 	}
 	conds, _, _ := unstructured.NestedSlice(ks.Object, "status", "conditions")
@@ -609,12 +625,12 @@ func kustomizationPending(name string, ks *unstructured.Unstructured, err error)
 	return "not applied: no Ready condition yet"
 }
 
-// awaitKitApplied returns when the region's kit Kustomization and its
-// overlay Kustomization have each applied their current desired state, in
-// this order, by watching each object. It goes past an absent kit at once,
-// never past an absent overlay Kustomization, and returns on ctx end.
+// awaitKitApplied returns when the region's Kustomizations have each applied
+// their current desired state, in the order of regionKustomizations, by
+// watching each object. It goes past an absent kit and absent Compositions at
+// once, never past an absent overlay Kustomization, and returns on ctx end.
 func (g Gate) awaitKitApplied(ctx context.Context, dyn dynamic.Interface) {
-	for _, name := range []string{kitKustomization, overlayKustomization} {
+	for _, name := range regionKustomizations {
 		g.awaitApplied(ctx, dyn, name)
 	}
 }

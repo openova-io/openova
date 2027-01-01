@@ -155,7 +155,7 @@ echo "[bp-model-gateway] R1: the kinds of each part and region"
 is "slot 81a renders the CRDs, the controller and the Namespace" "$(kinds "$TMP/ctl.yaml")" \
   "ClusterRole ClusterRole ClusterRoleBinding ClusterRoleBinding CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition Deployment Namespace Role RoleBinding Service ServiceAccount "
 is "slot 81 in the primary region renders the gateway, the meter with its read of the Organization objects, and the stub" "$(kinds "$G")" \
-  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
+  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
 is "slot 81 in every other region renders the Service model-gateway alone" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/sec.yaml" | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
 is "the default values render the part of slot 81a" "$(kinds "$TMP/default.yaml")" "$(kinds "$TMP/ctl.yaml")"
 exposed=0
@@ -305,6 +305,13 @@ is "the key set of catalyst-api, through a reference to its Service" \
 is "the policy holds the listener llm and rewrites Host to the meter Service" \
   "$(yq '.spec.targetRefs[0].kind + " " + .spec.targetRefs[0].name + " " + .spec.targetRefs[0].sectionName + " " + .spec.traffic.hostRewrite.mode' "$TMP/auth.yaml")" \
   "Gateway model-gateway llm Auto"
+# credential-proxy.sh proves what the proxy does with it.
+is "a token that acts for a person is asked about at catalyst-api, the Service of the key set, with GET; no answer refuses" \
+  "$(yq -o json -I0 '.spec.traffic.extAuth' "$TMP/auth.yaml") $(yq "$jw.preserveToken" "$TMP/auth.yaml")" \
+  '{"conditional":[{"condition":"jwt != null && has(jwt.acting_person)","policy":{"url":"http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/org/self/agent-standing","failureMode":"FailClosed","http":{"addRequestHeaders":{":method":"\"GET\""}}}}]} true'
+is "the proxy's log line carries the token's identifier" \
+  "$(doc "$G" AgentgatewayPolicy model-access-log | yq -o json -I0 '.spec')" \
+  '{"targetRefs":[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"model-gateway"}],"frontend":{"accessLog":{"attributes":{"add":[{"name":"tokenId","expression":"jwt.jti"}]}}}}'
 ak=".spec.traffic.apiKeyAuthentication"
 # The selector names the label catalyst-api gives every registry ConfigMap (internal/modelkeys);
 # the gateway reads ConfigMaps of the policy's own namespace only.
@@ -897,7 +904,7 @@ is "model-auth-children reads only the registries with the label catalyst-api se
 is "model-auth-children sets the identity from the key's metadata, principal kind application" \
   "$(yq '[.spec.traffic.transformation.request.set[] | select(.name | test("^x-openova-(organization|principal|principal-kind)$")) | .name + "=" + .value] | join(" ")' "$TMP/pub-children.yaml")" \
   "x-openova-organization=apiKey.organization x-openova-principal=apiKey.name x-openova-principal-kind='application'"
-auth_rest() { yq -o json -I0 '.spec.traffic | del(.jwtAuthentication) | del(.apiKeyAuthentication) | del(.transformation.request.set[] | select(.name | test("^x-openova-(organization|principal|principal-kind)$")))' "$1"; }
+auth_rest() { yq -o json -I0 '.spec.traffic | del(.jwtAuthentication) | del(.apiKeyAuthentication) | del(.extAuth) | del(.transformation.request.set[] | select(.name | test("^x-openova-(organization|principal|principal-kind)$")))' "$1"; }
 is "model-auth-children rewrites the host, sets the alias and the request id and removes Authorization as model-auth does" \
   "$(auth_rest "$TMP/pub-children.yaml")" "$(auth_rest "$TMP/auth.yaml")"
 doc "$P" CiliumNetworkPolicy model-gateway > "$TMP/pub-cnp.yaml"

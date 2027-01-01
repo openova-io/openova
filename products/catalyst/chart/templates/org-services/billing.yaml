@@ -140,6 +140,11 @@ spec:
             # already reaches). An offer that cannot be read answers 503.
             - name: COMMERCE_OFFER_URL
               value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/commerce/offer"
+            # The services of an erasure that a Sovereign may run without, each
+            # with the name of its Service. One whose name the cluster's DNS
+            # does not know is not installed, and its answer is not awaited.
+            - name: ERASURE_OPTIONAL_SERVICES
+              value: "chargeback=chargeback.chargeback.svc.cluster.local,notification=notification.notification.svc.cluster.local"
           resources:
             requests:
               cpu: 25m

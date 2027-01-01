@@ -58,6 +58,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 19 | 19-harbor.yaml | bp-harbor | harbor | harbor | bp-harbor | bp-reflector, bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi | `values.crossRegion.enabled=${SOVEREIGN_ENABLE_CNPG_PAIR:=false}` | same |
 | 06a | 06a-bp-self-sovereign-cutover.yaml | bp-self-sovereign-cutover | self-sovereign-cutover | catalyst | bp-self-sovereign-cutover | bp-gitea, bp-harbor, bp-dragonfly | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 | 06c | 06c-release-sync.yaml | (none) | - | - | - | - | - | - |
+| 06d | 06d-capability-images.yaml | capability-images | capability-images | flux-system | bp-capability-images | bp-flux | - | same |
 | 19c | 19c-opentelemetry-operator.yaml | bp-opentelemetry-operator | opentelemetry-operator | opentelemetry | bp-opentelemetry-operator | bp-cert-manager | - | same |
 | 20 | 20-opentelemetry.yaml | bp-opentelemetry | opentelemetry | opentelemetry | bp-opentelemetry | bp-cert-manager, bp-opentelemetry-operator | - | same |
 | 22 | 22-loki.yaml | bp-loki | loki | loki | bp-loki | storage-ready | - | same |
@@ -73,9 +74,9 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 29 | 29-vpa.yaml | bp-vpa | vpa | vpa | bp-vpa | - | - | same |
 | 30 | 30-trivy.yaml | bp-trivy | trivy | trivy-system | bp-trivy | bp-cert-manager | - | same |
 | 31 | 31-falco.yaml | bp-falco | falco | falco | bp-falco | bp-cilium | - | same |
-| 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | - | same |
+| 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | `suspend=${BACKUP_HR_SUSPEND:=false}` | same |
 | 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | storage-ready | `values.enabled=${MODEL_PLANE_CHAT:=false}` | same |
-| 42 | 42-bp-bge.yaml | bp-bge | bge | model-serving | bp-bge | storage-ready | `values.enabled=${MODEL_PLANE_EMBEDDINGS:=false}` | same |
+| 42 | 42-bp-bge.yaml | bp-bge | bge | model-serving | bp-bge | storage-ready, capability-images | `values.enabled=${MODEL_PLANE_EMBEDDINGS:=false}` | same |
 | 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager, bp-powerdns | - | same |
 | 50 | 50-cluster-autoscaler-source.yaml | (none) | - | - | - | - | - | - |
 | 51 | 51-bp-k8s-ws-proxy.yaml | bp-k8s-ws-proxy | k8s-ws-proxy | catalyst-system | bp-k8s-ws-proxy | bp-cilium, bp-cert-manager, bp-reflector | - | same |
@@ -88,7 +89,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 81a | 81a-bp-model-gateway-controller.yaml | bp-model-gateway-controller | model-gateway-controller | model-gateway | bp-model-gateway | bp-gateway-api, bp-cilium | - | same |
 | 82 | 82-bp-axon.yaml | bp-axon | axon | axon | bp-axon | bp-openbao, bp-secrets-store-csi, bp-cilium | - | same |
 | 83 | 83-bp-ops-records.yaml | bp-ops-records | ops-records | ops-records | bp-ops-records | bp-reflector, bp-cnpg, bp-openbao, bp-secrets-store-csi, bp-cilium, bp-catalyst-platform | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
-| 85 | 85-bp-speech.yaml | bp-speech | speech | model-serving | bp-speech | bp-bge, storage-ready | `values.enabled=${MODEL_PLANE_TRANSCRIPTION:=false}` | same |
+| 85 | 85-bp-speech.yaml | bp-speech | speech | model-serving | bp-speech | bp-bge, storage-ready, capability-images | `values.enabled=${MODEL_PLANE_TRANSCRIPTION:=false}` | same |
 | 86 | 86-bp-kagent.yaml | bp-kagent-crds | substrate-crds | ate-system | bp-kagent | bp-cilium, bp-kyverno-policies | - | same |
 | 86 | 86-bp-kagent.yaml | bp-kagent-atelet | substrate-atelet | ate-system | bp-kagent | bp-kagent-crds | - | same |
 | 86 | 86-bp-kagent.yaml | bp-kagent | substrate | ate-system | bp-kagent | bp-kagent-atelet, bp-openbao, bp-secrets-store-csi, bp-external-secrets-stores, bp-cnpg, bp-reflector | - | same |
@@ -114,6 +115,10 @@ The kit does not apply these files. Flux applies none of them but the release pa
 | 55d-bp-aws-ebs-csi.yaml | bp-aws-ebs-csi |
 | 55e-bp-aws-cloud-controller-source.yaml | (none) |
 | 55e-bp-aws-cloud-controller.yaml | bp-aws-cloud-controller |
+| 55f-bp-cluster-autoscaler-aws-source.yaml | (none) |
+| 55f-bp-cluster-autoscaler-aws.yaml | bp-cluster-autoscaler-aws |
+| 55f-bp-lvm-localpv-source.yaml | (none) |
+| 55f-bp-lvm-localpv.yaml | lvm-localpv |
 
 ## Declared without a slot file
 

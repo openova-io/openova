@@ -38,6 +38,9 @@ import (
 const (
 	// OrganizationRemoving is the code of an answer about an Organization of which something still stands.
 	OrganizationRemoving = "organization-removing"
+	// AnotherRecord is the code of the refusal of a change that names another record than the one that made the
+	// Organization. The provisioning service reads it (core/services/provisioning/handlers/organization_api.go).
+	AnotherRecord = "organization-of-another-record"
 
 	// contextNamespacesAnnotation lists the consumer namespaces a shared instance of its own Jobs holds something
 	// for, on its ConfigMap <release>-contexts (platform/object-bucket/chart/templates/jobs.yaml).
@@ -58,11 +61,20 @@ type Removal struct {
 }
 
 // Removed is what a removal did: the change of its record's commit (Outcome.Noop: there was no record), whether the
-// record is gone, and what of the Organization still stands (nil: nothing, the removal is done).
+// record is gone, and what of the Organization still stands (nil: nothing, the removal is done). Another: the
+// Organization of the name belongs to another tenant than Removal.Tenant; nothing of it was changed.
 type Removed struct {
 	Outcome    intent.Outcome
 	RecordGone bool
 	Standing   []string
+	Another    bool
+}
+
+// OfAnotherRecord reports whether an Organization whose tenant label is label was made by another record than the one
+// the caller names, tenant. A caller that names none (an older provisioning service) and an Organization without the
+// label are not held against each other.
+func OfAnotherRecord(label, tenant string) bool {
+	return tenant != "" && label != "" && label != tenant
 }
 
 // RemoveOrganization removes the Organization of m in the order above and answers what still stands. An error is a
@@ -72,8 +84,8 @@ func RemoveOrganization(ctx context.Context, d intent.Deps, idx capability.Index
 	owner, recorded, err := tenantOf(ctx, d, m.Org)
 	if err != nil {
 		return out, notRemoved(m.Org, "its record cannot be read", err)
-	} else if m.Tenant != "" && owner != "" && owner != m.Tenant {
-		return Removed{Outcome: intent.Outcome{Noop: true}, RecordGone: true}, nil
+	} else if OfAnotherRecord(owner, m.Tenant) {
+		return Removed{Outcome: intent.Outcome{Noop: true}, RecordGone: true, Another: true}, nil
 	}
 	if r := RemoveSections(ctx, d, idx, m.Org, nil, m.Author); r != nil {
 		return out, r

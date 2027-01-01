@@ -349,7 +349,9 @@ export async function deleteResource(
 export interface MetricsSample {
   cpuMilli?: number
   memBytes?: number
+  /** Pods of the workload, and how many of them the figures cover. */
   podCount?: number
+  measuredPods?: number
   [key: string]: number | undefined
 }
 
@@ -359,7 +361,8 @@ export interface MetricsResponse {
   name: string
   current: MetricsSample
   series: MetricsSample[]
-  source: 'metrics.k8s.io' | 'unavailable' | string
+  /** 'unavailable' = nothing was measured; current and series are empty. */
+  source: 'mimir' | 'metrics.k8s.io' | 'unavailable' | string
 }
 
 export async function getResourceMetrics(

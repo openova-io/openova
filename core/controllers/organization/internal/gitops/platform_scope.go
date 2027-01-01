@@ -6,7 +6,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/openova-io/openova/core/controllers/pkg/offer"
 	"github.com/openova-io/openova/core/controllers/pkg/platformscope"
 )
 
@@ -117,6 +116,7 @@ const (
 	platformQuotaDoc       = "platformquota.yaml"
 	platformScopePolicyDoc = "platform-scope-policy.yaml"
 	platformScopeRBACDoc   = "platform-scope-rbac.yaml"
+	databasesRBACDoc       = "platform-databases-rbac.yaml"
 )
 
 // DefaultControllerServiceAccount / DefaultControllerNamespace are the
@@ -286,7 +286,8 @@ var retiring = []retiringRelease{
 			},
 			{
 				Name: newapiRelease + "-newapi-pg-1", Release: newapiRelease,
-				Source:     "platform/newapi/chart/values.yaml cnpg.cluster.resources × cnpg.cluster.instances (1); the CNPG bootstrap-controller init container inherits the same block",
+				Source:     "platform/newapi/chart/values.yaml cnpg.cluster.resources × cnpg.cluster.instances (1); the CNPG bootstrap-controller init container inherits the same block; volume: cnpg.cluster.storage",
+				Volumes:    []string{"5Gi"},
 				Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 				Inits:      []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 			},
@@ -613,7 +614,7 @@ func planQuotaHardWithCredit(limits PlanQuota, in Inputs) (quotaHard, string) {
 		credit = staticPlatformCredit(limits)
 		text = "unknown (the namespace's pods could not be listed) - held at max(live hard, plan + coredns + static stack " + credit.String() + ")"
 	}
-	base := planQuotaHard(limits, in.Offer)
+	base := planQuotaHard(limits, in)
 	add := func(v string, c resource.Quantity) resource.Quantity {
 		x := mustQuantity(v)
 		x.Add(c)
@@ -640,12 +641,12 @@ func planQuotaHardWithCredit(limits PlanQuota, in Inputs) (quotaHard, string) {
 // planQuotaHard sizes the customer-scope plan-quota: the plan term (the
 // guaranteed share on requests, the headline — or the grow ceiling — on
 // limits) plus the synced coredns plus what every Organization is given in
-// this scope (includedCreditFor, plan_quota_included.go). The given term is
-// sized from the package's HEADLINE in the offer d (planQuotaIn): limits may
+// this scope (includedCreditIn, plan_quota_included.go). The given term is
+// sized from the package's HEADLINE in the offer (planQuotaIn): limits may
 // be a grow-ceiling copy, and the LimitRange defaults that size the given
 // pods' unsized containers are the headline's in both modes.
-func planQuotaHard(limits PlanQuota, d *offer.Document) quotaHard {
-	given := includedCreditFor(planQuotaIn(d, limits.Slug)).Total()
+func planQuotaHard(limits PlanQuota, in Inputs) quotaHard {
+	given := includedCreditIn(planQuotaIn(in.Offer, limits.Slug), in.PairedRegions).Total()
 	add := func(plan string, o ...resource.Quantity) string {
 		s := mustQuantity(plan)
 		for _, x := range o {
@@ -856,6 +857,40 @@ spec:
         A pod synced out of the Organization vCluster is the customer's and is
         admitted against {{ .ResourceQuotaName }}; it may not carry PriorityClass
         {{ .PlatformPriorityClass }}.
+`
+
+// databasesRBACTemplate lets the org-controller read this namespace's
+// databases, for the copies the platform adds (Inputs.PlatformStandbys): read
+// only, this namespace only, and only on a Sovereign of more than one region.
+const databasesRBACTemplate = `apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .PlatformScopeReadRole }}-databases
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+rules:
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .PlatformScopeReadRole }}-databases
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .PlatformScopeReadRole }}-databases
+subjects:
+  - kind: ServiceAccount
+    name: {{ .ControllerServiceAccount }}
+    namespace: {{ .ControllerNamespace }}
 `
 
 // platformScopeRBACTemplate lets the org-controller read this namespace's pods

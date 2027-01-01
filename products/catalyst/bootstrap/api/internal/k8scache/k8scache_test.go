@@ -112,9 +112,9 @@ func TestRegistry_PluralAliasResolution(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
-		query   string
-		want    string // canonical singular Name expected on resolution
+		name  string
+		query string
+		want  string // canonical singular Name expected on resolution
 	}{
 		{name: "singular still works", query: "service", want: "service"},
 		{name: "plural service", query: "services", want: "service"},
@@ -695,6 +695,9 @@ func TestSnapshot_HydrateStaleThenRelist(t *testing.T) {
 	path := snapshotPath(dir, "alpha", "pod")
 	if err := writeSnapshotAtomic(path, env); err != nil {
 		t.Fatalf("write: %v", err)
+	}
+	if err := os.Chtimes(path, env.Wrote, env.Wrote); err != nil {
+		t.Fatalf("age the file: %v", err)
 	}
 
 	freshPod := newPod("default", "fresh")
@@ -1357,4 +1360,3 @@ users:
 		t.Fatalf("List(depB) expected error after prune, got nil")
 	}
 }
-

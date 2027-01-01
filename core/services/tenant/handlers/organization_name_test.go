@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/binary"
 	"io"
 	"net"
 	"net/http"
@@ -23,44 +22,6 @@ import (
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
-// answerAsEmptyDatabase answers the driver's commands on conn until it closes:
-// a count finds nothing, everything else is acknowledged. Messages are OP_MSG
-// (a 16-byte header, 4 bytes of flags, a zero byte, then the command), the only
-// form a load-balanced client sends.
-func answerAsEmptyDatabase(conn net.Conn) {
-	defer func() { _ = conn.Close() }()
-	for {
-		var header [16]byte
-		if _, err := io.ReadFull(conn, header[:]); err != nil {
-			return
-		}
-		message := make([]byte, binary.LittleEndian.Uint32(header[0:4])-16)
-		if _, err := io.ReadFull(conn, message); err != nil {
-			return
-		}
-		raw, err := bson.Marshal(bson.D{
-			{Key: "ok", Value: 1}, {Key: "n", Value: 1},
-			{Key: "cursor", Value: bson.D{
-				{Key: "id", Value: int64(0)}, {Key: "ns", Value: "test.tenants"}, {Key: "firstBatch", Value: bson.A{}},
-			}},
-			{Key: "isWritablePrimary", Value: true}, {Key: "maxWireVersion", Value: 21},
-			{Key: "maxBsonObjectSize", Value: 16777216}, {Key: "maxMessageSizeBytes", Value: 48000000},
-			{Key: "maxWriteBatchSize", Value: 100000}, {Key: "logicalSessionTimeoutMinutes", Value: 30},
-			{Key: "serviceId", Value: bson.NewObjectID()},
-		})
-		if err != nil {
-			return
-		}
-		reply := make([]byte, 21, 21+len(raw))
-		binary.LittleEndian.PutUint32(reply[0:4], 21+binary.LittleEndian.Uint32(raw)) // a document begins with its length
-		copy(reply[8:12], header[4:8])                                                // responseTo = the request's id
-		binary.LittleEndian.PutUint32(reply[12:16], 2013)
-		if _, err := conn.Write(append(reply, raw...)); err != nil {
-			return
-		}
-	}
-}
-
 // emptyStore is the real store over a database that holds nothing; inserts
 // counts the insert commands it was sent.
 func emptyStore(t *testing.T) (s *store.Store, inserts *atomic.Int32) {
@@ -76,7 +37,7 @@ func emptyStore(t *testing.T) (s *store.Store, inserts *atomic.Int32) {
 			if err != nil {
 				return
 			}
-			go answerAsEmptyDatabase(conn)
+			go answerDatabase(conn, func(string, bson.M) (bson.M, error) { return nil, nil })
 		}
 	}()
 	inserts = &atomic.Int32{}
@@ -152,7 +113,7 @@ func createAcme(t *testing.T, provisioningURL string) (*httptest.ResponseRecorde
 	req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
 	req.Header.Set("Authorization", "Bearer the-caller")
 	rec := httptest.NewRecorder()
-	(&Handler{Store: s, ProvisioningURL: provisioningURL}).CreateOrg(rec, req)
+	(&Handler{Pool: testPool, Store: s, ProvisioningURL: provisioningURL}).CreateOrg(rec, req)
 	return rec, inserts.Load()
 }
 

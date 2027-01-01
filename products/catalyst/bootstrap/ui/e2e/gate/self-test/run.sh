@@ -13,7 +13,9 @@
 # the harness cannot run stops the run; a test that names no check of its folder fails the run, and a check without a
 # test reads as not run; a run killed in the middle keeps the results of what ran; a test's own Organization is removed
 # also after the test hit its time limit, one that stays is named, and the sweep at the start takes only what an
-# earlier run left; no folder of the real manifest has a test without a check, and the late tests stand last.
+# earlier run left; the judges of the regression rows (judge.ts of three folders) accept what an installation of today
+# has and refuse a broken one (FND-659); no folder of the real manifest has a test without a check, and the late tests
+# stand last.
 set -euo pipefail
 export KUBECONFIG=/dev/null
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -117,7 +119,7 @@ expect_said SELF-G12 "FAIL: $not_run: it has none"
 echo "  PASS  a test that names no check fails the run and the check beside it; a check without a test is not run, never PASS"
 
 run_local SELF-G13 SELF-G14 SELF-G15 SELF-G16
-[ "$rc" = 137 ] || fail "the harness that was to be killed exited $rc, not 137"
+[ "$rc" = 137 ] || { sed 's/^/    | /' "$work/log"; fail "the harness that was to be killed exited $rc, not 137"; }
 expect_said SELF-G13 PASS
 expect_said SELF-G14 "FAIL: only 1 of 2 tests of the check ran"
 expect_said SELF-G15 "FAIL: $not_run: 1 of 2"
@@ -126,6 +128,9 @@ echo "  PASS  a run killed in the middle keeps the PASS and the FAIL it measured
 
 node --experimental-strip-types e2e/gate/self-test/names.ts 2> "$work/log" || { cat "$work/log"; fail "the sweep takes an Organization by a wrong name or age"; }
 echo "  PASS  the sweep takes the names the checks make, older than a run can last, and no other name"
+
+node --experimental-strip-types e2e/gate/self-test/judges.ts 2> "$work/log" || { cat "$work/log"; fail "a judge of the regression rows answers wrongly"; }
+echo "  PASS  the judges of the regression rows accept what an installation of today has and refuse a broken one"
 
 PATH="$here/organization:$PATH" NODE_OPTIONS="--import=file://$here/resolve.mjs" GATE_REMOVAL_SECONDS=3 run_local SELF-G17 SELF-G18 SELF-G19
 sed 's/^/    | /' "$work/log"

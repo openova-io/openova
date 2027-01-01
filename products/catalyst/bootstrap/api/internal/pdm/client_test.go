@@ -132,7 +132,10 @@ func TestCommitWithRetry_410Gone_TriggersRereserve(t *testing.T) {
 		context.Background(),
 		"omani.works",
 		CommitInput{Subdomain: "otech", ReservationToken: "stale", LoadBalancerIP: "1.1.1.1"},
-		func(ctx context.Context) (*Reservation, error) { called = true; return c.Reserve(ctx, "omani.works", "otech", "x") },
+		func(ctx context.Context) (*Reservation, error) {
+			called = true
+			return c.Reserve(ctx, "omani.works", "otech", "x")
+		},
 		nil,
 		CommitRetryConfig{MaxAttempts: 3, InitialBackoff: time.Millisecond, MaxBackoff: time.Millisecond},
 	)

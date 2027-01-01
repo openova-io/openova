@@ -7,6 +7,11 @@ bp-postgres common helpers (ADR-0010, #3188).
 {{- default "postgres" .Values.instance.name -}}
 {{- end -}}
 
+{{/* The ConfigMap with the outbox query of the metrics exporter (event-outbox-queries.yaml). */}}
+{{- define "bp-postgres.eventOutboxQueries" -}}
+{{- printf "%s-event-outbox" (include "bp-postgres.instanceName" .) -}}
+{{- end -}}
+
 {{/* The namespace the Cluster + CNPG Secrets live in. */}}
 {{- define "bp-postgres.namespace" -}}
 {{- default .Release.Namespace .Values.instance.namespace -}}
@@ -109,7 +114,8 @@ every consumer of this instance logs in as a static role of the database
 engine (databaseCredentials.static), so the owners are kept only to own the
 objects. Then cluster.yaml declares each owner with login false and no
 passwordSecret and names no bootstrap.initdb.secret, and role-secrets.yaml
-renders no role Secret and no hub connection copy. Kit slots 16a, 16c and 16d
+renders no role Secret and no hub connection copy (with a peer region the
+reader of the namespace stays). Kit slots 16a, 16c and 16d
 set it from ConfigMap flux-system/bp-postgres-shared-retired, which the retire
 gate (templates/retire-gate.yaml) writes only after the consumers run on their
 static roles.
@@ -889,6 +895,35 @@ once per render and kept in the values block, so that every object carries it.
 {{- $_ := set .Values.backup "archiveNames" $names -}}
 {{- end -}}
 {{- get $names $key -}}
+{{- end -}}
+
+{{- /*
+How the operator brings a changed Pod to the primary of a Cluster with followers:
+switchover, or restart (the Pod is made again and stays the primary).
+A switchover first uploads every segment the old primary kept, and the old Pod does
+it, with the settings from before the change. Where the database does not archive,
+that upload cannot succeed: the old primary never becomes a follower, the operator
+waits for it before it changes any other Pod, and the upgrade that brings the archive
+stands. So the primary restarts where the Cluster stands and has no archive, or the
+operator does not report that archiving works. Without an archive the operator reports
+ContinuousArchiving True as well, so the archive is asked for too. The first render
+after archiving works gives switchover again; the change alone rolls no Pod.
+*/ -}}
+{{- define "bp-postgres.primaryUpdateMethod" -}}
+{{- $method := "switchover" -}}
+{{- if include "bp-postgres.backupOn" . -}}
+{{- $namespace := include "bp-postgres.namespace" . -}}
+{{- $cluster := include "bp-postgres.backupCluster" . -}}
+{{- $live := lookup "postgresql.cnpg.io/v1" "Cluster" $namespace $cluster | default dict -}}
+{{- $archives := false -}}
+{{- if dig "spec" "backup" "barmanObjectStore" (dict) $live -}}
+{{- range dig "status" "conditions" (list) $live -}}
+{{- if and (eq .type "ContinuousArchiving") (eq .status "True") -}}{{- $archives = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and $live (not $archives) -}}{{- $method = "restart" -}}{{- end -}}
+{{- end -}}
+{{- $method -}}
 {{- end -}}
 
 {{- /* The spec.env, spec.projectedVolumeTemplate and spec.backup blocks of the Cluster. The two variables of

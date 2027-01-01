@@ -496,6 +496,23 @@ resources:
     cpu: 500m
     memory: 512Mi
 
+# The daily run that deletes the records past their keeping time (BSS-639,
+# templates/cronjob-erase-ended.yaml): one CronJob, in UTC.
+eraseEnded:
+  schedule: "41 2 * * *"
+  # A run that could not start at its time starts up to 12 hours later.
+  startingDeadlineSeconds: 43200
+  # Above the 15 minutes the program waits for its database user.
+  activeDeadlineSeconds: 1800
+  # requests == limits, as for the engine.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+
 # Object-name stem. Empty = "chargeback" (the bp- prefix belongs to the
 # chart/catalog, not to the workload names).
 nameOverride: ""

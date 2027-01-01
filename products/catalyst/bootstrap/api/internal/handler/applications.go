@@ -71,12 +71,14 @@ import (
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
-	"github.com/openova-io/openova/core/controllers/pkg/validate"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/planstorage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
 )
 
 // ApplicationGVR — the Namespaced Application CRD shipped at
@@ -385,7 +387,7 @@ func (h *Handler) HandleApplicationInstall(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	h.installApplicationCore(w, r, dep, depID, body)
+	h.installApplicationCore(w, r, dep, depID, body, false)
 }
 
 // installApplicationCore performs the catalog-fetch → schema-validate →
@@ -396,12 +398,13 @@ func (h *Handler) HandleApplicationInstall(w http.ResponseWriter, r *http.Reques
 // (HandleOrgApplicationInstall, addressed by the OrgScopeGuard-allowlisted
 // `/api/v1/org/applications` route). The caller is responsible for resolving
 // `dep`, decoding+normalizing+validating `body`, and applying the right
-// authz BEFORE calling this — the core reimplements NO authz so the two
+// authz BEFORE calling this — the core reimplements NO tier gate so the two
 // callers can apply their own (tier-admin for the sovereign path; own-org
-// binding for the org path). `body.OrganizationRef` MUST already be the
+// binding for the org path). The Blueprint's class and lifecycle (contract C1)
+// are judged here, for both. `body.OrganizationRef` MUST already be the
 // resolved Org identity (the org path forces it to the tenant's real
-// namespace before calling).
-func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request, dep *Deployment, depID string, body applicationInstallRequest) {
+// namespace before calling) and set ownOrganization: listed Blueprints only.
+func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request, dep *Deployment, depID string, body applicationInstallRequest, ownOrganization bool) {
 	if h.catalogClient == nil {
 		writeApplicationInstallSoftError(w, "catalog-not-wired", http.StatusServiceUnavailable,
 			"catalog client unconfigured (CATALYST_CATALOG_URL); install requires the catalog upstream")
@@ -430,11 +433,20 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// 2. Validate user parameters against Blueprint.spec.configSchema.
-	//    Same code the application-controller runs at admission, so a
-	//    400 here mirrors the eventual reconcile rejection.
-	configSchema := blueprintConfigSchema(bp)
-	rep, vErr := validate.Parameters(configSchema, body.Parameters)
+	if ref := instances.InstallRefusal(body.BlueprintRef.Name, bp.Raw, mayInstallPlatformComponent(r)); ref != nil {
+		writeApplicationInstallSoftError(w, ref.Code, ref.Status, ref.Message)
+		return
+	}
+
+	typed := typedparams.Of(bp.Raw)
+	if msg := typed.NotOffered(body.BlueprintRef.Name); ownOrganization && msg != "" {
+		writeApplicationInstallSoftError(w, typedparams.CodeNotOffered, http.StatusForbidden, msg)
+		return
+	}
+
+	// 2. Validate user parameters against Blueprint.spec.configSchema, with
+	//    the code the application-controller runs before it writes a release.
+	rep, vErr := typed.Judge(body.BlueprintRef.Name, body.Parameters, nil)
 	if vErr != nil {
 		// Internal error compiling the schema — Blueprint itself is
 		// bugged. Surface as 502 so the operator sees "blueprint
@@ -450,7 +462,7 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 			"status":     "400",
 			"httpStatus": "400",
 			"applied":    false,
-			"detail":     "parameters do not satisfy Blueprint.spec.configSchema",
+			"detail":     rep.Refusal,
 			"errors":     rep.Errors,
 			"blueprint": map[string]string{
 				"name":    body.BlueprintRef.Name,
@@ -517,15 +529,18 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	// with the Sovereign host, 201 the moment the env was set to the Org
 	// host). Empty (mothership / no registry row) ⇒ no stamp, fail-closed.
 	owners := h.routeOwners(body.OrganizationRef)
-	orgConsoleHost := owners.ConsoleHost
 	// SEC-648 — the hosts the caller typed, before the platform stamps its own.
 	if msg := routehosts.Refusal(body.Parameters, owners); msg != "" {
 		writeApplicationInstallSoftError(w, routehosts.RefusalCode, http.StatusBadRequest, msg)
 		return
 	}
-	obj := newApplicationUnstructured(body, sovereignFQDN, orgConsoleHost)
-	// CTL-162 — the Application is committed to the Organization's
-	// repository and Flux applies it; nothing is written to the cluster here.
+	if no := planstorage.Check(r.Context(), client, planstorage.Change{Namespace: appNS, Blueprint: body.BlueprintRef.Name, Regions: len(body.Placement.Regions), Parameters: body.Parameters}); no != nil {
+		writeApplicationInstallSoftError(w, no.Code, no.Status, no.Detail)
+		return
+	}
+	body.Parameters = owners.StateMailDomain(body.BlueprintRef.Name, body.Parameters)
+	obj := agentproject.Stamp(r.Context(), newApplicationUnstructured(body, sovereignFQDN, owners.ConsoleHost))
+	// CTL-162 — committed to the Organization's repository; Flux applies it, nothing here writes to the cluster.
 	d, err := intent.Ready(r.Context(), h.appIntent, appNS)
 	if err == nil {
 		// The other products of the Organization that the Blueprint's card depends on.
@@ -947,6 +962,12 @@ func validateApplicationInstallRequest(req applicationInstallRequest) (string, b
 	return "", true
 }
 
+// mayInstallPlatformComponent: a sovereign-admin, never a session confined to an Organization.
+func mayInstallPlatformComponent(r *http.Request) bool {
+	claims := auth.ClaimsFromContext(r.Context())
+	return applicationInstallCallerAuthorized(claims) && !auth.ClaimsAreOrgScoped(claims)
+}
+
 // applicationInstallCallerAuthorized — same authorization shape as
 // rbacAssignCallerAuthorized + policyModeCallerAuthorized: realm-role
 // check OR custom `tier` claim. Conservative-by-default: any
@@ -1160,21 +1181,6 @@ func getApplicationCR(
 	)
 }
 
-// blueprintConfigSchema — extracts `spec.configSchema` from the
-// upstream Blueprint's `Raw` field. Returns nil when the Blueprint
-// declares no configSchema (empty schema = no constraints, per
-// validate.Parameters' contract).
-func blueprintConfigSchema(bp *CatalogBlueprint) interface{} {
-	if bp == nil || bp.Raw == nil {
-		return nil
-	}
-	spec, ok := bp.Raw["spec"].(map[string]interface{})
-	if !ok {
-		return nil
-	}
-	return spec["configSchema"]
-}
-
 // applicationSessionToken extracts the catalyst-api session token from
 // the request so the proxy hop to catalyst-catalog carries the same
 // caller identity. We accept either the Authorization header or the
@@ -1195,22 +1201,7 @@ func applicationSessionToken(r *http.Request) string {
 // isValidK8sName checks the RFC 1123 label rules: 1..63 chars,
 // lowercase letters + digits + hyphens, no leading/trailing hyphen.
 func isValidK8sName(s string) bool {
-	if len(s) < 1 || len(s) > 63 {
-		return false
-	}
-	for i, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z':
-		case r >= '0' && r <= '9':
-		case r == '-':
-			if i == 0 || i == len(s)-1 {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
+	return len(validation.IsDNS1123Label(s)) == 0
 }
 
 // isValidOrgRef checks the Organization-reference shape (#3830). The Org

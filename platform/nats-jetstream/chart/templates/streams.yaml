@@ -7,7 +7,7 @@ this one at start and fails while it is absent. Its values are the ones that
 code used to create it with: file storage, limits retention, 14 days, one
 replica. tests/catalyst-org-stream.sh holds the chart and the code to them.
 */}}
-{{- if .Values.catalystStreams.enabled }}
+{{- if and .Values.catalystStreams.enabled (not (include "catalyst-nats.product" .)) }}
 ---
 apiVersion: jetstream.nats.io/v1beta2
 kind: Stream

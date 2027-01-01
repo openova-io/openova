@@ -1,0 +1,84 @@
+# bp-arsvp. An Organization sets modelKey, model.alias and limits.pagesPerDay (configSchema of
+# ../blueprint.yaml, with the same defaults); the platform adds openova.endpoints
+# and openova.identity.
+# Nothing here is a secret.
+
+modelKey:
+  # The key a sovereign-admin issued for this Application at the model gateway, mounted as a file from
+  # mounted/data/<namespace>/shared/model-key-<name>/e1. Off until it is stored, because a Pod waits
+  # for a file that does not exist. While it is off, no page is sent to a model.
+  enabled: false
+  name: arsvp
+
+model:
+  alias: agent-fast
+  baseURL: http://model-gateway.model-gateway.svc.cluster.local:8080/v1
+
+limits:
+  pagesPerDay: 20
+  # Model calls at the same time, for the whole Application.
+  maxConcurrent: 1
+  # Blocks of a page the model gets; the rest of a longer page stays article text.
+  maxBlocks: 400
+  # The extension gives up after 20 seconds.
+  answerTimeout: 19s
+
+identity:
+  # The readers' realm, https://<host>/realms/<realm>. Empty: the one the platform names for the
+  # Organization (openova.identity.issuerURL). Neither: there is no sign-in, and every page is refused.
+  # Never in the order form: the platform registers a client in the realm that stands here.
+  issuerURL: ""
+  # The extension's client in that realm, and the audience its access tokens must carry. Empty:
+  # <namespace>-<release>, cut to 63 characters, because two installs may share a realm. One lower-case DNS
+  # label. The extension asks the backend for it.
+  clientID: ""
+  # Where a Pod reads the realm's signing keys.
+  keycloakURL: http://keycloak.keycloak.svc.cluster.local
+
+# The first one is the id of the extension's `key`; a browser store may give it another.
+extensionIDs:
+  - lkbcgfglbiglkbjefmbfdgpkcaohcpkc
+
+global:
+  # For a Sovereign that pulls from its own registry. Never in the order form: it decides whose image
+  # runs. So no install through the platform can set it yet.
+  imageRegistry: ""
+
+image:
+  repository: ghcr.io/openova-io/openova/arsvp-backend
+  # Empty: appVersion of Chart.yaml.
+  tag: ""
+  # sha256:...; empty: the tag alone.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {cpu: 500m, memory: 128Mi}
+
+telemetry:
+  # The cluster's OpenTelemetry Collector, OTLP over gRPC: http://<service>.<namespace>.svc.cluster.local:<port>.
+  # The network rule goes to that namespace and port, so the Service's port must be the Pod's too. Traces
+  # and metrics hold numbers and fixed words, never a page or its reader. Empty: nothing is sent.
+  endpoint: http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317
+
+openbao:
+  # Empty: the address of the platform's store at its listener stage, global.openbaoListenerStage.
+  addr: ""
+  role: workload
+
+route:
+  # Empty: the host the platform wrote for the endpoint of the card.
+  host: ""
+  parentRef:
+    name: cilium-gateway-console
+    namespace: kube-system
+    sectionName: ""
+
+networkPolicy:
+  enabled: true
+  keycloakNamespace: keycloak
+  modelGatewayNamespace: model-gateway

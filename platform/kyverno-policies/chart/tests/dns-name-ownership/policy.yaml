@@ -1,0 +1,137 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: dns-name-ownership
+  labels:
+    app.kubernetes.io/name: bp-kyverno
+    app.kubernetes.io/component: compliance-policy
+    catalyst.openova.io/policy-tier: compliance
+    catalyst.openova.io/policy-domain: network-exposure
+  annotations:
+    policies.kyverno.io/title: A published DNS name belongs to the namespace that states it
+    policies.kyverno.io/category: catalyst-network-exposure
+    policies.kyverno.io/severity: critical
+    policies.kyverno.io/subject: Service, HTTPRoute
+    policies.kyverno.io/description: >-
+      The names that a Service or an HTTPRoute states for the DNS publisher
+      belong to its namespace: an Organization states names below its own zone,
+      and the platform's names are stated in the platform's namespaces only.
+    catalyst.openova.io/reports-read-checksum: "6bcfde74b9be2bd3"
+spec:
+  # HARDCODED Deny — NOT the bootstrap-window helper. See the header comment.
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["services", "services/status"]
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["v1", "v1beta1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httproutes"]
+  matchConditions:
+    - name: states-a-dns-name
+      expression: >-
+        ['external-dns.alpha.kubernetes.io/hostname', 'external-dns.alpha.kubernetes.io/internal-hostname'].exists(a,
+        object.kind == 'HTTPRoute' ? object.metadata.?annotations[?a].hasValue() :
+        object.metadata.?annotations[?a].orValue('') != '')
+    # Without an old object the API server gives null and the engine an empty
+    # one; the background scan reports nothing of an object being deleted.
+    - name: not-only-being-deleted
+      expression: >-
+        !has(object.metadata.deletionTimestamp) ||
+        (oldObject != null && has(oldObject.metadata) &&
+        ['external-dns.alpha.kubernetes.io/hostname', 'external-dns.alpha.kubernetes.io/internal-hostname'].exists(a,
+        object.metadata.?annotations[?a] != oldObject.metadata.?annotations[?a]))
+  variables:
+    - name: ns
+      expression: "object.metadata.?namespace.orValue('')"
+    - name: platform
+      expression: "variables.ns in ['catalyst-system', 'chargeback', 'gitea', 'grafana', 'harbor', 'keycloak', 'kube-system', 'model-gateway', 'notification', 'oidc-gate', 'openbao', 'powerdns', 'powerdns-admin', 'platform']"
+    # The entries as the publisher reads them; an empty one is no name.
+    - name: entries
+      expression: >-
+        ['external-dns.alpha.kubernetes.io/hostname', 'external-dns.alpha.kubernetes.io/internal-hostname'].filter(a,
+        object.kind == 'HTTPRoute' ? object.metadata.?annotations[?a].hasValue() :
+        object.metadata.?annotations[?a].orValue('') != '')
+        .map(a, object.metadata.annotations[a]).join(',').replace(' ', '').split(',')
+    - name: names
+      expression: "variables.entries.filter(n, n != '')"
+    - name: gateways
+      expression: >-
+        dyn(resource.List("gateway.networking.k8s.io/v1", "gateways", "kube-system").items)
+    # The hosts of the platform's own listeners, one list for each Gateway.
+    - name: platformHosts
+      expression: >-
+        variables.gateways.map(g, g.spec.?listeners.orValue([]).filter(l,
+        !l.name.startsWith('console-https-') && !l.name.startsWith('console-http-') && !l.name.startsWith('console-tls-'))
+        .map(l, l.?hostname.orValue('')))
+    # The listeners of the Organizations' zones, one list for each Gateway. A
+    # zone that is, or holds, a host of the platform is no Organization's.
+    - name: organizationListeners
+      expression: >-
+        variables.gateways.map(g, g.spec.?listeners.orValue([]).filter(l,
+        l.name.startsWith('console-https-') && l.?hostname.orValue('').startsWith('*.') &&
+        !variables.platformHosts.exists(hosts, hosts.exists(p, p == l.hostname || p.endsWith(l.hostname.substring(1))))))
+    # The zones of this namespace: those of the listeners that admit it.
+    - name: ownZones
+      expression: >-
+        variables.organizationListeners.map(ls, ls.filter(l,
+        l.?allowedRoutes.?namespaces.?selector.?matchExpressions.orValue([]).exists(e,
+        e.operator == 'In' && variables.ns in e.?values.orValue([])))
+        .map(l, l.hostname.substring(2))).filter(zones, size(zones) > 0)
+    # The names of the zone of any Organization: below it, the zone itself and a
+    # wildcard over it.
+    - name: organizationNames
+      expression: >-
+        variables.names.filter(n, variables.organizationListeners.exists(ls, ls.exists(l,
+        ('.' + n).endsWith(l.hostname.substring(1)) ||
+        (n.startsWith('*.') && l.hostname.endsWith(n.substring(1))))))
+    # The names this namespace may not state.
+    - name: refusedNames
+      expression: >-
+        variables.platform ? variables.organizationNames :
+        variables.names.filter(n, n.startsWith('*.') || n.startsWith('console.') ||
+        !variables.ownZones.exists(zones, zones.exists(z, n.endsWith('.' + z))))
+    - name: malformedNames
+      expression: >-
+        variables.names.filter(n, size(n) > 253 ||
+        !n.matches(r'^(\*\.)?[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$'))
+  validations:
+    - expression: "!('' in variables.entries)"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: an entry of its list of DNS names is empty' +
+        (object.kind == 'HTTPRoute' ? ', and an empty name of a route stands for every host of its listener' : '') +
+        '. Take out the comma without a name, or take the annotation off when no name is meant.'
+      message: An entry of a list of DNS names is empty.
+    - expression: "size(variables.malformedNames) == 0"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: a DNS name is not written as a host name, in lower case, without a trailing dot, a port and an underscore: "' +
+        variables.malformedNames.join('", "') + '".'
+      message: A DNS name is written as a host name, in lower case, without a trailing dot, a port and an underscore.
+    - expression: "variables.platform || size(variables.gateways) > 0"
+      message: >-
+        The object is refused: the platform's Gateways could not be found, so the
+        owner of its DNS names is not known. Try again when they stand.
+    - expression: "variables.platform || size(variables.refusedNames) == 0"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: the namespace ' + variables.ns + ' does not own the DNS name ' + variables.refusedNames.map(n, n +
+        (n.startsWith('*.') ? ' (a wildcard covers names of more than one owner)' :
+        n.startsWith('console.') ? ' (the owner is the console of the platform)' :
+        ' (it is not below a zone of this namespace)')).join(', ') + '. ' +
+        (size(variables.ownZones) > 0 ?
+        'It states names as <name>.<zone>, and its zone is ' + variables.ownZones.map(zones, zones.join(', ')).join(', ') + '.' :
+        'No listener of the platform names a zone for it. An Organization that is being created gets its zone with its listener; try again when that stands.')
+      message: The namespace of the object does not own a DNS name it states.
+    - expression: "!variables.platform || size(variables.refusedNames) == 0"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: the platform states no DNS name of an Organization: ' + variables.refusedNames.join(', ') + '.'
+      message: A namespace of the platform states no DNS name of an Organization.

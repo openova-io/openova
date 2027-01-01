@@ -11,32 +11,42 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
 
-// TestProbeKeyAnswers: 200 is a live key, InvalidClientTokenId alone is a dead
-// one, and every other answer, or none, leaves the state of the key not known
-// with no value of the key in the error.
+// TestProbeKeyAnswers: 200 is a live key; InvalidClientTokenId is a dead one,
+// and so is SignatureDoesNotMatch from a service whose clock agrees; every
+// other answer, or none, leaves the state of the key not known with no value of
+// the key in the error.
 func TestProbeKeyAnswers(t *testing.T) {
 	fault := func(code string) string {
 		return `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>` + code +
 			`</Code><Message>recorded fixture-access</Message></Error><RequestId>r</RequestId></ErrorResponse>`
 	}
+	const sameClock, wrongClock, noClock = "Mon, 01 Dec 2025 08:00:03 GMT", "Mon, 01 Dec 2025 08:20:00 GMT", ""
 	for _, tc := range []struct {
 		name     string
 		status   int
 		body     string
+		date     string
 		accepted bool
 		known    bool
 	}{
-		{"live", http.StatusOK, "<GetCallerIdentityResponse/>", true, true},
-		{"deleted or inactive", http.StatusForbidden, fault("InvalidClientTokenId"), false, true},
-		{"a wrong clock or secret", http.StatusForbidden, fault("SignatureDoesNotMatch"), false, false},
-		{"403 that is no answer of the service", http.StatusForbidden, "<html>InvalidClientTokenId", false, false},
-		{"throttled", http.StatusBadRequest, fault("Throttling"), false, false},
-		{"5xx", http.StatusServiceUnavailable, fault("InvalidClientTokenId"), false, false},
+		{"live", http.StatusOK, "<GetCallerIdentityResponse/>", sameClock, true, true},
+		{"deleted or inactive", http.StatusForbidden, fault("InvalidClientTokenId"), noClock, false, true},
+		{"a wrong secret", http.StatusForbidden, fault("SignatureDoesNotMatch"), sameClock, false, true},
+		{"a wrong clock", http.StatusForbidden, fault("SignatureDoesNotMatch"), wrongClock, false, false},
+		{"a wrong secret or clock", http.StatusForbidden, fault("SignatureDoesNotMatch"), noClock, false, false},
+		{"a wrong secret without status 403", http.StatusBadRequest, fault("SignatureDoesNotMatch"), sameClock, false, false},
+		{"403 that is no answer of the service", http.StatusForbidden, "<html>InvalidClientTokenId", sameClock, false, false},
+		{"throttled", http.StatusBadRequest, fault("Throttling"), sameClock, false, false},
+		{"5xx", http.StatusServiceUnavailable, fault("InvalidClientTokenId"), sameClock, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Query().Get("Action") != "GetCallerIdentity" || r.Header.Get("Authorization") == "" {
 					t.Errorf("the probe sent %s %s", r.Method, r.URL)
+				}
+				w.Header()["Date"] = []string{tc.date}
+				if tc.date == noClock {
+					w.Header()["Date"] = nil
 				}
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))

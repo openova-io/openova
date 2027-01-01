@@ -31,13 +31,7 @@ notification service sends the sign-in codes for other mailboxes there. One that
 offers a service itself keeps only the address of its own, to register the
 Sovereigns it creates. */}}
 {{- $notification := .Values.catalystApi.notification }}
-{{- $parentNotify := "" }}
-{{- if and $notification.parentURL (eq ($notification.mailMode | default "local") "local") (not $notification.offerDomain) }}
-{{- if not (regexMatch `^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$` $notification.parentURL) }}
-{{- fail (printf "catalystApi.notification.parentURL %q is not https://<host>, without port, path or closing slash" $notification.parentURL) }}
-{{- end }}
-{{- $parentNotify = $notification.parentURL }}
-{{- end }}
+{{- $parentNotify := include "catalyst.parentNotify" . }}
 {{- if $janitor.destructive }}
 {{- if not (trim (toString ($janitor.activeDeploymentIds | default ""))) }}
 {{- fail "catalystApi.janitor.destructive=true requires a non-empty catalystApi.janitor.activeDeploymentIds — arming the janitor's cloud-resource deletes with no explicit protect-list leaves the live Sovereign's survival dependent on status inference alone (#4466). Set activeDeploymentIds to the deployment id(s) that must never be reaped, or leave destructive unset for log-only mode." }}
@@ -873,11 +867,10 @@ spec:
             - name: CATALYST_ORG_DNS
               value: {{ .Values.global.orgDNS | default "central" | quote }}
             # CATALYST_ORG_POOL_DOMAINS: the parent domains the console's Create Organization
-            # form offers and the create handler accepts: the pool zones the parent recorded
-            # (global.orgPoolDomains), else the Sovereign's own domain when it writes its
-            # Organization names itself, else the seeded set of the org services.
+            # form offers and the create handler accepts: the list of the org services
+            # (org-services/_org-pool-helpers.tpl).
             - name: CATALYST_ORG_POOL_DOMAINS
-              value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary .Values.global.sovereignFQDN .Values.orgServices.provisioning.seededPoolDomains) | quote }}
+              value: {{ include "catalyst.orgPoolDomains" . | fromJsonArray | join "," | quote }}
             # The console's own Gateway, which the organization-controller gives
             # an Organization's listener pair: an Organization's application
             # routes (bp-agenity, bp-openova-mcp, the initial Applications)
@@ -1114,6 +1107,22 @@ spec:
             # address and never skips the verification.
             - name: CATALYST_OPENBAO_CA_FILE
               value: '{{ if .Values.global.sovereignFQDN }}/etc/openbao-listener-ca/ca.crt{{ end }}'
+            # CATALYST_INSTALL_VAULT_* (SEC-654) — the store of this cluster
+            # that keeps the keys given for an installation or a wipe, sealed,
+            # until that work has ended. Settings of their own, rendered in
+            # every mode: a parent without global.sovereignFQDN has no
+            # CATALYST_OPENBAO_ADDR and installs others. Without a store that
+            # answers here no installation starts. The namespace is the first
+            # segment of the entry's path; the role workload reads only the
+            # subtree of this Pod's namespace and service account.
+            - name: CATALYST_INSTALL_VAULT_ADDR
+              value: {{ .Values.catalystApi.openbaoAddr | default (include "openova.openbao.address" .) | quote }}
+            - name: CATALYST_INSTALL_VAULT_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
+            - name: CATALYST_INSTALL_VAULT_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             # CATALYST_OPENBAO_K8S_AUTH_ROLE (#3376) — Sovereign handover-
             # archive receiver auth. When set, catalyst-api logs in to
             # OpenBao via the Kubernetes auth method using this Pod's
@@ -1820,15 +1829,16 @@ spec:
               # stalled Pending 48+min waiting for scheduling headroom.
               # Actual steady-state usage observed at ~80-120Mi via
               # kubectl top; the 96Mi request fits comfortably with
-              # ~16Mi headroom. limit stays at 4Gi (multi-region
+              # ~16Mi headroom. The limit stays far above it (multi-region
               # helmwatch + tofu plan still need burst budget).
               #
               # 🛑 THE ~80-120Mi BASIS ABOVE NO LONGER DESCRIBES THIS BINARY
               # (measured on a test Sovereign 2026-08-04, #5642). Do not re-cite it to
-              # justify 96Mi, and do not "fix" this by raising the LIMIT.
+              # justify 96Mi, and do not "fix" this by raising the LIMIT (the
+              # limit below is sized for the engine, SOV-699, not for a leak).
               #
               # Live readings, catalyst-system/catalyst-api on a test Sovereign:
-              #   requests 96Mi / limits 4Gi, qosClass Burstable
+              #   requests 96Mi / limits 4Gi (then), qosClass Burstable
               #   restartCount 22, lastState OOMKilled exit 137
               #   kubectl top: 2678Mi   (27.9x the request)
               #   floor ~1min after a FRESH process start: 559Mi
@@ -1868,8 +1878,19 @@ spec:
               # /snapshot polls hit during phase 1. Bumped to 4Gi for
               # headroom — same machine has plenty (Hetzner CPX42 mothership
               # node is 16GB-resident).
-              cpu: 2000m
-              memory: 4Gi
+              # SOV-699: the engine (tofu and one provider program per cloud)
+              # runs as child processes INSIDE this container, so these limits
+              # are shared by the API and the engine. At 2000m / 4Gi the
+              # removal of an installation on two clouds used nearly all of
+              # the processor time and most of the memory, and the kernel held
+              # back every process of the container, the API too: no request
+              # was answered for 49 s. Now twice the processor time and 2Gi
+              # more. They are a ceiling, not a reservation: the request is
+              # unchanged. Both forms of this
+              # Deployment carry the same figures
+              # (tests/api-stays-up-while-the-engine-works.sh).
+              cpu: {{ .Values.catalystApi.resources.limits.cpu }}
+              memory: {{ .Values.catalystApi.resources.limits.memory }}
           # Liveness vs readiness — the split is REQUIRED, not cosmetic
           # (issue #530). /healthz is liveness: it returns 200 whenever
           # the catalyst-api process is up and the HTTP server is
@@ -1908,7 +1929,7 @@ spec:
           # AddCluster per region, each probing the Optional GroupVersions)
           # BEFORE it listens. With one region's API server down that boot
           # takes a probe timeout per unreachable region, and a restart then
-          # races the liveness window above (initialDelay 3 + 10 s x 3 = 33 s):
+          # raced the liveness window of that time (initialDelay 3 + 10 s x 3 = 33 s):
           # the kubelet killed it mid-boot and the region-kill drill failed on
           # the API of the surviving region. The startup probe holds liveness
           # off until /healthz answers once (same endpoint, so a hung process
@@ -1919,18 +1940,29 @@ spec:
               port: 8080
             periodSeconds: 5
             failureThreshold: 36
+          # The times allow for a BUSY container (SOV-699). With the defaults
+          # (an answer within 1 s, three misses in a row) the kubelet restarted
+          # an API that was only slow beside its engine, and the wipe it was
+          # running stood still. An answer may take 5 s, and only 12 misses in
+          # a row, about two minutes without one answer, count as a hung
+          # process: more than twice the 49 s measured. Readiness allows the
+          # same 5 s, so that a slow answer does not take the only replica out
+          # of the Service.
           livenessProbe:
             httpGet:
               path: /healthz
               port: 8080
             initialDelaySeconds: 3
             periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 12
           readinessProbe:
             httpGet:
               path: /readyz
               port: 8080
             initialDelaySeconds: 2
             periodSeconds: 5
+            timeoutSeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
             # readOnlyRootFilesystem deliberately false: the bootstrap installer
@@ -1999,7 +2031,9 @@ spec:
             # audience openbao, at /var/run/secrets/openova-token/token: the
             # file catalyst-api logs in to OpenBao with (Kubernetes auth, role
             # workload) to read the Gitea token of each robot
-            # (RobotTokenFile in internal/intent/tokens.go).
+            # (RobotTokenFile in internal/intent/tokens.go) and to keep the
+            # keys given for an installation (SEC-654,
+            # internal/modelkeys/installkeys.go).
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
@@ -2012,6 +2046,12 @@ spec:
             # of its flag --disposition-account.
             - name: access-disposition
               mountPath: /var/run/secrets/access-disposition
+              readOnly: true
+            # vm-migration-token (SEC-639) — this Pod's own service-account
+            # token of audience vm-migration: the Bearer of the machine list
+            # of a migration source (IdentityFile in internal/migration).
+            - name: vm-migration-token
+              mountPath: /var/run/secrets/vm-migration
               readOnly: true
             # notification-token (ADR-0044) — this Pod's own service-account
             # token of audience notification: the Bearer catalyst-api calls
@@ -2121,6 +2161,14 @@ spec:
             sources:
               - serviceAccountToken:
                   audience: access-disposition
+                  expirationSeconds: 3600
+                  path: token
+        # vm-migration-token (SEC-639) — see its volumeMount above.
+        - name: vm-migration-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: vm-migration
                   expirationSeconds: 3600
                   path: token
         # notification-token (ADR-0044) — see its volumeMount above.

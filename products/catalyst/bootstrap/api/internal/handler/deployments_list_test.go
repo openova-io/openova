@@ -26,12 +26,12 @@ import (
 // test can register multiple owners and assert they get filtered.
 func newDepListEntry(h *Handler, id, owner, status string, adopted bool) {
 	dep := &Deployment{
-		ID:        id,
-		Status:    status,
-		Request:   provisioner.Request{SovereignFQDN: id + ".example.com", Region: "fsn1"},
-		StartedAt: time.Now().Add(-5 * time.Minute),
-		eventsCh:  make(chan provisioner.Event),
-		done:      make(chan struct{}),
+		ID:         id,
+		Status:     status,
+		Request:    provisioner.Request{SovereignFQDN: id + ".example.com", Region: "fsn1"},
+		StartedAt:  time.Now().Add(-5 * time.Minute),
+		eventsCh:   make(chan provisioner.Event),
+		done:       make(chan struct{}),
 		OwnerEmail: owner,
 	}
 	close(dep.eventsCh)

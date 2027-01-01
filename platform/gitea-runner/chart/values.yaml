@@ -1,0 +1,108 @@
+# Values of bp-gitea-runner. platform/gitea-runner/README.md explains them.
+#
+# Amounts are whole numbers in the unit of their name (cpuMillis, memoryMiB,
+# ephemeralStorageMiB), because the chart computes the namespace quota from
+# them (templates/quota.yaml).
+
+global:
+  # Registry prefix of the images (the Sovereign's own registry after the
+  # cutover, which sets it).
+  imageRegistry: ""
+  # The registry the images come from while imageRegistry is empty. The
+  # installation names it. Both empty: the public registry of each image.
+  registryMirror: ""
+
+runner:
+  # The runner's name in Gitea. Empty: the namespace of the release.
+  name: ""
+  image:
+    repository: proxy-dockerhub/gitea/runner
+    tag: 6.2.1
+    digest: sha256:cb9bf40fc1909f1443920a6970ebfa084a1285f2df0cbef884018a373ef0bbf0
+  # Jobs the runner takes at once; each is one Pod. Jobs above it wait in
+  # Gitea, where no autoscaler sees them, so it is at least the number of jobs
+  # the largest node group holds (ADR-0064).
+  capacity: 20
+  # An upgrade or a restart of the runner takes no new job and waits this long
+  # for the running ones; a job still running then is cancelled.
+  shutdownMinutes: 60
+  requests:
+    cpuMillis: 200
+    memoryMiB: 256
+    ephemeralStorageMiB: 512
+  limits:
+    cpuMillis: 2000
+    memoryMiB: 1024
+    ephemeralStorageMiB: 2048
+  # The registration and the actions the runner fetched.
+  storage:
+    sizeGiB: 5
+    # Empty: the default class of the cluster.
+    className: ""
+
+gitea:
+  # Where the runner polls for jobs.
+  instanceURL: http://gitea-http.gitea.svc.cluster.local:3000
+  # The public host of that Gitea, for example gitea.<sovereign FQDN>. Gitea
+  # writes this address into a job, so a checkout goes there, through the
+  # gateway on 443. Empty: only the in-cluster address is open.
+  publicHost: ""
+
+registration:
+  # The registration token is read from OpenBao as a mounted file, key value of
+  #   mounted/data/<namespace>/sa/gitea-runner/<name>/e<epoch>
+  # Whoever installs the runner writes it there. No Secret object holds it and
+  # no job Pod sees it.
+  name: registration-token
+  epoch: 1
+
+openbao:
+  # Empty: this region's OpenBao.
+  address: ""
+
+jobs:
+  # The label a workflow names in runs-on, and the image its Pod runs. The
+  # image carries git and node; it needs a pinned tag and digest. A path that
+  # begins with proxy-<upstream>/ is taken from the registry above; any other
+  # reference stands as it is written.
+  label: ubuntu-latest
+  image: proxy-dockerhub/gitea/runner-images:ubuntu-24.04-v26.12.28@sha256:ad8c3a6b640493fd725c3f6b86818be8c9770939a2592011702cd0bc00cac61a
+  imagePullSecrets: []
+  timeoutMinutes: 180
+  # The job node group: the job's Pod selects openova.io/ci-pool=<value> and
+  # tolerates the taint of that key and value. Empty: any node of the cluster,
+  # for a Sovereign without a node group for jobs.
+  nodePool: ci
+  # Every container of a job's Pod carries these, whatever the workflow says:
+  # the autoscaler and the scheduler count requests and nothing else.
+  requests:
+    cpuMillis: 2000
+    memoryMiB: 4096
+    ephemeralStorageMiB: 10240
+  limits:
+    cpuMillis: 4000
+    memoryMiB: 8192
+    ephemeralStorageMiB: 20480
+  # The same for each service container a workflow names (services:).
+  services:
+    # How many of them the quota counts for each job.
+    countedPerJob: 2
+    requests:
+      cpuMillis: 250
+      memoryMiB: 512
+      ephemeralStorageMiB: 1024
+    limits:
+      cpuMillis: 1000
+      memoryMiB: 1024
+      ephemeralStorageMiB: 5120
+
+quota:
+  # Job Pods the namespace admits above runner.capacity, at least one. The
+  # room is for Pods that are still ending while the next job starts: a Pod
+  # refused by quota fails its job, it does not wait.
+  podsAboveCapacity: 5
+
+network:
+  # DNS names a job may open on 443 beside Gitea, for example the registry of
+  # this Sovereign. Empty: none.
+  jobHosts: []

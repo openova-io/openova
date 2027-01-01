@@ -21,7 +21,9 @@ renders a new Job, which Helm creates while it deletes the old one; the same
 values render the same Job, which an upgrade leaves as it is. The Pod carries
 the chart's version as a label, so each version runs the Job once more. The Job
 is no hook: Helm would wait for it, and slot 86 of the kit must not wait.
-Rendered on the condition of the SecretProviderClass, with the same path.
+Rendered on the condition of the SecretProviderClass, with the same path. The
+ServiceAccount and the trust anchor are the secrets library's
+(generated-secrets.yaml), rendered on that condition too.
 */ -}}
 {{- define "kagent.podcertCAPoolsPod" -}}
 metadata:
@@ -96,17 +98,6 @@ spec:
 {{- $sa := printf "%s-secrets-birth" .Release.Name }}
 {{- $ca := printf "%s-openbao-ca" $sa }}
 {{- $pod := include "kagent.podcertCAPoolsPod" (dict "ctx" . "serviceAccount" $sa "listenerCA" $ca) }}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $sa }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    app.kubernetes.io/name: secrets-birth
-    catalyst.openova.io/component: podcert-ca-pools
-automountServiceAccountToken: false
-{{ include "openova.openbao.listenerTrust" (dict "name" $ca "namespace" .Release.Namespace) }}
----
 apiVersion: batch/v1
 kind: Job
 metadata:

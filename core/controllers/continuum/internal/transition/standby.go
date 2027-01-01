@@ -31,9 +31,10 @@ import (
 //
 // The request is taken back after more than RegionLoss of a lost region, or of
 // readings in which the peer never followed for StandbyHold: with the bound
-// above this keeps the field from flapping. A reading that says nothing
-// (StandbyStream.Streams Unknown) counts for neither. Whatever makes the writer
-// wait and is not released is said on the record (writesWait).
+// above this keeps the field from flapping, and settingWaits does where two
+// regions judge the standby differently or it comes and goes all day. A reading
+// that says nothing (StandbyStream.Streams Unknown) counts for neither. Whatever
+// makes the writer wait and is not released is said on the record (writesWait).
 //
 // It is not taken back while the database of another region runs as a primary
 // too (otherPrimary): the writer would then confirm alone beside a second one.
@@ -44,9 +45,11 @@ import (
 // or whose move hangs (withStandbys): what holds a group up may belong to
 // somebody else and may last, and the writer would wait as long.
 //
-// Only the holder of the writer lease commits, and no other region is promoted
-// while the lease is held, so the requirement is never dropped by a writer that
-// another region is about to replace.
+// With a writer lease the request is made and kept also while the holder lies
+// beside the standby. That region cannot tell the writer to stop waiting once it
+// is gone or cut off, so writes wait until the writer's own region holds the
+// lease. To let them go on would be wrong: the holder can promote its copy, and
+// then both regions confirm. Neither goes on alone without the right (right.go).
 
 // CaughtUpLagBytes is how far a streaming standby may be behind the writer and
 // still count as caught up: one WAL segment.
@@ -224,13 +227,11 @@ func notCovered(m Member, r string, v View) bool {
 // gone nobody could take the request back ("" = somebody could).
 func (p Policy) notReleasable(sr string) string {
 	switch {
-	case p.GitWriterMoves:
-		return ""
 	case p.GitRegion == "":
 		return "Continuum was not told in which region its Git server lies, so it cannot promise to stop waiting for the standby in " + sr + " once that region is gone"
 	case len(p.SovereignRegions) > 0 && !slices.Contains(p.SovereignRegions, p.GitRegion):
 		return "the region Continuum was told its Git server lies in, " + p.GitRegion + ", is none of this Sovereign's (" + strings.Join(p.SovereignRegions, ", ") + "), so it cannot promise to stop waiting for the standby in " + sr + " once that region is gone"
-	case p.GitRegion == sr:
+	case p.GitRegion == sr && !p.Fenced:
 		return "the Git server that Continuum writes to lies in " + sr + ", so with that region gone nobody could tell the writer to stop waiting for its standby there; no write waits for it"
 	}
 	return ""
@@ -240,6 +241,9 @@ func (p Policy) notReleasable(sr string) string {
 // sr, and why. A region that does not answer Continuum while its database
 // still streams has lost nothing.
 func standbyGone(m Member, writer, sr string, v View, p Policy) (string, bool) {
+	if p.GitUnknown != "" {
+		return "", false
+	}
 	if why := p.notReleasable(sr); why != "" {
 		return why, true
 	}
@@ -351,10 +355,12 @@ func waitsFor(m Member, writer, sr string, v View, p Policy) string {
 	ms := rv.Members[m.Key()]
 	s := stream(m, writer, v)
 	switch {
+	case p.GitUnknown != "":
+		return p.GitUnknown
+	case s != nil && s.AheadBytes > 0:
+		return s.aheadIn(sr)
 	case p.notReleasable(sr) != "":
 		return p.notReleasable(sr)
-	case s != nil && s.AheadBytes > 0:
-		return fmt.Sprintf("the peer region holds writes the local region lacks (%d bytes in %s): do not clone the database in %s again, it is the source; a sovereign-admin decides whether the writer moves there (the runbook tells how)", s.AheadBytes, sr, sr)
 	case !rv.Reachable:
 		return "region " + sr + " does not answer"
 	case !ms.Observed || ms.AppliedPrimary != writer:
@@ -371,7 +377,12 @@ func waitsFor(m Member, writer, sr string, v View, p Policy) string {
 	if !lasted(v.Standbys[m.Key()][writer].CaughtUpSince, v.Now) {
 		return fmt.Sprintf("the standby in %s has caught up for less than %s", sr, StandbyHold)
 	}
-	return ""
+	return settingWaits(m, writer, v)
+}
+
+// aheadIn says that the peer in sr is ahead and what must not be done to it.
+func (s *StandbyStream) aheadIn(sr string) string {
+	return fmt.Sprintf("the peer region holds writes the local region lacks (%d bytes in %s): do not clone the database in %s again, it is the source; a sovereign-admin decides whether the writer moves there (the runbook tells how)", s.AheadBytes, sr, sr)
 }
 
 // notApplying reports that the writer's file asks for its standby and the
@@ -387,27 +398,37 @@ func standbyReleased(g Group, v View, p Policy) string {
 	var out []string
 	for _, m := range g.Members {
 		for _, r := range m.Regions {
-			f := v.Files[m.Key()][r].Fields
-			unpinned := stream(m, r, v).notApplying(f.PeerStandby)
-			if sr := standbyRegion(m, r); m.Stateful && sr != "" && f.Primary == r && (!f.PeerStandby || unpinned) && declared(m, r, v) {
-				why := waitsFor(m, r, sr, v, p)
-				switch {
-				case unpinned:
-					why = "the writer's file asks for the standby in " + sr + " and the writer's Cluster does not name it yet"
-				case why == "":
-					why = "the standby in " + sr + " has caught up"
-				}
-				out = append(out, fmt.Sprintf("%s: not yet protected against the loss of region %s, a write confirmed there may not be in %s: %s", m.App, r, sr, why))
+			if why := unprotected(m, r, v, p); why != "" {
+				out = append(out, m.App+": "+why)
 			}
 		}
 	}
 	return strings.Join(out, "; ")
 }
 
+// unprotected says why the member's writer in r does not wait for its peer (""
+// = it does, or nothing can be said of it).
+func unprotected(m Member, r string, v View, p Policy) string {
+	f := v.Files[m.Key()][r].Fields
+	unpinned := stream(m, r, v).notApplying(f.PeerStandby)
+	sr := standbyRegion(m, r)
+	if !m.Stateful || sr == "" || f.Primary != r || f.PeerStandby && !unpinned || !declared(m, r, v) {
+		return ""
+	}
+	why := waitsFor(m, r, sr, v, p)
+	switch {
+	case unpinned:
+		why = "the writer's file asks for the standby in " + sr + " and the writer's Cluster does not name it yet"
+	case why == "":
+		why = "the standby in " + sr + " has caught up"
+	}
+	return fmt.Sprintf("not yet protected against the loss of region %s, a write confirmed there may not be in %s: %s", r, sr, why)
+}
+
 // standbyWaiting names every writer whose writes may have waited for longer
 // than StandbyHold, with what for, and every writer whose peer keeps its WAL
 // without applying it.
-func standbyWaiting(g Group, v View) string {
+func standbyWaiting(g Group, v View, p Policy) string {
 	var out []string
 	for _, m := range g.Members {
 		for _, r := range m.Regions {
@@ -419,6 +440,8 @@ func standbyWaiting(g Group, v View) string {
 			if why := s.writesWait(); why != "" && lasted(c.WaitingSince, v.Now) {
 				if second := otherPrimary(m, r, v); second != "" {
 					why += fmt.Sprintf("; this wait is not ended, because the database in %s runs as a primary too: a sovereign-admin decides which one stays", second)
+				} else if p.GitUnknown != "" {
+					why += "; this wait is not ended now, because " + p.GitUnknown
 				}
 				out = append(out, fmt.Sprintf("%s: writes in %s may be waiting: %s", m.App, r, why))
 			}

@@ -15,14 +15,14 @@
 // console backend has been OBSERVED and reached a terminal state. These
 // tests prove the three behaviours that matter:
 //
-//   1. slow-but-healthy 2-region: an early HR is Ready at sync but the
-//      sentinel appears LATER — the watch must DEFER ready until the
-//      sentinel installs, and then classify OutcomeReady (no false-fail).
-//   2. genuinely-broken (never installs): the sentinel never appears — the
-//      watch must NOT false-ready; it runs to WatchTimeout → OutcomeTimeout
-//      (which the handler maps to status=failed).
-//   3. genuinely-broken (install fails): the sentinel reaches StateFailed —
-//      the watch must classify OutcomeFailed, never OutcomeReady.
+//  1. slow-but-healthy 2-region: an early HR is Ready at sync but the
+//     sentinel appears LATER — the watch must DEFER ready until the
+//     sentinel installs, and then classify OutcomeReady (no false-fail).
+//  2. genuinely-broken (never installs): the sentinel never appears — the
+//     watch must NOT false-ready; it runs to WatchTimeout → OutcomeTimeout
+//     (which the handler maps to status=failed).
+//  3. genuinely-broken (install fails): the sentinel reaches StateFailed —
+//     the watch must classify OutcomeFailed, never OutcomeReady.
 //
 // The companion control assertion in test (1) proves the gate is
 // load-bearing: with an EMPTY sentinel the exact same early-only fixture

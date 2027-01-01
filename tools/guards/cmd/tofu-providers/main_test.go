@@ -7,19 +7,41 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-const (
-	dWidget = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
-	dGadget = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	dRandom = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+// The zips of the three stand-in packages and the digests of their indexes.
+var (
+	zWidget, dWidget = standIn("1", "2")
+	zGadget, dGadget = standIn("3", "4")
+	zRandom, dRandom = standIn("5", "6")
 )
+
+func standIn(amd, arm string) ([]zipFact, string) {
+	zips := []zipFact{{platform: "linux/amd64", size: 11, sum: "sha256:" + strings.Repeat(amd, 64)}, {platform: "linux/arm64", size: 12, sum: "sha256:" + strings.Repeat(arm, 64)}}
+	d, err := indexDigest(zips)
+	if err != nil {
+		panic(err)
+	}
+	return zips, d
+}
+
+// listed is the entry of a package in a pack's list, with the lines of its zips.
+func listed(line string, zips []zipFact) string {
+	line += "\n"
+	for _, z := range zips {
+		line += fmt.Sprintf("  %s %d %s\n", z.platform, z.size, z.sum)
+	}
+	return line
+}
 
 // tree is a repository the tests build: two packs (alpha, beta), their modules,
 // lock files and lists, and the shared list as write-list.sh writes it.
@@ -50,7 +72,11 @@ func lock(pins ...string) string {
 	var b strings.Builder
 	b.WriteString("# This file is maintained automatically by \"tofu init\".\n")
 	for i := 0; i < len(pins); i += 2 {
-		b.WriteString("\nprovider \"registry.opentofu.org/" + pins[i] + "\" {\n  version     = \"" + pins[i+1] + "\"\n  constraints = \"~> 1.0\"\n  hashes = [\n    \"zh:00\",\n  ]\n}\n")
+		b.WriteString("\nprovider \"registry.opentofu.org/" + pins[i] + "\" {\n  version     = \"" + pins[i+1] + "\"\n  constraints = \"~> 1.0\"\n  hashes = [\n    \"zh:00\",\n")
+		for _, z := range map[string][]zipFact{"acme/widget": zWidget, "acme/gadget": zGadget, "hashicorp/random": zRandom}[pins[i]] {
+			b.WriteString("    \"zh:" + strings.TrimPrefix(z.sum, "sha256:") + "\",\n")
+		}
+		b.WriteString("  ]\n}\n")
 	}
 	return b.String()
 }
@@ -94,11 +120,11 @@ spec:
 }
 `)
 	tr.write("infra/providers/alpha/.terraform.lock.hcl", lock("acme/widget", "1.4.0", "hashicorp/random", "3.9.1"))
-	tr.write("infra/providers/alpha/"+packListName, "# alpha's packages\n\nregistry.opentofu.org/acme/widget 1.4.0 "+dWidget+"\nregistry.opentofu.org/hashicorp/random 3.9.1 "+dRandom+"\n")
+	tr.write("infra/providers/alpha/"+packListName, "# alpha's packages\n\n"+listed("registry.opentofu.org/acme/widget 1.4.0 "+dWidget, zWidget)+listed("registry.opentofu.org/hashicorp/random 3.9.1 "+dRandom, zRandom))
 	tr.write("infra/providers/beta/pack.yaml", "spec:\n  tofuProviders: [{source: registry.opentofu.org/acme/gadget}]\n")
 	tr.write("infra/providers/beta/versions.tf", "terraform {\n  required_providers {\n    gadget = { source = \"acme/gadget\", version = \"!= 2.0.0, <= 2.1.0\" }\n  }\n}\n")
 	tr.write("infra/providers/beta/.terraform.lock.hcl", lock("acme/gadget", "2.1.0"))
-	tr.write("infra/providers/beta/"+packListName, "registry.opentofu.org/acme/gadget 2.1.0 "+dGadget+"\n")
+	tr.write("infra/providers/beta/"+packListName, listed("registry.opentofu.org/acme/gadget 2.1.0 "+dGadget, zGadget))
 	tr.regenerate()
 	return tr
 }
@@ -268,7 +294,7 @@ func blobOf(t *testing.T, dir, d string) []byte {
 
 func TestTofuProvidersPackIsDeterministic(t *testing.T) {
 	zips := t.TempDir()
-	z, err := writeStub(zips, "registry.opentofu.org/acme/widget", "1.4.0")
+	z, err := writeStub(zips, "registry.opentofu.org/acme/widget", "1.4.0", "linux/amd64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +306,7 @@ func TestTofuProvidersPackIsDeterministic(t *testing.T) {
 		t.Fatalf("the stub is not one executable terraform-provider-widget_v1.4.0: %v", err)
 	}
 	_ = zr.Close()
-	z2, _ := writeStub(t.TempDir(), "registry.opentofu.org/acme/widget", "1.4.0")
+	z2, _ := writeStub(t.TempDir(), "registry.opentofu.org/acme/widget", "1.4.0", "linux/amd64")
 	if readFile(t, "/", z) != readFile(t, "/", z2) {
 		t.Fatalf("two stubs of one version differ")
 	}
@@ -330,7 +356,7 @@ func TestTofuProvidersPackIsDeterministic(t *testing.T) {
 }
 
 func TestTofuProvidersServeAnswersTheMirror(t *testing.T) {
-	z, err := writeStub(t.TempDir(), "registry.opentofu.org/acme/widget", "1.4.0")
+	z, err := writeStub(t.TempDir(), "registry.opentofu.org/acme/widget", "1.4.0", "linux/amd64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,5 +423,260 @@ func TestTofuProvidersServeAnswersTheMirror(t *testing.T) {
 	}
 	if r, _ := get("GET", "/v2/mirror/acme/widget/blobs/sha256:"+strings.Repeat("0", 64)); r.StatusCode != 404 {
 		t.Fatalf("a blob that does not exist: %d", r.StatusCode)
+	}
+}
+
+// The digest check holds a list against is the one pack gives the zips, and the
+// one of the index the workflow published for the first of these before.
+func TestIndexDigestIsThatOfPack(t *testing.T) {
+	random := []zipFact{
+		{platform: "linux/amd64", size: 6528875, sum: "sha256:624fb6ed552abc34a5aaac41e76a373da65ac08e524b09b672f29c60e6ac896a"},
+		{platform: "linux/arm64", size: 5922309, sum: "sha256:09aaf19b0d22726d2378e0e89fbbefc183494d7bd585759d6c4e69ba50951a2f"},
+	}
+	if d, err := indexDigest(random[:1]); err != nil || d != "sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e" {
+		t.Errorf("the published index of one zip: %s %v", d, err)
+	}
+	var zips []string
+	var facts []zipFact
+	for _, on := range platforms {
+		z, err := writeStub(t.TempDir(), "registry.opentofu.org/acme/widget", "1.4.0", on)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := readFile(t, "/", z)
+		zips = append(zips, z)
+		facts = append(facts, zipFact{platform: on, size: int64(len(b)), sum: digestOf([]byte(b))})
+	}
+	packed, err := packLayout(filepath.Join(t.TempDir(), "l"), "1.4.0", zips)
+	if d, derr := indexDigest(facts); err != nil || derr != nil || d != packed {
+		t.Errorf("pack gives %s, the list's lines %s (%v %v)", packed, d, err, derr)
+	}
+	if _, err := writeStub(t.TempDir(), "registry.opentofu.org/acme/widget", "1.4.0", "linux/riscv64"); err == nil {
+		t.Error("a stub was written for a platform no machine has")
+	}
+}
+
+// Rules L6 and L7: each platform has its zip or its reason, the digest is that
+// of the zips, and a sum the lock file does not hold is not a published one.
+func TestTofuProvidersZips(t *testing.T) {
+	head := func(d string) string { return "registry.opentofu.org/acme/gadget 2.1.0 " + d }
+	_, other := standIn("3", "7")
+	otherZips, _ := standIn("3", "7")
+	one, err := indexDigest(zGadget[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, list, want string }{
+		{"both", listed(head(dGadget), zGadget), ""},
+		{"no line for arm64", listed(head(one), zGadget[:1]), `names the platforms ["linux/amd64"]`},
+		{"no lines", head(dGadget) + "\n", "names the platforms []"},
+		{"one twice", listed(head(dGadget), append(zGadget[:2:2], zGadget[1])), "names the platforms"},
+		{"arm64 with its reason", listed(head(one), zGadget[:1]) + "  linux/arm64 none its authors publish linux/amd64 alone\n", ""},
+		{"arm64 without a reason", listed(head(one), zGadget[:1]) + "  linux/arm64 none\n", ":3: "},
+		{"neither", head(one) + "\n  linux/amd64 none x\n  linux/arm64 none x\n", "a zip for at least one"},
+		{"the digest of amd64 alone", listed(head(one), zGadget), "the index of its zips is " + dGadget},
+		{"a sum the lock file lacks", listed(head(other), otherZips), "the lock file holds no published sum sha256:7777"},
+		{"a line above every package", "  linux/arm64 none x\n" + listed(head(dGadget), zGadget), ":1: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tr := newTree(t)
+			tr.write("infra/providers/beta/"+packListName, c.list)
+			tr.regenerate()
+			got := findings(t, tr.root)
+			if c.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("findings %q", got)
+				}
+				return
+			}
+			wantFinding(t, got, "infra/providers/beta/"+packListName, c.want)
+		})
+	}
+	tr := newTree(t)
+	lines, problems, err := zipLines(tr.root)
+	if err != nil || len(problems) != 0 || len(lines) != 6 || lines[1] != "registry.opentofu.org/acme/gadget 2.1.0 linux/arm64 12 "+zGadget[1].sum {
+		t.Errorf("zips: %q %q %v", lines, problems, err)
+	}
+}
+
+// A tag moves only to an index that keeps all of the published one and adds to it.
+func TestTofuProvidersExtends(t *testing.T) {
+	dir := t.TempDir()
+	index := func(name string, zips ...zipFact) string {
+		var descs []descriptor
+		for _, z := range zips {
+			_, d, err := target(z.platform, descriptor{MediaType: mtZip, Digest: z.sum, Size: z.size})
+			if err != nil {
+				t.Fatal(err)
+			}
+			descs = append(descs, d)
+		}
+		b, err := providerIndex(descs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree{t: t, root: dir}.write(name, string(b))
+		return filepath.Join(dir, name)
+	}
+	amd, both := index("amd", zWidget[0]), index("both", zWidget...)
+	changed := index("changed", zGadget[0], zWidget[1])
+	tree{t: t, root: dir}.write("text", "not an index")
+	tree{t: t, root: dir}.write("empty", "{}")
+	for _, c := range []struct {
+		name, have, next string
+		want             int
+	}{
+		{"arm64 is added", amd, both, 0},
+		{"the same", both, both, 1},
+		{"arm64 is taken away", both, amd, 1},
+		{"arm64 is added and the other zip is another", amd, changed, 1},
+		{"what is published is no index", filepath.Join(dir, "text"), both, 2},
+		{"what is published holds nothing", filepath.Join(dir, "empty"), both, 2},
+		{"no file", filepath.Join(dir, "absent"), both, 2},
+	} {
+		if got := run(context.Background(), []string{"extends", c.have, c.next}, io.Discard, io.Discard); got != c.want {
+			t.Errorf("%s: exit %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// installAs does what tofu init does on a machine of platform on for a provider
+// of an OCI mirror: the index at the version's tag, in it the one manifest of the
+// provider for that platform, in that the one zip, held against its digest, and
+// the zip's executable.
+func installAs(get func(path string) (int, []byte), repo, ver, on string) (string, error) {
+	read := func(kind, ref string, into *manifest) error {
+		code, b := get("/v2/" + repo + "/" + kind + "/" + ref)
+		if code != http.StatusOK {
+			return fmt.Errorf("%s %s: %d", kind, ref, code)
+		}
+		if digestRE.MatchString(ref) && digestOf(b) != ref {
+			return fmt.Errorf("%s %s has other bytes", kind, ref)
+		}
+		return json.Unmarshal(b, into)
+	}
+	var idx, m manifest
+	if err := read("manifests", ver, &idx); err != nil {
+		return "", err
+	}
+	if idx.MediaType != mtIndex || idx.ArtifactType != atProvider {
+		return "", fmt.Errorf("%s:%s is no provider index", repo, ver)
+	}
+	at := ""
+	for _, d := range idx.Manifests {
+		if d.ArtifactType == atProviderTarget && d.Platform != nil && d.Platform.OS+"/"+d.Platform.Architecture == on {
+			at = d.Digest
+		}
+	}
+	if at == "" {
+		return "", fmt.Errorf("%s %s has no package for %s", repo, ver, on)
+	}
+	if err := read("manifests", at, &m); err != nil {
+		return "", err
+	}
+	if m.ArtifactType != atProviderTarget || len(m.Layers) != 1 || m.Layers[0].MediaType != mtZip {
+		return "", fmt.Errorf("%s is not the manifest of one zip", at)
+	}
+	code, b := get("/v2/" + repo + "/blobs/" + m.Layers[0].Digest)
+	if code != http.StatusOK || digestOf(b) != m.Layers[0].Digest {
+		return "", fmt.Errorf("the zip %s: %d", m.Layers[0].Digest, code)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	if err != nil || len(zr.File) != 1 {
+		return "", fmt.Errorf("the zip does not hold one file (%v)", err)
+	}
+	f, err := zr.File[0].Open()
+	if err != nil {
+		return "", err
+	}
+	text, err := io.ReadAll(f)
+	return string(text), errors.Join(err, f.Close())
+}
+
+// INF-642: every provider the packs of this repository list is installed from a
+// local registry by an arm64 machine as by an amd64 one, unless its list says
+// why it has none; the package of the amd64 zip alone, as it was published
+// before, is not found there by the arm64 machine.
+func TestEveryListedProviderInstallsOnBothPlatforms(t *testing.T) {
+	root, err := repositoryRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	packs, err := readPacks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists, problems, err := packLists(root, packs)
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("%q %v", problems, err)
+	}
+	repos := map[string]string{}
+	type machine struct{ source, version, on, none string }
+	var machines []machine
+	seen := map[string]bool{}
+	for _, p := range packs {
+		facts, _, err := zipFacts(root, p.dir+"/"+packListName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range lists[p.dir+"/"+packListName] {
+			if seen[e.source] {
+				continue
+			}
+			seen[e.source] = true
+			none := map[string]string{}
+			var zips []string
+			for _, f := range facts[e.source] {
+				none[f.platform] = f.none
+				if f.none != "" {
+					continue
+				}
+				z, err := writeStub(t.TempDir(), e.source, e.version.String(), f.platform)
+				if err != nil {
+					t.Fatal(err)
+				}
+				zips = append(zips, z)
+			}
+			repo := strings.TrimPrefix(e.source, "registry.opentofu.org/")
+			repos[repo] = filepath.Join(t.TempDir(), "layout")
+			if _, err := packLayout(repos[repo], e.version.String(), zips); err != nil {
+				t.Fatalf("%s: %v", e.source, err)
+			}
+			for _, on := range platforms {
+				machines = append(machines, machine{e.source, e.version.String(), on, none[on]})
+			}
+		}
+	}
+	z, err := writeStub(t.TempDir(), "registry.opentofu.org/acme/before", "1.0.0", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos["acme/before"] = filepath.Join(t.TempDir(), "layout")
+	if _, err := packLayout(repos["acme/before"], "1.0.0", []string{z}); err != nil {
+		t.Fatal(err)
+	}
+	h := registry{repos: repos}
+	get := func(path string) (int, []byte) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w.Code, w.Body.Bytes()
+	}
+	if len(machines) == 0 {
+		t.Fatal("the packs list no provider")
+	}
+	for _, m := range machines {
+		text, err := installAs(get, strings.TrimPrefix(m.source, "registry.opentofu.org/"), m.version, m.on)
+		switch {
+		case m.none != "" && err == nil:
+			t.Errorf("%s has a package for %s, which its list denies", m.source, m.on)
+		case m.none == "" && (err != nil || !strings.Contains(text, m.source+" "+m.version+" for "+m.on+",")):
+			t.Errorf("a machine of %s: %v %q", m.on, err, text)
+		}
+	}
+	if _, err := installAs(get, "acme/before", "1.0.0", "linux/amd64"); err != nil {
+		t.Error(err)
+	}
+	if _, err := installAs(get, "acme/before", "1.0.0", "linux/arm64"); err == nil || !strings.Contains(err.Error(), "has no package for linux/arm64") {
+		t.Errorf("the package of one zip, as an arm64 machine: %v", err)
 	}
 }
