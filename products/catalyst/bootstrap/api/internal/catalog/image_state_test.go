@@ -1,8 +1,8 @@
 package catalog
 
 import (
+	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,7 +13,7 @@ import (
 // objects the chart seeds say "not built" of exactly the Blueprints whose file
 // says so.
 func TestImageStateFollowsTheBlueprintFiles(t *testing.T) {
-	root := "../../../../../../"
+	root := os.DirFS("../../../../../..")
 	type object struct {
 		Metadata struct {
 			Name        string            `json:"name"`
@@ -28,12 +28,12 @@ func TestImageStateFollowsTheBlueprintFiles(t *testing.T) {
 	}
 	want := map[string]bool{}
 	for _, dir := range []string{"platform", "products"} {
-		files, err := filepath.Glob(root + dir + "/*/blueprint.yaml")
+		files, err := fs.Glob(root, dir+"/*/blueprint.yaml")
 		if err != nil || len(files) == 0 {
 			t.Fatalf("%s: %d files, %v", dir, len(files), err)
 		}
 		for _, f := range files {
-			raw, err := os.ReadFile(f)
+			raw, err := fs.ReadFile(root, f)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -56,7 +56,7 @@ func TestImageStateFollowsTheBlueprintFiles(t *testing.T) {
 			t.Errorf("%s: its card says not built, its file does not", b.ID)
 		}
 	}
-	seed, err := os.ReadFile(root + "products/catalyst/chart/templates/catalog-seed/blueprints.yaml")
+	seed, err := fs.ReadFile(root, "products/catalyst/chart/templates/catalog-seed/blueprints.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
