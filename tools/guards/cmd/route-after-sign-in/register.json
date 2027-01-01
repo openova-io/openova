@@ -27,6 +27,11 @@
       "why": "The portal checks the access token of the realm and the API asks for a client certificate; the chart renders nothing without an https issuer that names a realm."
     },
     {
+      "blueprint": "bp-iogrid",
+      "test": "products/iogrid/chart/tests/render.sh",
+      "why": "Without its databases the chart renders nothing at all; the service of the sign-in mounts its signing key from OpenBao and does not start without it, and the administrators are those the order names, nobody when it names none."
+    },
+    {
       "blueprint": "bp-librechat",
       "test": "platform/librechat/chart/tests/closed-until-sign-in.sh",
       "why": "The Pod mounts its configuration with the client secret from OpenBao and does not start without it, and nobody can register a local account."

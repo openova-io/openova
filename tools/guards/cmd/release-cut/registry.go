@@ -468,15 +468,8 @@ func (r ociRegistry) Sign(name, version string) error {
 // sign is .github/actions/sign-and-attest: the signature (keyless, with the release key, or
 // both), then the SPDX SBOM of the package attested.
 func (r ociRegistry) sign(image, tgz string) error {
-	if r.keyless {
-		if err := r.cosign(image, "sign", "--yes"); err != nil {
-			return err
-		}
-	}
-	if r.signKey != "" {
-		if err := r.cosign(image, "sign", "--yes", "--key", r.signKey, "--tlog-upload=false"); err != nil {
-			return err
-		}
+	if err := r.signature(image); err != nil {
+		return err
 	}
 	version, err := r.run("", r.syft, "version")
 	if err != nil {
@@ -497,6 +490,19 @@ func (r ociRegistry) sign(image, tgz string) error {
 		args = append(args, "--key", r.signKey, "--tlog-upload=false")
 	}
 	return r.cosign(image, append(args, "--type", "spdxjson", "--predicate", sbom)...)
+}
+
+// signature signs image (<host>/<org>/<name>@<digest>): keyless, with the release key, or both.
+func (r ociRegistry) signature(image string) error {
+	if r.keyless {
+		if err := r.cosign(image, "sign", "--yes"); err != nil {
+			return err
+		}
+	}
+	if r.signKey != "" {
+		return r.cosign(image, "sign", "--yes", "--key", r.signKey, "--tlog-upload=false")
+	}
+	return nil
 }
 
 // logRunner writes each program it starts to w.

@@ -1,0 +1,50 @@
+apiVersion: v2
+name: bp-iogrid
+version: 0.1.0
+appVersion: "0.1.0"
+description: |
+  The control plane of ioGrid, a network of home machines that share bandwidth and compute: the
+  website, the console of the administrators, the public API that provider machines and customers
+  call, accounts, metering, abuse checks and VPN sessions. The machines themselves run elsewhere.
+type: application
+keywords: [iogrid, vpn, proxy, compute, provider-network]
+maintainers:
+  - name: ioGrid
+dependencies:
+  # The passwords the product makes for itself: born once in OpenBao, read as mounted files.
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../../platform/secrets-lib/chart"
+annotations:
+  # No upstream chart: the templates are all here. The one dependency is the library of this repository.
+  catalyst.openova.io/no-upstream: "true"
+  # Without bindings the default values render no object at all.
+  catalyst.openova.io/smoke-render-mode: default-off
+  # Every image, because the default render shows none.
+  artifacthub.io/images: |
+    - name: identity-svc
+      image: ghcr.io/openova-io/openova/iogrid-identity-svc:0.1.0
+    - name: providers-svc
+      image: ghcr.io/openova-io/openova/iogrid-providers-svc:0.1.0
+    - name: workloads-svc
+      image: ghcr.io/openova-io/openova/iogrid-workloads-svc:0.1.0
+    - name: antiabuse-svc
+      image: ghcr.io/openova-io/openova/iogrid-antiabuse-svc:0.1.0
+    - name: billing-svc
+      image: ghcr.io/openova-io/openova/iogrid-billing-svc:0.1.0
+    - name: gateway-bff
+      image: ghcr.io/openova-io/openova/iogrid-gateway-bff:0.1.0
+    - name: vpn-svc
+      image: ghcr.io/openova-io/openova/iogrid-vpn-svc:0.1.0
+    - name: vpn-gateway
+      image: ghcr.io/openova-io/openova/iogrid-vpn-gateway:0.1.0
+    - name: build-gateway
+      image: ghcr.io/openova-io/openova/iogrid-build-gateway:0.1.0
+    - name: proxy-gateway
+      image: ghcr.io/openova-io/openova/iogrid-proxy-gateway:0.1.0
+    - name: web
+      image: ghcr.io/openova-io/openova/iogrid-web:0.1.0
+    - name: admin
+      image: ghcr.io/openova-io/openova/iogrid-admin:0.1.0
+    - name: curl
+      image: docker.io/curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b

@@ -187,6 +187,10 @@ const (
 	// ReasonPreparingSignIn — the first install waits for the Organization's
 	// own sign-in (own_sign_in.go). The provisioning service reads this word.
 	ReasonPreparingSignIn = "PreparingSignIn"
+	// ReasonSignInUnknown: the state of the Organization's sign-in could not be
+	// read. It is neither ready nor absent, so nothing is installed and the read
+	// is tried again.
+	ReasonSignInUnknown = "SignInUnknown"
 	// ReasonNoOwnSignIn — the settings name a sign-in the Organization does
 	// not have and will not get.
 	ReasonNoOwnSignIn = "NoOwnSignIn"
@@ -850,7 +854,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 
 	// 6.2 — the first install waits for the sign-in its users go to.
 	if reason, message, err := r.signInHold(ctx, app, org, bp, spec.Parameters, identityCond); err != nil {
-		return r.markDegraded(ctx, app, ReasonGiteaError, err.Error())
+		return r.markDegraded(ctx, app, ReasonSignInUnknown, err.Error()+"; it is read again by itself")
 	} else if reason != "" {
 		return r.markPending(ctx, app, reason, message)
 	}

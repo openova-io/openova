@@ -45,6 +45,13 @@ on:
       - '.github/workflows/check-kyverno-proxy-images.yaml'
       - 'clusters/_template/**'
       - 'platform/opentelemetry/chart/**'
+      # The sweep of the script's second pass reads these files.
+      - 'platform/**/*.yaml'
+      - 'platform/**/*.yml'
+      - 'platform/**/*.tpl'
+      - 'products/**/*.yaml'
+      - 'products/**/*.yml'
+      - 'products/**/*.tpl'
   workflow_dispatch:
 
 jobs:

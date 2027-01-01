@@ -76,6 +76,8 @@ type Handler struct {
 	followerDeliveries crossregion.Deliveries
 	// WiringGit — commits the wiring of this Sovereign's regions once Flux owns it (SOV-650); nil without a commit library.
 	WiringGit crossregion.GitWiring
+	// ParentDomainList — checked first and written last when a parent domain is added (SVC-677): the list every chart of the kit reads; nil without a Sovereign of its own.
+	ParentDomainList *lifecycle.ParentDomainList
 
 	// jobsSeedInFlight guards the BACKGROUND jobs.Store refresh (#6749). The
 	// /jobs read path used to run chrootSeedJobsStoreIfEmpty +
