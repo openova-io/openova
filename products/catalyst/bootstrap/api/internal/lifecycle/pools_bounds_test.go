@@ -364,6 +364,20 @@ func TestPoolWithBoundsIsRemovedOnlyWithoutNodes(t *testing.T) {
 	}
 }
 
+// A pool with bounds in a secondary region never composed: this cluster has no
+// node of it and runs no autoscaler for it. Its removal asks for no node and
+// writes the one file.
+func TestPoolWithBoundsOfASecondaryRegionIsRemovedAsItIs(t *testing.T) {
+	w := plWriter(t)
+	w.Put(FleetRepo, plPath("beta", "stray"), append(plPool("stray", 0), "  minReplicas: 0\n  maxReplicas: 3\n"...))
+	c := plAws
+	c.noNodes = true
+	rec := plServe(t, w, c, kkOwner, http.MethodDelete, "/api/v1/sovereign/pools/beta/stray", "")
+	if rec.Code != http.StatusAccepted || strings.Contains(rec.Body.String(), kkPath("beta")) {
+		t.Fatalf("status %d, body %s; want the pool's file alone", rec.Code, rec.Body)
+	}
+}
+
 // meanwhile runs another request between what a request read and its commit.
 type meanwhile struct {
 	*fake.Writer
