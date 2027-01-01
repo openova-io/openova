@@ -259,7 +259,7 @@
   {#each toasts as toast (toast.id)}
     <div class="toast-card show">
       {#if toast.added}
-        <span class="toast-check">&#10003;</span> {toast.name} added <span class="toast-price">OMR 0</span>
+        <span class="toast-check">&#10003;</span> {toast.name} added <span class="toast-price">Free</span>
       {:else}
         <span class="toast-x">&times;</span> {toast.name} removed
       {/if}

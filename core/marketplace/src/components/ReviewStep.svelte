@@ -405,7 +405,7 @@
                     <span class="plan-opt-name">{plan.name}</span>
                   </span>
                   <span class="plan-opt-price">
-                    <strong>{priceLineFor(plan)}</strong> OMR/mo
+                    <strong>{priceLineFor(plan)}</strong> {doc?.currency ?? 'OMR'}/mo
                   </span>
                   <span class="plan-opt-specs" data-testid="review-plan-specs-{plan.id}">{specsLineFor(plan)}</span>
                 </span>

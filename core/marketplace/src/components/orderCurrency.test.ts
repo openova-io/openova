@@ -133,5 +133,5 @@ it.each([['the add-ons step', AddonsStep], ['the review step', ReviewStep]])('%s
   answers = { '/api/billing/offer': [200, offer], '/order-domains.json': [200, { domains: ['one.example'] }] };
   await show(step as Component<any>);
   expect(text()).toContain(`+USD ${addon.price_month}`);
-  expect(text()).not.toMatch(/OMR \d/);
+  expect(text()).not.toContain('OMR');
 });
