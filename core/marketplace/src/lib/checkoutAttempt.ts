@@ -13,7 +13,7 @@
 // without a voucher order's content, see forgetVoucherCodes); it is offered to
 // the customer who sent it and to nobody else.
 
-import type { CheckoutRequest } from './api';
+import type { CheckoutRequest, QuoteResponse } from './api';
 
 const STORE_PREFIX = 'org-checkout-attempt:'; // + the customer's id
 
@@ -167,6 +167,28 @@ export function alreadyOrdered(e: Refusal): EarlierOrder | null {
   return { orderId, tenantId, olderTenantIds: (older ?? []).map((o: { tenant_id: string }) => o.tenant_id), livingTenantIds: living ?? [] };
 }
 
+/**
+ * What the order costs now, if billing refused it because that is not the price
+ * the page showed: another total, the same number in another currency, or
+ * another version of the offer a grow order's usage is billed from. Nothing was
+ * paid; the customer has to agree to this one.
+ */
+export function changedTotal(e: Refusal): QuoteResponse | null {
+  if (e?.status !== 409 || !['total-changed', 'offer-changed'].includes(String(codeOf(e)))) return null;
+  const { quote } = JSON.parse(e.body ?? '');
+  return typeof quote?.amount_baisa === 'number' ? quote : null;
+}
+
+/**
+ * The quote and the currency credit is kept in, if billing refused the order
+ * because credit cannot pay an offer in another currency. No second press helps.
+ */
+export function anotherCreditCurrency(e: Refusal): { quote: QuoteResponse; creditCurrency: string } | null {
+  if (e?.status !== 409 || codeOf(e) !== 'credit-currency') return null;
+  const { quote, credit_currency: creditCurrency } = JSON.parse(e.body ?? '');
+  return typeof quote?.currency === 'string' && typeof creditCurrency === 'string' ? { quote, creditCurrency } : null;
+}
+
 export const ATTEMPT_STRINGS = {
   title: 'Your order was sent, but its answer did not arrive',
   detail: 'Ask for the answer below. The same order is sent again, and you pay for it once, also if the first one went through. If it went through, your Organization starts by itself, also if you never press.',
@@ -184,5 +206,7 @@ export const ATTEMPT_STRINGS = {
   organizationOrderedTitle: 'This Organization is already ordered',
   organizationOrderedDetail: 'You ordered this Organization before, and you order an Organization only once. This order was not placed and you did not pay for it. Open the Organization below, or order what is in your cart as one more: that is a second Organization with its own address, and you pay for it as well.',
   openOrdered: 'Open my Organization',
+  startDelayedTitle: 'Your order is placed and your payment is kept',
+  startDelayedDetail: 'Your Organization could not be started right away. You do not need to do anything: we keep trying, and it starts by itself. You do not pay again, so please do not order it a second time.',
   orderOneMore: 'Order one more',
 } as const;

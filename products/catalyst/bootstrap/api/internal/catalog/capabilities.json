@@ -107,7 +107,8 @@
             "epoch": "e[1-9][0-9]*",
             "retentionLimit": "the most the in-cluster implementation offers",
             "list": "buckets",
-            "namespaceValue": "seaweedfs.namespace"
+            "namespaceValue": "seaweedfs.namespace",
+            "secondKey": true
           }
         },
         {

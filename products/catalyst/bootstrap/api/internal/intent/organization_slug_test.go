@@ -64,6 +64,23 @@ func TestOrganization_RefusesASignInRealmOfThePlatform(t *testing.T) {
 	}
 }
 
+// TestOrganizationSlugIsNoNameOfTheSnapshots: neither the namespace of the agent snapshots' store nor
+// the folder that holds every Organization's snapshots in it is the name of an Organization.
+func TestOrganizationSlugIsNoNameOfTheSnapshots(t *testing.T) {
+	for _, slug := range []string{"ate-system", "atespaces"} {
+		obj := readSample(t, "organization-sample-reserved-slug.yaml")
+		if err := unstructured.SetNestedField(obj.Object, slug, "spec", "slug"); err != nil {
+			t.Fatal(err)
+		}
+		if errs := Validate(obj); len(errs) != 1 || !strings.Contains(errs[0].Error(), `"spec.slug" must not validate the schema (not)`) {
+			t.Errorf("the slug %s: want one error, the not rule of spec.slug, got %v", slug, errs)
+		}
+		if !ReservedOrganizationSlug(slug) {
+			t.Errorf("ReservedOrganizationSlug(%q) = false", slug)
+		}
+	}
+}
+
 // TestReservedOrganizationSlug_TheRealmOfThisInstallation: the configured realm
 // name is refused beside the list, and an ordinary name is not.
 func TestReservedOrganizationSlug_TheRealmOfThisInstallation(t *testing.T) {

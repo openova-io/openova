@@ -24,6 +24,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fluxfirst"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/imagehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/listenerca"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodehosts"
@@ -54,12 +55,14 @@ import (
 // decommission-check, which destroys nothing, share the scratch OpenBao of
 // restore-drill and run on the owner's machine, never in a Pod.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
+	"agent-snapshot-key": capools.AgentSnapshotKeyMain,
 	"api-admission-gate": admissiongate.Main,
 	"bundle-load":        bundle.LoadMain,
 	"bundle-make":        bundle.MakeMain,
 	"actor-pools":        capools.ActorPoolsMain,
 	"ca-pools":           capools.Main,
 	"postgres-client-ca": capools.PostgresClientCAMain,
+	"capability-images":  releasesync.CapabilityImagesMain,
 	"closure-copy":       closure.Main,
 	"cloud-opening":      cloudopening.Main,
 	"decommission":       restore.DecommissionMain,
@@ -68,6 +71,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"etcd-snapshot-key":  etcdsnapshotkey.Main,
 	"file-place":         fileplace.Main,
 	"firstboot":          firstboot.Main,
+	"flux-first":         fluxfirst.Main,
 	"image-hosts":        imagehosts.Main,
 	"independence-begin": proof.BeginMain,
 	"independence-proof": proof.Main,

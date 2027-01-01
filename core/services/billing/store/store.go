@@ -401,6 +401,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		refuseUnjudgedRepeat,
 	}
 	queries = append(queries, erasureMigrations...)
+	queries = append(queries, erasureEndedMigrations...)
 
 	for _, q := range queries {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
@@ -415,13 +416,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 // ---------------------------------------------------------------------------
 
 // CreateCustomer inserts a new customer record, or gives back the one that a
-// request arriving at the same moment has just inserted for this user. The
+// request arriving at the same moment has just inserted for this user. A record
+// that names no Organization yet takes the one of c; one that does keeps it. The
 // card-processor customer id column is not written: there is no card payment.
 func (s *Store) CreateCustomer(ctx context.Context, c *Customer) error {
 	err := s.db.QueryRowContext(ctx,
 		`INSERT INTO customers (user_id, tenant_id, email)
 		 VALUES ($1, $2, $3)
-		 ON CONFLICT (user_id) DO UPDATE SET user_id = customers.user_id
+		 ON CONFLICT (user_id) DO UPDATE SET tenant_id = COALESCE(NULLIF(customers.tenant_id, ''), EXCLUDED.tenant_id)
 		 RETURNING id, created_at`,
 		c.UserID, c.TenantID, c.Email,
 	).Scan(&c.ID, &c.CreatedAt)
@@ -1008,6 +1010,10 @@ const (
 	MicroPerOMR   int64 = 1000000
 	MicroPerBaisa int64 = 1000
 )
+
+// CreditCurrency is the currency the credit ledger is kept in: every row, a
+// voucher's as well as a debit's. A row does not state it.
+const CreditCurrency = "OMR"
 
 // FloorDiv divides a by b (b > 0) and rounds DOWN, also for a negative a:
 // FloorDiv(-1, 1000) is -1, where Go's a/b gives 0. The whole and baisa

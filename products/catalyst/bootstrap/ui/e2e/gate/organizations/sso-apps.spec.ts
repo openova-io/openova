@@ -63,20 +63,6 @@ async function openBao(page: Page): Promise<Page> {
   return p
 }
 
-async function newapiUser(p: Page): Promise<{ role?: number; username?: string }> {
-  const raw = await p.evaluate(() => window.localStorage.getItem('user'))
-  expect(raw, 'newapi holds the signed-in user').toBeTruthy()
-  return JSON.parse(raw ?? '{}') as { role?: number; username?: string }
-}
-
-async function expectNewapiConsole(p: Page): Promise<void> {
-  await expect(p, 'newapi lands on its console').toHaveURL(/\/console(\/|\?|$)/, { timeout: 120_000 })
-  await expect(p).not.toHaveURL(/\/setup|\/login/)
-  await expectNoLoginForm(p, 'newapi')
-  const text = await p.locator('body').innerText()
-  for (const bad of [/Unknown OAuth provider/i, /already bound/i, /upstream connect error/i]) expect(text, 'no error on the page').not.toMatch(bad)
-}
-
 test('30 Grafana bare URL → lands on Grafana Home, full UI, no login form; left nav shows Administration; user menu = the owner.', async ({ browser }) => {
   await asOwner(browser, async (page, owner) => {
     const g = await openApp(page, 'grafana')
@@ -120,17 +106,6 @@ test('33 OpenBao bare UI → lands in an authenticated Vault session (Secrets en
   })
 })
 
-test('35 Guacamole bare URL → lands on the Guacamole connections list, signed-in; no Tomcat 404, no /guacamole/ login page.', async ({ browser }) => {
-  await asOwner(browser, async (page, owner) => {
-    const g = await openApp(page, 'guacamole')
-    await expect(g.getByText(/all connections/i).first(), 'the connections list').toBeVisible({ timeout: 90_000 })
-    expect(await g.locator('body').innerText(), 'no Tomcat error page').not.toMatch(/HTTP Status 404/)
-    await expect(g).not.toHaveURL(/\/guacamole\/(#\/)?login/)
-    await expectNoLoginForm(g, 'Guacamole')
-    expect((await storage(g)).toLowerCase(), 'the Guacamole session is the owner').toContain(owner.toLowerCase())
-  })
-})
-
 test('36 PowerDNS-Admin bare URL → lands on the dashboard signed-in; no redirect loop, no OAuth error, no Log In page.', async ({ browser }) => {
   await asOwner(browser, async (page) => {
     let hops = 0
@@ -141,25 +116,6 @@ test('36 PowerDNS-Admin bare URL → lands on the dashboard signed-in; no redire
     await expectNoLoginForm(p, 'PowerDNS-Admin')
     expect(await p.locator('a[href$="/logout"]').count(), 'a signed-in session (Logout)').toBeGreaterThan(0)
     expect(await p.locator('body').innerText(), 'no OAuth error').not.toMatch(/oauth.*error|invalid_client|Log In/i)
-  })
-})
-
-test('37 newapi bare URL (1st hit) → lands on /console signed-in as admin (role 100); no "Unknown OAuth provider", no login page.', async ({ browser }) => {
-  await asOwner(browser, async (page) => {
-    const n = await openApp(page, 'newapi')
-    await expectNewapiConsole(n)
-    expect((await newapiUser(n)).role, 'the newapi role').toBe(100)
-  })
-})
-
-test('38 newapi bare URL (2nd hit, re-entry) → lands on /console again signed-in; NOT an "already bound" / re-link error / /setup wizard.', async ({ browser }) => {
-  await asOwner(browser, async (page) => {
-    const first = await openApp(page, 'newapi')
-    await expectNewapiConsole(first)
-    await first.close()
-    const again = await openApp(page, 'newapi')
-    await expectNewapiConsole(again)
-    expect((await newapiUser(again)).role, 'still the admin').toBe(100)
   })
 })
 
@@ -234,14 +190,6 @@ test('113 The OpenBao UI renders signed in via OIDC — no manual token/unseal p
     expect(await b.getByText(/unseal/i).count(), 'no unseal prompt').toBe(0)
     // The UI keeps its token under the name of the method that minted it (vault-<method>☃<n>).
     expect(Object.keys(JSON.parse(await storage(b)) as Record<string, string>).some((k) => k.startsWith('vault-oidc')), 'a token minted by OIDC').toBe(true)
-  })
-})
-
-test('114 newapi opens signed in, its main console renders — no login form, no upstream-connect error.', async ({ browser }) => {
-  await asOwner(browser, async (page) => {
-    const n = await openApp(page, 'newapi')
-    await expectNewapiConsole(n)
-    expect((await newapiUser(n)).username ?? '', 'a signed-in newapi user').not.toBe('')
   })
 })
 

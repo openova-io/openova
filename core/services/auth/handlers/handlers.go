@@ -249,50 +249,34 @@ func (h *Handler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key := "magic:" + req.Email
-	attemptsKey := key + ":attempts"
-
-	// Retrieve stored code from Valkey.
-	getCmd := h.Valkey.B().Get().Key(key).Build()
-	storedCode, err := h.Valkey.Do(ctx, getCmd).ToString()
+	verdict, attempts, err := h.useCode(ctx, req.Email, req.Code)
 	if err != nil {
-		respond.Error(w, http.StatusUnauthorized, "invalid or expired code")
+		slog.Error("sign-in code cannot be checked", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if storedCode != req.Code {
-		// Count the wrong attempt. On the Nth wrong attempt, invalidate the
-		// code entirely — further guesses fall through to "invalid or
-		// expired" regardless of what they send.
-		attempts, countErr := h.Valkey.Do(ctx,
-			h.Valkey.B().Incr().Key(attemptsKey).Build()).ToInt64()
-		if attempts == 1 {
-			// First failure — align TTL with the code so we don't leak
-			// counter state after the code is gone.
-			h.Valkey.Do(ctx,
-				h.Valkey.B().Expire().Key(attemptsKey).Seconds(int64(magicCodeTTL.Seconds())).Build())
-		}
-		if attempts >= magicMaxAttempts {
-			h.Valkey.Do(ctx, h.Valkey.B().Del().Key(key).Build())
-			h.Valkey.Do(ctx, h.Valkey.B().Del().Key(attemptsKey).Build())
-			respond.Error(w, http.StatusUnauthorized, "code invalidated after too many attempts")
-			return
-		}
+	switch verdict {
+	case codeAccepted:
+		// This request alone used the code up: it alone gets a session.
+	case codeWrong:
 		// The same answer as the console's sign-in: a stable code for the page
 		// and the attempts that are left.
 		refusal := map[string]any{"error": "pin-invalid", "detail": "code incorrect"}
-		if countErr != nil {
+		if attempts == 0 {
 			// An uncounted attempt gets no number: a guess would mislead.
-			slog.Warn("wrong sign-in code not counted", "error", countErr)
+			slog.Warn("wrong sign-in code not counted")
 		} else {
 			refusal["attemptsRemaining"] = magicMaxAttempts - attempts
 		}
 		respond.JSON(w, http.StatusUnauthorized, refusal)
 		return
+	case codeExhausted:
+		respond.Error(w, http.StatusUnauthorized, "code invalidated after too many attempts")
+		return
+	default:
+		respond.Error(w, http.StatusUnauthorized, "invalid or expired code")
+		return
 	}
-
-	// Delete code + attempt counter after successful verification.
-	h.Valkey.Do(ctx, h.Valkey.B().Del().Key(key).Build())
-	h.Valkey.Do(ctx, h.Valkey.B().Del().Key(attemptsKey).Build())
 
 	// Find or create user.
 	user, err := h.findOrCreateUser(ctx, req.Email, "", "")

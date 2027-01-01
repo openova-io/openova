@@ -70,8 +70,8 @@ machine without an install, at most 6 beside one. A heavy workflow (`heavy-workf
 workflow does not wait behind the ticket of a heavy workflow that cannot start because another
 heavy one runs (that ticket is first again as soon as the running one ends). `test-queue.sh`
 checks the gap between starts, both of these rules and the limits that follow the cores, `test-host-place.sh` the place of a host
-workflow. `ci-gate` judges every job but the install checks and names their state in its
-description (`ownci gate -exclude`); it is posted when the light workflows have ended, and again
+workflow. `ci-gate` judges every job but those of the skipped install checks and names their state in its
+description; it is posted when the light workflows have ended, and again
 when the host workflows have.
 
 **The install-after-merge rule.** A line of `host-jobs.txt` whose third word is `install` is an
@@ -85,11 +85,25 @@ after merges" and do not run (`run-pr.sh`; `stop-installs.sh` ends one that runs
 exceptions:
 
 - the pull request changes the check's own inputs: its workflow file and the GitHub path filters
-  after the word `install` (`ownci installs -changed`, written to the run's `install-own.txt`).
-  The check runs on the head and `ci-gate` judges it like every other job, as nothing else proves
-  that change before it merges;
+  after the word `install` (`ownci installs -changed`, written to the run's `install-own.txt`),
+  as nothing else proves that change before it merges;
 - `/var/lib/ci/queue/install-prs` on the machine lists the pull request (one number per line,
-  written by hand): the check runs and `ci-gate` still leaves it out.
+  written by hand).
+
+In both the check runs on the head and `ci-gate` judges it like every other job.
+
+**One record says what a round does not run.** `ownci skip -run <run folder> -workflow <file>` moves the workflow, with
+every job it has, from the run's `selection.tsv` to `skipped.tsv` beside it. `run-pr.sh` and `stop-installs.sh` skip with
+it and in no other way, and `ownci gate` and `ownci settle` read that file and no list of their own. So a skipped job is
+never waited for, a workflow taken out in any other way keeps `ci-gate` at `pending`, and a job that still runs is judged
+even when the file names it. `TestARoundOfThisRepositoryIsGreenWhenAllThatRanIs` plays `run-pr.sh` on this repository's
+own workflows and fails when the two part.
+
+Which workflows are skipped is said by the lines of `host-jobs.txt` with the word `install`, read from the deployed
+runner, never from the pull request's checkout: a pull request cannot take its own check out of its round, only a merged
+change and a deploy can. **A wrong line there costs a check**: every job of that workflow stops running on pull requests,
+`ci-gate` is green without it and names it as "not judged, install", and a fault it would have
+found is seen on main at the earliest.
 
 Every run plays its own copy of a
 workflow, named `<name> #<pr> <head> <pid>` (act names its containers after that name), so one
@@ -231,12 +245,55 @@ the end of a round wait in the same way. The two calls the poll makes itself (`o
 do not wait: they are refused at once and the poll goes on. The next poll calls `ownci settle` again; a mark of an
 old head that was refused is not written again.
 
-While the budget is low, the note "running on ..." is left out (`(left out, budget low)` on standard error): the
-last answer on this machine left fewer than 2,000 calls and its reset is still to come (`/run/ownci/github-budget`,
-or the file `OWNCI_BUDGET_FILE` names; no file, or one older than its reset, means unknown, and the note is written).
-The check then stays "queued since ..." until its result. Only that note of a workflow's first try is left out, of a check that
-`ownci queue` has posted. Results, the first pending of a check (also of a matrix combination), a run again, a note
-without the ledger and `ci-gate` are always written.
+**What `ci-gate` judges.** The round, not the page. `ownci gate -select <run folder>/selection-all.tsv` takes every job
+selected for the head and wants two things of each: a status at the head that is `success`, and a green result in the
+newest run folder of the head on this machine that took its workflow on (a held install and `relight.sh` have a run
+folder of their own). It reads files and the statuses it reads anyway, so it costs no call more.
+
+| What the gate finds | `ci-gate` |
+|---|---|
+| A selected job without a status: GitHub refused its `pending`, or it was never posted | `pending` |
+| A selected job without a result: it waits or runs, whatever an older round's status says | `pending` |
+| A selected job whose workflow no run on this machine took on (a run by name on another machine) | `pending`: run it on the machine that has the head's run |
+| A selected job whose workflow the newest run that names it skipped (`skipped.tsv`) | Not judged; its status is in the description |
+| A status of no selected job | Not judged; its name is in the description when it is no success |
+| A status the runner writes about the head itself, `ownci secret-leak` or `ownci ledger (...)` | Judged like a check |
+| No selection, or one that cannot be read: a round started by an older `run-pr.sh`, `end-run.sh` | A red is `failure`, all else `pending`, never `success`: run the head again |
+
+A run that began more than 12 hours ago and has no result of a job gets none any more: the run before it counts, as in
+`ownci settle`. `pending` is the safe side each time: it merges nothing, and a run of the head ends it.
+
+**What a round costs of that budget.** A round of 47 checks costs 95 calls, 137 before 31 December
+(`TestARoundOf47ChecksCostsAtMost100Calls` counts them and holds 100):
+
+| Calls | Before | Now |
+|---|---|---|
+| The first `pending` of each check, `ci-gate` with them | 42 | 42 |
+| A further `pending`: "running on ...", "runs once more on ..." | 36 | 0 |
+| Results, and `ci-gate` twice | 48 | 48 |
+| Reads of the head's statuses (`ownci restate`, `ownci gate`) | 8 | 2, and 6 that cost none |
+| Reads of `run-pr.sh`: the pull request (twice at most), the repository | 3 | 3 |
+
+A further `pending` is recorded in the ledger and not written at GitHub (`(recorded, stands pending)` in the
+workflow's output): the check stays "queued since ..." until its result. It is written all the same where the ledger does not
+say that a pending of this run stands: a result, or another run's try, came between; the ledger does not
+answer; the first machine has an older program. So a green never stands while a newer try runs. Of what is
+left, the note of a workflow's first try is left out too while the budget is low (`(left out, budget low)`): the last
+answer on this machine left fewer than 2,000 calls and its reset is still to come (`/run/ownci/github-budget`, or the
+file `OWNCI_BUDGET_FILE` names; no file, or one older than its reset, means unknown, and the note is written).
+
+A read of the statuses hands GitHub the tag of the last answer (`If-None-Match`); "304 not modified" costs no call. The last
+answer lies beside the budget file (`github-status-*`, three hours) and counts only after such a 304; without it the
+read is a whole one.
+
+**Which machine runs a check.** On the first machine of the machines file:
+
+```
+grep -F '<check>' /var/lib/ci/ledger/<head sha>.tsv
+```
+
+prints "running on <machine> since ..." while it runs. When it has ended, `ownci results -file <run
+folder>/results.tsv` names its log, and the log's name holds the machine; so does the status at GitHub.
 
 **A workflow that did not run.** When a workflow of a run has ended, `ownci unrun` looks for a
 result of every job it was selected for. A job without one gets the status `error` "the workflow
@@ -303,7 +360,7 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    workflow's and job's names only); one that uses kind runs alone among those and the
    clusters it leaves are deleted.
 5. `ownci watch` runs act and reads its JSON log: one log per job, a status per job — `pending`
-   when it starts (left out while GitHub's budget is low), `success` or `failure` when it ends. The context is the check name GitHub
+   when it starts (for a check that is pending already in the ledger only), `success` or `failure` when it ends. The context is the check name GitHub
    gives the job (its `name:` with the matrix values in it, or its id); the description names
    the result, the duration, the first failed step and the log on the runner. A job whose `if:`
    is false gets `success` "skipped"; a job whose needed job failed gets `failure` "not run".
@@ -312,7 +369,13 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    output and its artifacts (a token by its first 8 characters); a hit posts the failure
    status `ownci secret-leak`.
 7. `ownci gate` posts `ci-gate` once the head's jobs have ended: `success` only when every
-   other status of the head is `success`; the description names the red ones.
+   job selected for the head has ended green; the description names the red ones.
+
+An image that a DaemonSet of the kit runs is built for linux/amd64 and linux/arm64 in one build, on
+the same machine: Go compiles for both on the machine's own processor. Only a stage that runs a command
+of the other platform's image needs its emulation; the workflow's step `docker/setup-qemu-action`
+registers it in the machine's kernel through a privileged container, where it stays until the next
+start of the machine (`build-sovereign-ops.yaml`, `build-bp-huawei-evs-csi.yaml`).
 
 Files: `/var/lib/ci/<pr>/<head sha>/<check name>.<time>-<pid>.<machine>.<n>.log` (one per job
 and try; the run (`run-<time>-<pid>`) and the machine that wrote it are in the name, so two runs
@@ -323,6 +386,42 @@ names the file by its name in the head folder, whole: a longer description is cu
 `run-<time>-<pid>/` with the checkout, the event, the selection, `results.tsv`, the output of
 each workflow and its artifacts. act's artifact server gets a port the kernel assigns, which
 `ownci watch` holds until act ends (`ownci/port.go`).
+
+## Go's caches of a machine (`go-cache.sh`)
+
+The jobs of pull requests share Go's build cache and module cache of their machine, so a job compiles
+what its change touched and not the standard library and every dependency again. `run-workflow.sh`
+mounts `/var/lib/ci/gocache/current/{build,mod}` into each job container of a pull request's workflow and
+sets `GOCACHE` and `GOMODCACHE`; a job on the machine itself gets the variables with the machine's
+folders. Nothing is packed or uploaded at a job's end: `cache: false` stays on every `setup-go` step.
+
+- **Never for a push, a dispatch or a run on main**: what they build may be signed and released, so
+  they compile from nothing and read no file a pull request's job wrote.
+- **Every test runs.** The jobs also get `GOFLAGS=-count=1`: Go keeps no test result.
+- **Room.** The build cache holds at most `OWNCI_GO_CACHE_BUILD_MB` (30720): the entries unused the longest
+  go first, none used in the last 5 hours. The module cache over `OWNCI_GO_CACHE_MOD_MB` (15360), or a
+  cache older than `OWNCI_GO_CACHE_DAYS` (14), gives way to an empty one. Applied after a workflow, at most
+  once an hour, and by `free-disk.sh`, which empties the cache when the disk stays short.
+- **Is a red round suspected of it?** `sh /opt/ownci/src/go-cache.sh empty` on that machine: the next
+  workflows start with an empty cache, those that run keep theirs to the end, then it is deleted. `size`
+  says what it holds.
+- **Off for one machine:** `OWNCI_GO_CACHE=0` in its `/etc/ownci/machine.env`, read at each workflow's
+  start; no deploy. The workflow's output in the run folder says `uses Go's caches of <machine>`, or why not.
+
+## A bound on what one job takes (`OWNCI_JOB_CPUS`)
+
+The start limits of `queue.sh` hold back new workflows; a job that runs takes every core. With
+`OWNCI_JOB_CPUS=<n>` in a machine's `/etc/ownci/machine.env`, each job container of a pull request's workflow gets at
+most `n` processors (`--cpus`), and `GOMAXPROCS=<n>` and `VITEST_MAX_WORKERS=<n>`, because Go before 1.25 and
+vitest count the machine's cores. Unset or 0, the default, is no bound. A push, a dispatch, a run on main,
+a job on the machine itself and a service container have none. The bound is for one container: a workflow
+with two jobs at once takes twice as much. A program that asks for the machine's cores in another way still
+sees them all: `tools/guards/cmd/run-all` (tree-guards) starts one step per core, so under a small bound its
+steps are slower and nearer to their time limits. Try it on ONE machine: note how long some checks took there
+(`ran for <n>s` in the output of each workflow, and the duration in the job's status), set the line, read
+the same checks again after a few rounds, and take the line away when they are slower and no fewer turn
+red by a time limit. The time limits of the jobs were set for jobs without a bound; the task FND-704
+changes them.
 
 ## Tokens and secrets (`job-secrets.txt`)
 
@@ -401,8 +500,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   Every other image a Sovereign runs is rebuilt by a push to its own paths the same way (the
   list after `build-sovereign-ops.yaml`: `build-bp-fingate.yaml` and twelve more); before this
   list had them, a merge changed their source and their pin stayed on the old image (bp-fingate's
-  tag stayed `""`). `build-projector.yaml` is not run: no Sovereign runs its image (the catalyst
-  chart ships it off).
+  tag stayed `""`). `build-projector.yaml` runs too, last of them: the catalyst chart ships its service
+  off but pins its image, and a cut refuses while a pinned image is older than its code.
   Nineteen more, from `access-controller-build.yaml` to `build-vm-migration.yaml`, had no line,
   so a push to their paths ended "not run here" and their images stayed old. Four that publish
   are not run and say why in a `#` line: `mirror-crossplane-packages.yaml` (third-party
@@ -659,13 +758,26 @@ Give a new ability of `image/gh-dispatch.sh` a word there when a program needs i
 
 The release holds `scripts/ci-runner` of the commit and nothing else of the repository, and the
 tool's tests run there (`<release>.stage/src/ownci`): a test of `ownci` reads only its module,
-`scripts/ci-runner` and what it writes, never the repository around it or the machine's state.
+`scripts/ci-runner` and what it writes, never the machine's state, and skips when it needs the repository
+around it and there is none (`playRound`).
 `deploy-runner.sh --build <git dir> <ref> <folder>` is that build alone; the job
 `runner-tool-as-deployed` of `test-ungated-trees.yaml` runs it on every pull request that changes
 `scripts/ci-runner/`, so such a test fails there and not at the deploy (pull request 11196's two
 tests read `../../../.github/workflows` and refused the release of its merge).
 
 ### Deploying this change
+
+For the release in which `ci-gate` judges the jobs selected for the head and reads `skipped.tsv`:
+
+A head whose round is in flight at the deploy, or whose run folder is older, has no `skipped.tsv`: its `ci-gate` ends
+`pending` (or `failure` when a check is red) and **nothing starts it again by itself**, as the poll counts it as run.
+
+1. Before the deploy, stop `ownci-poll.timer` and let the units `ownci-run-*` and `ownci-install-*` end on every machine;
+   then deploy and start the timer. No head is in flight then.
+2. When that was not done, note those units before the deploy (`systemctl list-units 'ownci-run-*' 'ownci-install-*'` on
+   every machine; the number after the word is the pull request). When a unit has ended and its head is still the pull request's, run
+   `sh /opt/ownci/src/run-pr.sh <pull request>` on that machine: the whole run, without workflow names. A run by name
+   does not record what the whole run skipped.
 
 For the release that makes `test-mesh-hermetic` and `registry-drain` install checks:
 

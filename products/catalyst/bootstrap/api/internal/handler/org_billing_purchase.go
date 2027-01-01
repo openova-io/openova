@@ -27,14 +27,14 @@
 // see core/services/billing/handlers/routes.go). The handler is a thin
 // proxy in the same shape as org_billing_vouchers.go:
 //
-//   1. Mint a fresh HS256 bridge token from the operator's already-
-//      validated RS256 session (same `mintOrgBridgeToken` helper as the
-//      vouchers proxy — the Organization gateway rejects RS256 outright).
-//   2. Rebuild the upstream URL `/api/billing/purchase` and stream the
-//      request body unchanged.
-//   3. Stream the upstream status + body back verbatim so the operator
-//      sees Stripe's real session URL (or `paid_by_credit: true` when a
-//      voucher / credit covers the order in full).
+//  1. Mint a fresh HS256 bridge token from the operator's already-
+//     validated RS256 session (same `mintOrgBridgeToken` helper as the
+//     vouchers proxy — the Organization gateway rejects RS256 outright).
+//  2. Rebuild the upstream URL `/api/billing/purchase` and stream the
+//     request body unchanged.
+//  3. Stream the upstream status + body back verbatim so the operator
+//     sees Stripe's real session URL (or `paid_by_credit: true` when a
+//     voucher / credit covers the order in full).
 //
 // When the Organization services tier isn't installed on this Sovereign (DNS
 // NXDOMAIN), the handler returns 503 `org-gateway-unreachable` so the
@@ -61,7 +61,7 @@ import (
 
 // HandleOrgBillingPurchase — POST /api/v1/billing/purchase
 //
-//	          and POST /api/v1/org/billing/purchase.
+//	and POST /api/v1/org/billing/purchase.
 //
 // Both routes funnel here. Forwards to `POST /api/billing/purchase` on
 // the Organization gateway, which proxies to the billing service's

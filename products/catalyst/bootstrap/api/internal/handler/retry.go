@@ -32,6 +32,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // phase0Phases — the OpenTofu phases this catalyst-api directly owns.
@@ -82,7 +83,7 @@ var rewatchPhases = map[string]bool{
 //	      sovereign-admin may have filled from the parent's own
 //	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; can't retry while running
-//	409 — a wipe was asked for it; only the wipe can be run again
+//	409 — a wipe was asked for it (only the wipe can be run again), or it was removed meanwhile
 //	409 — `phase1-watch` only: a watch is already attached, or the
 //	      watcher's inputs (Result + kubeconfig) were never produced;
 //	      the body's `error` names which
@@ -160,18 +161,15 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "installation", "message": err.Error()})
 		return
 	}
-	dep.mu.Lock()
-	dep.Request.Installation = installation
-	dep.mu.Unlock()
 	// Re-open the events channel + done signal — the originals were closed
 	// when runProvisioning returned. The wizard's SSE client reconnects
 	// to /logs which reads from this fresh channel and replays the buffer
 	// (which still carries the previous attempt's events plus the retry
-	// banner). Buffer eviction at EventBufferCap prevents unbounded growth
-	// across many retries.
+	// banner); EventBufferCap bounds it.
 	dep.mu.Lock()
-	dep.eventsCh = make(chan provisioner.Event, 256)
-	dep.done = make(chan struct{})
+	dep.Request.Installation = installation
+	events, done := make(chan provisioner.Event, 256), make(chan struct{})
+	dep.eventsCh, dep.done = events, done
 	dep.Status = "provisioning"
 	dep.Error = ""
 	dep.FinishedAt = time.Time{}
@@ -183,10 +181,18 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	// Persist the retry-init state — a Pod restart between this point
 	// and the first goroutine emit otherwise leaves the on-disk record
 	// at "failed" from the previous run, so the wizard's Retry click
-	// would silently no-op from the user's view.
-	h.persistDeployment(dep)
+	// would silently no-op from the user's view. A record that was removed
+	// meanwhile is not built up again: nobody could reach what it creates.
+	if err := saveDeployment(h, dep); errors.Is(err, store.ErrNotHeld) {
+		close(events)
+		close(done)
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this deployment was removed meanwhile, so nothing was retried"})
+		return
+	} else if err != nil {
+		h.log.Error("retry: its start was not saved", "id", dep.ID, "err", err)
+	}
 
-	h.Provisioning.Go(func() { h.runProvisioningRetry(dep, phase) })
+	h.Provisioning.Run(dep.ID, func(run context.Context) { h.runProvisioningRetry(run, dep, phase) })
 
 	writeJSON(w, http.StatusOK, map[string]string{
 		"id":        dep.ID,
@@ -376,7 +382,7 @@ func (h *Handler) retryPhase1Rewatch(w http.ResponseWriter, r *http.Request, dep
 // deployment workdir (no fresh fqdn check, no fresh tofu init if .terraform/
 // already exists). The provisioner.Provision call itself is idempotent
 // against an existing workdir.
-func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
+func (h *Handler) runProvisioningRetry(run context.Context, dep *Deployment, retriedPhase string) {
 	// Tee — same pattern as runProvisioning so the durable event buffer
 	// captures the retry's events too. This is what makes a reconnect to
 	// /logs after a retry has finished still render the full retry history.
@@ -385,21 +391,21 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 	go func() {
 		defer close(teeDone)
 		for ev := range producer {
-			// Same persistence story as runProvisioning — every retry
-			// event lands on disk so a Pod restart mid-retry still has
-			// the full history (original attempt + retry banner +
-			// whatever the retry produced before the kill).
+			// As in runProvisioning: every event lands on disk, so a Pod
+			// restart mid-retry still has the full history. The lock orders
+			// the send with a wipe that puts its own stream there.
 			recorded := h.recordEventAndPersist(dep, ev)
+			dep.mu.Lock()
 			select {
 			case dep.eventsCh <- recorded:
 			default:
 			}
+			dep.mu.Unlock()
 		}
-		close(dep.eventsCh)
 	}()
 
 	prov := provisioner.New()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(run, 30*time.Minute)
 	defer cancel()
 
 	producer <- provisioner.Event{
@@ -415,13 +421,13 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 
 	if err != nil {
 		dep.mu.Lock()
-		dep.FinishedAt = time.Now()
-		dep.Status = "failed"
-		dep.Error = err.Error()
+		if !dep.wipeInFlight { // else the status is the wipe's
+			dep.FinishedAt, dep.Status, dep.Error = time.Now(), "failed", err.Error()
+		}
 		dep.mu.Unlock()
 		h.log.Error("retry provision failed", "id", dep.ID, "phase", retriedPhase, "err", err)
 		h.persistDeployment(dep)
-		close(dep.done)
+		closeRun(dep)
 		return
 	}
 
@@ -437,7 +443,7 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 	dep.mu.Unlock()
 	// Terminal persist for the retry, before done closes: as in runProvisioning.
 	h.persistDeployment(dep)
-	close(dep.done)
+	closeRun(dep)
 }
 
 // validatePhaseID — exported helper for tests.

@@ -1,0 +1,77 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: ci-job-privilege
+  labels:
+    app.kubernetes.io/name: bp-kyverno
+    app.kubernetes.io/component: compliance-policy
+    catalyst.openova.io/policy-tier: compliance
+    catalyst.openova.io/policy-domain: workload-security
+  annotations:
+    policies.kyverno.io/title: A pipeline job gets no privilege of its node
+    policies.kyverno.io/category: catalyst-workload-security
+    policies.kyverno.io/severity: critical
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/description: >-
+      The Pod of a pipeline job runs without a privileged container, without
+      the network, processes or files of its node and without an added
+      capability. A privileged container is admitted only in the namespace of
+      the class nested and on the nested node group.
+spec:
+  # HARDCODED Deny — NOT the bootstrap-window helper. See the header comment.
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: true
+  # A job is a bare Pod, so the rule is not carried over to the kinds that make
+  # Pods. An absent list would mean all of them.
+  autogen:
+    podControllers:
+      controllers: []
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: a-pod-of-the-pipeline
+      expression: >-
+        'openova.io/ci-class' in namespaceObject.?metadata.?labels.orValue({}) ||
+        object.?metadata.?labels[?'app.kubernetes.io/managed-by'].orValue('') == 'gitea-runner'
+  variables:
+    - name: containers
+      expression: >-
+        object.spec.containers + object.spec.?initContainers.orValue([])
+    - name: mayBePrivileged
+      expression: >-
+        namespaceObject.?metadata.?labels[?'openova.io/ci-class'].orValue('') == 'nested' &&
+        object.spec.?nodeSelector[?'openova.io/ci-pool'].orValue('') == 'ci-nested'
+    - name: privileged
+      expression: >-
+        variables.containers.filter(c, c.?securityContext.?privileged.orValue(false)).map(c, c.name)
+    - name: allowedCapabilities
+      expression: >-
+        ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD', 'NET_BIND_SERVICE',
+        'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT']
+  validations:
+    - expression: "size(variables.privileged) == 0 || variables.mayBePrivileged"
+      messageExpression: >-
+        'The job Pod is refused: container ' + variables.privileged.join(', ') +
+        ' asks for privilege. Only a job of the class ci-nested runs privileged, on its own node group.'
+      message: A pipeline job runs without a privileged container.
+    - expression: >-
+        !object.spec.?hostNetwork.orValue(false) && !object.spec.?hostPID.orValue(false) &&
+        !object.spec.?hostIPC.orValue(false)
+      message: >-
+        The job Pod is refused: it asks for the network, the processes or the
+        shared memory of its node (hostNetwork, hostPID, hostIPC).
+    - expression: "!object.spec.?volumes.orValue([]).exists(v, has(v.hostPath))"
+      message: >-
+        The job Pod is refused: it mounts a directory of its node (hostPath).
+    - expression: >-
+        variables.mayBePrivileged || variables.containers.all(c,
+        c.?securityContext.?capabilities.?add.orValue([]).all(a, a in variables.allowedCapabilities))
+      message: >-
+        The job Pod is refused: a container adds a capability beyond those a
+        container has by default.

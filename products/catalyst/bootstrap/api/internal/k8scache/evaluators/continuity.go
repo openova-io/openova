@@ -203,8 +203,8 @@ func (c *ContinuityEvaluator) Evaluate(_ context.Context, snap Snapshot, target 
 	all, err := snap.List(kindContinuum, labels.Everything())
 	if err != nil {
 		return []SyntheticReport{{Policy: CheckContinuityHealthy, Rule: CheckContinuityHealthy, Result: ResultError,
-			Message:    "the kind " + kindContinuum + " is unread (" + err.Error() + "): the continuity of the Application " + app + " is not measured",
-			Resource:   resourceFor(target), Namespace: target.GetNamespace(), Time: reportTime(c.now),
+			Message:  "the kind " + kindContinuum + " is unread (" + err.Error() + "): the continuity of the Application " + app + " is not measured",
+			Resource: resourceFor(target), Namespace: target.GetNamespace(), Time: reportTime(c.now),
 			Properties: map[string]string{"unread": kindContinuum}}}
 	}
 	var pick *unstructured.Unstructured

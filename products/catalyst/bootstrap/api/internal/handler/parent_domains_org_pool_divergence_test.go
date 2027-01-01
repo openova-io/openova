@@ -9,19 +9,19 @@
 // The divergence is between two functions that the file comment on
 // sovereign_parent_domains.go says cannot diverge:
 //
-//	"Reads from the same global parentDomainStore that ListParentDomains
-//	 surfaces, so what the operator sees in the dropdown == what the create
-//	 handler accepts."
+//		"Reads from the same global parentDomainStore that ListParentDomains
+//		 surfaces, so what the operator sees in the dropdown == what the create
+//		 handler accepts."
 //
-//   - the CREATE path validates against poolDomainsForOrgCreate(deps), whose
-//     first rung is OrganizationDeps.ParentDomains — seeded at startup from
-//     LoadOrganizationParentDomainsFromEnv (CATALYST_ORG_POOL_DOMAINS, or the
-//     four canonical .omani.X entries).
-//   - the LIST path (ListParentDomains) reads ONLY the adopted Deployment's
-//     Request.ParentDomains plus the synthesised primary. A post-handover
-//     Sovereign persists no Deployment record at all (handover is JWT-only —
-//     see lookupPrimaryDomain's own SOVEREIGN_FQDN fallback comment), so that
-//     slice is empty and the endpoint has nothing but the primary to report.
+//	  - the CREATE path validates against poolDomainsForOrgCreate(deps), whose
+//	    first rung is OrganizationDeps.ParentDomains — seeded at startup from
+//	    LoadOrganizationParentDomainsFromEnv (CATALYST_ORG_POOL_DOMAINS, or the
+//	    four canonical .omani.X entries).
+//	  - the LIST path (ListParentDomains) reads ONLY the adopted Deployment's
+//	    Request.ParentDomains plus the synthesised primary. A post-handover
+//	    Sovereign persists no Deployment record at all (handover is JWT-only —
+//	    see lookupPrimaryDomain's own SOVEREIGN_FQDN fallback comment), so that
+//	    slice is empty and the endpoint has nothing but the primary to report.
 //
 // So the operator cannot select a parent the server would have accepted. The
 // assertions below are on the VALUES in the response, never on the presence of

@@ -13,6 +13,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
+	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
 // InstallApp handles POST /tenant/orgs/{id}/apps — adds an app to an existing
@@ -52,6 +53,17 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done := oneWait(r)
+	defer done()
+	// Read before the wait, so that a time used up by the wait is never told as
+	// a catalog that does not answer.
+	apps, err := h.Catalog.ListApps(r.Context())
+	if err != nil {
+		slog.Error("install: list catalog", "error", err)
+		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
+		return
+	}
+
 	// "Already installed" and the capacity of the plan are decided from the
 	// record as it is read here, so no other change of it comes in between.
 	org, ok := h.lockOrganization(w, r, tenantID)
@@ -61,17 +73,15 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	defer org.Release()
 
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
+	if err != nil && waitedInVain(r.Context(), err) {
+		stillChanging(w, tenantID, err)
+		return
+	}
 	if err != nil || tenant == nil {
 		respond.Error(w, http.StatusNotFound, "organization not found")
 		return
 	}
 
-	apps, err := h.Catalog.ListApps(r.Context())
-	if err != nil {
-		slog.Error("install: list catalog", "error", err)
-		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
-		return
-	}
 	byID := make(map[string]*catalog.App, len(apps))
 	bySlug := make(map[string]*catalog.App, len(apps))
 	for i := range apps {
@@ -132,28 +142,9 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	// Commit: append to tenant.Apps and mark each as installing so the
 	// console UI can render a progress state until provisioning confirms
 	// readiness (via provision.app_ready event).
-	appStates := make(map[string]string, len(toDeploy))
-	for _, id := range toDeploy {
-		appStates[id] = "installing"
-	}
-	wait, endWait := personWait(r)
-	defer endWait()
-	if err := org.AtomicAppendApps(wait, tenantID, toDeploy, appStates); err != nil {
-		if waitedInVain(wait, err) {
-			stillChanging(w, tenantID, err)
-			return
-		}
-		slog.Error("install: atomic append failed", "tenant_id", tenantID, "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
+	tenant, request, ok := markAppRequest(w, r, org, tenantID, "installing", toDeploy...)
+	if !ok {
 		return
-	}
-	// Read the record again: the payload, the event and the answer carry the
-	// app list and the app states as they are stored.
-	after, cancel := afterTheWrite(r.Context())
-	defer cancel()
-	fresh, err := h.Store.GetTenant(after, tenantID)
-	if err == nil && fresh != nil {
-		tenant = fresh
 	}
 
 	// Hand the change to provisioning: the event carries it (queueDayTwo),
@@ -175,6 +166,7 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		"app_slug":        target.Slug,
 		"app_id":          target.ID,
 		"idempotency_key": idempotencyKey,
+		"app_request":     request,
 		"deploy_ids":      toDeploy,
 		"deploy_slugs":    deploySlugs,
 		"dep_choices":     body.DepChoices,
@@ -186,17 +178,8 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	installEvent := func() (*events.Event, error) {
 		return events.NewEvent("tenant.app_install_requested", "tenant-service", tenantID, payload)
 	}
-	if err := h.queueDayTwo(after, installEvent, "/provisioning/apps/install", r.Header.Get("Authorization"), tenantID, payload); err != nil {
+	if err := h.carryAppRequest(r, org, tenantID, request, installEvent, "/provisioning/apps/install", payload); err != nil {
 		slog.Error("install: the change is not queued", "error", err, "tenant_id", tenantID)
-		// Nothing carries the change: undo the mark, so the retry the 503
-		// asks for is not answered "already_installed" without an event.
-		undoing, cancel := afterTheWrite(r.Context())
-		defer cancel()
-		for _, id := range toDeploy {
-			if undoErr := org.RemoveAppFromTenant(undoing, tenantID, id); undoErr != nil {
-				slog.Error("install: undo the installing mark", "error", undoErr, "tenant_id", tenantID, "app_id", id)
-			}
-		}
 		notQueued(w)
 		return
 	}
@@ -224,6 +207,16 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done := oneWait(r)
+	defer done()
+	// Read before the wait, so that a time used up by the wait is never told as
+	// a catalog that does not answer.
+	apps, err := h.Catalog.ListApps(r.Context())
+	if err != nil {
+		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
+		return
+	}
+
 	org, ok := h.lockOrganization(w, r, tenantID)
 	if !ok {
 		return
@@ -231,16 +224,15 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	defer org.Release()
 
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
+	if err != nil && waitedInVain(r.Context(), err) {
+		stillChanging(w, tenantID, err)
+		return
+	}
 	if err != nil || tenant == nil {
 		respond.Error(w, http.StatusNotFound, "organization not found")
 		return
 	}
 
-	apps, err := h.Catalog.ListApps(r.Context())
-	if err != nil {
-		respond.Error(w, http.StatusBadGateway, "failed to reach catalog")
-		return
-	}
 	bySlug := make(map[string]*catalog.App, len(apps))
 	byID := make(map[string]*catalog.App, len(apps))
 	for i := range apps {
@@ -287,17 +279,8 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	// provisioning publishes provision.app_removed. Until then the console
 	// renders a "Removing…" state instead of misleading the user into
 	// thinking the workload is already gone.
-	//
-	// SetAppState changes only the single app_states.<id> entry.
-	wait, endWait := personWait(r)
-	defer endWait()
-	if err := org.SetAppState(wait, tenantID, target.ID, "uninstalling"); err != nil {
-		if waitedInVain(wait, err) {
-			stillChanging(w, tenantID, err)
-			return
-		}
-		slog.Error("uninstall: set app state failed", "tenant_id", tenantID, "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
+	tenant, request, ok := markAppRequest(w, r, org, tenantID, "uninstalling", target.ID)
+	if !ok {
 		return
 	}
 
@@ -320,25 +303,14 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 		"app_slug":        target.Slug,
 		"app_id":          target.ID,
 		"idempotency_key": idempotencyKey,
+		"app_request":     request,
 		"apps":            postApps,
 	}
 	uninstallEvent := func() (*events.Event, error) {
 		return events.NewEvent("tenant.app_uninstall_requested", "tenant-service", tenantID, payload)
 	}
-	after, cancel := afterTheWrite(r.Context())
-	defer cancel()
-	if err := h.queueDayTwo(after, uninstallEvent, "/provisioning/apps/uninstall", r.Header.Get("Authorization"), tenantID, payload); err != nil {
+	if err := h.carryAppRequest(r, org, tenantID, request, uninstallEvent, "/provisioning/apps/uninstall", payload); err != nil {
 		slog.Error("uninstall: the change is not queued", "error", err, "tenant_id", tenantID)
-		// Nothing carries the change: put the state back as it was read.
-		undoing, cancel := afterTheWrite(r.Context())
-		defer cancel()
-		undo := org.ClearAppState(undoing, tenantID, target.ID)
-		if prev := tenant.AppStates[target.ID]; prev != "" {
-			undo = org.SetAppState(undoing, tenantID, target.ID, prev)
-		}
-		if undo != nil {
-			slog.Error("uninstall: undo the uninstalling mark", "error", undo, "tenant_id", tenantID, "app_id", target.ID)
-		}
 		notQueued(w)
 		return
 	}
@@ -349,7 +321,56 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 // afterTheWrite is the context of what has to follow a change that is written:
 // a caller who hangs up does not end it, its own time limit does.
 func afterTheWrite(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	return context.WithTimeout(context.WithoutCancel(ctx), store.HandOverLimit)
+}
+
+// markAppRequest writes the request of an install or uninstall on the record:
+// the mark the console renders, and the number provisioning sends back with the
+// outcome (store.BeginAppRequest). It returns the record as it is stored, and
+// has answered the caller when ok is false.
+func markAppRequest(w http.ResponseWriter, r *http.Request, org *store.LockedOrganization, tenantID, state string, ids ...string) (marked *store.Tenant, request int64, ok bool) {
+	wait, endWait := personWait(r)
+	defer endWait()
+	marked, err := org.UpdateTenant(wait, tenantID, func(t *store.Tenant) error {
+		request = t.BeginAppRequest(state, ids...)
+		return nil
+	})
+	switch {
+	case err == nil:
+		return marked, request, true
+	case waitedInVain(wait, err):
+		stillChanging(w, tenantID, err)
+	default:
+		slog.Error("day-2: mark the request on the record", "tenant_id", tenantID, "state", state, "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
+	}
+	return nil, 0, false
+}
+
+// carryAppRequest hands a marked request to provisioning and writes what became
+// of the hand-over. Unless the bus took the event, nothing carries the request:
+// it is taken back, also when the hand-over breaks off in the middle (a panic
+// runs the deferred write), so the retry is not answered "already_installed".
+// When this process ends in between, the request ends by itself.
+func (h *Handler) carryAppRequest(r *http.Request, org *store.LockedOrganization, tenantID string, request int64, newEvent func() (*events.Event, error), path string, payload map[string]any) error {
+	became := (*store.Tenant).TakeBackAppRequest
+	defer func() {
+		ctx, cancel := afterTheWrite(r.Context())
+		defer cancel()
+		if _, err := org.UpdateTenant(ctx, tenantID, func(t *store.Tenant) error {
+			became(t, request)
+			return nil
+		}); err != nil {
+			slog.Error("day-2: write what became of the hand-over", "error", err, "tenant_id", tenantID, "app_request", request)
+		}
+	}()
+	ctx, cancel := afterTheWrite(r.Context())
+	defer cancel()
+	if err := h.queueDayTwo(ctx, newEvent, path, r.Header.Get("Authorization"), tenantID, payload); err != nil {
+		return err
+	}
+	became = (*store.Tenant).AppRequestTaken
+	return nil
 }
 
 // queueDayTwo hands a day-2 change to provisioning. The event is the change's
@@ -516,7 +537,8 @@ func rowPlanSlug(planID, packageSKU string) string {
 //     Organization: no cap, and the offer is not read;
 //   - otherwise the plan is rowPlanSlug: the package_sku "plan.<slug>" when
 //     the row has one, else the slug of plan_id;
-//   - an offer that cannot be read answers 502, never "no limit";
+//   - an offer that cannot be read answers 502, never "no limit"; when the
+//     time of the request is over it answers like every wait (stillChanging);
 //   - a plan that is not a plan package of the offer answers 409 with the
 //     reason plan-unknown and the way out (planUnknownMessage), never
 //     "no limit";
@@ -545,6 +567,10 @@ func (h *Handler) planAllows(
 		}
 		var err error
 		pkg, err = h.Offer.PlanBySlug(ctx, slug)
+		if err != nil && ctx.Err() != nil {
+			stillChanging(w, "", fmt.Errorf("read the offer for plan %q: %w", slug, err))
+			return false
+		}
 		if err != nil {
 			slog.Error("install: read offer", "error", err, "plan_id", planID, "package_sku", packageSKU)
 			respond.Error(w, http.StatusBadGateway, "failed to look up plan")

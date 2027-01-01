@@ -6,25 +6,25 @@
 // The canonical Application CR shape, mirrored 1-1 by the slice-I install
 // API, is verbose for human/UI callers — a typical install POST is:
 //
-//   {
-//     "blueprintRef":   { "name": "bp-wordpress", "version": "1.2.3" },
-//     "name":           "wp-prod",
-//     "organizationRef":"acme",
-//     "environmentRef": "acme-prod",
-//     "parameters":     { ... },
-//     "placement":      { "mode": "single-region", "regions": ["fsn1"] }
-//   }
+//	{
+//	  "blueprintRef":   { "name": "bp-wordpress", "version": "1.2.3" },
+//	  "name":           "wp-prod",
+//	  "organizationRef":"acme",
+//	  "environmentRef": "acme-prod",
+//	  "parameters":     { ... },
+//	  "placement":      { "mode": "single-region", "regions": ["fsn1"] }
+//	}
 //
 // The Sovereign Console UI + qa-loop test matrix both want the
 // minimum-shape:
 //
-//   {
-//     "blueprint": "bp-wordpress",
-//     "version":   "latest",
-//     "namespace": "qa-omantel",
-//     "name":      "qa-wp",
-//     "values":    { ... }
-//   }
+//	{
+//	  "blueprint": "bp-wordpress",
+//	  "version":   "latest",
+//	  "namespace": "qa-omantel",
+//	  "name":      "qa-wp",
+//	  "values":    { ... }
+//	}
 //
 // where placement / regions / environmentRef are inferred from
 // Sovereign defaults (single-region in the Sovereign's primary region,
@@ -50,10 +50,10 @@
 //
 // All four accept BOTH (a) the canonical struct shape and (b) the
 // simplified shape via UnmarshalJSON. Order of unmarshal attempts:
-//   1. Try the canonical shape (DisallowUnknownFields-friendly).
-//   2. On any decode error OR on detecting simplified-shape sentinel
-//      keys (`blueprint`, `values`, `toVersion`, string-form
-//      `placement`), fall back to the simplified parser.
+//  1. Try the canonical shape (DisallowUnknownFields-friendly).
+//  2. On any decode error OR on detecting simplified-shape sentinel
+//     keys (`blueprint`, `values`, `toVersion`, string-form
+//     `placement`), fall back to the simplified parser.
 package handler
 
 import (

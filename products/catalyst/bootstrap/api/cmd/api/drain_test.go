@@ -61,6 +61,13 @@ func (r *recorder) Wait(ctx context.Context) bool {
 	return true
 }
 
+// stopLinks runs AFTER the join of the provisioning runs (the end of a run starts
+// a link loop), also when that join used up the budget.
+func (r *recorder) stopLinks(ctx context.Context) bool {
+	r.record("stop-links")
+	return ctx.Err() == nil
+}
+
 func (r *recorder) record(s string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -87,7 +94,7 @@ func TestDrainOnSignal_ShutsDownBeforeJoiningOrphanReleases(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		drainOnSignal(sigCh, rec, rec, rec, time.Second, quietLogger())
+		drainOnSignal(sigCh, rec, rec, rec, rec.stopLinks, time.Second, quietLogger())
 	}()
 
 	select {
@@ -97,7 +104,7 @@ func TestDrainOnSignal_ShutsDownBeforeJoiningOrphanReleases(t *testing.T) {
 	}
 
 	got := rec.snapshot()
-	want := []string{"shutdown", "stop-engine", "wait-provisioning", "join"}
+	want := []string{"shutdown", "stop-engine", "wait-provisioning", "stop-links", "join"}
 	if len(got) != len(want) {
 		t.Fatalf("call sequence = %v, want %v", got, want)
 	}
@@ -120,7 +127,7 @@ func TestDrainOnSignal_JoinsEvenWhenDrainOverrunsBudget(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		drainOnSignal(sigCh, rec, rec, rec, 50*time.Millisecond, quietLogger())
+		drainOnSignal(sigCh, rec, rec, rec, rec.stopLinks, 50*time.Millisecond, quietLogger())
 	}()
 
 	select {
@@ -130,8 +137,8 @@ func TestDrainOnSignal_JoinsEvenWhenDrainOverrunsBudget(t *testing.T) {
 	}
 
 	got := rec.snapshot()
-	if len(got) != 4 || got[0] != "shutdown:ctx-expired" || got[1] != "stop-engine" || got[2] != "wait-provisioning:in-flight" || got[3] != "join" {
-		t.Fatalf("call sequence = %v, want [shutdown:ctx-expired stop-engine wait-provisioning:in-flight join] — the engine stop and the joins must survive a blown drain budget", got)
+	if len(got) != 5 || got[0] != "shutdown:ctx-expired" || got[1] != "stop-engine" || got[2] != "wait-provisioning:in-flight" || got[3] != "stop-links" || got[4] != "join" {
+		t.Fatalf("call sequence = %v, want [shutdown:ctx-expired stop-engine wait-provisioning:in-flight stop-links join] — the engine stop, the end of the link loops and the joins must survive a blown drain budget", got)
 	}
 }
 
@@ -145,7 +152,7 @@ func TestDrainOnSignal_BlocksUntilSignalled(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		drainOnSignal(sigCh, rec, rec, rec, time.Second, quietLogger())
+		drainOnSignal(sigCh, rec, rec, rec, rec.stopLinks, time.Second, quietLogger())
 	}()
 
 	select {

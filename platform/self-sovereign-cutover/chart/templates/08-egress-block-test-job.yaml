@@ -200,10 +200,7 @@ data:
             value: {{ include "bp-self-sovereign-cutover.excludedSubstringsInline" . | quote }}
           - name: LOCAL_REGISTRY_HOST
             value: {{ include "bp-self-sovereign-cutover.localRegistryHost" . | quote }}
-          {{- /*
-           The release the pre-hold closure check reads on the local registry:
-           the same closureCopy values step 1 (harbor-prewarm) copies by.
-          */}}
+          {{- /* What the pre-hold closure check reads on the local registry: the closureCopy values step 1 (harbor-prewarm) copies by. */}}
           - name: LOCAL_REGISTRY_SCHEME
             value: {{ .Values.closureCopy.toScheme | quote }}
           - name: LOCAL_REGISTRY_CA_B64
@@ -212,6 +209,8 @@ data:
             value: {{ .Values.closureCopy.releasePath | quote }}
           - name: RELEASE_VERSION
             value: {{ .Values.closureCopy.version | quote }}
+          - name: RELEASE_CAPABILITIES
+            value: {{ .Values.closureCopy.capabilities | quote }}
           - name: RELEASE_PUBLIC_KEY_B64
             value: {{ .Values.closureCopy.publicKeyB64 | quote }}
           {{- /* #5026 — pre-hold ref-host lint toggle (treadmill-breaker). */}}
@@ -501,11 +500,11 @@ data:
             {{- /*
              PRE-HOLD CLOSURE CHECK. `sovereign-ops closure-copy --verify-only`
              reads the signed release on the Sovereign's own registry and checks
-             that every artifact of its closure is there and readable; it writes
-             nothing. Step 1 (harbor-prewarm) copied that same release, so an
-             artifact missing here is a tether the hold would only surface later
-             as an ImagePullBackOff: it fails the proof now, before the hold, and
-             closure-copy names the artifacts. The release is the delivery's
+             that every artifact step 1 (harbor-prewarm) copies is there and
+             readable: all but the images of a capability that is switched off
+             (closureCopy.capabilities). It writes nothing. A missing one would
+             surface in the hold as an ImagePullBackOff: it fails the proof now,
+             and closure-copy names it. The release is the delivery's
              candidate (CANDIDATE), else closureCopy.version; the key is
              closureCopy.publicKeyB64, else the installed one
              (flux-system/release-signing-key). The login is the Harbor admin
@@ -530,6 +529,7 @@ data:
               set -- --verify-only --to "${LOCAL_REGISTRY_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
                 --release-path "${REGISTRY_PATH_RELEASE}" --to-login-dir /work/login --version "${_cv_version}"
               if [ -n "${LOCAL_REGISTRY_CA_B64:-}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /work/to-ca.pem; set -- "$@" --to-ca /work/to-ca.pem; fi
+              if [ -n "${RELEASE_CAPABILITIES:-}" ]; then set -- "$@" --capabilities "${RELEASE_CAPABILITIES}"; fi
               echo "[egress-block-test] PRE-HOLD closure check: release ${_cv_version} on ${LOCAL_REGISTRY_HOST}"
               /ops/sovereign-ops closure-copy "$@"
             }
@@ -538,7 +538,7 @@ data:
             if [ "${_cv_rc}" -ne 0 ]; then
               step_fail "the release's closure is not complete on ${LOCAL_REGISTRY_HOST} before the hold (closure-copy --verify-only exited ${_cv_rc}, 75 = transient), so the sovereignty proof FAILED and cutoverComplete stays false; step 1 (harbor-prewarm) copies the release"
             fi
-            echo "[egress-block-test] PRE-HOLD closure check PASS: ${LOCAL_REGISTRY_HOST} holds the release's whole closure"
+            echo "[egress-block-test] PRE-HOLD closure check PASS: ${LOCAL_REGISTRY_HOST} holds every artifact of the release this Sovereign needs"
             # closure-check END
 
             {{- /*
@@ -1234,10 +1234,9 @@ data:
             fi
             # tofu-pre-hold END
             {{- /*
-             SOV-679 — the hold leaves open the cloud a region runs ON: its API
-             (disks for pods that (re)schedule, #4596) and its object storage.
-             cloud-opening reads them from each region's own variables; a region
-             that names none fails here, before any region is under the hold.
+             SOV-679, SOV-695 — per region, cloud-opening opens the API (disks for pods that (re)schedule, #4596)
+             and object storage of the cloud it runs ON, or fails here, before any hold; and by name the Sovereign's
+             own hosts. Their addresses, resolved below, are for a Pod that looked a host up before the hold.
             */}}
             # cloud-opening BEGIN
             if [ "${ENFORCE_CIDR_BLOCK}" = "true" ] && [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
@@ -1249,12 +1248,8 @@ data:
             # cloud-opening END
 
             {{- /*
-             SOV-680 — egress_close adds to a region's manifest a deny for each way out
-             its other policies open beyond the hold's own list (a deny wins over every
-             allow in Cilium), records that list and what the hold does not prove; egress_check fails
-             when a live policy opens one that the live hold does not close, also a later one, and when
-             Cilium refuses the hold. Its word comes after the apply: only the check that ends the window
-             (--last) needs it to be "valid", so a hold without it never outlasts the window as a pass.
+             SOV-680, SOV-695 — what other policies open is denied for the hold, judged again in the window (--last
+             at its end) and reported with what the run did not judge. The rules: sovereign-ops, package egressways.
             */}}
             # egress-ways BEGIN
             egress_close() {
@@ -1264,7 +1259,7 @@ data:
               if [ "${ew_rc}" -ne 0 ]; then
                 step_fail "SOV-680: the hold did not begin in region $1, what its other network policies open cannot be closed: $(printf '%s' "${ew_out}" | jq -r '.error' 2>/dev/null || printf '%s' "${ew_out}")"
               fi
-              ew_open=$(printf '%s' "${ew_out}" | jq -r '.evidence[0]'); ew_not=$(printf '%s' "${ew_out}" | jq -r '.evidence[1]')
+              ew_open=$(printf '%s' "${ew_out}" | jq -r '.evidence[0]'); ew_not=$(printf '%s' "${ew_out}" | jq -r '.evidence[1]' | tee "/work/not_proven_$1.txt")
               printf '%s' "${ew_out}" | jq -r --arg r "$1" '.evidence[2:][] | "[egress-block-test] region " + $r + ": " + .'
               echo "[egress-block-test] region $1: beside the cluster itself, these stay open during the hold: ${ew_open}"
               echo "[egress-block-test] region $1: the hold does not prove: ${ew_not}"
@@ -1284,6 +1279,10 @@ data:
                 new_failures=$((new_failures+1))
                 if [ "${ew_r}" = primary ]; then echo "network-policies" >>/work/own_region_failed.txt; else echo "${ew_r}" >>/work/secondary_failed_regions.txt; fi
               done
+            }
+            egress_report() {
+              [ "${DEFAULT_DENY_EGRESS}" = "true" ] && [ "${POLICY_APPLIED}" = "yes" ] || return 0
+              er_out=$(/ops/sovereign-ops egress-ways --phase report --run "${RUN_ID}" --regions "primary ${SECONDARY_POLICY_APPLIED}" --work /work/ --front-door "${FRONT_DOOR_JUDGED}") || step_fail "SOV-695: what the run did not judge is not known: ${er_out}"
             }
             # egress-ways END
 
@@ -2225,7 +2224,8 @@ data:
 
               long sleep "${poll_interval}"
             done
-            egress_judge --last
+            egress_judge --last --run "${RUN_ID}"
+            egress_report
 
             echo "[egress-block-test] window complete; new-regression-cycles=${new_failures}"
             {{- /* SOV-270: the four probes run inside the hold (judged by SOV-G07, never failing the step); "origin login may go" lets the last sub-step drop it. */}}

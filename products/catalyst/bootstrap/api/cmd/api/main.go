@@ -763,7 +763,7 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		defer close(drained)
-		drainOnSignal(sigCh, srv, h, &h.Provisioning, defaultDrainBudget, log)
+		drainOnSignal(sigCh, srv, h, &h.Provisioning, func(ctx context.Context) bool { return handler.StopLinkLoops(ctx, h) }, defaultDrainBudget, log)
 	}()
 
 	log.Info("catalyst api listening", "port", port)

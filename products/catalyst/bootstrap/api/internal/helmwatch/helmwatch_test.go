@@ -243,11 +243,11 @@ func TestDeriveState_ReadyFalse_UnknownReason_IsDegraded(t *testing.T) {
 
 func TestComponentIDFromHelmRelease_StripsPrefix(t *testing.T) {
 	cases := map[string]string{
-		"bp-cilium":             "cilium",
-		"bp-cert-manager":       "cert-manager",
-		"bp-catalyst-platform":  "catalyst-platform",
-		"helm-controller":       "helm-controller",
-		"":                      "",
+		"bp-cilium":            "cilium",
+		"bp-cert-manager":      "cert-manager",
+		"bp-catalyst-platform": "catalyst-platform",
+		"helm-controller":      "helm-controller",
+		"":                     "",
 	}
 	for in, want := range cases {
 		if got := ComponentIDFromHelmRelease(in); got != want {
@@ -1218,7 +1218,6 @@ func TestWatch_5HRs_BelowMinBootstrapKitHRs_DoesNotTerminate(t *testing.T) {
 		t.Errorf("Outcome() = %q, want %q (firstSeenAt set, but below count gate)", got, want)
 	}
 }
-
 
 // TestWatch_SubscribeFanOut covers issue #695: Subscribe must receive
 // every event the Watcher emits, in addition to the primary `emit`

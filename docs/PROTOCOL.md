@@ -656,3 +656,24 @@ A product's session takes the steps that do not need this repository's runner, a
 4. No pull request whose only content is a record of another pull request.
 5. A mistake seen twice becomes a check; a check red without a fault twice is repaired or removed.
 6. Count three numbers once a week and show them also when they are bad: opened to merged, tokens per merged pull request that carries code, faults found after the merge. The two measuring scripts take any repository and any session's records; where they lie is named in the sessions' shared notes.
+
+### 12.8 Delivery by area (in force from 1 January 2027)
+
+Measured on 31 December 2026, the first full day of sections 12.2 to 12.6: 61 of 141 changes failed their first reading; 97 of every 100 merged points were repairs of earlier work; a merged point cost about three times what it had cost a week before. Of 109 changes that were finished and cleared for the merge, each of them joining with main alone, 51 did not join with the other 58. The cause is the cut of the work, not a check: the work was cut by task, so many small changes ran side by side on the same files, and each was read, repaired, read again and joined with a moved main again.
+
+The steps of 12.2 stay; where this section and 12.2 differ (the number of readings in step 5), this section holds. Four rules change how the work is cut, proven, read and joined. The founder ordered them: code holds the first time, and nothing is written twice.
+
+| # | Rule | What it means |
+|---|---|---|
+| A | **The work is cut by the files it touches, not by the task.** | The open tasks are grouped into areas by the part of the code that holds most of their files (`touches` of the plan rows; for written changes, their files). One developer agent takes all open tasks of an area in one go, on one branch, in the order they depend on each other. Nothing starts on files that an open change already holds: before it writes, an agent reads which open pull requests change its files and builds on top of them, never beside them. |
+| B | **The developer proves the change before the hand-over.** | Each new rule has a test that turns red when the rule is taken out. Where two calls can meet, a test runs both at once under the race detector. The join with today's main compiles, and the tests of the touched packages pass on the joined tree. Every check the changed files trigger ran on the committed head and is reported with its exit code; what did not run is named. A task is delivered whole: "left for a later task" is not a result. |
+| C | **One reading, at the end.** | Where a mistake costs keys, access, data or money, or cannot be undone, an independent reader reads the area's whole result once and tries to refute it. The faults are repaired, the same reader looks at the repair alone, and that closes it. There is no second full reading. A fault in older code beside the change is no must-fix of the change: it becomes a task only when it costs data, money or access or stops a user; anything else goes onto one list without points. |
+| D | **One branch for what is written and not merged, one round on the sum.** | A program merges every finished and cleared change into one branch beside main, in dependency order. A merge that conflicts is taken back by the program and goes to the agent of its area; the program settles nothing itself. The sum is compiled before the push, the round runs once on the sum, its reds are repaired once, and the one branch merges. Main never takes a change past a red check, and no check is switched off to get there. The pull request of the sum names every task in a line of its own, so the merge books each of them. A ticketed task still goes alone: the scope check judges its files. A change that is in the one branch merges by that path only: it leaves the single merge list, because a change that reaches main twice (once alone, once in the sum) can leave its added lines there twice without any conflict; the check of the sum is run again whenever main was taken in. |
+
+What follows for the plan and its numbers:
+
+- A repair of a story that is not merged carries no points of its own: the story stays open under its own number until it holds. A repair is sized by the code it changes; its tests do not count.
+- The points of new findings are named before they go into the plan, never after.
+- **The rework number** is shown with the chart: the share of each day's merged points whose row has the type `fix`. **The first-reading number** is shown beside it: of the changes a second reader read, the share that did not pass the first time.
+
+For another repository (12.7): rules A to D hold as they stand; "area" is whatever part of the product one agent can hold whole.

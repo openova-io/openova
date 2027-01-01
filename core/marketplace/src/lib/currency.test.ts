@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { formatOMR } from './currency';
+import { formatMoney, formatOMR } from './currency';
 
 describe('formatOMR — the order summary label', () => {
   it('renders each package price with three decimals from baisa', () => {
@@ -23,6 +23,13 @@ describe('formatOMR — the order summary label', () => {
   it('never drops the sub-OMR part (the pre-#6971 whole-OMR rounding)', () => {
     expect(formatOMR(2490)).not.toBe('OMR 2');
     expect(formatOMR(2490)).not.toBe('OMR 2.49');
+  });
+
+  it('formatMoney names the currency it is given', () => {
+    expect(formatMoney(4490, 'USD')).toBe('USD 4.490');
+    expect(formatMoney(-4490, 'USD')).toBe('-USD 4.490');
+    expect(formatMoney(4490, 'USD', { signed: true })).toBe('+USD 4.490');
+    expect(formatOMR(-4490)).toBe('-OMR 4.490');
   });
 });
 

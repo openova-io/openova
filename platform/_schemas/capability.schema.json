@@ -55,7 +55,8 @@
             "namespaceValue": {"type": "string", "minLength": 1, "description": "Values key of the namespace a release with Contexts must run in; its default is the placement's namespace."},
             "maxContexts": {"type": "integer", "minimum": 1, "description": "The most Contexts one release holds, its own list and every section together; absent: no maximum."},
             "maxReason": {"type": "string", "minLength": 1, "description": "End of the chart's message for more than maxContexts Contexts."},
-            "oneBindingPerStem": {"type": "boolean", "description": "true: the chart refuses two Contexts of one consumer namespace and alias, which would read one binding path."}
+            "oneBindingPerStem": {"type": "boolean", "description": "true: the chart refuses two Contexts of one consumer namespace and alias, which would read one binding path."},
+            "secondKey": {"type": "boolean", "description": "true: the chart reads a Context with bucketOf and writePrefix as a second key of the bucket another Context of the same consumer and name makes."}
           }
         }
       },

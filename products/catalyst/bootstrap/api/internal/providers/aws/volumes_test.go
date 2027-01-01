@@ -39,6 +39,9 @@ type diskCloud struct {
 }
 
 func (f *diskCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if answersNoPools(w, r) {
+		return
+	}
 	f.calls++
 	region := strings.Trim(r.URL.Path, "/")
 	if err := r.ParseForm(); err != nil {
@@ -97,6 +100,7 @@ func wipeWith(t *testing.T, f *diskCloud, destroyed error, regions ...string) *p
 	defer srv.Close()
 	p := New()
 	p.client, p.ec2 = srv.Client(), func(region string) string { return srv.URL + "/" + region }
+	p.autoscaling = p.ec2
 	p.destroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error { return destroyed }
 	p.wait = func(context.Context, time.Duration) error {
 		f.waits++
@@ -116,7 +120,7 @@ func wipeWith(t *testing.T, f *diskCloud, destroyed error, regions ...string) *p
 		t.Fatal(err)
 	}
 	if res.VerifiedZeroOrphans {
-		t.Fatal("the adapter reads disks alone and still verified the wipe")
+		t.Fatal("the adapter does not read every kind and still verified the wipe")
 	}
 	return res
 }
@@ -145,6 +149,9 @@ func TestWipe_DeletesTheDisksOfTheStorageDriver(t *testing.T) {
 	}
 	if want := []string{"eu-west-1/vol-free", "eu-west-1/vol-late", "eu-central-1/vol-second"}; !slices.Equal(f.deletes, want) {
 		t.Errorf("delete calls %v, want %v", f.deletes, want)
+	}
+	if !slices.Equal(res.KindsRead, []string{sweptKind}) || !slices.Contains(res.KindsNotRead, "servers") || slices.Contains(res.KindsNotRead, sweptKind) {
+		t.Errorf("read %v, not read %v; want the disks of the storage driver alone read", res.KindsRead, res.KindsNotRead)
 	}
 	if len(res.ResidualOrphans) != 0 || res.DisksLeft {
 		t.Errorf("left %v (DisksLeft %v), want none", res.ResidualOrphans, res.DisksLeft)
@@ -194,7 +201,7 @@ func TestWipe_SaysThatADiskMayBeLeft(t *testing.T) {
 	if res := wipeWith(t, used, nil, "eu-west-1", "eu-central-1"); !res.TofuDestroyed || !res.DisksLeft {
 		t.Errorf("a disk in use: %+v", res)
 	}
-	if res := wipeWith(t, &diskCloud{broken: "eu-west-1"}, nil, "eu-west-1", "eu-central-1"); !res.TofuDestroyed || !res.DisksLeft {
+	if res := wipeWith(t, &diskCloud{broken: "eu-west-1"}, nil, "eu-west-1", "eu-central-1"); !res.TofuDestroyed || !res.DisksLeft || len(res.KindsRead) != 0 || !slices.Contains(res.KindsNotRead, sweptKind) {
 		t.Errorf("a region that cannot be read: %+v", res)
 	}
 }

@@ -315,6 +315,11 @@ type CheckoutRequest struct {
 	// BesidesOrder names the order of the same purchase that this one is
 	// wanted besides; without it billing takes the request for a repeat.
 	BesidesOrder string `json:"besides_order,omitempty"`
+	// The total, its currency and the offer version the page showed; billing
+	// takes the order only at them. Checkout fills them.
+	ExpectedTotalBaisa   int64  `json:"expected_total_baisa"`
+	ExpectedCurrency     string `json:"expected_currency"`
+	ExpectedOfferVersion int64  `json:"expected_offer_version"`
 }
 
 // CheckoutResult is the part of the checkout answer the suite reads.
@@ -327,9 +332,22 @@ type CheckoutResult struct {
 	PackageSKU   string `json:"package_sku"`
 }
 
-// Checkout is POST /billing/checkout.
+// Checkout orders as the checkout step does: POST /billing/quote, whose total the
+// page shows, then POST /billing/checkout at that total.
 func (c *Client) Checkout(ctx context.Context, req CheckoutRequest) (CheckoutResult, error) {
 	var out CheckoutResult
+	var quote struct {
+		AmountBaisa  *int64 `json:"amount_baisa"`
+		Currency     string `json:"currency"`
+		OfferVersion int64  `json:"offer_version"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/billing/quote", req, &quote); err != nil {
+		return out, err
+	}
+	if quote.AmountBaisa == nil || quote.Currency == "" {
+		return out, fmt.Errorf("POST /billing/quote answered no total with its currency")
+	}
+	req.ExpectedTotalBaisa, req.ExpectedCurrency, req.ExpectedOfferVersion = *quote.AmountBaisa, quote.Currency, quote.OfferVersion
 	return out, c.do(ctx, http.MethodPost, "/billing/checkout", req, &out)
 }
 

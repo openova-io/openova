@@ -1,0 +1,50 @@
+{{- /*
+The rights of the runner: a Role, so they end at this namespace, with the verbs
+the runner's Kubernetes mode uses and no other. It writes and deletes the
+short-lived Secret that carries the environment of a service container, and it
+cannot read any Secret.
+*/ -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitea-runner
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitea-runner.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitea-runner
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitea-runner.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitea-runner
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitea-runner.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gitea-runner
+subjects:
+  - kind: ServiceAccount
+    name: gitea-runner
+    namespace: {{ .Release.Namespace }}

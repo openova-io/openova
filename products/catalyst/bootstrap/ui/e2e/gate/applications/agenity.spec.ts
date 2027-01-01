@@ -2,7 +2,8 @@
 // tools. One test per ledger row; the title is the row id and its clause. The agent is reached where it
 // runs, in the workspace Pod (regionKubectl exec), and the console is read signed in.
 import { test, expect } from '../fixtures.ts'
-import { RUN_TOKEN, applications, arr, field, kube, list, ready, str, until, type Obj } from './lib.ts'
+import { agentHomeFaults, isPlatformImage, type AgentPod } from './judge.ts'
+import { RUN_TOKEN, applications, arr, execIn, field, kube, list, ready, str, until, type Obj } from './lib.ts'
 
 const AGENT_BLUEPRINT = 'bp-postgres'
 
@@ -11,10 +12,14 @@ interface Workspace {
   ns: string
 }
 
-/** A Running workspace Pod of bp-agenity and its namespace. */
+/**
+ * A Running workspace Pod of bp-agenity and its namespace. The chart names itself bp-agenity in app.kubernetes.io/name
+ * (products/agenity/chart/templates/_helpers.tpl) and gives the label to a second Deployment too (agent-pods.yaml), so
+ * the workspace is the Pod with the container chepherd (statefulset.yaml).
+ */
 async function workspace(): Promise<Workspace> {
-  const out = JSON.parse(await kube('a', ['get', 'pods', '-A', '-l', 'app.kubernetes.io/name=agenity', '-o', 'json'])) as { items?: Obj[] }
-  const mine = (out.items ?? []).filter((p) => str(p, 'status.phase') === 'Running')
+  const out = JSON.parse(await kube('a', ['get', 'pods', '-A', '-l', 'app.kubernetes.io/name=bp-agenity', '-o', 'json'])) as { items?: Obj[] }
+  const mine = (out.items ?? []).filter((p) => str(p, 'status.phase') === 'Running' && arr(p, 'spec.containers').some((c) => str(c, 'name') === 'chepherd'))
   expect(mine.length, 'a Running Agenity workspace Pod').toBeGreaterThan(0)
   const pod = mine[0]
   return { pod, ns: pod.metadata.namespace ?? '' }
@@ -35,10 +40,17 @@ async function orgOf(w: Workspace): Promise<string> {
   return org
 }
 
-/** Runs the workspace's agent (Claude Code) once with a prompt; the JSON result it prints. */
-async function agent(w: Workspace, prompt: string, tools = false): Promise<{ result: string; models: string[] }> {
+/**
+ * Runs the workspace's agent (Claude Code) once with a prompt; the JSON result it prints. The chart brings no model
+ * credential: the Organization signs the agent in with its own plan (ADR-0030, decisions M6 and M13), so a chat row
+ * needs an Organization that did, and says so when it did not.
+ */
+async function agent(w: Workspace, prompt: string, { tools = false, model = '' } = {}): Promise<{ result: string; models: string[] }> {
+  const signedIn = await execIn('a', w.ns, w.pod.metadata.name, 'chepherd', 'test -s "$HOME/.claude/.credentials.json" && echo yes || echo no')
+  expect(signedIn.trim(), `the Organization of ${w.ns} has signed its agent in with its own plan`).toBe('yes')
   const args = ['exec', '-n', w.ns, w.pod.metadata.name, '-c', 'chepherd', '--', 'claude', '-p', '--output-format', 'json']
   if (tools) args.push('--permission-mode', 'bypassPermissions')
+  if (model !== '') args.push('--model', model)
   const out = await kube('a', [...args, prompt], 600_000)
   const body = JSON.parse(out.slice(out.indexOf('{'))) as { result?: string; is_error?: boolean; modelUsage?: Record<string, unknown> }
   expect(body.is_error ?? false, `the agent answered without an error: ${body.result ?? ''}`).toBe(false)
@@ -79,40 +91,43 @@ async function mcp(w: Workspace, calls: Array<[string, Record<string, string>]>)
 
 const textOf = (a: RpcAnswer) => (a.result?.content ?? []).map((c) => c.text ?? '').join('\n')
 
-test('R19 The per-Org Agenity workspace StatefulSet reaches Running with its Anthropic credential seeded: the init container validates the token and exits 0', async () => {
+test('R19 The per-Org Agenity workspace StatefulSet reaches Running prepared for the sign-in of its Organization: every init container exits 0, the agent home is persistent and set up, and no model credential is seeded', async () => {
   const w = await workspace()
-  const inits = arr(w.pod, 'status.initContainerStatuses')
-  expect(inits.length, 'init containers').toBeGreaterThan(0)
-  for (const c of inits) expect(field(c, 'state.terminated.exitCode'), `init container ${str(c, 'name')} exited`).toBe(0)
-  const validator = inits.find((c) => /credential|token|anthropic|claude/i.test(str(c, 'name')))
-  expect(validator, 'an init container that validates the Anthropic credential').toBeTruthy()
-  const cred = await kube('a', ['exec', '-n', w.ns, w.pod.metadata.name, '-c', 'chepherd', '--', 'sh', '-c', 'test -s "$HOME/.claude/.credentials.json" && echo seeded || echo absent'])
-  expect(cred.trim(), 'the credential in the workspace home').toBe('seeded')
+  expect(agentHomeFaults(w.pod as AgentPod), 'the agent home (products/agenity/chart/templates/statefulset.yaml)').toEqual([])
+  // workspace-home writes the settings that spare the user the agent's first-start questions.
+  const settings = await execIn('a', w.ns, w.pod.metadata.name, 'chepherd', 'test -s "$HOME/.claude.json" && echo present || echo absent')
+  expect(settings.trim(), 'the settings workspace-home wrote').toBe('present')
 })
 
-test('M4 agenity image-pull half: the fresh-install ghcr-pull path', async () => {
+test('M4 agenity image-pull half: the images of the workspace come from the registry its release names and are pulled', async () => {
   const w = await workspace()
-  const statuses = [...arr(w.pod, 'status.initContainerStatuses'), ...arr(w.pod, 'status.containerStatuses')]
-  for (const c of statuses) {
-    expect(str(c, 'image'), `${str(c, 'name')}: pulled from ghcr.io/openova-io`).toMatch(/^ghcr\.io\/openova-io\//)
+  // The reference is the one of the spec: the status may name the same image by another name the node knows.
+  for (const c of [...arr(w.pod, 'spec.initContainers'), ...arr(w.pod, 'spec.containers')]) {
+    expect(isPlatformImage(str(c, 'image')), `${str(c, 'name')}: ${str(c, 'image')} is an image of the platform (agenity.imageRef, _helpers.tpl)`).toBe(true)
+  }
+  for (const c of [...arr(w.pod, 'status.initContainerStatuses'), ...arr(w.pod, 'status.containerStatuses')]) {
     expect(str(c, 'imageID'), `${str(c, 'name')}: an image was pulled`).not.toBe('')
     expect(str(c, 'state.waiting.reason'), `${str(c, 'name')}: not waiting on a pull`).not.toMatch(/ErrImagePull|ImagePullBackOff/)
   }
 })
 
-test('G8 The Anthropic credential is seeded into the agentic runtime: chat works end-to-end', async () => {
+test('G8 The Organization has signed its agentic runtime in with its own plan: chat works end-to-end', async () => {
   test.setTimeout(600_000)
   const w = await workspace()
   const a = await agent(w, 'Reply with the single word PONG and nothing else.')
   expect(a.result).toMatch(/\bPONG\b/)
 })
 
-test("220 chepherd's solo agent is pre-configured with Claude Opus 4.7 + a working token (the agent is live and chat works)", async () => {
+test("220 chepherd's solo agent answers with the model its chart names (agent.model of bp-agenity): the agent is live and chat works", async () => {
   test.setTimeout(600_000)
   const w = await workspace()
-  const a = await agent(w, 'Reply with the single word PONG and nothing else.')
+  // products/agenity/chart/values.yaml, agent.model, reaches the container as CHEPHERD_DEFAULT_MODEL (statefulset.yaml).
+  const container = arr(w.pod, 'spec.containers').find((c) => str(c, 'name') === 'chepherd')
+  const model = str(arr(container, 'env').find((e) => str(e, 'name') === 'CHEPHERD_DEFAULT_MODEL'), 'value')
+  expect(model, 'the model the chart names').not.toBe('')
+  const a = await agent(w, 'Reply with the single word PONG and nothing else.', { model })
   expect(a.result).toMatch(/\bPONG\b/)
-  expect(a.models.some((m) => /opus-4-7/.test(m)), `the model of the answer: ${a.models.join(', ')}`).toBe(true)
+  expect(a.models.some((m) => m.startsWith(model)), `the model of the answer: ${a.models.join(', ')}`).toBe(true)
 })
 
 test('219 The user provisions chepherd as an Application: it converges (Helm deploys, pods Ready, the chepherd console reachable in his Org)', async ({ request }) => {
@@ -151,7 +166,7 @@ test.describe.serial('the agent creates an Application', () => {
   test('G9 agentic-run half: the agenity solo agent chats and drives create_application', async () => {
     test.setTimeout(900_000)
     w = await workspace()
-    const a = await agent(w, `Use the openova tool create_application to create an application named ${name} from the Blueprint ${AGENT_BLUEPRINT} in my Organization. Then reply with the name of the application you created.`, true)
+    const a = await agent(w, `Use the openova tool create_application to create an application named ${name} from the Blueprint ${AGENT_BLUEPRINT} in my Organization. Then reply with the name of the application you created.`, { tools: true })
     expect(a.result, 'the agent reports the new application').toContain(name)
     await until(`the Application ${name} in ${w.ns}`, async () => ((await applications('a')).some((x) => x.metadata.name === name && x.metadata.namespace === w?.ns) ? true : null), 180_000)
   })

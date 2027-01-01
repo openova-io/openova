@@ -4,7 +4,7 @@
 // the Sovereign.
 import { test, expect, consoleURL } from '../fixtures.ts'
 import type { Page } from '@playwright/test'
-import { BANNED_WORDS, arr, asOwner, expectNoLoginForm, host, kcadm, list, ownerEmail, realmUser, str, until, whoami, type Obj } from './lib.ts'
+import { BANNED_WORDS, asOwner, expectNoLoginForm, host, kcadm, list, ownerEmail, realmUser, str, until, whoami, type Obj } from './lib.ts'
 import { fqdn } from '../env.ts'
 
 /** Lands on the bare console address and waits for the Dashboard. */
@@ -85,8 +85,8 @@ test('28 Users page renders the pre-seeded owner row the owner (tier=owner UserA
   const owner = await ownerEmail()
   const access = await ownerAccess(owner)
   expect(str(access, 'spec.user.keycloakSubject'), 'the subject of the owner access').toBe(owner)
-  // The owner tier maps to the admin role on every application (handler/user_access_owner_seed.go).
-  expect(arr(access, 'spec.applications').map((a) => `${str(a, 'app')}:${str(a, 'role')}`), 'its grant').toContain('*:admin')
+  // The seed grants the owner tier by its role and lists no application (handler/user_access_owner_seed.go).
+  expect(str(access, 'spec.tierRoleRef'), 'its grant').toBe('openova:tier-owner')
   expect((await whoami(page)).tier, 'the signed-in identity is an admin').toMatch(/^(owner|admin)$/)
   await openUsers(page)
   await expect(page.getByTestId(`user-access-row-${access.metadata.name}`), 'the owner row').toContainText(owner)

@@ -134,6 +134,12 @@ func TestAgentWorkersWatch(t *testing.T) {
 	rec.waitFor(t, "workers-a")
 	pools.Update(workersOfSlug(a, 1, 1), workersOfSlug(a, 2, 1)) // more asked for
 	rec.waitFor(t, "workers-a")
+	ending := workersOfSlug(a, 2, 1)
+	began := metav1.Now()
+	ending.SetDeletionTimestamp(&began)
+	ending.SetFinalizers([]string{"example.test/held"})
+	pools.Update(workersOfSlug(a, 2, 1), ending) // its deletion begins
+	rec.waitFor(t, "workers-a")
 	pools.Delete(workersOfSlug(a, 2, 1))
 	rec.waitFor(t, "workers-a")
 

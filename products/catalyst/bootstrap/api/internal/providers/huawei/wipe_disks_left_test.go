@@ -110,19 +110,21 @@ func TestWipe_LeavesAForeignDiskThatIsFreeWhileThePurgeRepeats(t *testing.T) {
 func TestWipe_AnOwnServerLeftOrNotListedIsADiskLeft(t *testing.T) {
 	always := func(int) bool { return true }
 	first := func(pass int) bool { return pass == 1 }
+	allRead := []string{"servers", "addresses", "NAT gateways", "networks", "security groups", "load balancers", "key pairs", sweptKind}
 	for name, tc := range map[string]struct {
 		path        string // the calls that fail; empty: all of them
 		fails       func(pass int) bool
 		passes      int
 		disk, clean bool
 		named       string
+		read        []string // the kinds read; nil: not asked here
 	}{
-		"the list of servers answers 503":             {"/cloudservers/detail", always, 6, true, false, "servers could not be listed"},
-		"the list of servers answers 503 in one pass": {"/cloudservers/detail", first, 2, false, true, ""},
-		"the server's delete fails in every pass":     {"/cloudservers/delete", always, 6, true, false, "servers still stand, with their disks: "},
-		"the server's delete fails in one pass":       {"/cloudservers/delete", first, 2, false, true, ""},
-		"the list of key pairs answers 503":           {"/os-keypairs", always, 6, false, false, "key pairs could not be listed"},
-		"the cloud answers nothing":                   {"", always, 1, true, false, "servers could not be listed"},
+		"the list of servers answers 503":             {"/cloudservers/detail", always, 6, true, false, "servers could not be listed", nil},
+		"the list of servers answers 503 in one pass": {"/cloudservers/detail", first, 2, false, true, "", allRead},
+		"the server's delete fails in every pass":     {"/cloudservers/delete", always, 6, true, false, "servers still stand, with their disks: ", allRead},
+		"the server's delete fails in one pass":       {"/cloudservers/delete", first, 2, false, true, "", allRead},
+		"the list of key pairs answers 503":           {"/os-keypairs", always, 6, false, false, "key pairs could not be listed", slices.DeleteFunc(slices.Clone(allRead), func(k string) bool { return k == "key pairs" })},
+		"the cloud answers nothing":                   {"", always, 1, true, false, "servers could not be listed", []string{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			neutralizeEVSThrottle(t)
@@ -148,6 +150,15 @@ func TestWipe_AnOwnServerLeftOrNotListedIsADiskLeft(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if out.NotEmpty == tc.clean {
+				t.Errorf("NotEmpty %v; a server left and a list that failed keep the record open", out.NotEmpty)
+			}
+			if tc.read != nil && !slices.Equal(out.KindsRead, tc.read) {
+				t.Errorf("read %q, want %q; not read %q", out.KindsRead, tc.read, out.KindsNotRead)
+			}
+			if servers := out.ResidualOrphans["servers"]; (len(servers) > 0) != strings.HasPrefix(tc.named, "servers still stand") {
+				t.Errorf("servers left %v", servers)
 			}
 			if pass != tc.passes || deletes != 0 || out.DisksLeft != tc.disk || out.VerifiedZeroOrphans != tc.clean {
 				t.Errorf("%d passes, %d disk deletes, DisksLeft %v, VerifiedZeroOrphans %v, errors %q; want %d, 0, %v, %v", pass, deletes, out.DisksLeft, out.VerifiedZeroOrphans, out.Errors, tc.passes, tc.disk, tc.clean)

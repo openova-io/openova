@@ -54,6 +54,7 @@ let balance: Answer;
 let preview: Answer;
 let checkout: Answer;
 let start: Answer;
+let price: number; // what billing prices the order at now
 let connectionLost: boolean; // the checkout request leaves, its answer never arrives
 let tokenExpired: boolean; // the checkout answers 401 to the session's first token
 let calls: string[];
@@ -67,12 +68,12 @@ function quoteFor(init?: RequestInit) {
     price_source: 'offer',
     plan_id: req.plan_id,
     package_sku: req.package_sku,
-    plan_amount_baisa: TOTAL,
+    plan_amount_baisa: price,
     topology: 'single-region',
     topology_amount_baisa: 0,
     lines: [],
-    amount_baisa: TOTAL,
-    amount_omr: TOTAL / 1000,
+    amount_baisa: price,
+    amount_omr: price / 1000,
   };
 }
 
@@ -146,6 +147,7 @@ beforeEach(() => {
   preview = { status: 404, body: { error: 'voucher not valid' } };
   checkout = { status: 500, body: { error: 'unexpected checkout' } };
   start = { status: 404, body: { error: 'not found' } };
+  price = TOTAL;
   connectionLost = false;
   tokenExpired = false;
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
@@ -392,6 +394,26 @@ describe('checkout — the order is placed and paid', () => {
     expect(localStorage.getItem('org-cart') ?? '').not.toContain('demo-co');
     vi.restoreAllMocks();
   });
+
+  it('a start that fails is told in words, and nothing on the page pays again', async () => {
+    balance = ok({ credit_baisa: 5_000, entries: [] });
+    checkout = ok({ paid_by_credit: true, order_id: 'order-1' });
+    start = { status: 502, body: { error: 'dial tcp internal:8083' } };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await render();
+    purchaseButton()!.click();
+    await settle();
+    const said = document.querySelector('[data-testid="checkout-start-delayed"]');
+    expect(said?.textContent).toContain('Your order is placed and your payment is kept');
+    expect(said?.textContent).toContain('it starts by itself');
+    expect(said?.getAttribute('role')).toBe('status');
+    expect(document.activeElement?.textContent).toBe('Your order is placed and your payment is kept');
+    expect(text()).not.toMatch(/502|dial tcp/);
+    expect(purchaseButton() === undefined).toBe(true);
+    const buttons = Array.from(document.querySelectorAll('button')).map((b) => b.textContent?.trim());
+    expect(buttons).toEqual(['Open my Organization']);
+    vi.restoreAllMocks();
+  });
 });
 
 describe('checkout — one purchase is paid once (Idempotency-Key)', () => {
@@ -415,6 +437,7 @@ describe('checkout — one purchase is paid once (Idempotency-Key)', () => {
     await settle();
     expect(checkoutKeys).toHaveLength(1);
     expect(checkoutKeys[0]).toMatch(/^[0-9a-f]{32}$/);
+    expect(bodies['/api/billing/checkout'].expected_total_baisa).toBe(TOTAL);
     expect(calls.filter((c) => c === '/api/provisioning/start')).toHaveLength(1);
   });
 
