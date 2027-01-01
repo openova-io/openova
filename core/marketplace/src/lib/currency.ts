@@ -9,9 +9,12 @@
 // OMR increments from future pricing changes.
 //
 // A figure of a quote goes through `formatMoney(amount, quote.currency)`: the
-// offer states its currency. The customer's credit is in OMR: `formatOMR(baisa)`.
+// offer states its currency, and so does credit.
 
-/** The currency billing keeps credit in (store.CreditCurrency, core/services/billing). */
+/**
+ * The currency of credit that names no other one, and the only one usage beyond
+ * a package is paid from (store.CreditCurrency, core/services/billing).
+ */
 export const CREDIT_CURRENCY = 'OMR';
 
 /** formatMoney renders thousandths of a currency's unit as "OMR 12.345". */

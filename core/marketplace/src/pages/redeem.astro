@@ -78,7 +78,7 @@ import Layout from '../layouts/Layout.astro';
       <h1 class="text-2xl font-bold text-[var(--color-text-strong)]">This campaign has ended</h1>
       <p class="mt-2 text-sm text-[var(--color-text-dim)]">
         The voucher <code id="redeem-ended-code" class="font-mono"></code> was for
-        <span id="redeem-ended-credit" class="font-semibold"></span> OMR of credit
+        <span id="redeem-ended-credit" class="font-semibold"></span> of credit
         but is no longer accepting redemptions.
       </p>
       <a
@@ -202,7 +202,7 @@ import Layout from '../layouts/Layout.astro';
         if (outcome.panel === 'redeem-ended') {
           // Campaign ended — body still has credit + description.
           (document.getElementById('redeem-ended-code') as HTMLElement).textContent = body?.code || code;
-          (document.getElementById('redeem-ended-credit') as HTMLElement).textContent = String(body?.credit_omr ?? '');
+          (document.getElementById('redeem-ended-credit') as HTMLElement).textContent = `${body?.credit_omr ?? ''} ${body?.currency ?? 'OMR'}`;
         }
 
         if (outcome.panel === 'redeem-throttled') {
@@ -218,7 +218,7 @@ import Layout from '../layouts/Layout.astro';
         }
 
         (document.getElementById('redeem-valid-credit') as HTMLElement).textContent =
-          `${body.credit_omr} OMR credit`;
+          `${body.credit_omr} ${body.currency ?? 'OMR'} credit`;
         (document.getElementById('redeem-valid-desc') as HTMLElement).textContent =
           body.description || 'Voucher credit will be applied to your first Organization.';
         (document.getElementById('redeem-valid-code') as HTMLElement).textContent = body.code;

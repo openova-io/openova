@@ -192,13 +192,13 @@ export class ColleaguesOrganization extends Error {
 }
 
 /**
- * The quote and the currency credit is kept in, if billing refused the order
- * because credit cannot pay an offer in another currency. No second press helps.
+ * The quote and billing's own sentence, if it refused the order because the
+ * credit or the voucher is in another currency than the offer.
  */
-export function anotherCreditCurrency(e: Refusal): { quote: QuoteResponse; creditCurrency: string } | null {
+export function anotherCreditCurrency(e: Refusal): { quote: QuoteResponse; sentence: string } | null {
   if (e?.status !== 409 || codeOf(e) !== 'credit-currency') return null;
-  const { quote, credit_currency: creditCurrency } = JSON.parse(e.body ?? '');
-  return typeof quote?.currency === 'string' && typeof creditCurrency === 'string' ? { quote, creditCurrency } : null;
+  const { quote, error: sentence } = JSON.parse(e.body ?? '');
+  return typeof quote?.currency === 'string' && typeof sentence === 'string' ? { quote, sentence } : null;
 }
 
 export const ATTEMPT_STRINGS = {

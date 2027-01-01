@@ -47,7 +47,7 @@ describe('checkout refused for a credit shortfall (402)', () => {
       },
       (e: unknown) => e as Error,
     );
-    expect(err.message).toBe(creditShortMessage(4_490));
+    expect(err.message).toBe(creditShortMessage(4_490, 'OMR'));
     expect(err.message).toContain('OMR 4.490');
     expect(err.message).not.toContain('402');
     expect(err.message).not.toContain('{');
@@ -58,11 +58,18 @@ describe('checkout refused for a credit shortfall (402)', () => {
 
   it('rounds a part-baisa shortfall up, so the voucher asked for is enough', async () => {
     mockFetch(res(402, JSON.stringify({ error: 'insufficient-credit', missing_micro: 1_500_001 })));
-    await expect(createCheckout(CHECKOUT_BODY)).rejects.toThrow(creditShortMessage(1_501));
+    await expect(createCheckout(CHECKOUT_BODY)).rejects.toThrow(creditShortMessage(1_501, 'OMR'));
+  });
+
+  it('names the currency billing counted in', async () => {
+    mockFetch(res(402, JSON.stringify({ error: 'insufficient-credit', missing_micro: 1_500_000, currency: 'USD' })));
+    const err = (await createCheckout(CHECKOUT_BODY).catch((e: Error) => e)) as InsufficientCreditError;
+    expect([err.missingBaisa, err.currency]).toEqual([1_500, 'USD']);
+    expect(err.message).toContain('USD 1.500 is still missing');
   });
 
   it('requestErrorMessage maps the same body the same way', () => {
-    expect(requestErrorMessage(402, BILLING_402)).toBe(creditShortMessage(4_490));
+    expect(requestErrorMessage(402, BILLING_402)).toBe(creditShortMessage(4_490, 'OMR'));
   });
 });
 

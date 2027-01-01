@@ -127,7 +127,7 @@ function server(path: string, method: string, body: any, key: string | null): { 
       plan_amount_baisa: price, topology: 'single-region', topology_amount_baisa: 0, lines: [],
       amount_baisa: price, amount_omr: price / 1000 });
   }
-  if (path === '/api/billing/balance') return ok({ credit_baisa: balance, entries: [] });
+  if (path === '/api/billing/balance') return ok({ credit_baisa: creditCurrency === 'OMR' ? balance : 0, credits: [{ currency: creditCurrency, credit_baisa: balance }], entries: [] });
   if (path === '/api/billing/vouchers/redeem-preview') {
     const v = vouchers[body.code];
     if (!v) return { status: 404, body: { error: 'voucher not valid' } };
@@ -605,11 +605,13 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     const growCart = () => localStorage.setItem('org-cart', JSON.stringify({ ...CART, overageMode: 'grow' }));
     const cannotPay = (offered: string, kept: string) =>
       `This offer is priced in ${offered}, but your credit is kept in ${kept}. Credit can only pay for an offer in its own currency, so this order cannot be paid from your credit. No order was placed and nothing was taken from your credit.`;
-    // No button that orders and no field that would add credit for it.
-    const nothingPays = () => {
+    const noGrowth = 'This offer is priced in USD, but usage beyond the package is paid from credit in OMR. Please order the package without growth. No order was placed and nothing was taken from your credit.';
+    // No button that orders. A voucher in the currency of the offer would bring
+    // it back, so its field stays; it does not help a grow order.
+    const nothingPays = (voucherHelps = true) => {
       const labels = Array.from(document.querySelectorAll('button')).map((b) => b.textContent ?? '');
       expect(labels.filter((l) => /Purchase|Launch my Organization|Order one more|Checking|Pricing/.test(l))).toEqual([]);
-      expect(field()).toBeNull();
+      expect(field() !== null).toBe(voucherHelps);
     };
 
     it('the same number in another currency: nothing charged, the page names both currencies, and offers no second yes', async () => {
@@ -636,8 +638,9 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       expect(error()).toBe(cannotPay('USD', 'OMR'));
       expect(total()).toBe('USD 4.490');
       nothingPays();
-      expect(document.body.textContent).toContain('Credit available');
-      expect(document.body.textContent).not.toMatch(/Due now|Still missing|Credit covers|A voucher for/);
+      expect(document.querySelector('[data-testid="checkout-other-credit"]')?.textContent).toBe(`Credit in OMR, not for this offer OMR ${(credit / 1000).toFixed(3)}`);
+      expect(document.body.textContent).toContain('A voucher for the missing USD 4.490 is needed');
+      expect(document.body.textContent).not.toMatch(/Credit available|Due now|Still missing|Credit covers/);
       expect(orgs).toHaveLength(0);
       expect(sent).toHaveLength(0);
     });
@@ -658,8 +661,8 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       price = 0;
       growCart();
       await load();
-      expect(error()).toBe(cannotPay('USD', 'OMR'));
-      nothingPays();
+      expect(error()).toBe(noGrowth);
+      nothingPays(false);
       localStorage.setItem('org-cart', JSON.stringify(CART));
       await load();
       expect(error()).toBe('');
