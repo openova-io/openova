@@ -37,7 +37,9 @@ var erasureColumns = map[string]map[string]string{
 		// One of billing's own words and two times of billing's clock
 		// (awaiting_launch.go): nothing a person typed. They stay as long as their
 		// order: launch_started_at decides whether a payment may go back.
-		"launch_state": noPerson, "launch_tried_at": noPerson, "launch_started_at": noPerson},
+		"launch_state": noPerson, "launch_tried_at": noPerson, "launch_started_at": noPerson,
+		// What the installation said of a change that failed; no person is named.
+		"launch_failure": noPerson},
 	"settings": {"id": noPerson, "stripe_public_key": noPerson, "updated_at": noPerson, "purchase_records_keep_months": noPerson},
 	"promo_codes": {"code": noPerson, "credit_omr": noPerson, "description": pseudonym, "active": noPerson, "max_redemptions": noPerson,
 		"times_redeemed": noPerson, "created_at": noPerson, "deleted_at": noPerson, "revoked_by": pseudonym, "plan_tier": noPerson},

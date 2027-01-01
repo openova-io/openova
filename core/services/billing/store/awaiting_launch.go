@@ -44,6 +44,7 @@ var awaitingLaunchMigrations = []string{
 	`ALTER TABLE orders ADD COLUMN IF NOT EXISTS launch_state TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE orders ADD COLUMN IF NOT EXISTS launch_tried_at TIMESTAMPTZ`,
 	`ALTER TABLE orders ADD COLUMN IF NOT EXISTS launch_started_at TIMESTAMPTZ`,
+	`ALTER TABLE orders ADD COLUMN IF NOT EXISTS launch_failure TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS orders_awaiting_launch_idx ON orders (launch_tried_at)
 	  WHERE status = 'completed' AND launch_state IN ('', 'waits', 'starts')`,
 }
@@ -57,6 +58,10 @@ const offered = awaitingLaunch + ` AND NOT ` + payingBack
 
 // seenWaiting selects those the sovereign-admin is shown as not launched.
 const seenWaiting = `(o.launch_tried_at IS NOT NULL AND o.launch_state <> 'starts' AND ` + offered + `)`
+
+// changeFailure is Order.ChangeFailure of `orders o`.
+const changeFailure = `CASE WHEN o.org_change IS NULL OR NOT ` + seenWaiting + ` THEN ''
+	WHEN o.launch_failure = '' THEN 'no try of it has ended yet' ELSE o.launch_failure END`
 
 // seenEnded selects those the sovereign-admin is shown as paid for an
 // Organization that was deleted after its launch.
@@ -77,6 +82,14 @@ func (s *Store) NoteLaunch(ctx context.Context, orderID, state string, taken boo
 		  WHERE asked.id = $1 AND o.tenant_id = asked.tenant_id AND o.created_at <= asked.created_at
 		    AND `+awaitingLaunch, orderID, state, taken); err != nil {
 		return fmt.Errorf("store: note the launch of order %s: %w", orderID, err)
+	}
+	return nil
+}
+
+// NoteChangeFailure records why the last try of a change order failed.
+func (s *Store) NoteChangeFailure(ctx context.Context, orderID, reason string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE orders SET launch_failure = left($2, 500) WHERE id = $1`, orderID, reason); err != nil {
+		return fmt.Errorf("store: note the failure of order %s: %w", orderID, err)
 	}
 	return nil
 }

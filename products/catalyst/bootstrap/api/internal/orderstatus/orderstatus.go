@@ -14,13 +14,17 @@ type BilledMarks struct {
 	DeletedAfterLaunch bool `json:"deleted_after_launch"`
 	// PayingBack: its pay-back began and the money has not moved yet.
 	PayingBack bool `json:"paying_back"`
+	// ChangeFailure: why a paid change of a running Organization is not in
+	// force; empty on every other order.
+	ChangeFailure string `json:"change_failure"`
 }
 
 // Marks are BilledMarks under the names the orders page reads.
 type Marks struct {
-	LaunchWaits        bool `json:"launchWaits"`
-	DeletedAfterLaunch bool `json:"deletedAfterLaunch"`
-	PayingBack         bool `json:"payingBack"`
+	LaunchWaits        bool   `json:"launchWaits"`
+	DeletedAfterLaunch bool   `json:"deletedAfterLaunch"`
+	PayingBack         bool   `json:"payingBack"`
+	ChangeFailure      string `json:"changeFailure,omitempty"`
 }
 
 // Shown collapses the billing service's order status vocabulary onto the four

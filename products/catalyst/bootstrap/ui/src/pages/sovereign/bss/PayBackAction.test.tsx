@@ -151,6 +151,25 @@ describe('OrdersPage: an order is paid back', () => {
     expect(await screen.findByTestId('bss-orders-pay-back-confirm-waits')).toBeTruthy()
   })
 
+  it('withdraws a change that failed: says why, deletes nothing and asks for no name', async () => {
+    const asked = await openPage(() => json(202, {}), { payingBack: true }, () =>
+      json(200, {
+        ...failedSetup, organization: { ...failedSetup.organization, status: 'active' },
+        deletes: false, change: true, failed_for: 'the plan is unknown',
+      }),
+    )
+    fireEvent.click(screen.getByTestId('bss-orders-pay-back-waits'))
+    const said = (await screen.findByTestId('bss-orders-pay-back-withdraws-waits')).textContent
+    expect(said).toContain('not in force: the plan is unknown.')
+    expect(said).toContain('the Organization and its data stay as they are')
+    expect(screen.queryByText(/already deleted/)).toBeNull()
+    expect(screen.queryByTestId('bss-orders-pay-back-name-waits')).toBeNull()
+    fireEvent.change(screen.getByTestId('bss-orders-pay-back-reason-waits'), { target: { value: 'asked' } })
+    expect(screen.getByTestId('bss-orders-pay-back-confirm-waits').textContent).toBe('Pay the order back')
+    fireEvent.click(screen.getByTestId('bss-orders-pay-back-confirm-waits'))
+    await waitFor(() => expect(asked).toHaveLength(1))
+  })
+
   it('asks for no name when the Organization is already deleted', async () => {
     const asked = await openPage(() => json(202, {}), { payingBack: true }, () =>
       json(200, { ...failedSetup, organization: { name: '', slug: '', status: 'deleted' }, deletes: false }),

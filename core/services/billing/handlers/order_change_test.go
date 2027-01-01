@@ -545,3 +545,34 @@ func TestChangeOrder_AfterAPayBackTheNextOneIsTaken(t *testing.T) {
 	}
 	s.wallet("ordered again", store.OrderPaidBack, 86_010_000)
 }
+
+// The sovereign-admin's list says why a change is not in force: the reason of
+// the last try that ended, also when the service does not answer meanwhile.
+func TestChangeOrder_TheListSaysWhyItFailed(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch = answers(http.StatusServiceUnavailable, `{"error":"try again"}`)
+	s.ordered(s.post("key-1", toXL()))
+	says := func(want string) {
+		t.Helper()
+		orders, err := s.h.Store.ListRecentOrders(context.Background())
+		if err != nil || len(orders) != 1 || orders[0].ChangeFailure != want {
+			t.Errorf("the list = %+v, %v; want the reason %q", orders, err, want)
+		}
+	}
+	says("no try of it has ended yet")
+	long := strings.Repeat("x", 600)
+	for _, step := range []struct {
+		launch http.HandlerFunc
+		want   string
+	}{
+		{changeFailed, "no right"},
+		{answers(http.StatusServiceUnavailable, `{"error":"try again"}`), "no right"},
+		{answers(http.StatusOK, `{"status":"active","change":"applying"}`), ""},
+		{answers(http.StatusOK, `{"status":"active","change":"failed","reason":"`+long+`"}`), long[:500]},
+		{nil, ""},
+	} {
+		s.set(func() { s.launch = step.launch })
+		s.sweep()
+		says(step.want)
+	}
+}
