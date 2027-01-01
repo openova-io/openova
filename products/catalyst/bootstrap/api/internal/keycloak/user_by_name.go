@@ -24,7 +24,7 @@ func UserIDByName(ctx context.Context, hc *http.Client, usersURL, token, usernam
 	if err != nil {
 		return "", false, fmt.Errorf("keycloak GET users: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", false, fmt.Errorf("keycloak: GET users HTTP %d", resp.StatusCode)
 	}
