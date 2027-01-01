@@ -1935,6 +1935,11 @@ orgPostgres:
   # holds its records, and until they were moved it rehearses the move into it
   # and leaves nothing there (docs/RUNBOOKS.md 2.49).
   organizationsDatabase: org_organizations
+  # true: the next start of the Organization service moves the records of the
+  # Organizations from the documents into organizationsDatabase, before it serves
+  # (decision record 0049, step 6). There is no way back to the documents, and
+  # false does not undo a move. First the conditions of docs/RUNBOOKS.md 2.50.
+  moveOrganizations: false
   # The role that owns that database and nothing else: the login of the
   # Organization service, which the server refuses at every other database.
   # OpenBao makes and changes its password. Never cluster.owner, which the
@@ -1968,6 +1973,7 @@ orgPostgres:
     eventOutboxDatabases:
       - org_auth
       - org_billing
+      - org_organizations           # the Organization service, once its records have moved there
     storageSize: 10Gi
     storageClass: ""  # #3971 — empty ⇒ cluster-default durable cloud CSI; local-path FORBIDDEN
     resources:
