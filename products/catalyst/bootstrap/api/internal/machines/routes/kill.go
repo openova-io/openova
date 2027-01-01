@@ -30,17 +30,17 @@ type KillAnswer struct {
 }
 
 // Kill stops every test run of a TestScope: it writes the time of the request
-// to the scope's annotation machines.openova.io/kill-requested-at, and the
+// to status.killedAt of the scope, through the status subresource, and the
 // machine operations controller kills the scope's running runs (their Jobs and
 // egress policies deleted) and refuses new ones until spec.rearmAfter is set
 // to a time after the kill and that time has passed; a spec.rearmAfter already
-// later than the kill is named in the answer. The annotation is the only field
-// the route writes; the rest of the scope changes through Git. The one other
-// writer of the annotation is Flux, applying the scope from Git: a value of
-// the annotation in Git replaces the time the route wrote at the next
-// reconcile. The scope is read and written on the cluster, never from the
-// cache, so a kill works while the informer is not synced. Every kill writes
-// the time of now, recorded in the audit stream before it is made.
+// later than the kill is named in the answer. status.killedAt is the only field
+// the route writes; the spec and the metadata of the scope change through Git,
+// and Flux writes no status, so no reconcile takes a kill back. A time already
+// recorded that is later than now is kept: a kill never moves back. The scope is
+// read and written on the cluster, never from the cache, so a kill works while
+// the informer is not synced. Every kill is recorded in the audit stream before
+// it is made.
 func (rt *Runs) Kill(w http.ResponseWriter, r *http.Request) {
 	c, ok := rt.begin(w, r)
 	if !ok {
@@ -59,6 +59,11 @@ func (rt *Runs) Kill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := rt.now().UTC().Truncate(time.Second)
+	if text, _, _ := unstructured.NestedString(scope.Object, "status", "killedAt"); text != "" {
+		if killed, err := time.Parse(time.RFC3339, text); err == nil && killed.After(now) {
+			now = killed.UTC()
+		}
+	}
 	at := now.Format(time.RFC3339)
 	answer := KillAnswer{Namespace: ns, Name: name, RequestedAt: at}
 	if text, _, _ := unstructured.NestedString(scope.Object, "spec", "rearmAfter"); text != "" {
@@ -66,7 +71,7 @@ func (rt *Runs) Kill(w http.ResponseWriter, r *http.Request) {
 			answer.RearmAfter = rearm.UTC().Format(time.RFC3339)
 		}
 	}
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{v1alpha1.AnnotationKillRequestedAt: at}}})
+	patch, err := json.Marshal(map[string]any{"status": map[string]any{"killedAt": at}})
 	if err != nil {
 		refuse(w, http.StatusInternalServerError, "encode-failed", err.Error())
 		return
@@ -75,7 +80,7 @@ func (rt *Runs) Kill(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		return
 	}
-	_, err = c.dyn.Resource(testScopes).Namespace(ns).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{})
+	_, err = c.dyn.Resource(testScopes).Namespace(ns).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}, "status")
 	finish(ctx, err)
 	if err != nil {
 		rt.scopeRefuse(w, what, err)

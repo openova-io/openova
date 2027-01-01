@@ -104,6 +104,8 @@ spec:
        namespace: external-secrets-system, justification: "HOST-MINIMUM §4 — ESO substrate (resolves synced ExternalSecret CRs, fix (c))"}
     - {file: 15a-external-secrets-stores.yaml, hr: bp-external-secrets-stores, vcluster: host, target: host,
        namespace: external-secrets-system, justification: "HOST-MINIMUM §4 — ESO stores substrate"}
+    - {file: 06d-capability-images.yaml, hr: capability-images, vcluster: host, target: host,
+       namespace: flux-system, justification: "HOST-MINIMUM §4 — image gate: holds the workload of a capability until its images are in the region's own registry"}
     - {file: 15b-storage-ready.yaml, hr: storage-ready, vcluster: host, target: host,
        namespace: flux-system, justification: "HOST-MINIMUM §4 — storage gate: holds the database operator until the default StorageClass exists"}
     - {file: 15b-bp-secrets-store-csi.yaml, hr: bp-secrets-store-csi, vcluster: host, target: host,
@@ -150,6 +152,10 @@ spec:
        namespace: kube-system, justification: "HOST-MINIMUM §4 — AWS EBS block-storage CSI; the durable default StorageClass on the third cloud"}
     - {file: 55e-bp-aws-cloud-controller.yaml, hr: bp-aws-cloud-controller, vcluster: host, target: host,
        namespace: kube-system, justification: "HOST-MINIMUM — AWS cloud controller; the provider ID, addresses and zone of the nodes, no Service controller"}
+    - {file: 55f-bp-cluster-autoscaler-aws.yaml, hr: bp-cluster-autoscaler-aws, vcluster: host, target: host,
+       namespace: kube-system, justification: "HOST-MINIMUM — AWS node autoscaler; it reads the host's Pods and Nodes and sizes the node pools with bounds"}
+    - {file: 55f-bp-lvm-localpv.yaml, hr: lvm-localpv, vcluster: host, target: host,
+       namespace: kube-system, justification: "HOST-MINIMUM §4 — LVM LocalPV block storage on the machine's own disks; the default StorageClass where a pack's region is one machine it was given"}
     - {file: 60-bp-vcluster-helmrepo.yaml, hr: bp-vcluster-helmrepo, vcluster: host, target: host,
        namespace: flux-system, justification: "HOST-MINIMUM §4 — vCluster chart source (org-controller per-Organization vClusters)"}
     - {file: 62-bp-continuum.yaml, hr: bp-continuum, vcluster: host, target: host,

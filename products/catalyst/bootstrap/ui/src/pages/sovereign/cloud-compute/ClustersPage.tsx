@@ -202,7 +202,7 @@ export function ClustersPage() {
                       <td className="cloud-list-cell cloud-list-cell-name">{row.cluster.name}</td>
                       <td className="cloud-list-cell">{row.region.providerRegion}</td>
                       <td className="cloud-list-cell" data-testid={`${TEST_ID}-provider-${row.id}`}>{row.region.provider || 'unknown'}</td>
-                      <td className="cloud-list-cell cloud-list-cell-mono">{row.cluster.version}</td>
+                      <td className="cloud-list-cell cloud-list-cell-mono">{row.cluster.version || 'unknown'}</td>
                       <td className="cloud-list-cell"><StatusPill status={row.cluster.status} /></td>
                       <td className="cloud-list-cell">{row.cluster.nodeCount}</td>
                       <td className="cloud-list-cell">{row.cluster.vclusters?.length ?? 0}</td>
@@ -235,7 +235,7 @@ export function ClustersPage() {
             <DetailRow label="ID" value={openRow.cluster.id} mono />
             <DetailRow label="Region" value={openRow.region.providerRegion} />
             <DetailRow label="Provider" value={openRow.region.provider || 'unknown'} testId={`${TEST_ID}-detail-provider`} />
-            <DetailRow label="Type" value={openRow.cluster.version} mono />
+            <DetailRow label="Type" value={openRow.cluster.version || 'unknown'} mono testId="cloud-clusters-detail-version" />
             <DetailRow label="Status" value={<StatusPill status={openRow.cluster.status} />} />
             <DetailRow label="Worker count" value={openRow.region.workerCount} />
             <DetailRow label="Total nodes" value={openRow.cluster.nodeCount} />

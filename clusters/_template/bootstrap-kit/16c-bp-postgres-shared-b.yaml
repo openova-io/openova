@@ -512,13 +512,14 @@ spec:
 #                      The substitutes SOVEREIGN_ORG_PG_HOST, _SECRET and
 #                      _OWN_CLUSTER of slot 13 move them to 16d; nothing in the
 #                      platform writes them, only a sovereign-admin's own Git.
-# So none of the three has a static role. The gate names the three
-# org-services workloads all the same. ownDatabase is "true", and the entry
+# So none of the three has a static role. The gate names the four
+# org-services workloads all the same (billing is two: its Deployment and the
+# CronJob of its daily delete, BSS-639). ownDatabase is "true", and the entry
 # skipped, only with the own Cluster on and no host set. With either
 # changed the gate fails: those workloads log in as the owner `org`, whose
 # Secret the retirement removes, and stay up only while it does not happen.
 # static org_app is the login they have to have first (a static role in slot
-# 16d, read as a file by the three workloads).
+# 16d, read as a file by the four workloads).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -571,4 +572,5 @@ spec:
         - {namespace: powerdns-admin, kind: Deployment, name: powerdns-admin-bp-powerdns-admin, secrets: [pda-shared-database-secret], static: pda_app}
         - {namespace: org-services, kind: Deployment, name: auth, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}
         - {namespace: org-services, kind: Deployment, name: billing, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}
+        - {namespace: org-services, kind: CronJob, name: billing-erase-ended, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}
         - {namespace: org-services, kind: Deployment, name: ferretdb, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}

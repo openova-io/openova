@@ -74,9 +74,6 @@ var otherNumbers = map[string][]string{
 	"products/catalyst/bootstrap/api/internal/handler/sovereign_self.go": {
 		"Step 1.5: read", "Step 2: store fallback", "Step 3: still no id",
 	},
-	"products/catalyst/bootstrap/api/internal/handler/tofu_archive_handover_export.go": {
-		"token-source=self-sovereign-cutover-step-09",
-	},
 	"scripts/check-cutover-version-floor.py": {`"0.1.171 (#5710) is where step-06`},
 }
 

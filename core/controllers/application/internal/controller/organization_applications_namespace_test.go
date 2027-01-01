@@ -124,6 +124,9 @@ func namespaceObject(name string) *unstructured.Unstructured {
 // to exist: its own and, for a HelmRelease, the one Helm installs into and
 // the one its kubeConfig Secret is read from.
 func namespacesNamed(o *unstructured.Unstructured) []string {
+	if o.GetNamespace() == "" && strings.HasPrefix(o.GetKind(), "Cluster") {
+		return nil // cluster-scoped
+	}
 	ns := []string{o.GetNamespace()}
 	if o.GetKind() == "HelmRelease" {
 		if tn, _, _ := unstructured.NestedString(o.Object, "spec", "targetNamespace"); tn != "" {

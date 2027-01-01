@@ -20,6 +20,10 @@ spec:
       alias: db
   manifests:
     chart: bp-fingate
+  sso:
+    realm: '{{.OrgSlug}}'
+    protocolMapper: oidc
+    waitForRealm: true
   topology:
     supported: [singleton]
     defaults: {single-region: singleton, multi-region: singleton}

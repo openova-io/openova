@@ -1,0 +1,35 @@
+apiVersion: v2
+name: bp-lvm-localpv
+# 1.0.0: the storage of a Sovereign on a machine of its own, without a cloud
+# to ask for a volume. Bootstrap-kit slot 55f, listed only by the overlay of
+# the provider pack given-server, installs it.
+version: 1.0.0
+description: |
+  Catalyst-curated Blueprint umbrella chart for OpenEBS LVM LocalPV
+  (local.csi.openebs.io). Provides the cluster's one default StorageClass on
+  a machine's own disks: every volume is a thin logical volume of its own, in
+  a volume group the machine holds before its first boot, bound when its
+  first consumer is scheduled. Default off; the release of bootstrap-kit slot
+  55f switches it on for the provider pack given-server only.
+
+  Wraps the upstream openebs/lvm-localpv Helm chart as a subchart so
+  `helm dependency build` bundles it into the OCI artifact. The driver asks
+  no cloud and reads no key.
+type: application
+keywords: [catalyst, blueprint, csi, storage, lvm]
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io
+
+# Upstream chart pulled in as a subchart, pinned by version here and by the
+# sha256 of its archive in values.yaml (catalystBlueprint.upstream.digest).
+dependencies:
+  - name: lvm-localpv
+    version: "1.10.1"
+    repository: "https://openebs.github.io/lvm-localpv"
+    condition: enabled
+
+annotations:
+  # The chart renders nothing with its default values (enabled false), the
+  # default-off pattern the Blueprint-Release hollow-chart guard exempts.
+  catalyst.openova.io/smoke-render-mode: "default-off"

@@ -10,9 +10,10 @@ package intent
 // firewall routes: set (add or change) and remove. Each is one commit. A
 // change and a removal carry the blob of the committed file as precondition,
 // never what the cluster runs: Flux may not have applied the last commit yet,
-// and the next change is still based on it. catalyst-api never wrote a
-// WebApplicationFirewall to the cluster, so nothing is adopted: one that runs
-// without a file was written by hand and is refused (ErrFirewallNotInGit).
+// and the next change is still based on it. Two kinds of object run without a
+// file. The kit's own (ADR-0050, FirewallFrontLabel) is taken over: the first
+// change writes the file from it. Any other was written by hand and is refused
+// (ErrFirewallNotInGit).
 
 import (
 	"context"
@@ -35,6 +36,8 @@ const (
 	FirewallKind = "WebApplicationFirewall"
 	// FirewallAPIVersion is its apiVersion.
 	FirewallAPIVersion = "compose.openova.io/v1alpha1"
+	// gatewayKind is the cache's kind name of a Gateway.
+	gatewayKind = "gateway"
 	// firewallKind is the cache's kind name of a WebApplicationFirewall.
 	firewallKind = "webapplicationfirewall"
 	// firewallCompositionPrefix prefixes the implementation in the name of
@@ -47,12 +50,34 @@ const (
 	FirewallRuleSetVersion = "4.14.0"
 	// firewallNameMax is metadata.name's maxLength in the definition.
 	firewallNameMax = 20
+	// FirewallFrontLabel marks the firewall that holds the public ports of its
+	// Gateway: the kit's object (clusters/_template/sovereign-firewall/) and
+	// the file made from it. Its value is "true" for the shared Gateway and the
+	// Gateway's name for the console's own: the kit's Kustomization of each
+	// Gateway selects its own object by it. The Gateway behind it listens on inner ports, so
+	// without this listener nothing reaches it.
+	FirewallFrontLabel = "catalyst.openova.io/gateway-front"
+	// consoleGateway is the console's own Gateway. Where it listens on the
+	// nodes, its public ports are 8443 and 8080.
+	consoleGateway = "cilium-gateway-console"
+	// firewallFrontImplementation is the one implementation that has a
+	// listener of its own.
+	firewallFrontImplementation = "coraza"
 )
+
+// firewallFields are the fields of spec a file takes over from the kit's
+// object. spec.crossplane is Crossplane's own but for the Composition's name,
+// and spec.organizationHosts the organization controller's: a file that named
+// it would take it away from its writer.
+var firewallFields = []string{"gatewayRef", "ruleSet", "failureMode", "requestBodyLimitKb", "hostOverrides", "exclusions"}
 
 var (
 	// ErrFirewallNotInGit: a WebApplicationFirewall of the Gateway runs and
 	// has no file; it was written by hand and is not changed here. 409.
 	ErrFirewallNotInGit = errors.New("intent: a WebApplicationFirewall of this Gateway runs and has no file in Git; it was written by hand, remove it there first")
+	// ErrFirewallInFront: the change would take the listener away that holds
+	// the public ports of the Gateway. 409.
+	ErrFirewallInFront = errors.New("intent: this firewall holds the public ports of its Gateway, so it cannot be removed or changed to an implementation without a listener of its own; set its mode to detect to stop it from refusing requests, or give the ports back to the Gateway first")
 	// ErrIfMatchRequired: a removal names no committed file blob. 428.
 	ErrIfMatchRequired = errors.New("intent: removing a firewall needs If-Match with the blob of its committed file")
 )
@@ -214,10 +239,12 @@ func CommittedFirewall(ctx context.Context, d Deps, namespace, gateway string) (
 // file is ErrFirewallNotInGit. Any other ifMatch changes the committed file whose blob
 // it is, keeping every field the choice does not name (the rule set, the
 // failure mode, the exclusions); a file of another blob, or none, is a
-// *gitwrite.ConflictError. A choice the definition does not allow is a
-// *SchemaError and commits nothing. It waits up to SyncWait until the cache
-// shows the change; a change Flux has not applied by then is committed, State
-// StateCommitted.
+// *gitwrite.ConflictError. The first change of the kit's own object writes the
+// file from what runs; an implementation without a listener is
+// ErrFirewallInFront for a firewall that holds the public ports. A choice the
+// definition does not allow is a *SchemaError and commits nothing. It waits up
+// to SyncWait until the cache shows the change; a change Flux has not applied
+// by then is committed, State StateCommitted.
 func SetFirewall(ctx context.Context, d Deps, namespace, gateway string, c FirewallChoice, ifMatch string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	if err := organizationDeps(d); err != nil {
 		return Outcome{}, err
@@ -235,7 +262,8 @@ func SetFirewall(ctx context.Context, d Deps, namespace, gateway string, c Firew
 	cur, sha, err := CommittedFirewall(ctx, d, namespace, gateway)
 	switch {
 	case errors.Is(err, gitwrite.ErrNotFound):
-		if writtenByHand(d.Cache.Get(d.ClusterID, firewallKind, namespace, name)) {
+		live := d.Cache.Get(d.ClusterID, firewallKind, namespace, name)
+		if writtenByHand(live) {
 			return Outcome{}, fmt.Errorf("%w (WebApplicationFirewall %s/%s)", ErrFirewallNotInGit, namespace, name)
 		}
 		// A revision with no file is refused by the commit's own If-Match.
@@ -249,10 +277,16 @@ func SetFirewall(ctx context.Context, d Deps, namespace, gateway string, c Firew
 		}}
 		cur.SetName(name)
 		cur.SetNamespace(namespace)
+		if inFront(live) {
+			takeOver(cur, live)
+		}
 	case err != nil:
 		return Outcome{}, err
 	case ifMatch != sha:
 		return Outcome{}, &gitwrite.ConflictError{Path: FirewallPath(d.FQDN, namespace, gateway), Want: ifMatch, Current: sha}
+	}
+	if inFront(cur) && c.Implementation != firewallFrontImplementation {
+		return Outcome{}, fmt.Errorf("%w (WebApplicationFirewall %s/%s)", ErrFirewallInFront, namespace, name)
 	}
 	obj := cur.DeepCopy()
 	if err := unstructured.SetNestedField(obj.Object, c.Mode, "spec", "mode"); err != nil {
@@ -273,16 +307,65 @@ func SetFirewall(ctx context.Context, d Deps, namespace, gateway string, c Firew
 		firewallSummary(verb, namespace, gateway), author, via, ifMatch, nil)
 }
 
-// writtenByHand: a firewall object without the marks every object of this
-// writer carries (ManagedByLabel and a change id). An object that has them and
-// no file is one a committed removal has not pruned yet.
+// inFront: the firewall holds the public ports of its Gateway.
+func inFront(o *unstructured.Unstructured) bool {
+	return o != nil && o.GetLabels()[FirewallFrontLabel] != ""
+}
+
+// gatewayHoldsPublicPorts: every listener of the Gateway is on a public port, so
+// nothing is lost with the firewall in front of it. A Gateway that is not known
+// holds nothing.
+func gatewayHoldsPublicPorts(d Deps, namespace, gateway string) bool {
+	gw := d.Cache.Get(d.ClusterID, gatewayKind, namespace, gateway)
+	if gw == nil {
+		return false
+	}
+	listeners, _, err := unstructured.NestedSlice(gw.Object, "spec", "listeners")
+	if err != nil || len(listeners) == 0 {
+		return false
+	}
+	public := map[int64]bool{443: true, 80: true}
+	if gateway == consoleGateway {
+		public[8443], public[8080] = true, true
+	}
+	for _, l := range listeners {
+		m, _ := l.(map[string]interface{})
+		if port, _, err := unstructured.NestedInt64(m, "port"); err != nil || !public[port] {
+			return false
+		}
+	}
+	return true
+}
+
+// takeOver puts into file what the sovereign-admin would lose if the first
+// change started from nothing: the settings of the running kit object live, and
+// the mark that it holds the public ports. The kit's IfNotPresent annotation is
+// left behind, because Flux would then never apply the file.
+func takeOver(file, live *unstructured.Unstructured) {
+	from, _, _ := unstructured.NestedMap(live.Object, "spec")
+	spec := map[string]interface{}{}
+	for _, f := range firewallFields {
+		if v, ok := from[f]; ok {
+			spec[f] = v
+		}
+	}
+	file.Object["spec"] = spec
+	file.SetLabels(map[string]string{FirewallFrontLabel: live.GetLabels()[FirewallFrontLabel]})
+}
+
+// writtenByHand: a firewall object that is not the kit's and lacks the marks
+// every object of this writer carries (ManagedByLabel and a change id). An
+// object that has them and no file is one a committed removal has not pruned
+// yet.
 func writtenByHand(o *unstructured.Unstructured) bool {
-	return o != nil && (o.GetLabels()[ManagedByLabel] != ManagedByValue || o.GetAnnotations()[ChangeIDAnnotation] == "")
+	return o != nil && !inFront(o) && (o.GetLabels()[ManagedByLabel] != ManagedByValue || o.GetAnnotations()[ChangeIDAnnotation] == "")
 }
 
 // DeleteFirewall deletes the firewall file of Gateway namespace/gateway whose
 // blob is ifMatch; Flux prunes the object and Crossplane what it composed. A
-// firewall written by hand that runs without a file is ErrFirewallNotInGit. No
+// firewall written by hand that runs without a file is ErrFirewallNotInGit, one
+// in front of a Gateway that does not hold its public ports itself is
+// ErrFirewallInFront. No
 // file and an ifMatch of "" or gitwrite.AbsentSHA commits nothing: applied, or
 // committed while the cache still shows the object of an earlier removal; no
 // file and another ifMatch is gitwrite.ErrNotFound. A file and no ifMatch is
@@ -299,8 +382,12 @@ func DeleteFirewall(ctx context.Context, d Deps, namespace, gateway, ifMatch str
 	cur, _, err := CommittedFirewall(ctx, d, namespace, gateway)
 	switch {
 	case errors.Is(err, gitwrite.ErrNotFound):
-		if writtenByHand(d.Cache.Get(d.ClusterID, firewallKind, namespace, name)) {
+		live := d.Cache.Get(d.ClusterID, firewallKind, namespace, name)
+		if writtenByHand(live) {
 			return Outcome{}, fmt.Errorf("%w (WebApplicationFirewall %s/%s)", ErrFirewallNotInGit, namespace, name)
+		}
+		if inFront(live) && !gatewayHoldsPublicPorts(d, namespace, gateway) {
+			return Outcome{}, fmt.Errorf("%w (WebApplicationFirewall %s/%s)", ErrFirewallInFront, namespace, name)
 		}
 		if ifMatch != gitwrite.AbsentSHA {
 			return Outcome{}, err
@@ -309,6 +396,8 @@ func DeleteFirewall(ctx context.Context, d Deps, namespace, gateway, ifMatch str
 		return Outcome{}, err
 	case ifMatch == gitwrite.AbsentSHA:
 		return Outcome{}, ErrIfMatchRequired
+	case inFront(cur) && !gatewayHoldsPublicPorts(d, namespace, gateway):
+		return Outcome{}, fmt.Errorf("%w (WebApplicationFirewall %s/%s)", ErrFirewallInFront, namespace, name)
 	default:
 		name = cur.GetName()
 	}

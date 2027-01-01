@@ -109,10 +109,10 @@ const CHIP_TONE: Record<ChipState, ChipTone> = {
   },
   converging: {
     label: 'Converging',
-    dot: '#38BDF8',
-    bg: 'rgba(56,189,248,0.10)',
-    border: 'rgba(56,189,248,0.35)',
-    fg: '#38BDF8',
+    dot: 'var(--color-info)',
+    bg: 'color-mix(in srgb, var(--color-info) 10%, transparent)',
+    border: 'color-mix(in srgb, var(--color-info) 35%, transparent)',
+    fg: 'var(--color-info)',
     pulse: true,
   },
   degraded: {

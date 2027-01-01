@@ -117,6 +117,8 @@ type partTwoWorld struct {
 	deletes      int
 	apiStatus    int // the answer of the regions' API servers
 	apiBody      string
+	dropped      map[string]int // by kind: the next lists of the console that get no answer
+	lists        map[string]int // by kind: the lists asked for
 	secrets      []string
 	cfg          Config
 	access       func(map[string]any) // changes the report about the parent's access
@@ -160,7 +162,8 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 			"found": []string{}, "notKnown": []string{}, "failed": []string{}},
 		custodyCode: http.StatusOK,
 		record:      map[string]any{"id": worldDep, "startedAt": at(now.Add(-3 * time.Hour)), "retryCalls": []any{}},
-		regionDown:  map[string]bool{}, createStatus: http.StatusCreated, apiStatus: http.StatusUnauthorized,
+		dropped:     map[string]int{}, lists: map[string]int{},
+		regionDown: map[string]bool{}, createStatus: http.StatusCreated, apiStatus: http.StatusUnauthorized,
 		apiBody: `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Unauthorized","code":401}`,
 		secrets: []string{worldPassword},
 	}
@@ -322,6 +325,13 @@ func (c worldTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer c.w.mu.Unlock()
 	if c.w.regionDown[c.ip] {
 		return nil, fmt.Errorf("no route to %s", r.URL.Host)
+	}
+	if _, kind, ok := strings.Cut(r.URL.Path, "/k8s/"); ok {
+		c.w.lists[kind]++
+		if c.w.dropped[kind] > 0 {
+			c.w.dropped[kind]--
+			return nil, fmt.Errorf("the connection to %s was closed", r.URL.Host)
+		}
 	}
 	rec := httptest.NewRecorder()
 	c.w.serve(rec, r)

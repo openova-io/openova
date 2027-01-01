@@ -215,12 +215,19 @@ func TestStagedModule_HoldsEveryFileItReads(t *testing.T) {
 		if err := stageModule(src, deployDir); err != nil {
 			t.Fatalf("stageModule(%s): %v", pack, err)
 		}
+		// A pack reads at least its two node templates, its seal hook and one
+		// more file. A pack that makes no worker machine has no worker template
+		// (given-server: its one machine is the control plane).
+		least, reads := 4, "its two node templates, its seal hook and one more file"
+		if _, err := os.Stat(filepath.Join(src, "cloudinit-worker.tftpl")); os.IsNotExist(err) {
+			least, reads = 3, "its control-plane template, its seal hook and one more file (it has no worker template)"
+		}
 		check := func(name, dir string) {
 			t.Run(name, func(t *testing.T) {
 				r := &stagedReads{t: t, root: dir, seen: map[string]bool{}}
 				r.module(dir)
-				if name == pack && r.count < 4 {
-					t.Errorf("found %d reads: a pack reads at least its two node templates, its seal hook and one more file", r.count)
+				if name == pack && r.count < least {
+					t.Errorf("found %d reads: a pack reads at least %s", r.count, reads)
 				}
 			})
 		}

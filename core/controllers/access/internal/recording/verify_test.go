@@ -57,12 +57,22 @@ func session() recording.Manifest {
 		Target: recording.Target{Name: "shell", Kind: "pod", DisplayName: "Shell"}, Subject: "jane.roe@example.org", EndReason: "user"}
 }
 
+// stored is what the recorder wrote, when it wrote what st holds now.
+func stored(t *testing.T, st recording.Store) map[string]recording.Stored {
+	t.Helper()
+	s, err := recordingtest.Stored(ctx, st, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 // built is the manifest Seal builds of m before its digest is recorded: Seal
 // writes nothing and asks for the digest.
 func built(t *testing.T, st *recordingtest.Store, sv recording.SignVerifier, m recording.Manifest) []byte {
 	t.Helper()
 	before := len(st.Versions(prefix + recording.ManifestKey))
-	b, sig, err := recording.Seal(ctx, st, sv, prefix, "", nil, &m, retain)
+	b, sig, err := recording.Seal(ctx, st, sv, prefix, "", stored(t, st), false, &m, retain)
 	if !errors.Is(err, recording.ErrUnrecorded) || sig != "" || len(b) == 0 || len(st.Versions(prefix+recording.ManifestKey)) != before {
 		t.Fatalf("a seal whose digest is not recorded: %v, %q, %d bytes", err, sig, len(b))
 	}
@@ -74,7 +84,7 @@ func built(t *testing.T, st *recordingtest.Store, sv recording.SignVerifier, m r
 func seal(t *testing.T, st *recordingtest.Store, sv recording.SignVerifier) ([]byte, string) {
 	t.Helper()
 	m := session()
-	b, sig, err := recording.Seal(ctx, st, sv, prefix, recording.Digest(built(t, st, sv, session())), nil, &m, retain)
+	b, sig, err := recording.Seal(ctx, st, sv, prefix, recording.Digest(built(t, st, sv, session())), stored(t, st), false, &m, retain)
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
@@ -85,7 +95,7 @@ func TestSeal(t *testing.T) {
 	st, signer := recorded(t), recordingtest.NewSigner()
 	b, sig := seal(t, st, signer)
 	m := session()
-	again, sig2, err := recording.Seal(ctx, st, signer, prefix, recording.Digest(b), nil, &m, retain)
+	again, sig2, err := recording.Seal(ctx, st, signer, prefix, recording.Digest(b), stored(t, st), false, &m, retain)
 	if err != nil || !bytes.Equal(again, b) || sig2 != sig {
 		t.Fatalf("sealed again: %v, %q", err, sig2)
 	}
@@ -120,14 +130,14 @@ func TestSealResumes(t *testing.T) {
 	digest := recording.Digest(built(t, st, signer, session()))
 	signer.Fail = errors.New("openbao is down")
 	m := session()
-	if _, _, err := recording.Seal(ctx, st, signer, prefix, digest, nil, &m, retain); err == nil {
+	if _, _, err := recording.Seal(ctx, st, signer, prefix, digest, stored(t, st), false, &m, retain); err == nil {
 		t.Fatal("a seal without a signature succeeded")
 	}
 	first := st.Versions(prefix + recording.ManifestKey)
 	signer.Fail = nil
 	m = session()
 	m.Target.DisplayName = "Renamed"
-	b, _, err := recording.Seal(ctx, st, signer, prefix, digest, nil, &m, retain.Add(time.Hour))
+	b, _, err := recording.Seal(ctx, st, signer, prefix, digest, stored(t, st), false, &m, retain.Add(time.Hour))
 	if err != nil || len(first) != 1 || string(b) != string(first[0].Body) || m.Target.DisplayName != "Shell" {
 		t.Fatalf("resumed seal: %v, %q, kept %+v", err, b, m.Target)
 	}
@@ -190,7 +200,7 @@ func TestSealTampered(t *testing.T) {
 			sigs = 1
 		}
 		m := session()
-		got, sig, err := recording.Seal(ctx, st, r, prefix, digest, nil, &m, retain)
+		got, sig, err := recording.Seal(ctx, st, r, prefix, digest, stored(t, st), false, &m, retain)
 		var ie *recording.IntegrityError
 		if !errors.As(err, &ie) || !ie.Tampered || got != nil || sig != "" || len(st.Versions(prefix+recording.SignatureKey)) != sigs {
 			t.Errorf("%s: %v, %q, %d signatures", name, err, sig, len(st.Versions(prefix+recording.SignatureKey)))
@@ -202,7 +212,7 @@ func TestSealTampered(t *testing.T) {
 	st, m := recorded(t), session()
 	m.KeyVersion = 2
 	digest := recording.Digest(built(t, st, r, m))
-	if _, _, err := recording.Seal(ctx, st, r, prefix, digest, nil, &m, retain); err == nil || len(st.Versions(prefix+recording.SignatureKey)) != 0 {
+	if _, _, err := recording.Seal(ctx, st, r, prefix, digest, stored(t, st), false, &m, retain); err == nil || len(st.Versions(prefix+recording.SignatureKey)) != 0 {
 		t.Errorf("signed with version 1 for a manifest of version 2: %v", err)
 	}
 }
@@ -220,15 +230,84 @@ func TestSealRefuses(t *testing.T) {
 		"a short sequence": func(st *recordingtest.Store) { _ = st.Put(ctx, prefix+"screen-0/1.chunk", []byte("x"), nil, chunk) },
 	} {
 		st := recorded(t)
+		wrote := stored(t, st)
 		change(st)
 		m := session()
 		var ie *recording.IntegrityError
-		if _, _, err := recording.Seal(ctx, st, recordingtest.NewSigner(), prefix, "", nil, &m, retain); !errors.As(err, &ie) {
+		if _, _, err := recording.Seal(ctx, st, recordingtest.NewSigner(), prefix, "", wrote, false, &m, retain); !errors.As(err, &ie) {
 			t.Errorf("%s: sealed (%v)", name, err)
 		}
 		if len(st.Versions(prefix+recording.ManifestKey)) != 0 {
 			t.Errorf("%s: a manifest was stored", name)
 		}
+	}
+}
+
+// link puts a chunk whose chain value fits the one before it.
+func link(t *testing.T, st *recordingtest.Store, stream string, seq int, prev [32]byte, body string) [32]byte {
+	t.Helper()
+	next := recording.Next(prev, sha256.Sum256([]byte(body)))
+	if err := st.Put(ctx, recording.ChunkKey(prefix, stream, seq), []byte(body),
+		map[string]string{"prev": hex.EncodeToString(prev[:]), "chain": hex.EncodeToString(next[:])}, chunk); err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
+// A recording is sealed over what the recorder wrote and nothing else: what is
+// in the store is read, and a content that differs, though its own chain fits,
+// or a chunk the recorder cannot have written ends the seal for good. After an
+// exact count one chunk is taken, its answer was lost on the way; after a count
+// that may be behind every chunk whose chain runs on from it is.
+func TestSealHoldsTheRecordersContent(t *testing.T) {
+	const stream = "typescript-0"
+	seed := recording.Seed(uid, stream)
+	first := recording.Next(seed, sha256.Sum256([]byte("hello ")))
+	second := recording.Next(first, sha256.Sum256([]byte("world")))
+	wrote := func(n, bytes int64, chain [32]byte) recording.Stored {
+		return recording.Stored{Chunks: n, Bytes: bytes, Chain: hex.EncodeToString(chain[:])}
+	}
+	two := wrote(2, 11, second)
+	last, exact := two, two
+	last.Final, exact.Exact = true, true
+	for name, c := range map[string]struct {
+		bodies []string // the chunks in the store, each chained to the one before it
+		wrote  map[string]recording.Stored
+		final  bool
+		sealed int64 // the chunks of the manifest, 0 when the seal is refused
+	}{
+		"as written":                       {bodies: []string{"hello ", "world"}, wrote: map[string]recording.Stored{stream: two}, final: true, sealed: 2},
+		"the last chunk differs":           {bodies: []string{"hello ", "wOrld"}, wrote: map[string]recording.Stored{stream: two}},
+		"the first chunk differs":          {bodies: []string{"hellO ", "world"}, wrote: map[string]recording.Stored{stream: two}},
+		"an acknowledged chunk differs":    {bodies: []string{"hellO ", "world"}, wrote: map[string]recording.Stored{stream: wrote(1, 6, first)}},
+		"its last answer lost":             {bodies: []string{"hello ", "world"}, wrote: map[string]recording.Stored{stream: wrote(1, 6, first)}, sealed: 2},
+		"its only answer lost":             {bodies: []string{"hello "}, sealed: 1},
+		"a stream not counted yet":         {bodies: []string{"hello ", "world"}, sealed: 2},
+		"the count two chunks behind":      {bodies: []string{"hello ", "world", "!", "!"}, wrote: map[string]recording.Stored{stream: two}, sealed: 4},
+		"behind, the last counted differs": {bodies: []string{"hello ", "wOrld", "!", "!"}, wrote: map[string]recording.Stored{stream: two}},
+		"one chunk after an exact count":   {bodies: []string{"hello ", "world", "!"}, wrote: map[string]recording.Stored{stream: exact}, sealed: 3},
+		"two chunks after an exact count":  {bodies: []string{"hello ", "world", "!", "!"}, wrote: map[string]recording.Stored{stream: exact}},
+		"a chunk after the stream's end":   {bodies: []string{"hello ", "world", "!"}, wrote: map[string]recording.Stored{stream: last}},
+		"a chunk after the recorder's end": {bodies: []string{"hello ", "world", "!"}, wrote: map[string]recording.Stored{stream: two}, final: true},
+		"a stream the recorder never had":  {bodies: []string{"hello "}, final: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, prev := &recordingtest.Store{}, seed
+			for i, b := range c.bodies {
+				prev = link(t, st, stream, i+1, prev, b)
+			}
+			m := session()
+			b, _, err := recording.Seal(ctx, st, recordingtest.NewSigner(), prefix, "", c.wrote, c.final, &m, retain)
+			var ie *recording.IntegrityError
+			switch {
+			case c.sealed > 0:
+				if !errors.Is(err, recording.ErrUnrecorded) || len(b) == 0 || len(m.Streams) != 1 || m.Streams[0].Chunks != c.sealed {
+					t.Fatalf("not sealed: %v, %+v", err, m.Streams)
+				}
+			case !errors.As(err, &ie) || ie.Short || ie.Tampered || b != nil:
+				t.Fatalf("not refused for good: %v", err)
+			}
+		})
 	}
 }
 

@@ -43,8 +43,19 @@ func TestResolve_NoChoiceGetsTheFirstDomain(t *testing.T) {
 	if got, err := New("shops.example", "trade.example").Resolve(""); err != nil || got != "shops.example" {
 		t.Errorf("Resolve(\"\") = %q, %v; want shops.example", got, err)
 	}
-	if got, err := New("").Resolve(" "); err != nil || got != "" {
-		t.Errorf("an empty pool without a choice = %q, %v; want \"\" and no error", got, err)
+}
+
+// An address without a domain is none: an empty pool refuses also the order that
+// chose nothing, with a sentence that names no domain.
+func TestResolve_AnEmptyPoolRefusesAlsoNoChoice(t *testing.T) {
+	for _, chosen := range []string{"", " ", "."} {
+		got, err := New("").Resolve(chosen)
+		if got != "" || !errors.Is(err, ErrNotServed) {
+			t.Fatalf("Resolve(%q) = %q, %v; want ErrNotServed", chosen, got, err)
+		}
+		if want := "An address cannot be made here: this installation offers no domains."; err.Error() != want {
+			t.Errorf("Resolve(%q): reason %q, want %q", chosen, err, want)
+		}
 	}
 }
 

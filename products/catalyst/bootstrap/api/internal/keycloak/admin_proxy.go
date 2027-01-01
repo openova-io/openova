@@ -8,7 +8,7 @@
 // in-cluster service (`https://keycloak.keycloak.svc.cluster.local:8443`).
 // The QA matrix calls these via the catalyst-api proxy
 // (`/api/v1/sovereigns/{id}/keycloak/admin/...`) and NEVER reaches
-// Keycloak directly — see `internal/handler/keycloak_proxy.go` for the
+// Keycloak directly — see `internal/keycloakadmin` for the
 // HTTP surface + tier-admin authentication gate.
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md §4: the Sovereign realm's admin

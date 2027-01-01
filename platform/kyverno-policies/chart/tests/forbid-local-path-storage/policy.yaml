@@ -14,7 +14,7 @@ metadata:
     policies.kyverno.io/subject: PersistentVolumeClaim,StorageClass,PersistentVolume
     # Changes with the reports controller's read of persistentvolumes, so an
     # upgrade that grants it makes Kyverno check the permissions again.
-    catalyst.openova.io/reports-read-checksum: "0a6e9e930b715f2f"
+    catalyst.openova.io/reports-read-checksum: "6bcfde74b9be2bd3"
     policies.kyverno.io/description: >-
       local-path (rancher.io/local-path) is ephemeral node-local disk with no
       cloud block volume behind it — a node replacement destroys the data,

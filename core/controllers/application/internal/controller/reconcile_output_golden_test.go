@@ -12,10 +12,14 @@ package controller
 // therefore removes those two label lines before it compares, and checks
 // separately that every HelmRelease carries them with the right values.
 //
-// Two later changes are in the golden itself: every release has its release
-// fence, a CiliumNetworkPolicy, beside its HelmRelease (release_fence.go), and
+// Later changes are in the golden itself: every release has its release
+// fence, a CiliumNetworkPolicy, beside its HelmRelease (release_fence.go);
 // the release of an Application without a fan-out has the deadline and the
-// function test the fan-out's has.
+// function test the fan-out's has; every release names the account of its
+// namespace, creates no namespace, and the file of that account is committed
+// with it (release_account.go). The account's file is the same for every
+// Application of a namespace: the golden names it and release_account_test.go
+// reads what it grants.
 
 import (
 	"context"
@@ -276,6 +280,9 @@ func goldenWrites(t *testing.T, dyn *dynamicfake.FakeDynamicClient, fg *fakeGite
 			c.Repo.Owner, c.Repo.Name, c.Repo.Branch, c.Scope, c.Via, c.Author, c.Trailers, c.Mode, c.Summary))
 		for _, f := range c.Files {
 			out = append(out, fmt.Sprintf("  file %s %s ifMatch=%q", f.Op, f.Path, f.IfMatch))
+			if strings.Contains(f.Path, "/_release-account-") {
+				continue
+			}
 			for _, l := range strings.SplitAfter(string(f.Content), "\n") {
 				if l != "" {
 					out = append(out, "    | "+strings.TrimSuffix(l, "\n"))

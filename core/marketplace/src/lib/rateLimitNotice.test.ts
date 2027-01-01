@@ -227,6 +227,24 @@ describe('a throttled token refresh does not end the session', () => {
     expect(localStorage.getItem('org-refresh-token')).toBeNull();
   });
 
+  it('keeps the session another tab renewed while this tab was refused', async () => {
+    seedSession();
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      if (calls === 2) {
+        localStorage.setItem('org-token', 'tok-other');
+        localStorage.setItem('org-refresh-token', 'refresh-other');
+      }
+      return res(401, '{}');
+    }));
+
+    await createCheckout(CHECKOUT_BODY).catch(() => undefined);
+
+    expect(localStorage.getItem('org-token')).toBe('tok-other');
+    expect(localStorage.getItem('org-refresh-token')).toBe('refresh-other');
+  });
+
   it('STILL ends the session on a 403 refresh rejection', async () => {
     seedSession();
     mockFetch(res(401, '{}'), res(403, JSON.stringify({ error: 'refresh token revoked' })));

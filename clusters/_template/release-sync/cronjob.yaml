@@ -90,6 +90,10 @@ spec:
               env:
                 - name: TMPDIR
                   value: /tmp
+                # A new release comes without the images of a capability that is
+                # off, as at the cutover (the same text as in slots 06a and 06d).
+                - name: RELEASE_CAPABILITIES
+                  value: "MODEL_PLANE_EMBEDDINGS=${MODEL_PLANE_EMBEDDINGS:=false},MODEL_PLANE_TRANSCRIPTION=${MODEL_PLANE_TRANSCRIPTION:=false}"
               resources:
                 # The copy streams blobs from registry to registry and needs
                 # memory for its buffers, as the copy of cutover step 03 does.

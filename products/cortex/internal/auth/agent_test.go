@@ -43,10 +43,13 @@ func agentKeySet(t *testing.T) []byte {
 		"n": b64(rsaKey.N.Bytes()), "e": b64(big.NewInt(int64(rsaKey.E)).Bytes())})
 }
 
+// stands is a Standing that lets every token pass.
+func stands(context.Context, string) error { return nil }
+
 func agentChecker(t *testing.T) *AgentChecker {
 	doc := agentKeySet(t)
 	a, err := NewAgent(AgentConfig{Issuer: agentIssuer, Organization: "acme", Now: func() time.Time { return now },
-		Keys: func(context.Context) ([]byte, error) { return doc, nil }})
+		Keys: func(context.Context) ([]byte, error) { return doc, nil }, Standing: stands})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,11 +167,14 @@ func TestNewAgent(t *testing.T) {
 		{"an Organization with a leading hyphen", agentIssuer, "-acme"},
 		{"an http issuer", "http://console.acme.example", "acme"},
 	} {
-		if _, err := NewAgent(AgentConfig{Issuer: tc.issuer, Organization: tc.org, Keys: keys}); err == nil {
+		if _, err := NewAgent(AgentConfig{Issuer: tc.issuer, Organization: tc.org, Keys: keys, Standing: stands}); err == nil {
 			t.Errorf("%s: NewAgent accepted it", tc.name)
 		}
 	}
-	if _, err := NewAgent(AgentConfig{Issuer: agentIssuer, Organization: "acme", Keys: keys}); err != nil {
+	if _, err := NewAgent(AgentConfig{Issuer: agentIssuer, Organization: "acme", Keys: keys}); err == nil {
+		t.Error("no Standing: NewAgent accepted it")
+	}
+	if _, err := NewAgent(AgentConfig{Issuer: agentIssuer, Organization: "acme", Keys: keys, Standing: stands}); err != nil {
 		t.Fatalf("NewAgent refused a good configuration: %v", err)
 	}
 }

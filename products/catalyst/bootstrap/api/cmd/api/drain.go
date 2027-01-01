@@ -40,9 +40,11 @@ type runJoiner interface {
 }
 
 // drainOnSignal blocks until sigCh delivers, then shuts the HTTP server down,
-// joins the provisioning runs within the budget, and joins the in-flight
-// orphan-release goroutines — in that order (#5767). A request can start a
-// provisioning run, so that join, too, comes after the drain.
+// joins the provisioning runs within the budget, ends the loops that keep the
+// links between regions, and joins the in-flight orphan-release goroutines — in
+// that order (#5767). A request can start a provisioning run, so that join, too,
+// comes after the drain; the end of a run can start a link loop, so their end
+// (stopLinks, handler.StopLinkLoops) comes after that join.
 //
 // The order is the substance of this function, not an implementation detail.
 // Draining first and joining second is what makes the join terminate: past
@@ -58,6 +60,7 @@ func drainOnSignal(
 	srv httpDrainer,
 	joiner orphanReleaseJoiner,
 	provisioning runJoiner,
+	stopLinks func(context.Context) bool,
 	budget time.Duration,
 	log *slog.Logger,
 ) {
@@ -92,6 +95,16 @@ func drainOnSignal(
 		log.Info("provisioning runs joined, no provisioning persist left in flight")
 	} else {
 		log.Warn("provisioning runs still in flight at the end of the drain budget; continuing to the orphan-release join",
+			"budget", budget.String())
+	}
+
+	// Only now: a provisioning run joined above can wait for the regions a link
+	// loop links. When the runs used up the budget the loops are still told to
+	// end; only the wait for them is over.
+	if stopLinks(ctx) {
+		log.Info("the loops of the links between regions ended")
+	} else {
+		log.Warn("a loop of the links between regions was still in a pass at the end of the drain budget",
 			"budget", budget.String())
 	}
 

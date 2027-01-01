@@ -11,13 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	authnv1 "k8s.io/api/authentication/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller/sacallertest"
 )
 
 // token builds a JWT-shaped string with the given payload. Its signature is
@@ -43,24 +43,28 @@ func jobToken(t *testing.T) string {
 	})
 }
 
-// cluster answers every TokenReview with the given user; "" means not
+// cluster answers every TokenReview with the given user and a token made for
+// audience, "" being the audience of these requests; no user means not
 // authenticated. It counts the reviews.
 type cluster struct {
-	user    string
-	fail    error
-	reviews int
+	user     string
+	audience string
+	fail     error
+	reviews  int
 }
 
 func (c *cluster) clients() (kubernetes.Interface, error) {
-	cs := fakek8s.NewSimpleClientset()
+	audience := c.audience
+	if audience == "" {
+		audience = Audience
+	}
+	cs := fakek8s.NewClientset()
 	cs.PrependReactor("create", "tokenreviews", func(action clienttesting.Action) (bool, k8sruntime.Object, error) {
 		c.reviews++
 		if c.fail != nil {
 			return true, nil, c.fail
 		}
-		tr := action.(clienttesting.CreateAction).GetObject().(*authnv1.TokenReview).DeepCopy()
-		tr.Status = authnv1.TokenReviewStatus{Authenticated: c.user != "", User: authnv1.UserInfo{Username: c.user}}
-		return true, tr, nil
+		return sacallertest.Reactor(c.user, audience)(action)
 	})
 	return cs, nil
 }
@@ -122,6 +126,19 @@ const (
 	create  = `{"blueprint":"bp-wordpress","org":"conformance","environment":"conformance-dev","name":"accept-1"}`
 	move    = `{"placement":{"targets":[{"region":"a","role":"primary"}],"ownedDependencies":[]}}`
 )
+
+// TestJobRequestsTakeTheirOwnToken: these requests take a token made for them
+// and refuse one made for another service.
+func TestJobRequestsTakeTheirOwnToken(t *testing.T) {
+	sacallertest.RouteTakesItsOwnToken(t, Account, Audience, http.StatusNoContent, http.StatusUnauthorized,
+		func(t *testing.T, review clienttesting.ReactionFunc) int {
+			cs := fakek8s.NewClientset()
+			cs.PrependReactor("create", "tokenreviews", review)
+			rec, _ := serve(t, func() (kubernetes.Interface, error) { return cs, nil },
+				request(http.MethodPost, "/catalyst/v1/apps/instances", create, jobToken(t)))
+			return rec.Code
+		})
+}
 
 // TestJobMayCreateMoveAndDeleteInConformance: the three requests of the
 // table reach the handler in Organization conformance, with the claims of

@@ -121,9 +121,10 @@ type VCluster struct {
 }
 
 // LoadBalancer — the cloud front door fronting the cluster's ingress.
-// Provider-agnostic (Refs #3998): on Hetzner this is a real
-// `hcloud_load_balancer`; on Huawei the gateway ELB targets node:443/:80,
-// the cilium-envoy hostNetwork host port (§854 / #4765 — NOT a nodePort).
+// Provider-agnostic (Refs #3998): the provider module declares the load
+// balancer (Hetzner `hcloud_load_balancer`, Huawei ELB), whose members are
+// the edge nodes at node:443/:80, the cilium-envoy hostNetwork host port
+// (§854 / ADR-0026 / CLD-184 — NOT a nodePort).
 // Either way the PublicIP + listeners are sourced from the deployment record
 // (`Result.LoadBalancerIP`) — NOT the empty Crossplane XRC layer — so
 // the page answers "how is the platform fronted" on every Sovereign.
@@ -146,12 +147,12 @@ type LoadBalancer struct {
 	Status       string `json:"status"`
 
 	// FrontDoorKind — HOW the cluster is fronted, the cloud profile's
-	// spec.network.loadBalancer.mode as it stands: "controller" (a cloud
-	// load balancer) or "external-hostport" (a public address whose
-	// balancer targets node:443/:80 — the cilium-envoy hostNetwork host
-	// port, §854 / #4765, NOT a nodePort). Lets the UI explain the
-	// address+Gateway datapath when no cloud LB exists (Refs #3998).
-	// Empty when unknown.
+	// spec.network.loadBalancer.mode as it stands: "external-hostport" (a
+	// public address whose balancer targets node:443/:80 — the
+	// cilium-envoy hostNetwork host port, §854 / ADR-0026, NOT a
+	// nodePort). Every pack declares it since CLD-184 retired the
+	// controller mode. Lets the UI explain the address+Gateway datapath
+	// (Refs #3998). Empty when unknown.
 	FrontDoorKind string `json:"frontDoorKind,omitempty"`
 }
 

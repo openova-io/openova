@@ -22,6 +22,14 @@ A Flux Kustomization on the Catalyst-Zero cluster (substrate re-derived live fro
 
 Image registry: `ghcr.io/openova-io/openova/{catalyst-ui,catalyst-api,console,admin,marketplace,marketplace-api}:<sha>`.
 
+## The Secret `catalyst-gitea-token`
+
+The platform's Git token. The chart makes it on the first install and never deletes it: an upgrade patches it in place where a key is old. Nothing is to be done by hand before an upgrade.
+
+If it is gone all the same (`kubectl -n catalyst-system get secret catalyst-gitea-token` answers `NotFound`; the Blueprint pages of the console answer 503 "Gitea client unconfigured"), the next upgrade of the chart makes it and mints a new token.
+
+A Secret from before SOV-662 still has four `reflector.v1.k8s.emberstack.com/reflection-*` annotations that name its own namespace. They do no harm. **Do not take them off and do not turn them off by hand:** the reflector answers that with the deletion of the Secret.
+
 ## Migration status (per `docs/ARCHITECTURE.md`)
 
 | Component | Source location | Image | Status |

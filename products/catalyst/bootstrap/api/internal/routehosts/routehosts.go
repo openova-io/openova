@@ -4,7 +4,9 @@ package routehosts
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -189,6 +191,36 @@ func (o Owners) refuse(raw string, kind hostKind) string {
 		}
 	}
 	return ""
+}
+
+// StateMailDomain says to the mail chart that the Organization's zone is
+// <slug>.<parent>, as the first order does (organization_gitops.go): the chart
+// then uses the certificate the Organization already has and asks for none of
+// its own (SOV-665). An own domain, a domain the caller typed and a zone that
+// is not registered stay unsaid: the chart asks for a certificate there. The
+// parameters come back changed, never in place; another Blueprint's come back
+// as they are.
+func (o Owners) StateMailDomain(blueprint string, params map[string]interface{}) map[string]interface{} {
+	if strings.TrimPrefix(strings.ToLower(strings.TrimSpace(blueprint)), "bp-") != "stalwart-tenant" {
+		return params
+	}
+	domain, isMap := params["domain"].(map[string]interface{})
+	if params["domain"] != nil && !isMap || domain["primary"] != nil || domain["mode"] != nil {
+		return params
+	}
+	zone, _ := strings.CutPrefix(normalHost(o.ConsoleHost), consoleHostLabel+".")
+	_, parent, _ := strings.Cut(zone, ".")
+	if parent == "" || !slices.ContainsFunc(append([]string{o.Installation}, o.Parents...), func(p string) bool {
+		return normalHost(p) == parent
+	}) {
+		return params
+	}
+	stated := map[string]interface{}{"mode": "free-subdomain"}
+	maps.Copy(stated, domain)
+	out := map[string]interface{}{}
+	maps.Copy(out, params)
+	out["domain"] = stated
+	return out
 }
 
 // below says that host lies under zone, or is it when bare is given.

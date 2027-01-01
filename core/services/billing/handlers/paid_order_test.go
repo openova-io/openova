@@ -39,7 +39,7 @@ func TestPaidOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = db.Close() }()
-			find := mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM orders WHERE tenant_id = $1 AND status = 'completed'")).WithArgs("org-a")
+			find := mock.ExpectQuery(regexp.QuoteMeta("SELECT o.id FROM orders o WHERE o.tenant_id = $1 AND o.status = 'completed' AND NOT EXISTS (SELECT 1 FROM order_pay_backs")).WithArgs("org-a")
 			switch tc.order {
 			case broken:
 				find.WillReturnError(errors.New("connection lost"))

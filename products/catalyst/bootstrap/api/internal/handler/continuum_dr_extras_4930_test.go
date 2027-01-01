@@ -5,14 +5,16 @@
 // (hz-fsn-rtz-prod / hz-hel-rtz-prod) plus invented telemetry on a Huawei-only
 // Sovereign — the exact synthesized-data anti-theater the founder bans:
 //
-//   synthesizedSwitchoverHistoryItem -> GET /continuum/{name}/switchover/history
-//   synthesizedQuorumStatus          -> GET /dr/quorum/status
-//   synthesizedContinuumSettings     -> GET /continuum/{name}/settings
+//	synthesizedSwitchoverHistoryItem -> GET /continuum/{name}/switchover/history
+//	synthesizedQuorumStatus          -> GET /dr/quorum/status
+//	synthesizedContinuumSettings     -> GET /continuum/{name}/settings
 //
 // These tests lock in the fix: each endpoint's fallback NEVER emits a `hz-`
 // region, derives real regions from SOVEREIGN_PRIMARY_REGION /
 // SOVEREIGN_REPLICA_REGION (empty when unknown), and returns an honest
 // pending/empty shape rather than invented switchover / quorum / lag numbers.
+// The settings endpoint has no fallback at all: see
+// continuum_dr_extras_unknown_test.go (CTL-617).
 package handler
 
 import (
@@ -145,91 +147,14 @@ func TestQuorumStatus_PendingFallbackEmptyRegionWhenEnvUnset(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
+	if resp.Zone != "" || resp.RecordName != "" || resp.ObservedAt != "" {
+		t.Errorf("a zone, a record or a time nobody gave or measured: %+v", resp)
+	}
 	if resp.PrimaryRegion != "" {
 		t.Errorf("primaryRegion: got %q want empty (no configured region, never a placeholder)", resp.PrimaryRegion)
 	}
 	if strings.Contains(rec.Body.String(), "hz-") {
 		t.Errorf("quorum-status leaked a Hetzner region: %s", rec.Body.String())
-	}
-}
-
-// #4930 — the settings fallback (no live Continuum CR) must derive the hot-
-// standby region from SOVEREIGN_REPLICA_REGION, NEVER a Hetzner placeholder,
-// and carry no fabricated notification channel / actor.
-func TestContinuumSettings_DefaultFallbackDerivesHotStandbyFromEnvNoHetzner(t *testing.T) {
-	t.Setenv("SOVEREIGN_PRIMARY_REGION", "me-east-215-a")
-	t.Setenv("SOVEREIGN_REPLICA_REGION", "me-east-215-b")
-
-	h := NewWithPDM(silentLogger(), &fakePDM{})
-	h.dynamicFactory = errDynamicFactory() // force the fallback branch
-	dep := installUserAccessDeployment(t, h, "dep-settings-default")
-
-	r := chi.NewRouter()
-	r.Get("/api/v1/sovereigns/{id}/continuum/{name}/settings", h.HandleContinuumSettingsGet)
-	req := httptest.NewRequest(http.MethodGet,
-		"/api/v1/sovereigns/"+dep.ID+"/continuum/dr-catalyst-platform/settings", nil)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: got %d want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "hz-") {
-		t.Errorf("settings leaked a Hetzner region on a Huawei Sovereign: %s", rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "qa-fixture-seed") {
-		t.Errorf("settings leaked a fabricated qa-fixture actor: %s", rec.Body.String())
-	}
-	var resp continuumSettings
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	sawReplica := false
-	for _, hs := range resp.HotStandbyRegions {
-		if strings.HasPrefix(hs, "hz-") {
-			t.Errorf("hotStandbyRegions leaked a Hetzner region: %q", hs)
-		}
-		if hs == "me-east-215-b" {
-			sawReplica = true
-		}
-	}
-	if !sawReplica {
-		t.Errorf("hotStandbyRegions missing derived replica me-east-215-b; got %+v", resp.HotStandbyRegions)
-	}
-	if resp.UpdatedBy == "qa-fixture-seed" {
-		t.Errorf("settings must not carry a fabricated qa-fixture actor")
-	}
-}
-
-// #4930 — the settings fallback with NO configured replica must return an EMPTY
-// hotStandbyRegions list (never a Hetzner placeholder).
-func TestContinuumSettings_DefaultFallbackEmptyHotStandbyWhenNoReplica(t *testing.T) {
-	t.Setenv("SOVEREIGN_PRIMARY_REGION", "me-east-215-a")
-	t.Setenv("SOVEREIGN_REPLICA_REGION", "") // single-region: no distinct standby
-
-	h := NewWithPDM(silentLogger(), &fakePDM{})
-	h.dynamicFactory = errDynamicFactory()
-	dep := installUserAccessDeployment(t, h, "dep-settings-single")
-
-	r := chi.NewRouter()
-	r.Get("/api/v1/sovereigns/{id}/continuum/{name}/settings", h.HandleContinuumSettingsGet)
-	req := httptest.NewRequest(http.MethodGet,
-		"/api/v1/sovereigns/"+dep.ID+"/continuum/dr-solo/settings", nil)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: got %d want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	var resp continuumSettings
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(resp.HotStandbyRegions) != 0 {
-		t.Errorf("single-region fallback must not fabricate a hot-standby region; got %+v", resp.HotStandbyRegions)
-	}
-	if strings.Contains(rec.Body.String(), "hz-") {
-		t.Errorf("settings leaked a Hetzner region: %s", rec.Body.String())
 	}
 }
 

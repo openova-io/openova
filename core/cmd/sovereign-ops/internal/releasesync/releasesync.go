@@ -253,7 +253,7 @@ func outsideKubernetes(nodes []Node, rel *release.Release) (string, error) {
 	return "", nil
 }
 
-// wiring is what Main hands a run: the environment, the region's cluster,
+// wiring is what Main and CapabilityImagesMain hand a run: the environment, the region's cluster,
 // the reader, the copier and the tag lister of closure-copy and the mounted
 // files.
 type wiring struct {
@@ -291,19 +291,30 @@ func (w wiring) main(ctx context.Context, args []string, stderr io.Writer) ([]st
 	if evidence, done, err := c.idle(); done {
 		return evidence, err
 	}
-	dir, err := os.MkdirTemp("", "release-sync-")
+	cl, done, err := w.closure(stderr)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	flags, err := registryFlags(w.getenv, w.auth, w.chainFile, dir)
-	if err != nil {
-		return nil, err
-	}
+	defer done()
 	k, err := w.cluster()
 	if err != nil {
 		return nil, err
 	}
-	cl := registryClosure{flags: flags, log: stderr, read: w.read, copy: w.copy, tags: w.tags}
 	return Run(ctx, c, cl, k, stderr)
+}
+
+// closure is the closure of this Sovereign's variables; done removes what it
+// keeps on disk.
+func (w wiring) closure(log io.Writer) (cl registryClosure, done func(), err error) {
+	dir, err := os.MkdirTemp("", "release-sync-")
+	if err != nil {
+		return cl, nil, err
+	}
+	done = func() { _ = os.RemoveAll(dir) }
+	flags, err := registryFlags(w.getenv, w.auth, w.chainFile, dir)
+	if err != nil {
+		done()
+		return cl, nil, err
+	}
+	return registryClosure{flags: flags, log: log, read: w.read, copy: w.copy, tags: w.tags}, done, nil
 }

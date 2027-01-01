@@ -160,7 +160,7 @@ func (h *Handler) HandleOrgApplicationInstall(w http.ResponseWriter, r *http.Req
 	// No applicationInstallCallerAuthorized tier gate: reaching this
 	// OrgScopeGuard-allowlisted, own-org-bound route IS the authz boundary
 	// for an Org-scoped session (it can only ever touch its own Org).
-	h.installApplicationCore(w, r, dep, depID, body)
+	h.installApplicationCore(w, r, dep, depID, body, true)
 }
 
 // SelfDeploymentID resolves the local Sovereign's deployment id for an

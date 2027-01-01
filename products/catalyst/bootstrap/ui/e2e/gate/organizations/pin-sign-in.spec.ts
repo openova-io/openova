@@ -10,7 +10,7 @@ import { connect } from 'node:tls'
 import { kubeconfigOf, type Region } from '../env.ts'
 import { REGIONS, at, expectNoLoginForm, getObj, host, until } from './lib.ts'
 
-const SUBJECT = 'Your login code' // core/services/auth/handlers/handlers.go, sendCodeEmail
+const SUBJECT = 'sign-in code' // in the subject of catalyst-api's own mail and of the notice sign-in-code
 
 interface Mailbox { region: Region; service: string; port: number; host: string; user: string; password: string; address: string }
 
@@ -86,7 +86,7 @@ async function codeMails(m: Mailbox, floor: number): Promise<{ newest: number; c
       const newest = Math.max(0, ...uids)
       if (newest <= floor) return { newest, code: '' }
       const body = (await s.cmd(`UID FETCH ${newest} BODY.PEEK[TEXT]`)).replace(/=\r\n/g, '')
-      const code = /login code:\s*(\d{6})\b/i.exec(body)?.[1] ?? />\s*(\d{6})\s*</.exec(body)?.[1] ?? ''
+      const code = /sign-in code(?: is)?:\s*(\d{6})\b/i.exec(body)?.[1] ?? />\s*(\d{6})\s*</.exec(body)?.[1] ?? ''
       return { newest, code }
     } finally {
       await s.cmd('LOGOUT').catch(() => undefined)

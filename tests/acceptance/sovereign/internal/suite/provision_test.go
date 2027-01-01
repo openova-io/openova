@@ -123,13 +123,18 @@ func rfc3339(s string) time.Time {
 func TestProvisionFreshAndStanding(t *testing.T) {
 	inst, step := measureScenario(t, "provision-installed", "zero-touch-clean", "zero-touch-clean", freshCandidate)
 	want := Installation{Provider: "huawei", CreatedAt: rfc3339("2026-11-20T06:20:00Z"), ReadyAt: rfc3339("2026-11-20T08:05:00Z"), Fresh: true,
-		Regions: []ProvisionRegion{{ID: "region-a", NodesRequested: 3, NodesReady: 3}, {ID: "region-b", NodesRequested: 2, NodesReady: 1}}}
+		Regions: []ProvisionRegion{{ID: "region-a", Provider: "huawei", NodesRequested: 3, NodesReady: 3}, {ID: "region-b", Provider: "huawei", NodesRequested: 2, NodesReady: 1}}}
 	if step.Status != Pass || inst.Provider != want.Provider || !inst.CreatedAt.Equal(want.CreatedAt) || !inst.ReadyAt.Equal(want.ReadyAt) ||
 		!inst.Fresh || len(inst.Regions) != 2 || inst.Regions[0] != want.Regions[0] || inst.Regions[1] != want.Regions[1] {
 		t.Fatalf("a fresh installation: got %s %q %+v, want %+v", step.Status, step.Error, *inst, want)
 	}
-	// Born in September and updated in place to a candidate cut in November.
+	// Born in September and updated in place to a candidate cut in November. Its second
+	// region is four minutes younger, and the age that part two needs counts from there.
 	inst, step = measureScenario(t, "provision-standing", "zero-touch-clean", "zero-touch-clean", freshCandidate)
+	aged := []Check{agedFake{fakeCheck{id: "a"}, 30 * time.Hour}}
+	if from := partTwoFrom(&Run{Provision: &Provision{Installation: inst}}, aged, io.Discard); from != "2026-09-03T16:04:00Z" {
+		t.Errorf("part two may start from %q, want 30 hours after the creation of the youngest region", from)
+	}
 	if step.Status != Pass || inst.Provider != "huawei" || !inst.CreatedAt.Equal(rfc3339("2026-09-02T10:00:00Z")) ||
 		!inst.ReadyAt.Equal(rfc3339("2026-09-02T13:00:00Z")) || inst.Fresh ||
 		!strings.Contains(step.Evidence["fresh_reason"].(string), "before candidate "+freshCandidate+" was cut") ||
@@ -184,7 +189,8 @@ func TestProvisionComparesEachRegionWithItsRequestedProvider(t *testing.T) {
 			t.Errorf("%s: want an error naming %q, got %s %q", name, c.want, step.Status, step.Error)
 		}
 		reported, _ := step.Evidence["providers_reported"].(map[string]string)
-		if inst.Provider != "huawei" || len(inst.Regions) != 2 || reported["region-a"] != "huawei" || reported["region-b"] != c.second {
+		if inst.Provider != "huawei" || len(inst.Regions) != 2 || reported["region-a"] != "huawei" || reported["region-b"] != c.second ||
+			inst.Regions[0].Provider != "huawei" || inst.Regions[1].Provider != c.second {
 			t.Errorf("%s: want the provider of each region as it reports it, got %+v and %v", name, *inst, reported)
 		}
 	}

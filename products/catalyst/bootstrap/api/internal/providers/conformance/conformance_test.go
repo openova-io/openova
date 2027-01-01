@@ -1972,6 +1972,14 @@ func TestProviderPacks(t *testing.T) {
 					t.Errorf("profile.yaml spec.identity.mode is %q; the adapter %s, so it is %s", profile.Spec.Identity.Mode,
 						map[bool]string{true: "mints identities", false: "does not mint identities"}[mints], want)
 				}
+				// The release of a Sovereign on several clouds asks each cloud
+				// both questions; a pack without one holds every such release.
+				if _, ok := p.(providers.KeyProber); !ok {
+					t.Error("the adapter does not implement providers.KeyProber")
+				}
+				if _, ok := p.(providers.ParentAccess); !ok {
+					t.Error("the adapter does not implement providers.ParentAccess")
+				}
 				// Who can end a key is told from the profile: caller exactly
 				// when the adapter has every own-key verb. Without the two
 				// fields the owner of a supplied key is shown nothing.
@@ -1980,10 +1988,18 @@ func TestProviderPacks(t *testing.T) {
 				if api := map[bool]string{true: "caller", false: "none"}[owns]; own.API != api {
 					t.Errorf("profile.yaml spec.identity.ownKey.api is %q; from the adapter's own-key verbs it is %q", own.API, api)
 				}
+				if m := own.Measured; m != nil && m.Caller != owns {
+					t.Errorf("profile.yaml spec.identity.ownKey.measured.caller is %v of %s; ownKey.api is %q and the adapter's own-key verbs follow the measurement", m.Caller, m.Day, own.API)
+				}
+				if m := own.Measured; m != nil && m.Version != 0 && m.Pack != name {
+					t.Errorf("profile.yaml spec.identity.ownKey.measured was made with the pack %q; no Sovereign on this pack ends a key by it", m.Pack)
+				}
 				if profile.Spec.Identity.Mode != "supplied" {
 					return
 				}
-				if own.KeySecretField == "" || console == nil {
+				// given-server is a machine and no cloud: it has no cloud key
+				// and names none (cloudprofile, TestOwnKeyFields).
+				if noKey := name == "given-server"; (own.KeySecretField == "") != noKey || console == nil {
 					t.Fatal("a pack of identity mode supplied sets spec.identity.ownKey and spec.identity.console")
 				}
 				fields := map[string]bool{"": true}
@@ -1994,6 +2010,38 @@ func TestProviderPacks(t *testing.T) {
 					if !fields[f] {
 						t.Errorf("spec.identity.ownKey names %q, which is no field of spec.credentials", f)
 					}
+				}
+			})
+			// Every pack says which key opens its object store, and its adapter
+			// has exactly the verbs that this answer allows: an owner's key has
+			// none that ends it.
+			t.Run("object storage key", func(t *testing.T) {
+				p, err := providers.Get(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, reads := p.(providers.StorageKeyReader)
+				_, ends := p.(providers.StorageKeyManager)
+				key := profile.Spec.Identity.ObjectStorageKey
+				want, known := map[string][2]bool{
+					providers.StorageKeyOfInstallation: {true, true}, providers.StorageKeyOfOwner: {true, false},
+					providers.StorageKeyIsCloudKey: {}, providers.StorageKeyNone: {},
+				}[key.Source]
+				if !known {
+					t.Fatalf("profile.yaml spec.identity.objectStorageKey.source is %q; the pack says which key opens its object store", key.Source)
+				}
+				if got := [2]bool{reads, ends}; got != want {
+					t.Errorf("the key of the object store is %q, so the adapter reads it: %v and ends it: %v; it has the verbs %v", key.Source, want[0], want[1], got)
+				}
+				secret := map[string]bool{"": key.Source != providers.StorageKeyOfOwner}
+				for _, f := range profile.Spec.Credentials.Fields {
+					secret[f.Key] = f.Secret
+				}
+				if !secret[key.KeyIDField] || !secret[key.KeySecretField] {
+					t.Errorf("spec.identity.objectStorageKey %+v names no secret field of spec.credentials", key)
+				}
+				if own := profile.Spec.Identity.OwnKey.KeySecretField; key.Source == providers.StorageKeyIsCloudKey && own == "" {
+					t.Error("the cloud key opens the object store, but the pack has no cloud key")
 				}
 			})
 

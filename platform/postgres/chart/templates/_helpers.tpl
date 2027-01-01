@@ -7,6 +7,11 @@ bp-postgres common helpers (ADR-0010, #3188).
 {{- default "postgres" .Values.instance.name -}}
 {{- end -}}
 
+{{/* The ConfigMap with the outbox query of the metrics exporter (event-outbox-queries.yaml). */}}
+{{- define "bp-postgres.eventOutboxQueries" -}}
+{{- printf "%s-event-outbox" (include "bp-postgres.instanceName" .) -}}
+{{- end -}}
+
 {{/* The namespace the Cluster + CNPG Secrets live in. */}}
 {{- define "bp-postgres.namespace" -}}
 {{- default .Release.Namespace .Values.instance.namespace -}}
@@ -109,7 +114,8 @@ every consumer of this instance logs in as a static role of the database
 engine (databaseCredentials.static), so the owners are kept only to own the
 objects. Then cluster.yaml declares each owner with login false and no
 passwordSecret and names no bootstrap.initdb.secret, and role-secrets.yaml
-renders no role Secret and no hub connection copy. Kit slots 16a, 16c and 16d
+renders no role Secret and no hub connection copy (with a peer region the
+reader of the namespace stays). Kit slots 16a, 16c and 16d
 set it from ConfigMap flux-system/bp-postgres-shared-retired, which the retire
 gate (templates/retire-gate.yaml) writes only after the consumers run on their
 static roles.

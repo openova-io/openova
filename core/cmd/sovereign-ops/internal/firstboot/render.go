@@ -156,7 +156,8 @@ func pick(cond bool, yes, no string) string {
 func renderCilium(v Values) (string, error) {
 	host := pick(v.Bool("gateway_host_network"), "true", "false")
 	var subs struct {
-		MTU json.Number `json:"CILIUM_MTU"`
+		MTU         json.Number `json:"CILIUM_MTU"`
+		MemoryLimit string      `json:"CILIUM_AGENT_MEMORY_LIMIT"`
 	}
 	if err := yaml.Unmarshal([]byte(v.Str("provider_substitutes_yaml")), &subs); err != nil {
 		return "", fmt.Errorf("provider_substitutes_yaml: %w", err)
@@ -186,7 +187,7 @@ tolerations: *t
 podAnnotations: {A_/cilium-agent: &u unconfined,A_/config: *u,A_/mount-cgroup: *u,A_/apply-sysctl-overwrites: *u,A_/mount-bpf-fs: *u,A_/clean-cilium-state: *u,A_/install-cni-binaries: *u}
 hubble: {metrics: {enabled: [dns,drop,flow,policy]},redact: {enabled: true,http: {urlQuery: true,userInfo: true}}}
 operator: {replicas: 1,rollOutPods: true}
-resources: {requests: {cpu: 100m,memory: 384Mi},limits: {memory: 1Gi}}
+resources: {requests: {cpu: 100m,memory: 384Mi},limits: {memory: ` + coalesce(subs.MemoryLimit, "1Gi") + `}}
 `, nil
 }
 
@@ -196,7 +197,7 @@ var variableDefaults = map[string]string{
 	"SOVEREIGN_MODE": "sovereign", "HANDOVER_AUTO": "true", "HANDOVER_HOLD_SECONDS": "600",
 	"ORIGIN_REGISTRY_CA_B64": "", "REGISTRY_PULL_SECRET": "ghcr-pull",
 	"REGISTRY_PATH_PROVIDER_PACKS": "openova-io/provider-packs", "REGISTRY_PATH_XPKG": "proxy-xpkg",
-	"REGISTRY_PATH_TOFU_PROVIDERS": "openova-io/tofu-providers", "RELEASE_VERSION": "",
+	"REGISTRY_PATH_TOFU_PROVIDERS": "openova-io/tofu-providers-2", "RELEASE_VERSION": "",
 	"RELEASE_SYNC_SCHEDULE": "0 3 * * *", "DNS_MODE": "delegated", "DNS_UPSTREAM_API_URL": "",
 	"MAIL_RELAY_HOST": "", "MAIL_RELAY_PORT": "587", "MAIL_FROM": "", "MAIL_RELAY_SECRET": "",
 	"CLOUD_KEY_QUIET_HOURS": "24", "CLOUD_KEY_DISABLED_DAYS": "7", "CLOUD_ACCESS_KEYS_URL": "", "CLOUD_CONSOLE_SIGN_IN_URL": "",

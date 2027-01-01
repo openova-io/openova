@@ -4,7 +4,7 @@
 # WHAT #6764 FIXES. On a 2-region Sovereign the step-03 harbor-prewarm populated
 # region-A's Harbor ONLY; each secondary region runs its OWN empty local Harbor
 # (Services service.cilium.io/global=None, registry.<fqdn> CoreDNS-resolved to the
-# region-local gateway), so step-06 helmrepository-patches fail-loud'd (#5359
+# region-local gateway), so step-06 helmrepository-patches (deleted since) fail-loud'd (#5359
 # STILL-UPSTREAM bp-vpa) — region-B had no local openova-io charts to pivot to and
 # the cutover correctly refused to sever it from ghcr. The fix mirrors the #6490
 # gitea pattern: a step-03 secondary leg stamps an in-region Harbor-prewarm Job

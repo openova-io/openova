@@ -67,7 +67,7 @@ func newCapabilityTestHandler(t *testing.T, seed ...runtime.Object) (*Handler, f
 	deps := h.endpointDeps
 	deps.CapabilityIndex = idx
 	h.SetEndpointPrecheckDeps(deps)
-	consumer := fakeBlueprintInCatalog("bp-wordpress", []map[string]interface{}{}, true, []string{"singleton"}).byKey["bp-wordpress@1.0.0"]
+	consumer := taking(fakeBlueprintInCatalog("bp-wordpress", []map[string]interface{}{}, true, []string{"singleton"}).byKey["bp-wordpress@1.0.0"], "replicas")
 	consumer.Raw["spec"].(map[string]interface{})["requires"] = []interface{}{
 		map[string]interface{}{"capability": "object-storage", "contract": "v1", "alias": "objects"},
 		map[string]interface{}{"capability": "object-storage", "contract": "v1", "alias": "archive", "optional": true}}

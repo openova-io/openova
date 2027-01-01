@@ -41,6 +41,7 @@ func TestMainWiresDrainOnSignal(t *testing.T) {
 	var (
 		callsDrain   bool
 		passesBudget bool
+		stopsLinks   bool
 		notifiesTerm bool
 	)
 	ast.Inspect(mainFn, func(n ast.Node) bool {
@@ -63,6 +64,10 @@ func TestMainWiresDrainOnSignal(t *testing.T) {
 				}
 			}
 		case *ast.SelectorExpr:
+			// handler.StopLinkLoops(...) inside the drain's argument.
+			if fn.Sel.Name == "StopLinkLoops" {
+				stopsLinks = true
+			}
 			// signal.Notify(..., syscall.SIGTERM) — without SIGTERM the drain
 			// never fires under Kubernetes, which sends SIGTERM, not SIGINT.
 			if fn.Sel.Name != "Notify" {
@@ -84,6 +89,10 @@ func TestMainWiresDrainOnSignal(t *testing.T) {
 	if !passesBudget {
 		t.Fatal("main() calls drainOnSignal without passing defaultDrainBudget — a literal budget " +
 			"escapes the grace-period guard in TestDefaultDrainBudget_FitsKubernetesGracePeriod")
+	}
+	if !stopsLinks {
+		t.Fatal("main() does not hand handler.StopLinkLoops to the drain — the loops of the links " +
+			"between regions run on until the kubelet kills the process")
 	}
 	if !notifiesTerm {
 		t.Fatal("main() does not register syscall.SIGTERM — Kubernetes sends SIGTERM on pod " +

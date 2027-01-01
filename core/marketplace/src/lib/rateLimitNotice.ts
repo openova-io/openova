@@ -20,7 +20,7 @@
 export const DEFAULT_RETRY_AFTER_SEC = 10;
 
 /** The subject of the throttled submit, so the notice can name the right thing. */
-export type RateLimitSubject = 'redeem' | 'checkout';
+export type RateLimitSubject = 'redeem' | 'checkout' | 'code-request' | 'code-entry';
 
 type RateLimitBody = { error?: unknown; retry_after?: unknown };
 
@@ -90,6 +90,12 @@ export function rateLimitMessage(body: unknown, subject: RateLimitSubject, heade
   if (subject === 'redeem') {
     return `You have submitted this voucher several times in a few seconds. `
       + `Wait ${wait}, then try again — the code itself is still fine.`;
+  }
+  if (subject === 'code-request') {
+    return `You have asked for several sign-in codes in a short time. Wait ${wait}, then ask again.`;
+  }
+  if (subject === 'code-entry') {
+    return `You have entered several sign-in codes in a short time. Wait ${wait}, then try again.`;
   }
   return `You have submitted checkout several times in a few seconds. `
     + `Wait ${wait}, then try again — nothing has been charged.`;

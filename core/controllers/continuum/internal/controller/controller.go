@@ -110,23 +110,30 @@ type Controller struct {
 	// none, or nil = no writer lease): every group whose Primary is there
 	// moves on its loss (transition.Policy.PromotedFrom).
 	PromotedFrom func() string
-	// GitRegion is the region whose Git server the Store writes to while no
-	// writer lease moves it ("" = not known, transition.Policy.GitRegion).
+	// GitRegion is the region whose Git server the Store writes to where there
+	// is no writer lease ("" = not known, transition.Policy.GitRegion).
 	GitRegion string
-	// GitWriterMoves says that the commits go to a surviving region by
-	// themselves once the writer's region is lost
-	// (transition.Policy.GitWriterMoves).
-	GitWriterMoves bool
+	// GitWriter says who holds the writer lease now (nil = no writer lease).
+	// With one it is asked at every decision and again at every commit, and
+	// GitRegion counts no more.
+	GitWriter func() WriterHold
+	// Rights says which region may confirm writes without the other one. With a
+	// writer lease nothing that needs a right is committed without it.
+	Rights Rights
 	// Drill measures a declared loss of the writer region, after each tick
 	// (nil = no writer lease, so no survivor to measure).
 	Drill func(context.Context) error
 
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
+	// cover holds the Continuums that have a series of coverMetric.
+	cover map[types.NamespacedName]bool
 	// standbys: member key → writer region → clock of its standby readings.
 	standbys map[string]map[string]transition.StandbyClock
-	// gaps: group → the open gaps with the latest position seen.
-	gaps map[string]map[string]transition.StandbyGap
+	// gaps: member key → its open gap with the latest position seen.
+	gaps map[string]transition.StandbyGap
+	// covered: member key → since when both regions have every write.
+	covered map[string]coverage
 	// standing is, per group, the reason last logged why it stands still
 	// without a lease on the lease branch.
 	standing map[string]string
@@ -264,6 +271,7 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	c.beginTick(ctx, now)
 	byKey := map[string]member{}
 	var governed []transition.Member
+	c.forgetCover(list.Items)
 	for i := range list.Items {
 		pm := parseMember(&list.Items[i], c.Regions)
 		if !pm.gitOK {
@@ -398,12 +406,23 @@ type groupStatus struct {
 	// RebootAgentHeld condition; nil = no transition of this region in
 	// progress).
 	hold *transition.RebootHold
+	// judgedBy is who held the writer lease when this tick's decision began.
+	judgedBy WriterHold
+	// former is, by member key, the group whose lease file holds records of the
+	// member that this group's file does not hold yet: the member's status goes
+	// on naming that one.
+	former map[string]string
+	// holdLeft — this tick left the hold as it was: its condition stays too.
+	holdLeft bool
 	// standbyReleased names the writers that do not wait for the standby of
 	// their peer region (the RegionLossUnprotected condition; "" = none).
 	standbyReleased string
 	// standbyWaiting names the writers whose writes may be waiting for a
 	// standby (the StandbyWaiting condition; "" = none).
 	standbyWaiting string
+	// regionLoss: member key → whether the loss of its writer's region is
+	// covered (the RegionLossCovered condition).
+	regionLoss map[string]transition.RegionLoss
 }
 
 // reconcileSingly evaluates each member of a group that cannot be ordered by
@@ -445,6 +464,8 @@ func (c *Controller) reconcileByRepo(ctx context.Context, g transition.Group, by
 // reconcileGroup evaluates one group. blocked is what keeps it from moving and
 // lies outside its own files ("" = nothing).
 func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byKey map[string]member, blocked string) error {
+	// Before anything is read: what is decided below holds for this hold only.
+	judged := c.writerNow()
 	now := c.now()
 	members := make([]member, 0, len(g.Members))
 	for _, m := range g.Members {
@@ -468,10 +489,17 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		}
 	}
 	policy.RebootWait = c.RebootWait
-	policy.GitRegion, policy.GitWriterMoves, policy.SovereignRegions = c.GitRegion, c.GitWriterMoves, c.Regions
+	policy.GitRegion, policy.SovereignRegions = c.GitRegion, c.Regions
+	if c.GitWriter != nil {
+		policy.Fenced = true
+		if policy.GitRegion = judged.Region; judged.Region == "" {
+			policy.GitUnknown = gitUnknown
+		}
+	}
 	if c.PromotedFrom != nil {
 		policy.PromotedFrom = c.PromotedFrom()
 	}
+	former := formerGroups(members, g.ID)
 
 	// Region files (from the writer Gitea).
 	view := transition.View{Now: now, Files: map[string]map[string]transition.FileView{}, Regions: map[string]transition.RegionView{}}
@@ -484,7 +512,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 			regionSet[r] = true
 			data, sha, found, err := c.Store.Read(ctx, repo, layout.AppPath(r, m.App))
 			if err != nil {
-				return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked,
+				return c.statusAll(ctx, members, groupStatus{group: g.ID, former: former, outcome: transition.OutcomeBlocked,
 					message: fmt.Sprintf("read %s from the writer Gitea: %v", layout.AppPath(r, m.App), err)})
 			}
 			fv := transition.FileView{}
@@ -523,32 +551,45 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 	leasePath := layout.LeasePath(g.ID)
 	held, err := c.readLease(ctx, repo, leasePath)
 	if err != nil {
-		return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked,
+		return c.statusAll(ctx, members, groupStatus{group: g.ID, former: former, outcome: transition.OutcomeBlocked,
 			message: fmt.Sprintf("read lease %s: %v", leasePath, err)})
 	}
-	lease := held.LeaseFile
+	stored := held.LeaseFile
+	lease, pending, unread := c.carry(ctx, repo, stored, former)
+	held.LeaseFile = lease
+	held.Settings = held.SettingsIn(view.Files) // also for the hand-over mark
+	lease = held.LeaseFile
+
+	commits := lease.CommitsOn(now)
+	reportCommits(g, lease, now)
+	view.Settings = lease.Settings
 
 	res := transition.Plan(g, lease.Transition, view, policy)
 	if blocked != "" {
 		res = transition.PlanBlocked(g, lease.Transition, view, policy, blocked)
 	}
 	res = c.withoutLease(g, held, view, policy, res)
+	if lease.MayAct(c.Region, now) {
+		res = c.withRights(ctx, judged, g, lease.Transition, view, policy, res)
+	}
 	if res.Record == nil {
 		// A lease written for a release or a gap keeps the record it has.
 		res.Record = lease.Transition // nil = unchanged
 	}
 	st := groupStatus{group: g.ID, outcome: res.Outcome, message: res.Message, committed: res.Committed, desired: res.Desired, lease: lease, record: lease.Transition,
-		known: blocked == "", judged: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased, standbyWaiting: res.StandbyWaiting}
+		judgedBy: judged, former: pending, known: blocked == "", judged: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased, standbyWaiting: res.StandbyWaiting,
+		regionLoss: res.RegionLoss}
 
 	changed := res.Record != nil && !reflect.DeepEqual(normalize(res.Record), normalize(lease.Transition))
-	gaps, promotions, gapped := c.nextGaps(g, lease, res, view)
-	changed = changed || gapped
+	gaps, promotions, gapped, due := c.nextGaps(g, lease, res, view)
+	carried := len(pending) > len(unread) // what is said of a member came from its former group's file
+	changed = changed || gapped || due || carried
 	transitioning := res.Outcome == transition.OutcomeTransitioning || res.Outcome == transition.OutcomeFailed
 	ttl := c.LeaseTTL
 	if ttl <= 0 {
 		ttl = DefaultLeaseTTL
 	}
-	renewDue := lease.Holder == c.Region && transitioning && leaseAge(lease, now) > ttl/3
+	renewDue := transitioning && lease.RenewDue(c.Region, ttl, now)
 	if res.Commit == nil && !changed && !renewDue {
 		return c.statusAll(ctx, members, st)
 	}
@@ -564,12 +605,24 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return c.statusAll(ctx, members, st)
 	}
 
+	// Each write is a commit: one that is no step is a renewal, and it is made
+	// only when the lease or a position is due. A move that stands still for
+	// long gets a longer lease, so that its holder can keep it with few commits.
+	renewal := res.Commit == nil && !gapped && !carried && transition.SameStep(res.Record, lease.Transition)
+	if renewal && !renewDue && !due {
+		st.record = res.Record
+		return c.statusAll(ctx, members, st)
+	}
 	if held.repo == repo && lease.Expired(now) && !lease.Transition.InFlight() {
 		return c.handOver(ctx, members, st, held, leasePath)
 	}
+	if transitioning {
+		ttl = commits.TTL(ttl)
+	}
 
+	settings, setting := transition.NextSettings(lease.Settings, res.Commit, view, commits)
 	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record, HandedOver: held.HandedOver,
-		Gaps: gaps, Promotions: promotions}
+		Gaps: gaps, Promotions: promotions, Moves: lease.Moves, Commits: commits.With(res.Commit, renewal), Settings: settings, Setting: setting}
 	if !transitioning && res.Commit == nil {
 		next.Holder, next.RenewedAt = "", "" // release: the transition is over (or nothing is moving)
 	}
@@ -578,34 +631,35 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return err
 	}
 	msg := fmt.Sprintf("continuum(%s): %s — %s", c.Region, g.ID, res.Message)
-	if err := c.Store.Write(ctx, held.repo, leasePath, body, held.sha, msg); err != nil {
+	if err := c.write(ctx, judged, held.repo, leasePath, body, held.sha, msg); err != nil {
 		if err == ErrConflict {
 			c.log().Info("lease compare-and-swap lost; another region acted", "group", g.ID)
 			return c.statusAll(ctx, members, st)
 		}
-		return fmt.Errorf("write lease %s: %w", leasePath, err)
+		// Nothing is committed, and what this tick judged of the databases is
+		// true all the same: it is said before the error. The hold on the reboot
+		// agent stays as it is (Reconcile), and so does its condition.
+		err = fmt.Errorf("write lease %s: %w", leasePath, err)
+		st.message, st.holdLeft = err.Error(), true
+		for _, pm := range members {
+			c.writeStatus(ctx, pm, st)
+		}
+		return err
 	}
-	st.lease, st.record = next, res.Record
+	st.lease, st.record, st.former = next, res.Record, unread
+	reportCommits(g, next, now)
 	for _, p := range promotions[len(lease.Promotions):] {
 		c.promotedEvent(members, p)
 	}
 
 	if res.Commit != nil {
-		if err := c.commitRegionFile(ctx, repo, *res.Commit, raw[res.Commit.Member][res.Commit.Region], res.Record); err != nil {
+		if err := c.commitRegionFile(ctx, judged, repo, *res.Commit, raw[res.Commit.Member][res.Commit.Region], res.Record); err != nil {
 			st.message = err.Error()
 			_ = c.statusAll(ctx, members, st)
 			return err
 		}
 	}
 	return c.statusAll(ctx, members, st)
-}
-
-func leaseAge(l transition.LeaseFile, now time.Time) time.Duration {
-	t, err := time.Parse(time.RFC3339, l.RenewedAt)
-	if err != nil {
-		return time.Duration(1<<62 - 1)
-	}
-	return now.Sub(t)
 }
 
 // fileView is what a region file says of the member name. A file that does not
@@ -669,16 +723,25 @@ func (c *Controller) observeRegion(ctx context.Context, region string, targets [
 }
 
 // nextGaps carries the gaps of the lease file on by this tick
-// (transition.NextGaps). changed = the lease file must be written.
-func (c *Controller) nextGaps(g transition.Group, lease transition.LeaseFile, res transition.Result, v transition.View) (map[string]transition.StandbyGap, []transition.StandbyGap, bool) {
+// (transition.NextGaps). The first bool: a gap opened or ended, which must be
+// written; the second: a position is worth a write.
+func (c *Controller) nextGaps(g transition.Group, lease transition.LeaseFile, res transition.Result, v transition.View) (map[string]transition.StandbyGap, []transition.StandbyGap, bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gaps == nil {
-		c.gaps = map[string]map[string]transition.StandbyGap{}
+		c.gaps = map[string]transition.StandbyGap{}
 	}
-	gaps, promotions, changed := transition.NextGaps(transition.RememberGaps(lease.Gaps, c.gaps[g.ID]), lease.Promotions, g, res.Record, v, res.Commit)
-	c.gaps[g.ID] = gaps
-	return gaps, promotions, changed || transition.GapsDue(lease.Gaps, gaps, v.Now)
+	// The lease may still name a member that has left the group: what was seen
+	// of it since belongs to the group it is in now.
+	seen := map[string]transition.StandbyGap{}
+	for _, m := range g.Members {
+		seen[m.Key()] = c.gaps[m.Key()]
+	}
+	gaps, promotions, changed := transition.NextGaps(transition.RememberGaps(lease.Gaps, seen), lease.Promotions, g, res.Record, v, res.Commit)
+	for _, m := range g.Members {
+		c.gaps[m.Key()] = gaps[m.Key()]
+	}
+	return gaps, promotions, changed, transition.GapsDue(lease.Gaps, gaps, v.Now)
 }
 
 // promotedEvent records the one event of a promotion out of a gap, on the
@@ -716,7 +779,7 @@ func (c *Controller) standbyClocks(g transition.Group, v transition.View) map[st
 	return out
 }
 
-func (c *Controller) commitRegionFile(ctx context.Context, repo Repo, cm transition.Commit, fs fileState, rec *transition.Record) error {
+func (c *Controller) commitRegionFile(ctx context.Context, judged WriterHold, repo Repo, cm transition.Commit, fs fileState, rec *transition.Record) error {
 	objs, err := regionfile.Parse(fs.data)
 	if err != nil {
 		return err
@@ -738,9 +801,9 @@ func (c *Controller) commitRegionFile(ctx context.Context, repo Repo, cm transit
 		id = rec.ID
 	}
 	msg := fmt.Sprintf("continuum(%s): topology transition %s — %s: primary=%s in %s", c.Region, id, cm.Reason, cm.Fields.Primary, cm.Region)
-	if err := c.Store.Write(ctx, repo, path, data, fs.sha, msg); err != nil {
+	if err := c.write(ctx, judged, repo, path, data, fs.sha, msg); err != nil {
 		if err == ErrConflict {
-			return nil // the file moved (application-controller commit); next tick re-reads
+			return nil // the file moved (application-controller commit), or the writer lease did; next tick re-reads
 		}
 		return fmt.Errorf("commit %s: %w", path, err)
 	}
@@ -929,11 +992,21 @@ func (c *Controller) writeStatus(ctx context.Context, pm member, st groupStatus)
 			conditions = append(conditions, old)
 		}
 	}
+	// RegionLossCovered — always there on a member with a database in two
+	// regions, and about that database alone.
+	if covered := coveredCondition(pm, st, before[conditionCovered]); covered != nil {
+		covered["lastTransitionTime"] = since(conditionCovered, fmt.Sprint(covered["status"]), fmt.Sprint(covered["reason"]))
+		conditions = append(conditions, covered)
+	}
+	c.noteCover(pm, st, conditionsByType(conditions)[conditionCovered], cur["primaryRegion"])
 	// RebootAgentHeld — present while a transition of this region is in
 	// progress and this region's Continuum holds the reboot agent for it:
 	// True while it holds it, False once it released it at its bound or
 	// because the move is Blocked
 	// (transition.Reason{HeldForMove,ReleasedFailedMove,ReleasedReissueExhausted,ReleasedBlockedMove}).
+	if old := before["RebootAgentHeld"]; old != nil && st.holdLeft {
+		conditions = append(conditions, old)
+	}
 	if h := st.hold; h != nil && c.Reboot != nil {
 		held := "False"
 		if h.Held {
@@ -958,7 +1031,16 @@ func (c *Controller) writeStatus(ctx context.Context, pm member, st groupStatus)
 	status["converged"] = st.outcome == transition.OutcomeConverged && st.committed != "" && st.committed == st.desired
 	status["leaseHolder"] = st.lease.Holder
 	status["leaseExpiresAt"] = st.lease.ExpiresAt()
-	tr := map[string]interface{}{"group": st.group, "outcome": st.outcome, "message": st.message}
+	group := st.group
+	if f := st.former[pm.m.Key()]; f != "" {
+		group = f
+	}
+	if group == "" {
+		// A Continuum that names no region files at the moment is in no group:
+		// the last one still says where what is recorded of it lies.
+		group = statusGroup(pm)
+	}
+	tr := map[string]interface{}{"group": group, "outcome": st.outcome, "message": st.message}
 	if st.record != nil {
 		tr["id"], tr["from"], tr["to"], tr["startedAt"], tr["lossMode"] = st.record.ID, st.record.From, st.record.To, st.record.StartedAt, st.record.LossMode
 	}

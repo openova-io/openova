@@ -118,7 +118,7 @@ func flipWait(ctx context.Context, h *Handler, deps *cutoverDeps) error {
 }
 
 func refuse(client *fakek8s.Clientset, resource string) {
-	client.PrependReactor("get", resource, func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+	client.PrependReactor("*", resource, func(k8stesting.Action) (bool, k8sruntime.Object, error) {
 		return true, nil, apierrors.NewForbidden(corev1.Resource(resource), "x", errors.New("denied"))
 	})
 }
@@ -153,8 +153,10 @@ func TestNodeAckWait_WaitsOnAbsenceAndFailsNamingTheRegion(t *testing.T) {
 			want: "region primary: the DaemonSet " + ns + "/" + ds + " schedules no node yet"},
 		{name: "a node with another ack", objs: []k8sruntime.Object{pivotDS(3), localOnlyStatusCM(map[string]string{"cp-1": "local-only", "worker-1": "local-only", "worker-2": "v1"})},
 			want: "2 of 3 nodes acked "},
+		{name: "nodes cannot be listed", objs: []k8sruntime.Object{pivotDS(3), localOnlyStatusCM(allLocalOnly)}, refuse: "nodes",
+			want: "region primary: the nodes cannot be listed: "},
 		{name: "a node that never acked", objs: []k8sruntime.Object{pivotDS(3), localOnlyStatusCM(map[string]string{"cp-1": "local-only", "worker-1": "local-only"})},
-			want: "(nodes with another ack: none)"},
+			want: "(nodes that never answered: worker-2)"},
 		{name: "fewer acks than nodes", objs: []k8sruntime.Object{pivotDS(4), localOnlyStatusCM(allLocalOnly)},
 			want: "3 of 4 nodes acked "},
 		{name: "region count unknown", objs: []k8sruntime.Object{pivotDS(3), localOnlyStatusCM(allLocalOnly)}, regions: " ",
@@ -167,7 +169,7 @@ func TestNodeAckWait_WaitsOnAbsenceAndFailsNamingTheRegion(t *testing.T) {
 				regions = tc.regions
 			}
 			h := ackHandler(t, regions)
-			client := fakek8s.NewSimpleClientset(tc.objs...)
+			client := pivotCluster(tc.objs...)
 			if tc.refuse != "" {
 				refuse(client, tc.refuse)
 			}
@@ -195,7 +197,7 @@ func TestNodeAckWait_WaitsOnAbsenceAndFailsNamingTheRegion(t *testing.T) {
 // A node that acked a value the wait does not accept is named.
 func TestNodeAckWait_NamesTheNodeThatIsStillV2(t *testing.T) {
 	h := ackHandler(t, oneRegion)
-	client := fakek8s.NewSimpleClientset(pivotDS(3), localOnlyStatusCM(map[string]string{"cp-1": "local-only", "worker-1": "local-only", "worker-2": "v2"}))
+	client := pivotCluster(pivotDS(3), localOnlyStatusCM(map[string]string{"cp-1": "local-only", "worker-1": "local-only", "worker-2": "v2"}))
 	ackClock(t, nil)
 	err := flipWait(context.Background(), h, &cutoverDeps{core: client, ns: cutoverTestNS})
 	want := "2 of 3 nodes acked local-only in " + cutoverTestNS + "/" + cutoverStatusConfigMapName() + " (nodes with another ack: worker-2)"
@@ -210,7 +212,7 @@ func TestNodeAckWait_NamesTheNodeThatIsStillV2(t *testing.T) {
 
 func TestNodeAckWait_PassesWhenEveryNodeIsLocalOnly(t *testing.T) {
 	h := ackHandler(t, oneRegion)
-	client := fakek8s.NewSimpleClientset(pivotDS(3), localOnlyStatusCM(allLocalOnly))
+	client := pivotCluster(pivotDS(3), localOnlyStatusCM(allLocalOnly))
 	sleeps := ackClock(t, nil)
 	if err := flipWait(context.Background(), h, &cutoverDeps{core: client, ns: cutoverTestNS}); err != nil {
 		t.Fatalf("every node local-only: want nil, got %v", err)
@@ -224,7 +226,7 @@ func TestNodeAckWait_PassesWhenEveryNodeIsLocalOnly(t *testing.T) {
 // not decide on the first read.
 func TestNodeAckWait_PassesOnceTheEvidenceArrives(t *testing.T) {
 	h := ackHandler(t, oneRegion)
-	client := fakek8s.NewSimpleClientset()
+	client := pivotCluster(pivotNodes(3)...)
 	ctx := context.Background()
 	sleeps := ackClock(t, func(n int) {
 		var err error
@@ -254,7 +256,7 @@ func TestNodeAckWait_FailsAtOnceOnAKnownWrongState(t *testing.T) {
 	h := ackHandler(t, oneRegion)
 	cm := localOnlyStatusCM(allLocalOnly)
 	cm.Data["registriesYamlActive"] = "v1"
-	deps := &cutoverDeps{core: fakek8s.NewSimpleClientset(pivotDS(3), cm), ns: cutoverTestNS}
+	deps := &cutoverDeps{core: pivotCluster(pivotDS(3), cm), ns: cutoverTestNS}
 	want := `region primary: the status ConfigMap ` + cutoverTestNS + "/" + cutoverStatusConfigMapName() + ` says registriesYamlActive="v1" (want v2)`
 	sleeps := ackClock(t, nil)
 	if err := flipWait(context.Background(), h, deps); err == nil || !strings.Contains(err.Error(), want) {
@@ -271,7 +273,7 @@ func TestNodeAckWait_FailsAtOnceOnAKnownWrongState(t *testing.T) {
 // The existing laggard tolerance (#4674) still lets that many nodes through.
 func TestNodeAckWait_AckToleranceLetsOneLaggardThrough(t *testing.T) {
 	h := ackHandler(t, oneRegion)
-	client := fakek8s.NewSimpleClientset(pivotDS(3), localOnlyStatusCM(map[string]string{"cp-1": "local-only", "worker-1": "local-only", "worker-2": "v2"}))
+	client := pivotCluster(pivotDS(3), localOnlyStatusCM(map[string]string{"cp-1": "local-only", "worker-1": "local-only", "worker-2": "v2"}))
 	ackClock(t, nil)
 	t.Setenv(envCutoverAckTolerance, "1")
 	if err := flipWait(context.Background(), h, &cutoverDeps{core: client, ns: cutoverTestNS}); err != nil {
@@ -285,7 +287,7 @@ func TestNodeAckWait_StopsWhenTheContextEnds(t *testing.T) {
 	ackClock(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := flipWait(ctx, h, &cutoverDeps{core: fakek8s.NewSimpleClientset(), ns: cutoverTestNS})
+	err := flipWait(ctx, h, &cutoverDeps{core: pivotCluster(), ns: cutoverTestNS})
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "while region primary: the status ConfigMap") {
 		t.Fatalf("cancelled context: want context.Canceled naming the missing status, got %v", err)
 	}
@@ -307,7 +309,7 @@ var productionAckSleep = registrypivot.Sleep
 // its client is a fake holding the given objects (the copy of the
 // registry-pivot DaemonSet step 03 applied and its status ConfigMap).
 func follower(h *Handler, objs ...k8sruntime.Object) *corev1.Secret {
-	cs := fakek8s.NewSimpleClientset(objs...)
+	cs := pivotCluster(objs...)
 	h.coreFactory = func(kubeconfig string) (kubernetes.Interface, error) {
 		if kubeconfig != "region-b kubeconfig" {
 			return nil, errors.New("not a kubeconfig")
@@ -361,7 +363,7 @@ func TestNodeAckWait_ReadsEveryFollowerRegion(t *testing.T) {
 			h := ackHandler(t, twoRegions)
 			objs := append([]k8sruntime.Object{pivotDS(3), localOnlyStatusCM(allLocalOnly)}, tc.secret(h)...)
 			sleeps := ackClock(t, nil)
-			err := flipWait(context.Background(), h, &cutoverDeps{core: fakek8s.NewSimpleClientset(objs...), ns: cutoverTestNS})
+			err := flipWait(context.Background(), h, &cutoverDeps{core: pivotCluster(objs...), ns: cutoverTestNS})
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "not known after 1m0s") {
 				t.Fatalf("want a failure naming %q after the deadline, got %v", tc.want, err)
 			}
@@ -374,15 +376,16 @@ func TestNodeAckWait_ReadsEveryFollowerRegion(t *testing.T) {
 		h := ackHandler(t, twoRegions)
 		sec := follower(h, pivotDS(3), statusCM(fst, allLocalOnly))
 		ackClock(t, nil)
-		if err := flipWait(context.Background(), h, &cutoverDeps{core: fakek8s.NewSimpleClientset(pivotDS(3), localOnlyStatusCM(allLocalOnly), sec), ns: cutoverTestNS}); err != nil {
+		if err := flipWait(context.Background(), h, &cutoverDeps{core: pivotCluster(pivotDS(3), localOnlyStatusCM(allLocalOnly), sec), ns: cutoverTestNS}); err != nil {
 			t.Fatalf("want nil, got %v", err)
 		}
 	})
 }
 
-// The end gate of the cutover reads the status of every region: a follower
-// whose status is missing is waited for, then fails; one that says v1 fails
-// at once; every region at v2 passes.
+// The end gate of the cutover asks every node of every region for the final
+// state: a follower whose status is missing is waited for, then fails; one that
+// says v1 fails at once; a node still at v2 fails, also where the steps before
+// tolerate a laggard; every node at local-only passes.
 func TestRunCutover_EndGateReadsEveryRegion(t *testing.T) {
 	ns, fst := cutoverTestNS, registrypivot.FollowerStatusName
 	noKey := statusCM(fst, nil)
@@ -395,17 +398,19 @@ func TestRunCutover_EndGateReadsEveryRegion(t *testing.T) {
 		want     string
 		sleeps   int
 	}{
-		{name: "follower status missing", want: "region region-b: the status ConfigMap " + ns + "/" + fst + " does not exist", sleeps: ackWaitSleeps},
+		{name: "follower status missing", follower: []k8sruntime.Object{pivotDS(3)}, want: "region region-b: the status ConfigMap " + ns + "/" + fst + " does not exist", sleeps: ackWaitSleeps},
 		{name: "follower status key missing", follower: []k8sruntime.Object{noKey}, want: "region region-b: the status ConfigMap " + ns + "/" + fst + " has no registriesYamlActive", sleeps: ackWaitSleeps},
 		{name: "follower says v1", follower: []k8sruntime.Object{v1}, want: `region region-b: the status ConfigMap ` + ns + "/" + fst + ` says registriesYamlActive="v1"`},
-		{name: "every region at v2", follower: []k8sruntime.Object{statusCM(fst, nil)}},
+		{name: "follower node still at v2", follower: []k8sruntime.Object{pivotDS(3), statusCM(fst, oneNodeStillV2)}, want: "region region-b: 2 of 3 nodes acked local-only in " + ns + "/" + fst + " (nodes with another ack: worker-1)", sleeps: ackWaitSleeps},
+		{name: "every node local-only", follower: []k8sruntime.Object{pivotDS(3), statusCM(fst, allLocalOnly)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := ackHandler(t, twoRegions)
+			t.Setenv(envCutoverAckTolerance, "1")
 			sec := follower(h, tc.follower...)
 			sleeps := ackClock(t, nil)
-			err := registryPivotProven(context.Background(), pivotRegions(&cutoverDeps{core: fakek8s.NewSimpleClientset(localOnlyStatusCM(nil), sec), ns: cutoverTestNS}, h.resolveCutoverDeployment, h.coreFactory))
+			err := registryPivotProven(context.Background(), pivotRegions(&cutoverDeps{core: pivotCluster(pivotDS(3), localOnlyStatusCM(allLocalOnly), sec), ns: cutoverTestNS}, h.resolveCutoverDeployment, h.coreFactory))
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("want nil, got %v", err)
@@ -429,7 +434,7 @@ func TestRunCutover_EndGateReadsEveryRegion(t *testing.T) {
 // kubeconfig is on disk and the two-region record is stored, so the cutover's
 // pre-step materializes the kubeconfig Secret at once, and the follower's
 // client is a fake built only from that delivered kubeconfig. pivotDone: an
-// earlier run recorded registry-pivot as done, so this one skips it.
+// earlier run recorded registry-pivot as done, so this one only proves it.
 func runPivotChain(t *testing.T, flip, pivotDone bool, acks map[string]string, followerObjs ...k8sruntime.Object) map[string]string {
 	t.Helper()
 	// A usable document pointing at a local port nothing listens on, so no
@@ -472,7 +477,7 @@ func runPivotChain(t *testing.T, flip, pivotDone bool, acks map[string]string, f
 			ID:      recordWaitDepID,
 			Request: provisioner.Request{SovereignFQDN: recordWaitFQDN, Regions: recordWaitRegions()},
 		})
-		cs := fakek8s.NewSimpleClientset(followerObjs...)
+		cs := pivotCluster(followerObjs...)
 		h.coreFactory = func(kubeconfig string) (kubernetes.Interface, error) {
 			if kubeconfig != kc {
 				return nil, errors.New("not the delivered region B kubeconfig")
@@ -544,8 +549,8 @@ func TestCutover_PivotChainReadsTheFollowerRegion(t *testing.T) {
 			failed:   cutoverStepUpstreamFlip, want: rb + "2 of 3 nodes acked local-only in " + ns + "/" + fst + " (nodes with another ack: worker-1)"},
 		{name: "follower status missing at registry-pivot", flip: true, follower: []k8sruntime.Object{pivotDS(3)},
 			failed: cutoverStepRegistryPivot, want: "not all nodes of every region acked v2 or local-only in 1m0s: not known after 1m0s: " + rb + "the status ConfigMap " + ns + "/" + fst + " does not exist"},
-		{name: "follower status missing at the end gate", done: true, follower: []k8sruntime.Object{pivotDS(3)},
-			failed: cutoverStepRegistryPivot, want: "not proven in every region: not known after 1m0s: " + rb + "the status ConfigMap " + ns + "/" + fst + " does not exist"},
+		{name: "follower status missing, registry-pivot recorded as done", done: true, follower: []k8sruntime.Object{pivotDS(3)},
+			failed: cutoverStepRegistryPivot, want: "not all nodes of every region acked v2 or local-only in 1m0s: not known after 1m0s: " + rb + "the status ConfigMap " + ns + "/" + fst + " does not exist"},
 		{name: "every node of both regions local-only", flip: true, follower: []k8sruntime.Object{pivotDS(3), statusCM(fst, allLocalOnly)}},
 	}
 	for _, tc := range cases {

@@ -36,15 +36,16 @@ export interface NetworkingPoliciesResponse {
   total: number
 }
 
+/** A configured peer. The route does not measure whether it is connected. */
 export interface ClusterMeshPeer {
   name: string
-  connected: boolean
 }
 
 export interface ClusterMeshResponse {
   clusters: ClusterMeshPeer[]
   sources: string[]
-  total: number
+  /** Absent when the peers are not known. */
+  total?: number
   mesh_keys_present: boolean
   self_cluster_name?: string
   self_cluster_id?: string

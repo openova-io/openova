@@ -1,0 +1,14 @@
+{
+  "specversion": "1.0",
+  "id": "01JGFJJZ00ABCDEFGHJKMNPQR6",
+  "type": "io.openova.catalyst.erasure.requested.v1",
+  "source": "billing/sovereign.example",
+  "time": "2027-01-02T03:04:05.678901Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "erasureId": "5f0c2b1e-7a44-4d0e-9a53-0d6a3c1b7e21",
+    "userId": "user-0001",
+    "addressDigest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "keepMonths": 120
+  }
+}

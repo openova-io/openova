@@ -14,7 +14,7 @@ import (
 
 // Enricher looks up supplementary fields (tenant name, owner email) that
 // are not carried in cross-service event payloads. Provisioning day-2
-// events (provision.app_ready / app_removed / app_failed) only carry
+// events (tenant.app_result.v1) only carry
 // tenant_id + app_slug; the email template needs the human-readable org
 // name and the recipient address.
 //
@@ -23,7 +23,7 @@ import (
 // shared JWT_SECRET. The gateway forwards /tenant/admin and /auth/admin,
 // so the superadmin role each handler there demands is what guards them.
 type Enricher struct {
-	TenantURL string // e.g. http://tenant.org-services.svc.cluster.local:8083
+	TenantURL string // e.g. http://organizations.org-services.svc.cluster.local:8083
 	AuthURL   string // e.g. http://auth.org-services.svc.cluster.local:8081
 	// ParentZone is the Sovereign's org-pool parent domain (e.g.
 	// "omani.homes" / "talents.scope") used to render WorkspaceURL.

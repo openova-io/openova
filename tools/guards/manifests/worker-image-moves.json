@@ -1,0 +1,11 @@
+{
+  "holds": "A change that moves the digest of the agent workers' image keeps the former ones on the list of images that may still start",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "worker-image-moves --base HEAD^1"
+      ]
+    }
+  ]
+}

@@ -58,12 +58,7 @@ func JWTAuth(secret []byte, ended *endedsessions.Record) func(http.Handler) http
 			}
 
 			tokenStr := strings.TrimPrefix(auth, "Bearer ")
-			token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) {
-				if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-					return nil, jwt.ErrSignatureInvalid
-				}
-				return secret, nil
-			})
+			token, err := jwt.Parse(tokenStr, hmacKey(secret))
 			if err != nil || !token.Valid {
 				respond.Error(w, http.StatusUnauthorized, "invalid token")
 				return
@@ -119,4 +114,32 @@ func RoleFromContext(ctx context.Context) string {
 // the right context.
 func WithClaims(ctx context.Context, claims jwt.MapClaims) context.Context {
 	return context.WithValue(ctx, claimsKey, claims)
+}
+
+// hmacKey is the key of a platform token, which only an HMAC signature takes.
+func hmacKey(secret []byte) jwt.Keyfunc {
+	return func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, jwt.ErrSignatureInvalid
+		}
+		return secret, nil
+	}
+}
+
+// ProvenEmail is the address a session token proves, or "". The auth service
+// issues a session only to somebody who read the code in that mailbox (or
+// whose identity provider vouches for it), so a session of an address, still
+// in its few minutes, is the proof of that address. A personal access token is
+// none: it lives long and is made to be handed on.
+func ProvenEmail(secret []byte, token string) string {
+	if len(secret) == 0 || token == "" {
+		return ""
+	}
+	claims := jwt.MapClaims{}
+	parsed, err := jwt.ParseWithClaims(token, claims, hmacKey(secret), jwt.WithExpirationRequired())
+	if err != nil || !parsed.Valid || claims["typ"] != "session" {
+		return ""
+	}
+	email, _ := claims["email"].(string)
+	return email
 }

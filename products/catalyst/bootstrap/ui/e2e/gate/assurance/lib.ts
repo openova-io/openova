@@ -196,7 +196,7 @@ export async function ownerContext(browser: Browser): Promise<{ ctx: BrowserCont
 
 /* ── The gate mailbox and the customer ─────────────────────────────── */
 
-const CODE_SUBJECT = 'Your login code' // core/services/auth/handlers/handlers.go, sendCodeEmail
+const CODE_SUBJECT = 'sign-in code' // in the subject of catalyst-api's own mail and of the notice sign-in-code
 
 export interface Mailbox { region: Region; service: string; port: number; host: string; user: string; password: string; address: string }
 
@@ -278,7 +278,7 @@ export async function codeMails(m: Mailbox, floor: number): Promise<{ newest: nu
       const newest = Math.max(0, ...uids)
       if (newest <= floor) return { newest, code: '' }
       const body = (await s.cmd(`UID FETCH ${newest} BODY.PEEK[TEXT]`)).replace(/=\r\n/g, '')
-      const code = /login code:\s*(\d{6})\b/i.exec(body)?.[1] ?? />\s*(\d{6})\s*</.exec(body)?.[1] ?? ''
+      const code = /sign-in code(?: is)?:\s*(\d{6})\b/i.exec(body)?.[1] ?? />\s*(\d{6})\s*</.exec(body)?.[1] ?? ''
       if (!code) throw new Error(`the sign-in mail ${newest} holds no 6-digit code`)
       return { newest, code }
     } finally {
@@ -393,12 +393,12 @@ export async function poolDomains(page: Page): Promise<string[]> {
 /* ── The cutover ───────────────────────────────────────────────────── */
 
 /**
- * The 11 steps of the shipped cutover chain, in order, as the clauses of rows G11 and 162 and the
- * repository's CLAUDE.md name them (platform/self-sovereign-cutover/chart).
+ * The steps of the shipped cutover chain, in the order of the label bp.openova.io/cutover-order on the
+ * step ConfigMaps of platform/self-sovereign-cutover/chart. tests/e2e/bootstrap-kit compares this list
+ * with the chart (FND-620).
  */
 export const CUTOVER_STEPS = [
-  'gitea-mirror', 'harbor-projects', 'harbor-prewarm', 'registry-pivot', 'flux-gitrepository-patch', 'helmrepository-patches',
-  'catalyst-api-env-patch', 'egress-block-test', 'gitea-token-mint', 'vcluster-registry-pivot', 'crossplane-provider-pivot',
+  'harbor-prewarm', 'registry-pivot', 'upstream-flip', 'ownership-pivot', 'parent-release', 'egress-block-test',
 ]
 
 /** The cutover's status ConfigMap catalyst/self-sovereign-cutover-status; its absence fails the test. */

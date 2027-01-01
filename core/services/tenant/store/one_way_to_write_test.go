@@ -71,6 +71,45 @@ func TestOnlyAHeldOrganizationIsWritten(t *testing.T) {
 	}
 }
 
+// collectionReads are the calls of the driver that read documents.
+var collectionReads = map[string]bool{
+	"Find": true, "FindOne": true, "CountDocuments": true, "EstimatedDocumentCount": true,
+	"Aggregate": true, "Distinct": true, "Watch": true,
+}
+
+// Every read goes through reading.go, which tells a read that ended early from
+// one that found nothing.
+func TestOnlyReadingGoReads(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), e.Name(), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || !readsTheDriver(fn) {
+				continue
+			}
+			reads++
+			if e.Name() != "reading.go" {
+				t.Errorf("%s: %s reads from the driver itself: a read that ended early can look like an empty answer",
+					e.Name(), fn.Name.Name)
+			}
+		}
+	}
+	if reads == 0 {
+		t.Error("no read found: this test looks for the wrong calls")
+	}
+}
+
 func receiver(fn *ast.FuncDecl) string {
 	if fn.Recv == nil {
 		return ""
@@ -91,6 +130,20 @@ func calls(fn *ast.FuncDecl, names map[string]bool) bool {
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		if sel, ok := n.(*ast.SelectorExpr); ok && names[sel.Sel.Name] {
 			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// readsTheDriver finds a read of documents; options.Find() only builds options.
+func readsTheDriver(fn *ast.FuncDecl) bool {
+	found := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && collectionReads[sel.Sel.Name] {
+			if of, ok := sel.X.(*ast.Ident); !ok || of.Name != "options" {
+				found = true
+			}
 		}
 		return !found
 	})

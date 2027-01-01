@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -335,5 +336,83 @@ func TestProtocol(t *testing.T) {
 	w.server.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mcp", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET /mcp: %d", rec.Code)
+	}
+}
+
+// TestARefusedPersonWritesNoNote: one token, valid for its whole life. The answer of catalyst-api
+// at each call decides whether the note is written, and every refusal is one line in the log with
+// the token's identifier. An agent without a person is not asked about.
+func TestARefusedPersonWritesNoNote(t *testing.T) {
+	w := newWorld(t)
+	var answer http.HandlerFunc
+	var want string
+	var asked atomic.Int32
+	catalyst := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != StandingPath || r.Header.Get("Authorization") != "Bearer "+want {
+			t.Errorf("asked %s %s with another bearer than the caller's", r.Method, r.URL.Path)
+		}
+		answer(rw, r)
+	}))
+	defer catalyst.Close()
+	var lines []string
+	w.server.Logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	w.server.Verify = (&Verifier{Keys: w.keys, Issuer: mcptest.Issuer, Standing: URLStanding(catalyst.URL)}).Verify
+	claims := mcptest.Claims("acme", "correlator")
+	claims["jti"], claims["acting_person"] = "j-person", map[string]string{"email": "ana@acme.test", "tier": "admin"}
+	want = w.signer.Token(t, w.signer.Kid, claims)
+	notes := func() int {
+		ev, err := w.store.ListIncidentEvents(context.Background(), "acme", w.acme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(ev)
+	}
+	says := func(status int, body string) http.HandlerFunc {
+		return func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(status); _, _ = rw.Write([]byte(body)) }
+	}
+	add := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_incident_note","arguments":{"incidentId":"` + w.acme + `","text":"seen"}}}`
+	for _, step := range []struct {
+		name   string
+		answer http.HandlerFunc
+		status int
+	}{
+		{"an admin", says(200, `{"stands":true}`), 200},
+		{"lowered to viewer", says(403, `{"error":"acting-person-not-admin"}`), 401},
+		{"an admin again", says(200, `{"stands":true}`), 200},
+		{"the role cannot be read", says(503, `{"error":"organization-read-failed"}`), 401},
+		{"no such route", says(404, ""), 401},
+		{"a page in place of the answer", says(200, "<html></html>"), 401},
+		{"another place that says yes", func(rw http.ResponseWriter, r *http.Request) {
+			if r.URL.RawQuery != "" {
+				_, _ = rw.Write([]byte(`{"stands":true}`))
+				return
+			}
+			http.Redirect(rw, r, StandingPath+"?elsewhere", http.StatusFound)
+		}, 401},
+		{"the connection breaks", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, 401},
+	} {
+		answer = step.answer
+		before, logged := notes(), len(lines)
+		status, out := w.post(t, want, add)
+		if status != step.status || (notes() > before) != (step.status == 200) {
+			t.Errorf("%s: %d %v, %d notes more", step.name, status, out, notes()-before)
+		}
+		if step.status == 200 {
+			continue
+		}
+		if len(lines) != logged+1 || !strings.Contains(lines[logged], `tokenId="j-person"`) || strings.Contains(lines[logged], want) {
+			t.Errorf("%s: the log %q, want one line with the token's identifier", step.name, lines[logged:])
+		}
+		if text := fmt.Sprint(out); strings.Contains(text, catalyst.URL) || strings.Contains(text, "catalyst-api") {
+			t.Errorf("%s: the answer tells more than the caller needs: %s", step.name, text)
+		}
+	}
+	before := asked.Load()
+	if status, out := w.post(t, w.token(t, "acme"), add); status != http.StatusOK || asked.Load() != before {
+		t.Errorf("an agent without a person: %d %v, asked %d times", status, out, asked.Load()-before)
+	}
+	if id, err := (&Verifier{Keys: w.keys, Issuer: mcptest.Issuer}).Verify(context.Background(), want); err == nil {
+		t.Errorf("without Standing the token of a person is accepted as %+v", id)
 	}
 }
