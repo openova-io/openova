@@ -1,0 +1,541 @@
+package transition
+
+import (
+	"fmt"
+	"maps"
+	"math/rand"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// delays is how much later than world.apply the world follows Git, in ticks of
+// 10 seconds, each a random number up to the value given.
+type delays struct {
+	name string
+	// flux: a region applies the files of so long ago, also those of a commit
+	// that Git has superseded by then. promotion: the replay before a promotion
+	// with a token ends. unknown: a region that answers again does not show yet
+	// whether its databases run a primary.
+	flux, promotion, unknown int
+	// restart: the controller starts anew. noCommit, noRecord: the commit, or the
+	// whole outcome, of an evaluation does not reach Git. Each is the part of the
+	// ticks in which it happens.
+	restart, noCommit, noRecord float64
+	// noToken: the part of the demotions that is interrupted, as world.interrupt,
+	// fewer in a row than Continuum issues again: after that many it stops and
+	// says so. Only a primary that was seen to run is interrupted: one that ran
+	// and was demoted without a token while nobody saw it leaves no trace.
+	noToken float64
+}
+
+var everyDelay = []delays{
+	{name: "none"},
+	{name: "flux", flux: 4},
+	{name: "promotion", promotion: 6},
+	{name: "unknown", unknown: 3},
+	{name: "restarts", restart: .1, noCommit: .15, noRecord: .1},
+	{name: "interrupted", flux: 4, noToken: .2},
+	{name: "all", flux: 3, promotion: 4, unknown: 3, restart: .03, noCommit: .03, noRecord: .03, noToken: .05},
+}
+
+// written is one writer's time and the rows it has acknowledged in it, a history
+// the rows of a database in the order of its writers.
+type (
+	written struct{ writer, rows int }
+	history []written
+)
+
+// follows reports that h is a beginning of o: only then a standby can stream.
+// PostgreSQL refuses a primary that lacks rows the standby has.
+func (h history) follows(o history) bool {
+	n := len(h) - 1
+	return n < 0 || len(o) > n && slices.Equal(h[:n], o[:n]) && h[n].writer == o[n].writer && h[n].rows <= o[n].rows
+}
+
+// delayed is the world with delays. It differs from world.apply also in what a
+// database shows: Primary is what the spec says, RunningPrimary what runs.
+type delayed struct {
+	*world
+	delays
+	rnd      *rand.Rand
+	git      map[string][]map[string]FileView // region → member → file, of each tick
+	at, lag  map[string]int                   // region → the tick its Flux applied, and how late it is
+	frozen   map[string]bool                  // region → its Flux applies nothing new
+	apart    map[string]bool                  // region → it runs on while it does not answer
+	hidden   map[string]int                   // region → ticks in which RunningPrimary is Unknown
+	pending  map[string]int                   // member@region → ticks until its promotion with a token ends
+	rows     map[string]map[string]history    // member → region → its rows
+	missed   map[string]int                   // member → its demotions in a row without a token
+	shown    map[string]bool                  // member@region → the last view showed that it runs
+	demoted  map[string]history               // token → the rows it stands for
+	writers  int
+	total    map[string]map[int]int // member → writer → the rows it acknowledged
+	regionOf map[int]string         // writer → its region
+	given    map[int]bool           // writers whose rows the policy gave up: their region was lost
+	bad      []string
+}
+
+func (x *delayed) flux() {
+	for _, r := range x.regions {
+		now := map[string]FileView{}
+		for k := range x.files {
+			now[k] = x.files[k][r]
+		}
+		x.git[r] = append(x.git[r], now)
+		if !x.down[r].IsZero() && !x.apart[r] || x.frozen[r] {
+			continue
+		}
+		if x.delays.flux > 0 && x.rnd.Intn(4) == 0 {
+			x.lag[r] = x.rnd.Intn(x.delays.flux + 1)
+		}
+		x.at[r] = max(x.at[r], len(x.git[r])-1-x.lag[r])
+	}
+}
+
+// databases is one tick of CloudNativePG in every region that runs.
+func (x *delayed) databases() {
+	for _, k := range slices.Sorted(maps.Keys(x.live)) {
+		before := maps.Clone(x.rows[k])
+		for _, r := range x.regions {
+			if x.down[r].IsZero() || x.apart[r] {
+				x.database(k, r)
+			}
+		}
+		for _, r := range x.regions {
+			ms := x.live[k][r]
+			if !x.down[r].IsZero() && !x.apart[r] {
+				continue
+			}
+			if h := x.rows[k][r]; ms.DB.RunningPrimary == True {
+				h = slices.Clone(h)
+				h[len(h)-1].rows++
+				x.rows[k][r], x.total[k][h[len(h)-1].writer] = h, h[len(h)-1].rows
+				continue
+			}
+			p := ms.AppliedPrimary // the standby has the rows of the tick before
+			if p != r && x.down[r].IsZero() && x.down[p].IsZero() && x.rows[k][r].follows(before[p]) {
+				x.rows[k][r] = before[p]
+			}
+		}
+	}
+}
+
+func (x *delayed) database(k, r string) {
+	ms, f, id := x.live[k][r], x.git[r][x.at[r]][k].Fields, k+"@"+r
+	runs := ms.DB.RunningPrimary == True
+	ms.AppliedPrimary, ms.DB.Primary = f.Primary, f.Primary == r
+	switch {
+	case f.Primary != r && runs:
+		ms.DB.RunningPrimary = False
+		tok := ""
+		if x.missed[k]++; x.rnd.Float64() >= x.noToken || !x.shown[id] || x.missed[k] >= ReissueAttempts {
+			x.missed[k] = 0
+			x.demotions++
+			tok = fmt.Sprintf("tok-%s-%d", r, x.demotions)
+			ms.DB.DemotionToken, x.demoted[tok] = tok, x.rows[k][r]
+		}
+		if x.writer[k] == r {
+			x.newest[k] = tok
+		}
+	case f.Primary != r:
+		delete(x.pending, id)
+	case runs:
+		if f.PromotionToken != "" {
+			ms.DB.LastPromotionToken = f.PromotionToken
+		}
+	default:
+		if tok := f.PromotionToken; tok != "" {
+			if tok != x.newest[k] {
+				return // older than the newest demotion: refused for good
+			}
+			if _, ok := x.pending[id]; !ok {
+				x.pending[id] = x.rnd.Intn(x.promotion + 1)
+			}
+			if x.pending[id] > 0 {
+				x.pending[id]--
+				return
+			}
+			x.rows[k][r] = x.demoted[tok]
+		}
+		delete(x.pending, id)
+		ms.DB.RunningPrimary, ms.DB.LastPromotionToken, ms.DB.DemotionToken = True, f.PromotionToken, ""
+		// A region that applies an older file beside the new primary, which runs,
+		// writes for a moment and is not the last writer by that: the token that
+		// counts is still the one of the new primary.
+		if !slices.ContainsFunc(x.regions, func(q string) bool {
+			return q != r && x.down[q].IsZero() && x.files[k][q].Fields.Primary == q && x.live[k][q].DB.RunningPrimary == True
+		}) {
+			x.writer[k], x.newest[k] = r, ""
+		}
+		x.begins(k, r)
+	}
+}
+
+func (x *delayed) begins(k, r string) {
+	x.writers++
+	x.rows[k][r] = append(slices.Clone(x.rows[k][r]), written{writer: x.writers})
+	x.regionOf[x.writers] = r
+	// A region that answers again and applies an older file writes until its Flux
+	// has the newest one. Where another region was promoted as after a loss by
+	// then, or runs, these rows are given up: that is the documented limit.
+	for q, f := range x.files[k] {
+		if q != r && f.Fields.Primary == q && (f.Fields.PromotionToken == "" || x.live[k][q].DB.RunningPrimary == True) {
+			x.given[x.writers] = true
+		}
+	}
+}
+
+func (x *delayed) see(born time.Time) View {
+	v := x.view()
+	for r, rv := range v.Regions {
+		if !rv.Reachable && rv.LastSeen.Before(born) {
+			rv.LastSeen = born // a controller that started anew counts from its start
+			v.Regions[r] = rv
+		}
+		if rv.Reachable && x.hidden[r] > 0 {
+			for k, ms := range rv.Members {
+				ms.DB.RunningPrimary = Unknown
+				rv.Members[k] = ms
+			}
+		}
+		for k, ms := range rv.Members {
+			x.shown[k+"@"+r] = rv.Reachable && ms.DB.RunningPrimary == True
+		}
+	}
+	return v
+}
+
+// put commits c and judges it: a promotion carries no token that is older than
+// the newest demotion, and the primary in the file of a region that answers is
+// changed only when the change before has been applied there.
+func (x *delayed) put(tick int, c Commit) {
+	k, r := c.Member, c.Region
+	f, ms := x.files[k][r].Fields, x.live[k][r]
+	number := func(tok string) int {
+		n, err := strconv.Atoi(tok[strings.LastIndex(tok, "-")+1:])
+		if err != nil {
+			x.t.Fatal(tok, err)
+		}
+		return n
+	}
+	if x.down[r].IsZero() && c.Fields.Primary != f.Primary && ms.AppliedPrimary != f.Primary {
+		x.bad = append(x.bad, fmt.Sprintf("tick %d: %s in %s is to name %s while Flux there has not applied %s", tick, c.App, r, c.Fields.Primary, f.Primary))
+	}
+	if c.Fields.Primary == r && f.Primary != r {
+		tok, newest := c.Fields.PromotionToken, x.newest[k]
+		if tok != "" && newest != "" && number(tok) < number(newest) && x.down[x.writer[k]].IsZero() {
+			x.bad = append(x.bad, fmt.Sprintf("tick %d: %s is named in %s with %s, and %s is newer", tick, c.App, r, tok, newest))
+		}
+		for lost, since := range x.down {
+			if tok != "" || x.now.Sub(since) <= policy.RegionLoss {
+				continue
+			}
+			for w := range x.total[k] {
+				if x.regionOf[w] == lost {
+					x.given[w] = true
+				}
+			}
+		}
+	}
+	x.commit(c)
+}
+
+// runDelayed plays the order as order.run does, with delays, until the group has
+// rested. It says what order.run says and, for two regions, which rows are gone
+// that no lost region had alone. With three regions the one that is promoted
+// after a loss can lack rows that another one has: that choice is not this test's.
+func (o order) runDelayed(t *testing.T, d delays, seed int64) []string {
+	begin := "a"
+	if o.moved {
+		begin = "b"
+	}
+	members := []Member{wp(o.regions...), db(o.regions...)}
+	if o.three {
+		members = append(members, Member{Name: "dr-crm", Namespace: "acme", App: "crm", Stateful: true, Regions: o.regions, DependsOn: []string{"dr-wp"}})
+	}
+	w, g := groupWith(t, o.plain, begin, members, o.regions...)
+	w.collect = true
+	x := &delayed{world: w, delays: d, rnd: rand.New(rand.NewSource(seed)), //nolint:gosec // a fixed list of test cases, no secret
+		git: map[string][]map[string]FileView{}, at: map[string]int{}, lag: map[string]int{}, frozen: map[string]bool{}, apart: map[string]bool{},
+		hidden: map[string]int{}, pending: map[string]int{}, rows: map[string]map[string]history{}, missed: map[string]int{}, shown: map[string]bool{}, demoted: map[string]history{},
+		total: map[string]map[int]int{}, regionOf: map[int]string{}, given: map[int]bool{}}
+	for k := range w.files {
+		x.rows[k], x.total[k] = map[string]history{}, map[int]int{}
+		x.begins(k, begin)
+	}
+	p := policy
+	p.AutoPromoteOnRegionLoss = true
+	s := &gapRun{}
+	w.setDesired("a")
+	quiet, n, rest := false, 0, 0
+	var born time.Time
+	calm := !slices.ContainsFunc(o.evs, func(e event) bool { return e.kind == "down" })
+	tick := func() {
+		n++
+		if !quiet && x.rnd.Float64() < d.restart {
+			s.restart(w)
+			born = w.now
+		}
+		v := x.see(born)
+		res := Plan(g, s.rec, v, p)
+		if quiet || x.rnd.Float64() >= d.noRecord {
+			if res.Record != nil {
+				s.rec = res.Record
+			}
+			for _, r := range o.regions {
+				if o.reboot && w.down[r].IsZero() {
+					w.reboot[r] = &RebootStatus{Agent: true, Holdable: true}
+					if h := HoldOf(res.Outcome, s.rec, r, DefaultRebootWait, w.now); h != nil && h.Held {
+						w.reboot[r] = held("continuum-" + r)
+					}
+				}
+			}
+			s.gaps, s.promotions, _ = NextGaps(s.gaps, s.promotions, g, s.rec, v, res.Commit)
+			if res.Commit != nil && (x.rnd.Float64() >= d.noCommit || quiet) {
+				x.put(n, *res.Commit)
+			}
+		}
+		x.flux()
+		x.databases()
+		for _, m := range g.Members {
+			runs := 0
+			for _, r := range o.regions {
+				if w.live[m.Key()][r].DB.RunningPrimary == True {
+					runs++
+				}
+			}
+			if calm && runs > 1 {
+				x.bad = append(x.bad, fmt.Sprintf("tick %d: %s runs a primary in %d regions, and none was ever silent", n, m.App, runs))
+			}
+		}
+		for r := range x.hidden {
+			x.hidden[r]--
+		}
+		w.now = w.now.Add(10 * time.Second)
+		if rest++; res.Commit != nil || res.Outcome != OutcomeConverged {
+			rest = 0
+		}
+	}
+	if o.moved {
+		for range 60 {
+			tick()
+		}
+	}
+	desired, at := "a", 0
+	for _, e := range o.evs {
+		for ; at < e.at; at++ {
+			tick()
+		}
+		switch e.kind {
+		case "desire":
+			desired = e.region
+			w.setDesired(e.region)
+		case "down":
+			w.down[e.region] = w.now.Add(-10 * time.Second)
+			x.apart[e.region] = x.rnd.Intn(2) == 0
+		case "up":
+			delete(w.down, e.region)
+			x.apart[e.region] = false
+			if d.unknown > 0 {
+				x.hidden[e.region] = x.rnd.Intn(d.unknown + 1)
+			}
+		case "late":
+			x.frozen[e.region] = true
+		case "ontime":
+			delete(x.frozen, e.region)
+		default:
+			t.Fatalf("runDelayed knows no %q", e.kind)
+		}
+	}
+	quiet, rest = true, 0
+	// Longer than every delay: nothing is on its way any more.
+	for i := 0; i < 400 && rest < 15; i++ {
+		tick()
+	}
+	bad := append(x.bad, w.unsafe...)
+	for _, m := range g.Members {
+		k := m.Key()
+		var in []string
+		for _, r := range o.regions {
+			if w.live[k][r].DB.RunningPrimary == True {
+				in = append(in, r)
+			}
+		}
+		if len(in) != 1 || in[0] != desired {
+			bad = append(bad, fmt.Sprintf("%s runs a primary in %v, not in %s", m.App, in, desired))
+			continue
+		}
+		for wr, rows := range x.total[k] {
+			i := slices.IndexFunc(x.rows[k][desired], func(h written) bool { return h.writer == wr })
+			if len(o.regions) == 2 && !x.given[wr] && (i < 0 || x.rows[k][desired][i].rows != rows) {
+				bad = append(bad, fmt.Sprintf("%s in %s lacks rows that %s acknowledged", m.App, desired, x.regionOf[wr]))
+			}
+		}
+	}
+	if len(bad) > 0 {
+		res := Plan(g, s.rec, x.see(born), p)
+		bad = append(bad, fmt.Sprintf("%s: %s", res.Outcome, res.Message), commitsString(w.commits))
+	}
+	return bad
+}
+
+// calmOrder changes the Primary two to seven times; every region answers.
+func calmOrder(rnd *rand.Rand, regions []string) order {
+	o := order{regions: regions, plain: rnd.Intn(2) == 0, moved: rnd.Intn(2) == 0, three: rnd.Intn(3) == 0, reboot: rnd.Intn(2) == 0}
+	at := 1
+	for range 2 + rnd.Intn(6) {
+		o.evs = append(o.evs, event{at, "desire", regions[rnd.Intn(len(regions))]})
+		at += 1 + rnd.Intn(18)
+	}
+	return o
+}
+
+// delayedOrders plays n orders from seed on.
+func delayedOrders(t *testing.T, next func(*rand.Rand, []string) order, regions []string, d delays, seed int64, n int) {
+	t.Helper()
+	rnd := rand.New(rand.NewSource(seed)) //nolint:gosec // a fixed list of test cases, no secret
+	failed, first := 0, ""
+	for i := range n {
+		o := next(rnd, regions)
+		if bad := o.runDelayed(t, d, seed+int64(i)); len(bad) > 0 {
+			if failed++; first == "" {
+				first = fmt.Sprintf("order %d: %s\n%s", i, o, strings.Join(bad, "\n"))
+			}
+		}
+	}
+	if failed > 0 {
+		t.Errorf("%d of %d orders fail; %s", failed, n, first)
+	}
+}
+
+// In every order, with every delay: one region writes in the end, no promotion
+// beside a primary that answers or without the token of a region that answers,
+// none with an older token than the newest, and no row is lost with two regions.
+func TestDelays_RandomOrders(t *testing.T) {
+	for _, regions := range [][]string{{"a", "b"}, {"a", "b", "c"}} {
+		for _, d := range everyDelay {
+			t.Run(strings.Join(regions, "")+" "+d.name, func(t *testing.T) {
+				t.Parallel()
+				delayedOrders(t, randomOrder, regions, d, delaySeed, delayOrders*(len(regions)-1))
+			})
+		}
+	}
+}
+
+// No region is ever silent, only the Primary is changed again and again while
+// Flux is late: never two writers, and one in the end.
+func TestDelays_OnlyThePrimaryIsChanged(t *testing.T) {
+	for _, regions := range [][]string{{"a", "b"}, {"a", "b", "c"}} {
+		for _, late := range []int{1, 2, 4} {
+			t.Run(fmt.Sprintf("%v, Flux up to %d ticks late", regions, late), func(t *testing.T) {
+				t.Parallel()
+				delayedOrders(t, calmOrder, regions, delays{flux: late}, delaySeed, delayOrders*(len(regions)-1))
+			})
+		}
+	}
+}
+
+// The Primary is changed three times, the last two 10 seconds apart, and Flux in
+// the old region applies each change up to 40 seconds late: its database runs,
+// is demoted, runs again and is demoted again, and only the last token counts.
+func TestDelays_ThreeChangesWithinTheDelayOfFlux(t *testing.T) {
+	for _, plain := range []bool{true, false} {
+		for _, second := range []int{10, 11, 12, 13} {
+			for seed := range int64(25) {
+				o := order{regions: []string{"a", "b"}, plain: plain, three: true, evs: []event{{1, "desire", "b"}, {second, "desire", "a"}, {second + 1, "desire", "b"}}}
+				if bad := o.runDelayed(t, delays{flux: 4}, seed); len(bad) > 0 {
+					t.Fatalf("seed %d: %s\n%s", seed, o, strings.Join(bad, "\n"))
+				}
+			}
+		}
+	}
+}
+
+// A region is called back, falls silent before its Flux applied that, and is left
+// again: its file goes from b to a and back to b while nobody sees it. It answers
+// again and shows the state after the first b; only then its Flux applies a, and b
+// after it. Its database is promoted and demoted once more, unseen by the move.
+func TestDelays_ARegionReturnsWithAnOlderFile(t *testing.T) {
+	var all []order
+	for _, regions := range [][]string{{"a", "b"}, {"a", "b", "c"}} {
+		for back := 4; back <= 16; back++ {
+			for down := back + 1; down <= back+4; down++ {
+				for up := down + 2; up <= down+19; up++ {
+					for _, left := range []int{down + 1, up - 1} {
+						o := order{regions: regions, plain: up%2 == 0, evs: []event{{1, "desire", "b"}, {back, "desire", "a"},
+							{down, "down", "a"}, {left, "desire", "b"}, {up, "up", "a"}}}
+						if len(regions) == 3 && down%2 == 0 {
+							o.evs[3].region = "c"
+						}
+						all = append(all, o)
+						// Then the Primary is changed once more, or twice.
+						for _, more := range [][]event{{{up + 2, "desire", "a"}}, {{up + 2, "desire", "a"}, {up + 9, "desire", "b"}}} {
+							o.evs = append(slices.Clone(o.evs), more...)
+							all = append(all, o)
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, d := range []delays{{flux: 4}, {flux: 4, promotion: 6}, {flux: 4, noToken: .3}} {
+		t.Run(fmt.Sprintf("%+v", d), func(t *testing.T) {
+			t.Parallel()
+			failed, first := 0, ""
+			for i, o := range some(all, 11) {
+				if bad := o.runDelayed(t, d, int64(i)); len(bad) > 0 {
+					if failed++; first == "" {
+						first = fmt.Sprintf("order %d: %s\n%s", i, o, strings.Join(bad, "\n"))
+					}
+				}
+			}
+			if failed > 0 {
+				t.Errorf("%d orders fail; %s", failed, first)
+			}
+		})
+	}
+}
+
+// The third region answers and does not show whether its database runs a
+// primary: no database is demoted or promoted beside it. It is waited for until
+// it shows that, or is silent.
+func TestAThirdRegionThatDoesNotShowItsPrimaryIsWaitedFor(t *testing.T) {
+	m := db("a", "b", "c")
+	for name, hide := range map[string]func(*DBStatus){
+		"no instance is reported": func(d *DBStatus) { d.RunningPrimary = Unknown },
+		"it could not be read":    func(d *DBStatus) { *d = DBStatus{Unread: true} },
+	} {
+		for _, loss := range []bool{true, false} {
+			for _, silent := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, a is lost %t, c is silent in the end %t", name, loss, silent), func(t *testing.T) {
+					w, g := groupWith(t, true, "a", []Member{m}, m.Regions...)
+					was := w.live[m.Key()]["c"].DB
+					hide(&w.live[m.Key()]["c"].DB)
+					w.setDesired("b")
+					if loss {
+						w.down["a"] = w.now.Add(-time.Hour)
+					}
+					p := policy
+					p.AutoPromoteOnRegionLoss = true
+					s := &gapRun{}
+					s.ticks(w, g, p, 10)
+					if promoted := w.files[m.Key()]["b"].Fields.Primary == "b"; promoted || w.live[m.Key()]["a"].DB.RunningPrimary != True {
+						t.Fatalf("b was promoted (%t), or a demoted, beside c: %s", promoted, commitsString(w.commits))
+					}
+					if silent {
+						w.down["c"] = w.now
+					} else {
+						w.live[m.Key()]["c"].DB = was
+					}
+					s.ticks(w, g, p, 10)
+					if w.live[m.Key()]["b"].DB.RunningPrimary != True {
+						t.Fatalf("b was not promoted after that: %s", commitsString(w.commits))
+					}
+				})
+			}
+		}
+	}
+}

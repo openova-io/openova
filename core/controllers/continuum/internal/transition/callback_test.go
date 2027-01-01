@@ -333,6 +333,7 @@ func TestCallBack_ALossMoveHandsOverTheTokenItKnows(t *testing.T) {
 	for _, r := range []string{"a", "b"} {
 		w.live[app][r].DB.Primary, w.live[app][r].DB.RunningPrimary = false, False
 	}
+	w.live[app]["b"].DB.DemotionToken = "tok-b"
 	w.writer[app], w.newest[app] = "b", "tok-b"
 	w.files[app]["a"] = FileView{Exists: true, Fields: regionfile.TransitionFields{Primary: "b"}}
 	w.setDesired("b")

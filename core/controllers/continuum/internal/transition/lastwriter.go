@@ -39,6 +39,8 @@ type LastWriter struct {
 	// again, whether it did.
 	Unsure bool   `json:"unsure,omitempty"`
 	Given  string `json:"given,omitempty"`
+	// By is the region whose demotion gave Given.
+	By     string `json:"by,omitempty"`
 	Before string `json:"before,omitempty"`
 	// Prior is never changed in place: copies of a record share it.
 	Prior *LastWriter `json:"prior,omitempty"`
@@ -63,14 +65,176 @@ func (r *Record) owed(m Member) (LastWriter, bool) {
 	return LastWriter{Region: r.From}, true
 }
 
-// tokenOutdated reports that the region this move leaves answers and does not
-// show the token read there any more. Its Flux applied an older file after the
-// token was read: the database was promoted again, and only the token of its next
-// demotion is accepted.
-func (e evaluator) tokenOutdated(m Member) bool {
-	tok := e.rec.Tokens[m.Key()]
-	ms, rv := e.obs(m, e.rec.From)
-	return tok != "" && rv.Reachable && ms.Observed && ms.DB.Found && ms.DB.DemotionToken != tok
+// unapplied says that region r answers and Flux there has not applied the file of
+// m yet ("" = it has, or r does not answer). The primary in the file of a region
+// that answers is changed only when the change before has arrived there. So at
+// most one change is on its way, and what the region shows is the state after the
+// newest one: a region that is named, renamed and named again within the delay of
+// its Flux would show the state after the first and be taken for done.
+func (e evaluator) unapplied(m Member, r string) string {
+	f := e.file(m, r)
+	ms, rv := e.obs(m, r)
+	if !m.Stateful || !f.Exists || !rv.Reachable || !ms.Observed {
+		return ""
+	}
+	if p := f.Fields.Primary; ms.AppliedPrimary != p || ms.DB.Found && ms.DB.Primary && p != r {
+		return fmt.Sprintf("waiting: region %s has not applied primary=%s for %s; the next change of its file follows when it has", r, p, m.App)
+	}
+	return ""
+}
+
+// owesIn reports that r still has a member to promote in region, which answers
+// and does not show that its database runs as a primary.
+func (r *Record) owesIn(g Group, region string, v View) bool {
+	for _, m := range g.Members {
+		k := m.Key()
+		_, owed := r.LastWriters[k]
+		if rv := v.Regions[region]; (owed || r.HandOver[k] != "") && rv.Reachable && rv.Members[k].DB.RunningPrimary != True {
+			return true
+		}
+	}
+	return false
+}
+
+// spent are the members whose database in region, which every file names, has
+// used the token of its file and was demoted once more since: it shows the token
+// of that demotion and runs no primary. A member that a move in flight has still
+// to promote there is not one of them: that move does it.
+func spent(g Group, rec *Record, region string, v View) (out []Member) {
+	for _, m := range g.Members {
+		tok, rv := v.Files[m.Key()][region].Fields.PromotionToken, v.Regions[region]
+		db := rv.Members[m.Key()].DB
+		if tok != "" && rv.Reachable && db.Found && db.RunningPrimary == False && db.DemotionToken != "" &&
+			db.LastPromotionToken == tok && (!rec.InFlight() || rec.did(PhaseDataPrimary, m)) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// renew is the newest token that can be read for a promotion of m in region next
+// which is to use tok, or which was committed with it and has not run yet; the
+// record then holds that one. A demotion is newer than tok when its region had
+// promoted with tok before, or is the region of tok itself and shows another one
+// by now: CNPG publishes one token per demotion and keeps none of before. It
+// happens when a region that was silent applies a file after it answered. CNPG
+// refuses the older token for good, in the file it is replaced and nothing else.
+func (e evaluator) renew(m Member, next, tok string) string {
+	k := m.Key()
+	if ms, rv := e.obs(m, next); !rv.Reachable || ms.DB.RunningPrimary != False {
+		return tok // whether it promoted with tok is not known, or it did
+	}
+	of := e.rec.demotedIn(m, tok)
+	seen := map[string]bool{tok: true}
+	newest := tok
+	for found := true; found; {
+		found = false
+		for _, r := range m.Regions {
+			db := e.v.Regions[r].Members[k].DB
+			if db.Primary && (r != next || db.LastPromotionToken != newest) || db.RunningPrimary != False || db.DemotionToken == "" || seen[db.DemotionToken] {
+				continue
+			}
+			if r == of || db.LastPromotionToken == newest {
+				newest, of, found = db.DemotionToken, r, true
+				seen[newest] = true
+			}
+		}
+	}
+	if newest == tok {
+		return tok
+	}
+	if e.rec.Tokens[k] == tok {
+		delete(e.rec.Tokens, k)
+		if of == e.rec.From {
+			e.rec.Tokens[k] = newest
+		} else {
+			e.rec.setHandOver(m, newest, of)
+		}
+	}
+	if e.rec.HandOver[k] == tok {
+		e.rec.setHandOver(m, newest, of)
+	}
+	if o := e.rec.LastWriters[k]; o.Token == tok {
+		o.Token, o.Region = newest, of
+		e.rec.setLastWriter(m, o)
+	}
+	return newest
+}
+
+// demotedIn is the region whose demotion gave tok ("" = the record does not say).
+func (r *Record) demotedIn(m Member, tok string) string {
+	o := r.LastWriters[m.Key()]
+	switch tok {
+	case "":
+		return ""
+	case r.Tokens[m.Key()]:
+		return r.From
+	case r.HandOver[m.Key()]:
+		return r.HandOverFrom[m.Key()]
+	case o.Token:
+		return o.Region
+	}
+	return ""
+}
+
+// outdatedIn is the region that gave tok, when it answers and does not show it
+// any more ("" = tok stands). Its Flux applied an older file after the token was
+// read: the database was promoted again, and only the token of its next demotion
+// is accepted. Where that one was interrupted there is none, and the region has
+// to be demoted once more (tokenOf).
+func (e evaluator) outdatedIn(m Member, tok string) string {
+	r := e.rec.demotedIn(m, tok)
+	ms, rv := e.obs(m, r)
+	if r == "" || !rv.Reachable || !ms.Observed || !ms.DB.Found || ms.DB.DemotionToken == tok {
+		return ""
+	}
+	return r
+}
+
+// takeBack is the region that next has to follow again: next is named the primary
+// of m with tok, which is outdated, and there is no newer one to give it, so it
+// can never promote; one that shows that it used tok did. Its name is taken back before the region that gave tok is
+// named, to be demoted once more: never two files that each name their own region.
+func (e evaluator) takeBack(m Member, next, tok string) string {
+	r := e.outdatedIn(m, tok)
+	if ms, rv := e.obs(m, next); r == "" || r == next || e.file(m, next).Fields.PromotionToken != tok || !rv.Reachable || !ms.DB.Found || ms.DB.RunningPrimary != False || ms.DB.LastPromotionToken == tok || e.unapplied(m, next) != "" {
+		return ""
+	}
+	if ms, _ := e.obs(m, r); !ms.DB.standby() || e.unapplied(m, r) != "" {
+		return "" // its next demotion is still to come, and with it a token
+	}
+	return r
+}
+
+// namedAgain reports that r itself named region the primary of m again, to
+// demote the last writer once more (tokenOf).
+func (r *Record) namedAgain(m Member, region string) bool {
+	o := r.LastWriters[m.Key()]
+	return o.Region == region && o.Demotion.Attempts > 0
+}
+
+// seen keeps what a region that answers again shows in this very evaluation: it
+// runs the primary of a member, so it did promote, whatever its database shows
+// once its Flux has demoted it. A demotion can end without a token, and then
+// nothing in its status tells it from a region that never promoted.
+func (r *Record) seen(g Group, v View) {
+	for _, m := range g.Members {
+		o, ok := r.LastWriters[m.Key()]
+		if rv := v.Regions[o.Region]; ok && o.Unsure && rv.Reachable && rv.Members[m.Key()].DB.RunningPrimary == True {
+			o.Unsure, o.Given, o.Prior = false, "", nil
+			r.setLastWriter(m, o)
+		}
+	}
+}
+
+func (r *Record) setHandOver(m Member, tok, by string) {
+	if r.HandOver == nil {
+		r.HandOver = map[string]string{}
+	}
+	if r.HandOverFrom == nil {
+		r.HandOverFrom = map[string]string{}
+	}
+	r.HandOver[m.Key()], r.HandOverFrom[m.Key()] = tok, by
 }
 
 func (r *Record) setLastWriter(m Member, o LastWriter) {
@@ -99,7 +263,15 @@ func (r *Record) goesOnPlanned(g Group, v View) bool {
 // lost by now, or that it is next itself. Otherwise wait says what for, or holds
 // the commit that has to go first.
 func (e evaluator) tokenOf(m Member, next string) (token string, ok bool, wait evalResult) {
+	if r := e.outdatedIn(m, e.rec.HandOver[m.Key()]); r != "" {
+		delete(e.rec.HandOver, m.Key())
+		e.rec.setLastWriter(m, LastWriter{Region: r})
+	}
 	o, owed := e.rec.owed(m)
+	if r := e.outdatedIn(m, o.Token); owed && r != "" {
+		o = LastWriter{Region: r}
+		e.rec.setLastWriter(m, o)
+	}
 	if !owed || o.Token != "" || o.Region == next && !o.Unsure {
 		return o.Token, true, evalResult{}
 	}
@@ -107,7 +279,9 @@ func (e evaluator) tokenOf(m Member, next string) (token string, ok bool, wait e
 	f := e.file(m, r)
 	ms, rv := e.obs(m, r)
 	if r == next {
-		if !rv.Reachable || !ms.Observed || !ms.DB.Found {
+		// Only a standby whose Flux is up to date shows what became of the
+		// promotion: Unknown is neither "it wrote" nor "it did not".
+		if !rv.Reachable || !ms.Observed || !ms.DB.standby() || e.unapplied(m, r) != "" {
 			return "", false, evalResult{msg: fmt.Sprintf("waiting: %s does not show whether it promoted %s before it was lost", r, m.App)}
 		}
 		if o.unused(ms.DB) {
@@ -155,20 +329,19 @@ func (e evaluator) tokenOf(m Member, next string) (token string, ok bool, wait e
 		res.interruption = note
 		return "", false, res
 	}
+	if why := e.unapplied(m, r); why != "" {
+		return "", false, evalResult{msg: fmt.Sprintf("%s (it answers again)", why)}
+	}
 	if f.Fields.Primary == r {
 		return "", false, e.commit(m, r, leave, "demote the last writer, whose region answers again")
-	}
-	if ms.AppliedPrimary == r {
-		return "", false, evalResult{msg: fmt.Sprintf("waiting: region %s answers again; Flux there has not applied primary=%s for %s", r, f.Fields.Primary, m.App)}
 	}
 	if !db.Found {
 		return "", false, evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster of %s not found in %s, which answers again", m.App, r)}
 	}
-	standby := !db.Primary && db.RunningPrimary != True
 	switch {
 	case o.unused(db):
 		return e.before(m, o, next)
-	case standby && db.DemotionToken != "" && (!o.Unsure || db.DemotionToken != o.Before):
+	case db.standby() && db.DemotionToken != "" && (!o.Unsure || db.DemotionToken != o.Before):
 		o.Token = db.DemotionToken
 	default:
 		// The token of an earlier demotion, or none.
@@ -186,11 +359,17 @@ func (e evaluator) tokenOf(m Member, next string) (token string, ok bool, wait e
 	return o.Token, true, evalResult{}
 }
 
+// standby reports that the database shows that it runs no primary and is to run
+// none. A database that does not show it is no standby.
+func (db DBStatus) standby() bool {
+	return db.Found && !db.Primary && db.RunningPrimary == False
+}
+
 // unused reports that the region was named the primary and shows that it never
 // promoted: it did not take the token Given, or, named without one, has published
 // no token of a demotion since.
 func (o LastWriter) unused(db DBStatus) bool {
-	if !o.Unsure || db.Primary || db.RunningPrimary != False {
+	if !o.Unsure || !db.standby() {
 		return false
 	}
 	if o.Given != "" {
@@ -207,11 +386,11 @@ func (e evaluator) before(m Member, o LastWriter, next string) (token string, ok
 		e.rec.setLastWriter(m, *o.Prior)
 		return e.tokenOf(m, next)
 	}
-	if e.rec.HandOver == nil {
-		e.rec.HandOver = map[string]string{}
-	}
-	e.rec.HandOver[m.Key()] = o.Given
+	e.rec.setHandOver(m, o.Given, o.By)
 	delete(e.rec.LastWriters, m.Key())
+	if e.outdatedIn(m, o.Given) != "" {
+		return e.tokenOf(m, next)
+	}
 	return o.Given, true, evalResult{}
 }
 
@@ -233,7 +412,7 @@ func (e evaluator) lostHere(m Member, from string, f FileView) {
 		return
 	}
 	if o.Region != from {
-		n := LastWriter{Region: from, Unsure: true, Given: f.Fields.PromotionToken, Before: o.Shown}
+		n := LastWriter{Region: from, Unsure: true, Given: f.Fields.PromotionToken, By: e.rec.demotedIn(m, f.Fields.PromotionToken), Before: o.Shown}
 		if n.Given == "" && owed {
 			n.Prior = &o
 		}
@@ -269,8 +448,11 @@ func owes(m Member, old *Record, from string, v View) (LastWriter, bool) {
 // notYet says why next is not named the primary of m with tok yet ("" = it can
 // be): the last look before each promotion commit.
 func (e evaluator) notYet(m Member, next, tok string) string {
-	if r := e.primaryBeside(m, next); r != "" {
-		return fmt.Sprintf("waiting: the database of %s in %s still runs as a primary; it is promoted in %s only when that has ended", m.App, r, next)
+	if why := e.unapplied(m, next); why != "" {
+		return why
+	}
+	if why := e.primaryBeside(m, next); why != "" {
+		return fmt.Sprintf("waiting: the database of %s in %s; it is promoted in %s only when that has ended", m.App, why, next)
 	}
 	o, owed := e.rec.owed(m)
 	if !owed && tok == "" {
@@ -293,13 +475,26 @@ func (e evaluator) notYet(m Member, next, tok string) string {
 	return ""
 }
 
-// primaryBeside is a region other than next that answers and whose database of m
-// is, or is to be, a primary ("" = none).
+// primaryBeside says which region other than next answers and has a database of m
+// that is, or is to be, a primary, or does not show that it is none ("" = none).
 func (e evaluator) primaryBeside(m Member, next string) string {
 	for _, r := range m.Regions {
-		if db := e.v.Regions[r].Members[m.Key()].DB; r != next && (db.Primary || db.RunningPrimary == True) {
-			return r
+		switch db := e.v.Regions[r].Members[m.Key()].DB; {
+		case r == next:
+		case db.Primary || db.RunningPrimary == True:
+			return r + " still runs as a primary"
+		case hidden(m, r, e.v):
+			return r + " does not show whether it runs as a primary"
 		}
 	}
 	return ""
+}
+
+// hidden reports that region r answers and does not show whether its database of
+// m runs as a primary. A region that does not answer is judged by the time it has
+// been silent, and one without a Cluster has no database.
+func hidden(m Member, r string, v View) bool {
+	rv := v.Regions[r]
+	db := rv.Members[m.Key()].DB
+	return rv.Reachable && (db.Unread || db.Found && db.RunningPrimary == Unknown)
 }

@@ -316,6 +316,9 @@ type DBStatus struct {
 	// when one does, False when the instances are reported and none does,
 	// Unknown when none is reported.
 	RunningPrimary Tri `json:"runningPrimary"`
+	// Unread: the region answers and could not read its Cluster, or the
+	// HelmRelease that names it. That is not "there is none".
+	Unread bool `json:"unread,omitempty"`
 	// Switching — status.switchReplicaClusterStatus.inProgress: CNPG is
 	// demoting the Cluster (fenced, waiting for the shutdown to read the
 	// token).
@@ -442,6 +445,8 @@ type Record struct {
 	// writes go to From with that token before From is demoted; the entry goes
 	// once they are there (handOver).
 	HandOver map[string]string `json:"handOver,omitempty"`
+	// HandOverFrom: member key → the region whose demotion gave that token.
+	HandOverFrom map[string]string `json:"handOverFrom,omitempty"`
 	// LastWriters: member key → the region that wrote it last, for a member that
 	// the move away from that region has promoted nowhere yet (LastWriter).
 	LastWriters map[string]LastWriter `json:"lastWriters,omitempty"`

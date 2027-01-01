@@ -98,8 +98,11 @@ func (e evaluator) demotionPending(m Member, from string, ms MemberStatus, d Dem
 // nameAgain names region from the primary of m again, so that its demotion can
 // be issued again, once no other region runs a primary.
 func (e evaluator) nameAgain(m Member, from string, d Demotion) evalResult {
-	if r := e.primaryBeside(m, from); r != "" {
-		return evalResult{msg: fmt.Sprintf("waiting: the database of %s in %s still runs as a primary; it is restored in %s only when that has ended", m.App, r, from)}
+	if why := e.primaryBeside(m, from); why != "" {
+		return evalResult{msg: fmt.Sprintf("waiting: the database of %s in %s; it is restored in %s only when that has ended", m.App, why, from)}
+	}
+	if why := e.unapplied(m, from); why != "" {
+		return evalResult{msg: why}
 	}
 	return e.commit(m, from, regionfile.TransitionFields{Primary: from}, fmt.Sprintf("restore the old primary, so that CNPG can demote a running primary (the demotion is issued again, attempt %d of %d)", d.Attempts, ReissueAttempts))
 }
