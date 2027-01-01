@@ -194,14 +194,16 @@ func TestOutbox_AStoreThatComesBackInSilenceIsReadAgain(t *testing.T) {
 	}
 	b := &broker{}
 	away := &awayStore{outboxStore: rows}
-	away.away.Store(true)
 	h := &Handler{Jobs: jobs, Provisions: provisions, Outbox: away, Producer: b, retryAfter: 100 * time.Millisecond}
-	p := openProvision(t, h, "org-b", "order-1", "")
 	s := watched(t, h, true)
-	h.completeProvision(context.Background(), p.ID, "org-b", "bravo")
-	eventually(t, "both were tried more than once", func() bool { return s.looks.Load() > 2 })
+	eventually(t, "the outbox was read more than once", func() bool { return s.looks.Load() > 2 })
 	s.blind.Store(false)
 	eventually(t, "the event left behind leaves", func() bool { return len(b.ids("provision.app_ready")) == 1 })
+
+	p := openProvision(t, h, "org-b", "order-1", "")
+	away.away.Store(true)
+	h.completeProvision(context.Background(), p.ID, "org-b", "bravo")
+	time.Sleep(300 * time.Millisecond) // the one more try that persist asks for is over
 	away.away.Store(false)
 	eventually(t, "the end is told", func() bool { return len(b.ids("provision.completed")) == 1 })
 }
