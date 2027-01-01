@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T22:45:07Z` |
+| Last refreshed | `2027-01-01T23:00:11Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T22:56 | [#12076](https://github.com/openova-io/openova/pull/12076) | #7087 | docs(plan): the ticket of the outside charts' register may c |
+| 2027-01-01T22:55 | [#12073](https://github.com/openova-io/openova/pull/12073) | #12009 | fix(flux): a value that leaves Git leaves an Application, al |
 | 2027-01-01T22:31 | [#12071](https://github.com/openova-io/openova/pull/12071) | #12053 | fix(cluster-autoscaler-aws): the record of the cloud calls n |
 | 2027-01-01T21:17 | [#12070](https://github.com/openova-io/openova/pull/12070) | #7087 | docs(plan): the register of charts from other repositories r |
 | 2027-01-01T20:58 | [#12066](https://github.com/openova-io/openova/pull/12066) | #7087 | feat: an Organization gets what its order says, and its owne |
@@ -335,8 +337,6 @@ flowchart LR
 | 2027-01-01T11:17 | [#12040](https://github.com/openova-io/openova/pull/12040) | #11964 | fix(ci-runner): a run in folders of its own, one check befor |
 | 2027-01-01T10:34 | [#12039](https://github.com/openova-io/openova/pull/12039) | #12034 | fix(platform): the engine API, the services and an Organizat |
 | 2027-01-01T05:34 | [#12038](https://github.com/openova-io/openova/pull/12038) | #7087 | test(guards): the image check's tests compare a measured wai |
-| 2027-01-01T03:11 | [#12036](https://github.com/openova-io/openova/pull/12036) | #7087 | fix(catalog): the new chart of the capability images is regi |
-| 2027-01-01T02:12 | [#12035](https://github.com/openova-io/openova/pull/12035) | #6867 | fix(chargeback): the contracts page test holds its own day |
 
 ---
 
