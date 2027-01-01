@@ -580,8 +580,8 @@ cloud key:
                "keys": [{"keyId": "<key id>", "active": true}]}]}
 ```
 
-Take one reading before the cutover and add one before every run; never take one
-out. Both checks refuse a list that names another installation than the one the
+The first reading is from before the cutover, and every run adds its own; none is
+ever taken out. Both checks refuse a list that names another installation than the one the
 run judges, one that does not name the first key, and one in which no reading ever
 showed it: its absence would show no end. A key id is not a secret, but the record shows only its last four
 characters. For SOV-G20 the run makes a cloud user of its own with one key and
@@ -606,8 +606,8 @@ falls back to the list of the standing installation.
 
 | Installation | Where the list lies |
 |---|---|
-| Fresh, in a flight | The fact `cloud_key_list` of the flight store: `ownci flight put -store <store> -run <flight run> -name cloud_key_list -from <file>`, written again with one reading more before each part |
-| Standing, gated by the repository's own runner | The file `/dev/shm/ownci-train/standing/cloud-keys.json` of the machine that gates it, beside the installation's logins |
+| Fresh, in a flight | The fact `cloud_key_list` of the flight store: begun by the flight with the first reading, before the cutover, and written again by part one and by a whole run with the readings they took |
+| Standing, gated by the repository's own runner | The file `/dev/shm/ownci-train/standing/cloud-keys-<env>.json` of the machine that gates it, beside the installation's logins. The end of the flight's gate lays it there, and every run adds its readings. It is in memory: a restart of the machine loses it, and the first reading cannot be taken again |
 | Any other run without a flight | The secret `ACCEPTANCE_CLOUD_KEY_LIST` of the environment `gate`: the file in base64, at most 48 KB, which is what such a secret holds |
 
 A flight without a list of its own says so in its summary and goes on without one.
@@ -616,10 +616,29 @@ argument or a variable, and packs it into the Secret of its Job; a list that is 
 long for that Secret (1 MiB, some ten thousand readings) stops the run with a
 sentence. A fact of the flight store holds 1 MiB, about 5,000 readings.
 
-The gate holds no cloud key, so it takes no reading itself. Whoever holds the
-new key takes it, for example with the verb `own-key-inspect` of
-`provider-identity`, and keeps only the fields above. `gate-parent-job.sh
-cloud-key-list` refuses a list with any other field, without the id of its
+No person takes a reading. `scripts/gate-parent-job.sh` takes them, with the key
+that the installation uses at that moment: the engine's program
+`provider-identity own-key-inspect` asks the cloud, in the engine's own Pod, and
+gets the key through a pipe. Only the fields above are kept.
+
+| Reading | Who takes it | With which key |
+|---|---|---|
+| The first one, before the cutover | `cloud-key-first`, in the flight, as soon as the installation has its clusters | The one it was created with, from the parent's engine |
+| Right before the suite, and every half hour while it runs | The Job on the parent, or `cloud-key-run` in a run without one | The one the first region uses now |
+
+Every run that judges SOV-G21 thus brings the reading of two hours after the
+cutover itself: a whole run that comes earlier waits for the rest of the two
+hours. Part two of a gate run takes none, because the logins it has are the old
+ones, which must be refused: an installation that is judged in two parts proves
+both checks in a later run, once it stands. The first key is never asked with
+once its replacement is recorded.
+
+A reading that fails is tried three times, then named in the summary with its
+reason, and the list stays as it was; a last reading older than an hour is
+refused by the checks. A cloud whose pack cannot read its own keys (`ownKey.api:
+none` in its profile) is named as not measured, and its key is not looked at.
+
+`gate-parent-job.sh cloud-key-list` refuses a list with any other field, without the id of its
 installation, with a key id that is not 8 to 32 capital letters and digits (no
 secret half of a key has that form) or with no reading. The run then ends before it judges anything, and nothing of the list is
 printed. In a Job on the parent only the container that runs the suite can read

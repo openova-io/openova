@@ -125,6 +125,18 @@
 #        secret ACCEPTANCE_CLOUD_KEY_LIST, which a machine hosted by GitHub gets). Writes it to <file>
 #        and prints file=<file>. No list: a warning that names both checks, file= and exit 0. A list that holds anything
 #        but the id of its installation, key ids, times and states: refused (exit 1), never printed. It may have any length.
+#   GATE_PARENT_KUBECONFIG=<f> gate-parent-job.sh cloud-key-first --id <deployment> --store <flight store> --run <flight run>
+#        The first reading of a new installation, before its cutover, as the fact cloud_key_list of the flight. The parent's
+#        engine still holds the key the installation was created with and asks the cloud with it. A list of this
+#        installation that the flight already holds stays. A cloud whose pack cannot read its own keys: said, exit 0.
+#        No reading after three tries: said, exit 1, and the flight goes on.
+#   gate-parent-job.sh cloud-key-run --out <folder> -- <command...>
+#        Runs the suite outside the parent's Job with the readings that the Job takes too: into a copy of the list
+#        ACCEPT_CLOUD_KEY_LIST, <folder>/cloud-keys.json, one right before the command and one every half hour while it
+#        runs, with the key that the installation of ACCEPT_KUBECONFIG_A uses now. Exit code of the command.
+#   gate-parent-job.sh cloud-key-keep --from <file> [--store <flight store> --run <flight run>] [--standing <file>]
+#        Puts that copy back where cloud-key-list took the list from. Only a list that carries on the one that is there is
+#        taken: the same installation, the same first key, every earlier reading as it was. Otherwise: said, exit 1.
 #   A discovery run (GATE_DISCOVERY=true: the input discovery of foundation-gate.yaml) does not wait:
 #        live_wait reads the chain's state once, the suite runs at once in every state but unreachable,
 #        and plan prints commit=false, result=NOT-MEASURED (FAIL for unreachable) and the line
@@ -1562,7 +1574,7 @@ chain_plan() {
 }
 
 inner_live() {
-  local rc f
+  local rc f keys=""
   trap '[ -e "$SHARED/probe.go" ] || touch "$SHARED/probe.skip"' EXIT
   # The parent's access has ended when part two judges, so no Job of the parent may be what judges it.
   case "${ACCEPT_PART:-}" in '') unset ACCEPT_PART ;; one) ;; *) die "a Job on the parent judges part one or a whole run, not part '$ACCEPT_PART'" ;; esac
@@ -1571,10 +1583,11 @@ inner_live() {
   [ "$(chain_plan "$CHAIN" | sed -n 's/^suite=//p')" = true ] || return 0
   # The suite, as scripts/acceptance-sovereign.sh runs it, from the files of the commit under test, with
   # the same inputs in every state: the suite is built from the candidate's tree, which may be older than
-  # this script, so the run gives it nothing new. The list of the cloud keys is there when the run was given one.
+  # this script, so the run gives it nothing new. The list of the cloud keys is there when the run was given one, and
+  # gets its readings here. The wait for the last of them comes before the session, which would grow old in it.
   export ACCEPT_KUBECONFIG_A="$KA" ACCEPT_KUBECONFIG_B="$KB" ACCEPT_MANIFEST=/opt/conformance/gates.json \
     ACCEPT_RUN_IN=cloud ACCEPT_REPO_ROOT="$CANDIDATE_ROOT" ACCEPT_CONSOLE="${ACCEPT_CONSOLE:-https://console.$ENV_LABEL.omani.works}"
-  if [ -s "$CLOUD_KEYS_MOUNT/$CLOUD_KEYS_FILE" ]; then export ACCEPT_CLOUD_KEY_LIST="$CLOUD_KEYS_MOUNT/$CLOUD_KEYS_FILE"; fi
+  if [ -s "$CLOUD_KEYS_MOUNT/$CLOUD_KEYS_FILE" ]; then keys="$CLOUD_KEYS_MOUNT/$CLOUD_KEYS_FILE"; key_settle; fi
   mkdir -p "$SCRATCH/record"
   CATALYST_SESSION="$(cat "$SECRET_DIR/session" 2>/dev/null || true)"
   : > "$SCRATCH/mint.err"
@@ -1584,7 +1597,7 @@ inner_live() {
     { echo "the session is empty: no owner session was given and none could be minted"; cat "$SCRATCH/mint.err"; } | tee "$SCRATCH/acceptance.log"
     rc=3
   else
-    (cd "$CANDIDATE_ROOT" && sovereign-acceptance run --env "$ENV_LABEL" --record --record-dir "$SCRATCH/record") | tee "$SCRATCH/acceptance.log"
+    (cd "$CANDIDATE_ROOT" && with_key_readings "$keys" sovereign-acceptance run --env "$ENV_LABEL" --record --record-dir "$SCRATCH/record") | tee "$SCRATCH/acceptance.log"
     rc=${PIPESTATUS[0]}
   fi
   unset CATALYST_SESSION
@@ -1600,6 +1613,7 @@ inner_live() {
     [ -f "$f" ] && emit_file "record/$(basename "$f")" "$f"
   done
   emit_file sso/result.json "$SCRATCH/sso/result.json"
+  emit_file "$CLOUD_KEYS_FILE" "$SCRATCH/$CLOUD_KEYS_FILE"
 }
 
 # record_not_run: adds to the record $1 the check $3 as not run (status SKIP, with the reason $4), when nothing measured
@@ -1894,6 +1908,262 @@ cmd_cloud_key_list() {
   echo "file=$out"
 }
 
+# ---------------------------------------------------------------- the readings of the cloud keys (SOV-G20, SOV-G21)
+# A reading says which keys the cloud user of an installation has, and which key asked. The engine's own program
+# provider-identity asks the cloud, in the engine's Pod; the gate hands it the key in use through a pipe and keeps ids,
+# states and times. The key is held in one variable of this shell that no other program inherits: never in a file, an
+# argument, an environment or a message. What kubectl, jq and that program print on an error is thrown away, for it can
+# repeat what they were given: a person reads the sentence of the exit code instead.
+KEY_CALL_SECONDS=60     # the bound of one call to the cloud
+KEY_RETRY_SECONDS=10    # the pause before a reading that failed is tried again, twice
+KEY_EVERY_SECONDS=1800  # a suite runs for hours, and its checks refuse a reading older than one
+KEY_SETTLE_SECONDS=7200 # SOV-G21 wants a reading at least two hours after the cutover (sharedKeySettle of the suite)
+KEY_READING="" KEY_WHY="" KEY_ID_FIELD="" KEY_SECRET_FIELD=""
+
+keys_say() { # a sentence for the people who read the run: its log, and its summary
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "Cloud keys: $*" >&2; printf 'Cloud keys: %s\n\n' "$*" >> "$GITHUB_STEP_SUMMARY"; else summ "Cloud keys: $*" >&2; fi
+}
+key_read() { # key_read KUBECONFIG ARGS...: kubectl, bounded, without its messages
+  local cfg="$1"
+  shift
+  timeout -k 5 "${GATE_READ_SECONDS:-20}" kubectl --kubeconfig "$cfg" "$@" 2> /dev/null
+}
+
+own_key_of() { # own_key_of CLOUD NAME: a value of ownKey in the profile of the cloud's pack, one flow map on one line
+  local f="$CANDIDATE_ROOT/infra/providers/$1/profile.yaml" map v
+  [ -r "$f" ] && map="$(sed -n 's/^[^#]*ownKey: {\([^{}]*\)}.*/\1/p' "$f")" && [ -n "$map" ] && [ "$(wc -l <<< "$map")" = 1 ] || return 1
+  v="$(tr ',' '\n' <<< "$map" | sed -n "s/^ *$2: *//p" | tr -d '" ')"
+  [[ "$v" =~ ^[a-z][a-z0-9_]*$ ]] && echo "$v"
+}
+
+# key_pack CLOUD: the two fields of the cloud's own key. 3: the pack of this cloud cannot read its own keys, said in KEY_WHY.
+key_pack() {
+  local api
+  KEY_ID_FIELD="" KEY_SECRET_FIELD=""
+  [[ "$1" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || { KEY_WHY="the installation names no cloud"; return 1; }
+  api="$(own_key_of "$1" api)" || { KEY_WHY="the pack of the cloud $1 does not say that it reads its own keys: they are not measured"; return 3; }
+  [ "$api" != none ] || { KEY_WHY="the pack of the cloud $1 cannot read its own keys: they are not measured"; return 3; }
+  KEY_ID_FIELD="$(own_key_of "$1" keyIdField)" && KEY_SECRET_FIELD="$(own_key_of "$1" keySecretField)" \
+    || { KEY_WHY="the pack of the cloud $1 does not name the fields of its own key"; return 1; }
+}
+
+# key_reading CLOUD FIRST REPLACED_AT KUBECONFIG NAMESPACE, after key_pack, with the credential as a JSON object on
+# standard input: one reading into KEY_READING. 3: the cloud's keys cannot be read; 1: no reading, and KEY_WHY says why.
+# FIRST is never asked with once its replacement is recorded: a call is a use, and its quiet time would start again.
+key_reading() {
+  local cred id at rc
+  KEY_READING=""
+  cred="$(jq -ce --arg i "$KEY_ID_FIELD" --arg s "$KEY_SECRET_FIELD" '{($i): .[$i], ($s): .[$s]} | select(all(.[]; type == "string" and length > 0))' 2> /dev/null)" \
+    || { KEY_WHY="the key in use could not be read"; return 1; }
+  id="$(printf '%s' "$cred" | jq -r --arg i "$KEY_ID_FIELD" '.[$i]' 2> /dev/null)"
+  [[ "$id" =~ ^[A-Z0-9]{8,32}$ ]] || { KEY_WHY="the id of the key in use has not the form of a key id"; return 1; }
+  if [ -n "$3" ] && [ "$id" = "$2" ]; then
+    KEY_WHY="the key in use is still the first one although its replacement is recorded: the cloud is not asked with it, for that would be a use of it"; return 1
+  fi
+  at="$(date -u -d "@$(now)" +%Y-%m-%dT%H:%M:%SZ)" # before the call: a reading is never younger than it says
+  KEY_READING="$(printf '%s' "$cred" | jq -c '{credentials: .}' 2> /dev/null \
+    | timeout -k 5 "$KEY_CALL_SECONDS" kubectl --kubeconfig "$4" -n "$5" exec -i deploy/catalyst-api -- /usr/local/bin/provider-identity own-key-inspect --provider "$1" 2> /dev/null \
+    | jq -ce --arg at "$at" --arg id "$id" '{at: $at, signedWith: $id, keys: [.keys[] | {keyId, active}]} | select(any(.keys[]; .keyId == $id))' 2> /dev/null
+    p=("${PIPESTATUS[@]}"); [ "${p[2]}" = 0 ] || exit "${p[2]}"; [ "${p[3]}" = 0 ] || exit 90)"
+  rc=$?
+  [ "$rc" != 0 ] || return 0
+  KEY_READING=""
+  case "$rc" in
+    4) KEY_WHY="the engine cannot read the keys of the cloud $1: they are not measured"; return 3 ;;
+    5) KEY_WHY="the key in use has not the right to read the keys of its user" ;;
+    6) KEY_WHY="the cloud answered that a limit is reached" ;;
+    7) KEY_WHY="the cloud does not know the user of the key in use" ;;
+    8) KEY_WHY="the cloud refused the key in use" ;;
+    90) KEY_WHY="the answer is no list of keys that holds the key that asked" ;;
+    124 | 137) KEY_WHY="no answer within $KEY_CALL_SECONDS seconds" ;;
+    126 | 127) KEY_WHY="the engine is older than the program that reads the keys" ;;
+    *) KEY_WHY="the program that reads the keys ended with exit code $rc" ;;
+  esac
+  return 1
+}
+
+key_add() { # key_add LIST: KEY_READING behind the readings of LIST, in one move: whoever reads the list meanwhile sees a whole one
+  ( umask 077; printf '%s' "$KEY_READING" | jq -c --slurpfile l "$1" '. as $r | $l[0] | .readings += [$r]' > "$1.new" 2> /dev/null ) \
+    && jq -se "$CLOUD_KEYS_SHAPE" "$1.new" > /dev/null 2>&1 && mv -f "$1.new" "$1" && return 0
+  rm -f "$1.new"
+  KEY_WHY="the reading is not one of ids, times and states alone"
+  return 1
+}
+
+# key_region LIST: one reading of the installation itself, with the key its first region uses now (Secret
+# flux-system/cloud-credentials; the cutover recorded which of its keys holds which field), added to LIST.
+key_region() {
+  local status cloud map
+  KEY_WHY="the installation does not say which cloud it runs on"
+  cloud="$(key_read "$KA" -n flux-system get configmap sovereign-variables -o json | jq -er '.data.PROVIDER' 2> /dev/null)" || return 1
+  key_pack "$cloud" || return
+  KEY_WHY="the installation's record of its cloud key could not be read"
+  status="$(key_read "$KA" -n catalyst get configmap self-sovereign-cutover-status -o json | jq -ce '.data' 2> /dev/null)" || return 1
+  KEY_WHY="the cutover has not recorded where the key in use lies"
+  map="$(jq -ce '.["pivot.bootstrapSecretKeys"] | fromjson | select(type == "object" and length > 0 and all(.[]; type == "string"))' 2> /dev/null <<< "$status")" || return 1
+  key_reading "$cloud" "$(jq -r '.firstKeyId' "$1")" "$(jq -r '.["cloudKey.replacedAt"] // ""' <<< "$status")" "$KA" catalyst-system \
+    < <(key_read "$KA" -n flux-system get secret cloud-credentials -o json | jq -c --argjson map "$map" '.data as $d | $map | map_values($d[.] // "" | @base64d)' 2> /dev/null) || return
+  key_add "$1"
+}
+
+key_tried() { # key_tried COMMAND...: a reading, tried three times; its exit code. 3 (not measured) is an answer
+  local i rc
+  for i in 1 2 3; do
+    "$@"; rc=$?
+    [ "$rc" = 1 ] && [ "$i" != 3 ] || return "$rc"
+    sleep "$KEY_RETRY_SECONDS"
+  done
+}
+
+# key_settle: SOV-G21 wants a reading of two hours after the cutover, so a run that comes earlier waits for the rest of
+# them, before it reads, and says so once a minute. Only where that check is judged here: a whole run that waits at all, a
+# manifest that holds the row with its needs met, and a key that is not this installation's alone (SOV-G20 judges that one).
+key_settle() {
+  local done left
+  if part_one || discovery_run; then return 0; fi
+  jq -e --arg c ",${ACCEPT_CAPABILITIES:-}," 'any(.checks[]; .id == "SOV-G21" and (.state == "required" or .state == "expected-fail")
+    and (.runs_in | index("cloud")) and all(.needs[]?; . as $n | $c | contains(",\($n),")))' "${ACCEPT_MANIFEST:-/dev/null}" > /dev/null 2>&1 || return 0
+  done="$(key_read "$KA" -n catalyst get configmap self-sovereign-cutover-status -o json \
+    | jq -er '.data | select(.["cloudKey.shared"] != "false") | .cutoverFinishedAt // empty | sub("[.][0-9]+Z$"; "Z") | fromdate' 2> /dev/null)" || return 0
+  left=$(( done + KEY_SETTLE_SECONDS + 60 - $(now) ))
+  [ "$left" -le "$KEY_SETTLE_SECONDS" ] || left="$KEY_SETTLE_SECONDS"
+  done=$(( $(now) + left ))
+  while left=$(( done - $(now) )); [ "$left" -gt 0 ]; do
+    echo "gate: waiting until the cutover ended two hours ago, when SOV-G21 wants the cloud keys read again; $(( (left + 59) / 60 )) minutes left" >&2
+    sleep "$(( left < 50 ? left : 50 ))"
+  done
+}
+
+key_refresh() { # key_refresh LIST: a reading every KEY_EVERY_SECONDS until it is stopped, and then its pause ends with it
+  local s=""
+  trap '[ -z "$s" ] || kill "$s" 2> /dev/null; exit 0' TERM
+  while :; do
+    sleep "$KEY_EVERY_SECONDS" & s=$!
+    wait "$s"; s=""
+    # In the background too, so that the end of the suite does not wait for a slow cloud.
+    { key_tried key_region "$1" || echo "cloud keys: no reading at $(date -u +%H:%MZ): $KEY_WHY"; } & s=$!
+    wait "$s"; s=""
+  done
+}
+
+# with_key_readings LIST COMMAND...: the suite with a reading taken right before it and every half hour while it runs.
+# They go into a copy of LIST that the suite reads and the run keeps ($SCRATCH/cloud-keys.json). Without a list nothing is read and the
+# command runs as it is. A reading that fails never stops the run and is never replaced by anything: the list stays as it
+# was handed over, and the suite itself refuses one whose last reading is older than an hour. Returns the command's exit code.
+with_key_readings() {
+  local list="$1" copy="$SCRATCH/$CLOUD_KEYS_FILE" log="$SCRATCH/cloud-keys.log" rc pid=""
+  shift
+  if [ -z "$list" ] || [ ! -s "$list" ]; then "$@"; return; fi
+  ( umask 077; cat "$list" > "$copy.new" && mv -f "$copy.new" "$copy" ) || { keys_say "the list could not be copied, so no reading is taken"; "$@"; return; }
+  export ACCEPT_CLOUD_KEY_LIST="$copy"
+  key_settle
+  key_tried key_region "$copy"; rc=$?
+  case "$rc" in
+    0) keys_say "read right before the suite; the list holds $(jq '.readings | length' "$copy") readings" ;;
+    3) keys_say "$KEY_WHY. The list stays as it was handed over" ;;
+    *) keys_say "no reading before the suite: $KEY_WHY. The list stays as it was handed over, and one older than an hour is refused" ;;
+  esac
+  # Its output goes to a file: a child that outlives it must not hold the pipe the suite writes into.
+  if [ "$rc" != 3 ]; then key_refresh "$copy" > "$log" 2>&1 < /dev/null & pid=$!; fi
+  "$@"; rc=$?
+  if [ -n "$pid" ]; then kill -TERM "$pid" 2> /dev/null; wait "$pid" 2> /dev/null; cat "$log" >&2; fi
+  return "$rc"
+}
+
+# cmd_cloud_key_run: see the head of this file; inner_live does the same in the Job.
+cmd_cloud_key_run() {
+  [ "${1:-}" = --out ] && [ -n "${2:-}" ] && [ "${3:-}" = -- ] && [ $# -gt 3 ] || usage
+  SCRATCH="$2" KA="${ACCEPT_KUBECONFIG_A:-}" CANDIDATE_ROOT="${ACCEPT_REPO_ROOT:-$PWD}"
+  shift 3
+  mkdir -p "$SCRATCH" || die "the folder $SCRATCH cannot be written"
+  rm -f "$SCRATCH/$CLOUD_KEYS_FILE"
+  with_key_readings "${ACCEPT_CLOUD_KEY_LIST:-}" "$@"
+}
+
+key_flags() { # the flags of cloud-key-first and cloud-key-keep
+  KEYS_FROM="" KEYS_STANDING="" DEPLOYMENT="" STORE="" RUN_OF_FLIGHT=""
+  while [ $# -gt 1 ]; do
+    case "$1" in --from) KEYS_FROM="$2" ;; --id) DEPLOYMENT="$2" ;; --store) STORE="$2" ;; --run) RUN_OF_FLIGHT="$2" ;; --standing) KEYS_STANDING="$2" ;; *) usage ;; esac
+    shift 2
+  done
+  [ $# = 0 ] || usage
+}
+
+key_parent() { # key_parent LIST: the first reading of the installation DEPLOYMENT, as a new list in LIST
+  local cfg="$GATE_PARENT_KUBECONFIG" cloud
+  KEY_WHY="the parent's record of the installation could not be read"
+  cloud="$(key_read "$cfg" -n catalyst exec deploy/catalyst-api -- sh -c 'cat "${CATALYST_DEPLOYMENTS_DIR:-/var/lib/catalyst/deployments}/$1.json"' sh "$DEPLOYMENT" \
+    | jq -er '.request | .regions[0].provider // .provider' 2> /dev/null)" || return 1
+  key_pack "$cloud" || return
+  key_reading "$cloud" "" "" "$cfg" catalyst \
+    < <(key_read "$cfg" -n catalyst exec deploy/catalyst-api -- sh -c 'cat "${CATALYST_TOFU_WORKDIR:-/var/lib/catalyst/tofu}/$1/tofu.auto.tfvars.json"' sh "$DEPLOYMENT") || return
+  printf '%s' "$KEY_READING" | jq -c --arg d "$DEPLOYMENT" '{deploymentId: $d, firstKeyId: .signedWith, readings: []}' > "$1" 2> /dev/null && key_add "$1"
+}
+
+# cmd_cloud_key_first: see the head of this file.
+cmd_cloud_key_first() {
+  local d rc=0
+  key_flags "$@"
+  [[ "$DEPLOYMENT" =~ ^[0-9a-f]{16}$ ]] && [ -n "$STORE" ] && [ -n "$RUN_OF_FLIGHT" ] && [ -r "${GATE_PARENT_KUBECONFIG:-}" ] || usage
+  umask 077
+  d="$(mktemp -d)"
+  ownci flight get -store "$STORE" -run "$RUN_OF_FLIGHT" -name cloud_key_list -to "$d/was" 2> /dev/null || rc=$?
+  case "$rc" in 0 | 3) ;; *) rm -rf "$d"; keys_say "the flight store gives no answer (exit $rc), so no first reading is taken"; return 1 ;; esac
+  # A flight that is played again keeps its first reading, for the one that is taken later is not from the beginning.
+  if [ "$rc" = 0 ] && jq -se "$CLOUD_KEYS_SHAPE and .[0].deploymentId == \"$DEPLOYMENT\"" "$d/was" > /dev/null 2>&1; then
+    rm -rf "$d"; echo "gate: the flight holds the list of this installation already" >&2; return 0
+  fi
+  key_tried key_parent "$d/list"; rc=$?
+  if [ "$rc" = 0 ]; then
+    if ownci flight put -store "$STORE" -run "$RUN_OF_FLIGHT" -name cloud_key_list -from "$d/list" > /dev/null; then
+      keys_say "the first reading is taken, before the cutover"
+    else
+      KEY_WHY="the flight store did not take it" rc=1
+    fi
+  fi
+  rm -rf "$d"
+  case "$rc" in
+    0) return 0 ;;
+    3) keys_say "$KEY_WHY, and SOV-G20 and SOV-G21 are not proven for this installation"; return 0 ;;
+    *) keys_say "no first reading: $KEY_WHY. Without one SOV-G20 and SOV-G21 cannot pass for this installation"; return 1 ;;
+  esac
+}
+
+# cmd_cloud_key_keep: see the head of this file.
+cmd_cloud_key_keep() {
+  local d rc=0
+  key_flags "$@"
+  [ -n "$KEYS_FROM" ] || usage
+  [ -s "$KEYS_FROM" ] || { echo "gate: this run added no reading of the cloud keys" >&2; return 0; }
+  umask 077
+  d="$(mktemp -d)"
+  if [ -n "$RUN_OF_FLIGHT" ]; then
+    ownci flight get -store "$STORE" -run "$RUN_OF_FLIGHT" -name cloud_key_list -to "$d/was" 2> /dev/null || rc=$?
+  elif [ -n "$KEYS_STANDING" ]; then
+    if [ -e "$KEYS_STANDING" ]; then cat "$KEYS_STANDING" > "$d/was" || rc=1; else rc=3; fi
+  else
+    rm -rf "$d"; keys_say "the readings of this run are kept nowhere: it has no flight and judges no installation that stands on this machine"; return 0
+  fi
+  KEY_WHY=""
+  case "$rc" in
+    0) # Only more readings: a list of another installation, or one that lost a reading, never takes the place of what is there.
+      jq -se "$CLOUD_KEYS_SHAPE" "$KEYS_FROM" > /dev/null 2>&1 && jq -ne --slurpfile was "$d/was" --slurpfile new "$KEYS_FROM" \
+        '$was[0] as $w | $new[0] as $n | $n.deploymentId == $w.deploymentId and $n.firstKeyId == $w.firstKeyId and $n.readings[:($w.readings | length)] == $w.readings' > /dev/null 2>&1 \
+        || KEY_WHY="they do not carry on the list that is there" ;;
+    3) [ -z "$RUN_OF_FLIGHT" ] && jq -se "$CLOUD_KEYS_SHAPE" "$KEYS_FROM" > /dev/null 2>&1 || KEY_WHY="there is no list that they carry on" ;;
+    *) KEY_WHY="the list that is there cannot be read" ;;
+  esac
+  if [ -n "$KEY_WHY" ]; then :
+  elif [ -n "$RUN_OF_FLIGHT" ]; then
+    ownci flight put -store "$STORE" -run "$RUN_OF_FLIGHT" -name cloud_key_list -from "$KEYS_FROM" > /dev/null || KEY_WHY="the flight store did not take them"
+  else
+    cat "$KEYS_FROM" > "$KEYS_STANDING.new" && mv -f "$KEYS_STANDING.new" "$KEYS_STANDING" || KEY_WHY="the file of the standing installation could not be written"
+  fi
+  rm -rf "$d"
+  [ -z "$KEY_WHY" ] || { keys_say "the readings of this run are not kept: $KEY_WHY"; return 1; }
+  echo "gate: the list of the cloud keys is kept with $(jq '.readings | length' "$KEYS_FROM") readings" >&2
+}
+
 # ---------------------------------------------------------------- the record of part one, between the parts
 store_put() { ownci flight put -store "$STORE" -run "$RUN_OF_FLIGHT" -name "$1" -from - > /dev/null; }
 part_flags() { # the flags of seal and unseal
@@ -2123,6 +2393,12 @@ a=" $* "
 case "$a" in
   *" get namespace kube-system -o jsonpath="*) echo 2026-11-19T20:00:00Z ;;
   *" get namespace kube-system -o name "*) echo namespace/kube-system ;;
+  *" get configmap self-sovereign-cutover-status -o json "*) cat "$S/keys/status" 2>/dev/null || exit 1 ;;
+  *" get configmap sovereign-variables -o json "*) cat "$S/keys/variables" 2>/dev/null || exit 1 ;;
+  *" get secret cloud-credentials -o json "*) cat "$S/keys/secret" 2>/dev/null || exit 1 ;;
+  *" exec deploy/catalyst-api -- sh -c "*CATALYST_DEPLOYMENTS_DIR*" sh 0123456789abcdef ") cat "$S/keys/record" ;;
+  *" exec deploy/catalyst-api -- sh -c "*CATALYST_TOFU_WORKDIR*" sh 0123456789abcdef ") cat "$S/keys/tfvars" ;;
+  *" exec -i deploy/catalyst-api -- /usr/local/bin/provider-identity own-key-inspect --provider aws ") exec "$S/keys/cloud" ;;
   *" get configmap self-sovereign-cutover-status "*releaseHold*) cat "$S/hold" 2>/dev/null ;;
   *" get configmap self-sovereign-cutover-status "*)
     [ ! -f "$S/clock" ] || echo $(( $(cat "$S/clock") + 60 )) > "$S/clock"
@@ -2417,7 +2693,7 @@ v="$2"; shift 2
 while [ $# -gt 1 ]; do case "$1" in -store) s="$2" ;; -run) r="$2" ;; -name) n="$2" ;; -from | -to) f="$2" ;; esac; shift 2; done
 [ "$v" != get ] || [ -d "$s" ] || exit 3 # as the runner's: no store holds no fact
 [ "$(cat "$s/.run")" = "$r" ] || { echo "ownci flight: refused" >&2; exit 2; }
-case "$v" in put) cat > "$s/$n" ;; get) [ -e "$s/$n" ] || exit 3; cp "$s/$n" "$f" ;; esac
+case "$v" in put) [ "$f" = - ] || exec < "$f"; cat > "$s/$n" ;; get) [ -e "$s/$n" ] || exit 3; cp "$s/$n" "$f" ;; esac
 STUB
   sed -i 's/^\[ "\$(cat/[ "$v" != end ] || { : > "$s\/.ended"; exit; }\n&/' "$T/bin/ownci"
   chmod +x "$T/bin/ownci"
@@ -3548,7 +3824,9 @@ STUB
     && mans "$ck/b" browser "$BI" "$ck/list.json" && ! grep -q -e '"cloud-keys' -e ACCEPT_CLOUD_KEY_LIST -e "$(base64 -w0 < "$ck/list.json")" "$ck/b/job.json" "$ck/b/secret.json" \
     && ! mans "$ck/gone" live "$PI" "$ck/not-there" 2> /dev/null
   ok $? "cloud keys: a live Job without a list is as before, a browser Job never gets one, and a list that is not there stops the run"
-  # The suite in the container gate: its inputs with the list, and the ones of today without it.
+  # The suite in the container gate: its inputs with the list, and the ones of today without it. This installation names
+  # no cloud, so no reading is taken.
+  local KEY_RETRY_SECONDS=0
   echo 'true||gitea-token-mint|||||' > "$T/chain.seq"
   u=''
   CLOUD_KEYS_MOUNT="$ck/none"; state nokeys '' 30; ran nokeys yes complete true PASS complete || u="$u without"
@@ -3572,12 +3850,206 @@ STUB
   grep -q '^      ACCEPTANCE_CLOUD_KEY_LIST:' "$gw" || u="$u not-declared"
   # A standing installation: its two runs say that they judge it, and only such a run names the file. Part two is a flight's.
   [ "$(grep -c '^    uses: ./.github/workflows/foundation-gate.yaml$' "$sw")" = 2 ] && [ "$(grep -c '^      standing_run: true ' "$sw")" = 2 ] \
-    && [ "$(grep -c -F "STANDING_LIST: \${{ inputs.standing_run && '/dev/shm/ownci-train/standing/cloud-keys.json' || '' }}" "$gw")" = 1 ] \
-    && [ "$(grep -c -F -- '--run "$FLIGHT_RUN" --standing "$STANDING_LIST"' "$gw")" = 1 ] && ! grep -q STANDING_LIST "$ck/job" || u="$u standing"
+    && [ "$(grep -c -F "[ \"\$STANDING_RUN\" != true ] || standing=\"/dev/shm/ownci-train/standing/cloud-keys-\$GATE_ENV.json\"" "$gw")" = 2 ] \
+    && [ "$(grep -c -F -- '--run "$FLIGHT_RUN" --standing "$standing"' "$gw")" = 2 ] && ! grep -q STANDING_RUN "$ck/job" || u="$u standing"
   mkdir -p "$T/part/two/key"; touch "$T/part/two/key/cloud-keys.json" "$T/part/two/key/left"
   ( export PART_KEYS="$T/part/two/key" KA=a KB=b MAILBOX=c PARTIAL=/dev/null; bash --noprofile --norc -eo pipefail -c "$logins" ) > /dev/null 2>&1
   [ -e "$T/part/two/key/cloud-keys.json" ] && [ ! -e "$T/part/two/key/left" ] || u="$u shredded"
   [ -z "$u" ]; ok $? "cloud keys: part one, a whole run and part two get the list before they begin to judge, and a standing installation hands its own over$u"
+
+  # The readings of the cloud keys (FND-719), with a stand-in for the cloud: its file live holds the user's keys and the
+  # secret half that belongs to each, and it answers a call only for a pair that fits. It writes down who asked. The
+  # file mode makes it fail as the engine's program can: an exit code, with the credential in its error and its output.
+  local kd="$T/keys" kf kk kl HALF_1 HALF_2
+  HALF_1="$(printf 'aB3x%.0s' {1..10})" HALF_2="$(printf 'Zq7/%.0s' {1..10})"
+  mkdir -p "$kd" "$T/kcand/infra/providers/aws" "$T/kcand/infra/providers/huawei"
+  cp "$TOOLS/infra/providers/aws/profile.yaml" "$T/kcand/infra/providers/aws/"; cp "$TOOLS/infra/providers/huawei/profile.yaml" "$T/kcand/infra/providers/huawei/"
+  cat > "$kd/cloud" <<'STUB'
+#!/usr/bin/env bash
+k="$STUB_DIR/keys"; in="$(cat)"; id="$(jq -r .credentials.aws_access_key <<< "$in")"
+echo "$id" >> "$k/asked"
+[ "$(jq -c '.credentials | keys' <<< "$in")" = '["aws_access_key","aws_secret_key"]' ] || { echo more fields than the pack takes >> "$k/asked"; exit 2; }
+if [ -s "$k/mode" ]; then echo "provider-identity: $in"; echo "provider-identity: refused $in" >&2; exit "$(cat "$k/mode")"; fi
+jq -e --argjson in "$in" '.halves[$in.credentials.aws_access_key] == $in.credentials.aws_secret_key' "$k/live" > /dev/null || { echo "refused: $in" >&2; exit 8; }
+jq -c --argjson in "$in" '{user: "u", keys: [.keys[] | . + {createdAt: "2025-11-20T00:00:00Z", lastUsedAt: "2025-11-20T00:00:00Z", note: $in.credentials.aws_secret_key}]}' "$k/live"
+STUB
+  chmod +x "$kd/cloud"
+  local K1=AKIAFIRSTKEY0001 K2=AKIASECONDKEY002 KID=0123456789abcdef
+  keys_reset() { # an installation on aws with its first key, which something else uses too, before its cutover
+    rm -rf "$kd/asked" "$kd/mode" "$kd/store" "$kd/run" "$kd/standing.json" "$kd/ran"; : > "$kd/asked"; : > "$kd/said"; : > "$kd/all"
+    mkdir -p "$kd/store" "$kd/run"; echo flight-1 > "$kd/store/.run"; echo 1763600400 > "$kd/now"; reset_stub
+    jq -nc --arg a "$K1" --arg s "$HALF_1" '{halves: {($a): $s}, keys: [{keyId: $a, active: true}]}' > "$kd/live"
+    jq -nc --arg a "$K1" --arg s "$HALF_1" '{aws_access_key: $a, aws_secret_key: $s, region: "x", other_password: $s}' > "$kd/tfvars"
+    echo '{"request": {"regions": [{"provider": "aws"}]}}' > "$kd/record"
+    echo '{"data": {"PROVIDER": "aws"}}' > "$kd/variables"
+    jq -nc --arg a "$K1" --arg s "$HALF_1" '{data: {"access-key": ($a | @base64), "secret-key": ($s | @base64), more: ($s | @base64)}}' > "$kd/secret"
+    status_is '{}'
+  }
+  status_is() { jq -nc --argjson more "$1" '{data: ({"pivot.bootstrapSecretKeys": "{\"aws_access_key\":\"access-key\",\"aws_secret_key\":\"secret-key\"}", "cloudKey.shared": "true"} + $more)}' > "$kd/status"; }
+  second_key() { # the installation runs on a second key; the first one is still there
+    jq -nc --arg a "$K1" --arg b "$K2" --arg s "$HALF_1" --arg t "$HALF_2" '{halves: {($a): $s, ($b): $t}, keys: [{keyId: $a, active: true}, {keyId: $b, active: true}]}' > "$kd/live"
+    jq -nc --arg a "$K2" --arg s "$HALF_2" '{data: {"access-key": ($a | @base64), "secret-key": ($s | @base64)}}' > "$kd/secret"
+  }
+  keyed() { # keyed COMMAND...: a command of this file with the stub clock; its output in all
+    ( export GITHUB_STEP_SUMMARY="$kd/said" ENV_LABEL=envone ACCEPT_KUBECONFIG_A="$T/sec/ka" ACCEPT_CAPABILITIES="${CAPS-multi-region}" ACCEPT_MANIFEST="$kd/gates.json"
+      CANDIDATE_ROOT="$T/kcand"; export ACCEPT_REPO_ROOT="$T/kcand"
+      now() { cat "$kd/now"; }
+      "$@" ) >> "$kd/all" 2>&1
+  }
+  firsted() { keyed cmd_cloud_key_first --id "${1:-$KID}" --store "$kd/store" --run flight-1; }
+  # What the stand-in suite sees: the readings in its list when it starts.
+  printf '%s\n' '#!/usr/bin/env bash' '[ -z "${ACCEPT_CLOUD_KEY_LIST:-}" ] || jq -c ".readings | length" "$ACCEPT_CLOUD_KEY_LIST" >> "$STUB_DIR/keys/ran"' \
+    'env | grep -e aB3x -e Zq7 && echo leaked >> "$STUB_DIR/keys/ran"' '[ -z "${WAIT_FOR:-}" ] || for i in $(seq 100); do [ "$(jq ".readings | length" "$ACCEPT_CLOUD_KEY_LIST")" -lt "$WAIT_FOR" ] || break; sleep 0.1; done' \
+    'exit "${SUITE_RC:-0}"' > "$kd/suite"; chmod +x "$kd/suite"
+  suited() { ( export ACCEPT_CLOUD_KEY_LIST="$1"; keyed cmd_cloud_key_run --out "$kd/run" -- "$kd/suite" ); }
+  clean() { # no secret half anywhere: not in a file of the run, a message, the summary or an argument, packed or not
+    ! grep -r -q -F -e "$HALF_1" -e "$HALF_2" -e "$(printf %s "$HALF_1" | base64 | cut -c1-48)" -e "$(printf %s "$HALF_2" | base64 | cut -c1-48)" \
+      "$kd/all" "$kd/said" "$kd/store" "$kd/run" "$T/calls" "$kd/ran" "$kd/standing.json" 2> /dev/null && ! grep -q leaked "$kd/ran" 2> /dev/null
+  }
+  echo '{"checks": []}' > "$kd/gates.json"
+  u=''
+  ( CANDIDATE_ROOT="$TOOLS"; n_p=0
+    for kf in "$TOOLS"/infra/providers/*/profile.yaml; do
+      n_p=$((n_p + 1)); kk="$(basename "$(dirname "$kf")")"; key_pack "$kk"; kl=$?
+      if [ "$(own_key_of "$kk" api)" = none ]; then [ "$kl" = 3 ] && [[ "$KEY_WHY" == *"the cloud $kk cannot read its own keys"*"not measured"* ]] || exit 1
+      else [ "$kl" = 0 ] && grep -q "key: $KEY_ID_FIELD," "$kf" && grep -q "key: $KEY_SECRET_FIELD," "$kf" || exit 1; fi
+    done
+    [ "$n_p" -ge 5 ] && [ "$(own_key_of aws api)" = caller ] && ! key_pack ../aws && ! key_pack '' ) || u=' packs'
+  [ -z "$u" ]; ok $? "cloud keys: for every pack the gate reads from its profile whether the cloud reads its own keys, and which fields hold them$u"
+
+  # The three readings, as a flight and the installation that stands after it take them.
+  keys_reset; u=''
+  firsted && jq -e --arg d "$KID" --arg k "$K1" '. == {deploymentId: $d, firstKeyId: $k, readings: [{at: "2025-11-20T01:00:00Z", signedWith: $k, keys: [{keyId: $k, active: true}]}]}' "$kd/store/cloud_key_list" > /dev/null || u="$u first"
+  kf="$(cat "$kd/store/cloud_key_list")"; echo 1763604000 > "$kd/now"
+  firsted && [ "$(cat "$kd/store/cloud_key_list")" = "$kf" ] && [ "$(wc -l < "$kd/asked")" = 1 ] || u="$u played-again"
+  # the gate of the flight: the cutover ended at 05:00, and the run comes at 05:30
+  status_is '{"cutoverFinishedAt": "2025-11-20T05:00:00Z"}'; echo 1763616600 > "$kd/now"
+  ( cmd_cloud_key_list --out "$kd/run/list" --store "$kd/store" --run flight-1 ) > /dev/null 2>&1; suited "$kd/run/list" || u="$u flight"
+  keyed cmd_cloud_key_keep --from "$kd/run/cloud-keys.json" --store "$kd/store" --run flight-1 || u="$u kept"
+  cp "$kd/store/cloud_key_list" "$kd/standing.json"; rm -rf "$kd/run"; mkdir -p "$kd/run"
+  # the gate of the installation that stands, two hours and a half after the cutover
+  echo 1763623800 > "$kd/now"
+  ( cmd_cloud_key_list --out "$kd/run/list" --standing "$kd/standing.json" ) > /dev/null 2>&1; suited "$kd/run/list" || u="$u standing"
+  keyed cmd_cloud_key_keep --from "$kd/run/cloud-keys.json" --standing "$kd/standing.json" || u="$u standing-kept"
+  [ "$(jq -c '[.readings[].at]' "$kd/standing.json")" = '["2025-11-20T01:00:00Z","2025-11-20T05:30:00Z","2025-11-20T07:30:00Z"]' ] && [ "$(stat -c %a "$kd/standing.json")" = 600 ] || u="$u three"
+  [ "$(paste -sd' ' - < "$kd/ran")" = '2 3' ] && [ "$(sort -u "$kd/asked")" = "$K1" ] || u="$u before-the-suite"
+  jq -se "$CLOUD_KEYS_SHAPE" "$kd/standing.json" > /dev/null && clean || u="$u secret"
+  [ -z "$u" ]; ok $? "cloud keys: the program takes the three readings, before the cutover, after it and right before each suite; no person touches the list, and no secret half is in a list, a message or an argument$u"
+
+  # Each way a reading can fail: the list stays as it was, the suite runs, and the sentence holds nothing of what was answered.
+  u=''
+  for kk in 1 2 4 5 6 7 8 10; do
+    keys_reset; firsted || u="$u [$kk first]"; cp "$kd/store/cloud_key_list" "$kd/list"
+    echo "$kk" > "$kd/mode"; : > "$kd/asked"; : > "$kd/said"
+    suited "$kd/list" && cmp -s "$kd/run/cloud-keys.json" "$kd/list" && [ "$(cat "$kd/ran")" = 1 ] && grep -q '^Cloud keys: ' "$kd/said" && clean || u="$u [$kk suite]"
+    # not measured is an answer, and is not asked again
+    [ "$(wc -l < "$kd/asked")" = "$([ "$kk" = 4 ] && echo 1 || echo 3)" ] || u="$u [$kk asked $(wc -l < "$kd/asked")]"
+    rm "$kd/store/cloud_key_list"; firsted; kl=$?
+    [ "$kl" = "$([ "$kk" = 4 ] && echo 0 || echo 1)" ] && [ ! -e "$kd/store/cloud_key_list" ] && clean || u="$u [$kk first $kl]"
+  done
+  [ -z "$u" ]; ok $? "cloud keys: a reading that fails is tried three times and then said in a sentence of its own; the suite still runs on the list as it was, and nothing that the cloud's program printed is repeated$u"
+  u=''
+  keys_reset; firsted; cp "$kd/store/cloud_key_list" "$kd/list"; rm "$kd/store/cloud_key_list"; echo '{"request": {"provider": "huawei"}}' > "$kd/record"; echo '{"data": {"PROVIDER": "huawei"}}' > "$kd/variables"; : > "$kd/asked"; : > "$kd/said"; reset_stub
+  firsted && [ ! -e "$kd/store/cloud_key_list" ] && grep -q 'the cloud huawei cannot read its own keys: they are not measured' "$kd/said" && [ "$(calls_of tofu)" = 0 ] || u="$u first"
+  : > "$kd/said"; suited "$kd/list" && cmp -s "$kd/run/cloud-keys.json" "$kd/list" && grep -q 'the cloud huawei cannot read its own keys: they are not measured' "$kd/said" \
+    && [ "$(calls_of 'secret cloud-credentials')" = 0 ] && [ ! -s "$kd/asked" ] || u="$u suite"
+  [ -z "$u" ]; ok $? "cloud keys: a cloud whose pack cannot read its own keys is named as not measured, and its key is not even looked at$u"
+  # The first key is never asked with after its replacement, for that is a use of it; the second one is.
+  u=''
+  keys_reset; firsted; cp "$kd/store/cloud_key_list" "$kd/list"; : > "$kd/asked"; status_is '{"cloudKey.shared": "false", "cloudKey.replacedAt": "2025-11-20T04:00:00Z"}'
+  suited "$kd/list" && cmp -s "$kd/run/cloud-keys.json" "$kd/list" && [ ! -s "$kd/asked" ] && grep -q 'still the first one' "$kd/said" || u="$u first-key"
+  second_key; suited "$kd/list" && jq -e --arg a "$K1" --arg b "$K2" '.firstKeyId == $a and .readings[1].signedWith == $b and [.readings[1].keys[].keyId] == [$a, $b]' "$kd/run/cloud-keys.json" > /dev/null && [ "$(cat "$kd/asked")" = "$K2" ] && clean || u="$u second-key"
+  # An answer that does not hold the key that asked is of another user.
+  jq -c '.keys |= .[:1]' "$kd/live" > "$kd/live.new" && mv "$kd/live.new" "$kd/live"; suited "$kd/list" && cmp -s "$kd/run/cloud-keys.json" "$kd/list" || u="$u another-user"
+  # A key id in the form of a secret half, and a reading with one, go into no list.
+  jq -c --arg s "$HALF_2" '.keys += [{keyId: $s, active: true}] | .keys[1].keyId = "AKIASECONDKEY002" | .keys += [{keyId: $s, active: true}]' "$kd/live" > "$kd/live.new" && mv "$kd/live.new" "$kd/live"
+  suited "$kd/list" && cmp -s "$kd/run/cloud-keys.json" "$kd/list" && clean || u="$u half-as-id"
+  keys_reset; firsted; cp "$kd/store/cloud_key_list" "$kd/list"; jq -c --arg s "$HALF_1" '.data["access-key"] = ($s | @base64)' "$kd/secret" > "$kd/s" && mv "$kd/s" "$kd/secret"; : > "$kd/asked"
+  suited "$kd/list" && cmp -s "$kd/run/cloud-keys.json" "$kd/list" && [ ! -s "$kd/asked" ] && clean || u="$u swapped-fields"
+  [ -z "$u" ]; ok $? "cloud keys: the first key is not asked with once its replacement is recorded, an answer without the key that asked is refused, and a secret half in the place of an id reaches no list$u"
+
+  # While the suite runs for hours the list stays younger than an hour; the run ends the program that reads, and its exit code is the suite's.
+  u=''
+  keys_reset; firsted; cp "$kd/store/cloud_key_list" "$kd/list"
+  ( KEY_EVERY_SECONDS=0.1; export WAIT_FOR=4 SUITE_RC=7; suited "$kd/list" ); [ $? = 7 ] && [ "$(jq '.readings | length' "$kd/run/cloud-keys.json")" -ge 4 ] || u="$u refreshed"
+  sleep 1; kl="$(wc -l < "$kd/asked")"; sleep 1; [ "$(wc -l < "$kd/asked")" = "$kl" ] || u="$u goes-on"
+  kk="$(date +%s)"; ( KEY_EVERY_SECONDS=30; suited "$kd/list" ) | cat; [ $(( $(date +%s) - kk )) -lt 15 ] || u="$u pause-holds-the-run"
+  rm "$kd/run/cloud-keys.json"; : > "$kd/asked"; : > "$kd/ran"; ( export SUITE_RC=5; suited '' ); [ $? = 5 ] && [ ! -s "$kd/asked" ] && [ ! -s "$kd/ran" ] && [ ! -e "$kd/run/cloud-keys.json" ] || u="$u without-a-list"
+  clean || u="$u secret"
+  [ -z "$u" ]; ok $? "cloud keys: a suite of hours gets a reading again and again, the program that reads ends with it, and without a list nothing is read$u"
+
+  # Two hours after the cutover: a run that judges SOV-G21 waits for the rest of them, and no other run does.
+  u=''
+  settled() { # settled WANT-MINUTES STATUS MANIFEST-ROW [VARIABLE=VALUE...]: how long the run waited, on the stub clock
+    local want="$1" from; status_is "$2"; echo "{\"checks\": [$3]}" > "$kd/gates.json"; shift 3
+    echo 1763616600 > "$kd/now"; from=1763616600
+    ( [ $# = 0 ] || export "$@"; sleep() { echo $(( $(cat "$kd/now") + ${1%.*} )) > "$kd/now"; }; now() { cat "$kd/now"; }; KA="$T/sec/ka"; export ACCEPT_MANIFEST="$kd/gates.json" ACCEPT_CAPABILITIES=multi-region; key_settle ) >> "$kd/all" 2>&1
+    [ "$(( ($(cat "$kd/now") - from) / 60 ))" = "$want" ] || u="$u [$want: $* $(( ($(cat "$kd/now") - from) / 60 ))]"
+  }
+  local fin='{"cutoverFinishedAt": "2025-11-20T05:00:00Z"}' row='{"id": "SOV-G21", "state": "expected-fail", "runs_in": ["cloud"], "needs": ["multi-region"]}'
+  settled 91 "$fin" "$row"; grep -q 'SOV-G21 wants the cloud keys read again; 91 minutes left' "$kd/all" || u="$u said"
+  settled 0 '{"cutoverFinishedAt": "2025-11-20T02:00:00Z"}' "$row"
+  settled 120 '{"cutoverFinishedAt": "2025-11-27T02:00:00Z"}' "$row"
+  settled 0 '{}' "$row"
+  settled 0 '{"cutoverFinishedAt": "2025-11-20T05:00:00Z", "cloudKey.shared": "false"}' "$row"
+  settled 0 "$fin" ''; settled 0 "$fin" "${row/multi-region/own-cloud-key}"; settled 0 "$fin" "${row/expected-fail/not-built}"
+  settled 0 "$fin" "$row" ACCEPT_PART=one; settled 0 "$fin" "$row" GATE_DISCOVERY=true
+  echo '{"checks": []}' > "$kd/gates.json"
+  [ -z "$u" ]; ok $? "cloud keys: only a whole run that judges SOV-G21 waits until the cutover ended two hours ago, two hours at most, and says so$u"
+
+  # Kept: only a list that carries on the one that is there.
+  u=''
+  keys_reset; firsted; cp "$kd/store/cloud_key_list" "$kd/list"
+  jq -c '.readings += [.readings[0] | .at = "2025-11-20T02:00:00Z"]' "$kd/list" > "$kd/two"
+  kept() { cp "$kd/two" "$kd/store/cloud_key_list"; cp "$kd/two" "$kd/standing.json"; jq -c "$1" "$kd/two" > "$kd/from"
+    keyed cmd_cloud_key_keep --from "$kd/from" --store "$kd/store" --run flight-1 && return 1; keyed cmd_cloud_key_keep --from "$kd/from" --standing "$kd/standing.json" && return 1
+    cmp -s "$kd/two" "$kd/store/cloud_key_list" && cmp -s "$kd/two" "$kd/standing.json"; }
+  kept '.deploymentId = "fedcba9876543210" | .readings += [.readings[0]]' || u="$u another-installation"
+  kept '.firstKeyId = "AKIASECONDKEY002" | .readings += [.readings[0]]' || u="$u another-first-key"
+  kept '.readings |= .[1:]' || u="$u reading-taken-out"; kept '.readings[0].at = "2025-11-20T01:30:00Z" | .readings += [.readings[0]]' || u="$u reading-changed"
+  kept '.readings += [.readings[0] | .note = "x"]' || u="$u shape"
+  keyed cmd_cloud_key_keep --from "$kd/two" --store "$kd/store" --run flight-2 && u="$u another-flight"
+  rm "$kd/store/cloud_key_list"; keyed cmd_cloud_key_keep --from "$kd/two" --store "$kd/store" --run flight-1 && u="$u flight-without-a-list"
+  keyed cmd_cloud_key_keep --from "$kd/not-there" --store "$kd/store" --run flight-1 && : > "$kd/said" && keyed cmd_cloud_key_keep --from "$kd/two" --store '' --run '' --standing '' && grep -q 'kept nowhere' "$kd/said" || u="$u nowhere"
+  # A flight never goes on with the list of another installation: it begins its own.
+  jq -c '.deploymentId = "fedcba9876543210"' "$kd/two" > "$kd/store/cloud_key_list"; firsted && cmp -s "$kd/store/cloud_key_list" "$kd/list" || u="$u list-of-before"
+  ( keyed cmd_cloud_key_first --id "$KID" --store "$kd/store" --run flight-2 ) && u="$u first-in-another-flight"
+  ( keyed cmd_cloud_key_first --id '../x' --store "$kd/store" --run flight-1 ); [ $? = 2 ] || u="$u id"
+  [ -z "$u" ]; ok $? "cloud keys: only a list that carries on the one that is there takes its place; one of another installation or with a reading less is refused$u"
+
+  # In the Job: the reading right before the suite, and the list on its way back to the run.
+  u=''
+  keys_reset; firsted; mkdir -p "$kd/mount"; cp "$kd/store/cloud_key_list" "$kd/mount/cloud-keys.json"; cp -r "$T/kcand/infra" "$T/cand/"
+  echo 'true||gitea-token-mint|||||' > "$T/chain.seq"; CLOUD_KEYS_MOUNT="$kd/mount"; cp "$T/calls" "$kd/calls"; state read '' 30; CLOUD_KEYS_MOUNT=/run/gate-cloud-keys
+  ( inputs="ACCEPT_CAPABILITIES ACCEPT_CLOUD_KEY_LIST ${inputs#ACCEPT_CAPABILITIES }"; ran read yes complete true PASS complete ) || u="$u suite"
+  echo GATE-DONE >> "$T/st-read.out"; rm -rf "$kd/parsed"; parse_log "$T/st-read.out" "$kd/parsed" && [ "$(jq '.readings | length' "$kd/parsed/files/cloud-keys.json")" = 2 ] \
+    && grep -q '^Cloud keys: read right before the suite' "$kd/parsed/summary.md" || u="$u sent-back"
+  ! grep -q -e "$HALF_1" -e AKIA "$T/st-read.out" && ! grep -r -q -e "$HALF_1" "$kd/parsed" "$T/fl" && clean || u="$u secret"
+  [ -z "$u" ]; ok $? "cloud keys: in the Job the list gets its reading right before the suite and comes back to the run, without a secret half$u"
+
+  # The workflows: the flight takes the first reading before it waits, each whole run or part one reads and keeps, and the end of a flight leaves the list to the gate of the installation that stands.
+  u=''
+  local fw="$TOOLS/.github/workflows/release-flight.yaml" rw="$TOOLS/.github/workflows/release-gate.yaml"
+  awk '$0 == "  ready:" {f = 1; next} f && /^  [a-z_]+:$/ {exit} f' "$fw" > "$kd/job"
+  [ "$(grep -n -m 1 'gate-parent-job.sh cloud-key-first --id "$ID"' "$kd/job" | cut -d: -f1)" -lt "$(grep -n -m 1 'wait-ready' "$kd/job" | cut -d: -f1)" ] || u="$u flight"
+  awk '$0 == "  live:" {f = 1; next} f && /^  [a-z_]+:$/ {exit} f' "$gw" > "$kd/job"
+  grep -q -F 'gate-parent-job.sh" cloud-key-run --out "$RUNNER_TEMP/hosted-keys" -- bash scripts/acceptance-sovereign.sh "$ENV_LABEL" --record 2>&1' "$kd/job" || u="$u hosted"
+  [ "$(awk '/^      - name: / {if (last == "      - name: Run the suite") print; last = $0}' "$kd/job")" = '      - name: The list of the cloud keys keeps the readings of this run' ] || u="$u keep"
+  # The two steps as the runner runs them.
+  keys_reset; mkdir -p "$kd/run/key" "$kd/run/parent-live/files"
+  kf="$(rg="$fw" step_body '"The first reading of the cloud keys, before the cutover (never echoed)"')"
+  ( cd "$TOOLS" && export KP="$(printf x | base64)" RUN="$kd/run" ID="$KID" OWNCI_FLIGHT_STORE="$kd/store" OWNCI_FLIGHT_RUN=flight-1; bash --noprofile --norc -eo pipefail -c "$kf" ) >> "$kd/all" 2>&1 \
+    && [ "$(jq '.readings | length' "$kd/store/cloud_key_list")" = 1 ] && [ ! -e "$kd/run/key/parent.yaml" ] || u="$u flight-step"
+  cp "$kd/store/cloud_key_list" "$kd/list"; jq -c '.readings += [.readings[0]]' "$kd/list" > "$kd/run/parent-live/files/cloud-keys.json"
+  kf="$(rg="$gw" step_body 'The list of the cloud keys keeps the readings of this run')"
+  ( cd "$TOOLS" && export RUNNER_TEMP="$kd/run" STORE="$kd/store" FLIGHT_RUN=flight-1 STANDING_RUN=false GATE_ENV=envone; bash --noprofile --norc -eo pipefail -c "$kf" ) >> "$kd/all" 2>&1 \
+    && [ "$(jq '.readings | length' "$kd/store/cloud_key_list")" = 2 ] && clean || u="$u keep-step"
+  rg="$rw"; kf="$(rg="$rw" step_body 'Shred the mailbox file and end the flight store')"
+  ends() { rm -rf "$kd/held"; mkdir -p "$kd/held"; cp "$kd/list" "$kd/store/cloud_key_list"; rm -f "$kd/store/.ended"
+    ( export PART='' FLIGHT_RUN=flight-1 LABEL="$1" OWNCI_FLIGHT_STORE="$kd/store" KEYS="$kd/held" RUNNER_TEMP="$kd"; bash --noprofile --norc -eo pipefail -c "$kf" ) >> "$kd/all" 2>&1 && [ -e "$kd/store/.ended" ]; }
+  ends envone && cmp -s "$kd/list" "$kd/held/standing/cloud-keys-envone.json" && [ "$(stat -c %a "$kd/held/standing" "$kd/held/standing/cloud-keys-envone.json" | paste -sd' ' -)" = '700 600' ] || u="$u end"
+  ends ../x && [ ! -e "$kd/held/standing" ] || u="$u label"
+  [ -z "$u" ]; ok $? "cloud keys: a flight reads before the cutover begins, a run reads and keeps, and the end of the flight leaves the list to the gate of the standing installation under its own name$u"
 
   reset_stub
   o=0
@@ -3804,6 +4276,9 @@ case "${1:-}" in
   joined) shift; cmd_joined "$@" ;;
   blank) shift; cmd_blank "$@" ;;
   cloud-key-list) shift; cmd_cloud_key_list "$@" ;;
+  cloud-key-first) shift; CANDIDATE_ROOT="$TOOLS"; cmd_cloud_key_first "$@" ;;
+  cloud-key-run) shift; cmd_cloud_key_run "$@" ;;
+  cloud-key-keep) shift; cmd_cloud_key_keep "$@" ;;
   recipe) shift; cmd_recipe "$@" ;;
   inner) shift; cmd_inner "$@" ;;
   probe) shift; cmd_probe ;;

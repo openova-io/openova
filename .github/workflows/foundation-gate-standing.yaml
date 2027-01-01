@@ -27,7 +27,7 @@ name: foundation-gate-standing
 #   gate-1     the first run of foundation-gate.yaml; records-1: one valid record of this run on main.
 #   gate-2     the second run, only when records-1 passed; records-2: two valid records of this run.
 # Both runs get the list of the cloud's keys that checks SOV-G20 and SOV-G21 compare from the file
-# /dev/shm/ownci-train/standing/cloud-keys.json, beside the logins of the installation and in memory like
+# /dev/shm/ownci-train/standing/cloud-keys-<env>.json, beside the logins of the installation and in memory like
 # them (ids and times, never a key; its form: tests/acceptance/sovereign/README.md). Without it the run names both checks and neither is counted as passed.
 # The input step cuts the run where the repository's own runner needs it, which gives one run 12 hours
 # (scripts/ci-runner/push-run.txt): update ends after the job regions; gate is gate-1 and records-1

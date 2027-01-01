@@ -808,12 +808,14 @@ jobs:
         id: cloud_keys
         env:
           GATE_CLOUD_KEY_LIST_BASE64: ${{ secrets.ACCEPTANCE_CLOUD_KEY_LIST }}
-          STANDING_LIST: ${{ inputs.standing_run && '/dev/shm/ownci-train/standing/cloud-keys.json' || '' }}
+          STANDING_RUN: ${{ inputs.standing_run }}
           FLIGHT_RUN: ${{ inputs.flight_run }}
           STORE: /dev/shm/ownci-train/flight
         run: |
           set -euo pipefail
-          bash scripts/gate-parent-job.sh cloud-key-list --out "$GATE_LOGIN_DIR/cloud-keys.json" --store "$STORE" --run "$FLIGHT_RUN" --standing "$STANDING_LIST" >> "$GITHUB_OUTPUT"
+          standing=""
+          [ "$STANDING_RUN" != true ] || standing="/dev/shm/ownci-train/standing/cloud-keys-$GATE_ENV.json"
+          bash scripts/gate-parent-job.sh cloud-key-list --out "$GATE_LOGIN_DIR/cloud-keys.json" --store "$STORE" --run "$FLIGHT_RUN" --standing "$standing" >> "$GITHUB_OUTPUT"
       - name: "Parent execution: the parent kubeconfig (never echoed)"
         if: steps.mode.outputs.execution == 'parent'
         env:
@@ -974,7 +976,7 @@ jobs:
             # The wait of the step before ended in a state that runs the suite, with the same inputs in
             # every state (the suite is the candidate's and may be older than this workflow).
             plan_outputs "$HOSTED_CHAIN" "$HOSTED_CHAIN_STATE" || exit 1
-            bash scripts/acceptance-sovereign.sh "$ENV_LABEL" --record 2>&1 | bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact stream | tee "$RUNNER_TEMP/acceptance.log"
+            bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" cloud-key-run --out "$RUNNER_TEMP/hosted-keys" -- bash scripts/acceptance-sovereign.sh "$ENV_LABEL" --record 2>&1 | bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact stream | tee "$RUNNER_TEMP/acceptance.log"
             rc=${PIPESTATUS[0]}
           fi
           set -e
@@ -983,6 +985,23 @@ jobs:
           echo "suite exit code: $rc"
           # Exit code 4: the discovery could not reach the Sovereign after its retries (NOT MEASURED).
           if [ "$rc" = 4 ]; then echo "not_measured=true" >> "$GITHUB_OUTPUT"; fi
+      # The readings this run took (gate-parent-job.sh) go back to where the list came from, whatever the suite said: the next
+      # run carries them on. A run that took none, or whose list was lost, changes nothing there.
+      - name: The list of the cloud keys keeps the readings of this run
+        if: always() && steps.cloud_keys.outputs.file != ''
+        env:
+          STANDING_RUN: ${{ inputs.standing_run }}
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          STORE: /dev/shm/ownci-train/flight
+        run: |
+          set -euo pipefail
+          standing=""
+          [ "$STANDING_RUN" != true ] || standing="/dev/shm/ownci-train/standing/cloud-keys-$GATE_ENV.json"
+          for f in "$RUNNER_TEMP/parent-live/files/cloud-keys.json" "$RUNNER_TEMP/hosted-keys/cloud-keys.json"; do
+            [ -s "$f" ] || continue
+            bash scripts/gate-parent-job.sh cloud-key-keep --from "$f" --store "$STORE" --run "$FLIGHT_RUN" --standing "$standing" \
+              || echo "::warning::The readings of the cloud keys that this run took are not kept (the summary says why): the next run carries on the list of before."
+          done
       - name: "Sign-in check FND-G07: Node for the probe"
         if: steps.mode.outputs.execution == 'hosted' && steps.run.outputs.not_measured != 'true'
         continue-on-error: true # without Node the next step records no result, and FND-G07 is a FAIL
