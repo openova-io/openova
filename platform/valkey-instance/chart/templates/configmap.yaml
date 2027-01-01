@@ -1,0 +1,25 @@
+{{- $durable := eq (include "valkey-instance.profile" .) "durable" -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "valkey-instance.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "valkey-instance.labels" . | nindent 4 }}
+data:
+  # Everything but the password, which the init container adds on a memory
+  # volume.
+  valkey.conf: |
+    bind * -::*
+    port 6379
+    dir /data
+    save ""
+    maxmemory {{ include "valkey-instance.maxmemory" . }}mb
+    {{- if $durable }}
+    maxmemory-policy noeviction
+    appendonly yes
+    appendfsync everysec
+    {{- else }}
+    maxmemory-policy allkeys-lru
+    appendonly no
+    {{- end }}
