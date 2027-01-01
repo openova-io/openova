@@ -84,6 +84,8 @@ func main() {
 		err = runPushJudge(os.Args[2:])
 	case "publishes":
 		err = runPublishes(os.Args[2:])
+	case "logins":
+		os.Exit(runLogins(os.Args[2:], os.Stdout, os.Stderr))
 	case "secrets":
 		os.Exit(runSecrets(os.Args[2:], os.Stdout, os.Stderr))
 	case "vars":

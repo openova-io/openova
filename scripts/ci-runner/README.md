@@ -366,7 +366,7 @@ the machine's limit.
 
 The install check pulls every image of the kit at each install, on two regions. `regcache.sh`
 keeps one pull-through cache per upstream the pack's registry file names (ghcr.io with the
-registry pull credential, quay.io, registry.k8s.io, mirror.gcr.io, registry-1.docker.io), each a
+registry login that only reads, quay.io, registry.k8s.io, mirror.gcr.io, registry-1.docker.io), each a
 `registry:2` on the machine's docker0 address (not reachable from outside the machine), its
 blobs under `/var/lib/ci/regcache/` between runs. `run-workflow.sh` hands the pack a registry
 file with each cache before the upstream it stands for (`LOCAL_PACK_REGISTRY_MIRROR`, an
@@ -508,13 +508,16 @@ The statuses token (`/root/.config/ownci/token`) writes the statuses and is no j
 except where a job fails without any token and needs no package (read calls only:
 `infra-local-tofu.yaml` and `test-bootstrap-kit.yaml`, whose `setup-kustomize` lists releases
 through the GitHub API). A job gets **no** `GITHUB_TOKEN` otherwise; the repository is public.
-The registry pull credential (`/etc/ownci/ghcr-pull.token`) logs the host's docker and helm in
+The registry login of the rounds (`/etc/ownci/ghcr-read.token`, a token (classic) with the one right
+`read:packages`) logs the host's docker and helm in
 to ghcr.io (`registry-login.sh`) and is the job token of the `packages: read` workflows that
 read our private packages with `github.token` themselves: `conformance-local`,
 `test-mesh-hermetic`, `chart-tests-pr`, `check-chart-annotations`,
 `check-catalog-seed-lockstep`, `check-controller-image-tag-freshness`,
 `check-image-pins-resolvable`. `conformance-local.yaml` reads `GHCR_PULL_TOKEN` when it is set,
 so once that is on main its job token and its registry credential are two values.
+The login that publishes (`/etc/ownci/ghcr-push.token`) is in `push-secrets.txt` alone and lies on the
+releasing machine alone.
 `redact-guard.yml` gets `PARTNER_REDACT_REGEX` from `/etc/ownci/partner-redact.regex` (root
 only), built from the lists of private names of the private workspace; a name that already
 matches a file of main is left out of it and listed for a person in
@@ -526,6 +529,15 @@ run: only heads of branches of this repository run (`run-pr.sh` refuses a fork).
 installation lie in memory for this reason (`/dev/shm/ownci-train`), and a run's own copies of them
 are shredded when it ends; the three of the standing installation stay there while the following
 lasts (`docs/RUNBOOKS.md` 0.10).
+
+So no round runs on a machine that holds a login that publishes, and each machine checks itself.
+`run-workflow.sh` runs `ownci logins` before a workflow of a pull request is handed anything. It is red, and
+names the reason and no value, when `ghcr-read.token` has any right but `read:packages` (GitHub's own
+answer), when docker, helm or the registry cache of the machine is logged in to ghcr.io with another
+login, and when `ghcr-push.token`, `ghcr-pull.token` or `bastion-harbor-robot.token` lies there. The releasing machine offers no
+place to a round (`pick-light.sh`, `pick-host.sh`): it goes on to give out the heads and to run pushes,
+releases and `run-main.sh`, and at least one more machine must be in `/etc/ownci/machines`. On that
+machine `ownci logins` is red by design.
 
 ## Push mode: releasing main (`run-push.sh`)
 
@@ -766,7 +778,7 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
 git clone --depth 1 https://github.com/openova-io/openova.git /opt/ownci/repo && cd /opt/ownci/repo
 umask 077; mkdir -p /root/.config/ownci /etc/ownci
 printf '%s' "<statuses token>" > /root/.config/ownci/token
-printf '%s' "<registry pull credential>" > /etc/ownci/ghcr-pull.token
+printf '%s' "<token (classic) with read:packages alone>" > /etc/ownci/ghcr-read.token
 printf '%s' "<partner pattern>" > /etc/ownci/partner-redact.regex   # redact-guard (job-secrets.txt)
 sh scripts/ci-runner/install.sh               # tools, image, ownci, registry login, units
 ```
@@ -776,6 +788,7 @@ sh scripts/ci-runner/install.sh               # tools, image, ownci, registry lo
 ```sh
 # push mode: the deploy key and the release signing key, made on the machine (never printed)
 ssh-keygen -q -t ed25519 -N '' -C 'release-writer (ci-runner-1)' -f /etc/ownci/release-writer
+printf '%s' "<token (classic) with write:packages>" > /etc/ownci/ghcr-push.token   # pushes and releases; no round runs here
 printf '%s' "<the parent cluster's Harbor robot's token>" > /etc/ownci/bastion-harbor-robot.token   # the cut and the warm-up
 printf '%s' "<the token of that Harbor's pull-only node robot>" > /etc/ownci/bastion-harbor-pull.token   # release-fill.yaml
 sh scripts/ci-runner/run-pr.sh 9475           # one pull request by hand
@@ -802,7 +815,7 @@ without its checkouts, never over a file that is newer here. For each new machin
    `<name> <private address>` in `/etc/ownci/machines` (and `<own name> local` for itself), and
    `sh scripts/ci-runner/worker-files.sh <private address>`: it copies the three root-only files
    above and fills the new machine's registry caches and act's caches from its own, over the
-   private network. The release keys never leave the first machine: releases run there alone.
+   private network. The release keys and `ghcr-push.token` never leave the first machine: releases run there alone.
 
 The tests of `ownci` run the scripts' yq calls with the yq of `versions.env`: a host that has
 another version fetches that one (checked) into its cache folder. A runner machine tests with its own.
@@ -863,7 +876,26 @@ around it and there is none (`playRound`).
 `scripts/ci-runner/`, so such a test fails there and not at the deploy (pull request 11196's two
 tests read `../../../.github/workflows` and refused the release of its merge).
 
-### Deploying this change
+### Deploying the two registry logins (once, by a person with the key)
+
+`ghcr-read.token` and `ghcr-push.token` replace `ghcr-pull.token`. The release that reads them is deployed
+in this order; without the two files it refuses the rounds and the pushes by name.
+
+1. Stop `ownci-poll.timer` on the first machine and let every `ownci-run-*`, `ownci-install-*` and
+   `ownci-push-*` unit end on every machine.
+2. At GitHub, with the account that owns the present login: make a token (classic) with the one right `read:packages`.
+3. On the first machine, as root: write it to `/etc/ownci/ghcr-read.token` (`umask 077`, from an editor or
+   standard input, never on a command line), then `mv /etc/ownci/ghcr-pull.token /etc/ownci/ghcr-push.token`.
+4. `sh /opt/ownci/src/deploy-runner.sh`, then `sh /opt/ownci/src/worker-files.sh <private address>` for each other
+   machine: it brings the read login and removes `ghcr-pull.token` there.
+5. On every machine: `sh /opt/ownci/src/registry-login.sh && sh /opt/ownci/src/regcache.sh`: docker, helm and
+   the cache are logged in with the read login.
+6. On every machine `ownci logins`: exit 0 on each one but the first; on the first exit 1, naming
+   `ghcr-push.token` and `bastion-harbor-robot.token` and nothing else.
+7. Make a new login that publishes (a token (classic) with `write:packages`), write it to
+   `/etc/ownci/ghcr-push.token` and end the earlier one at GitHub. Start `ownci-poll.timer` again.
+
+### Deploying the install checks
 
 For the release in which `ci-gate` judges the jobs selected for the head and reads `skipped.tsv`:
 
