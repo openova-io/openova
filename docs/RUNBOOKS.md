@@ -27,6 +27,8 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
 - [§14 — Trust-root migration of an existing cluster](#14--trust-root-migration-of-an-existing-cluster)
 - [§15 — Virtual-machine migration](#15--virtual-machine-migration)
+- [§16 — The web application firewall in front of the public Gateways](#16--the-web-application-firewall-in-front-of-the-public-gateways)
+- [§17 — An image for a bare-metal server](#17--an-image-for-a-bare-metal-server)
 
 ---
 
@@ -54,7 +56,7 @@ Production was deleted TWICE by automation (#4614 on 2026-06-28; #4675 on 2026-0
 |---|---|---|---|
 | VPC | **5 total** (hard project limit) | **2 per 2-region prov** | ≥2 free before fire; at 3+ used with a live prod present, wipe-first is MANDATORY |
 | EVS | **400 volumes** | hw244 wedged at 332 (#5028: `413 VolumeLimitExceeded`) | ≥100 headroom before fire |
-| EIP | pool-limited | shared with any coexisting env | wipe the old env BEFORE fire (hw182 lesson) |
+| EIP | pool-limited | shared with any coexisting env | wipe the old env BEFORE fire (hw182 lesson). An installation that finds no address free keeps the ones it has and asks for it up to 6 times within 46.5 minutes; its page shows the cloud's answer and the time of the next try. A wipe ends that wait before it removes anything |
 | Wipe-release lag | **~15 min** | quota frees AFTER the wipe returns | **poll-until-headroom — never fire on assumed headroom** (hw96/97) |
 
 ### 0.3 Pre-fire sequence (mandatory, in order)
@@ -163,10 +165,10 @@ The workflow makes one flight from GitHub: the checklist of §0.7, the fire of a
 
 **One rule orders a flight: everything that can refuse the fire is checked before the wipe.** After the wipe only the end of the wipe, the leftover sweep and the fire of the body stored before the wipe run.
 
-1. **Start it by hand**: `sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml wipe_existing=<live deployment id> candidate_id=<id> confirm_wipe=<the same live deployment id>`; the candidate is one `release-train.yaml` cut and staged (a flight never cuts). Only `confirm_wipe` holding exactly the id of the deployment it wipes (compared byte for byte, one trailing newline dropped) makes a real flight; any other dispatch (no `confirm_wipe`, an empty one, another id, another case) is a rehearsal: it runs every read and check up to the wipe, says in one line why it stopped, wipes nothing and ends green. The gate is its own dispatch: `sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=<run> env=<label>`. Before anything is wiped, in this order: the job `stage` builds the candidate's release once and the job `sign` signs and attests it (item 7), and the flight's first check is that the candidate's staged artifacts hold the digests `stage` recorded, verify with the release key and are attested (a flight never tests a candidate that cannot be promoted; it still installs from the branch `rc/<id>`); `wipe_existing` is the one live deployment (or, when none is live, the newest failed install of its FQDN); the maintenance window; the standing deployment is seven days old or older; the candidate is verified and its cloud-init size gate passes; the complete fire body is built and has every field the API requires (the SSH key first); the nodes it requests (check FND-G03); the certificate budget of its FQDN; the tools the later steps call; the variables document of the standing deployment is kept; one listing of `scripts/flight-sweep.sh` with it lists the live deployment (the cloud API and its credentials answer), its report reads as the fire reads it, and it leaves the headroom the fire's check 3 needs once the deployment is wiped; the pre-flight checks that need no wiped state pass (§0.3: 1, 2b, 4, 4b, 5, 6, 7 on the candidate's tree); the candidate is not the one the standing deployment follows (its own variables document), unless `stage_exit`; the cloud-init log of the standing deployment is stored as the artifact `cloudinit-log-<id>`, or the mothership answers that it holds none (any other answer, or none, refuses); and the flight is stored as the artifact `flight-<id>`: the fire body and the variables document, sealed with a key derived from `CATALYST_MOTHERSHIP_KEY`, and both signed with that key. Then the wipe, inside the maintenance window again; its end; the sweep; the fire of the stored body, with its whole pre-flight gate (checks 2 and 3 need the wiped state). A refusal before the wipe ends with the line "Nothing was wiped".
+1. **Start it by hand**: `sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml wipe_existing=<live deployment id> candidate_id=<id> confirm_wipe=<the same live deployment id>`; the candidate is one `release-train.yaml` cut and staged (a flight never cuts). Only `confirm_wipe` holding exactly the id of the deployment it wipes (compared byte for byte, one trailing newline dropped) makes a real flight; any other dispatch (no `confirm_wipe`, an empty one, another id, another case) is a rehearsal: it runs every read and check up to the wipe, says in one line why it stopped, wipes nothing and ends green. The gate is its own dispatch: `sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=<run> env=<label>`. Before anything is wiped, in this order: the job `stage` builds the candidate's release once and the job `sign` signs and attests it (item 7), and the flight's first check is that the candidate's staged artifacts hold the digests `stage` recorded, verify with the release key and are attested (a flight never tests a candidate that cannot be promoted; it still installs from the branch `rc/<id>`); `wipe_existing` is the one live deployment (or, when none is live, the newest failed install of its FQDN); the maintenance window; the standing deployment is seven days old or older; the candidate is verified and its cloud-init size gate passes; the complete fire body is built and has every field the API requires (the SSH key first); the nodes it requests (check FND-G03); the certificate budget of its FQDN; the tools the later steps call; the variables document of the standing deployment is kept; one listing of `scripts/flight-sweep.sh` with it lists the live deployment (the cloud API and its credentials answer), its report reads as the fire reads it, and it leaves the headroom the fire's check 3 needs once the deployment is wiped; the pre-flight checks that need no wiped state pass (§0.3: 1, 2b, 4, 4b, 5, 6, 7 on the candidate's tree); the candidate is not the one the standing deployment follows (its own variables document), unless `stage_exit`; the cloud-init log of every node of the standing deployment that sent one is stored in the artifact `cloudinit-log-<id>` (item 4), or the mothership answers that it holds none (any other answer, or none, also for one node, refuses); and the flight is stored as the artifact `flight-<id>`: the fire body and the variables document, sealed with a key derived from `CATALYST_MOTHERSHIP_KEY`, and both signed with that key. Then the wipe, inside the maintenance window again; its end; the sweep; the fire of the stored body, with its whole pre-flight gate (checks 2 and 3 need the wiped state). A refusal before the wipe ends with the line "Nothing was wiped".
 2. **Two flights of one candidate in a row** are made only at the exit of a stage: start the second with `-f stage_exit=true`. It installs the standing candidate again and is not held to the seven days, only when the records on `main` hold exactly one flight of it in a row (a candidate is its commit) and the standing deployment follows it. A third flight of one candidate in a row is refused, and so is a `stage_exit` flight of another candidate, or one whose standing installation no record names.
 3. **A failure after the wipe** (the wipe does not end, leftovers remain, the fire is refused), or a wipe call that was not answered 202 and after which the deployment reads wiping or wiped, ends the run red with one line that names the resume call (a wipe call not answered 202 after which the deployment cannot be read names both ways: read its status first): `sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml resume=true wipe_existing=<wiped id> candidate_id=<id> confirm_wipe=<wiped id>` (without `confirm_wipe` naming the wiped id a resume is a rehearsal too). A resume checks that no deployment but the wiped one is live, that the wiped one is wiping or wiped and the newest of its FQDN, takes the stored flight (only an artifact that a dispatch of this workflow on `main` of this repository stored, whose signature the key verifies; it expires after 14 days; later, install by hand with §0.7), waits for the end of the wipe, repeats the sweep and fires the stored body. When leftovers remain, wipe again first: `scripts/sovereign-lifecycle.sh wipe <wiped id> <fqdn>`. A resume builds nothing: its release work is in item 8, **A resume**.
-4. **After the fire**, the job `ready` waits for the deployment to be ready. When it is not, the job stores its cloud-init log as the artifact `cloudinit-log-<new id>` before anything can wipe it, and names the next flight, which replaces the failed install. **A cloud-init log artifact is sealed** (a workflow artifact of this public repository can be downloaded by anyone signed in) with the key of the flight's other files and kept 7 days. Open it with the mothership key: `gh run download <run> -R openova-io/openova -n cloudinit-log-<id>`, then `CATALYST_MOTHERSHIP_KEY=<the key, PEM> scripts/sovereign-lifecycle.sh unseal <id>-cloudinit.log.sealed /dev/shm/<id>-cloudinit.log`. When it is ready, the job fails until the gate's region kubeconfigs name it. They are secrets of the environment `gate`, which win over repository secrets of the same names. Set each in two steps, `a` for `ACCEPTANCE_KUBECONFIG_A`, then `b` for `ACCEPTANCE_KUBECONFIG_B`. First fetch it into memory and check it is not empty: `f=/dev/shm/kc-a; (umask 077; scripts/sovereign-lifecycle.sh kubeconfig <new id> a > "$f") && test -s "$f"`. Only when that exits 0, set the secret from the file and delete it: `base64 -w0 "$f" | gh secret set ACCEPTANCE_KUBECONFIG_A --env gate -R openova-io/openova; shred -u "$f"`. Then re-run the failed jobs of the run: nothing is wiped or fired again, and the gate runs with the deployment, the wiped one, its leftover count and the pre-flight numbers the fire printed.
+4. **After the fire**, the job `ready` waits for the deployment to be ready. When it is not, the job stores its cloud-init logs as the artifact `cloudinit-log-<new id>` before anything can wipe it, and names the next flight, which replaces the failed install. The artifact holds the files of this deployment only: `<id>-cloudinit.log.sealed` (the log of the node that sent last), one `<id>-cloudinit-<node>.log.sealed` for each node that sent a log, and, when a node is known, the record `<id>-cloudinit-nodes.txt`: one line for each node whose log is kept and for each requested node without one (`<region>-cp<N>`: a control plane whose log never arrived, the first place to look; `<region>-w<N>`: a worker, which sends none). A wipe by hand (`scripts/sovereign-lifecycle.sh wipe <id>`) keeps the same files, not sealed, in `docs/sessions/<date>/prov-diagnostics/`. **A cloud-init log artifact is sealed** (a workflow artifact of this public repository can be downloaded by anyone signed in) with the key of the flight's other files and kept 7 days. Open it with the mothership key: `gh run download <run> -R openova-io/openova -n cloudinit-log-<id>`, then `CATALYST_MOTHERSHIP_KEY=<the key, PEM> scripts/sovereign-lifecycle.sh unseal <id>-cloudinit.log.sealed /dev/shm/<id>-cloudinit.log`, and the same for the file of a node. When it is ready, the job fails until the gate's region kubeconfigs name it. They are secrets of the environment `gate`, which win over repository secrets of the same names. Set each in two steps, `a` for `ACCEPTANCE_KUBECONFIG_A`, then `b` for `ACCEPTANCE_KUBECONFIG_B`. First fetch it into memory and check it is not empty: `f=/dev/shm/kc-a; (umask 077; scripts/sovereign-lifecycle.sh kubeconfig <new id> a > "$f") && test -s "$f"`. Only when that exits 0, set the secret from the file and delete it: `base64 -w0 "$f" | gh secret set ACCEPTANCE_KUBECONFIG_A --env gate -R openova-io/openova; shred -u "$f"`. Then re-run the failed jobs of the run: nothing is wiped or fired again, and the gate runs with the deployment, the wiped one, its leftover count and the pre-flight numbers the fire printed.
 5. **No schedule**: no flight starts by itself, and no run fires on a timer; a flight is started by hand (item 1).
    **Whose installation it is.** The installation of a flight is owned by the gate's own mailbox, never by a person. It is a mailbox that belongs to the gate alone. The runner reads its address from `/dev/shm/ownci-train/owner-mailbox` on the check machine and hands the flight nothing else of the file (§2.32; the file must lie there before the dispatch, beside the mothership key and the parent kubeconfig). The file is the base64 of one JSON object: `address`, `imap` (`host:port`), `password`, `folder` (the folder the sign-in codes are filed in, `INBOX` when no mail rule files them elsewhere) and, when wanted, `user`. Part two refuses a file without `folder` before it asks for a mail. Without the file, or when it names no address, no password of one line or no mail server, the dispatch does not start; nothing was wiped or created. Either part of the gate reads the same file again before its first job and refuses it in the same words: correct the file and dispatch again. A whole run of the gate (no `part`) does not need the file. The address appears in no log, summary or output. The flight's last job shreds the file with the parent kubeconfig, unless the gate of the flight follows (also after a rehearsal: put it there again).
    By hand, `scripts/sovereign-lifecycle.sh` takes the owner from the one variable `SOVEREIGN_OWNER_EMAIL`; not set, it is the script's own default, as before. **What another owner created:**
@@ -628,6 +630,8 @@ A fresh install from this tree runs Flux **2.8.8** from the start: cloud-init ap
 
 No step goes back: Flux does not support a CRD downgrade, so after step 4 a Sovereign is rolled forward, not back. Until a CI job runs these steps, the train's upgrade proof on a Sovereign is their test.
 
+**From Flux 2.7 on no hand is needed (CTL-833).** The Job `flux-first` in `flux-system` (`clusters/_template/bootstrap-secrets/flux-first.yaml`, in every region) runs before the kit: `bootstrap-kit` depends on `bootstrap-secrets`, and Flux applies no slot of a new release until that Kustomization is Ready at the same catalog revision. Where source-, kustomize- and helm-controller already run Flux 2.8 or newer the Job writes nothing. Where one runs 2.7 it checks that Kubernetes is 1.33 or newer, rewrites the stored Flux objects at their storage version (step 4), applies the release's own `bp-flux` slot and ends once the new controllers run. Flux below 2.7 it refuses without a write: do steps 1 to 5 by hand, then delete the Job, and do step 6 once the kit is applied. Not earlier: step 2 suspends `bp-flux`, and on Flux 2.7 the Job refuses a suspended `bp-flux`; after step 5 it finds Flux 2.8.8, writes nothing and ends, and the kit follows. A Job that ended red names its reason: `kubectl -n flux-system get pods -l app.kubernetes.io/name=flux-first -o jsonpath='{.items[*].status.containerStatuses[*].state.terminated.message}'`; after the repair run `kubectl -n flux-system delete job flux-first`, and Flux makes it again. The guard `tools/guards/cmd/kit-flux-schema` refuses a kit field that the Flux of its stage does not declare; it reads both versions from the program (`core/cmd/sovereign-ops/internal/fluxfirst`).
+
 ### 2.8 Phase 1 watch shows 0 HelmReleases
 
 **Symptom:** wizard reaches `flux-bootstrap` cleanly, then admin banner warns `Phase 1 watch saw 0 HelmReleases in 15m0s`.
@@ -695,7 +699,11 @@ release repository holds no tag of the version before the promotion.
 The cutover's step 3 copies the release the environment runs
 (`RELEASE_RUNNING_VERSION`) from the same place, and writes it into the local
 registry at the release's own paths and version tag; after the cutover every
-reader finds it there. A candidate that is gone from the origin stops the step
+reader finds it there. The images of a capability that is switched off
+(`capabilities` in the release's image list) stay out of the copy; when the
+capability is switched on after the cutover, the release `capability-images`
+(slot 06d) copies them and checks the release's signature before the
+capability's own release starts. A candidate that is gone from the origin stops the step
 before it copies anything: move the environment to a promoted release first.
 When a Workspace reports that it cannot find the tag, read
 the log of the last Job of that CronJob.
@@ -1272,7 +1280,7 @@ The access plane (ADR-0033) gives a person a session of limited time on a pod, a
    The reason is 10 to 500 characters, the ticket at most 80. `notBefore` is now when absent, at most 5 minutes back and 30 days ahead; the window is never longer than the target's `maxDuration` (422 `window-too-long`). A requester below `requesters.minTier` gets 403 `tier-too-low`. Within 30 days of a suspension of the requester's grant on the target, the next grant needs approval even when the target asks for none.
 3. **Approve or reject.** Another person of tier `approvers.minTier`: Requests → Approve, or `POST /grants/{namespace}/{name}/approvals`. The subject approving their own grant gets 403 `self-approval`; a grant already decided, 409 `not-pending`. Reject is `DELETE /grants/{namespace}/{name}`; the same call from the subject withdraws the request ("Withdraw your request"), and on an approved grant it revokes it.
 4. **Connect.** Inside the window: My access → Connect, which opens `https://guacamole.<fqdn>/connect?namespace=<ns>&grant=<grant>`. The person signs on through Keycloak, accepts the recording notice and the session opens. A grant holds at most 2 open sessions (409 `session-limit`; value `access.session.maxConcurrentPerGrant`), and a session idle for 15 minutes ends (`access.session.idleTimeoutMinutes`). 403 `no-active-grant`: the window is not open, or the grant is not approved, is suspended or is revoked. 503 `audit-unavailable`: the event could not be written, and no session opens unrecorded. A target whose `spec.region` names another region is opened only by that region's controller: the page goes on to that region's host by itself, and the session opens there once that region's cluster holds the target and the grant.
-5. **Replay.** An ended session: `https://guacamole.<fqdn>/replay/<session uid>`. A session still running: Sessions → Watch, the same page with `?follow=true`. Only a member of the target's `recording.reviewerGroups` plays a recording, never the person whose session it is (403 `own-session`; anyone else 403 `not-reviewer`). 404 `not-sealed`: the recording is still being written; 409 `integrity-failed`: its manifest does not match its chunks. A session object is deleted 30 days after its end (`access.sessionObjectTTLDays`); its recording stays, and the replay then takes `?prefix=<prefix>`.
+5. **Replay.** An ended session: `https://guacamole.<fqdn>/replay/<session uid>`. A session still running: Sessions → Watch, the same page with `?follow=true`. Only a member of the target's `recording.reviewerGroups` plays a recording, never the person whose session it is (403 `own-session`; anyone else 403 `not-reviewer`). 404 `not-sealed`: the recording is still being written; 409 `integrity-failed`: its manifest does not match its chunks, or at the end of the session a chunk was not the one the recorder wrote. Where Sessions says `end of the recording missing`, the recorder never stated the end of that recording: the last part may be missing. What the session's status had counted is unchanged; `unconfirmed` in `status.recording.streams` is the number of last chunks it had not counted (the controller restarted, or an answer was lost), which only their own chain holds together. A session object is deleted 30 days after its end (`access.sessionObjectTTLDays`); its recording stays, and the replay then takes `?prefix=<prefix>`.
 6. **Verify a recording.** The prefix is the session's `status.recording.prefix` (`kubectl get accesssession -A`): `org/<slug>/yyyy/mm/dd/<uid>/` or `platform/yyyy/mm/dd/<uid>/`. In the cluster of the region that ran the session:
    ```
    kubectl -n guacamole exec deploy/access-controller -c controller -- /access-controller verify \
@@ -1335,14 +1343,18 @@ Limits: the rebuild is a server dry-run in the live cluster, not an apply to a s
 
 A Sovereign that reaches no origin registry takes a release from a file. `sovereign-ops` (`core/cmd/sovereign-ops`) has two subcommands for it:
 
-1. On a host that reaches the origin registry, `bundle-make --version <v> --from <host> --release-path <path> --output <file>` copies the closure of the release `<v>` (the tag of `catalyst-bom`) into one file: a tar archive of an OCI image layout, readable by any OCI tool before it crosses the air gap. `--from-scheme http`, `--from-ca <file>` and `--auth-file <file>` (repeatable, `{"auths":{host:{auth}}}`) are optional.
-2. In the region, `bundle-load --input <file> --to <host> --release-path <path>` copies the release from the file into the region's registry. `--version <v>` picks a release when the file holds more than one; `--to-scheme`, `--to-ca` and `--auth-file` are optional.
+1. On a host that reaches the origin registry, `bundle-make --version <v> --from <host> --release-path <path> --output <file>` copies the closure of the release `<v>` (the tag of `catalyst-bom`) into one file: a tar archive of an OCI image layout, readable by any OCI tool before it crosses the air gap. `--from-scheme http`, `--from-ca <file>` and `--auth-file <file>` (repeatable, `{"auths":{host:{auth}}}`) are optional. `--capabilities <NAME>=<value>,...` is needed when `<host>` is a region's registry, see below.
+2. In the region, `bundle-load --input <file> --to <host> --release-path <path>` copies the release from the file into the region's registry. `--version <v>` picks a release when the file holds more than one; `--to-scheme`, `--to-ca` and `--auth-file` are optional; `--capabilities` repeats what the file was made with.
 
 Both run the copy of `closure-copy` against a registry the process serves on a loopback address from the file, so a release in a file is checked as a release on a registry is: every digest present, every listed tag at its digest, `catalyst-bom` and `catalyst-kit` signed by the release key of `RELEASE_PUBLIC_KEY_B64`, never by a key the file carries. `bundle-load` verifies the whole file before it writes a byte to the region's registry. Each needs a writable `TMPDIR` with room for twice the closure, besides the room of the bundle file.
 
 `bundle-load` moves no channel tag. The CronJob `flux-system/release-sync` (`clusters/_template/release-sync/cronjob.yaml`) does: with `ORIGIN_REGISTRY_HOST` empty and `SOVEREIGN_CONSUME` local, it reads the releases loaded into `LOCAL_REGISTRY_HOST`, verifies the highest and copies nothing. With `RELEASE_AUTO` true it moves the channel tag to that release; otherwise it logs the release and leaves the tag. A loaded release that cannot be read or fails the check ends the run with an error (exit code 1); a verified release this Sovereign may not take (lower than the running version, or outside its upgrade path) is refused and logged as `release-sync: refused: ...; nothing is copied`.
 
-Gate check SOV-G14 (`tests/acceptance/sovereign/internal/suite/check_offline_bundle.go`) proves the path in each region without changing it: it creates the Pod `flux-system/sov-g14-offline-bundle` from the job template of `release-sync`, whose init containers run `bundle-make` of the release the region runs (`RELEASE_RUNNING_VERSION` of the ConfigMap `sovereign-release`) from the region's registry and `bundle-load` of that file back into it, and whose container runs `release-sync` with `ORIGIN_REGISTRY_HOST` empty and `RELEASE_AUTO` false. It passes only when the log says `nothing to do: the release <v> of the channel <c>, which an offline bundle loaded, is the release this Sovereign runs` for the release `<v>` it bundled, fails on a refusal, an idle run, a line of the origin or another release, and deletes the Pod.
+A bundle made from the origin holds the whole release, also the images of every capability that is switched off. Make the medium of an air-gapped Sovereign there and without `--capabilities`. A region's registry holds no image of a capability that is switched off, so `bundle-make` from it needs `--capabilities` with the value of `RELEASE_CAPABILITIES` of the CronJob `flux-system/release-sync`; such a file lacks those images, and `bundle-load` refuses it unless it gets the same value.
+
+A capability that is switched on after the cutover gets its images before its workload starts: the release `flux-system/capability-images` (slot 06d) copies them from the origin and the capability's own release waits for it. A Sovereign without an origin cannot copy them: that release stays not Ready, the log of its Job says to load the whole offline bundle of the release, and the capability waits. Load the bundle of the running release that was made from the origin with `bundle-load`; the release retries by itself and the capability starts.
+
+Gate check SOV-G14 (`tests/acceptance/sovereign/internal/suite/check_offline_bundle.go`) proves the path in each region without changing it: it creates the Pod `flux-system/sov-g14-offline-bundle` from the job template of `release-sync`, whose init containers run `bundle-make` of the release the region runs (`RELEASE_RUNNING_VERSION` of the ConfigMap `sovereign-release`) from the region's registry and `bundle-load` of that file back into it, both with the CronJob's own `RELEASE_CAPABILITIES`, and whose container runs `release-sync` with `ORIGIN_REGISTRY_HOST` empty and `RELEASE_AUTO` false. It passes only when the log says `nothing to do: the release <v> of the channel <c>, which an offline bundle loaded, is the release this Sovereign runs` for the release `<v>` it bundled, fails on a refusal, an idle run, a line of the origin or another release, and deletes the Pod.
 
 Limits: `bundle-make` and `bundle-load` of the check keep their `TMPDIR` on a 32Gi volume of its own and the bundle file on a 16Gi volume, so the whole closure must fit once in 16Gi; the CronJob keeps the 8Gi `/tmp` of its job template. Before the hand-over `SOVEREIGN_CONSUME` is origin, so release-sync reads no loaded release, and the local pack runs the `sovereign-ops` image main pins: the check fails there until that pin carries these subcommands (`tests/acceptance/sovereign/local-pack-expected-fail.txt`).
 
@@ -1434,7 +1446,7 @@ That needs the newer image of the API too, because an older one does not read `p
 
 **What a question about a key needs.** A cloud whose API address belongs to one installation is asked with that address, the region and the TLS setting beside the key. The steps read them where the Sovereign already holds them: *ownership-pivot* and *parent-release* in `tofu.auto.tfvars.json` of the custody bundle (a further cloud's in the folder of its group), *rotate-credential* in the ConfigMap `catalyst-infra/sovereign-base-inputs`. They are no part of the key, and no step stores them with it.
 
-**The variables handed over may hold no cloud key.** The file `tofu.auto.tfvars.json` of the custody bundle may hold the cloud key or none, and *ownership-pivot* gives the same result with both. It puts the Sovereign's own key into each variable that carries a cloud key, by the name of the variable (`<provider>_<field>` or `<field>`, with the credential fields of the pack's `profile.yaml`). It never looks for the key by its value. The first key of the first cloud is the one in the Secret `flux-system/cloud-credentials`. The first key of a further cloud is taken from its variables when they hold a whole one, and otherwise from the same Secret in the first region of that cloud, so the API of that region must answer. A module that takes a key pair for its object storage gets the one of `flux-system/object-storage` when the file holds none. When the step says that no place holds a whole cloud key, the key is missing in all three places the message names. When it says that the variables hold a bootstrap credential in another variable, a value of the first key stands in a variable that is not named for it, and the step plans nothing.
+**The variables handed over may hold no cloud key.** The file `tofu.auto.tfvars.json` of the custody bundle may hold the cloud key or none, and *ownership-pivot* gives the same result with both. It puts the Sovereign's own key into each variable that carries a cloud key, by the name of the variable (`<provider>_<field>` or `<field>`, with the credential fields of the pack's `profile.yaml`). It never looks for the key by its value. The first key of the first cloud is the one in the Secret `flux-system/cloud-credentials`. The first key of a further cloud is taken from its variables when they hold one, and otherwise from the same Secret in the first region of that cloud, so the API of that region must answer. A key is whole only when it has every field that the pack's `profile.yaml` requires. When the variables of any run hold one part of a key and not the other, the cutover stops before its first sub-step, and the message names the file and the missing part: hand over again from the parent, with the whole key in that file or with none. A file that holds only a project or a region holds no key. When a unit ran in another project than the installation's own, it gets the own one, and the evidence of the step names the unit and the variable. A module that takes a key pair for its object storage gets the one of `flux-system/object-storage` when the file holds none. When the step says that no place holds a whole cloud key, no one of the three places the message names holds the whole key, and the message ends with the parts that are missing. When it says that the variables hold a bootstrap credential in another variable, a value of the first key stands in a variable that is not named for it, and the step plans nothing.
 
 The step compares each state in the bucket with the one it was handed. Where the bucket holds the same lineage and serial with other resources, the step stops and pushes nothing over it. No normal run makes such a state. Keep the object, find out who wrote it, and compare it with the file of the custody bundle before anything is removed.
 
@@ -1503,10 +1515,49 @@ Look at the Plan first: `kubectl -n kube-system get plans.upgrade.cattle.io etcd
 
 1. Put the key pair of `secret/catalyst/cloud/<provider>/sovereign` into `etcd-s3-access-key` and `etcd-s3-secret-key` of the file.
 2. Restart k3s on the node.
-3. Prove the upload: take a snapshot by hand on the node with `k3s etcd-snapshot save`, and see it arrive under `etcd/<region>/` in the bucket. If it does not arrive, correct the file and start again at step 2. Do not go on to step 4: the annotation clears the warning, and in mode minted it lets the old key be revoked.
+3. Prove the upload: take a snapshot by hand on the node with `k3s etcd-snapshot save`, and see it arrive in the bucket, in the folder that `etcd-s3-folder` of the file names. If it does not arrive, correct the file and start again at step 2. Do not go on to step 4: the annotation clears the warning, and in mode minted it lets the old key be revoked.
 4. Only then record the node with the `kubectl annotate node` command that the warning prints. The annotation `catalyst.openova.io/etcd-snapshot-key` holds a fingerprint of the key pair, never the key.
 
 The next run that finds every node recorded clears the warning.
+
+**Where the etcd snapshots lie.** A control-plane server uploads its snapshots to its own folder `etcd/<region>/<node>/` of the bucket and keeps its newest five there ([ADR-0071](adr/0071-each-server-keeps-its-etcd-snapshots-in-its-own-folder.md)). First boot writes that folder, so an upgrade does not change it on a server that already stands. A server whose file names `etcd/<region>` shares that folder with the others, and together they keep five. To give the servers of a standing region their own folders, on one control-plane node after the other:
+
+1. In `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml` change `etcd-s3-folder: "etcd/<region>"` to `etcd-s3-folder: "etcd/<region>/<node>"`, with the node's name as `kubectl get nodes` prints it. The file stays readable by root only (mode `0600`).
+2. Restart k3s on the node and wait until the node is Ready.
+3. Take a snapshot with `k3s etcd-snapshot save` and see it arrive under `etcd/<region>/<node>/`. Only then go on to the next node.
+
+This removes no snapshot: the first scheduled one in the new folder is the only one its count sees. The restore drill FND-G16 reads both places.
+
+*What is removed by itself.* The timer `etcd-snapshot-key.timer` of the first Ready control-plane server of a region, by name, removes twice a day the folder of a server that `kubectl get nodes` no longer lists, and the snapshots directly under `etcd/<region>/`, once the newest of them is 30 days old ([ADR-0071](adr/0071-each-server-keeps-its-etcd-snapshots-in-its-own-folder.md), "Amended 2027-01-01"). Everything stays when the newest snapshot of the region's own servers is older than 24 hours or cannot be read whole. The annotation `catalyst.openova.io/etcd-snapshot-cleanup` of that server says when it looked, what it removed, and what stays and why:
+
+`kubectl get nodes -l node-role.kubernetes.io/control-plane -o jsonpath='{range .items[*]}{.metadata.name}{"  "}{.metadata.annotations.catalyst\.openova\.io/etcd-snapshot-cleanup}{"\n"}{end}'`
+
+The line with the latest time counts. When the status begins with an error, `journalctl -u etcd-snapshot-key.service` on that server holds the same text. A server has the timer from its first boot when its machine image carries the program, and otherwise from the first change of the bucket's key by the system-upgrade-controller. In a region where no line is printed for any server, nothing is removed by itself. The steps below are for such a region, for a folder that the status says stays, and for room that is needed earlier. They cost only room, so keep them when in doubt.
+
+*For a restore*, the snapshots of a lost server are read from that server's own folder: a replacement with another name looks into its own, empty one, so give `k3s etcd-snapshot ls` and `k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` the option `--etcd-s3-folder=etcd/<region>/<lost node>`, with `<snapshot>` the bare name from the listing.
+
+*When they may be deleted.* The sovereign-admin decides, and only when all three hold:
+
+- Nobody wants a restore from them any more.
+- The region was not rebuilt from empty after they were taken. `kubectl get namespace kube-system -o jsonpath='{.metadata.creationTimestamp}{"\n"}'` prints when the region's present state began. It must be earlier than the `Created` time of every snapshot to be deleted. If it is later, they are the only copy of the state before the rebuild, and no number of newer snapshots replaces them: keep them until that state is restored, or until the sovereign-admin has decided in writing to give it up.
+- The last run of FND-G16 passed for this region, and the `snapshot` in its evidence lies in the folder of a server that `kubectl get nodes` shows.
+
+*The snapshots of a server that is gone.* Run every command on a control-plane server of the same region. K3s takes the bucket and its key from the server's own file; the option changes only the folder.
+
+1. List that one folder: `k3s etcd-snapshot ls --etcd-s3-folder=etcd/<region>/<gone node>/`. Keep the slash at the end: without it, `cp-1` also lists `cp-10`. The lines whose location begins with `s3://` are the bucket's, and each must lie in `etcd/<region>/<gone node>/`. A line with `file://` is a copy on the disk of the server you are on: leave it out. If the newest `s3://` line is less than 24 hours old, a server still uploads there: stop.
+2. Run `kubectl get nodes` and compare the whole name. If `<gone node>` is in the list, also as `NotReady`, stop: the snapshots of a node are never deleted by hand.
+3. Delete by name, with the names of the `s3://` lines of step 1: `k3s etcd-snapshot delete --etcd-s3-folder=etcd/<region>/<gone node>/ <snapshot> <snapshot>`. The option stands before the names. K3s deletes each named snapshot and its note under `.metadata/`, and nothing else in the bucket.
+4. Run the command of step 1 again. No `s3://` line is left. If one is, read the log of k3s on the server, remove the cause and repeat step 3.
+
+*The snapshots directly under `etcd/<region>/`.*
+
+1. On every control-plane server of the region, run `grep etcd-s3-folder /etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`. If one still names `etcd/<region>` without a node, stop: that server uploads there.
+2. For every server that `kubectl get nodes` shows as a control-plane node, run `k3s etcd-snapshot ls --etcd-s3-folder=etcd/<region>/<node>/`. The newest `s3://` line of each must be less than 24 hours old. If one is older, or a server has none, stop: its uploads do not arrive, and the files you are about to delete may be its only copy.
+3. List only those that lie directly in the folder: `k3s etcd-snapshot ls --etcd-s3-folder=etcd/<region>/ | grep -E ' s3://[^/]+/etcd/<region>/[^/ ]+ '`. Without the `grep` the list also holds the snapshots of every server's own folder.
+4. Delete by name, with the names of step 3 only: `k3s etcd-snapshot delete --etcd-s3-folder=etcd/<region>/ <snapshot> <snapshot>`. A copy of the same name on the disk of the server you are on goes too.
+5. Run the command of step 3 again: it prints nothing. Then run the commands of step 2 again: they print the same snapshots as before.
+
+Never delete `etcd/<region>/` or a part of a name as a prefix with a tool of the object store: that folder holds the backups of every live server.
 
 **A refused own key (mode minted).** credential-revoke stops before it writes anything when the cloud rejects the own key. When a reader with a report (the cloud controller's `kube-system/cloud-controller-status`) answers the own key with one of its refusals after the roll, the step does four things:
 
@@ -1711,7 +1762,7 @@ The alert `AuditRecordWaiting` says that the control-plane API holds at least on
 
 Never remove a waiting file to end the alert: it is the only record of its change. The proof of the repair is `catalyst_audit_records_waiting` at 0, the log line `waiting records reached the stream`, and the records in the audit listing, each once.
 
-### 2.35 Before an upgrade that brings route-host-ownership
+### 2.35 Before an upgrade that brings route-host-ownership or dns-name-ownership
 
 The admission policy `route-host-ownership` (`platform/kyverno-policies`) admits a route of the platform's Gateways only when its namespace owns every host the route names (`docs/SECURITY.md`). A route that stands already keeps serving and nothing deletes it, but every further create or update of it is refused, also one that changes nothing.
 
@@ -1744,13 +1795,21 @@ An Organization of read 3 whose `NAME.PARENT` is the Sovereign's own name has no
 
 The proof after the upgrade: the check `route-host-ownership` on the compliance page of the console lists no route. Each line it lists names the route, the host and the owner of the host.
 
+**dns-name-ownership.** The policy admits a Service or a route that states names for ExternalDNS only when its namespace owns each name. No object of the kit and no chart of the platform states one. This read finds the others, in each region, and changes nothing:
+```
+kubectl get services,httproutes.gateway.networking.k8s.io -A -o custom-columns=KIND:.kind,NS:.metadata.namespace,NAME:.metadata.name,'NAMES:.metadata.annotations.external-dns\.alpha\.kubernetes\.io/hostname','INTERNAL:.metadata.annotations.external-dns\.alpha\.kubernetes\.io/internal-hostname' | grep -vE '<none> +<none>$'
+```
+Compare each name with read 2: outside `compliancePolicies.routeHostOwnership.platformNamespaces` and `compliancePolicies.dnsNameOwnership.furtherPlatformNamespaces` it lies below the zone of the listener that names the namespace, and it is neither `console.<zone>` nor a wildcard; inside these lists it lies below no Organization's zone. No list of names has an empty entry, such as a comma at its end, and no route carries the annotation without a name: the read shows it as a line with an empty column. Correct the annotation, or take it off when nothing uses the name, before the upgrade.
+
+With the same upgrade ExternalDNS reads Services and HTTPRoutes alone and takes back the records it wrote for an Ingress. `kubectl get ingresses.networking.k8s.io -A` lists none on a Sovereign, whose hosts are routes; where it lists one with a host under a parent zone, give that host a route first.
+
 ### 2.36 The web application firewall in front of the gateway
 
-A `WebApplicationFirewall` object puts the front listener of the Composition `waf-coraza` on the ports 443 and 80 of the edge nodes; the shared Gateway listens behind it on 8444 (TLS) and 8081. Without an object nothing of this exists.
+A `WebApplicationFirewall` object puts the front listener of the Composition `waf-coraza` on the public ports of its Gateway on the edge nodes. For the shared Gateway these are 443 and 80, and it listens behind the front on 8444 (TLS) and 8081. For the console Gateway they are 8443 and 8080, and it listens on 8445 and 8082 (§16): read the points below with those ports for it. Without an object nothing of this exists.
 
 - **Nothing answers on 443 and 80.** The front did not start. `failureMode` does not help here: it says what happens to a request when the running filter fails on it. When the filter file is missing on the node or its rules do not load, the proxy refuses the whole listener, with `open` as with `closed`. The reason stands in the proxy's log: `kubectl -n kube-system logs -l k8s-app=cilium-envoy --prefix --tail=-1 --since=15m | grep -iE "wasm|coraza|listener"`.
-- **The serving probe is green on 8444 or 8081.** That proves that the Gateway behind the front listens and routes. It does not prove the front: not that 443 and 80 are bound, not that the filter loaded, not that the front has the certificates. Only a request to 443 and 80 of an edge node proves that.
-- **A second object** of `waf-coraza` is not refused when it is made. Its listener cannot take the ports the first one holds, and the hourly proof reports it with `ready: false` and reason `PortsInUse`, so up to an hour later. Delete it: one object carries all hosts, with `hostOverrides`.
+- **The serving probe is green on 8444 or 8081.** That proves that the Gateway behind the front listens and routes. It does not prove the front: not that 443 and 80 are bound, not that the filter loaded, not that the front has the certificates. Only a request to 443 and 80 of an edge node proves that. The hourly proof sends one on many connections to each edge node and writes the answer into `status.nodes` (§16, [each edge node by itself](#each-edge-node-by-itself)).
+- **A second object** of `waf-coraza` for the same Gateway is refused when it is made: each of the two Gateways has one name for its object. Where one stands all the same, its listener cannot take the ports the first one holds, and the hourly proof reports it with `ready: false` and reason `PortsInUse`. Delete it: one object carries all hosts of its Gateway, with `hostOverrides`. The objects of the two Gateways hold different ports and do not hinder each other.
 - **Uploads get 413**, also in mode `detect`: the body is as large as `requestBodyLimitKb` or larger. For a container registry, git or an object store set `requestBody: pass` in the `hostOverrides` entry of that host. An attack inside a body is then not seen on that host.
 - **A request that streams hangs.** The filter holds a body back until it ends. gRPC (content type `application/grpc`) is never held back; any other client that sends and reads at the same time needs `requestBody: pass` for its host.
 - **gRPC gets status 7, permission denied, in mode `block`.** Rule 920420 refuses the content type. Give the object an exclusion of rule 920420 for the host with the path of the gRPC service (`/<package>.<Service>/`) as `pathPrefix`. On that path the filter then inspects no body that claims to be gRPC: whoever sends the content type `application/grpc` gets a body of any size through unread, whatever the service behind the path is. So never give this exclusion to a REST API, only to the path of a gRPC service; the address and the headers there, bodies of other content types, and the other paths of the host are judged as before.
@@ -2395,7 +2454,7 @@ under hostNetwork they cannot both bind `node:443`:
 
 | Gateway | Hostnames | Node host port | Public front door |
 |---|---|---|---|
-| `cilium-gateway-console` (#4053) | `console.` `api.` `marketplace.` | **`8443`** (HTTP `8080`) | the dedicated console ELB/EIP on public `:443` |
+| `cilium-gateway-console` (#4053) | `console.` `api.` `marketplace.` | **`8443`** (HTTP `8080`); behind its firewall `8445` and `8082`, and the firewall holds `8443` and `8080` (§16) | the dedicated console ELB/EIP on public `:443` |
 | `cilium-gateway` (shared) | `auth.` `gitea.` `harbor.` `grafana.` `openbao.` `powerdns.` `newapi.` … | **`443`** (HTTP `80`) | the wildcard `*.<fqdn>` gateway ELB on public `:443` |
 
 Ports are canon in `infra/providers/_shared/cloudinit-control-plane.tftpl`
@@ -4262,6 +4321,186 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 - **After the end.** The landed server is not taken over into the machines that the Sovereign manages (MIG-G08), nothing removes the source, and no route deletes a `Migration`, so its plan, maps and source object cannot be deleted through the API.
 
 **No measured run**, from [`docs/ledger/gates.yaml`](ledger/gates.yaml): MIG-G01, MIG-G02, MIG-G09 and MIG-G10 have a test and are `expected-fail`; MIG-G03 to MIG-G08 and MIG-G11 are `not-built`. No copy speed, no downtime and no rollback time has been measured, so promise none to an Organization.
+
+---
+
+## §16 — The web application firewall in front of the public Gateways
+
+### What it covers
+
+Off by default ([ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)). Not proven on an installation yet. The statements below come from the code and from runs of the proxy by itself; the first installation that switches it on proves them. This section describes the firewall of the shared Gateway; [the last but one part](#the-console-gateways-own-firewall) says what is different for the console Gateway's.
+
+| Hosts | Switched on |
+|---|---|
+| `auth.<fqdn>`, the sign-in host | an attack is refused with 403 |
+| every other host of the shared Gateway, for example Grafana | an attack is passed on and written to the log. **A request body of 128 KiB or more is refused with 413**, although the host is only watched, unless the host has `requestBody: pass` |
+| the registry, Git, OpenBao, Grafana, `models.<fqdn>` and `mcp.<fqdn>` | the same for an attack in the address or a header; a body of any size passes and is not read (`requestBody: pass`) |
+| a request whose `Host` is not a well-formed name: letters, digits, dots, hyphens and underscores, then at most one port of digits | refused by the proxy itself on every host and both ports, mostly with 403 (`RBAC: access denied`), whatever state the filter is in. This includes an IPv6 address, for which no route exists |
+| on HTTPS, a request whose host is another name than the one in the TLS handshake | refused with 421, on both firewalls. A browser asks again on a new connection and the user sees nothing. A client that keeps one connection for two hosts, or a balancer that sends a TLS name of its own, has to send the name of the host it asks for |
+| `console.<fqdn>`, `api.<fqdn>`, `marketplace.<fqdn>` and every host of an Organization | **not covered by this firewall**: they use the console Gateway, which has a firewall of its own with its own switch ([below](#the-console-gateways-own-firewall)). An installation without that second Gateway has them on the shared one: there they are watched like every other host, and the 413 above reaches their uploads |
+
+What the firewall does not judge, on purpose. **Each exception names the one host it was made for and holds nowhere else:**
+
+| Host | What passes | Which limits do not hold |
+|---|---|---|
+| `auth.<fqdn>` | the secrets listed below | no rule judges these fields; the 128 KiB limit holds |
+| `auth.<fqdn>` | `POST /admin/realms`, the import of a whole realm | no rule judges the body, and the 128 KiB limit does not hold for it |
+| `auth.<fqdn>` | the addresses of its clients, a local one and a built-in client's own variable included, in the fields listed below | rules 931100, 932130, 933135 and 934110 for these fields, each for those it is named for; rules 10060 to 10065 refuse an attack there |
+| `marketplace.<fqdn>` | the tagline and the description of an app or an industry that the back office saves (`POST` and `PUT` on `/api/catalog/admin/apps` and `/api/catalog/admin/industries`, and on one entry below them) | rules 932235, 932370 and 942350 for these two fields. They refuse an ordinary sentence such as "Host your mail; find any message" |
+| `marketplace.<fqdn>` | the name, the slug and the first 10 dependencies of an app saved there | rule 932260 for these fields. It refuses the name of a program, and the shipped WordPress depends on the app `mysql` |
+| a host with `requestBody: pass`, by its own entry in `hostOverrides` | every body, gRPC included, and the addresses of `git` | no rule judges a body and it has no limit; rules 911100 and 920420 (methods, content types) do not hold, nor 930130 for the addresses of `git` |
+| the hosts of the Organizations (`spec.organizationHosts`) | as in the line above | the same |
+| the host of an entry in `exclusions` | what the entry names: a path and its rules, until its end date | the rules it names, on that path |
+
+Every other rule, field, path and method of these hosts is judged. An application's own sign-in server on another host has none of these exceptions. Two rules are for every host: `PUT`, `PATCH` and `DELETE` are ordinary methods, and a gRPC body is not read (a host in `block` refuses gRPC, unless an entry of its own lets it pass).
+
+An Organization cannot write an exception. They stand in the Composition, for the functions of the platform itself, and in the object's `exclusions`, which a sovereign-admin commits; an entry without exactly one whole host name is refused.
+
+- These secrets, on `auth.<fqdn>` alone but for the last line, so that none is refused and none is written to the log:
+  - on the paths under `/realms/`, in a form sent with `POST`, the fields `password`, `password-new`, `password-confirm`, `otp`, `totp`, `totpSecret`, `recoveryCodeInput`, `generatedRecoveryAuthnCodes`, `client_secret`, `client_assertion`, `token`, `refresh_token` and `subject_token`;
+  - on `POST /admin/realms`, the import of a whole realm: the body;
+  - on the paths under `/admin/realms/`, in JSON sent with `POST` or `PUT`: a user's password, the secret of an application, of an identity provider and of the mail server, and a directory's credential;
+  - on every host with `requestBody: pass`: every body.
+
+  The list is exact: a secret under another name, on another path or on another host is judged, for example in a partial import (`/admin/realms/<realm>/partialImport`).
+
+  An attack placed in one of them is not seen either. **Every other field is judged, a password of another application included.** Where such a value looks like an attack, the log holds the part that matched, and on a host in `block` the request is refused. So is a secret in an address, on every host. The list was measured with a stand-in behind the proxy, not with the real applications.
+- The addresses of the sign-in server's clients, **on the sign-in host `auth.<fqdn>` alone**. On every other host these addresses are refused as before, whatever the field is called. A program on a person's own machine gets its answer at an address of that machine. Both forms pass: by name or IPv4, `http://localhost:8000` and `http://127.0.0.1:8000`, and IPv6, `http://[::1]:8000`. `kubectl` and `bao login` sign in that way (`http://localhost:8000`, `http://localhost:8250/oidc/callback`). They pass in these fields:
+  - on the paths under `/realms/`: `redirect_uri` and `post_logout_redirect_uri` (the return after a sign-out), in the address and in a form;
+  - when a client is created or saved (`/admin/realms/<realm>/clients`), by a person in the admin console or by the platform: `rootUrl`, `baseUrl`, the first 20 entries of `redirectUris` and of `webOrigins`, the list of addresses after a sign-out, and the front-channel logout address.
+
+  A built-in client is saved with the variable it holds: `rootUrl` may be `${authBaseUrl}` or `${authAdminUrl}`, the name `${client_...}`. An attack in one of these fields is still refused, by the rule set or by rules 10060 to 10063, and so is another variable.
+
+  The sign-in server itself calls a client's `adminUrl`, its back-channel logout address and its keys address (`jwks.url`). Each may be an address of digits, for example `https://10.20.0.5/logout`. **Refused with 403** (rules 934110, 932130, 10064 and 10065) is one on the server's own machine, on its network link (`169.254.…`) or in the IPv6 form, and a relative one when `rootUrl` is such an address: give the application's host name.
+
+  Also refused with 403 on the sign-in host: a local address behind the 20th entry of a list (put it among the first 20), an IPv6 address other than `[::1]` (use a host name), an identity provider at an address of digits or a local one (use its host name), and a client that registers itself with a local address (save it in the admin console).
+- gRPC on a host that is only watched: its body passes, and the log has a line of rule 10033.
+
+**Before a host goes from `detect` to `block`**, read the matches in the log of `cilium-envoy` on every edge node. The exceptions of the other hosts need no look: none of them holds for this one. A function that needs one gets an entry in `exclusions` with this host, as narrow as its path and its rule numbers. A host with `requestBody: pass` shows no match for its bodies: before that is taken away, know that a body of 128 KiB or more is refused from then on. A line names the path (`uri`), not the host that was asked: its field `hostname` is the server's own address.
+
+**An application that takes uploads on the shared Gateway** needs an entry in `hostOverrides` with `requestBody: pass`; the object takes at most eight entries, and seven are in use at the start. `requestBodyLimitKb` raises the limit for all hosts together.
+
+### Switching it on
+
+1. Read that each edge node holds the filter file: `kubectl -n kube-system get ds coraza-filter`. Desired and ready must be equal.
+2. For each region, commit two keys to `platform/root/sovereign-variables.yaml` in the region's fleet folder: `SOVEREIGN_GATEWAY_HTTPS_PORT: "8444"` and `SOVEREIGN_GATEWAY_HTTP_PORT: "8081"`. Both together: the chart refuses one without the other. It also refuses the console Gateway's ports and every port from 30000 on. One region after the other.
+3. Follow it: `kubectl -n flux-system get kustomization | grep sovereign-firewall`. The order is `sovereign-firewall-gate` (edge nodes labelled), `sovereign-firewall` (the object), `sovereign-firewall-intent` (what the console has changed, if anything), `sovereign-firewall-front` (the front listens on both public ports of **every** edge node) and `sovereign-firewall-ports` (the Gateway may leave them).
+4. `kubectl -n kube-system get webapplicationfirewall cilium-gateway` shows `Ready`.
+5. Run the gate check NET-G15. It sends attacks and ordinary requests to the public hosts of the shared Gateway of every region, by their names. A name leads to any edge node behind it, so two steps ask every edge node by itself, through a port-forward to the proxy there. WAF-6 sends an attack and names the node with its state: every one must be `Running` ([below](#each-edge-node-by-itself)). WAF-7 asks for every public host and names the node and the host that fails. A node that is red there and has no label `catalyst.openova.io/coraza-filter` (`kubectl get nodes -L catalyst.openova.io/coraza-filter`) does not hold the filter file yet.
+
+**The hosts of the shared Gateway go on answering during the switch.** The Gateway keeps 443 and 80 until the front was seen beside it on every edge node, and leaves them only then. So an edge node without a front holds the switch back for the whole region: `sovereign-firewall-front` is not Ready, the Gateway stays, and the firewall judges nothing yet. `kubectl -n kube-system get pods -l k8s-app=sovereign-firewall-front -o wide` names the node: its Pod is not ready. Find the reason in the log of `cilium-envoy` there (the table below). Built and tested in a model of the kit; no installation has measured it yet. Measure it with a client that asks the hosts several times a second through both changes.
+
+### Switching it off
+
+Set both keys back to `"443"` and `"80"` (or remove them) in the same file. The Gateway takes the public ports back at once, beside the front. The kit waits until it carries them again and only then removes the firewall, so the ports always have an owner. This also holds when the console has changed the firewall: its file `kube-system.cilium-gateway` in the fleet intent folder stays in Git, is not applied, and holds again when the firewall is switched on again.
+
+The console refuses to delete this firewall (409) while the Gateway is on its inner ports. That is not the way to switch it off; the two keys are. A file deleted from Git by hand while the firewall is on leaves the region's shared hosts dark until the kit has created the firewall again, about a minute.
+
+### What fail-open covers, and what it does not
+
+`failureMode` is `closed` at the start and can be set to `open` per firewall.
+
+| What happens | `closed` | `open` | What a sovereign-admin sees |
+|---|---|---|---|
+| The filter crashes at a request | 503 for every request on that worker of the proxy | one 503, then requests pass unjudged | the log of `cilium-envoy` on that node names a Wasm `RuntimeError`; the next hourly proof shows the node as `NotRunning` |
+| The filter file is missing | the listener is refused | **the same** | the port does not answer on that node, the proof shows it as `NoAnswer`. `cilium-envoy` there logs `Invalid path` |
+| The filter file is damaged | the listener is refused | **the same** | as above, with `Failed to parse corrupted Wasm module` |
+| The filter does not start in one worker of the proxy | requests on that worker are refused, or pass unjudged | the same | the hourly proof and NET-G15 show the node as `NotRunning`, with `Passed` or `Refused` for its traffic; `cilium-envoy` there logs `proxy_on_configure failed`. Find the cause, then start the `cilium-envoy` Pod of that node again: a worker does not try twice |
+| A rule the filter cannot read | the listener is refused | **the same** | as above; the log names the rule |
+| The file goes away under a running listener | the listener goes on | the same | nothing, until the proxy restarts or the listener changes |
+
+So `open` is no answer to a dark port 443. That answer is to switch off, above. The table holds for each of the two firewalls by itself: a dark port 443 of the shared Gateway leaves the console, the storefront and the hosts of Organizations up, and a dark port 8443 of the console Gateway leaves the shared hosts up. A damaged or missing file reaches both.
+
+### The console Gateway's own firewall
+
+The console Gateway carries the first pages a customer sees: the storefront, the sign-up, the console, and every host of an Organization. Its firewall is a second object, `cilium-gate-bee0b646` in `kube-system`, off by default, with two keys of its own (ADR-0050, point 12). Either firewall can be on without the other. The packs `aws`, `huawei` and `local` have it; on Hetzner there is none.
+
+| Hosts | Switched on |
+|---|---|
+| `marketplace.<fqdn>`, the storefront with the sign-up and the voucher page | an attack is refused with 403, a body of 128 KiB or more with 413. What a sovereign-admin saves in the back office is judged as well, but for the texts and names of an app and the texts of an industry, which four rules leave alone (above) |
+| `console.<fqdn>` and `api.<fqdn>` | an attack in the address or a header is passed on and written to the log; a body of any size passes and is not read |
+| the hosts of the Organizations | the same as the console. The organization controller writes their names into the object (`spec.organizationHosts`) when an Organization comes or goes. Never write that field by hand: the next pass overwrites it |
+| an Organization's host whose TLS ends at its own server | passed on unread. The firewall cannot see into it |
+
+**Switching it on.** As above, with these differences:
+
+1. The two keys are `CONSOLE_GATEWAY_HTTPS_PORT: "8445"` and `CONSOLE_GATEWAY_HTTP_PORT: "8082"`, both together, one region after the other. The chart refuses the shared Gateway's ports and every port from 30000 on.
+2. The Kustomizations are `sovereign-firewall-gate` (one for both firewalls), `sovereign-console-firewall`, `sovereign-console-firewall-intent`, `sovereign-console-firewall-front` and `sovereign-console-firewall-ports`.
+3. `kubectl -n kube-system get webapplicationfirewall cilium-gate-bee0b646` shows `Ready`. Compare the names in its `spec.organizationHosts` with the listeners `console-https-*` of the Gateway: each Organization must be there.
+4. The Gateway moves in two steps. First its own listeners (`console-https`, `console-http`), as above. Then the organization controller moves the listeners of all Organizations together, in one write, about half a minute after the front was given their names and certificates. It looks at the console Gateway of every region about once a minute, so another region follows by itself, about a minute later. **The firewall judges the console Gateway's hosts only from that second step on**: Cilium answers for all listeners of a Gateway on all their ports, so one listener left on a public port leaves the way past the front open. Read `kubectl -n kube-system get gateway cilium-gateway-console -o jsonpath='{.spec.listeners[*].port}'`: only 8445 and 8082 may be there. If others stay, read the controller's log for `move the Organizations' listeners` and `name the Organizations on the firewall`: the line names the region that it cannot reach.
+
+The console, the storefront and the hosts of the Organizations go on answering during the switch, for the same reason and with the same limits as above.
+
+**Switching it off.** Set both keys back to `"8443"` and `"8080"`, or remove them. The Gateway takes the ports first, the firewall leaves after it. The file `kube-system.cilium-gateway-console` in the fleet intent folder stays, as above.
+
+What to know when it is on:
+
+- **Before `console.<fqdn>` goes to `block`:** the shell into a Pod, which the console offers to the sovereign-admin, opens with `/bin/sh` in its address. Two rules (932160, 932250) refuse that with 403. In `detect`, as shipped, it works. Give the object this exclusion first; its end date is at most 180 days away and has to be renewed:
+
+  ```yaml
+  exclusions:
+    - id: pod-shell
+      ruleIds: [932160, 932250]
+      host: console.<fqdn>
+      pathPrefix: /api/v1/sovereigns/
+      reason: the console's shell into a Pod names the shell in its address
+      approvedBy: "<sovereign-admin>"
+      expires: "<YYYY-MM-DD>"
+  ```
+
+- **A new Organization ends the open connections of the others.** The proxy takes the changed list of names as a new listener for the Organizations' hosts and lets the old connections run out. A page with a live feed connects again by itself; a long upload or download can break. The console and the storefront are not touched, but for the first Organization that comes and the last that goes: then their connections end once too.
+- **A firewall object that was deleted and made again** has no Organization in it until the controller's next look, about a minute later. Their hosts do not answer in that time.
+- **A page that holds a connection open** (a live feed, a WebSocket) keeps it through the firewall in both modes; without any byte for an hour it is closed.
+
+### Each edge node by itself
+
+Every worker of the proxy on every edge node starts its own copy of the filter, once. So the filter can be missing on one node, or in one worker, while the public name still answers well. The hourly proof therefore measures each edge node of the first region, and NET-G15 (step WAF-6) each edge node of every region: it sends one attack on so many new connections that every worker gets one in all but one of a thousand runs, and each must be refused with 403.
+
+The console (Cloud, Network, Firewalls) and `kubectl -n kube-system get webapplicationfirewall <name> -o jsonpath='{.status.nodes}'` name each node:
+
+| `state` | `traffic` | What it means |
+|---|---|---|
+| `Running` | `Judged` | every connection was refused by the filter |
+| `NotRunning` | `Passed` | a worker let the attack through: requests that enter there are not judged |
+| `NotRunning` | `Refused` | a worker answers 5xx: users who enter there get an error |
+| `NoAnswer` | `Refused` | the port does not answer on the node: it starts, or has no filter file, or its proxy refused the listener. `detail` says what the node itself shows |
+
+- One node that is not `Running` makes the object not ready: reason `ProofFailed` for `NotRunning`, `Unreachable` for `NoAnswer`. The Job of the proof writes one line of JSON for each node, with level `ERROR` for such a one.
+- **It is the state of that run.** `lastProofAt` says when. The proof reads no log: a line of an earlier start changes nothing, and a changed or lost log hides nothing. NET-G15 reads the log only of a node it found without its filter, to name the cause.
+- **A node that scaling adds, and one that started again,** is measured at the next run, at most an hour later. A removed node leaves the list then.
+- The attack needs a public host in mode `block`. A firewall with none has no `status.nodes` and is not ready.
+- The number of workers is read from the node's processors, because `cilium-envoy` is given no number of its own. If one is ever set, a larger one than the processors would be measured too thinly.
+- To measure at once: `kubectl -n catalyst-system create job --from=cronjob/conformance-waf-proof waf-proof-now`.
+
+### Edge nodes
+
+- **A new edge node** takes the listener only after `coraza-filter-node` has seen the file there and set the label `catalyst.openova.io/coraza-filter=placed`. Until then its port 443 does not answer and its load balancer must not send traffic to it. `kubectl get nodes -L catalyst.openova.io/coraza-filter` shows which nodes have it.
+- **A node installed again under its old name** keeps the label of the old one, although its disk is empty. Delete the `Node` object before the new machine joins.
+- **`catalystOverlay.corazaFilter.enabled: false` while the firewall is switched on** leaves the gate waiting and port 443 dark. Switch the firewall off first.
+- **A new version of the filter** is its own ordered change: first the new file on every edge node, then the listener that names it.
+
+---
+
+## §17 — An image for a bare-metal server
+
+For the owner of a cloud account who wants to order a bare-metal server and finds that the cloud has no image that knows the server's storage card. The recipe is [`infra/machine-images`](../infra/machine-images/README.md); its README says what is in the image and why. Nobody publishes an image: you make it, check it and give it to your cloud.
+
+1. **Take the packages of today, if the lock is old.** `infra/machine-images/lock.sh > new.lock`, compare it with `packages.lock` and put it in its place by a pull request. Its check round makes the image and starts it.
+2. **Make the image:** `infra/machine-images/build.sh out`. The build ends red when a package has another sum than the lock or no signature of the distribution.
+3. **Start it without a cloud:** `infra/machine-images/trial.sh out/image.qcow2`. Each line is `PASS` or `FAIL`; go on only after `TRIALS OK`. The sum in that line is the sum of the image you give away.
+4. **Give it to the cloud** as a bare-metal image: arm64, UEFI, `qcow2`. Where the service takes only `raw`, `qemu-img convert -O raw` makes it.
+5. **Order the server with a key pair.** Without one nobody can enter: the image has no password, and start-up data cannot switch a login by password on.
+6. **Enter:** `ssh openeuler@<address>`, then `sudo -i`. Compare the fingerprint of the host key with the one that cloud-init writes to the server's console.
+
+**The server does not answer.** Read its console first.
+
+| On the console | What it means | What to do |
+|---|---|---|
+| `THIS MACHINE DID NOT START`, `The root disk ... was NOT FOUND` | the start-up image runs and sees no root disk; the report lists the disks and each storage card with its driver | a card with `NO DRIVER`: the image needs its driver (`steps/storage-driver`). A driver and no disk: the card has no volume, make one in the cloud's RAID settings. A Chelsio card has no driver on purpose: its drivers write the card's firmware by themselves (`steps/no-firmware-writes`) |
+| a login prompt, and no answer from outside | the server started | the journal of `machine-start-network` says which cards were set and which entry of the cloud's description was left out; the reason can also be the security group |
+| the firmware's own message, no line of Linux | the firmware found no disk to start from; nothing of the image has run | the RAID volume, the order of start in the firmware, or an image that was not written as UEFI |
+
+**Not shown yet:** no bare-metal server has started from this image. The trials run on emulated servers, with other cards than a real one has.
 
 ---
 

@@ -1,0 +1,202 @@
+# What stands before the front of the shared Gateway (ADR-0050, point 4): the
+# label catalyst.openova.io/coraza-filter=placed, on every edge node that holds
+# the filter file and on no other.
+#
+# Why a label. Envoy refuses the whole listener when the filter file is missing,
+# and it does not try again when the file arrives. So an edge node that joins
+# later and gets the listener first would answer nobody. Both listeners select
+# this label beside node-role=edge (spec.nodeSelector in the Composition
+# waf-coraza), so a node without the file does not take the listener at all.
+#
+# How the order holds. The Pod below mounts the file itself, hostPath with type
+# File: the kubelet starts no container of it before that file exists. The
+# DaemonSet kube-system/coraza-filter (bp-cilium) writes the file under another
+# name, checks its hash and renames it, so a file that exists is whole. Then the
+# init container sets the label.
+#
+# The file's version stands here, in the chart of bp-cilium and in the
+# Composition; tests/e2e/bootstrap-kit/sovereign_firewall_node_net626_test.go
+# holds the three together.
+#
+# KUBECTL_IMAGE comes from the Flux Kustomization sovereign-firewall-gate, which
+# the chart bp-sovereign-tls-vars renders: the kubectl image the kit already
+# pulls, named once in that chart.
+#
+# The label stays when the switch goes off: nothing selects it then. It also
+# stays on a node that is installed again under its old name without its Node
+# object being deleted; delete that object first (docs/RUNBOOKS.md, the section
+# on the firewall).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: coraza-filter-node
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: coraza-filter-node
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+rules:
+  # Narrowed to one label of the Pod's own node by the admission rule below.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: coraza-filter-node
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: coraza-filter-node
+subjects:
+  - kind: ServiceAccount
+    name: coraza-filter-node
+    namespace: kube-system
+---
+# RBAC cannot say "one label" or "its own node". The node's name in the token
+# comes from the API server, which binds each Pod's token to its node.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: coraza-filter-node
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes"]
+  matchConditions:
+    - name: the-labeller-of-the-filter
+      expression: "request.userInfo.username == 'system:serviceaccount:kube-system:coraza-filter-node'"
+  variables:
+    - name: key
+      expression: "'catalyst.openova.io/coraza-filter'"
+    - name: before
+      expression: "oldObject.metadata.?labels.orValue({})"
+    - name: after
+      expression: "object.metadata.?labels.orValue({})"
+  validations:
+    - expression: "request.name in request.userInfo.?extra[?'authentication.kubernetes.io/node-name'].orValue([])"
+      message: "the labeller of the filter writes only the node it runs on"
+      reason: Forbidden
+    - expression: >-
+        variables.after.all(k, k == variables.key ||
+        (k in variables.before && variables.before[k] == variables.after[k])) &&
+        variables.before.all(k, k in variables.after)
+      message: "the labeller of the filter sets no label but catalyst.openova.io/coraza-filter"
+      reason: Forbidden
+    - expression: >-
+        object.spec == oldObject.spec &&
+        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+        object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([])
+      message: "the labeller of the filter changes nothing of a node but its label"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: coraza-filter-node
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+spec:
+  policyName: coraza-filter-node
+  validationActions: [Deny]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: coraza-filter-node
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+spec:
+  selector:
+    matchLabels:
+      k8s-app: coraza-filter-node
+  template:
+    metadata:
+      labels:
+        k8s-app: coraza-filter-node
+        catalyst.openova.io/component: sovereign-firewall
+    spec:
+      # The same nodes as kube-system/coraza-filter, which places the file.
+      nodeSelector:
+        catalyst.openova.io/node-role: edge
+      tolerations:
+        - key: catalyst.openova.io/edge
+          operator: Exists
+          effect: NoSchedule
+      priorityClassName: system-node-critical
+      serviceAccountName: coraza-filter-node
+      # Mounted only into the init container, below.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # Also lets this user read the token file below.
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: label
+          image: ${KUBECTL_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: ["kubectl", "label", "node", "$(NODE_NAME)", "catalyst.openova.io/coraza-filter=placed", "--overwrite"]
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            - {name: HOME, value: /work}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+            - {name: filter, mountPath: /filter.wasm, readOnly: true}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+      containers:
+        - name: placed
+          image: ${KUBECTL_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "infinity"]
+          resources:
+            requests: {cpu: 1m, memory: 4Mi}
+            limits: {memory: 16Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+      volumes:
+        - name: filter
+          hostPath:
+            path: /var/lib/openova/coraza-filter/coraza-proxy-wasm-0.6.0.wasm
+            type: File
+        - name: work
+          emptyDir: {}
+        - name: token
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+              - downwardAPI:
+                  items: [{path: namespace, fieldRef: {fieldPath: metadata.namespace}}]

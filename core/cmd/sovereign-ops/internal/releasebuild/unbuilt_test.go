@@ -36,7 +36,7 @@ func TestWithoutUnbuilt(t *testing.T) {
 		"another value":                         {bp(strings.Replace(mark, "not-built", "later", 1), unlisted), other, 0, `is "later"; the only value is not-built`},
 	} {
 		tree := writeTree(t, map[string]string{where: c.file})
-		got, err := withoutUnbuilt(tree, []found{{"h/openova-io/bp-x:1.0.0", where}}, c.slots)
+		got, err := withoutUnbuilt(tree, []found{{value: "h/openova-io/bp-x:1.0.0", where: where}}, c.slots)
 		if c.fail != "" {
 			if err == nil || !strings.Contains(err.Error(), c.fail) || !strings.HasPrefix(err.Error(), where) {
 				t.Errorf("%s: error %v, want %q", name, err, c.fail)

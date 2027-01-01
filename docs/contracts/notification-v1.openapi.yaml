@@ -18,7 +18,8 @@ info:
     its notice types with their texts and the schema of their values, and sends
     those types only. The service reads the Organization from the namespace of
     the service account; no request names one. The mail leaves from the
-    Sovereign's own sender and carries the display name of the product.
+    Sovereign's own sender and carries the display name of the product, until
+    the product has a verified sender domain of its own.
 
     An operation with `x-status: planned` is part of the decision, but not
     built: it answers 404 today.
@@ -196,6 +197,99 @@ paths:
           $ref: '#/components/responses/TooManyRegistrations'
         '422':
           $ref: '#/components/responses/InvalidRegistration'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/sender-domain:
+    put:
+      tags: [caller]
+      operationId: nameSenderDomain
+      summary: Name the domain this product sends its notices from
+      description: |
+        For a product of an Organization. The answer holds the DNS records to
+        publish. The domain is used once the service has read them; until then
+        the notices leave from the Sovereign's own sender. The same domain again
+        changes nothing. Another one replaces it and starts again with a new
+        key.
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain]
+              properties:
+                domain:
+                  type: string
+                  maxLength: 200
+                  description: |
+                    A public domain name in ASCII. A domain of the Sovereign, and
+                    a name above or below one, is refused.
+                  example: mail.example.com
+      responses:
+        '200':
+          $ref: '#/components/responses/SenderDomain'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '409':
+          $ref: '#/components/responses/TooManyRegistrations'
+        '422':
+          $ref: '#/components/responses/InvalidRegistration'
+        '429':
+          description: "`quota-exceeded`: this Organization named another domain less than 10 seconds ago"
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    get:
+      tags: [caller]
+      operationId: readSenderDomain
+      summary: Read which record of the sender domain is missing
+      description: Reads DNS again when the last check is 30 seconds old.
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
+      responses:
+        '200':
+          $ref: '#/components/responses/SenderDomain'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      tags: [caller]
+      operationId: removeSenderDomain
+      summary: Send from the Sovereign's own sender again
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
+      responses:
+        '204':
+          description: The domain and its key are gone
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -541,6 +635,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    SenderDomain:
+      description: The sender domain and its records
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SenderDomain'
     KeyTaken:
       description: "`key-taken`: a key of this set is registered for another caller"
       content:
@@ -750,6 +850,51 @@ components:
                 type: object
                 additionalProperties:
                   $ref: '#/components/schemas/ValueRule'
+
+    SenderDomain:
+      type: object
+      required: [domain, state, records]
+      properties:
+        domain:
+          type: string
+        state:
+          type: string
+          description: |
+            `verified`: the notices leave from this domain. In every other state
+            they leave from the Sovereign's own sender. `taken`: another product
+            or the Sovereign itself uses the domain. `unusable`: the service
+            cannot open the key.
+          enum: [pending, verified, taken, unusable]
+        checkedAt:
+          type: string
+          format: date-time
+          description: When the service last read the records
+        records:
+          type: array
+          items:
+            type: object
+            required: [purpose, type, name, value, state]
+            properties:
+              purpose:
+                type: string
+                enum: [dkim, dmarc]
+              type:
+                type: string
+                enum: [TXT]
+              name:
+                type: string
+                description: The full name of the record
+              value:
+                type: string
+                description: |
+                  The value to publish. For `dmarc` a record with another policy
+                  counts too.
+              state:
+                type: string
+                description: |
+                  `different`: there is another record, or more than one.
+                  `unread`: DNS gave no answer.
+                enum: [found, missing, different, unread]
 
     Quota:
       type: object

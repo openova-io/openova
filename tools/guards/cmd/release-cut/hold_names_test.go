@@ -24,7 +24,6 @@ func TestHoldNamesItsSourceAndItsWorkflow(t *testing.T) {
 			[]string{"-source", "HEAD", "-workflow", "scripts/build.yaml"}, "-workflow is needed"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			setGitEnv(t)
 			origin, work := scratchRemote(t)
 			writeFile(t, work, site, "tag: \"1.0.0\"\n")
 			head := commitAll(t, work, "a service")

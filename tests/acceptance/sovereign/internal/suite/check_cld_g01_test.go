@@ -300,6 +300,7 @@ func TestCLDG01KitOfThisRepository(t *testing.T) {
 		"flux-system/bp-huawei-cloud-controller":   "huawei",
 		"flux-system/bp-aws-ebs-csi":               "aws",
 		"flux-system/bp-aws-cloud-controller":      "aws",
+		"flux-system/bp-cluster-autoscaler-aws":    "aws",
 	} {
 		if f, ok := kit.flags[id]; !ok || len(f) != 0 {
 			t.Errorf("%s: flags %v (present %t); want none", id, f, ok)
@@ -308,8 +309,8 @@ func TestCLDG01KitOfThisRepository(t *testing.T) {
 			t.Errorf("%s is a release of the overlay %q; want %q", id, got, pack)
 		}
 	}
-	if len(kit.overlay) != 7 {
-		t.Errorf("the overlays list %d releases: %v; want 7", len(kit.overlay), kit.overlay)
+	if len(kit.overlay) != 8 {
+		t.Errorf("the overlays list %d releases: %v; want 8", len(kit.overlay), kit.overlay)
 	}
 	if f := kit.flags["flux-system/bp-catalyst-platform"]; len(f) == 0 || f[0].name != "SECONDARY_HR_SUSPEND" || f[0].named {
 		t.Errorf("bp-catalyst-platform is read with the flags %v; want SECONDARY_HR_SUSPEND, not provider-named", f)

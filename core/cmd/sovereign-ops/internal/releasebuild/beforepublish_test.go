@@ -119,6 +119,55 @@ func TestBeforePublishReadsAChartAtItsOwnCommit(t *testing.T) {
 	}
 }
 
+// TestBeforePublishHoldsTheRulesOfASlot: a slot's chart that only the cut
+// publishes is judged like one a registry holds. Its images that a capability
+// alone starts are counted, and a DaemonSet image of one platform is refused
+// before the first publish.
+func TestBeforePublishHoldsTheRulesOfASlot(t *testing.T) {
+	const place, agent = "ghcr.io/openova-io/openova/node-place:1", "quay.io/fixture/agent:2"
+	for _, c := range []struct {
+		name    string
+		onNodes bool     // the chart holds the DaemonSet
+		has     []string // the platforms of its image place
+		said    string   // of the output, or of the refusal
+	}{
+		// What starts always is no capability's, so a DaemonSet takes the labels away.
+		{"no DaemonSet", false, nil, "3 of the images belong to capabilities alone"},
+		{"both platforms", true, nodePlatforms, "0 of the images belong to capabilities alone"},
+		{"one platform", true, []string{"linux/amd64"}, place + " lacks linux/arm64"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tree, charts := capabilityTree(t)
+			if err := copyTree(filepath.Join(charts, "bp-cap-0.1.0"), filepath.Join(tree, "platform/cap/chart"), ""); err != nil {
+				t.Fatal(err)
+			}
+			if c.onNodes {
+				putFile(t, filepath.Join(tree, "platform/cap/chart/templates/agent.yaml"), nodeAgent)
+			}
+			reg := capabilityRegistry()
+			delete(reg, "ghcr.io/openova-io/bp-cap:0.1.0")
+			reg[place], reg[agent] = dg("8"), dg("9")
+			d := testDeps(reg, charts)
+			d.platforms = func(_ context.Context, r ref, _ string) ([]string, error) {
+				if r.String() == place {
+					return c.has, nil
+				}
+				return nodePlatforms, nil
+			}
+			sha := repoOf(t, tree)
+			lines, err := mainWith(context.Background(), []string{"--repo", tree, "--commit", sha, "--version", "0.0.0",
+				"--before-publish", "bp-cap 0.1.0 platform/cap/chart " + sha}, io.Discard, d)
+			text := strings.Join(lines, "\n")
+			if err != nil {
+				text = err.Error()
+			}
+			if refused := c.name == "one platform"; !strings.Contains(text, c.said) || (err != nil) != refused {
+				t.Errorf("refused %v, want %v and %q:\n%s", err != nil, refused, c.said, text)
+			}
+		})
+	}
+}
+
 // TestBeforePublishArguments: a line that is no chart of a cut, an output
 // folder and a second mode are refused.
 func TestBeforePublishArguments(t *testing.T) {

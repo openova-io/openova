@@ -67,7 +67,6 @@ func pathsWorkflow(push, pull []string, steps string) string {
 // imagePaths runs the check on a repository of appTree with the files on top ("" takes one away).
 func imagePaths(t *testing.T, workflow string, files map[string]string) (code int, report string) {
 	t.Helper()
-	setGitEnv(t)
 	_, work := scratchRemote(t)
 	tree := map[string]string{".github/workflows/build-app.yaml": workflow}
 	for _, m := range []map[string]string{appTree, files} {
@@ -204,7 +203,6 @@ func TestImagePathsReadsAContainerfile(t *testing.T) {
 		"all: takes the hidden files":         {"FROM golang\nCOPY . .\nRUN cd go/hidden && go build .\n", "go/hidden/all/.x go/hidden/all/y go/hidden/go.mod go/hidden/main.go go/hidden/some/y"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			setGitEnv(t)
 			_, work := scratchRemote(t)
 			for f, text := range appTree {
 				writeFile(t, work, f, text)
@@ -283,7 +281,6 @@ func TestImagePathsRefusesAFormItDoesNotRead(t *testing.T) {
 
 // The compiled files are those the go command itself finds, so the check and the build agree.
 func TestCompiledFilesAreThoseOfTheGoCommand(t *testing.T) {
-	setGitEnv(t)
 	for k, v := range map[string]string{"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0", "GOPROXY": "off", "GOFLAGS": "-mod=mod", "GOWORK": "off", "GOTOOLCHAIN": "local"} {
 		t.Setenv(k, v)
 	}

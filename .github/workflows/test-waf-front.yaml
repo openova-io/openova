@@ -18,6 +18,8 @@ on:
       - 'platform/sovereign-tls-vars/chart/**'
       - 'platform/kube-access-lib/chart/**'
       - 'platform/cilium/chart/values.yaml'
+      - 'core/services/catalog/handlers/storefront.generated.json'
+      - 'core/services/catalog/handlers/seed.go'
       - 'scripts/helm-dep.sh'
       - '.github/workflows/test-waf-front.yaml'
   push:
@@ -29,6 +31,8 @@ on:
       - 'platform/sovereign-tls-vars/chart/**'
       - 'platform/kube-access-lib/chart/**'
       - 'platform/cilium/chart/values.yaml'
+      - 'core/services/catalog/handlers/storefront.generated.json'
+      - 'core/services/catalog/handlers/seed.go'
       - 'scripts/helm-dep.sh'
       - '.github/workflows/test-waf-front.yaml'
   workflow_dispatch:

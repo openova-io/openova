@@ -456,6 +456,12 @@ install-after-merge rule" above) counts like every other workflow, and runs once
 7. `ownci gate` posts `ci-gate` once the head's jobs have ended: `success` only when every
    job selected for the head has ended green; the description names the red ones.
 
+An image that a DaemonSet of the kit runs is built for linux/amd64 and linux/arm64 in one build, on
+the same machine: Go compiles for both on the machine's own processor. Only a stage that runs a command
+of the other platform's image needs its emulation; the workflow's step `docker/setup-qemu-action`
+registers it in the machine's kernel through a privileged container, where it stays until the next
+start of the machine (`build-sovereign-ops.yaml`, `build-bp-huawei-evs-csi.yaml`).
+
 Files: `/var/lib/ci/<pr>/<head sha>/<check name>.<time>-<pid>.<machine>.<n>.log` (one per job
 and try; the run (`run-<time>-<pid>`) and the machine that wrote it are in the name, so two runs
 or two machines never write one file; a check name over 40 characters keeps its first 32 and a
@@ -912,6 +918,18 @@ in this order; without the two files it refuses the rounds and the pushes by nam
    `/etc/ownci/ghcr-push.token` and end the earlier one at GitHub. Start `ownci-poll.timer` again.
 
 ### Deploying the install checks
+
+For the release in which `ci-gate` judges the jobs selected for the head and reads `skipped.tsv`:
+
+A head whose round is in flight at the deploy, or whose run folder is older, has no `skipped.tsv`: its `ci-gate` ends
+`pending` (or `failure` when a check is red) and **nothing starts it again by itself**, as the poll counts it as run.
+
+1. Before the deploy, stop `ownci-poll.timer` and let the units `ownci-run-*` and `ownci-install-*` end on every machine;
+   then deploy and start the timer. No head is in flight then.
+2. When that was not done, note those units before the deploy (`systemctl list-units 'ownci-run-*' 'ownci-install-*'` on
+   every machine; the number after the word is the pull request). When a unit has ended and its head is still the pull request's, run
+   `sh /opt/ownci/src/run-pr.sh <pull request>` on that machine: the whole run, without workflow names. A run by name
+   does not record what the whole run skipped.
 
 For the release in which `ci-gate` judges the jobs selected for the head and reads `skipped.tsv`:
 

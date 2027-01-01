@@ -196,7 +196,7 @@ var variableDefaults = map[string]string{
 	"SOVEREIGN_MODE": "sovereign", "HANDOVER_AUTO": "true", "HANDOVER_HOLD_SECONDS": "600",
 	"ORIGIN_REGISTRY_CA_B64": "", "REGISTRY_PULL_SECRET": "ghcr-pull",
 	"REGISTRY_PATH_PROVIDER_PACKS": "openova-io/provider-packs", "REGISTRY_PATH_XPKG": "proxy-xpkg",
-	"REGISTRY_PATH_TOFU_PROVIDERS": "openova-io/tofu-providers", "RELEASE_VERSION": "",
+	"REGISTRY_PATH_TOFU_PROVIDERS": "openova-io/tofu-providers-2", "RELEASE_VERSION": "",
 	"RELEASE_SYNC_SCHEDULE": "0 3 * * *", "DNS_MODE": "delegated", "DNS_UPSTREAM_API_URL": "",
 	"MAIL_RELAY_HOST": "", "MAIL_RELAY_PORT": "587", "MAIL_FROM": "", "MAIL_RELAY_SECRET": "",
 	"CLOUD_KEY_QUIET_HOURS": "24", "CLOUD_KEY_DISABLED_DAYS": "7", "CLOUD_ACCESS_KEYS_URL": "", "CLOUD_CONSOLE_SIGN_IN_URL": "",

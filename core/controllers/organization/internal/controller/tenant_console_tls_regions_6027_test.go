@@ -81,7 +81,7 @@ func TestConsoleRegionTargets_TopologyWitnessCatchesUnmeshedSecondary_6027(t *te
 	ctx := context.Background()
 
 	// The live shape: mesh witness absent, bridge absent, topology declares 2.
-	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	f.r.ConfiguredRegions = hw293ConfiguredRegions
 
 	res := f.r.consoleRegionTargets(ctx)
@@ -115,7 +115,7 @@ func TestConsoleRegionTargets_TopologyWitnessCatchesUnmeshedSecondary_6027(t *te
 	// CONTROL, same fixture, single-region topology: no shortfall, and the Org
 	// is not held back by this check. Proves case 1 discriminates on the region
 	// COUNT rather than firing on any Sovereign with no bridge Secret.
-	single := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	single := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	single.r.ConfiguredRegions = "hw-me-east-215-a-rtz-prod"
 	sres := single.r.consoleRegionTargets(ctx)
 	if len(sres.Unwired) != 0 || len(sres.Unreachable) != 0 {
@@ -131,7 +131,7 @@ func TestConsoleRegionTargets_NeitherWitnessMayShrinkTheOther_6027(t *testing.T)
 
 	// Mesh declares 1 remote; topology declares a single region. The mesh must
 	// win — the old behaviour, which this change must not weaken.
-	meshOnly := newMultiRegionFixture(t, true, false, regionGatewayListeners(9443, 9080))
+	meshOnly := newMultiRegionFixture(t, true, false, regionGatewayListeners(443, 80))
 	meshOnly.r.ConfiguredRegions = "hw-me-east-215-a-rtz-prod"
 	mres := meshOnly.r.consoleRegionTargets(ctx)
 	if len(mres.Unwired) == 0 {
@@ -139,7 +139,7 @@ func TestConsoleRegionTargets_NeitherWitnessMayShrinkTheOther_6027(t *testing.T)
 	}
 
 	// Topology declares 2; mesh absent. The topology must win — the #6027 case.
-	topoOnly := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	topoOnly := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	topoOnly.r.ConfiguredRegions = hw293ConfiguredRegions
 	tres := topoOnly.r.consoleRegionTargets(ctx)
 	if len(tres.Unwired) == 0 {
@@ -149,7 +149,7 @@ func TestConsoleRegionTargets_NeitherWitnessMayShrinkTheOther_6027(t *testing.T)
 	// Both declare the same single remote — the expectation must be 1, not the
 	// 2 a naive sum would produce. Wire the bridge so a correct expectation of
 	// 1 is fully satisfied and reports nothing.
-	both := newMultiRegionFixture(t, true, true, regionGatewayListeners(9443, 9080))
+	both := newMultiRegionFixture(t, true, true, regionGatewayListeners(443, 80))
 	both.r.ConfiguredRegions = hw293ConfiguredRegions
 	bres := both.r.consoleRegionTargets(ctx)
 	if len(bres.Unwired) != 0 {
@@ -165,7 +165,7 @@ func TestConsoleRegionTargets_NeitherWitnessMayShrinkTheOther_6027(t *testing.T)
 func TestConsoleRegionTargets_TopologyWitnessSatisfiedByWiredBridge_6027(t *testing.T) {
 	ctx := context.Background()
 
-	f := newMultiRegionFixture(t, false, true, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, false, true, regionGatewayListeners(443, 80))
 	f.r.ConfiguredRegions = hw293ConfiguredRegions
 
 	res := f.r.consoleRegionTargets(ctx)
@@ -186,7 +186,7 @@ func TestConsoleRegionTargets_TopologyWitnessSatisfiedByWiredBridge_6027(t *test
 func TestConsoleRegionTargets_NoWitnessAtAllIsUnchanged_6027(t *testing.T) {
 	ctx := context.Background()
 
-	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	f.r.ConfiguredRegions = "" // no sovereign-fqdn key injected
 
 	res := f.r.consoleRegionTargets(ctx)

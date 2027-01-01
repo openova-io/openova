@@ -1,0 +1,51 @@
+# Suite of the policy ci-job-privilege (templates/baseline/29-ci-job-privilege.yaml):
+# the Pod of a pipeline job gets no privilege of its node, and a privileged
+# container is admitted only in the class nested on the nested node group.
+#
+# values.yaml gives the labels of the namespaces. policy.yaml is the render of
+# the template with the chart defaults; tests/suites-current.sh fails when it is
+# not the current render.
+# Run: kyverno test platform/kyverno-policies/chart/tests/ci-job-privilege
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: ci-job-privilege-test
+policies:
+  - policy.yaml
+resources:
+  - resources.yaml
+variables: values.yaml
+results:
+  - policy: ci-job-privilege
+    isValidatingPolicy: true
+    kind: Pod
+    resources:
+      - ci-plain/job
+      - ci-plain/job-with-a-default-capability
+      - ci-nested/privileged-on-the-nested-pool
+    result: pass
+  - policy: ci-job-privilege
+    isValidatingPolicy: true
+    kind: Pod
+    resources:
+      - ci-plain/privileged-job
+      - ci-plain/privileged-service
+      - ci-plain/privileged-init
+      - ci-plain/privileged-on-the-nested-pool
+      - ci-plain/unlabelled-privileged
+      - ci-plain/host-network
+      - ci-plain/host-pid
+      - ci-plain/host-ipc
+      - ci-plain/host-path
+      - ci-plain/added-capability
+      - ci-nested/privileged-on-another-pool
+      - ci-nested/host-path-on-the-nested-pool
+      - unlabelled/job-of-the-runner-privileged
+    result: fail
+  # Another workload of another namespace is not judged by this policy.
+  - policy: ci-job-privilege
+    isValidatingPolicy: true
+    kind: Pod
+    resources:
+      - unlabelled/not-of-the-pipeline-privileged
+    result: skip

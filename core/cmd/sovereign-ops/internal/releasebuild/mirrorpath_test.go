@@ -76,8 +76,8 @@ func cliConfigOf(t *testing.T, docs []map[string]interface{}, name string) strin
 // package at exactly the path the release's list gives it, which the closure
 // copy fills, and that is the path the origin publishes it at. It holds before
 // and after the cutover, for a variables document that leaves the key at its
-// default, one that writes it, and one written when the default was
-// tofu-providers: there the kit's own sovereign-release wins.
+// default, one that writes it, and one written when the default was a former
+// one: there the kit's own sovereign-release wins.
 func TestEveryReaderOfTheProviderMirrorReadsTheListsPath(t *testing.T) {
 	helm := helmTemplate("helm")
 	if _, err := exec.LookPath("helm"); err != nil {
@@ -115,7 +115,8 @@ func TestEveryReaderOfTheProviderMirrorReadsTheListsPath(t *testing.T) {
 	for _, doc := range []struct{ name, path string }{
 		{"a document at the default", ""},
 		{"a document that writes the key", v[mirrorPathKey]},
-		{"a document of the former default", "tofu-providers"},
+		{"a document of the first default", "tofu-providers"},
+		{"a document of the default before two platforms", tofuDigestPath},
 	} {
 		for _, host := range []string{tofuOriginHost, "registry.alpha.example.org"} {
 			t.Run(doc.name+", "+host, func(t *testing.T) {
@@ -165,6 +166,22 @@ func TestEveryReaderOfTheProviderMirrorReadsTheListsPath(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// The workflow publishes at the two paths the release builder asks: a package
+// published elsewhere would let no release be cut.
+func TestTheWorkflowPublishesWhereTheReleaseAsks(t *testing.T) {
+	var wf struct {
+		Jobs map[string]struct{ Env map[string]string }
+	}
+	if err := yaml.Unmarshal(readFile(filepath.Join(realTree, ".github", "workflows", "mirror-tofu-providers.yaml")), &wf); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"MIRROR": tofuOriginPath, "DIGESTS": tofuDigestPath} {
+		if got := wf.Jobs["publish"].Env[key]; got != tofuOriginHost+"/"+want {
+			t.Errorf("the workflow's %s is %q, want %s/%s", key, got, tofuOriginHost, want)
 		}
 	}
 }

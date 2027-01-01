@@ -70,6 +70,14 @@
 // registry that holds catalyst-bom:<version> holds the whole release. A run
 // again copies only what is missing and gives the same result.
 //
+// --capabilities <NAME>=<value>,... names the switches of the Sovereign and their
+// values (release.ParseCapabilities). An image that release.yaml lists for
+// switches that are all off there is left out, of the copy and of the check, and
+// named in the evidence. Everything else is copied: an image of no switch, of one
+// that is on, and of one the flag does not name. Without the flag nothing is left
+// out. The bill is copied as it is signed, so the same command with a switch on
+// fetches later what is missing.
+//
 // Then it checks on --to that every digest is there, that each listed tag
 // holds its digest, and that the bill and the kit verify there with the key.
 // --verify-only does only that check, reading the bill from --to, and writes
@@ -116,6 +124,7 @@ type Options struct {
 	Candidate        *candidate // nil: the release is read below ReleasePath, else its bill, kit and packs where they are staged
 	Key              crypto.PublicKey
 	VerifyOnly       bool
+	Capabilities     map[string]bool // the Sovereign's switches; a capability without one counts as on (release.Artifact.Needed)
 	SetChannel       string
 	ListCharts       string    // a file: write the chart pins of the release there and copy nothing
 	Pack             *packRepo // nil without --pack-repo
@@ -169,11 +178,15 @@ func Run(ctx context.Context, o Options) ([]string, error) {
 		return []string{fmt.Sprintf("release %s (channel %s): %s/%s@%s and the kit verify with the release key; %d chart pins written to %s, nothing copied",
 			rel.Version, rel.Channel, src, o.at(bomRepo), bomDigest, n, o.ListCharts)}, nil
 	}
+	left := o.leaveOut(rel)
 	items := o.closureOf(rel, bomRepo, bomDigest)
 	o.until, o.large = boundClock().Add(retryBound), make(chan struct{}, 1)
 	o.named = sync.OnceValues(func() (map[string]bool, error) { return o.namedDigests(ctx, items) })
 	ev := []string{fmt.Sprintf("release %s (channel %s): %s/%s@%s and the kit %s@%s verify with the release key; %d artifacts",
 		rel.Version, rel.Channel, src, o.at(bomRepo), bomDigest, o.at(rel.Kit.Path), rel.Kit.Digest, len(items))}
+	for _, a := range left {
+		ev = append(ev, fmt.Sprintf("left out, %s is off: %s@%s", strings.Join(a.Capabilities, " and "), a.Path, a.Digest))
+	}
 	if !o.VerifyOnly {
 		e, err := o.copyAll(ctx, items)
 		ev = append(ev, e+o.notReached())
@@ -362,6 +375,21 @@ func listCharts(rel *release.Release, file string) (int, error) {
 		return 0, fmt.Errorf("--list-charts: %w", err)
 	}
 	return len(lines), nil
+}
+
+// leaveOut takes the images of the capabilities that are off out of rel and
+// returns them.
+func (o Options) leaveOut(rel *release.Release) []release.Artifact {
+	var keep, left []release.Artifact
+	for _, a := range rel.Artifacts {
+		if a.Needed(o.Capabilities) {
+			keep = append(keep, a)
+		} else {
+			left = append(left, a)
+		}
+	}
+	rel.Artifacts = keep
+	return left
 }
 
 // closureOf lists what the copy writes: every artifact once, then the kit,

@@ -307,10 +307,24 @@ type WipeResult struct {
 	VerifiedZeroOrphans bool
 
 	// DisksLeft is true when the adapter knows of a disk of the deployment
-	// that still stands after its destroy, or could not look for one. Errors
+	// that still stands after its destroy, or of a scaling group or launch
+	// template of its node pools, or could not look for one. Errors
 	// says which. The deployment's record then stays, so that a repeated wipe
 	// can finish. An adapter without a verification sets it all the same.
 	DisksLeft bool
+
+	// NotEmpty is true when the adapter read the account after its destroy and
+	// did not find it empty of the deployment: something still stands, or a kind
+	// could not be listed. The deployment's record then stays as well. An adapter
+	// that does not read the account leaves it false.
+	NotEmpty bool
+
+	// KindsRead are the kinds of resources the adapter listed in the account
+	// after its destroy, each list answered. KindsNotRead are the kinds it makes
+	// and did not list then, or whose list failed. The report of a wipe names
+	// both, and a destroy after which nothing was read closes no record.
+	KindsRead    []string
+	KindsNotRead []string
 
 	// WipedAt — wall-clock timestamp the Wipe call returned.
 	WipedAt time.Time

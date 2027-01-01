@@ -33,9 +33,9 @@ func shop(t *testing.T, seen *[]string) *Client {
 			}
 			_, _ = io.WriteString(w, `{"user":{"email":"a@b.test","role":"member"}}`)
 		case "/api/billing/quote":
-			_, _ = io.WriteString(w, `{"amount_baisa":4490}`)
+			_, _ = io.WriteString(w, `{"amount_baisa":4490,"currency":"OMR","offer_version":7}`)
 		case "/api/billing/checkout":
-			if !strings.Contains(string(b), `"expected_total_baisa":4490`) {
+			if !strings.Contains(string(b), `"expected_total_baisa":4490,"expected_currency":"OMR","expected_offer_version":7`) {
 				w.WriteHeader(http.StatusConflict)
 				return
 			}

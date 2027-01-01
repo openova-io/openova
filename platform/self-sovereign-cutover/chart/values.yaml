@@ -879,6 +879,12 @@ closureCopy:
   # proxyProjectsJSON reads every artifact from originHost at its path.
   proxyProjectsJSON: ""
   xpkgPath: "proxy-xpkg"
+  # The switches of the capabilities, <NAME>=<value> joined by commas, as slot 06a
+  # passes them. The release says which images belong to a capability; those of one
+  # whose switch is "false" are left out by step 3 in every region and named in its
+  # log. Any other value, and a capability not named here, is copied. Empty copies the
+  # whole release. Slot 06d fetches the images of one that is switched on later.
+  capabilities: ""
   # Base64 PEM of the release public key. Empty reads the key the Sovereign was
   # installed with (flux-system/release-signing-key, data key cosign.pub).
   publicKeyB64: ""
@@ -2164,7 +2170,7 @@ tofuProviders:
   namespace: "crossplane-system"
   listConfigMapName: "opentofu-providers"
   cliConfigMapName: "opentofu-cli-config"
-  localPath: "openova-io/tofu-providers"
+  localPath: "openova-io/tofu-providers-2"
 
 # The pull secret of the chart's two ServiceAccounts, so every Pod that runs as
 # one names it: the step Jobs catalyst-api

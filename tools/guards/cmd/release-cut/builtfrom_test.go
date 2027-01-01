@@ -288,7 +288,7 @@ func TestARebuildThatMovesBuiltFromAloneIsASource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := heldSources(gitRepo{dir: work}, []string{at}); err != nil || got[otherDigest] != later {
-		t.Errorf("the source of the digest is %q, %v; want %s", got[otherDigest], err, later)
+	if got, err := heldSources(gitRepo{dir: work}, []string{at}); err != nil || len(got[otherDigest]) == 0 || got[otherDigest][0] != later {
+		t.Errorf("the sources of the digest are %q, %v; want %s first", got[otherDigest], err, later)
 	}
 }

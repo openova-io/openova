@@ -429,17 +429,21 @@ func TestManagedCilium_FirstBootHoldsTheReleaseTheCopierAndTheRestart(t *testing
 }
 
 // mcSubstitute replaces ${NAME} and ${NAME:=default} as Flux's post-build
-// substitution does: an unset name is its default, or the empty text.
+// substitution does: an unset name is its default, or the empty text. A
+// default may itself hold such a form: the innermost is replaced first.
 func mcSubstitute(t *testing.T, text string, vars map[string]string) string {
 	t.Helper()
-	re := regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:=([^}]*))?\}`)
-	out := re.ReplaceAllStringFunc(text, func(s string) string {
-		m := re.FindStringSubmatch(s)
-		if v, ok := vars[m[1]]; ok {
-			return v
-		}
-		return m[3]
-	})
+	re := regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:=((?:[^}$]|\$[^{])*))?\}`)
+	out := text
+	for re.MatchString(out) {
+		out = re.ReplaceAllStringFunc(out, func(s string) string {
+			m := re.FindStringSubmatch(s)
+			if v, ok := vars[m[1]]; ok {
+				return v
+			}
+			return m[3]
+		})
+	}
 	if strings.Contains(out, "${") {
 		t.Fatalf("a substitution form the test does not know is left: %s", out)
 	}

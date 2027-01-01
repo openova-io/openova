@@ -786,7 +786,7 @@ func TestRegionVariableClasses(t *testing.T) {
 		}
 	}
 	for _, k := range []string{"CILIUM_K8S_SERVICE_HOST", "CILIUM_LB_IPAM_CIDRS", "SOVEREIGN_LB_IP", "SOVEREIGN_CONTROL_PLANE_IP",
-		"REGION_POD_CIDR", "REGION_CLOUD_ROUTES"} {
+		"REGION_POD_CIDR", "REGION_CLOUD_ROUTES", "REGION_NODE_AUTOSCALER", "REGION_CLOUD_CONTROLLERS"} {
 		if variableClasses[k] != classLeftOut {
 			t.Errorf("%s is a region's own, known only when it exists: class %d", k, variableClasses[k])
 		}
@@ -796,8 +796,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 113 || count[classComputed] != 40 || count[classLeftOut] != 6 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 113, 40, 6", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 113 || count[classComputed] != 40 || count[classLeftOut] != 8 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 113, 40, 8", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }

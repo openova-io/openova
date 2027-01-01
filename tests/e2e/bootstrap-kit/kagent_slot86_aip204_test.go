@@ -57,7 +57,7 @@ const (
 var k86Asserted = map[string][]string{
 	"substrate-atelet": {"atelet-label"},
 	"substrate": {"dsn", "router-config", "credential-policy", "secret-reader", "controller-rules",
-		"api-server-ingress", "ca-pools", "api-pools", "idp-pools", "egress-pools", "store-key", "bucket-key",
+		"api-server-ingress", "store-ingress", "ca-pools", "api-pools", "idp-pools", "egress-pools", "store-key", "bucket-key",
 		"enforced-label", "idp-requests", "egress-liveness",
 		"router-liveness", "credential-liveness", "rustfs-probes",
 		"api-budget", "idp-budget"},
@@ -81,6 +81,11 @@ const k86ControllerRules = `[
 // Organization controller, and from each Organization's kagent controller.
 // TestOrganizationAgentSpace_AdmittedByTheAPIServer renders the umbrella's
 // Deployment beside it and holds the two to the same label.
+const k86StoreIngressRule = `{"from":[
+ {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},
+  "podSelector":{"matchLabels":{"app.kubernetes.io/name":"organization-agent-space-controller"}}}],
+ "ports":[{"protocol":"TCP","port":"api"}]}`
+
 const k86IngressRule = `{"from":[
  {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},
   "podSelector":{"matchLabels":{"app.kubernetes.io/name":"organization-agent-space-controller"}}},
@@ -354,20 +359,25 @@ func k86Findings(sub, up, atelet, docs []map[string]any) []string {
 		add("controller-rules", "the ClusterRole ate-controller holds %v", got)
 	}
 
-	// api-server-ingress: upstream's policy with the one rule appended, nothing wider.
-	var rule any
-	_ = json.Unmarshal([]byte(k86IngressRule), &rule)
-	upSpec, _ := k86Norm(k86Get(k86Find(up, "NetworkPolicy", "ate-api-server"), "spec")).(map[string]any)
-	if upSpec == nil {
-		add("api-server-ingress", "upstream renders no NetworkPolicy ate-api-server")
-	} else {
+	// api-server-ingress and store-ingress: upstream's policy with the one rule appended, nothing wider.
+	for _, in := range []struct{ name, policy, rule string }{
+		{"api-server-ingress", "ate-api-server", k86IngressRule},
+		{"store-ingress", "rustfs", k86StoreIngressRule},
+	} {
+		var rule any
+		_ = json.Unmarshal([]byte(in.rule), &rule)
+		upSpec, _ := k86Norm(k86Get(k86Find(up, "NetworkPolicy", in.policy), "spec")).(map[string]any)
+		if upSpec == nil {
+			add(in.name, "upstream renders no NetworkPolicy %s", in.policy)
+			continue
+		}
 		want := map[string]any{}
 		for k, v := range upSpec {
 			want[k] = v
 		}
 		want["ingress"] = append(append([]any{}, k86List(upSpec["ingress"])...), rule)
-		if got := k86Norm(k86Get(k86Find(sub, "NetworkPolicy", "ate-api-server"), "spec")); !reflect.DeepEqual(got, want) {
-			add("api-server-ingress", "the NetworkPolicy ate-api-server is %v, want upstream's with the one rule %v", got, rule)
+		if got := k86Norm(k86Get(k86Find(sub, "NetworkPolicy", in.policy), "spec")); !reflect.DeepEqual(got, want) {
+			add(in.name, "the NetworkPolicy %s is %v, want upstream's with the one rule %v", in.policy, got, rule)
 		}
 	}
 

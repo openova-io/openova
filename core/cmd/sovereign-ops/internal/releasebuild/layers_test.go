@@ -237,15 +237,10 @@ func TestEveryLayerOfTheKitIsRenderedOrNamed(t *testing.T) {
 	}
 }
 
-// TestTheReleaseListsTheMeshAPIServer: the slot of bp-cilium of the real kit,
-// with the chart of this tree and, as its dependency cilium, the stand-in of
-// the release fixture (tests/fixtures/release/charts/cilium-1.19.3: the
-// upstream chart's switch and image of the mesh API server, so the test
-// downloads nothing), gives the build the image of Cilium's mesh API server,
-// which a region of a two-region Sovereign pulls as soon as the mesh layer
-// exists: a release without it leaves that region's mesh API server without
-// its image.
-func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
+// ciliumJob is the job of the slot bp-cilium of the real kit, with the platform's own
+// chart over the upstream chart's stand-in of the release fixture.
+func ciliumJob(t *testing.T) (*chartJob, deps) {
+	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm is not on PATH: the build renders with it")
 	}
@@ -274,6 +269,19 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 		render: helmTemplate("helm"),
 		kube:   realKube(t),
 	}
+	return j, d
+}
+
+// TestTheReleaseListsTheMeshAPIServer: the slot of bp-cilium of the real kit,
+// with the chart of this tree and, as its dependency cilium, the stand-in of
+// the release fixture (tests/fixtures/release/charts/cilium-1.19.3: the
+// upstream chart's switch and image of the mesh API server, so the test
+// downloads nothing), gives the build the image of Cilium's mesh API server,
+// which a region of a two-region Sovereign pulls as soon as the mesh layer
+// exists: a release without it leaves that region's mesh API server without
+// its image.
+func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
+	j, d := ciliumJob(t)
 	images, err := chartImages(context.Background(), d, j, t.TempDir())
 	if err != nil {
 		t.Fatal(err)

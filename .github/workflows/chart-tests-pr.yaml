@@ -132,6 +132,7 @@ on:
       - 'core/services/alert-relay/relay/relay.go'
       - 'core/services/billing/main.go'
       - 'core/services/notification/internal/caller/tokens.go'
+      - 'core/services/provisioning/handlers/handlers.go'
       - 'core/services/rule-loader/loader/clients.go'
       - 'core/services/shared/tokenreview/tokenreview.go'
       - 'core/services/tenant/handlers/internal_caller.go'

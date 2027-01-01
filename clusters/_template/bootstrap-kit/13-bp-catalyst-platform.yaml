@@ -1737,6 +1737,8 @@ spec:
     # chart default (443/80) always wins and the console Gateway collides with
     # the PRIMARY gateway's node:443 → 404 on every console host (a test Sovereign, #4715
     # regression: the substitute was emitted but never consumed here).
+    # Behind a firewall of its own the Gateway has 8445/8082 and the firewall's
+    # front keeps 8443/8080 (ADR-0050, point 12).
     consoleGateway:
       httpsPort: ${CONSOLE_GATEWAY_HTTPS_PORT:=443}
       httpPort: ${CONSOLE_GATEWAY_HTTP_PORT:=80}
@@ -1809,8 +1811,8 @@ spec:
       # sovereign-admin's own Git can set them. The mesh then dials
       # shared-pg-c-rw as the owner `org` (the reflector-PUSHED
       # org-database-secret hub of slot 16d), a login the retirement ends: the
-      # retire gate of slot 16c names auth, billing and ferretdb and does not
-      # pass with the host set or the own Cluster off.
+      # retire gate of slot 16c names auth, billing (its Deployment and its
+      # CronJob) and ferretdb and does not pass with the host set or the own Cluster off.
       externalHost: ${SOVEREIGN_ORG_PG_HOST:=}
       credentialSecret: ${SOVEREIGN_ORG_PG_SECRET:=}
       cluster:

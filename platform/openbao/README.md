@@ -137,7 +137,7 @@ spec:
 
 ### Writes go to the primary region
 
-Secret rotations, new-secret creates, and policy updates target the **primary** OpenBao only. The OpenBao of another region accepts from the primary region only writes under the peer-push subtree (`peerTrust.kvPathPrefix` in `chart/values.yaml`). The ESO `PushSecret` is configured to point at the primary's ClusterSecretStore explicitly:
+Secret rotations, new-secret creates, and policy updates target the **primary** OpenBao only. The OpenBao of another region accepts from the primary region only writes under the peer-push subtree (`peerTrust.kvPathPrefix` in `chart/values.yaml`), and a store login writes below its own namespace there (`openova/apps/<namespace>/`). The ESO `PushSecret` is configured to point at the primary's ClusterSecretStore explicitly:
 
 ```yaml
 apiVersion: external-secrets.io/v1alpha1

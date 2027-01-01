@@ -234,7 +234,7 @@ The **same upstream technology** can serve in multiple categories. For example: 
 | Runtime security | **Falco** (eBPF) | DROP-class detection at kernel level |
 | Supply chain | **Sigstore** + **cosign** + **Syft+Grype** + **Trivy** | Signature verification, SBOM, image+IaC vuln scan. SLSA-3 build provenance |
 | Edge / DNS | **PowerDNS** (authoritative + DNSSEC + lua-records) + **external-dns** | Geo-failover via lua, no proprietary DNS lock-in. PDM owns zone lifecycle + registrar adapters |
-| WAF | Target, not built: one firewall contract with two implementations, the cloud's own firewall and **Coraza** (OWASP CRS) (epic NET-250) | Nothing filters traffic today: no route of the gateway sends traffic to a firewall. A firewall is in the path only where a `WebApplicationFirewall` is Ready ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7) |
+| WAF | Built and off by default: one firewall contract with two implementations, the cloud's own firewall and **Coraza** (OWASP CRS) (epic NET-250, [ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)) | Nothing filters traffic today: no installation has moved the public ports to the firewall, and none has proven it. It covers the hosts of the shared Gateway only: the console, its API, the marketplace and every host of an Organization sit behind the console Gateway and are not covered. A firewall is in the path only where a `WebApplicationFirewall` is Ready ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7) |
 | Mail | **Stalwart** | Modern, programmable; per-Org vCluster, not host-cluster |
 | AI runtime | **Knative** → **KServe** → **vLLM**; **bge** for embeddings, **llm-gateway** + **anthropic-adapter**, **nemo-guardrails** | KServe model serving on Knative serverless; vLLM inference; bge embeddings; LLM gateway for subscription proxy and adapter; guardrails for safety |
 | AI observability | **Langfuse** | CNPG-backed; OIDC via Keycloak |
@@ -271,9 +271,9 @@ Catalyst layers four orthogonal autoscalers, each addressing a different dimensi
 | Workload (vertical) — right-size pod requests/limits | VPA | `bp-vpa` | 29 | "Pod X uses N MB / M mC, change its requests" |
 | Workload (horizontal, metric-driven) — replicas from CPU/mem | Kubernetes built-in | (HPA is a kube primitive) | n/a | "Service Y is hot, run 5 replicas instead of 2" |
 | Workload (horizontal, event-driven) — replicas from queue depth, NATS lag, cron | KEDA | `bp-keda` | (W3) | "JetStream subject Z has 50k pending msgs, scale consumer to 8" |
-| Node (cluster-wide) — add/remove cloud machines | cluster-autoscaler | `bp-cluster-autoscaler` (per-provider variant) | day-2 | "5 pods are FailedScheduling, add a worker" |
+| Node (cluster-wide) — add/remove cloud machines | cluster-autoscaler | `bp-cluster-autoscaler-aws`, `bp-cluster-autoscaler-hcloud` (one per provider) | 55f, 50 | "5 pods are FailedScheduling, add a worker" |
 
-Bounds: cluster-autoscaler is bounded by per-Sovereign `min` / `max` in the HelmRelease overlay; `min` ≤ Tofu Phase-0 worker_count ≤ `max`. Scale-down idle: 10 minutes default. The autoscaler runs on the control-plane node only — it is never scheduled onto a worker it could itself terminate. The operative provider's project quota (Huawei kom4dc today) is the ultimate cap.
+Bounds: on AWS each node pool that is to size itself carries `minReplicas` and `maxReplicas` in its own file of the fleet repository, and `bp-cluster-autoscaler-aws` (slot 55f, on while such a pool exists) is the one writer of the count between them; a pool without bounds keeps the number its commit sets. The API and the console refuse bounds until an installation makes and renews the join token that ends which those machines need ([ADR-0068](adr/0068-node-pool-bounds-autoscaler-writes-the-count.md)). The Hetzner variant (slot 50) takes per-Sovereign `min` / `max` in the HelmRelease overlay; `min` ≤ Tofu Phase-0 worker_count ≤ `max`. The other packs have no node autoscaler. Scale-down idle: 10 minutes default. The autoscaler runs on the control-plane node only — it is never scheduled onto a worker it could itself terminate. The operative provider's project quota (Huawei kom4dc today) is the ultimate cap.
 
 ### §3.4 License posture
 
@@ -915,8 +915,8 @@ Every host cluster a Sovereign owns gets the same substrate, installed by the bo
 - **Cilium** — CNI (eBPF). WireGuard encryption between nodes, with the control-plane exclusion of [ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 8; no workload mutual TLS. L7 policies. Gateway API. Default deny is target, not built: the cluster-wide default deny of `platform/network-policies` is installed switched off, and `platform/plane-isolation` puts an ingress allow-list on each platform namespace it lists while egress stays open. Epic NET-160 brings default deny in both directions to every platform namespace (gate check NET-G06).
 - **Hubble** — relay + UI enabled; UI exposed behind Cilium Gateway with OIDC (Keycloak `hubble-ui` client). RBAC: `hubble.read` on viewer+ tier.
 - **PowerDNS** + **dnsdist** — per-Sovereign authoritative DNS, DNSSEC, lua-records for geo + health-checked failover. `pdns-pg` CNPG-backed. PDM owns zone lifecycle.
-- **external-dns** — `pdns` provider; reconciles Service / Ingress hostnames.
-- **Coraza** — WAF (OWASP CRS). Target, not built: nothing sends traffic to it. A firewall is in the path only where a `WebApplicationFirewall` is Ready ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7, epic NET-250).
+- **external-dns** — `pdns` provider; publishes the names of Services and HTTPRoutes, each held to its owner at admission (`docs/SECURITY.md`).
+- **Coraza** — WAF (OWASP CRS). Built and off by default ([ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)): with an inner port in `SOVEREIGN_GATEWAY_HTTPS_PORT` the kit creates the firewall in front of the shared Gateway of each region; at 443 nothing sends traffic to it. It covers the hosts of the shared Gateway. The console, its API, the marketplace and every host of an Organization sit behind the console Gateway, which has a firewall of its own with a switch of its own, an inner port in `CONSOLE_GATEWAY_HTTPS_PORT`, off by default too. Neither is proven on an installation yet, and Hetzner has none. A firewall is in the path only where a `WebApplicationFirewall` is Ready ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7, epic NET-250).
 
 ### §6.2 GitOps and IaC
 
@@ -931,7 +931,7 @@ cert-manager · external-secrets · Kyverno (single admission/audit engine; same
 
 ### §6.4 Scaling and operations
 
-VPA · KEDA · Reloader. (HPA is a Kubernetes built-in; cluster-autoscaler at slot 40 — see §3.3.)
+VPA · KEDA · Reloader. (HPA is a Kubernetes built-in; cluster-autoscaler at slot 55f on AWS and 50 on Hetzner — see §3.3.)
 
 ### §6.5 Storage and registry
 
@@ -1658,7 +1658,7 @@ POST   /api/v1/servers/localhost/zones/<zone>/rectify
 
 1. **pool-domain-manager (PDM)** — `core/pool-domain-manager/internal/pdns/` writes the canonical 6-record set on `/v1/commit`, creates per-Sovereign zones, and bootstraps DNSSEC keys. PDM also wraps the parent-zone NS-flip via its registrar adapters (Cloudflare, Namecheap, GoDaddy, OVH, Dynadot).
 2. **cert-manager-webhook-pdns** — DNS-01 ACME challenges for wildcard certs (replaces the planned cert-manager-dynadot-webhook for any zone hosted on PowerDNS).
-3. **external-dns-pdns** — automatic A/AAAA/CNAME records for K8s Ingress + LB services.
+3. **external-dns-pdns** — automatic A/AAAA/CNAME records for HTTPRoutes and Services.
 
 The API key (`x-api-key` header) is read from K8s Secret `powerdns-api-credentials` (key `api-key`); the same secret is mounted by all three consumers.
 

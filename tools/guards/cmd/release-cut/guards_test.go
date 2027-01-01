@@ -44,16 +44,18 @@ func TestGuardsJudgeAGivenCommit(t *testing.T) {
 	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	at := `test "$(git rev-parse HEAD) $CUT_COMMIT $CUT_BASE" = "` + f.c0 + " " + f.c0 + " " + f.c0 + `"`
+	off := mustGit(t, f.work, "commit-tree", f.c0+"^{tree}", "-p", f.c0, "-m", "off main")
 	for _, c := range []struct {
 		name, commit string
 		guards       []string
 		want         int
 		says         string
 	}{
-		{"pass", f.c0, []string{at, "echo x > left"}, 0, "guard on " + short(f.c0)},
+		{"pass", f.c0, []string{at, "echo x > left"}, 0, "2 guard(s) passed on the commit " + f.c0},
 		{"refuses", f.c0, []string{at, "exit 3", "echo later >&2"}, 1, `the guard "exit 3" fails`},
 		{"cannot run", f.c0, []string{"no-such-guard"}, 1, `the guard "no-such-guard" fails`},
 		{"no guard", f.c0, nil, 1, "no -guard"},
+		{"not on main", off, []string{"echo later >&2"}, 1, "the commit " + off + " is not on refs/remotes/origin/main"},
 		{"no such commit", strings.Repeat("1", 40), []string{"true"}, 2, "rev-parse"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
