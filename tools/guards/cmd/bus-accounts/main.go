@@ -554,13 +554,13 @@ func run(root string, check bool, out, errOut io.Writer) int {
 	var acc accounts
 	for path, into := range map[string]any{registerPath: &reg, accountsPath: &acc} {
 		if err := readYAML(filepath.Join(root, path), into); err != nil {
-			fmt.Fprintln(errOut, "bus-accounts:", err)
+			_, _ = fmt.Fprintln(errOut, "bus-accounts:", err)
 			return 2
 		}
 	}
 	used, err := usedAccounts(root)
 	if err != nil {
-		fmt.Fprintln(errOut, "bus-accounts:", err)
+		_, _ = fmt.Fprintln(errOut, "bus-accounts:", err)
 		return 2
 	}
 	source := func(p string) (string, error) {
@@ -573,7 +573,7 @@ func run(root string, check bool, out, errOut io.Writer) int {
 	rights, wrong := judge(reg, acc, source, used)
 	if len(wrong) > 0 {
 		for _, w := range wrong {
-			fmt.Fprintln(errOut, "bus-accounts:", w)
+			_, _ = fmt.Fprintln(errOut, "bus-accounts:", w)
 		}
 		return 2
 	}
@@ -583,16 +583,16 @@ func run(root string, check bool, out, errOut io.Writer) int {
 		now, err := os.ReadFile(p) // #nosec G304 -- a fixed path below the tree
 		switch {
 		case err == nil && string(now) == f.text:
-			fmt.Fprintf(out, "%s is in sync\n", f.path)
+			_, _ = fmt.Fprintf(out, "%s is in sync\n", f.path)
 		case check:
-			fmt.Fprintf(errOut, "bus-accounts: %s is not what the register and the accounts give. Run: %s\n", f.path, command)
+			_, _ = fmt.Fprintf(errOut, "bus-accounts: %s is not what the register and the accounts give. Run: %s\n", f.path, command)
 			code = 1
 		default:
-			if err := os.WriteFile(p, []byte(f.text), 0o644); err != nil { // #nosec G306 -- a source file of the tree
-				fmt.Fprintln(errOut, "bus-accounts:", err)
+			if err := os.WriteFile(p, []byte(f.text), 0o600); err != nil {
+				_, _ = fmt.Fprintln(errOut, "bus-accounts:", err)
 				return 2
 			}
-			fmt.Fprintf(out, "%s written\n", f.path)
+			_, _ = fmt.Fprintf(out, "%s written\n", f.path)
 		}
 	}
 	return code
