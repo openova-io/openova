@@ -30,8 +30,9 @@ func nrdRender(t *testing.T, vars map[string]string) ([]map[string]any, error) {
 	values, _ := ftbDig(hr, "spec", "values").(map[string]any)
 	release, _ := ftbDig(hr, "spec", "releaseName").(string)
 	namespace, _ := ftbDig(hr, "spec", "targetNamespace").(string)
+	// No entry of ftbSwitchedOn has this name: the values stay the slot's own.
 	return ftbRender(t, helmBin, filepath.Join(repoRoot(t), "platform", "notification", "chart"),
-		ftbRelease{Name: "bp-notification", ReleaseName: release, Namespace: namespace, Values: values}, 0)
+		ftbRelease{Name: nrdSlot, ReleaseName: release, Namespace: namespace, Values: values}, 0)
 }
 
 // nrdReserved is the list the service's Pod holds.
