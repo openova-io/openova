@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T23:45:06Z` |
+| Last refreshed | `2027-01-01T00:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-31T22:51 | [#12026](https://github.com/openova-io/openova/pull/12026) | #7087 | fix(catalyst-api): a wipe is refused for another account tha |
 | 2026-12-31T21:57 | [#12025](https://github.com/openova-io/openova/pull/12025) | #7087 | docs(protocol): the work is cut by area, read once and joine |
+| 2026-12-31T23:46 | [#12023](https://github.com/openova-io/openova/pull/12023) | #7087 | fix(provisioner): an installation waits and asks again when  |
 | 2026-12-31T22:44 | [#12022](https://github.com/openova-io/openova/pull/12022) | #7087 | fix(tenant): a person whose change has to wait reads a plain |
 | 2026-12-31T23:39 | [#12013](https://github.com/openova-io/openova/pull/12013) | #7087 | test(aws): the object-storage key keeps its place on the way |
 | 2026-12-31T21:16 | [#12012](https://github.com/openova-io/openova/pull/12012) | #7087 | fix(ci-runner): ci-gate waits for every selected job, and a  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T16:29 | [#11960](https://github.com/openova-io/openova/pull/11960) | #7087 | feat(billing): a customer's erasure reaches billing's rows |
 | 2026-12-31T15:39 | [#11959](https://github.com/openova-io/openova/pull/11959) | #7087 | docs(plan): the merged repair NET-632 carries its merge comm |
 | 2026-12-31T16:48 | [#11955](https://github.com/openova-io/openova/pull/11955) | #7087 | docs(plan): the gate manifest holds CLD-G20, one region on H |
-| 2026-12-31T15:13 | [#11954](https://github.com/openova-io/openova/pull/11954) | #7087 | docs(plan): 33 new tasks, one cut in parts, decision record  |
 
 ---
 
