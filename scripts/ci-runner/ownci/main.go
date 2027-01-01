@@ -14,8 +14,7 @@
 //	ownci claim   one run of a head at a time across the machines (exit 3: another run holds it)
 //	ownci turn    which machine takes the next waiting light workflow, across the machines (light-run.sh; turn.go)
 //	ownci fetch-logs  copies logs of another machine here, never over a newer file
-//	ownci push-judge  which release workflows of a push of main run, are withheld or wait (run-push.sh);
-//	                  -accept marks a refused commit that starts no image build as judged (pushaccept.go)
+//	ownci push-judge  which release workflows of a push of main run, are withheld or wait (run-push.sh)
 //	ownci publishes  which workflows publish what a Sovereign pulls; fails when push-run.txt or
 //	                 push-secrets.txt does not cover one (publish.go)
 //	ownci secrets  which secrets a workflow receives and from which file (run-workflow.sh; exit 2: a file is missing)

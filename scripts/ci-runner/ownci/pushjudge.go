@@ -18,8 +18,7 @@ import (
 // unanswered one is judged again, never waited for: a spent rate limit records `not-before
 // <reset>` (at most 90 minutes) in <ci>/push/<before>/.judged-again, a file kept across restarts,
 // and the poller skips the push until then (-due). After -retries judgments the commits not
-// judged count as refused. A refused commit that starts no image build and that a person has marked
-// (-accept, pushaccept.go) counts no more; when no other is left the answer ends with `accepted`.
+// judged count as refused.
 
 const pushCheckWorkflow = "check-release-owned-lines.yaml"
 
@@ -40,7 +39,6 @@ type judgeArgs struct {
 	ci, run, before, sha, here, rangeLog string
 	retries                              int
 	passed, due                          bool
-	accept, by, reason                   string
 }
 
 func runPushJudge(args []string) error {
@@ -55,18 +53,7 @@ func runPushJudge(args []string) error {
 	fl.IntVar(&a.retries, "retries", envRetries(), "judgments before the commits not judged count as refused (OWNCI_PUSH_RETRIES)")
 	fl.BoolVar(&a.passed, "passed", false, "the check passed")
 	fl.BoolVar(&a.due, "due", false, "print the time before which the push from -before is not judged again, when it is still to come")
-	fl.StringVar(&a.accept, "accept", "", "mark this refused commit, which starts no image build, as judged by a person (with -by and -reason)")
-	fl.StringVar(&a.by, "by", "", "with -accept: the name of who judged the commit")
-	fl.StringVar(&a.reason, "reason", "", "with -accept: why the commit may be in a release")
 	if err := fl.Parse(args); err != nil {
-		return err
-	}
-	if a.accept != "" || a.by != "" || a.reason != "" {
-		said, err := acceptCommit(a.ci, a.accept, a.by, a.reason)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(pushJudgeOut, said)
 		return err
 	}
 	if a.due {
@@ -177,7 +164,6 @@ func judgePush(a judgeArgs) ([]string, error) {
 		return nil, err
 	}
 	var refused, unanswered []string
-	why := map[string]string{}
 	wait := time.Duration(-1)
 	for _, l := range strings.Split(string(raw), "\n") {
 		f := strings.Split(l, "\t")
@@ -185,7 +171,6 @@ func judgePush(a judgeArgs) ([]string, error) {
 			continue
 		}
 		logPush("  %s %s: %s", f[1], f[0], f[2])
-		why[f[0]] = f[1] + ": " + f[2]
 		switch f[1] {
 		case "refused":
 			refused = append(refused, f[0])
@@ -197,17 +182,10 @@ func judgePush(a judgeArgs) ([]string, error) {
 		}
 	}
 	rng, rangeErr := readRangeLog(a.rangeLog)
-	if named := len(refused) + len(unanswered); named > 0 {
-		refused, unanswered = notAccepted(a, refused, rng, rangeErr), notAccepted(a, unanswered, rng, rangeErr)
-		if len(refused)+len(unanswered) == 0 {
-			logPush("a person has judged every commit of the push of %s that %s refused (%d): every release workflow of the push runs, and nothing is held", a.sha, pushCheckWorkflow, named)
-			return append(judgedLines(wfs, nil), "accepted"), removeFile(state)
-		}
-	}
 	if len(unanswered) > 0 || len(refused) == 0 {
-		cause := fmt.Sprintf("GitHub's API could not answer for %d commit(s)", len(unanswered))
+		why := fmt.Sprintf("GitHub's API could not answer for %d commit(s)", len(unanswered))
 		if len(unanswered) == 0 {
-			cause = "the check left no verdict of a refused or unanswered commit"
+			why = "the check left no verdict of a refused or unanswered commit"
 		}
 		s, err := readJudgeState(state)
 		if err != nil {
@@ -219,7 +197,7 @@ func judgePush(a judgeArgs) ([]string, error) {
 			if wait >= 0 {
 				s.notBefore = pushJudgeNow().Add(wait)
 			}
-			return []string{"again"}, judgeAgain(a, push, state, s, cause)
+			return []string{"again"}, judgeAgain(a, push, state, s, why)
 		}
 		if len(unanswered) > 0 {
 			refused = append(refused, unanswered...)
@@ -228,15 +206,10 @@ func judgePush(a judgeArgs) ([]string, error) {
 		} else {
 			refused = rng.commits
 		}
-		logPush("REFUSED after %d judgments: %s; they count as refused", s.tries, cause)
+		logPush("REFUSED after %d judgments: %s; they count as refused", s.tries, why)
 	}
 	if err := removeFile(state); err != nil {
 		return nil, err
-	}
-	if len(why) > 0 && rangeErr == nil { // without a verdict no commit was refused by itself: the next chain judges them all anew
-		if err := noteRefusals(a, refused, why, rng); err != nil {
-			return nil, err
-		}
 	}
 	withheld := withheldBy(a, refused, wfs, rng, rangeErr)
 	out := judgedLines(wfs, withheld)

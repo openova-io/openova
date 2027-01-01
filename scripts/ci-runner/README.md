@@ -482,8 +482,7 @@ machine that signs hands such jobs on ("The folders of one run").
 ## Push mode: releasing main (`run-push.sh`)
 
 GitHub Actions is disabled for the organization, so the workflows that GitHub started on a push
-to `main` (the releases) run here, one chain at a time (`/var/lib/ci/push.lock`). The poller starts
-them; by hand it is:
+to `main` (the releases) run here, by hand, one chain at a time (`/var/lib/ci/push.lock`):
 
 ```sh
 OWNCI_PUSH_DRY=1 sh scripts/ci-runner/run-push.sh <commit on main>   # what it would run and publish
@@ -503,30 +502,9 @@ Sovereign runs, or a chain started by hand.
 No cut is made over a commit whose images are not built. `/var/lib/ci/push/built-to` is the main
 whose images are all built, and only a chain that ended green moves it. After a chain that failed,
 died or held a refused commit, the next chain first judges and builds everything since `built-to`,
-and cuts only when that is green. So a refused commit holds every later cut until a person has judged
-it. What closes it depends on what the commit starts:
-
-- **It starts an image build** (its own paths select a workflow of `push-run.txt`): run the `to-rerun`
-  of the NEWEST chain (`/var/lib/ci/push/<commit>/to-rerun`), which builds what was withheld. Its green
-  end moves `built-to`, and the next batch is cut. Such a commit cannot be marked.
-- **It starts none**: there is nothing to run again. Mark it, with your name and the reason; the chain's
-  log prints the command with the commit in it, beside the check's own words for the refusal:
-
-  ```sh
-  ownci push-judge -accept <commit> -by '<name>' -reason '<why it may be in a release>'
-  ```
-
-  The next batch is then judged and built from `built-to` as always, and cut. The mark covers that one
-  commit, for good, and is kept beside the refusal in `/var/lib/ci/push/refused/`. It says that a person
-  has judged the commit, never that an image is built: each chain reads the commit's paths again, and a
-  mark on a commit that starts a build counts for nothing. What the check refuses is a version or an
-  image pin that no release and no pull request wrote; a pin outside the paths of a build is such a
-  commit too, so read which image it names before you put your name to it.
-
-A workflow that stops one chain after another is announced once, in `/var/lib/ci/push/failing`: how many
-chains in a row, the commit of the first, the workflow. The `STOPPED` line of each such chain says the
-same number. The file goes when that workflow is green again. Chains by hand of one workflow
-(`-dispatch`) count only for the cut and the release train.
+and cuts only when that is green. So a refused commit holds every later cut: once a person has judged
+it, run the `to-rerun` of the NEWEST chain (`/var/lib/ci/push/<commit>/to-rerun`); its green end moves
+`built-to`, and the next batch is cut.
 
 A cut that failed is made again with the next batch. By hand it is
 `-dispatch cut-release-candidate.yaml base=<commit> release=true`, and it works only until the next
@@ -536,8 +514,7 @@ of `built-to`.
 
 To stop the cuts, take `--setenv=OWNCI_PUSH_CUT=1` out of `poll.sh` on the release machine: images are
 then still built, but nothing moves `built-to` past a failed chain by itself, and a cut by hand is not
-held back by it (the long tests on main still hold it, see above). The cut's own refusal of a later
-image stands with or without the switch.
+held back by it. The cut's own refusal of a later image stands with or without the switch.
 
 A commit whose message holds `[skip ci]` starts nothing, as on GitHub. `-dispatch` starts the
 chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to release a chart of
@@ -545,8 +522,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
 
 - **Selection.** The paths the commit changed (first parent to it) against each workflow's
   `on.push` branches and paths (`ownci select -event push`). Those named in `push-run.txt` run, in
-  that order: the check of release-owned lines, then the image builds with their deploy jobs
-  (`blueprint-release.yaml` runs only by `-dispatch`). The model images (`mirror-model-images.yaml`) come before the first of them that runs the warm-up, which
+  that order: `blueprint-release.yaml`, then the image builds with their deploy jobs. The model
+  images (`mirror-model-images.yaml`) come before the first of them that runs the warm-up, which
   stops the chain on a first-party image that is not published.
   `build-sovereign-ops.yaml` is one of them: it is the only writer of the sovereign-ops pin
   (kit slots 06c and 12b, the cutover chart, the harbor chart). Before FND-142 it was not run
