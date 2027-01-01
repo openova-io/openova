@@ -133,7 +133,7 @@ func TestBlueprintListCuratable_ShowsWhatWasPublishedIntoTheOwnOrganization(t *t
 		"publish names the Organization": blueprintPublishRequest{
 			Org: ownOrg, Name: "bp-x", Version: "1.0.0", BlueprintYAML: validBlueprintYAML("bp-x", "1.0.0"),
 		},
-		"publish names no Organization": map[string]string{"name": "bp-x", "version": "1.0.0", "chartTar": "QkFTRTY0"},
+		"publish names no Organization": map[string]string{"blueprint": "bp-x", "version": "1.0.0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := NewWithPDM(silentLogger(), &fakePDM{})
