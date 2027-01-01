@@ -198,6 +198,7 @@ var n164Edges = []n164Edge{
 	{from: "chargeback/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "ate-system/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "ops-records/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "notification/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	// The state of the infrastructure in the same store: the step of the
 	// cutover that writes it there, the step that reads it before the parent is
 	// asked to erase its copy, and the two runs that renew the cloud's key and

@@ -27,6 +27,13 @@ imagePullSecrets:
 
 replicaCount: 2
 
+# true: the release installs the service only where the Sovereign has a use for
+# it, with offer.domain set or in the mode "parent", and nothing elsewhere. The
+# kit sets it: its slot is there on every Sovereign. What the release refuses
+# it refuses in both cases. A Sovereign that gives its last use back keeps the
+# database and the namespace.
+onlyWhenUsed: false
+
 # How this Sovereign sends mail, the same dial as the console's MAIL_MODE:
 #   local | relay | none   the service runs in the mode "own": it hands a
 #                          notice to a mail server that this Sovereign reaches
@@ -109,6 +116,11 @@ senderDomains:
 # names below them, so no product may send from one, nor from a name above or
 # below. Required with offer.domain.
 parentDomains: []
+
+# The pool domains this Sovereign serves, by commas (kit key ORG_POOL_DOMAINS).
+# Organizations have their names below them too, so they are reserved as the
+# parent domains are. They do not stand in for parentDomains.
+poolDomains: ""
 
 valkey:
   address: valkey-primary.valkey.svc.cluster.local:6379

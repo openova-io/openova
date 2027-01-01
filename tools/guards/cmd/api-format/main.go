@@ -1,26 +1,22 @@
 // Command api-format keeps the code of the control-plane API, products/catalyst/bootstrap/api,
 // in the form of gofmt (FND-637), so that a change shows only what was really changed.
 //
-//	cd tools/guards && go run ./cmd/api-format --base <commit>
+//	cd tools/guards && go run ./cmd/api-format
 //	cd tools/guards && go run ./cmd/api-format --write
 //
-// The check judges every Go file of the module that the change adds, edits or renames: from the
-// merge base of <commit> and HEAD to the working tree. A file the change does not touch is
-// counted, never refused. So the number of files that are not in the form can only fall, and
-// each change that touches one lowers it. The start is the tree itself, not a number in a file
-// that every open change would have to edit: 97 files on the day the check was written.
+// The check judges every Go file of the module in the working tree, whether the change touches
+// it or not: the whole module is in the form, so there is no list of exceptions and no count.
 //
-// --write is the one-time format of the rest: it formats every Go file of the module and
-// changes nothing else. It needs no base. After it, `gofmt -l` over the module names no file.
+// --write formats every Go file of the module and changes nothing else. After it, the check and
+// `gofmt -l` over the module name no file.
 //
 // The form is that of go/format, the package behind gofmt. A file that does not parse has no
 // form and is refused like one that is not in it. A file whose name begins with a dot is
 // skipped, as gofmt skips it.
 //
-// Exit 1, with one line per file, when a changed file is not in the form. Exit 2 when it
-// cannot judge: no base, a base that is not a commit, no Go file in the module, a file it
-// cannot read or write, or, with --write, one that does not parse. The tests in main_test.go
-// show that each rule can fail.
+// Exit 1, with one line per file, when a file is not in the form. Exit 2 when it cannot judge:
+// no Go file in the module, a file it cannot read or write, or, with --write, one that does not
+// parse. The tests in main_test.go show that each rule can fail.
 package main
 
 import (
@@ -51,8 +47,7 @@ func run(args []string, out, errw io.Writer) int {
 	flags := flag.NewFlagSet("api-format", flag.ContinueOnError)
 	flags.SetOutput(errw)
 	root := flags.String("root", "", "the repository to judge (default: the one of the current folder)")
-	base := flags.String("base", "", "the commit the change starts from (CI: HEAD^1)")
-	write := flags.Bool("write", false, "format every Go file of the module instead of judging the change")
+	write := flags.Bool("write", false, "format every Go file of the module instead of judging it")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -69,7 +64,7 @@ func run(args []string, out, errw io.Writer) int {
 	if *write {
 		err = writeAll(*root, out)
 	} else {
-		code, err = check(*root, *base, out)
+		code, err = check(*root, out)
 	}
 	if err != nil {
 		say(errw, "api-format: cannot judge: %v\n", err)
@@ -121,31 +116,6 @@ func moduleFiles(root string) ([]string, error) {
 	return files, nil
 }
 
-// changedFiles returns which files the change adds, edits or renames. A renamed file is one
-// that is gone and one that is new.
-func changedFiles(root, base string) (map[string]bool, error) {
-	if base == "" {
-		return nil, errors.New("a base commit is required (--base HEAD^1 in CI)")
-	}
-	from, err := git(root, "merge-base", base, "HEAD")
-	if err != nil {
-		return nil, err
-	}
-	edited, err := git(root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", strings.TrimSpace(from), "--", module)
-	if err != nil {
-		return nil, err
-	}
-	added, err := git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", module)
-	if err != nil {
-		return nil, err
-	}
-	changed := map[string]bool{}
-	for _, f := range goFiles(edited + added) {
-		changed[f] = true
-	}
-	return changed, nil
-}
-
 // formatted returns a file's text and the text gofmt gives it.
 func formatted(root, file string) (is, want []byte, readErr, parseErr error) {
 	is, readErr = os.ReadFile(filepath.Join(root, file)) // #nosec G304 -- a file git lists in the module
@@ -156,34 +126,26 @@ func formatted(root, file string) (is, want []byte, readErr, parseErr error) {
 	return is, want, nil, parseErr
 }
 
-func check(root, base string, out io.Writer) (int, error) {
-	changed, err := changedFiles(root, base)
-	if err != nil {
-		return 0, err
-	}
+func check(root string, out io.Writer) (int, error) {
 	files, err := moduleFiles(root)
 	if err != nil {
 		return 0, err
 	}
-	refused, rest := 0, 0
+	refused := 0
 	for _, f := range files {
 		is, want, readErr, parseErr := formatted(root, f)
 		switch {
 		case readErr != nil:
 			return 0, readErr
-		case parseErr == nil && bytes.Equal(is, want):
-		case !changed[f]:
-			rest++
 		case parseErr != nil:
 			refused++
 			say(out, "FAIL %s does not parse: %v\n", f, parseErr)
-		default:
+		case !bytes.Equal(is, want):
 			refused++
-			say(out, "FAIL %s is changed here and is not in the form of gofmt: run gofmt -w %s\n", f, f)
+			say(out, "FAIL %s is not in the form of gofmt: run gofmt -w %s\n", f, f)
 		}
 	}
-	say(out, "api-format: %d Go file(s) of %s changed, %d refused; %d of the module's %d files, not touched here, are not in the form yet\n",
-		len(changed), module, refused, rest, len(files))
+	say(out, "api-format: %d Go files of %s, %d refused\n", len(files), module, refused)
 	if refused > 0 {
 		return 1, nil
 	}

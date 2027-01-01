@@ -162,10 +162,19 @@ flux2:
       requests: { cpu: 50m, memory: 64Mi }
       limits: { memory: 384Mi }
     container:
+      # --override-manager (CTL-842): a writer that Flux replaced. The controller
+      # takes over the fields that writer still owns, on every object it applies,
+      # so a field that leaves Git also leaves an object of an older installation.
+      # Only the exact name of a writer that no longer runs: the controller
+      # compares by prefix, so `catalyst-api` would also reach the living
+      # `catalyst-api/...` writers. The same list stands in
+      # clusters/_template/bootstrap-kit/03-flux.yaml, which brings it to an
+      # installation that exists; tests/override-managers.sh holds both.
       additionalArgs:
         - --leader-election-lease-duration=60s
         - --leader-election-renew-deadline=40s
         - --leader-election-retry-period=5s
+        - --override-manager=catalyst-api/spine-application-producer
   helmController:
     # #3735: proxy off ghcr.io — see sourceController.image comment.
     image: harbor.openova.io/proxy-ghcr/fluxcd/helm-controller

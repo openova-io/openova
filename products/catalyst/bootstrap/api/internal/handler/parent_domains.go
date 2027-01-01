@@ -91,6 +91,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
@@ -177,25 +178,6 @@ type addParentDomainRequest struct {
 	Role           string `json:"role"`
 	RegistrarKind  string `json:"registrarKind"`
 	RegistrarToken string `json:"registrarToken"`
-}
-
-// validateDomainName rejects obvious malformed inputs early. Production
-// guards live PDM-side; this is a quick FE-feedback layer only.
-func validateDomainName(name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return fmt.Errorf("missing-name")
-	}
-	if len(name) > 253 {
-		return fmt.Errorf("name-too-long")
-	}
-	if strings.Contains(name, "/") || strings.Contains(name, " ") {
-		return fmt.Errorf("invalid-name")
-	}
-	if !strings.Contains(name, ".") {
-		return fmt.Errorf("not-fqdn")
-	}
-	return nil
 }
 
 // activeDeployment returns the Sovereign's own adopted Deployment, whose
@@ -434,16 +416,12 @@ func (h *Handler) lookupPrimaryDomain() string {
 
 // AddParentDomain handles POST /api/v1/sovereign/parent-domains.
 //
-// Pipeline (sequential, so the UI can render a per-step progress bar):
-//  1. Validate the request body (name shape, role enum, creds present).
+//  1. Refuse a caller that is not a sovereign-admin (403), then validate the body.
 //  2. Reject duplicates against the adopted Deployment's persistent
-//     Request.ParentDomains[] (idempotency at the durable boundary,
-//     not just in-memory — issue #837).
-//  3. Run the per-domain step pipeline through
-//     provisioner.ProvisionParentDomain (#826's reusable contract).
-//     Today three steps are wired: registrar-flip → powerdns-zone-create
-//     → cert-manager-cert. Day-1 wizard signup runs the same step list
-//     from inside cloud-init; Day-2 add-domain runs it in-process.
+//     Request.ParentDomains[] (issue #837).
+//  3. Run the steps through provisioner.ProvisionParentDomain (#826):
+//     installation-domain-list-check → registrar-flip (on a parent) →
+//     powerdns-zone-create → cert-manager-cert → installation-domain-list.
 //  4. Append the canonical provisioner.ParentDomain to the active
 //     deployment's persistent record + persist the deployment so a
 //     Pod restart re-reads the pool intact.
@@ -451,6 +429,10 @@ func (h *Handler) lookupPrimaryDomain() string {
 // All external calls are bounded by a per-call context with the
 // request context as parent so a client cancel propagates.
 func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
+	if !callerIsSovereignAdmin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden", "detail": "a parent domain is added by a sovereign-admin"})
+		return
+	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<14))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
@@ -467,7 +449,8 @@ func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := validateDomainName(req.Name); err != nil {
+	name, err := lifecycle.ParentDomainName(req.Name)
+	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
 			"error":  "invalid-name",
 			"detail": err.Error(),
@@ -506,7 +489,6 @@ func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dep := h.activeDeployment()
-	name := strings.ToLower(strings.TrimSpace(req.Name))
 
 	// Idempotency: a second POST for the same name returns 409 instead
 	// of double-flipping (which would cost real $$$ at the registrar
@@ -554,8 +536,8 @@ func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
 	if parent {
 		steps = append([]provisioner.ParentDomainStep{&registrarFlipStep{h: h, registrarKind: req.RegistrarKind, registrarToken: req.RegistrarToken, ctx: r.Context()}}, steps...)
 	}
-
-	if err := provisioner.ProvisionParentDomain(r.Context(), pd, "", steps, nil); err != nil {
+	// SVC-677: the list is checked before the first step and written after the last one.
+	if err := provisioner.ProvisionParentDomain(r.Context(), pd, "", h.ParentDomainList.Around(steps...), nil); err != nil {
 		// Per the file-level Persistence comment + the
 		// FAILURE = WIPE + RESTART rule: failed adds do NOT persist.
 		// The operator retries; nothing lingers in the pool.
@@ -600,34 +582,6 @@ func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
 		"registrar", req.RegistrarKind,
 		"domain", req.Name,
 		"role", role,
-	)
-	// Day-2 idempotent re-trigger note (issue #1772 — TBD-D30b).
-	// Persisting the new entry to dep.Request.ParentDomains makes
-	// the next provisioner.Provision call (Retry/Repair) re-write
-	// tofu.auto.tfvars.json with the updated parent_domains_yaml,
-	// which renders the additional Cilium Gateway listener pair on
-	// next-prov. For an ALREADY-RUNNING Sovereign, the Hetzner
-	// hcloud_server resource has no `ignore_changes = [user_data]`
-	// so a `tofu apply` from changed cloud-init would request a
-	// destructive server recreate.
-	//
-	// Closes #2118 (TBD-V48) changed the Day-2 patch target. The
-	// listener YAML was historically inlined into cloud-init's
-	// .spec.postBuild.substitute.PARENT_DOMAINS_LISTENERS_YAML on
-	// the sovereign-tls Kustomization, so operators patched that
-	// field on the live Sovereign. The chart now renders the
-	// listener YAML into ConfigMap/sovereign-tls-vars in flux-system
-	// and the Kustomization reads via postBuild.substituteFrom; the
-	// live-Sovereign Day-2 patch target is therefore the ConfigMap's
-	// data.PARENT_DOMAINS_LISTENERS_YAML key, NOT the Kustomization's
-	// inline substitute map. Long-term: add a Day-2 ConfigMap-patch
-	// step here that reaches into the Sovereign apiserver via the
-	// persisted kubeconfig (out of scope for the #1772 ship).
-	h.log.Info("parent-domain post-add: operator must patch live Sovereign ConfigMap to surface listener for the new zone",
-		"domain", req.Name,
-		"target", "ConfigMap/sovereign-tls-vars in flux-system on Sovereign",
-		"field", ".data.PARENT_DOMAINS_LISTENERS_YAML",
-		"reason", "the server resource's user_data is not ignored — tofu apply would recreate the server. Fresh provs already render the listener via the chart.",
 	)
 	out := ParentDomain{Name: name, Role: ParentDomainRole(role), RegistrarKind: strings.ToLower(req.RegistrarKind), FlipStatus: FlipStatusReady, AddedAt: now, FlippedAt: &flippedAt}
 	if !parent { // SOV-330: no registrar call was made: the operator sets these name servers
@@ -885,7 +839,7 @@ func nsSetsMatch(got, expected []string) bool {
 // `resolveQueryTimeout` (the slowest resolver), not by the sum.
 func (h *Handler) GetPropagation(w http.ResponseWriter, r *http.Request) {
 	name := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "name")))
-	if err := validateDomainName(name); err != nil {
+	if _, err := lifecycle.ParentDomainName(name); err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
 			"error":  "invalid-name",
 			"detail": err.Error(),

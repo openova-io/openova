@@ -1,9 +1,9 @@
 package controller
 
-// The controller's reads of Secrets against the rights its chart gives. The
-// client below answers a read of a Secret the way the Kubernetes API does:
-// allowed by a Role of the chart, or 403. A new read without its rule, and a
-// rule taken away under a read, both fail here.
+// The controller's reads of Secrets against the rights it has: the chart's, and
+// those the tree of each Organization brings. The client below answers a read of
+// a Secret the way the Kubernetes API does: allowed by a Role, or 403. A new
+// read without its rule, and a rule taken away under a read, both fail here.
 
 import (
 	"bytes"
@@ -94,43 +94,79 @@ func chartSecretRules(t *testing.T, federationNamespace string) []chartSecretRul
 		if err := tpl.Execute(&out, values); err != nil {
 			t.Fatal(err)
 		}
-		for _, doc := range regexp.MustCompile(`(?m)^---\s*$`).Split(out.String(), -1) {
-			var role struct {
-				Kind     string            `json:"kind"`
-				Metadata metav1.ObjectMeta `json:"metadata"`
-				Rules    []struct {
-					APIGroups     []string `json:"apiGroups"`
-					Resources     []string `json:"resources"`
-					ResourceNames []string `json:"resourceNames"`
-					Verbs         []string `json:"verbs"`
-				} `json:"rules"`
-			}
-			if err := yaml.Unmarshal([]byte(doc), &role); err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if role.Kind != "Role" && role.Kind != "ClusterRole" {
-				continue
-			}
-			for _, r := range role.Rules {
-				core := slices.Contains(r.APIGroups, "") || slices.Contains(r.APIGroups, "*")
-				if core && (slices.Contains(r.Resources, "secrets") || slices.Contains(r.Resources, "*")) {
-					rules = append(rules, chartSecretRule{role.Metadata.Namespace, r.ResourceNames, r.Verbs})
-				}
+		rules = append(rules, secretRulesIn(t, name, out.String())...)
+	}
+	return rules
+}
+
+// secretRulesIn returns the rules for Secrets of the Roles in a file.
+func secretRulesIn(t *testing.T, name, text string) (rules []chartSecretRule) {
+	t.Helper()
+	for _, doc := range regexp.MustCompile(`(?m)^---\s*$`).Split(text, -1) {
+		var role struct {
+			Kind     string            `json:"kind"`
+			Metadata metav1.ObjectMeta `json:"metadata"`
+			Rules    []struct {
+				APIGroups     []string `json:"apiGroups"`
+				Resources     []string `json:"resources"`
+				ResourceNames []string `json:"resourceNames"`
+				Verbs         []string `json:"verbs"`
+			} `json:"rules"`
+		}
+		if err := yaml.Unmarshal([]byte(doc), &role); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if role.Kind != "Role" && role.Kind != "ClusterRole" {
+			continue
+		}
+		for _, r := range role.Rules {
+			core := slices.Contains(r.APIGroups, "") || slices.Contains(r.APIGroups, "*")
+			if core && (slices.Contains(r.Resources, "secrets") || slices.Contains(r.Resources, "*")) {
+				rules = append(rules, chartSecretRule{role.Metadata.Namespace, r.ResourceNames, r.Verbs})
 			}
 		}
 	}
 	return rules
 }
 
+// organizationSecretRules are the rules that the controller wrote for itself
+// into the repository of the Organization, as Flux applies them from there.
+func organizationSecretRules(t *testing.T, gs *giteaServer) (rules []chartSecretRule) {
+	t.Helper()
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	for key, file := range gs.files {
+		if strings.HasSuffix(key, "vcluster/controller-secrets-rbac.yaml") {
+			rules = append(rules, secretRulesIn(t, key, string(file.content))...)
+		}
+	}
+	return rules
+}
+
+// isSecret is true for a Secret, whole or its metadata alone: the same right.
+func isSecret(obj client.Object) bool {
+	if meta, ok := obj.(*metav1.PartialObjectMetadata); ok {
+		return meta.Kind == "Secret"
+	}
+	_, ok := obj.(*corev1.Secret)
+	return ok
+}
+
 // underChartRules wraps a client: a get, list, watch or delete of Secrets that
 // no rule allows is refused as the Kubernetes API refuses it. It returns the
-// calls that were allowed, as "verb namespace/name".
+// calls, as "verb namespace/name", a refused one with "refused " before it.
 func underChartRules(t *testing.T, inner client.Client, rules []chartSecretRule) (client.WithWatch, func() []string) {
+	t.Helper()
+	return underRules(t, inner, func() []chartSecretRule { return rules })
+}
+
+// underRules is underChartRules with rules that change while the test runs.
+func underRules(t *testing.T, inner client.Client, rules func() []chartSecretRule) (client.WithWatch, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var calls []string
 	judge := func(verb, namespace, name string) error {
-		for _, r := range rules {
+		for _, r := range rules() {
 			if (r.namespace == "" || r.namespace == namespace) && slices.Contains(r.verbs, verb) &&
 				(len(r.names) == 0 || name != "" && slices.Contains(r.names, name)) {
 				mu.Lock()
@@ -139,6 +175,9 @@ func underChartRules(t *testing.T, inner client.Client, rules []chartSecretRule)
 				return nil
 			}
 		}
+		mu.Lock()
+		calls = append(calls, "refused "+verb+" "+namespace+"/"+name)
+		mu.Unlock()
 		return apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, name,
 			fmt.Errorf("no rule of the chart lets the controller %s the Secret %s/%s", verb, namespace, name))
 	}
@@ -148,7 +187,7 @@ func underChartRules(t *testing.T, inner client.Client, rules []chartSecretRule)
 	}
 	wrapped := interceptor.NewClient(ww, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, secret := obj.(*corev1.Secret); secret {
+			if isSecret(obj) {
 				if err := judge("get", key.Namespace, key.Name); err != nil {
 					return err
 				}
@@ -166,7 +205,7 @@ func underChartRules(t *testing.T, inner client.Client, rules []chartSecretRule)
 			return c.List(ctx, list, opts...)
 		},
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-			if _, secret := obj.(*corev1.Secret); secret {
+			if isSecret(obj) {
 				if err := judge("delete", obj.GetNamespace(), obj.GetName()); err != nil {
 					return err
 				}
@@ -184,9 +223,10 @@ func underChartRules(t *testing.T, inner client.Client, rules []chartSecretRule)
 // Exactly these Secrets, by these verbs, and none cluster-wide.
 func TestSecretReads_TheChartGivesExactlyTheseRights(t *testing.T) {
 	base := []chartSecretRule{
-		{"kube-system", nil, []string{"get", "delete"}},
+		{"kube-system", nil, []string{"delete"}},
 		{"catalyst", []string{"cutover-secondary-kubeconfigs"}, []string{"get"}},
 		{"flux-system", []string{"gitea-webhook-token"}, []string{"get"}},
+		{"kube-system", []string{"cilium-clustermesh"}, []string{"get"}},
 	}
 	if got := chartSecretRules(t, ""); fmt.Sprint(got) != fmt.Sprint(base) {
 		t.Errorf("the chart gives\n%v, want\n%v", got, base)
@@ -201,7 +241,9 @@ func TestSecretReads_TheChartGivesExactlyTheseRights(t *testing.T) {
 // and its teardown, find each Secret they read within the chart's rights.
 func TestSecretReads_TheConsoleTLSStepStaysWithinTheChart(t *testing.T) {
 	fx := newMultiRegionFixture(t, true, true, regionGatewayListeners(9443, 9080))
-	guarded, calls := underChartRules(t, fx.r.Client, chartSecretRules(t, ""))
+	// The right on the certificate comes with the Organization's tree.
+	rules := append(chartSecretRules(t, ""), chartSecretRule{"kube-system", []string{fx.names.CertName}, []string{"get"}})
+	guarded, calls := underChartRules(t, fx.r.Client, rules)
 	fx.r.Client = guarded
 	ctx := context.Background()
 
@@ -295,18 +337,60 @@ func TestSecretReads_TheReceiversTokenIsTheOneTheChartGives(t *testing.T) {
 	}
 }
 
-// An Organization is set up and its removal runs without one refused read, and
-// no call reaches a Secret in the Organization's own namespace.
-func TestSecretReads_AnOrganizationIsSetUpWithinTheChart(t *testing.T) {
-	r, _, _ := makeReconciler(t, sampleOrg())
+// An Organization from its making to its end, with the rights the controller has
+// at each moment: the chart's alone at first, then those of the Organization's
+// tree too, and at the removal, when Flux has pruned the tree, the chart's alone
+// again. Nothing is refused once the tree is applied, the Secrets that are read
+// are the Organization's own by name, and the removal ends.
+func TestSecretReads_AnOrganizationLivesWithinItsRights(t *testing.T) {
+	org0 := sampleOrg()
+	org0.Spec.TenantPublic.ParentDomain = "omani.homes"
+	names, ok := orgConsoleTLSNamesForOrg(org0)
+	if !ok {
+		t.Fatal("the Organization has no console certificate")
+	}
+	r, gs, _ := makeReconciler(t, org0,
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: names.CertName},
+			Data: map[string][]byte{"tls.crt": []byte("c"), "tls.key": []byte("k")}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "of-another-program"}})
+	chart := chartSecretRules(t, "")
+	var fromTree []chartSecretRule
 	var calls func() []string
-	r.Client, calls = underChartRules(t, r.Client, chartSecretRules(t, ""))
+	r.Client, calls = underRules(t, r.Client, func() []chartSecretRule { return append(slices.Clone(chart), fromTree...) })
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}
-	for range 3 {
+	for range 2 {
 		if _, err := r.Reconcile(context.Background(), req); err != nil {
 			t.Fatalf("set up: %v", err)
 		}
 	}
+	if fromTree = organizationSecretRules(t, gs); len(fromTree) != 3 {
+		t.Fatalf("the Organization's tree gives %v, want three Secrets", fromTree)
+	}
+	// The two Secrets that say how many regions there are.
+	regions := []string{"get catalyst/" + consoleSecondaryKubeconfigSecretDefaultName, "get kube-system/" + consoleClusterMeshSecretDefaultName}
+	since := func(n int, more ...string) (got, want []string) {
+		got, want = slices.Clone(calls()[n:]), append(more, regions...)
+		slices.Sort(got)
+		slices.Sort(want)
+		return slices.Compact(got), want
+	}
+	before := len(calls())
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("with the tree applied: %v", err)
+	}
+	if got, want := since(before, "get flux-system/tenant-acme-kubeconfig", "get acme/ghcr-pull"); !slices.Equal(got, want) {
+		t.Errorf("with the tree applied the pass makes the calls %v, want %v", got, want)
+	}
+	// What the copy of the certificate into another region reads, and no other.
+	region, _, _ := makeReconciler(t)
+	if _, err := r.mirrorConsoleOrgCertSecret(context.Background(), region.Client, names); err != nil {
+		t.Errorf("the copy of the certificate: %v", err)
+	}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "kube-system", Name: "of-another-program"}, &corev1.Secret{}); !apierrors.IsForbidden(err) {
+		t.Errorf("a Secret of another program is read: %v", err)
+	}
+	fromTree = nil
+	before = len(calls())
 	var org orgapi.Organization
 	if err := r.Get(context.Background(), req.NamespacedName, &org); err != nil {
 		t.Fatal(err)
@@ -314,13 +398,16 @@ func TestSecretReads_AnOrganizationIsSetUpWithinTheChart(t *testing.T) {
 	if err := r.Delete(context.Background(), &org); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Reconcile(context.Background(), req); err != nil && strings.Contains(err.Error(), "no rule of the chart") {
-		t.Errorf("removal: %v", err)
-	}
-	for _, c := range calls() {
-		if strings.Contains(c, " acme/") {
-			t.Errorf("a call for a Secret of the Organization: %s", c)
+	for range 5 {
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Errorf("removal: %v", err)
 		}
+	}
+	if err := r.Get(context.Background(), req.NamespacedName, &org); !apierrors.IsNotFound(err) {
+		t.Errorf("the Organization is not gone: %v", err)
+	}
+	if got, want := since(before, "delete kube-system/"+names.CertName); !slices.Equal(got, want) {
+		t.Errorf("the removal makes the calls %v, want %v", got, want)
 	}
 }
 

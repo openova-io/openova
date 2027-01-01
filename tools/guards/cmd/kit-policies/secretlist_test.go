@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -144,7 +145,8 @@ func TestAListThatCannotBeReadIsRefused(t *testing.T) {
 
 // The templates of the organization controller, as they stand in this tree,
 // give the provisioning service the kubeconfig of the Organization by name, once
-// in its namespace and once in flux-system, and nobody another Secret.
+// in its namespace and once in flux-system, the organization controller its three
+// Secrets by name, and nobody another Secret.
 func TestTheRightsOfTheOrganizationControllersTemplatesAreRead(t *testing.T) {
 	needTools(t)
 	root, err := gitTop(".")
@@ -160,7 +162,11 @@ func TestTheRightsOfTheOrganizationControllersTemplatesAreRead(t *testing.T) {
 	for _, r := range secretRights(tree) {
 		got = append(got, strings.Join([]string{r.subject, r.scope, r.names, r.verbs}, " | "))
 	}
-	want := "org-services/provisioning | <slug> | tenant-<slug>-kubeconfig | get\norg-services/provisioning | flux-system | tenant-<slug>-kubeconfig | get"
+	sort.Strings(got)
+	const controller = "catalyst-system/catalyst-organization-controller | "
+	want := controller + "<field> | <field> | get\n" + controller + "<slug> | ghcr-pull | get\n" +
+		controller + "flux-system | tenant-<slug>-kubeconfig | get\n" +
+		"org-services/provisioning | <slug> | tenant-<slug>-kubeconfig | get\norg-services/provisioning | flux-system | tenant-<slug>-kubeconfig | get"
 	if strings.Join(got, "\n") != want {
 		t.Errorf("rights:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
 	}

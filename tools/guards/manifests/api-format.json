@@ -1,10 +1,10 @@
 {
-  "holds": "Every Go file of the control-plane API that the change touches is in the form of gofmt",
+  "holds": "Every Go file of the control-plane API is in the form of gofmt, whether the change touches it or not",
   "steps": [
     {
       "name": "check",
       "run": [
-        "api-format --base HEAD^1"
+        "api-format"
       ]
     }
   ]

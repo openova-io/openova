@@ -267,12 +267,22 @@ spec:
     remediation:
       retries: 5
       remediateLastFailure: true
+  # INF-648: a failed upgrade is tried again, never rolled back. The first new
+  # core migrates the registry's database one way (platform/harbor/README.md,
+  # "Upgrade of an installed registry"). A rollback by the engine would put the
+  # old core on the migrated database, where it does not start, and after its
+  # last try the engine would give up. So RetryOnFailure, like slot 27, with no
+  # last try. The way back is a restore by hand: docs/RUNBOOKS.md 2.43. An
+  # attempt whose backup fails leaves one failed Backup object; 10m between the
+  # attempts keeps those few, where the engine's default of 5m would double them.
   upgrade:
     timeout: 15m
     disableWait: true
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 10m
     remediation:
-      retries: 5
-      remediateLastFailure: true
+      retries: -1
   # SOV-155: a roll never removes every copy of the registry. The upstream
   # chart has ONE strategy knob (harbor.updateStrategy.type) and reads it for
   # harbor-registry and harbor-jobservice only. bp-harbor sets it to Recreate

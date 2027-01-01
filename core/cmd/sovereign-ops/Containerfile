@@ -53,6 +53,7 @@ COPY products/catalyst/bootstrap/api/internal/providers/ ./internal/providers/
 COPY products/catalyst/bootstrap/api/internal/provisioner/ ./internal/provisioner/
 COPY products/catalyst/bootstrap/api/internal/sacaller/ ./internal/sacaller/
 COPY products/catalyst/bootstrap/api/internal/sessionend/ ./internal/sessionend/
+COPY products/catalyst/bootstrap/api/internal/store/supportsessions/ ./internal/store/supportsessions/
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/provider-identity ./cmd/provider-identity
 

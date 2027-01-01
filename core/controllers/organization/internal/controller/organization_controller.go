@@ -250,6 +250,10 @@ type Reconciler struct {
 	// fails the render with a readable error.
 	OrgKeycloakChartVersion string
 
+	// signIns are the changes of a sign-in that Flux has not shown yet, by slug
+	// (sign_in_turn.go).
+	signIns map[string]signInChange
+
 	// LookupCNAME (CTL-208) reads the CNAME of an own-domain Organization's
 	// console host for the OwnDomainValidated condition; nil = the system
 	// resolver. Tests pin it.
@@ -951,6 +955,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return fail("ManifestRenderFailed", err.Error())
 	}
+	var ownSignInCond *orgapi.Condition
+	if tenantInputs != nil {
+		tenantInputs.Form = gitops.OrgSignInForm(*tenantInputs, r.OpenBaoListenerStage)
+		cond, wait, err := r.ownSignIn(ctx, &org, tenantInputs.Form)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("nothing written: %w", err)
+		}
+		tenantInputs.KeepSignIn, ownSignInCond = wait, &cond
+	}
 	// BSS-103 — the plan-quota is sized by the committed offer. An offer that
 	// cannot be known writes nothing: what Git holds stays until it is known,
 	// and so does what the status says — only Ready turns False.
@@ -979,7 +992,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("agent runtime version unknown, nothing written: %w", err)
 	}
+	console, _ := orgConsoleTLSNamesForOrg(&org)
 	manifests, err := gitops.Render(gitops.Inputs{
+		ConsoleCertificate:          console.CertName,
+		ConsoleCertificateNamespace: r.consoleTLSCertNamespace(),
+
 		Offer:                     committed,
 		OrgTenant:                 tenantInputs,
 		AgentRuntime:              runtime.inputs,
@@ -1358,6 +1375,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if ownCond, ok := r.ownDomainValidatedCondition(ctx, &org); ok {
 		conds = append(conds, ownCond)
 	}
+	if ownSignInCond != nil {
+		conds = append(conds, *ownSignInCond)
+	}
 	conds = append(conds, routeConds...)
 	runtimeCond, runtimeErr := r.agentRuntimeReadyCondition(ctx, org.Spec.Slug, runtime)
 	conds = append(conds, runtimeCond)
@@ -1407,7 +1427,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the DNS, identity and TLS steps (CTL-202, CTL-203, CTL-204), a provisioning
 	// postcondition that is missing or could not be verified (#5395), and the
 	// console Gateways of the other regions, and a region without the registrar
-	// of the Organization's applications (PeerRegionsError). It is still what
+	// of the Organization's applications, and an account of the realm that waits
+	// for a person (RealmOpenError). It is still what
 	// makes the #5395 check self-healing rather than merely diagnostic: each
 	// pass re-runs reconcileConsoleServing (which re-appends a listener that was
 	// never written or was rewritten away) and re-reads the boundary tree, and
@@ -1416,12 +1437,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// applies enqueues the Organization (organization_watches.go).
 	// A person who cannot be a member at the Git server yet (the address is
 	// not verified, another account holds it) and a follower region that does
-	// not answer are announced by nothing either (ACC-639); a call that failed
+	// not answer are announced by nothing either (ACC-639), nor is the end of
+	// the time a change of a sign-in counts (signInPickUp); a call that failed
 	// goes to the work queue, which waits longer each time.
 	if gitMembersErr != nil {
 		return ctrl.Result{}, fmt.Errorf("people at the Git server: %w", gitMembersErr)
 	}
-	if !vcReady || consoleServingDegraded || copiesOpen || gitMembersWaiting ||
+	if !vcReady || consoleServingDegraded || copiesOpen || gitMembersWaiting || (tenantInputs != nil && tenantInputs.KeepSignIn) ||
 		(realmStatus.State == "Ready" && realmStatus.LastError != "") ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return requeueWithin(ctrl.Result{RequeueAfter: 10 * time.Minute}, tlsRepeatIn), nil

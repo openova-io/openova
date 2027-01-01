@@ -77,10 +77,12 @@ var storageCopies = []storageCopy{
 	{sameNames("powerdns-admin"), false, false},
 	{sameNames("cnpg"), false, false},
 	{sameNames("ate-system"), false, false},
-	// Slots 13, 13f and 83 run in the primary region only, and their
-	// namespaces with them.
+	// Slots 13, 13f, 13g and 83 run in the primary region only, and their
+	// namespaces with them. Slot 13g makes its namespace only where the
+	// Sovereign uses the notification service.
 	{sameNames("org-services"), false, true},
 	{sameNames("chargeback"), false, true},
+	{sameNames("notification"), false, true},
 	{sameNames("ops-records"), false, true},
 }
 
