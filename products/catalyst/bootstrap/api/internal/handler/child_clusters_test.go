@@ -303,7 +303,6 @@ func TestARemovedChildLeavesNothingToTheParent(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _, dir := newFixture5488(t, "", 2)
-			t.Cleanup(func() { waitForRegistrations(t) }) // the end of a removal is told after the answer
 			h.deployments.Delete("")
 			h.kubeconfigsDir = dir
 			h.deployments.Store("own", recordOf("own", fqdn5488))
