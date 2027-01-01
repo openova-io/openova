@@ -37,7 +37,7 @@ no Deployment and no StatefulSet before they ended well.
 1. A backup of the registry's database, completed. The first new core that
    starts migrates the schema, one way: an old core refuses the new schema, and
    upstream has no migration back. The way back is this backup
-   (docs/RUNBOOKS.md 2.42). The chart asks CloudNativePG for one
+   (docs/RUNBOOKS.md 2.43). The chart asks CloudNativePG for one
    Backup of the live Cluster, and a Job waits until its own status says
    `completed`. A backup that fails ends the upgrade at once, one that is not
    done in upgradeBackup.timeoutSeconds then: the old release runs on.
@@ -277,7 +277,7 @@ data:
   cluster: {{ $dbName | quote }}
   namespace: {{ $dbNs | quote }}
   targetTime: "metadata.creationTimestamp of this ConfigMap"
-  steps: "docs/RUNBOOKS.md 2.42 of the platform repository"
+  steps: "docs/RUNBOOKS.md 2.43 of the platform repository"
 {{- end }}
 {{- end }}
 {{- end }}

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # upgrade-filled-registry.sh - an upgrade of Harbor keeps what a registry holds
-# (INF-638), and so does the way back from it (INF-648, docs/RUNBOOKS.md 2.42).
+# (INF-638), and so does the way back from it (INF-648, docs/RUNBOOKS.md 2.43).
 # It needs a running registry, so no chart test runs it: the acceptance of an
 # environment calls it, `fill` before the upgrade, `verify` after it, and `back`
 # after the way back.

@@ -208,7 +208,7 @@ expect "the engine repeats a failed upgrade and never rolls it back" "RetryOnFai
   "$(yq 'select(.kind == "HelmRelease") | .spec.upgrade | .strategy.name + " " + .strategy.retryInterval + " " + (.remediation.retries | tostring)' "$slot")"
 running "$old" "$old_store" harbor/harbor-pg yes none
 render "$tmp/chart"
-expect "the record names the section of the guide" "2.42" \
+expect "the record names the section of the guide" "2.43" \
   "$(q 'select(.kind == "ConfigMap") | .data.steps' | sed -n 's/^.*RUNBOOKS.md \([0-9.]*\) of the platform repository$/\1/p')"
 helm template harbor "$tmp/chart" -n harbor --is-upgrade --api-versions postgresql.cnpg.io/v1 \
   --api-versions external-secrets.io/v1 --api-versions gateway.networking.k8s.io/v1 \

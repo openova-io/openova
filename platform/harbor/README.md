@@ -433,7 +433,7 @@ stop with the message above.
 
 **The way back is a restore to the recorded time**, then `helm rollback`. The steps
 with their commands, the way out when one of them fails, and the times are in
-[the runbook, 2.42](../../docs/RUNBOOKS.md#242-the-registry-does-not-come-up-after-its-upgrade).
+[the runbook, 2.43](../../docs/RUNBOOKS.md#243-the-registry-does-not-come-up-after-its-upgrade).
 It loses what the registry's database recorded after that time (projects, robots,
 rules, pushes), every session and every queued job. The images of later pushes stay
 in the object store without a record.

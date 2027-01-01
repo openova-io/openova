@@ -2054,7 +2054,7 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
 4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
 5. The proof: the query of step 1 returns no row, and the alert ends by itself.
 
-### 2.42 The registry does not come up after its upgrade
+### 2.43 The registry does not come up after its upgrade
 
 Pulls and pushes answer 503 long after an upgrade of Harbor, and `harbor-core` does not get ready. The first new core that starts changes the database one way (from schema 171 to 190 for 2.14 to 2.16). **The older version does not start on the changed database:** its log ends with `no migration found for version 190`. So neither a rollback of the release alone nor a restart brings the old registry back. The way back is the copy of the database that the upgrade took before it changed anything ([the Harbor Blueprint](../platform/harbor/README.md), "Upgrade of an installed registry").
 
