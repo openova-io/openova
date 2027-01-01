@@ -51,11 +51,11 @@ const signedInGroup = "openova-users"
 
 // Client wraps the Keycloak Admin REST API for the /auth/handover flow.
 type Client struct {
-	addr         string // e.g. "http://keycloak.keycloak.svc:8080"
-	realm        string // e.g. "sovereign"
-	saClientID   string
+	addr           string // e.g. "http://keycloak.keycloak.svc:8080"
+	realm          string // e.g. "sovereign"
+	saClientID     string
 	saClientSecret string
-	http         *http.Client
+	http           *http.Client
 }
 
 // New returns a Client configured with the given parameters.
