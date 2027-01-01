@@ -14,7 +14,7 @@
 #   3. Each step ConfigMap MUST carry data keys:
 #        stepName  (always)
 #        podSpec   (mode=job only)
-#   4. EXACTLY 7 step ConfigMaps must render (orders 1..7; the step
+#   4. EXACTLY 6 step ConfigMaps must render (orders 1..6; the step
 #      upstream-flip replaced flux-gitrepository-patch,
 #      helmrepository-patches, catalyst-api-env-patch,
 #      vcluster-registry-pivot and crossplane-provider-pivot).
@@ -1601,7 +1601,7 @@ if grep -A1 'toEndpoints:' "$S08" | grep_q -e '- {}'; then
   echo "FAIL: step-08 hold manifest allows toEndpoints [{}] — that is the LOCAL cluster only (#7900)" >&2
   c71_fail=1
 fi
-if ! grep -q "trap 'hold_release || exit 1' EXIT" "$S08" || ! grep -q 'egress-ways --phase release' "$S08"; then
+if ! grep -q "trap 'hold_release || exit 1; wait' EXIT" "$S08" || ! grep -q 'egress-ways --phase release' "$S08"; then
   echo "FAIL: step-08 does not release the hold of every region on its way out — a leaked region-B default-deny would freeze its CSI attaches (#5359)" >&2
   c71_fail=1
 fi
@@ -2798,7 +2798,7 @@ helm template ssc "$CHART_DIR" --set sovereign.fqdn=t42.omani.works --set sovere
 c98_host=registry.t42.omani.works
 yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-03x-ownership-pivot") | .data[".tofurc"]' "$TMP/c98-render.yaml" | grep -vx -- --- >"$TMP/c98-tofurc" || true
 sed -e "s/\${REGISTRY_HOST:=ghcr\.io}/$c98_host/g" -e 's/\${REGISTRY_PATH_TOFU_PROVIDERS:=\([^}]*\)}/\1/g' -e 's/\$\$/$/g' "$TMP/c98-kit" >"$TMP/c98-want"
-grep -qF "\"$c98_host/openova-io/tofu-providers/\${namespace}/\${type}\"" "$TMP/c98-want" || { echo "FAIL: the kit's configuration does not follow REGISTRY_HOST" >&2; exit 1; }
+grep -qF "\"$c98_host/openova-io/tofu-providers-2/\${namespace}/\${type}\"" "$TMP/c98-want" || { echo "FAIL: the kit's configuration does not follow REGISTRY_HOST" >&2; exit 1; }
 if ! diff -B "$TMP/c98-want" "$TMP/c98-tofurc" >&2 || ! diff -B "$TMP/c98-kit" "$TMP/c98-rot" >&2; then
   echo "FAIL: the CLI configuration of the step (first) or of the rotation (second) is not the kit's opentofu-cli-config" >&2
   exit 1

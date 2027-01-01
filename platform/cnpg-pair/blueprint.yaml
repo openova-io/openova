@@ -18,7 +18,7 @@ spec:
   # WAL stream is dead ≥ hold AND failover-readiness is Ready, it patches the
   # region-B HR desired state (replica.promoted=true, the #5125-D1 seam) so
   # CNPG promotes the survivor with ZERO operator action. sync-mode-only
-  # (the remote_apply/dataDurability fence is the anti-split-brain arbiter).
+  # (the synchronous fence, ADR-0054, is the anti-split-brain arbiter).
   # 0.2.14 (#5178): dr-promoter regression fix — (A) a POSITIVE region-A
   # liveness gate (pg_isready of `-primary-mesh` over the mesh) + startup grace
   # so the actor no longer false-promotes a healthy replica against a live

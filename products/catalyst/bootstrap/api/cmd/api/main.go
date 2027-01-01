@@ -235,7 +235,7 @@ func main() {
 
 	// Keycloak auth config (issue #608), wired when CATALYST_KC_ADDR is set;
 	// without it (CI) RequireSession lets every request through.
-	ended, standing := endedsessions.FromEnvironment(log), auth.NewStanding(userstanding.FromEnvironment().Refusal)
+	ended, standing := endedsessions.FromEnvironment(log), auth.NewStanding(userstanding.FromEnvironment().Refusal, endSupportSessions)
 	if kcAddr := os.Getenv("CATALYST_KC_ADDR"); kcAddr != "" {
 		authCfg, ownSigned := sessionCheck(kcAddr, h.GetHandoverSigner())
 		authCfg.Ended, authCfg.EndRealmSessions, authCfg.Standing = ended, endRealmSessions, standing
@@ -763,7 +763,7 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		defer close(drained)
-		drainOnSignal(sigCh, srv, h, &h.Provisioning, defaultDrainBudget, log)
+		drainOnSignal(sigCh, srv, h, &h.Provisioning, func(ctx context.Context) bool { return handler.StopLinkLoops(ctx, h) }, defaultDrainBudget, log)
 	}()
 
 	log.Info("catalyst api listening", "port", port)

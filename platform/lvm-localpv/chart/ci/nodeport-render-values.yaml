@@ -1,0 +1,7 @@
+# Read by scripts/check-no-nodeports.sh. At its defaults this chart renders
+# nothing (enabled false), so the guard renders it a second time with these
+# values, the ones the release of bootstrap-kit slot 55f sets on a Sovereign
+# of the provider pack given-server: the driver, its class and every Service it
+# could carry.
+enabled: true
+defaultStorageClass: true

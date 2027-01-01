@@ -524,15 +524,15 @@ func TestTheGitLoginReachesTofuOnlyByFile(t *testing.T) {
 			w.setOwnKey(ownKeyFix)
 			w.cfg.gitURL = addr
 			_, err := w.run()
-			// state-push reads the bootstrap units of the pack, so it is the
-			// first step that fetches the tree.
-			wantErr(t, err, "state-push: log in to the Gitea of the pack's repository: --git-url "+strconv.Quote(addr)+" is not an http or https address")
+			// The check of the archive's keys reads the pack's profile before the
+			// first sub-step, so it is the first that fetches the tree.
+			wantErr(t, err, "read the cloud keys of the custody bundle: log in to the Gitea of the pack's repository: --git-url "+strconv.Quote(addr)+" is not an http or https address")
 			for _, a := range w.tofuArgs {
 				if strings.HasPrefix(a[len(a)-1], "-from-module=") {
 					t.Errorf("the run fetched %v with a refused address", a)
 				}
 			}
-			if st := w.status(); st["pivot.plan-gate"] != "" || st["pivot.state-push"] == "done" || st["pivot.credential-install"] != "done" {
+			if st := w.status(); st["pivot.plan-gate"] != "" || st["pivot.state-push"] != "" || st["pivot.credential-install"] != "" {
 				t.Errorf("after the refusal the status is %v", st)
 			}
 		})

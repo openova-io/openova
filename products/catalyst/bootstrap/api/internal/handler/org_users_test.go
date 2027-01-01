@@ -282,16 +282,18 @@ func TestOrgUsers_Create_RejectsMissingTenantHeader(t *testing.T) {
 }
 
 func TestOrgUsers_Create_RejectsBadEmail(t *testing.T) {
-	h, _, _ := newTestHandlerWithOrg(t)
+	for _, address := range []string{"not-an-email", "o@acme", "o@\u0645\u062b\u0627\u06441.example"} {
+		h, _, _ := newTestHandlerWithOrg(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/org/users",
-		bytes.NewReader([]byte(`{"email":"not-an-email"}`)))
-	req.Header.Set("X-Tenant-Host", "console.acme.otech.example")
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	h.HandleCreateOrgUser(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400", w.Code)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/org/users",
+			strings.NewReader(`{"email":"`+address+`"}`))
+		req.Header.Set("X-Tenant-Host", "console.acme.otech.example")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.HandleCreateOrgUser(w, req)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "name@example.com") {
+			t.Errorf("%q: got %d %s, want 400 with the sentence", address, w.Code, w.Body)
+		}
 	}
 }
 

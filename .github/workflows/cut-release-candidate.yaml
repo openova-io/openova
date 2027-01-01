@@ -3,8 +3,11 @@
 # The rules are in scripts/release-candidate.sh. A pull request that changes the tool, its
 # test, the chart-content check it calls (scripts/check-chart-content-after-version.py and its
 # allow list), the reader of the kernel exception it asks (tools/guards/cmd/kernel-exception,
-# ADR-0040) or this file runs the test only. A run started by hand runs the test, then
-# "release-candidate.sh cut", and writes the candidate into the job summary. The cut needs the
+# ADR-0040) or this file runs the test only. A dispatched run runs the test, then
+# "release-candidate.sh cut", and writes the candidate into the job summary. The self-hosted runner
+# dispatches it by itself after each batch of merges, once their images are built (base and
+# release=true, scripts/ci-runner/run-push.sh); a person may dispatch it too. Main merges on
+# while a cut runs: the cut is made from one commit and never starts again. The cut needs the
 # whole history of main (fetch-depth: 0): the chart-content check reads it.
 #
 # The cut pushes rc/<id> with the release-writer deploy key (the secret RELEASE_WRITER_KEY,
@@ -34,6 +37,18 @@ on:
         required: false
         default: ''
         type: string
+      base:
+        description: >-
+          The commit of main the cut's own commit is made from (the last one whose images are built).
+          Empty means the head of main when the cut starts.
+        required: false
+        default: ''
+        type: string
+      release:
+        description: Start release-train.yaml for the candidate once it is cut.
+        required: false
+        default: false
+        type: boolean
       dry_run:
         description: Run every check of the cut and push nothing.
         required: false
@@ -99,19 +114,21 @@ jobs:
     #   set-up                                                              5 min  assumed
     #   the release set, the versions, the pins (a dry cut)                12 min  7 measured
     #   the guards, all before the first publish                           26 min  measured
+    #   and of them the whole release builder (31 December 2026)           15 min  14 min 11 s
+    #     measured with all 101 charts of the release built from their files; the cut builds only
+    #     the charts it publishes and pulls the others
     #   65 charts published and signed, 45 s each                          49 min  3 to 18 s each
     #     measured against a local registry with the release key; the rest is the network
     #   the whole coherence check after the push                           10 min  assumed
     #   the images its check 5 copies to the origin, when some are absent  10 min  assumed
-    # is 112 minutes. A main that moves once in between repeats the two middle lines (38 min) and
-    # signs the charts again (15 s each, 16 min): 166. A run ended by this limit leaves charts
-    # published and main not moved; the next cut uses them again.
-    timeout-minutes: 180
+    # is 127 minutes. A main that moves in between adds seconds (the join). A run ended by this
+    # limit leaves charts published and main not moved; the next cut uses them again.
+    timeout-minutes: 210
     # The cut is the release writer: it publishes and signs the charts of its commit
     # (packages: write, and id-token: write for the keyless signature), as
     # blueprint-release.yaml did at each merge.
     permissions:
-      actions: read
+      actions: write # the dispatch of release-train.yaml
       contents: read
       id-token: write
       packages: write
@@ -229,6 +246,8 @@ jobs:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           COMMIT: ${{ inputs.commit }}
+          BASE: ${{ inputs.base }}
+          RELEASE: ${{ inputs.release }}
           # release-candidate.sh cut releases and signs the charts of its commit here.
           RC_REGISTRY: oci://ghcr.io/${{ github.repository_owner }}
           RC_SIGN_KEY: env://RELEASE_KEY
@@ -238,12 +257,14 @@ jobs:
           set -euo pipefail
           args=(cut)
           if [ -n "$COMMIT" ]; then args+=(--commit "$COMMIT"); fi
+          if [ -n "$BASE" ]; then args+=(--base "$BASE"); fi
           rc=0
           id="$(bash scripts/release-candidate.sh "${args[@]}")" || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "No candidate: release-candidate.sh cut exited $rc. The log of this step says why." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Candidate: rc/$id" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$RELEASE" = true ]; then gh workflow run release-train.yaml --ref main -f candidate_id="$id"; fi
           fi
           exit "$rc"
       - name: Cut, dry run (reads the registry, pushes and signs nothing)
@@ -256,6 +277,7 @@ jobs:
           ORIGIN_USER: 'robot$openova-warmup'
           ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
           COMMIT: ${{ inputs.commit }}
+          BASE: ${{ inputs.base }}
           # release-candidate.sh cut --dry-run reads the registry's versions (with the login
           # above) and publishes and signs nothing: release-cut takes no signing key on a dry run.
           # scripts/test-release-candidate.sh runs this cut with this step's environment, the two
@@ -266,6 +288,7 @@ jobs:
           unset ORIGIN_TOKEN
           args=(cut)
           if [ -n "$COMMIT" ]; then args+=(--commit "$COMMIT"); fi
+          if [ -n "$BASE" ]; then args+=(--base "$BASE"); fi
           args+=(--dry-run)
           rc=0
           id="$(bash scripts/release-candidate.sh "${args[@]}")" || rc=$?

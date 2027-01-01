@@ -205,8 +205,8 @@ func TestStoreManifestsCarryTheListenerCA(t *testing.T) {
 	for _, slug := range []string{"acme", "globex"} {
 		out := esoRender(t, slug, "m")
 		docs := esoDocs(t, out, SharedHostAppsDir+"/"+esoStoresDoc)
-		if len(docs) != 3 {
-			t.Fatalf("slug %s: %s holds %d documents, want 3", slug, esoStoresDoc, len(docs))
+		if len(docs) != 4 {
+			t.Fatalf("slug %s: %s holds %d documents, want 4", slug, esoStoresDoc, len(docs))
 		}
 		var store esoSecretStore
 		if err := yaml.UnmarshalStrict([]byte(docs[1]), &store); err != nil {
@@ -242,17 +242,17 @@ func TestStoreManifestsCarryTheListenerCA(t *testing.T) {
 	}
 }
 
-// The file holds exactly three documents, the ServiceAccount, the SecretStore
-// and the ConfigMap that mirrors the listener CA, each equal to its
-// expected value, in the namespace named by the slug. No store for mount
-// mounted/ is rendered.
+// The file holds exactly four documents, the ServiceAccount, the SecretStore,
+// the ConfigMap that mirrors the listener CA and the SecretStore of the keys of
+// the backup buckets, each equal to its expected value, in the namespace named
+// by the slug.
 func TestESOStores_ExactObjects(t *testing.T) {
 	t.Parallel()
 	for _, slug := range []string{"acme", "globex"} {
 		out := esoRender(t, slug, "m")
 		docs := esoDocs(t, out, SharedHostAppsDir+"/"+esoStoresDoc)
-		if len(docs) != 3 {
-			t.Fatalf("slug %s: %s holds %d documents, want 3 (ServiceAccount eso-reader, SecretStore openbao, ConfigMap openbao-listener-trust)\n%s",
+		if len(docs) != 4 {
+			t.Fatalf("slug %s: %s holds %d documents, want 4 (ServiceAccount eso-reader, SecretStore openbao, ConfigMap openbao-listener-trust, SecretStore openbao-backup)\n%s",
 				slug, esoStoresDoc, len(docs), out[SharedHostAppsDir+"/"+esoStoresDoc])
 		}
 		var sa esoServiceAccount
@@ -278,6 +278,15 @@ func TestESOStores_ExactObjects(t *testing.T) {
 		}
 		if want := wantListenerTrust(slug); !reflect.DeepEqual(trust, want) {
 			t.Errorf("slug %s: ConfigMap:\n got %+v\nwant %+v", slug, trust, want)
+		}
+		var backup esoSecretStore
+		if err := yaml.UnmarshalStrict([]byte(docs[3]), &backup); err != nil {
+			t.Fatalf("slug %s: fourth document does not decode strictly as a SecretStore: %v\n%s", slug, err, docs[3])
+		}
+		want := wantOpenBaoStore(slug)
+		want.Metadata.Name, want.Spec.Provider.Vault.Path = "openbao-backup", "mounted"
+		if !reflect.DeepEqual(backup, want) {
+			t.Errorf("slug %s: SecretStore of the backups:\n got %+v\nwant %+v", slug, backup, want)
 		}
 	}
 }
@@ -335,7 +344,7 @@ func TestESOStores_RenderedHostSideForEveryPlan(t *testing.T) {
 
 // No rendered object of an Organization carries the label
 // secrets.openova.io/legacy-store, names the cluster-wide store, or is a
-// store of any kind other than the one SecretStore openbao: an Organization
+// store of any kind other than the SecretStores openbao and openbao-backup: an Organization
 // namespace never gets the cluster-wide store (ADR-0018 S10).
 func TestESOStores_NoLegacyOrClusterStore(t *testing.T) {
 	t.Parallel()
@@ -344,17 +353,17 @@ func TestESOStores_NoLegacyOrClusterStore(t *testing.T) {
 		stores := 0
 		for path, raw := range out {
 			s := string(raw)
-			for _, banned := range []string{"secrets.openova.io/legacy-store", "ClusterSecretStore", "vault-region1", "openbao-mounted", "path: mounted"} {
+			for _, banned := range []string{"secrets.openova.io/legacy-store", "ClusterSecretStore", "vault-region1", "openbao-mounted"} {
 				if strings.Contains(s, banned) {
 					t.Errorf("plan %s: %s carries %q", plan, path, banned)
 				}
 			}
 			stores += strings.Count(s, "\nkind: SecretStore\n")
 		}
-		// One SecretStore in the shared host-apps tree and one in its
+		// Two SecretStores in the shared host-apps tree and two in its
 		// region-baseline copy: the scan above read the file it judges.
-		if stores != 2 {
-			t.Errorf("plan %s: the rendered tree holds %d SecretStore documents, want 2 (host-apps and its region-baseline copy)", plan, stores)
+		if stores != 4 {
+			t.Errorf("plan %s: the rendered tree holds %d SecretStore documents, want 4 (host-apps and its region-baseline copy)", plan, stores)
 		}
 	}
 }

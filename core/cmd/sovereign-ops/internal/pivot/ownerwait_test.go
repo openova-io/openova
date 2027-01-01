@@ -245,7 +245,7 @@ func TestEveryKeyRefused(t *testing.T) {
 		if err == nil || errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "CredentialRefused: the cloud huawei refuses the key the Sovereign was created with: status 401: the key does not exist") {
 			t.Fatalf("run: %v", err)
 		}
-		if own == nil && w.kv[ownAt] != nil || w.kv[asideAt] != nil || len(w.tofuArgs) != 0 || w.status()["pivot.credential-install"] != "" {
+		if own == nil && w.kv[ownAt] != nil || w.kv[asideAt] != nil || len(w.beyondFetch()) != 0 || w.status()["pivot.credential-install"] != "" {
 			t.Errorf("a run without a key wrote: %v", w.status())
 		}
 		if own != nil {

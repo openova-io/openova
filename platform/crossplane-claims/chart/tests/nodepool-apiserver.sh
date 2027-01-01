@@ -8,7 +8,8 @@
 #      metadata.name at most 20 characters (the module's pool_name), and the
 #      bounds of spec are the definition's: flavor and replicas required;
 #      zone, flavor, label values and taint values at most 63; flavor at least
-#      1; replicas an integer from 0 to 100; at most 32 labels and 16 taints;
+#      1; replicas, minReplicas and maxReplicas integers from 0 to 100, the two
+#      bounds not required; at most 32 labels and 16 taints;
 #      taints a list map keyed by key and effect whose items require both;
 #      taint keys at most 317; the three effects. The pattern of flavor
 #      accepts the sizes of every pack, also a family with a dash
@@ -34,6 +35,8 @@
 #      fails the case.
 #   5. On update replicas changes, up to 100; a change of zone, flavor, labels
 #      or taints is refused with the sentence that a pool has no rollout.
+#   6. A pool with minReplicas and maxReplicas is created and its bounds
+#      change; a pool cannot take bounds after its creation nor lose them.
 #
 # Usage: bash tests/nodepool-apiserver.sh [CHART_DIR] [--apiserver]
 set -euo pipefail
@@ -54,6 +57,8 @@ got="$(yq '.spec.versions[0].schema.openAPIV3Schema.properties.spec | [
   (.required | join(",")), .properties.zone.maxLength,
   .properties.flavor.minLength, .properties.flavor.maxLength,
   .properties.replicas.type, .properties.replicas.minimum, .properties.replicas.maximum,
+  .properties.minReplicas.type, .properties.minReplicas.minimum, .properties.minReplicas.maximum,
+  .properties.maxReplicas.type, .properties.maxReplicas.minimum, .properties.maxReplicas.maximum,
   .properties.labels.maxProperties, .properties.labels.additionalProperties.maxLength,
   .properties.taints.maxItems, .properties.taints."x-kubernetes-list-type",
   (.properties.taints."x-kubernetes-list-map-keys" | join(",")),
@@ -61,7 +66,7 @@ got="$(yq '.spec.versions[0].schema.openAPIV3Schema.properties.spec | [
   .properties.taints.items.properties.key.maxLength,
   .properties.taints.items.properties.value.maxLength,
   (.properties.taints.items.properties.effect.enum | join(","))] | join(" ")' "$TMP/crd.yaml")"
-want="flavor,replicas 63 1 63 integer 0 100 32 63 16 map key,effect key,effect 317 63 NoSchedule,PreferNoSchedule,NoExecute"
+want="flavor,replicas 63 1 63 integer 0 100 integer 0 100 integer 0 100 32 63 16 map key,effect key,effect 317 63 NoSchedule,PreferNoSchedule,NoExecute"
 [ "$got" = "$want" ] || fail "the bounds of spec are '$got', want '$want'"
 # flavor_matches NAME: whether the definition's pattern of flavor accepts NAME.
 # yq and the API server judge a pattern by the same syntax (Go's regexp).
@@ -144,6 +149,14 @@ refused no-size '{"flavor":"m7i-flex","replicas":1}' "spec.flavor in body should
 refused fraction '{"flavor":"small","replicas":1.5}' "spec.replicas in body must be of type integer"
 refused negative '{"flavor":"small","replicas":-1}' "spec.replicas in body should be greater than or equal to 0"
 refused over-max '{"flavor":"small","replicas":101}' "spec.replicas in body should be less than or equal to 100"
+refused min-alone '{"flavor":"m7i.xlarge","replicas":1,"minReplicas":1}' "minReplicas and maxReplicas are given together"
+refused max-alone '{"flavor":"m7i.xlarge","replicas":1,"maxReplicas":2}' "minReplicas and maxReplicas are given together"
+refused below-min '{"flavor":"m7i.xlarge","replicas":1,"minReplicas":2,"maxReplicas":3}' "replicas must lie between minReplicas and maxReplicas"
+refused above-max '{"flavor":"m7i.xlarge","replicas":4,"minReplicas":2,"maxReplicas":3}' "replicas must lie between minReplicas and maxReplicas"
+refused bounds-three '{"flavor":"m7n.xlarge.8","replicas":1,"minReplicas":1,"maxReplicas":2}' "offered for the flavors of the AWS pack only"
+refused bounds-small '{"flavor":"small","replicas":1,"minReplicas":1,"maxReplicas":2}' "offered for the flavors of the AWS pack only"
+refused max-over '{"flavor":"m7i.xlarge","replicas":1,"minReplicas":1,"maxReplicas":101}' "spec.maxReplicas in body should be less than or equal to 100"
+refused min-negative '{"flavor":"m7i.xlarge","replicas":1,"minReplicas":-1,"maxReplicas":2}' "spec.minReplicas in body should be greater than or equal to 0"
 refused many-labels "{\"flavor\":\"small\",\"replicas\":1,\"labels\":{${LABELS%,}}}" "spec.labels: Too many"
 refused long-label-value "{\"flavor\":\"small\",\"replicas\":1,\"labels\":{\"a\":\"$(rep a 64)\"}}" "spec.labels.a: Too long"
 # The Composition hands labels and taints to OpenTofu as JSON in a -var, which
@@ -177,5 +190,14 @@ changed gpu-a '{"spec":{"zone":"me-east-215b"}}' "zone is fixed at creation"
 changed gpu-a '{"spec":{"flavor":"m7n.2xlarge.8"}}' "flavor is fixed at creation"
 changed gpu-a '{"spec":{"labels":{"extra":"x"}}}' "labels are fixed at creation"
 changed gpu-a '{"spec":{"taints":[{"key":"workload.example.org/class","value":"gpu","effect":"NoSchedule"}]}}' "taints are fixed at creation"
+changed gpu-a '{"spec":{"minReplicas":1,"maxReplicas":100}}' "offered for the flavors of the AWS pack only"
+changed flex-a '{"spec":{"minReplicas":0,"maxReplicas":2}}' "a pool with a fixed number of nodes cannot take bounds"
+echo "  PASS"
+
+echo "[nodepool-apiserver] case 6: the bounds of a pool change, having them does not"
+pool scaled '{"flavor":"m7i.xlarge","replicas":1,"minReplicas":1,"maxReplicas":2}' | k create -f -
+k -n "$NS" patch nodepools.compose.openova.io scaled --type merge -p '{"spec":{"replicas":0,"minReplicas":0,"maxReplicas":0}}'
+[ "$(k -n "$NS" get nodepools.compose.openova.io scaled -o jsonpath='{.spec.maxReplicas}')" = 0 ] || fail "maxReplicas did not change to 0"
+changed scaled '{"spec":{"minReplicas":null,"maxReplicas":null}}' "a pool with a fixed number of nodes cannot take bounds"
 echo "  PASS"
 echo "[nodepool-apiserver] all cases passed"

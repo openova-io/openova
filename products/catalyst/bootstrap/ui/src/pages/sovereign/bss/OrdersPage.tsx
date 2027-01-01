@@ -29,6 +29,7 @@ import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { PortalShell } from '../PortalShell'
 import { BillingSectionNav } from './BillingSectionNav'
 import { useDeploymentEvents } from '../useDeploymentEvents'
+import { PayBackAction } from './PayBackAction'
 import { getOrders, type Order, type OrderStatus, type OrdersResponse } from '@/lib/bss.api'
 
 const QUERY_STALE_MS = 30_000
@@ -298,6 +299,34 @@ function OrderRow({ order }: { order: Order }) {
       </td>
       <td className="orders-cell orders-cell-status">
         <StatusPill status={order.status} orderId={order.id} />
+        {order.launchWaits ? (
+          <span
+            className="orders-pill orders-pill-failed ml-2"
+            data-testid={`bss-orders-launch-waits-${order.id}`}
+            title="This order is paid and its Organization is not launched yet. The launch is offered again every few minutes; if the Organization is deleted before any launch of it was taken, the payment goes back to the customer's credit."
+          >
+            Paid, not launched
+          </span>
+        ) : null}
+        {order.deletedAfterLaunch ? (
+          <span
+            className="orders-pill orders-pill-failed ml-2"
+            data-testid={`bss-orders-deleted-after-launch-${order.id}`}
+            title="This order is paid, and its Organization was deleted before it was reported active. A launch of it was taken, or the order is older than the record of launches. The customer may have used it, so nothing was paid back by itself: a person decides about the payment."
+          >
+            Paid, Organization deleted
+          </span>
+        ) : null}
+        {order.payingBack ? (
+          <span
+            className="orders-pill orders-pill-pending ml-2"
+            data-testid={`bss-orders-paying-back-${order.id}`}
+            title="This order is being paid back. Its Organization is closed first, then the money moves; an unfinished step is repeated every few minutes."
+          >
+            Being paid back
+          </span>
+        ) : null}
+        {order.launchWaits || order.deletedAfterLaunch ? <PayBackAction orderId={order.id} /> : null}
       </td>
       <td className="orders-cell orders-cell-created" title={created.absolute}>
         <span data-testid={`bss-orders-cell-created-${order.id}`}>
@@ -348,7 +377,8 @@ const DAY_MS = 24 * 60 * 60 * 1000
  * STATUS_PRIORITY — sort pending first (operator wants in-flight work
  * surfaced), then failed (action needed), then completed, then
  * cancelled. Mirrors JobsTable's "running > pending > succeeded >
- * failed" ordering philosophy (most-actionable on top).
+ * failed" ordering philosophy (most-actionable on top). A paid order
+ * that needs a person's look (needsALook) stands above all of them.
  */
 const STATUS_PRIORITY: Record<OrderStatus, number> = {
   pending: 0,
@@ -357,7 +387,10 @@ const STATUS_PRIORITY: Record<OrderStatus, number> = {
   cancelled: 3,
 }
 
+const needsALook = (o: Order) => o.launchWaits || o.deletedAfterLaunch || o.payingBack
+
 function compareOrders(a: Order, b: Order): number {
+  if (needsALook(a) !== needsALook(b)) return needsALook(a) ? -1 : 1
   const pa = STATUS_PRIORITY[a.status] ?? 99
   const pb = STATUS_PRIORITY[b.status] ?? 99
   if (pa !== pb) return pa - pb

@@ -89,9 +89,55 @@ describe('EndpointsTab', () => {
     expect(screen.getByTestId('app-tab-endpoints-body').querySelectorAll('button')).toHaveLength(0)
   })
 
-  it('shows the empty state and calls no API when there is no appUID', async () => {
+  it('claims no emptiness and calls no API when there is no appUID', async () => {
     renderTab({ appUID: '' })
-    expect(await screen.findByTestId('sov-endpoints-empty')).toBeTruthy()
+    expect((await screen.findByTestId('sov-endpoints-unknown')).textContent).toContain('not known')
+    expect(screen.queryByTestId('sov-endpoints-empty')).toBeNull()
     expect(listEndpoints).not.toHaveBeenCalled()
+  })
+
+  it('shows the empty state when the API answers that there is none', async () => {
+    listEndpoints.mockResolvedValue({ items: [] })
+    renderTab()
+    expect(await screen.findByTestId('sov-endpoints-empty')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toContain('(0)')
+  })
+
+  it('a failed call is shown as failed, not as an Application without endpoints', async () => {
+    listEndpoints.mockRejectedValue(new Error('HTTP 503'))
+    renderTab()
+    const failed = await screen.findByTestId('sov-endpoints-error', {}, { timeout: 5000 })
+    expect(failed.textContent).toContain('HTTP 503')
+    expect(screen.getByTestId('sov-endpoints-unknown')).toBeTruthy()
+    expect(screen.queryByTestId('sov-endpoints-empty')).toBeNull()
+    expect(screen.getByRole('heading', { level: 2 }).textContent).not.toContain('(0)')
+  })
+
+  it('the row made from the URL alone states nothing that was not reported', async () => {
+    listEndpoints.mockRejectedValue(new Error('HTTP 503'))
+    renderTab({ externalURL: 'http://shop.acme.omani.homes/' })
+    await screen.findByTestId('sov-endpoints-error', {}, { timeout: 5000 })
+    const cells = [...screen.getByTestId('sov-endpoint-row-shop.acme.omani.homes').children].map(
+      (c) => c.textContent,
+    )
+    expect(cells.slice(2, 6)).toEqual(['http', 'none', 'Not known', 'Not known'])
+    expect(screen.getByTestId('sov-endpoint-open').getAttribute('href')).toBe(
+      'http://shop.acme.omani.homes',
+    )
+  })
+
+  it('a missing value and the status Unknown read "Not known", never Ready', async () => {
+    listEndpoints.mockResolvedValue({
+      items: [
+        { name: 'a', hostnameTemplate: 'a', hostname: 'a.acme.omani.homes' },
+        { ...SAMPLE_EP, name: 'b', hostname: 'b.acme.omani.homes', status: 'Unknown' },
+      ],
+    })
+    renderTab()
+    const a = [...(await screen.findByTestId('sov-endpoint-row-a.acme.omani.homes')).children]
+    expect(a.slice(2, 6).map((c) => c.textContent)).toEqual(Array(4).fill('Not known'))
+    const b = [...screen.getByTestId('sov-endpoint-row-b.acme.omani.homes').children]
+    expect(b.slice(2, 6).map((c) => c.textContent)).toEqual(['https:443', 'yes', 'yes', 'Not known'])
+    expect(screen.queryByText('Ready')).toBeNull()
   })
 })

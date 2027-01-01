@@ -88,17 +88,29 @@ func main() {
 
 	// Initialize store and handler.
 	tenantStore := store.New(client, mongoDBName)
+	// Without its index a write that arrives late could undo a newer one, and
+	// an order be launched twice: do not serve then.
+	idxCtx, idxCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	err = store.PrepareDatabase(idxCtx, client, mongoDBName)
+	idxCancel()
+	if err != nil {
+		slog.Error("failed to create the tenant indexes", "error", err)
+		os.Exit(1)
+	}
 	catalogClient := catalog.New(catalogURL)
 
 	h := &handlers.Handler{
 		Store:           tenantStore,
+		JWTSecret:       jwtSecret,
 		Producer:        producer,
 		Catalog:         catalogClient,
 		Offer:           catalog.NewOffer(billingURL),
 		ProvisioningURL: provisioningURL,
-		BillingURL:      billingURL,
-		Pool:            pool,
-		SignInRealm:     os.Getenv("CATALYST_KC_REALM"),
+		// chart: organization.yaml volume provisioning-token
+		ProvisioningTokenFile: getEnv("PROVISIONING_TOKEN_FILE", "/var/run/secrets/openova.io/provisioning/token"),
+		BillingURL:            billingURL,
+		Pool:                  pool,
+		SignInRealm:           os.Getenv("CATALYST_KC_REALM"),
 		// SEC-648: the Sovereign's own name is no Organization's zone.
 		SovereignFQDN: getEnv("SOVEREIGN_FQDN", ""),
 	}
@@ -131,7 +143,7 @@ func main() {
 	defer s.prov.Close()
 	defer s.members.Close()
 
-	consumerHandler := &handlers.ConsumerHandler{Store: tenantStore}
+	consumerHandler := &handlers.ConsumerHandler{Store: tenantStore, Producer: producer}
 	go func() {
 		if err := consumerHandler.Start(context.Background(), s.prov); err != nil {
 			slog.Error("provision consumer stopped", "error", err)
@@ -146,6 +158,7 @@ func main() {
 			"catalyst.provision.app_removed",
 			"catalyst.provision.app_failed",
 			"catalyst.provision.tenant_removed",
+			"catalyst.provision.tenant_failed",
 		},
 		"nats_enabled", natsConn != nil,
 		"group", "tenant-service")
@@ -167,8 +180,8 @@ func main() {
 	}
 }
 
-// routes is the service's handler: /healthz and the tenant routes, in the
-// global middleware chain.
+// routes is the service's handler: /healthz, the tenant routes and the
+// Organization routes, in the global middleware chain.
 func routes(h *handlers.Handler, jwtSecret []byte, ended *endedsessions.Record, corsOrigin string, ready *atomic.Bool) http.Handler {
 	mux := http.NewServeMux()
 
@@ -206,6 +219,13 @@ func routes(h *handlers.Handler, jwtSecret []byte, ended *endedsessions.Record, 
 	// the route admits only billing (handlers/internal_caller.go).
 	mux.Handle("GET /internal/users/", tenantRoutes)
 
+	// The canonical Organization routes (docs/contracts/C9-mutating-routes.yaml),
+	// which the per-Organization console calls through the gateway's
+	// /api/organizations. No path below them is public: all behind the JWT.
+	organizationRoutes := jwtMiddleware(tenantRoutes)
+	mux.Handle("/organizations", organizationRoutes)
+	mux.Handle("/organizations/", organizationRoutes)
+
 	// Apply global middleware chain.
 	return middleware.Chain(
 		mux,
@@ -239,7 +259,8 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 
 	// Provision-events consumer drives the tenant state machine when
 	// provisioning publishes provision.completed / .failed / .org_create_failed
-	// / .app_ready / .app_removed / .app_failed / .tenant_removed. Listens on the
+	// / .app_ready / .app_removed / .app_failed / .tenant_removed
+	// / .tenant_failed. Listens on the
 	// canonical NATS subjects `catalyst.provision.*`.
 	var err error
 	s.prov, err = events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
@@ -253,15 +274,15 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 			"provision.app_removed",
 			"provision.app_failed",
 			"provision.tenant_removed",
+			"provision.tenant_failed",
 		},
 	}, w)
 	if err != nil {
 		return s, fmt.Errorf("provision subscriber: %w", err)
 	}
 
-	// Members-cleanup consumer — purges member rows as soon as a tenant is
-	// soft-deleted so authz checks during the teardown window don't see
-	// stale membership. Separate consumer group so offsets don't contend
+	// Members-cleanup consumer — purges member rows as soon as the Organization
+	// controller reports the deletion. Separate consumer group so offsets don't contend
 	// with the provision-events subscriber above. See issue #96.
 	s.members, err = events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
 		NATS:       natsConn,

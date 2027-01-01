@@ -40,39 +40,44 @@ func (e *Refused) Error() string {
 // ctx ends.
 func (c *Client) Ready(ctx context.Context, credentialID, tokenAccessor string) error {
 	return c.retry(ctx, func() error {
-		return c.post(ctx, "ready", withAccessor(map[string]string{"credentialID": credentialID}, tokenAccessor))
+		return c.post(ctx, "ready", withAccessor(map[string]any{"credentialID": credentialID}, tokenAccessor))
 	})
 }
 
-// Closed posts closed with an end reason and, for kind database, the accessor
-// of the pod's token, until the controller takes it, refuses it, or ctx ends.
-func (c *Client) Closed(ctx context.Context, reason, tokenAccessor string) error {
-	return c.retry(ctx, func() error {
-		return c.post(ctx, "closed", withAccessor(map[string]string{"reason": reason}, tokenAccessor))
-	})
+// Closed posts closed with an end reason, for kind database the accessor of
+// the pod's token, and what was recorded, until the controller takes it,
+// refuses it, or ctx ends. The controller seals the recording against
+// recorded; nil says nothing about it, an empty list says nothing was recorded.
+func (c *Client) Closed(ctx context.Context, reason, tokenAccessor string, recorded []Stream) error {
+	body := withAccessor(map[string]any{"reason": reason}, tokenAccessor)
+	if recorded != nil {
+		body["streams"] = recorded
+	}
+	return c.retry(ctx, func() error { return c.post(ctx, "closed", body) })
 }
 
 // withAccessor adds tokenAccessor to a body when there is one (ACC-132).
-func withAccessor(body map[string]string, tokenAccessor string) map[string]string {
+func withAccessor(body map[string]any, tokenAccessor string) map[string]any {
 	if tokenAccessor != "" {
 		body["tokenAccessor"] = tokenAccessor
 	}
 	return body
 }
 
-// Chunk puts chunk seq (from 1) of a stream with its SHA-256 until the
-// controller takes it, refuses it, or giveUp has passed.
-func (c *Client) Chunk(ctx context.Context, stream string, seq int, b []byte, giveUp time.Duration) error {
+// Chunk puts chunk seq (from 1) of a stream with its SHA-256 and the stream's
+// chain value before it until the controller takes it, refuses it, or giveUp
+// has passed.
+func (c *Client) Chunk(ctx context.Context, stream string, seq int64, prev [32]byte, b []byte, giveUp time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, giveUp)
 	defer cancel()
 	sum := sha256.Sum256(b)
-	path := "/internal/v1/sessions/" + c.UID + "/streams/" + stream + "/chunks/" + strconv.Itoa(seq)
+	path := "/internal/v1/sessions/" + c.UID + "/streams/" + stream + "/chunks/" + strconv.FormatInt(seq, 10)
 	return c.retry(ctx, func() error {
-		return c.send(ctx, http.MethodPut, path, b, map[string]string{"X-Chunk-SHA256": hex.EncodeToString(sum[:])})
+		return c.send(ctx, http.MethodPut, path, b, map[string]string{"X-Chunk-SHA256": hex.EncodeToString(sum[:]), "X-Chunk-Prev": hex.EncodeToString(prev[:])})
 	})
 }
 
-func (c *Client) post(ctx context.Context, route string, body map[string]string) error {
+func (c *Client) post(ctx context.Context, route string, body map[string]any) error {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return err

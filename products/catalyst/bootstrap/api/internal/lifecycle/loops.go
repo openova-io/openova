@@ -6,14 +6,18 @@
 // itself when it starts and removes itself when it returns, so a reader (the
 // custody report, a test) asks Standing and reads what runs, never a flag.
 //
-// One loop is the exception: InstallationLoop (SEC-613) goes on after the
-// hand-over until every region holds the installation document, or the
-// installation is wiped or released. While it runs, Standing lists it.
+// Two loops are the exception and go on after the hand-over, until the
+// installation has what it was promised, or is wiped or released:
+// InstallationLoop (SEC-613) until every region holds the installation
+// document, ArchiveLoop (SOV-661) until the installation confirmed the hand-over
+// archive. While they run, Standing lists them.
 package lifecycle
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"time"
@@ -21,38 +25,92 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
-// Loops is the list of the loops that run now, per deployment. The zero value
-// is an empty list ready to use. It is safe for concurrent use.
+// Loops is the list of the loops that run now, per deployment, and the context
+// a loop of the list runs under to end with the server (End). The zero value is
+// an empty list ready to use. It is safe for concurrent use.
 type Loops struct {
 	mu      sync.Mutex
-	running map[string]map[string]chan struct{}
+	running map[string]map[string]standing
+	ctx     context.Context // made by the first Context or End
+	cancel  context.CancelFunc
+}
+
+// standing is one loop that runs now.
+type standing struct {
+	wake chan struct{} // Wake signals it
+	done chan struct{} // Stop closes it
+}
+
+// Context ends when the process stops (End). A loop takes its waits and its
+// passes from it; what else ends the loop is the loop's own to read.
+func (l *Loops) Context() context.Context {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.context()
+}
+
+// context is Context for a caller that holds l.mu.
+func (l *Loops) context() context.Context {
+	if l.ctx == nil {
+		l.ctx, l.cancel = context.WithCancel(context.Background())
+	}
+	return l.ctx
+}
+
+// End is the stop of the process: it ends Context, lets no loop start any more,
+// and waits until every loop of the given names, of any deployment, has
+// returned. It reports false when ctx ended before the last of them.
+func (l *Loops) End(ctx context.Context, names ...string) bool {
+	l.mu.Lock()
+	l.context()
+	l.cancel()
+	var waitFor []chan struct{}
+	for _, loops := range l.running {
+		for _, name := range names {
+			if loop, ok := loops[name]; ok {
+				waitFor = append(waitFor, loop.done)
+			}
+		}
+	}
+	l.mu.Unlock()
+	for _, done := range waitFor {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }
 
 // Start adds the loop name of deployment id and returns the channel that Wake
-// signals. ok is false, and nothing is added, when that loop runs already: the
-// caller then returns at once, so a deployment never has two copies of one
-// loop.
+// signals. ok is false, and nothing is added, when that loop runs already or
+// after End: the caller then returns at once, so a deployment never has two
+// copies of one loop.
 func (l *Loops) Start(id, name string) (wake <-chan struct{}, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, running := l.running[id][name]; running {
+	if _, running := l.running[id][name]; running || l.context().Err() != nil {
 		return nil, false
 	}
 	if l.running == nil {
-		l.running = map[string]map[string]chan struct{}{}
+		l.running = map[string]map[string]standing{}
 	}
 	if l.running[id] == nil {
-		l.running[id] = map[string]chan struct{}{}
+		l.running[id] = map[string]standing{}
 	}
-	ch := make(chan struct{}, 1)
-	l.running[id][name] = ch
-	return ch, true
+	loop := standing{wake: make(chan struct{}, 1), done: make(chan struct{})}
+	l.running[id][name] = loop
+	return loop.wake, true
 }
 
 // Stop removes the loop name of deployment id. The loop calls it as it returns.
 func (l *Loops) Stop(id, name string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if loop, ok := l.running[id][name]; ok {
+		close(loop.done)
+	}
 	delete(l.running[id], name)
 	if len(l.running[id]) == 0 {
 		delete(l.running, id)
@@ -66,9 +124,9 @@ func (l *Loops) Stop(id, name string) {
 func (l *Loops) Wake(id string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, ch := range l.running[id] {
+	for _, loop := range l.running[id] {
 		select {
-		case ch <- struct{}{}:
+		case loop.wake <- struct{}{}:
 		default:
 		}
 	}
@@ -159,6 +217,29 @@ func NextPass(log *slog.Logger, id, loop string, state HandoverState) Pass {
 		log.Warn("standing loop pass skipped: the hand-over state of the Sovereign cannot be read, so nothing is sent to it; the loop reads it again at its next pass",
 			"id", id, "loop", loop, "handover", state.String())
 		return PassSkip
+	}
+}
+
+// Caught runs one pass of a standing loop and turns a panic in it into the
+// pass's error, so that the loop goes on at its next pause as after any other
+// failed pass, instead of ending until a restart. What the pass computed before
+// the panic is the caller's to ignore.
+func Caught(log *slog.Logger, id, loop string, pass func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("standing loop: pass panicked, panic recovered; the loop goes on", "id", id, "loop", loop, "panic", r,
+				"stack", string(debug.Stack()))
+			err = fmt.Errorf("the pass panicked: %v", r)
+		}
+	}()
+	return pass()
+}
+
+// LogPanic, deferred by a standing loop itself, logs a panic outside a pass:
+// that one ends the loop, never the process.
+func LogPanic(log *slog.Logger, id, loop string) {
+	if r := recover(); r != nil {
+		log.Error("standing loop ended: panic recovered outside a pass", "id", id, "loop", loop, "panic", r)
 	}
 }
 

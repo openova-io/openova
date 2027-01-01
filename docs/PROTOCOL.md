@@ -36,7 +36,7 @@ flowchart TD
 
 ### 1.1 North star (unchanged, restated)
 
-1. **Keystone**: `cutoverComplete=true` proven **ZERO-TOUCH** on a **fresh 2-region Huawei kom4dc Sovereign** — full 11-step chain (`platform/self-sovereign-cutover/chart`) including the 10-minute deny-egress hold against `github.com`, `ghcr.io`, `harbor.openova.io`.
+1. **Keystone**: `cutoverComplete=true` proven **ZERO-TOUCH** on a **fresh 2-region Huawei kom4dc Sovereign** — full 6-step chain (`platform/self-sovereign-cutover/chart`) including the 10-minute deny-egress hold against `github.com`, `ghcr.io`, `harbor.openova.io`.
 2. **Then**: Agenity running on the environment + provisioning applications through Agenity with MCP integration (#4111, #4277).
 3. **Then**: the ~286-row UAT ledger (`docs/ledger/UAT.md`) walked green with live evidence.
 
@@ -76,7 +76,7 @@ No other item on this plan needs founder signal. Everything else is agent-execut
 ```
 CP-0  Bootstrap forensics + retry class fix (#4752 + #5042, ONE PR)
       └─ every subsequent fire is coin-flip-wedged AND forensic-blind without it
-CP-1  Offline 11-step cutover rehearsal harness (CI)
+CP-1  Offline cutover rehearsal harness (CI)
       └─ converts defect discovery from 1/prov-fire to N/CI-run
 CP-2  Converged-env cutover RE-FIRE proving #5038 live — ON THE NAMED ENV,
       ONLY AFTER Lane B evidence extraction on that env is committed (§2.1a)
@@ -90,7 +90,7 @@ The same serial chain, with the gating reason on each edge:
 ```mermaid
 graph TD
   CP0["CP-0 Bootstrap forensics + retry-class fix<br/>#4752 + #5042 — ONE PR"]
-  CP1["CP-1 Offline 11-step cutover rehearsal harness (CI)"]
+  CP1["CP-1 Offline cutover rehearsal harness (CI)"]
   CP2["CP-2 Converged-env cutover RE-FIRE proving #5038 live<br/>on the NAMED env"]
   CP3["CP-3 Release-train fresh prov: zero-touch fire →<br/>cutoverComplete=true + deny-egress-hold  ← KEYSTONE"]
   CP4["CP-4 Post-keystone UAT completion sweep — SAME env"]
@@ -338,7 +338,7 @@ flowchart TD
 | `~/.claude/skills/` | Procedures, not facts. The `/close` skill now runs `gh issue close` for verified items (the agent owns the full close cycle) — the only-the-user-closes rule was repealed 2026-06-05 and the skill was updated to match | Session-local; must never contradict repo canon |
 | `~/.claude/projects/.../memory/` | Session heuristics, live-env quirks, in-flight investigation state. On writing any rule-shaped memory: same session must open the PR moving it to its repo surface above | Fable-session-local ONLY |
 
-**Continuity test**: a fresh Opus container with ONLY the repo checkout must be able to (a) recite the STONE principles, (b) run the pre-flight gate, (c) produce a #3370-grade ticket from the template, (d) know the 11-step cutover is the spec, (e) re-derive live state via Step 0 (§1.0) instead of trusting the snapshot table, and (f) find the disposition of any in-flight branch in `docs/sessions/*/wip-disposition.md`. If any of those requires auto-memory, the mapping is broken — file it as a canon defect.
+**Continuity test**: a fresh Opus container with ONLY the repo checkout must be able to (a) recite the STONE principles, (b) run the pre-flight gate, (c) produce a #3370-grade ticket from the template, (d) know the 6-step cutover is the spec, (e) re-derive live state via Step 0 (§1.0) instead of trusting the snapshot table, and (f) find the disposition of any in-flight branch in `docs/sessions/*/wip-disposition.md`. If any of those requires auto-memory, the mapping is broken — file it as a canon defect.
 
 ---
 
@@ -346,7 +346,7 @@ flowchart TD
 
 | # | Cause | Counter-measure | Enforcement surface |
 |---|---|---|---|
-| C1 | One-defect-per-prov treadmill | Offline 11-step Job-execution harness in CI (CP-1), seeded from `cutover-contract.sh`; cutover-FIRST prov sequence; weekly rework% row whose 2-week breach forces a harness/ADR cycle | `.github/workflows/cutover-harness.yaml` + `docs/RUNBOOKS.md` + `docs/ledger/TRACKER.md` |
+| C1 | One-defect-per-prov treadmill | Offline Job-execution harness in CI (CP-1), seeded from `cutover-contract.sh`; cutover-FIRST prov sequence; weekly rework% row whose 2-week breach forces a harness/ADR cycle | `.github/workflows/cutover-harness.yaml` + `docs/RUNBOOKS.md` + `docs/ledger/TRACKER.md` |
 | C2 | Forensic-blind single-shot bootstrap | ONE class-fix PR closing #4752+#5042: rt-retry all network-dependent runcmd stages (`cloudinit-control-plane.tftpl:1579/:1584` + peers), FAILED sentinels, "flux never installed" terminal state, PUT-gate decoupling (`cloudinit_log.go:58-62`), until-loop uploader (`huawei/main.tf`), `scripts/lint-cloudinit.sh` CI rule | `infra/providers/_shared/cloudinit-control-plane.tftpl` + `.github/` CI |
 | C3 | Self-inflicted substrate destruction | Refuse-fire-over-reclaim in `provisioner.go:1997-2021`; protect-set seeds from the §5.0 **repo-tracked named protect-list** and cross-checks **live cloud inventory**, never the in-memory store alone (closes #4675); converged-env wipe gate on the wipe endpoint; protect-by-default regression tests extending `reclaim_protect_4614_test.go` | `docs/RUNBOOKS.md` §protect-list + `products/catalyst/bootstrap/api/internal/provisioner/provisioner.go` + required CI check on janitor/reclaim/wipe paths |
 | C4 | Unenforced hygiene gates | `fire()` execs `prov-preflight.sh` as hard exit-gate (auto-COOK); VPC/EVS/EIP checks + 20-min headroom poll + protect-list check; `EVSQuotaHook`/`EIPQuotaHook` server-side twins; CI wiring-regression check | `scripts/sovereign-lifecycle.sh` + `provisioner.go` + `.github/` CI |
@@ -587,12 +587,12 @@ The conclusion both sessions share: work waited, waiting made joining, and joini
 | # | Step | The rule |
 |---|---|---|
 | 1 | **A task begins as an issue.** | One issue is one task is one pull request. A program makes the plan row from the issue (identifier, points, order); nobody writes a row by hand or by a pull request. What a public issue may not say stands in an issue of the private repository. The rows that stand are not moved. |
-| 2 | **Before a push: two minutes.** | Format, lint and tests of the changed module, and the guard against names. That guard is not optional in a public repository: a pushed branch is published. No longer run before a push: the whole guard set and the long self-tests. The round runs them. |
+| 2 | **Before a push: two minutes.** | One command, `bash scripts/before-push.sh`: format, lint and tests of the changed module, and the guard against names. It ends at two minutes: a part that is still running is named, and the round finishes it (exit code 3: push). That guard is not optional in a public repository: a pushed branch is published. No longer run before a push: the whole guard set and the long self-tests. The round runs them. |
 | 3 | **One round.** | The checks the change affects. Each job gets a runner of its own, started for it and gone after it: a Pod on Kubernetes ([ADR-0064](adr/0064-the-delivery-pipeline-runs-as-gitea-actions-jobs-each-a-pod-on-kubernetes.md)); until that is in force, the earlier runner with one common line. No check runs twice and none is lost. The long install tests are not part of it. |
 | 4 | **Merge at the minute of green.** | The runner merges, not a person. A change is tested on the main it lands on, so two changes that are green alone cannot turn main red together. At most two rounds per task; a third means the task is cut smaller. A hold exists only while a second reader is at work. |
 | 5 | **A second reader only where a mistake is costly.** | Keys, access, data, money, and what cannot be undone: every change is read by an independent reader who tries to refute it. Ordinary work: one read per joined batch, none per single change. A reader reads at most twice; a third read means the task is cut smaller. Nothing merges with a must-fix open. |
 | 6 | **The merge books the task.** | The merge commit carries `Work-Package: <ID>` or `Repair-Task: <ID>`. A program books the row from it. There is no second pull request for the booking. |
-| 7 | **After the merge: built and deployed.** | The images of the changed parts are built and signed on the one release machine, per batch of merges, without a hand. One standing installation takes each release in place through its own mirror, which is the path a customer's installation takes. |
+| 7 | **After the merge: built and deployed.** | The images of the changed parts are built and signed on the one release machine, per batch of merges, without a hand, and a release is cut from them. The cut reads one fixed commit of main and never holds a merge up: what is merged meanwhile is in the next one. One standing installation takes each release in place through its own mirror, which is the path a customer's installation takes. |
 | 8 | **The task closes on the installation.** | The issue closes when the automatic user walk for it passes on the standing installation. "Done" means that, never "merged". |
 | 9 | **Every night: from zero.** | One fresh installation, with its cutover, runs every test. A test red there that the pull request's round had left out is counted by name. The long install tests run on main after each batch; a red one names its culprit, the runner reverts it, and no release is cut from a red main. |
 | 10 | **The pipeline learns in both directions.** | A mistake seen twice becomes an automatic check with the repair in its error text, and the rule text is cut by as much. A check that was red without a fault twice is repaired or removed the same day. No check goes away unless another catches the same fault. |
@@ -637,7 +637,7 @@ The same two scripts that gave 12.1 are run again on 6 January 2027 and after ev
 | Step | State on 30 December 2026 | Plan row |
 |---|---|---|
 | 1 issue first, row by a program | in force: `cd tools/guards && go run ./cmd/plan-issue` makes the rows of all open issues; it is started by hand until something starts it by itself | FND-668 |
-| 2 two minutes before a push | in force for ordinary work by the session's own tool; one command in this repository being built | FND-667 |
+| 2 two minutes before a push | in force: `scripts/before-push.sh` | FND-667 |
 | 3 a runner per job, on Kubernetes | being built; until then the earlier runner with one common line (FND-662) | FND-674 to FND-695 |
 | 4 merge at green | in force by a loop that watches one head; the runner's own queue being built | FND-666 |
 | 5 second reader | in force | |
@@ -657,3 +657,24 @@ A product's session takes the steps that do not need this repository's runner, a
 4. No pull request whose only content is a record of another pull request.
 5. A mistake seen twice becomes a check; a check red without a fault twice is repaired or removed.
 6. Count three numbers once a week and show them also when they are bad: opened to merged, tokens per merged pull request that carries code, faults found after the merge. The two measuring scripts take any repository and any session's records; where they lie is named in the sessions' shared notes.
+
+### 12.8 Delivery by area (in force from 1 January 2027)
+
+Measured on 31 December 2026, the first full day of sections 12.2 to 12.6: 61 of 141 changes failed their first reading; 97 of every 100 merged points were repairs of earlier work; a merged point cost about three times what it had cost a week before. Of 109 changes that were finished and cleared for the merge, each of them joining with main alone, 51 did not join with the other 58. The cause is the cut of the work, not a check: the work was cut by task, so many small changes ran side by side on the same files, and each was read, repaired, read again and joined with a moved main again.
+
+The steps of 12.2 stay; where this section and 12.2 differ (the number of readings in step 5), this section holds. Four rules change how the work is cut, proven, read and joined. The founder ordered them: code holds the first time, and nothing is written twice.
+
+| # | Rule | What it means |
+|---|---|---|
+| A | **The work is cut by the files it touches, not by the task.** | The open tasks are grouped into areas by the part of the code that holds most of their files (`touches` of the plan rows; for written changes, their files). One developer agent takes all open tasks of an area in one go, on one branch, in the order they depend on each other. Nothing starts on files that an open change already holds: before it writes, an agent reads which open pull requests change its files and builds on top of them, never beside them. |
+| B | **The developer proves the change before the hand-over.** | Each new rule has a test that turns red when the rule is taken out. Where two calls can meet, a test runs both at once under the race detector. The join with today's main compiles, and the tests of the touched packages pass on the joined tree. Every check the changed files trigger ran on the committed head and is reported with its exit code; what did not run is named. A task is delivered whole: "left for a later task" is not a result. |
+| C | **One reading, at the end.** | Where a mistake costs keys, access, data or money, or cannot be undone, an independent reader reads the area's whole result once and tries to refute it. The faults are repaired, the same reader looks at the repair alone, and that closes it. There is no second full reading. A fault in older code beside the change is no must-fix of the change: it becomes a task only when it costs data, money or access or stops a user; anything else goes onto one list without points. |
+| D | **One branch for what is written and not merged, one round on the sum.** | A program merges every finished and cleared change into one branch beside main, in dependency order. A merge that conflicts is taken back by the program and goes to the agent of its area; the program settles nothing itself. The sum is compiled before the push, the round runs once on the sum, its reds are repaired once, and the one branch merges. Main never takes a change past a red check, and no check is switched off to get there. The pull request of the sum names every task in a line of its own, so the merge books each of them. A ticketed task still goes alone: the scope check judges its files. A change that is in the one branch merges by that path only: it leaves the single merge list, because a change that reaches main twice (once alone, once in the sum) can leave its added lines there twice without any conflict; the check of the sum is run again whenever main was taken in. |
+
+What follows for the plan and its numbers:
+
+- A repair of a story that is not merged carries no points of its own: the story stays open under its own number until it holds. A repair is sized by the code it changes; its tests do not count.
+- The points of new findings are named before they go into the plan, never after.
+- **The rework number** is shown with the chart: the share of each day's merged points whose row has the type `fix`. **The first-reading number** is shown beside it: of the changes a second reader read, the share that did not pass the first time.
+
+For another repository (12.7): rules A to D hold as they stand; "area" is whatever part of the product one agent can hold whole.

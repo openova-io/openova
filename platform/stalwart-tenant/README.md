@@ -76,9 +76,11 @@ Per-user mailbox provisioning is **event-driven** (per [ADR-0003 §3](../../docs
 
 Operator overlay sets `domain.primary: <slug>.<otech-fqdn>` (e.g. `acme.omantel.omani.works`). The chart records the required DNS records in the `*-dns-records-required` ConfigMap and a follow-up controller (in unified-rbac) posts them to the otech PowerDNS API.
 
+With `domain.mode: free-subdomain` stated, the mail server uses the certificate the Organization already has: the organization-controller asks for `*.<slug>.<parent>` once, `bp-reflector` keeps a copy of its Secret (`org-wildcard-tls-<slug>-<parent, dashed>`) in the Organization's namespace, and the chart renders no Certificate. `bp-reloader` restarts the mail server when the certificate is renewed.
+
 ### BYO domain mode
 
-Operator overlay sets `domain.primary: acme.com` and `domain.mode: byo`. The records ConfigMap is still emitted; the unified-rbac console UI surfaces them to the Org admin to paste into their public DNS provider. Smoke test in [#804](https://github.com/openova-io/openova/issues/804) asserts the records are reachable post-creation.
+Operator overlay sets `domain.primary: acme.com` and `domain.mode: byo`. The records ConfigMap is still emitted; the unified-rbac console UI surfaces them to the Org admin to paste into their public DNS provider. The Organization's certificate does not cover such a domain: the chart renders a Certificate for `mail.<domain>` and `<domain>` into the Secret `stalwart-tls`. Smoke test in [#804](https://github.com/openova-io/openova/issues/804) asserts the records are reachable post-creation.
 
 ---
 

@@ -1,0 +1,53 @@
+{{- /*
+The snapshots of an Organization's agent workers lie under a path of its own:
+s3://ate-snapshots/kagent/<namespace>/.
+
+A Harness and a SandboxTemplate name the place their workers' snapshots go to,
+and the Substrate takes it as it stands. The removal of an Organization clears
+the path of that Organization (core/controllers/organization/internal/
+controller/agent_snapshots.go), so a snapshot anywhere else would outlive it,
+or lie among the data of another Organization.
+
+The rule judges every create, and an update that changes the location. An
+object written before the rule keeps its place until its next release moves it:
+its finalizers and labels can still be written. The removal clears the earlier
+shared path as well.
+
+Cluster-wide, so only the release of the Substrate carries it. failurePolicy
+Fail: a rule that cannot be evaluated refuses the request. Evaluated by
+core/cmd/cert-manager-dynadot-webhook/remotekeyscope/
+agent_snapshot_location_test.go.
+*/ -}}
+{{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-snapshot-location
+  labels:
+    {{- include "kagent.labels" (dict "name" "agent-snapshot-location" "ctx" .) | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["api.kagent.dev"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["harnesses", "sandboxtemplates"]
+  validations:
+    - expression: >-
+        object.spec.substrate.snapshotPolicy.location == 's3://ate-snapshots/kagent/' + object.metadata.namespace + '/' ||
+        (oldObject != null &&
+        object.spec.substrate.snapshotPolicy.location == oldObject.spec.substrate.snapshotPolicy.location)
+      message: "spec.substrate.snapshotPolicy.location must be s3://ate-snapshots/kagent/<namespace of this object>/: the snapshots of an Organization's workers lie under its own path and are deleted with it."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-snapshot-location
+  labels:
+    {{- include "kagent.labels" (dict "name" "agent-snapshot-location" "ctx" .) | nindent 4 }}
+spec:
+  policyName: agent-snapshot-location
+  validationActions: ["Deny"]
+{{- end }}

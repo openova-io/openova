@@ -61,7 +61,7 @@ function answers(): Record<Slug, unknown> {
       total: 1,
     },
     clustermesh: {
-      clusters: [{ name: 't1-hel', connected: true }],
+      clusters: [{ name: 't1-hel' }],
       sources: ['cilium-clustermesh-configmap', 'cilium-daemonset'],
       total: 1,
       mesh_keys_present: true,
@@ -209,7 +209,7 @@ describe('CTL-374 — the Networking tabs are pushed', () => {
     renderAt(`/app/${DEP}/networking/clustermesh`)
     await screen.findByTestId('clustermesh-peer-t1-hel')
     const es = await openStream()
-    served.clustermesh = { ...(served.clustermesh as object), clusters: [{ name: 't1-ash', connected: true }, { name: 't1-hel', connected: true }], total: 2 }
+    served.clustermesh = { ...(served.clustermesh as object), clusters: [{ name: 't1-ash' }, { name: 't1-hel' }], total: 2 }
     act(() => es.emit('message', event('configmap', 'MODIFIED', 'kube-system', 'cilium-clustermesh')))
     await advance(300)
     await screen.findByTestId('clustermesh-peer-t1-ash')

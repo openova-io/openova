@@ -29,7 +29,7 @@ func TestTenantCalls_CarryBillingsServiceAccountToken(t *testing.T) {
 	callAll := func(want string) {
 		t.Helper()
 		got = nil
-		if err := h.launchTenant(context.Background(), &store.Order{ID: "o1", TenantID: "t1"}); err != nil {
+		if _, err := h.launchTenant(context.Background(), &store.Order{ID: "o1", TenantID: "t1"}); err != nil {
 			t.Fatalf("launchTenant: %v", err)
 		}
 		h.lookupTenantAppConfigs("t1")

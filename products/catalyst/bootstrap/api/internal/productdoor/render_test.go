@@ -70,7 +70,7 @@ func TestAcceptedOrderRenders(t *testing.T) {
 		body string
 		want []string
 	}{
-		"every part": {fullOrder, []string{"kind: Cluster", "kind: ScheduledBackup", "s3://b/database/region-a/acme"}},
+		"every part": {fullOrder, []string{"kind: Cluster", "kind: ScheduledBackup", "s3://b/database/region-a/acme", "name: \"shop-db-backup-store\"", "retentionPolicy: \"14d\"", "schedule: \"0 0 3 * * *\""}},
 		"a Context":  {contextOrder, []string{"kind: Cluster", "kind: Job"}},
 		"the least":  {`{"blueprint":"bp-postgres","name":"shop-db","values":{"instance":{"name":"shop-db","namespace":"acme"}}}`, []string{"kind: Cluster"}},
 	} {
@@ -80,7 +80,13 @@ func TestAcceptedOrderRenders(t *testing.T) {
 			if len(f.orders) != 1 {
 				t.Fatalf("orders = %v, want one", f.orders)
 			}
-			out, err := render(t, chart, f.orders[0]["values"])
+			values := f.orders[0]["values"].(map[string]any)
+			if backup, ok := values["backup"].(map[string]any); ok {
+				// What the application controller adds for the ordered bucket (render.BackupStore).
+				backup["region"] = "region-a"
+				backup["objectStore"] = map[string]any{"bucket": "b", "endpoint": "https://s3.example", "secretName": "shop-db-backup-store"}
+			}
+			out, err := render(t, chart, values)
 			if err != nil {
 				t.Fatalf("the door took an order that its chart cannot render: %v", err)
 			}
@@ -101,8 +107,6 @@ func TestOrderTheChartRefuses(t *testing.T) {
 	context := contextOrder[strings.Index(contextOrder, `{"name":"shop",`):strings.LastIndex(contextOrder, `]}}`)]
 	long := "shop-" + strings.Repeat("a", 27)
 	for name, c := range map[string]struct{ order, old, new string }{
-		"a backup without region":      {fullOrder, `"region":"region-a",`, ``},
-		"a backup without endpoint":    {fullOrder, `"endpoint":"https://s3.example",`, ``},
 		"a copy named as its password": {fullOrder, `"secretName":"shop-copy"`, `"secretName":"shop-login"`},
 		"two copies of one name":       {fullOrder, `"databases":[`, `"databases":[{"name":"b","owner":"b","reflect":{"secretName":"shop-copy","namespaces":["acme"]}},`},
 		"a database without owner":     {contextOrder, context, `{"name":"shop"}`},

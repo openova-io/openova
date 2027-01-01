@@ -106,7 +106,7 @@ func TestInstallationDelivery_RestartGoesOn(t *testing.T) {
 	sov340WantStanding(t, before, depID, lifecycle.InstallationLoopName)
 	// The first parent stops: it no longer holds the record and writes nothing.
 	before.deployments.Delete(depID)
-	before.loops.Wake(dep.ID)
+	before.Loops.Wake(dep.ID)
 	sov340WaitStandingEmpty(t, before, depID)
 
 	refuse.Store(false)

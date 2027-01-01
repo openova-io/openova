@@ -2,6 +2,7 @@
   import PortalShell from './PortalShell.svelte';
   import { ADDRESS_UNKNOWN, orgAddress } from '../lib/orgAddress';
   import { updateOrg, deleteOrg, logout, logoutAll, type User, type Org } from '../lib/api';
+  import { refusedChange } from '../lib/refusedChange';
 
   let saving = $state(false);
   let saveError = $state('');
@@ -67,7 +68,7 @@
       // UI (sidebar, org switcher, danger-zone modal) picks up the new name.
       setTimeout(() => window.location.reload(), 400);
     } catch (e: any) {
-      saveError = e.message || 'Save failed';
+      saveError = refusedChange(e, e.message || 'Save failed');
     }
     saving = false;
   }
@@ -86,7 +87,7 @@
       localStorage.removeItem('org-active-org');
       await logout();
     } catch (e: any) {
-      deleteError = e.message || 'Delete failed';
+      deleteError = refusedChange(e, e.message || 'Delete failed');
       deleting = false;
     }
   }
@@ -136,7 +137,7 @@
           <p class="mt-2 text-xs text-[var(--color-success)]">Saved.</p>
         {/if}
         {#if saveError}
-          <p class="mt-2 text-xs text-[var(--color-danger)]">{saveError}</p>
+          <p class="mt-2 text-xs text-[var(--color-danger)]" role="alert">{saveError}</p>
         {/if}
       </div>
 
@@ -192,7 +193,7 @@
               class="mt-4 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-mono text-sm text-[var(--color-text)] focus:border-[var(--color-danger)] focus:outline-none"
             />
             {#if deleteError}
-              <p class="mt-2 text-xs text-[var(--color-danger)]">{deleteError}</p>
+              <p class="mt-2 text-xs text-[var(--color-danger)]" role="alert">{deleteError}</p>
             {/if}
             <div class="mt-5 flex justify-end gap-2">
               <button

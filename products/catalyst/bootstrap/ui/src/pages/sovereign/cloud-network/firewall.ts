@@ -15,7 +15,7 @@
  * only from an answer of the write route, a success or a conflict, never from
  * the live read.
  *
- * Ready, reason and lastProofAt are written by the hourly proof alone; the
+ * Ready, reason, lastProofAt and nodes are written by the hourly proof alone; the
  * page shows them as read and never works ready out from anything else.
  */
 
@@ -34,6 +34,14 @@ export const ABSENT = 'absent'
 export const NOT_PROVEN = 'not proven yet'
 export const NO_FIREWALL = 'no web application firewall in the path'
 
+/** What the last hourly proof measured on one edge node (status.nodes of the definition). */
+export interface FirewallNode {
+  name: string
+  state: string
+  traffic: string
+  detail?: string
+}
+
 export interface K8sObject {
   metadata?: { name?: string; namespace?: string; annotations?: Record<string, string> }
   spec?: {
@@ -43,7 +51,7 @@ export interface K8sObject {
     ruleSet?: { version?: string }
     crossplane?: { compositionRef?: { name?: string } }
   }
-  status?: { implementation?: string; effectiveMode?: string; ready?: boolean; reason?: string; lastProofAt?: string }
+  status?: { implementation?: string; effectiveMode?: string; ready?: boolean; reason?: string; lastProofAt?: string; nodes?: FirewallNode[] }
   cluster?: string
 }
 
@@ -169,6 +177,15 @@ export function implementationOf(f: K8sObject): string {
 export function readyText(f: K8sObject | undefined): string {
   if (!f?.status?.lastProofAt) return NOT_PROVEN
   return f.status.ready === true ? 'ready' : 'not ready'
+}
+
+const NODE_STATE: Record<string, string> = { Running: 'filter runs', NotRunning: 'filter does not run', NoAnswer: 'does not answer' }
+const NODE_TRAFFIC: Record<string, string> = { Passed: 'requests pass unjudged', Refused: 'requests are refused' }
+
+/** One edge node in plain words; a word this page does not know is shown as it is. */
+export function nodeText(n: FirewallNode): string {
+  const state = NODE_STATE[n.state] ?? n.state
+  return n.state === 'Running' ? `${n.name}: ${state}` : `${n.name}: ${state}, ${NODE_TRAFFIC[n.traffic] ?? n.traffic}`
 }
 
 export const lastProofText = (f: K8sObject | undefined) => f?.status?.lastProofAt || NOT_PROVEN

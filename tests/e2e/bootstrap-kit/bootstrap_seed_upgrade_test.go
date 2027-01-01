@@ -204,7 +204,9 @@ func oldBootstrapSecrets() []liveSecret {
 // shared databases (register entry database-backup-bucket), and one for each
 // namespace of a platform database (database-backup-bucket-<namespace>, for
 // gitea git-bundle-bucket). The first boot
-// before SEC-181 wrote none. The
+// before SEC-181 wrote none. On flux-system/ghcr-pull the lists leave out
+// flux-system, where the Secret lives (SOV-737); a cluster that has the Secret
+// keeps its lists, because Flux writes it once (ssa IfNotPresent). The
 // pool-domain manager's login (SOV-331) and the key of the parent's PowerDNS
 // (SOV-311) are not among them: nothing renders them.
 // Last comes flux-system/model-upstream-key (AIP-321), which no first boot
@@ -216,6 +218,8 @@ func upgradedBootstrapSecrets() []liveSecret {
 		switch s.id() {
 		case poolLoginID, formerDNSKeyID:
 			continue
+		case "flux-system/ghcr-pull":
+			s.annotations = reflection("org-services,catalyst,catalyst-system,gitea,harbor,org-.*,(?!(?:flux-system)$)[a-z][a-z0-9-]*")
 		case "flux-system/object-storage":
 			s.annotations = reflection("openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system")
 		}
@@ -1083,8 +1087,9 @@ func compareWithOld(want []liveSecret, rendered []renderedSecret) []string {
 }
 
 // (c) The manifests rendered from the seed the builder makes equal the
-// Secrets as they were, with every value, and flux-system/object-storage gains
-// the reflector annotations of SEC-181; a second run changes nothing.
+// Secrets as they were, with every value, flux-system/object-storage gains the
+// reflector annotations of SEC-181 and the lists of flux-system/ghcr-pull leave
+// out its own namespace; a second run changes nothing.
 func TestBootstrapSeedUpgradeKeepsTheOldValues(t *testing.T) {
 	root := repoRoot(t)
 	old := oldBootstrapSecrets()
@@ -1101,15 +1106,17 @@ func TestBootstrapSeedUpgradeKeepsTheOldValues(t *testing.T) {
 	// Against the Secrets as first boot wrote them, the differences are the
 	// pool-domain manager's login (SOV-331) and the key of the parent's
 	// PowerDNS (SOV-311), no longer rendered, the annotations gained by
-	// flux-system/object-storage and the one new Secret,
+	// flux-system/object-storage, the lists of flux-system/ghcr-pull (SOV-737)
+	// and the one new Secret,
 	// flux-system/model-upstream-key (AIP-321): no other value is lost and no
 	// other Secret changes. Two gone and one new make one Secret fewer.
-	if d := compareWithOld(old, rendered); len(d) != 4 ||
+	if d := compareWithOld(old, rendered); len(d) != 5 ||
 		d[0] != fmt.Sprintf("%d Secrets rendered, want %d", len(old)-1, len(old)) ||
 		d[1] != poolLoginID+" is not rendered" ||
 		d[2] != formerDNSKeyID+" is not rendered" ||
-		!strings.HasPrefix(d[3], "flux-system/object-storage reflector annotations ") {
-		t.Errorf("against the Secrets first boot wrote, want one Secret fewer, only %s and %s not rendered and the reflector annotations of flux-system/object-storage gained, got %q", poolLoginID, formerDNSKeyID, d)
+		!strings.HasPrefix(d[3], "flux-system/ghcr-pull reflector annotations ") ||
+		!strings.HasPrefix(d[4], "flux-system/object-storage reflector annotations ") {
+		t.Errorf("against the Secrets first boot wrote, want one Secret fewer, only %s and %s not rendered, the lists of flux-system/ghcr-pull changed and the reflector annotations of flux-system/object-storage gained, got %q", poolLoginID, formerDNSKeyID, d)
 	}
 	oldIDs := map[string]bool{}
 	for _, o := range old {
@@ -1640,21 +1647,18 @@ func TestBootstrapSeedUpgradeDropsTheParentsDNSKey(t *testing.T) {
 // Secret holds their value, so the builder cannot add them to the seed of a
 // Sovereign installed before them, and no manifest under
 // clusters/_template/bootstrap-secrets renders them. KEYCLOAK_CLIENT_SECRET_SALT
-// is the salt of the derived Keycloak client secrets; the HelmRelease of kit
-// slot 09 reads it from the seed with an optional valuesFrom, so on a
-// Sovereign whose seed lacks it the chart keeps the unsalted secrets Keycloak
-// already holds, and the kit keeps reconciling.
+// was the salt of the derived Keycloak client secrets. First boot still writes
+// it, and no kit slot reads it: no chart derives a client secret any more
+// (ADR-0069).
 var firstBootOnlySeedKeys = []string{"KEYCLOAK_CLIENT_SECRET_SALT"}
 
-// seedSaltReaders are the kit slots that read the salt: bp-keycloak derives the
-// per-Organization broker client secrets with it.
-var seedSaltReaders = []string{"clusters/_template/bootstrap-kit/09-keycloak.yaml"}
-
-// seedSaltNonReaders are the kit slots that must not read the salt (SEC-224):
-// bp-catalyst-platform derives no Keycloak client secret, it reads the
-// catalyst-api-server and pin broker client secrets as files of values
-// bp-keycloak generates in the secret store.
-var seedSaltNonReaders = []string{"clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml"}
+// seedSaltNonReaders are the kit slots that read the salt once and must not
+// read it again: bp-keycloak generates every client secret in the secret store
+// (ADR-0069), and bp-catalyst-platform reads those it needs as files (SEC-224).
+var seedSaltNonReaders = []string{
+	"clusters/_template/bootstrap-kit/09-keycloak.yaml",
+	"clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml",
+}
 
 // withoutFirstBootOnly drops the keys only first boot writes into the seed:
 // those of firstBootOnlySeedKeys and of firstBootRenderedSeedKeys.
@@ -1698,11 +1702,10 @@ func seedValuesFrom(t *testing.T, file string) map[string]map[string]any {
 
 // TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling (SEC-060): a key that
 // only first boot writes into the seed is in the first-boot seed file, is
-// written by no builder entry and rendered by no manifest, and every
-// HelmRelease of the kit that reads it does so with an optional valuesFrom of
-// the seed Secret, into sso.tier1ClientSecretSalt; slot 09 reads it and slot 13
-// does not (SEC-224). A Sovereign installed before the key existed has a seed
-// without it: a required valuesFrom would stop the release there.
+// written by no builder entry and rendered by no manifest, and the HelmReleases
+// that read the salt once do not read it (SEC-224, ADR-0069). A Sovereign
+// installed before the key existed has a seed without it: a release that needs
+// it would stop there.
 func TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling(t *testing.T) {
 	root := repoRoot(t)
 	firstBoot := firstBootSeedKeys(t, root)
@@ -1719,60 +1722,9 @@ func TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling(t *testing.T) {
 			t.Errorf("%s: a manifest renders ${%s}; on a Sovereign whose seed lacks it, it would render an empty value", seedSecretsDir, k)
 		}
 	}
-	problems := func(readers map[string]map[string]map[string]any) []string {
-		var out []string
-		for _, f := range seedSaltReaders {
-			e, ok := readers[f]["KEYCLOAK_CLIENT_SECRET_SALT"]
-			switch {
-			case !ok:
-				out = append(out, f+": no valuesFrom of the seed key KEYCLOAK_CLIENT_SECRET_SALT")
-			case e["optional"] != true:
-				out = append(out, f+": the valuesFrom of KEYCLOAK_CLIENT_SECRET_SALT is not optional")
-			case e["targetPath"] != "sso.tier1ClientSecretSalt":
-				out = append(out, f+": the valuesFrom of KEYCLOAK_CLIENT_SECRET_SALT does not set sso.tier1ClientSecretSalt")
-			}
-		}
-		return out
-	}
-	readers := map[string]map[string]map[string]any{}
-	for _, f := range seedSaltReaders {
-		readers[f] = seedValuesFrom(t, filepath.Join(root, f))
-	}
-	for _, p := range problems(readers) {
-		t.Error(p)
-	}
 	for _, f := range seedSaltNonReaders {
 		if _, ok := seedValuesFrom(t, filepath.Join(root, f))["KEYCLOAK_CLIENT_SECRET_SALT"]; ok {
-			t.Errorf("%s: reads KEYCLOAK_CLIENT_SECRET_SALT, but it derives no Keycloak client secret (SEC-224)", f)
-		}
-	}
-
-	// The check can fail: a required valuesFrom, a missing one, a wrong target.
-	for _, c := range []struct {
-		what string
-		edit func(e map[string]any) map[string]any
-	}{
-		{"a required valuesFrom", func(e map[string]any) map[string]any { e["optional"] = false; return e }},
-		{"no valuesFrom", func(map[string]any) map[string]any { return nil }},
-		{"another target", func(e map[string]any) map[string]any { e["targetPath"] = "sso.salt"; return e }},
-	} {
-		broken := map[string]map[string]map[string]any{}
-		for f, m := range readers {
-			broken[f] = map[string]map[string]any{}
-			for k, e := range m {
-				c := map[string]any{}
-				for kk, vv := range e {
-					c[kk] = vv
-				}
-				broken[f][k] = c
-			}
-		}
-		f := seedSaltReaders[0]
-		if e := c.edit(broken[f]["KEYCLOAK_CLIENT_SECRET_SALT"]); e == nil {
-			delete(broken[f], "KEYCLOAK_CLIENT_SECRET_SALT")
-		}
-		if len(problems(broken)) == 0 {
-			t.Errorf("the check passes %s in %s", c.what, f)
+			t.Errorf("%s: reads KEYCLOAK_CLIENT_SECRET_SALT, but no chart derives a Keycloak client secret (ADR-0069)", f)
 		}
 	}
 }

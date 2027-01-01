@@ -252,6 +252,40 @@ func TestTLSRepeat_AFailedLastStepEndsWithTheHostServed(t *testing.T) {
 	}
 }
 
+// A pass that fails at a later step comes back when the repeat is due, not after
+// the pause of the failure: the certificate does not wait for the realm.
+func TestTLSRepeat_IsNotHeldByAFailedRealm(t *testing.T) {
+	r, f := repeatFixture(t)
+	t0 := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	now := t0
+	r.Now = func() time.Time { return now }
+	reconcileToStatus(t, r, "acme")
+
+	r.PerOrgRealmEnabled = true
+	r.Realms = failingRealms{}
+	f.fail(t0, tlsNotDeliveredIssuing)
+	pass(t, r) // the finalizer of the realm
+	for _, tc := range []struct{ after, want time.Duration }{
+		{10 * time.Second, 30 * time.Second}, // the repeat is further away than the pause
+		{45 * time.Second, 15 * time.Second},
+	} {
+		now = t0.Add(tc.after)
+		res, _, ready, _ := pass(t, r)
+		if ready.Reason != "PerOrgRealmFailed" || f.asked != 0 {
+			t.Fatalf("%s after the failure: Ready %+v, asked %d times", tc.after, ready, f.asked)
+		}
+		if res.RequeueAfter != tc.want {
+			t.Errorf("%s after the failure: the next pass comes after %s, want %s", tc.after, res.RequeueAfter, tc.want)
+		}
+	}
+}
+
+type failingRealms struct{ OrganizationRealms }
+
+func (failingRealms) EnsureRealm(context.Context, OrganizationRealm) (string, error) {
+	return "", errors.New("HTTP 503")
+}
+
 // TestTLSRepeat_AndTheWithdrawnRoute holds two rules at once. An Organization that
 // served loses its certificate, whose new issuance fails at the last step, while
 // its console route cannot be read. The first status write of that pass withdraws

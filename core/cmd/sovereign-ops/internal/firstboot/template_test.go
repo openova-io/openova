@@ -153,7 +153,16 @@ func TestTemplateStillWritesWhatTheProgramRenders(t *testing.T) {
 	pv := maps.Clone(vals["aws-2-primary"])
 	pv["provider_substitutes_yaml"] = pv.Str("provider_substitutes_yaml") + mtuLine + "\n"
 	vals[paired] = pv
+	// A machine with very many processors needs a higher memory limit of the
+	// network agent; both texts take it from the same substitute.
+	const large, limitLine = "aws-1-primary-large", `CILIUM_AGENT_MEMORY_LIMIT: "16Gi"`
+	lv := maps.Clone(vals["aws-1-primary"])
+	lv["provider_substitutes_yaml"] = lv.Str("provider_substitutes_yaml") + limitLine + "\n"
+	vals[large] = lv
 	got := tofuRender(t, vals)
+	if text := got[large]["/var/lib/catalyst/cilium-values.yaml"]; !strings.Contains(text, "limits: {memory: 16Gi}}") {
+		t.Errorf("%s: the network agent must start with the limit of the line %s:\n%s", large, limitLine, text)
+	}
 	if kit := got[paired]["/var/lib/catalyst/flux-bootstrap.yaml"]; strings.Count(kit, "\n      "+mtuLine+"\n") != 1 || strings.Count(kit, "CILIUM_MTU") != 1 {
 		t.Errorf("%s: the kit file must hold the line %s once:\n%s", paired, mtuLine, kit)
 	}

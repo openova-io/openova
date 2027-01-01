@@ -1,0 +1,90 @@
+{{- /*
+Before an upgrade changes a component, the key of each bucket with an object
+lock gets the action PutObjectRetention (files/retention-action.sh).
+
+With 4.59 a key of a Context with a retention lock sets the retention of its
+objects through that action. bp-object-bucket (kit slot 63) gives it too, but its release depends on
+this one (slot 18), so its Jobs run after the new gateways stand. The other
+order is not possible: on a fresh install slot 63 needs the store. This hook
+closes the time between the two: the standing store takes the action while the
+old version runs, and each new gateway reads it at its start.
+
+It runs on an upgrade only; a fresh store holds no key. A failed Job fails the
+upgrade before a workload changed. The Pod reaches the master and the filer as
+every Pod of this namespace does, and mounts no account token and no Secret.
+*/ -}}
+{{- $sub := .Values.seaweedfs | default dict }}
+{{- $filer := $sub.filer | default dict }}
+{{- $master := $sub.master | default dict }}
+{{- if and ($sub.s3 | default dict).enabled $filer.enabled $master.enabled }}
+{{- $full := include "bp-seaweedfs.subFullname" . }}
+{{- $global := $sub.global | default dict }}
+{{- /* managed-by flux on the Job and its Pod: a hook Job is in no release
+manifest, and the policy flux-managed asks for the label. */ -}}
+{{- $labels := dict
+  "app.kubernetes.io/name" (include "bp-seaweedfs.fullname" .)
+  "app.kubernetes.io/instance" .Release.Name
+  "app.kubernetes.io/component" "retention-action"
+  "app.kubernetes.io/managed-by" "flux"
+  "catalyst.openova.io/blueprint" "bp-seaweedfs" }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-retention-action" (trunc 46 $full | trimSuffix "-") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  # Shorter than the timeout of slot 18 (15m), so a failure names this Job.
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- toYaml $labels | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $global.serviceAccountName | default "seaweedfs" }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: retention-action
+          image: {{ printf "%s/%s:%s" $global.registry ($global.imageName | default "seaweedfs") (toString $global.imageTag) | quote }}
+          imagePullPolicy: {{ $global.imagePullPolicy | default "IfNotPresent" }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          env:
+            - name: HOME
+              value: /tmp
+            - name: WEED_CLUSTER_DEFAULT
+              value: "sw"
+            - name: WEED_CLUSTER_SW_MASTER
+              value: {{ printf "%s-master.%s:%d" $full .Release.Namespace (int ($master.port | default 9333)) | quote }}
+            - name: WEED_CLUSTER_SW_FILER
+              value: {{ printf "%s-filer-client.%s:%d" $full .Release.Namespace (int ($filer.port | default 8888)) | quote }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              {{- .Files.Get "files/retention-action.sh" | nindent 14 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

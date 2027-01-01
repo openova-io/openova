@@ -25,6 +25,7 @@ type fakeBao struct {
 	mu       sync.Mutex
 	jwt      string
 	values   map[string][]string // path below mounted/data/ → versions
+	last     map[string]string   // the data of the latest write
 	deleted  map[string]string   // path → deletion_time of the current version
 	requests []string
 	fail     bool // every request answers 500
@@ -70,8 +71,9 @@ func (b *fakeBao) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		b.values[data] = append(b.values[data], in.Data["token"])
+		b.last = in.Data
 		delete(b.deleted, data)
-		w.WriteHeader(http.StatusNoContent)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": len(b.values[data])}})
 	case isMeta && r.Method == http.MethodGet:
 		vs, ok := b.values[meta]
 		if !ok {
@@ -266,10 +268,10 @@ func globMatch(pattern, path string) bool {
 // TestRoleIsAProducerOfBpOpenbao: the role the store logs in as is declared in
 // bp-openbao, so the login is not refused on a Sovereign. The value
 // `producers` has exactly one entry whose role, producer-<name>, is Role; its
-// paths are exactly the pattern of the robot tokens, and it holds the path of
-// every robot the controller writes, reads and deletes. The pattern of the Git
-// clients is no entry there: the chart's template adds it only with
-// gitClients.enabled, which is false (SVC-638).
+// paths are exactly the pattern of the robot tokens and the pattern of the
+// realm registrars, and each holds the paths the controller writes and
+// deletes there. The pattern of the Git clients is no entry there: the chart's
+// template adds it only with gitClients.enabled, which is false (SVC-638).
 func TestRoleIsAProducerOfBpOpenbao(t *testing.T) {
 	raw, err := os.ReadFile(bpOpenbaoValues)
 	if err != nil {
@@ -296,14 +298,20 @@ func TestRoleIsAProducerOfBpOpenbao(t *testing.T) {
 	if len(paths) != 1 {
 		t.Fatalf("%s: %d entries of producers have the role %s, want 1", bpOpenbaoValues, len(paths), Role)
 	}
-	want := []string{"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"}
+	want := []string{
+		"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*",
+		"sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*",
+	}
 	if !reflect.DeepEqual(paths[0], want) {
-		t.Errorf("paths of %s = %q, want %q: the robot tokens and nothing else", Role, paths[0], want)
+		t.Errorf("paths of %s = %q, want %q: the robot tokens, the realm registrars and nothing else", Role, paths[0], want)
 	}
 	for _, robot := range []string{"acme" + RobotUserSuffix, FleetRobot} {
 		if !globMatch(want[0], RobotTokenPath(robot)) {
 			t.Errorf("RobotTokenPath(%q) = %q lies outside %q", robot, RobotTokenPath(robot), want[0])
 		}
+	}
+	if !globMatch(want[1], RegistrarPath("acme")) {
+		t.Errorf("RegistrarPath(acme) = %q lies outside %q", RegistrarPath("acme"), want[1])
 	}
 	for _, other := range []string{"catalyst-system/sa/catalyst-api-cutover-driver/model-key-x/e1", "acme/sa/catalyst-api-cutover-driver/gitea-robot-acme-iac-bot/e1", "catalyst-system/shared/gitea-robot-acme-iac-bot/e1"} {
 		if globMatch(want[0], other) {

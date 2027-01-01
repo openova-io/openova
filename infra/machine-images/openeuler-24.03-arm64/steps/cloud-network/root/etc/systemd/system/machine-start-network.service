@@ -1,0 +1,14 @@
+[Unit]
+Description=The network from the cloud's description
+Documentation=https://github.com/openova-io/openova/blob/main/infra/machine-images/README.md
+Wants=network-pre.target systemd-udev-settle.service
+After=systemd-udev-settle.service local-fs.target
+Before=network-pre.target NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/machine-start network
+
+[Install]
+WantedBy=multi-user.target

@@ -107,6 +107,10 @@ func (h *Handler) Routes() http.Handler {
 	// billing's token is admitted, so nobody else can launch an Org and skip
 	// its payment. Idempotent.
 	internal.HandleFunc("POST /tenant/internal/tenants/{id}/launch", h.InternalLaunchTenant)
+	// Billing asks these before it pays an order back (BSS-629): what a
+	// confirmation shows, and the closure itself. Idempotent.
+	internal.HandleFunc("GET /tenant/internal/tenants/{id}/close-unlaunched", h.InternalUnlaunched)
+	internal.HandleFunc("POST /tenant/internal/tenants/{id}/close-unlaunched", h.InternalCloseUnlaunched)
 	// Billing asks this before it erases a customer (BSS-623). The path lies
 	// outside the prefixes the gateway forwards; the caller check is the same.
 	mux.Handle("GET /internal/users/{id}/organizations", h.internalOnly(http.HandlerFunc(h.InternalListOwnedOrganizations)))

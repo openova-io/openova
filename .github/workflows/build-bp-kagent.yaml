@@ -84,8 +84,9 @@ jobs:
           helm template bp-kagent "${CHART}" --namespace acme > "${out}/organization.yaml"
           # Every image a release names: Pod specs, the controller's harness
           # images in its ConfigMap, the WorkerPool's worker image.
+          # substrate-crds runs none: its admission policy names repositories only.
           grep -h -o -E 'harbor\.openova\.io/proxy-(ghcr|dockerhub)/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?' \
-            "${out}/substrate-crds.yaml" "${out}/substrate-atelet.yaml" \
+            "${out}/substrate-atelet.yaml" \
             "${out}/substrate.yaml" "${out}/organization.yaml" \
             | sort -u > "${out}/images.txt" || true
           count="$(grep -c . "${out}/images.txt" || true)"

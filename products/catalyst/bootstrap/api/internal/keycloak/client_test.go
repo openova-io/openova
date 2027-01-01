@@ -2,6 +2,7 @@ package keycloak
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -96,5 +97,47 @@ func TestEnsureUser_5xxStillBubbles(t *testing.T) {
 	c := NewWithHTTP(srv.URL, "test-realm", "x", "y", &http.Client{Timeout: 5 * time.Second})
 	if _, err := c.EnsureUser(context.Background(), "x@y.z", ""); err == nil {
 		t.Fatal("EnsureUser err = nil; want error on 500")
+	}
+}
+
+// TestEnsureUser_AddressNotProven: an account whose address nobody proved gets
+// no administrator's group. The group of the sign-in itself it does get, with
+// the code mailed to the address a moment before.
+func TestEnsureUser_AddressNotProven(t *testing.T) {
+	for _, tc := range []struct {
+		account, group string
+		refused        bool
+	}{
+		{`{"id":"u1","emailVerified":false}`, "sovereign-admins", true},
+		{`{"id":"u1","emailVerified":false}`, "openova-users", false},
+		{`{"id":"u1","emailVerified":true}`, "sovereign-admins", false},
+	} {
+		var joined atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/realms/test-realm/protocol/openid-connect/token":
+				_, _ = w.Write([]byte(`{"access_token":"sa-tok","token_type":"Bearer","expires_in":300}`))
+			case r.URL.Path == "/admin/realms/test-realm/users" && r.Method == http.MethodGet:
+				_, _ = w.Write([]byte("[" + tc.account + "]"))
+			case r.URL.Path == "/admin/realms/test-realm/groups" && r.Method == http.MethodGet:
+				_, _ = w.Write([]byte(`[{"id":"g1","name":"` + tc.group + `"}]`))
+			case r.URL.Path == "/admin/realms/test-realm/users/u1/groups/g1" && r.Method == http.MethodPut:
+				joined.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		c := NewWithHTTP(srv.URL, "test-realm", "x", "y", &http.Client{Timeout: 5 * time.Second})
+		_, err := c.EnsureUser(context.Background(), "person@example.test", tc.group)
+		srv.Close()
+		if errors.Is(err, errAddressNotProven) != tc.refused || (err != nil) != tc.refused {
+			t.Errorf("%s into %s: %v, want refused %v", tc.account, tc.group, err, tc.refused)
+		}
+		if (joined.Load() == 0) != tc.refused {
+			t.Errorf("%s into %s: joined %d times", tc.account, tc.group, joined.Load())
+		}
 	}
 }

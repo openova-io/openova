@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/FerretDB/FerretDB/ferretdb"
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -34,12 +35,35 @@ var (
 	dbSeq  atomic.Int64
 )
 
-// onUpdate is the key of a func() in a caller's context: it is called when an
-// update of that caller starts on its way to the database.
-type onUpdate struct{}
+// onUpdate and onInsert are keys of a func() in a caller's context: it is called
+// when an update, or an insert, of that caller starts on its way to the
+// database, and the command waits for its end.
+type (
+	onUpdate struct{}
+	onInsert struct{}
+)
+
+// onRead is the key of a func(context.Context, bson.Raw) in a caller's context:
+// it is called with the context and the command of each read of that caller that
+// starts on its way to the database.
+type onRead struct{}
 
 func tellTheCaller(ctx context.Context, e *event.CommandStartedEvent) {
-	if f, ok := ctx.Value(onUpdate{}).(func()); ok && e.CommandName == "update" {
+	var key any
+	switch e.CommandName {
+	case "update":
+		key = onUpdate{}
+	case "insert":
+		key = onInsert{}
+	case "find", "aggregate":
+		if f, ok := ctx.Value(onRead{}).(func(context.Context, bson.Raw)); ok {
+			f(ctx, e.Command)
+		}
+		return
+	default:
+		return
+	}
+	if f, ok := ctx.Value(key).(func()); ok {
 		f()
 	}
 }

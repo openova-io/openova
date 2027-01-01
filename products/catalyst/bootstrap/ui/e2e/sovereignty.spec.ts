@@ -5,7 +5,7 @@
  * What we assert (issue #793 DoD checklist):
  *   ☑ Card renders with `tethered` state on a fresh handover
  *   ☑ Button click → modal → confirm → progress card visible
- *   ☑ SSE events drive 8 steps to completion
+ *   ☑ SSE events drive 6 steps to completion
  *   ☑ Final `sovereign` state renders correctly
  *   ☑ 1440×900 screenshots of every state for evidence
  *
@@ -103,7 +103,7 @@ async function installMocks(page: Page, initialStatus: Record<string, unknown>):
       startedAt: '2026-05-04T10:00:00Z',
       steps: [
         {
-          step: 'gitea-mirror',
+          step: 'harbor-prewarm',
           status: 'running',
           startedAt: '2026-05-04T10:00:00Z',
         },
@@ -267,15 +267,13 @@ test.describe('@sovereignty-cutover SovereigntyCard — admin console DoD', () =
     await expect(page.getByTestId('cutover-progress-card')).toBeVisible({
       timeout: 5_000,
     })
-    // All 8 step rows must always be present.
+    // All 6 step rows must always be present.
     const stepIds = [
-      'gitea-mirror',
-      'harbor-projects',
       'harbor-prewarm',
       'registry-pivot',
-      'flux-gitrepository-patch',
-      'helmrepo-patches',
-      'catalyst-api-env-patch',
+      'upstream-flip',
+      'ownership-pivot',
+      'parent-release',
       'egress-block-test',
     ]
     for (const id of stepIds) {
@@ -288,7 +286,7 @@ test.describe('@sovereignty-cutover SovereigntyCard — admin console DoD', () =
     })
   })
 
-  test('SSE events drive 8 steps from running → done sequentially', async ({ page }) => {
+  test('SSE events drive 6 steps from running → done sequentially', async ({ page }) => {
     await installMocks(page, {
       state: 'tethered',
       cutoverComplete: false,
@@ -304,13 +302,11 @@ test.describe('@sovereignty-cutover SovereigntyCard — admin console DoD', () =
     })
 
     const steps = [
-      'gitea-mirror',
-      'harbor-projects',
       'harbor-prewarm',
       'registry-pivot',
-      'flux-gitrepository-patch',
-      'helmrepo-patches',
-      'catalyst-api-env-patch',
+      'upstream-flip',
+      'ownership-pivot',
+      'parent-release',
       'egress-block-test',
     ] as const
 
@@ -368,13 +364,11 @@ test.describe('@sovereignty-cutover SovereigntyCard — admin console DoD', () =
 
     // Drive every step done.
     const steps = [
-      'gitea-mirror',
-      'harbor-projects',
       'harbor-prewarm',
       'registry-pivot',
-      'flux-gitrepository-patch',
-      'helmrepo-patches',
-      'catalyst-api-env-patch',
+      'upstream-flip',
+      'ownership-pivot',
+      'parent-release',
       'egress-block-test',
     ] as const
     for (const step of steps) {
@@ -444,21 +438,21 @@ test.describe('@sovereignty-cutover SovereigntyCard — admin console DoD', () =
 
     // Step 1 done, step 2 fails.
     await pushEvent(page, 'cutover-step', {
-      step: 'gitea-mirror',
+      step: 'harbor-prewarm',
       status: 'done',
       finishedAt: '2026-05-04T10:01:00Z',
     })
     await pushEvent(page, 'cutover-step', {
-      step: 'harbor-projects',
+      step: 'registry-pivot',
       status: 'failed',
       finishedAt: '2026-05-04T10:02:00Z',
       message: 'harbor admin password rejected — rotate VAULT secret',
     })
 
     await expect(
-      page.getByTestId('cutover-step-harbor-projects-error'),
+      page.getByTestId('cutover-step-registry-pivot-error'),
     ).toContainText(/password rejected/, { timeout: 5_000 })
-    await expect(page.getByTestId('cutover-step-harbor-projects')).toHaveAttribute(
+    await expect(page.getByTestId('cutover-step-registry-pivot')).toHaveAttribute(
       'data-step-status',
       'failed',
     )

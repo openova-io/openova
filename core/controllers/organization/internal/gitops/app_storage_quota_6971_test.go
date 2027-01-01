@@ -4,9 +4,10 @@
 // The customer's Applications run INSIDE the Org vCluster; the
 // per-Organization platform stack (keycloak + postgresql, newapi + CNPG,
 // openclaw, agenity) and the vCluster's own data volume are host objects in
-// the host `<slug>` namespace. So the disk cap is a ResourceQuota in the apps
-// tree (applied into the vCluster) and the host plan-quota carries NO storage
-// term — proven here on the rendered objects, per plan and per mode.
+// the host `<slug>` namespace. So this cap is a ResourceQuota in the apps tree
+// (applied into the vCluster). The host plan-quota is scoped to pods and
+// carries no storage term; the namespace's storage is counted by plan-storage
+// (plan_storage_test.go).
 package gitops
 
 import (
@@ -89,12 +90,12 @@ func TestRender_AppStorageQuotaPerPlanAndMode(t *testing.T) {
 		if got := d.Metadata.Annotations["openova.io/overage-stopped-until"]; (got != "") != stopped || (stopped && got != c.stop) {
 			t.Errorf("%s: overage-stopped-until = %q, stopped %v", c.name, got, stopped)
 		}
-		// The host plan-quota NEVER carries a storage term: the platform
-		// stack's database volumes share the host namespace.
+		// The host plan-quota never carries a storage term: Kubernetes
+		// refuses one in a quota with a scope.
 		rq := parseRQ(t, out)
 		for k := range rq.Spec.Hard {
 			if strings.Contains(k, "storage") || strings.Contains(k, "persistentvolumeclaims") {
-				t.Errorf("%s: host plan-quota carries %s — it would refuse the Organization's own databases", c.name, k)
+				t.Errorf("%s: host plan-quota carries %s, which the API server refuses beside its scope", c.name, k)
 			}
 		}
 		// The quota is listed in the apps index, so the apps Kustomization

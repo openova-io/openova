@@ -12,6 +12,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudvalues"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 )
@@ -152,7 +153,8 @@ func TestAUnitWithoutItsStateStopsStatePush(t *testing.T) {
 
 // TestAUnitSecretUnlikeTheBaseIsRefused: the unit reads its secrets from the
 // base's secret inputs, so a unit run with another secret is refused before
-// anything is committed.
+// anything is committed. The cloud's key is no such secret: whatever key the
+// parent ran the unit with, the unit gets the Sovereign's own.
 func TestAUnitSecretUnlikeTheBaseIsRefused(t *testing.T) {
 	w := unitWorld(t)
 	var vars map[string]interface{}
@@ -161,8 +163,21 @@ func TestAUnitSecretUnlikeTheBaseIsRefused(t *testing.T) {
 	b, _ := json.Marshal(vars)
 	w.addCustody(map[string][]byte{"tofu-state/" + unitFix + "/tofu.auto.tfvars.json": b})
 	_, err := w.run()
-	if err == nil || !strings.Contains(err.Error(), "the secret variable huawei_secret_key of the bootstrap unit provisioner-access is not the base's secret input huawei_secret_key") ||
-		strings.Contains(err.Error(), "another-sk") {
+	must(t, err)
+	// The unit's Workspace reads the secret from the base's Secret, so what the
+	// run keeps there and what the unit's own inputs say is the key it got.
+	var secrets map[string]interface{}
+	must(t, json.Unmarshal([]byte(w.kv[baseSecretPath][cloudvalues.Key].(string)), &secrets))
+	if secrets["huawei_access_key"] != ownKeyFix["access_key"] || secrets["huawei_secret_key"] != ownKeyFix["secret_key"] || w.unitVars()["huawei_project_id"] != ownKeyFix["project_id"] {
+		t.Error("the unit did not get the Sovereign's own key")
+	}
+	w = unitWorld(t)
+	vars["dynadot_key"] = "another-dns/Fixture+Value=0008"
+	b, _ = json.Marshal(vars)
+	w.addCustody(map[string][]byte{"tofu-state/" + unitFix + "/tofu.auto.tfvars.json": b})
+	_, err = w.run()
+	if err == nil || !strings.Contains(err.Error(), "the secret variable dynadot_key of the bootstrap unit provisioner-access is not the base's secret input dynadot_key") ||
+		strings.Contains(err.Error(), "another-") {
 		t.Errorf("the run gave %v", err)
 	}
 	if st := w.status(); st["pivot.base-commit"] != "" || len(w.repo.Commits()) != 0 {

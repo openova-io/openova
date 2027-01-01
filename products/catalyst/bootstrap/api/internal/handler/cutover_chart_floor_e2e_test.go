@@ -81,7 +81,7 @@ func TestInternalTriggerRefusesChartBelowFloor(t *testing.T) {
 	}
 	h, client := fakeHandlerWithCutover(t, objs...)
 	installJobReactor(t, client, batchv1.JobComplete)
-	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
+	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner", CutoverTriggerAudience)
 	withHandoverArchiveNotYetCutOver(t, h)
 
 	rec := httptest.NewRecorder()
@@ -153,7 +153,7 @@ func TestInternalTriggerRefusesChartWithNoVersionLabel(t *testing.T) {
 	}
 	h, client := fakeHandlerWithCutover(t, objs...)
 	installJobReactor(t, client, batchv1.JobComplete)
-	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
+	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner", CutoverTriggerAudience)
 	withHandoverArchiveNotYetCutOver(t, h)
 
 	rec := httptest.NewRecorder()
@@ -184,7 +184,7 @@ func TestInternalTriggerAcceptsChartAtFloor(t *testing.T) {
 	}
 	h, client := fakeHandlerWithCutover(t, objs...)
 	installJobReactor(t, client, batchv1.JobComplete)
-	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
+	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner", CutoverTriggerAudience)
 	withHandoverArchiveNotYetCutOver(t, h)
 
 	rec := httptest.NewRecorder()
@@ -227,7 +227,7 @@ func TestAlreadyCompleteCutoverIsNotRetroFailedByTheFloor(t *testing.T) {
 		makeCutoverStepCMAtChartVersion("cutover-step-01-gitea-mirror", "gitea-mirror", 1, "0.1.159"),
 	}
 	h, client := fakeHandlerWithCutover(t, objs...)
-	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
+	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner", CutoverTriggerAudience)
 	// The DURABLE seal is present — this Sovereign has already cut over, as
 	// hw292 has. withHandoverArchive answers every OpenBao path non-empty,
 	// which is exactly the sealed state here (unlike the tests above, where

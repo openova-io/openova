@@ -1,17 +1,17 @@
-// cutover_activity_bridge.go — projects the 11-step self-sovereign
+// cutover_activity_bridge.go — projects the self-sovereign
 // CUTOVER execution into the jobs/activity store as a `Cutover` group of
 // step Job rows with dependency edges (issue #3646).
 //
-// # Problem (issue #3646, founder-caught on hw149)
+// # Problem (issue #3646, founder-caught on a test Sovereign)
 //
 // The console /jobs page showed `install-self-sovereign-cutover` as
 // "Succeeded" — but that "Succeeded" is the chart INSTALL (the
 // bp-self-sovereign-cutover Blueprint deploying DORMANT at bootstrap; it
-// ships 11 step ConfigMaps + RBAC and fires NO steps at install). The
-// real 11-step cutover EXECUTION (fired post-handover) was invisible on
+// ships step ConfigMaps + RBAC and fires NO steps at install). The
+// real cutover EXECUTION (fired post-handover) was invisible on
 // /jobs — its true state lived ONLY in the self-sovereign-cutover-status
 // ConfigMap. An operator reasonably read "Succeeded" as "cutover done"
-// when the execution was actually mid-flight at step 3/11.
+// when the execution was actually mid-flight at its third step.
 //
 // # Fix — one unified model
 //
@@ -351,7 +351,7 @@ func parseCutoverStatusTime(s string) time.Time {
 // Reading the sequence off fromStatus produced a plausible-looking tree
 // in which every one of the eleven steps was in the wrong slot, with the
 // step-08 deny-egress sovereignty proof rendered third (measured on
-// hw293, 2026-08-11). So order comes from `ordered`, always.
+// a test Sovereign, 2026-08-11). So order comes from `ordered`, always.
 //
 // They are unioned rather than chosen between, because each covers a
 // case the other misses. `ordered` misses a step whose ConfigMap is gone

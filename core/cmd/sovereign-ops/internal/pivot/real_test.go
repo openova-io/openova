@@ -215,7 +215,7 @@ func newRealRig(t *testing.T) *realRig {
 	must(t, os.WriteFile(filepath.Join(source, "_shared/marker.txt"), []byte(stateMarker+"\n"), 0o600))
 	must(t, os.MkdirAll(filepath.Join(source, "huawei/workspaces"), 0o700))
 	for name, body := range map[string]string{"seed.tf": "variable \"admin_seed\" {\n  sensitive = true\n}\n",
-		"workspaces/base.yaml": baseFix, "workspaces/cloud-values.yaml": valuesFix} {
+		"profile.yaml": packFile(t, "huawei", "profile.yaml"), "workspaces/base.yaml": baseFix, "workspaces/cloud-values.yaml": valuesFix} {
 		must(t, os.WriteFile(filepath.Join(source, "huawei", name), []byte(body), 0o600))
 	}
 	// The pack repository, one commit and tag per case.
