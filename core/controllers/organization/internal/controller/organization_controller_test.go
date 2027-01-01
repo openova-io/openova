@@ -91,6 +91,10 @@ type fakeKeycloak struct {
 	profileApplyCalls int
 	profiles          map[string]RealmProfile
 	profileApplyErr   error // when set, ApplyRealmProfile returns it
+
+	readMembersErr error            // when set, GroupMembers returns it
+	unverified     map[string]bool  // addresses that are not proven
+	refused        map[string]error // addresses EnsureGroupMembers refuses
 }
 
 func (f *fakeKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error {
@@ -103,8 +107,38 @@ func (f *fakeKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, e
 		f.members = map[string][]string{}
 	}
 	f.members[groupID] = emails
-	return nil
+	if f.refused == nil {
+		return nil
+	}
+	// As the live one: everybody else is a member, each refusal is named.
+	var refusals []error
+	f.members[groupID] = nil
+	for _, email := range emails {
+		if err := f.refused[email]; err != nil {
+			refusals = append(refusals, &accountError{Email: email, Err: err})
+			continue
+		}
+		f.members[groupID] = append(f.members[groupID], email)
+	}
+	return errors.Join(refusals...)
 }
+
+// GroupMembers answers the people EnsureGroupMembers was given; the subject
+// of a person is "id" and the address in hexadecimal digits.
+func (f *fakeKeycloak) GroupMembers(_ context.Context, groupID string) ([]GroupMember, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.readMembersErr != nil {
+		return nil, f.readMembersErr
+	}
+	var out []GroupMember
+	for _, email := range f.members[groupID] {
+		out = append(out, GroupMember{ID: subjectOf(email), Email: email, EmailVerified: !f.unverified[email]})
+	}
+	return out, nil
+}
+
+func subjectOf(email string) string { return fmt.Sprintf("id%x", email) }
 
 func (f *fakeKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error {
 	f.mu.Lock()
@@ -257,6 +291,10 @@ type giteaServer struct {
 	batches [][]string
 	reads   map[string]int
 
+	// people answers the calls on accounts, teams and members
+	// (git_members_test.go).
+	people *gitPeopleStub
+
 	server *httptest.Server
 }
 
@@ -273,6 +311,7 @@ func newGiteaServer(t *testing.T) *giteaServer {
 		files:       map[string]fileEntry{},
 		collideOnce: map[string]bool{},
 		reads:       map[string]int{},
+		people:      newGitPeopleStub(),
 	}
 	gs.server = httptest.NewServer(http.HandlerFunc(gs.handle))
 	t.Cleanup(gs.server.Close)
@@ -290,6 +329,9 @@ func (g *giteaServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := r.URL.Path
+	if g.people.handle(w, r) {
+		return
+	}
 
 	// GET /api/v1/orgs/{org}
 	if r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/orgs/") && !strings.Contains(p[len("/api/v1/orgs/"):], "/") {
@@ -394,6 +436,26 @@ func (g *giteaServer) handle(w http.ResponseWriter, r *http.Request) {
 			"files":  written,
 			"commit": map[string]string{"sha": fmt.Sprintf("commit-%d", g.createFiles+g.updateFiles)},
 		})
+		return
+	}
+
+	// DELETE /api/v1/repos/{owner}/{repo} — the repository goes with its files.
+	if key := strings.TrimPrefix(p, "/api/v1/repos/"); r.Method == http.MethodDelete && key != p && strings.Count(key, "/") == 1 {
+		if g.people.fail["DELETE /repos/"+key] {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		if _, ok := g.repos[key]; !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		delete(g.repos, key)
+		for path := range g.files {
+			if strings.HasPrefix(path, key+"/") {
+				delete(g.files, path)
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 
@@ -693,11 +755,11 @@ func TestReconcile_HappyPath(t *testing.T) {
 	if gs.createOrgs != 1 {
 		t.Errorf("expected 1 gitea org create, got %d", gs.createOrgs)
 	}
-	if gs.createRepos != 1 {
-		t.Errorf("expected 1 gitea repo create, got %d", gs.createRepos)
+	if gs.createRepos != 2 {
+		t.Errorf("expected 2 gitea repo creates (desired state, work), got %d", gs.createRepos)
 	}
-	if gs.createFiles != 37 {
-		t.Errorf("expected 37 gitea file creates (namespace, intent-rbac [CTL-122], vcluster, resourcequota, planstorage [SVC-672 plan storage cap], limitrange, kustomization, platformquota + priorityclass + platform-scope-policy + platform-scope-rbac [#7067 platform admission scope], kubeconfig-mirror [ADR-0015], apps/networkpolicy, apps/kustomization, apps/namespace [#4991 vcluster-tier target ns], apps/storagequota [#6971 app-storage cap], host-apps/ciliumnetworkpolicy, host-apps/provisioning-rbac [#4991], host-apps/org-fence + host-apps/org-fence-api [NET-170], host-apps/agent-pod-fence + host-apps/agent-pod-workspace [SEC-627], host-apps/eso-stores [SEC-205], host-apps/kustomization, intent/.keep [CTL-122], + the 12 region-baseline copies of the apps + host-apps trees [ADR-0015]), got %d", gs.createFiles)
+	if gs.createFiles != 40 {
+		t.Errorf("expected 40 gitea file creates (namespace, intent-rbac [CTL-122], vcluster, resourcequota, planstorage [SVC-672 plan storage cap], limitrange, kustomization, platformquota + priorityclass + platform-scope-policy + platform-scope-rbac [#7067 platform admission scope], agent-ceiling [CTL-826], kubeconfig-mirror [ADR-0015], apps/networkpolicy, apps/kustomization, apps/namespace [#4991 vcluster-tier target ns], apps/storagequota [#6971 app-storage cap], host-apps/ciliumnetworkpolicy, host-apps/provisioning-rbac [#4991], host-apps/org-fence + host-apps/org-fence-api [NET-170], host-apps/agent-pod-fence + host-apps/agent-pod-workspace [SEC-627], host-apps/agenity-model-trial-fence [AIP-620], host-apps/eso-stores [SEC-205], host-apps/kustomization, intent/.keep [CTL-122], + the 13 region-baseline copies of the apps + host-apps trees [ADR-0015]), got %d", gs.createFiles)
 	}
 	if gs.updateFiles != 0 {
 		t.Errorf("expected 0 file updates on first reconcile, got %d", gs.updateFiles)
@@ -736,8 +798,8 @@ func TestReconcile_HappyPath(t *testing.T) {
 	// #3084 Part 2 added the PerOrgRealmProvisioned condition — rendered
 	// as Status=False / Reason=RealmDisabled in unit tests where
 	// PerOrgRealmEnabled is not opted in on the base makeReconciler.
-	if len(got.Status.Conditions) != 11 {
-		t.Fatalf("expected 11 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady + IdentityReady + TLSReady + PlanKnown + OwnerGrantsReady + AgentRuntimeReady), got %d: %+v",
+	if len(got.Status.Conditions) != 12 {
+		t.Fatalf("expected 12 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady + IdentityReady + TLSReady + PlanKnown + OwnerGrantsReady + GitMembersReady + AgentRuntimeReady), got %d: %+v",
 			len(got.Status.Conditions), got.Status.Conditions)
 	}
 	// The owner grants are catalyst-api's to commit; none runs in this fake
@@ -1054,11 +1116,11 @@ func TestReconcile_GiteaOrgAlreadyExists(t *testing.T) {
 		t.Errorf("expected 0 admin/orgs creates when org pre-exists, got %d", gs.createOrgs)
 	}
 	// Repo + files still need to be created.
-	if gs.createRepos != 1 {
-		t.Errorf("expected 1 repo create even with pre-existing org, got %d", gs.createRepos)
+	if gs.createRepos != 2 {
+		t.Errorf("expected 2 repo creates (desired state, work) even with pre-existing org, got %d", gs.createRepos)
 	}
-	if gs.createFiles != 37 {
-		t.Errorf("expected 37 file creates even with pre-existing org, got %d", gs.createFiles)
+	if gs.createFiles != 40 {
+		t.Errorf("expected 40 file creates even with pre-existing org, got %d", gs.createFiles)
 	}
 }
 

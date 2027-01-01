@@ -35,7 +35,8 @@ func (f *intakeFixture) nameHeld(t *testing.T, slug, auth string) (int, any) {
 }
 
 // TestInternalOrgExists — an Organization known by its file alone or by its
-// object alone holds its name; a free name does not; without the provisioning
+// object alone holds its name, and so does what still stands of a removed one,
+// for which a start would be refused; a free name does not; without the provisioning
 // service's token 401; what is no name 422; a file that cannot be read is
 // refused, never "free". Nothing is committed.
 func TestInternalOrgExists(t *testing.T) {
@@ -58,7 +59,9 @@ func TestInternalOrgExists(t *testing.T) {
 	f.org.Put(intent.OfferRepo, intent.OrganizationPath(orgSimFQDN, "file-only"), content)
 	f.org.Put(intent.OfferRepo, intent.OrganizationPath(orgSimFQDN, "unreadable"), []byte("- no object"))
 
-	for _, slug := range []string{"live-only", "file-only"} {
+	f.app.Put(intent.TenantRepo("removed"), intent.ApplicationPath("site"), []byte("kind: Application\nmetadata:\n  name: site\n"))
+
+	for _, slug := range []string{"live-only", "file-only", "removed"} {
 		if code, held := f.nameHeld(t, slug, provisioningBearer); code != http.StatusOK || held != true {
 			t.Errorf("%s: %d exists=%v; want 200 true", slug, code, held)
 		}

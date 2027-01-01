@@ -413,7 +413,9 @@ version: 0.5.50
 # neither program updates itself in a running workspace. Graphify is 0.9.110.
 # The image runs as its user chepherd and not as root, and no install script of a
 # package runs as root while it is built. The files of the Node runtime belong to root, like everything else that runs there.
-appVersion: "0.9.22"
+# 0.9.23: the image has agent-model-trial, the program of the model trial (modelTrial in
+# values.yaml).
+appVersion: "0.9.23"
 keywords:
   - agenity
   - agent-runtime

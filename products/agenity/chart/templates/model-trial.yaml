@@ -1,0 +1,153 @@
+{{- /*
+The model trial: a Job that lets the coding agent of the workspace image do the
+same tasks with several open models of the model gateway and prints a table
+(tools/guards/cmd/agent-model-trial, README.md "The model trial"). Off by
+default. The Job runs once for each set of values; modelTrial.run repeats it.
+
+The key is the virtual key modelTrial.keyName of the Organization, which
+catalyst-api stores in OpenBao. Only the container `relay` mounts it: it adds
+the key to the calls of the agent, over loopback, and counts their cost. The
+container `trial`, where the models' commands run, holds no key.
+
+What the Pod reaches: the cluster DNS and the Pods of the model gateway. The
+Organization's own policy allow-gateway-and-apiserver opens them, and more, for
+every Pod of the namespace; the policy agenity-model-trial-fence of the
+Organization controller (core/controllers/organization/internal/gitops/
+model_trial_fence.go) selects this Pod by its label app.kubernetes.io/name and
+denies the rest: a deny wins over every allow. Where that policy is missing,
+the trial finds an address of modelTrial.closedAddresses open and ends before
+it calls a model. Without the kind CiliumNetworkPolicy there can be no fence,
+so the chart refuses to render.
+*/ -}}
+{{- with .Values.modelTrial }}
+{{- if .enabled }}
+{{- if not ($.Capabilities.APIVersions.Has "cilium.io/v2") }}
+{{- fail "modelTrial.enabled needs cilium.io/v2: without the kind CiliumNetworkPolicy nothing closes the trial" }}
+{{- end }}
+{{- if not .models }}
+{{- fail "modelTrial.models is empty: name the models of the gateway to measure" }}
+{{- end }}
+{{- $image := include "agenity.image" $ }}
+{{- $base := printf "%s-model-trial" (include "agenity.fullname" $ | trunc 40 | trimSuffix "-") }}
+{{- $job := printf "%s-%s" $base (sha256sum (printf "%s %s" $image (toJson .)) | trunc 8) }}
+{{- $selector := dict "app.kubernetes.io/name" "agenity-model-trial" "app.kubernetes.io/instance" $.Release.Name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $base }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ $base }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ .openbao.addr | quote }}
+    roleName: {{ .openbao.role | quote }}
+    audience: openbao
+    objects: |
+      - objectName: "key"
+        secretPath: {{ printf "mounted/data/%s/shared/model-key-%s/e1" $.Release.Namespace .keyName | quote }}
+        secretKey: "key"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $job }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  # A second try would measure from the beginning and pay again.
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ int .deadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- toYaml $selector | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $base }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      initContainers:
+        # restartPolicy Always: it runs beside the trial and ends with it.
+        - name: relay
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          restartPolicy: Always
+          command: ["agent-model-trial", "relay"]
+          args:
+            - {{ printf "-gateway=%s" .gatewayURL | quote }}
+            - "-key-file=/var/run/model-key/key"
+            - "-listen=127.0.0.1:8085"
+          # It listens on loopback only, where the kubelet cannot call it.
+          startupProbe:
+            exec:
+              command: ["curl", "-s", "-o", "/dev/null", "http://127.0.0.1:8085/"]
+            periodSeconds: 1
+            failureThreshold: 60
+          resources:
+            {{- toYaml .relayResources | nindent 12 }}
+          securityContext:
+            {{- include "agenity.helperSecurityContext" $ | nindent 12 }}
+          volumeMounts:
+            - name: model-key
+              mountPath: /var/run/model-key
+              readOnly: true
+      containers:
+        - name: trial
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["agent-model-trial", "run"]
+          args:
+            - {{ printf "-gateway=%s" .gatewayURL | quote }}
+            - "-relay=http://127.0.0.1:8085"
+            - "-dir=/work"
+            - {{ printf "-repeats=%d" (int .repeats) | quote }}
+            - {{ printf "-task-timeout=%s" .taskTimeout | quote }}
+            - {{ printf "-withdrawal-wait=%s" .withdrawalWait | quote }}
+            {{- range .models }}
+            - {{ printf "-model=%s%s" .name (ternary (printf "=%s" .version) "" (not (empty .version))) | quote }}
+            {{- end }}
+            {{- range .closedAddresses }}
+            - {{ printf "-closed=%s" . | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          securityContext:
+            {{- include "agenity.helperSecurityContext" $ | nindent 12 }}
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: model-key
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ $base }}
+        - name: work
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+{{- end }}
+{{- end }}
