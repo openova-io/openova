@@ -1063,6 +1063,10 @@ func (s *OrgSync) attachCommerce(ctx context.Context, f orgFields, c store.Custo
 	}
 	features, err := s.Repo.ListFeatures(ctx)
 	if err != nil {
+// An order that changed the purchase of an Organization that exists says the
+// whole purchase, so its empty list does mean something: the customer gave up
+// the last add-on, and it is billed no longer.
+//
 		slog.Warn("openova adapter: features unavailable; the order's add-ons are not attached this sync", "org", f.Slug, "customer", c.ID, "addon_skus", cm.Addons, "error", err)
 		return
 	}
@@ -1073,6 +1077,14 @@ func (s *OrgSync) attachCommerce(ctx context.Context, f orgFields, c store.Custo
 		}
 		// Matrix order (sort order, then key) is the store's order, so a SKU
 		// two features share resolves to the same one every sync.
+		if !cm.LaterOrder || len(src.Addons) == 0 {
+			return
+		}
+		if _, err := s.Repo.SetSourceAddons(ctx, src.ID, nil); err != nil {
+			slog.Warn("openova adapter: add-ons given up by a later order not taken off; the customer and its Source still sync", "org", f.Slug, "customer", c.ID, "source", src.ID, "addons", src.Addons, "order", cm.OrderID, "error", err)
+			return
+		}
+		slog.Info("openova adapter: a later order gave up every add-on", "org", f.Slug, "customer", c.ID, "source", src.ID, "addons", src.Addons, "order", cm.OrderID)
 		if _, dup := bySKU[ft.AddonSKU]; !dup {
 			bySKU[ft.AddonSKU] = ft
 		}

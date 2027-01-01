@@ -6119,7 +6119,10 @@ The rule that keeps the console authoritative: **an Organization whose block
 is absent, or whose `addons` is absent or empty, drives nothing — the add-ons
 a sovereign-admin set by hand stay exactly as they are.** Only an explicit,
 non-empty `spec.commerce.addons` replaces the set. An order whose SKUs are all
-unknown applies nothing for the same reason.
+unknown applies nothing for the same reason. The one exception is an order that
+changed the purchase of an Organization that exists (the annotation
+`catalyst.openova.io/ordered-at`): it says the whole purchase, so its empty list
+takes the add-ons off and they are billed no longer.
 
 Nothing here fails the sync; the customer and its Source have already synced
 and the bill must not hinge on an add-on:
