@@ -1,0 +1,135 @@
+{{- /*
+Proves on the cluster what the deny rules of networkpolicies.yaml promise, with Pods of `helm test`
+that only open connections and send nothing:
+- fence-test is a pod of somebody else: it carries another release in its labels. Our services
+  must stay closed for it, although the namespace admits all its pods to each other.
+- alone-test carries the labels of the claim pages. It must reach no service, no database and not the
+  Kubernetes API. It is never ready, so no Service sends it a buyer.
+- with ping.payments, sibling-test carries the labels and the account of our user service, which is the
+  account of wallet too. The port of the payment gateway for wallet must stay closed for it. That the
+  same port opens for wallet is shown by payments-test.yaml, in the same run.
+A connection that fails proves nothing alone. So each has a target that must be open: for the first and
+the third networkPolicy.testTarget, a pod of the namespace that is not ours; for the second the DNS of
+the cluster.
+It is tried first, until it opens, because a new pod is unknown to the other machines for a moment, and
+once more at the end. Closed is only a connection that nobody answered in time: a name that does not
+exist or comes late and a port where nobody listens are faults of the test and fail it.
+With denyOthers off each target must be open instead, and the last line says so. That is the way to see
+that these rules close them and nothing else does. With ping.payments the chart refuses it: turn
+merchant.enabled off for that run.
+No Pod mounts anything. They stay after the test, until the next one, because a tool that finds
+Pods by the release does not find the first: the result is its exit code and its termination message.
+Helm stops at the first Pod that fails, and the others may then be from an earlier test. So the last
+line carries the revision and the time.
+*/ -}}
+{{- if include "ping.fenceTest" . }}
+{{- $user := printf "%s:80" (include "ping.name" (dict "root" . "component" "user")) }}
+{{- $closed := list }}
+{{- range $name := list "auth" "user" }}
+{{- $closed = append $closed (printf "%s:80" (include "ping.name" (dict "root" $ "component" $name))) }}
+{{- end }}
+{{- if include "ping.merchantOn" . }}{{ $closed = append $closed (printf "%s:80" (include "ping.name" (dict "root" . "component" "merchant"))) }}{{ end }}
+{{- $internal := printf "%s:8081" (include "ping.name" (dict "root" . "component" "merchant-internal")) }}
+{{- if include "ping.payments" . }}{{ $closed = append $closed $internal }}{{ end }}
+{{- $foreign := printf "%s-somebody-else" .Release.Name }}
+{{- $rules := .Values.networkPolicy.denyOthers }}
+{{- $pods := list
+  (dict "name" "fence" "labels" (dict "app.kubernetes.io/name" "fence-test" "app.kubernetes.io/instance" $foreign "policy.cilium.io/enforced" "true") "open" .Values.networkPolicy.testTarget "closed" $closed)
+  (dict "name" "alone" "labels" (include "ping.podLabels" (dict "root" . "component" "web-claim") | fromYaml) "open" "kube-dns.kube-system.svc:53" "closed" (list $user .Values.networkPolicy.testTarget "kubernetes.default.svc:443")) }}
+{{- if include "ping.payments" . }}
+{{- $pods = append $pods (dict "name" "sibling" "labels" (include "ping.podLabels" (dict "root" . "component" "user") | fromYaml) "open" .Values.networkPolicy.testTarget "closed" (list $internal)) }}
+{{- end }}
+{{- range $pod := $pods }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $.Release.Name }}-{{ $pod.name }}-test
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    {{- toYaml $pod.labels | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 180
+  serviceAccountName: {{ $.Release.Name | quote }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  {{- with $.Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- include "ping.podSecurity" (dict "user" $.Values.jobs.runAsUser "group" $.Values.jobs.runAsGroup) | nindent 4 }}
+  containers:
+    - name: {{ $pod.name }}-test
+      image: {{ include "ping.proxied" (dict "root" $ "image" $.Values.jobs.image) | quote }}
+      imagePullPolicy: {{ $.Values.imagePullPolicy }}
+      env:
+        - name: CONTROL
+          value: {{ $pod.open | quote }}
+        - name: TARGETS
+          value: {{ join " " $pod.closed | quote }}
+        - name: WANT
+          value: {{ ternary "closed" "open" $rules }}
+        - name: MESSAGE
+          value: /dev/termination-log
+      command: [/bin/sh, -c]
+      args:
+        - |
+          set -u
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          said=''
+          wrong=''
+          # verdict <pass or fail> <why>: the last line, and the same as the termination message.
+          verdict() {
+            line="FENCE-TEST $1 {{ $.Chart.Name }} {{ $pod.name }}-test{{ ternary "" " WITHOUT the deny rules" $rules }}: $2 (revision {{ $.Release.Revision }}, $started)"
+            echo "$line"
+            echo "$line" > "$MESSAGE"
+            sleep 2
+          }
+          fail() { verdict fail "$1"; exit 1; }
+          # try <host:port>: how the connection went, in $seen. It sends nothing.
+          try() {
+            took=$(curl --silent --connect-timeout 5 --max-time 6 --output /dev/null --write-out '%{time_namelookup} %{time_connect}' "telnet://$1" < /dev/null)
+            seen="$?"
+            case "$seen $took" in
+              '6 '*) seen='no such name' ;;
+              '7 '*) seen='nobody listens there' ;;
+              '28 0.000000 '*) seen='no answer from the DNS' ;;
+              '28 '[0-2].*' 0.000000') seen=closed ;;
+              '28 '*' 0.000000') seen='the DNS took too long' ;;
+              *' 0.000000' | *' ') seen="curl ended with $seen" ;;
+              *) seen=open ;;
+            esac
+          }
+          end=$(( $(date +%s) + 60 ))
+          until try "$CONTROL"; [ "$seen" = open ]; do
+            [ "$(date +%s)" -lt "$end" ] || fail "control failed, $CONTROL must be open: $seen"
+            sleep 2
+          done
+          echo "$CONTROL: $seen"
+          sleep 5
+          for target in $TARGETS; do
+            try "$target"
+            echo "$target: $seen"
+            said="$said, $target $seen"
+            [ "$seen" = "$WANT" ] || wrong="$wrong, $target $seen"
+          done
+          [ -z "$wrong" ] || fail "must be $WANT: ${wrong#, }"
+          try "$CONTROL"
+          [ "$seen" = open ] || fail "control failed at the end, $CONTROL must be open: $seen"
+          verdict pass "$CONTROL open$said"
+      terminationMessagePath: /dev/termination-log
+      # Never ready: a Service that selects these labels sends nothing here.
+      readinessProbe:
+        exec: {command: ['false']}
+        periodSeconds: 60
+      resources:
+        {{- toYaml $.Values.jobs.resources | nindent 8 }}
+      securityContext:
+        {{- include "ping.containerSecurity" (dict "readOnly" true) | nindent 8 }}
+{{- end }}
+{{- end }}

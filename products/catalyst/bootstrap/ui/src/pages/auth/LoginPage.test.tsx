@@ -226,6 +226,7 @@ describe('LoginPage — the return address is never shown', () => {
     ['without a name', { name: '', address: 'https://app.example.test/' }, 'Back to the application (app.example.test)'],
     ['with a port', { name: 'Agenity', address: 'https://app.example.test:8443/' }, 'Back to Agenity (app.example.test:8443)'],
     ['on a page below the start page', { name: 'Agenity', address: 'https://app.example.test/about/the-app' }, 'Back to Agenity (app.example.test)'],
+    ['on a page with a version', { name: 'Harbor', address: 'https://app.example.test/devcenter-api-2.0' }, 'Back to Harbor (app.example.test)'],
     ['whose name is another host', { name: 'console.example.test', address: 'https://app.example.test/' }, 'Back to console.example.test (app.example.test)'],
   ])('leads back to the registered page of the application, %s', async (_name, body, text) => {
     await renderAnswered(body)
@@ -256,6 +257,9 @@ describe('LoginPage — the return address is never shown', () => {
     ['a page with a query', 'https://app.example.test/about?to=x'],
     ['a page with a mark', 'https://app.example.test/about#x'],
     ['a step upwards', 'https://app.example.test/about/../login'],
+    ['a hidden file', 'https://app.example.test/.well-known/x'],
+    ['two dots in a word', 'https://app.example.test/a..b'],
+    ['a dot at the end', 'https://app.example.test/about.'],
     ['an encoded step upwards', 'https://app.example.test/%2e%2e/login'],
     ['an encoded letter in the path', 'https://app.example.test/%6cogin'],
     ['two slashes in the path', 'https://app.example.test//foreign.example.test/'],

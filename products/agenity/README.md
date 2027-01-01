@@ -109,7 +109,9 @@ The rest is set by the platform or by an operator, in `chart/values.yaml`:
 | `toolIdentity.readOnly` | `false` | `true`: the agents' tools read what the Organization has and change nothing (tier viewer, no acting person). |
 | `toolIdentity.project` | `""` | A project's name: the agents' tools create and change Applications of that project only. Empty = no limit: they create, and change none. `readOnly` wins over it. |
 | `toolIdentity.environment` | `""` | The one Environment the agents' tools change something in. Empty = the Organization's one Environment of its default type; with several of that type, name one. |
-| `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). |
+| `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). An install stops while the platform's admission rule `agent-pods` or its network rule `agent-pod-fence` is missing. |
+| `agentPods.name` | `""` | The program that creates these Pods, and its objects; empty = `<release>-pods`. Its account is `bp-agenity-pods` in every release, the one that the platform's admission rule names. |
+| `agentPods.ask.cpu`, `.memoryMiB` | `""`, `0` | What the cluster keeps for one agent. Empty = what the program asks by itself: `500m` and `1024`. A value needs a release of Agenity after 0.36.0. `500m` at most. |
 | `persistence.state.size` | `5Gi` | Runtime state and the workspace home (CSI default class — **local-path forbidden**, #3971). |
 
 ## Image

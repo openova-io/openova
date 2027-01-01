@@ -141,6 +141,10 @@ The ConfigMap is a request; the bridge decides:
   the client as the attribute `bp-sso-bridge.owner-namespace` and refuses every
   other namespace. A client without the attribute (registered before the
   attribute existed) is adopted by the namespace that the table allows.
+- The attribute `bp-sso-bridge.public-page` names a page of an application that a
+  visitor opens without an account; the sign-in page then leads back to it. Only
+  the platform's own registrations carry it (the first is Harbor, in the realm of
+  `platform/keycloak`): the bridge removes it from what a namespace submits.
 - One such client is not adopted as it is: a client of an Organization, in the
   platform's realm or in its own, that holds more than the rules above allow
   (another grant, authorization services, a mapper of another kind, in the

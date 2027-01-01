@@ -24,6 +24,18 @@
 // `catalyst-fleet-bot`, the committer of the scopes fleet-intent and
 // catalog, with write access to the fleet repository.
 //
+// Both also give Continuum's robot (gitwrite.ContinuumRobot) write access to
+// the repository they name: together these are the repositories Continuum
+// writes, and the robot has no other right. The user and its token are not
+// made here but by the hook of the platform chart that runs before this
+// controller starts (catalyst-gitea-token-secret.yaml): Continuum reads the
+// token from a Secret, and the token of a user that is made again is lost.
+// The grant comes before the steps that need the token store, so Continuum
+// does not wait for that store. For the repositories that are there when the
+// hook runs, the hook gives the access itself: Bootstrap is the last step of
+// an Organization's reconcile, and an Organization that is held or fails
+// before it must not lose its failover.
+//
 // No repository is created here. The per-Organization `iac` repository
 // of ADR-0009, its seeded tree, its pre-check workflow and its branch
 // protection are retired by ADR-0021 (work package CTL-250): intent is
@@ -52,6 +64,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
 
 // RobotUserSuffix is the suffix appended to the Org slug to derive the
@@ -192,6 +205,10 @@ func Bootstrap(ctx context.Context, c GiteaClient, store TokenStore, in Input) (
 		return Result{}, fmt.Errorf("iacbootstrap: ensure org %q: %w", in.Slug, err)
 	}
 
+	if err := grantContinuum(ctx, c, in.Slug, TenantRepoName); err != nil {
+		return Result{}, err
+	}
+
 	// Steps 2 and 3: the robot, its write access and its token.
 	robotUser := in.Slug + RobotUserSuffix
 	wrote, err := ensureRobot(ctx, c, store, robotUser, in.SovereignFQDN, in.Slug, TenantRepoName)
@@ -211,8 +228,19 @@ func EnsureFleetRobot(ctx context.Context, c GiteaClient, store TokenStore, sove
 	if sovereignFQDN == "" || owner == "" || repo == "" {
 		return errors.New("iacbootstrap: EnsureFleetRobot needs the Sovereign FQDN and the fleet repository")
 	}
+	if err := grantContinuum(ctx, c, owner, repo); err != nil {
+		return err
+	}
 	_, err := ensureRobot(ctx, c, store, FleetRobot, sovereignFQDN, owner, repo)
 	return err
+}
+
+// grantContinuum gives Continuum's robot write access to owner/repo.
+func grantContinuum(ctx context.Context, c GiteaClient, owner, repo string) error {
+	if err := c.AddCollaborator(ctx, owner, repo, gitwrite.ContinuumRobot, "write"); err != nil {
+		return fmt.Errorf("iacbootstrap: give %s write access to %s/%s: %w", gitwrite.ContinuumRobot, owner, repo, err)
+	}
+	return nil
 }
 
 // ensureRobot creates the robot user, gives it write access to

@@ -117,6 +117,12 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # This job starts the Keycloak of the integration tests, so they fail here
+      # when none is named. It stands at the job, not at the step that starts the
+      # Keycloak: a job that loses that step still fails. Other jobs that run
+      # these packages have no Keycloak, and the tests skip there.
+      KEYCLOAK_IT_REQUIRED: "1"
     permissions:
       # contents: write — the deploy job below pushes a values.yaml SHA
       # bump back to main so the bp-catalyst-platform chart picks up the
@@ -159,10 +165,11 @@ jobs:
         # plus the shared internal/ helpers it depends on.
         run: go vet ./organization/... ./internal/...
 
-      # The integration test of the partner registration runs against the
-      # Keycloak version the chart pins, with the consent provider built from
-      # the tree, as build-keycloak-fapi.yaml builds it. The test FAILS when CI
-      # is set and KEYCLOAK_IT_URL is not.
+      # The integration tests (the partner registration and the Organizations'
+      # realms) run against the Keycloak version the chart pins, with the consent
+      # provider built from the tree, as build-keycloak-fapi.yaml builds it. They
+      # FAIL when KEYCLOAK_IT_REQUIRED (set at the job) is set and KEYCLOAK_IT_URL
+      # is not.
       - name: Start the pinned Keycloak
         env:
           # How long a loaded runner may take to start Keycloak (start-dev builds
@@ -283,9 +290,35 @@ jobs:
 
       - name: Test
         working-directory: core/controllers
-        # The integration tests make some 300 realms: eight and a half minutes on
-        # sixteen cores, which is close to the ten minutes Go gives a package.
-        run: go test -count=1 -race -timeout 25m ./organization/... ./internal/...
+        # Every test but the integration tests, which the next step runs.
+        run: go test -count=1 -race -timeout 25m -skip '^TestIntegration' ./organization/... ./internal/...
+
+      # The same packages, the tests the step above leaves out. Each must print
+      # PASS: a skipped one, or none at all, turns the job red. They run once, here,
+      # because they make some 300 realms: eight and a half minutes on sixteen
+      # cores, which is close to the ten minutes Go gives a package.
+      - name: Integration tests against the Keycloak
+        working-directory: core/controllers
+        run: |
+          set -euo pipefail
+          # Needs a Keycloak filled by the chart's own import
+          # (KEYCLOAK_IT_CHART_REALMS), which this job does not start.
+          not_here=TestIntegrationChartRealmAddress
+          packages=(./organization/... ./internal/...)
+          out="$RUNNER_TEMP/keycloak-it.txt"
+          go test -count=1 -race -list '^TestIntegration' "${packages[@]}" > "$out" || { cat "$out"; exit 1; }
+          names="$(grep '^TestIntegration' "$out")" || { echo "::error::no integration test found"; exit 1; }
+          rc=0
+          go test -count=1 -race -timeout 25m -v -run '^TestIntegration' "${packages[@]}" > "$out" 2>&1 || rc=$?
+          cat "$out"
+          [ "$rc" -eq 0 ] || { echo "::error::the integration tests failed (exit ${rc})"; exit 1; }
+          bad=0
+          for name in $names; do
+            [ "$name" != "$not_here" ] || continue
+            grep -q -E "^--- PASS: ${name} \(" "$out" || { echo "::error::${name} did not run and pass"; bad=1; }
+          done
+          if grep -E '^ +--- SKIP' "$out"; then echo "::error::an integration test skipped a part"; bad=1; fi
+          exit "$bad"
 
       - name: Remove the Keycloak
         if: always()

@@ -104,8 +104,8 @@ func newOrgRealmITOf(t *testing.T, setup orgRealmSetup) *orgRealmIT {
 	t.Helper()
 	addr := os.Getenv("KEYCLOAK_IT_URL")
 	if addr == "" {
-		if os.Getenv("CI") != "" {
-			t.Fatal("CI is set and KEYCLOAK_IT_URL is not: the integration test against the pinned Keycloak must run")
+		if os.Getenv("KEYCLOAK_IT_REQUIRED") != "" {
+			t.Fatal("KEYCLOAK_IT_REQUIRED is set and KEYCLOAK_IT_URL is not: the integration test against the pinned Keycloak must run")
 		}
 		t.Skip("KEYCLOAK_IT_URL is unset: no Keycloak to run the integration test against")
 	}

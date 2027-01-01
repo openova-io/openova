@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/tools/guards/internal/ownliteral"
 )
 
 // The literals are written with escapes here too, so that no scanner of the
@@ -42,11 +44,11 @@ func TestTheLiterals(t *testing.T) {
 	}
 	for l, want := range cases {
 		var got []string
-		for _, m := range findLiterals(l) {
+		for _, m := range ownliteral.Find(l) {
 			got = append(got, l[m[0]:m[1]])
 		}
 		if strings.Join(got, ",") != strings.Join(want, ",") {
-			t.Errorf("findLiterals(%q) = %q, want %q", l, got, want)
+			t.Errorf("ownliteral.Find(%q) = %q, want %q", l, got, want)
 		}
 	}
 }
@@ -169,7 +171,7 @@ func TestTheEncodingRoundTrips(t *testing.T) {
 		if err := json.Unmarshal([]byte(enc), &back); err != nil || back != s {
 			t.Errorf("jsonString(%q) = %s, reads back as %q (%v)", s, enc, back, err)
 		}
-		if literal.MatchString(enc) {
+		if ownliteral.Pattern.MatchString(enc) {
 			t.Errorf("jsonString(%q) = %s still holds the literal as written", s, enc)
 		}
 	}

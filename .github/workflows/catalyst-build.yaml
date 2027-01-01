@@ -22,6 +22,8 @@ on:
       # The session check of the API, shared with the catalog service (ACC-617).
       - 'core/services/shared/sessions/**'
       - 'core/services/shared/endedsessions/**'
+      # The one way a mail leaves, which the API sends its sign-in code with (SVC-624).
+      - 'core/services/shared/mailsettings/**'
       - 'products/catalyst/chart/**'
       - 'infra/providers/**'
       - 'scripts/check-console-bundle.sh'

@@ -22,9 +22,12 @@ var ownMachine = regexp.MustCompile(`^http://(?:localhost|127\.0\.0\.1)(?::[1-9]
 // whose pages belong to its administrators.
 var realmPath = regexp.MustCompile(`(?i)/realms(?:[/*?#]|$)`)
 
-// pagePath reads the path of a page: plain words between single slashes. A query,
-// a mark, a step upwards and an encoded letter leave no match.
-var pagePath = regexp.MustCompile(`^/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*$`)
+// pagePath reads the path of a page: plain words between single slashes. A dot
+// stands only inside a word, as in a version, so a query, a mark, a step upwards,
+// a hidden file and an encoded letter leave no match.
+var pagePath = regexp.MustCompile(`^/(?:` + pageWord + `/)*(?:` + pageWord + `)?$`)
+
+const pageWord = `[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`
 
 // address returns the public page that the registration of an application names,
 // or nothing. The page must lie on the one host of the registered redirect
