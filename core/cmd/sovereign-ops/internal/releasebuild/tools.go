@@ -34,14 +34,19 @@ func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
 }
 
 // helmPull fetches the chart r into a new folder under dst and returns the
-// chart's folder. It pulls at the registry the chart is published on.
+// chart's folder. It pulls at the registry the chart is published on, by the
+// digest when r has one.
 func helmPull(bin string) func(ctx context.Context, r ref, dst string) (string, error) {
 	return func(ctx context.Context, r ref, dst string) (string, error) {
 		host, repo, err := imageorigin.Origin(fluxsource.ParentRegistry, nil, r.Host, r.Repo)
 		if err != nil {
 			return "", err
 		}
-		if _, err := run(ctx, bin, "pull", "oci://"+host+"/"+repo, "--version", r.Tag, "--untar", "--untardir", dst); err != nil {
+		args := []string{"pull", "oci://" + host + "/" + repo, "--version", r.Tag, "--untar", "--untardir", dst}
+		if r.Digest != "" {
+			args = []string{"pull", "oci://" + host + "/" + repo + "@" + r.Digest, "--untar", "--untardir", dst}
+		}
+		if _, err := run(ctx, bin, args...); err != nil {
 			return "", err
 		}
 		entries, err := os.ReadDir(dst)

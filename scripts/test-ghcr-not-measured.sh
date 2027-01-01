@@ -36,6 +36,10 @@
 #     e  it pins bp-beta 2.0.0, a chart of the base it does not change            exit 1, GHCR MISS
 #     f  it moves bp-alpha 1.0.0 -> 1.1.0 and pins 1.1.0                          exit 0, GHCR NEW
 #     g  it edits bp-beta's Chart.yaml but keeps 2.0.0, and pins 2.0.0            exit 1, GHCR MISS
+#     h  platform/_catalog/external.yaml registers bp-newchart 0.1.0, and 0.1.0
+#        is pinned, as on main: no chart folder, the next release cut copies it   exit 0, GHCR WAIT
+#     i  the same register, and 0.1.1 is pinned                                   exit 1, GHCR MISS
+#     j  a register whose entries yq cannot read as a list                        exit 2, refused
 # On main cases 2, 3 and 5 fail: the first failed listing counts as missing (exit 1). Before the
 # fixture tree, case 7 failed: cases 1 to 4 read the drift of the copy (exit 1). Before --pr-base,
 # cases 8a and 8f failed: the guard knew no --pr-base (exit 2), and without it a pull request
@@ -281,6 +285,30 @@ run "8g existing chart edited, version kept" "" "" env GITHUB_EVENT_NAME=pull_re
 if [ "$RC" = 1 ] && has "GHCR MISS bp-beta: bp-beta:2.0.0" && ! has "GHCR NEW"; then
   ok "8g a chart edited without a version move does not pass: the release bumps it, exit 1"
 else bad "8g edited chart, same version: exit $RC; $(grep -E 'GHCR (NEW|MISS)|not published|ERROR' "$TMP/out" | head -n 4)"; fi
+
+register() { # <entries>: the register of the charts that another repository builds
+  mkdir -p "$S/platform/_catalog"
+  printf 'schema: openova.io/catalog-external/v1\nentries:%s\n' "$1" > "$S/platform/_catalog/external.yaml"
+}
+ENTRY="$(printf '\n  - repository: ghcr.io/openova-io/example-app/charts/bp-newchart\n    version: 0.1.0')"
+pr_tree; register "$ENTRY"; seed_pin bp-newchart 0.1.0
+run "8h registered chart, not copied yet, as on main" "" "" env GITHUB_EVENT_NAME=push bash "$GUARD" --check-ghcr
+if [ "$RC" = 0 ] && has "GHCR WAIT bp-newchart: bp-newchart:0.1.0 — registered in platform/_catalog/external.yaml, the next release cut copies it" \
+  && has " 1 waiting for the next release cut; 0 failure(s);" && has "GHCR tag, except 1 that the next release cut copies." && ! has "GHCR MISS"; then
+  ok "8h the pin of a registered chart waits for the next release cut, exit 0"
+else bad "8h registered chart: exit $RC; $(grep -E 'GHCR (WAIT|MISS)|GHCR-checked|ERROR|PASS' "$TMP/out" | head -n 4)"; fi
+
+pr_tree; register "$ENTRY"; seed_pin bp-newchart 0.1.1
+run "8i registered chart, pin != its version" "" "" env GITHUB_EVENT_NAME=push bash "$GUARD" --check-ghcr
+if [ "$RC" = 1 ] && has "GHCR MISS bp-newchart: bp-newchart:0.1.1" && ! has "GHCR WAIT"; then
+  ok "8i a pin other than the registered version fails, exit 1"
+else bad "8i registered chart, other pin: exit $RC; $(grep -E 'GHCR (WAIT|MISS)|GHCR-checked|ERROR' "$TMP/out" | head -n 4)"; fi
+
+pr_tree; register " {bp-newchart: 0.1.0}"; seed_pin bp-newchart 0.1.0
+run "8j register without a list" "" "" env GITHUB_EVENT_NAME=push bash "$GUARD" --check-ghcr
+if [ "$RC" = 2 ] && has "yq cannot read the register of the charts that another repository builds" && ! has "GHCR WAIT"; then
+  ok "8j a register yq cannot read as a list is refused, exit 2"
+else bad "8j register without a list: exit $RC; $(grep -E 'GHCR (WAIT|MISS)|GHCR-checked|ERROR' "$TMP/out" | head -n 4)"; fi
 
 echo
 if [ "$FAILED" -eq 0 ]; then echo "test-ghcr-not-measured: all cases passed"; exit 0; fi
