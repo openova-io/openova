@@ -110,6 +110,9 @@ type Order struct {
 	// LaunchWaits: the order is paid, its launch was offered, and its
 	// Organization is not launched. Set by ListRecentOrders only.
 	LaunchWaits bool `json:"launch_waits,omitempty"`
+	// ChangeFailure is why an order that waits and changes a running
+	// Organization is not in force. Set by ListRecentOrders only.
+	ChangeFailure string `json:"change_failure,omitempty"`
 	// DeletedAfterLaunch: the order is paid and its Organization was deleted
 	// after its launch. No money moves by itself; a person decides.
 	DeletedAfterLaunch bool `json:"deleted_after_launch,omitempty"`
@@ -556,7 +559,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
 		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version, o.org_change,
-		        `+seenWaiting+`, `+seenEnded+`, `+payingBack+`
+		        `+seenWaiting+`, `+seenEnded+`, `+payingBack+`, `+changeFailure+`
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
 		  WHERE o.id IN (SELECT id FROM orders ORDER BY created_at DESC LIMIT 50)
@@ -579,7 +582,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 			&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 			&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &change, &o.LaunchWaits, &o.DeletedAfterLaunch, &o.PayingBack); err != nil {
+			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &change, &o.LaunchWaits, &o.DeletedAfterLaunch, &o.PayingBack, &o.ChangeFailure); err != nil {
 			return nil, fmt.Errorf("store: scan order: %w", err)
 		}
 		o.StripeSessionID = sessionID.String

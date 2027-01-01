@@ -232,6 +232,27 @@ test.describe('An owner changes the plan of an Organization that exists', () => 
     expect(services.checkouts).toHaveLength(1)
   })
 
+  test('a paid change that is not in force is named, also after a reload', async ({ page }) => {
+    const services = await openBilling(page)
+    await expect(page.getByText('not in force yet')).toHaveCount(0)
+
+    services.org = { ...services.org, pending_order: { order_id: 'order-1', package_sku: 'plan.m', ordered_at: '2026-12-31T10:00:00Z' } }
+    await page.reload()
+    const since = await page.evaluate(() => new Date('2026-12-31T10:00:00Z').toLocaleString())
+    const name = offer.packages.find((p: any) => p.sku === 'plan.m').name
+    await expect(page.getByText(`Your change to plan ${name}, ordered on ${since}, is paid and not in force yet.`)).toBeVisible()
+    await expect(currentLabel(page)).toHaveValue('plan.s')
+
+    services.org = { ...services.org, pending_order: { order_id: 'order-1', package_sku: 'plan.s' } }
+    await page.reload()
+    await expect(page.getByText('Your change of your add-ons or applications is paid and not in force yet.')).toBeVisible()
+
+    delete services.org.pending_order
+    await page.reload()
+    await expect(currentLabel(page)).toHaveValue('plan.s')
+    await expect(page.getByText('not in force yet')).toHaveCount(0)
+  })
+
   test('a service\'s refusal is shown in its own words', async ({ page }) => {
     const services = await openBilling(page)
     services.answer = { status: 409, body: { error: 'app-changing', message: 'An application is being installed.' } }

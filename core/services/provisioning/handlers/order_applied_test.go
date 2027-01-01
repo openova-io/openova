@@ -175,3 +175,25 @@ func TestOrderPlaced_AChangeProvisionsNothing(t *testing.T) {
 		}
 	}
 }
+
+// TestOrderApplied_OneThatCameTooLateIsNotWritten: the tenant service sent it
+// again meanwhile, or the customer has his money back. The answer names the time
+// of the order it answers.
+func TestOrderApplied_OneThatCameTooLateIsNotWritten(t *testing.T) {
+	h, api, pub := apiHarness(t, http.StatusOK, `{}`)
+	sent := time.Now().Add(-orderTooOld).UTC()
+	event := orderAppliedEvent(t, events.TenantOrderAppliedPayload{TenantCreatedPayload: orderPayload, OrderedAt: orderedAt}, sent)
+	if err := h.handleOrderApplied(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(api.calls()); n != 0 {
+		t.Errorf("%d calls, want none", n)
+	}
+	if told := orderEnd(t, pub); told == "" || told == "none" {
+		t.Errorf("told %q, want a failure", told)
+	}
+	var p events.ProvisionOrderEndedPayload
+	if err := json.Unmarshal(pub.byType("provision.order_ended").Data, &p); err != nil || !p.AskedAt.Equal(sent) {
+		t.Errorf("the answer names %v (%v), want %v", p.AskedAt, err, sent)
+	}
+}

@@ -19,7 +19,8 @@ import (
 //	begun     BeginPayBack writes who asked and why. From here on the order is
 //	          offered to no launch.
 //	closed    the organizations service closes the Organization for good, or says
-//	          that it runs; then WithdrawPayBack takes the row away and the order
+//	          that it runs. For an order that changes a running one it withdraws
+//	          the change instead, or says that it may still succeed. After a no, WithdrawPayBack takes the row away and the order
 //	          stays paid.
 //	paid      PayOrderBack moves the money, ends the order and writes paid_at, in
 //	          one transaction.
@@ -57,6 +58,9 @@ var payBackMigrations = []string{
 	END $$`,
 }
 
+// changeOf is PayBack.Change of `orders o`.
+const changeOf = `CASE WHEN o.org_change IS NULL THEN '' ELSE o.id::text END`
+
 // payingBack selects the orders of `orders o` whose pay-back began and did not
 // end.
 const payingBack = `EXISTS (SELECT 1 FROM order_pay_backs b WHERE b.order_id = o.id AND b.paid_at IS NULL)`
@@ -77,6 +81,9 @@ type PayBack struct {
 	AmountMicroOMR  int64      `json:"amount_micro_omr"`
 	VoucherCode     string     `json:"voucher_code,omitempty"`
 	VoucherMicroOMR int64      `json:"voucher_micro_omr"`
+	// Change is the order's id when it changes an Organization that runs: then
+	// the change is withdrawn and the Organization stays. Else "".
+	Change string `json:"-"`
 }
 
 // PayBackRefusedError says why an order is not one to pay back.
@@ -140,12 +147,13 @@ func (s *Store) BeginPayBack(ctx context.Context, orderID, by, reason string) (*
 
 // PayBackCheck is an order as a pay-back finds it. Refused says why it is not one
 // to pay back, "" when it is. Record is its pay-back, nil when none began.
-// LaunchStartedAt is when a launch of it was first taken.
+// LaunchStartedAt is when a launch of it was first taken. Change is as in PayBack.
 type PayBackCheck struct {
 	TenantID        string
 	LaunchStartedAt *time.Time
 	Refused         string
 	Record          *PayBack
+	Change          string
 }
 
 // CheckPayBack reads what BeginPayBack would decide now, and writes nothing.
@@ -158,19 +166,18 @@ func (s *Store) CheckPayBack(ctx context.Context, orderID string) (*PayBackCheck
 
 func checkPayBack(ctx context.Context, q oneRow, orderID string) (*PayBackCheck, error) {
 	var status, launch string
-	var change bool
 	var price, paid int64
 	var c PayBackCheck
 	err := q.QueryRowContext(ctx,
-		`SELECT o.status, o.tenant_id, o.launch_state, o.launch_started_at, o.amount_baisa * 1000, o.org_change IS NOT NULL, (`+orderPaidMicro+`)
-		   FROM orders o WHERE o.id = $1::text::uuid`, orderID).Scan(&status, &c.TenantID, &launch, &c.LaunchStartedAt, &price, &change, &paid)
+		`SELECT o.status, o.tenant_id, o.launch_state, o.launch_started_at, o.amount_baisa * 1000, `+changeOf+`, (`+orderPaidMicro+`)
+		   FROM orders o WHERE o.id = $1::text::uuid`, orderID).Scan(&status, &c.TenantID, &launch, &c.LaunchStartedAt, &price, &c.Change, &paid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUnknownOrder
 	}
 	if err != nil {
 		return nil, fmt.Errorf("store: may order %s be paid back: %w", orderID, err)
 	}
-	c.Refused = payBackRefusal(status, c.TenantID, launch, change, price, paid)
+	c.Refused = payBackRefusal(status, c.TenantID, launch, c.Change != "", price, paid)
 	c.Record, err = payBackOf(ctx, q, orderID)
 	return &c, err
 }
@@ -181,8 +188,8 @@ func payBackRefusal(status, tenantID, launch string, change bool, price, paid in
 		return "this order was already paid back"
 	case status != "completed" || tenantID == "":
 		return "this order is not a paid order of an Organization"
-	case change:
-		return "this order changed an Organization that runs, and a pay-back would delete that Organization"
+	case change && launch == LaunchDone:
+		return "the Organization has the change of this order"
 	case launch == LaunchDone:
 		return "the Organization of this order was launched and ran"
 	case launch == "gone":
@@ -215,9 +222,9 @@ type oneRow interface {
 func payBackOf(ctx context.Context, q oneRow, orderID string) (*PayBack, error) {
 	var p PayBack
 	err := q.QueryRowContext(ctx,
-		`SELECT b.order_id, o.tenant_id, b.requested_by, b.reason, b.requested_at, b.paid_at, b.amount_micro_omr, b.voucher_code, b.voucher_micro_omr
+		`SELECT b.order_id, o.tenant_id, b.requested_by, b.reason, b.requested_at, b.paid_at, b.amount_micro_omr, b.voucher_code, b.voucher_micro_omr, `+changeOf+`
 		   FROM order_pay_backs b JOIN orders o ON o.id = b.order_id WHERE b.order_id = $1`, orderID).
-		Scan(&p.OrderID, &p.TenantID, &p.RequestedBy, &p.Reason, &p.RequestedAt, &p.PaidAt, &p.AmountMicroOMR, &p.VoucherCode, &p.VoucherMicroOMR)
+		Scan(&p.OrderID, &p.TenantID, &p.RequestedBy, &p.Reason, &p.RequestedAt, &p.PaidAt, &p.AmountMicroOMR, &p.VoucherCode, &p.VoucherMicroOMR, &p.Change)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -236,7 +243,7 @@ func (s *Store) PayBackOfOrder(ctx context.Context, orderID string) (*PayBack, e
 // tried first.
 func (s *Store) ListBegunPayBacks(ctx context.Context, limit int) (begun []PayBack, err error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT b.order_id, o.tenant_id, b.requested_by, b.reason, b.requested_at
+		`SELECT b.order_id, o.tenant_id, b.requested_by, b.reason, b.requested_at, `+changeOf+`
 		   FROM order_pay_backs b JOIN orders o ON o.id = b.order_id
 		  WHERE b.paid_at IS NULL ORDER BY b.attempts, b.requested_at LIMIT $1`, limit)
 	if err != nil {
@@ -245,7 +252,7 @@ func (s *Store) ListBegunPayBacks(ctx context.Context, limit int) (begun []PayBa
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var p PayBack
-		if err := rows.Scan(&p.OrderID, &p.TenantID, &p.RequestedBy, &p.Reason, &p.RequestedAt); err != nil {
+		if err := rows.Scan(&p.OrderID, &p.TenantID, &p.RequestedBy, &p.Reason, &p.RequestedAt, &p.Change); err != nil {
 			return nil, fmt.Errorf("store: list begun pay-backs: %w", err)
 		}
 		begun = append(begun, p)
@@ -300,7 +307,8 @@ func (s *Store) OrganizationDeleted(ctx context.Context, tenantID string) (delet
 	return deleted, nil
 }
 
-// PayOrderBack moves the money of p, whose Organization is closed for good, and
+// PayOrderBack moves the money of p, whose Organization is closed for good or
+// whose change is withdrawn, and
 // ends the order. However often it is called, the money moves once. The record
 // is written again when an older attempt withdrew it: the closure is what counts.
 func (s *Store) PayOrderBack(ctx context.Context, p *PayBack) (*PayBack, error) {

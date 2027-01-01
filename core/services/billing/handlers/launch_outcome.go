@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -37,6 +38,14 @@ const (
 	// launchNoRecord: the tenant service has no record of it.
 	launchNoRecord
 )
+
+// changeFailedError is the reason the tenant service gives for a change that
+// failed.
+type changeFailedError struct{ reason string }
+
+func (e *changeFailedError) Error() string {
+	return "the change failed and is tried again: " + e.reason
+}
 
 // readLaunchAnswer reads InternalLaunchTenant's answer. Only the service's own
 // words count: a 404 without its JSON error comes from something else on the
@@ -75,7 +84,7 @@ func readLaunchAnswer(resp *http.Response, change string) (launchOutcome, error)
 	case change != "" && answer.Status != "deleted" && answer.OrderID != change && answer.Change == "applying":
 		return launchApplies, nil
 	case change != "" && answer.Status != "deleted" && answer.OrderID != change && answer.Change == "failed":
-		return launchWaits, fmt.Errorf("the change failed and is tried again: %s", answer.Reason)
+		return launchWaits, &changeFailedError{answer.Reason}
 	case change != "" && answer.Status != "deleted" && answer.OrderID != change:
 		return launchWaits, fmt.Errorf("the Organization does not have the change yet")
 	case answer.Status == "active":
@@ -95,6 +104,7 @@ func readLaunchAnswer(resp *http.Response, change string) (launchOutcome, error)
 // launchRecorder keeps what came of an offer (store/awaiting_launch.go).
 type launchRecorder interface {
 	NoteLaunch(ctx context.Context, orderID, state string, taken bool) error
+	NoteChangeFailure(ctx context.Context, orderID, reason string) error
 	CloseDeletedOrder(ctx context.Context, orderID string, noRecord bool) (paidBack bool, err error)
 }
 
@@ -124,6 +134,9 @@ func recordLaunch(ctx context.Context, s launchRecorder, order *store.Order, out
 	default:
 		log.Error("a paid order is not launched; it stays open and is offered again", "paid_at", order.CreatedAt, "error", launchErr)
 		err = s.NoteLaunch(ctx, order.ID, store.LaunchWaits, outcome == launchStopped)
+		if failed := (*changeFailedError)(nil); errors.As(launchErr, &failed) {
+			err = errors.Join(err, s.NoteChangeFailure(ctx, order.ID, failed.reason))
+		}
 	}
 	if err != nil {
 		log.Error("the state of a paid order is not written down; the next sweep asks again", "error", err)

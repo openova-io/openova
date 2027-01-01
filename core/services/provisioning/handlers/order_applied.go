@@ -46,15 +46,20 @@ func (a *OrganizationAPI) applyOrder(ctx context.Context, slug, id string, body 
 	return err
 }
 
+// orderTooOld is when an order is not written any more, whatever held it up. The
+// tenant service sends it again 7 hours after it went out (orderOutcomeWait), or
+// lets it be paid back then, and relies on the former one having no effect.
+const orderTooOld = Day2GiveUpAfter + 30*time.Minute
+
 // orderEnded tells the tenant service what became of a paid order; failure is
 // "" when the Organization's file carries it. The tenant service keeps the order
 // open until it hears that, so an event that names its order never ends without
 // this answer.
-func (h *Handler) orderEnded(ctx context.Context, tenantID, orderID, failure string) error {
-	if tenantID == "" || orderID == "" {
+func (h *Handler) orderEnded(ctx context.Context, event *events.Event, orderID, failure string) error {
+	if event.TenantID == "" || orderID == "" {
 		return nil
 	}
-	return h.publishEvent(ctx, "provision.order_ended", tenantID, events.ProvisionOrderEndedPayload{OrderID: orderID, Error: failure})
+	return h.publishEvent(ctx, "provision.order_ended", event.TenantID, events.ProvisionOrderEndedPayload{OrderID: orderID, Error: failure, AskedAt: event.Timestamp})
 }
 
 // handleOrderApplied is the consumer of tenant.order_applied. A transient
@@ -72,7 +77,7 @@ func (h *Handler) handleOrderApplied(ctx context.Context, event *events.Event) e
 	if !validTenantSlug(slug) || !ok || data.OrderedAt.IsZero() {
 		slog.Error("tenant.order_applied consumer: refused, it names no slug, no purchase or no time of the order",
 			"tenant_id", data.ID, "slug", slug, "event_id", event.ID)
-		return h.orderEnded(ctx, event.TenantID, data.OrderID, "the order names no address, no purchase or no time")
+		return h.orderEnded(ctx, event, data.OrderID, "the order names no address, no purchase or no time")
 	}
 	if h.OrganizationAPI == nil {
 		return errors.New("tenant.order_applied: the catalyst-api client is not configured")
@@ -80,19 +85,23 @@ func (h *Handler) handleOrderApplied(ctx context.Context, event *events.Event) e
 	if told, err := h.answered(ctx, "provision.order_ended"); err != nil || told {
 		return err
 	}
+	if time.Since(event.Timestamp) >= orderTooOld {
+		slog.Error("tenant.order_applied consumer: too old, it is not written; the order stays open", "slug", slug, "order_id", data.OrderID, "sent_at", event.Timestamp)
+		return h.orderEnded(ctx, event, data.OrderID, "provisioning got the order too late")
+	}
 	err := h.OrganizationAPI.applyOrder(ctx, slug, strings.TrimSpace(data.ID), orderRequest{
 		PlanSlug: strings.ToLower(strings.TrimSpace(data.PlanID)), Commerce: commerce, OrderedAt: data.OrderedAt,
 	})
 	if err == nil {
 		slog.Info("tenant.order_applied consumer: the Organization's file carries the order", "slug", slug, "tenant_id", data.ID, "order_id", data.OrderID, "plan", data.PlanID)
-		return h.orderEnded(ctx, event.TenantID, data.OrderID, "")
+		return h.orderEnded(ctx, event, data.OrderID, "")
 	}
 	if transientChange(err) && time.Since(event.Timestamp) < Day2GiveUpAfter {
 		slog.Warn("tenant.order_applied consumer: not written yet; the event comes again", "slug", slug, "order_id", data.OrderID, "error", err)
 		return err
 	}
 	slog.Error("tenant.order_applied consumer: a paid order is not in the Organization's file; it stays open", "slug", slug, "tenant_id", data.ID, "order_id", data.OrderID, "plan", data.PlanID, "error", err)
-	return h.orderEnded(ctx, event.TenantID, data.OrderID, err.Error())
+	return h.orderEnded(ctx, event, data.OrderID, err.Error())
 }
 
 // changesOrganization reports whether an order.placed is for an Organization

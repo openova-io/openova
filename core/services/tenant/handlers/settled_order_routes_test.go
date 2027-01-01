@@ -94,6 +94,8 @@ var walkedRoutes = map[string]routeWalk{
 	"PUT /tenant/admin/tenants/{id}/status": {
 		body: `{"status":"provisioning"}`, starts: everyLaunch, says: everyLaunch,
 	},
+	"GET /tenant/internal/tenants/{id}/orders/{order}/withdraw":  {},
+	"POST /tenant/internal/tenants/{id}/orders/{order}/withdraw": {},
 }
 
 // An Organization starts only when its order is settled, whichever route asks:

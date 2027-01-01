@@ -175,3 +175,16 @@ export function planLabel(plans: readonly Plan[], org: PlanRecord): string {
   if (!orderSettled(org)) return '';
   return planFor(plans, org.plan_id, org.package_sku)?.name ?? (org.package_sku || org.plan_id || '').toUpperCase();
 }
+
+/** What the owner reads while a change he paid is not in force: which one, since when, and what holds until then. */
+export function pendingChange(
+  plans: readonly Plan[],
+  org: PlanRecord & { pending_order?: { package_sku?: string; ordered_at?: string } },
+): string {
+  const { package_sku: sku, ordered_at: at } = org.pending_order ?? {};
+  const what = sku && sku !== org.package_sku
+    ? `to plan ${planFor(plans, '', sku)?.name ?? sku.toUpperCase()}`
+    : 'of your add-ons or applications';
+  const since = at ? `, ordered on ${new Date(at).toLocaleString()},` : '';
+  return `Your change ${what}${since} is paid and not in force yet. It is tried again by itself; until it is in force, your Organization stays on its present plan.`;
+}

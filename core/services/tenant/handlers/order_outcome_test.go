@@ -18,7 +18,7 @@ import (
 // orderEnds delivers provisioning's word about an order; failure "" is a success.
 func orderEnds(t *testing.T, h *Handler, order, failure string) {
 	t.Helper()
-	e, err := events.NewEvent("provision.order_ended", "provisioning", "t-1", events.ProvisionOrderEndedPayload{OrderID: order, Error: failure})
+	e, err := events.NewEvent("provision.order_ended", "provisioning", "t-1", events.ProvisionOrderEndedPayload{OrderID: order, Error: failure, AskedAt: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,4 +174,63 @@ func TestAStartDoesNotCloseAPendingChange(t *testing.T) {
 	if org := theOrg(t, db); org.OrderID != "ord-2" {
 		t.Errorf("record = %+v", org)
 	}
+}
+
+// outcome is provisioning's word about the try that began at asked.
+func outcome(t *testing.T, h *Handler, asked time.Time, failure string) error {
+	t.Helper()
+	e, err := events.NewEvent("provision.order_ended", "provisioning", "t-1", events.ProvisionOrderEndedPayload{OrderID: "ord-2", Error: failure, AskedAt: asked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return (&ConsumerHandler{Store: h.Store}).onOrderEnded(t.Context(), e)
+}
+
+// The process ended after the purchase left and before the installs and
+// removals did, and provisioning was quick: the order is not closed without its
+// applications. Its outcome comes again until the next offer sent them.
+func TestAnOutcomeWaitsUntilTheWholeOrderWentOut(t *testing.T) {
+	h, db, sent := changeService(t, ownersOrg())
+	h.Producer = &failsAt{n: 1}
+	if code, _ := offerOrder(t, h, ord2); code != http.StatusServiceUnavailable {
+		t.Fatalf("answer = %d, want 503", code)
+	}
+	for _, failure := range []string{"", "the reason"} {
+		if err := outcome(t, h, time.Now(), failure); err == nil {
+			t.Errorf("outcome %q before the applications were asked for: taken, want it again", failure)
+		}
+	}
+	if org := theOrg(t, db); org.OrderID != "ord-1" || org.PendingOrder == nil {
+		t.Fatalf("record = %+v, want the order open", org)
+	}
+	h.Producer = sent
+	offered(t, h, "applying")
+	if n := len(sent.published); n != 3 {
+		t.Errorf("%d events, want the whole change", n)
+	}
+	if err := outcome(t, h, time.Now(), ""); err != nil {
+		t.Error(err)
+	}
+	offered(t, h, "")
+}
+
+// The failure of an earlier try, delivered late, does not end the one that is
+// under way; its success does, since the file carries the order then.
+func TestALateFailureOfAnEarlierTryEndsNothing(t *testing.T) {
+	h, db, _ := changeService(t, ownersOrg())
+	offered(t, h, "applying")
+	first := time.Now()
+	orderEnds(t, h, "ord-2", "the reason")
+	wentOut(t, h, orderRetryAfter)
+	offered(t, h, "failed")
+	if err := outcome(t, h, first, "the reason"); err != nil {
+		t.Fatal(err)
+	}
+	if p := theOrg(t, db).PendingOrder; p == nil || p.Ended {
+		t.Errorf("pending = %+v, want the second try under way", p)
+	}
+	if err := outcome(t, h, first, ""); err != nil {
+		t.Fatal(err)
+	}
+	offered(t, h, "")
 }
