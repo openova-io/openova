@@ -150,11 +150,12 @@ func offerOrder(t *testing.T, h *Handler, body string) (int, map[string]any) {
 
 // A settled change order reaches the same Organization whole: plan, add-ons
 // (also fewer), the app that comes and the one that goes. An app the order does
-// not name (mysql) stays.
+// not name (mysql) stays. The record names it once provisioning says that it is
+// in force.
 func TestAChangeOrderIsAppliedOnceAndWhole(t *testing.T) {
 	h, db, sent := changeService(t, ownersOrg())
 	code, answer := offerOrder(t, h, ord2)
-	if code != http.StatusOK || answer["order_id"] != "ord-2" || answer["status"] != statusActive || answer["launched"] != false {
+	if code != http.StatusOK || answer["order_id"] != nil || answer["change"] != "applying" || answer["status"] != statusActive || answer["launched"] != false {
 		t.Fatalf("answer = %d %v", code, answer)
 	}
 	want := []string{"tenant.order_applied", "tenant.app_uninstall_requested", "tenant.app_install_requested"}
@@ -180,6 +181,10 @@ func TestAChangeOrderIsAppliedOnceAndWhole(t *testing.T) {
 			t.Errorf("event %d = %v", i, data)
 		}
 	}
+	if org := theOrg(t, db); org.PlanID != "s" || org.OrderID != "ord-1" {
+		t.Errorf("record before the outcome = %+v", org)
+	}
+	orderEnds(t, h, "ord-2", "")
 	org := theOrg(t, db)
 	if org.PlanID != "m" || org.PackageSKU != "plan.m" || org.OrderID != "ord-2" || !reflect.DeepEqual(org.AddOns, []string{"addon.dedicated-ip"}) ||
 		!reflect.DeepEqual(org.AppStates, map[string]string{"app-wp": appStateUninstalling, "app-gh": appStateInstalling}) {
@@ -221,12 +226,14 @@ func TestAChangeOrderIsDoneOnlyWhenItsEventsLeft(t *testing.T) {
 		if code, answer := offerOrder(t, h, ord2); code != http.StatusServiceUnavailable || answer["order_id"] != nil {
 			t.Fatalf("event %d is not taken: %d %v, want 503", n, code, answer)
 		}
-		if org := theOrg(t, db); org.PlanID != "s" || org.OrderID != "ord-1" || len(org.AppStates) > 0 ||
+		if org := theOrg(t, db); org.PlanID != "s" || org.OrderID != "ord-1" || len(org.AppStates) > 0 || org.PendingOrder != nil ||
 			!reflect.DeepEqual(org.Apps, []string{"app-wp", "app-my"}) || !reflect.DeepEqual(org.AddOns, []string{"addon.backup"}) {
 			t.Fatalf("event %d is not taken, and the record says: %+v", n, org)
 		}
 		h.Producer = sent
-		if code, _ := offerOrder(t, h, ord2); code != http.StatusOK || len(sent.published) != 3 || theOrg(t, db).OrderID != "ord-2" {
+		code, _ := offerOrder(t, h, ord2)
+		orderEnds(t, h, "ord-2", "")
+		if code != http.StatusOK || len(sent.published) != 3 || theOrg(t, db).OrderID != "ord-2" {
 			t.Errorf("offered again after event %d: %d, events %v", n, code, eventTypes(sent))
 		}
 	}

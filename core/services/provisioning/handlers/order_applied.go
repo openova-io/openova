@@ -29,19 +29,38 @@ type orderRequest struct {
 // applyOrder writes the purchase of the Organization slug, whose id is id,
 // through catalyst-api. nil: committed, or nothing to commit (the order was
 // already there, or a later one is). Any other answer, or none, is a
-// *changeError classified like a day-2 change (transientChange).
+// *changeError classified like a day-2 change (transientChange). A conflict is
+// transient here as well: others wrote the file at the same time, and nothing
+// is wrong with the order.
 func (a *OrganizationAPI) applyOrder(ctx context.Context, slug, id string, body orderRequest) error {
 	path, err := organizationPath(slug, id, "/order")
 	if err != nil {
 		return err
 	}
 	status, answer, err := a.call(ctx, http.MethodPut, path, body)
-	return changeAnswer("write the order of the Organization "+slug, status, answer, err)
+	err = changeAnswer("write the order of the Organization "+slug, status, answer, err)
+	var refused *changeError
+	if errors.As(err, &refused) && refused.code == "conflict" {
+		refused.transient = true
+	}
+	return err
+}
+
+// orderEnded tells the tenant service what became of a paid order; failure is
+// "" when the Organization's file carries it. The tenant service keeps the order
+// open until it hears that, so an event that names its order never ends without
+// this answer.
+func (h *Handler) orderEnded(ctx context.Context, tenantID, orderID, failure string) error {
+	if tenantID == "" || orderID == "" {
+		return nil
+	}
+	return h.publishEvent(ctx, "provision.order_ended", tenantID, events.ProvisionOrderEndedPayload{OrderID: orderID, Error: failure})
 }
 
 // handleOrderApplied is the consumer of tenant.order_applied. A transient
-// answer naks the event until Day2GiveUpAfter has passed since the order was
-// applied; a refusal is an error in the log and never comes again by itself.
+// answer naks the event until Day2GiveUpAfter has passed since the order went
+// out. After that, and after a refusal, the answer is a failure: the order
+// stays open and the tenant service sends it again.
 func (h *Handler) handleOrderApplied(ctx context.Context, event *events.Event) error {
 	var data events.TenantOrderAppliedPayload
 	if err := json.Unmarshal(event.Data, &data); err != nil {
@@ -53,24 +72,27 @@ func (h *Handler) handleOrderApplied(ctx context.Context, event *events.Event) e
 	if !validTenantSlug(slug) || !ok || data.OrderedAt.IsZero() {
 		slog.Error("tenant.order_applied consumer: refused, it names no slug, no purchase or no time of the order",
 			"tenant_id", data.ID, "slug", slug, "event_id", event.ID)
-		return nil
+		return h.orderEnded(ctx, event.TenantID, data.OrderID, "the order names no address, no purchase or no time")
 	}
 	if h.OrganizationAPI == nil {
 		return errors.New("tenant.order_applied: the catalyst-api client is not configured")
+	}
+	if told, err := h.answered(ctx, "provision.order_ended"); err != nil || told {
+		return err
 	}
 	err := h.OrganizationAPI.applyOrder(ctx, slug, strings.TrimSpace(data.ID), orderRequest{
 		PlanSlug: strings.ToLower(strings.TrimSpace(data.PlanID)), Commerce: commerce, OrderedAt: data.OrderedAt,
 	})
 	if err == nil {
 		slog.Info("tenant.order_applied consumer: the Organization's file carries the order", "slug", slug, "tenant_id", data.ID, "order_id", data.OrderID, "plan", data.PlanID)
-		return nil
+		return h.orderEnded(ctx, event.TenantID, data.OrderID, "")
 	}
 	if transientChange(err) && time.Since(event.Timestamp) < Day2GiveUpAfter {
 		slog.Warn("tenant.order_applied consumer: not written yet; the event comes again", "slug", slug, "order_id", data.OrderID, "error", err)
 		return err
 	}
-	slog.Error("tenant.order_applied consumer: a paid order is not in the Organization's file", "slug", slug, "tenant_id", data.ID, "order_id", data.OrderID, "plan", data.PlanID, "error", err)
-	return nil
+	slog.Error("tenant.order_applied consumer: a paid order is not in the Organization's file; it stays open", "slug", slug, "tenant_id", data.ID, "order_id", data.OrderID, "plan", data.PlanID, "error", err)
+	return h.orderEnded(ctx, event.TenantID, data.OrderID, err.Error())
 }
 
 // changesOrganization reports whether an order.placed is for an Organization

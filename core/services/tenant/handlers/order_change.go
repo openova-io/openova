@@ -95,6 +95,12 @@ func (h *Handler) OrderCheck(w http.ResponseWriter, r *http.Request) {
 	if !h.checkPlanStep(r.Context(), w, t, req, pkg) || !h.checkChange(r.Context(), w, t, req, pkg) {
 		return
 	}
+	if t.OrderPending(t.OrderID) {
+		// A launch put the purchase onto the record and the order is not in force
+		// yet. Naming it here would let billing take the next one.
+		refuseChange(w, "order-pending", "An earlier order of this Organization is paid and is still being applied. Nothing was charged now. Order again when it is done.")
+		return
+	}
 	respond.OK(w, map[string]any{"status": "ok", "order_id": t.OrderID, "slug": t.Slug})
 }
 
@@ -351,26 +357,48 @@ var (
 	errAppsHandedOver = errors.New("an application of this order is just being changed")
 	// errChangeNotThere: the order is not on the record; it has to be offered again.
 	errChangeNotThere = errors.New("the Organization does not have the change yet")
+	// errOrderOut: the order is with provisioning, or failed a moment ago.
+	errOrderOut = errors.New("the change order is being applied")
+	// errOtherOrder: one paid change after the other.
+	errOtherOrder = errors.New("another paid order of the Organization is not in force yet")
 	// errNoOrderTime: without its time nobody can say which order is the later one.
 	errNoOrderTime = errors.New("the change order does not say when it was placed")
 )
 
-// hasOrder: the record names this order, or one that was placed later.
+const (
+	// orderOutcomeWait is when an order that provisioning says nothing about goes
+	// out again. Provisioning itself tries for 6 hours and then says that it gave
+	// up, so that after this time no answer is on its way.
+	orderOutcomeWait = 7 * time.Hour
+	// orderRetryAfter is the pause after a failure.
+	orderRetryAfter = 15 * time.Minute
+
+	orderWithoutOutcome = "provisioning did not say what became of the order"
+)
+
+// hasOrder: this order, or one that was placed later, is in force. An order on
+// its way is not, also when a launch wrote its purchase onto the record.
 func hasOrder(t *store.Tenant, c store.Commerce) bool {
+	if t.OrderPending(c.OrderID) {
+		return false
+	}
 	return t.OrderID == c.OrderID || t.OrderedAt != nil && !t.OrderedAt.Before(*c.OrderedAt)
 }
 
 // applyChangeOrder brings the settled change order to its Organization and
-// returns the record after it. An error says that the order is not there yet:
-// billing keeps it open and offers it again.
+// returns the record after it: the order is in force (hasOrder), or on its way
+// (store.PendingOrder). An error says that it did not go out. Billing keeps the
+// order open until it is in force, and offers it again.
 //
 // The hand-over is at least once, and the record names the order LAST: first
-// the applications are marked, then everything goes to provisioning, then the
-// record takes the purchase. A process that ends in between leaves a record
-// without the order, and the next offer does it all again. That is safe, since
-// the event carries a whole purchase with its time and not a difference, and
-// since an application whose request was lost goes back by itself
-// (store.AppUndo). nil and no error: there is no record.
+// the record holds it as pending and marks the applications, then everything
+// goes to provisioning, and when provisioning says that the Organization's file
+// carries the order, the record takes the purchase (onOrderEnded). A process
+// that ends in between leaves a pending order that did not go out, and the next
+// offer does it all again. That is safe, since the event carries a whole
+// purchase with its time and not a difference, and since an application whose
+// request was lost goes back by itself (store.AppUndo). nil and no error: there
+// is no record.
 func (h *Handler) applyChangeOrder(ctx context.Context, id string, launch launchRequest) (*store.Tenant, error) {
 	bought := launchCommerce(launch)
 	if bought.OrderID == "" {
@@ -396,28 +424,45 @@ func (h *Handler) applyChangeOrder(ctx context.Context, id string, launch launch
 		}
 	}
 	_, err = h.organizations().Change(ctx, id, h.changeByOrder(launch, bought, known))
-	if err != nil && !errors.Is(err, errHasLaterOrder) {
+	if err != nil && !errors.Is(err, errHasLaterOrder) && !errors.Is(err, errOrderOut) {
 		return nil, err
 	}
-	// Whether the purchase got onto the record is read, not assumed: a failed
-	// last write is only logged by the store.
+	// Whether the order went out is read, not assumed: a failed last write is
+	// only logged by the store.
 	t, err = h.organizations().GetTenant(ctx, id)
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("read the organization again: %w", err)
-	case t != nil && t.Status != statusDeleted && !hasOrder(t, bought):
+	case t != nil && t.Status != statusDeleted && !hasOrder(t, bought) &&
+		!(t.OrderPending(bought.OrderID) && t.PendingOrder.SentAt != nil):
 		return nil, errChangeNotThere
 	}
 	return t, nil
 }
 
+// goesOut reports whether a pending order goes to provisioning now: it never
+// did, its last failure is a while ago, or nobody said what became of it.
+func goesOut(p *store.PendingOrder, now time.Time) bool {
+	switch {
+	case p == nil || p.SentAt == nil:
+		return true
+	case p.Ended:
+		return now.Sub(*p.SentAt) >= orderRetryAfter
+	}
+	return now.Sub(*p.SentAt) >= orderOutcomeWait
+}
+
 // changeByOrder is the change a settled order makes on a running Organization.
+// An order that went out before sends its purchase alone: its applications were
+// asked for then, each has its own outcome, and a second removal could take one
+// the customer installed again since.
 func (h *Handler) changeByOrder(launch launchRequest, bought store.Commerce, known []catalog.App) store.Change {
 	var (
 		plan    appChange
 		before  []string
 		request int64
 		ordered []string
+		former  *store.PendingOrder
 	)
 	if launch.Cart != nil {
 		ordered = launch.Cart.Apps
@@ -429,6 +474,26 @@ func (h *Handler) changeByOrder(launch launchRequest, bought store.Commerce, kno
 			}
 			if hasOrder(t, bought) {
 				return errHasLaterOrder
+			}
+			now := time.Now().UTC()
+			former = t.PendingOrder
+			if former != nil && !t.OrderPending(bought.OrderID) {
+				return errOtherOrder
+			}
+			if !goesOut(former, now) {
+				return errOrderOut
+			}
+			t.PendingOrder = &store.PendingOrder{OrderID: bought.OrderID, Bought: bought}
+			if former != nil {
+				t.PendingOrder.Failure = former.Failure
+			}
+			if former != nil && former.SentAt != nil {
+				t.PendingOrder.SentAt = &now
+				if !former.Ended {
+					t.PendingOrder.Failure = orderWithoutOutcome
+				}
+				plan, request = appChange{}, 0
+				return nil
 			}
 			before = slices.Clone(t.Apps)
 			plan = planAppChange(t, ordered, launch.Change.RemoveApps, known)
@@ -454,10 +519,20 @@ func (h *Handler) changeByOrder(launch launchRequest, bought store.Commerce, kno
 			}
 			return announceChangeOrder(ctx, out, &after, *bought.OrderedAt, plan, before, request)
 		},
-		TakeBack: func(t *store.Tenant) { t.TakeBackAppRequest(request) },
+		TakeBack: func(t *store.Tenant) {
+			t.TakeBackAppRequest(request)
+			if t.OrderPending(bought.OrderID) {
+				t.PendingOrder = former
+			}
+		},
+		// The outcome may have come before this: then the order is not pending any
+		// more, or has ended.
 		Taken: func(t *store.Tenant) {
 			t.AppRequestTaken(request)
-			t.ApplyPurchase(bought)
+			if t.OrderPending(bought.OrderID) && t.PendingOrder.SentAt == nil {
+				now := time.Now().UTC()
+				t.PendingOrder.SentAt = &now
+			}
 		},
 	}
 }
@@ -518,7 +593,8 @@ func announceChangeOrder(ctx context.Context, out store.Events, t *store.Tenant,
 
 // launchChange answers billing's offer of a settled change order. order_id is
 // the offered order once the Organization has it or a later one; billing closes
-// the order on that and on nothing else.
+// the order on that and on nothing else. Until then `change` says that the order
+// is on its way ("applying"), or that a try failed and why ("failed").
 func (h *Handler) launchChange(w http.ResponseWriter, r *http.Request, id string, launch launchRequest) {
 	t, err := h.applyChangeOrder(r.Context(), id, launch)
 	if err != nil {
@@ -534,10 +610,16 @@ func (h *Handler) launchChange(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 	answer := map[string]any{"id": id, "launched": false, "status": t.Status}
-	if t.Status != statusDeleted {
+	switch {
+	case t.Status == statusDeleted:
+	case !t.OrderPending(launch.OrderID):
 		answer["order_id"] = launch.OrderID
+	case t.PendingOrder.Failure != "":
+		answer["change"], answer["reason"] = "failed", t.PendingOrder.Failure
+	default:
+		answer["change"] = "applying"
 	}
-	slog.Info("internal launch: the change order is on the Organization",
-		"tenant_id", id, "order_id", launch.OrderID, "status", t.Status)
+	slog.Info("internal launch: a change order was offered", "tenant_id", id,
+		"order_id", launch.OrderID, "status", t.Status, "in_force", answer["order_id"] != nil)
 	respond.JSON(w, http.StatusOK, answer)
 }

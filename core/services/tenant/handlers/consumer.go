@@ -106,6 +106,8 @@ func (c *ConsumerHandler) Start(ctx context.Context, consumer events.BrokerSubsc
 			return c.onTenantRemoved(ctx, event)
 		case "provision.tenant_failed":
 			return c.onTenantFailed(ctx, event)
+		case "provision.order_ended":
+			return c.onOrderEnded(ctx, event)
 		default:
 			return nil
 		}
@@ -487,6 +489,37 @@ func (c *ConsumerHandler) onTenantFailed(ctx context.Context, event *events.Even
 		return err
 	}
 	slog.Warn("tenant deletion failed", "tenant_id", event.TenantID, "record_changed", changed, "reason", p.Error)
+	return nil
+}
+
+// onOrderEnded writes what became of a paid change of the Organization. With a
+// success the record takes the purchase and names the order, on which billing
+// closes it. A failure stays on the record with its reason: the order is open,
+// and applyChangeOrder sends it again at one of billing's next offers.
+func (c *ConsumerHandler) onOrderEnded(ctx context.Context, event *events.Event) error {
+	var p events.ProvisionOrderEndedPayload
+	if event.TenantID == "" || !c.unmarshalPayload(event, "provision.order_ended", &p) {
+		return nil
+	}
+	_, err := c.organizations().Change(ctx, event.TenantID, store.Change{Edit: func(t *store.Tenant) error {
+		if !t.OrderEnded(p.OrderID, p.Error) {
+			return errNothingNew
+		}
+		return nil
+	}})
+	switch {
+	case errors.Is(err, store.ErrTenantNotFound), errors.Is(err, errNothingNew):
+		logWithoutEffect(event, event.TenantID, "")
+		return nil
+	case err != nil:
+		slog.Error("failed to write the end of a paid order", "tenant_id", event.TenantID, "order_id", p.OrderID, "error", err)
+		return err
+	case p.Error != "":
+		slog.Error("a paid order is not in force; it stays open and goes out again",
+			"tenant_id", event.TenantID, "order_id", p.OrderID, "reason", p.Error)
+	default:
+		slog.Info("a paid order is in force", "tenant_id", event.TenantID, "order_id", p.OrderID)
+	}
 	return nil
 }
 

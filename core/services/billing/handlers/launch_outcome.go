@@ -23,6 +23,9 @@ const (
 	// launchStarts: its launch was taken, by this offer or before, and it is
 	// being set up. That can still fail.
 	launchStarts
+	// launchApplies: the order changes an Organization that runs, and the change
+	// is on its way. That can still fail, and the customer has nothing of it yet.
+	launchApplies
 	// launchStopped: a launch was taken and it is not active: its setup was
 	// called failed, it is suspended, or the launch was announced and did not
 	// go out as a whole. The customer may use it all the same.
@@ -41,14 +44,17 @@ const (
 //
 // change is the id of an order that changes a running Organization, else "". The
 // state of the Organization does not say that it has the change; only an answer
-// that names the order does. A service that does not know changes names none, so
-// the order stays open until one does.
+// that names the order does. Until then the answer says "applying", or "failed"
+// with the reason of the last try. A service that does not know changes says
+// neither, and the order stays open until one does.
 func readLaunchAnswer(resp *http.Response, change string) (launchOutcome, error) {
 	var answer struct {
 		Launched  bool   `json:"launched"`
 		Announced bool   `json:"announced"`
 		Status    string `json:"status"`
 		OrderID   string `json:"order_id"`
+		Change    string `json:"change"`
+		Reason    string `json:"reason"`
 		Error     string `json:"error"`
 	}
 	err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer)
@@ -66,6 +72,10 @@ func readLaunchAnswer(resp *http.Response, change string) (launchOutcome, error)
 		return launchNoRecord, nil
 	case resp.StatusCode == http.StatusNotFound:
 		return launchWaits, fmt.Errorf("the tenant service answered 404 without a reason")
+	case change != "" && answer.Status != "deleted" && answer.OrderID != change && answer.Change == "applying":
+		return launchApplies, nil
+	case change != "" && answer.Status != "deleted" && answer.OrderID != change && answer.Change == "failed":
+		return launchWaits, fmt.Errorf("the change failed and is tried again: %s", answer.Reason)
 	case change != "" && answer.Status != "deleted" && answer.OrderID != change:
 		return launchWaits, fmt.Errorf("the Organization does not have the change yet")
 	case answer.Status == "active":
@@ -92,7 +102,8 @@ type launchRecorder interface {
 // deleted: paid back if no launch of it was ever taken, marked for a person to
 // decide otherwise (store.CloseDeletedOrder). Else the order stays open: it is
 // offered again, and is marked in the sovereign-admin's list of orders unless its
-// Organization is being set up.
+// Organization is being set up or changed. An order whose change is on its way
+// was not taken yet: when its Organization is deleted first, it is paid back.
 // What cannot be written down here is found again by the next sweep.
 func recordLaunch(ctx context.Context, s launchRecorder, order *store.Order, outcome launchOutcome, launchErr error) {
 	log := slog.With("tenant_id", order.TenantID, "order_id", order.ID)
@@ -104,6 +115,8 @@ func recordLaunch(ctx context.Context, s launchRecorder, order *store.Order, out
 		err = s.NoteLaunch(ctx, order.ID, store.LaunchDone, true)
 	case launchStarts:
 		err = s.NoteLaunch(ctx, order.ID, store.LaunchStarts, true)
+	case launchApplies:
+		err = s.NoteLaunch(ctx, order.ID, store.LaunchStarts, false)
 	case launchDeleted, launchNoRecord:
 		var paidBack bool
 		paidBack, err = s.CloseDeletedOrder(ctx, order.ID, outcome == launchNoRecord)

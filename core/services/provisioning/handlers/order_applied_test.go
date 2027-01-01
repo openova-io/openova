@@ -52,9 +52,24 @@ func TestOrderApplied_TheOrganizationsFileGetsThePurchase(t *testing.T) {
 	if string(got) != want {
 		t.Errorf("body = %s\nwant   %s", got, want)
 	}
-	if n := len(pub.events()); n != 0 {
-		t.Errorf("%d events published, want none", n)
+	if n := len(pub.events()); n != 1 || orderEnd(t, pub) != "" {
+		t.Errorf("%d events published, want the one that says the order is in the file", n)
 	}
+}
+
+// orderEnd is the failure that provision.order_ended tells of order-1, "" for a
+// success and "none" when nothing was told.
+func orderEnd(t *testing.T, pub *recordingPublisher) string {
+	t.Helper()
+	e := pub.byType("provision.order_ended")
+	if e == nil {
+		return "none"
+	}
+	var p events.ProvisionOrderEndedPayload
+	if err := json.Unmarshal(e.Data, &p); err != nil || p.OrderID != "order-1" || e.TenantID != "tenant-abc" {
+		t.Fatalf("event %s of %s: %v", e.Data, e.TenantID, err)
+	}
+	return p.Error
 }
 
 // TestOrderApplied_TheStoredFormIsRead: the event in the form the outbox sends
@@ -83,7 +98,8 @@ func TestOrderApplied_TheStoredFormIsRead(t *testing.T) {
 }
 
 // TestOrderApplied_ATransientAnswerComesAgain: what can succeed later naks the
-// event until the bound; what cannot is acked.
+// event until the bound; what cannot is acked, and never without the word that
+// keeps the paid order open.
 func TestOrderApplied_ATransientAnswerComesAgain(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -96,16 +112,23 @@ func TestOrderApplied_ATransientAnswerComesAgain(t *testing.T) {
 		{"an older catalyst-api has no such route", http.StatusNotFound, "404 page not found", 0, true},
 		{"the bound is reached", http.StatusServiceUnavailable, `{"error":"git-unavailable"}`, Day2GiveUpAfter + time.Minute, false},
 		{"the Organization is gone", http.StatusNotFound, `{"error":"no-organization"}`, 0, false},
-		{"the plan is refused", http.StatusUnprocessableEntity, `{"error":"unknown-plan"}`, 0, false},
+		{"others write the file", http.StatusConflict, `{"error":"conflict"}`, 0, true},
+		{"others write the file for hours", http.StatusConflict, `{"error":"conflict"}`, Day2GiveUpAfter + time.Minute, false},
+		{"the Organization has no id", http.StatusConflict, `{"error":"organization-without-id"}`, 0, false},
+		{"no right", http.StatusForbidden, `{"error":"forbidden"}`, 0, false},
+		{"the plan is refused", http.StatusUnprocessableEntity, `{"error":"plan-required"}`, 0, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			h, api, _ := apiHarness(t, c.status, c.answer)
+			h, api, pub := apiHarness(t, c.status, c.answer)
 			event := orderAppliedEvent(t, events.TenantOrderAppliedPayload{TenantCreatedPayload: orderPayload, OrderedAt: orderedAt}, time.Now().Add(-c.age))
 			if err := h.handleOrderApplied(context.Background(), event); (err != nil) != c.again {
 				t.Errorf("error = %v, want again = %v", err, c.again)
 			}
 			if n := len(api.calls()); n != 1 {
 				t.Errorf("%d calls, want 1", n)
+			}
+			if told := orderEnd(t, pub); (told == "none") != c.again || told == "" {
+				t.Errorf("told %q, want a failure exactly when it does not come again", told)
 			}
 		})
 	}
@@ -120,12 +143,15 @@ func TestOrderApplied_AnIncompleteEventMakesNoCall(t *testing.T) {
 		"purchase": {TenantCreatedPayload: noPurchase, OrderedAt: orderedAt},
 		"time":     {TenantCreatedPayload: orderPayload},
 	} {
-		h, api, _ := apiHarness(t, http.StatusOK, `{}`)
+		h, api, pub := apiHarness(t, http.StatusOK, `{}`)
 		if err := h.handleOrderApplied(context.Background(), orderAppliedEvent(t, p, time.Now())); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 		if n := len(api.calls()); n != 0 {
 			t.Errorf("%s: %d calls, want none", name, n)
+		}
+		if told := orderEnd(t, pub); p.OrderID != "" && (told == "" || told == "none") {
+			t.Errorf("%s: told %q, want a failure", name, told)
 		}
 	}
 }

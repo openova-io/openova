@@ -295,6 +295,43 @@ func TestChangeOrder_StaysOpenUntilItsOrderIsNamed(t *testing.T) {
 	open("the service named it", false)
 }
 
+// While the change is on its way the order is open and nobody's concern; when it
+// failed, the order is open and in the sovereign-admin's list. Neither counts as
+// a launch: when the Organization is deleted first, the payment goes back.
+func TestChangeOrder_AFailedChangeIsFoundAndPaidBack(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch = answers(http.StatusOK, `{"launched":false,"status":"active","change":"applying"}`)
+	s.ordered(s.post("key-1", toXL()))
+	sees := func(when, want string, marked bool) {
+		t.Helper()
+		var state string
+		var taken bool
+		s.scan(&state, `SELECT launch_state FROM orders`)
+		s.scan(&taken, `SELECT launch_started_at IS NOT NULL FROM orders`)
+		orders, err := s.h.Store.ListRecentOrders(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state != want || taken || orders[0].LaunchWaits != marked {
+			t.Errorf("%s: %q, taken %v, marked %v; want %q, marked %v", when, state, taken, orders[0].LaunchWaits, want, marked)
+		}
+	}
+	sees("on its way", store.LaunchStarts, false)
+	s.set(func() {
+		s.launch = answers(http.StatusOK, `{"launched":false,"status":"active","change":"failed","reason":"refused"}`)
+	})
+	s.sweep()
+	sees("failed", store.LaunchWaits, true)
+	s.pending(s.post("key-2", toXL()))
+	s.set(func() { s.launch = answers(http.StatusOK, `{"launched":false,"status":"deleted"}`) })
+	s.sweep()
+	var status string
+	s.scan(&status, `SELECT status FROM orders`)
+	if status != store.OrderPaidBack {
+		t.Errorf("the order of a deleted Organization is %q, want it paid back", status)
+	}
+}
+
 // A pay-back closes the Organization for good: nobody buys a change for it from
 // its first step on, and a change itself is never one to pay back that way.
 func TestChangeOrder_AndThePayBack(t *testing.T) {
