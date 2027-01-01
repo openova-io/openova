@@ -17,74 +17,73 @@ set -euo pipefail
 
 chart_dir="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 helm="${HELM_BIN:-helm}"
+page="/devcenter-api-2.0"
 "$helm" dependency build "$chart_dir" >/dev/null 2>&1 || true
 
 out="$("$helm" template smoke "$chart_dir" --set gateway.enabled=true \
   --set gateway.host=registry.smoke.omani.works --set gateway.backendService=harbor \
   --set sso.enabled=true --set sso.sovereignFqdn=smoke.omani.works)"
+docs="$(yq -o=json -I=0 'select(.kind == "ConfigMap" or .kind == "HTTPRoute")' <<<"$out")"
 
-printf '%s' "$out" | python3 -c '
-import re, sys, yaml
+# judge <jq program>: runs it on the list of the documents with $page set. The
+# program ends with fail(<text>) or with the text of what it found in order.
+judge() {
+  local found
+  found="$(jq -rs --arg page "$page" '
+    def fail(text): "FAIL: \(text)\n" | halt_error(1);
 
-page = "/devcenter-api-2.0"
-# Only the kinds this test reads: a StatefulSet of the upstream chart
-# has a tab at the end of a line, which this parser refuses.
-docs = [yaml.safe_load(d) for d in re.split(r"^---.*$", sys.stdin.read(), flags=re.M)
-        if re.search(r"^kind: (ConfigMap|HTTPRoute)\s*$", d, flags=re.M)]
+    # The nginx.conf of the one ConfigMap whose name has this ending.
+    def conf(ending):
+      [.[] | select(.kind == "ConfigMap" and (.metadata.name | endswith(ending)))
+        | .data["nginx.conf"] // empty]
+      | if length == 1 then .[0]
+        else fail("\(length) ConfigMaps *\(ending) hold an nginx.conf, want 1") end;
 
-
-def fail(text):
-    print("FAIL: " + text, file=sys.stderr)
-    sys.exit(1)
-
-
-def conf(ending):
-    found = [d["data"]["nginx.conf"] for d in docs if d["kind"] == "ConfigMap"
-             and d["metadata"]["name"].endswith(ending) and "nginx.conf" in d.get("data", {})]
-    if len(found) != 1:
-        fail(f"{len(found)} ConfigMaps *{ending} hold an nginx.conf, want 1")
-    return found[0]
-
-
-def location(text, path):
-    """The block of the location that nginx takes for this path: the longest prefix."""
-    if re.search(r"location\s+[~^]", text):
+    # The location that nginx takes for the page: the exact one, else the longest prefix.
+    def location:
+      if test("location\\s+[~^]") then
         fail("the nginx.conf has a location by pattern, which this test does not weigh")
-    blocks = [(p, b) for eq, p, b in re.findall(r"location\s+(=\s+)?(\S+)\s*\{([^{}]*)\}", text)
-              if (path == p if eq else path.startswith(p))]
-    if not blocks:
-        fail(f"no location of the nginx.conf takes {path}")
-    return max(blocks, key=lambda b: len(b[0]))
+      else
+        [scan("location\\s+(=\\s+)?(\\S+)\\s*\\{([^{}]*)\\}")
+          | {exact: (.[0] != null), path: .[1], block: .[2]}
+          | select(.path as $at | if .exact then $page == $at else ($page | startswith($at)) end)]
+        | if length == 0 then fail("no location of the nginx.conf takes \($page)")
+          else max_by([.exact, (.path | length)]) end
+      end;
+    '"$1" <<<"$docs")"
+  # A program that found nothing to say has judged nothing.
+  [ -n "$found" ] || { echo "FAIL: a case of this test gave no answer" >&2; return 1; }
+  echo "  ok: $found"
+}
 
+judge '
+  conf("-portal") | location
+  | if .path == $page and (.block | contains("/swagger-ui-index.html"))
+      and (.block | test("auth_|return|rewrite|proxy_pass") | not)
+    then "the portal serves \($page) as a static page"
+    else fail("the portal does not serve \($page) as a page of its own: location \(.path) {\(.block)}") end'
 
-path, block = location(conf("-portal"), page)
-if path != page or "/swagger-ui-index.html" not in block or re.search(r"auth_|return|rewrite|proxy_pass", block):
-    fail(f"the portal does not serve {page} as a page of its own: location {path} {{{block}}}")
-print(f"  ok: the portal serves {page} as a static page")
+judge '
+  conf("-nginx") | location
+  | if .path == "/" and (.block | test("proxy_pass\\s+https?://portal/?;"))
+      and (.block | test("auth_|return|rewrite") | not)
+    then "the front door hands \($page) to the portal"
+    else fail("the front door does not hand \($page) to the portal: location \(.path) {\(.block)}") end'
 
-path, block = location(conf("-nginx"), page)
-if path != "/" or not re.search(r"proxy_pass\s+https?://portal/?;", block) or re.search(r"auth_|return|rewrite", block):
-    fail(f"the front door does not hand {page} to the portal: location {path} {{{block}}}")
-print(f"  ok: the front door hands {page} to the portal")
-
-routes = [d for d in docs if d["kind"] == "HTTPRoute" and "registry.smoke.omani.works" in d["spec"].get("hostnames", [])]
-if len(routes) != 1:
-    fail(f"{len(routes)} HTTPRoutes of the host of the registry, want 1")
-# The sign-in redirect is what could catch the page: a render without it proves nothing.
-if not any(f["type"] == "RequestRedirect" for r in routes[0]["spec"]["rules"] for f in r.get("filters") or []):
-    fail("the HTTPRoute was rendered without its sign-in redirect")
-taking = []
-for rule in routes[0]["spec"]["rules"]:
-    for match in rule.get("matches") or [{}]:
-        at = match.get("path") or {"type": "PathPrefix", "value": "/"}
-        prefix = at["value"].rstrip("/")
-        if at["type"] not in ("Exact", "PathPrefix"):
-            fail(f"the HTTPRoute matches by {at}, which this test does not weigh")
-        if page == at["value"] or (at["type"] == "PathPrefix" and (page + "/").startswith(prefix + "/")):
-            taking.append((at["value"], [f["type"] for f in rule.get("filters") or []], [b["name"] for b in rule.get("backendRefs") or []]))
-if taking != [("/", [], ["harbor"])]:
-    fail(f"the rules of the HTTPRoute that take {page} are {taking}, want the one of all paths to the front door")
-print(f"  ok: the HTTPRoute sends {page} to the front door and redirects nothing")
-'
+judge '
+  [.[] | select(.kind == "HTTPRoute" and (.spec.hostnames // [] | index("registry.smoke.omani.works") != null))]
+  | if length != 1 then fail("\(length) HTTPRoutes of the host of the registry, want 1") else .[0].spec.rules end
+  # The sign-in redirect is what could catch the page: a render without it proves nothing.
+  | if any(.[].filters[]?; .type == "RequestRedirect") then .
+    else fail("the HTTPRoute was rendered without its sign-in redirect") end
+  | [.[] | . as $rule | (.matches // [] | if length == 0 then [{}] else . end)[]
+      | (.path // {type: "PathPrefix", value: "/"}) as $at
+      | if $at.type != "Exact" and $at.type != "PathPrefix"
+        then fail("the HTTPRoute matches by \($at), which this test does not weigh") else . end
+      | select($page == $at.value or ($at.type == "PathPrefix"
+          and ($page + "/" | startswith(($at.value | sub("/+$"; "")) + "/"))))
+      | [$at.value, [$rule.filters[]?.type], [$rule.backendRefs[]?.name]]]
+  | if . == [["/", [], ["harbor"]]] then "the HTTPRoute sends \($page) to the front door and redirects nothing"
+    else fail("the rules of the HTTPRoute that take \($page) are \(.), want the one of all paths to the front door") end'
 
 echo "[bp-harbor public page] All cases PASS"

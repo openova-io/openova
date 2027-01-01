@@ -172,12 +172,7 @@ echo "  PASS"
 # Case 9: an installed Sovereign takes the realm up as well: the import runs
 # after an upgrade, not only after the first install.
 echo "[g117-5-tier1-sso-clients] Case 9: the realm import runs after an upgrade"
-hooks="$(printf '%s' "$out" | python3 -c "
-import yaml, sys
-for d in yaml.safe_load_all(sys.stdin):
-    if d and d.get('kind') == 'Job' and 'keycloak-config-cli' in d['metadata']['name']:
-        print(d['metadata'].get('annotations', {}).get('helm.sh/hook', ''))
-")"
+hooks="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("keycloak-config-cli"))) | .metadata.annotations["helm.sh/hook"]' <<<"$out")"
 case ",${hooks// /}," in
   *,post-upgrade,*) echo "  PASS" ;;
   *) echo "FAIL: the realm import Job has the hooks '${hooks}', want post-upgrade among them" >&2; exit 1 ;;
