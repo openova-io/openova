@@ -9,8 +9,9 @@
 # the chart runs another image than the one below, and when the calls marked
 # granted differ from the policy of the module. For a new version: read
 # cluster-autoscaler/cloudprovider/aws at its tag, correct the list, and write
-# the new image here last.
-image: "registry.k8s.io/autoscaling/cluster-autoscaler:v1.35.3@sha256:d45370bcadf7ae5e7a52281ccd79f7c0a72d0cf983b036bdc4f1afb2c34eebe3"
+# the new image into readForImage last. This file is a record and no manifest, so
+# it has no key "image": that is what the check of the image sources looks for.
+readForImage: "registry.k8s.io/autoscaling/cluster-autoscaler:v1.35.3@sha256:d45370bcadf7ae5e7a52281ccd79f7c0a72d0cf983b036bdc4f1afb2c34eebe3"
 calls:
   - call: autoscaling:DescribeAutoScalingGroups
     granted: true

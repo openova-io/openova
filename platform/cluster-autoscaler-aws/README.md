@@ -10,7 +10,7 @@ region that has a node pool with bounds.
    the image v1.35.3, pinned by tag and digest. Take the image line of the
    cluster's Kubernetes version, and read its cloud calls first
    ([`cloud-calls.yaml`](cloud-calls.yaml)): a test is red until that list names
-   the image.
+   the image (its key `readForImage`).
 2. **Its role in Catalyst.** Control plane, host cluster only (namespace
    `kube-system`, on the control-plane node). It is the AWS counterpart of
    `bp-cluster-autoscaler-hcloud`. It writes one thing: the number of machines
