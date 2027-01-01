@@ -73,6 +73,17 @@ func verifyPayload(key crypto.PublicKey, payload, sig []byte) bool {
 	return false
 }
 
+// unproven is a digest without a signature of the release key that names it; every
+// other error of verifySigned is a registry that could not be read.
+type unproven struct{ text string }
+
+func (e *unproven) Error() string { return e.text }
+
+func isUnproven(err error) bool {
+	var u *unproven
+	return errors.As(err, &u)
+}
+
 // verifySigned holds that repo@d on r has a signature, at its cosign tag,
 // that verifies with key and names d. It reads nothing but r: no
 // transparency log and no other host is asked.
@@ -80,7 +91,7 @@ func verifySigned(ctx context.Context, r *registry, repo, d string, key crypto.P
 	tag := attachmentTag(d, ".sig")
 	b, _, _, err := r.manifest(ctx, repo, tag)
 	if errors.Is(err, errNotFound) {
-		return fmt.Errorf("%s/%s@%s has no signature (no tag %s): refused, the release is signed and an unsigned one is not copied", r, repo, d, tag)
+		return &unproven{fmt.Sprintf("%s/%s@%s has no signature (no tag %s): refused, the release is signed and an unsigned one is not copied", r, repo, d, tag)}
 	}
 	if err != nil {
 		return err
@@ -118,5 +129,5 @@ func verifySigned(ctx context.Context, r *registry, repo, d string, key crypto.P
 			return nil
 		}
 	}
-	return fmt.Errorf("%s/%s@%s: no signature at %s verifies with the release key and names this digest: refused", r, repo, d, tag)
+	return &unproven{fmt.Sprintf("%s/%s@%s: no signature at %s verifies with the release key and names this digest: refused", r, repo, d, tag)}
 }

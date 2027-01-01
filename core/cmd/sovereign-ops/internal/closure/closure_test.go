@@ -206,7 +206,7 @@ func TestSkipsPresentDigests(t *testing.T) {
 	want := []string{"GET /v2/" + bomRepo + "/manifests/" + version, "GET /v2/" + bomRepo + "/manifests/" + attachmentTag(x.bomD, ".sig"),
 		"GET /v2/" + bomRepo + "/blobs/" + x.layer(bomRepo, x.bomSig), "GET /v2/" + bomRepo + "/blobs/" + x.layer(bomRepo, x.bomD),
 		"GET /v2/" + kitRepo + "/manifests/" + attachmentTag(x.kit, ".sig"), "GET /v2/" + kitRepo + "/blobs/" + x.layer(kitRepo, x.kitSig)}
-	for _, a := range [][2]string{{chartRep, x.chart}, {imgRepo, x.img}, {packRep, x.pack}, {kitRepo, x.kit}, {bomRepo, x.bomD}} {
+	for _, a := range [][2]string{{chartRep, x.chart}, {imgRepo, x.img}, {imgRepo, x.imgA}, {imgRepo, x.imgB}, {packRep, x.pack}, {kitRepo, x.kit}, {bomRepo, x.bomD}} {
 		for _, s := range attachmentSuffixes {
 			want = append(want, "HEAD /v2/"+a[0]+"/manifests/"+attachmentTag(a[1], s))
 		}
