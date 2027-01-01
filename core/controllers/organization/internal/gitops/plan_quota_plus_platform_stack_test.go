@@ -554,7 +554,7 @@ func TestPlatformStack_PinnedToSources(t *testing.T) {
 	for door, vals := range map[string]map[string]any{
 		"BSS door orgTenantBPAgenity": helmReleaseValues(t, goRawString(t, bss, "const orgTenantBPAgenity = ")),
 	} {
-		for _, p := range [][]string{{"resources"}, {"toolIdentity", "resources"}, {"openovaMCP", "enabled"}, {"oidcGate", "resources"}} {
+		for _, p := range [][]string{{"resources"}, {"toolIdentity", "resources"}, {"openovaMCP", "enabled"}, {"oidcGate", "resources"}, {"initResources"}} {
 			if _, set := dig(vals, p...); set {
 				t.Errorf("%s sets %s — platformStack models bp-agenity from the chart defaults; pin the door's value instead", door, strings.Join(p, "."))
 			}
@@ -563,11 +563,16 @@ func TestPlatformStack_PinnedToSources(t *testing.T) {
 	sts := readRepo(t, "products", "agenity", "chart", "templates", "statefulset.yaml")
 	namesEqual(t, wlAgenity, podSpecContainerNames(t, sts, "bp-agenity statefulset.yaml"),
 		[]string{"workspace-home", "tool-identity-init", "chepherd", "tool-identity"})
+	// The init containers take their size from initResources, empty by default.
+	if v, _ := dig(av, "initResources"); fmt.Sprint(v) != "map[]" {
+		t.Errorf("%s: the chart now sizes its init containers (initResources = %v) — replace the zero-value shapes in platformStack with these figures", wlAgenity, v)
+	}
+	const sized = "          {{- with .Values.initResources }}\n          resources:\n"
 	for i, name := range []string{"workspace-home", "tool-identity-init"} {
 		if ag.Inits[i] != (containerShape{}) {
 			t.Errorf("%s: %s is modelled as sized %+v, but the chart leaves it unsized — the LimitRange default is what admission charges", wlAgenity, name, ag.Inits[i])
 		}
-		if strings.Contains(containerBlock(t, sts, name), "resources:") {
+		if strings.Contains(strings.Replace(containerBlock(t, sts, name), sized, "", 1), "resources:") {
 			t.Errorf("%s: the chart now sizes %s — replace the zero-value shape in platformStack with its figures (the LimitRange default no longer applies)", wlAgenity, name)
 		}
 	}

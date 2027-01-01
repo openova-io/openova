@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net"
 	"net/smtp"
 	"strings"
@@ -45,8 +46,9 @@ func (LogSender) Send(_ context.Context, to, subject, body string) error {
 	return nil
 }
 
-// SMTPSender delivers through an SMTP relay (STARTTLS when offered, PLAIN
-// auth when a user is configured).
+// SMTPSender delivers through an SMTP relay whose certificate is checked
+// (STARTTLS; only a server on the own machine may lack it), with PLAIN auth
+// when a user is configured.
 type SMTPSender struct {
 	o Options
 }
@@ -65,10 +67,17 @@ func (s *SMTPSender) Send(ctx context.Context, to, subject, body string) error {
 		return fmt.Errorf("smtp client: %w", err)
 	}
 	defer c.Close()
+	// The greeting carries the sender's own domain; a receiving server judges
+	// Go's default "localhost" as forged.
+	if err := c.Hello(s.o.From[strings.LastIndex(s.o.From, "@")+1:]); err != nil {
+		return fmt.Errorf("smtp ehlo: %w", err)
+	}
 	if ok, _ := c.Extension("STARTTLS"); ok {
 		if err := c.StartTLS(&tls.Config{ServerName: s.o.Host, MinVersion: tls.VersionTLS12}); err != nil {
 			return fmt.Errorf("smtp starttls: %w", err)
 		}
+	} else if s.o.Host != "localhost" && s.o.Host != "127.0.0.1" && s.o.Host != "::1" {
+		return fmt.Errorf("smtp: %s offers no STARTTLS: no mail is sent to a server whose certificate cannot be checked", s.o.Host)
 	}
 	if s.o.User != "" {
 		if err := c.Auth(smtp.PlainAuth("", s.o.User, s.o.Pass, s.o.Host)); err != nil {
@@ -86,7 +95,7 @@ func (s *SMTPSender) Send(ctx context.Context, to, subject, body string) error {
 		return fmt.Errorf("smtp data: %w", err)
 	}
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n",
-		s.o.From, to, subject, time.Now().UTC().Format(time.RFC1123Z), body)
+		s.o.From, to, mime.QEncoding.Encode("utf-8", subject), time.Now().UTC().Format(time.RFC1123Z), body)
 	if _, err := w.Write([]byte(msg)); err != nil {
 		return fmt.Errorf("smtp write: %w", err)
 	}

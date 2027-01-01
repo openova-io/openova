@@ -833,7 +833,7 @@ metadata:
     policies.kyverno.io/title: Pods synced out of the Organization vCluster stay in the customer scope
     policies.kyverno.io/description: >-
       Refuses a pod synced out of the vCluster that claims PriorityClass
-      {{ .PlatformPriorityClass }}.
+      {{ .PlatformPriorityClass }} or {{ .AgentPriorityClass }}.
 spec:
   validationActions: [Deny]
   autogen:
@@ -852,11 +852,11 @@ spec:
     - name: synced-out-of-the-vcluster
       expression: "'vcluster.loft.sh/managed-by' in object.metadata.?labels.orValue({})"
   validations:
-    - expression: "object.spec.?priorityClassName.orValue('') != '{{ .PlatformPriorityClass }}'"
+    - expression: "!(object.spec.?priorityClassName.orValue('') in ['{{ .PlatformPriorityClass }}', '{{ .AgentPriorityClass }}'])"
       message: >-
         A pod synced out of the Organization vCluster is the customer's and is
         admitted against {{ .ResourceQuotaName }}; it may not carry PriorityClass
-        {{ .PlatformPriorityClass }}.
+        {{ .PlatformPriorityClass }} or {{ .AgentPriorityClass }}.
 `
 
 // databasesRBACTemplate lets the org-controller read this namespace's

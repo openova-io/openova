@@ -109,7 +109,9 @@ The rest is set by the platform or by an operator, in `chart/values.yaml`:
 | `toolIdentity.readOnly` | `false` | `true`: the agents' tools read what the Organization has and change nothing (tier viewer, no acting person). |
 | `toolIdentity.project` | `""` | A project's name: the agents' tools create and change Applications of that project only. Empty = no limit: they create, and change none. `readOnly` wins over it. |
 | `toolIdentity.environment` | `""` | The one Environment the agents' tools change something in. Empty = the Organization's one Environment of its default type; with several of that type, name one. |
-| `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). |
+| `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). An install stops while the platform's admission rule `agent-pods` or its network rule `agent-pod-fence` is missing. |
+| `agentPods.name` | `""` | The program that creates these Pods, and its objects; empty = `<release>-pods`. Its account is `bp-agenity-pods` in every release, the one that the platform's admission rule names. |
+| `agentPods.ask.cpu`, `.memoryMiB` | `""`, `0` | What the cluster keeps for one agent. Empty = what the program asks by itself: `500m` and `1024`. A value needs a release of Agenity after 0.36.0. `500m` at most. |
 | `persistence.state.size` | `5Gi` | Runtime state and the workspace home (CSI default class — **local-path forbidden**, #3971). |
 
 ## Image
@@ -281,6 +283,45 @@ Organization, the agent `agenity`, tier developer, a life of at most one hour
 - A first pass runs as the init container `tool-identity-init`, so the first
   tool server already finds the key set and the bearer. It never blocks the
   Pod: when catalyst-api cannot be reached the sidecar keeps asking.
+
+## The model trial
+
+`modelTrial` in `chart/values.yaml` measures open models of the platform's
+model gateway as the model of the coding agent. It is off by default, and **no
+measurement has been taken yet**: this section says how to take one, not which
+model is best.
+
+A Job starts the image's coding agent (OpenCode) with each model on the same
+tasks, `tools/guards/cmd/agent-model-trial/tasks`, each `repeats` times in an
+empty folder. A task counts as solved when its hidden check passes, which the
+agent never sees. The log of the Job then holds the date, the version of each
+model and of the agent, and for each model the share of tasks solved, the mean
+time and the cost the gateway charged. A run the gateway did not answer stands
+as "not measured", never as unsolved.
+
+1. Make an installation of its own for it: it spends tokens of the
+   Organization and runs for hours.
+2. Issue a key for the trial alone, with
+   `POST /api/v1/organizations/<id>/model-keys` and `{"name":"agenity-trial"}`.
+3. Set `modelTrial.enabled: true` and `modelTrial.models`, for example
+   `[{name: <model at the gateway>, version: <its version>}]`.
+4. Read the log of the container `trial`. Before the first task it proves that
+   the gateway takes the key and refuses a made-up one, and that no address of
+   `closedAddresses` answers; if one does, it stops there.
+5. When the table stands in the log, withdraw the key with
+   `DELETE /api/v1/organizations/<id>/model-keys/agenity-trial`. The trial
+   waits `withdrawalWait` for it and ends well only when the gateway refuses
+   the key with 401.
+6. Keep the log: the next change of `modelTrial` or of the image replaces the
+   Job. A changed `modelTrial.run` measures again.
+
+The Pod reaches the cluster DNS and the model gateway and nothing else: the
+policy `agenity-model-trial-fence`, which the Organization controller puts into
+every Organization, selects it and denies the rest. Where the policy is missing,
+step 4 finds an open address and the trial ends before it calls a model. Only
+its container `relay` mounts the key; the container in which the models'
+commands run reaches the gateway through it and holds no key. Neither holds a
+key of a cloud or a Kubernetes token.
 
 ## What the fresh-prov walk should see
 

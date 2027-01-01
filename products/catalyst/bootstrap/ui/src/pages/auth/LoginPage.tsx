@@ -49,8 +49,8 @@ interface Application {
   address: string
 }
 
-/** Plain words between single slashes: no query, no mark, nothing encoded. */
-const PUBLIC_PATH = /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/
+/** Plain words between single slashes, a dot only inside a word: no query, no mark, nothing encoded. */
+const PUBLIC_PATH = /^\/(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\/)*(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?$/
 
 /** The address when it is a plain https page, else empty: it becomes a link. */
 function pageAddress(address: unknown): string {

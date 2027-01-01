@@ -60,15 +60,37 @@ spec:
         - ports:
             - port: {{ .Values.service.port | quote }}
               protocol: TCP
+            {{- if include "agenity.directHost" . }}
+            - port: {{ .Values.direct.port | quote }}
+              protocol: TCP
+            {{- end }}
   {{- else }}
   enableDefaultDeny:
     ingress: false
     egress: false
   ingressDeny:
+    {{- if include "agenity.directHost" . }}
+    {{- $direct := int .Values.direct.port }}
+    - fromEntities:
+        - remote-node
+        - world
+    # The gateway calls the port of the guests itself, and no other one.
+    - fromEntities:
+        - ingress
+      toPorts:
+        - ports:
+            - port: "1"
+              endPort: {{ sub $direct 1 }}
+              protocol: ANY
+            - port: {{ add $direct 1 | quote }}
+              endPort: 65535
+              protocol: ANY
+    {{- else }}
     - fromEntities:
         - ingress
         - remote-node
         - world
+    {{- end }}
     # Every Pod that is not the gate. The key of the cluster is in each selector
     # because Cilium means only its own cluster when none is named.
     - fromEndpoints:
@@ -98,7 +120,7 @@ spec:
             - key: catalyst.openova.io/component
               operator: NotIn
               values:
-                - {{ printf "oidc-gate-%s" (include "agenity.gateClientId" .) | quote }}
+                - {{ include "agenity.gateName" . | quote }}
             {{- if .Values.agentPods.enabled }}
             - key: app.kubernetes.io/component
               operator: NotIn

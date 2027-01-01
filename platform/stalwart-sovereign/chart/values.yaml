@@ -210,6 +210,12 @@ notifyDomain:
   sendingAddresses: []
   # The address of the DMARC reports. Empty: the one of dns.dmarc.
   dmarcRua: ""
+  # Where the server hands the delivery reports of the notices in: the port
+  # `reports` of the Service of bp-notification.
+  reports:
+    host: notification.notification.svc.cluster.local
+    port: 2525
+    namespace: notification
   openbao:
     # Empty: the store of this cluster at the stage global.openbaoListenerStage.
     address: ""

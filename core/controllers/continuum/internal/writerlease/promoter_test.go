@@ -168,7 +168,7 @@ func (f *fleet) mirror(from, to string) {
 		paths = append(paths, RenderedPath(fqdn, r))
 	}
 	for _, p := range paths {
-		data, _, err := f.git[from].Read(context.Background(), gitwrite.FleetRendered(fqdn), regionRepo, p)
+		data, _, err := f.git[from].Read(context.Background(), gitwrite.ContinuumFleet(fqdn), regionRepo, p)
 		if err != nil {
 			continue
 		}
@@ -178,7 +178,7 @@ func (f *fleet) mirror(from, to string) {
 
 func (f *fleet) value(region string) Value {
 	f.t.Helper()
-	data, _, err := f.git[region].Read(context.Background(), gitwrite.FleetRendered(fqdn), regionRepo, ValuePath(fqdn))
+	data, _, err := f.git[region].Read(context.Background(), gitwrite.ContinuumFleet(fqdn), regionRepo, ValuePath(fqdn))
 	if err != nil {
 		f.t.Fatalf("read the value on %s: %v", region, err)
 	}
@@ -191,7 +191,7 @@ func (f *fleet) value(region string) Value {
 
 func (f *fleet) rendered(on, region string) string {
 	f.t.Helper()
-	data, _, err := f.git[on].Read(context.Background(), gitwrite.FleetRendered(fqdn), regionRepo, RenderedPath(fqdn, region))
+	data, _, err := f.git[on].Read(context.Background(), gitwrite.ContinuumFleet(fqdn), regionRepo, RenderedPath(fqdn, region))
 	if err != nil {
 		f.t.Fatalf("read the render of %s on %s: %v", region, on, err)
 	}

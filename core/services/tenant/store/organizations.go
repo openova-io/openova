@@ -42,6 +42,10 @@ type Organizations interface {
 	// caller has another role there by now. It waits a limited time for another
 	// change of the order (takeUpLimit). ErrStillChanging: nothing was written.
 	TakeUp(ctx context.Context, t *Tenant, unpaid string) (bool, error)
+	// EndOrder removes the order id that was never launched, with its members,
+	// while it has the status is and was not changed after unchangedSince.
+	// false: it was paid or placed again, and nothing was removed.
+	EndOrder(ctx context.Context, id, is string, unchangedSince time.Time) (bool, error)
 	// Remove removes the record of a deleted Organization with its members.
 	// false: the Organization is not deleted any more, and nothing was removed.
 	Remove(ctx context.Context, id string) (bool, error)
@@ -86,12 +90,13 @@ type Organizations interface {
 	// role of somebody who is no member is "".
 
 	GetTenant(ctx context.Context, id string) (*Tenant, error)
-	GetTenantBySlug(ctx context.Context, slug string) (*Tenant, error)
+	// TenantsBySlug returns every record that has the name slug; an empty list
+	// says that the name is free.
+	TenantsBySlug(ctx context.Context, slug string) ([]Tenant, error)
 	ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenant, error)
 	ListOwnedOrganizations(ctx context.Context, ownerID string) ([]Tenant, error)
 	ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant, int64, error)
 	SearchTenants(ctx context.Context, query string) ([]Tenant, error)
-	CheckSlugAvailable(ctx context.Context, slug string) (bool, error)
 	ListMembers(ctx context.Context, tenantID string) ([]Member, error)
 	GetMemberRole(ctx context.Context, tenantID, userID string) (string, error)
 }
@@ -219,6 +224,10 @@ func (o *documents) TakeUp(ctx context.Context, t *Tenant, unpaid string) (bool,
 	return TakeUpUnpaid(ctx, org, t, unpaid)
 }
 
+func (o *documents) EndOrder(ctx context.Context, id, is string, unchangedSince time.Time) (bool, error) {
+	return o.store.EndOrder(ctx, id, is, unchangedSince)
+}
+
 func (o *documents) Remove(ctx context.Context, id string) (bool, error) {
 	return o.store.DeleteTenant(ctx, id)
 }
@@ -283,8 +292,8 @@ func (o *documents) GetTenant(ctx context.Context, id string) (*Tenant, error) {
 	return o.store.GetTenant(ctx, id)
 }
 
-func (o *documents) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, error) {
-	return o.store.GetTenantBySlug(ctx, slug)
+func (o *documents) TenantsBySlug(ctx context.Context, slug string) ([]Tenant, error) {
+	return o.store.TenantsBySlug(ctx, slug)
 }
 
 func (o *documents) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenant, error) {
@@ -301,10 +310,6 @@ func (o *documents) ListAllTenants(ctx context.Context, offset, limit int) ([]Te
 
 func (o *documents) SearchTenants(ctx context.Context, query string) ([]Tenant, error) {
 	return o.store.SearchTenants(ctx, query)
-}
-
-func (o *documents) CheckSlugAvailable(ctx context.Context, slug string) (bool, error) {
-	return o.store.CheckSlugAvailable(ctx, slug)
 }
 
 func (o *documents) ListMembers(ctx context.Context, tenantID string) ([]Member, error) {
