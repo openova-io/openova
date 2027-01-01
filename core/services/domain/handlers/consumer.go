@@ -4,25 +4,34 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"time"
 
 	"github.com/openova-io/openova/core/services/domain/store"
 	"github.com/openova-io/openova/core/services/shared/events"
 )
 
-// tenantDeletedPayload mirrors the shape emitted by the tenant service on
-// `org.tenant.events` — both the inner id and the envelope TenantID carry
-// the same value, and we fall back to the envelope when the inner body is
-// empty so a half-populated publisher can't silently break the cascade.
+// tenantDeletedPayload is the body of `tenant.deleted`, which has two senders
+// (docs/contracts/C3-event-subjects.yaml). In the tenant service's event, ID and
+// the envelope's TenantID are both the id of the Organization's record; the
+// envelope counts when the inner id is missing. In the Organization controller's
+// report both are the slug, and TenantID here is the record's id.
 type tenantDeletedPayload struct {
-	ID   string `json:"id"`
-	Slug string `json:"slug"`
+	ID       string `json:"id"`
+	Slug     string `json:"slug"`
+	TenantID string `json:"tenant_id"`
 }
+
+// organizationController is the source of the event that reports a deletion the
+// control plane carries out.
+const organizationController = "organization-controller"
 
 // tenantDomainDeleter is the narrow slice of the store the consumer needs.
 // Keeping the dependency behind an interface lets the test supply an
 // in-memory fake without standing up FerretDB.
 type tenantDomainDeleter interface {
 	DeleteDomainsByTenant(ctx context.Context, tenantID string) (int64, error)
+	ListDomainsByTenant(ctx context.Context, tenantID string) ([]store.Domain, error)
+	DeleteDomain(ctx context.Context, id string) error
 }
 
 // TenantConsumer drives the `tenant.deleted` cascade in the domain service.
@@ -89,6 +98,10 @@ func (c *TenantConsumer) handleTenantDeleted(ctx context.Context, event *events.
 	if tenantID == "" {
 		tenantID = event.TenantID
 	}
+	reported := event.Source == organizationController
+	if reported && payload.TenantID != "" {
+		tenantID = payload.TenantID
+	}
 	if tenantID == "" {
 		slog.Warn("domain: tenant.deleted missing tenant id — skipping",
 			"event_id", event.ID)
@@ -98,7 +111,15 @@ func (c *TenantConsumer) handleTenantDeleted(ctx context.Context, event *events.
 	slog.Info("domain: cascading tenant.deleted",
 		"tenant_id", tenantID, "slug", payload.Slug, "event_id", event.ID)
 
-	n, err := c.tenantDeleter().DeleteDomainsByTenant(ctx, tenantID)
+	var n int64
+	var err error
+	if reported {
+		// A report can arrive after the Organization, or its name, is in use
+		// again: what was registered after the deletion stays.
+		n, err = c.deleteUntil(ctx, tenantID, event.Timestamp)
+	} else {
+		n, err = c.tenantDeleter().DeleteDomainsByTenant(ctx, tenantID)
+	}
 	if err != nil {
 		slog.Error("domain: delete domains for tenant failed",
 			"tenant_id", tenantID, "error", err)
@@ -107,4 +128,26 @@ func (c *TenantConsumer) handleTenantDeleted(ctx context.Context, event *events.
 	slog.Info("domain: tenant.deleted cascade complete",
 		"tenant_id", tenantID, "deleted", n)
 	return nil
+}
+
+// deleteUntil removes the domains of tenantID that were registered no later than
+// until, and says how many. A failure half way leaves the rest to the next
+// delivery of the event.
+func (c *TenantConsumer) deleteUntil(ctx context.Context, tenantID string, until time.Time) (n int64, err error) {
+	owned, err := c.tenantDeleter().ListDomainsByTenant(ctx, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	for _, d := range owned {
+		if d.CreatedAt.After(until) {
+			slog.Warn("domain: registered after the deletion, the domain stays",
+				"tenant_id", tenantID, "domain_id", d.ID, "created_at", d.CreatedAt, "event_time", until)
+			continue
+		}
+		if err := c.tenantDeleter().DeleteDomain(ctx, d.ID); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }

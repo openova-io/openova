@@ -133,12 +133,14 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 		{
 			name: "payment.received sends receipt",
 			event: mkEvent(t, "payment.received", map[string]any{
-				"email":    "pay@example.com",
-				"org_name": "PayCo",
-				"amount":   2500,
+				"email":        "pay@example.com",
+				"org_name":     "PayCo",
+				"amount_baisa": 2500,
+				"currency":     "USD",
 			}),
-			wantTo:  "pay@example.com",
-			wantSub: "Payment confirmation",
+			wantTo:   "pay@example.com",
+			wantSub:  "Payment confirmation",
+			wantBody: []string{">USD 2.50</td>"},
 		},
 		{
 			name: "tenant.app_result.v1 ready: enriches and sends",

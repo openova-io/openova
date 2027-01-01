@@ -48,16 +48,9 @@ func main() {
 	port := getEnv("PORT", "8083")
 
 	// Connect to MongoDB (FerretDB).
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
 	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
 	if err != nil {
 		slog.Error("failed to connect to MongoDB", "error", err)
-		os.Exit(1)
-	}
-	if err := client.Ping(ctx, nil); err != nil {
-		slog.Error("failed to ping MongoDB", "error", err)
 		os.Exit(1)
 	}
 	defer func() {
@@ -65,7 +58,7 @@ func main() {
 			slog.Error("failed to disconnect MongoDB", "error", err)
 		}
 	}()
-	slog.Info("connected to FerretDB", "uri", mongoURI, "db", mongoDBName)
+	slog.Info("document store configured", "uri", mongoURI, "db", mongoDBName)
 
 	// Wire the broker publisher. NATS is the only bus (publish to
 	// `catalyst.tenant.<event>` per ADR-0001 §6). Without it
@@ -87,23 +80,25 @@ func main() {
 	}
 	defer producer.Close()
 
-	// Initialize store and handler.
-	tenantStore := store.New(client, mongoDBName)
-	// Without its index a write that arrives late could undo a newer one, and
-	// an order be launched twice: do not serve then.
-	idxCtx, idxCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	err = store.PrepareDatabase(idxCtx, client, mongoDBName)
-	idxCancel()
+	// The port is open from here on: the store is chosen with a wait for its
+	// database, and the liveness probe only opens the port. Readiness has no
+	// answer until the service serves (start).
+	ln, err := net.Listen("tcp", ":"+port)
 	if err != nil {
-		slog.Error("failed to create the tenant indexes", "error", err)
+		slog.Error("failed to listen", "port", port, "error", err)
 		os.Exit(1)
 	}
+	inUse, err := store.ChooseStore(context.Background(), client, mongoDBName, producer, organizationsDatabase())
+	if err != nil {
+		slog.Error("the service does not start", "error", err)
+		os.Exit(1)
+	}
+	slog.Info("the store of the organizations is chosen", "store_in_use", inUse.Name())
+
 	catalogClient := catalog.New(catalogURL)
-	rehearsal := store.NewRehearsal(client, mongoDBName, organizationsDatabase())
 
 	h := &handlers.Handler{
-		Store:           tenantStore,
-		Rehearsal:       rehearsal,
+		Rehearsal:       inUse.Rehearsal(),
 		JWTSecret:       jwtSecret,
 		Producer:        producer,
 		Catalog:         catalogClient,
@@ -117,6 +112,7 @@ func main() {
 		// SEC-648: the Sovereign's own name is no Organization's zone.
 		SovereignFQDN: getEnv("SOVEREIGN_FQDN", ""),
 	}
+	consumerHandler, membersCleanup := h.WorkOn(inUse)
 	// The internal routes judge their caller with the pod's projected token and
 	// the cluster CA (chart: organization.yaml volume kube-api-access). Without
 	// the CA the reviewer is nil and the routes answer 401 to every call.
@@ -131,11 +127,6 @@ func main() {
 
 	// Serve first, so the probes reach /healthz while the service waits for
 	// the Organization stream, then bind both subscribers (start).
-	ln, err := net.Listen("tcp", ":"+port)
-	if err != nil {
-		slog.Error("failed to listen", "port", port, "error", err)
-		os.Exit(1)
-	}
 	slog.Info("starting tenant service", "port", port)
 	var ready atomic.Bool
 	s, err := start(ln, routes(h, jwtSecret, endedsessions.ForServices(slog.Default()), corsOrigin, &ready), &ready, natsConn, events.DefaultBindWait)
@@ -146,7 +137,6 @@ func main() {
 	defer s.prov.Close()
 	defer s.members.Close()
 
-	consumerHandler := &handlers.ConsumerHandler{Store: tenantStore, Producer: producer}
 	go func() {
 		if err := consumerHandler.Start(context.Background(), s.prov); err != nil {
 			slog.Error("provision consumer stopped", "error", err)
@@ -167,7 +157,6 @@ func main() {
 		"nats_enabled", natsConn != nil,
 		"group", "tenant-service")
 
-	membersCleanup := &handlers.MembersCleanupConsumer{Store: tenantStore}
 	go func() {
 		if err := membersCleanup.Start(context.Background(), s.members); err != nil {
 			slog.Error("tenant members-cleanup consumer stopped", "error", err)
@@ -178,7 +167,8 @@ func main() {
 		"nats_enabled", natsConn != nil,
 		"group", "tenant-members-cleanup")
 
-	s.beside(rehearsal.Run)
+	go inUse.SendEvents(context.Background(), natsConn)
+	s.beside(inUse.Rehearsal().Run)
 
 	if err := <-s.served; err != nil {
 		slog.Error("server error", "error", err)
@@ -188,7 +178,8 @@ func main() {
 
 // organizationsDatabase opens the database that the Organizations move into, nil
 // when the chart gives the service none (chart: organization.yaml volume
-// organizations-db).
+// organizations-db). A part of it is not none: it opens nothing, and the service
+// does not start.
 func organizationsDatabase() func() (*sql.DB, error) {
 	d := store.Database{
 		Host:          os.Getenv("ORGANIZATIONS_DB_HOST"),
@@ -196,7 +187,7 @@ func organizationsDatabase() func() (*sql.DB, error) {
 		Name:          os.Getenv("ORGANIZATIONS_DB_NAME"),
 		CredentialDir: os.Getenv("ORGANIZATIONS_DB_CREDENTIAL_DIR"),
 	}
-	if d.Host == "" || d.Name == "" || d.CredentialDir == "" {
+	if d.Host == "" && d.Name == "" && d.CredentialDir == "" {
 		return nil
 	}
 	return d.Open
@@ -273,8 +264,8 @@ type startup struct {
 }
 
 // beside runs what the service does not wait for: the move of its records is
-// rehearsed once it is ready, and it works on the documents whatever becomes of
-// the rehearsal.
+// rehearsed once it is ready, and it works on its store whatever becomes of the
+// rehearsal.
 func (*startup) beside(run func(context.Context)) { go run(context.Background()) }
 
 // start serves handler on ln at once, then binds the provision-events and

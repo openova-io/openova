@@ -160,17 +160,14 @@ func renderTemplate(tmpl, subject string, data json.RawMessage) (string, string,
 		return templates.InviteMemberEmail(d.OrgName, d.InviterName, d.Role), subject, nil
 
 	case "payment-received":
-		var d struct {
-			OrgName string `json:"org_name"`
-			Amount  int    `json:"amount"`
-		}
+		var d receipt
 		if err := json.Unmarshal(data, &d); err != nil {
 			return "", "", err
 		}
 		if subject == "" {
 			subject = "Payment confirmation"
 		}
-		return templates.PaymentReceivedEmail(d.OrgName, d.Amount), subject, nil
+		return d.body(), subject, nil
 
 	case "voucher-issued":
 		// D28 — voucher gifting email. org-billing's IssueVoucher handler

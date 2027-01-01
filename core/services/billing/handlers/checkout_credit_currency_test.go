@@ -224,6 +224,12 @@ func TestCheckoutCredit_IsSpentInItsOwnCurrency(t *testing.T) {
 	if orders != "org-a USD, org-b OMR" {
 		t.Errorf("the orders are in %s", orders)
 	}
+	// The receipt is written from this event.
+	s.scan(&told, `SELECT string_agg(ce_subject || ' ' || COALESCE(payload->>'currency', 'none') || ' ' || (payload->>'amount_baisa'), ', ' ORDER BY ce_subject)
+		FROM event_outbox WHERE subject = $1`, store.OrderPlacedSubject)
+	if told != "org-a USD 13990, org-b OMR 13990" {
+		t.Errorf("the events of the orders name %s", told)
+	}
 	// The engine settles invoices in OMR from what this event names.
 	if s.scan(&told, `SELECT count(*)::text FROM event_outbox WHERE subject = 'catalyst.wallet.credited.v1'`); told != "0" {
 		t.Errorf("%s events of credit in USD, want none", told)

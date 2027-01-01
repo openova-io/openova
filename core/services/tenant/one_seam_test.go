@@ -35,6 +35,9 @@ var driverWrites = []string{
 // steps of a launch, which take Organizations.Launches().
 var launchSteps = []string{"Launch", "FinishLaunch", "LaunchEnded", "LaunchGivenUp"}
 
+// openers open one of the two stores by name.
+var openers = []string{storePath + ".New", storePath + ".NewTables"}
+
 // Every change of an Organization goes through store.Organizations and the
 // launch steps beside it. A writing method or function of the store that is used
 // outside the store's package is a change past them: its events are not handed
@@ -43,14 +46,13 @@ var launchSteps = []string{"Launch", "FinishLaunch", "LaunchEnded", "LaunchGiven
 // The test reads the types of the code, so a renamed method, an alias or a
 // variable that holds the method is found as well. An interface of another
 // package says nothing about what it holds, so the store itself is not let into
-// one: outside its package it is made once and given to what asks it for the
-// Organizations and for nothing else (heldPastTheSeam).
+// one (heldPastTheSeam).
 //
-// The second store (store.Tables) is opened by no program at all until a later
-// release moves the Organizations into it: a record written there is one that
-// nobody reads. The rehearsal of that move (store.Rehearsal) writes into the
-// tables inside the store's package and takes back what it wrote; a program can
-// only start it and read its report.
+// A program opens neither of the two stores itself. Which one holds the
+// Organizations is what the marker of the move says, and store.ChooseStore asks
+// it: a program that opened one of them by name would work past the marker, on
+// records that nobody reads. The rehearsal of the move (store.Rehearsal) writes
+// into the tables inside the store's package and takes back what it wrote.
 func TestNoWriteOfTheStoreOutsideItsPackage(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, exports := goList(t)
@@ -59,21 +61,23 @@ func TestNoWriteOfTheStoreOutsideItsPackage(t *testing.T) {
 	})
 
 	var writes, functions map[string]bool
-	opensTables := false
+	opens := map[string]bool{}
 	for _, p := range pkgs {
 		if p.ImportPath == storePath {
 			files, info := check(t, fset, from, p)
 			writes, functions = writing(usesOf(files, info))
 			for _, of := range info.Defs {
-				opensTables = opensTables || of != nil && of.Name() == "NewTables"
+				if f, ok := of.(*types.Func); ok && slices.Contains(openers, f.FullName()) {
+					opens[f.FullName()] = true
+				}
 			}
 		}
 	}
 	names := slices.Sorted(maps.Keys(writes))
 	t.Logf("the store's %d writing methods: %s", len(names), strings.Join(names, ", "))
 	t.Logf("its writing functions: %s", strings.Join(slices.Sorted(maps.Keys(functions)), ", "))
-	if !opensTables {
-		t.Error("store.NewTables is not found: this test looks for the wrong name")
+	if len(opens) != len(openers) {
+		t.Errorf("only %v are found: this test looks for the wrong names", opens)
 	}
 	for _, known := range append([]string{"CreateOwned", "TakeUpUnpaid"}, launchSteps...) {
 		if !functions[known] {
@@ -103,8 +107,8 @@ func TestNoWriteOfTheStoreOutsideItsPackage(t *testing.T) {
 				t.Errorf("%s: %s.%s writes past the one seam: use store.Organizations", fset.Position(u.at), on, u.of.Name())
 			case pkg == storePath && on == "" && functions[u.of.Name()] && !slices.Contains(launchSteps, u.of.Name()):
 				t.Errorf("%s: store.%s writes past the one seam: use store.Organizations", fset.Position(u.at), u.of.Name())
-			case u.of.FullName() == storePath+".NewTables":
-				t.Errorf("%s: a program opens the tables of the Organizations before their move", fset.Position(u.at))
+			case slices.Contains(openers, u.of.FullName()):
+				t.Errorf("%s: store.%s opens a store past the marker of the move: use store.ChooseStore", fset.Position(u.at), u.of.Name())
 			case pkg == driverPath && slices.Contains(driverWrites, u.of.Name()):
 				t.Errorf("%s: %s.%s writes to the document store itself", fset.Position(u.at), on, u.of.Name())
 			}
@@ -122,10 +126,8 @@ type held struct {
 }
 
 // heldPastTheSeam finds every expression, variable and type outside the store's
-// package that is the store or a held Organization. Let through are the
-// variable that store.New is given to, and a field that takes the store as the
-// source of the Organizations: an interface with that one method. A type
-// assertion that would get the store back out of an interface is found too.
+// package that is the store or a held Organization. A type assertion that would
+// get the store back out of an interface is found too.
 func heldPastTheSeam(t *testing.T, from types.Importer, files []*ast.File, info *types.Info, writes map[string]bool) []held {
 	t.Helper()
 	pkg, err := from.Import(storePath)
@@ -142,18 +144,9 @@ func heldPastTheSeam(t *testing.T, from types.Importer, files []*ast.File, info 
 	}
 
 	var found []held
-	through := map[ast.Expr]bool{}
 	for _, f := range files {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
-			case *ast.AssignStmt:
-				if n.Tok == token.DEFINE && len(n.Lhs) == 1 && makesTheStore(n.Rhs[0], info) {
-					through[n.Lhs[0]], through[n.Rhs[0]] = true, true
-				}
-			case *ast.KeyValueExpr:
-				if key, ok := n.Key.(*ast.Ident); ok && givesOrganizationsOnly(info.Uses[key]) {
-					through[n.Value] = true
-				}
 			case *ast.TypeAssertExpr:
 				if n.Type != nil && writesAsStore(n.Type) {
 					found = append(found, held{n.Pos(), "a type assertion to writes of the store"})
@@ -169,9 +162,6 @@ func heldPastTheSeam(t *testing.T, from types.Importer, files []*ast.File, info 
 			if !ok {
 				return true
 			}
-			if through[e] {
-				return false
-			}
 			if isTheStore(info.TypeOf(e)) {
 				found = append(found, held{e.Pos(), "the store itself is held past the one seam"})
 				return false
@@ -180,30 +170,6 @@ func heldPastTheSeam(t *testing.T, from types.Importer, files []*ast.File, info 
 		})
 	}
 	return found
-}
-
-func makesTheStore(e ast.Expr, info *types.Info) bool {
-	call, ok := e.(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	of, ok := info.Uses[sel.Sel].(*types.Func)
-	return ok && of.FullName() == storePath+".New"
-}
-
-// givesOrganizationsOnly says of a field whether all it can be asked for is the
-// Organizations.
-func givesOrganizationsOnly(of types.Object) bool {
-	field, ok := of.(*types.Var)
-	if !ok || !field.IsField() {
-		return false
-	}
-	asked, ok := field.Type().Underlying().(*types.Interface)
-	return ok && asked.NumMethods() == 1 && asked.Method(0).Name() == "Organizations"
 }
 
 func isTheStore(is types.Type) bool {
