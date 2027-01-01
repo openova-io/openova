@@ -9,9 +9,9 @@
 # (scripts/local-pack.sh up).
 # <workflow file> <job id> [install [<own input>...]]
 conformance-local.yaml conformance-local install
-# The mesh test (45 to 50 minutes on a machine) takes only the Cilium and Gateway API charts from
-# the tree, and is the only check that runs local-pack.sh up for a pull request; a change to the
-# kit's other paths gets it on main.
+# The mesh test (45 to 50 minutes on a machine) takes the Cilium and Gateway API charts, and each kit
+# chart changed since the newest candidate, from the tree, and is the only check that runs
+# local-pack.sh up for a pull request; a change to the kit's other paths gets it on main.
 test-mesh-hermetic.yaml mesh-hermetic install platform/cilium/** platform/gateway-api/** tests/hermetic/mesh/** scripts/local-pack.sh
 # The registry drain (about 21 minutes): its script and folder are its own, and so are the
 # cutover's registry pivot and Harbor's roll script, which it executes; a change to the other kit
@@ -40,6 +40,10 @@ release-gate.yaml store bind
 # parent kubeconfig and the flight store the gate reads in /dev/shm of the machine, and its last job
 # shreds the keys: the whole workflow runs on the machine, for the same reason.
 release-flight.yaml rules bind
+# The update and the gate of the standing installation (started by `ownci standing follow`) keep the
+# run's copies of its logins in /dev/shm of the machine and shred them. In a job container they would
+# lie on the disk of the machine, and stay.
+foundation-gate-standing.yaml update bind
 # The end of a night reads the mothership key in /dev/shm and the record of the night on the machine,
 # and shreds the key.
 release-night-end.yaml end bind

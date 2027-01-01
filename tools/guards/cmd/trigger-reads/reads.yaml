@@ -574,28 +574,25 @@ ignore:
     path: .github/workflows/conformance-local.yaml
     reason: named only in a message, a comment or a docstring; no step reads
       it (named by scripts/local-pack.sh:1841)
-# The three entries below were accepted as heavy gaps until 19 December. The
-# job's up step passes --changed a list of two Chart.yaml files of Cilium and
-# Gateway API, neither a source of the catalyst-api image, so api_plan keeps the
-# pinned image and api_chart the published console chart (local-pack.sh:1223,
-# :1259): the run builds and installs nothing of these paths; kit_plan only maps
-# every chart folder, this one too, to the name of its chart.
+# The three entries below: the self-test only names these paths. Up takes them
+# from the tree when they differ from the newest candidate, so that the whole kit
+# is of one commit; the job's verdict is on the mesh, and a change of the console
+# or its API is installed by conformance-local.yaml.
   - workflow: .github/workflows/test-mesh-hermetic.yaml
     path: products/catalyst/bootstrap/api
     reason: an expected string of the local-pack.sh self-test (api_real, the
-      sources of the real Containerfile, which is in the trigger), never read
-      by the run (named by scripts/local-pack.sh:3224)
+      sources of the real Containerfile, which is in the trigger); a change of
+      it is installed by conformance-local (named by scripts/local-pack.sh:3224)
   - workflow: .github/workflows/test-mesh-hermetic.yaml
     path: products/catalyst/chart/values.yaml
     reason: an expected string of the local-pack.sh self-test (an api_plan
-      case: a changed path that keeps the pinned image), never read by the run
-      (named by scripts/local-pack.sh:3254)
+      case: a changed path that keeps the pinned image); a change of it is
+      installed by conformance-local (named by scripts/local-pack.sh:3254)
   - workflow: .github/workflows/test-mesh-hermetic.yaml
     path: products/catalyst/chart
     reason: an expected string of the local-pack.sh self-test (ac_tree, the
-      console release of a plan whose image comes from the tree); the run
-      installs the published console chart, not this folder (named by
-      scripts/local-pack.sh:3270)
+      console release of a plan whose image comes from the tree); a change of
+      it is installed by conformance-local (named by scripts/local-pack.sh:3270)
   - workflow: .github/workflows/intent-lock-apiserver.yaml
     path: .github/workflows/blueprint-release.yaml
     reason: named only in a message, a comment or a docstring; no step reads
@@ -605,6 +602,12 @@ ignore:
     reason: the folder is named only to be left out of a walk; no step of
       this workflow reads it (named by
       tests/e2e/bootstrap-kit/node_package_timers_test.go:43)
+  - workflow: .github/workflows/intent-lock-apiserver.yaml
+    path: tests/hermetic/handover/fixtures/kit/
+    reason: this workflow runs the test TestVirtualMachineRules of the package
+      alone; the test that reads this kit runs in test-bootstrap-kit.yaml,
+      which the path starts (named by
+      tests/e2e/bootstrap-kit/session_store_in_every_kit_test.go:32)
   - workflow: .github/workflows/test-billing-integration.yaml
     path: core/services/tenant/**
     reason: named only in a message, a comment or a docstring; no step reads
@@ -689,3 +692,8 @@ ignore:
       file of this repository (test-ghcr-not-measured.sh fixture_chart writes
       it under its fixture folder) (named by
       scripts/test-ghcr-not-measured.sh:116)
+  - workflow: .github/workflows/build-ci-job-image.yaml
+    path: scripts/ci-runner/**
+    reason: the build context of the job image; its Containerfile copies only
+      versions.env and files of image/, and both are in the trigger (named by
+      .github/workflows/build-ci-job-image.yaml:54)

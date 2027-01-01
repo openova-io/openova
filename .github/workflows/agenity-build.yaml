@@ -20,7 +20,12 @@ on:
       - '!products/agenity/**/*.md'
       - '!products/openova-mcp/**/*.md'
       - 'core/services/shared/auth/**'
+      # The module file of the shared package, which the build copies.
+      - 'core/services/shared/go.mod'
+      - 'core/services/shared/go.sum'
+      # The chart's model trial: a program of the module tools/guards that imports no other package of it.
       - 'tools/guards/cmd/agent-model-trial/**'
+      - 'tools/guards/go.mod'
     branches: [main]
   workflow_dispatch:
     inputs:

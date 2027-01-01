@@ -25,6 +25,7 @@ var s10BoundsLine = regexp.MustCompile(`(?m)^  bounds: (\d+) to (\d+)$`)
 type s10Need struct {
 	noGrow, noShrink bool // the autoscaler does not add, or not remove, a machine
 	noImage          bool
+	drains           int  // DELETE finds nodes of the pool this many times
 	rewrites         bool // the autoscaler writes its count into the pool's file
 
 	load       bool
@@ -90,15 +91,18 @@ func (n *s10Need) kubectl(s *s10World, stdin io.Reader, args []string) (out []by
 		pod := kube.Object(load.Get("spec", "template", "spec").(map[string]any))
 		selector, _ := pod.Get("nodeSelector").(map[string]any)
 		apart, _ := pod.Get("affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution").([]any)
-		if len(n.namespaces) != 1 || load.Namespace() != n.namespaces[0] || load.Get("spec", "replicas") != float64(2) || selector[cldG04PoolLabel] != s.named || len(apart) != 1 {
-			s.t.Errorf("the load %v in the namespaces %q; want two Pods apart on the pool %s", o, n.namespaces, s.named)
+		if len(n.namespaces) != 1 || load.Namespace() != n.namespaces[0] || load.Get("spec", "replicas") != float64(1) || selector[cldG04PoolLabel] != s.named || len(apart) != 1 {
+			s.t.Errorf("the load %v in the namespaces %q; want one Pod, apart from its like, on the pool %s", o, n.namespaces, s.named)
 		}
 		n.load = true
+		n.size(s, 1)
+		return nil, true, nil
+	case strings.HasSuffix(joined, " scale deployment scale-by-need --replicas=2"):
 		n.size(s, 2)
 		return nil, true, nil
 	case strings.HasSuffix(joined, " delete deployment scale-by-need"):
 		n.load = false
-		n.size(s, 1)
+		n.size(s, 0)
 		return nil, true, nil
 	}
 	return nil, false, nil
@@ -115,23 +119,27 @@ func TestSOVG10ByNeed(t *testing.T) {
 		errs    []string
 		commits string
 		sizes   string
+		left    int // the files left on main
 	}{
-		{name: "one, two, one", want: "PPPPPPPPPP", commits: all, sizes: "[2 1]"},
-		{name: "the commit turns the autoscaler on", world: func(s *s10World) { s.bad, s.badPut = "variables", 4 }, want: "PPPPPPPPPP", commits: all, sizes: "[2 1]"},
+		{name: "none, one, two, none", want: "PPPPPPPPPP", commits: all, sizes: "[1 2 0]"},
+		{name: "the nodes are drained before the removal", world: func(s *s10World) { s.need.drains = 3 }, want: "PPPPPPPPPP", commits: all, sizes: "[1 2 0]"},
+		{name: "the nodes never go", world: func(s *s10World) { s.need.drains = 1 << 30 }, want: "PPPPPPPPPF", commits: fixed + " create update", sizes: "[1 2 0]", left: 1,
+			errs: []string{wait, "pool-not-empty"}},
+		{name: "the commit turns the autoscaler on", world: func(s *s10World) { s.bad, s.badPut = "variables", 4 }, want: "PPPPPPPPPP", commits: all, sizes: "[1 2 0]"},
 		{name: "the commit writes another file", world: func(s *s10World) { s.bad, s.badPut = "paths", 4 }, want: "PPPPPPFSSP", commits: all, sizes: "[]",
 			errs: []string{"other.yaml\"]; want a commit of " + s10Dir}},
 		{name: "bounds refused", world: func(s *s10World) { s.bad, s.badPut = "status", 4 }, want: "PPPPPPFSSP", commits: fixed, sizes: "[]",
-			errs: []string{" with 1 replicas between 1 and 2 answered HTTP 500"}},
-		{name: "the fixed pool failed", world: func(s *s10World) { s.bad, s.badPut = "status", 2 }, want: "PPFSSPPPPP", commits: "create update delete create update delete", sizes: "[2 1]",
+			errs: []string{" with 0 replicas between 0 and 2 answered HTTP 500"}},
+		{name: "the fixed pool failed", world: func(s *s10World) { s.bad, s.badPut = "status", 2 }, want: "PPFSSPPPPP", commits: "create update delete create update delete", sizes: "[1 2 0]",
 			errs: []string{" with 2 replicas answered HTTP 500"}},
 		{name: "no image", world: func(s *s10World) { s.need.noImage = true }, want: "PPPPPPPFSP", commits: all, sizes: "[]",
 			errs: []string{"the load has no image"}},
-		{name: "the pool does not grow", world: func(s *s10World) { s.need.noGrow = true }, want: "PPPPPPPFSP", commits: all, sizes: "[2]",
-			errs: []string{wait, "; the pool has 1 nodes ["}},
-		{name: "the pool does not shrink", world: func(s *s10World) { s.need.noShrink = true }, want: "PPPPPPPPFP", commits: all, sizes: "[2 1]",
+		{name: "the pool does not grow", world: func(s *s10World) { s.need.noGrow = true }, want: "PPPPPPPFSP", commits: all, sizes: "[1]",
+			errs: []string{wait, "; the pool has 0 nodes ["}},
+		{name: "the pool does not shrink", world: func(s *s10World) { s.need.noShrink = true }, want: "PPPPPPPPFP", commits: all, sizes: "[1 2 0]",
 			errs: []string{wait, "; the pool has 2 nodes ["}},
-		{name: "the count written to Git", world: func(s *s10World) { s.need.rewrites = true }, want: "PPPPPPPPFP", commits: all, sizes: "[2 1]",
-			errs: []string{", 2 replicas of ", " between 1 and 2; want the pool s10-150405-", ", 1 replicas between 1 and 2"}},
+		{name: "the count written to Git", world: func(s *s10World) { s.need.rewrites = true }, want: "PPPPPPPPFP", commits: all, sizes: "[1 2 0]",
+			errs: []string{", 1 replicas of ", " between 0 and 2; want the pool s10-150405-", ", 0 replicas between 0 and 2"}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -165,10 +173,10 @@ func TestSOVG10ByNeed(t *testing.T) {
 			if strings.Join(ops, " ") != row.commits || sizes != row.sizes {
 				t.Errorf("commits %q, sizes %s; want %q, %s", ops, sizes, row.commits, row.sizes)
 			}
-			if len(s.files) != 0 || len(s.machines) != 0 || len(s.need.namespaces) != 0 {
+			if len(s.files) != row.left || len(s.machines) != 0 || len(s.need.namespaces) != 0 {
 				t.Errorf("left behind: files %v, machines %v, namespaces %q", s.files, s.machines, s.need.namespaces)
 			}
-			if last := s.commits[len(s.commits)-1]; row.commits != fixed && !regexp.MustCompile(`/s10-150405-[0-9a-f]{4}-b\.yaml$`).MatchString(last.path) {
+			if last := s.commits[len(s.commits)-1]; row.left == 0 && row.commits != fixed && !regexp.MustCompile(`/s10-150405-[0-9a-f]{4}-b\.yaml$`).MatchString(last.path) {
 				t.Errorf("the last commit removes %s; want the pool with bounds", last.path)
 			}
 		})

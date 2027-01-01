@@ -1,0 +1,20 @@
+{
+  "id": "01JGFJJZ00ABCDEFGHJKMNPQR9",
+  "type": "tenant.order_applied",
+  "source": "tenant-service",
+  "timestamp": "2027-01-02T03:04:05.678901Z",
+  "tenant_id": "org-0001",
+  "data": {
+    "id": "org-0001",
+    "slug": "acme",
+    "name": "Acme",
+    "owner_id": "user-0001",
+    "owner_email": "owner@example.com",
+    "plan_id": "l",
+    "package_sku": "plan.l",
+    "addons": ["addon.backup"],
+    "price_source": "offer:7",
+    "order_id": "order-0002",
+    "ordered_at": "2027-01-02T03:03:00Z"
+  }
+}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/openova-io/openova/tools/guards/internal/fluxvalues"
 	"github.com/openova-io/openova/tools/guards/internal/kitunits"
+	"github.com/openova-io/openova/tools/guards/internal/kubeversion"
 	"github.com/openova-io/openova/tools/guards/internal/publishedcharts"
 )
 
@@ -37,8 +38,8 @@ const (
 var issuerLine = regexp.MustCompile(`(?m)^WILDCARD_CERT_ISSUER=\S+`)
 
 // clusterFlags are those of the smoke render of blueprint-release.yaml and of the
-// kit's own render checks: the Kubernetes of a Sovereign and the kinds it serves.
-var clusterFlags = []string{"--kube-version", "v1.35.10", "--include-crds", "--skip-schema-validation",
+// kit's own render checks: the kinds a Sovereign serves. The run adds its Kubernetes.
+var clusterFlags = []string{"--include-crds", "--skip-schema-validation",
 	"--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2", "--api-versions", "secrets-store.csi.x-k8s.io/v1",
 	"--api-versions", gateway + "GatewayClass," + gateway + "Gateway," + gateway + "HTTPRoute," + gateway + "GRPCRoute," +
 		gateway + "TLSRoute," + gateway + "ReferenceGrant," + gateway + "BackendTLSPolicy"}
@@ -325,9 +326,13 @@ func (e *env) renderAll(renders []*render) error {
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
+	kube, err := kubeversion.Of(e.root)
+	if err != nil {
+		return err
+	}
 	each(len(renders), func(i int) {
 		r := renders[i]
-		args := append([]string{"template", r.release, ".", "--namespace", r.namespace}, clusterFlags...)
+		args := append([]string{"template", r.release, ".", "--namespace", r.namespace, "--kube-version", kube}, clusterFlags...)
 		text, err := e.cmd(nil, r.dir, nil, "helm", append(args, r.flags...)...)
 		if err == nil {
 			r.found, err = e.judge(r.chart, r.release, text)

@@ -58,6 +58,7 @@ node	3	infra/providers/hetzner/cloudinit-worker.tftpl	a worker reads the k3s ins
 node	3	infra/providers/huawei/cloudinit-worker.tftpl	a worker reads the k3s install file of its release
 node	3	infra/providers/huawei/day2/nodepool/cloudinit-worker.tftpl	a worker reads the k3s install file of its release
 node	3	platform/cluster-autoscaler-hcloud/chart/templates/_worker-cloudinit.tpl	a worker reads the k3s install file of its release
+node	3	products/catalyst/bootstrap/api/internal/machines/runner/worker.go	a machine that joins as a worker reads the k3s install file of its release, in the registry of the Sovereign
 node	12	scripts/check-registry-drain.sh	a throwaway cluster pulls its test images from docker.io or a public mirror of it
 node	1	scripts/ci-runner/install.sh	the check machine pulls the image it runs jobs in
 text	1	products/catalyst/bootstrap/ui/e2e/gate/operations/delivery.spec.ts	the name of a test

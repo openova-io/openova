@@ -24,8 +24,8 @@ func TestNewPoolsRoute(t *testing.T) {
 	getenv := func(k string) string { return env[k] }
 	t.Cleanup(regions.SetEnvSource(getenv))
 	route := newPoolsRoute(slog.Default(), getenv)
-	if client, ok := route.Git.(*gitwrite.Client); !ok || client == nil || route.FQDN != "sov.example.test" || route.Pack != "huawei" {
-		t.Fatalf("configured: Git %v, FQDN %q, Pack %q", route.Git, route.FQDN, route.Pack)
+	if client, ok := route.Git.(*gitwrite.Client); !ok || client == nil || route.FQDN != "sov.example.test" || route.Pack != "huawei" || route.Clients == nil {
+		t.Fatalf("configured: Git %v, FQDN %q, Pack %q, a client of the cluster %t", route.Git, route.FQDN, route.Pack, route.Clients != nil)
 	}
 	if id, ok := route.Primary(); id != "hw-a" || !ok {
 		t.Fatalf("primary %q %v, want hw-a", id, ok)

@@ -27,6 +27,7 @@ func TestMarks(t *testing.T) {
 		`{"launch_waits":true}`:         `{"launchWaits":true,"deletedAfterLaunch":false,"payingBack":false}`,
 		`{"deleted_after_launch":true}`: `{"launchWaits":false,"deletedAfterLaunch":true,"payingBack":false}`,
 		`{"paying_back":true}`:          `{"launchWaits":false,"deletedAfterLaunch":false,"payingBack":true}`,
+		`{"change_failure":"why"}`:      `{"launchWaits":false,"deletedAfterLaunch":false,"payingBack":false,"changeFailure":"why"}`,
 	} {
 		var b BilledMarks
 		if err := json.Unmarshal([]byte(billed), &b); err != nil {

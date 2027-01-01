@@ -42,7 +42,8 @@ type fakeRepo struct {
 	// SetSourceOverage calls that reached the write.
 	growPackages  map[string]store.PackageLimits
 	overageWrites int
-	prepaidWrites int // SetSourcePrepaid calls that reached the write
+	prepaidWrites int                      // SetSourcePrepaid calls that reached the write
+	payments      map[string]store.Decimal // RecordSourcePayment, by source/order
 	// offers are the published offer versions in order (offer_versions);
 	// offerErr fails the two offer calls.
 	offers   []fakeOffer
@@ -88,6 +89,21 @@ func (f *fakeRepo) OfferNotCommitted(_ context.Context, age time.Duration) (int6
 	}
 	o := f.offers[len(f.offers)-1]
 	return o.version, o.createdAt, !o.committed && time.Since(o.createdAt) >= age, nil
+}
+
+// RecordSourcePayment mirrors store.RecordSourcePayment: one row per order.
+func (f *fakeRepo) RecordSourcePayment(_ context.Context, sourceID, orderID string, amount store.Decimal, _ time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := sourceID + "/" + orderID
+	if _, there := f.payments[key]; there {
+		return false, nil
+	}
+	if f.payments == nil {
+		f.payments = map[string]store.Decimal{}
+	}
+	f.payments[key] = amount
+	return true, nil
 }
 
 // SetSourcePrepaid mirrors store.SetSourcePrepaid: a positive amount on a

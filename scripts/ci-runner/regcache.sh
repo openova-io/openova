@@ -21,7 +21,7 @@ set -eu
 IMAGE=registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 # registry:2.8.3
 ADDR="${OWNCI_REGCACHE_ADDR:-$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)}"
 [ -n "$ADDR" ] || { echo "regcache: no docker0 address"; exit 1; }
-CRED=/etc/ownci/ghcr-pull.token
+CRED=/etc/ownci/ghcr-read.token
 umask 077
 mkdir -p /etc/ownci/regcache /var/lib/ci/regcache
 

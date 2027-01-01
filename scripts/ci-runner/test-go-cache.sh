@@ -24,7 +24,9 @@
 #       goes with its containers at the next run;
 #   (l) no plain number of a pull request: no run;
 #   (m) the disk: the floor at the start and the bound while a job runs;
-#   (n) OWNCI_JOB_DOCKER=own: no container service, or one of the run's own; the machine that signs.
+#   (n) OWNCI_JOB_DOCKER=own: no container service, or one of the run's own; the machine that signs;
+#   (p) a machine whose registry login is not that of a round: a pull request's workflow does not start and
+#       gets no folder; a push and a run on main go on, without the question.
 # Needs git, jq, yq, flock, Go and a POSIX shell; reaches no network. That docker and act do what these
 # arguments ask is not shown here: it needs a machine with a container service.
 # Usage: OWNCI_BIN=<ownci> sh scripts/ci-runner/test-go-cache.sh
@@ -81,11 +83,18 @@ echo "Size Used Avail"
 cat "$TEST_DIR/free"
 EOF
 echo 500 > "$t/free"
-# ownci as it is, but for the watch over act and the old logins.
+# ownci as it is, but for the watch over act, the old logins of a flight, and the question whether the
+# machine's registry login is that of a round: that one reads the machine's own files and asks GitHub. The
+# answer is yes, or no while the file nologin is there ((p); what is judged: ownci/logins_test.go).
 cat > "$t/bin/ownci" << 'EOF'
 #!/bin/sh
 case "$1" in
   flight) exit 0 ;;
+  logins)
+    echo "$PR" >> "$TEST_DIR/logins.log"
+    [ ! -e "$TEST_DIR/nologin" ]
+    exit
+    ;;
   watch)
     echo "$*" > watch.args
     while [ "$1" != -- ]; do shift; done
@@ -586,6 +595,26 @@ EOF
 got=0
 (cd "$t" && sh "$t/taken.sh" "$t") || got=$?
 want "(o) a lock deleted before it is held" 0 "$got"
+
+# (p)
+head_of "$run" 7
+head_of "$main" 0
+: > "$t/nologin"
+: > "$t/logins.log"
+for w in light bind; do
+  play "$run" "$w.yaml"
+  want "(p) $w, exit" 2 "$got"
+  [ ! -e "$run/act.args" ] || fail "(p) $w: act started"
+  has "(p) $w" "$run/log" "its registry logins are not those of a round"
+done
+want "(p) each was asked" 2 "$(wc -l < "$t/logins.log" | tr -d ' ')"
+want "(p) no folder" "" "$(jobs_left)"
+nothing "(p) push" "$run" light.yaml push
+nothing "(p) run on main" "$main" light.yaml pull_request
+want "(p) a push and a run on main are not asked" 2 "$(wc -l < "$t/logins.log" | tr -d ' ')"
+rm "$t/nologin"
+play "$run" light.yaml
+want "(p) the login of a round, exit" 0 "$got"
 
 chmod -R u+w "$t"
 rm -rf "$t"

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -334,6 +335,58 @@ func TestAwsAutoscalerRunsOnlyWithAPoolWithBounds(t *testing.T) {
 	}
 	if deployments != 1 {
 		t.Errorf("%d Deployments, want 1", deployments)
+	}
+}
+
+// TestAwsAutoscalerCloudCallsWereReadForThisVersion holds that somebody read
+// the cloud calls of the autoscaler that runs: the list names its image, and
+// the calls the list marks as granted are the rights the module of a pool gives
+// it. Another version is red until its calls were read and the list says so.
+func TestAwsAutoscalerCloudCallsWereReadForThisVersion(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(root, "platform/cluster-autoscaler-aws/cloud-calls.yaml")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read struct {
+		Image string
+		Calls []struct {
+			Call, When string
+			Granted    bool
+		}
+	}
+	if err := yaml.Unmarshal(raw, &read); err != nil {
+		t.Fatal(err)
+	}
+	containers := awsContainers(awsRender(t, awsCharts[2]))
+	if len(containers) != 1 || containers[0]["image"] != read.Image {
+		t.Errorf("the chart runs %v and the cloud calls were read for %s: read the AWS provider of the new version, correct platform/cluster-autoscaler-aws/cloud-calls.yaml and the module's policy, and write the new image there", containers, read.Image)
+	}
+	var granted []string
+	for _, c := range read.Calls {
+		if c.Call == "" || c.When == "" {
+			t.Errorf("the entry %+v names no call or not when it is made", c)
+		}
+		if c.Granted {
+			granted = append(granted, c.Call)
+		}
+	}
+	module, err := os.ReadFile(filepath.Clean(filepath.Join(root, "infra/providers/aws/day2/nodepool/scaling.tf")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, policy, found := strings.Cut(string(module), "resource \"aws_iam_role_policy\" \"scaler\"")
+	if !found {
+		t.Fatal("scaling.tf holds no policy of the autoscaler")
+	}
+	var rights []string
+	for _, m := range regexp.MustCompile(`"([a-z0-9]+:[A-Z][A-Za-z]+)"`).FindAllStringSubmatch(policy, -1) {
+		rights = append(rights, m[1])
+	}
+	slices.Sort(granted)
+	slices.Sort(rights)
+	if len(rights) == 0 || !slices.Equal(granted, rights) {
+		t.Errorf("the module gives the autoscaler %v and the list marks %v as granted", rights, granted)
 	}
 }
 
