@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -187,7 +188,7 @@ func (c *copier) one(ref string) copied {
 		if got.status != http.StatusOK || got.image != have.image || got.index != have.index {
 			return copied{line: fmt.Sprintf("LEFT %s: the origin's tag carries another digest than ghcr's %s, and a tag is never overwritten here", ref, digest)}
 		}
-		gone, err := dst.lacks(c.origin.String(), p.origin, got.image)
+		gone, err := dst.lacks(c.origin.String(), p.origin, got)
 		if err != nil {
 			return copied{line: fmt.Sprintf("CANNOT READ %s: the origin %s: %v", ref, c.origin, err), code: 2}
 		}
@@ -197,8 +198,7 @@ func (c *copier) one(ref string) copied {
 		if p.through {
 			return c.fill(ref, p, dst.pass == "", gone, digest)
 		}
-		// ghcr's own image, without a blob of it: copy it again. skopeo also
-		// brings a child of the index that this read did not look at.
+		// ghcr's own image, without a blob of it: copy it again.
 	default:
 		return copied{line: fmt.Sprintf("CANNOT READ %s: the origin %s answered http=%d", ref, c.origin, got.status), code: 2}
 	}
@@ -231,17 +231,14 @@ func (c *copier) resend(p place) (int, error) {
 	if got.status != http.StatusOK || got.noAmd64 {
 		return 0, nil
 	}
-	gone, err := dst.lacks(base, p.origin, got.image)
+	gone, err := dst.lacks(base, p.origin, got)
 	if err != nil {
 		return 0, fmt.Errorf("the copy could not be read again: %w", err)
 	}
 	if gone.none() {
 		return 0, nil
 	}
-	blobs := gone.layers
-	if gone.config != "" {
-		blobs = append([]string{gone.config}, blobs...)
-	}
+	blobs := slices.Concat(gone.configs, gone.layers)
 	for _, b := range blobs {
 		if err := c.sendBlob(p, b); err != nil {
 			return 0, fmt.Errorf("the origin does not serve %s, and blob %s could not be sent again: %w", gone, short(b), err)
@@ -249,7 +246,7 @@ func (c *copier) resend(p place) (int, error) {
 	}
 	again, stop := c.dst.within(c.limit)
 	defer stop()
-	left, err := again.lacks(base, p.origin, got.image)
+	left, err := again.lacks(base, p.origin, got)
 	if err != nil {
 		return 0, fmt.Errorf("the copy could not be read again: %w", err)
 	}
@@ -288,7 +285,7 @@ func (c *copier) fill(ref string, p place, anonymous bool, gone lost, digest str
 	failed := func(format string, a ...any) copied {
 		return copied{line: fmt.Sprintf("COPY FAILED %s: the origin's pull-through project ", ref) + fmt.Sprintf(format, a...), code: 1}
 	}
-	if gone.config != "" {
+	if len(gone.configs) > 0 {
 		return failed("does not serve %s: its cached copy has to be deleted there", gone)
 	}
 	whole, stop := c.whole.within(c.copyLimit)

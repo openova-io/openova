@@ -132,6 +132,7 @@ jobs:
         with:
           ref: ${{ env.IMAGE }}
           digest: ${{ steps.build.outputs.digest }}
+          platforms: linux/amd64,linux/arm64
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
 
