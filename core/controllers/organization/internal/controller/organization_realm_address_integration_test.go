@@ -842,3 +842,69 @@ func TestIntegrationAProgramWithAnOwnersAddress(t *testing.T) {
 	}
 	signsIn(e.sovereign)
 }
+
+// TestIntegrationAWronglyEnteredOwner: an owner is entered with a customer's
+// address and taken out again. The Organization says that an account waits until
+// it is on; its holder can neither see nor change the mark, and an account that
+// an application had switched off stays as it was.
+func TestIntegrationAWronglyEnteredOwner(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug, blocked = "it-wrongowner", "blocked@mail.example"
+	e.drop(slug)
+	dev := RealmMember{Email: itDev, Group: realmGroupOps}
+	right := OrganizationRealm{Slug: slug, Members: []RealmMember{dev}}
+	e.ensure(right)
+	a := e.in(slug)
+	a.raw(http.MethodPost, "users", e.personOf(itCustomer, itCustomer, true))
+	a.raw(http.MethodPost, "users", e.personOf("blocked", blocked, true))
+	customer, other := e.account(t, slug, itCustomer), e.account(t, slug, blocked)
+	a.edit("users/"+other.ID, func(u map[string]any) { u["enabled"] = false })
+	before := e.account(t, slug, blocked)
+	status := func(want OrganizationRealm) (string, error) {
+		t.Helper()
+		name, err := e.realms.EnsureRealm(e.ctx, want)
+		var open *RealmOpenError
+		if err != nil && (!errors.As(err, &open) || name != slug) {
+			return "", err
+		}
+		return fmt.Sprint(err), nil
+	}
+
+	wrong := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: itCustomer, Group: realmGroupAdmins}, {Email: blocked, Group: realmGroupAdmins}}}
+	if _, err := status(wrong); !errors.Is(err, errAddressTaken) {
+		t.Fatalf("the wrong owner was not refused: %v", err)
+	}
+	for _, pass := range []string{"first", "second"} {
+		said, err := status(right)
+		if err != nil || !strings.Contains(said, "1 of the accounts") || strings.Contains(said, "@") {
+			t.Errorf("the %s pass after the owner was taken out says %q, %v", pass, said, err)
+		}
+		if now := e.account(t, slug, itCustomer); now.ID != customer.ID || now.Enabled || !slices.Equal(now.Attributes[switchedOffAttribute], []string{slug}) {
+			t.Errorf("after the %s pass the customer's account is %+v", pass, now)
+		}
+	}
+
+	a.edit("users/"+customer.ID, func(u map[string]any) { u["enabled"] = true })
+	a.raw(http.MethodPost, "clients", map[string]any{"clientId": itSelfClient, "publicClient": true, "directAccessGrantsEnabled": true})
+	read, write := e.ownAccount(t, slug, itCustomer)
+	if strings.Contains(read, switchedOffAttribute) {
+		t.Errorf("the holder sees the mark: %s", read)
+	}
+	code := write(map[string]any{switchedOffAttribute: []string{"no"}})
+	if now := e.account(t, slug, itCustomer); !slices.Equal(now.Attributes[switchedOffAttribute], []string{slug}) {
+		t.Errorf("the holder changed the mark (%d): %+v", code, now)
+	}
+	if said, err := status(right); err != nil || said != "<nil>" {
+		t.Errorf("the account is on again and the Organization says %q, %v", said, err)
+	}
+	if now := e.account(t, slug, itCustomer); now.ID != customer.ID || !now.Enabled || !now.EmailVerified || len(now.Attributes[switchedOffAttribute]) > 0 {
+		t.Errorf("the customer's account is %+v, was %+v", now, customer)
+	}
+	if code := e.passwordAnswer(t, slug, itCustomer); code != http.StatusOK {
+		t.Errorf("the customer's password answers %d", code)
+	}
+	if now := e.account(t, slug, blocked); !reflect.DeepEqual(now, before) {
+		t.Errorf("the account an application switched off is %+v, was %+v", now, before)
+	}
+	e.settled(right)
+}

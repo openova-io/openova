@@ -26,6 +26,7 @@ type simAccount struct {
 	unproven bool
 	off      bool
 	mark     string
+	waits    string // the mark of an account that was switched off
 	groups   []string
 	links    []string // identity providers
 	person   string   // whom the link to the Sovereign's realm names
@@ -67,15 +68,18 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Email      string         `json:"email"`
-		Enabled    bool           `json:"enabled"`
+		Enabled    *bool          `json:"enabled"`
 		Groups     []string       `json:"groups"`
 		Attributes map[string]any `json:"attributes"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&in)
-	mark := ""
-	if v, ok := in.Attributes[organizationAttribute].([]any); ok && len(v) == 1 {
-		mark = fmt.Sprint(v[0])
+	one := func(name string) string {
+		if v, ok := in.Attributes[name].([]any); ok && len(v) == 1 {
+			return fmt.Sprint(v[0])
+		}
+		return ""
 	}
+	mark := one(organizationAttribute)
 	part := strings.Split(strings.Trim(path, "/"), "/")
 	switch {
 	case path == "" && r.Method == http.MethodPut:
@@ -96,7 +100,7 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if q.Has("idpUserId") {
 				return slices.Contains(a.links, q.Get("idpAlias")) && a.person == q.Get("idpUserId")
 			}
-			return q.Get("q") == organizationAttribute+":"+a.mark
+			return q.Get("q") == organizationAttribute+":"+a.mark || q.Get("q") == switchedOffAttribute+":"+a.waits
 		})
 	case path == "/clients":
 		out := []map[string]any{}
@@ -131,9 +135,13 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodDelete:
 		delete(s.accounts, part[1])
 	case r.Method == http.MethodPut:
-		// Keycloak takes the representation for the whole account.
+		// Keycloak takes the representation for the whole account, but one
+		// that does not say whether it is on leaves that as it is.
 		a := s.accounts[part[1]]
-		a.email, a.off, a.mark = in.Email, !in.Enabled, mark
+		a.email, a.mark, a.waits = in.Email, mark, one(switchedOffAttribute)
+		if in.Enabled != nil {
+			a.off = !*in.Enabled
+		}
 	default:
 		_ = json.NewEncoder(w).Encode(s.user(part[1]))
 	}
@@ -172,8 +180,13 @@ func (s *simRealm) signIns(w http.ResponseWriter, method string, a *simAccount, 
 func (s *simRealm) user(id string) kcUser {
 	a := s.accounts[id]
 	u := kcUser{ID: id, Username: a.name, Email: a.email, EmailVerified: !a.unproven, Enabled: !a.off}
-	if a.mark != "" {
-		u.Attributes = map[string][]string{organizationAttribute: {a.mark}}
+	for name, value := range map[string]string{organizationAttribute: a.mark, switchedOffAttribute: a.waits} {
+		if value != "" {
+			if u.Attributes == nil {
+				u.Attributes = map[string][]string{}
+			}
+			u.Attributes[name] = []string{value}
+		}
 	}
 	return u
 }
@@ -210,6 +223,13 @@ func (s *simRealm) holds(t *testing.T, want map[string]string) {
 // pass keeps the realm's accounts to the roster once and returns the refusals.
 func (s *simRealm) pass(t *testing.T, marked bool, roster ...RealmMember) error {
 	t.Helper()
+	refused, _ := s.passAll(t, marked, roster...)
+	return refused
+}
+
+// passAll is pass, and what waits for a person too.
+func (s *simRealm) passAll(t *testing.T, marked bool, roster ...RealmMember) (refused, waiting error) {
+	t.Helper()
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
 	p := &realmPass{
@@ -224,7 +244,10 @@ func (s *simRealm) pass(t *testing.T, marked bool, roster ...RealmMember) error 
 	if err := p.members(context.Background()); err != nil {
 		t.Fatalf("members: %v", err)
 	}
-	return errors.Join(p.refused...)
+	if err := p.switchedOff(context.Background()); err != nil {
+		t.Fatalf("switched-off accounts: %v", err)
+	}
+	return errors.Join(p.refused...), errors.Join(p.waiting...)
 }
 
 // The customers of an Organization's applications sign in through its realm.
@@ -348,6 +371,59 @@ func TestAProgramsAccountIsNeverSwitchedOff(t *testing.T) {
 	s := &simRealm{refuse: "GET /clients", programs: map[string]string{"robot": "r"}, accounts: map[string]*simAccount{"r": {email: owner, name: "service-account-robot"}}}
 	if err := s.pass(t, true, roster[:1]...); err == nil || s.accounts["r"].off || len(s.wrote) > 0 {
 		t.Errorf("the client could not be read: refused = %v, written %v", err, s.wrote)
+	}
+}
+
+// An owner was entered with the address of a customer's account and taken out
+// again. The account says by its mark who switched it off; the Organization says
+// that one waits, without its address, until it is on again. One that was off
+// already has no mark and is neither named nor changed.
+func TestAnAccountSwitchedOffHereIsNamedUntilItIsOn(t *testing.T) {
+	const wrong, off = "wrong@mail.example", "blocked@mail.example"
+	s := &simRealm{accounts: map[string]*simAccount{
+		"c": {email: wrong, mark: "somebody-else"}, "b": {email: off, off: true}, "x": {email: "x@mail.example", off: true, waits: "another"},
+	}}
+	owner := RealmMember{Email: "owner@bank.example", Group: realmGroupAdmins}
+	refused, waiting := s.passAll(t, true, owner, RealmMember{Email: wrong, Group: realmGroupOps}, RealmMember{Email: off, Group: realmGroupOps})
+	if !errors.Is(refused, errAddressTaken) || waiting != nil {
+		t.Errorf("while the owner stands there: refused %v, waiting %v; want the refusal alone", refused, waiting)
+	}
+	c, b := s.accounts["c"], s.accounts["b"]
+	if !c.off || c.waits != "bank" || c.mark != "somebody-else" || !b.off || b.waits != "" {
+		t.Fatalf("switched off here: %+v; off before: %+v", c, b)
+	}
+	held := RealmMember{Email: wrong, Group: realmGroupOps, Held: true}
+	for name, roster := range map[string][]RealmMember{"out of the list": {owner}, "nobody judged the owner": {owner, held}} {
+		for range 2 {
+			s.wrote = nil
+			refused, waiting = s.passAll(t, true, roster...)
+			if refused != nil || waiting == nil || !strings.HasPrefix(waiting.Error(), "1 of ") || strings.Contains(waiting.Error(), "@") {
+				t.Errorf("%s: refused %v, waiting %v; want one account and no address", name, refused, waiting)
+			}
+			if len(s.wrote) > 0 || !c.off || c.waits != "bank" {
+				t.Errorf("%s: written %v, the account %+v", name, s.wrote, c)
+			}
+		}
+	}
+
+	c.off = false
+	if refused, waiting = s.passAll(t, true, owner); refused != nil || waiting != nil || c.off || c.waits != "" || c.mark != "somebody-else" || c.email != wrong {
+		t.Errorf("on again: refused %v, waiting %v, the account %+v", refused, waiting, c)
+	}
+	s.wrote = nil
+	if refused, waiting = s.passAll(t, true, owner); refused != nil || waiting != nil || len(s.wrote) > 0 {
+		t.Errorf("settled: refused %v, waiting %v, written %v", refused, waiting, s.wrote)
+	}
+	// Somebody else switches it off: that is not this controller's.
+	c.off = true
+	if _, waiting = s.passAll(t, true, owner); waiting != nil {
+		t.Errorf("switched off by somebody else: waiting %v", waiting)
+	}
+
+	// The mark that cannot be taken off is said, and holds nobody.
+	c.off, c.waits, s.refuse = false, "bank", "PUT /users/c"
+	if refused, waiting = s.passAll(t, true, owner); refused != nil || waiting == nil || c.off {
+		t.Errorf("the mark cannot be taken off: refused %v, waiting %v", refused, waiting)
 	}
 }
 

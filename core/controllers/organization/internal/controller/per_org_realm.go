@@ -10,9 +10,9 @@
 // people, and what the status says.
 //
 // Status: Ready only after the whole realm was read back as it should be. A
-// peer region that has not got the registrar's secret (PeerRegionsError) leaves
-// it Ready, since people sign in; lastError names the region, and the
-// Organization is looked at again within ten minutes.
+// peer region that has not got the registrar's secret and an account that waits
+// for a person (RealmOpenError) leave it Ready, since people sign in; lastError
+// names them, and the Organization is looked at again within ten minutes.
 // An error fails the reconcile, which is tried again: the steps are idempotent,
 // a pass over a realm that is right writes nothing. What the status says then
 // depends on what was read last. A realm that was Ready stays Ready with the
@@ -85,8 +85,8 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 		// A realm profile brings its own browser flow (reconcileRealmProfile).
 		OwnSignInFlow: strings.TrimSpace(org.Annotations[RealmProfileAnnotation]) != "",
 	})
-	var peers *PeerRegionsError
-	if errors.As(err, &peers) && realmName != "" {
+	var open *RealmOpenError
+	if errors.As(err, &open) && realmName != "" {
 		return orgapi.PerOrgRealmStatus{RealmName: realmName, State: "Ready", LastError: truncate(err.Error(), 1024)}, true
 	}
 	if err != nil {

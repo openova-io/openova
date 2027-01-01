@@ -1407,7 +1407,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the DNS, identity and TLS steps (CTL-202, CTL-203, CTL-204), a provisioning
 	// postcondition that is missing or could not be verified (#5395), and the
 	// console Gateways of the other regions, and a region without the registrar
-	// of the Organization's applications (PeerRegionsError). It is still what
+	// of the Organization's applications, and an account of the realm that waits
+	// for a person (RealmOpenError). It is still what
 	// makes the #5395 check self-healing rather than merely diagnostic: each
 	// pass re-runs reconcileConsoleServing (which re-appends a listener that was
 	// never written or was rewritten away) and re-reads the boundary tree, and

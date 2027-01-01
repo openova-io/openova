@@ -18,7 +18,11 @@ package controller
 // it off their own account. Nothing else is evidence, a member group neither:
 // somebody else may have made it the group every new account gets.
 //
-// The realm carries the mark too. In a realm without it an account without the
+// An account that this controller switched off carries a second mark of the same
+// kind (switchedOffAttribute), until it is on again. It tells it from an account
+// that somebody else switched off, also after the address has left the roster.
+//
+// The realm carries the first mark too. In a realm without it an account without the
 // mark may be anybody's, a former member's too. There the controller removes
 // nobody, touches no account but those it made, and is not done until a
 // sovereign-admin has looked at the others and marked the realm
@@ -398,6 +402,9 @@ func (p *realmPass) switchOff(ctx context.Context, u kcUser) error {
 		var account map[string]any
 		err := p.get(ctx, path, &account)
 		if err == nil {
+			// In one request: no account is off without the mark that says why.
+			attributes, _ := account["attributes"].(map[string]any)
+			account["attributes"] = overlay(attributes, map[string]any{switchedOffAttribute: []string{p.want.Slug}})
 			account["enabled"] = false
 			err = p.write(ctx, http.MethodPut, path, account)
 		}
@@ -412,6 +419,67 @@ func (p *realmPass) switchOff(ctx context.Context, u kcUser) error {
 	}
 	return fmt.Errorf("%w: that account is switched off until the Organization gives it another address and switches it on again, or removes it; "+
 		"one that has the address as its user name too has to be removed", errAddressTaken)
+}
+
+// switchedOffAttribute marks an account that switchOff switched off, with the
+// slug of the Organization.
+const switchedOffAttribute = "openova.switched-off"
+
+// switchedOff reads the accounts this controller switched off and says how many
+// wait for a person. An address that an owner still has was refused by name in
+// this pass (addMember); the others would be forgotten: their owner was taken off
+// the roster. None is switched on here, since nothing in the realm shows whose
+// its password is. One that is on again loses the mark.
+func (p *realmPass) switchedOff(ctx context.Context) error {
+	if !p.marked {
+		return nil // nobody is switched off in such a realm
+	}
+	accounts, err := p.master.accounts(ctx, p.masterTok, p.base+"/users?q="+url.QueryEscape(switchedOffAttribute+":"+p.want.Slug))
+	if err != nil {
+		return err
+	}
+	named := map[string]bool{}
+	for _, m := range p.want.Members {
+		named[strings.ToLower(strings.TrimSpace(m.Email))] = !m.Held && !m.Unproven
+	}
+	waiting := 0
+	for _, u := range accounts {
+		switch {
+		case !slices.Equal(u.Attributes[switchedOffAttribute], []string{p.want.Slug}):
+		case u.Enabled:
+			if err := p.unmark(ctx, u); err != nil {
+				p.waiting = append(p.waiting, fmt.Errorf("the mark %s could not be taken off an account that is on again, every pass tries again: %w", switchedOffAttribute, err))
+			}
+		case !named[u.address()]:
+			waiting++
+		}
+	}
+	if waiting > 0 {
+		p.waiting = append(p.waiting, fmt.Errorf("%d of the accounts that applications of the Organization made are switched off still, because an owner's address stood on them: "+
+			"a sovereign-admin finds them in the Organization's realm by the attribute %s, settles whose each is and switches it on, or removes it (runbook 2.13)", waiting, switchedOffAttribute))
+	}
+	return nil
+}
+
+// unmark takes the mark off an account that is on again. Whether it is on is left
+// out of the request: who switches it off between the read and the write keeps it
+// off.
+func (p *realmPass) unmark(ctx context.Context, u kcUser) error {
+	path := "/users/" + url.PathEscape(u.ID)
+	var account map[string]any
+	if err := p.get(ctx, path, &account); err != nil {
+		if hasStatus(err, http.StatusNotFound) {
+			return nil
+		}
+		return err
+	}
+	attributes, _ := account["attributes"].(map[string]any)
+	delete(attributes, switchedOffAttribute)
+	delete(account, "enabled")
+	if err := p.write(ctx, http.MethodPut, path, account); err != nil && !hasStatus(err, http.StatusNotFound) {
+		return err
+	}
+	return nil
 }
 
 // part takes the account's link to the Sovereign's realm away and ends its

@@ -281,7 +281,7 @@ func TestARegionWithoutAnIDHasNoPeers(t *testing.T) {
 type peerless struct{ OrganizationRealms }
 
 func (peerless) EnsureRealm(_ context.Context, w OrganizationRealm) (string, error) {
-	return w.Slug, &PeerRegionsError{errors.New("region region-b: no answer")}
+	return w.Slug, &RealmOpenError{errors.New("region region-b: no answer")}
 }
 
 // People sign in although a peer region has not got the registrar: the realm

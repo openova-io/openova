@@ -30,6 +30,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -113,7 +114,7 @@ type RealmMember struct {
 type OrganizationRealms interface {
 	// EnsureRealm brings the realm to its wanted state and returns its name
 	// only when the whole of it was read back. With the name it may return a
-	// *PeerRegionsError: the realm stands, another region is not served yet.
+	// *RealmOpenError: the realm stands, and something in it waits.
 	EnsureRealm(ctx context.Context, want OrganizationRealm) (realmName string, err error)
 
 	// DeleteRealm removes the realm with every account in it, the client it
@@ -137,16 +138,15 @@ type RegistrarSecrets interface {
 	Delete(ctx context.Context, region, slug string) error
 }
 
-// PeerRegionsError says which other regions the registrar's secret could not be
-// brought to. The realm itself stands and people sign in with it; a bridge of
-// such a region registers no application until the secret is there.
-type PeerRegionsError struct{ err error }
+// RealmOpenError says what is open although the realm stands and people sign in
+// with it: the other regions the registrar's secret could not be brought to (a
+// bridge of such a region registers no application until it is there), and the
+// accounts that wait for a person (switchedOff).
+type RealmOpenError struct{ err error }
 
-func (e *PeerRegionsError) Error() string {
-	return "the applications' registrar is not in every region: " + e.err.Error()
-}
+func (e *RealmOpenError) Error() string { return e.err.Error() }
 
-func (e *PeerRegionsError) Unwrap() error { return e.err }
+func (e *RealmOpenError) Unwrap() error { return e.err }
 
 // LiveOrganizationRealms keeps the realms on the Sovereign's Keycloak.
 type LiveOrganizationRealms struct {
@@ -240,21 +240,21 @@ func (l *LiveOrganizationRealms) nameAllowed(slug string) error {
 func brokerClientID(slug string) string { return slug + "-broker" }
 
 // EnsureRealm runs passes over the realm until one finds nothing to write. A
-// peer region whose store does not answer takes no sign-in away: it is named
-// beside the realm.
+// peer region whose store does not answer and an account that waits for a person
+// take no sign-in away: they are named beside the realm.
 func (l *LiveOrganizationRealms) EnsureRealm(ctx context.Context, want OrganizationRealm) (string, error) {
 	if err := l.nameAllowed(want.Slug); err != nil {
 		return "", err
 	}
-	var peers *PeerRegionsError
+	var open *RealmOpenError
 	wrote, err := l.pass(ctx, want)
-	if err != nil && !errors.As(err, &peers) {
+	if err != nil && !errors.As(err, &open) {
 		return "", fmt.Errorf("realm %s: %w", want.Slug, err)
 	}
 	if len(wrote) == 0 {
 		return want.Slug, err
 	}
-	if wrote, err = l.pass(ctx, want); err != nil && !errors.As(err, &peers) {
+	if wrote, err = l.pass(ctx, want); err != nil && !errors.As(err, &open) {
 		return "", fmt.Errorf("realm %s: %w", want.Slug, err)
 	}
 	if len(wrote) > 0 {
@@ -284,6 +284,7 @@ type realmPass struct {
 	wrote   []string
 	refused []error // what was refused to single accounts
 	peers   []error // the peer regions without the registrar's secret
+	waiting []error // the accounts that wait for a person
 }
 
 // clientSecret is a confidential client with the secret Keycloak holds for it.
@@ -300,7 +301,7 @@ func fingerprint(secret string) string {
 }
 
 // pass looks at each piece once and returns the pieces it wrote. A
-// *PeerRegionsError comes with them when nothing else is wrong.
+// *RealmOpenError comes with them when nothing else is wrong.
 func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationRealm) ([]string, error) {
 	p := &realmPass{LiveOrganizationRealms: l, want: want, base: url.PathEscape(want.Slug), groupIDs: map[string]string{}}
 	steps := []struct {
@@ -319,6 +320,7 @@ func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationReal
 		{"broker client", p.brokerClient},
 		{"identity provider", p.identityProvider},
 		{"registrar client", p.registrarClient},
+		{"switched-off accounts", p.switchedOff},
 	}
 	var err error
 	if p.sovereignTok, err = l.sovereign.serviceAccountToken(ctx); err != nil {
@@ -333,11 +335,15 @@ func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationReal
 			return nil, fmt.Errorf("%s: %w", s.piece, err)
 		}
 	}
-	if err := errors.Join(p.refused...); err != nil {
-		return nil, fmt.Errorf("members: %w", err)
+	if len(p.refused) > 0 {
+		return nil, fmt.Errorf("members: %w", errors.Join(append(p.refused, p.waiting...)...))
 	}
+	open := p.waiting
 	if err := errors.Join(p.peers...); err != nil {
-		return p.wrote, &PeerRegionsError{err}
+		open = append(open, fmt.Errorf("the applications' registrar is not in every region: %w", err))
+	}
+	if len(open) > 0 {
+		return p.wrote, &RealmOpenError{errors.Join(open...)}
 	}
 	return p.wrote, nil
 }
@@ -431,8 +437,9 @@ func (p *realmPass) settings(ctx context.Context) error {
 // userProfile lets a person in who gave no first or last name: the account is
 // made from the roster, which holds an address and a role. The address is what
 // ties the account to the roster, so only an administrator changes it. The mark
-// of a member's account is an administrator's alone, to read and to write: a
-// person can neither put it on their account nor take it off.
+// of a member's account and the one of an account switched off here are an
+// administrator's alone, to read and to write: a person can neither put them on
+// their account nor take them off.
 func (p *realmPass) userProfile(ctx context.Context) error {
 	var profile map[string]any
 	if err := p.get(ctx, "/users/profile", &profile); err != nil {
@@ -440,12 +447,16 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 	}
 	attributes, _ := profile["attributes"].([]any)
 	admin := []any{"admin"}
-	differ, declared := false, false
+	marks := map[string]string{
+		organizationAttribute: "Member of the Organization",
+		switchedOffAttribute:  "Switched off: it held an owner's address",
+	}
+	differ := false
 	for _, a := range attributes {
 		attribute, _ := a.(map[string]any)
 		switch attribute["name"] {
-		case organizationAttribute:
-			declared = true
+		case organizationAttribute, switchedOffAttribute:
+			delete(marks, text(attribute["name"]))
 			only := map[string]any{"view": admin, "edit": admin}
 			if !reflect.DeepEqual(attribute["permissions"], only) {
 				attribute["permissions"] = only
@@ -465,14 +476,14 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 			differ = true
 		}
 	}
-	if !declared {
-		profile["attributes"] = append(attributes, map[string]any{
-			"name":        organizationAttribute,
-			"displayName": "Member of the Organization",
+	for _, name := range slices.Sorted(maps.Keys(marks)) {
+		attributes = append(attributes, map[string]any{
+			"name":        name,
+			"displayName": marks[name],
 			"permissions": map[string]any{"view": admin, "edit": admin},
 			"multivalued": false,
 		})
-		differ = true
+		profile["attributes"], differ = attributes, true
 	}
 	if !differ {
 		return nil
