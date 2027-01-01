@@ -803,7 +803,7 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   installation from zero per night going: the flight, the gate, the count of the red tests a round of
   a pull request had left out, the removal. Its record is `/var/lib/ci/night`, its configuration
   `/etc/ownci/night` (without it no night starts; the one that runs is still ended by its record), its units `ownci-night-<date>-<bits>-<step>`. The steps
-  are dispatches of `release-flight.yaml` (`night=<id>`), `release-gate.yaml` and `release-night-end.yaml`; the
+  are dispatches of `release-flight.yaml` (`night=<id>`), `release-gate.yaml` (twice, `part=one` and `part=two`, when the flight pauses before its release) and `release-night-end.yaml`; the
   input `night` and the last workflow are never given by hand. It removes only the deployment that holds the mark of the night:
   `docs/RUNBOOKS.md` section 0.10.
 - **Flight store (`ownci flight`).** The small facts a flight hands to the gate dispatch after

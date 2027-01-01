@@ -34,7 +34,9 @@ import (
 //	firing      the create request may have been sent
 //	installing  the mothership gave the deployment's id
 //	installed   ready, the gate has its facts
-//	judging     the gate is dispatched
+//	judging     the gate is dispatched; part one of it when the flight asked for a pause
+//	paused      part one is sealed; part two waits for the end of the pause (nightparts.go)
+//	judging-two part two is dispatched
 //	judged      the gate's record is on main; the red tests are counted
 //	removing    release-night-end.yaml is dispatched
 //	released    its cutover ended the parent's hold on it: its owner removes it (docs/RUNBOOKS.md 0.10)
@@ -83,6 +85,11 @@ type nightRecord struct {
 	FQDN         string    `json:"fqdn,omitempty"`
 	DeploymentID string    `json:"deployment_id,omitempty"`
 	Gate         []string  `json:"gate,omitempty"`
+	// ReadyAt is when the flight handed over. PartTwo counts the parts two that ended without a record.
+	ReadyAt     time.Time `json:"ready_at,omitzero"`
+	PartTwoFrom time.Time `json:"part_two_from,omitzero"`
+	PartTwo     int       `json:"part_two_without_record,omitempty"`
+	JudgedAt    time.Time `json:"judged_at,omitzero"`
 	// HasFailed stays when the state moves on: no removal without LogReadBy after it.
 	HasFailed bool   `json:"has_failed,omitempty"`
 	LogReadBy string `json:"log_read_by,omitempty"`
@@ -211,6 +218,7 @@ func writeNight(path string, r *nightRecord) error {
 
 // end moves the record to the history: only then may another night start.
 func (n *nights) end(r *nightRecord, state, why string) error {
+	n.endFlight(r)
 	r.State, r.Why, r.EndedAt = state, why, n.now().UTC()
 	if err := writeNight(n.path("history", r.ID+".json"), r); err != nil {
 		return err
@@ -348,10 +356,20 @@ func (n *nights) ended(r *nightRecord) (*nightRecord, error) {
 			return r, n.save(r)
 		}
 		return fail("the removal did not end")
-	case nightJudging:
+	case nightPaused:
+		if why := n.pause(r); why != "" {
+			return fail(why)
+		}
+	case nightJudging, nightJudgingTwo:
 		rec, err := n.gateRecord(r)
 		if err != nil {
 			return nil, err
+		}
+		if rec == nil && r.inTwoParts() {
+			if why := n.pause(r); why != "" {
+				return fail(why)
+			}
+			return r, n.save(r)
 		}
 		if rec == nil {
 			return fail("the gate ended without a record on main")
@@ -359,7 +377,7 @@ func (n *nights) ended(r *nightRecord) (*nightRecord, error) {
 		if r.Count, err = n.count(r, rec); err != nil {
 			return nil, err
 		}
-		r.State, r.Verdict, r.Why = nightJudged, rec.Result, ""
+		r.State, r.Verdict, r.Why, r.JudgedAt = nightJudged, rec.Result, "", n.now().UTC()
 		said := fmt.Sprintf("%d red tests, %d of them left out by a round of a pull request: %s", len(r.Count.Red), len(r.Count.LeftOut), strings.Join(r.Count.names(), " "))
 		if r.Count.Ran == 0 {
 			r.Verdict, r.Why = nightUnknown, fmt.Sprintf("no required test ran, and the gate's record says %q", rec.Result)
@@ -372,9 +390,13 @@ func (n *nights) ended(r *nightRecord) (*nightRecord, error) {
 }
 
 // holdEnd is when a red installation is removed: once the next night is due, and at the latest after
-// nightHold, which needs no configuration.
+// nightHold, which needs no configuration. One that was judged in two parts can be a day old by
+// then: its time counts from its judgment.
 func (r *nightRecord) holdEnd(conf *nightConf) time.Time {
 	begin := r.CreatedAt.UTC()
+	if r.inTwoParts() && !r.JudgedAt.IsZero() {
+		begin = r.JudgedAt.UTC()
+	}
 	end := begin.Add(nightHold)
 	if conf != nil {
 		if due := time.Date(begin.Year(), begin.Month(), begin.Day()+1, conf.hour, 0, 0, 0, time.UTC); due.Before(end) {
@@ -388,7 +410,16 @@ func (r *nightRecord) holdEnd(conf *nightConf) time.Time {
 func (n *nights) next(conf *nightConf, r *nightRecord) error {
 	switch {
 	case r.State == nightInstalled:
-		return n.dispatch(r, nightJudging, []string{"parent-kubeconfig"}, append([]string{"release-gate.yaml"}, r.Gate...)...)
+		keys := []string{"parent-kubeconfig"}
+		if r.inTwoParts() {
+			keys = append(keys, "owner-mailbox")
+		}
+		return n.dispatch(r, nightJudging, keys, append([]string{"release-gate.yaml"}, r.Gate...)...)
+	case r.State == nightPaused && n.now().Before(r.PartTwoFrom):
+		n.say("%s pauses before its release: part two of its gate starts from %s UTC on (docs/RUNBOOKS.md 0.9)", r.ID, r.PartTwoFrom.Format(time.DateTime))
+		return nil
+	case r.State == nightPaused:
+		return n.dispatch(r, nightJudgingTwo, []string{"owner-mailbox"}, r.partTwo()...)
 	case r.State == nightReleased && r.OwnerDone == "":
 		n.say("%s stands and no other night starts: %s. Its owner removes it, then: ownci night owner-removed -night %s -by <name> (docs/RUNBOOKS.md 0.10)", r.ID, r.Why, r.ID)
 		return nil
@@ -643,7 +674,7 @@ func runNight(args []string, stdout, stderr io.Writer) int {
 		}
 	case "ready":
 		if r, err = n.of(*id, nightInstalling); err == nil {
-			r.State, r.Gate = nightInstalled, fl.Args()
+			r.State, r.Gate, r.ReadyAt = nightInstalled, fl.Args(), n.now().UTC()
 			err = n.save(r)
 		}
 	case "owner":
