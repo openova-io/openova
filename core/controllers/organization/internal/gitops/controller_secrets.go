@@ -6,11 +6,11 @@ package gitops
 // which every region's Flux applies, and go with it. The Secrets whose names
 // are fixed stand in the chart
 // (products/catalyst/chart/templates/controllers/organization-controller-secrets-role.yaml).
-const controllerSecretsRBACDoc = "controller-secrets-rbac.yaml" //nolint:gosec // G101: a file name
+const controllerSecretsRBACDoc = "controller-secrets-rbac.yaml"
 
-// controllerSecretsRBACTemplate: the two copies that the controller judges by
+// controllerReadsTemplate: the two copies that the controller judges by
 // their metadata (secret_copies.go of package controller).
-const controllerSecretsRBACTemplate = `apiVersion: rbac.authorization.k8s.io/v1
+const controllerReadsTemplate = `apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: organization-controller-{{ .Slug }}

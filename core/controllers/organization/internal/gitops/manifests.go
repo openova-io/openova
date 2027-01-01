@@ -3406,7 +3406,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		return nil, err
 	}
 	files["vcluster/"+kubeconfigMirrorDoc] = kubeconfigMirrorTemplate
-	files["vcluster/"+controllerSecretsRBACDoc] = controllerSecretsRBACTemplate
+	files["vcluster/"+controllerSecretsRBACDoc] = controllerReadsTemplate
 	if view.ConsoleCertificate != "" {
 		files["vcluster/"+controllerSecretsRBACDoc] += consoleCertificateRBACTemplate
 	}
