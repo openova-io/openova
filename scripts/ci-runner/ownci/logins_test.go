@@ -152,12 +152,36 @@ func TestAPullRequestsJobHoldsNoLoginThatPublishes(t *testing.T) {
 
 // The folders and files of the machine that a job container is given, and the files a worker is given.
 func TestNoLoginIsMountedOrCopied(t *testing.T) {
+	allowed := map[string]string{
+		"$run/dispatch":       "what a release workflow's dispatch step leaves for the runner",
+		"/usr/local/bin/tofu": "the stored OpenTofu, read only",
+		"$GO_CACHE/build":     "what earlier runs of the same pull request compiled (go-cache.sh): written by its jobs, never by the machine",
+		"$GO_CACHE/mod":       "the modules they downloaded, in the same folder",
+	}
 	mounts := map[string]bool{}
 	for _, m := range regexp.MustCompile(`(?:-v|--volume|--mount)[ =]+([^ ":]+):`).FindAllStringSubmatch(slurp(t, "../run-workflow.sh"), -1) {
 		mounts[m[1]] = true
 	}
-	if len(mounts) != 2 || !mounts["$run/dispatch"] || !mounts["/usr/local/bin/tofu"] {
-		t.Errorf("run-workflow.sh mounts %v into the jobs, not its dispatch folder and the stored tofu alone", mounts)
+	for m := range mounts {
+		if allowed[m] == "" {
+			t.Errorf("run-workflow.sh mounts %s into the jobs: no reason is written here why it holds no login", m)
+		}
+	}
+	for m, why := range allowed {
+		if !mounts[m] {
+			t.Errorf("run-workflow.sh no longer mounts %s (%s): take its line out", m, why)
+		}
+	}
+	// The two folders of Go's caches are the pull request's own or the run's own, and nothing else.
+	for _, text := range []string{slurp(t, "../run-workflow.sh"), slurp(t, "../go-cache.sh")} {
+		for _, m := range regexp.MustCompile(`\bGO_CACHE=("[^"]*"|\S*)`).FindAllStringSubmatch(text, -1) {
+			if m[1] != `""` && m[1] != `"$JOB/go"` && m[1] != `"$c"` {
+				t.Errorf("GO_CACHE is set to %s, not to a folder of the pull request or of the run", m[1])
+			}
+		}
+	}
+	if !strings.Contains(slurp(t, "../go-cache.sh"), `c="$go_cache_dir/pr-$PR"`) {
+		t.Error("go-cache.sh does not give each pull request a folder of its own")
 	}
 	copied := part(t, slurp(t, "../worker-files.sh"), "for f in ", "for f in ")
 	for _, name := range writeLogins {
