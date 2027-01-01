@@ -27,7 +27,7 @@ import (
 
 // A given machine is one server its owner has already: no cloud made it and
 // nothing says what is on it. Three actions carry the first boot onto it and
-// off it again (docs/RUNBOOKS.md section 16; the plan and the findings are the
+// off it again (docs/RUNBOOKS.md section 18; the plan and the findings are the
 // contract given-machine.schema.json):
 //
 //	machine-check    looks, changes nothing, and returns every finding

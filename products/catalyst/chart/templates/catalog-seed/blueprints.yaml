@@ -1599,7 +1599,7 @@ spec:
   lifecycle: supported
   card:
     title: ExternalDNS
-    summary: Synchronises Kubernetes Ingress/HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.
+    summary: Synchronises Kubernetes HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.
     icon: external-dns.svg
   topology:
     supported: [singleton]
@@ -2183,6 +2183,56 @@ spec:
       sovereign-admins: admin
       gitea-admins: admin
     silentLogin: true
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-gitea-runner
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  card:
+    title: Gitea Runner
+    summary: Runs each job of a pushed workflow in a Pod of its own and removes it when the job ends.
+    documentation: ./README.md
+    license: MIT
+    tags: [pipeline, runner, gitea]
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: ./chart
+  source:
+    kind: HelmRepository
+    type: oci
+    url: {{ $.Values.catalog.helmRepository.url }}
+    chart: bp-gitea-runner
+    version: 0.1.0
+  depends:
+  - blueprint: bp-gitea
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A]
+          roles:
+            A: singleton
+  endpoints: []
+  multiInstance:
+    enabled: false
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint

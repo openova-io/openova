@@ -24,7 +24,10 @@ copy of its own; the Gitea pods of the peer
 region (their push mirrors); the provider pod of namespace crossplane-system
 (label pkg.crossplane.io/provider=provider-opentofu), which clones the module of
 every Workspace of source Remote from the repository provider-pack at
-gitea-http.gitea.svc:3000 (allow-crossplane-system lets it out). The CNPG operator reads the status of gitea-pg
+gitea-http.gitea.svc:3000 (allow-crossplane-system lets it out); the namespace
+gitea-runner of bp-gitea-runner, whose runner takes its jobs here and whose job
+pods clone here (platform/gitea-runner/chart/templates/networkpolicy.yaml lets
+both out). The CNPG operator reads the status of gitea-pg
 on 8000; the kubelet probes 3000 and 8000.
 Out: Keycloak of namespace keycloak on 8080 and the sign-on endpoints of
 auth.<sovereignFQDN> by its DNS name and through the in-cluster gateway on
@@ -50,6 +53,8 @@ ingress:
   - fromEntities: [ingress, host, remote-node]
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: flux-system}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst}}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea-runner}}]
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: crossplane-system, pkg.crossplane.io/provider: provider-opentofu}}]
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]

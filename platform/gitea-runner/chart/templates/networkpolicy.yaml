@@ -1,0 +1,114 @@
+{{- /*
+The closed network of the namespace. Three objects:
+
+  default-deny   every Pod of the namespace, both directions, no peer. A Pod
+                 without a label of the two below reaches nothing.
+  runner         in: the kubelet's probes. Out: DNS, the API server (it creates
+                 the job Pods and runs the steps through it) and Gitea.
+  job            in: nothing, so no job reaches another job. Out: DNS, Gitea
+                 and the hosts of network.jobHosts. Never the API server.
+
+Gitea is open on its in-cluster port and, when gitea.publicHost is set, by that
+name through the shared gateway on 443. The gateway answers with its own
+identity or that of a node, so the entities stand beside the name; what the
+gateway serves is then in reach of a job on 443, as it is for any visitor.
+*/ -}}
+{{- define "gitea-runner.egress" }}
+- toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+  toPorts:
+    - ports:
+        - port: "53"
+          protocol: UDP
+        - port: "53"
+          protocol: TCP
+      {{- if .hosts }}
+      rules:
+        dns:
+          - matchPattern: "*"
+      {{- end }}
+- toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: gitea
+  toPorts:
+    - ports:
+        - port: "3000"
+          protocol: TCP
+{{- if .hosts }}
+- toFQDNs:
+    {{- range .hosts }}
+    - matchName: {{ . | quote }}
+    {{- end }}
+  toPorts:
+    - ports:
+        - port: "443"
+          protocol: TCP
+{{- end }}
+{{- if .gateway }}
+- toEntities: [ingress, host, remote-node]
+  toPorts:
+    - ports:
+        - port: "443"
+          protocol: TCP
+{{- end }}
+{{- end }}
+{{- $public := .Values.gitea.publicHost }}
+{{- $publicHosts := list $public | compact }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: gitea-runner-default-deny
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitea-runner.labels" . | nindent 4 }}
+spec:
+  endpointSelector: {}
+  ingress:
+    - {}
+  egress:
+    - {}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: gitea-runner
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitea-runner.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "gitea-runner.selectorLabels" . | nindent 6 }}
+  ingress:
+    - fromEntities: [host]
+      toPorts:
+        - ports:
+            - port: "9101"
+              protocol: TCP
+  egress:
+    {{- include "gitea-runner.egress" (dict "hosts" $publicHosts "gateway" $public) | trim | nindent 4 }}
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: gitea-runner-job
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitea-runner.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "gitea-runner.jobSelector" . | nindent 6 }}
+  ingress:
+    - {}
+  egress:
+    {{- include "gitea-runner.egress" (dict "hosts" (concat $publicHosts (.Values.network.jobHosts | default list) | uniq) "gateway" $public) | trim | nindent 4 }}

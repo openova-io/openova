@@ -8,7 +8,7 @@
 # Sovereign set. No flag turns this release off on any cloud: the kit key
 # BACKUP_HR_SUSPEND leaves it out only where no object store outside the one
 # machine is named, because a copy on the same disks is no backup; the pack
-# given-server refuses such an installation (docs/RUNBOOKS.md, section 16.1).
+# given-server refuses such an installation (docs/RUNBOOKS.md, section 18.1).
 #
 # The one thing that differs per cloud is the request checksum of its object
 # store: some stores reject the CRC32 that velero-plugin-for-aws sends by

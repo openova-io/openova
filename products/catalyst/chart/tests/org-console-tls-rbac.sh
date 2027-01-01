@@ -99,6 +99,7 @@ granted "$TMP/org.yaml" cert-manager.io clusterissuers get
 granted "$TMP/org-tls.yaml" "" secrets get
 granted "$TMP/org.yaml" gateway.networking.k8s.io gateways get update
 granted "$TMP/org.yaml" gateway.networking.k8s.io httproutes get create update delete
+granted "$TMP/org.yaml" compose.openova.io webapplicationfirewalls get list watch update
 
 echo "[org-console-tls-rbac] Case 2: catalyst-api's role holds none of its former console write verbs"
 withheld "$TMP/api.yaml" cert-manager.io certificates create update patch delete

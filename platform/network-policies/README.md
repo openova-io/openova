@@ -9,7 +9,10 @@ and ADR-0001 §2.
 
 Every object selects pods by the label `io.kubernetes.pod.namespace`, so no
 object waits for a namespace to exist. Organization namespaces are not handled
-here: the organization controller renders their namespaced policies.
+here: the organization controller renders their namespaced policies. The
+namespace of the pipeline runner is closed by its own chart
+([`platform/gitea-runner`](../gitea-runner/README.md)), whose allow rule needs
+the installation's hosts; this chart only admits it at Gitea.
 
 ## What it renders
 

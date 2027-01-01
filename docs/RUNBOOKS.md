@@ -27,8 +27,9 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
 - [§14 — Trust-root migration of an existing cluster](#14--trust-root-migration-of-an-existing-cluster)
 - [§15 — Virtual-machine migration](#15--virtual-machine-migration)
-- [§16 — One server that exists already](#16--one-server-that-exists-already)
+- [§16 — The web application firewall in front of the public Gateways](#16--the-web-application-firewall-in-front-of-the-public-gateways)
 - [§17 — An image for a bare-metal server](#17--an-image-for-a-bare-metal-server)
+- [§18 — One server that exists already](#18--one-server-that-exists-already)
 
 ---
 
@@ -1825,7 +1826,7 @@ The alert `AuditRecordWaiting` says that the control-plane API holds at least on
 
 Never remove a waiting file to end the alert: it is the only record of its change. The proof of the repair is `catalyst_audit_records_waiting` at 0, the log line `waiting records reached the stream`, and the records in the audit listing, each once.
 
-### 2.35 Before an upgrade that brings route-host-ownership
+### 2.35 Before an upgrade that brings route-host-ownership or dns-name-ownership
 
 The admission policy `route-host-ownership` (`platform/kyverno-policies`) admits a route of the platform's Gateways only when its namespace owns every host the route names (`docs/SECURITY.md`). A route that stands already keeps serving and nothing deletes it, but every further create or update of it is refused, also one that changes nothing.
 
@@ -1858,13 +1859,21 @@ An Organization of read 3 whose `NAME.PARENT` is the Sovereign's own name has no
 
 The proof after the upgrade: the check `route-host-ownership` on the compliance page of the console lists no route. Each line it lists names the route, the host and the owner of the host.
 
+**dns-name-ownership.** The policy admits a Service or a route that states names for ExternalDNS only when its namespace owns each name. No object of the kit and no chart of the platform states one. This read finds the others, in each region, and changes nothing:
+```
+kubectl get services,httproutes.gateway.networking.k8s.io -A -o custom-columns=KIND:.kind,NS:.metadata.namespace,NAME:.metadata.name,'NAMES:.metadata.annotations.external-dns\.alpha\.kubernetes\.io/hostname','INTERNAL:.metadata.annotations.external-dns\.alpha\.kubernetes\.io/internal-hostname' | grep -vE '<none> +<none>$'
+```
+Compare each name with read 2: outside `compliancePolicies.routeHostOwnership.platformNamespaces` and `compliancePolicies.dnsNameOwnership.furtherPlatformNamespaces` it lies below the zone of the listener that names the namespace, and it is neither `console.<zone>` nor a wildcard; inside these lists it lies below no Organization's zone. No list of names has an empty entry, such as a comma at its end, and no route carries the annotation without a name: the read shows it as a line with an empty column. Correct the annotation, or take it off when nothing uses the name, before the upgrade.
+
+With the same upgrade ExternalDNS reads Services and HTTPRoutes alone and takes back the records it wrote for an Ingress. `kubectl get ingresses.networking.k8s.io -A` lists none on a Sovereign, whose hosts are routes; where it lists one with a host under a parent zone, give that host a route first.
+
 ### 2.36 The web application firewall in front of the gateway
 
-A `WebApplicationFirewall` object puts the front listener of the Composition `waf-coraza` on the ports 443 and 80 of the edge nodes; the shared Gateway listens behind it on 8444 (TLS) and 8081. Without an object nothing of this exists.
+A `WebApplicationFirewall` object puts the front listener of the Composition `waf-coraza` on the public ports of its Gateway on the edge nodes. For the shared Gateway these are 443 and 80, and it listens behind the front on 8444 (TLS) and 8081. For the console Gateway they are 8443 and 8080, and it listens on 8445 and 8082 (§16): read the points below with those ports for it. Without an object nothing of this exists.
 
 - **Nothing answers on 443 and 80.** The front did not start. `failureMode` does not help here: it says what happens to a request when the running filter fails on it. When the filter file is missing on the node or its rules do not load, the proxy refuses the whole listener, with `open` as with `closed`. The reason stands in the proxy's log: `kubectl -n kube-system logs -l k8s-app=cilium-envoy --prefix --tail=-1 --since=15m | grep -iE "wasm|coraza|listener"`.
-- **The serving probe is green on 8444 or 8081.** That proves that the Gateway behind the front listens and routes. It does not prove the front: not that 443 and 80 are bound, not that the filter loaded, not that the front has the certificates. Only a request to 443 and 80 of an edge node proves that.
-- **A second object** of `waf-coraza` is not refused when it is made. Its listener cannot take the ports the first one holds, and the hourly proof reports it with `ready: false` and reason `PortsInUse`, so up to an hour later. Delete it: one object carries all hosts, with `hostOverrides`.
+- **The serving probe is green on 8444 or 8081.** That proves that the Gateway behind the front listens and routes. It does not prove the front: not that 443 and 80 are bound, not that the filter loaded, not that the front has the certificates. Only a request to 443 and 80 of an edge node proves that. The hourly proof sends one on many connections to each edge node and writes the answer into `status.nodes` (§16, [each edge node by itself](#each-edge-node-by-itself)).
+- **A second object** of `waf-coraza` for the same Gateway is refused when it is made: each of the two Gateways has one name for its object. Where one stands all the same, its listener cannot take the ports the first one holds, and the hourly proof reports it with `ready: false` and reason `PortsInUse`. Delete it: one object carries all hosts of its Gateway, with `hostOverrides`. The objects of the two Gateways hold different ports and do not hinder each other.
 - **Uploads get 413**, also in mode `detect`: the body is as large as `requestBodyLimitKb` or larger. For a container registry, git or an object store set `requestBody: pass` in the `hostOverrides` entry of that host. An attack inside a body is then not seen on that host.
 - **A request that streams hangs.** The filter holds a body back until it ends. gRPC (content type `application/grpc`) is never held back; any other client that sends and reads at the same time needs `requestBody: pass` for its host.
 - **gRPC gets status 7, permission denied, in mode `block`.** Rule 920420 refuses the content type. Give the object an exclusion of rule 920420 for the host with the path of the gRPC service (`/<package>.<Service>/`) as `pathPrefix`. On that path the filter then inspects no body that claims to be gRPC: whoever sends the content type `application/grpc` gets a body of any size through unread, whatever the service behind the path is. So never give this exclusion to a REST API, only to the path of a gRPC service; the address and the headers there, bodies of other content types, and the other paths of the host are judged as before.
@@ -2593,7 +2602,7 @@ under hostNetwork they cannot both bind `node:443`:
 
 | Gateway | Hostnames | Node host port | Public front door |
 |---|---|---|---|
-| `cilium-gateway-console` (#4053) | `console.` `api.` `marketplace.` | **`8443`** (HTTP `8080`) | the dedicated console ELB/EIP on public `:443` |
+| `cilium-gateway-console` (#4053) | `console.` `api.` `marketplace.` | **`8443`** (HTTP `8080`); behind its firewall `8445` and `8082`, and the firewall holds `8443` and `8080` (§16) | the dedicated console ELB/EIP on public `:443` |
 | `cilium-gateway` (shared) | `auth.` `gitea.` `harbor.` `grafana.` `openbao.` `powerdns.` `newapi.` … | **`443`** (HTTP `80`) | the wildcard `*.<fqdn>` gateway ELB on public `:443` |
 
 Ports are canon in `infra/providers/_shared/cloudinit-control-plane.tftpl`
@@ -4467,7 +4476,187 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 
 ---
 
-## §16 — One server that exists already
+## §16 — The web application firewall in front of the public Gateways
+
+### What it covers
+
+Off by default ([ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)). Not proven on an installation yet. The statements below come from the code and from runs of the proxy by itself; the first installation that switches it on proves them. This section describes the firewall of the shared Gateway; [the last but one part](#the-console-gateways-own-firewall) says what is different for the console Gateway's.
+
+| Hosts | Switched on |
+|---|---|
+| `auth.<fqdn>`, the sign-in host | an attack is refused with 403 |
+| every other host of the shared Gateway, for example Grafana | an attack is passed on and written to the log. **A request body of 128 KiB or more is refused with 413**, although the host is only watched, unless the host has `requestBody: pass` |
+| the registry, Git, OpenBao, Grafana, `models.<fqdn>` and `mcp.<fqdn>` | the same for an attack in the address or a header; a body of any size passes and is not read (`requestBody: pass`) |
+| a request whose `Host` is not a well-formed name: letters, digits, dots, hyphens and underscores, then at most one port of digits | refused by the proxy itself on every host and both ports, mostly with 403 (`RBAC: access denied`), whatever state the filter is in. This includes an IPv6 address, for which no route exists |
+| on HTTPS, a request whose host is another name than the one in the TLS handshake | refused with 421, on both firewalls. A browser asks again on a new connection and the user sees nothing. A client that keeps one connection for two hosts, or a balancer that sends a TLS name of its own, has to send the name of the host it asks for |
+| `console.<fqdn>`, `api.<fqdn>`, `marketplace.<fqdn>` and every host of an Organization | **not covered by this firewall**: they use the console Gateway, which has a firewall of its own with its own switch ([below](#the-console-gateways-own-firewall)). An installation without that second Gateway has them on the shared one: there they are watched like every other host, and the 413 above reaches their uploads |
+
+What the firewall does not judge, on purpose. **Each exception names the one host it was made for and holds nowhere else:**
+
+| Host | What passes | Which limits do not hold |
+|---|---|---|
+| `auth.<fqdn>` | the secrets listed below | no rule judges these fields; the 128 KiB limit holds |
+| `auth.<fqdn>` | `POST /admin/realms`, the import of a whole realm | no rule judges the body, and the 128 KiB limit does not hold for it |
+| `auth.<fqdn>` | the addresses of its clients, a local one and a built-in client's own variable included, in the fields listed below | rules 931100, 932130, 933135 and 934110 for these fields, each for those it is named for; rules 10060 to 10065 refuse an attack there |
+| `marketplace.<fqdn>` | the tagline and the description of an app or an industry that the back office saves (`POST` and `PUT` on `/api/catalog/admin/apps` and `/api/catalog/admin/industries`, and on one entry below them) | rules 932235, 932370 and 942350 for these two fields. They refuse an ordinary sentence such as "Host your mail; find any message" |
+| `marketplace.<fqdn>` | the name, the slug and the first 10 dependencies of an app saved there | rule 932260 for these fields. It refuses the name of a program, and the shipped WordPress depends on the app `mysql` |
+| a host with `requestBody: pass`, by its own entry in `hostOverrides` | every body, gRPC included, and the addresses of `git` | no rule judges a body and it has no limit; rules 911100 and 920420 (methods, content types) do not hold, nor 930130 for the addresses of `git` |
+| the hosts of the Organizations (`spec.organizationHosts`) | as in the line above | the same |
+| the host of an entry in `exclusions` | what the entry names: a path and its rules, until its end date | the rules it names, on that path |
+
+Every other rule, field, path and method of these hosts is judged. An application's own sign-in server on another host has none of these exceptions. Two rules are for every host: `PUT`, `PATCH` and `DELETE` are ordinary methods, and a gRPC body is not read (a host in `block` refuses gRPC, unless an entry of its own lets it pass).
+
+An Organization cannot write an exception. They stand in the Composition, for the functions of the platform itself, and in the object's `exclusions`, which a sovereign-admin commits; an entry without exactly one whole host name is refused.
+
+- These secrets, on `auth.<fqdn>` alone but for the last line, so that none is refused and none is written to the log:
+  - on the paths under `/realms/`, in a form sent with `POST`, the fields `password`, `password-new`, `password-confirm`, `otp`, `totp`, `totpSecret`, `recoveryCodeInput`, `generatedRecoveryAuthnCodes`, `client_secret`, `client_assertion`, `token`, `refresh_token` and `subject_token`;
+  - on `POST /admin/realms`, the import of a whole realm: the body;
+  - on the paths under `/admin/realms/`, in JSON sent with `POST` or `PUT`: a user's password, the secret of an application, of an identity provider and of the mail server, and a directory's credential;
+  - on every host with `requestBody: pass`: every body.
+
+  The list is exact: a secret under another name, on another path or on another host is judged, for example in a partial import (`/admin/realms/<realm>/partialImport`).
+
+  An attack placed in one of them is not seen either. **Every other field is judged, a password of another application included.** Where such a value looks like an attack, the log holds the part that matched, and on a host in `block` the request is refused. So is a secret in an address, on every host. The list was measured with a stand-in behind the proxy, not with the real applications.
+- The addresses of the sign-in server's clients, **on the sign-in host `auth.<fqdn>` alone**. On every other host these addresses are refused as before, whatever the field is called. A program on a person's own machine gets its answer at an address of that machine. Both forms pass: by name or IPv4, `http://localhost:8000` and `http://127.0.0.1:8000`, and IPv6, `http://[::1]:8000`. `kubectl` and `bao login` sign in that way (`http://localhost:8000`, `http://localhost:8250/oidc/callback`). They pass in these fields:
+  - on the paths under `/realms/`: `redirect_uri` and `post_logout_redirect_uri` (the return after a sign-out), in the address and in a form;
+  - when a client is created or saved (`/admin/realms/<realm>/clients`), by a person in the admin console or by the platform: `rootUrl`, `baseUrl`, the first 20 entries of `redirectUris` and of `webOrigins`, the list of addresses after a sign-out, and the front-channel logout address.
+
+  A built-in client is saved with the variable it holds: `rootUrl` may be `${authBaseUrl}` or `${authAdminUrl}`, the name `${client_...}`. An attack in one of these fields is still refused, by the rule set or by rules 10060 to 10063, and so is another variable.
+
+  The sign-in server itself calls a client's `adminUrl`, its back-channel logout address and its keys address (`jwks.url`). Each may be an address of digits, for example `https://10.20.0.5/logout`. **Refused with 403** (rules 934110, 932130, 10064 and 10065) is one on the server's own machine, on its network link (`169.254.…`) or in the IPv6 form, and a relative one when `rootUrl` is such an address: give the application's host name.
+
+  Also refused with 403 on the sign-in host: a local address behind the 20th entry of a list (put it among the first 20), an IPv6 address other than `[::1]` (use a host name), an identity provider at an address of digits or a local one (use its host name), and a client that registers itself with a local address (save it in the admin console).
+- gRPC on a host that is only watched: its body passes, and the log has a line of rule 10033.
+
+**Before a host goes from `detect` to `block`**, read the matches in the log of `cilium-envoy` on every edge node. The exceptions of the other hosts need no look: none of them holds for this one. A function that needs one gets an entry in `exclusions` with this host, as narrow as its path and its rule numbers. A host with `requestBody: pass` shows no match for its bodies: before that is taken away, know that a body of 128 KiB or more is refused from then on. A line names the path (`uri`), not the host that was asked: its field `hostname` is the server's own address.
+
+**An application that takes uploads on the shared Gateway** needs an entry in `hostOverrides` with `requestBody: pass`; the object takes at most eight entries, and seven are in use at the start. `requestBodyLimitKb` raises the limit for all hosts together.
+
+### Switching it on
+
+1. Read that each edge node holds the filter file: `kubectl -n kube-system get ds coraza-filter`. Desired and ready must be equal.
+2. For each region, commit two keys to `platform/root/sovereign-variables.yaml` in the region's fleet folder: `SOVEREIGN_GATEWAY_HTTPS_PORT: "8444"` and `SOVEREIGN_GATEWAY_HTTP_PORT: "8081"`. Both together: the chart refuses one without the other. It also refuses the console Gateway's ports and every port from 30000 on. One region after the other.
+3. Follow it: `kubectl -n flux-system get kustomization | grep sovereign-firewall`. The order is `sovereign-firewall-gate` (edge nodes labelled), `sovereign-firewall` (the object), `sovereign-firewall-intent` (what the console has changed, if anything), `sovereign-firewall-front` (the front listens on both public ports of **every** edge node) and `sovereign-firewall-ports` (the Gateway may leave them).
+4. `kubectl -n kube-system get webapplicationfirewall cilium-gateway` shows `Ready`.
+5. Run the gate check NET-G15. It sends attacks and ordinary requests to the public hosts of the shared Gateway of every region, by their names. A name leads to any edge node behind it, so two steps ask every edge node by itself, through a port-forward to the proxy there. WAF-6 sends an attack and names the node with its state: every one must be `Running` ([below](#each-edge-node-by-itself)). WAF-7 asks for every public host and names the node and the host that fails. A node that is red there and has no label `catalyst.openova.io/coraza-filter` (`kubectl get nodes -L catalyst.openova.io/coraza-filter`) does not hold the filter file yet.
+
+**The hosts of the shared Gateway go on answering during the switch.** The Gateway keeps 443 and 80 until the front was seen beside it on every edge node, and leaves them only then. So an edge node without a front holds the switch back for the whole region: `sovereign-firewall-front` is not Ready, the Gateway stays, and the firewall judges nothing yet. `kubectl -n kube-system get pods -l k8s-app=sovereign-firewall-front -o wide` names the node: its Pod is not ready. Find the reason in the log of `cilium-envoy` there (the table below). Built and tested in a model of the kit; no installation has measured it yet. Measure it with a client that asks the hosts several times a second through both changes.
+
+### Switching it off
+
+Set both keys back to `"443"` and `"80"` (or remove them) in the same file. The Gateway takes the public ports back at once, beside the front. The kit waits until it carries them again and only then removes the firewall, so the ports always have an owner. This also holds when the console has changed the firewall: its file `kube-system.cilium-gateway` in the fleet intent folder stays in Git, is not applied, and holds again when the firewall is switched on again.
+
+The console refuses to delete this firewall (409) while the Gateway is on its inner ports. That is not the way to switch it off; the two keys are. A file deleted from Git by hand while the firewall is on leaves the region's shared hosts dark until the kit has created the firewall again, about a minute.
+
+### What fail-open covers, and what it does not
+
+`failureMode` is `closed` at the start and can be set to `open` per firewall.
+
+| What happens | `closed` | `open` | What a sovereign-admin sees |
+|---|---|---|---|
+| The filter crashes at a request | 503 for every request on that worker of the proxy | one 503, then requests pass unjudged | the log of `cilium-envoy` on that node names a Wasm `RuntimeError`; the next hourly proof shows the node as `NotRunning` |
+| The filter file is missing | the listener is refused | **the same** | the port does not answer on that node, the proof shows it as `NoAnswer`. `cilium-envoy` there logs `Invalid path` |
+| The filter file is damaged | the listener is refused | **the same** | as above, with `Failed to parse corrupted Wasm module` |
+| The filter does not start in one worker of the proxy | requests on that worker are refused, or pass unjudged | the same | the hourly proof and NET-G15 show the node as `NotRunning`, with `Passed` or `Refused` for its traffic; `cilium-envoy` there logs `proxy_on_configure failed`. Find the cause, then start the `cilium-envoy` Pod of that node again: a worker does not try twice |
+| A rule the filter cannot read | the listener is refused | **the same** | as above; the log names the rule |
+| The file goes away under a running listener | the listener goes on | the same | nothing, until the proxy restarts or the listener changes |
+
+So `open` is no answer to a dark port 443. That answer is to switch off, above. The table holds for each of the two firewalls by itself: a dark port 443 of the shared Gateway leaves the console, the storefront and the hosts of Organizations up, and a dark port 8443 of the console Gateway leaves the shared hosts up. A damaged or missing file reaches both.
+
+### The console Gateway's own firewall
+
+The console Gateway carries the first pages a customer sees: the storefront, the sign-up, the console, and every host of an Organization. Its firewall is a second object, `cilium-gate-bee0b646` in `kube-system`, off by default, with two keys of its own (ADR-0050, point 12). Either firewall can be on without the other. The packs `aws`, `huawei` and `local` have it; on Hetzner there is none.
+
+| Hosts | Switched on |
+|---|---|
+| `marketplace.<fqdn>`, the storefront with the sign-up and the voucher page | an attack is refused with 403, a body of 128 KiB or more with 413. What a sovereign-admin saves in the back office is judged as well, but for the texts and names of an app and the texts of an industry, which four rules leave alone (above) |
+| `console.<fqdn>` and `api.<fqdn>` | an attack in the address or a header is passed on and written to the log; a body of any size passes and is not read |
+| the hosts of the Organizations | the same as the console. The organization controller writes their names into the object (`spec.organizationHosts`) when an Organization comes or goes. Never write that field by hand: the next pass overwrites it |
+| an Organization's host whose TLS ends at its own server | passed on unread. The firewall cannot see into it |
+
+**Switching it on.** As above, with these differences:
+
+1. The two keys are `CONSOLE_GATEWAY_HTTPS_PORT: "8445"` and `CONSOLE_GATEWAY_HTTP_PORT: "8082"`, both together, one region after the other. The chart refuses the shared Gateway's ports and every port from 30000 on.
+2. The Kustomizations are `sovereign-firewall-gate` (one for both firewalls), `sovereign-console-firewall`, `sovereign-console-firewall-intent`, `sovereign-console-firewall-front` and `sovereign-console-firewall-ports`.
+3. `kubectl -n kube-system get webapplicationfirewall cilium-gate-bee0b646` shows `Ready`. Compare the names in its `spec.organizationHosts` with the listeners `console-https-*` of the Gateway: each Organization must be there.
+4. The Gateway moves in two steps. First its own listeners (`console-https`, `console-http`), as above. Then the organization controller moves the listeners of all Organizations together, in one write, about half a minute after the front was given their names and certificates. It looks at the console Gateway of every region about once a minute, so another region follows by itself, about a minute later. **The firewall judges the console Gateway's hosts only from that second step on**: Cilium answers for all listeners of a Gateway on all their ports, so one listener left on a public port leaves the way past the front open. Read `kubectl -n kube-system get gateway cilium-gateway-console -o jsonpath='{.spec.listeners[*].port}'`: only 8445 and 8082 may be there. If others stay, read the controller's log for `move the Organizations' listeners` and `name the Organizations on the firewall`: the line names the region that it cannot reach.
+
+The console, the storefront and the hosts of the Organizations go on answering during the switch, for the same reason and with the same limits as above.
+
+**Switching it off.** Set both keys back to `"8443"` and `"8080"`, or remove them. The Gateway takes the ports first, the firewall leaves after it. The file `kube-system.cilium-gateway-console` in the fleet intent folder stays, as above.
+
+What to know when it is on:
+
+- **Before `console.<fqdn>` goes to `block`:** the shell into a Pod, which the console offers to the sovereign-admin, opens with `/bin/sh` in its address. Two rules (932160, 932250) refuse that with 403. In `detect`, as shipped, it works. Give the object this exclusion first; its end date is at most 180 days away and has to be renewed:
+
+  ```yaml
+  exclusions:
+    - id: pod-shell
+      ruleIds: [932160, 932250]
+      host: console.<fqdn>
+      pathPrefix: /api/v1/sovereigns/
+      reason: the console's shell into a Pod names the shell in its address
+      approvedBy: "<sovereign-admin>"
+      expires: "<YYYY-MM-DD>"
+  ```
+
+- **A new Organization ends the open connections of the others.** The proxy takes the changed list of names as a new listener for the Organizations' hosts and lets the old connections run out. A page with a live feed connects again by itself; a long upload or download can break. The console and the storefront are not touched, but for the first Organization that comes and the last that goes: then their connections end once too.
+- **A firewall object that was deleted and made again** has no Organization in it until the controller's next look, about a minute later. Their hosts do not answer in that time.
+- **A page that holds a connection open** (a live feed, a WebSocket) keeps it through the firewall in both modes; without any byte for an hour it is closed.
+
+### Each edge node by itself
+
+Every worker of the proxy on every edge node starts its own copy of the filter, once. So the filter can be missing on one node, or in one worker, while the public name still answers well. The hourly proof therefore measures each edge node of the first region, and NET-G15 (step WAF-6) each edge node of every region: it sends one attack on so many new connections that every worker gets one in all but one of a thousand runs, and each must be refused with 403.
+
+The console (Cloud, Network, Firewalls) and `kubectl -n kube-system get webapplicationfirewall <name> -o jsonpath='{.status.nodes}'` name each node:
+
+| `state` | `traffic` | What it means |
+|---|---|---|
+| `Running` | `Judged` | every connection was refused by the filter |
+| `NotRunning` | `Passed` | a worker let the attack through: requests that enter there are not judged |
+| `NotRunning` | `Refused` | a worker answers 5xx: users who enter there get an error |
+| `NoAnswer` | `Refused` | the port does not answer on the node: it starts, or has no filter file, or its proxy refused the listener. `detail` says what the node itself shows |
+
+- One node that is not `Running` makes the object not ready: reason `ProofFailed` for `NotRunning`, `Unreachable` for `NoAnswer`. The Job of the proof writes one line of JSON for each node, with level `ERROR` for such a one.
+- **It is the state of that run.** `lastProofAt` says when. The proof reads no log: a line of an earlier start changes nothing, and a changed or lost log hides nothing. NET-G15 reads the log only of a node it found without its filter, to name the cause.
+- **A node that scaling adds, and one that started again,** is measured at the next run, at most an hour later. A removed node leaves the list then.
+- The attack needs a public host in mode `block`. A firewall with none has no `status.nodes` and is not ready.
+- The number of workers is read from the node's processors, because `cilium-envoy` is given no number of its own. If one is ever set, a larger one than the processors would be measured too thinly.
+- To measure at once: `kubectl -n catalyst-system create job --from=cronjob/conformance-waf-proof waf-proof-now`.
+
+### Edge nodes
+
+- **A new edge node** takes the listener only after `coraza-filter-node` has seen the file there and set the label `catalyst.openova.io/coraza-filter=placed`. Until then its port 443 does not answer and its load balancer must not send traffic to it. `kubectl get nodes -L catalyst.openova.io/coraza-filter` shows which nodes have it.
+- **A node installed again under its old name** keeps the label of the old one, although its disk is empty. Delete the `Node` object before the new machine joins.
+- **`catalystOverlay.corazaFilter.enabled: false` while the firewall is switched on** leaves the gate waiting and port 443 dark. Switch the firewall off first.
+- **A new version of the filter** is its own ordered change: first the new file on every edge node, then the listener that names it.
+
+---
+
+## §17 — An image for a bare-metal server
+
+For the owner of a cloud account who wants to order a bare-metal server and finds that the cloud has no image that knows the server's storage card. The recipe is [`infra/machine-images`](../infra/machine-images/README.md); its README says what is in the image and why. Nobody publishes an image: you make it, check it and give it to your cloud.
+
+1. **Take the packages of today, if the lock is old.** `infra/machine-images/lock.sh > new.lock`, compare it with `packages.lock` and put it in its place by a pull request. Its check round makes the image and starts it.
+2. **Make the image:** `infra/machine-images/build.sh out`. The build ends red when a package has another sum than the lock or no signature of the distribution.
+3. **Start it without a cloud:** `infra/machine-images/trial.sh out/image.qcow2`. Each line is `PASS` or `FAIL`; go on only after `TRIALS OK`. The sum in that line is the sum of the image you give away.
+4. **Give it to the cloud** as a bare-metal image: arm64, UEFI, `qcow2`. Where the service takes only `raw`, `qemu-img convert -O raw` makes it.
+5. **Order the server with a key pair.** Without one nobody can enter: the image has no password, and start-up data cannot switch a login by password on.
+6. **Enter:** `ssh openeuler@<address>`, then `sudo -i`. Compare the fingerprint of the host key with the one that cloud-init writes to the server's console.
+
+**The server does not answer.** Read its console first.
+
+| On the console | What it means | What to do |
+|---|---|---|
+| `THIS MACHINE DID NOT START`, `The root disk ... was NOT FOUND` | the start-up image runs and sees no root disk; the report lists the disks and each storage card with its driver | a card with `NO DRIVER`: the image needs its driver (`steps/storage-driver`). A driver and no disk: the card has no volume, make one in the cloud's RAID settings. A Chelsio card has no driver on purpose: its drivers write the card's firmware by themselves (`steps/no-firmware-writes`) |
+| a login prompt, and no answer from outside | the server started | the journal of `machine-start-network` says which cards were set and which entry of the cloud's description was left out; the reason can also be the security group |
+| the firmware's own message, no line of Linux | the firmware found no disk to start from; nothing of the image has run | the RAID volume, the order of start in the firmware, or an image that was not written as UEFI |
+
+**Not shown yet:** no bare-metal server has started from this image. The trials run on emulated servers, with other cards than a real one has.
+
+---
+
+## §18 — One server that exists already
 
 A machine its owner has already, for example one strong server, can carry a
 whole Sovereign: control plane, worker and every part of the kit. No cloud is
@@ -4477,14 +4666,14 @@ adapter reaches the machine over SSH, and the first-boot program does every
 change on it (`core/cmd/sovereign-ops/internal/firstboot/machine.go`, contract
 `core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
 
-**What works today:** the actions on the machine (16.3) and the pack with tests
+**What works today:** the actions on the machine (18.3) and the pack with tests
 against a stand-in machine. No real server has been installed with it. One thing
 is missing before the console can: the engine does not yet hand the planned
 document to the adapter, so an installation ends before anything on the server is
 changed. On an arm64 server the installation ends at the first
 look until the node content is built for arm64.
 
-### 16.1 What one machine means
+### 18.1 What one machine means
 
 - **When the machine is lost, the installation is lost up to its last backup.**
   The same is true when a data disk without a mirror is lost. There is no second
@@ -4514,9 +4703,9 @@ look until the node content is built for arm64.
   answers for its own DNS zone, and SSH from your own addresses. Close the rest;
   6443 above all.
 
-### 16.2 The plan
+### 18.2 The plan
 
-The pack writes the plan from the owner's answers (16.5). By hand it is:
+The pack writes the plan from the owner's answers (18.5). By hand it is:
 
 ```json
 {
@@ -4541,7 +4730,7 @@ it names the slot and not the disk: use it only for a disk without an
 identifier. `clusterCIDR` and `serviceCIDR` must not meet each other nor any
 network the machine reaches. The plan holds no secret.
 
-### 16.3 Look, prepare, remove
+### 18.3 Look, prepare, remove
 
 Put only the program on the machine first (`/usr/local/bin/sovereign-ops`), not
 the node content: its files would count as an earlier cluster. Run as root:
@@ -4624,7 +4813,7 @@ does not start is repaired from its console with them. A removal deletes them.
 If a data disk is missing at a start, the machine still starts and k3s does not:
 it never writes into the empty folder on the system disk instead.
 
-### 16.4 What a removal leaves
+### 18.4 What a removal leaves
 
 `machine-remove` stops the cluster and ends its containers, takes every mount
 away before it deletes anything, deletes what the cluster made, puts the owner's
@@ -4702,7 +4891,7 @@ anything is. Run it again after a run that broke off.
   The removal takes the program's own file away too, so a later preparation needs
   the program laid onto the machine again.
 - **No removal erases the volume group `kube-data`, also not with `--erase-data`.** You
-  made it by hand on a disk that is not in the plan (16.1), so the program neither
+  made it by hand on a disk that is not in the plan (18.1), so the program neither
   looks at that disk nor names it. The volumes the storage driver made for the
   Applications are still on it. When nothing on it is needed any more, take the group
   away yourself: `vgremove kube-data`, then `pvremove` for each of its disks. That
@@ -4736,7 +4925,7 @@ anything is. Run it again after a run that broke off.
   the lines of the first boot in it.
 - A machine without a record is left alone: this program changed nothing there.
 
-### 16.5 From the console: what the owner gives
+### 18.5 From the console: what the owner gives
 
 | Field | What to give |
 |---|---|
@@ -4744,7 +4933,7 @@ anything is. Run it again after a run that broke off.
 | Host key | On the server's own console: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, the part `SHA256:...`. Another key ends the run: nothing is accepted at first sight |
 | User, key | `root`, or a user with `sudo` without a password. A key made for this only, without a passphrase. Take it off the server after the installation |
 | Disks | One or two empty ones, `ls -l /dev/disk/by-id` |
-| Object store | Required: address, region, bucket and keys of a store **outside** the server, for the backups, the database archives and the images (16.1) |
+| Object store | Required: address, region, bucket and keys of a store **outside** the server, for the backups, the database archives and the images (18.1) |
 
 - **The key is written nowhere.** It stays in the memory of the parent's API until
   the installation is handed over or the API restarts, because a retry needs it.
@@ -4771,29 +4960,6 @@ anything is. Run it again after a run that broke off.
 - **Encryption between nodes** is off only when the machine's kernel has no
   WireGuard: the first boot writes that one word for the one node. Every other
   installation keeps it on.
-
----
-
-## §17 — An image for a bare-metal server
-
-For the owner of a cloud account who wants to order a bare-metal server and finds that the cloud has no image that knows the server's storage card. The recipe is [`infra/machine-images`](../infra/machine-images/README.md); its README says what is in the image and why. Nobody publishes an image: you make it, check it and give it to your cloud.
-
-1. **Take the packages of today, if the lock is old.** `infra/machine-images/lock.sh > new.lock`, compare it with `packages.lock` and put it in its place by a pull request. Its check round makes the image and starts it.
-2. **Make the image:** `infra/machine-images/build.sh out`. The build ends red when a package has another sum than the lock or no signature of the distribution.
-3. **Start it without a cloud:** `infra/machine-images/trial.sh out/image.qcow2`. Each line is `PASS` or `FAIL`; go on only after `TRIALS OK`. The sum in that line is the sum of the image you give away.
-4. **Give it to the cloud** as a bare-metal image: arm64, UEFI, `qcow2`. Where the service takes only `raw`, `qemu-img convert -O raw` makes it.
-5. **Order the server with a key pair.** Without one nobody can enter: the image has no password, and start-up data cannot switch a login by password on.
-6. **Enter:** `ssh openeuler@<address>`, then `sudo -i`. Compare the fingerprint of the host key with the one that cloud-init writes to the server's console.
-
-**The server does not answer.** Read its console first.
-
-| On the console | What it means | What to do |
-|---|---|---|
-| `THIS MACHINE DID NOT START`, `The root disk ... was NOT FOUND` | the start-up image runs and sees no root disk; the report lists the disks and each storage card with its driver | a card with `NO DRIVER`: the image needs its driver (`steps/storage-driver`). A driver and no disk: the card has no volume, make one in the cloud's RAID settings. A Chelsio card has no driver on purpose: its drivers write the card's firmware by themselves (`steps/no-firmware-writes`) |
-| a login prompt, and no answer from outside | the server started | the journal of `machine-start-network` says which cards were set and which entry of the cloud's description was left out; the reason can also be the security group |
-| the firmware's own message, no line of Linux | the firmware found no disk to start from; nothing of the image has run | the RAID volume, the order of start in the firmware, or an image that was not written as UEFI |
-
-**Not shown yet:** no bare-metal server has started from this image. The trials run on emulated servers, with other cards than a real one has.
 
 ---
 

@@ -1,0 +1,125 @@
+{{- /*
+The standing runner. It runs no job code: it takes a job from Gitea and drives
+that job's own Pod through the API server. Every job Pod is owned by this Pod,
+so Kubernetes removes the job Pods when the runner's Pod goes.
+*/ -}}
+{{- include "gitea-runner.validate" . }}
+{{- $r := .Values.runner }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: gitea-runner
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitea-runner.labels" . | nindent 4 }}
+spec:
+  serviceName: gitea-runner
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "gitea-runner.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gitea-runner.labels" . | nindent 8 }}
+        policy.cilium.io/enforced: "true"
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        # An eviction of the runner ends its jobs.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      serviceAccountName: gitea-runner
+      enableServiceLinks: false
+      # One minute more than the runner waits for its jobs.
+      terminationGracePeriodSeconds: {{ mul 60 (add 1 (int64 $r.shutdownMinutes)) }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: runner
+          image: {{ include "gitea-runner.image" (dict "ref" (printf "%s:%s@%s" $r.image.repository ($r.image.tag | toString) $r.image.digest) "root" $) }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HOME
+              value: /data
+            - name: CONFIG_FILE
+              value: /etc/gitea-runner/config.yaml
+            - name: GITEA_INSTANCE_URL
+              value: {{ .Values.gitea.instanceURL | quote }}
+            - name: GITEA_RUNNER_NAME
+              value: {{ $r.name | default .Release.Namespace | quote }}
+            - name: GITEA_RUNNER_LABELS
+              value: {{ include "gitea-runner.jobLabel" . | quote }}
+            - name: GITEA_RUNNER_REGISTRATION_TOKEN_FILE
+              value: /run/registration/token
+          ports:
+            - name: health
+              containerPort: 9101
+              protocol: TCP
+          # The runner registers before it serves this port, and it waits for
+          # Gitea without an end; ten minutes, then the Pod starts again.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 20
+            failureThreshold: 6
+          # Not ready while Gitea cannot be polled.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 10
+          resources:
+            {{- include "gitea-runner.resources" $r | trim | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            - name: config
+              mountPath: /etc/gitea-runner
+              readOnly: true
+            - name: registration
+              mountPath: /run/registration
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: config
+          configMap:
+            name: gitea-runner
+        - name: registration
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: gitea-runner
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $r.storage.className }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ printf "%dGi" (int64 $r.storage.sizeGiB) }}

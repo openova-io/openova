@@ -93,7 +93,7 @@ for key in multiReplica pdb topologySpread probesPresent resourceRequests resour
            networkpolicyPresent otelInjected runAsNonRootReadonlyRootFs \
            secretNotInEnv appLabelMutate substrateOnHost forbidLocalPath \
            forbidNodePortService useraccessBoundary ciliumEnforcedLabelMutate injectGiteaSourceSecretRef \
-           baseWorkspaceMaintenanceWindow routeHostOwnership; do
+           baseWorkspaceMaintenanceWindow routeHostOwnership ciJobPrivilege dnsNameOwnership; do
   printf -- '--set\ncompliancePolicies.%s.enabled=false\n' "$key" >> "$TMP/off.yaml"
 done
 mapfile -t off < "$TMP/off.yaml"

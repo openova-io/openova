@@ -11,12 +11,30 @@
 #                 <zone> (SHARED_FRONT_SERVER_NAMES and
 #                 SHARED_FRONT_CERTIFICATES of bp-sovereign-tls-vars; the
 #                 first certificate is the Sovereign's own, the Secret
-#                 sovereign-wildcard-tls-<fqdn dashed>); then the Coraza
-#                 filter, then the router, on the Gateway's route
-#                 configuration
+#                 sovereign-wildcard-tls-<fqdn dashed>); then the check of
+#                 the host, the Coraza filter and the router, on the
+#                 Gateway's route configuration
 #                 <namespace>/cilium-gateway-<gateway>/listener-secure.
-#   <name>-http   port 80: the same filter and router on
+#   <name>-http   port 80: the same three filters on
 #                 <namespace>/cilium-gateway-<gateway>/listener-insecure.
+#
+# The console's own Gateway, cilium-gateway-console, has a front of its own
+# (NET-634). It is the same listener on the public ports of that Gateway, 8443
+# and 8080 (the load balancer of the console sends 443 and 80 there), with the
+# names and the certificate of the console, its API and the storefront
+# (CONSOLE_FRONT_SERVER_NAMES and CONSOLE_FRONT_CERTIFICATES). Two objects, one a
+# Gateway, claim different ports. The hosts of the Organizations are served by
+# the same Gateway and come and go while the Sovereign runs, so the
+# organization controller writes them into the object from the Gateway's
+# listeners (spec.organizationHosts):
+#   serverNames, certificates   a second filter chain with the same filters and
+#                               routes. The hosts of the console and those of the
+#                               Organizations are two chains, so that a new
+#                               Organization cuts no connection of the console
+#   passthrough, gatewayPort    a third chain without a filter: TLS ends at the
+#                               Organization's own server, so nothing here can
+#                               read it. Its bytes go to the Gateway's own
+#                               listener on this node
 #
 # Both carry the annotation cec.cilium.io/use-original-source-address "false"
 # (WF2), so the router dials the Gateway's backends from the node, as the
@@ -24,13 +42,40 @@
 # source. Both connection managers accept the websocket upgrade
 # (upgradeConfigs), as the Gateway's own listeners do. The listeners bind
 # the public host ports 443 and 80 of the nodes where the Gateway's
-# listeners bind and the filter file lies, the nodes
-# labelled catalyst.openova.io/node-role=edge (spec.nodeSelector of both, as
-# gatewayAPI.hostNetwork.nodes of bootstrap-kit slot 01); cilium-envoy on the
-# other nodes never receives them. Choosing this Composition is one commit
-# that adds the object and moves the Gateway's listeners to internal ports
-# (sharedGateway of bp-sovereign-tls-vars, WF6). This Composition is the only
-# writer of the front listener.
+# listeners bind and the filter file lies: the nodes labelled
+# catalyst.openova.io/node-role=edge, as gatewayAPI.hostNetwork.nodes of
+# bootstrap-kit slot 01, and catalyst.openova.io/coraza-filter=placed, the
+# label a node gets once the file on it is checked (spec.nodeSelector of
+# both). Envoy refuses a listener whose filter file is missing and does not try
+# again when the file arrives, so the file is there first. cilium-envoy on the
+# other nodes never receives the listeners. The switch is the pair of the
+# Gateway's ports (sharedGateway of bp-sovereign-tls-vars, WF6, ADR-0050): with
+# two inner ports the kit creates the object, with 443 and 80 there is none.
+# This Composition is the only writer of the front listener.
+#
+# The address is [::] with ipv4Compat, IPv6 and IPv4 at once, where the
+# Gateway's listeners hold 0.0.0.0: Envoy refuses a second listener on an
+# address it already holds and does not try again. With two addresses both are
+# bound while the ports change hands, and the front does not depend on which
+# of the two moves first. It needs the IPv6 stack of the node's kernel.
+#
+# The first filter admits only a well-formed host: letters, digits, dots,
+# hyphens and underscores, then at most one port of digits; Envoy answers
+# anything else with 403. The Gateway's route table and the rules both decide
+# by the request's host and read it differently: Cilium gives a route the names
+# <host> and <host>:*, so it also takes a host with any text behind the colon,
+# while a rule for one host asks for the exact name.
+#
+# On HTTPS a request passes only when its host is the name the client gave in the
+# TLS handshake, whatever the case of its letters and the port behind it (the
+# condition in shadowRules). The certificate and the filter chain go by that
+# name, the route and the rules by the host.
+# Anything else is answered with 421 (Misdirected Request), on which a browser
+# that shares one connection between two hosts of a certificate asks again on a
+# connection of its own. The first filter only notes what the condition gives, in
+# the request's metadata; the third, behind Coraza, refuses what it did not note
+# as allowed. A filter's own refusal is answered before its note is written, and
+# the answer 421 is told from the 403 of a malformed host by that note.
 #
 # The filter is coraza-proxy-wasm 0.6.0 (Coraza 3.3.3, Core Rule Set 4.14.0),
 # the file NET-254 places on every edge node at
@@ -53,13 +98,17 @@
 #          prefix, then ctl:ruleRemoveById for each of its rules
 #   47-54  spec.hostOverrides[0..7]: tx.request_body, inspect or pass, of one
 #          host
-#   55     tx.request_body pass: the filter does not read this request's body,
+#   55-56  an Organization's host on the console's Gateway, where the object names
+#          any: its body passes unread unless a host override says otherwise. An
+#          Organization's application decides the size of its own uploads, and
+#          an override has room for eight hosts only
+#   57     tx.request_body pass: the filter does not read this request's body,
 #          so requestBodyLimitKb does not hold for it, and rules 911100 and
 #          920420, which admit only the methods and the content types of a
 #          form, do not judge it
-#   56-57  and rule 930130, which refuses every address with .git/ in it, does
+#   58-59  and rule 930130, which refuses every address with .git/ in it, does
 #          not judge the addresses of git's own HTTP protocol
-#   58     a request of content type application/grpc: the filter does not read
+#   60     a request of content type application/grpc: the filter does not read
 #          its body, for a body it reads it holds back until the end, and a
 #          gRPC stream has none: both sides would wait. In mode block rule 920420
 #          refuses that content type (403, for a gRPC client status 7,
@@ -68,7 +117,53 @@
 #          exclusion of 920420, any body that claims the content type passes
 #          unread, whatever the service behind it is; in mode detect it passes
 #          on every host. The rule leaves a line in the log each time
-#   59     the Core Rule Set
+#   61     PUT, PATCH and DELETE are ordinary methods on every host, as a browser
+#          application saves and deletes with them
+#
+#          Every exception below names the one host it was made for, in the
+#          first rule of its chain, as those of spec.exclusions do. Any other
+#          host is judged as if it did not exist, so a further host goes to
+#          block without a look at them. tests/waf/front fails on one that names
+#          no host (TestEveryExceptionNamesItsHost), with the three rules that
+#          are for every host by name: 10001, 10033 and 10050
+#   62-73  the credentials a person or a program sends to the sign-in server,
+#          auth.<fqdn>, are neither judged nor written to the log: the fields of
+#          its forms (/realms/, POST, unless the address names one of them as
+#          well: then everything is judged), the credential values of its admin
+#          API (/admin/realms/, POST and PUT), and the body of a whole realm's
+#          import (POST /admin/realms). Every other field is judged
+#   74-93  the addresses of the sign-in server's clients, on the sign-in host
+#          auth.<fqdn> alone. A rule here that refuses does what the host's
+#          mode says, like the rules of the set.
+#          74-78 which rule of the set does not judge which field. Under
+#          /realms/: redirect_uri and post_logout_redirect_uri. When the admin
+#          API saves a client (/admin/realms/<realm>/clients, POST and PUT):
+#          rootUrl, baseUrl, the first 20 entries of redirectUris and of
+#          webOrigins, the list of addresses after a sign-out and the
+#          front-channel logout address. Rules 931100 and 934110 refuse a
+#          loopback address, and rule 932130 takes the brackets of [::1] for a
+#          shell expression; kubectl and bao sign in at http://localhost. The
+#          list is long because this filter knows no pattern in the name of a
+#          field. adminUrl, the back-channel logout address and jwks.url, which
+#          the sign-in server calls, may hold an address of digits (931100)
+#          79-82 what rule 932130 refuses in these fields stays refused, but
+#          for the host [::1]
+#          83-88 rootUrl and name of a client may be one variable of the
+#          sign-in server's own clients, authBaseUrl, authAdminUrl or
+#          client_<name>, and hold no other variable (932130, 933135)
+#          89-93 an address the sign-in server calls is not one of its own
+#          machine or its network link, nor a relative one behind such a rootUrl
+#   94-96  the back office on the storefront's host, marketplace.<fqdn>, saves
+#          an app or an industry (POST and PUT): rules 932235, 932370 and 942350
+#          do not judge its tagline and its description. They take an ordinary
+#          sentence with a semicolon or an ampersand for a command
+#   97-99  and saves an app: rule 932260 does not judge its name, its slug and
+#          the first 10 entries of its dependencies. It refuses a field that is
+#          the name of a program, and the catalog has an app mysql, on which
+#          WordPress depends. Every other rule judges these fields
+#   100    the Core Rule Set
+#
+# One entry holds one directive, a rule of a chain included.
 #
 # The front keeps a connection as long as the Gateway behind it does:
 # streamIdleTimeout is the Gateway's own idle time of a stream
@@ -121,8 +216,8 @@ spec:
           - name: filter
             patches:
               - {type: FromCompositeFieldPath, fromFieldPath: spec.mode, toFieldPath: 'metadata.annotations[compose.openova.io/mode]'}
-              - {type: FromCompositeFieldPath, fromFieldPath: spec.failureMode, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.failurePolicy', transforms: [{type: map, map: {closed: FAIL_CLOSED, open: FAIL_OPEN}}]}
-              - {type: FromEnvironmentFieldPath, fromFieldPath: coraza, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value', transforms: [{type: string, string: {type: Convert, convert: ToJson}}], policy: {fromFieldPath: Required}}
+              - {type: FromCompositeFieldPath, fromFieldPath: spec.failureMode, toFieldPath: 'spec.resources[0].filterChains[*].filters[0].typedConfig.httpFilters[1].typedConfig.config.failurePolicy', transforms: [{type: map, map: {closed: FAIL_CLOSED, open: FAIL_OPEN}}]}
+              - {type: FromEnvironmentFieldPath, fromFieldPath: coraza, toFieldPath: 'spec.resources[0].filterChains[*].filters[0].typedConfig.httpFilters[1].typedConfig.config.configuration.value', transforms: [{type: string, string: {type: Convert, convert: ToJson}}], policy: {fromFieldPath: Required}}
         environment:
           patches:
             - type: FromCompositeFieldPath
@@ -192,10 +287,51 @@ spec:
                           - '# host override 5, request body'
                           - '# host override 6, request body'
                           - '# host override 7, request body'
+                          - '# Organization hosts, request body unset'
+                          - '# Organization hosts, request body'
                           - 'SecRule TX:request_body "@streq pass" "id:10031,phase:1,pass,t:none,nolog,ctl:requestBodyAccess=Off,ctl:ruleRemoveById=911100,ctl:ruleRemoveById=920420"'
                           - 'SecRule TX:request_body "@streq pass" "id:10032,phase:1,pass,t:none,nolog,chain"'
                           - 'SecRule REQUEST_FILENAME "@rx [.]git/(info/refs|git-upload-pack|git-receive-pack|info/lfs/[a-z0-9/-]+)$" "t:none,ctl:ruleRemoveById=930130"'
                           - 'SecRule REQUEST_HEADERS:Content-Type "@rx ^application/grpc" "id:10033,phase:1,pass,t:none,t:lowercase,log,msg:''gRPC, the request body is not inspected'',severity:''WARNING'',ctl:requestBodyAccess=Off"'
+                          - 'SecAction "id:10040,phase:1,pass,t:none,nolog,setvar:''tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE''"'
+                          - 'SecRule &ARGS_GET:password|&ARGS_GET:password-new|&ARGS_GET:password-confirm|&ARGS_GET:client_secret|&ARGS_GET:otp|&ARGS_GET:totp|&ARGS_GET:totpSecret|&ARGS_GET:recoveryCodeInput|&ARGS_GET:generatedRecoveryAuthnCodes|&ARGS_GET:refresh_token|&ARGS_GET:token|&ARGS_GET:subject_token|&ARGS_GET:client_assertion "@gt 0" "id:10045,phase:1,pass,t:none,nolog,setvar:tx.credential_in_query=1"'
+                          - 'SecRule SERVER_NAME "@streq auth.${SOVEREIGN_FQDN}" "id:10041,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@beginsWith /realms/" "t:none,chain"'
+                          - 'SecRule REQUEST_METHOD "@streq POST" "t:none,chain"'
+                          - 'SecRule &TX:credential_in_query "@eq 0" "t:none,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:password-new,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:password-confirm,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:client_secret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:otp,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:totp,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:totpSecret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:recoveryCodeInput,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:generatedRecoveryAuthnCodes,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:refresh_token,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:token,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:subject_token,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:client_assertion,ctl:ruleRemoveTargetByTag=OWASP_CRS;REQUEST_BODY"'
+                          - 'SecRule SERVER_NAME "@streq auth.${SOVEREIGN_FQDN}" "id:10042,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@beginsWith /admin/realms/" "t:none,chain"'
+                          - 'SecRule REQUEST_METHOD "@within POST PUT" "t:none,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.value,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.secret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.credentials.0.value,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.credentials.1.value,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.smtpServer.password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.config.clientSecret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.bindCredential,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.config.bindCredential.0,ctl:ruleRemoveTargetByTag=OWASP_CRS;REQUEST_BODY"'
+                          - 'SecRule SERVER_NAME "@streq auth.${SOVEREIGN_FQDN}" "id:10046,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@beginsWith /admin/realms" "t:none,chain"'
+                          - 'SecRule REQUEST_FILENAME "@within /admin/realms/" "t:none,chain"'
+                          - 'SecRule REQUEST_METHOD "@streq POST" "t:none,ctl:requestBodyAccess=Off"'
+                          - 'SecRule SERVER_NAME "@streq auth.${SOVEREIGN_FQDN}" "id:10043,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@beginsWith /realms/" "t:none,setvar:tx.sign_in_path=1,ctl:ruleRemoveTargetById=931100;ARGS:redirect_uri,ctl:ruleRemoveTargetById=934110;ARGS:redirect_uri,ctl:ruleRemoveTargetById=932130;ARGS:redirect_uri,ctl:ruleRemoveTargetById=931100;ARGS:post_logout_redirect_uri,ctl:ruleRemoveTargetById=934110;ARGS:post_logout_redirect_uri,ctl:ruleRemoveTargetById=932130;ARGS:post_logout_redirect_uri"'
+                          - 'SecRule SERVER_NAME "@streq auth.${SOVEREIGN_FQDN}" "id:10044,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@rx ^/admin/realms/[^/]+/clients(/[^/]+)?$" "t:none,chain"'
+                          - 'SecRule REQUEST_METHOD "@within POST PUT" "t:none,setvar:tx.client_save=1,ctl:ruleRemoveTargetById=931100;ARGS:json.rootUrl,ctl:ruleRemoveTargetById=934110;ARGS:json.rootUrl,ctl:ruleRemoveTargetById=932130;ARGS:json.rootUrl,ctl:ruleRemoveTargetById=931100;ARGS:json.baseUrl,ctl:ruleRemoveTargetById=934110;ARGS:json.baseUrl,ctl:ruleRemoveTargetById=932130;ARGS:json.baseUrl,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.0,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.0,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.0,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.1,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.1,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.1,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.2,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.2,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.2,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.3,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.3,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.3,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.4,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.4,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.4,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.5,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.5,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.5,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.6,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.6,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.6,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.7,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.7,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.7,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.8,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.8,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.8,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.9,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.9,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.9,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.10,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.10,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.10,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.11,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.11,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.11,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.12,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.12,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.12,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.13,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.13,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.13,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.14,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.14,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.14,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.15,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.15,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.15,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.16,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.16,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.16,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.17,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.17,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.17,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.18,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.18,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.18,ctl:ruleRemoveTargetById=931100;ARGS:json.redirectUris.19,ctl:ruleRemoveTargetById=934110;ARGS:json.redirectUris.19,ctl:ruleRemoveTargetById=932130;ARGS:json.redirectUris.19,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.0,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.0,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.0,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.1,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.1,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.1,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.2,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.2,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.2,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.3,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.3,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.3,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.4,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.4,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.4,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.5,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.5,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.5,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.6,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.6,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.6,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.7,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.7,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.7,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.8,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.8,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.8,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.9,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.9,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.9,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.10,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.10,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.10,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.11,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.11,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.11,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.12,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.12,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.12,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.13,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.13,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.13,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.14,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.14,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.14,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.15,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.15,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.15,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.16,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.16,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.16,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.17,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.17,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.17,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.18,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.18,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.18,ctl:ruleRemoveTargetById=931100;ARGS:json.webOrigins.19,ctl:ruleRemoveTargetById=934110;ARGS:json.webOrigins.19,ctl:ruleRemoveTargetById=932130;ARGS:json.webOrigins.19,ctl:ruleRemoveTargetById=931100;ARGS:json.attributes.post.logout.redirect.uris,ctl:ruleRemoveTargetById=934110;ARGS:json.attributes.post.logout.redirect.uris,ctl:ruleRemoveTargetById=932130;ARGS:json.attributes.post.logout.redirect.uris,ctl:ruleRemoveTargetById=931100;ARGS:json.attributes.frontchannel.logout.url,ctl:ruleRemoveTargetById=934110;ARGS:json.attributes.frontchannel.logout.url,ctl:ruleRemoveTargetById=932130;ARGS:json.attributes.frontchannel.logout.url,ctl:ruleRemoveTargetById=933135;ARGS:json.rootUrl,ctl:ruleRemoveTargetById=932130;ARGS:json.name,ctl:ruleRemoveTargetById=933135;ARGS:json.name,ctl:ruleRemoveTargetById=931100;ARGS:json.adminUrl,ctl:ruleRemoveTargetById=931100;ARGS:json.attributes.backchannel.logout.url,ctl:ruleRemoveTargetById=931100;ARGS:json.attributes.jwks.url"'
+                          - 'SecRule TX:sign_in_path "@eq 1" "id:10060,phase:2,deny,status:403,t:none,log,msg:''A shell expression in the return address of a sign-in'',severity:''CRITICAL'',chain"'
+                          - 'SecRule ARGS:redirect_uri|ARGS:post_logout_redirect_uri "@rx \$(?:\(.*\)|\{.*\}|\[.*\])|[<>]\(.*\)|/[0-9A-Z_a-z]+\[!?.+\]|/\[(?:[^:].*|:|:[^:].*|::|::[^1].*|::1[^\]].*)\]" "t:none,t:cmdLine"'
+                          - 'SecRule TX:client_save "@eq 1" "id:10061,phase:2,deny,status:403,t:none,log,msg:''A shell expression in an address of a sign-in client'',severity:''CRITICAL'',chain"'
+                          - 'SecRule ARGS:json.baseUrl|ARGS:json.redirectUris.0|ARGS:json.redirectUris.1|ARGS:json.redirectUris.2|ARGS:json.redirectUris.3|ARGS:json.redirectUris.4|ARGS:json.redirectUris.5|ARGS:json.redirectUris.6|ARGS:json.redirectUris.7|ARGS:json.redirectUris.8|ARGS:json.redirectUris.9|ARGS:json.redirectUris.10|ARGS:json.redirectUris.11|ARGS:json.redirectUris.12|ARGS:json.redirectUris.13|ARGS:json.redirectUris.14|ARGS:json.redirectUris.15|ARGS:json.redirectUris.16|ARGS:json.redirectUris.17|ARGS:json.redirectUris.18|ARGS:json.redirectUris.19|ARGS:json.webOrigins.0|ARGS:json.webOrigins.1|ARGS:json.webOrigins.2|ARGS:json.webOrigins.3|ARGS:json.webOrigins.4|ARGS:json.webOrigins.5|ARGS:json.webOrigins.6|ARGS:json.webOrigins.7|ARGS:json.webOrigins.8|ARGS:json.webOrigins.9|ARGS:json.webOrigins.10|ARGS:json.webOrigins.11|ARGS:json.webOrigins.12|ARGS:json.webOrigins.13|ARGS:json.webOrigins.14|ARGS:json.webOrigins.15|ARGS:json.webOrigins.16|ARGS:json.webOrigins.17|ARGS:json.webOrigins.18|ARGS:json.webOrigins.19|ARGS:json.attributes.post.logout.redirect.uris|ARGS:json.attributes.frontchannel.logout.url "@rx \$(?:\(.*\)|\{.*\}|\[.*\])|[<>]\(.*\)|/[0-9A-Z_a-z]+\[!?.+\]|/\[(?:[^:].*|:|:[^:].*|::|::[^1].*|::1[^\]].*)\]" "t:none,t:cmdLine"'
+                          - 'SecRule TX:client_save "@eq 1" "id:10062,phase:2,deny,status:403,t:none,log,msg:''A variable or a shell expression in the root address of a sign-in client'',severity:''CRITICAL'',chain"'
+                          - 'SecRule ARGS:json.rootUrl "!@rx \A[$][{]auth(?:Base|Admin)Url[}]\z" "t:none,chain"'
+                          - 'SecRule ARGS:json.rootUrl "@rx \$(?:\(.*\)|\{.*\}|\[.*\])|[<>]\(.*\)|/[0-9A-Z_a-z]+\[!?.+\]|/\[(?:[^:].*|:|:[^:].*|::|::[^1].*|::1[^\]].*)\]|\$\s*\{.*\}" "t:none,t:cmdLine"'
+                          - 'SecRule TX:client_save "@eq 1" "id:10063,phase:2,deny,status:403,t:none,log,msg:''A variable or a shell expression in the name of a sign-in client'',severity:''CRITICAL'',chain"'
+                          - 'SecRule ARGS:json.name "!@rx \A[$][{]client_[a-z-]+[}]\z" "t:none,chain"'
+                          - 'SecRule ARGS:json.name "@rx \$(?:\(.*\)|\{.*\}|\[.*\])|[<>]\(.*\)|/[0-9A-Z_a-z]+\[!?.+\]|/\[(?:[^:].*|:|:[^:].*|::|::[^1].*|::1[^\]].*)\]|\$\s*\{.*\}" "t:none,t:cmdLine"'
+                          - 'SecRule TX:client_save "@eq 1" "id:10064,phase:2,deny,status:403,t:none,log,msg:''The sign-in server would call an address of its own machine or network link'',severity:''CRITICAL'',chain"'
+                          - 'SecRule ARGS:json.adminUrl|ARGS:json.attributes.backchannel.logout.url|ARGS:json.attributes.jwks.url "@rx (?i)^\s*(?:file|ftps?|https?)://(?:(?:0[0-9a-fx]*|127|169\.254)\.[0-9]|\[|(?:localhost|instance-data|metadata(?:\.google\.internal)?|0x[0-9a-f]+|[0-9]+)(?:[:/]|$))" "t:none"'
+                          - 'SecRule TX:client_save "@eq 1" "id:10065,phase:2,deny,status:403,t:none,log,msg:''The sign-in server would call an address of its own machine or network link, behind the root address'',severity:''CRITICAL'',chain"'
+                          - 'SecRule ARGS:json.adminUrl|ARGS:json.attributes.backchannel.logout.url|ARGS:json.attributes.jwks.url "@beginsWith /" "t:none,chain"'
+                          - 'SecRule ARGS:json.rootUrl "@rx (?i)^\s*(?:file|ftps?|https?)://(?:(?:0[0-9a-fx]*|127|169\.254)\.[0-9]|\[|(?:localhost|instance-data|metadata(?:\.google\.internal)?|0x[0-9a-f]+|[0-9]+)(?:[:/]|$))" "t:none"'
+                          - 'SecRule SERVER_NAME "@streq marketplace.${SOVEREIGN_FQDN}" "id:10047,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@rx ^/api/catalog/admin/(apps|industries)(/[0-9A-Za-z_-]+)?$" "t:none,chain"'
+                          - 'SecRule REQUEST_METHOD "@within POST PUT" "t:none,ctl:ruleRemoveTargetById=932235;ARGS:json.tagline,ctl:ruleRemoveTargetById=932370;ARGS:json.tagline,ctl:ruleRemoveTargetById=942350;ARGS:json.tagline,ctl:ruleRemoveTargetById=932235;ARGS:json.description,ctl:ruleRemoveTargetById=932370;ARGS:json.description,ctl:ruleRemoveTargetById=942350;ARGS:json.description"'
+                          - 'SecRule SERVER_NAME "@streq marketplace.${SOVEREIGN_FQDN}" "id:10048,phase:1,pass,t:none,t:lowercase,nolog,chain"'
+                          - 'SecRule REQUEST_FILENAME "@rx ^/api/catalog/admin/apps(/[0-9A-Za-z_-]+)?$" "t:none,chain"'
+                          - 'SecRule REQUEST_METHOD "@within POST PUT" "t:none,ctl:ruleRemoveTargetById=932260;ARGS:json.name,ctl:ruleRemoveTargetById=932260;ARGS:json.slug,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.0,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.1,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.2,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.3,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.4,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.5,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.6,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.7,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.8,ctl:ruleRemoveTargetById=932260;ARGS:json.dependencies.9"'
                           - Include @owasp_crs/*.conf
             - {type: FromCompositeFieldPath, fromFieldPath: spec.requestBodyLimitKb, toFieldPath: 'coraza.directives_map.default[2]', transforms: [{type: math, math: {type: Multiply, multiply: 1024}}, {type: convert, convert: {toType: string}}, {type: string, string: {type: Format, fmt: 'SecRequestBodyLimit %s'}}]}
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: spec.level}, {fromFieldPath: spec.level}, {fromFieldPath: spec.mode}], strategy: string, string: {fmt: 'SecAction "id:10001,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'coraza.directives_map.default[5]'}
@@ -247,6 +383,146 @@ spec:
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[5].host'}, {fromFieldPath: 'spec.hostOverrides[5].requestBody'}], strategy: string, string: {fmt: '%s" "id:10135,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.request_body=%s"'}}, toFieldPath: 'coraza.directives_map.default[52]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[6].host'}, {fromFieldPath: 'spec.hostOverrides[6].requestBody'}], strategy: string, string: {fmt: '%s" "id:10136,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.request_body=%s"'}}, toFieldPath: 'coraza.directives_map.default[53]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[7].host'}, {fromFieldPath: 'spec.hostOverrides[7].requestBody'}], strategy: string, string: {fmt: '%s" "id:10137,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.request_body=%s"'}}, toFieldPath: 'coraza.directives_map.default[54]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+            # The console's own Gateway (NET-634): its ports, names and
+            # certificates. Any other Gateway leaves the shared ones of the base.
+            - type: FromCompositeFieldPath
+              fromFieldPath: spec.gatewayRef.name
+              toFieldPath: console
+              transforms:
+                - type: match
+                  match:
+                    patterns:
+                      - type: literal
+                        literal: cilium-gateway-console
+                        result:
+                          httpsPort: 8443
+                          httpPort: 8080
+                          serverNames: ${CONSOLE_FRONT_SERVER_NAMES}
+                          certificates: ${CONSOLE_FRONT_CERTIFICATES}
+                    fallbackValue: {}
+            - {type: FromCompositeFieldPath, fromFieldPath: 'spec.organizationHosts.serverNames[0]', toFieldPath: 'coraza.directives_map.default[55]', transforms: [{type: match, match: {patterns: [{type: regexp, regexp: '^$', result: ''}], fallbackValue: 'SecRule &TX:request_body "@eq 0" "id:10050,phase:1,pass,t:none,nolog,chain"'}}]}
+            - {type: FromCompositeFieldPath, fromFieldPath: 'spec.organizationHosts.serverNames[0]', toFieldPath: 'coraza.directives_map.default[56]', transforms: [{type: match, match: {patterns: [{type: regexp, regexp: '^$', result: ''}], fallbackValue: 'SecRule SERVER_NAME "!@rx ^[^.]+[.]${SOVEREIGN_FQDN}$" "t:none,t:lowercase,setvar:tx.request_body=pass"'}}]}
+            # The Gateway's own route configuration, for every chain that has one.
+            - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: metadata.namespace}, {fromFieldPath: spec.gatewayRef.name}], strategy: string, string: {fmt: '%s/cilium-gateway-%s/listener-secure'}}, toFieldPath: routes}
+            # The hosts of the Organizations: a second filter chain, there only
+            # while the object names one. The function has no other way to add an
+            # element, so the chain stands here a second time; the chart test holds
+            # it equal to the first.
+            - type: FromCompositeFieldPath
+              fromFieldPath: 'spec.organizationHosts.serverNames[0]'
+              toFieldPath: organizationChain
+              transforms:
+                - type: match
+                  match:
+                    patterns: [{type: regexp, regexp: '^$', result: {}}]
+                    fallbackValue:
+                      filterChainMatch:
+                        transportProtocol: tls
+                      transportSocket:
+                        name: envoy.transport_sockets.tls
+                        typedConfig:
+                          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+                          commonTlsContext:
+                            alpnProtocols: [h2, http/1.1]
+                      filters:
+                        - name: envoy.filters.network.http_connection_manager
+                          typedConfig:
+                            '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                            statPrefix: front-https
+                            useRemoteAddress: true
+                            streamIdleTimeout: 3600s
+                            upgradeConfigs: [{upgradeType: websocket}]
+                            localReplyConfig:
+                              mappers:
+                                - statusCode: 421
+                                  filter: {metadataFilter: {matchIfKeyNotFound: false, matcher: {filter: envoy.filters.http.rbac, path: [{key: shadow_engine_result}], value: {stringMatch: {exact: denied}}}}}
+                            httpFilters:
+                              - name: envoy.filters.http.rbac
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                                  rules:
+                                    action: ALLOW
+                                    policies:
+                                      well-formed-host:
+                                        principals: [{any: true}]
+                                        permissions:
+                                          - {header: {name: ':authority', stringMatch: {safeRegex: {regex: '[A-Za-z0-9._-]+(:[0-9]*)?'}}}}
+                                  shadowRules:
+                                    action: ALLOW
+                                    policies:
+                                      host-of-the-tls-name:
+                                        principals: [{any: true}]
+                                        permissions: [{any: true}]
+                                        condition:
+                                          callExpr:
+                                            function: startsWith
+                                            target: {callExpr: {function: _+_, args: [{callExpr: {function: lowerAscii, target: {selectExpr: {operand: {identExpr: {name: request}}, field: host}}}}, {constExpr: {stringValue: ':'}}]}}
+                                            args: [{callExpr: {function: _+_, args: [{selectExpr: {operand: {identExpr: {name: connection}}, field: requested_server_name}}, {constExpr: {stringValue: ':'}}]}}]
+                                        celConfig: {enableStringConcat: true, enableStringFunctions: true}
+                              - name: envoy.filters.http.wasm
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+                                  config:
+                                    name: coraza-filter
+                                    rootId: ""
+                                    failurePolicy: FAIL_CLOSED
+                                    vmConfig: {runtime: envoy.wasm.runtime.v8, vmId: coraza, code: {local: {filename: /var/lib/openova/coraza-filter/coraza-proxy-wasm-0.6.0.wasm}}}
+                                    configuration:
+                                      '@type': type.googleapis.com/google.protobuf.StringValue
+                                      value: ''
+                              - name: envoy.filters.http.rbac
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                                  rules:
+                                    action: ALLOW
+                                    policies:
+                                      host-of-the-tls-name:
+                                        principals: [{any: true}]
+                                        permissions:
+                                          - {metadata: {filter: envoy.filters.http.rbac, path: [{key: shadow_engine_result}], value: {stringMatch: {exact: allowed}}}}
+                              - name: envoy.filters.http.router
+                                typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
+                            rds: {routeConfigName: ""}
+            - {type: FromCompositeFieldPath, fromFieldPath: spec.organizationHosts.serverNames, toFieldPath: organizationChain.filterChainMatch.serverNames}
+            - {type: FromCompositeFieldPath, fromFieldPath: spec.organizationHosts.certificates, toFieldPath: organizationChain.transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs}
+            # The names whose TLS ends at the Organization's own server: the bytes
+            # go on to the Gateway's inner port on the same node, unread.
+            - type: FromCompositeFieldPath
+              fromFieldPath: 'spec.organizationHosts.passthrough[0]'
+              toFieldPath: passthroughChain
+              transforms:
+                - type: match
+                  match:
+                    patterns: [{type: regexp, regexp: '^$', result: {}}]
+                    fallbackValue:
+                      filterChainMatch:
+                        transportProtocol: tls
+                      filters:
+                        - name: envoy.filters.network.tcp_proxy
+                          typedConfig:
+                            '@type': type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
+                            statPrefix: front-passthrough
+                            cluster: gateway-inner-port
+                            idleTimeout: 3600s
+            - {type: FromCompositeFieldPath, fromFieldPath: spec.organizationHosts.passthrough, toFieldPath: passthroughChain.filterChainMatch.serverNames}
+            - type: FromCompositeFieldPath
+              fromFieldPath: 'spec.organizationHosts.passthrough[0]'
+              toFieldPath: innerPort
+              transforms:
+                - type: match
+                  match:
+                    patterns: [{type: regexp, regexp: '^$', result: {}}]
+                    fallbackValue:
+                      '@type': type.googleapis.com/envoy.config.cluster.v3.Cluster
+                      name: gateway-inner-port
+                      type: STATIC
+                      connectTimeout: 5s
+                      loadAssignment:
+                        clusterName: gateway-inner-port
+                        endpoints:
+                          - lbEndpoints:
+                              - endpoint: {address: {socketAddress: {address: 127.0.0.1, portValue: 8445}}}
+            - {type: FromCompositeFieldPath, fromFieldPath: spec.organizationHosts.gatewayPort, toFieldPath: 'innerPort.loadAssignment.endpoints[0].lbEndpoints[0].endpoint.address.socketAddress.portValue'}
         resources:
           - name: front-https
             base:
@@ -262,10 +538,11 @@ spec:
                 nodeSelector:
                   matchLabels:
                     catalyst.openova.io/node-role: edge
+                    catalyst.openova.io/coraza-filter: placed
                 resources:
                   - '@type': type.googleapis.com/envoy.config.listener.v3.Listener
                     name: front-https
-                    address: {socketAddress: {address: 0.0.0.0, portValue: 443}}
+                    address: {socketAddress: {address: "::", ipv4Compat: true, portValue: 443}}
                     socketOptions:
                       - {description: TCP keepalive, level: 1, name: 9, intValue: 1, state: STATE_PREBIND}
                       - {description: idle seconds, level: 6, name: 4, intValue: 10, state: STATE_PREBIND}
@@ -293,7 +570,33 @@ spec:
                               useRemoteAddress: true
                               streamIdleTimeout: 3600s
                               upgradeConfigs: [{upgradeType: websocket}]
+                              localReplyConfig:
+                                mappers:
+                                  - statusCode: 421
+                                    filter: {metadataFilter: {matchIfKeyNotFound: false, matcher: {filter: envoy.filters.http.rbac, path: [{key: shadow_engine_result}], value: {stringMatch: {exact: denied}}}}}
                               httpFilters:
+                                - name: envoy.filters.http.rbac
+                                  typedConfig:
+                                    '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                                    rules:
+                                      action: ALLOW
+                                      policies:
+                                        well-formed-host:
+                                          principals: [{any: true}]
+                                          permissions:
+                                            - {header: {name: ':authority', stringMatch: {safeRegex: {regex: '[A-Za-z0-9._-]+(:[0-9]*)?'}}}}
+                                    shadowRules:
+                                      action: ALLOW
+                                      policies:
+                                        host-of-the-tls-name:
+                                          principals: [{any: true}]
+                                          permissions: [{any: true}]
+                                          condition:
+                                            callExpr:
+                                              function: startsWith
+                                              target: {callExpr: {function: _+_, args: [{callExpr: {function: lowerAscii, target: {selectExpr: {operand: {identExpr: {name: request}}, field: host}}}}, {constExpr: {stringValue: ':'}}]}}
+                                              args: [{callExpr: {function: _+_, args: [{selectExpr: {operand: {identExpr: {name: connection}}, field: requested_server_name}}, {constExpr: {stringValue: ':'}}]}}]
+                                          celConfig: {enableStringConcat: true, enableStringFunctions: true}
                                 - name: envoy.filters.http.wasm
                                   typedConfig:
                                     '@type': type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
@@ -304,14 +607,33 @@ spec:
                                       vmConfig: {runtime: envoy.wasm.runtime.v8, vmId: coraza, code: {local: {filename: /var/lib/openova/coraza-filter/coraza-proxy-wasm-0.6.0.wasm}}}
                                       configuration:
                                         '@type': type.googleapis.com/google.protobuf.StringValue
+                                        value: ''
+                                - name: envoy.filters.http.rbac
+                                  typedConfig:
+                                    '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                                    rules:
+                                      action: ALLOW
+                                      policies:
+                                        host-of-the-tls-name:
+                                          principals: [{any: true}]
+                                          permissions:
+                                            - {metadata: {filter: envoy.filters.http.rbac, path: [{key: shadow_engine_result}], value: {stringMatch: {exact: allowed}}}}
                                 - name: envoy.filters.http.router
                                   typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
                               rds: {routeConfigName: ""}
             patches:
+              - {type: FromEnvironmentFieldPath, fromFieldPath: console.httpsPort, toFieldPath: 'spec.resources[0].address.socketAddress.portValue'}
+              - {type: FromEnvironmentFieldPath, fromFieldPath: console.serverNames, toFieldPath: 'spec.resources[0].filterChains[0].filterChainMatch.serverNames'}
+              - {type: FromEnvironmentFieldPath, fromFieldPath: console.certificates, toFieldPath: 'spec.resources[0].filterChains[0].transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs'}
+              # Before the patches on filterChains[*], which write into both chains.
+              - {type: FromEnvironmentFieldPath, fromFieldPath: organizationChain, toFieldPath: 'spec.resources[0].filterChains[1]'}
               - {type: PatchSet, patchSetName: filter}
               - {type: FromCompositeFieldPath, fromFieldPath: metadata.name, toFieldPath: metadata.name, transforms: [{type: string, string: {type: Format, fmt: '%s-https'}}]}
               - {type: FromCompositeFieldPath, fromFieldPath: metadata.namespace, toFieldPath: 'spec.resources[0].filterChains[0].transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs[0].name', transforms: [{type: string, string: {type: Format, fmt: 'cilium-secrets/%s-sovereign-wildcard-tls-${SOVEREIGN_FQDN_DASHED}'}}]}
-              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: metadata.namespace}, {fromFieldPath: spec.gatewayRef.name}], strategy: string, string: {fmt: '%s/cilium-gateway-%s/listener-secure'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.rds.routeConfigName'}
+              - {type: FromEnvironmentFieldPath, fromFieldPath: routes, toFieldPath: 'spec.resources[0].filterChains[*].filters[0].typedConfig.rds.routeConfigName'}
+              # After them: this chain has no filter and no routes.
+              - {type: FromEnvironmentFieldPath, fromFieldPath: passthroughChain, toFieldPath: 'spec.resources[0].filterChains[2]'}
+              - {type: FromEnvironmentFieldPath, fromFieldPath: innerPort, toFieldPath: 'spec.resources[1]'}
               - {type: ToCompositeFieldPath, fromFieldPath: 'metadata.labels[compose.openova.io/implementation]', toFieldPath: status.implementation}
               - {type: ToCompositeFieldPath, fromFieldPath: 'metadata.annotations[compose.openova.io/mode]', toFieldPath: status.effectiveMode}
               - {type: ToCompositeFieldPath, fromFieldPath: metadata.uid, toFieldPath: status.composed, transforms: [{type: match, match: {patterns: [{type: regexp, regexp: '.+', result: true}], fallbackValue: false}}]}
@@ -331,10 +653,11 @@ spec:
                 nodeSelector:
                   matchLabels:
                     catalyst.openova.io/node-role: edge
+                    catalyst.openova.io/coraza-filter: placed
                 resources:
                   - '@type': type.googleapis.com/envoy.config.listener.v3.Listener
                     name: front-http
-                    address: {socketAddress: {address: 0.0.0.0, portValue: 80}}
+                    address: {socketAddress: {address: "::", ipv4Compat: true, portValue: 80}}
                     socketOptions:
                       - {description: TCP keepalive, level: 1, name: 9, intValue: 1, state: STATE_PREBIND}
                       - {description: idle seconds, level: 6, name: 4, intValue: 10, state: STATE_PREBIND}
@@ -350,6 +673,16 @@ spec:
                               streamIdleTimeout: 3600s
                               upgradeConfigs: [{upgradeType: websocket}]
                               httpFilters:
+                                - name: envoy.filters.http.rbac
+                                  typedConfig:
+                                    '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                                    rules:
+                                      action: ALLOW
+                                      policies:
+                                        well-formed-host:
+                                          principals: [{any: true}]
+                                          permissions:
+                                            - {header: {name: ':authority', stringMatch: {safeRegex: {regex: '[A-Za-z0-9._-]+(:[0-9]*)?'}}}}
                                 - name: envoy.filters.http.wasm
                                   typedConfig:
                                     '@type': type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
@@ -360,10 +693,12 @@ spec:
                                       vmConfig: {runtime: envoy.wasm.runtime.v8, vmId: coraza, code: {local: {filename: /var/lib/openova/coraza-filter/coraza-proxy-wasm-0.6.0.wasm}}}
                                       configuration:
                                         '@type': type.googleapis.com/google.protobuf.StringValue
+                                        value: ''
                                 - name: envoy.filters.http.router
                                   typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
                               rds: {routeConfigName: ""}
             patches:
+              - {type: FromEnvironmentFieldPath, fromFieldPath: console.httpPort, toFieldPath: 'spec.resources[0].address.socketAddress.portValue'}
               - {type: PatchSet, patchSetName: filter}
               - {type: FromCompositeFieldPath, fromFieldPath: metadata.name, toFieldPath: metadata.name, transforms: [{type: string, string: {type: Format, fmt: '%s-http'}}]}
               - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: metadata.namespace}, {fromFieldPath: spec.gatewayRef.name}], strategy: string, string: {fmt: '%s/cilium-gateway-%s/listener-insecure'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.rds.routeConfigName'}

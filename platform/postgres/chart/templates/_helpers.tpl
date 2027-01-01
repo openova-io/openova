@@ -114,7 +114,8 @@ every consumer of this instance logs in as a static role of the database
 engine (databaseCredentials.static), so the owners are kept only to own the
 objects. Then cluster.yaml declares each owner with login false and no
 passwordSecret and names no bootstrap.initdb.secret, and role-secrets.yaml
-renders no role Secret and no hub connection copy. Kit slots 16a, 16c and 16d
+renders no role Secret and no hub connection copy (with a peer region the
+reader of the namespace stays). Kit slots 16a, 16c and 16d
 set it from ConfigMap flux-system/bp-postgres-shared-retired, which the retire
 gate (templates/retire-gate.yaml) writes only after the consumers run on their
 static roles.
