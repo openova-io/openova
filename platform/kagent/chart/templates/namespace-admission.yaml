@@ -51,6 +51,8 @@ the API server, with the workloads this chart renders.
 {{- $podcert := index .Values "substrate-podcert" "image" -}}
 {{- $plugin := printf "%s/objectstore-plugin" $substrate -}}
 {{- $gateway := .Values.substrate.images.agentgateway -}}
+{{- /* The birth Job of the secrets library (_generated-secrets.tpl), by the same setting and default. */ -}}
+{{- $birth := ((.Values.openova | default dict).secrets | default dict).birthImage | default "harbor.openova.io/proxy-dockerhub/curlimages/curl" -}}
 {{- /* The ServiceAccount of each part, and the images of its containers. */ -}}
 {{- $parts := dict
   "ate-api-server" (list (printf "%s/ateapi" $substrate) $plugin)
@@ -63,7 +65,7 @@ the API server, with the workloads this chart renders.
   "rustfs" (list .Values.substrate.images.rustfs .Values.substrate.images.awsCli)
   "substrate-podcertificate-controller" (list (printf "%s/%s/podcertcontroller" $podcert.registry $podcert.repository))
   "substrate-postgres" (list (printf "%s/%s" $podcert.registry .Values.cnpg.cluster.image.repository) (printf "%s/%s" $podcert.registry $a.databaseOperator.repository))
-  "substrate-secrets-birth" (list (printf "%s/%s" $podcert.registry .Values.podcertCAPools.image.repository)) -}}
+  "substrate-secrets-birth" (list (printf "%s/%s" $podcert.registry .Values.podcertCAPools.image.repository) $birth) -}}
 {{- $partImages := dict -}}
 {{- range $account, $images := $parts -}}
 {{- $list := list -}}
