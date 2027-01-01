@@ -82,13 +82,6 @@ override_resource {
   }
 }
 
-override_resource {
-  target = random_password.keycloak_client_secret_salt
-  values = {
-    result = "SEC060saltSEC060saltSEC060saltSEC060saltSEC060sa"
-  }
-}
-
 # The position of a region in the whole Sovereign and its peers
 # (PROVIDER-INTERFACE.md section 2.1). The golden runs compare every output
 # of the module with the values recorded from origin/main before the
