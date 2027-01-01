@@ -110,7 +110,7 @@ func rowOf(t *testing.T, f form, subject string, raw []byte) (Event, string) {
 		if again, err := json.Marshal(&e); err != nil || !bytes.Equal(again, compact.Bytes()) {
 			t.Errorf("the direct publisher would write %s (%v)", again, err)
 		}
-		if e.Type != strings.TrimPrefix(subject, "catalyst.") {
+		if events.CanonicalSubject(e.Type) != subject {
 			t.Errorf("type %q does not belong to %s", e.Type, subject)
 		}
 		return Event{ID: e.ID, Subject: subject, CESubject: e.TenantID, Payload: e.Data, CreatedAt: e.Timestamp}, e.Source
