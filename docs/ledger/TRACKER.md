@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T22:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2027-01-01T22:45:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,11 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T22:31 | [#12071](https://github.com/openova-io/openova/pull/12071) | #12053 | fix(cluster-autoscaler-aws): the record of the cloud calls n |
 | 2027-01-01T21:17 | [#12070](https://github.com/openova-io/openova/pull/12070) | #7087 | docs(plan): the register of charts from other repositories r |
 | 2027-01-01T20:58 | [#12066](https://github.com/openova-io/openova/pull/12066) | #7087 | feat: an Organization gets what its order says, and its owne |
 | 2027-01-01T20:36 | [#12063](https://github.com/openova-io/openova/pull/12063) | #11594 | fix(local-pack): the kits carry slot 17, the record of ended |
 | 2027-01-01T21:45 | [#12062](https://github.com/openova-io/openova/pull/12062) | #7087 | fix(catalyst-api): a removed access ends every support sessi |
 | 2027-01-01T17:24 | [#12060](https://github.com/openova-io/openova/pull/12060) | #7087 | fix(kit): the platform slot declares the namespace its relea |
+| 2027-01-01T22:40 | [#12059](https://github.com/openova-io/openova/pull/12059) | #7087 | fix(harbor): a failed registry upgrade is never rolled back, |
 | 2027-01-01T16:05 | [#12058](https://github.com/openova-io/openova/pull/12058) | #12047 | docs(plan): the ioGrid catalog ticket may update the API's c |
 | 2027-01-01T17:36 | [#12057](https://github.com/openova-io/openova/pull/12057) | #7087 | fix(ci): only the job that starts a Keycloak requires its in |
 | 2027-01-01T19:43 | [#12056](https://github.com/openova-io/openova/pull/12056) | #7087 | feat(notification): change the key of a sender domain withou |
@@ -335,8 +337,6 @@ flowchart LR
 | 2027-01-01T05:34 | [#12038](https://github.com/openova-io/openova/pull/12038) | #7087 | test(guards): the image check's tests compare a measured wai |
 | 2027-01-01T03:11 | [#12036](https://github.com/openova-io/openova/pull/12036) | #7087 | fix(catalog): the new chart of the capability images is regi |
 | 2027-01-01T02:12 | [#12035](https://github.com/openova-io/openova/pull/12035) | #6867 | fix(chargeback): the contracts page test holds its own day |
-| 2027-01-01T08:06 | [#12033](https://github.com/openova-io/openova/pull/12033) | #7087 | fix(charts): the web firewall, the Organizations' listeners, |
-| 2027-01-01T03:48 | [#12031](https://github.com/openova-io/openova/pull/12031) | #11958 | fix(charts): node pools, the agents' namespace admission, re |
 
 ---
 
