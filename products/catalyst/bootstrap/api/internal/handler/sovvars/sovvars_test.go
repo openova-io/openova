@@ -25,6 +25,8 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/openova-io/openova/core/controllers/pkg/upstream/switched"
 )
 
 // schemaPath is the published schema of contract C5, from this directory.
@@ -854,5 +856,78 @@ func TestMailRelayNamesWhatItRefuses(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestImageRegistryRemembersTheSwitch: once a reader has seen the switch, a
+// document that is gone is no answer for the image registry, in the same
+// process and in the next one; the other values keep their own rule. Before
+// the switch an absent document is the configured host.
+func TestImageRegistryRemembersTheSwitch(t *testing.T) {
+	const configured = "origin.example.org"
+	docs := func(cs *fake.Clientset, data map[string]string) {
+		t.Helper()
+		_ = cs.CoreV1().ConfigMaps("flux-system").Delete(t.Context(), "sovereign-variables", metav1.DeleteOptions{})
+		if data == nil {
+			return
+		}
+		if _, err := cs.CoreV1().ConfigMaps("flux-system").Create(t.Context(), document(data), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := func(when string, r *Reader, want string) {
+		t.Helper()
+		if got, err := r.ImageRegistry(configured); got.Host != want || err != nil {
+			t.Fatalf("%s: %+v, %v; want %s", when, got, err, want)
+		}
+	}
+	held := func(when string, r *Reader) {
+		t.Helper()
+		if got, err := r.ImageRegistry(configured); !errors.Is(err, switched.ErrHeld) || got.Host != "" {
+			t.Fatalf("%s: %+v, %v; want no host and ErrHeld", when, got, err)
+		}
+	}
+
+	cs, c := fake.NewSimpleClientset(), newClock()
+	host("absent, never switched", over(cs, c), configured)
+	docs(cs, valid(map[string]string{"SOVEREIGN_CONSUME": "origin"}))
+	host("origin", over(cs, c), configured)
+
+	docs(cs, valid(map[string]string{"SOVEREIGN_CONSUME": "local", "LOCAL_REGISTRY_HOST": "registry.alpha.example.org"}))
+	r := over(cs, c)
+	host("switched", r, "registry.alpha.example.org")
+	docs(cs, nil)
+	c.add(CacheTTL)
+	_, _ = r.ImageRegistry(configured)
+	settle(r)
+	held("removed, the same process", r)
+	next := over(cs, c)
+	held("removed, the next process", next)
+	if _, ok, err := next.Value("REGISTRY_HOST"); ok || err != nil {
+		t.Fatalf("Value of an absent document: %v, %v; want not found", ok, err)
+	}
+	docs(cs, valid(nil))
+	held("a document without the key", over(cs, c))
+
+	docs(cs, valid(map[string]string{"SOVEREIGN_CONSUME": "origin"}))
+	host("the way back", over(cs, c), configured)
+	docs(cs, nil)
+	host("absent after the way back", over(cs, c), configured)
+}
+
+// A record that cannot be read does not make an absent document "never
+// switched", and one that cannot be written does not refuse the document.
+func TestImageRegistryWithoutTheRecord(t *testing.T) {
+	broken := func(objs ...runtime.Object) *Reader {
+		cs := fake.NewSimpleClientset(objs...)
+		cs.PrependReactor("*", "leases", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, serverError })
+		return over(cs, newClock())
+	}
+	if got, err := broken().ImageRegistry("origin.example.org"); err == nil || got.Host != "" {
+		t.Fatalf("absent: %+v, %v; want an error", got, err)
+	}
+	local := document(valid(map[string]string{"SOVEREIGN_CONSUME": "local", "LOCAL_REGISTRY_HOST": "registry.alpha.example.org"}))
+	if got, err := broken(local).ImageRegistry("origin.example.org"); err != nil || got.Host != "registry.alpha.example.org" {
+		t.Fatalf("switched: %+v, %v; want registry.alpha.example.org", got, err)
 	}
 }

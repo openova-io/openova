@@ -22,9 +22,12 @@ var slugs = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 const noticesAtOnce = 500
 
 // DeleteOrganization removes what the callers of an Organization left here up
-// to the time of its deletion: their notices, types and names, and with forget
-// their counters. What a later Organization of the same name sent or registered
-// itself is younger and stays.
+// to the time of its deletion: their notices, types, names and sender domains,
+// and with forget their counters. What a later Organization of the same name
+// sent or registered itself is younger and stays.
+//
+// Younger is decided by times that no caller can set: this service's clock
+// wrote the row, the organization-controller's the deletion.
 //
 // Each step is a transaction of its own and forget runs before its commit. So
 // a run that was cut, or whose forget failed, has either done a step whole or
@@ -69,14 +72,23 @@ func (p *Postgres) DeleteOrganization(ctx context.Context, slug string, deleted 
 			AND NOT EXISTS (SELECT 1 FROM notices WHERE notice_type_id = t.id)`, slug, deleted); err != nil {
 			return err
 		}
+		// The sealed private key is in this row and nowhere else, and each mail
+		// reads it anew. The age of the domain decides, not that of its caller,
+		// and naming the same domain again does not make it younger: only a new
+		// proof with a new key counts for a later Organization.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sender_domains WHERE created_at <= $2
+			AND caller_id IN (SELECT id FROM product_callers WHERE organization = $1)`, slug, deleted); err != nil {
+			return err
+		}
 		var callers []string
 		if err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM product_callers p WHERE organization = $1 AND named_at <= $2
-				AND NOT EXISTS (SELECT 1 FROM notice_types WHERE caller_id = p.id) RETURNING id)
+				AND NOT EXISTS (SELECT 1 FROM notice_types WHERE caller_id = p.id)
+				AND NOT EXISTS (SELECT 1 FROM sender_domains WHERE caller_id = p.id) RETURNING id)
 			SELECT COALESCE(array_agg(id), '{}') FROM gone`, slug, deleted).Scan(pq.Array(&callers)); err != nil {
 			return err
 		}
-		// A caller that stays has types of the later Organization, but the name
-		// is the older one's: it gets the name a new caller starts with.
+		// A caller that stays has types or a domain of the later Organization, but
+		// the name is the older one's: it gets the name a new caller starts with.
 		if _, err := tx.ExecContext(ctx, `UPDATE product_callers SET display_name = organization
 			WHERE organization = $1 AND named_at <= $2`, slug, deleted); err != nil {
 			return err

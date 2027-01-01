@@ -77,13 +77,13 @@ func (r *Reconciler) organizationsForWorkerPool(ctx context.Context, obj client.
 }
 
 // agentWorkersChanged passes a create, a delete, and an update that changes the
-// numbers agentWorkers reads.
+// numbers agentWorkers reads or what holds the pool in its deletion.
 func agentWorkersChanged() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			oldWant, oldHave := workersOf(e.ObjectOld)
 			newWant, newHave := workersOf(e.ObjectNew)
-			return oldWant != newWant || oldHave != newHave
+			return oldWant != newWant || oldHave != newHave || heldBy(e.ObjectOld) != heldBy(e.ObjectNew)
 		},
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}

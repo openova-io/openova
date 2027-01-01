@@ -1037,6 +1037,10 @@ resource "huaweicloud_vpc_eip" "nat" {
   lifecycle {
     ignore_changes = [tags]
   }
+
+  # CLD-605: the control planes' addresses are asked for first. When the cloud
+  # has no address left, the next try asks only for what the state lacks.
+  depends_on = [huaweicloud_vpc_eip.cp]
 }
 
 # HCS NAT plane has eventual consistency with the EIP service — the EIP
@@ -1955,6 +1959,10 @@ resource "huaweicloud_vpc_eip" "elb_primary" {
     size        = 300
     charge_mode = "traffic"
   }
+
+  # CLD-605: the control planes' addresses are asked for first. When the cloud
+  # has no address left, the next try asks only for what the state lacks.
+  depends_on = [huaweicloud_vpc_eip.cp]
 }
 
 moved {
@@ -2283,6 +2291,10 @@ resource "huaweicloud_vpc_eip" "elb_console" {
     size        = 300
     charge_mode = "traffic"
   }
+
+  # CLD-605: the control planes' addresses are asked for first. When the cloud
+  # has no address left, the next try asks only for what the state lacks.
+  depends_on = [huaweicloud_vpc_eip.cp]
 }
 
 resource "huaweicloud_elb_loadbalancer" "console" {

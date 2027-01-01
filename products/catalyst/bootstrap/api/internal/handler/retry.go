@@ -192,7 +192,7 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 		h.log.Error("retry: its start was not saved", "id", dep.ID, "err", err)
 	}
 
-	h.Provisioning.Go(func() { h.runProvisioningRetry(dep, phase) })
+	h.Provisioning.Run(dep.ID, func(run context.Context) { h.runProvisioningRetry(run, dep, phase) })
 
 	writeJSON(w, http.StatusOK, map[string]string{
 		"id":        dep.ID,
@@ -382,7 +382,7 @@ func (h *Handler) retryPhase1Rewatch(w http.ResponseWriter, r *http.Request, dep
 // deployment workdir (no fresh fqdn check, no fresh tofu init if .terraform/
 // already exists). The provisioner.Provision call itself is idempotent
 // against an existing workdir.
-func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
+func (h *Handler) runProvisioningRetry(run context.Context, dep *Deployment, retriedPhase string) {
 	// Tee — same pattern as runProvisioning so the durable event buffer
 	// captures the retry's events too. This is what makes a reconnect to
 	// /logs after a retry has finished still render the full retry history.
@@ -391,21 +391,21 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 	go func() {
 		defer close(teeDone)
 		for ev := range producer {
-			// Same persistence story as runProvisioning — every retry
-			// event lands on disk so a Pod restart mid-retry still has
-			// the full history (original attempt + retry banner +
-			// whatever the retry produced before the kill).
+			// As in runProvisioning: every event lands on disk, so a Pod
+			// restart mid-retry still has the full history. The lock orders
+			// the send with a wipe that puts its own stream there.
 			recorded := h.recordEventAndPersist(dep, ev)
+			dep.mu.Lock()
 			select {
 			case dep.eventsCh <- recorded:
 			default:
 			}
+			dep.mu.Unlock()
 		}
-		close(dep.eventsCh)
 	}()
 
 	prov := provisioner.New()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(run, 30*time.Minute)
 	defer cancel()
 
 	producer <- provisioner.Event{
@@ -421,13 +421,13 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 
 	if err != nil {
 		dep.mu.Lock()
-		dep.FinishedAt = time.Now()
-		dep.Status = "failed"
-		dep.Error = err.Error()
+		if !dep.wipeInFlight { // else the status is the wipe's
+			dep.FinishedAt, dep.Status, dep.Error = time.Now(), "failed", err.Error()
+		}
 		dep.mu.Unlock()
 		h.log.Error("retry provision failed", "id", dep.ID, "phase", retriedPhase, "err", err)
 		h.persistDeployment(dep)
-		close(dep.done)
+		closeRun(dep)
 		return
 	}
 
@@ -443,7 +443,7 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 	dep.mu.Unlock()
 	// Terminal persist for the retry, before done closes: as in runProvisioning.
 	h.persistDeployment(dep)
-	close(dep.done)
+	closeRun(dep)
 }
 
 // validatePhaseID — exported helper for tests.

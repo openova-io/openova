@@ -568,13 +568,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.teardownPerOrgFlux(ctx, &org); err != nil {
 			// A wait for Flux sets one timer, at its deadline: the
 			// HelmRelease watch (organizationsForHelmRelease) wakes the
-			// Organization when its Keycloak release is deleted. Any other
-			// error is retried in 30 s.
+			// Organization when its Keycloak release or its agent runtime's
+			// is deleted, the WorkerPool watch (organizationsForWorkerPool)
+			// when its agent workers are. Any other error is retried in 30 s.
 			after := 30 * time.Second
 			var wait *fluxPruneWait
 			if errors.As(err, &wait) {
 				log.Info("per-org-flux teardown waits for Flux", "for", wait.msg)
-				r.noteTeardownWait(ctx, &org, wait.msg)
+				r.noteTeardown(ctx, &org, wait.reason, wait.msg)
 				after = max(time.Until(wait.deadline), time.Second)
 			} else {
 				log.Error(err, "per-org-flux teardown")
@@ -889,8 +890,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.holdStatus(ctx, &org, statusCondition("Ready", "OfferUnknown", msg))
 	}
 	// The same rule for the registry: written from a guess, the origin's host
-	// would go back into Git after the cutover.
+	// would go back into Git after the cutover. A document that has not been
+	// read yet, or that is missing after the switch, is no state of the
+	// Organization: the status stays and the queue retries.
 	imageRegistry, err := r.vclusterImageRegistry()
+	if upstreamwatch.Passes(err) {
+		return ctrl.Result{}, fmt.Errorf("the image registry is not known yet, nothing written: %w", err)
+	}
 	if err != nil {
 		msg := "the image registry is unknown, nothing written: " + err.Error()
 		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
