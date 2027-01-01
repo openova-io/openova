@@ -206,7 +206,7 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
 		"aws":          {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRelease flux-system/bp-cluster-autoscaler-aws", "HelmRepository flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-cluster-autoscaler-aws"},
-		"given-server": {"HelmRelease flux-system/lvm-localpv", "HelmRepository flux-system/bp-lvm-localpv"},
+		"given-server": {"ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/lvm-localpv", "HelmRepository flux-system/bp-lvm-localpv"},
 		"hetzner":      {"ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi", "HelmRepository flux-system/bp-hcloud-ccm", "HelmRepository flux-system/bp-hcloud-csi"},
 		"huawei":       {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi", "HelmRepository flux-system/bp-huawei-cloud-controller", "HelmRepository flux-system/bp-huawei-evs-csi"},
 		"local":        {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
