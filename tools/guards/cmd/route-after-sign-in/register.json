@@ -32,6 +32,11 @@
       "why": "The gateway's policy asks every caller for a verified token or a registered key; there is no installer and no first user."
     },
     {
+      "blueprint": "bp-ping",
+      "test": "products/ping/chart/tests/render.sh",
+      "why": "Without its databases the chart renders no route and no program; the programs read the keys of the sign-in from files of OpenBao and no Pod starts without them; the back office has one route, to its gate, which the chart refuses without an https issuer and a group."
+    },
+    {
       "blueprint": "bp-qa-app",
       "public": true,
       "why": "A static page for the platform's own checks: nothing to install, no sign-in, no data, and its Ingress is off by default."
