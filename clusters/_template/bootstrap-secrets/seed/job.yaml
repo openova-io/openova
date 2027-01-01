@@ -46,6 +46,13 @@
 # PowerDNS. On a seed that holds it, the merge patch sets it to null, which
 # removes it; the parent rotates that key once its Sovereigns have taken this.
 #
+# ACC-632: first boot no longer writes KEYCLOAK_CLIENT_SECRET_SALT and the kit
+# no longer reads it, but a seed that holds it keeps it. This Job runs before
+# the kit's HelmReleases change, and bp-keycloak of a release without ACC-641
+# reads the value until it is replaced, and again after a rollback to such a
+# release. A later release removes the key, once no installation runs, or can
+# go back to, a release without ACC-641.
+#
 # MODEL_UPSTREAM_KEY (the Secret model-upstream-key) has no line in
 # SEED_ENTRIES: its value is empty on every Sovereign that does not use its
 # parent's model gateway, and on a Sovereign installed before it joined the

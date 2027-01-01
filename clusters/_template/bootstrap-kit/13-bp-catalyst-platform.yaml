@@ -2256,9 +2256,9 @@ spec:
     # wildcard. A Sovereign widens that list by a values commit here.
     agentTokens:
       callers: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe", "correlator", "investigator", "scribe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}, {"caller": "system:serviceaccount:ops-records:ops-records", "organizations": ["operations"], "maxTier": "developer", "agents": ["correlator", "fixer"]}]'
-  # SEC-224: this slot derives no Keycloak client secret, so it reads no salt
-  # of the seed Secret; the catalyst-api-server and pin broker client secrets
-  # are values bp-keycloak generates in the secret store.
+  # SEC-224: this slot derives no Keycloak client secret; the
+  # catalyst-api-server and pin broker client secrets are values bp-keycloak
+  # generates in the secret store.
   # CTL-220: the console settings come after their kit defaults, so a setting
   # wins; the settings ConfigMap is optional, since a Sovereign that never
   # changed a setting has none (see the ConfigMaps above).

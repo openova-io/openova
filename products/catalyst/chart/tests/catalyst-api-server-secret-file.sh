@@ -79,7 +79,7 @@ keys="$(yq -r 'select(.kind == "Secret" and .metadata.name == "catalyst-openova-
 if grep -q -E '^kc-sa-client-secret$|client-secret|admin' <<<"$keys"; then
   fail "3: Secret catalyst-openova-kc-credentials still carries a client secret: $(printf '%s ' $keys)"
 fi
-[ "$(yq -r '.sso.tier1ClientSecretSalt // "absent"' "$CHART_DIR/values.yaml")" = absent ] || fail "3: values.yaml still has sso.tier1ClientSecretSalt"
+[ "$(yq -r '.sso // {} | keys | map(select(test("(?i)salt"))) | length' "$CHART_DIR/values.yaml")" = 0 ] || fail "3: values.yaml still has a salt under sso"
 echo "PASS 3: no Secret carries a derived or copied client secret, and the chart has no salt"
 
 # 4. none on a mothership
