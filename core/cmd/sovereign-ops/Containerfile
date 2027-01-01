@@ -7,8 +7,12 @@
 # and checksums of products/catalyst/bootstrap/api/Containerfile (change both
 # files together), and provider-identity, which credential-install of
 # ownership-pivot runs in mode minted (SOV-420).
+#
+# One image index serves linux/amd64 and linux/arm64. The compilers run on the
+# build machine's own platform and compile for the one being built; TARGETARCH
+# has no default, because a default wins over the platform being built.
 
-FROM docker.io/library/golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-alpine AS build
 WORKDIR /src/core/cmd/sovereign-ops
 # The module requires core/controllers through its replace directive
 # (../../controllers). Only what it builds from is copied: the module file
@@ -16,7 +20,8 @@ WORKDIR /src/core/cmd/sovereign-ops
 COPY core/controllers/go.mod core/controllers/go.sum /src/core/controllers/
 COPY core/controllers/pkg/ /src/core/controllers/pkg/
 COPY core/cmd/sovereign-ops/ ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sovereign-ops .
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/sovereign-ops .
 
 # provider-identity is a command of the catalyst-api module, built here with
 # the builder and the Go version of products/catalyst/bootstrap/api/Containerfile.
@@ -25,7 +30,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/soverei
 # core/controllers/pkg alone, and the module graph reads the module file of
 # core/services/shared. Only the packages the binary builds from are copied;
 # the paths of .github/workflows/build-sovereign-ops.yaml name the same ones.
-FROM docker.io/library/golang:1.26-alpine AS identity
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-alpine AS identity
 COPY core/controllers/go.mod core/controllers/go.sum /src/core/controllers/
 COPY core/controllers/pkg/ /src/core/controllers/pkg/
 COPY core/services/shared/go.mod core/services/shared/go.sum /src/core/services/shared/
@@ -37,10 +42,11 @@ COPY products/catalyst/bootstrap/api/internal/hetzner/ ./internal/hetzner/
 COPY products/catalyst/bootstrap/api/internal/powerdns/ ./internal/powerdns/
 COPY products/catalyst/bootstrap/api/internal/providers/ ./internal/providers/
 COPY products/catalyst/bootstrap/api/internal/provisioner/ ./internal/provisioner/
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/provider-identity ./cmd/provider-identity
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/provider-identity ./cmd/provider-identity
 
 FROM docker.io/library/alpine:3.20 AS tofu
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 ARG TOFU_VERSION=1.11.6
 ARG TOFU_SHA256_AMD64=02800fafa2753a9f50c38483e2fdf5bc353fd62895eb9e25eec9a5145df3a69e
 ARG TOFU_SHA256_ARM64=d4f2ab15776925864b049bb329d69682851de6f5204f256e9fa86d07a0308850

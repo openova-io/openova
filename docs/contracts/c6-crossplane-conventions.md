@@ -209,8 +209,8 @@ impossible.
 - The mirror is an OCI provider mirror (OpenTofu 1.10 and later, `oci_mirror`):
   one repository `<namespace>/<type>` per provider, the version as the tag, an
   index of artifact type `application/vnd.opentofu.provider` with one manifest
-  per platform (linux/amd64) whose single layer is the zip the origin registry
-  serves. The configuration has no `direct`, `network_mirror` or
+  per platform (linux/amd64, linux/arm64) whose single layer is the zip the
+  origin registry serves. The configuration has no `direct`, `network_mirror` or
   `filesystem_mirror` method, so a provider the mirror lacks fails `tofu init`.
 - The provider pod's configuration is the ConfigMap
   `crossplane-system/opentofu-cli-config`, key `.tofurc` (SOV-342). The
@@ -219,21 +219,35 @@ impossible.
   `REGISTRY_PULL_SECRET` names, at `/etc/opentofu/oci/config.json`; the
   ProviderConfig `default` writes the file into each Workspace as its
   credential `.tofurc` (source `Filesystem`). Before the cutover the address is
-  the origin, `ghcr.io/openova-io/tofu-providers`; the cutover copies the
+  the origin, `ghcr.io/openova-io/tofu-providers-2`; the cutover copies the
   packages into the Sovereign's registry and moves the host there (SOV-343).
 - The path is one value for the origin, the release's list, the copy and every
   reader. The release writes the path of its own list into the ConfigMap
   `flux-system/sovereign-release`, which wins over the variables document: a
-  document written before this default still says `tofu-providers`.
+  document written before this default still says `tofu-providers` or
+  `openova-io/tofu-providers`.
+- A published tag never moves, at the origin or in a Sovereign's registry. A
+  package whose content changes while its version stays gets a new path; the
+  former path keeps every package the releases before list. The origin holds
+  each package a second time, at `ghcr.io/openova-io/tofu-providers` under the
+  tag `digest-<64 hex>`: every version of `closure-copy` reads it there by its
+  digest, whatever path the release lists.
 - The packages are listed, each with the digest of its OCI index, in the
   ConfigMap `crossplane-system/opentofu-providers`, which
   `tools/guards/cmd/tofu-providers/write-list.sh` writes from each pack's
   `infra/providers/<pack>/tofu-providers.txt`: the versions its lock file
   pins. `go run ./cmd/tofu-providers check` (in `tools/guards`) fails when a
   version a module requires, a lock file pins or a pack names is not listed.
-  On main, the workflow `mirror-tofu-providers` publishes every listed package
+- Each package holds the zip for `linux/amd64` and the one for `linux/arm64`
+  under one digest, so a machine of either kind installs it from the same
+  address. Below its line a pack's list gives, for each of the two, the size
+  and the SHA-256 its authors publish, or `none` and the reason; `check` holds
+  the digest against them. The release builder refuses a package that lacks one
+  of the two at the origin when no list says why, and names each reason with
+  the packs it concerns.
+- On main, the workflow `mirror-tofu-providers` publishes every listed package
   that is absent at the origin (a pull request only checks), and fails when a digest
-  differs from the list.
+  differs from the list or a published tag names another one.
 
 ## Packages
 

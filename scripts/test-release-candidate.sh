@@ -127,6 +127,10 @@ git -C "$W/seed" push -q origin side
 git -C "$W/seed" switch -q main
 RC_COHERENCE_CMD=true run 4 "cut: --commit not on main" cut --commit "$SIDE"
 if grep -c -F "is not on origin/main" "$W/err" >/dev/null; then ok "cut: says the commit is not on main"; else bad "cut: no reason given"; fi
+# FND-652: the guard that builds the whole release judges a commit given too; no chart is excepted.
+RC_COHERENCE_CMD=true RC_CUT_TIME=20000101T000001Z RC_CUT_GUARDS='[ "$CUT_COMMIT${CUT_PUBLISHES-unset}" = '"$C1"' ] && ! echo "no such image" >&2' \
+  run 1 "cut: --commit whose release cannot be built" cut --commit "$C1"
+if grep -c -F "no such image" "$W/err" >/dev/null; then ok "cut: says why the release cannot be built"; else bad "cut: the builder's words are lost"; fi
 RC_COHERENCE_CMD=true RC_CUT_TIME=yesterday run 4 "cut: a malformed RC_CUT_TIME" cut
 run 4 "cut: an unknown argument" cut --force
 run 4 "an unknown command" move
@@ -392,15 +396,44 @@ content() { # content <digest> <version>: the pair on main
 mkdir -p "$W/seed/products/catalyst/chart" "$W/seed/infra/node-content"
 printf 'spec:\n  bootstrap: {controlPlaneNeedsNodeContent: true}\n' > "$W/seed/infra/providers/alpha/profile.yaml"
 echo 'contentVersion: v1' > "$W/seed/infra/node-content/manifest.yaml"
+mkdir -p "$W/seed/core/cmd/sovereign-ops"
+echo 'package main' > "$W/seed/core/cmd/sovereign-ops/program.go"
+echo 'COPY core/cmd/sovereign-ops/ ./' > "$W/seed/infra/node-content/Containerfile"
+built() { # built <digest>: the pin says that the content was built from main's head
+  printf 'builtFrom: "%s@%s"\n' "$(head_of HEAD)" "$1" > "$W/seed/infra/node-content/pin.yaml"; commit "node content: built from main"
+}
 content "" ""
 RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 1 "node content: a dry cut without the pin a provider needs is refused" cut --dry-run
 says "node content: the refusal names the profile" "infra/providers/alpha/profile.yaml declares controlPlaneNeedsNodeContent"
 says "node content: the refusal names the build that fills the pin" "Run .github/workflows/build-node-content.yaml"
 RC_COHERENCE_CMD=true run 1 "node content: a commit given with --commit is refused too" cut --dry-run --commit "$(ref main)"
 says "node content: names the build for a commit given" "Run .github/workflows/build-node-content.yaml"
-content "sha256:$(printf 'a%.0s' {1..64})" v1
+CONTENT="sha256:$(printf 'a%.0s' {1..64})"
+content "$CONTENT" v1
+built "$CONTENT"
+echo '// a newer program' >> "$W/seed/core/cmd/sovereign-ops/program.go"; commit "a newer first-boot program"
+RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 1 "node content: content older than its program is refused" cut --dry-run
+says "node content: the refusal names the changed file" "core/cmd/sovereign-ops/program.go"
+says "node content: the refusal names the commit that changed it" "a newer first-boot program"
+RC_COHERENCE_CMD=true RC_CUT_TIME=29990402T000001Z run 1 "node content: older content is refused for a commit given" cut --dry-run --commit "$(ref main)"
+built "$CONTENT"
 RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair set, the dry cut passes" cut --dry-run
 RC_COHERENCE_CMD=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair set, a commit given passes" cut --dry-run --commit "$(ref main)"
+
+# An image older than its code: a commit given is refused, and passes once the pin names the new build.
+# The guard is the line of CUT_GUARDS, with the program of this tree on the checkout the cut makes.
+# shellcheck disable=SC2016
+IMAGES='at="$PWD"; cd '"$(dirname "$TOOL")/../tools/guards/cmd/release-cut"' && go run . images -repo "$at" >&2'
+mkdir -p "$W/seed/.github/workflows" "$W/seed/app" "$W/seed/infra"
+printf 'on:\n  push:\n    paths: [app/**]\nenv:\n  IMAGE: ghcr.io/openova-io/app\njobs:\n  build:\n    permissions:\n      packages: write\n    steps:\n      - uses: docker/build-push-action@v6\n' > "$W/seed/.github/workflows/build-app.yaml"
+apppin() { printf 'image: ghcr.io/openova-io/app:%s\n' "$(git -C "$W/seed" rev-parse --short=7 HEAD)" > "$W/seed/infra/app.yaml"; commit "$1"; }
+echo one > "$W/seed/app/main.go"; commit "images: the first code"; apppin "images: its build"
+RC_CUT_GUARDS="$IMAGES" RC_COHERENCE_CMD=true RC_CUT_TIME=29990402T000001Z run 0 "images: a commit whose image is fresh passes" cut --dry-run --commit "$(ref main)"
+echo two > "$W/seed/app/main.go"; commit "images: later code"
+RC_CUT_GUARDS="$IMAGES" RC_COHERENCE_CMD=true run 1 "images: a commit whose image is older than its code is refused" cut --dry-run --commit "$(ref main)"
+says "images: the refusal names the image" "older               openova-io/app"
+says "images: the refusal names the change it lacks" "images: later code (app/main.go)"
+apppin "images: the later build"
 
 # The step "Cut, dry run" of .github/workflows/cut-release-candidate.yaml runs this cut with the
 # registry and nothing else: no signing key or its password, no release writer's key, no git

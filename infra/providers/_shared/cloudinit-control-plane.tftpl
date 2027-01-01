@@ -170,7 +170,12 @@ write_files:
   # k3s reads every file of /etc/rancher/k3s/config.yaml.d at start, each key
   # as the server flag of that name. With this file every control-plane
   # server takes an etcd snapshot every 12 hours, keeps its 5 newest, and
-  # uploads each, uncompressed, to etcd/<region>/ of the bucket. The key pair
+  # uploads each, uncompressed, to etcd/<region>/<node>/ of the bucket. This
+  # user data is the same on every server of the region, so the file names
+  # etcd/<region>, and the server adds its own name before K3s starts: here in
+  # the runcmd item of K3s, in the image form in the program's step k3s. K3s
+  # keeps the newest snapshots of its FOLDER, whichever server took them: in one
+  # shared folder the servers remove each other's (ADR-0071). The key pair
   # is here, in a file only root reads: never on the k3s command line (the
   # process list shows it) and never in a Secret (each snapshot would hold the
   # key that guards it). k3s wants the endpoint as host[:port], so the scheme
@@ -436,7 +441,7 @@ write_files:
       SOVEREIGN_MODE = "sovereign", HANDOVER_AUTO = "true", HANDOVER_HOLD_SECONDS = "600",
       ORIGIN_REGISTRY_CA_B64 = "", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", RELEASE_VERSION = "",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers-2", RELEASE_VERSION = "",
       RELEASE_SYNC_SCHEDULE = "0 3 * * *", DNS_MODE = "delegated", DNS_UPSTREAM_API_URL = "",
       MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587", MAIL_FROM = "", MAIL_RELAY_SECRET = "",
       CLOUD_KEY_QUIET_HOURS = "24", CLOUD_KEY_DISABLED_DAYS = "7", CLOUD_ACCESS_KEYS_URL = "", CLOUD_CONSOLE_SIGN_IN_URL = "",
@@ -1016,8 +1021,14 @@ runcmd:
     # cloud-init writes all runcmd items into ONE shell script, so this `cd` and
     # the KUBECONFIG export below hold for every later item; each byte counts
     # against the user-data cap.
+    # The last expression gives the server its own folder for its etcd snapshots
+    # (ADR-0071): it adds /<node> to the value of etcd-s3-folder in the one file
+    # etcd-s3.yaml. It stands in this one sed because a call of its own costs 13
+    # bytes more. That file also holds the keys of the object store, which stay as
+    # they were given: every line of it begins with e, so the second expression,
+    # bound to lines that begin with p (podAnnotations), never meets a key.
     cd /var/lib/catalyst
-    sed -i "s|NODE_IP_PLACEHOLDER|$NODE_IP|g;s|A_/|container.apparmor.security.beta.kubernetes.io/|g" cilium-values.yaml flux-bootstrap.yaml
+    sed -i "s|NODE_IP_PLACEHOLDER|$NODE_IP|g;/^p/s|A_|container.apparmor.security.beta.kubernetes.io|g;/-folder: /s|\"$|/$(hostname)&|" cilium-values.yaml flux-bootstrap.yaml /etc/rancher/k3s/*/etcd*
     # #5042: k3s is the bootstrap foundation. Old `curl get.k3s.io | ... sh -`
     # silently no-ops on a transient DNS/CDN miss (pipe masks curl's exit; empty
     # stdin → `sh -` exit 0 → k3s never installs → healthz spins forever, hw247
@@ -1223,8 +1234,8 @@ runcmd:
   # after the Kustomization bootstrap-secrets is ready, so first boot must
   # create it. It no longer creates openbao: no object of first boot lands
   # there since SEC-040 removed the recovery seed, and kit slot 08 declares
-  # that Namespace. The secret applies below run from `cd /var/lib/catalyst`
-  # so the `-f` paths drop their dir prefix.
+  # that Namespace. The secret applies below run in /var/lib/catalyst, where the
+  # K3s item left the shell, so the `-f` paths drop their dir prefix.
   # #5057: ONE shell so KUBECONFIG exports once + every kubectl drops the
   # 38-B --kubeconfig flag — reclaims bytes the #5042 retry loops consumed.
   # SEC-152: the apply creates ConfigMap flux-system/sovereign-seal-profile
@@ -1248,7 +1259,6 @@ runcmd:
   # when it is absent (platform/openbao/chart/templates/recovery-seed-bootstrap.yaml).
   - |
     kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -
-    cd /var/lib/catalyst
     kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml
     (exit $?)
 
@@ -1419,7 +1429,7 @@ runcmd:
           SOVEREIGN_MODE = "sovereign", HANDOVER_AUTO = "true", HANDOVER_HOLD_SECONDS = "600",
           ORIGIN_REGISTRY_CA_B64 = "", REGISTRY_PULL_SECRET = "ghcr-pull",
           REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-          REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", RELEASE_VERSION = "",
+          REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers-2", RELEASE_VERSION = "",
           RELEASE_SYNC_SCHEDULE = "0 3 * * *", DNS_MODE = "delegated", DNS_UPSTREAM_API_URL = "",
           MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587", MAIL_FROM = "", MAIL_RELAY_SECRET = "",
           CLOUD_KEY_QUIET_HOURS = "24", CLOUD_KEY_DISABLED_DAYS = "7", CLOUD_ACCESS_KEYS_URL = "", CLOUD_CONSOLE_SIGN_IN_URL = "",

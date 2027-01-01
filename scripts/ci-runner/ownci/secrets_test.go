@@ -410,7 +410,7 @@ func warmUpCallers(t *testing.T, lines []secretLine) []string {
 }
 
 // The robot's login reaches the warm-up, by dispatch and through each build that calls it, with
-// the registry credential it reads ghcr with. The four workflows below name the login too, are
+// the registry credential it reads ghcr with. The three workflows below name the login too, are
 // not run by the runner (push-run.txt) and are handed nothing.
 func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 	lines := readSecretsList(t, "push-secrets.txt")
@@ -448,7 +448,7 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 			t.Fatalf("push-run.txt does not run %s", wf)
 		}
 	}
-	for _, wf := range []string{"foundation-gate.yaml", "foundation-gate-standing.yaml", "mirror-crossplane-packages.yaml", "build-projector.yaml"} {
+	for _, wf := range []string{"foundation-gate.yaml", "foundation-gate-standing.yaml", "mirror-crossplane-packages.yaml"} {
 		if run[wf] {
 			t.Fatalf("push-run.txt runs %s, which names the robot's login: give it a line or say why not", wf)
 		}

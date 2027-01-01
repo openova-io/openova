@@ -49,8 +49,8 @@ data:
     export HOME=/tmp
     : "${HARBOR_USERNAME:=admin}"
     _cc_help=$(/ops/sovereign-ops closure-copy --help 2>&1 || true)
-    if [ "${_cc_help#*-whole-out}" = "${_cc_help}" ]; then
-      echo "[secondary-harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --whole-out, so this region's copy stops before it copies or deletes anything." >&2
+    if [ "${_cc_help#*-capabilities}" = "${_cc_help}" ]; then
+      echo "[secondary-harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --capabilities, so this region's copy stops before it copies or deletes anything." >&2
       exit 1
     fi
     HARBOR_HOST=$(printf '%s' "${HARBOR_PUBLIC_URL}" | sed -e 's,^https\?://,,' -e 's,/$,,')

@@ -149,6 +149,49 @@ func TestClientListsAndReads(t *testing.T) {
 	}
 }
 
+func TestClientLooksAtAndDeletesOneObject(t *testing.T) {
+	var seen []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.RequestURI())
+		switch {
+		case r.URL.Path == "/b/refused":
+			w.WriteHeader(http.StatusForbidden)
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/b/empty":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.Header().Set("x-amz-meta-k3s-cluster-id", "c1")
+		}
+	}))
+	defer srv.Close()
+	c := &Client{Endpoint: srv.URL, Region: "r1", Bucket: "b", AccessKey: "AK", SecretKey: "sk", HTTP: srv.Client(), Now: time.Now}
+	ctx := context.Background()
+	if head, err := c.Header(ctx, "etcd/r1/a"); err != nil || head.Get("X-Amz-Meta-K3s-Cluster-Id") != "c1" {
+		t.Errorf("%v, %v", head, err)
+	}
+	if err := c.Delete(ctx, "etcd/r1/a"); err != nil {
+		t.Error(err)
+	}
+	if len(seen) != 2 || seen[0] != "HEAD /b/etcd/r1/a" || seen[1] != "DELETE /b/etcd/r1/a" {
+		t.Errorf("calls %v", seen)
+	}
+	for _, key := range []string{"", "etcd/r1/", "/"} {
+		if err := c.Delete(ctx, key); err == nil || len(seen) != 2 {
+			t.Errorf("a delete of %q goes out: %v", key, seen)
+		}
+	}
+	if _, err := c.Header(ctx, "refused"); err == nil {
+		t.Error("a refused look is an answer")
+	}
+	if c.Delete(ctx, "refused") == nil {
+		t.Error("a refused delete is one")
+	}
+	if _, err := c.Open(ctx, "empty"); err == nil {
+		t.Error("an answer without a body is read")
+	}
+}
+
 // TestSignature holds the signature to the published example of a listing.
 func TestSignature(t *testing.T) {
 	c := &Client{Region: "us-east-1", AccessKey: "AKIAIOSFODNN7EXAMPLE", SecretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
