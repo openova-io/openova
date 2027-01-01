@@ -120,5 +120,4 @@ spec:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       imageRegistry: ''
-      registryMirror: ${REGISTRY_MIRROR:=harbor.openova.io}
       sovereignFQDN: ${SOVEREIGN_FQDN}
