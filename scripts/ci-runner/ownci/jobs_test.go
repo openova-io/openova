@@ -22,8 +22,8 @@ func jobsAt(t *testing.T) (jobFolders, *[]string) {
 	}, asked
 }
 
-// runFolder makes the folder of a run as job-folder.sh does, with a read-only folder in it.
-func runFolder(t *testing.T, dir, id string, lock bool) {
+// aRunsFolder makes the folder of a run as job-folder.sh does, with a read-only folder in it.
+func aRunsFolder(t *testing.T, dir, id string, lock bool) {
 	t.Helper()
 	ro := filepath.Join(dir, id, "go", "mod", "m@v1")
 	if err := os.MkdirAll(ro, 0o750); err != nil {
@@ -65,8 +65,8 @@ func hold(t *testing.T, lock string) (end func()) {
 
 func TestSweepKeepsARunThatLivesAndRemovesItWhenItWasKilled(t *testing.T) {
 	j, asked := jobsAt(t)
-	runFolder(t, j.dir, "7-a-1-1", true)
-	runFolder(t, j.dir, "8-b-1-2", true)
+	aRunsFolder(t, j.dir, "7-a-1-1", true)
+	aRunsFolder(t, j.dir, "8-b-1-2", true)
 	end := hold(t, filepath.Join(j.dir, "7-a-1-1.lock"))
 	defer end()
 	// As old as can be: age is no proof.
@@ -100,7 +100,7 @@ func TestSweepKeepsARunThatLivesAndRemovesItWhenItWasKilled(t *testing.T) {
 
 func TestSweepTakesAFolderWithoutALockAndAnUnfinishedRemoval(t *testing.T) {
 	j, _ := jobsAt(t)
-	runFolder(t, j.dir, "7-a-1-1", false)
+	aRunsFolder(t, j.dir, "7-a-1-1", false)
 	if err := os.WriteFile(filepath.Join(j.dir, "7-a-1-2.lock"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -118,8 +118,8 @@ func TestSweepTakesAFolderWithoutALockAndAnUnfinishedRemoval(t *testing.T) {
 
 func TestSweepNeverDeletesThroughAMountOrALink(t *testing.T) {
 	j, _ := jobsAt(t)
-	runFolder(t, j.dir, "7-a-1-1", true)
-	runFolder(t, j.dir, "8-b-1-2", true)
+	aRunsFolder(t, j.dir, "7-a-1-1", true)
+	aRunsFolder(t, j.dir, "8-b-1-2", true)
 	other := filepath.Join(t.TempDir(), "kept")
 	if err := os.WriteFile(other, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -142,7 +142,7 @@ func TestSweepNeverDeletesThroughAMountOrALink(t *testing.T) {
 
 func TestAFolderStaysWhileItsContainersCannotBeRemoved(t *testing.T) {
 	j, _ := jobsAt(t)
-	runFolder(t, j.dir, "7-a-1-1", true)
+	aRunsFolder(t, j.dir, "7-a-1-1", true)
 	j.containers = func(string) error { return errors.New("no answer") }
 	if gone, err := j.sweep(); err == nil || len(gone) != 0 || !there(filepath.Join(j.dir, "7-a-1-1")) {
 		t.Fatalf("removed %v, %v", gone, err)

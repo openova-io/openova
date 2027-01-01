@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // The folders of the runs of pull requests (job-folder.sh): <dir>/<id>/ is what one run of a workflow
