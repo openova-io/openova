@@ -270,8 +270,9 @@ func globMatch(pattern, path string) bool {
 // `producers` has exactly one entry whose role, producer-<name>, is Role; its
 // paths are exactly the pattern of the robot tokens and the pattern of the
 // realm registrars, and each holds the paths the controller writes and
-// deletes there. The pattern of the Git clients is no entry there: the chart's
-// template adds it only with gitClients.enabled, which is false (SVC-638).
+// deletes there. The patterns of the Git clients (SVC-638) and of the grants
+// (ACC-640) are no entries there: the chart's template adds them only with
+// gitClients.enabled, which is false.
 func TestRoleIsAProducerOfBpOpenbao(t *testing.T) {
 	raw, err := os.ReadFile(bpOpenbaoValues)
 	if err != nil {
@@ -321,21 +322,25 @@ func TestRoleIsAProducerOfBpOpenbao(t *testing.T) {
 	if on := values.GitClients.Enabled; on == nil || *on {
 		t.Errorf("%s: gitClients.enabled must be stated and false", bpOpenbaoValues)
 	}
-	const gitClients = "+/sa/+/git-client-*"
 	tpl, err := os.ReadFile(filepath.Join(filepath.Dir(bpOpenbaoValues), "templates", "_config.tpl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(tpl), `$gitClientPath := "`+gitClients+`"`) {
-		t.Errorf("the template of bp-openbao does not state the pattern %q", gitClients)
-	}
-	ref := GitClientRef{Namespace: "acme", Account: "workspace", Declaration: "board"}
-	if path, err := ref.path(); err != nil || !globMatch(gitClients, path) {
-		t.Errorf("the Git client's path %q (%v) lies outside %q", path, err, gitClients)
-	}
-	for _, other := range []string{"acme/shared/git-client-board/e1", "acme/sa/workspace/model-key/e1"} {
-		if globMatch(gitClients, other) {
-			t.Errorf("the pattern %q holds %q, which is no Git client", gitClients, other)
+	ref := GitClientRef{Namespace: "acme", Account: "workspace", Declaration: "board", Person: "person-1"}
+	for _, c := range []struct{ place, variable, pattern string }{
+		{gitClientPlace, "$gitClientPath", "+/sa/+/git-client-*"},
+		{gitGrantPlace, "$gitGrantPath", "+/sa/+/git-grant-*"},
+	} {
+		if !strings.Contains(string(tpl), c.variable+` := "`+c.pattern+`"`) {
+			t.Errorf("the template of bp-openbao does not state the pattern %q", c.pattern)
+		}
+		if path, err := ref.path(c.place); err != nil || !globMatch(c.pattern, path) {
+			t.Errorf("the path %q (%v) lies outside %q", path, err, c.pattern)
+		}
+		for _, other := range []string{"acme/shared/" + c.place + "board/person-1", "acme/sa/workspace/model-key/e1"} {
+			if globMatch(c.pattern, other) {
+				t.Errorf("the pattern %q holds %q, which is no place of a Git client", c.pattern, other)
+			}
 		}
 	}
 }

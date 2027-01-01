@@ -106,6 +106,30 @@ limit for each child, and an open relay after one mistake).
   `parent` is its mode `parent`, `none` closes the path. `/readyz` names the path as open or closed
   and depends on the database only, so a missing mail login never takes the service down.
 
+## What a notice says after the mail server took it
+
+`sent` with the delivery `accepted` means: the mail server took the mail, and no more is known. The
+mail leaves as `<notice id>@<offer.domain>` and asks for delivery reports (RFC 3461). The service
+greets the mail server a second time after the login, because the platform's mail server offers the
+reports only to a session that is logged in. The mail server hands every report it writes about the
+mail to port 2525 of this service, and also one that a later server sends back, where its own port
+25 is open to that server. The notice moves:
+
+| Report (RFC 3464) | The notice |
+|---|---|
+| `delayed` | `sent`, delivery `waiting` |
+| `delivered` | `delivered`: the next mail server took the mail. That is the recipient's server where the mail server delivers directly, and the relay where it sends through one; that the mail lies in the mailbox is not proven |
+| `relayed`, `expanded` | no change: the next server sends no report about the end |
+| `failed` | `failed` with a reason; the last word, also after `delivered`, because the mail server says `delivered` when the next server took the mail |
+
+- A report is handed in at least once and applied once: the same report twice changes nothing. A
+  report that cannot be stored now is answered 451, and the mail server keeps it.
+- The port takes mail with an empty sender to a notice of this service only and never sends one, so
+  it cannot be used as a relay and answers no bounce with a bounce.
+- A child reads the state of its own notice through the connection it opens to its parent, when it
+  is asked for it. The parent opens none, and nobody polls. While the parent is away, that answer
+  takes up to 5 seconds and gives the state known so far.
+
 ## Risks that are kept
 
 - A Pod inside an Organization's vCluster cannot be a caller: its token comes from the virtual API
@@ -113,6 +137,9 @@ limit for each child, and an open relay after one mistake).
   the Organization's namespace on the host.
 - A service account that is deleted keeps its place among the 20 callers of its Organization as long
   as it has a registered type. A caller that removed its types gives its place away after an hour.
+- A delivery report carries no proof of who wrote it. Who knows the id of a notice can write a
+  report about it and so make its state wrong; the ids are random, and the state sends nothing and
+  opens nothing.
 - A sender domain is trusted as far as the DNS answer is: the service asks the name servers of its
   cluster and does not check DNSSEC itself. After the owner took a record away the domain can stay in
   use for an hour and the life of the record in the DNS caches.
@@ -130,9 +157,13 @@ limit for each child, and an open relay after one mistake).
   (`mailMode: relay`); the chart cannot detect either.
 - With `mail.envelopeSender: sender` every mail leaves with the sender's own address in the
   envelope, because some mail servers let a login send only as that address. A bounce that comes
-  later then goes to that mailbox and names no notice: the notice stays `sent`, and the delivery
-  reports of ADR-0044 will not be able to turn it into `failed` or to stop sending to that
-  address. A refusal while the mail is handed over is recorded in both modes. Addresses per notice
-  need a sender domain of the service's own at such a server.
+  later then goes to that mailbox and names no notice: the notice stays `sent` with the delivery
+  `accepted`, and no delivery report turns it into `failed`. The same holds for a relay outside the
+  cluster (`mail.namespace` empty), which does not reach the port for the reports. With the
+  platform's own mail server and its domain for notices the mode `sender` has no mailbox to return
+  to: that server sends mail for the domain to the port for the reports, which this mode does not
+  open, and gives a bounce up after 3 days. Keep `notice` there. A refusal while
+  the mail is handed over is recorded in both modes. Addresses per notice need a sender domain of
+  the service's own at such a server.
 - Logs are JSON on standard output. Metrics and traces over OTLP come with the story of ADR-0044
   that adds the service's objectives; until then the state is read from `/readyz` and the logs.

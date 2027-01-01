@@ -53,7 +53,8 @@ type fake struct {
 	relay          map[string]string // catalyst-system/sovereign-mail-relay
 	certName       string            // the name the mail server's certificate is for
 	tlsCert        tls.Certificate
-	noTLS          bool // the mail server offers no STARTTLS
+	noTLS          bool   // the mail server offers no STARTTLS
+	greeted        string // the name of the last EHLO
 	mailDown       bool
 	dialed         []string
 	mail           []string
@@ -315,6 +316,11 @@ func (f *fake) session(c net.Conn) {
 		}
 		line := strings.TrimSpace(in)
 		cmd := strings.ToUpper(line)
+		if name, ok := strings.CutPrefix(line, "EHLO "); ok {
+			f.mu.Lock()
+			f.greeted = name
+			f.mu.Unlock()
+		}
 		switch {
 		case strings.HasPrefix(cmd, "EHLO") && !secured && !noTLS:
 			say("250-mail\r\n250 STARTTLS")
@@ -453,6 +459,9 @@ func TestRunRelayWithLogin(t *testing.T) {
 	}
 	if f.status["proof.mail"] != "r1:pass" || strings.Join(f.dialed, "|") != "relay.t1.example.invalid:2525" || len(f.mail) == 0 || f.mail[0] != "AUTH u" {
 		t.Errorf("proof.mail %q, dialed %v, mail %v", f.status["proof.mail"], f.dialed, f.mail)
+	}
+	if f.greeted != "t1.example.invalid" {
+		t.Errorf("greeted as %q, want the domain of the sender address", f.greeted)
 	}
 }
 
