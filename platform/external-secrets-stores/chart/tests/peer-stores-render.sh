@@ -14,7 +14,9 @@
 #       identity/oidc/token/openbao-peer-push from THIS region's OpenBao as
 #       the namespace's own eso-reader, and a ClusterExternalSecret keeps it
 #       in every Organization namespace (by label) and in the platform
-#       namespaces of peerStores.pushNamespaces; no central token;
+#       namespaces of peerStores.pushNamespaces; no central token. With that
+#       list empty or null, the rule for Organization namespaces is the only
+#       one left, and the peer stores and the generator are unchanged;
 #   S4  single region / self unset / self not in the registry ⇒ only
 #       vault-region1 (no peer store, no generator);
 #   S5  three regions: two peer stores;
@@ -34,8 +36,9 @@
 #       databases retire (ConfigMap bp-postgres-shared-retired).
 #
 # Vacuity: S1 against the single-region render must fail; S3 with one account
-# for every namespace must fail; S7 with one namespace left out must fail; S8
-# without slot 16a must fail.
+# for every namespace must fail, and with an empty list both the four listed
+# namespaces and a rule that selects every namespace must fail; S7 with
+# one namespace left out must fail; S8 without slot 16a must fail.
 set -euo pipefail
 
 CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -175,17 +178,31 @@ externalSecretSpec:
   dataFrom: [{sourceRef: {generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: ClusterGenerator, name: openbao-peer-push-token}}}]
 YAML
 yq e -N -o=json -I0 'sort_keys(..)' "$TMP/token.want.yaml" > "$TMP/token.want"
-token() {  # $1 render: exit 0 when its two token objects are the ones above and no central one is there
+token() {  # $1 render, $2 other wanted objects: exit 0 when its two token objects are the ones above and no central one is there
   yq e -N 'select(.metadata.name == "openbao-peer-push-token" and .kind != "ClusterGenerator" and .kind != "ClusterExternalSecret") | .kind' "$1" > "$TMP/token.central"
   yq e -N -o=json -I0 'select(.kind == "ClusterGenerator") | .spec | sort_keys(..)' "$1" > "$TMP/token.got"
   yq e -N -o=json -I0 'select(.kind == "ClusterExternalSecret") | .spec | sort_keys(..)' "$1" >> "$TMP/token.got"
-  [ ! -s "$TMP/token.central" ] && diff "$TMP/token.want" "$TMP/token.got"
+  [ ! -s "$TMP/token.central" ] && diff "${2:-$TMP/token.want}" "$TMP/token.got"
 }
 for r in a b c3; do
   if token "$TMP/$r.yaml"; then pass "S3 $r: each namespace mints its own token, no central one"; else echo "  FAIL  S3 $r: the token's objects"; FAIL=1; fi
 done
 sed 's/^\( *\)name: eso-reader$/&\n\1namespace: external-secrets-system/' "$TMP/a.yaml" > "$TMP/central.yaml"
 if cmp -s "$TMP/a.yaml" "$TMP/central.yaml" || token "$TMP/central.yaml" > /dev/null; then echo "  FAIL  S3 vacuity: one account for every namespace is not found"; FAIL=1; else pass "S3 vacuity: one account for every namespace is found"; fi
+# No platform namespace listed: the rule for Organizations alone. An empty rule
+# or an empty selector would serve every namespace of the cluster instead.
+jq -c 'if .namespaceSelectors then .namespaceSelectors |= .[:1] else . end' "$TMP/token.want" > "$TMP/token.want.empty"
+for v in '[]' null; do
+  jq --argjson v "$v" '.peerStores.pushNamespaces = $v' "$TMP/a.yaml.v.json" > "$TMP/empty.v.json"
+  if helm template external-secrets-stores "$CHART_DIR" --namespace external-secrets-system -f "$TMP/empty.v.json" > "$TMP/empty.yaml" \
+    && token "$TMP/empty.yaml" "$TMP/token.want.empty" && python3 "$TMP/check.py" peers "$TMP/empty.yaml" "$A" "$B"; then pass "S3 pushNamespaces $v: the rule for Organizations alone"
+  else echo "  FAIL  S3 pushNamespaces $v: not the rule for Organizations alone"; FAIL=1; fi
+done
+yq e '(select(.kind == "ClusterExternalSecret") | .spec.namespaceSelectors) += [{"matchExpressions": []}]' "$TMP/empty.yaml" > "$TMP/every.yaml"
+for w in a every; do
+  if token "$TMP/$w.yaml" "$TMP/token.want.empty" > "$TMP/$w.diff"; then echo "  FAIL  S3 vacuity: with an empty list, the namespaces of $w.yaml are not found"; FAIL=1
+  else pass "S3 vacuity: with an empty list, the namespaces of $w.yaml are found"; fi
+done
 
 # The kit's slots as Flux substitutes them: the variables in the raw text, then
 # the default of every other one (twice, an inner default first).

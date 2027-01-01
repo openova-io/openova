@@ -91,10 +91,20 @@ func (m *memOutbox) FinishOutgoing(_ context.Context, id, outcome string) error 
 	defer m.mu.Unlock()
 	for i := range m.rows {
 		if m.rows[i].ID == id {
-			m.rows[i].Waiting, m.rows[i].Outcome = false, outcome
+			m.rows[i].Waiting, m.rows[i].Outcome, m.rows[i].FinishedAt = false, outcome, time.Now()
 		}
 	}
 	return nil
+}
+
+func (m *memOutbox) MarkWaiting(context.Context) error { return nil }
+
+func (m *memOutbox) ForgetOutgoing(_ context.Context, before time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	had := len(m.rows)
+	m.rows = slices.DeleteFunc(m.rows, func(r store.Outgoing) bool { return !r.Waiting && r.FinishedAt.Before(before) })
+	return int64(had - len(m.rows)), nil
 }
 
 // broker accepts an event unless refuse says no.
@@ -153,20 +163,7 @@ func eachStore(t *testing.T, test func(t *testing.T, process func(events.BrokerP
 		})
 	})
 	t.Run("documents", func(t *testing.T) {
-		uri := os.Getenv("PROVISIONING_TEST_MONGO_URI")
-		if uri == "" {
-			t.Skip("PROVISIONING_TEST_MONGO_URI names no document store")
-		}
-		client, err := mongo.Connect(options.Client().ApplyURI(uri))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
-		s := store.New(client, fmt.Sprintf("test_%d", time.Now().UnixNano()))
-		ctx := context.Background()
-		if err := errors.Join(s.EnsureJobIndexes(ctx), s.EnsureProvisionIndexes(ctx), s.EnsureOutboxIndexes(ctx)); err != nil {
-			t.Fatal(err)
-		}
+		s, _ := documentStore(t)
 		test(t, func(p events.BrokerPublisher) *Handler {
 			return &Handler{Store: s, Jobs: s, Provisions: s, Outbox: s, Producer: p}
 		})
@@ -523,4 +520,24 @@ func TestOutbox_AnOrderStartsOnceWhileTheBrokerRefuses(t *testing.T) {
 	if rows, started := len(rowsOf(t, h)), len(b.ids("provision.started")); rows != 1 || started != 1 {
 		t.Errorf("%d rows and %d starts told, want 1 of each", rows, started)
 	}
+}
+
+// documentStore is a new database of the document store, with its indexes.
+func documentStore(t *testing.T) (*store.Store, *mongo.Database) {
+	t.Helper()
+	uri := os.Getenv("PROVISIONING_TEST_MONGO_URI")
+	if uri == "" {
+		t.Skip("PROVISIONING_TEST_MONGO_URI names no document store")
+	}
+	client, err := mongo.Connect(options.Client().ApplyURI(uri))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
+	name := fmt.Sprintf("test_%d", time.Now().UnixNano())
+	s, ctx := store.New(client, name), context.Background()
+	if err := errors.Join(s.EnsureJobIndexes(ctx), s.EnsureProvisionIndexes(ctx), s.EnsureOutboxIndexes(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	return s, client.Database(name)
 }
