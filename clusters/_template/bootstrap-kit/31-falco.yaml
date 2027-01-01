@@ -14,6 +14,8 @@
 #     eBPF programs on the same kernel hook points. Bringing Falco up
 #     before the CNI is finalised has produced flaky probe-load races
 #     in field testing; sequencing after bp-cilium Ready avoids that.
+#   - bp-nats-jetstream, bp-secrets-store-csi: the account falcosidekick on
+#     the message bus and the driver that mounts its password.
 
 ---
 apiVersion: v1
@@ -49,6 +51,12 @@ spec:
   targetNamespace: falco
   dependsOn:
     - name: bp-cilium
+    # The account on the message bus (SEC-664): its password is born with the bus
+    # and mounted by the driver.
+    - name: bp-nats-jetstream
+      namespace: flux-system
+    - name: bp-secrets-store-csi
+      namespace: flux-system
   chart:
     spec:
       chart: bp-falco
@@ -75,3 +83,6 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"

@@ -12,6 +12,7 @@ resources:
   - ../../../../../clusters/_template/bootstrap-kit/04-crossplane.yaml
   - ../../../../../clusters/_template/bootstrap-kit/05a-reflector.yaml
   - ../../../../../clusters/_template/bootstrap-kit/06-bp-dragonfly.yaml
+  - ../../../../../clusters/_template/bootstrap-kit/07-nats-jetstream.yaml
   - ../../../../../clusters/_template/bootstrap-kit/08-openbao.yaml
   - ../../../../../clusters/_template/bootstrap-kit/09-keycloak.yaml
   - ../../../../../clusters/_template/bootstrap-kit/10-gitea.yaml

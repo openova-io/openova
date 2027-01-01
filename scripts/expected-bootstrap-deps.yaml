@@ -125,7 +125,7 @@ slots:
     # storage-ready (slot 15b): every server keeps its JetStream store on a
     # volume of the default StorageClass; installed before it the servers stay
     # Pending and the function test finds none (a test Sovereign, 21 Nov 2026).
-    depends_on: [storage-ready]
+    depends_on: [storage-ready, bp-openbao, bp-secrets-store-csi, bp-external-secrets-stores]
     wave: present
   - slot: 8
     name: bp-openbao
@@ -271,7 +271,7 @@ slots:
     # enable_shared_pg contract); harmless empty-Ready edge otherwise.
     # bp-secrets-store-csi (SEC-218): the chart renders a SecretProviderClass
     # (SEC-212), whose kind slot 15b installs (tools/guards/cmd/kit-spc-depends).
-    depends_on: [bp-gitea, bp-gateway-api, bp-keycloak, bp-cnpg, bp-crossplane-claims, bp-postgres-shared-c, bp-secrets-store-csi, bp-reflector]
+    depends_on: [bp-gitea, bp-gateway-api, bp-keycloak, bp-cnpg, bp-crossplane-claims, bp-postgres-shared-c, bp-secrets-store-csi, bp-reflector, bp-nats-jetstream]
     wave: present
   - slot: 14
     name: bp-crossplane-claims
@@ -512,7 +512,7 @@ slots:
     wave: W2.K2
   - slot: 23
     name: bp-mimir
-    depends_on: [storage-ready]
+    depends_on: [storage-ready, bp-nats-jetstream, bp-secrets-store-csi]
     wave: W2.K2
   - slot: 24
     name: bp-tempo
@@ -596,7 +596,7 @@ slots:
     wave: W2.K3
   - slot: 31
     name: bp-falco
-    depends_on: [bp-cilium]
+    depends_on: [bp-cilium, bp-nats-jetstream, bp-secrets-store-csi]
     wave: W2.K3
   - slot: 34
     name: bp-velero
@@ -756,6 +756,7 @@ slots:
       # operations (G8 of scripts/check-service-model.py).
       - bp-openbao
       - bp-secrets-store-csi
+      - bp-nats-jetstream
     wave: present
 
   # ---- Slot 53 — bp-netbird WireGuard zero-trust mesh + remote-access overlay.
@@ -935,6 +936,7 @@ slots:
       - bp-reflector
       - bp-catalyst-platform
       - bp-secrets-store-csi
+      - bp-nats-jetstream
     wave: present
 
   # ---- Slot 13g — bp-notification (ADR-0044, SVC-677), the notification
@@ -950,6 +952,7 @@ slots:
       - bp-openbao
       - bp-secrets-store-csi
       - bp-cilium
+      - bp-nats-jetstream
     wave: present
 
   # ---- Slot 62 — bp-continuum (ADR-0015 D8 topology transitions).
@@ -980,7 +983,7 @@ slots:
   # and the driver that mounts it.
   - slot: 64
     name: bp-machine-operations
-    depends_on: [bp-openbao, bp-object-bucket, bp-secrets-store-csi]
+    depends_on: [bp-openbao, bp-object-bucket, bp-secrets-store-csi, bp-nats-jetstream]
     wave: present
 
   # ---- Slots 81 and 81a — bp-model-gateway, the front door of the model plane

@@ -11,6 +11,7 @@ resources:
   - ../../../bootstrap-kit/03-flux.yaml
   - ../../../bootstrap-kit/04-crossplane.yaml
   - ../../../bootstrap-kit/05a-reflector.yaml
+  - ../../../bootstrap-kit/07-nats-jetstream.yaml
   - ../../../bootstrap-kit/08-openbao.yaml
   - ../../../bootstrap-kit/09-keycloak.yaml
   - ../../../bootstrap-kit/10-gitea.yaml

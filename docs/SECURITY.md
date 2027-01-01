@@ -112,7 +112,9 @@ ns=catalyst-openbao    sa=openbao                  ← OpenBao itself
 
 **OpenBao auth method:** `kubernetes` (TokenReview-backed). Roles are bound to `(namespace, ServiceAccount)` tuples. Not the `cert` auth method, not JWT-SVID. See `platform/cilium/chart/values.yaml:107-118` for the canonical comment locking this decision.
 
-**NATS JetStream auth:** the `bp-spire` `dependsOn` was removed from `clusters/_template/bootstrap-kit/07-nats-jetstream.yaml` in PR #665. NATS no longer needs SVID-based auth; the kernel-level WireGuard encryption between every pod covers in-flight traffic, and JetStream Account-level isolation handles per-Org boundaries.
+**NATS JetStream auth:** the `bp-spire` `dependsOn` was removed from `clusters/_template/bootstrap-kit/07-nats-jetstream.yaml` in PR #665. NATS needs no SVID-based auth: the kernel-level WireGuard encryption between every pod covers in-flight traffic.
+
+Each service signs in to the platform's bus with an account of its own. The account may publish the subjects whose producer it is in the register of the event subjects (`docs/contracts/C3-event-subjects.yaml`), read those it consumes, acknowledge its own consumers and receive answers on an inbox of its own; the server refuses everything else. `docs/contracts/C3-bus-accounts.yaml` names the account of each component, and `tools/guards/cmd/bus-accounts` writes the server's list from the two files. A password is born in OpenBao, where the server and the one service account can read it, and both mount it as a file. What the bus does not hold: an answer of the server itself (that a message is stored, the state of a consumer) goes to the subject that the request names, and it is no event. An Organization's workloads have no account on this bus and no network path to it.
 
 **Catalyst REST API auth:** workload calls are authenticated by SA bound-token (TokenReview); user calls by Keycloak-issued JWT.
 

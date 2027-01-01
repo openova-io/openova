@@ -80,13 +80,20 @@ func prnKits(t *testing.T, repo fs.FS) []string {
 // returns the objects and the release's namespace.
 func prnRender(t *testing.T, helmBin, chart string, kit []map[string]any) ([]map[string]any, string) {
 	t.Helper()
+	return kitRender(t, helmBin, prnChart, chart, kit)
+}
+
+// kitRender renders the chart in folder dir as the kit's HelmRelease of the
+// chart name installs it and returns the objects and the release's namespace.
+func kitRender(t *testing.T, helmBin, name, dir string, kit []map[string]any) ([]map[string]any, string) {
+	t.Helper()
 	var release map[string]any
 	values := map[string]any{}
 	maps := map[string]string{}
 	for _, d := range kit {
 		switch kiString(d, "kind") {
 		case "HelmRelease":
-			if kiString(d, "spec", "chart", "spec", "chart") == prnChart {
+			if kiString(d, "spec", "chart", "spec", "chart") == name {
 				release = d
 			}
 		case "ConfigMap":
@@ -94,7 +101,7 @@ func prnRender(t *testing.T, helmBin, chart string, kit []map[string]any) ([]map
 		}
 	}
 	if release == nil {
-		t.Fatalf("the kit lists %s and holds no HelmRelease of %s", prnSlot, prnChart)
+		t.Fatalf("the kit holds no HelmRelease of %s", name)
 	}
 	// As Flux merges: the valuesFrom entries in their order, then spec.values;
 	// a targetPath, which the cluster's Secrets fill, gets a stand-in.
@@ -121,9 +128,9 @@ func prnRender(t *testing.T, helmBin, chart string, kit []map[string]any) ([]map
 		t.Fatal(werr)
 	}
 	namespace := kiString(release, "spec", "targetNamespace")
-	docs, err := n184Render(helmBin, chart, kiString(release, "spec", "releaseName"), namespace, file)
+	docs, err := n184Render(helmBin, dir, kiString(release, "spec", "releaseName"), namespace, file)
 	if err != nil {
-		t.Fatalf("helm template of %s with the slot's values: %v", prnChart, err)
+		t.Fatalf("helm template of %s with the slot's values: %v", name, err)
 	}
 	return docs, namespace
 }
