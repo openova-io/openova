@@ -65,6 +65,10 @@ func newStandIn(t *testing.T) *standIn {
 		"ip": "exit 1", "sysctl": "test -f \"$3\"", "id": "grep -q \"$2\" " + s.root + "/etc/passwd-of-the-stand-in",
 		"userdel":   "rm -f " + s.root + "/etc/passwd-of-the-stand-in",
 		"systemctl": "case \"$1\" in is-active) test -f " + s.root + "/active;; disable) rm -f " + s.root + "/active " + s.root + "/enabled;; esac",
+		// rm cannot remove the files of the kernel in a mounted control group.
+		"rm": `c=0; for p in "$@"; do case "$p" in -*) continue;; esac
+if test ! -L "$p" && awk -v p="$p/" 'index($2 "/", p) == 1 && $3 == "cgroup2" {f = 1} END {exit !f}' ` + s.root + `/proc/mounts; then
+echo "rm: cannot remove '$p/cgroup.procs': Operation not permitted" >&2; c=1; else /bin/rm -rf "$p" || c=1; fi; done; exit $c`,
 		// umount refuses what is busy or has a mount below it, and takes the content
 		// of the file system away with it.
 		"umount": `for p in "$@"; do :; done
@@ -493,6 +497,33 @@ func TestWorkerLeaveUnmountsAVolume(t *testing.T) {
 	kept, err := os.ReadFile(filepath.Join(s.off, strings.ReplaceAll(s.root+"/"+path, "/", "_"), "file")) //nolint:gosec // G304: a file of the test's own folder
 	if err != nil || string(kept) != "the owner's data" {
 		t.Errorf("the volume has %q (%v)", kept, err)
+	}
+}
+
+// Cilium leaves the control groups of the machine mounted below /run/cilium:
+// they are unmounted, the deepest first, before a file is removed.
+func TestWorkerLeaveUnmountsTheFolderOfTheClusterNetwork(t *testing.T) {
+	const groups = "run/cilium/cgroupv2"
+	for _, busy := range []bool{false, true} {
+		cfg, env, s, before := joinedStandIn(t, false)
+		s.mount(groups, "cgroup2", "cgroup.procs", "1", busy)
+		s.mount(groups+"/inner", "cgroup2", "cgroup.procs", "1", false)
+		if busy {
+			doc := runFacts(t, cfg, env)
+			if doc.Outcome != runresult.Failed || !strings.Contains(doc.Message, s.root+"/"+groups+" is still mounted") {
+				t.Errorf("with a busy mount: %+v", doc)
+			}
+			files := s.files()
+			for _, f := range []string{groups + "/cgroup.procs", workerClaim[1:], "usr/local/bin/k3s", "usr/local/bin/k3s-agent-uninstall.sh", "etc/rancher/k3s/config.yaml"} {
+				if files[f] == "" {
+					t.Errorf("%s is gone after the refusal", f)
+				}
+			}
+			s.restart()
+		}
+		if doc := runFacts(t, cfg, env); doc.Outcome != runresult.Succeeded || !mapsEqual(before, s.files()) {
+			t.Errorf("busy %v: %+v, files %v", busy, doc, s.files())
+		}
 	}
 }
 

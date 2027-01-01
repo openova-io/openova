@@ -557,6 +557,11 @@ func leaveWorker(m rootShell, cfg Config, env Env) taskResult {
 		{name: "See that no volume is mounted", command: "test -r /proc/mounts || exit 1; for d in /var/lib/kubelet /var/lib/rancher/k3s /run/k3s; do " +
 			"test -e $d || continue; p=$(readlink -f $d) && m=$(awk -v p=\"$p/\" 'index($2, p) == 1 {print $2; exit}' /proc/mounts) || exit 1; " +
 			"if test -n \"$m\"; then echo \"a volume is still mounted at $m; restart the machine\" >&2; exit 1; fi; done"},
+		// Cilium mounts the control groups of the machine below its folder, and no
+		// script of K3s unmounts them: a file there cannot be removed.
+		{name: "Unmount the folder of the cluster network", command: "p=$(readlink -f /run/cilium) && " +
+			"l=$(awk -v p=\"$p/\" 'index($2 \"/\", p) == 1 {print $2}' /proc/mounts) || exit 1; " +
+			"for m in $(printf '%s\\n' \"$l\" | sort -r); do umount \"$m\" || { echo \"$m is still mounted; restart the machine\" >&2; exit 1; }; done"},
 		{name: "Uninstall the agent", command: "if test -x " + workerBinDir + "/k3s-agent-uninstall.sh; then " + workerBinDir + "/k3s-agent-uninstall.sh; fi"},
 		{name: "Take the cluster network off", command: "for l in cilium_vxlan cilium_geneve cilium_host cilium_net; do ip link delete $l 2>/dev/null || true; done; rm -rf /sys/fs/bpf/cilium /run/cilium"},
 		{name: "Remove the files of the cluster", command: "for l in kubectl crictl ctr; do if test \"$(readlink " + workerBinDir + "/$l)\" = k3s; then rm -f " + workerBinDir + "/$l; fi; done; rm -rf " +
