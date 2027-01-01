@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/tools/guards/internal/planissue"
 )
 
 // planHead is a plan that scripts/plan.py reads as well formed, up to its rows. AAA-009 stands only in the list epics.
@@ -41,6 +43,11 @@ func row(id, rev, repeatable, dropped string) string {
 		"  repeatable: " + repeatable + "\n  ticket_rev: " + rev + "\n  dropped: " + dropped + "\n  delivers: \"A sentence: with a colon.\"\n"
 }
 
+// made is the same row as a file that cmd/plan-issue made from an issue.
+func made(id, dropped string) string {
+	return "# Made from issue #7.\nissue: 7\n" + strings.ReplaceAll(strings.TrimPrefix(row(id, "0", "false", dropped), "- "), "\n  ", "\n")
+}
+
 func marker(id, rev string) string {
 	return "schema: openova.io/plan-done/v1\nid: " + id + "\nticket_rev: " + rev + "\n"
 }
@@ -61,6 +68,7 @@ var base = map[string]string{
 func at(tree map[string]string, body string, changed ...string) pullRequest {
 	return pullRequest{body: body, changed: changed,
 		read:   func(f string) (string, bool, error) { s, ok := tree[f]; return s, ok, nil },
+		rows:   func() (map[string]map[string]string, error) { return planissue.Rows(tree[planFile], "") },
 		booked: func() (map[string]string, error) { return map[string]string{"AAA-010": "0a1b2c3d4e5f"}, nil },
 		message: func(c string) (string, bool, error) {
 			return "fix: a\n\nRepair-Task: AAA-010\nRepair-Task: AAA-005\n", strings.HasPrefix("0a1b2c3d4e5f", c), nil
@@ -144,7 +152,7 @@ func TestJudge(t *testing.T) {
 // What the guard cannot read is a fault of the run, never a pass.
 func TestUnreadable(t *testing.T) {
 	for name, tree := range map[string]map[string]string{
-		"a row that is not whole": {planFile: "packages:\n- id: AAA-001\n  title: \"Not whole\"\n"},
+		"a row that is not whole": {planFile: planHead + "- id: AAA-001\n  title: \"Not whole\"\n"},
 		"no plan":                 {},
 	} {
 		if _, _, err := at(tree, "Repair-Task: AAA-001\n", "core/a.go").judge(); err == nil {
@@ -219,6 +227,21 @@ func TestRun(t *testing.T) {
 	before := h.commit("02-02", "fix: a part of b\n\nRepair-Task: AAA-008\nPlan-Booking: none AAA-008\n", nil)
 	withRow := base[planFile] + row("BBB-001", "0", "false", "false")
 	main := h.commit("03-01", "feat: the guard, and a row", map[string]string{self: "package main\n", planFile: withRow})
+	h.commit("03-02", "docs(plan): rows made from issues", map[string]string{
+		rowsDir + "/CCC-001.yaml": made("CCC-001", "false"), rowsDir + "/CCC-002.yaml": made("CCC-002", "true"),
+		rowsDir + "/CCC-003.yaml": made("CCC-003", "false"), rowsDir + "/CCC-004.yaml": made("CCC-004", "false"),
+		doneDir + "CCC-004.yaml": marker("CCC-004", "0")})
+	issues := h.commit("03-03", "fix: d\n\nRepair-Task: CCC-003\n", nil)
+	broken := map[string]string{} // a main whose rows cannot be read
+	for name, file := range map[string][2]string{
+		"both": {"AAA-001", made("AAA-001", "false")}, "no row": {"CCC-006", "a: [\n"},
+		"no YAML": {"CCC-006", made("CCC-006", "false") + "title: \"not closed\n"}, "other id": {"CCC-006", made("CCC-007", "false")},
+	} {
+		h.do("", "checkout", "-q", "--detach", issues)
+		broken[name] = h.commit("03-04", "docs(plan): "+name, map[string]string{rowsDir + "/" + file[0] + ".yaml": file[1]})
+	}
+	h.do("", "checkout", "-q", "-b", "fix/own-issue", issues)
+	ownIssue := h.commit("03-05", "fix: own row", map[string]string{rowsDir + "/CCC-005.yaml": made("CCC-005", "false")})
 	h.do("", "checkout", "-q", "-b", "fix/a", cut)
 	code := h.commit("01-03", "fix: c", map[string]string{"core/a.go": "package a\n"})
 	h.do("", "checkout", "-q", "-b", "fix/own", main)
@@ -261,6 +284,19 @@ func TestRun(t *testing.T) {
 		{"a joined pull request", main, code, "Repair-Task: AAA-001\nRepair-Task: AAA-005\nRepair-Task: AAA-010\n", young, 0, "note: AAA-010 is finished"},
 		{"a task only the branch adds", main, own, "Repair-Task: BBB-002\n", young, 1, "refused: BBB-002 is not a task"},
 		{"a task that came to main after the branch was cut", main, code, "Repair-Task: BBB-001\n", young, 0, "passes: a repair"},
+		{"a task made from an issue", issues, code, "Repair-Task: CCC-001\n", young, 0, "passes: a repair, task CCC-001"},
+		{"an entry of the plan file beside rows made from issues", issues, code, "Repair-Task: AAA-001\n", young, 0, "passes: a repair"},
+		{"a dropped task made from an issue", issues, code, "Repair-Task: CCC-002\n", young, 1, "refused: CCC-002 is dropped"},
+		{"a task made from an issue, finished by its merge", issues, code, "Repair-Task: CCC-003\n", young, 1, "refused: CCC-003 is finished: the merge " + issues},
+		{"a task made from an issue, finished by its marker", issues, code, "Repair-Task: CCC-004\n", young, 1, "refused: CCC-004 is finished: its done marker"},
+		{"a finished one beside an open one, both made from issues", issues, code, "Repair-Task: CCC-003\nRepair-Task: CCC-001\n", young, 0, "note: CCC-003 is finished"},
+		{"an ID with no row in either place", issues, code, "Repair-Task: CCC-009\n", young, 1, "refused: CCC-009 is not a task"},
+		{"a row made from an issue after this base", main, code, "Repair-Task: CCC-001\n", young, 1, "refused: CCC-001 is not a task"},
+		{"a file of a row only the branch adds", issues, ownIssue, "Repair-Task: CCC-005\n", young, 1, "refused: CCC-005 is not a task"},
+		{"an ID in both places", broken["both"], code, "Repair-Task: AAA-001\n", young, 2, "AAA-001 stands in"},
+		{"a file that holds no row", broken["no row"], code, "Repair-Task: CCC-001\n", young, 2, "could not judge"},
+		{"a file that is no YAML", broken["no YAML"], code, "Repair-Task: CCC-001\n", young, 2, "not valid YAML"},
+		{"a file with the row of another ID", broken["other id"], code, "Repair-Task: CCC-001\n", young, 2, "its id is"},
 		{"a base that does not exist", "nowhere", code, "Repair-Task: AAA-001\n", young, 2, "could not judge"},
 		{"a day that is not one", main, code, "\n", "yesterday", 2, "could not judge"},
 	} {

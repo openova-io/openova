@@ -1,6 +1,8 @@
 // Command repair-task refuses a repair pull request that the plan does not know (docs/PROTOCOL.md 11.4, Repairs).
 //
-// A repair is a task of docs/ledger/plan.yaml, and its pull request names it in a line "Repair-Task: <ID>".
+// A repair is a task of the plan, and its pull request names it in a line "Repair-Task: <ID>". A task is an entry of
+// docs/ledger/plan.yaml, or a file docs/ledger/plan/issues/<ID>.yaml that cmd/plan-issue made from an issue; the guard
+// reads both with the reader of that program, internal/planissue.
 // The guard refuses a repair without that line, and one whose line names no open task. Several lines may stand
 // in one body; each is judged. Open means: a row of the plan that is not dropped, not a standing package
 // (repeatable), has no ticket (a package with a ticket goes in with "Work-Package:", behind the scope fence),
@@ -47,10 +49,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/openova-io/openova/tools/guards/internal/planissue"
 )
 
 const (
 	planFile = "docs/ledger/plan.yaml"
+	rowsDir  = "docs/ledger/plan/issues"
 	doneDir  = "docs/ledger/plan/done/"
 	planTool = "scripts/plan.py"
 	self     = "tools/guards/cmd/repair-task/main.go"
@@ -79,12 +84,13 @@ var (
 )
 
 // pullRequest is what the guard judges, with its questions to the base commit: read gives a file (ok is false when
-// it is not there), booked the tasks a merge on main finished with that merge, message the text of a commit of main
-// (ok is false when main does not hold it).
+// it is not there), rows every task of the plan with its fields, booked the tasks a merge on main finished with that
+// merge, message the text of a commit of main (ok is false when main does not hold it).
 type pullRequest struct {
 	body, branch, author string
 	changed              []string
 	read                 func(path string) (text string, ok bool, err error)
+	rows                 func() (map[string]map[string]string, error)
 	booked               func() (map[string]string, error)
 	message              func(commit string) (text string, ok bool, err error)
 }
@@ -124,12 +130,9 @@ func (p pullRequest) judge() (refused []string, as string, err error) {
 		}
 		return []string{"the body holds no line 'Repair-Task: <ID>'"}, "a repair", nil
 	}
-	plan, ok, err := p.read(planFile)
+	plan, err := p.rows()
 	if err != nil {
 		return nil, "", err
-	}
-	if !ok {
-		return nil, "", fmt.Errorf("%s is not in the base commit", planFile)
 	}
 	p.booked = sync.OnceValues(p.booked) // seconds of work, and a joined pull request names many tasks
 	undone, err := p.undone()
@@ -145,7 +148,7 @@ func (p pullRequest) judge() (refused []string, as string, err error) {
 			refused = append(refused, fmt.Sprintf("the line 'Repair-Task:' holds %q, not one ID; write one line for each task", task))
 			continue
 		}
-		why, known, err := p.closed(plan, task, undone[task])
+		why, known, err := p.closed(plan[task], task, undone[task])
 		if err != nil {
 			return nil, "", err
 		}
@@ -188,14 +191,13 @@ func (p pullRequest) undone() (map[string]bool, error) {
 
 // closed says why a task is not an open repair task of the plan; why is empty for an open one. known: the plan knows it as
 // work, finished or behind a ticket, so its line may stand beside one with an open task. A finished task that the pull request opens again (undone) counts as open.
-func (p pullRequest) closed(plan, task string, undone bool) (why string, known bool, err error) {
-	row := fields(plan, task)
+func (p pullRequest) closed(row map[string]string, task string, undone bool) (why string, known bool, err error) {
 	if row == nil {
 		return "is not a task of the plan on main", false, nil
 	}
 	rev, err := strconv.Atoi(row["ticket_rev"])
 	if err != nil || row["dropped"] == "" || row["repeatable"] == "" {
-		return "", false, fmt.Errorf("%s: the row of %s has no readable ticket_rev, dropped or repeatable", planFile, task)
+		return "", false, fmt.Errorf("the row of %s in the plan has no readable ticket_rev, dropped or repeatable", task)
 	}
 	switch {
 	case row["dropped"] != "false":
@@ -230,27 +232,6 @@ func (p pullRequest) closed(plan, task string, undone bool) (why string, known b
 	return "", false, nil
 }
 
-// fields reads the plain "key: value" lines of one row of the plan's list packages, nil when there is no such row.
-// The module is standard library only; the plan writes each row as "- id: <ID>" with its keys two spaces in.
-func fields(plan, task string) map[string]string {
-	var row map[string]string
-	inside := false
-	for _, l := range strings.Split(plan, "\n") {
-		l = strings.TrimRight(l, " \r")
-		switch {
-		case !inside:
-			inside = l == "packages:"
-		case l == "- id: "+task:
-			row = map[string]string{}
-		case row != nil && l != "" && l[0] != ' ':
-			return row
-		case row != nil && strings.HasPrefix(l, "  ") && !strings.HasPrefix(l, "   "):
-			put(row, l[2:])
-		}
-	}
-	return row
-}
-
 func put(m map[string]string, line string) {
 	if k, v, ok := strings.Cut(line, ":"); ok {
 		m[k] = strings.TrimSpace(v)
@@ -272,6 +253,17 @@ func command(dir string, env []string, name string, args ...string) (string, err
 }
 
 func git(args ...string) (string, error) { return command("", nil, "git", args...) }
+
+// rowsAt reads the rows of the plan at one commit.
+func rowsAt(commit string) func() (map[string]map[string]string, error) {
+	return func() (map[string]map[string]string, error) {
+		file, made, err := planissue.ReadAt(git, commit)
+		if err != nil {
+			return nil, err
+		}
+		return planissue.Rows(file, made)
+	}
+}
 
 // readAt reads files of one commit.
 func readAt(commit string) func(string) (string, bool, error) {
@@ -321,6 +313,13 @@ func bookedAt(base string) func() (map[string]string, error) {
 		if strings.TrimSpace(shallow) != "false" {
 			return nil, errors.New("this checkout is shallow; the merges on main finish the tasks, so all of them must be here")
 		}
+		plan := []string{"git", "checkout", "-q", commit, "--", planTool, planFile}
+		switch _, made, err := readAt(commit)(rowsDir); { // git refuses a path the commit does not hold
+		case err != nil:
+			return nil, err
+		case made:
+			plan = append(plan, rowsDir)
+		}
 		objects, err := git("rev-parse", "--path-format=absolute", "--git-path", "objects")
 		if err != nil {
 			return nil, err
@@ -335,7 +334,7 @@ func bookedAt(base string) func() (map[string]string, error) {
 		for _, step := range [][]string{
 			{"git", "init", "-q"},
 			{"git", "update-ref", "refs/remotes/origin/main", commit},
-			{"git", "checkout", "-q", commit, "--", planTool, planFile},
+			plan,
 			{"python3", planTool, "booked", "--no-fetch"},
 		} {
 			if out, err = command(dir, env, step[0], step[1:]...); err != nil {
@@ -423,7 +422,7 @@ func run(args []string, out io.Writer) int {
 		return fail(err)
 	}
 	p := pullRequest{body: string(body), branch: *branch, author: *author, changed: strings.FieldsFunc(changed, func(r rune) bool { return r == '\n' }),
-		read: readAt(*base), booked: bookedAt(*base), message: messageOn(*base)}
+		read: readAt(*base), rows: rowsAt(*base), booked: bookedAt(*base), message: messageOn(*base)}
 	refused, as, err := p.judge()
 	if err != nil {
 		return fail(err)
@@ -443,8 +442,8 @@ func run(args []string, out io.Writer) int {
 		_, _ = fmt.Fprintln(out, "repair-task: passes:", spared)
 		return 0
 	}
-	_, _ = fmt.Fprintln(out, "A repair is a task of the plan (docs/PROTOCOL.md 11.4, Repairs). Write the task into "+planFile+
-		" in a pull request with 'Work-Package: PLAN'; when it is on main, the line 'Repair-Task: <ID>' in this body names it. An edit of the body runs this check again.\n"+
+	_, _ = fmt.Fprintln(out, "A repair is a task of the plan (docs/PROTOCOL.md 11.4, Repairs). Open an issue with the form \"New task\": its row comes to main without "+
+		"a pull request, and the identifier then stands in front of the title of the issue. The line 'Repair-Task: <ID>' in this body names it; the next round of checks reads the body again.\n"+
 		"A pull request that takes a merge back holds the line 'This reverts commit <commit>' and may name the tasks of that merge.")
 	return 1
 }
