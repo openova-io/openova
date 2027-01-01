@@ -71,10 +71,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/openova-io/openova/core/controllers/pkg/render"
-	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
 )
 
 // ── Wire shapes ──────────────────────────────────────────────────────
@@ -295,8 +297,7 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 
 	// Validate parameters (same gate as install). Keep the renderer
 	// from emitting nonsense for invalid inputs.
-	configSchema := blueprintConfigSchema(bp)
-	rep, vErr := validate.Parameters(configSchema, body.Parameters)
+	rep, vErr := typedparams.Of(bp.Raw).Judge(body.BlueprintRef.Name, body.Parameters, nil)
 	if vErr != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error":  "blueprint-schema-malformed",
@@ -394,12 +395,16 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 // (slice I) and HandleApplicationTopologyPreview /
 // HandleApplicationUpgradePreview (slice T+O+P).
 //
+// cur is the stored Application the preview changes: its unchanged values,
+// the platform's own among them, are not judged as typed.
+//
 // Returns either (resp, 0, nil) on success or (zero, status, errBody)
 // on a fatal upstream / render error so the caller can write the
 // appropriate JSON envelope.
 func (h *Handler) renderApplicationPreview(
 	r *http.Request,
 	body applicationPreviewRequest,
+	cur *unstructured.Unstructured,
 ) (applicationPreviewResponse, int, map[string]string) {
 	bp, err := h.catalogClient.GetVersion(
 		r.Context(),
@@ -420,8 +425,7 @@ func (h *Handler) renderApplicationPreview(
 		}
 	}
 
-	configSchema := blueprintConfigSchema(bp)
-	rep, vErr := validate.Parameters(configSchema, body.Parameters)
+	rep, vErr := typedparams.Of(bp.Raw).Judge(body.BlueprintRef.Name, body.Parameters, cur)
 	if vErr != nil {
 		return applicationPreviewResponse{}, http.StatusBadGateway, map[string]string{
 			"error":  "blueprint-schema-malformed",
@@ -431,7 +435,7 @@ func (h *Handler) renderApplicationPreview(
 	if !rep.Valid {
 		return applicationPreviewResponse{}, http.StatusBadRequest, map[string]string{
 			"error":  "invalid-parameters",
-			"detail": "parameters do not satisfy Blueprint.spec.configSchema",
+			"detail": "parameters do not satisfy Blueprint.spec.configSchema: " + strings.Join(rep.Errors, "; "),
 		}
 	}
 	if msg := routehosts.Refusal(body.Parameters, h.routeOwners(body.OrganizationRef)); msg != "" {

@@ -79,9 +79,9 @@ func (h *Handler) AdminListBackingServices(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) backingServices(w http.ResponseWriter, r *http.Request, tenantID string) {
-	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
+	tenant, err := h.organizations().GetTenant(r.Context(), tenantID)
 	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to load tenant")
+		storeFailed(w, err, "failed to load tenant")
 		return
 	}
 	if tenant == nil {

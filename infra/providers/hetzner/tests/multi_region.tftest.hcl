@@ -440,6 +440,13 @@ run "three_region_mgmt_fsn_hel" {
     ]
   }
 
+  # CTL-827: a second replica of the database operator needs a second worker;
+  # the control plane takes no workload beside a worker.
+  assert {
+    condition     = strcontains(local.control_plane_flux_bootstrap, "CNPG_OPERATORS: \"2\"") && length(local.secondary_region_flux_bootstrap) == 2 && alltrue([for k, b in local.secondary_region_flux_bootstrap : strcontains(b, "CNPG_OPERATORS: \"2\"")])
+    error_message = "A region with two workers must render CNPG_OPERATORS \"2\"."
+  }
+
   assert {
     condition     = length(output.secondary_region_keys) == 2
     error_message = "Three-region payload (mgmt + fsn + hel) must produce exactly 2 secondary regions (regions[1..2])."
@@ -799,6 +806,12 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
   }
 
   # ── Secondary nbg1-1 cloud-init must carry nbg1's own values, NOT hel1's ──
+  # CTL-827: one worker is one machine that takes workloads.
+  assert {
+    condition     = length(local.secondary_region_flux_bootstrap) == 2 && alltrue([for k, b in local.secondary_region_flux_bootstrap : strcontains(b, "CNPG_OPERATORS: \"1\"")])
+    error_message = "A region with one worker must render CNPG_OPERATORS \"1\"."
+  }
+
   assert {
     condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGION_KEY: nbg1-1")
     error_message = "Secondary nbg1-1 cloud-init must render SOVEREIGN_REGION_KEY=nbg1-1 (the each.key from local.secondary_regions); got primary's value instead."

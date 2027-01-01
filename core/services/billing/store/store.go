@@ -1116,18 +1116,14 @@ func (e *InsufficientCreditError) Unwrap() error { return ErrInsufficientFunds }
 var ErrOrderAlreadyPaid = errors.New("store: the tenant has a paid order")
 
 // refuseSecondPaymentTx returns ErrOrderAlreadyPaid when the tenant has a paid
-// order. The lock on the tenant's id is held until the transaction ends, so
-// two checkouts of one tenant are judged one after the other, also when they
-// come from two customers; the read is a statement of its own, so the second
-// sees what the first committed. An order without a tenant is not judged.
+// order. The caller holds lockOrganizationOrders, so two checkouts of one tenant
+// are judged one after the other, also when they come from two customers; the
+// read is a statement of its own, so the second sees what the first committed.
+// An order without a tenant is not judged. A checkout with a key was refused
+// before this by refuseSamePurchase, which names the order.
 func refuseSecondPaymentTx(ctx context.Context, tx *sql.Tx, tenantID string) error {
 	if tenantID == "" {
 		return nil
-	}
-	if _, err := tx.ExecContext(ctx,
-		`SELECT pg_advisory_xact_lock(hashtextextended('order-payment:' || $1::text, 0))`, tenantID,
-	); err != nil {
-		return fmt.Errorf("store: credit-only lock tenant: %w", err)
 	}
 	var paid bool
 	if err := tx.QueryRowContext(ctx,
@@ -1309,8 +1305,8 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // ErrCheckoutKeyReused with nothing written. nil: every call is an order of its
 // own.
 //
-// Lock order is customer row, then the tenant's id, then promo_codes row; no
-// other path takes them the other way round.
+// Lock order is customer row, then the Organization (lockOrganizationOrders),
+// then promo_codes row; no other path takes them the other way round.
 //
 // `order` is populated with the returned ID + timestamp, so the caller can
 // emit the order.placed event with the real ID after Commit.
@@ -1358,6 +1354,11 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 		if err := findCheckoutTx(ctx, tx, order.CustomerID, order.TenantID, key); err != nil {
 			return 0, err
 		}
+	}
+	if err := lockOrganizationOrders(ctx, tx, order.TenantID); err != nil {
+		return 0, fmt.Errorf("store: credit-only checkout: %w", err)
+	}
+	if key != nil {
 		if err := refuseSamePurchase(ctx, tx, order, key.BesidesOrder, key.Gone); err != nil {
 			return 0, err
 		}

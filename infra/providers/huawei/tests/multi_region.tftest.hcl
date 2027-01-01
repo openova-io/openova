@@ -877,6 +877,12 @@ run "default_storage_class_evs_ssd_renders" {
     # per-provider Huawei EVS CSI durable class). The module has no default.
   }
 
+  # CTL-827: a region of this module always has two machines that take workloads.
+  assert {
+    condition     = alltrue([for k, b in local.cp_flux_bootstrap_by_region : strcontains(b, "CNPG_OPERATORS: \"2\"")])
+    error_message = "Every region must render CNPG_OPERATORS \"2\": the database operator has a second replica on another machine."
+  }
+
   assert {
     condition = strcontains(
       local.cp_flux_bootstrap_by_region["me-east-215-a"],

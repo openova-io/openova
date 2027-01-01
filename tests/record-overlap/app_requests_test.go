@@ -272,6 +272,44 @@ func TestARequestWhoseProcessEndedEndsByItself(t *testing.T) {
 	}
 }
 
+// The outcome of a request that nobody noted as taken counts, and stays when the
+// time of the request has passed: before the outcome or after it, and also when
+// provisioning does not name the request.
+func TestTheOutcomeOfALostRequestStays(t *testing.T) {
+	for name, c := range map[string]struct{ numbered, lateOutcome bool }{
+		"with its number, after its time":     {true, true},
+		"with its number, before its time":    {true, false},
+		"without its number, after its time":  {false, true},
+		"without its number, before its time": {false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAppChanges(t)
+			var request int64
+			_, err := a.s.UpdateTenant(t.Context(), a.org, func(o *store.Tenant) error {
+				// Beside it another app waits, so the record's lists do not get empty.
+				o.BeginAppRequest("installing", "another-app")
+				o.Version++
+				request = o.BeginAppRequest("installing", paidApp)
+				o.Version--
+				return nil
+			})
+			must(t, err)
+			said := map[string]any{"app_id": paidApp}
+			if c.numbered {
+				said["app_request"] = request
+			}
+			ready, err := events.NewEvent("provision.app_ready", "provisioning", a.org, said)
+			must(t, err)
+			if c.lateOutcome {
+				a.undoTimePasses()
+			}
+			a.deliver(ready)
+			a.undoTimePasses()
+			a.want("after the outcome", true, "")
+		})
+	}
+}
+
 // Only the Job of a committed change whose wait stands still is taken over, once
 // and with what the wait needs.
 func TestAnAbandonedJobIsTakenOverOnce(t *testing.T) {

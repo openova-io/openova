@@ -64,6 +64,7 @@ data:
   CLOUD_STORAGE_DRIVER: kit-value
   CLUSTER_MESH_ID: kit-value
   CLUSTER_MESH_NAME: kit-value
+  CNPG_OPERATORS: kit-value
   CONSOLE_GATEWAY_HTTPS_PORT: kit-value
   CONSOLE_GATEWAY_HTTP_PORT: kit-value
   CONTINUUM_ENABLED: kit-value

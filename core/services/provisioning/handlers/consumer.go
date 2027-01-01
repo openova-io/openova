@@ -238,7 +238,7 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 //
 // Preemption (issue #99): the async waiter registers its cancel func in
 // h.day2Cancels under the tenant slug. handleTenantDeleted calls
-// CancelAllFor(slug) at the top of teardown so in-flight waits for a doomed
+// CancelAllFor(slug, id) once the Organization is deleted so in-flight waits for a doomed
 // tenant stop immediately instead of polling a terminating namespace.
 func (h *Handler) runInstallJob(ctx context.Context, data appChangeData) error {
 	return h.runDay2Job(ctx, data, "install", h.newInstallJob(ctx, data), day2Outcome(data, "install"),
@@ -267,7 +267,7 @@ func day2Outcome(data appChangeData, op string) map[string]any {
 // A tail that panics ends like any other: the panic is logged and the change
 // gets its outcome, so no app stays "installing" for ever.
 func (h *Handler) launchDay2Tail(data appChangeData, job *store.Job) {
-	waitCtx, cancel := h.day2Cancels.Register(context.Background(), data.TenantSlug, job.ID)
+	waitCtx, cancel := h.day2Cancels.Register(context.Background(), data.TenantSlug, data.TenantID, job.ID)
 	uninstall := job.Kind == "uninstall"
 	go func() {
 		// The end may not have been taken, or not written to the Job.
@@ -591,36 +591,57 @@ func (h *Handler) waitForVclusterAppGone(ctx context.Context, namespace, appSlug
 type tenantDeletedData struct {
 	ID   string `json:"id"`
 	Slug string `json:"slug"`
+	// TenantID is set by the Organization controller alone, whose id is the
+	// slug: the label openova.io/tenant-id of the Organization that is gone.
+	// Empty: that Organization carried no such label.
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
-// handleTenantDeleted removes what a deleted tenant owns, then reports it
-// removed:
+// organizationController is the source of the tenant.deleted events that
+// report a deletion the control plane has done. Every other source orders one.
+const organizationController = "organization-controller"
+
+// deletionFailedSentence is what the customer reads when the deletion of an
+// Organization is refused (the console shows it). The reason stays in the log.
+const deletionFailedSentence = "This Organization could not be deleted and is still running. Contact the administrator."
+
+// handleTenantDeleted handles the two meanings of tenant.deleted.
+//
+// From the Organization controller it is a REPORT: the Organization is gone.
+// Nothing is left to order, so catalyst-api is not called and nothing is
+// reported removed; the in-flight day-2 waits of that Organization's own
+// record (the slug, and the id its label carried) are canceled. A report
+// without that id touches nothing: the name may be a newer Organization's.
+//
+// From the tenant service it is an ORDER: remove what the deleted tenant owns,
+// then report it removed:
 //
 //  0. Refuse an id and a slug that are not one Organization (namesItsOwn).
-//  1. Preempt the in-flight day-2 waits of the tenant (issue #99).
-//  2. Delete the Organization through catalyst-api's internal route
+//  1. Delete the Organization through catalyst-api's internal route
 //     (deleteOrganization), the path that owns it: its file and its
 //     Environments' files go in one commit, and the Organization controller
 //     removes the `<slug>` namespace, the vCluster and the Applications.
-//  3. Only when catalyst-api answered done (or absent), emit
+//     The call carries the record's id; catalyst-api removes nothing when the
+//     Organization of that slug has another id.
+//  2. When catalyst-api answered done (or absent), preempt the in-flight
+//     day-2 waits of the tenant (issue #99).
+//  3. Only then, emit
 //     provision.tenant_removed: the tenant service hard-deletes the record on
 //     that event, never before.
 //
 // A transient answer (transientChange: catalyst-api down, old, 5xx) returns
 // the error, so the event is not acknowledged and comes again with backoff,
 // until Day2GiveUpAfter has passed since the deletion was asked for. A final
-// refusal, or the bound reached, keeps the record and logs the reason; no
-// tenant_removed is emitted for an Organization that is still there.
+// refusal, or the bound reached, keeps the record: failDeletion counts it and
+// tells the tenant service, so that the customer reads that the Organization
+// still runs. No tenant_removed is emitted for an Organization that is still
+// there.
 //
-// Only the tenant service's event does this: its id is the Organization's
-// record, which catalyst-api compares. The Organization controller sends the
-// type too, with the slug as id, once the Organization is going already; an
-// Organization without a record has nothing to compare, so that event, late or
-// repeated, would delete a newer one of the same name.
+// Only the tenant service's event orders a deletion: its id is the
+// Organization's record, which catalyst-api compares. The controller's report
+// carries the slug as id and comes again on every pass, so taken as an order,
+// late or repeated, it would delete a newer Organization of the same name.
 func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) error {
-	if event.Source == "organization-controller" {
-		return nil
-	}
 	var data tenantDeletedData
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		slog.Error("failed to unmarshal tenant.deleted data", "error", err)
@@ -630,6 +651,12 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 		slog.Warn("tenant.deleted rejected — missing or malformed slug",
 			"tenant_id", data.ID, "slug", data.Slug)
 		return nil // #105
+	}
+	if event.Source == organizationController {
+		n := h.day2Cancels.CancelAllFor(data.Slug, data.TenantID)
+		slog.Info("tenant.deleted received — the Organization is gone; its in-flight day-2 jobs are canceled",
+			"tenant_id", data.TenantID, "slug", data.Slug, "canceled", n)
+		return nil
 	}
 	own, err := h.namesItsOwn(ctx, data)
 	if err != nil {
@@ -641,15 +668,6 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 		return nil
 	}
 	slog.Info("tenant.deleted received — tearing down", "tenant_id", data.ID, "slug", data.Slug)
-
-	// Preempt any in-flight day-2 waits for this tenant (issue #99). A wait
-	// polling a terminating namespace would just burn 10 min returning its
-	// own "not ready" error; canceling lets those goroutines exit right away
-	// and marks their jobs as canceled rather than silently timed-out.
-	if n := h.day2Cancels.CancelAllFor(data.Slug); n > 0 {
-		slog.Info("teardown: preempted in-flight day-2 jobs",
-			"slug", data.Slug, "canceled", n)
-	}
 
 	if h.OrganizationAPI == nil {
 		slog.Error("teardown: tenant not removed: the catalyst-api client is not configured", "slug", data.Slug)
@@ -665,7 +683,18 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 			reason = fmt.Sprintf("catalyst-api did not delete the Organization in the %s after it was asked for; its last answer: %v", Day2GiveUpAfter, err)
 		}
 		slog.Error("teardown: tenant not removed, its record stays", "slug", data.Slug, "reason", reason)
-		return nil
+		return h.failDeletion(ctx, data)
+	}
+
+	// Preempt the in-flight day-2 waits for this tenant (issue #99). A wait
+	// polling a terminating namespace would just burn 10 min returning its
+	// own "not ready" error; canceling lets those goroutines exit right away
+	// and marks their jobs as canceled rather than silently timed-out. Only
+	// after the deletion: a refused deletion leaves the Organization's work
+	// alone.
+	if n := h.day2Cancels.CancelAllFor(data.Slug, data.ID); n > 0 {
+		slog.Info("teardown: preempted in-flight day-2 jobs",
+			"slug", data.Slug, "canceled", n)
 	}
 
 	h.publishEvent(ctx, "provision.tenant_removed", data.ID, map[string]string{
@@ -686,6 +715,29 @@ func (h *Handler) namesItsOwn(ctx context.Context, data tenantDeletedData) (bool
 	return len(launches) == 0 || slices.ContainsFunc(launches, func(p store.Provision) bool {
 		return p.Subdomain == data.Slug
 	}), nil
+}
+
+// failDeletion reports that the deletion ordered for data was not done:
+// provision.tenant_failed with the action "delete" and the sentence for the
+// customer, never the reason. A publish that fails is returned, so the order
+// comes again and the customer is told then.
+func (h *Handler) failDeletion(ctx context.Context, data tenantDeletedData) error {
+	if err := h.sendEvent("provision.tenant_failed", data.ID, map[string]string{
+		"tenant_id": data.ID,
+		"slug":      data.Slug,
+		"action":    "delete",
+		"error":     deletionFailedSentence,
+	}); err != nil {
+		return fmt.Errorf("tenant.deleted: the failed deletion is not reported yet: %w", err)
+	}
+	h.failedDeletions.Add(1)
+	return nil
+}
+
+// FailedDeletionCount is the number of ordered deletions of an Organization
+// that were refused or given up since this process started.
+func (h *Handler) FailedDeletionCount() uint64 {
+	return h.failedDeletions.Load()
 }
 
 func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) error {

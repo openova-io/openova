@@ -272,6 +272,9 @@ describe('the wait for the console', () => {
 });
 
 describe('the token of the forward', () => {
+  // The console the server named for the Organization (setActiveOrgConsoleHost).
+  beforeEach(() => localStorage.setItem('org-active-console-host', 'console.acme.example.com'));
+
   const late = async (token: string) => {
     await open(token);
     await wait(16 * MIN);
@@ -323,6 +326,19 @@ describe('the token of the forward', () => {
     localStorage.setItem('org-token', jwt('u-2', 40));
     await late(jwt('u-1', 15));
     expect(forwards).toEqual([`${HOST}/login`]);
+  });
+
+  it.each([
+    ['another console', 'console.other.example.net'],
+    ['a longer name that begins the same', 'console.acme.example.com.example.net'],
+    ['no console', ''],
+  ])('hands the session to no address but the one the server named: %s was named', async (_, named) => {
+    localStorage.setItem('org-active-console-host', named);
+    localStorage.setItem('org-token', jwt('u-1', 40));
+    localStorage.setItem('org-refresh-token', 'r-1');
+    await late(jwt('u-1', 15));
+    expect(forwards).toEqual([`${HOST}/login`]);
+    expect(count(REFRESH)).toBe(0);
   });
 
   it('does not let a renewal that hangs hold the forward', async () => {
