@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -16,7 +17,8 @@ import (
 //   - a new run of the head, when poll.sh started the run and lost it, and a new head;
 //   - this limit, for a run started by hand that was killed: nothing queues that one again.
 //
-// ownci settle runs on the home machine, for a head whose own run has ended (poll.sh). The limit is
+// ownci settle runs on the home machine, for a head whose own run has ended (poll.sh), and with -alive for
+// one whose run goes on, where it only takes an older green back (takeBack). The limit is
 // longer than a workflow may take together with its wait for a machine. Behind a wait that ends
 // stands the newest result, whatever it says; a wait with no result behind it becomes an error:
 // nothing was measured, so it is never a success.
@@ -54,12 +56,13 @@ func runSettle(args []string) error {
 	limit := fs.Duration("limit", waitLimit, "how long a try may be without a result")
 	dir := fs.String("dir", ledgerDir, "folder of the ledgers")
 	tokenFile := fs.String("token-file", "/root/.config/ownci/token", "file with the token")
+	alive := fs.Bool("alive", false, "a run of the head may go on: no wait is ended, only an older green over a wait is taken back")
 	dry := fs.Bool("dry", false, "print the statuses, do not post them")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *sha == "" || strings.ContainsAny(*sha, "/.") || *selPath == "" || *limit <= 0 {
-		return fmt.Errorf("usage: ownci settle -sha S -select F [-limit 12h]")
+	if *sha == "" || strings.ContainsAny(*sha, "/.") || *selPath == "" && !*alive || *limit <= 0 {
+		return fmt.Errorf("usage: ownci settle -sha S -select F [-limit 12h] | -sha S -alive [-select F]")
 	}
 	all, err := readSelection(*selPath)
 	if err != nil {
@@ -74,7 +77,88 @@ func runSettle(args []string) error {
 		keep = rd.leftOut()
 	}
 	gate := func() error { return postVerdict(p, "ci-gate", judgeOf(*selPath, "ci-gate", before)) }
-	return settle(p, *dir, sharedContexts(all), keep, before, gate)
+	if !*alive {
+		if err := settle(p, *dir, sharedContexts(all), keep, before, gate); err != nil {
+			return err
+		}
+	}
+	return takeBack(p, *dir, sharedContexts(all), keep)
+}
+
+// installSkipped begins the description of a check that run-pr.sh leaves out of a round.
+const installSkipped = "skipped: the install is judged on main"
+
+// takeBack posts the wait again where an older green stands over it. A writer posts and then looks
+// whether the ledger has moved (postNewestBy); one that is killed between the two leaves its green on a
+// check that a newer try has begun meanwhile, and that try does not post its pending a second time. So each
+// poll compares what stands at the commit with the ledger, for the contexts that wait there and no other:
+// a head on which nothing waits costs no read. ci-gate is not judged here: the newer try's own run set it
+// pending when it began and judges it at its end.
+//
+// Left alone is a green the ledger cannot speak about: that of a workflow whose mark is open (it reports
+// without the ledger) and that of an install check the round left out.
+func takeBack(p *poster, dir string, shared map[string][]string, keep map[string]bool) error {
+	path := filepath.Join(dir, p.sha+".tsv")
+	waiting := func() ([]share, map[string]bool, error) {
+		b, err := os.ReadFile(path) //nolint:gosec // G304: the ledger of a commit in the ledger folder
+		if err != nil && !os.IsNotExist(err) {
+			return nil, nil, err
+		}
+		all, c := readParts(string(b)), map[string]bool{}
+		for _, e := range shownParts(all) {
+			if waits(e) && !keep[e.Context] {
+				c[e.Context] = true
+			}
+		}
+		return all, c, nil
+	}
+	_, open, err := waiting()
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	page, err := p.latest()
+	if err != nil {
+		return err
+	}
+	at := map[string]commitStatus{}
+	for _, s := range page {
+		at[s.Context] = s
+	}
+	// The ledger is read after the page: a try that ended between the two has its result there.
+	now, open, err := waiting()
+	if err != nil {
+		return err
+	}
+	var contexts []string
+	for c := range open {
+		s := at[c]
+		if s.State != "success" || strings.HasPrefix(s.Description, installSkipped) || alone(at, now, c) {
+			continue
+		}
+		contexts = append(contexts, c)
+	}
+	slices.Sort(contexts)
+	posted := map[string]string{}
+	for i := 0; i < convergeTries && len(contexts) > 0; i++ {
+		// A try that ends while this posts has its own result covered by the pending: the look after the
+		// post finds it in the ledger and posts it.
+		moved, err := postParts(p, now, contexts, shared, posted)
+		if err != nil || !moved {
+			return err
+		}
+		if now, _, err = waiting(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// alone says that a workflow of the context reports without the ledger: its mark is open.
+func alone(at map[string]commitStatus, all []share, context string) bool {
+	return slices.ContainsFunc(all, func(e share) bool {
+		s, stands := at[markContext(e.Workflow)]
+		return e.Context == context && stands && s.State != "success"
+	})
 }
 
 // settle ends the waits that are too old. It posts first and writes the ledger last: a post that

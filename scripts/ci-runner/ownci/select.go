@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,15 +106,23 @@ func runSelect(args []string) error {
 	if err != nil {
 		return err
 	}
-	w := bufio.NewWriter(os.Stdout)
-	defer func() { _ = w.Flush() }()
+	return writeSelection(os.Stdout, sels, *all)
+}
+
+// writeSelection prints the list of checks. A list that was not written whole is an error: the round
+// takes its checks from it, and a check that is missing there is one nobody waits for.
+func writeSelection(out io.Writer, sels []selection, all bool) error {
+	w := bufio.NewWriter(out)
 	for _, s := range sels {
-		if s.Decision != "run" && !*all {
+		if s.Decision != "run" && !all {
 			continue
 		}
 		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Decision, s.File, s.JobID, s.Mode, s.Name, s.MatrixKeys, s.Needs, s.Reason); err != nil {
-			return err
+			return fmt.Errorf("the list of checks was cut off: %w", err)
 		}
+	}
+	if err := w.Flush(); err != nil {
+		return fmt.Errorf("the list of checks was cut off: %w", err)
 	}
 	return nil
 }
@@ -294,6 +303,9 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 			s.Name = id
 		}
 		s.Name = strings.Join(strings.Fields(s.Name), " ")
+		if m := markLike(s.Name); m != "" {
+			return nil, fmt.Errorf("job %s: its name %q can begin like %q, which the runner writes about the head itself: give it another name", id, s.Name, m)
+		}
 		s.MatrixKeys = "-"
 		if keys := matrixKeys(j.Strategy.Matrix); len(keys) > 0 {
 			s.MatrixKeys = strings.Join(keys, ",")
