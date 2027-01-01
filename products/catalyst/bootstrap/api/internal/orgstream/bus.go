@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 )
 
 // BusSubjects are the events of the provision record of an Organization
@@ -93,7 +95,7 @@ func (b *Bus) Start(log *slog.Logger, url string) func() {
 			if sub == nil || b.subscribe(nc, sub.Subject, sub) {
 				confirm(nc)
 			}
-		})}, b.opts...)...)
+		})}, append(natsbus.SignIn(), b.opts...)...)...)
 	if err != nil {
 		log.Error("organization stream: cannot connect to the bus", "err", err)
 		return func() {}

@@ -44,7 +44,7 @@ func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
 // dropped by the stream.
 func TestPublish_EnvelopeAndMsgID(t *testing.T) {
 	srv := startServer(t)
-	srv.addStream("CATALYST_TEST", "catalyst.>")
+	srv.addStream("CATALYST_ORG", "catalyst.>")
 	b := connect(t, srv.url())
 	id := store.NewEventID()
 	at := time.Date(2026, 12, 4, 9, 0, 4, 0, time.UTC)
@@ -54,7 +54,7 @@ func TestPublish_EnvelopeAndMsgID(t *testing.T) {
 			t.Fatalf("publish %d: %v", i+1, err)
 		}
 	}
-	msgs := srv.messages("CATALYST_TEST")
+	msgs := srv.messages("CATALYST_ORG")
 	if len(msgs) != 1 {
 		t.Fatalf("the stream holds %d messages after two publishes of one id; want 1", len(msgs))
 	}
@@ -109,7 +109,7 @@ func TestSubscribe_AcksAndNaks(t *testing.T) {
 	nakDelay = 300 * time.Millisecond
 	t.Cleanup(func() { nakDelay = old })
 	srv := startServer(t)
-	srv.addStream("CATALYST_TEST", "catalyst.>")
+	srv.addStream("CATALYST_ORG", "catalyst.>")
 	b := connect(t, srv.url())
 	srv.publishRaw(testSubject, []byte(`not an event`))
 	ids := []string{store.NewEventID(), store.NewEventID(), store.NewEventID()}

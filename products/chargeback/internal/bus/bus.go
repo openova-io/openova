@@ -27,6 +27,7 @@ const (
 	specVersion = "1.0"         // the only specversion written and read
 	typePrefix  = "io.openova." // the type attribute is this followed by the NATS subject
 	contentType = "application/json"
+	stream      = "CATALYST_ORG" // the one stream of the bus (docs/contracts/C3-event-subjects.yaml)
 	// maxBatch is the largest batch Subscribe hands its handler.
 	maxBatch = 200
 )
@@ -83,11 +84,11 @@ func Connect(ctx context.Context, cfg Config) (*Bus, error) {
 	if cfg.Source == "" {
 		return nil, errors.New("bus: a CloudEvents source is needed")
 	}
-	opts := []nats.Option{
+	opts := append(signIn(),
 		nats.Name("chargeback"),
 		nats.RetryOnFailedConnect(true),
 		nats.MaxReconnects(-1),
-		nats.ReconnectWait(2 * time.Second),
+		nats.ReconnectWait(2*time.Second),
 		nats.ReconnectBufSize(-1),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			if err != nil {
@@ -95,7 +96,7 @@ func Connect(ctx context.Context, cfg Config) (*Bus, error) {
 			}
 		}),
 		nats.ReconnectHandler(func(nc *nats.Conn) { slog.Info("bus: connected", "server", nc.ConnectedUrlRedacted()) }),
-	}
+	)
 	if cfg.CredsFile != "" {
 		opts = append(opts, nats.UserCredentials(cfg.CredsFile))
 	}
@@ -205,10 +206,6 @@ func (b *Bus) Subscribe(ctx context.Context, natsSubject, durable string, h func
 
 // consume binds the consumer and reads batches until an error or ctx ends.
 func (b *Bus) consume(ctx context.Context, natsSubject, durable string, h func(context.Context, []Message) []int) error {
-	stream, err := b.js.StreamNameBySubject(ctx, natsSubject)
-	if err != nil {
-		return fmt.Errorf("find the stream of %s: %w", natsSubject, err)
-	}
 	cons, err := b.js.CreateOrUpdateConsumer(ctx, stream, jetstream.ConsumerConfig{
 		Durable:       durable,
 		FilterSubject: natsSubject,

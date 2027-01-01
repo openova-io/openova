@@ -176,12 +176,12 @@ func ids(msgs []streamMsg) []string {
 func TestRelay_PublishesOnceWithItsID(t *testing.T) {
 	eachOutbox(t, func(t *testing.T, ob testOutbox) {
 		srv := startServer(t)
-		srv.addStream("CATALYST_TEST", "catalyst.>")
+		srv.addStream("CATALYST_ORG", "catalyst.>")
 		runRelay(t, &Relay{Store: ob, Bus: connect(t, srv.url()), Poll: 20 * time.Millisecond})
 		id := ob.write(t, testSubject, "acme", `{"organization":"acme"}`)
 		waitFor(t, 10*time.Second, "the event is marked published", func() bool { return ob.get(t, id).PublishedAt != nil })
 		time.Sleep(100 * time.Millisecond)
-		msgs := srv.messages("CATALYST_TEST")
+		msgs := srv.messages("CATALYST_ORG")
 		if len(msgs) != 1 || msgs[0].MsgID != id {
 			t.Fatalf("the stream holds %v; want the one event %s", ids(msgs), id)
 		}
@@ -220,7 +220,7 @@ func TestRelay_MarksOnlyAfterTheAcknowledgement(t *testing.T) {
 		if got := srv.messages("CATALYST_OTHER"); len(got) != 0 {
 			t.Errorf("the second event reached the bus before the first: %v", ids(got))
 		}
-		srv.addStream("CATALYST_TEST", testSubject)
+		srv.addStream("CATALYST_ORG", testSubject)
 		if n, err := r.Pass(context.Background()); err != nil || n != 2 {
 			t.Fatalf("a pass with the stream there: %d published, error %v; want 2", n, err)
 		}
@@ -276,7 +276,7 @@ func TestRelay_BusDownForTheWholeRun(t *testing.T) {
 func TestRelay_RestartLosesNothing(t *testing.T) {
 	eachOutbox(t, func(t *testing.T, ob testOutbox) {
 		srv := startServer(t)
-		srv.addStream("CATALYST_TEST", "catalyst.>")
+		srv.addStream("CATALYST_ORG", "catalyst.>")
 		srv.stop()
 		stop := runRelay(t, &Relay{Store: ob, Bus: connect(t, srv.url()), Poll: 20 * time.Millisecond, Timeout: time.Second})
 		first := ob.write(t, testSubject, "acme", `{"n":1}`)
@@ -289,7 +289,7 @@ func TestRelay_RestartLosesNothing(t *testing.T) {
 		waitFor(t, 10*time.Second, "both events are marked published", func() bool {
 			return again.get(t, first).PublishedAt != nil && again.get(t, second).PublishedAt != nil
 		})
-		if got := ids(srv.messages("CATALYST_TEST")); fmt.Sprint(got) != fmt.Sprint([]string{first, second}) {
+		if got := ids(srv.messages("CATALYST_ORG")); fmt.Sprint(got) != fmt.Sprint([]string{first, second}) {
 			t.Errorf("the stream holds %v; want %v, in the order written", got, []string{first, second})
 		}
 	})
@@ -301,7 +301,7 @@ func TestRelay_RestartLosesNothing(t *testing.T) {
 func TestRelay_DuplicateIsHarmless(t *testing.T) {
 	eachOutbox(t, func(t *testing.T, ob testOutbox) {
 		srv := startServer(t)
-		srv.addStream("CATALYST_TEST", "catalyst.>")
+		srv.addStream("CATALYST_ORG", "catalyst.>")
 		a, b := connect(t, srv.url()), connect(t, srv.url())
 		var written []string
 		for i := 0; i < 3; i++ {
@@ -322,7 +322,7 @@ func TestRelay_DuplicateIsHarmless(t *testing.T) {
 			}(bus)
 		}
 		wg.Wait()
-		got := ids(srv.messages("CATALYST_TEST"))
+		got := ids(srv.messages("CATALYST_ORG"))
 		sort.Strings(got)
 		if fmt.Sprint(got) != fmt.Sprint(written) {
 			t.Errorf("the stream holds %v; want each of %v once", got, written)
@@ -341,7 +341,7 @@ func TestRelay_DuplicateIsHarmless(t *testing.T) {
 func TestRelay_RolledBackPublishesNothing(t *testing.T) {
 	ob := pgOutbox{testdb.Open(t)}
 	srv := startServer(t)
-	srv.addStream("CATALYST_TEST", "catalyst.>")
+	srv.addStream("CATALYST_ORG", "catalyst.>")
 	runRelay(t, &Relay{Store: ob, Bus: connect(t, srv.url()), Poll: 20 * time.Millisecond})
 	ctx := context.Background()
 	tx, err := ob.DB().BeginTx(ctx, nil)
@@ -361,7 +361,7 @@ func TestRelay_RolledBackPublishesNothing(t *testing.T) {
 	kept := ob.write(t, testSubject, "acme", `{"n":1}`)
 	waitFor(t, 10*time.Second, "the committed event is published", func() bool { return ob.get(t, kept).PublishedAt != nil })
 	time.Sleep(200 * time.Millisecond)
-	if got := ids(srv.messages("CATALYST_TEST")); fmt.Sprint(got) != fmt.Sprint([]string{kept}) {
+	if got := ids(srv.messages("CATALYST_ORG")); fmt.Sprint(got) != fmt.Sprint([]string{kept}) {
 		t.Errorf("the stream holds %v; want only %s (the rolled-back %s never)", got, kept, gone)
 	}
 	var n int
