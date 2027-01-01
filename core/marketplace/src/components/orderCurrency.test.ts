@@ -119,7 +119,7 @@ it('the billing page of the Organization console shows the credit and each movem
     entries: [entry('a', 13990, 'USD'), entry('b', -13995, 'USD'), entry('c', 4490, 'OMR')],
   }] };
   await show(CreditPage);
-  expect(text()).toContain('OMR 4.490 USD 13.99 available');
+  expect(text()).toContain('OMR 4.490USD 13.99 available'); // one line each
   const moved = Array.from(document.querySelectorAll('.divide-y span')).map((e) => e.textContent?.trim());
   expect(moved).toEqual(['+USD 13.99', '-USD 13.995', '+OMR 4.490']);
 });
