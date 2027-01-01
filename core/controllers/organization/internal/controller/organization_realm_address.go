@@ -6,11 +6,11 @@ package controller
 // person hangs on the id of the account. The link to the Sovereign's realm says
 // whose an account is, whatever address either side has by then. So an account
 // made here goes with its person: it takes the address the person has at the
-// Sovereign as soon as the roster names that one. Until the roster does, the
-// account is set aside: switched off, without an address, named by its id and with
-// the mark setAsideAttribute. Whoever has the old address by then gets an account
-// of their own. Keycloak refuses an address also while another account has it as
-// its user name, so the user name goes with the address.
+// Sovereign as soon as the roster names that one and it is verified there. Until
+// then the account is set aside: switched off, without an address, named by its id
+// and with the mark setAsideAttribute. Whoever has the old address by then gets an
+// account of their own. Keycloak refuses an address also while another account has
+// it as its user name, so the user name goes with the address.
 
 import (
 	"cmp"
@@ -25,7 +25,7 @@ import (
 )
 
 // setAsideAttribute marks an account whose person has an address that the roster
-// does not name yet, with the slug of the Organization.
+// does not name yet, or that is not verified, with the slug of the Organization.
 const setAsideAttribute = "openova.set-aside"
 
 // errOthersAnswer is a read of one account that answered with another one.
@@ -39,13 +39,15 @@ type follower struct {
 	keep     map[string]bool   // no later step parts or removes these
 	nobodys  map[string]bool   // nobody signed in to these, or the person is gone
 	moving   map[string]string // the new address, by the account's id
+	listed   map[string]bool   // the roster names the person's address
+	doubted  map[string]bool   // the person's address is not verified
 }
 
 // follow returns the ids of the accounts that no later step of the pass may part
 // from their person or remove: those set aside, and those that could not be read
 // or moved. It changes accounts to what it wrote.
 func (p *realmPass) follow(ctx context.Context, want map[string]RealmMember, accounts map[string]kcUser, in map[string]map[string]bool) map[string]bool {
-	f := &follower{p, want, accounts, map[string]bool{}, map[string]bool{}, map[string]string{}}
+	f := &follower{p, want, accounts, map[string]bool{}, map[string]bool{}, map[string]string{}, map[string]bool{}, map[string]bool{}}
 	ids := slices.Sorted(maps.Keys(accounts))
 	for _, id := range ids {
 		if p.made(accounts[id]) {
@@ -57,19 +59,24 @@ func (p *realmPass) follow(ctx context.Context, want map[string]RealmMember, acc
 			f.move(ctx, id, to, in)
 		}
 	}
-	waiting := 0
+	unnamed, doubted := 0, 0
 	for _, id := range ids {
 		if u := accounts[id]; f.keep[id] && p.setAside(u) {
 			p.leaveGroups(ctx, u, "", in)
-			if f.moving[id] == "" {
-				waiting++
+			if f.doubted[id] {
+				doubted++
+			} else if !f.listed[id] {
+				unnamed++
 			}
 		}
 	}
-	if waiting > 0 {
-		p.waiting = append(p.waiting, fmt.Errorf("%d of the members' accounts are switched off, because the person's address changed at the Sovereign and spec.owners does not name the new one: "+
-			"whoever keeps the list of owners enters the new address there, and the account goes on with all that the applications keep under it; if the person left, "+
-			"a sovereign-admin removes the account from the Organization's realm, where it carries the attribute %s (runbook 2.13)", waiting, setAsideAttribute))
+	if doubted > 0 {
+		p.waiting = append(p.waiting, fmt.Errorf("%d of the members' accounts are set aside and switched off, because the person's new address is not verified at the Sovereign: "+
+			"a sovereign-admin settles the address there; the accounts carry the attribute %s (runbook 2.13)", doubted, setAsideAttribute))
+	}
+	if unnamed > 0 {
+		p.waiting = append(p.waiting, fmt.Errorf("%d of the members' accounts are set aside and switched off, because spec.owners does not name the address the person has at the Sovereign: "+
+			"bring the two together and the account goes on with its data, or, if the person left, a sovereign-admin removes it from the Organization's realm, where it carries the attribute %s (runbook 2.13)", unnamed, setAsideAttribute))
 	}
 	return f.keep
 }
@@ -84,32 +91,26 @@ func (f *follower) judge(ctx context.Context, u kcUser) {
 	now, aside := person.address(), f.setAside(u)
 	moved := now != u.address() || strings.Contains(u.Username, "@") && !strings.EqualFold(u.Username, now)
 	m, listed := f.roster[now]
+	// Where the roster names the address the account was made for, it may only be
+	// behind. A sign-in writes the new address into the account; the user name
+	// stays.
+	old, behind := f.roster[u.address()]
+	if !behind {
+		old, behind = f.roster[strings.ToLower(u.Username)]
+	}
+	proven := now != "" && person.EmailVerified
+	f.listed[u.ID] = listed && !m.Unproven
+	f.doubted[u.ID] = person.ID != "" && (!proven || m.Unproven)
 	switch {
 	case person.ID == "":
 		f.nobodys[u.ID] = true
-	case now == "" || !person.EmailVerified:
-		f.keep[u.ID] = aside
-	case listed && (m.Held || m.Unproven):
-		f.keep[u.ID] = moved || aside
-	case listed:
-		if moved || aside {
-			f.keep[u.ID], f.moving[u.ID] = true, now
-		}
-	case aside && !u.Enabled:
+	case !moved && !aside:
+	case proven && listed && !m.Held && !m.Unproven:
+		f.keep[u.ID], f.moving[u.ID] = true, now
+	case aside && !u.Enabled, proven && listed, m.Held, behind && old.Held:
 		f.keep[u.ID] = true
-	default:
-		// The roster does not name the person. Where it names the address the
-		// account was made for, it may only be behind. A sign-in writes the new
-		// address into the account; the user name stays.
-		old, behind := f.roster[u.address()]
-		if !behind {
-			old, behind = f.roster[strings.ToLower(u.Username)]
-		}
-		if behind && old.Held {
-			f.keep[u.ID] = true
-		} else if behind || aside {
-			f.putAside(ctx, u)
-		}
+	case aside || listed || behind:
+		f.putAside(ctx, u)
 	}
 }
 

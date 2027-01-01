@@ -82,6 +82,13 @@ func TestAnAccountGoesWithItsPerson(t *testing.T) {
 		roster []RealmMember
 		want   map[string]string
 		waits  bool
+		doubts string // the address that is not verified there
+	}
+	set := func(s string, states ...state) []state {
+		for i := range states[:len(states)-1] {
+			states[i].doubts = s
+		}
+		return states
 	}
 	p1now := map[string]string{now: "p1"}
 	for name, tc := range map[string]struct {
@@ -90,29 +97,50 @@ func TestAnAccountGoesWithItsPerson(t *testing.T) {
 		states   []state
 	}{
 		"both sides changed": {states: []state{
-			{p1now, on(now), map[string]string{"p1": "a <" + now + "> admins"}, false}}},
+			{p1now, on(now), map[string]string{"p1": "a <" + now + "> admins"}, false, ""}}},
 		"the roster is behind, then follows": {states: []state{
-			{map[string]string{now: "p1", old: "p2"}, on(old), map[string]string{"p1": "a <> off"}, true},
-			{map[string]string{now: "p1", old: "p2"}, on(old, now), map[string]string{"p1": "a <" + now + "> admins"}, false}}},
+			{map[string]string{now: "p1", old: "p2"}, on(old), map[string]string{"p1": "a <> off"}, true, ""},
+			{map[string]string{now: "p1", old: "p2"}, on(old, now), map[string]string{"p1": "a <" + now + "> admins"}, false, ""}}},
 		"the roster drops the old address first": {states: []state{
-			{map[string]string{now: "p1", old: "p2"}, on(old), map[string]string{"p1": "a <> off"}, true},
-			{p1now, on(second), map[string]string{"p1": "a <> off"}, true},
-			{p1now, on(now), map[string]string{"p1": "a <" + now + "> admins"}, false}}},
+			{map[string]string{now: "p1", old: "p2"}, on(old), map[string]string{"p1": "a <> off"}, true, ""},
+			{p1now, on(second), map[string]string{"p1": "a <> off"}, true, ""},
+			{p1now, on(now), map[string]string{"p1": "a <" + now + "> admins"}, false, ""}}},
 		"the address of somebody whose account is named so": {second: second, states: []state{
-			{map[string]string{now: "p1", second: "p2"}, on(now, second), map[string]string{"p1": "a <" + now + "> admins", "p2": "b <" + second + "> admins"}, false},
-			{map[string]string{now: "p1", old: "p2"}, on(now, old), map[string]string{"p1": "a <" + now + "> admins", "p2": "b <" + old + "> admins"}, false}}},
+			{map[string]string{now: "p1", second: "p2"}, on(now, second), map[string]string{"p1": "a <" + now + "> admins", "p2": "b <" + second + "> admins"}, false, ""},
+			{map[string]string{now: "p1", old: "p2"}, on(now, old), map[string]string{"p1": "a <" + now + "> admins", "p2": "b <" + old + "> admins"}, false, ""}}},
 		"two persons exchange their addresses": {second: second, states: []state{
-			{map[string]string{old: "p2", second: "p1"}, on(old, second), map[string]string{"p1": "a <" + second + "> admins", "p2": "b <" + old + "> admins"}, false}}},
+			{map[string]string{old: "p2", second: "p1"}, on(old, second), map[string]string{"p1": "a <" + second + "> admins", "p2": "b <" + old + "> admins"}, false, ""}}},
 		"a customer has the new address": {customer: now, states: []state{
-			{p1now, on(now), map[string]string{"p1": "a <" + old + "> admins"}, false}}},
+			{p1now, on(now), map[string]string{"p1": "a <" + old + "> admins"}, false, ""}}},
 		"a customer has the new one and the old one goes on": {customer: now, states: []state{
-			{map[string]string{now: "p1", old: "p2"}, on(now, old), map[string]string{"p1": "a <> admins"}, false}}},
+			{map[string]string{now: "p1", old: "p2"}, on(now, old), map[string]string{"p1": "a <> admins"}, false, ""}}},
+		// The Sovereign has not verified the new address: whichever of the two
+		// the roster names, the account waits for its person, and nobody else
+		// gets it.
+		"a new address nobody proved, the old one listed": {states: set(now,
+			state{map[string]string{now: "p1", old: "p2"}, on(old), map[string]string{"p1": "a <> off"}, true, ""},
+			state{map[string]string{now: "p1", old: "p2"}, on(old, now), map[string]string{"p1": "a <" + now + "> admins"}, false, ""})},
+		"a new address nobody proved, both listed": {states: set(now,
+			state{map[string]string{now: "p1", old: "p2"}, append(on(old), RealmMember{Email: now, Group: realmGroupAdmins, Unproven: true}), map[string]string{"p1": "a <> off"}, true, ""},
+			state{map[string]string{now: "p1", old: "p2"}, on(old, now), map[string]string{"p1": "a <" + now + "> admins"}, false, ""})},
+		"a new address nobody proved, that one listed": {second: second, states: set(now,
+			state{map[string]string{now: "p1", second: "p2"}, append(on(second), RealmMember{Email: now, Group: realmGroupAdmins, Unproven: true}), map[string]string{"p1": "a <> off", "p2": "b <" + second + "> admins"}, true, ""},
+			state{map[string]string{now: "p1", second: "p2"}, on(second, now), map[string]string{"p1": "a <" + now + "> admins", "p2": "b <" + second + "> admins"}, false, ""})},
+		"an exchange, one of the two not proven": {second: second, states: set(second,
+			state{map[string]string{old: "p2", second: "p1"}, append(on(old), RealmMember{Email: second, Group: realmGroupAdmins, Unproven: true}), map[string]string{"p1": "a <> off", "p2": "b <" + old + "> admins"}, true, ""},
+			state{map[string]string{old: "p2", second: "p1"}, on(old, second), map[string]string{"p1": "a <" + second + "> admins", "p2": "b <" + old + "> admins"}, false, ""})},
+		"the address changes twice": {states: []state{
+			{map[string]string{"between@bank.example": "p1", old: "p2"}, on(old), map[string]string{"p1": "a <> off"}, true, ""},
+			{map[string]string{now: "p1", old: "p2"}, on(old, now), map[string]string{"p1": "a <" + now + "> admins"}, false, ""}}},
+		"set aside, then the old address is its person's again": {states: []state{
+			{map[string]string{now: "p1", old: "p2"}, on(old), map[string]string{"p1": "a <> off"}, true, ""},
+			{map[string]string{old: "p1"}, on(old), map[string]string{"p1": "a <" + old + "> admins"}, false, ""}}},
 		"the person left": {states: []state{
-			{map[string]string{now: "p1", second: "p2"}, on(second), map[string]string{}, false}}},
+			{map[string]string{now: "p1", second: "p2"}, on(second), map[string]string{}, false, ""}}},
 		"the address is on the roster and nobody proved it": {states: []state{
-			{p1now, []RealmMember{{Email: now, Unproven: true}}, map[string]string{"p1": "a <" + old + "> admins"}, false}}},
+			{p1now, []RealmMember{{Email: now, Unproven: true}}, map[string]string{"p1": "a <" + old + "> admins"}, false, ""}}},
 		"the Sovereign has not answered for the old one": {states: []state{
-			{p1now, []RealmMember{{Email: old, Held: true}}, map[string]string{"p1": "a <" + old + "> admins"}, false}}},
+			{p1now, []RealmMember{{Email: old, Held: true}}, map[string]string{"p1": "a <" + old + "> admins"}, false, ""}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := &simRealm{}
@@ -124,14 +152,14 @@ func TestAnAccountGoesWithItsPerson(t *testing.T) {
 				s.accounts["c"] = &simAccount{name: "customer", email: tc.customer}
 			}
 			for i, st := range tc.states {
-				s.people = st.people
+				s.people, s.doubted = st.people, st.doubts
 				for pass := range 2 {
 					s.wrote = nil
 					err, waiting := s.passAll(t, true, st.roster...)
 					if tc.customer != "" != errors.Is(err, errAddressTaken) || tc.customer == "" && err != nil {
 						t.Errorf("state %d: refused %v", i, err)
 					}
-					if (waiting != nil) != st.waits || waiting != nil && (strings.Contains(waiting.Error(), "@") || !strings.Contains(waiting.Error(), "spec.owners")) {
+					if (waiting != nil) != st.waits || waiting != nil && (strings.Contains(waiting.Error(), "@") || !strings.Contains(waiting.Error(), map[bool]string{true: "spec.owners", false: "not verified"}[st.doubts == ""])) {
 						t.Errorf("state %d: waits %v, want %v", i, waiting, st.waits)
 					}
 					if got := s.whose(); !reflect.DeepEqual(got, st.want) {
