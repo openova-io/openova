@@ -35,7 +35,11 @@
 #      $CI/push/built-to is the main whose images are all built. Only a green end moves it, so a
 #      chain that was refused, failed or died leaves its pushes behind it, and the next chain judges
 #      and builds everything since built-to before it cuts. A refused commit so holds every later
-#      cut until a person has judged it and the newest to-rerun ran green, which moves built-to.
+#      cut until a person has judged it: one that starts an image build until the newest to-rerun ran
+#      green, which moves built-to; one that starts none until `ownci push-judge -accept` has marked
+#      it (FND-715), and then the next batch is cut.
+#      $CI/push/failing is one line while the same workflow stops one chain after another: how many
+#      chains in a row, the commit of the first, the workflow. It goes when that workflow is green.
 #      The cut itself refuses an image built from a commit that its base does not contain.
 # A commit whose message holds [skip ci] (or [ci skip], [no ci], [skip actions], [actions skip])
 # starts no other workflow, as on GitHub; check-release-owned-lines.yaml runs for it all the same
@@ -255,6 +259,28 @@ all_built() {
   [ "$(cat "$CI/push/$start/rest-built" 2> /dev/null)" = "$from" ] &&
     [ "$(cat "$CI/push/$start/to-rerun" 2> /dev/null)" = "OWNCI_PUSH_BEFORE=$from sh $here/run-push.sh $start $only" ]
 }
+# counted <workflow>: its end counts for $FAILING: any of a push's chain, and the release itself.
+FAILING="$CI/push/failing"
+counted() {
+  [ "$first" = -dispatch ] || return 0
+  [ "$1" = "$CUT" ] || [ "$1" = release-train.yaml ]
+}
+# fails_again <workflow>: counts the failure, and says the count from the second one on.
+fails_again() {
+  counted "$1" || return 0
+  tries=0
+  since=""
+  was=""
+  if [ -s "$FAILING" ]; then read -r tries since was < "$FAILING"; fi
+  if [ "$was" != "$1" ]; then
+    tries=0
+    since="$sha"
+  fi
+  tries=$((tries + 1))
+  echo "$tries $since $1" > "$FAILING.new"
+  mv "$FAILING.new" "$FAILING"
+  [ "$tries" = 1 ] || echo "; it stopped $tries chains in a row, the first at $since"
+}
 # end_of_batch: what a chain does last (header item 5), one item at a time.
 # A chain that only judged [skip ci] commits built nothing and cuts nothing: a cut that failed is
 # tried again with the next batch, not with every commit of the ledger's timer.
@@ -285,6 +311,8 @@ end_of_batch() {
   if contains "$start" "$built"; then
     echo "$start" > "$BUILT.new"
     mv "$BUILT.new" "$BUILT"
+    # Every build up to here is green; the cut and the train are not judged by that.
+    if [ -s "$FAILING" ] && ! grep -q -E " ($CUT|release-train.yaml)\$" "$FAILING"; then rm -f "$FAILING"; fi
   fi
   if [ "$auto" = 0 ] || skips "$start"; then return 0; fi
   cut=1
@@ -503,11 +531,16 @@ while [ -s "$chain" ]; do
           again="${again}${again:+; }$sha, run $run"
           break
         fi
+        # FND-715: a person has judged each refused commit, and none starts an image build.
+        if grep -q -x accepted "$run/judged.txt"; then continue; fi
         refused="${refused}${refused:+; }$sha, run $run"
         continue
       fi
       failed="$wf ($event of $sha), run $run"
       break 2
+    fi
+    if counted "$wf" && grep -q -s -x -E "[0-9]+ [0-9a-f]+ $wf" "$FAILING" && ! grep -q -E '"dry_run": *"true"' "$run/event.json"; then
+      rm -f "$FAILING"
     fi
     if [ "$wf" = "$OWNED_CHECK" ] && [ "$event" = push ]; then
       ownci push-judge -ci "$CI" -run "$run" -before "$before" -sha "$sha" -here "$here" -range "$run/range.log" -passed > "$run/judged.txt" || {
@@ -536,7 +569,7 @@ if [ -n "$again" ]; then
   log "JUDGED AGAIN by the poller, at its next poll or after GitHub's rate limit resets (GitHub's API could not answer; none of their release workflows ran): $again"
 fi
 if [ -n "$failed" ]; then
-  log "STOPPED at the first failure: $failed"
+  log "STOPPED at the first failure: $failed$(fails_again "${failed%% (*}")"
   log "not started: $(wc -l < "$chain") item(s): $(tr '\n' ';' < "$chain")"
   exit 1
 fi
