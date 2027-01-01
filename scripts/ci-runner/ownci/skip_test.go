@@ -89,6 +89,7 @@ func playRound(t *testing.T, tool, path string, listed bool, change func(string)
 			r.selection = after("-select")
 		}
 	}
+	var err error
 	if r.all, err = readSelection(filepath.Join(run, "selection-all.tsv")); err != nil {
 		t.Fatal(err)
 	}
