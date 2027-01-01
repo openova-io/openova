@@ -1,0 +1,30 @@
+{{- /*
+The registration at the platform's Keycloak. A bridge of the platform reads it, makes the client and hands its
+secret over as the Secret <release>-oidc. One client for the website and the console: a person is one user in
+both, and the console asks its own list of administrators. Nothing of the client's roles is read.
+*/ -}}
+{{- if include "iogrid.bound" . }}
+{{- $signIn := include "iogrid.signIn" . | fromJson }}
+{{- if $signIn.issuer }}
+{{- $web := include "iogrid.url" (dict "root" . "name" "web") }}
+{{- $admin := include "iogrid.url" (dict "root" . "name" "admin") }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-sso-registration
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iogrid.labels" (dict "root" . "name" "sign-in") | nindent 4 }}
+    sso.openova.io/app-registration: {{ $signIn.client }}
+data:
+  realm: {{ last (splitList "/" $signIn.issuer) }}
+  client.json: |
+    {{- dict "clientId" $signIn.client "name" "ioGrid" "enabled" true "publicClient" false "standardFlowEnabled" true
+        "directAccessGrantsEnabled" false "fullScopeAllowed" false
+        "redirectUris" (list (printf "%s/api/auth/callback/organization" $web) (printf "%s/api/auth/callback/organization" $admin))
+        "webOrigins" (list $web $admin) "defaultClientScopes" (list "basic" "email" "profile") | toJson | nindent 4 }}
+  externalSecret.json: |
+    {{- dict "name" (printf "%s-oidc" .Release.Name) "namespace" .Release.Namespace
+        "data" (list (dict "secretKey" "client-secret" "property" "client_secret")) | toJson | nindent 4 }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,164 @@
+{{- /*
+ServiceAccount, Deployment, Service and disruption budget of every service of the product, from the table
+iogrid.workloads. Recreate, where the table does not say rolling: two pods of such a service would do harm side by
+side (../../README.md, "Copies"). An update stops each one for some seconds; machines and phones connect again by
+themselves. The workloads that are off have no pod, but a Service, so a caller gets
+an answer at once.
+*/ -}}
+{{- if include "iogrid.bound" . }}
+{{- $root := . }}
+{{- range $name, $w := include "iogrid.workloads" . | fromYaml }}
+{{- $me := dict "root" $root "name" $name }}
+{{- $with := dict "root" $root "name" $name "database" (ternary $w.database "" (hasKey $root.Values.bindings ($w.database | default "-"))) }}
+{{- $app := eq (int $w.port) 3000 }}
+{{- $copies := ternary 0 (int ($w.copies | default 1)) ($w.idle | default false) }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $root.Release.Name }}-{{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels: {{- include "iogrid.labels" $me | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $root.Release.Name }}-{{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels: {{- include "iogrid.labels" $me | nindent 4 }}
+spec:
+  replicas: {{ $copies }}
+  revisionHistoryLimit: 3
+  {{- if $w.rolling }}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  {{- else }}
+  strategy: {type: Recreate}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "iogrid.selector" $me | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "iogrid.labels" $me | nindent 8 }}
+        {{- if has "cache" ($w.uses | default list) }}{{ with include "iogrid.clientLabels" $root }}{{ trim . | nindent 8 }}{{ end }}{{ end }}
+      {{- if not $app }}
+      annotations:
+        # Every Go service has its measurements there. The two applications have none.
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+        {{- if eq $name "vpn-gateway" }}
+        checksum/config: {{ $root.Files.Get "files/blocklist.txt" | sha256sum }}
+        {{- end }}
+      {{- end }}
+    spec:
+      {{- include "iogrid.podSpec" $me | nindent 6 }}
+      {{- if $w.rolling }}
+      # The 10 s below, and up to 25 s that a service gives the calls under way.
+      terminationGracePeriodSeconds: 45
+      {{- end }}
+      {{- if gt $copies 1 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "iogrid.selector" $me | nindent 14 }}
+      {{- end }}
+      {{- if $app }}
+      # The image exists for this processor only.
+      nodeSelector: {kubernetes.io/arch: amd64}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "iogrid.image" $me | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: {{ ternary 3000 8080 $app }}}
+            {{- if eq $name "workloads-svc" }}
+            - {name: forwarder, containerPort: 9091}
+            {{- else if eq $name "proxy-gateway" }}
+            - {name: tls, containerPort: 8443}
+            {{- end }}
+          env:
+            {{- include "iogrid.env" $me | trim | nindent 12 }}
+          {{- if $w.rolling }}
+          lifecycle: {preStop: {sleep: {seconds: 10}}}
+          {{- end }}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            {{- if $w.blind }}
+            initialDelaySeconds: 15
+            {{- end }}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources: {{- toYaml (get $root.Values.resources $name) | nindent 12 }}
+          securityContext: {{- include "iogrid.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            {{- include "iogrid.mounts" $with | trim | nindent 12 }}
+            {{- if eq $name "vpn-gateway" }}
+            - {name: blocklist, mountPath: /etc/iogrid, readOnly: true}
+            {{- end }}
+      volumes:
+        {{- include "iogrid.volumes" $with | trim | nindent 8 }}
+        {{- if eq $name "vpn-gateway" }}
+        - {name: blocklist, configMap: {name: {{ $root.Release.Name }}-blocklist}}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $root.Release.Name }}-{{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels: {{- include "iogrid.labels" $me | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "iogrid.selector" $me | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ ternary 3000 8080 $app }}
+      targetPort: http
+      {{- if $w.h2c }}
+      # The gateway speaks HTTP/2 to it: a machine keeps a stream open in both directions.
+      appProtocol: kubernetes.io/h2c
+      {{- end }}
+    {{- if eq $name "workloads-svc" }}
+    - {name: forwarder, port: 9091, targetPort: forwarder}
+    {{- else if eq $name "proxy-gateway" }}
+    - {name: tls, port: 443, targetPort: tls}
+    {{- end }}
+{{- if gt $copies 1 }}
+---
+# A node that is emptied takes one of them at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $root.Release.Name }}-{{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels: {{- include "iogrid.labels" $me | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {{- include "iogrid.selector" $me | nindent 6 }}
+{{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-blocklist
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "iogrid.labels" (dict "root" . "name" "vpn-gateway") | nindent 4 }}
+data:
+  blocklist.txt: |
+    {{- .Files.Get "files/blocklist.txt" | nindent 4 }}
+{{- end }}
