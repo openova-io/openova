@@ -163,9 +163,11 @@ data "aws_route_table" "cloud" {
 }
 
 # This pool's machines that exist now, found by their names: one name for each
-# machine of a fixed pool, one for all the machines of a scaling group.
+# machine of a fixed pool, one for all the machines of a scaling group. A fixed
+# pool asks for the routes alone; a pool with bounds also for its largest size,
+# which is why it reads them at a largest size of 0 as well (scaling.tf).
 data "aws_instances" "pool" {
-  count                = local.size_max > 0 && length(data.aws_route_table.cloud) == 1 ? 1 : 0
+  count                = local.bounded || (local.size_max > 0 && length(data.aws_route_table.cloud) == 1) ? 1 : 0
   instance_state_names = ["pending", "running", "stopping", "stopped"]
   filter {
     name   = "tag:Name"

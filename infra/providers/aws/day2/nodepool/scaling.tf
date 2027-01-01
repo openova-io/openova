@@ -31,6 +31,21 @@ locals {
   # file this module makes for a region on its own registry has none. A file
   # that cannot be read is not taken.
   no_registry_login = try(!contains(keys(yamldecode(local.registry_mirror_yaml)), "configs"), false)
+  # A machine is drained before it ends, also when the largest size falls below
+  # the machines that stand: the cloud would end the surplus at once, without a
+  # drain. So the group's largest size is never written below them. It follows
+  # them down with each reconcile of the pool's Workspace, while the autoscaler,
+  # which evicts a machine's Pods first and keeps their disruption budgets, ends
+  # one after the other. It takes a machine whose Pods fit elsewhere and none
+  # other, so for that time a machine counts as removable however full it is:
+  # the threshold is the share of the machine its Pods may ask for, and 1 is all
+  # of it.
+  standing  = length(try(data.aws_instances.pool[0].ids, []))
+  shrinking = local.bounded && local.standing > var.max_replicas
+  drain_tags = {
+    for option in ["scaledownutilizationthreshold", "scaledowngpuutilizationthreshold"] :
+    "${local.scaler_prefix}/node-template/autoscaling-options/${option}" => "1" if local.shrinking
+  }
 
   # The tags of the group's machines. The provider's default tags reach neither
   # a scaling group nor the machines it starts.
@@ -42,19 +57,19 @@ locals {
   # What the autoscaler reads on the group: that it is its own (the region's
   # autoscaler asks for the installation's id), and what a node of a pool that
   # has none now would carry. The label openova.io/region is not here: its key
-  # names the product, which no tag of this cloud may. A label of the pool that
-  # names it is left out for the same reason: the nodes carry it all the same.
-  # Of two taints with one key a tag holds one.
+  # names the product, which no tag of this cloud may. A label or a taint of the
+  # pool that names it is refused below. Of two taints with one key a tag holds
+  # one.
   scaler_prefix = "k8s.io/cluster-autoscaler"
   product_words = "(?i)openova|catalyst"
-  scaler_labels = { for k, v in local.labels : k => v if !contains(keys(var.node_labels), k) || !can(regex(local.product_words, "${k}=${v}")) }
   scaler_tags = merge(
     {
       "${local.scaler_prefix}/enabled"              = "true"
       "${local.scaler_prefix}/${var.deployment_id}" = "owned"
     },
-    { for k, v in merge(local.scaler_labels, { "${local.tag_key_prefix}/role" = "worker" }) : "${local.scaler_prefix}/node-template/label/${k}" => v },
+    { for k, v in merge(local.labels, { "${local.tag_key_prefix}/role" = "worker" }) : "${local.scaler_prefix}/node-template/label/${k}" => v },
     { for k, v in { for t in var.node_taints : t.key => "${t.value}:${t.effect}"... } : "${local.scaler_prefix}/node-template/taint/${k}" => v[0] },
+    local.drain_tags,
   )
 }
 
@@ -137,16 +152,21 @@ resource "aws_launch_template" "pool" {
       condition     = local.no_registry_login
       error_message = "The node registry file of region ${var.region_code} brings the login of a registry, or cannot be read, and the launch template of a scaling group would keep that login. A pool with min_replicas and max_replicas needs a region that pulls from its own registry (sovereign_consume local)."
     }
-    # Left out of the tags like a label, a taint would let the autoscaler start
-    # machines for Pods that do not tolerate it.
+    # Left out of the tags, a label would keep the pool at 0 machines for a Pod
+    # that selects it, and a taint would let the autoscaler start machines for
+    # Pods that do not tolerate it.
+    precondition {
+      condition     = alltrue([for k, v in var.node_labels : !can(regex(local.product_words, "${k}=${v}"))])
+      error_message = "The labels of a pool with bounds are tags of its scaling group, and no tag of this cloud names the product: give labels with keys and values of your own instead of ${join(", ", [for k, v in var.node_labels : "${k}=${v}" if can(regex(local.product_words, "${k}=${v}"))])}."
+    }
     precondition {
       condition     = alltrue([for t in var.node_taints : !can(regex(local.product_words, "${t.key}=${t.value}"))])
       error_message = "The taints of a pool with bounds are tags of its scaling group, and no tag of this cloud names the product: give taints with keys and values of your own."
     }
     # The cloud's own limits for tags: 50 for one group, 128 characters for a key.
     precondition {
-      condition     = length(local.machine_tags) + length(local.scaler_tags) <= 50 && alltrue([for k in keys(local.scaler_tags) : length(k) <= 128])
-      error_message = "The labels and taints of a pool with bounds are tags of its scaling group, which takes 50 tags with keys of at most 128 characters: give fewer labels and taints, and keys of at most ${128 - length("${local.scaler_prefix}/node-template/label/")} characters."
+      condition     = length(local.machine_tags) + length(local.scaler_tags) + (local.shrinking ? 0 : 2) <= 50 && alltrue([for k in keys(local.scaler_tags) : length(k) <= 128])
+      error_message = "The labels and taints of a pool with bounds are tags of its scaling group, which takes 50 tags with keys of at most 128 characters, two of them kept for the time the pool shrinks: give fewer labels and taints, and keys of at most ${128 - length("${local.scaler_prefix}/node-template/label/")} characters."
     }
   }
 }
@@ -164,10 +184,15 @@ resource "aws_autoscaling_group" "pool" {
 
   name                = local.pool_id
   min_size            = var.min_replicas
-  max_size            = var.max_replicas
+  max_size            = max(var.max_replicas, local.standing)
   desired_capacity    = var.replicas
   vpc_zone_identifier = [local.subnet]
   health_check_type   = "EC2"
+
+  # The cloud itself takes no machine to reach a smaller number, also when the
+  # autoscaler added one between the count of the machines and this write. The
+  # autoscaler names the machine it ends, which this does not hinder.
+  protect_from_scale_in = true
 
   # The plan does not wait for the machines: the autoscaler may change their
   # number meanwhile, and the nodes themselves show whether they joined.
@@ -202,8 +227,8 @@ resource "aws_autoscaling_group" "pool" {
   }
 
   lifecycle {
-    # The number between the bounds is the autoscaler's. A largest size below
-    # it, or a smallest size above it, moves it: the cloud does that itself.
+    # The number between the bounds is the autoscaler's. A smallest size above
+    # it moves it: the cloud does that itself.
     ignore_changes = [desired_capacity]
   }
 }
@@ -216,7 +241,10 @@ resource "aws_autoscaling_group" "pool" {
 # the pinned autoscaler makes for such a group and no more: the groups, their
 # scaling activities, and the sizes of the machine types. The test
 # tests/scaling.tftest.hcl holds the list; a new autoscaler version that asks
-# for another read needs a decision, not a line here.
+# for another read needs a decision, not a line here. Which calls the pinned
+# version makes, and when, is written in
+# platform/cluster-autoscaler-aws/cloud-calls.yaml; a test compares it with this
+# policy and turns red on another version until the list was read again.
 data "aws_instance" "control_plane" {
   count = local.scaler_region ? 1 : 0
   filter {

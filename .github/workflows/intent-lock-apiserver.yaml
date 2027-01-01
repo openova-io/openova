@@ -68,6 +68,8 @@ on:
       - 'infra/providers/*/variables.tf'
       - 'infra/providers/**/cloudinit-worker.tftpl'
       - 'infra/providers/aws/node-image/build-user-data.tftpl'
+      - 'infra/providers/aws/day2/nodepool/scaling.tf'
+      - 'platform/cluster-autoscaler-aws/cloud-calls.yaml'
       - 'platform/bge/chart/**'
       - 'platform/cert-manager-issuers/chart/**'
       - 'platform/cert-manager-powerdns-webhook/chart/Chart.yaml'

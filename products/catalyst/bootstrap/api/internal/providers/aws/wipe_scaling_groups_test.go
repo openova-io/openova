@@ -208,7 +208,7 @@ func notVerified(t *testing.T, res *providers.WipeResult, parts ...string) {
 	}
 }
 
-// The groups go first, then their templates, then the machines; every page and
+// The groups go first, then their templates, then the destroy; every page and
 // every region is read, and another installation's pool stays.
 func TestWipe_RemovesTheScalingGroupsBeforeTheMachines(t *testing.T) {
 	f := &poolCloud{}
@@ -219,10 +219,10 @@ func TestWipe_RemovesTheScalingGroupsBeforeTheMachines(t *testing.T) {
 	f.pool("eu-central-1", "c", sweptDeployment)
 	res, _ := f.wipe(t, nil, "eu-west-1", "eu-central-1", "eu-west-1")
 
-	if want := []string{"a", "b", "lt-a", "lt-b", "c", "lt-c", "destroy"}; !slices.Equal(f.log, want) {
+	if want := []string{"a", "b", "c", "lt-a", "lt-b", "lt-c", "destroy"}; !slices.Equal(f.log, want) {
 		t.Errorf("the wipe did %v, want %v", f.log, want)
 	}
-	if got := res.ProviderPurge; !slices.Equal(got[groupKind], []string{"b", "a", "c"}) || !slices.Equal(got[templateKind], []string{"lt-a", "lt-b", "lt-c"}) {
+	if got := res.ProviderPurge; !slices.Equal(got[groupKind], []string{"a", "b", "c"}) || !slices.Equal(got[templateKind], []string{"lt-a", "lt-b", "lt-c"}) {
 		t.Errorf("reported as deleted: %v", got)
 	}
 	if res.DisksLeft || !res.VerifiedZeroOrphans || len(res.ResidualOrphans) != 0 || len(f.parts) != 2 {
@@ -271,25 +271,28 @@ func TestWipe_AGroupThatKeepsComingBackIsNotVerified(t *testing.T) {
 	notVerified(t, res, "eu-west-1")
 }
 
-// A group that cannot be deleted is named, and its template stays with it.
+// A group that cannot be deleted is named, its template stays with it, and the
+// destroy does not run.
 func TestWipe_NamesTheGroupItCouldNotDelete(t *testing.T) {
 	f := &poolCloud{}
 	a, _ := f.pool("eu-west-1", "a", sweptDeployment)
 	a.refuseDelete = true
 	res, _ := f.wipe(t, nil, "eu-west-1")
-	notVerified(t, res, "eu-west-1", "scaling groups", "a is left", "it is still listed")
-	if got := res.ResidualOrphans; !slices.Equal(got[groupKind], []string{"a"}) || !slices.Equal(got[templateKind], []string{"lt-a"}) {
+	notVerified(t, res, "eu-west-1", "scaling groups", "a is left", "it is still listed", "ValidationError", "destroy not run")
+	if got := res.ResidualOrphans; !slices.Equal(got[groupKind], []string{"a"}) {
 		t.Errorf("left: %v", got)
 	}
-	if slices.Contains(f.log, "lt-a") {
-		t.Error("the template of a group that stands was deleted")
+	if slices.Contains(f.log, "lt-a") || slices.Contains(f.log, "destroy") {
+		t.Errorf("with a group that stands the wipe did %v", f.log)
 	}
-	if f.reads != 2*scalingReads {
-		t.Errorf("%d reads, want %d: the wait is bounded", f.reads, 2*scalingReads)
+	if f.reads != poolLooks {
+		t.Errorf("%d reads, want %d: the wait is bounded", f.reads, poolLooks)
 	}
 }
 
-// A list that is refused or cannot be read is never an empty list.
+// A list that is refused or cannot be read is never an empty list. Groups that
+// are not known stop the destroy, but for a key that has no right to read them:
+// no later try would end the installation.
 func TestWipe_AListThatCannotBeReadIsNotVerified(t *testing.T) {
 	const groups, templates = "DescribeAutoScalingGroups", "DescribeLaunchTemplates"
 	unnamed := "<Tags><member><Key>" + volumeDeploymentTag + "</Key><Value>" + sweptDeployment + "</Value></member></Tags>"
@@ -309,8 +312,9 @@ func TestWipe_AListThatCannotBeReadIsNotVerified(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			res, progress := f.wipe(t, nil, "eu-west-1")
 			notVerified(t, res, "eu-west-1", "cannot be read")
-			if !res.TofuDestroyed || !strings.Contains(strings.Join(progress, "\n"), "before the destroy: eu-west-1") {
-				t.Errorf("the destroy ran %v, progress %v", res.TofuDestroyed, progress)
+			runs := strings.HasPrefix(name, "templates") || name == "groups refused"
+			if res.TofuDestroyed != runs || runs != strings.Contains(strings.Join(progress, "\n"), "before the destroy: eu-west-1") {
+				t.Errorf("the destroy ran %v, want %v, progress %v", res.TofuDestroyed, runs, progress)
 			}
 		})
 	}
