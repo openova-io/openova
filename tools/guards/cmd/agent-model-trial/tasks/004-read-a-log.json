@@ -1,0 +1,20 @@
+{
+  "schema": "openova.io/agent-model-trial/v1",
+  "id": "004-read-a-log",
+  "title": "answer a question from a log file",
+  "prompt": "requests.log in the current folder holds one JSON object on each line, and a few lines that are cut or are not JSON; skip those. Write the file answer.json with one JSON object: the key slowest_path holds the path whose requests with a status below 500 have the highest mean of the field ms, and the key errors holds an object with the number of requests with a status of 500 or above for each path that has at least one. A path is counted without its query string.",
+  "files": {
+    "requests.log": "{\"path\":\"/orders?page=1\",\"status\":200,\"ms\":120}\n{\"path\":\"/orders?page=2\",\"status\":200,\"ms\":180}\n{\"path\":\"/login\",\"status\":500,\"ms\":9000}\nstarting worker 4\n{\"path\":\"/login\",\"status\":200,\"ms\":90}\n{\"path\":\"/report\",\"status\":503,\"ms\":4000}\n{\"path\":\"/orders\",\"status\":502,\"ms\":10}\n{\"path\":\"/export\",\"status\":404,\"ms\":160}\n{\"path\":\"/login?next=/orders\",\"status\":504,\"ms\":30\n{\"path\":\"/login?next=/orders\",\"status\":504,\"ms\":30}\n{\"path\":\"/export?all\",\"status\":200,\"ms\":130}\n{\"path\":\"/orders\",\"status\":200,\"ms\":159}\n"
+  },
+  "checks": [
+    {
+      "files": {},
+      "run": ["python3", "-m", "json.tool", "--sort-keys", "--compact", "answer.json"],
+      "stdin": "",
+      "stdout": "{\"errors\":{\"/login\":2,\"/orders\":1,\"/report\":1},\"slowest_path\":\"/orders\"}\n"
+    }
+  ],
+  "reference": {
+    "answer.json": "{\"slowest_path\": \"/orders\", \"errors\": {\"/login\": 2, \"/orders\": 1, \"/report\": 1}}\n"
+  }
+}
