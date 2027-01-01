@@ -24,15 +24,11 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
+	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 )
 
-// The labels the signup funnel writes on the Organizations it makes
-// (catalyst-api org_tenant_org_cr.go): only those carry the substrate.
 const (
-	orgSourceLabel      = "openova.io/source"
-	orgSourceFunnel     = "org-tenant-funnel"
-	orgTenantIDLabel    = "openova.io/tenant-id"
 	ownDomainCondition  = "OwnDomainValidated"
 	ownDomainLookupWait = 5 * time.Second
 )
@@ -48,21 +44,14 @@ const retiredSourceHoldReason = "RetiredSourceLive"
 var errRetiredSourceLive = errors.New("the retired source " + sourcehandover.Namespace + "/" + sourcehandover.Name +
 	" is not suspended and may still apply the Organization's Keycloak and Certificate; the controller writes them once it is suspended or gone")
 
-// isFunnelOrg reports whether the signup funnel made org and gives its tenant id.
-func isFunnelOrg(org *orgapi.Organization) (string, bool) {
-	if org.Labels[orgSourceLabel] != orgSourceFunnel {
-		return "", false
-	}
-	id := strings.TrimSpace(org.Labels[orgTenantIDLabel])
-	return id, id != ""
-}
-
 // orgTenantInputs returns the inputs of the per-Organization Keycloak and
-// Certificate, or nil for an Organization the funnel did not make. An error
+// Certificate, or nil for an Organization without a sign-in of its own
+// (orgsignin.Own: the rule the application controller reads too; who created
+// the Organization never counts). An error
 // (an unreadable or invalid mail setting) stops the render, as it stopped the
 // overlay's: a realm is never written with a relay guessed.
 func (r *Reconciler) orgTenantInputs(ctx context.Context, org *orgapi.Organization) (*gitops.OrgTenantInputs, error) {
-	id, ok := isFunnelOrg(org)
+	id, ok := orgsignin.Own(org.Labels)
 	if !ok {
 		return nil, nil
 	}
@@ -77,13 +66,9 @@ func (r *Reconciler) orgTenantInputs(ctx context.Context, org *orgapi.Organizati
 	} else if live {
 		return nil, errRetiredSourceLive
 	}
-	parent := strings.TrimSpace(org.Spec.TenantPublic.ParentDomain)
-	if parent == "" {
-		parent = strings.TrimSpace(org.Spec.SovereignRef)
-	}
 	in := &gitops.OrgTenantInputs{
 		TenantID:     id,
-		ParentDomain: parent,
+		ParentDomain: orgsignin.Pool(org.Spec.TenantPublic.ParentDomain, org.Spec.SovereignRef, r.SovereignFQDN),
 		OwnDomain:    org.Spec.TenantPublic.OwnDomain,
 		CompanyName:  strings.TrimSpace(org.Spec.DisplayName),
 	}
@@ -105,7 +90,7 @@ func (r *Reconciler) orgTenantInputs(ctx context.Context, org *orgapi.Organizati
 // (clusters/_template/bootstrap-kit/09-keycloak.yaml). Its
 // spec.chart.spec.version is the ONE source of the bp-keycloak version of every
 // Organization's own Keycloak (CTL-208): a kit bump moves both, and the watch
-// on this release re-renders every funnel Organization.
+// on this release re-renders every Organization with a sign-in of its own.
 const (
 	kitKeycloakNamespace = "flux-system"
 	kitKeycloakName      = gitops.OrgTenantKeycloakRelease // the kit's release bears the same name
@@ -252,14 +237,14 @@ func relayPortNumber(s string) (int, bool) {
 	return n, true
 }
 
-// ownDomainValidatedCondition is the own-domain check of a funnel Organization
+// ownDomainValidatedCondition is the own-domain check of an Organization
 // that brought its own domain: console.<ownDomain> must be a CNAME to the
 // Sovereign or to one of the names the funnel accepted (a suffix match, as
 // catalyst-api's ValidateBYOCNAME). ok is false for any other Organization,
 // which carries no such condition. The Certificate renders either way; the
 // condition says, in plain words, why it can or cannot be issued yet.
 func (r *Reconciler) ownDomainValidatedCondition(ctx context.Context, org *orgapi.Organization) (orgapi.Condition, bool) {
-	if _, funnel := isFunnelOrg(org); !funnel {
+	if _, ok := orgsignin.Own(org.Labels); !ok {
 		return orgapi.Condition{}, false
 	}
 	own := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(org.Spec.TenantPublic.OwnDomain), "."))

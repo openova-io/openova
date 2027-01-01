@@ -97,6 +97,37 @@ func TestBucketAcrossReplicas(t *testing.T) {
 	}
 }
 
+// One caller sends the codes of two sign-in pages. A crowd at the one must not
+// shut the other out, in Valkey or while it is away.
+func TestAnAllowanceHasItsOwnBucket(t *testing.T) {
+	for name, b := range map[string]*Buckets{
+		"valkey": replica(t, slow()),
+		"local":  New(failing{}, slow(), &fixed{now: time.Unix(1_800_000_000, 0)}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			console := Ask{CallerID: fresh(t), Channel: "mail", Credential: true}
+			shop := console
+			shop.Allowance = "storefront"
+			for i := range 2 {
+				if !take(t, b, shop).Allowed {
+					t.Fatalf("storefront code %d of a burst of 2 refused", i+1)
+				}
+			}
+			if take(t, b, shop).Allowed {
+				t.Fatal("the storefront has no limit")
+			}
+			for i := range 2 {
+				if !take(t, b, console).Allowed {
+					t.Fatalf("console code %d of a burst of 2 refused: the storefront used up its limit", i+1)
+				}
+			}
+			if take(t, b, console).Allowed {
+				t.Fatal("the console has no limit")
+			}
+		})
+	}
+}
+
 func TestBucketFillsAgain(t *testing.T) {
 	limits := slow()
 	limits.Notices = Rate{Burst: 1, Every: 300 * time.Millisecond}

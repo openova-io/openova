@@ -57,6 +57,10 @@ dependencies:
   - name: nats
     version: "1.2.0"
     repository: "https://nats-io.github.io/k8s/helm/charts"
+    # Off in an instance of a product (platformInstance: false), which has a
+    # server of its own form (templates/product-*.yaml). A condition whose value
+    # is not set leaves the dependency on.
+    condition: platformInstance
   - name: nack
     # #4347 — bumped 0.29.0 -> 0.34.0: the jetstream-controller Deployment
     # template gained an HTTP /healthz + /readyz probe block (gated on the
@@ -67,4 +71,11 @@ dependencies:
     # are unchanged-compatible.
     version: "0.34.0"
     repository: "https://nats-io.github.io/k8s/helm/charts"
-    condition: nack.enabled
+    # The first of the two that is set decides: an instance of a product never
+    # starts the controller, which watches the whole cluster.
+    condition: platformInstance,nack.enabled
+  # The credential of a product's instance: born in OpenBao, mounted as a file.
+  # A library: it renders nothing by itself.
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"

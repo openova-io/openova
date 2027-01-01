@@ -9,6 +9,7 @@ package huawei
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -31,9 +32,11 @@ var (
 // Preflight implements providers.Preflighter: first the VPC quota
 // (checkVPCQuota), whose refusal fails the prov; then the egress EIPs of every
 // region, the NAT's and the primary control plane's (chooseNATAddresses, Wave
-// 5.93 #2445), returned as imports for the engine. A failed choice is reported
-// and does not fail the prov: OpenTofu then allocates those EIPs itself, as it
-// did before the choice existed.
+// 5.93 #2445), returned as imports for the engine. When the cloud has no public
+// address to give up to the end of the wait, the prov ends with the cloud's own
+// answer (CLD-605), and a run that ended (a wipe) ends here too. Any other failed
+// choice is reported and does not fail the prov: OpenTofu then allocates those
+// EIPs itself, as it did before the choice existed.
 func (p *Provider) Preflight(ctx context.Context, in providers.PreflightInput) (providers.PreflightResult, error) {
 	progress := in.Progress
 	if progress == nil {
@@ -43,6 +46,10 @@ func (p *Provider) Preflight(ctx context.Context, in providers.PreflightInput) (
 		return providers.PreflightResult{}, err
 	}
 	imports, err := chooseNAT(ctx, in.Spec, in.InState, progress)
+	var none *noAddressError
+	if errors.As(err, &none) || (err != nil && ctx.Err() != nil) {
+		return providers.PreflightResult{}, err
+	}
 	if err != nil {
 		progress("NAT EIP pre-flight failed (non-fatal — OpenTofu allocates the NAT and control-plane EIPs; cloudinit may stall on harbor.openova.io if one is blocklisted): " + err.Error())
 		return providers.PreflightResult{}, nil
@@ -105,6 +112,9 @@ func (p *Provider) checkVPCQuota(ctx context.Context, in providers.PreflightInpu
 //   - "conflict in the request" on an EIP, VPC or other create (Waves 5.143
 //     and 5.149): the project's pool is at its cap until a prior wipe's
 //     deletes propagate.
+//   - an EIP refused because the cloud has no address to give, where the
+//     provider passes the cloud's own answer on (noAddressFree, CLD-605). For a
+//     409 it prints "conflict in the request" alone.
 //   - VPC.2030 (Wave 5.158, #2527): the NAT plane has not seen a new EIP yet.
 //   - "Provider produced inconsistent result after apply" (#3142).
 //
@@ -113,13 +123,16 @@ func (p *Provider) checkVPCQuota(ctx context.Context, in providers.PreflightInpu
 func (p *Provider) ClassifyApplyError(stderr string) providers.ApplyErrorClass {
 	has := func(s string) bool { return strings.Contains(stderr, s) }
 	conflict := has("conflict in the request") && (has("error allocating EIP") || has("error creating"))
-	retryable := has("Common.0021") || has("CollectInfoTask-fail") || conflict || has("VPC.2030") ||
+	noAddress := has("error allocating EIP") && noAddressFree(stderr)
+	retryable := has("Common.0021") || has("CollectInfoTask-fail") || conflict || noAddress || has("VPC.2030") ||
 		has("Provider produced inconsistent result after apply")
 	if !retryable {
 		return providers.ApplyErrorClass{}
 	}
 	reason := "HCS Common.0021 (CollectInfoTask-fail)"
 	switch {
+	case noAddress && poolSoldOut(stderr):
+		reason = "HCS EIP pool sold out"
 	case has("error allocating EIP"):
 		reason = "HCS EIP-conflict (quota / propagation)"
 	case has("error creating VPC"):

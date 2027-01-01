@@ -392,7 +392,9 @@ func installationProfile(t *testing.T, edit ...func(string) string) *cloudprofil
 func TestWipe_PassesTheInstallationToTheDestroy(t *testing.T) {
 	origDestroy, origEP, origOBS := tofuDestroy, endpointFor, obsEndpointFor
 	t.Cleanup(func() { tofuDestroy, endpointFor, obsEndpointFor = origDestroy, origEP, origOBS })
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"scaling_groups":[],"scaling_configurations":[]}`))
+	}))
 	t.Cleanup(srv.Close)
 	endpointFor = func(string, string, string) string { return srv.URL }
 	obsEndpointFor = func(string, string) string { return strings.TrimPrefix(srv.URL, "http://") }

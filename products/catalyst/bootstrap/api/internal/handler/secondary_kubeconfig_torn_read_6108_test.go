@@ -39,11 +39,16 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 )
 
 // ---------------------------------------------------------------------------
 // Rung 3 — the store must not be able to PRODUCE a prefix.
 // ---------------------------------------------------------------------------
+
+// tornReadBytes leaves room for the names and escapes around the document in a report.
+const tornReadBytes = kubeconfigroute.MaxReportBytes * 3 / 4
 
 // TestSecondaryKubeconfigStore_ConcurrentReaderNeverSeesAPrefix_6108 is the
 // atomicity proof, driven through the REAL receiver — the site that wrote the
@@ -57,8 +62,9 @@ import (
 // goes through the atomic store (temp + fsync + rename); rename(2) within a
 // directory is atomic, so a prefix cannot be observed at all.
 //
-// The payload is large enough that the write cannot complete inside a single
-// scheduler slice; the reader samples continuously. Any observation that is a
+// The payload is as large as the route takes (kubeconfigroute.MaxReportBytes);
+// the control below proves that a torn write of that size is seen.
+// The reader samples continuously. Any observation that is a
 // strict prefix of either document, or is neither, is a torn read.
 func TestSecondaryKubeconfigStore_ConcurrentReaderNeverSeesAPrefix_6108(t *testing.T) {
 	dir := t.TempDir()
@@ -67,8 +73,8 @@ func TestSecondaryKubeconfigStore_ConcurrentReaderNeverSeesAPrefix_6108(t *testi
 
 	// Two complete, DISTINCT documents. Both are usable kubeconfigs, so the
 	// only thing under test is whether a reader can catch the store mid-write.
-	prev := bulkKubeconfig("prev", 1<<20)
-	next := bulkKubeconfig("next", 1<<20)
+	prev := bulkKubeconfig("prev", tornReadBytes)
+	next := bulkKubeconfig("next", tornReadBytes)
 	mustWrite(t, path, prev)
 
 	var stop atomic.Bool
@@ -131,8 +137,8 @@ func TestSecondaryKubeconfigStore_NonAtomicWriteDoesTear_6108(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "control-nonatomic.yaml")
 
-	prev := bulkKubeconfig("prev", 1<<20)
-	next := bulkKubeconfig("next", 1<<20)
+	prev := bulkKubeconfig("prev", tornReadBytes)
+	next := bulkKubeconfig("next", tornReadBytes)
 	mustWrite(t, path, prev)
 
 	var stop atomic.Bool

@@ -16,6 +16,10 @@
 #       installs, in the namespace allow-opentelemetry selects, on a port F2
 #       opens; the Organization's Namespace carries the label the rule reads.
 #   F4  With opentelemetry not enforced, allow-opentelemetry is not rendered.
+#   F5  The collector reads the metrics port of the continuum controller, from
+#       which the alert on a region whose loss is not covered is made: one rule
+#       out on 9090/TCP, to that controller alone, and one rule in, on that
+#       controller alone, from the collector's namespace.
 #
 # Usage: bash tests/collector-otlp-flow.sh [CHART_DIR]
 # Needs: bash, helm, yq v4. No cluster.
@@ -87,6 +91,16 @@ is "F4 with opentelemetry not enforced, allow-opentelemetry is not rendered" \
   "$(yq -N 'select(.metadata.name == "allow-opentelemetry") | .metadata.name' "$TMP/other.yaml" | grep -c -x allow-opentelemetry || true)" "0"
 is "F4 that render holds the policy of the namespace it enforces, allow-catalyst-system" \
   "$(yq -N 'select(.kind == "CiliumClusterwideNetworkPolicy") | .metadata.name' "$TMP/other.yaml" | grep -c -x allow-catalyst-system || true)" "1"
+
+# F5 — both ends of the read, whole.
+metrics='[{"ports":[{"port":"9090","protocol":"TCP"}]}]'
+same "F5 the collector may reach 9090/TCP of the continuum controller and of nothing else" \
+  "$(yq -o=json -I=0 '[.spec.egress[] | select(.toPorts[].ports[].port == "9090")]' "$TMP/allow.yaml")" \
+  "[{\"toEndpoints\":[{\"matchLabels\":{\"io.kubernetes.pod.namespace\":\"catalyst-system\",\"app.kubernetes.io/name\":\"continuum-controller\"}}],\"toPorts\":$metrics}]"
+yq ea -o=json -I=0 '[select(.kind == "CiliumClusterwideNetworkPolicy") | (.spec, .specs[]) | .endpointSelector.matchLabels as $on | .ingress[] | select(.toPorts[].ports[].port == "9090") | {"on": $on, "in": .}]' "$TMP/other.yaml" > "$TMP/in.json"
+same "F5 in namespace catalyst-system 9090/TCP is open on the continuum controller alone, from the collector's namespace alone" \
+  "$(cat "$TMP/in.json")" \
+  "[{\"on\":{\"io.kubernetes.pod.namespace\":\"catalyst-system\",\"app.kubernetes.io/name\":\"continuum-controller\"},\"in\":{\"fromEndpoints\":[{\"matchLabels\":{\"io.kubernetes.pod.namespace\":\"$selected\"}}],\"toPorts\":$metrics}}]"
 
 if [ "$fails" -ne 0 ]; then
   printf '%d check(s) failed\n' "$fails"

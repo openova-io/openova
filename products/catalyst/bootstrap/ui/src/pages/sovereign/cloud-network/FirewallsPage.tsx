@@ -34,6 +34,7 @@ import {
   implementationOf,
   joinRows,
   lastProofText,
+  nodeText,
   LEVELS,
   MODES,
   NO_FIREWALL,
@@ -162,6 +163,15 @@ function FirewallRow({ row, onEdit }: { row: Row; onEdit: (remove: boolean) => v
           <td className={cell} data-testid={`fw-ready-${id}`}>
             {readyText(live)}
             {live?.status?.reason ? <span className="ml-1 text-[var(--color-text-dim)]">({live.status.reason})</span> : null}
+            {live?.status?.nodes?.length ? (
+              <ul className="mt-1 text-xs" aria-label="Edge nodes at the last proof" data-testid={`fw-nodes-${id}`}>
+                {live.status.nodes.map((n) => (
+                  <li key={n.name} title={n.detail} className={n.state === 'Running' ? 'text-[var(--color-text-dim)]' : 'text-[var(--color-warn)]'}>
+                    {nodeText(n)}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </td>
           <td className={cell} data-testid={`fw-proof-${id}`}>
             {lastProofText(live)}

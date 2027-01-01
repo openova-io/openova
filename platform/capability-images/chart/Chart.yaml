@@ -1,0 +1,27 @@
+apiVersion: v2
+name: bp-capability-images
+version: 0.1.0
+appVersion: "n/a"
+description: |
+  The order "images first, then the workload" for a capability that is
+  switched on after the cutover. The cutover copies the platform and the
+  capabilities that are switched on; this chart runs `sovereign-ops
+  capability-images` as a post-install and post-upgrade hook, which holds the
+  signed release against the region's own registry, copies what a switched-on
+  capability still lacks and verifies the signature. The releases that run
+  the workload of a capability depend on this one, so none of them starts
+  before its images are in the Sovereign's own registry.
+type: application
+keywords:
+  - catalyst
+  - blueprint
+  - registry
+  - sovereignty
+  - bootstrap-kit
+  - gate
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io
+annotations:
+  # The chart wraps no upstream chart: it renders one Job of our own image.
+  catalyst.openova.io/no-upstream: "true"

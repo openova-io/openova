@@ -22,7 +22,7 @@ const goodToken = "good-agent-token"
 
 // peekable is shaped as a compact token with a kid and an agent's claims; the rig refuses it.
 var peekable = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"k7"}`)) + "." +
-	base64.RawURLEncoding.EncodeToString([]byte(`{"org_id":"acme","agent":"helper"}`)) + ".c2ln"
+	base64.RawURLEncoding.EncodeToString([]byte(`{"org_id":"acme","agent":"helper","jti":"j-7"}`)) + ".c2ln"
 
 var helper = auth.Caller{Subject: "agent:acme/helper", Principals: []string{"user:alice@acme.example", "org:members"}}
 
@@ -128,7 +128,7 @@ func TestTheCallerNeedsAnAgentToken(t *testing.T) {
 		{"another scheme", "Basic " + goodToken, "reason=\"no bearer token\"", "", nil},
 		{"an empty bearer", "Bearer   ", "reason=\"no bearer token\"", "", nil},
 		{"a refused token", "Bearer forged", "reason=\"the signature does not verify\"", "", []string{"forged"}},
-		{"a refused token with a kid and subject", "Bearer " + peekable, "reason=\"the signature does not verify\" kid=k7 subject=agent:acme/helper", "", []string{peekable}},
+		{"a refused token with a kid and subject", "Bearer " + peekable, "reason=\"the signature does not verify\" kid=k7 subject=agent:acme/helper tokenId=j-7", "", []string{peekable}},
 	}
 	for _, c := range cases {
 		c.message, c.challenge = `msg="call refused" method=POST path=/mcp `+c.message, `Bearer realm="cortex"`

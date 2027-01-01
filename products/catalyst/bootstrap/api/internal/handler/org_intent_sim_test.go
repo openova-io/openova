@@ -33,7 +33,7 @@ const orgSimFQDN = "otech.example"
 type orgFluxSim struct {
 	*fake.Writer
 	cluster func() dynamic.Interface
-	off     bool // when true a commit is not applied: a delete answers 202
+	off     bool  // when true a commit is not applied: a delete answers 202
 	hold    bool  // when true a delete leaves the object marked for deletion, as the finalizers do
 	fail    error // when set every commit fails with it
 	once    sync.Once

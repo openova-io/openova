@@ -25,6 +25,7 @@ const (
 	volumeDriverValue   = "true"
 	volumeFree          = "available"
 	volumeKind          = "volumes"
+	sweptKind           = "volumes of the storage driver" // in the kinds read
 )
 
 // A disk turns free a while after its machine is gone, and a deleted one is
@@ -66,6 +67,14 @@ func (v ec2Volume) of(deploymentID string) bool {
 // left, and every region it could not read. It reports whether it read every
 // region and left no disk. It runs only after a destroy that ended well.
 func (p *Provider) sweepVolumes(ctx context.Context, spec providers.WipeSpec, out *providers.WipeResult, progress func(string)) bool {
+	read := false
+	defer func() {
+		if read {
+			out.KindsRead = append(out.KindsRead, sweptKind)
+		} else {
+			out.KindsNotRead = append(out.KindsNotRead, sweptKind)
+		}
+	}()
 	var regions []string
 	for _, r := range spec.Recorded.Regions {
 		regions = appendNew(regions, strings.TrimSpace(r.CloudRegion))
@@ -80,6 +89,7 @@ func (p *Provider) sweepVolumes(ctx context.Context, spec providers.WipeSpec, ou
 		return false
 	}
 	clean := true
+	read = true
 	for _, region := range regions {
 		deleted, left, err := p.sweepRegion(ctx, c, region, spec.DeploymentID)
 		clean = clean && len(left) == 0 && err == nil
@@ -97,6 +107,7 @@ func (p *Provider) sweepVolumes(ctx context.Context, spec providers.WipeSpec, ou
 			}
 		}
 		if err != nil {
+			read = false
 			out.Errors = append(out.Errors, fmt.Sprintf("%s: the disks of the storage driver are not known: %v", region, err))
 		}
 	}

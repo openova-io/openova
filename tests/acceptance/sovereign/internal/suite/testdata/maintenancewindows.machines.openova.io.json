@@ -1,0 +1,1 @@
+{"apiVersion": "machines.openova.io/v1alpha1", "kind": "MaintenanceWindow", "metadata": {"namespace": "catalyst-infra"}, "spec": {"timeZone": "UTC", "spans": [{"days": ["su"], "start": "02:00", "duration": "3h"}]}}

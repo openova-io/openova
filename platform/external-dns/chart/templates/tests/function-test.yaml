@@ -1,7 +1,7 @@
 {{- /*
 Function test of bp-external-dns (docs/RUNBOOKS.md section 4.5). `helm test` runs it.
 
-external-dns reads Services, Ingresses and HTTPRoutes (its sources) and
+external-dns reads Services and HTTPRoutes (its sources) and
 writes their names into PowerDNS. Every failed read of a source adds one to
 its counter external_dns_source_errors_total. The test sends GET /metrics to
 the subchart's Service <fullname>.<namespace>.svc.cluster.local:<external-dns.service.port, default 7979>.

@@ -16,7 +16,7 @@ func twoClouds(t *testing.T) *fixture {
 	f := newFixture(t, "supplied")
 	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("aws")
 	f.peer.data[bootPath] = map[string]string{"aws-access-key-id": "aws-ak"}
-	f.withFiles("terraform.tfstate", "dep-1~r1/terraform.tfstate", "dep-1~r1/tofu-state/u/terraform.tfstate")
+	f.withFiles("terraform.tfstate", "tofu-state/provisioner-access/terraform.tfstate", "dep-1~r1/terraform.tfstate", "dep-1~r1/tofu-state/u/terraform.tfstate")
 	f.tookOver("u")
 	return f
 }

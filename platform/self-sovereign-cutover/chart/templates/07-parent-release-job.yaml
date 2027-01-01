@@ -9,15 +9,19 @@ records in the cutover's status ConfigMap (release.<name>: done):
                      no key and reads one of the Sovereign in every region's
                      bootstrap Secret. Mode minted puts the own key there, waits
                      for the drivers (bringup) and revokes the bootstrap key.
+                     Each further cloud is asked for its own key first.
   access-revoke      each further region gets the installation's own login
                      region-peer (kept in OpenBao) and is reached with it; then
                      parent-bootstrap goes in every region and handover-peer in
                      each further one, which must refuse the parent's login.
+                     On more than one cloud, what the creation opened for the
+                     parent is closed on each and read back.
   session-key-renew  the console API makes a new key for its sessions: one signed
                      before is refused in every region.
   release-call       one call to the parent's finalise endpoint with the custody
                      bundle's release token, once every cloud's state is planned
-                     in the own bucket; the custody report is stored in OpenBao
+                     in the own bucket and, on more than one, every cloud
+                     accepts the own key; the custody report is stored in OpenBao
                      and a key the parent goes on knowing is marked as shared.
   custody-proof      the bootstrap key is rejected (mode minted), no account of
                      the parent is left in any region, its report holds nothing
@@ -73,8 +77,11 @@ data:
           - --peer-kubeconfigs-secret={{ .Values.secondaryRegions.kubeconfigSecretName }}
           - --catalyst-api-url={{ .Values.egressTest.independenceProof.apiURL }}
           - --propagate-deadline={{ int .Values.stepTimeouts.parentReleasePropagateSeconds }}s
+        env:
+          - {name: CATALYST_API_TOKEN_FILE, value: /var/run/secrets/catalyst-api/token}
         volumeMounts:
           - {name: work, mountPath: /work}
+          - {name: catalyst-api-token, mountPath: /var/run/secrets/catalyst-api, readOnly: true}
           - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
           - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
           - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
@@ -90,12 +97,8 @@ data:
     volumes:
       - name: work
         emptyDir: {medium: Memory, sizeLimit: 16Mi}
-      - name: openbao-token
-        projected:
-          sources:
-            - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}
+      - {name: openbao-token, projected: {sources: [{serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}}]}}
+      {{- /* SEC-639: made for the two routes of the console API this step calls (the audience). */}}
+      - {name: catalyst-api-token, projected: {sources: [{serviceAccountToken: {audience: catalyst-parent-release, expirationSeconds: 3600, path: token}}]}}
       - {name: openbao-listener-ca, configMap: {name: openbao-listener-ca, optional: true}}
-      - name: secondary-kubeconfigs
-        secret:
-          secretName: {{ .Values.secondaryRegions.kubeconfigSecretName }}
-          optional: true
+      - {name: secondary-kubeconfigs, secret: {secretName: {{ .Values.secondaryRegions.kubeconfigSecretName | quote }}, optional: true}}

@@ -45,13 +45,23 @@ routeNamespaces:
 sharedGateway:
   httpsPort: 443
   httpPort: 80
+  # Whether the firewall's front was seen on the public ports of every edge node
+  # (NET-629). Until then the listeners keep the public pair, whatever inner pair
+  # stands above. Written by the cluster itself, in the ConfigMap
+  # sovereign-firewall-ports that the HelmRelease reads; nobody sets it by hand.
+  frontReady: false
 
 # Console Gateway listener ports (#4706). Standard :443/:80 on Hetzner
 # (hostNetwork off); Huawei cloud-init overrides to 8443/8080 so the two
-# Gateways don't collide under hostNetwork.
+# Gateways don't collide under hostNetwork. Behind a firewall of its own
+# (NET-634) this Gateway has two inner ports, 8445 / 8082: the front then
+# holds the 8443 / 8080 its load balancer sends to.
 consoleGateway:
   httpsPort: 443
   httpPort: 80
+  # As sharedGateway.frontReady, from the ConfigMap
+  # sovereign-console-firewall-ports.
+  frontReady: false
   # hostPrefixes (#5341) — the 2-label host set the dedicated console Gateway
   # serves, one specific listener pair per entry (NOT a `*.<fqdn>` wildcard —
   # a wildcard here collides with the shared gateway's own `*.<fqdn>` filter

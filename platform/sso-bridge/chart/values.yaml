@@ -71,13 +71,16 @@ reconcile:
   # underlying calls are idempotent.
   timeoutSeconds: 120
 
-# Keycloak admin endpoint (SEC-224). The address, realm, client id, master
-# realm and admin user are plain values. The two secret values are files:
-# the client secret of the catalyst-api-server service account and the
-# master realm's admin password, mounted from the Secrets catalyst-api-server
-# and keycloak-admin of this namespace (generatedSecrets below). The
-# reconciler reads both files at the start of every tick, so a changed value
-# reaches it without a Pod roll (the kubelet refreshes a mounted Secret).
+# Keycloak admin endpoint (SEC-224). The address, realm and client id are
+# plain values. The secret value is a file: the client secret of the
+# catalyst-api-server service account, mounted from the Secret
+# catalyst-api-server of this namespace (generatedSecrets below). The
+# reconciler reads it at the start of every tick, so a changed value reaches
+# it without a Pod roll (the kubelet refreshes a mounted Secret).
+# That client works in the platform's realm only. In the realm of an
+# Organization the reconciler works as the realm's own registrar client,
+# which the organization-controller makes and stores in OpenBao for it
+# (ADR-0069; openbao.workloadRole below).
 keycloak:
   # The in-cluster Keycloak Service of bp-keycloak (release keycloak in
   # namespace keycloak).
@@ -87,11 +90,6 @@ keycloak:
   realm: sovereign
   # The service-account client of the sovereign realm.
   serviceAccountClientId: catalyst-api-server
-  # G117.5-followup #2914: the master realm and its admin user, used ONLY by
-  # provision_org_realm's POST /admin/realms call (master-realm-only
-  # `create-realm` role).
-  masterRealm: master
-  masterAdminUser: admin
 
 # Which namespaces may register sign-in clients in the platform's own realm
 # (keycloak.realm) with a ConfigMap labelled sso.openova.io/app-registration.
@@ -110,17 +108,12 @@ appRegistration:
   releaseNamespaces:
     # The platform's own releases of the bootstrap kit.
     - flux-system
-  # A ConfigMap that creates an Organization's realm is read only from these.
-  realmNamespaces:
-    # bp-keycloak renders the per-Organization realm ConfigMaps here.
-    - keycloak
 
-# SEC-224: the two keycloak values this reconciler reads, each a reader copy
-# that bp-keycloak's seed Job writes in every region
-# (openova/apps/sso-bridge/<name>/e<epoch>); here they are only read (source
-# external) into Secrets of this namespace and mounted as files. The epochs
-# equal the ones of bp-keycloak's values catalyst-api-server and
-# keycloak-admin.
+# SEC-224: the keycloak value this reconciler reads, a reader copy that
+# bp-keycloak's seed Job writes in every region
+# (openova/apps/sso-bridge/<name>/e<epoch>); here it is only read (source
+# external) into a Secret of this namespace and mounted as a file. The epoch
+# equals the one of bp-keycloak's value catalyst-api-server.
 generatedSecrets:
   catalyst-api-server:
     delivery: synced
@@ -132,16 +125,6 @@ generatedSecrets:
       type: Opaque
       data:
         client-secret: "{{ .password }}"
-  keycloak-admin:
-    delivery: synced
-    source: external
-    registerId: keycloak-admin-sso-bridge-reader
-    writer: "the seed Job of bp-keycloak, as a reader copy of keycloak/keycloak-admin"
-    epoch: 2
-    template:
-      type: Opaque
-      data:
-        password: "{{ .password }}"
 
 # OpenBao endpoint. Default matches platform/external-secrets-stores
 # values.yaml `clusterSecretStore.server`.
@@ -166,6 +149,11 @@ openbao:
   # projected token for audience openbao; it can never read that path.
   producer:
     role: producer-sso-bridge
+  # ADR-0069: the role with which every workload reads its own mounted values
+  # (bp-openbao, policy workload). With it, and the same projected token, the
+  # reconciler reads the registrar client of an Organization's realm at
+  # mounted/data/sso-bridge/sa/sso-bridge-reconciler/realm-registrar-<slug>/e1.
+  workloadRole: workload
 
 # Operator email override. If empty (default) the reconciler reads the
 # value from the per-Sovereign sovereign-fqdn ConfigMap key `orgEmail`

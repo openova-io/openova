@@ -75,8 +75,10 @@ objectStorageEndpoint: ""
 # The registry the vulnerability-database project of this region's Harbor
 # pulls through from, a URL (ORIGIN_REGISTRY_SCHEME and ORIGIN_REGISTRY_HOST
 # of contract C5; slot 19 creates the project from the same keys). The allow
-# file of harbor names its host on the URL's port. Empty, or a URL without a
-# host (the slot's value while ORIGIN_REGISTRY_HOST is empty): no rule.
+# file of harbor names its host on the URL's port; an address in place of a name
+# is admitted as a node of this cluster too, because Cilium never matches a node
+# by its address. Empty, or a URL without a host (the slot's value while
+# ORIGIN_REGISTRY_HOST is empty): no rule.
 originRegistry: ""
 
 # The address of the kit of a Sovereign that was made from a candidate, a URL

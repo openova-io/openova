@@ -13,6 +13,11 @@ agents-<Organization> in the Substrate's namespace. The Substrate places an
 agent by the placement labels of a pool, in whatever namespace the pool is, and
 the Harness needs a pool of its name beside it: kagent-default stays there,
 without the labels and with no worker.
+
+The snapshots go to the Organization's own path of the store. The removal of
+the Organization clears that path (core/controllers/organization/internal/
+controller/agent_snapshots.go), and agent-snapshot-location-policy.yaml refuses
+a Harness or a SandboxTemplate that names another one.
 */ -}}
 {{- if not .Values.cluster }}
 {{- $wp := .Values.workerPool }}
@@ -30,7 +35,7 @@ spec:
     workerPoolRef:
       name: kagent-default
     snapshotPolicy:
-      location: s3://ate-snapshots/kagent/
+      location: s3://ate-snapshots/kagent/{{ .Release.Namespace }}/
 ---
 apiVersion: ate.dev/v1
 kind: WorkerPool

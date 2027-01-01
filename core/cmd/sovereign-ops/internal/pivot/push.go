@@ -24,7 +24,8 @@ import (
 // noClear ends the sentence of a failed read or push of the bucket's state.
 const noClear = "nothing is pushed in clear: OpenTofu writes no state it cannot encrypt with the transit key " + transitKey + " of this Sovereign's OpenBao"
 
-// custodyPath is the bootstrap run's folder, stored at the hand-over; read only.
+// custodyPath is the bootstrap run's folder, stored at the hand-over. The steps
+// of the cutover read it; dropUsedBundle removes it when the cutover is over.
 const custodyPath = custodybundle.Path
 
 // custodyFile returns one file of the custody bundle.

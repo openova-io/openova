@@ -80,8 +80,8 @@ const catalogEditGitBranch = blueprintBranch // "main"
 // The aggregator repo + branch reuse the SAME local Gitea repo the Organization
 // tenant gitops chain bootstraps (`openova/openova`, seeded pre-cutover by
 // the chart's repo-bootstrap hook + clonable by Flux via catalyst-gitea-
-// token basic-auth, #3454). A DEDICATED branch is immune to the cutover-
-// gitea-mirror Job's `git push --mirror --force` of `main` (same isolation
+// token basic-auth, #3454). A DEDICATED branch is immune to a
+// mirror's `git push --mirror --force` of `main` (same isolation
 // rationale as the Organization `org-tenants` branch, TBD-C18e).
 const (
 	// catalogSovereignAggOrg/Repo — the local Gitea repo holding the Flux-

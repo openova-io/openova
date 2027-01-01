@@ -26,7 +26,10 @@
 # A CronJob and not a Job: the local Gitea may start later than this folder, a
 # new release brings a new tag, and the writer region may move. In a follower
 # region it is suspended (SECONDARY_HR_SUSPEND); the writer's Gitea carries the
-# repository there.
+# repository there. A provider pack without a module for a Workspace
+# (infra/providers/<pack>/day2) suspends it in every region with its constant
+# PACK_PUSH_SUSPEND (ConfigMap provider-variables): nothing reads the repository
+# there.
 #
 # Namespace catalyst: the login of the local Gitea (gitea-admin-secret) is
 # reflected to that namespace alone. The pod asks nothing of the API server.
@@ -43,7 +46,7 @@ metadata:
 spec:
   schedule: "*/10 * * * *"
   timeZone: Etc/UTC
-  suspend: ${SECONDARY_HR_SUSPEND:=false}
+  suspend: ${PACK_PUSH_SUSPEND:=${SECONDARY_HR_SUSPEND:=false}}
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 300
   successfulJobsHistoryLimit: 1

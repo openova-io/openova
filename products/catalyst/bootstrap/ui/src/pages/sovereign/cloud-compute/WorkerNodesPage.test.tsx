@@ -97,6 +97,21 @@ describe('WorkerNodesPage', () => {
     expect(body.textContent).toContain('10.0.1.10')
   })
 
+  it('shows the version of a cluster, and unknown while the cluster reports none (CTL-616)', async () => {
+    const data = structuredClone(infrastructureTopologyFixture)
+    data.topology.regions[0].clusters[0].version = 'v1.99.7'
+    renderPage(data)
+    const row = await screen.findByTestId('cloud-worker-nodes-row-node-eu-w-0')
+    expect(row.textContent).toContain('v1.99.7')
+    fireEvent.click(row)
+    expect(providerOf('cloud-worker-nodes-detail-version')).toBe('v1.99.7')
+    cleanup()
+    data.topology.regions[0].clusters[0].version = ''
+    renderPage(data)
+    fireEvent.click(await screen.findByTestId('cloud-worker-nodes-row-node-eu-w-0'))
+    expect(providerOf('cloud-worker-nodes-detail-version')).toBe('unknown')
+  })
+
   it('shows unknown as the provider of a region that has none, else the provider of the region (CLD-123)', async () => {
     expect(named).not.toBe('')
     renderPage(noProvider)

@@ -130,6 +130,10 @@ spec:
       ports:
         - port: 5432
           protocol: TCP
+        # The instances' metrics: whether the other region streams from the
+        # writer, and how far behind it is (ADR-0054).
+        - port: {{ .Values.cnpgPair.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
 {{- end }}
 {{- if gt (len .Values.cnpgPair.networkPolicy.crossRegionPeerClusters) 0 }}
 ---
@@ -247,6 +251,20 @@ spec:
         - port: {{ .Values.cnpgPair.networkPolicy.operatorMetricsPort }}
           protocol: TCP
 {{- include "cnpg-pair.openbaoIngress" . }}
+{{- if .Values.cnpgPair.networkPolicy.continuumControllerNamespace }}
+    # The continuum-controller of this region reads the metrics of this half
+    # too: after a move the writer is here (ADR-0054).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.cnpgPair.networkPolicy.continuumControllerNamespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.cnpgPair.networkPolicy.continuumControllerPodLabels | nindent 14 }}
+      ports:
+        - port: {{ .Values.cnpgPair.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
+{{- end }}
 {{- if gt (len .Values.cnpgPair.networkPolicy.crossRegionPeerClusters) 0 }}
 ---
 # CROSS-REGION DR (#4846): the PRIMARY region's Pods (streaming to this replica

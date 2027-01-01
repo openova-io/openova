@@ -236,10 +236,11 @@ func lossDrill(p *writerlease.Promoter) *drill.Drill {
 }
 
 // wire gives the controller what the writer lease knows: the promoted region,
-// whether the commits move by themselves once the writer region is lost,
-// and the loss drill.
+// which region holds the lease at the moment it is asked, which region may
+// confirm writes without the other one, and the loss drill.
 func wire(c *controller.Controller, p *writerlease.Promoter) {
-	c.PromotedFrom, c.GitWriterMoves = p.PromotedFrom, p.Auto
+	c.PromotedFrom, c.GitWriter = p.PromotedFrom, p.Holder.Writer
+	c.Rights = p.Rights()
 	c.Drill = lossDrill(p).Step
 }
 

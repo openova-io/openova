@@ -99,3 +99,39 @@ func TestStreamLinesTee_ReadsPastALineTooLongToScan(t *testing.T) {
 		t.Fatal("the writer still blocks: the pipe was not read to its end")
 	}
 }
+
+// CLD-605: when the run ends, OpenTofu gets an interrupt and the time to write
+// its state; one that does not end is killed after tofuStopTime.
+func TestRunTofu_AnEndedRunInterruptsThenKills(t *testing.T) {
+	stop := tofuStopTime
+	t.Cleanup(func() { tofuStopTime = stop })
+	for _, row := range []struct {
+		name, trap string
+		stop       time.Duration
+		state      bool
+	}{
+		{"writes its state", "trap 'echo state > state; exit 1' INT", time.Minute, true},
+		{"does not end", "trap '' INT", 200 * time.Millisecond, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tofuStopTime = row.stop
+			dir := t.TempDir()
+			writeScript(t, filepath.Join(dir, "tofu"), "#!/bin/sh\n"+row.trap+"\necho ready\nwhile :; do sleep 0.05; done\n")
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			began := time.Now()
+			err := (&Provisioner{}).runTofu(ctx, dir, []string{"apply"}, func(_, _, msg string) {
+				if msg == "ready" {
+					cancel()
+				}
+			})
+			if err == nil || time.Since(began) > 30*time.Second {
+				t.Fatalf("err %v after %s", err, time.Since(began))
+			}
+			if _, err := os.Stat(filepath.Join(dir, "state")); (err == nil) != row.state {
+				t.Errorf("state written: %v; want %v", err == nil, row.state)
+			}
+		})
+	}
+}

@@ -127,9 +127,6 @@ func findCondition(status map[string]interface{}, condType string) (map[string]i
 	return nil, false
 }
 
-
-
-
 // A dr-spine / raft Continuum has no spec.cnpgPair (no synchronous cnpg
 // standby). Its status must pass through UNTOUCHED — the fix is scoped to
 // the cnpg-pair path only.

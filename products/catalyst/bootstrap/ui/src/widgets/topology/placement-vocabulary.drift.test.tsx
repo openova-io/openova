@@ -63,7 +63,7 @@ describe('#3375 DoD-1 — one placement vocabulary, every FE surface', () => {
 
   // UAT row 60 — the multi-region PARTITION of the same vocabulary. Three
   // surfaces gate on it (the create dialog, the install page, and the
-  // catalyst-api's Go mirror placementModeRequiresMultipleRegions), and a
+  // catalyst-api's Go mirror placementmode.SeveralRegions), and a
   // mode that lands on the wrong side of it is a DR posture placed over one
   // region — accepted, reported Ready, with no standby and no Continuum.
   it('MULTI_REGION_MODES is exactly the canonical set MINUS singleton', () => {

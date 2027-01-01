@@ -9,7 +9,7 @@
 #
 # The job sets up what the guards need: a checkout of two commits (several guards compare
 # with the first parent of the commit under test), Python 3.12 with PyYAML, the Go of
-# tools/guards, two versions of Helm, the Kyverno CLI, and the commit the scanner of
+# tools/guards, two versions of Helm, the Kyverno CLI, OpenTofu, and the commit the scanner of
 # provider leaks is held against; bash, git, jq, yq and kubectl are the runner's. A guard
 # that needs another tool (Node), the Go of another module (but release-image-list, which
 # needs the render of the kit) or a secret, or that reads the pull request itself, runs
@@ -80,6 +80,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/kyverno-cli"
           tar -xzf "$RUNNER_TEMP/kyverno.tar.gz" -C "$RUNNER_TEMP/kyverno-cli" kyverno
           "$RUNNER_TEMP/kyverno-cli/kyverno" version
+      # The one pin of versions.env, which is also the version of infra-*-tofu.yaml. It is not put
+      # on the PATH: a guard whose tests plan with it names its folder in its manifest.
+      - name: Install the OpenTofu of the check machines (pinned, checksum-verified)
+        run: |
+          . scripts/ci-runner/versions.env
+          curl -fsSL -o "$RUNNER_TEMP/opentofu.tar.gz" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.tar.gz"
+          echo "${TOFU_SHA256}  $RUNNER_TEMP/opentofu.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/opentofu"
+          tar -xzf "$RUNNER_TEMP/opentofu.tar.gz" -C "$RUNNER_TEMP/opentofu" tofu
+          "$RUNNER_TEMP/opentofu/tofu" version
       # The commit whose totals provider-leaks knows. It leaves the checkout, which the other
       # guards read.
       - name: Set up the commit of the known answer of provider-leaks

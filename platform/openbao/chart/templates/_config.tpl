@@ -144,19 +144,39 @@ path "{{ .kv }}/data/sec-g10-drill/canary" {
 }
 {{ end -}}
 
-{{- /* ADR-0015 #7067 — ESO mints its push token for the peers. */ -}}
+{{- /* ADR-0015 #7067, SEC-640 — the push token for the peers. The account
+eso-reader of a namespace mints it (role eso-ns); the token names that
+namespace. */ -}}
 {{- define "openbao.policy.openbao-peer-token" -}}
 path "identity/oidc/token/{{ .aud }}" {
   capabilities = ["read"]
 }
 {{ end -}}
 
-{{- /* ADR-0015 #7067 — what a PEER region's token may do here. No delete. */ -}}
+{{- /* SEC-640 — the name of the former region-wide push policy. No role names
+it any more: openbao.policy.openbao-peer-push-from below took its place. The
+reconciler deletes nothing, so the name stays in the desired state, as a
+refusal that also holds for a token issued before the upgrade. */ -}}
 {{- define "openbao.policy.openbao-peer-push" -}}
 path "{{ .kv }}/data/{{ .apps }}/*" {
-  capabilities = ["create", "update", "read"]
+  capabilities = ["deny"]
 }
 path "{{ .kv }}/metadata/{{ .apps }}/*" {
+  capabilities = ["deny"]
+}
+{{ end -}}
+
+{{- /* ADR-0015 #7067, SEC-640 — what a push from peer region .peer may do
+here: write and read back below the namespace that its token names (alias
+metadata openova_namespace of mount jwt-peer-<peer>; the reconciler puts that
+mount's accessor in place of AUTH_ACCESSOR_OF(...)), in the apps prefix alone.
+No list, no delete. A token that names no namespace reaches nothing. */ -}}
+{{- define "openbao.policy.openbao-peer-push-from" -}}
+{{- $n := printf "{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-%s).metadata.openova_namespace}}" .peer -}}
+path "{{ .kv }}/data/{{ .apps }}/{{ $n }}/*" {
+  capabilities = ["create", "update", "read"]
+}
+path "{{ .kv }}/metadata/{{ .apps }}/{{ $n }}/*" {
   capabilities = ["create", "update", "read"]
 }
 {{ end -}}
@@ -449,16 +469,22 @@ path "ldap/library/+" {
 {{ end -}}
 
 {{- /* The namespace's External Secrets identity: creates values below its own
-namespace of mounted/ (never reads one back) and keeps its own namespace of
+namespace of mounted/ (reads none of them back) and keeps its own namespace of
 the apps prefix. A PushSecret to a kv v2 store writes custom_metadata
 (managed-by: external-secrets) on the key's metadata path before the value
 (External Secrets 0.16.2, pkg/provider/vault/client_push.go): create on a new
 key, update on one whose metadata exists. Beyond the push, update lets it set
 max_versions, cas_required and delete_version_after of its own keys, which
-it can already delete. */ -}}
+it can already delete. The one part of mounted/ it reads, and does not write,
+is <namespace>/backup/*, the keys of the buckets that keep its databases'
+backups (docs/adr/0053): the database operator takes a Secret reference only,
+and no Pod's role (policy workload) reads that part. */ -}}
 {{- define "openbao.policy.eso-ns" -}}
 path "mounted/data/{{ .ns }}/*" {
   capabilities = ["create"]
+}
+path "mounted/data/{{ .ns }}/backup/*" {
+  capabilities = ["read"]
 }
 path "mounted/metadata/{{ .ns }}/*" {
   capabilities = ["read", "delete"]
@@ -616,7 +642,9 @@ account sovereign-ops, role sovereign-ops): writes and reads the hand-over
 inputs below catalyst/tofu/ and the cloud credentials below catalyst/cloud/ of
 the legacy prefix, reads the hand-over archive and deletes it (its metadata,
 so every version): the index, and the parts below it, which it may list to find
-those of an earlier hand-over (SOV-655). It deletes the metadata, so every
+those of an earlier hand-over (SOV-655). OpenBao judges a list of the folder
+by the rule of the same name without the slash, so the index's own rule holds
+that right (SOV-661). It deletes the metadata, so every
 version, of the four entries below catalyst/cloud/ that hold an ended cloud key
 or a copy of the one in use (ADR-0060, step 11): an entry that is only written
 over stays readable as an older version. No other list, no other value. Not the human group sovereign-ops
@@ -652,7 +680,7 @@ path "{{ .kv }}/data/catalyst/tofu-phase0-archive" {
   capabilities = ["read"]
 }
 path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive" {
-  capabilities = ["read", "delete"]
+  capabilities = ["read", "list", "delete"]
 }
 path "{{ .kv }}/data/catalyst/tofu-phase0-archive/*" {
   capabilities = ["read"]
@@ -1024,7 +1052,7 @@ false or 0 included (no default hides it); null or no key means no key. */ -}}
 {{- /* SEC-192: the producer identities of the value `producers`, each pattern
 in the path grammar that values.yaml states; anything else fails the render. */ -}}
 {{- $dns := `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` -}}
-{{- $grammar := `^(\+|[a-z0-9]([-a-z0-9]*[a-z0-9])?)/(sa/(\+|[a-z0-9]([-a-z0-9]*[a-z0-9])?)|shared)/[a-z0-9-]+(\*|/\*|/e[1-9][0-9]*)$` -}}
+{{- $grammar := `^(\+|[a-z0-9]([-a-z0-9]*[a-z0-9])?)/(sa/(\+|[a-z0-9]([-a-z0-9]*[a-z0-9])?)|shared|backup)/[a-z0-9-]+(\*|/\*|/e[1-9][0-9]*)$` -}}
 {{- $producers := list -}}
 {{- /* SVC-638: a product's Git client, off by default: no pattern, no peer
 role and no identity role of it is rendered. */ -}}
@@ -1046,6 +1074,9 @@ role and no identity role of it is rendered. */ -}}
 {{- $producers = append $producers (dict "name" $n "sa" (toString .serviceAccount) "ns" (toString .namespace) "paths" $paths) -}}
 {{- end -}}
 
+{{- /* ADR-0069: with peers, the organization-controller also writes the
+registrar of each Organization's realm into their stores. */ -}}
+{{- $registrar := and $pt.peers (hasKey $seen "organization-controller") -}}
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
@@ -1071,13 +1102,14 @@ maxTTL, aud (the audience a service-account token must carry; none = any). */ -}
 {{- if $capi.enabled -}}
 {{- $roles = append $roles (dict "name" ($capi.role | default "catalyst-api") "sa" ($capi.serviceAccountName | default "catalyst-api-cutover-driver") "ns" ($capi.serviceAccountNamespace | default "catalyst-system") "policies" (list "catalyst-api-write") "ttl" $ttl "max" $maxTTL) -}}
 {{- end -}}
-{{- if $pt.peers -}}
-{{- $roles = append $roles (dict "name" "openbao-peer-token" "sa" $esoSA "ns" $esoNs "policies" (list "openbao-peer-token") "ttl" "15m" "max" "1h") -}}
-{{- end -}}
+{{- /* SEC-640: with peers, the account that reads a namespace's values also
+mints the token that names this namespace in the peers. */ -}}
+{{- $esoNsPolicies := list "eso-ns" -}}
+{{- if $pt.peers }}{{ $esoNsPolicies = append $esoNsPolicies "openbao-peer-token" }}{{ end -}}
 {{- /* SEC-190 generic roles. workload: any pod, with a token for audience openbao. */ -}}
 {{- $roles = concat $roles (list
   (dict "name" "workload" "sa" "*" "ns" "*" "policies" (list "workload") "ttl" "15m" "max" "1h" "aud" "openbao")
-  (dict "name" "eso-ns" "sa" "eso-reader" "ns" "*" "policies" (list "eso-ns") "ttl" "15m" "max" "1h")
+  (dict "name" "eso-ns" "sa" "eso-reader" "ns" "*" "policies" $esoNsPolicies "ttl" "15m" "max" "1h")
   (dict "name" "tofu-state-mint" "sa" "eso-reader" "ns" "crossplane-system" "policies" (list "eso-ns" "tofu-state-mint") "ttl" "15m" "max" "1h")) -}}
 {{- /* PRD-504: the client registrar of bp-fingate in an Organization's
 namespace, with the PKI on: policy workload for its mounted files, policy
@@ -1218,6 +1250,11 @@ region the way pki/ is: its own intermediate, which the root signs. */ -}}
 {{- end -}}
 {{- /* SVC-638: what the organization-controller of a peer region may write
 here: the id and secret of a product's Git client, never read back. */ -}}
+{{- /* ADR-0069: and the sign-in of the client that registers applications in an
+Organization's realm, which this region's sso-bridge reads. */ -}}
+{{- if $registrar -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/realm-registrar-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list "sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*"))))) -}}
+{{- end -}}
 {{- if $gitClients -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/git-client-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list $gitClientPath))))) -}}
 {{- end -}}
@@ -1227,6 +1264,9 @@ here: the id and secret of a product's Git client, never read back. */ -}}
 {{- end -}}
 {{- range $producers -}}
 {{- $policy := include "openbao.policy.producer" . -}}
+{{- if and $registrar (eq .name "organization-controller") -}}
+{{- $policy = printf "%spath \"identity/oidc/token/openbao-peer-realm-registrar\" {\n  capabilities = [\"read\"]\n}\n" $policy -}}
+{{- end -}}
 {{- if and $gitClients $pt.peers (eq .name "organization-controller") -}}
 {{- $policy = printf "%spath \"identity/oidc/token/openbao-peer-git-client\" {\n  capabilities = [\"read\"]\n}\n" $policy -}}
 {{- end -}}
@@ -1352,13 +1392,17 @@ policy, not renewable, at most 15 minutes. */ -}}
 {{- $clients := list $aud -}}
 {{- range $birthNs }}{{ $clients = append $clients (printf "openbao-peer-birth-%s" .) }}{{ end -}}
 {{- $clients = append $clients "openbao-peer-org-birth" -}}
+{{- if $registrar }}{{ $clients = append $clients "openbao-peer-realm-registrar" }}{{ end -}}
 {{- if $gitClients }}{{ $clients = append $clients "openbao-peer-git-client" }}{{ end -}}
 {{- if $hr }}{{ $clients = append $clients "openbao-peer-sovereign-ops" }}{{ end -}}
 {{- if $boot.remote }}{{ $clients = append $clients "openbao-pki" }}{{ end -}}
 {{- if $transit }}{{ $clients = append $clients "openbao-peer-transit-keys" }}{{ end -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/config" "payload" (dict "issuer" (include "openbao.listenerAddress" (dict "stage" (include "openbao.listenerStage" $) "host" (index $pt.hosts $self))))) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/key/%s" $aud) "payload" (dict "algorithm" "RS256" "allowed_client_ids" $clients "rotation_period" "24h" "verification_ttl" "24h")) -}}
-{{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/role/%s" $aud) "payload" (dict "key" $aud "client_id" $aud "ttl" ($cfg.tokenTTL | default "1h") "template" (dict "openova_region" $self | toJson))) -}}
+{{- /* SEC-640: the push token names the caller's own namespace (the identity
+template, unquoted: OpenBao quotes a string it puts into a JSON template) and
+this region. Only policy openbao-peer-token reads it. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/role/%s" $aud) "payload" (dict "key" $aud "client_id" $aud "ttl" ($cfg.tokenTTL | default "1h") "template" (printf "{\"openova_namespace\":%s,\"openova_region\":%s}" $idNs (toJson $self)))) -}}
 {{- /* SEC-200: one identity role per namespace; the token names the
 namespace and this region, and only that namespace's Job may mint it. */ -}}
 {{- range $birthNs -}}
@@ -1369,8 +1413,12 @@ names the caller's own namespace (the identity template, unquoted: OpenBao
 quotes a string it puts into a JSON template) and this region. Only policy
 org-birth reads it. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-org-birth" "payload" (dict "key" $aud "client_id" "openbao-peer-org-birth" "ttl" "15m" "template" (printf "{\"openova_namespace\":%s,\"openova_region\":%s}" $idNs (toJson $self)))) -}}
-{{- /* SVC-638: the identity role of the organization-controller; the token
-names this region, and only policy producer-organization-controller reads it. */ -}}
+{{- /* ADR-0069, SVC-638: the identity roles of the organization-controller, one
+per kind of value; the token names this region, and only policy
+producer-organization-controller reads it. */ -}}
+{{- if $registrar -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-realm-registrar" "payload" (dict "key" $aud "client_id" "openbao-peer-realm-registrar" "ttl" "15m" "template" (dict "openova_region" $self | toJson))) -}}
+{{- end -}}
 {{- if $gitClients -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-git-client" "payload" (dict "key" $aud "client_id" "openbao-peer-git-client" "ttl" "15m" "template" (dict "openova_region" $self | toJson))) -}}
 {{- end -}}
@@ -1399,7 +1447,10 @@ and only policy pki-bootstrap reads it. */ -}}
 {{- $m := printf "jwt-peer-%s" . -}}
 {{- $ops = append $ops (dict "kind" "mount" "path" (printf "sys/auth/%s" $m) "probe" $probe "payload" (dict "type" "jwt" "description" "ADR-0015 peer-region ESO push (bp-openbao)")) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/config" $m) "probe" $probe "payload" (dict "oidc_discovery_url" $issuer)) -}}
-{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/%s" $m $aud) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list $aud) "user_claim" "sub" "bound_claims" (dict "openova_region" .) "token_policies" (list $aud) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- /* SEC-640: a push of the peer reaches the values of the namespace its
+token names; this store decides it, without any admission rule. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/openbao-peer-push-%s" .) "probe" $probe "payload" (dict "policy" (include "openbao.policy.openbao-peer-push-from" (dict "peer" . "kv" $kv "apps" $apps)))) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/%s" $m $aud) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list $aud) "user_claim" "sub" "bound_claims" (dict "openova_region" .) "claim_mappings" (dict "openova_namespace" "openova_namespace") "token_policies" (list (printf "openbao-peer-push-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
 {{- /* SEC-259: the seed Jobs of the peer's Organization namespaces. The
 token's namespace becomes alias metadata openova_namespace, on which the
 policy's paths are templated. */ -}}
@@ -1412,6 +1463,11 @@ transit keys here (alias metadata openova_namespace, openova_service_account). *
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/transit-keys" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-transit-keys") "user_claim" "sub" "bound_claims" (dict "openova_region" .) "claim_mappings" (dict "openova_namespace" "openova_namespace" "openova_service_account" "openova_service_account") "token_policies" (list (printf "transit-keys-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
 {{- end -}}
 {{- $peer := . -}}
+{{- /* ADR-0069: the organization-controller of that peer region writes the
+registrar of each Organization's realm here. */ -}}
+{{- if $registrar -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/realm-registrar" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-realm-registrar") "user_claim" "sub" "bound_claims" (dict "openova_region" $peer) "token_policies" (list "realm-registrar-peer") "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- end -}}
 {{- /* SVC-638: the organization-controller of that peer region writes a
 product's Git client here. */ -}}
 {{- if $gitClients -}}
