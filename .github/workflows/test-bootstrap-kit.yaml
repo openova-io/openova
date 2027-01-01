@@ -39,6 +39,7 @@ on:
       - 'scripts/tests/test-kit-flux-substitution.py'
       - 'scripts/tests/test-sovereign-object-kit.py'
       - 'scripts/tests/test_ring_switch.sh'
+      - 'tests/hermetic/handover/fixtures/kit/**'
       - 'tests/fixtures/variables/today.env'
       # SVC-623: mail_dns_key_svc623_test.go renders the kit's two-region values too and holds the
       # mount against the file catalyst-api reads.
@@ -81,6 +82,7 @@ on:
       - 'scripts/tests/test-kit-flux-substitution.py'
       - 'scripts/tests/test-sovereign-object-kit.py'
       - 'scripts/tests/test_ring_switch.sh'
+      - 'tests/hermetic/handover/fixtures/kit/**'
       - 'tests/fixtures/variables/today.env'
       # SVC-623: mail_dns_key_svc623_test.go renders the kit's two-region values too and holds the
       # mount against the file catalyst-api reads.
