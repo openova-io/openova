@@ -52,8 +52,10 @@ var erasureColumns = map[string]map[string]string{
 	"deleted_organizations": {"tenant_id": noPerson, "deleted_at": noPerson},
 	"customer_erasures": {"id": noPerson, "user_id": keptUser, "address_digest": keptUser, "keep_months": noPerson,
 		"requested_by": pseudonym, "requested_at": noPerson, "completed_at": noPerson, "billing_answer": noPerson},
-	"erased_addresses":         {"erasure_id": noPerson, "address_digest": keptUser},
-	"customer_erasure_results": {"erasure_id": noPerson, "service": noPerson, "removed": noPerson, "kept": noPerson, "answered_at": noPerson},
+	"erased_addresses":          {"erasure_id": noPerson, "address_digest": keptUser},
+	"customer_erasure_results":  {"erasure_id": noPerson, "service": noPerson, "removed": noPerson, "kept": noPerson, "answered_at": noPerson},
+	"customer_erasure_ended":    {"erasure_id": noPerson, "what": noPerson, "deleted_on": noPerson, "count": noPerson},
+	"customer_erasure_accounts": {"erasure_id": noPerson, "user_id": keptUser},
 }
 
 func TestEraseCustomer_EveryColumnOfTheDatabaseIsJudged(t *testing.T) {
@@ -237,6 +239,10 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 		}
 		return micro
 	}
+	// One of the two Organizations runs on; c1's is reported deleted.
+	if err := s.MarkOrganizationDeleted(ctx, "org-user-c1"); err != nil {
+		t.Fatal(err)
+	}
 	before := balance("user-c1")
 	if err := s.EraseCustomer(ctx, rep.ID); err != nil {
 		t.Fatal(err)
@@ -249,7 +255,7 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 				t.Errorf("%s still holds %s:\n%s", table, gone, text)
 			}
 		}
-		if strings.Contains(low, "user-c1") && !slices.Contains([]string{"customers", "customer_erasures", "event_outbox", "orders"}, table) {
+		if strings.Contains(low, "user-c1") && !slices.Contains([]string{"customers", "customer_erasures", "customer_erasure_accounts", "event_outbox", "orders", "deleted_organizations"}, table) {
 			t.Errorf("%s holds the user id, which the report does not say:\n%s", table, text)
 		}
 		for _, stays := range map[string][]string{
@@ -313,7 +319,7 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 		"+ redeemed vouchers: 1, 2033-02-10",
 		"+ invoices of the former card checkout: 1, 2032-06-30",
 		"+ subscriptions of the former card checkout: 1, 2032-06-30",
-		"+ orders without a payment: 1, no end",
+		"+ orders without a payment: 1, 2033-03-01",
 		"+ user id on the customer's row, with the digest of the erased address: 1, no end",
 	}
 	if !slices.Equal(got, want) {
@@ -473,7 +479,7 @@ func TestEraseCustomer_AUserIDThatIsAnAddressIsReported(t *testing.T) {
 			t.Errorf("user id %s: answers = %v; want %q", user, sent, want)
 		}
 		for table, text := range contents(t, db) {
-			if strings.Contains(text, address) && (user != address || (table != "customers" && table != "customer_erasures")) {
+			if strings.Contains(text, address) && (user != address || !slices.Contains([]string{"customers", "customer_erasures", "customer_erasure_accounts"}, table)) {
 				t.Errorf("user id %s: %s still holds the address:\n%s", user, table, text)
 			}
 		}

@@ -22,6 +22,9 @@ import (
 
 func main() {
 	databaseURL := getEnv("DATABASE_URL", "postgres://billing:billing@localhost:5432/billing?sslmode=disable")
+	if len(os.Args) > 1 {
+		os.Exit(runCommand(os.Args[1:], databaseURL))
+	}
 	jwtSecret := []byte(getEnv("JWT_SECRET", ""))
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8085")
