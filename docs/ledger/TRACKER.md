@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T15:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2027-01-01T15:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T15:08 | [#12048](https://github.com/openova-io/openova/pull/12048) | #7087 | docs(plan): the Valkey catalog item carries its merge commit |
+| 2027-01-01T15:03 | [#12047](https://github.com/openova-io/openova/pull/12047) | #11978 | docs(plan): the three product catalog tickets may add their  |
 | 2027-01-01T14:01 | [#12042](https://github.com/openova-io/openova/pull/12042) | #11932 | docs(plan): 11 tasks whose work is on main carry their merge |
 | 2027-01-01T14:16 | [#12041](https://github.com/openova-io/openova/pull/12041) | #7087 | fix(services): the failover controller writes Git with its o |
 | 2027-01-01T11:17 | [#12040](https://github.com/openova-io/openova/pull/12040) | #11964 | fix(ci-runner): a run in folders of its own, one check befor |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-31T19:54 | [#12000](https://github.com/openova-io/openova/pull/12000) | #7087 | fix(billing): an erased address is found in every form and w |
 | 2026-12-31T20:11 | [#11997](https://github.com/openova-io/openova/pull/11997) | #7087 | style(catalyst-api): 68 Go files take the form of gofmt |
 | 2026-12-31T19:02 | [#11996](https://github.com/openova-io/openova/pull/11996) | #7087 | docs(plan): 31 new tasks from the night's second readers, an |
-| 2026-12-31T19:46 | [#11994](https://github.com/openova-io/openova/pull/11994) | #7087 | fix(catalyst-api): the API's own sign-in mail keeps the code |
-| 2026-12-31T21:49 | [#11992](https://github.com/openova-io/openova/pull/11992) | #7087 | fix(sovereign-ops): the hand-over works from an archive that |
 
 ---
 
