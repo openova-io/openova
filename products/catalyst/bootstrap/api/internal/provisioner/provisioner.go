@@ -1473,7 +1473,8 @@ func (r *Request) providerSpec() providers.ProvisionSpec {
 			AccessKey: r.ObjectStorageAccessKey,
 			SecretKey: r.ObjectStorageSecretKey,
 		},
-		DNSEdgeOnly: r.DNSEdgeOnly,
+		DNSEdgeOnly:   r.DNSEdgeOnly,
+		SharedConsole: !consoleIsolationEnabled(*r),
 	}
 	for i, rs := range regions {
 		role := "secondary"

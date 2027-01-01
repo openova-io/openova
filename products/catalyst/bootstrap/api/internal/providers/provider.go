@@ -116,6 +116,10 @@ type ProvisionSpec struct {
 	// (NET-186). The handler sets it for a deployment it creates; an
 	// installed record lacks it, so its var-file never holds the switch.
 	DNSEdgeOnly bool
+	// SharedConsole: the console has no balancer and no address of its own in
+	// a region, it shares the region's primary ones. Reader: an adapter that
+	// adds up what the installation asks the cloud for.
+	SharedConsole bool `json:",omitempty"`
 }
 
 // ObjectStorageSpec is the object-storage part of a ProvisionSpec.

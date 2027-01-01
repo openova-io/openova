@@ -26,11 +26,14 @@ var (
 var (
 	vpcQuota  = (*Provider).VPCQuota
 	sweepVPCs = (*Provider).SweepOrphanVPCs
+	checkRoom = (*Provider).checkInstallationQuota
 	chooseNAT = chooseNATAddresses
 )
 
 // Preflight implements providers.Preflighter: first the VPC quota
-// (checkVPCQuota), whose refusal fails the prov; then the egress EIPs of every
+// (checkVPCQuota), then the quota of everything else the whole installation
+// asks for (checkInstallationQuota, INF-631), and the refusal of either fails
+// the prov; then the egress EIPs of every
 // region, the NAT's and the primary control plane's (chooseNATAddresses, Wave
 // 5.93 #2445), returned as imports for the engine. When the cloud has no public
 // address to give up to the end of the wait, the prov ends with the cloud's own
@@ -44,6 +47,9 @@ func (p *Provider) Preflight(ctx context.Context, in providers.PreflightInput) (
 		progress = func(string) {}
 	}
 	if err := p.checkVPCQuota(ctx, in, progress); err != nil {
+		return providers.PreflightResult{}, err
+	}
+	if err := checkRoom(p, ctx, in, progress); err != nil {
 		return providers.PreflightResult{}, err
 	}
 	imports, err := chooseNAT(ctx, in.Spec, in.InState, progress)

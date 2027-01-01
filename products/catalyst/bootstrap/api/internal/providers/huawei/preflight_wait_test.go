@@ -52,6 +52,7 @@ func preflightAgain(t *testing.T, ctx context.Context) (addresses []string, msgs
 	origQuota := vpcQuota
 	t.Cleanup(func() { vpcQuota = origQuota })
 	vpcQuota = func(*Provider, context.Context, hwCreds, string) (int, int, error) { return 0, 5, nil }
+	roomForAll(t)
 	in := preflightInput(nil, 0, func(m string) { msgs = append(msgs, m) })
 	in.Spec = natSpec
 	res, err := New().Preflight(ctx, in)
@@ -294,6 +295,7 @@ func TestPreflight_ARunThatEndedAsksForNothingMore(t *testing.T) {
 	origQuota := vpcQuota
 	t.Cleanup(func() { vpcQuota = origQuota })
 	vpcQuota = func(*Provider, context.Context, hwCreds, string) (int, int, error) { return 0, 5, nil }
+	roomForAll(t)
 	run, end := context.WithCancel(context.Background())
 	defer end()
 	recordPauses(t, func() error { end(); return nil })

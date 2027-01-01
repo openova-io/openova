@@ -125,6 +125,12 @@ const (
 	natBandwidthCharged = "traffic"
 )
 
+// egressPrefix is the first part of the name of every egress EIP of spec's
+// deployment. The caller has checked that the deployment id has 8 characters.
+func egressPrefix(spec providers.ProvisionSpec) string {
+	return "catalyst-" + strings.ReplaceAll(strings.TrimSpace(spec.SovereignFQDN), ".", "-") + "-" + spec.DeploymentID[:8]
+}
+
 // chooseNATAddresses gives every egress EIP (egressEIPs: the NAT and the
 // primary control plane EIP) of every region of spec that the state does not
 // hold yet (inState) an address that is not on the blocklist, and returns one
@@ -228,7 +234,7 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 	if rotateAll {
 		progress("Wave 5.156 (#3716): CATALYST_HUAWEI_NAT_EIP_ROTATE_ALL=true — refusing the first EIP drawn for every egress EIP to drain a poisoned free-pool")
 	}
-	prefix := "catalyst-" + strings.ReplaceAll(strings.TrimSpace(spec.SovereignFQDN), ".", "-") + "-" + spec.DeploymentID[:8]
+	prefix := egressPrefix(spec)
 	reused := map[int]rawPublicIP{}
 	for i, t := range targets {
 		if e, ok := reusableNATEIP(existing, prefix, t, bl); ok {

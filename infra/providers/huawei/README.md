@@ -50,6 +50,15 @@ The substitutes `CLOUD_API_DOMAIN`, `CLOUD_AUTH_URL`, `CLOUD_REGION`,
 `CLOUD_API_INSECURE_TLS`, `CLOUD_INSTALLATION` and
 `HARBOR_PROXY_MIRROR_ENDPOINT` carry them to the kit.
 
+`spec.quota` goes into no variable. Before a creation orders anything, the
+engine adds up what the installation asks for in all its regions (machines,
+processors, memory, disks, public addresses, load balancers) and compares each
+with what the cloud project still has free (`installation_quota.go` in
+bootstrap/api `internal/providers/huawei`). Where the cloud tells no limit for
+the disks or the load balancers, `spec.quota.disks` and
+`spec.quota.loadBalancers` state the limit that was agreed with the cloud; a
+limit that is neither told nor stated refuses the creation as not read.
+
 ## Credentials
 
 Operator-supplied via the wizard's StepCredentials Huawei block. The

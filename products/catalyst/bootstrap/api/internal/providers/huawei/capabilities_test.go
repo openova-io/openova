@@ -15,6 +15,7 @@ func stubCloud(t *testing.T, quota func(n int) (int, int, error), sweep func(reg
 	t.Helper()
 	origQuota, origSweep, origNAT := vpcQuota, sweepVPCs, chooseNAT
 	t.Cleanup(func() { vpcQuota, sweepVPCs, chooseNAT = origQuota, origSweep, origNAT })
+	roomForAll(t)
 	chooseNAT = func(context.Context, providers.ProvisionSpec, map[string]bool, func(string)) ([]providers.StateImport, error) {
 		return nil, nil
 	}
@@ -31,6 +32,14 @@ func stubCloud(t *testing.T, quota func(n int) (int, int, error), sweep func(reg
 		return sweep(region, protect, destructive)
 	}
 	return &calls
+}
+
+// roomForAll stands in for a cloud project with room for every installation.
+func roomForAll(t *testing.T) {
+	t.Helper()
+	orig := checkRoom
+	t.Cleanup(func() { checkRoom = orig })
+	checkRoom = func(*Provider, context.Context, providers.PreflightInput, func(string)) error { return nil }
 }
 
 func preflightInput(creds map[string]string, regions int, progress func(string)) providers.PreflightInput {
