@@ -602,6 +602,12 @@ ignore:
     reason: the folder is named only to be left out of a walk; no step of
       this workflow reads it (named by
       tests/e2e/bootstrap-kit/node_package_timers_test.go:43)
+  - workflow: .github/workflows/intent-lock-apiserver.yaml
+    path: tests/hermetic/handover/fixtures/kit/
+    reason: this workflow runs the test TestVirtualMachineRules of the package
+      alone; the test that reads this kit runs in test-bootstrap-kit.yaml,
+      which the path starts (named by
+      tests/e2e/bootstrap-kit/session_store_in_every_kit_test.go:32)
   - workflow: .github/workflows/test-billing-integration.yaml
     path: core/services/tenant/**
     reason: named only in a message, a comment or a docstring; no step reads

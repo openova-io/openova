@@ -34,8 +34,12 @@ var (
 
 // Caller is an authenticated caller.
 type Caller struct {
-	ID          string // a child's is its deployment id
-	Kind        Kind
+	ID   string // a child's is its deployment id
+	Kind Kind
+	// Account is the identity of a product's service account. Kubernetes gives
+	// each account its own and never one twice, so that of a later Organization
+	// of the same name differs. Empty: unknown.
+	Account     string
 	DisplayName string
 	Admin       bool // may register and remove callers
 }
