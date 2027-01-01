@@ -17,10 +17,26 @@
  */
 export const CREDIT_CURRENCY = 'OMR';
 
-/** formatMoney renders thousandths of a currency's unit as "OMR 12.345". */
+/** The decimals a currency has of its own: OMR 3, USD 2. */
+function decimalsOf(currency: string): number {
+  try {
+    const own = new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
+    return Math.min(own ?? 3, 3);
+  } catch {
+    return 3; // not a currency code: nothing is cut off
+  }
+}
+
+/**
+ * formatMoney renders thousandths of a currency's unit, which is how billing
+ * counts in every currency, with that currency's decimals: "OMR 12.345",
+ * "USD 13.99". An amount is never rounded to them: 13995 is "USD 13.995".
+ */
 export function formatMoney(thousandths: number | null | undefined, currency: string, opts: { signed?: boolean } = {}): string {
   const n = typeof thousandths === 'number' && isFinite(thousandths) ? thousandths : 0;
-  const formatted = `${currency} ${Math.abs(n / 1000).toFixed(3)}`;
+  const formatted = `${currency} ${Math.abs(n / 1000).toLocaleString('en', {
+    minimumFractionDigits: decimalsOf(currency), maximumFractionDigits: 3, useGrouping: false,
+  })}`;
   if (n < 0) return `-${formatted}`;
   return opts.signed && n > 0 ? `+${formatted}` : formatted;
 }

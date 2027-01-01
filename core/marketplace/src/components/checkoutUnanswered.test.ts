@@ -624,8 +624,8 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       expect(orders).toHaveLength(0);
       expect(balance).toBe(20_000);
       expect(place?.textContent).toBe(cannotPay('USD', 'OMR'));
-      expect(total()).toBe('USD 4.490');
-      expect(document.querySelector('[data-testid="checkout-plan-amount"]')?.textContent).toBe('USD 4.490');
+      expect(total()).toBe('USD 4.49');
+      expect(document.querySelector('[data-testid="checkout-plan-amount"]')?.textContent).toBe('USD 4.49');
       nothingPays();
       expect(sent).toHaveLength(1);
     });
@@ -636,10 +636,10 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       await load();
       expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
       expect(error()).toBe(cannotPay('USD', 'OMR'));
-      expect(total()).toBe('USD 4.490');
+      expect(total()).toBe('USD 4.49');
       nothingPays();
       expect(document.querySelector('[data-testid="checkout-other-credit"]')?.textContent).toBe(`Credit in OMR, not for this offer OMR ${(credit / 1000).toFixed(3)}`);
-      expect(document.body.textContent).toContain('A voucher for the missing USD 4.490 is needed');
+      expect(document.body.textContent).toContain('A voucher for the missing USD 4.49 is needed');
       expect(document.body.textContent).not.toMatch(/Credit available|Due now|Still missing|Credit covers/);
       expect(orgs).toHaveLength(0);
       expect(sent).toHaveLength(0);

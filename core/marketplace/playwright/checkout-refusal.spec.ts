@@ -89,7 +89,7 @@ test('the same number in another currency: the refusal is announced in the alert
   expect(await announced(page)).toEqual([{ ...before[0], text: REFUSAL }])
 
   expect(orders.map((o) => [o.expected_total_baisa, o.expected_currency, o.expected_offer_version])).toEqual([[4490, 'OMR', 7]])
-  await expect(page.getByTestId('checkout-total')).toHaveText('USD 4.490')
+  await expect(page.getByTestId('checkout-total')).toHaveText('USD 4.49')
   await expect(page.getByRole('button', { name: PAYS })).toHaveCount(0)
 })
 
@@ -102,7 +102,7 @@ test('opened with an offer in another currency: the alert stands in the page bef
     await route.fulfill(json({ credit_baisa: 100000, entries: [] }))
   })
   await page.goto('/checkout')
-  await expect(page.getByTestId('checkout-total')).toHaveText('USD 4.490', { timeout: 10_000 })
+  await expect(page.getByTestId('checkout-total')).toHaveText('USD 4.49', { timeout: 10_000 })
   const before = await announced(page)
   expect(before).toEqual([{ id: expect.any(Number), live: 'assertive', atomic: true, text: '' }])
 
@@ -132,13 +132,13 @@ test('opened with an offer in another currency: a voucher in that currency pays 
   const field = page.getByPlaceholder('e.g. OPENOVA-DEV-2026')
   await field.fill('RIALS')
   await expect(page.getByTestId('checkout-voucher-needed')).toHaveText(
-    'This offer is priced in USD, but this voucher gives credit in OMR. Credit can only pay for an offer in its own currency. A voucher worth at least USD 4.490 is needed for this order: enter its code in place of this one.')
+    'This offer is priced in USD, but this voucher gives credit in OMR. Credit can only pay for an offer in its own currency. A voucher worth at least USD 4.49 is needed for this order: enter its code in place of this one.')
   await expect(page.getByRole('button', { name: PAYS })).toHaveCount(0)
   expect(orders).toEqual([])
 
   await field.fill('DOLLARS')
   await expect(page.getByRole('alert')).toHaveText('')
-  await expect(page.getByText('Credit available').locator('..')).toContainText(/USD.*5\.000/)
+  await expect(page.getByText('Credit available').locator('..')).toContainText(/USD.*5\.00/)
   await page.getByRole('button', { name: /Launch my Organization/ }).click()
   await expect.poll(() => orders.map((o) => [o.promo_code, o.expected_currency, o.expected_total_baisa])).toEqual([['DOLLARS', 'USD', 4490]])
 })
@@ -149,7 +149,7 @@ test('credit in two currencies: the offer is paid from the one in its own, and o
     credit_baisa: 100000, entries: [], credits: [{ currency: 'OMR', credit_baisa: 100000 }, { currency: 'USD', credit_baisa: 1000 }] })))
   await page.goto('/checkout')
   await expect(page.getByTestId('checkout-voucher-needed')).toHaveText(
-    'Your credit does not cover this order. A voucher for the missing USD 3.490 is needed: enter its code in the voucher field above.', { timeout: 10_000 })
+    'Your credit does not cover this order. A voucher for the missing USD 3.49 is needed: enter its code in the voucher field above.', { timeout: 10_000 })
   await expect(page.getByText('Still missing')).toBeVisible()
   await expect(page.getByRole('button', { name: PAYS })).toBeDisabled()
   expect(orders).toEqual([])

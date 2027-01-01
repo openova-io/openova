@@ -3,7 +3,7 @@
   import { keepOfferedApps, readCart, setPackage, setOverage, settleCart } from '../lib/cart';
   import LeftOutNotice from './LeftOutNotice.svelte';
   import { loadPool, normalizeSlug, poolProblem, type Pool } from '../lib/address';
-  import { formatMoney, formatOMR } from '../lib/currency';
+  import { formatMoney } from '../lib/currency';
   import { documentQuote, overageSummary, quoteRequestFor, quoteable, lineAmountLabel, QUOTE_STRINGS } from '../lib/quote';
   import {
     drTopologyFor,
@@ -136,8 +136,8 @@
   // it answered (overage_mode / grow_ceiling / spend_limit_month), else the
   // cart's choice. Shown when the package can grow or the cart chose grow.
   const canGrow = $derived(Boolean(doc && cart.packageSku && growModelFor(doc, cart.packageSku)));
-  // A figure of the quote, in the quote's own currency, as on the checkout page.
-  const priced = (amount: number) => formatMoney(amount, shownQuote?.currency ?? 'OMR');
+  // A figure of the quote, in the quote's own currency, as on the checkout page; before it answers, in the offer's.
+  const priced = (amount: number) => formatMoney(amount, shownQuote?.currency ?? doc?.currency ?? 'OMR');
   const overage = $derived(overageSummary(shownQuote, cart, doc, priced));
   // Active-passive on a grow_only package: the standby is usage, not a line.
   const standbyAsUsage = $derived(
@@ -287,9 +287,6 @@
     addons = funnelAddonsFor(doc, pkg.sku).addons;
     planNotice = null;
   }
-
-  // #85 — `formatOMR` prefixes "OMR " so every baisa figure in the review
-  // sidebar matches the checkout and the console.
 
   function upgradePlan() {
     if (suggestedPlan) changePlan(suggestedPlan);
@@ -593,7 +590,7 @@
                     </span>
                   {/if}
                   <span class="sum-item-name">{addon.name}</span>
-                  <span class="sum-item-price">{addon.monthly_price === 0 ? 'Free' : `+${formatOMR(addon.monthly_price)}`}</span>
+                  <span class="sum-item-price">{addon.monthly_price === 0 ? 'Free' : `+${priced(addon.monthly_price)}`}</span>
                 </li>
               {/each}
             </ul>
@@ -629,7 +626,7 @@
             {#if selectedApps.length > 0}
               <div class="breakdown-row">
                 <span>{selectedApps.length} app{selectedApps.length === 1 ? '' : 's'}</span>
-                <span class="free-label">{formatOMR(0)}</span>
+                <span class="free-label">{priced(0)}</span>
               </div>
             {/if}
             {#if shownQuote}

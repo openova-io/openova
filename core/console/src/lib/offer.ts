@@ -22,7 +22,7 @@ export interface Plan {
   /** The package sku as the offer states it ("plan.m"). */
   sku: string;
   name: string;
-  /** The monthly price in the currency's minor unit (baisa for OMR), parsed exactly from the document's decimal string. */
+  /** The monthly price in thousandths of the currency's unit, as billing counts (baisa for OMR), parsed exactly from the document's decimal string. */
   price_minor: number;
   currency: string;
   shape: PlanShape;
@@ -49,6 +49,12 @@ export function parseMinor(amount: unknown, decimals: number): number | null {
   const frac = m[2] ?? '';
   if (frac.length > decimals) return null;
   return Number(m[1] + frac.padEnd(decimals, '0'));
+}
+
+/** A money string of the document in thousandths of the unit, whatever decimals the document states. */
+function thousandths(amount: unknown, decimals: number): number | null {
+  const minor = parseMinor(amount, decimals);
+  return minor === null ? null : (minor * 1000) / 10 ** decimals;
 }
 
 /**
@@ -81,7 +87,7 @@ export function plansFromOffer(doc: unknown): Plan[] {
     // The sku is taken exactly as the offer states it, as billing looks a package sku up.
     if (!p.sku.startsWith(PLAN_SKU_PREFIX)) continue;
     const id = p.sku.slice(PLAN_SKU_PREFIX.length);
-    const price = parseMinor(p.price_month, decimals);
+    const price = thousandths(p.price_month, decimals);
     if (!id || price === null) continue;
     plans.push({ id, sku: p.sku, name: p.name, price_minor: price, currency, shape: shapeOf(p.shape) });
   }
@@ -105,7 +111,7 @@ export function addonsFromOffer(doc: unknown, sku: string): PlanAddon[] {
   const decimals = typeof doc.currency_decimals === 'number' ? doc.currency_decimals : -1;
   const out: PlanAddon[] = [];
   const add = (addonSKU: unknown, name: string, amount: unknown) => {
-    const price = parseMinor(amount, decimals);
+    const price = thousandths(amount, decimals);
     if (typeof addonSKU === 'string' && addonSKU && price !== null) out.push({ sku: addonSKU, name, price_minor: price });
   };
   for (const f of doc.features) {

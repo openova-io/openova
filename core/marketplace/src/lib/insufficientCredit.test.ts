@@ -65,7 +65,7 @@ describe('checkout refused for a credit shortfall (402)', () => {
     mockFetch(res(402, JSON.stringify({ error: 'insufficient-credit', missing_micro: 1_500_000, currency: 'USD' })));
     const err = (await createCheckout(CHECKOUT_BODY).catch((e: Error) => e)) as InsufficientCreditError;
     expect([err.missingBaisa, err.currency]).toEqual([1_500, 'USD']);
-    expect(err.message).toContain('USD 1.500 is still missing');
+    expect(err.message).toContain('USD 1.50 is still missing');
   });
 
   it('requestErrorMessage maps the same body the same way', () => {

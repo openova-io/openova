@@ -137,7 +137,7 @@ describe('checkout payment gate — credit pays an offer in its own currency', (
     expect(paymentProblem(ORDER, 0, worth('USD'), 'USD')).toBeNull();
     for (const balance of [null, 0, 9_000])
       expect(paymentProblem(ORDER, balance, worth('OMR'), 'USD')).toContain('priced in USD, but this voucher gives credit in OMR');
-    expect(paymentProblem(ORDER, 0, worth('OMR'), 'USD')).toContain('worth at least USD 4.490');
+    expect(paymentProblem(ORDER, 0, worth('OMR'), 'USD')).toContain('worth at least USD 4.49');
     expect(paymentProblem(ORDER, 9_000, worth('OMR'), 'USD')).toContain('clear the field');
   });
 

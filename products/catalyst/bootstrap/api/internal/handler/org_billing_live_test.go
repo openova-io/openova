@@ -33,7 +33,7 @@ func withSovereignAdminClaims(r *http.Request) *http.Request {
 // TestHandleListOrgOrders_MapsLiveUpstream pins the live-data wire: the
 // billing service's store.Order shape is mapped into the FE Order shape
 // (#4274). Asserts baisa→cents, plan→product label, status normalisation,
-// and the OMR currency stamp.
+// and OMR for an order without a currency (an older billing sends none).
 func TestHandleListOrgOrders_MapsLiveUpstream(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/billing/admin/orders" {
@@ -99,6 +99,63 @@ func TestHandleListOrgOrders_MapsLiveUpstream(t *testing.T) {
 	}
 	if o2.Status != "pending" {
 		t.Errorf("order[1] status = %q, want pending", o2.Status)
+	}
+}
+
+// An order keeps the currency and the amount billing gives it: thousandths of
+// the unit in every currency.
+func TestHandleListOrgOrders_KeepsTheCurrencyOfEachOrder(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[
+			{"id":"usd2","amount_baisa":13990,"amount_omr":14,"currency":"USD","status":"paid"},
+			{"id":"usd3","amount_baisa":13995,"amount_omr":14,"currency":"USD","status":"paid"},
+			{"id":"omr","amount_baisa":4490,"amount_omr":5,"currency":"OMR","status":"paid"},
+			{"id":"older","amount_baisa":9000,"amount_omr":9,"status":"paid"}
+		]`))
+	}))
+	defer upstream.Close()
+	t.Setenv(orgGatewayURLEnv, upstream.URL)
+
+	w := httptest.NewRecorder()
+	(&Handler{orgJWTSecret: orgBillingTestSecret}).HandleListOrgOrders(w,
+		withSovereignAdminClaims(httptest.NewRequest(http.MethodGet, "/api/v1/org/orders", nil)))
+	var resp orgOrdersResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("response not JSON: %v\nbody=%s", err, w.Body.String())
+	}
+	want := []orgOrder{
+		{ID: "usd2", TotalCents: 13990, Currency: "USD"},
+		{ID: "usd3", TotalCents: 13995, Currency: "USD"},
+		{ID: "omr", TotalCents: 4490, Currency: "OMR"},
+		{ID: "older", TotalCents: 9000, Currency: "OMR"},
+	}
+	if len(resp.Orders) != len(want) {
+		t.Fatalf("orders len = %d, want %d; body=%s", len(resp.Orders), len(want), w.Body.String())
+	}
+	for i, o := range resp.Orders {
+		if got := (orgOrder{ID: o.ID, TotalCents: o.TotalCents, Currency: o.Currency}); got != want[i] {
+			t.Errorf("order[%d] = %+v, want %+v", i, got, want[i])
+		}
+	}
+}
+
+// The revenue page prints OMR beside every figure, so an order in another
+// currency is added to none of them.
+func TestComposeRevenue_CountsOnlyOMR(t *testing.T) {
+	now := time.Date(2026, 6, 25, 12, 0, 0, 0, time.UTC)
+	resp := composeRevenue([]billingOrder{
+		{ID: "usd", TenantID: "globex", PlanID: "growth", AmountBaisa: 99000, Currency: "USD", Status: "paid", CreatedAt: now},
+		{ID: "omr", TenantID: "acme", PlanID: "starter", AmountBaisa: 4490, Currency: "OMR", Status: "paid", CreatedAt: now},
+		{ID: "older", TenantID: "acme", PlanID: "starter", AmountBaisa: 9000, Status: "paid", CreatedAt: now},
+	}, now)
+	if got := resp.Kpi; got.Last30dCents != 13490 || got.TopPlan != "starter" || got.TopTenant != "acme" {
+		t.Errorf("kpi = %+v, want 13490 of acme on starter", got)
+	}
+	if got := resp.Sparkline[sparklineDays-1]; got != 13490 {
+		t.Errorf("sparkline[today] = %d, want 13490", got)
+	}
+	if len(resp.Breakdown) != 1 || resp.Breakdown[0].MrrCents != 13490 {
+		t.Errorf("breakdown = %+v, want the OMR orders of starter only", resp.Breakdown)
 	}
 }
 

@@ -435,15 +435,12 @@ export interface Order {
   createdAt: string
   /** ISO-8601 last-status-change timestamp. Empty string tolerated. */
   updatedAt: string
-  /** Order total in the currency's minor unit. The Sovereign billing
-   *  service is OMR-denominated and emits BAISA (1/1000 OMR), so for OMR
-   *  this is baisa, not cents — OrdersPage's formatCurrency scales by the
-   *  per-currency minor-unit divisor. The `Cents` suffix is the generic
-   *  minor-unit label kept for type stability. */
+  /** Order total in thousandths of the currency's unit, whatever the
+   *  currency is: billing's amount_baisa as it stands (lib/money.ts shows
+   *  it). The `Cents` suffix is kept for type stability. */
   totalCents: number
-  /** ISO-4217 currency code; defaults to OMR (the Sovereign billing
-   *  currency) when absent so an omitted code never mis-renders the baisa
-   *  amount as 10×-inflated USD. */
+  /** ISO-4217 currency code; OMR when absent, which is billing's own rule
+   *  for an order that names none (store.CreditCurrency). */
   currency: string
   /** The order is paid and its Organization is not launched yet. */
   launchWaits: boolean
