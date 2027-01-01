@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // ErrNotHeld is what SaveHeld returns for a record its caller no longer holds.
@@ -48,7 +49,7 @@ func (s *Store) ended(rec Record) error {
 	var there struct {
 		Status string `json:"status"`
 	}
-	if raw, err := os.ReadFile(final); err != nil || json.Unmarshal(raw, &there) != nil || there.Status == rec.Status {
+	if raw, err := os.ReadFile(filepath.Clean(final)); err != nil || json.Unmarshal(raw, &there) != nil || there.Status == rec.Status {
 		return nil
 	}
 	switch there.Status {

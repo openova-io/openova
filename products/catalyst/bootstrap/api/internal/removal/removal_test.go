@@ -288,7 +288,7 @@ func TestElsewhere_IsOnlyALook(t *testing.T) {
 // A look of another process holds the file shared for a moment: a removal waits it out and is not refused.
 func TestLock_WaitsOutALookOfAnotherProcess(t *testing.T) {
 	dir, id := t.TempDir(), "looked-at"
-	look, err := os.Create(filepath.Join(dir, "."+id+".removal"))
+	look, err := os.Create(filepath.Clean(filepath.Join(dir, "."+id+".removal")))
 	if err != nil {
 		t.Fatal(err)
 	}
