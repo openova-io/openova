@@ -85,8 +85,11 @@ type Record struct {
 
 // Status is what a product reads about its sender domain.
 type Status struct {
-	Domain    string     `json:"domain"`
-	State     string     `json:"state"`
+	Domain string `json:"domain"`
+	State  string `json:"state"`
+	// Reserved says why the state is Taken: the domain is one of the
+	// environment's own. Without it another product sends from the domain.
+	Reserved  bool       `json:"reserved,omitempty"`
 	CheckedAt *time.Time `json:"checkedAt,omitempty"`
 	Records   []Record   `json:"records"`
 	NextKey   *NextKey   `json:"nextKey,omitempty"`
@@ -135,7 +138,9 @@ type Registry struct {
 func New(db *sql.DB, callers Callers, vault credential.Vault, dns DNS, c clock.Clock, reserved []string) *Registry {
 	r := &Registry{db: db, callers: callers, vault: vault, dns: dns, clock: c, made: map[string]time.Time{}}
 	for _, domain := range reserved {
-		r.reserved = append(r.reserved, strings.ToLower(strings.TrimSuffix(domain, ".")))
+		if domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), ".")); domain != "" {
+			r.reserved = append(r.reserved, domain)
+		}
 	}
 	return r
 }
@@ -230,7 +235,8 @@ func (r *Registry) Put(ctx context.Context, c caller.Caller, domain string) (Sta
 // NewKey makes the next key of this product's domain and says what to publish.
 // The key in use signs until the record of the next one was read. While one
 // waits it is never replaced, also when it does not open here: its record may be
-// published, and another replica may hold the vault key already.
+// published, and another replica may hold the vault key already. A domain that
+// became one of the environment's own gets none: no key signs for it.
 func (r *Registry) NewKey(ctx context.Context, c caller.Caller) (Status, error) {
 	if c.Organization() == "" || c.Account == "" {
 		return Status{}, caller.ErrForbidden
@@ -238,6 +244,9 @@ func (r *Registry) NewKey(ctx context.Context, c caller.Caller) (Status, error) 
 	g, err := r.of(ctx, c.ID, c.Account)
 	if err != nil {
 		return Status{}, err
+	}
+	if r.isReserved(g.domain) {
+		return Status{}, ErrReserved
 	}
 	if g.next.id != "" {
 		return Status{}, KeyWaitsError{Since: g.nextAt.Time.UTC()}
@@ -318,7 +327,8 @@ func (r *Registry) register(ctx context.Context, c caller.Caller, domain string)
 }
 
 // Get says how far the domain of this product is. It reads DNS again when the
-// last check is old enough.
+// last check is old enough. A domain that became one of the environment's own
+// reads as taken from that moment, as it signs from that moment nothing more.
 func (r *Registry) Get(ctx context.Context, c caller.Caller) (Status, error) {
 	if _, err := r.of(ctx, c.ID, c.Account); err != nil {
 		return Status{}, err
@@ -337,7 +347,11 @@ func (r *Registry) Get(ctx context.Context, c caller.Caller) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	return g.status(r.now()), nil
+	s := g.status(r.now())
+	if r.isReserved(g.domain) {
+		s.State, s.Reserved = Taken, true
+	}
+	return s, nil
 }
 
 // Remove gives the domain back. The next mail leaves from the environment's

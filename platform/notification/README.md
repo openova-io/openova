@@ -97,10 +97,11 @@ A product may send its own notices from a domain of its Organization. Take a nam
 |---|---|
 | `pending` | a record is `missing`, `different` from the one asked for (also: there are two of them), or `unread` because DNS gave no answer |
 | `verified` | the domain is in use |
-| `taken` | another product sends from it, or it is one of the environment's own |
+| `taken` | another product sends from it; with `"reserved": true` it is one of the environment's own, or lies above or below one |
 | `unusable` | the service cannot open the private key; ask for the next key, or when one waits already remove the domain and name it again |
 
 - The records stay published. They are read again each hour; when one is gone, the notices leave from the environment's sender again. That is an answer of the DNS; while it gives none (no reply, a server that fails or refuses) the domain stays in use for 24 hours after the records were last read, and not longer. No notice is lost in either case, and the domain is in use again once the records are read.
+- A domain may become one of the environment's own after a product has proven it, for example because a sovereign-admin adds it, or the domain above it, as a parent domain. From the moment the service holds the longer list it signs nothing more with that domain: the notices leave from the environment's sender, the state is `taken` with `"reserved": true`, and a next key is refused. Nothing is deleted; the product names another domain, or gives this one back.
 - Another domain replaces the former one and starts again with a new key. The same domain again changes nothing. `DELETE /v1/sender-domain` gives it back.
 - The domain belongs to the service account itself, not to its name. A service account that is deleted and made again names the domain again and publishes the new key; an Organization that takes the name of a deleted one gets nothing of its domain.
 - No SPF record is needed: the envelope sender, where a bounce goes, stays the environment's own, and DMARC passes by the signature.
