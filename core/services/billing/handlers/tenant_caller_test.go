@@ -33,8 +33,8 @@ func TestTenantCalls_CarryBillingsServiceAccountToken(t *testing.T) {
 			t.Fatalf("launchTenant: %v", err)
 		}
 		h.lookupTenantAppConfigs("t1")
-		if s := h.lookupTenantSubdomain("t1"); s != "acme" {
-			t.Fatalf("subdomain = %q", s)
+		if a, err := h.fetchTenantAddress(context.Background(), "t1", nil); err != nil || a.Subdomain != "acme" {
+			t.Fatalf("address = %+v, %v", a, err)
 		}
 		if owned, err := h.ownedOrganizations(context.Background(), "u1"); err != nil || len(owned) != 0 {
 			t.Fatalf("ownedOrganizations = %v, %v", owned, err)

@@ -1,0 +1,14 @@
+{{- with .Values.register }}
+{{- /* The installation's own entries of Agenity's registers. A change counts without a restart. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agenity.fullname" $ }}-register
+  labels:
+    {{- include "agenity.labels" $ | nindent 4 }}
+data:
+  {{- range $name, $entry := . }}
+  {{ $name }}.yaml: |
+    {{- toYaml $entry | nindent 4 }}
+  {{- end }}
+{{- end }}
