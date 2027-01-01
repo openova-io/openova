@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/services/shared/events"
+	"github.com/openova-io/openova/core/services/shared/outbox/outboxtest"
 )
 
 var orderedAt = time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC)
@@ -53,6 +54,31 @@ func TestOrderApplied_TheOrganizationsFileGetsThePurchase(t *testing.T) {
 	}
 	if n := len(pub.events()); n != 0 {
 		t.Errorf("%d events published, want none", n)
+	}
+}
+
+// TestOrderApplied_TheStoredFormIsRead: the event in the form the outbox sends
+// becomes one request with the plan and the time of the order; its CloudEvents
+// form asks for nothing, so a wrong envelope would be seen here.
+func TestOrderApplied_TheStoredFormIsRead(t *testing.T) {
+	const subject = "catalyst.tenant.order_applied"
+	h, api, _ := apiHarness(t, http.StatusOK, `{}`)
+	event := outboxtest.Example(t, subject)
+	if err := h.StartConsumer(context.Background(), outboxtest.AsCloudEvent(t, subject, event)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(api.calls()); n != 0 {
+		t.Fatalf("CloudEvents form: %d requests, want none", n)
+	}
+	if err := h.StartConsumer(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	calls := api.calls()
+	if len(calls) != 1 || calls[0].method+" "+calls[0].path != "PUT /api/v1/internal/organizations/acme/order?tenant=org-0001" {
+		t.Fatalf("requests %+v, want one PUT of the order", calls)
+	}
+	if b := calls[0].body; b["planSlug"] != "l" || b["orderedAt"] != "2027-01-02T03:03:00Z" {
+		t.Errorf("body = %v, want plan l and the time of the order", b)
 	}
 }
 
