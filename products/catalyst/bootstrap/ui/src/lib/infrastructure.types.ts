@@ -146,7 +146,8 @@ export interface LoadBalancerSpec {
   /**
    * HOW the cluster is fronted (Refs #3998) — the cloud profile's
    * spec.network.loadBalancer.mode as the API returns it:
-   * - 'controller'        — a real cloud load balancer.
+   * - 'controller'        — a load balancer a cloud controller makes; no
+   *                         provider pack declares it since CLD-184 (ADR-0026).
    * - 'external-hostport' — a public address whose balancer targets
    *                         node:443/:80, the cilium-envoy hostNetwork host
    *                         port (§854 / #4765 / #4706 — NOT a nodePort; the

@@ -1,0 +1,50 @@
+{
+  "comment": "Read by tools/guards/cmd/route-after-sign-in: for each installable Blueprint with a public route, the test of its chart that proves the application is closed until it is installed and its sign-in is set.",
+  "entries": [
+    {
+      "blueprint": "bp-agenity",
+      "test": "products/agenity/chart/tests/oidc-gate-companion-render.sh",
+      "why": "The one public route is the sign-in gate's, which lets nobody pass without a sign-in, and a network policy lets nobody but the gate reach the workspace (only-the-gate-reaches-the-workspace.sh)."
+    },
+    {
+      "blueprint": "bp-arsvp",
+      "test": "products/arsvp/chart/tests/render.sh",
+      "why": "Every page carries an access token of the realm: without an issuer the backend refuses every page, and the chart renders nothing for an issuer that is not the https address of a realm; there is no installer and no first user."
+    },
+    {
+      "blueprint": "bp-cortex",
+      "test": "products/cortex/chart/tests/render.sh",
+      "why": "Every request carries an access token of the realm; the chart renders nothing without an https issuer."
+    },
+    {
+      "blueprint": "bp-fingate",
+      "test": "products/fingate/chart/tests/render.sh",
+      "why": "The portal checks the access token of the realm and the API asks for a client certificate; the chart renders nothing without an https issuer that names a realm."
+    },
+    {
+      "blueprint": "bp-librechat",
+      "test": "platform/librechat/chart/tests/closed-until-sign-in.sh",
+      "why": "The Pod mounts its configuration with the client secret from OpenBao and does not start without it, and nobody can register a local account."
+    },
+    {
+      "blueprint": "bp-model-gateway",
+      "test": "platform/model-gateway/chart/tests/render.sh",
+      "why": "The gateway's policy asks every caller for a verified token or a registered key; there is no installer and no first user."
+    },
+    {
+      "blueprint": "bp-qa-app",
+      "public": true,
+      "why": "A static page for the platform's own checks: nothing to install, no sign-in, no data, and its Ingress is off by default."
+    },
+    {
+      "blueprint": "bp-stalwart-tenant",
+      "test": "platform/stalwart-tenant/chart/tests/closed-until-installed.sh",
+      "why": "The mail server starts only with its own configuration and the administrator password from OpenBao, never in its open set-up mode; the webmail passes a mailbox's own sign-in on to it."
+    },
+    {
+      "blueprint": "bp-wordpress-tenant",
+      "test": "platform/wordpress-tenant/chart/tests/install-gate-render.sh",
+      "why": "The site answers 503 to every page until the install hook has written the client id and secret, and its installer is closed to the web for good."
+    }
+  ]
+}

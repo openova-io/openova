@@ -106,10 +106,24 @@ type Record struct {
 	// repeated wipe ends such a record (docs/adr/0047).
 	WipeAskedAt *time.Time `json:"wipeAskedAt,omitempty"`
 
+	// Removal says who removes what the deployment made, while that runs. After a
+	// restart it is what the ended process left; whether a removal still runs is
+	// answered by the lock beside the record (package removal), never by this field.
+	Removal *Removal `json:"removal,omitempty"`
+
+	// WipeOrder is what the last wipe request leaves for a start of the API
+	// that finds the wipe unfinished (internal/wiperesume).
+	WipeOrder *WipeOrder `json:"wipeOrder,omitempty"`
+
 	// DisksLeft: the last destroy left a disk, or could not look for one. The
 	// record is what still names it, so the janitor keeps the record until a
 	// wipe leaves none.
 	DisksLeft bool `json:"disksLeft,omitempty"`
+
+	// KeysSealed: the secret store may hold the keys given for this deployment
+	// (provisioner.KeptKeys). It is the only trace of them in the record, and it
+	// goes after their removal was confirmed.
+	KeysSealed bool `json:"keysSealed,omitempty"`
 
 	// OwnerEmail — the operator who created this deployment (issue #689).
 	// Stamped at CreateDeployment time from the authenticated session
@@ -155,6 +169,47 @@ type Record struct {
 	// The parent looks again until nothing is owed (Settled), after a restart
 	// too (lifecycle.InstallationLoop). A Sovereign does not hold it.
 	Installation *InstallationDelivery `json:"installationDelivery,omitempty"`
+
+	// Archive says whether the installation confirmed the hand-over archive.
+	// nil: none is on record. The hand-over notes one before the first send, and
+	// the parent sends until it is Settled, after a restart too
+	// (lifecycle.ArchiveLoop). A Sovereign does not hold it.
+	Archive *ArchiveDelivery `json:"archiveDelivery,omitempty"`
+}
+
+// ArchiveDelivery is the state of the hand-over archive on its way to the
+// installation. It is not changed after it was written.
+type ArchiveDelivery struct {
+	ConfirmedAt   *time.Time `json:"confirmedAt,omitempty"`   // when the installation confirmed it
+	NothingToSend bool       `json:"nothingToSend,omitempty"` // the parent holds no work folder
+	// ReleasedFromParent: the installation takes no call of its parent any more.
+	// That answer is final, so nothing is sent again.
+	ReleasedFromParent bool      `json:"releasedFromParent,omitempty"`
+	Waiting            string    `json:"waiting,omitempty"`  // what is still waited for, with the last answer
+	Attempts           int       `json:"attempts"`           // the rounds of sending so far
+	CheckedAt          time.Time `json:"checkedAt,omitzero"` // the end of the last round
+}
+
+// Settled: the parent owes the installation no archive.
+func (d *ArchiveDelivery) Settled() bool {
+	return d != nil && (d.ConfirmedAt != nil || d.NothingToSend || d.ReleasedFromParent)
+}
+
+// Removal is a running removal of a deployment: a wipe that a person asked for or
+// the clean-up of a failed deployment (removal.ByWipe, removal.ByCleanUp).
+type Removal struct {
+	By    string    `json:"by"`
+	Since time.Time `json:"since"`
+}
+
+// WipeOrder is one wipe request as its record keeps it. It holds no value of a
+// credential. It is not changed after it was written.
+type WipeOrder struct {
+	// Access says, per cloud provider, whose access the wipe uses: "parent" or
+	// "own" (sent with the request, or the installation's own).
+	Access map[string]string `json:"access,omitempty"`
+	// TakenUp is how many starts of the API took this request up again.
+	TakenUp int `json:"takenUp,omitempty"`
 }
 
 // InstallationDelivery is one look at the installation document in every
@@ -196,9 +251,15 @@ type Custody struct {
 	// CloudAccount says which account the child lives in: written once, at
 	// creation, and never a credential.
 	CloudAccount string `json:"cloudAccount,omitempty"`
-	// ReleaseTokenHash is the SHA-256 (hex) of the child's release token,
-	// never the token. A tombstone holds none.
+	// ReleaseTokenHash is the SHA-256 (hex) of the child's release token, never
+	// the token: of the last one a child confirmed, or the one an earlier
+	// version of the parent sent. A tombstone holds none.
 	ReleaseTokenHash string `json:"releaseTokenHash,omitempty"`
+	// UnconfirmedReleaseTokenHashes are those of the tokens sent since then.
+	// The child may hold any of them, because an answer can be lost, or none,
+	// because it can refuse the send. So all are valid beside ReleaseTokenHash
+	// until the child confirms the next token.
+	UnconfirmedReleaseTokenHashes []string `json:"releaseTokenHashesUnconfirmed,omitempty"`
 	// ReleasedAt, StateSerial and StateLineage are written by the release:
 	// when, and the OpenTofu state the child said it holds.
 	ReleasedAt   *time.Time `json:"releasedAt,omitempty"`
@@ -221,6 +282,20 @@ type Custody struct {
 	// decommissioned: from then on the record holds no fingerprint of its cloud
 	// key, and another Sovereign may have that key.
 	CredentialFreedAt *time.Time `json:"credentialFreedAt,omitempty"`
+	// ToRemove is the note of what the parent still has to remove of a released
+	// child (RemoveHolds, RemoveCaller). It is written with the tombstone, in one
+	// save, and each entry is struck once that removal is done (Strike); the
+	// parent goes on from it at its start. Empty: nothing is left. Nil: a
+	// tombstone that was written without the note (Owed).
+	ToRemove []string `json:"toRemove,omitzero"`
+}
+
+// ReleaseTokenHashes returns the hash of every token that releases the child.
+func (c Custody) ReleaseTokenHashes() []string {
+	if c.ReleaseTokenHash == "" {
+		return c.UnconfirmedReleaseTokenHashes
+	}
+	return append([]string{c.ReleaseTokenHash}, c.UnconfirmedReleaseTokenHashes...)
 }
 
 // RetryCall is one accepted retry call of a deployment.
@@ -579,6 +654,8 @@ type Store struct {
 	// save that adds to the tombstone (an event, a field) changes it. The one
 	// change it takes is freesKey, once and never back.
 	released map[string][]byte
+	// seen is, by id, the file of the record as this Store last wrote or read it.
+	seen map[string]os.FileInfo
 }
 
 // noteReleased keeps the tombstone of a released record. Called with s.mu
@@ -678,10 +755,17 @@ func (s *Store) path(id string) (string, error) {
 // otherwise lose the data even though the rename had been issued — the
 // kernel buffers the page cache write, and the kill happens before
 // flush. fsync guarantees the bytes are on the volume.
+//
+// Save is for a record that arrives here. A later state of a deployment that
+// is already held goes through SaveHeld, which a removal ends.
 func (s *Store) Save(rec Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.save(rec)
+}
 
+// save is Save and SaveHeld with s.mu held.
+func (s *Store) save(rec Record) error {
 	final, err := s.path(rec.ID)
 	if err != nil {
 		return err
@@ -718,6 +802,7 @@ func (s *Store) Save(rec Record) error {
 		return fmt.Errorf("store: rename %q to %q: %w", tmpName, final, err)
 	}
 	s.noteReleased(rec)
+	s.see(rec.ID, final)
 	return nil
 }
 
@@ -753,6 +838,7 @@ func (s *Store) LoadAll(onErr func(path string, err error)) ([]Record, error) {
 			continue
 		}
 		full := filepath.Join(s.dir, name)
+		s.see(strings.TrimSuffix(name, ".json"), full) // before the read: a later change counts as one
 		raw, err := os.ReadFile(full)
 		if err != nil {
 			if onErr != nil {
@@ -787,7 +873,11 @@ func (s *Store) LoadAll(onErr func(path string, err error)) ([]Record, error) {
 func (s *Store) Load(id string) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.load(id)
+}
 
+// load is Load for a caller that holds s.mu.
+func (s *Store) load(id string) (Record, error) {
 	final, err := s.path(id)
 	if err != nil {
 		return Record{}, err
@@ -818,5 +908,6 @@ func (s *Store) Delete(id string) error {
 		return fmt.Errorf("store: remove %q: %w", final, err)
 	}
 	delete(s.released, id)
+	delete(s.seen, id)
 	return nil
 }

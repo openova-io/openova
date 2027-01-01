@@ -85,8 +85,8 @@ func fakeClientsWithRS(objs ...runtime.Object) (*dynamicfake.FakeDynamicClient, 
 	scheme.AddKnownTypeWithName(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "ReplicaSetList"}, &unstructured.UnstructuredList{})
 	scheme.AddKnownTypeWithName(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "ReplicaSet"}, &unstructured.Unstructured{})
 	gvrToListKind := map[schema.GroupVersionResource]string{
-		{Version: "v1", Resource: "pods"}:                          "PodList",
-		{Group: "apps", Version: "v1", Resource: "replicasets"}:    "ReplicaSetList",
+		{Version: "v1", Resource: "pods"}:                       "PodList",
+		{Group: "apps", Version: "v1", Resource: "replicasets"}: "ReplicaSetList",
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, gvrToListKind, objs...)
 	core := kfake.NewSimpleClientset()

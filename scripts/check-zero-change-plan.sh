@@ -32,7 +32,8 @@
 #       (init-r1, plan-r1). A group without a working directory or without a plan is a FAIL.
 #       The state and the working directory are never written: every step works on the copy, and
 #       the copy is removed at the end. Only the step markers, the changed key names, the error
-#       summaries and the plan's action lines (address and action, no value) leave the Pod, and
+#       summaries and the plan's action lines (address and action, no value; for an object that
+#       only moved, both addresses; whether an output changes, not which) leave the Pod, and
 #       one line for each object that tofu reports as changed or deleted outside OpenTofu with
 #       IP addresses among its changed attributes: its address and those IP addresses, the
 #       state's and the cloud's (drift, below), so that a state that kept an address the cloud
@@ -45,8 +46,11 @@
 #       and init and plan of every other provider group, to end with exit code 0 and each plan
 #       to print "No changes.". A plan with changes (exit
 #       code 2) is a FAIL that names the counts and lists every planned action; nothing is
-#       subtracted or ignored. A step that did not start or did not finish is a FAIL, and so is a
-#       transcript without any step: a missing measurement is never a pass.
+#       subtracted or ignored. tofu also answers 2 when it only records objects under another
+#       address (a moved block of the module, on a state from before it): such a plan, with 0 to
+#       add, 0 to change, 0 to destroy, no changed output and no other action, is a PASS that
+#       names each address that moved. A step that did not start or did not finish is a FAIL,
+#       and so is a transcript without any step: a missing measurement is never a pass.
 # pack-providers  Writes to <out> the files of infra/providers/ of <dir> that tfvars-regenerate
 #       reads when it is given -providers <out>; run packs exactly these. The rule is in
 #       pack_providers; the Go test TestZeroChangePlanPack of
@@ -131,8 +135,12 @@ check_plan() {
   limit 1800 tofu plan -detailed-exitcode -lock=false -input=false -no-color > "$t/out" 2>&1
   rc=$?
   grep -E '^  # .* (will|must) be ' "$t/out" | head -400 | lines
+  # An object that only moved has this line alone. Counted apart from the actions, so that no
+  # number of moves takes an action's place.
+  grep -E '^  # .* has moved to ' "$t/out" | head -400 | lines
   drift < "$t/out" | head -100 | lines
   grep -E '^Plan: |^No changes\.' "$t/out" | head -1 | lines
+  grep -E '^Changes to Outputs:' "$t/out" | head -1 | lines
   errors "$t/out"
   finish "$rc"
 }
@@ -490,6 +498,31 @@ EOF
   grep -q 'fakecloud_address.nat\[\\"a\\"\] was deleted outside OpenTofu: the state holds 203.0.113.1, the cloud has no such object' "$t/result.json" \
     && grep -q 'fakecloud_rule.api\[\\"a|nat|a\\"\] must be replaced' "$t/result.json" && ! grep -q '10\.0\.0\.1\|8fedaa\|3ab6edad' "$t/result.json"
   ok $? "rule plan: the deleted address the state holds is named, the actions stay listed, no other value leaves"
+  # A plan as OpenTofu 1.11.6 prints it for a moved block on a state from before it.
+  cat > "$t/move-plan.txt" <<'EOF'
+OpenTofu will perform the following actions:
+
+  # fakecloud_key.obj has moved to fakecloud_key.obj["1"]
+    resource "fakecloud_key" "obj" {
+        id     = "26acceac"
+        # (3 unchanged attributes hidden)
+    }
+
+Plan: 0 to add, 0 to change, 0 to destroy.
+EOF
+  case_run 0 "rule move: a plan that only moves an address is PASS and names both addresses" \
+    '"# fakecloud_key.obj has moved to fakecloud_key.obj\[\\"1\\"\]"' FAKE_PLAN=file FAKE_PLAN_FILE="$t/move-plan.txt"
+  ! grep -q '26acceac' "$t/result.json" "$t/transcript"
+  ok $? "rule move: no value of the object leaves"
+  { cat "$t/move-plan.txt"; printf '\nChanges to Outputs:\n  + address = "203.0.113.24"\n'; } > "$t/move-output.txt"
+  case_run 1 "rule move: a changed output beside a move is FAIL" 'And changes to outputs' FAKE_PLAN=file FAKE_PLAN_FILE="$t/move-output.txt"
+  ! grep -q '203\.0\.113\.24' "$t/result.json" "$t/transcript"
+  ok $? "rule move: the value of the output does not leave"
+  sed -e 's/^Plan: .*/  # fakecloud_address.nat["b"] will be created\n\nPlan: 1 to add, 0 to change, 0 to destroy./' "$t/move-plan.txt" > "$t/move-change.txt"
+  case_run 1 "rule move: a change beside a move is FAIL with the counts" 'the plan shows changes: Plan: 1 to add, 0 to change, 0 to destroy.' \
+    FAKE_PLAN=file FAKE_PLAN_FILE="$t/move-change.txt"
+  grep -q 'fakecloud_address.nat\[\\"b\\"\] will be created' "$t/result.json" && grep -q 'fakecloud_key.obj has moved to' "$t/result.json"
+  ok $? "rule move: the change is listed, and the address that moved beside it"
   case_run 1 "rule plan: more actions than are listed still give the counts" 'the plan shows changes: Plan: 450 to add' FAKE_PLAN=many
   case_run 1 "rule plan: a plan that fails is FAIL with its error" 'tofu plan exit code 1: Error: Invalid provider configuration' FAKE_PLAN=error
   case_run 1 "rule plan: exit code 0 without the line No changes. is FAIL" 'without the line No changes.' FAKE_PLAN=silent

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -233,8 +234,10 @@ func (c *bdCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		x.deleted = true
 		bdAnswer(w, 204, nil)
-	case m == http.MethodGet && (strings.HasSuffix(p, "/cloudservers/detail") || strings.HasSuffix(p, "/publicips")): // the account holds none
-		bdAnswer(w, 200, map[string]any{})
+	case m == http.MethodGet && strings.Contains(p, "/autoscaling-api/"): // no scaling group
+		bdAnswer(w, 200, map[string]any{"total_number": 0, "scaling_groups": []any{}, "scaling_configurations": []any{}})
+	case m == http.MethodGet && slices.Contains([]string{"detail", "publicips", "vpcs", "security-groups", "os-keypairs", "peerings"}, last): // the account holds none
+		bdAnswer(w, 200, json.RawMessage(emptyLists))
 	case m == http.MethodGet || m == http.MethodDelete && strings.Contains(p, "/elb/listeners/"):
 		bdAnswer(w, 404, nil)
 	case m == http.MethodPost && strings.HasSuffix(p, "/resource_instances/action"): // the purge's server listing by tag
@@ -256,14 +259,15 @@ func bdServe(t *testing.T, cloud *bdCloud, bucket bool) *obsFakeS3 {
 	}
 	api, obs := httptest.NewTLSServer(cloud), httptest.NewTLSServer(s3.handler())
 	origAPI, origOBS, origPoll, origL, origN := endpointFor, obsEndpointFor, beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait
-	origP := beforeDestroyPoolWait
-	beforeDestroyPoolWait = 200 * time.Millisecond
+	origP, origS, origG := beforeDestroyPoolWait, beforeDestroyScalingWait, purgeScalingWait
+	purgeScalingWait = 20 * time.Millisecond
+	beforeDestroyPoolWait, beforeDestroyScalingWait = 200*time.Millisecond, 200*time.Millisecond
 	endpointFor = func(string, string, string) string { return api.URL }
 	obsEndpointFor = func(string, string) string { return strings.TrimPrefix(obs.URL, "https://") }
 	beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait = time.Millisecond, 200*time.Millisecond, 200*time.Millisecond
 	t.Cleanup(func() {
 		endpointFor, obsEndpointFor, beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait = origAPI, origOBS, origPoll, origL, origN
-		beforeDestroyPoolWait = origP
+		beforeDestroyPoolWait, beforeDestroyScalingWait, purgeScalingWait = origP, origS, origG
 		api.Close()
 		obs.Close()
 	})
@@ -280,7 +284,7 @@ func bdRun(t *testing.T, cloud *bdCloud, bucket bool) (*providers.WipeResult, *o
 	return out, s3
 }
 
-var bdNone = map[string][]string{beforeDestroyBuckets: {}, beforeDestroyListeners: {}, beforeDestroyPools: {}, beforeDestroyNATRules: {}}
+var bdNone = map[string][]string{beforeDestroyScalingGroups: {}, beforeDestroyBuckets: {}, beforeDestroyListeners: {}, beforeDestroyPools: {}, beforeDestroyNATRules: {}}
 
 // The steps remove the bucket, the two listeners, the two pools and the three rules
 // of the deployment, and the report names each; nothing of another
@@ -288,7 +292,7 @@ var bdNone = map[string][]string{beforeDestroyBuckets: {}, beforeDestroyListener
 func TestRemoveBeforeDestroy_RemovesTheFourAndNamesThem(t *testing.T) {
 	cloud := newBDCloud(t)
 	out, s3 := bdRun(t, cloud, true)
-	want := map[string][]string{beforeDestroyBuckets: {bdBucket}, beforeDestroyListeners: {bdLB + "/l1", bdLB + "/l2"},
+	want := map[string][]string{beforeDestroyScalingGroups: {}, beforeDestroyBuckets: {bdBucket}, beforeDestroyListeners: {bdLB + "/l1", bdLB + "/l2"},
 		beforeDestroyPools:    {bdLB + "/p2", bdLB + "/p1"}, // p1 waits for its members
 		beforeDestroyNATRules: {bdNAT + "/snat_rules/s1", bdNAT + "/dnat_rules/d1", bdNAT + "/snat_rules/s2"}}
 	if !reflect.DeepEqual(out.ProviderPurge, want) || len(out.Errors) != 0 {

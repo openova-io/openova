@@ -20,11 +20,15 @@ on:
   pull_request:
     paths:
       - 'products/cortex/**'
+      # read by a test of products/cortex/internal/auth
+      - 'core/controllers/organization/internal/controller/organization_realm.go'
       - '.github/workflows/cortex-ci.yaml'
   push:
     branches: [main]
     paths:
       - 'products/cortex/**'
+      # read by a test of products/cortex/internal/auth
+      - 'core/controllers/organization/internal/controller/organization_realm.go'
       - '.github/workflows/cortex-ci.yaml'
 
 permissions:

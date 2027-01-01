@@ -54,6 +54,23 @@ func Canonical(raw string) string {
 	}
 }
 
+// SeveralRegions reports whether a canonical topology
+// mode is a MULTI-REGION posture. Mirrors the frontend's MULTI_REGION_MODES
+// (products/catalyst/bootstrap/ui/src/widgets/topology/modes.ts) — the same
+// three classes, on the canonical vocabulary (#3375 DoD-1).
+//
+// `singleton` is deliberately absent: it is the one-region posture, and
+// placement.Resolve hard-errors on a singleton carrying more than one region
+// entry, so nothing here needs to second-guess it.
+func SeveralRegions(canonicalMode string) bool {
+	switch canonicalMode {
+	case ActiveActive, ActiveHotStandby, ActivePassive:
+		return true
+	default:
+		return false
+	}
+}
+
 // Allowed reads spec.placementSchema.modes of a Blueprint object (the map under
 // unstructured.Unstructured.Object) in the canonical names. A Blueprint that
 // declares none allows singleton only.

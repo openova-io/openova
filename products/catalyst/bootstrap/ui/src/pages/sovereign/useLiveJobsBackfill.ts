@@ -37,9 +37,10 @@
  *   • liveJobs    — Job[] from the live API. Empty array when the
  *                   endpoint hasn't responded yet or returned no rows.
  *   • isLoading   — true on the first fetch only.
- *   • isError     — true on a fetch failure (4xx/5xx/network). The
- *                   JobsPage falls back to reducer-derived data; no
- *                   banner is shown to the operator.
+ *   • isError     — true on a fetch failure (4xx/5xx/network).
+ *   • error       — that failure, null otherwise. The JobsPage falls back
+ *                   to reducer-derived rows; where there is none to show it
+ *                   says that the jobs could not be read.
  *   • lastFetched — wall-clock ms of the most recent successful fetch
  *                   (null until a fetch succeeds). Surfaced for the
  *                   "live state stream re-attached" banner.
@@ -47,6 +48,7 @@
 
 import { useLiveQuery } from '@/lib/useLiveQuery'
 import { API_BASE } from '@/shared/config/urls'
+import { ReadError } from '@/shared/lib/refusedRead'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import type { Job } from '@/lib/jobs.types'
 
@@ -60,6 +62,7 @@ export interface UseLiveJobsBackfillResult {
   liveJobs: Job[]
   isLoading: boolean
   isError: boolean
+  error: Error | null
   lastFetched: number | null
 }
 
@@ -91,7 +94,7 @@ async function defaultFetchJobs(
     },
   )
   if (!res.ok) {
-    throw new Error(`Failed to fetch jobs: ${res.status}`)
+    throw new ReadError(res.status, `Failed to fetch jobs: ${res.status}`)
   }
   const body = (await res.json()) as JobsResponse
   return Array.isArray(body.jobs) ? body.jobs : []
@@ -165,8 +168,7 @@ export function useLiveJobsBackfill(
     // Keep last data while a new fetch is in flight — avoids the
     // table flickering through an empty array between reads.
     keepPrevious: true,
-    // Fail silently — the JobsPage falls back to reducer-derived data
-    // when this query errors. No retry storm; the next hint reads again.
+    // No retry storm; the next hint reads again.
     retry: false,
   })
 
@@ -178,6 +180,7 @@ export function useLiveJobsBackfill(
     liveJobs,
     isLoading: query.isLoading,
     isError: query.isError,
+    error: query.error,
     lastFetched,
   }
 }

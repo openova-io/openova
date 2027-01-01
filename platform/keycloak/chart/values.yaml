@@ -130,19 +130,6 @@ catalystAPIInternalURL: "http://catalyst-api-backchannel.catalyst-system.svc.clu
 catalystAPIWorkloadName: catalyst-api
 catalystAPIWorkloadPort: 8080
 
-# G117.5b #2789 — the salt that derived client secrets took. Nothing in this
-# chart derives a client secret any more: the pre-declared clients take
-# generatedSecrets below (SEC-221, SEC-224; raising a value's epoch rotates it),
-# and the broker client of each Organization takes a random secret that
-# bp-sso-bridge draws once and keeps in OpenBao (ACC-641). Both values are read
-# by no template; bootstrap-kit slot 09 still sets them. NEVER commit a real
-# salt value here.
-sso:
-  tier1ClientSecretSalt: ""
-  # SEC-060: refused an install by Flux without a salt while a secret was still
-  # derived from it.
-  requireSalt: false
-
 # generatedSecrets (SEC-221, SEC-341) — the values of this chart in the store,
 # through platform/secrets-lib in sovereign mode only
 # (templates/generated-secrets.yaml; the library's README holds the field
@@ -179,11 +166,9 @@ sso:
 # the PushSecret to the peers takes its value only from a Secret, and the name
 # keeps the upstream subchart from making its own (register entry
 # keycloak-admin, class K). The birth Job copies it below mounted/, where the
-# pods read it as a file; bp-sso-bridge reads its own reader copy as a file.
-# Epoch 2 (SEC-224): a Sovereign of SEC-341 holds e1 without the reader of
-# bp-sso-bridge, and the seed Job refuses a reader added to a value that is
-# present ("raise the epoch"), writing nothing; e2 is seeded from the Secret
-# that e1 wrote, so the password stays. bp-sso-bridge reads the same epoch.
+# pods read it as a file; nobody outside this namespace reads it (ADR-0069).
+# Epoch 2: a running Sovereign holds the value there (SEC-224), and e2 was
+# seeded from the Secret that e1 wrote, so the password stays.
 generatedSecrets:
   keycloak-admin:
     delivery: synced
@@ -196,14 +181,6 @@ generatedSecrets:
         admin-password: "{{ .password }}"
     mountedCopies:
       - serviceAccount: keycloak
-    # SEC-224: the per-Organization reconcile of bp-sso-bridge reads the
-    # master admin password as a file of its reader copy (it creates the
-    # realm of each Organization), so no Secret is reflected to it.
-    readers:
-      - namespace: sso-bridge
-        name: keycloak-admin
-        keys: [password]
-        chart: bp-sso-bridge
   # catalyst-api-server (SEC-224) — the client secret of the service-account
   # client catalyst-api-server of the sovereign realm. One value in every
   # region: the realm import sets it in Keycloak from the mounted copy
@@ -231,6 +208,28 @@ generatedSecrets:
         name: catalyst-api-server
         keys: [client-secret]
         chart: bp-sso-bridge
+  # organization-realms (ADR-0069) — the client secret of the master realm's
+  # service-account client organization-realms, whose only right is the realm
+  # role create-realm: with it the organization-controller makes, corrects and
+  # removes the realm of each Organization, and reaches no other realm. The
+  # realm import reads it as a file; the controller reads its reader copy as a
+  # file. The value is taken from its own Secret when one is there, so a store
+  # that starts empty keeps the value Keycloak holds.
+  organization-realms:
+    delivery: synced
+    registerId: organization-realms
+    epoch: 1
+    seedFrom: {name: organization-realms, key: password}
+    template:
+      data:
+        password: "{{ .password }}"
+    mountedCopies:
+      - serviceAccount: keycloak
+    readers:
+      - namespace: catalyst-system
+        name: organization-realms
+        keys: [client-secret]
+        chart: bp-catalyst-platform
   # catalyst-pin-broker (SEC-224) — the client secret of identity provider
   # catalyst-pin of the sovereign realm, which catalyst-api checks at its token
   # endpoint. One value in every region: the primary's realm import sets it in
@@ -289,7 +288,7 @@ generatedSecrets:
     serviceAccount: keycloak
 
 # openova.secrets.birthReaders (SEC-224) — the reader copies a peer region's
-# birth Job writes from a value it received (keycloak-admin, catalyst-api-server
+# birth Job writes from a value it received (catalyst-api-server, organization-realms
 # and catalyst-pin-broker above), as role secrets-birth-readers-keycloak. It is
 # bp-openbao birthReaders of every region (kit slot 08), which makes that role
 # for exactly these paths; a peer's render fails when the list lacks a reader
@@ -302,7 +301,7 @@ openova:
           - catalyst-system/catalyst-pin-broker
           - catalyst-system/catalyst-api-server
           - sso-bridge/catalyst-api-server
-          - sso-bridge/keycloak-admin
+          - catalyst-system/organization-realms
 
 # secretRegions (SEC-221) — where generatedSecrets are born
 # (templates/_helpers.tpl, bp-keycloak.secretRegions). Kit slot 09 sets the
@@ -411,37 +410,6 @@ smtp:
 # Per Inviolable Principle #10 (never print credentials), the per-app
 # client secrets only land in the generated K8s Secret bytes — never in
 # stdout / logs / git.
-
-# ─── Per-Org realm fan-out (issue #2744, G117.5 W2.C4) ────────────────────
-#
-# Tier-3 SSO topology: one Sovereign hosts many Organizations, each with
-# its own KC realm federating to the central `sovereign` realm via a
-# `sovereign-broker` Keycloak-OIDC IdP (decision #6).
-#
-# Each entry under tenantRealms[] becomes a per-Org realm-config
-# ConfigMap (rendered by templates/configmap-per-org-realms.yaml) with
-# label `catalyst.openova.io/per-org-realm=true`. bp-sso-bridge's
-# `provision_org_realm` reconciler picks those up, imports the realm
-# via KC Admin API, and registers the matching `<slug>-broker` Client
-# in the sovereign realm. It draws the secret the two share once, at
-# random, keeps it in OpenBao and gives it to both ends (ACC-641).
-#
-# Empty (default) = no per-Org realms emitted; chart stays in Sovereign
-# mode only. Populated entries can be added incrementally via per-cluster
-# overlay or by catalyst-api on Organization CR create (W2.C1+W2.C2
-# scope) — bp-sso-bridge picks them up on its next tick.
-#
-# Schema:
-#   tenantRealms:
-#     - slug: acme              # REQUIRED — KC realm name + URL path component
-#       displayName: "Acme Co"  # optional — falls back to slug
-#
-# Cross-Org isolation invariant: each Org realm issues id_tokens with
-# `iss=https://auth.<sov>/realms/<slug>` so Org-A tokens are rejected by
-# Org-B applications whose OIDC discovery URL specifies a different
-# issuer. Verified by tests/e2e/playwright/tests/g117-2hop-sso-cross-
-# org-isolation.spec.ts.
-tenantRealms: []
 
 realmConfig:
   tenant:

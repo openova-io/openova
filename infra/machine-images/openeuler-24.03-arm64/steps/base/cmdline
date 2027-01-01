@@ -1,0 +1,2 @@
+# The screen of the server and its serial line both show the start-up.
+console=tty0 console=ttyAMA0,115200 panic=10

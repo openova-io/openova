@@ -28,7 +28,6 @@ const latePkg = "bp-catalyst-platform"
 // publishTree is a checkout with the umbrella chart, for a Publish.
 func publishTree(t *testing.T) string {
 	t.Helper()
-	setGitEnv(t)
 	dir := t.TempDir()
 	mustGit(t, dir, "init", "--quiet")
 	pr := e2ePR(t)

@@ -14,9 +14,9 @@ global:
   # The Sovereign's own name: the event source, the public host.
   sovereignFQDN: sovereign.invalid
 
-# The digest names a signed build of core/services/notification from main
-# (c0cf65fd is the build of commit 1ccb896);
-# .github/workflows/build-bp-notification.yaml writes a later one here.
+# The digest names a signed build of core/services/notification from main. After
+# each build the job pin-notification of .github/workflows/services-build.yaml
+# writes the new one, which arrives here with the next cut.
 image:
   repository: ghcr.io/openova-io/openova/services-notification
   digest: sha256:c0cf65fd6a2e01192c703f127d7e889a0b977c1ee7d230af44a79a0cb167397c
@@ -81,10 +81,31 @@ parent:
   callerId: ""
   tokenExpirationSeconds: 600
 
+# Where the API of this Sovereign (catalyst-api) runs: the network policy admits
+# it from this namespace, and its account there may register callers. A parent
+# whose Flux object applies the literal manifest of the API names the namespace
+# of that object here.
+api:
+  namespace: catalyst-system
+
 # Who may register callers (PUT and DELETE /v1/callers/<id>), as the user name
-# that a token review returns.
+# that a token review returns. An entry may refer to a value of this chart.
 adminSubjects:
-  - system:serviceaccount:catalyst-system:catalyst-api-cutover-driver
+  - system:serviceaccount:{{ .Values.api.namespace }}:catalyst-api-cutover-driver
+
+# A product may send its own notices from a domain of its own, once it has
+# published the records the service asks for.
+senderDomains:
+  # More names that no product gets, nor a name above or below them. The
+  # Sovereign's own name, offer.domain and every parent domain are always in.
+  reserved: []
+
+# The parent domains of the Sovereign, a list of maps with the key name (kit key
+# PARENT_DOMAINS_YAML, `[{name: <apex>, role: <primary|org-pool>}]`, the list
+# the other charts of the kit read). The Sovereign gives Organizations their
+# names below them, so no product may send from one, nor from a name above or
+# below. Required with offer.domain.
+parentDomains: []
 
 valkey:
   address: valkey-primary.valkey.svc.cluster.local:6379
@@ -96,7 +117,8 @@ nats:
 # generatedSecrets.notification-vault-<id> and the id here, the second, when
 # every replica has the new key, names it as current. In one rollout an old
 # replica would take a notice it cannot open. The old id leaves when no
-# notice sealed with it is kept any more.
+# notice sealed with it is kept any more, and two hours after "current" changed:
+# by then the keys of the sender domains are sealed with the new one.
 vaultKeys:
   current: k1
   ids:

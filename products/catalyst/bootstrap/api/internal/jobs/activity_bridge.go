@@ -13,7 +13,7 @@
 // row under the bootstrap-kit group, with dependsOn edges derived from
 // spec.dependsOn). But some platform activities run as raw batch/v1
 // Jobs the helmwatch/mutation bridges never observe — most importantly
-// the 11-step self-sovereign CUTOVER. Those activities are INVISIBLE on
+// the self-sovereign CUTOVER. Those activities are INVISIBLE on
 // the jobs view, or — worse — the dormant chart-install row reads
 // "Succeeded" while the real execution is mid-flight (issue #3646).
 //
@@ -386,7 +386,7 @@ func (a *ActivityBridge) SeedSteps(steps []ActivityStep) error {
 			// DependsOn here means "no predecessor", i.e. this is the
 			// root, not "I don't know the edges". mergeJob inherits the
 			// stored list from every other writer's empty value, which is
-			// what stranded cutover-step-gitea-mirror on its pre-#6099
+			// what stranded the first cutover step on its pre-#6099
 			// alphabetical edge (#6131). The lazy ensureStepLocked path
 			// below deliberately does NOT set this: it may be registering
 			// a step against a partial in-memory set, where empty really

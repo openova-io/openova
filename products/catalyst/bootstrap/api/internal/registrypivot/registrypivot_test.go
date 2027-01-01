@@ -2,10 +2,10 @@ package registrypivot
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -35,19 +35,46 @@ func TestCount(t *testing.T) {
 	}
 }
 
-// TestUnacked lists exactly the nodes whose ack is not accepted, ignoring the
-// keys that are no node ack.
-func TestUnacked(t *testing.T) {
-	got := Unacked(status, Pivoted())
-	slices.Sort(got)
-	if !slices.Equal(got, []string{"b", "c"}) {
-		t.Errorf("Unacked(Pivoted) = %v, want [b c]", got)
-	}
-	// SOV-250: upstream-flip waits for local-only; a v2 node still lags.
-	got = Unacked(status, LocalOnly())
-	slices.Sort(got)
-	if !slices.Equal(got, []string{"a", "b", "c", "d"}) {
-		t.Errorf("Unacked(LocalOnly) = %v, want [a b c d]", got)
+// TestNodeEvidence_CountsTheNodesThatExist: the nodes of the region answer, not
+// the acks. A node that was replaced leaves its ack behind: it neither stands
+// for the new node nor holds the proof up.
+func TestNodeEvidence_CountsTheNodesThatExist(t *testing.T) {
+	const all, gone = "local-only", "worker-gone"
+	for _, c := range []struct {
+		name      string
+		nodes     []string
+		acks      map[string]string
+		tolerance int
+		want      string
+	}{
+		{"every node answered", []string{"cp-1", "worker-1"}, map[string]string{"cp-1": all, "worker-1": all}, 0, ""},
+		{"a new node is silent, the ack of the one it replaced is still there", []string{"cp-1", "worker-1", "worker-new"},
+			map[string]string{"cp-1": all, "worker-1": all, gone: all}, 0,
+			"2 of 3 nodes acked local-only in ns/st (nodes that never answered: worker-new)"},
+		{"the node that is gone never switched", []string{"cp-1", "worker-1"}, map[string]string{"cp-1": all, "worker-1": all, gone: "v2"}, 0, ""},
+		{"one at another state, one silent", []string{"cp-1", "worker-1", "worker-2"}, map[string]string{"cp-1": all, "worker-1": "v2", "worker-2": ""}, 1,
+			"1 of 3 nodes acked local-only in ns/st (nodes with another ack: worker-1; nodes that never answered: worker-2)"},
+		{"within the tolerance", []string{"cp-1", "worker-1"}, map[string]string{"cp-1": all}, 1, ""},
+		{"no node listed", nil, map[string]string{gone: all}, 0, "the list of the nodes is empty"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			data := map[string]string{"registriesYamlActive": "v2"}
+			for node, v := range c.acks {
+				data["node."+node+".registriesYaml"] = v
+			}
+			ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: DaemonSetName, Namespace: "ns"}}
+			ds.Status.DesiredNumberScheduled = 3 // it runs; the nodes are counted from their own list
+			client := fake.NewSimpleClientset(ds, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "st", Namespace: "ns"}, Data: data})
+			for _, n := range c.nodes {
+				if err := client.Tracker().Add(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := NodeEvidence(t.Context(), Region{Client: client, NS: "ns", DS: DaemonSetName, Status: "st"}, LocalOnly(), c.tolerance)
+			if err != nil || got != c.want {
+				t.Errorf("NodeEvidence = %q, %v; want %q", got, err, c.want)
+			}
+		})
 	}
 }
 

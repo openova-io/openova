@@ -17,7 +17,7 @@ func TestARecordIsReadWithItsOwnAddress(t *testing.T) {
 		Apps: []string{"wordpress"}, AddOns: []string{}, CustomDomains: []string{},
 		AppStates:  map[string]string{"wordpress": "installed"},
 		AppConfigs: map[string]map[string]any{"wordpress": {"replicas": int32(2)}},
-		AnnounceBy: &due, Version: 7, CreatedAt: due, UpdatedAt: due,
+		AnnounceBy: &due, AnnounceClaim: 2, Version: 7, VersionKey: "t-1|7", CreatedAt: due, UpdatedAt: due,
 	}
 	for _, subdomain := range []string{"acme", "another", ""} {
 		stored := want

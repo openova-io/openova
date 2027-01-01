@@ -4,9 +4,9 @@
 # through this so the wrong order is impossible:
 #   * fire  -> runs the MANDATORY scripts/prov-preflight.sh gate (fail-closed,
 #             docs/PROTOCOL.md §5), then POST /deployments
-#   * wipe  -> CAPTURES the cloud-init log FIRST (GET /cloudinit-log, #3132),
-#             then POST /wipe   <-- debug-before-wipe; no POST when the log is
-#             neither kept nor answered as none
+#   * wipe  -> CAPTURES the cloud-init log of every node that sent one FIRST
+#             (GET /cloudinit-log, #3132), then POST /wipe   <-- debug-before-wipe;
+#             no POST when a log is neither kept nor answered as none
 #   * decommissioned -> tells the parent that a released Sovereign is gone, which frees its cloud key; wipe does it itself
 #   * sweep -> lists what a wiped deployment left (scripts/flight-sweep.sh) until
 #             nothing is left, at most 30 min; fire refuses without a clean sweep
@@ -61,65 +61,172 @@ http() { local c; c="$(curl -sk -w '%{http_code}' "$@" 2>/dev/null)"; printf '%s
 # get <path> <out file> — GET ${API}<path> as the owner; prints the HTTP code (000 when nothing answered).
 get() { http -o "$2" -H "Authorization: Bearer $(_tok)" "${API}$1"; }
 
-# cloudinit-log <id> [<dir>] — the self-uploaded cloud-init log of <id> (GET /cloudinit-log, #3132): the debug of a failed
-# install, read before any wipe of it. Exit 0 when the API serves it (HTTP 200, not empty) and it is kept: at
-# docs/sessions/<date>/prov-diagnostics/<id>-cloudinit.log, or, with <dir>, only sealed as seal does it, at
-# <dir>/<id>-cloudinit.log.sealed, with no clear copy left (a workflow artifact of a public repository can be downloaded
-# by anyone signed in, and the log holds what the bootstrap printed); or when the API answers that it holds none for
-# <id>: HTTP 404 with the error no-cloudinit-log (GetCloudInitLog, products/catalyst/bootstrap/api/internal/handler/
-# cloudinit_log.go lines 304 to 309), with the line "NO CLOUD-INIT LOG <id>" and no file. 2: usage. 3: not measured,
-# nothing kept: no answer, any other answer (401, 403, 5xx, a 404 of another body), an empty log, or a seal that fails.
+# cloudinit-log <id> [<dir> [<request body>]] — the self-uploaded cloud-init logs of <id> (GET /cloudinit-log, #3132): the
+# debug of a failed install, read before any wipe of it. The API holds one log per deployment (of the node that sent last)
+# and one per node that sent a log; the header X-Catalyst-Cloudinit-Nodes of its answer names these nodes (GetCloudInitLog,
+# products/catalyst/bootstrap/api/internal/handler/cloudinit_log.go). Exit 0 when every log the API serves (HTTP 200, not
+# empty) is kept: at docs/sessions/<date>/prov-diagnostics/<id>-cloudinit.log and, per node, <id>-cloudinit-<node>.log, or,
+# with <dir>, only sealed as seal does it, at <dir>/<the same name>.sealed, with no clear copy left (a workflow artifact of a
+# public repository can be downloaded by anyone signed in, and the log holds what the bootstrap printed); or when the API
+# answers that it holds none for <id>: HTTP 404 with the error no-cloudinit-log, with the line "NO CLOUD-INIT LOG <id>".
+# The record (printed, and beside the logs as <id>-cloudinit-nodes.txt when a node is known) names each node whose log is
+# kept and each requested node without one (cloudinit_record). 2: usage. 3: not measured: no answer, any other answer (401,
+# 403, 5xx, a 404 of another body), an empty log, a log that cannot be kept, or one of these for the log of a named node.
 cloudinit_log() {
-  local id="${1:-}" dir="${2:-}" out code
-  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 cloudinit-log <deployment id> [<dir of the sealed log>]"; return 2 ;; esac
-  out="$(umask 077; mktemp)" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: no file can be written"; return 3; }
-  code=$(http -o "$out" -H "Authorization: Bearer $(_tok)" "${API}/${id}/cloudinit-log")
+  local id="${1:-}" dir="${2:-}" out hdr code node nodes at
+  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 cloudinit-log <deployment id> [<dir of the sealed logs> [<request body>]]"; return 2 ;; esac
+  out="$(umask 077; mktemp)" && hdr="$(mktemp)" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: no file can be written"; return 3; }
+  code=$(http -D "$hdr" -o "$out" -H "Authorization: Bearer $(_tok)" "${API}/${id}/cloudinit-log")
+  nodes="$(tr -d '\r' < "$hdr" | awk 'tolower($1) == "x-catalyst-cloudinit-nodes:" { $1 = ""; gsub(/[ ,]+/, " "); print }')"; rm -f "$hdr"
   if [ "$code" = 404 ] && [ "$(jq -r '.error // ""' "$out" 2>/dev/null)" = no-cloudinit-log ]; then
-    rm -f "$out"; echo "NO CLOUD-INIT LOG ${id}: the API answers that it holds none (HTTP 404 no-cloudinit-log; an install before #3132, or one that never uploaded)"; return 0
+    rm -f "$out"; echo "NO CLOUD-INIT LOG ${id}: the API answers that it holds none (HTTP 404 no-cloudinit-log; an install before #3132, or one that never uploaded)"
+    cloudinit_record "$id" "$dir" "${3:-}" ""; return
   fi
   if [ "$code" != 200 ] || [ ! -s "$out" ]; then
     rm -f "$out"; echo "CLOUD-INIT LOG NOT MEASURED ${id}: HTTP ${code}$([ "$code" != 200 ] || echo ', an empty log'); nothing is kept, so nothing may wipe ${id}"; return 3
   fi
-  if [ -n "$dir" ]; then
-    if ! mkdir -p "$dir" || ! seal "$out" "${dir}/${id}-cloudinit.log.sealed" > /dev/null; then
-      rm -f "$out" "${dir}/${id}-cloudinit.log.sealed"; echo "CLOUD-INIT LOG NOT MEASURED ${id}: the log cannot be sealed into ${dir}"; return 3
+  at="$(keep_log "$out" "$dir" "${id}-cloudinit.log")" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: ${at}"; return 3; }
+  echo "captured cloud-init log of ${id} -> ${at}"
+  # A node name becomes a part of a file name and of a URL: only the characters the API folds every name to.
+  case "$nodes" in *[!a-z0-9\ -]*) echo "CLOUD-INIT LOG NOT MEASURED ${id}: the API names a node with characters outside a-z, 0-9 and -"; return 3 ;; esac
+  for node in $nodes; do
+    out="$(umask 077; mktemp)" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: no file can be written"; return 3; }
+    code=$(http -o "$out" -H "Authorization: Bearer $(_tok)" "${API}/${id}/cloudinit-log?node=${node}")
+    if [ "$code" != 200 ] || [ ! -s "$out" ]; then
+      rm -f "$out"; echo "CLOUD-INIT LOG NOT MEASURED ${id}: node ${node}: HTTP ${code}$([ "$code" != 200 ] || echo ', an empty log'), though the API names its log, so nothing may wipe ${id}"; return 3
     fi
-    echo "captured cloud-init log of ${id} ($(wc -l < "$out") lines), sealed -> ${dir}/${id}-cloudinit.log.sealed"; rm -f "$out"; return 0
-  fi
-  if ! mkdir -p "$EVID_DIR" || ! mv "$out" "${EVID_DIR}/${id}-cloudinit.log"; then rm -f "$out"; echo "CLOUD-INIT LOG NOT MEASURED ${id}: ${EVID_DIR} cannot be written"; return 3; fi
-  echo "captured cloud-init log -> ${EVID_DIR}/${id}-cloudinit.log ($(wc -l < "${EVID_DIR}/${id}-cloudinit.log") lines)"
+    at="$(keep_log "$out" "$dir" "${id}-cloudinit-${node}.log")" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: node ${node}: ${at}"; return 3; }
+    echo "captured cloud-init log of ${id}, node ${node} -> ${at}"
+  done
+  cloudinit_record "$id" "$dir" "${3:-}" "$nodes"
 }
 
-# capture <id> — cloudinit-log <id>, then keep the variables document (keep_vars), also when the log is not measured;
-# exit 1 when the document is not kept, else the exit of cloudinit-log (3: the log is not measured).
+# keep_log <log> <dir> <name> — move <log> to EVID_DIR/<name>, or, with <dir>, seal it to <dir>/<name>.sealed; <log> is gone
+# either way. Prints where it is kept; exit 1, with the reason, when it is not.
+keep_log() {
+  local in="$1" dir="$2" name="$3" n; n="$(( $(wc -l < "$1") ))"
+  if [ -n "$dir" ]; then
+    if mkdir -p "$dir" && seal "$in" "${dir}/${name}.sealed" > /dev/null; then rm -f "$in"; echo "${dir}/${name}.sealed (${n} lines, sealed)"; return 0; fi
+    rm -f "$in" "${dir}/${name}.sealed"; echo "the log cannot be sealed into ${dir}"; return 1
+  fi
+  if mkdir -p "$EVID_DIR" && mv "$in" "${EVID_DIR}/${name}"; then echo "${EVID_DIR}/${name} (${n} lines)"; return 0; fi
+  rm -f "$in"; echo "${EVID_DIR} cannot be written"; return 1
+}
+
+# log_nodes <provider> — what the module of one provider (in the tree of the product, as nodes: PREFLIGHT_PRODUCT_ROOT,
+# else this tree) says about the nodes that cloudinit_record counts, as one JSON object: ha, the control planes of the
+# first region with high availability; w, the workers of a region that asks for none; further, whether the node name of a
+# further region holds <cloud region>-<index>. Read from the text, not from the program of nodes: that one gives a sum.
+# What the module does not say is 1, 0 and false: one control plane, the workers that are asked for.
+log_nodes() {
+  local m="${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT}/infra/providers/$1/main.tf" ha w further=false
+  ha="$(sed -n -E 's/^[[:space:]]*control_plane_count[[:space:]]*=[[:space:]]*var[.]ha_enabled [?] ([1-9][0-9]*) : 1$/\1/p' "$m" 2>/dev/null | head -n 1)"
+  w="$(sed -n -E 's/^.*for i in range\(r[.]worker_count > 0 [?] r[.]worker_count : ([0-9]+)\) :.*$/\1/p' "$m" 2>/dev/null | head -n 1)"
+  if grep -qsF '"${r.cloud_region}-${i}" => r' "$m" && grep -qsE '^[[:space:]]*name[[:space:]]*=.*-[$][{]each[.]key[}]-cp1"$' "$m"; then further=true; fi
+  echo "{\"ha\":${ha:-1},\"w\":${w:-0},\"further\":${further}}"
+}
+
+# cloudinit_record <id> <dir> <request body> <nodes whose log is kept> — the record of cloudinit-log, one line per node.
+# The requested nodes are read from every kept variables document of <id> (kept_vars: one per provider group, each with the
+# regions of its own provider), else from <request body> when it is given (never from FIRE_BODY by itself: before a wipe
+# that is the body of the next install). Per region, as the module of its provider makes them (log_nodes): the control
+# planes (more than 1 only in the first region of a document or body with high availability) and the workers. A log belongs to at most one region, by its node name, between dashes: the <cloud region>-<index> some modules
+# put before the -cp<N> of a further region; else the region's code, first right before -cp<N>, then anywhere; else its cloud region, when no
+# other region is in it. The longest match wins (ab-c before ab). A log that fits none counts for none, so a control plane
+# is then named without a log, never passed over. A control plane without a log is named <region>-cp<N>, a worker, which sends
+# none, <region>-w<N>. A node without a log stops no wipe: a machine that never started has none to wait for. Exit 3: the
+# record cannot be written.
+cloudinit_record() {
+  local id="$1" at="${2:-$EVID_DIR}" rec p packs='{}' docs VARS
+  kept_vars "$id"; docs=("${VARS[@]}"); [ -s "${docs[0]}" ] || docs=("$3")
+  while IFS= read -r p; do
+    [ -z "$p" ] || packs="$(jq -c --arg p "$p" --argjson m "$(log_nodes "$p")" '.[$p] = $m' <<<"$packs")"
+  done <<<"$(jq -r '[.provider, .regions[]?.provider] | map(strings | select(test("^[a-z0-9-]+$"))) | unique | .[]' "${docs[@]}" 2>/dev/null)"
+  rec="$(jq -rs --arg id "$id" --arg kept "$4" --argjson packs "$packs" '
+    def key: ascii_downcase | gsub("[^a-z0-9-]+"; "-") | gsub("^-+|-+$"; "");
+    def longest($tag; f): map(select(.[$tag] != "" and f)) | max_by(.[$tag] | length) | .i;
+    def owner($r): ("-" + . + "-") as $k | $r
+      | longest("secondary"; .secondary as $s | $k | contains("-" + $s + "-cp"))
+        // longest("code"; .code as $c | $k | test("-" + $c + "-cp[0-9]+-"))
+        // longest("code"; .code as $c | $k | contains("-" + $c + "-"))
+        // longest("cloud"; .cloud as $c | ([$r[] | select(.cloud == $c)] | length) == 1 and ($k | contains("-" + $c + "-")));
+    [.[] | . as $d | [.regions[]] | if length == 0 then error("no region") else . end
+      | to_entries[] | .key as $i | .value
+      | ($packs[.provider // $d.provider // ""] // {ha: 1, w: 0, further: false}) as $m
+      | (.code // "" | key) as $code | (.cloud_region // .cloudRegion // "" | key) as $cloud | (.worker_count // .workerCount // 0) as $w
+      | {code: $code, cloud: $cloud, secondary: (if $i > 0 and $m.further and $cloud != "" then "\($cloud)-\($i)" else "" end),
+         name: (if $code != "" then $code elif $cloud != "" then $cloud else "region\($i + 1)" end),
+         cp: (if $i == 0 and ($d.ha_enabled // $d.haEnabled // false) then $m.ha else 1 end),
+         w: (if $w == 0 then $m.w else $w end)}] | [to_entries[] | .value + {i: .key}] as $r
+    | ($kept | split(" ") | map(select(. != ""))) as $keys
+    | ($keys | map({k: ., i: owner($r)})) as $owned
+    | ($keys[] | "\(.): log kept, \($id)-cloudinit-\(.).log"),
+      ($r[] | .name as $n | .i as $i | [$owned[] | select(.i == $i) | .k] as $got
+        | [$got[] | capture("-cp(?<n>[0-9]+)(-|$)").n | tonumber] as $nums
+        | (([range(1; .cp + 1)] - $nums)[(($got | length) - ($nums | length)):][] | "\($n)-cp\(.): NO LOG of its own: the API holds none of this control plane"),
+          (range(1; .w + 1) | "\($n)-w\(.): no log of its own: a worker sends none"))' "${docs[@]}" 2>/dev/null)" || rec=""
+  if [ -z "$rec" ]; then
+    echo "the nodes requested for ${id} are not known (no variables document or request body with regions): the record names only the nodes that sent a log"
+    [ -n "$4" ] || return 0
+    rec="$(printf '%s\n' $4 | while read -r node; do echo "${node}: log kept, ${id}-cloudinit-${node}.log"; done)"
+  fi
+  printf '%s\n' "$rec"
+  mkdir -p "$at" && printf '%s\n' "$rec" > "${at}/${id}-cloudinit-nodes.txt" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: the record cannot be written to ${at}"; return 3; }
+}
+
+# capture <id> — keep the variables document (keep_vars; it names the requested nodes), then cloudinit-log <id>, also when
+# the document is not kept; exit 1 when it is not, else the exit of cloudinit-log (3: a log is not measured).
 capture() {
-  local rc=0
+  local rc=0 kept=0
+  keep_vars "$1" || kept=1
   cloudinit_log "$1" || rc=$?
-  keep_vars "$1" || return 1
+  [ "$kept" = 0 ] || return 1
   return "$rc"
 }
 
-# keep_vars <id> — copy the deployment's tofu.auto.tfvars.json out of the
-# mothership catalyst-api Pod to ${FLIGHT_DIR}/<id>-vars.json. A wipe that
-# converges deletes the tofu workdir that holds it, and `sweep <id>` reads it.
-# A failed copy leaves an earlier copy in place. Exit 1 when no document of <id> is kept.
+# place_vars <JSON stream> <id> — the variables documents of the stream, one per provider group of <id>, to
+# ${FLIGHT_DIR}/<id>-vars.json (the first group), <id>-vars.2.json, ...; the stream file goes. Exit 1 when it is no
+# stream of JSON objects or has fewer than are kept (what was kept stays), or one cannot be written (then none is kept).
+place_vars() {
+  local n i out="${FLIGHT_DIR}/${2}-vars"
+  n="$(jq -es 'if length > 0 and all(.[]; type == "object") then length else empty end' "$1" 2>/dev/null)" || return 1
+  kept_vars "$2"; [ "$n" -ge "${#VARS[@]}" ] && rm -f "$out.json" "$out".[0-9]*.json || return 1
+  for ((i = n; i > 1; i--)); do
+    ( umask 077; jq -s ".[$((i - 1))]" "$1" > "$out.$i.json" ) || { rm -f "$out".[0-9]*.json; return 1; }
+  done
+  if [ "$n" = 1 ]; then mv "$1" "$out.json"; return; fi
+  ( umask 077; jq -s '.[0]' "$1" > "$out.json" ) || { rm -f "$out.json" "$out".[0-9]*.json; return 1; }
+  rm -f "$1"
+}
+
+# kept_vars <id> — VARS: every kept variables document of <id>, the first provider group's first.
+kept_vars() {
+  local f
+  VARS=("${FLIGHT_DIR}/${1}-vars.json")
+  for f in "${FLIGHT_DIR}/${1}-vars".[0-9]*.json; do [ ! -s "$f" ] || VARS+=("$f"); done
+}
+
+# keep_vars <id> — copy the deployment's tofu.auto.tfvars.json, one per provider group (the workdir <id>, then
+# <id>~r<n>), out of the mothership catalyst-api Pod to ${FLIGHT_DIR} (place_vars). A wipe that converges deletes the
+# tofu workdirs that hold them, and `sweep <id>` reads them. All or none: a group without a readable document, or fewer
+# groups than are kept, fails the copy; a failed copy leaves an earlier one in place. Exit 1 when no document of <id> is kept.
 keep_vars() {
   local id="$1" apod tmp out="${FLIGHT_DIR}/${1}-vars.json"
   case "$id" in ''|*[!A-Za-z0-9-]*) echo "WARN: '${id}' is not a deployment id; variables document not kept."; return 1 ;; esac
   mkdir -p "$FLIGHT_DIR" && chmod 700 "$FLIGHT_DIR" && tmp="$(mktemp "${FLIGHT_DIR}/.keep.XXXXXX")" || { echo "WARN: cannot write ${FLIGHT_DIR}; variables document not kept."; return 1; }
   apod=$(kubectl -n catalyst get pods -o name 2>/dev/null | grep -m1 catalyst-api | cut -d/ -f2)
-  if [ -n "$apod" ] && kubectl -n catalyst exec "$apod" --request-timeout=25s -- sh -c "cat /var/lib/catalyst/tofu/${id}/tofu.auto.tfvars.json 2>/dev/null || cat /deps/tofu/${id}/tofu.auto.tfvars.json" > "$tmp" 2>/dev/null \
-     && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$tmp" 2>/dev/null; then
-    mv "$tmp" "$out"; echo "kept variables document -> $out"
+  if [ -n "$apod" ] && kubectl -n catalyst exec "$apod" --request-timeout=25s -- sh -c "for r in /var/lib/catalyst/tofu /deps/tofu; do [ -s \$r/${id}/tofu.auto.tfvars.json ] || continue; for d in \$r/${id} \$r/${id}~r*; do [ ! -d \$d ] || cat \$d/tofu.auto.tfvars.json || exit 1; done; exit 0; done; exit 1" > "$tmp" 2>/dev/null \
+     && place_vars "$tmp" "$id"; then
+    kept_vars "$id"; echo "kept variables document -> ${VARS[*]}"
   else
     rm -f "$tmp"
-    if [ -s "$out" ]; then echo "WARN: variables document of ${id} not read now; the earlier copy $out stays."
+    if [ -s "$out" ]; then echo "WARN: variables document of ${id} not read whole now; the earlier copy $out stays."
     else echo "WARN: variables document of ${id} not kept; 'sweep ${id}' will report NOT MEASURED and a fire with PREV_ID=${id} will refuse."; return 1; fi
   fi
 }
 
-# sweep <id> — FLIGHT CHECKLIST: run scripts/flight-sweep.sh on the kept document
-# until it finds nothing; the cloud frees quota ~15 min after a wipe, so it lists
+# sweep <id> — FLIGHT CHECKLIST: run scripts/flight-sweep.sh on the kept documents
+# (every cloud of the deployment) until it finds nothing in any; the cloud frees quota ~15 min after a wipe, so it lists
 # again every SWEEP_INTERVAL s (60) for up to SWEEP_TIMEOUT s (1800). Exit 0: the
 # line "SWEEP PASS <id> leftovers=0", the leftover count for the gate input.
 # 1: leftovers at the deadline. 2: usage. 3: not measured (no document, no listing).
@@ -129,8 +236,9 @@ sweep() {
   case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 sweep <deployment id>"; return 2 ;; esac
   vars="${FLIGHT_DIR}/${id}-vars.json"
   if [ ! -s "$vars" ]; then echo "SWEEP NOT MEASURED ${id}: no kept variables document ${vars} (capture <id> keeps it; wipe runs capture first)"; return 3; fi
+  kept_vars "$id"
   while :; do
-    bash "${REPO_ROOT}/scripts/flight-sweep.sh" "$vars" | tee "${FLIGHT_DIR}/${id}-sweep.json"; rc=${PIPESTATUS[0]}
+    bash "${REPO_ROOT}/scripts/flight-sweep.sh" "${VARS[@]}" | tee "${FLIGHT_DIR}/${id}-sweep.json"; rc=${PIPESTATUS[0]}
     case "$rc" in
       0) echo "SWEEP PASS ${id} leftovers=0"; return 0 ;;
       1) if [ $((SECONDS - start + interval)) -ge "$timeout" ]; then echo "SWEEP FAIL ${id}: leftovers remain after $((SECONDS - start))s"; return 1; fi
@@ -162,7 +270,7 @@ decommissioned() {
 # second argument, sent as header X-Confirm-Sovereign-FQDN; without it the
 # API answers 412 {"error":"confirm-fqdn-required"} and destroys nothing.
 # Exit 0: the API took the wipe (HTTP 202); `wipe-result <id>` then waits for its end. 1: nothing was wiped: the
-# cloud-init log is neither kept nor answered as none (cloudinit-log; the POST is never sent), or the API did not answer
+# cloud-init log of a node is neither kept nor answered as none (cloudinit-log; the POST is never sent), or the API did not answer
 # 202 and the deployment, read as wipe-result reads it, stands as it was. 4: the API did not answer 202 (no answer, or
 # a gateway's 502 or 504 after the API took it), yet the deployment is wiping or wiped: the wipe was taken. 3: not
 # measured: no 202, and the state of the deployment cannot be read. 2: usage.
@@ -180,8 +288,8 @@ wipe() {
   local id="${1:-}" fqdn="${2:-}" code c st out
   case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 wipe <deployment id> [fqdn [decommission flags]]"; return 2 ;; esac
   echo "== capture-before-wipe (founder rule 2026-06-08) =="
-  cloudinit_log "$id" || { echo "!! WIPE NOT SENT ${id}: its cloud-init log is neither kept nor answered as none (above): debug before wipe; nothing was wiped"; return 1; }
   keep_vars "$id" || echo "WARN: no variables document of ${id} is kept: 'sweep ${id}' and a fire with PREV_ID=${id} will refuse."
+  cloudinit_log "$id" || { echo "!! WIPE NOT SENT ${id}: a cloud-init log of it is neither kept nor answered as none (above): debug before wipe; nothing was wiped"; return 1; }
   echo "== wiping $id =="; mkdir -p "$FLIGHT_DIR"
   code=$(http -o "${FLIGHT_DIR}/${id}-wipe.json" -X POST -H "Authorization: Bearer $(_tok)" -H "Content-Type: application/json" -H "X-Confirm-Sovereign-FQDN: ${fqdn}" -d '{}' "${API}/${id}/wipe")
   cat "${FLIGHT_DIR}/${id}-wipe.json" 2>/dev/null; echo
@@ -373,51 +481,6 @@ kubeconfig_match() {
   return "$bad"
 }
 
-# preflight_value <sweep report> <pre-flight log> <UTC time> — the gate input preflight (tests/acceptance/sovereign/
-# README.md): used and left of each kind of the report, allowed from the passed checks 3c (networks), 3d (volumes)
-# and 3e (buckets) of the log, else -. Exit 1 when the report cannot be read: no list kinds, or a kind whose
-# leftovers is no list (a null is not read as none).
-preflight_value() {
-  local n v b
-  lim() { sed -n "s/^.*✅ $1\. [^0-9]*[0-9][0-9]*\/\([0-9][0-9]*\).*$/\1/p" "$2" | head -n 1; }
-  n="$(lim 3c "$2")"; v="$(lim 3d "$2")"; b="$(lim 3e "$2")"
-  jq -er --arg t "$3" --arg networks "${n:--}" --arg volumes "${v:--}" --arg buckets "${b:--}" \
-    'def left: if (.leftovers | type) == "array" then .leftovers | length else error("the leftovers of \(.kind) are no list") end;
-     $t + ";" + ([.kinds[] | if .kind == "dns_records" then "dns_records=-/-/\(left)"
-      else "\(.kind)=\(.used // "-")/\($ARGS.named[.kind] // "-")/\(left)" end] | join(","))' "$1"
-}
-
-# report_shape <sweep report> — exit 0 when the report of scripts/flight-sweep.sh can be read as the fire reads it:
-# the pre-flight value (preflight_value), and a leftoverCount that is a number and the sum of the leftovers of every
-# kind; 1 when not. The fire refuses a report it cannot read, so a flight checks this shape before the wipe.
-report_shape() {
-  preflight_value "$1" /dev/null t > /dev/null 2>&1 \
-    && jq -e '(.leftoverCount | type) == "number" and .leftoverCount == ([.kinds[].leftovers | length] | add)' "$1" > /dev/null 2>&1 || return 1
-}
-
-# headroom <sweep report> — the cloud's headroom after the wipe, projected before it from the listing of the live
-# deployment: per kind, used minus the leftovers of the deployment the flight wipes, against what the fire's check 3
-# of scripts/prov-preflight.sh then requires: networks at most quota PREFLIGHT_VPC_QUOTA (5) less 2 (3c), volumes at
-# most PREFLIGHT_EVS_QUOTA (400) less PREFLIGHT_EVS_HEADROOM (120) (3d), buckets at most PREFLIGHT_OBS_QUOTA (100) less
-# PREFLIGHT_OBS_HEADROOM (3) (3e), addresses at most 1, the bastion's, and one per address of PREFLIGHT_KEEP_EIPS (3f).
-# Exit 0: every kind fits; 1: one does not; 3: the report names a kind not once, or without its count.
-headroom() {
-  local f="${1:-}" line k max why after bad=0 kept
-  kept="$(jq -nr --arg k "${PREFLIGHT_KEEP_EIPS:-}" '[$k | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != "")] | unique | length')"
-  for line in "networks $((${PREFLIGHT_VPC_QUOTA:-5} - 2)) 3c, two networks free" \
-      "volumes $((${PREFLIGHT_EVS_QUOTA:-400} - ${PREFLIGHT_EVS_HEADROOM:-120})) 3d, the volume headroom free" \
-      "buckets $((${PREFLIGHT_OBS_QUOTA:-100} - ${PREFLIGHT_OBS_HEADROOM:-3})) 3e, the bucket headroom free" \
-      "addresses $((1 + kept)) 3f, only the bastion's address${PREFLIGHT_KEEP_EIPS:+ and the kept ${PREFLIGHT_KEEP_EIPS}}"; do
-    read -r k max why <<< "$line"
-    after="$(jq -er --arg k "$k" '[.kinds[] | select(.kind == $k)] | if length == 1 and (.[0].used | type) == "number"
-      and (.[0].leftovers | type) == "array" then .[0].used - (.[0].leftovers | length) else error("") end' "$f" 2>/dev/null)" \
-      || { echo "HEADROOM NOT MEASURED: the report ${f} names no one kind ${k} with its count"; return 3; }
-    if [ "$after" -le "$max" ]; then echo "headroom ${k}: ${after} after the wipe, at most ${max} (${why})"
-    else echo "HEADROOM ${k}: ${after} after the wipe, more than ${max} (${why}): the fire's check 3 would refuse"; bad=1; fi
-  done
-  return "$bad"
-}
-
 # certs <body file> — the certificate budget of a fresh install of the body's FQDN: it issues one certificate per region
 # of the body, for one name set, and the certificate authority allows 5 for one name set in 7 days. Every deployment of
 # the owner's list with that FQDN started less than 7 days and 6 hours ago (the time an install takes to issue them) issued
@@ -471,8 +534,8 @@ fire() {
   if ! preflight_run "$sub" "$pool" "$body" "$log"; then
     echo "!! PRE-FLIGHT FAIL — fire ABORTED (fix the ❌ items; never fire blind. ONE environment at a time: completely wipe the existing env FIRST — #5111)"; return 1
   fi
-  pf="$(preflight_value "${FLIGHT_DIR}/${PREV_ID}-sweep.json" "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" \
-    && left="$(jq -er '.leftoverCount | numbers' "${FLIGHT_DIR}/${PREV_ID}-sweep.json")" \
+  pf="$(bash "${REPO_ROOT}/scripts/flight-sweep.sh" -value "${FLIGHT_DIR}/${PREV_ID}-sweep.json" -log "$log" -at "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" \
+    && left="$(jq -er '([.clouds[].leftoverCount] | add) + (.dns_records.leftovers | length) | numbers' "${FLIGHT_DIR}/${PREV_ID}-sweep.json")" \
     || { echo "!! the pre-flight numbers or the leftover count cannot be read from the last sweep report — fire ABORTED"; return 1; }
   echo "PREFLIGHT=${pf}"
   echo "LEFTOVERS=${left}"
@@ -585,11 +648,11 @@ tools() {
 
 # preflight <subdomain> [pool] — before the wipe of PREV_ID, every check of the fire that needs no wiped state, in this
 # order, each refusing before anything is wiped: the tools the later steps call (tools); the body (body_of: in a flight
-# the file FIRE_BODY it stores before the wipe and fires after it); the variables document of PREV_ID kept (keep_vars:
-# the sweep and the fire need it); one listing of scripts/flight-sweep.sh with it, which must list the live deployment
+# the file FIRE_BODY it stores before the wipe and fires after it); the variables documents of PREV_ID kept (keep_vars:
+# the sweep and the fire need them); one listing of scripts/flight-sweep.sh with them, which must list the live deployment
 # (exit 1: the cloud API and the document's credentials answer; exit 0 lists nothing of a live deployment, so a sweep
-# after the wipe would prove nothing); that report read as the fire reads it (report_shape); the cloud's headroom after
-# the wipe (headroom); the checks of scripts/prov-preflight.sh that need no wiped state (PREFLIGHT_BEFORE_WIPE=1) on that
+# after the wipe would prove nothing); that report read as the fire reads it, and the headroom of each cloud after the
+# wipe (scripts/flight-sweep.sh -headroom); the checks of scripts/prov-preflight.sh that need no wiped state (PREFLIGHT_BEFORE_WIPE=1) on that
 # document. Exit 0: the flight may wipe; 1: refused; 2: usage; 3: not measured.
 preflight() {
   local body vars rep rc
@@ -598,15 +661,19 @@ preflight() {
   body="$(body_of "${1:-}" "${2:-omani.works}")" || return 1
   vars="${FLIGHT_DIR}/${PREV_ID}-vars.json"; rep="${FLIGHT_DIR}/${PREV_ID}-sweep-before-wipe.json"
   keep_vars "$PREV_ID" || { echo "!! PRE-FLIGHT (before the wipe) NOT MEASURED: the variables document of ${PREV_ID} is not kept (${vars}) — nothing wiped, no flight"; return 3; }
-  bash "${REPO_ROOT}/scripts/flight-sweep.sh" "$vars" > "$rep"; rc=$?
+  kept_vars "$PREV_ID"
+  bash "${REPO_ROOT}/scripts/flight-sweep.sh" "${VARS[@]}" > "$rep"; rc=$?
   case "$rc" in
     1) echo "the cloud listing with the kept document lists the live deployment ${PREV_ID}" ;;
     0) echo "!! PRE-FLIGHT (before the wipe) NOT MEASURED: the cloud listing lists nothing of the live deployment ${PREV_ID}, so a sweep after the wipe would prove nothing — nothing wiped, no flight"; return 3 ;;
     *) echo "!! PRE-FLIGHT (before the wipe) NOT MEASURED: scripts/flight-sweep.sh exit ${rc} on ${vars} — nothing wiped, no flight"; return 3 ;;
   esac
-  report_shape "$rep" || { echo "!! PRE-FLIGHT (before the wipe) NOT MEASURED: the report ${rep} cannot be read as the fire reads it — nothing wiped, no flight"; return 3; }
-  headroom "$rep"; rc=$?
-  [ "$rc" = 0 ] || { echo "!! PRE-FLIGHT (before the wipe) FAIL: the cloud's headroom after the wipe (above) — nothing wiped, no flight"; return "$rc"; }
+  bash "${REPO_ROOT}/scripts/flight-sweep.sh" -headroom "$rep"; rc=$?
+  case "$rc" in
+    0) ;;
+    1) echo "!! PRE-FLIGHT (before the wipe) FAIL: the cloud's headroom after the wipe (above) — nothing wiped, no flight"; return 1 ;;
+    *) echo "!! PRE-FLIGHT (before the wipe) NOT MEASURED: the report ${rep} cannot be read as the fire reads it — nothing wiped, no flight"; return 3 ;;
+  esac
   PREFLIGHT_BEFORE_WIPE=1 preflight_run "$1" "${2:-omani.works}" "$body" "${FLIGHT_DIR}/${PREV_ID}-preflight-before-wipe.log" \
     || { echo "!! PRE-FLIGHT (before the wipe) FAIL — nothing wiped, no flight"; return 1; }
 }
@@ -647,13 +714,17 @@ flight_verify() {
 }
 
 # store <dir> — before the wipe, the artifact of a flight in <dir>: the body it fires (FIRE_BODY, as body.json), the
-# kept variables document of PREV_ID, sealed (vars.sealed), and the signature of both (flight.sig, flight_sign). A
+# kept variables documents of PREV_ID, one after another, sealed (vars.sealed), and the signature of both (flight.sig, flight_sign). A
 # resume fires that body after its own sweep.
 store() {
-  local dir="${1:-}" f
+  local dir="${1:-}" f docs="" ok=0
   case "${PREV_ID:-}" in ''|*[!A-Za-z0-9-]*) echo "usage: PREV_ID=<the id to wipe> FIRE_BODY=<body file> $0 store <dir>"; return 2 ;; esac
   [ -n "$dir" ] && [ -s "${FIRE_BODY:-}" ] || { echo "usage: PREV_ID=<the id to wipe> FIRE_BODY=<body file> $0 store <dir>"; return 2; }
-  mkdir -p "$dir" && cp "$FIRE_BODY" "$dir/body.json" && seal "${FLIGHT_DIR}/${PREV_ID}-vars.json" "$dir/vars.sealed" && flight_sign "$dir" \
+  kept_vars "$PREV_ID"
+  mkdir -p "$dir" "$FLIGHT_DIR" && cp "$FIRE_BODY" "$dir/body.json" && docs="$(mktemp "${FLIGHT_DIR}/.store.XXXXXX")" && cat "${VARS[@]}" > "$docs" \
+    && seal "$docs" "$dir/vars.sealed" && flight_sign "$dir" && ok=1
+  [ -z "$docs" ] || rm -f "$docs"
+  [ "$ok" = 1 ] \
     || { echo "STORE FAIL: the artifact of the flight that wipes ${PREV_ID} is not written — nothing wiped"; return 1; }
   # OWNCI_FLIGHT_STORE: the three files go into the runner's local flight store too (ownci flight, in /dev/shm), which this
   # run (OWNCI_FLIGHT_RUN) begins: a store that a run which did not finish left is refused, never reused nor removed.
@@ -699,8 +770,8 @@ stored() {
 
 # resume-check <dir> <candidate id> — on a resume, the stored artifact in <dir> is the flight of <candidate id> that wiped
 # PREV_ID: flight.sig verifies body.json and vars.sealed as the flight that wiped PREV_ID signed them (flight_verify), its
-# body.json passes body_valid and follows rc/<candidate id>, and vars.sealed opens to the variables document of PREV_ID,
-# written to the place the sweep and the fire read it. Exit 1 when not; 3 when a file is missing.
+# body.json passes body_valid and follows rc/<candidate id>, and vars.sealed opens to the variables documents of PREV_ID,
+# written to the place the sweep and the fire read them (place_vars). Exit 1 when not; 3 when a file is missing.
 resume_check() {
   local dir="${1:-}" cand="${2:-}" vars="${FLIGHT_DIR}/${PREV_ID:-}-vars.json"
   case "${PREV_ID:-}:${cand}" in *[!A-Za-z0-9:-]*|:*|*:) echo "usage: PREV_ID=<wiped id> $0 resume-check <dir> <candidate id>"; return 2 ;; esac
@@ -709,8 +780,9 @@ resume_check() {
   body_valid "$(cat "$dir/body.json")" > /dev/null || { echo "RESUME REFUSED: the stored body is not complete"; return 1; }
   [ "$(jq -r '.gitopsBranch // ""' "$dir/body.json")" = "rc/${cand}" ] \
     || { echo "RESUME REFUSED: the stored body follows '$(jq -r '.gitopsBranch // ""' "$dir/body.json")', not rc/${cand}"; return 1; }
-  mkdir -p "$FLIGHT_DIR" && chmod 700 "$FLIGHT_DIR" && unseal "$dir/vars.sealed" "$vars" || { echo "RESUME REFUSED: the stored variables document cannot be opened"; return 1; }
-  [ "$(jq -r '.deployment_id // ""' "$vars")" = "$PREV_ID" ] || { rm -f "$vars"; echo "RESUME REFUSED: the stored variables document is not the one of ${PREV_ID}"; return 1; }
+  mkdir -p "$FLIGHT_DIR" && chmod 700 "$FLIGHT_DIR" && unseal "$dir/vars.sealed" "${vars}.new" || { echo "RESUME REFUSED: the stored variables document cannot be opened"; return 1; }
+  [ "$(jq -sr 'map(.deployment_id // "") | unique | join(",")' "${vars}.new")" = "$PREV_ID" ] && place_vars "${vars}.new" "$PREV_ID" \
+    || { rm -f "${vars}.new"; echo "RESUME REFUSED: the stored variables document is not the one of ${PREV_ID}"; return 1; }
   echo "the stored flight of rc/${cand} that wiped ${PREV_ID}: its body and its variables document are back"
 }
 
@@ -766,46 +838,15 @@ rules() {
   esac
 }
 
-# pack_nodes <provider> — how the module of one provider, in the tree of the product (PREFLIGHT_PRODUCT_ROOT, else this
-# tree), makes the nodes of a region, as "<prefix> <control planes> <workers>". The prefix is the one of the region's
-# label "<prefix>-<code>-rtz-prod": sovereign_region_key of its main.tf, or the map region_label that names it. The
-# control planes are the default of its variable <provider>_control_plane_count (the request cannot set it), or "size"
-# when the module makes one machine for each region with a control-plane size. The workers are the count the module
-# makes when the request says 0. Exit 3: the module does not say all three.
-pack_nodes() {
-  local dir="${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT}/infra/providers/$1" pre cp w
-  local lab='"([a-z0-9]+)-[$][{]r[.]code[}]-rtz-prod"'
-  pre="$(sed -n -E "s/^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*${lab}.*\$/\1/p" "$dir/main.tf" 2>/dev/null | sort -u)"
-  if [ -z "$pre" ] && grep -qsE '^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*local[.]region_label\[r[.]code\]' "$dir/main.tf"; then
-    pre="$(sed -n -E "s/^[[:space:]]*region_label[[:space:]]*=[[:space:]]*[{] for r in var[.]regions : r[.]code => ${lab} [}]\$/\1/p" "$dir/main.tf" | sort -u)"
-  fi
-  cp="$(awk -v v="variable \"$1_control_plane_count\" {" '$0 == v {f = 1; next} f && /^}/ {exit} f && $1 == "default" && $2 == "=" {print $3; exit}' "$dir/variables.tf" 2>/dev/null)"
-  if [ -z "$cp" ] && grep -qsE '^[[:space:]]*control_plane_regions[[:space:]]*=[[:space:]]*[{] for code, r in local[.]region_by_code : code => r if r[.]control_plane_size != "" [}]$' "$dir/main.tf" \
-    && awk '/^resource "[a-z0-9_]+" "cp" [{]$/ {f = 1; next} f && /^}/ {f = 0} f && $1 == "for_each" && $3 == "local.control_plane_regions" {n = 1} END {exit !n}' "$dir/main.tf"; then cp=size; fi
-  w="$(sed -n -E -e 's/^.*for i in range\(r[.]worker_count\) :.*$/0/p' -e 's/^.*for i in range\(r[.]worker_count > 0 [?] r[.]worker_count : ([0-9]+)\) :.*$/\1/p' "$dir/main.tf" 2>/dev/null | sort -u)"
-  [[ "$pre" =~ ^[a-z0-9]+$ ]] && [[ "$cp" =~ ^([1-9][0-9]*|size)$ ]] && [[ "$w" =~ ^[0-9]+$ ]] || return 3
-  echo "$pre $cp $w"
-}
-
 # nodes <body file> — the gate input nodes_requested (check FND-G03) of the body a flight fires: per region of the
-# body "<region id>=<nodes>", as the module of that region's own provider makes them (pack_nodes): a Sovereign may have
-# its regions on two providers. The code in the region id is the region's code, else its cloudRegion; the nodes are the
-# control planes plus the workers (workerCount, the module's own count when it is 0). Exit 2: usage; 3: not measured
-# (a region names no provider, its module does not say the numbers, or the region has no control-plane size where the
-# module makes the control plane by it).
+# body "<region id>=<nodes>", in the order of the body, as the provider of the region makes them: the adapter of each
+# provider says it (scripts/flight-sweep.sh -nodes, of the tree of the product: PREFLIGHT_PRODUCT_ROOT, else this
+# tree). A Sovereign may have its regions on two providers. Exit 2: usage; 3: not measured (no program, a body it
+# cannot read, a provider that does not say it, a region without the control-plane size its module needs).
 nodes() {
-  local f="${1:-}" p list said packs='{}'
-  [ "$#" = 1 ] && [ -s "$f" ] || { echo "usage: $0 nodes <body file>" >&2; return 2; }
-  list="$(jq -er '[.regions[].provider] | if length > 0 and all(.[]; type == "string" and test("^[a-z0-9-]+$")) then unique | .[] else error("") end' "$f" 2>/dev/null)" \
-    || { echo "NODES NOT MEASURED: a region of the body names no provider" >&2; return 3; }
-  while IFS= read -r p; do
-    said="$(pack_nodes "$p")" || { echo "NODES NOT MEASURED: the tooling does not know the provider ${p}: infra/providers/${p} of ${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT} does not name one region label, one control-plane count and one worker count" >&2; return 3; }
-    packs="$(jq -c --arg p "$p" --arg s "$said" '.[$p] = ($s | split(" ") | {pre: .[0], cp: .[1], w: (.[2] | tonumber)})' <<<"$packs")" || return 3
-  done <<<"$list"
-  jq -er --argjson packs "$packs" '[.regions[] | $packs[.provider] as $m
-    | (if $m.cp != "size" then ($m.cp | tonumber) elif (.controlPlaneSize // "") != "" then 1 else error("no control-plane size") end) as $cp
-    | "\($m.pre)-\(if (.code // "") != "" then .code else .cloudRegion end)-rtz-prod=\($cp + (if (.workerCount // 0) > 0 then .workerCount else $m.w end))"] | join(",")' "$f" 2>/dev/null \
-    || { echo "NODES NOT MEASURED: a region of the body has no control-plane size" >&2; return 3; }
+  [ "$#" = 1 ] && [ -s "$1" ] || { echo "usage: $0 nodes <body file>" >&2; return 2; }
+  bash "${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT}/scripts/flight-sweep.sh" -nodes "$1" \
+    || { echo "NODES NOT MEASURED: scripts/flight-sweep.sh -nodes does not say the regions and machines of the body" >&2; return 3; }
 }
 
 # providers <body file> — the gate input providers_requested (check D0.11) of the same body: per region
@@ -879,18 +920,18 @@ writes() {
 }
 
 # --self-test — no network: a stand-in curl answers each call with the next "<HTTP code> <body file>" of a plan
-# (code 000: it prints 000 and exits 7, as curl does when nothing answers) and records each URL; a stand-in kubectl
-# serves the file STUB_KUBECTL_DOC as the variables document, and fails when it is not set.
+# (code 000: it prints 000 and exits 7, as curl does when nothing answers; <body file>.hdr, when there, is the header) and records each URL; a stand-in kubectl
+# serves the file STUB_KUBECTL_DOC (a folder: runs the command on it as the tofu workdirs), and fails when it is not set.
 self_test() {
   local d failed=0 got
   d="$(mktemp -d)" || return 1
   mkdir -p "$d/bin"
-  printf '%s\n' '#!/bin/sh' 'o=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && { o="$2"; shift; }; [ "$1" = -d ] && { printf "%s" "$2" > "$STUB_PLAN.data"; shift; }; case "$1" in X-Confirm-*) echo "${1#*: }" >> "$STUB_PLAN.fqdn" ;; esac; u="$1"; shift; done; echo "$u" >> "$STUB_PLAN.urls"' \
+  printf '%s\n' '#!/bin/sh' 'o=""; h=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && { o="$2"; shift; }; [ "$1" = -D ] && { h="$2"; shift; }; [ "$1" = -d ] && { printf "%s" "$2" > "$STUB_PLAN.data"; shift; }; case "$1" in X-Confirm-*) echo "${1#*: }" >> "$STUB_PLAN.fqdn" ;; esac; u="$1"; shift; done; echo "$u" >> "$STUB_PLAN.urls"' \
     'n=$(( $(cat "$STUB_PLAN.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_PLAN.n"' \
     'l=$(sed -n "${n}p" "$STUB_PLAN"); [ -n "$l" ] || l=$(tail -n 1 "$STUB_PLAN")' \
-    '[ -n "$o" ] && cat "${l#* }" > "$o" 2>/dev/null; printf "%s" "${l%% *}"; [ "${l%% *}" != 000 ] || exit 7' > "$d/bin/curl"
+    '[ -z "$h" ] || cat "${l#* }.hdr" > "$h" 2>/dev/null; [ -n "$o" ] && cat "${l#* }" > "$o" 2>/dev/null; printf "%s" "${l%% *}"; [ "${l%% *}" != 000 ] || exit 7' > "$d/bin/curl"
   printf '%s\n' '#!/bin/sh' '[ -n "${STUB_KUBECTL_DOC:-}" ] || exit 1' \
-    'case "$*" in *"get pods"*) echo pod/catalyst-api-0 ;; *exec*) cat "$STUB_KUBECTL_DOC" ;; *) exit 1 ;; esac' > "$d/bin/kubectl"
+    'case "$*" in *"get pods"*) echo pod/catalyst-api-0 ;; *exec*) [ -d "$STUB_KUBECTL_DOC" ] || exec cat "$STUB_KUBECTL_DOC"; for c; do :; done; sh -c "$(printf %s "$c" | sed "s#/var/lib/catalyst/tofu#$STUB_KUBECTL_DOC#")" ;; *) exit 1 ;; esac' > "$d/bin/kubectl"
   # gh: "api" prints the file STUB_GH (for a run, .../actions/runs/<id>, the file STUB_GH_RUN); "run download ... -D <dir>"
   # copies the files of STUB_GH_DIR into <dir>, and fails when it is not set; each call is recorded. go: only on the PATH
   # (the before-the-wipe tools); the sweep is a stand-in.
@@ -1024,27 +1065,27 @@ self_test() {
       case_ "request-body: an empty $f fails" 1 "" body_checked t1 omani.works
   done
   [ "$(TRAIN_SSH_PUBLIC_KEY="$k" request_body t1 omani.works | jq -r .sshPublicKey)" = "$k" ] && echo "ok   request body: the key of TRAIN_SSH_PUBLIC_KEY" || { echo "FAIL request body: TRAIN_SSH_PUBLIC_KEY"; failed=1; }
-  # Before the wipe: stand-ins for scripts/flight-sweep.sh (prints the file STUB_REPORT, exits STUB_SWEEP) and
+  # Before the wipe: stand-ins for scripts/flight-sweep.sh (a listing prints the file STUB_REPORT and exits STUB_SWEEP,
+  # and its documents are recorded; -headroom exits STUB_HEADROOM; -value prints one kind; -nodes knows a
+  # body by its providers) and
   # scripts/prov-preflight.sh (exit STUB_PF; prints what it was given). head_of_flight is the order of the flight job
   # before the wipe: certs, preflight, the rule of the same candidate, the cloud-init log, the stored artifact, the window, and
   # only after all of them the wipe, whose POST the curl stand-in records; a case reads that record as the wipe's marker.
   mkdir -p "$d/root/scripts" "$d/fl" "$d/ev"
-  printf '%s\n' '[ -z "${STUB_REPORT:-}" ] || cat "$STUB_REPORT"; exit "${STUB_SWEEP:-0}"' > "$d/root/scripts/flight-sweep.sh"
+  printf '%s\n' 'case "$1" in -headroom) exit "${STUB_HEADROOM:-0}" ;; -value) echo "${@: -1};servers=1/-/0"; exit 0 ;;' \
+    '-nodes) case "$(jq -r "[.regions[].provider] | join(\" \")" "$2")" in "p1 p1") echo px-ra-rtz-prod=7,px-cb-rtz-prod=5; exit 0 ;;' \
+    '"p1 p3 p3") echo px-ra-rtz-prod=7,py-rb-rtz-prod=4,py-rc-rtz-prod=1; exit 0 ;; *) echo "unknown provider \"p2\"" >&2; exit 3 ;; esac ;; esac' \
+    'echo "${*##*/}" > "${STUB_DOCS:-/dev/null}"; [ -z "${STUB_REPORT:-}" ] || cat "$STUB_REPORT"; exit "${STUB_SWEEP:-0}"' > "$d/root/scripts/flight-sweep.sh"
   printf '%s\n' 'echo "before=${PREFLIGHT_BEFORE_WIPE:-} vars=${HW_TFVARS:-}"; exit "${STUB_PF:-0}"' > "$d/root/scripts/prov-preflight.sh"
   echo '{"deployment_id":"aa11","gitops_branch":"rc/20261121T141543Z-1111111"}' > "$d/doc.json"; echo '{"deployment_id":"zz99"}' > "$d/other.json"
   local x1=1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa x2=2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tin tout late
   tin="$(date -u -d 2026-11-24T18:30:00Z +%s)"; tout="$(date -u -d 2026-11-24T10:00:00Z +%s)"
   late="$(date -u -d "@$((tin - 3 * 86400))" +%FT%TZ)"; old="$(date -u -d "@$((tin - 8 * 86400))" +%FT%TZ)"
-  # Reports of one listing: the live deployment's resources (the headroom fits), one whose addresses leave more than the
-  # bastion's, one whose addresses leave the bastion's and three more, one whose count is not the sum of its leftovers,
-  # one without addresses, and the clean one after a wipe.
-  printf '%s\n' '{"leftoverCount":13,"kinds":[{"kind":"servers","used":7,"leftovers":["s1","s2"]},{"kind":"networks","used":3,"leftovers":["n1","n2"]},' \
-    '{"kind":"volumes","used":20,"leftovers":[]},{"kind":"addresses","used":7,"leftovers":["e1","e2","e3","e4","e5","e6"]},' \
-    '{"kind":"buckets","used":50,"leftovers":["b1"]},{"kind":"dns_records","asked":3,"leftovers":["a","b"]}]}' > "$d/live.json"
-  jq -c '(.kinds[] | select(.kind == "addresses") | .used) = 8' "$d/live.json" > "$d/full.json"
-  jq -c '(.kinds[] | select(.kind == "addresses") | .used) = 10' "$d/live.json" > "$d/kept.json"
-  jq -c '.leftoverCount = 12' "$d/live.json" > "$d/badcount.json"; jq -c '.kinds |= map(select(.kind != "addresses")) | .leftoverCount = 7' "$d/live.json" > "$d/noaddr.json"
-  jq -c '.kinds |= map(.leftovers = []) | .leftoverCount = 0' "$d/live.json" > "$d/clean.json"
+  # Reports of one listing: the live deployment's resources, and the clean one after a wipe.
+  printf '%s\n' '{"clouds":[{"provider":"p1","namePrefix":"catalyst-t1","leftoverCount":11,"kinds":[{"kind":"servers","used":7,"leftovers":["s1","s2"]},' \
+    '{"kind":"networks","used":3,"leftovers":["n1","n2"]},{"kind":"volumes","used":20,"leftovers":[]},{"kind":"addresses","used":7,"leftovers":["e1","e2","e3","e4","e5","e6"]},' \
+    '{"kind":"buckets","used":50,"leftovers":["b1"]}]}],"dns_records":{"kind":"dns_records","asked":3,"leftovers":["a","b"]}}' > "$d/live.json"
+  jq -c '.clouds[] |= (.leftoverCount = 0 | .kinds |= map(.leftovers = [])) | .dns_records.leftovers = []' "$d/live.json" > "$d/clean.json"
   # The owner's list for certs: the standing deployment 8 days old (outside the budget), or two installs inside it.
   printf '{"deployments":[{"id":"aa11","status":"ready","sovereignFQDN":"t1.omani.works","startedAt":"%s"}]}\n' "$old" > "$d/certs-ok"
   printf '{"deployments":[{"id":"aa11","status":"ready","sovereignFQDN":"t1.omani.works","startedAt":"%s"},{"id":"bb22","status":"wiped","sovereignFQDN":"t1.omani.works","startedAt":"%s"}]}\n' "$late" "$late" > "$d/certs-spent"
@@ -1071,8 +1112,8 @@ self_test() {
   STUB_KUBECTL_DOC="$d/doc.json" STUB_SWEEP=3 bw_case "before the wipe: a cloud listing that is not measured refuses and the wipe is never reached" 3 0
   STUB_KUBECTL_DOC="$d/doc.json" STUB_SWEEP=2 bw_case "before the wipe: a kept document the cloud listing cannot read refuses and the wipe is never reached" 3 0
   STUB_KUBECTL_DOC="$d/doc.json" STUB_SWEEP=0 bw_case "before the wipe: a cloud listing that lists nothing of the live deployment refuses and the wipe is never reached" 3 0
-  STUB_KUBECTL_DOC="$d/doc.json" STUB_SWEEP=1 STUB_REPORT="$d/badcount.json" bw_case "before the wipe: a cloud listing whose report cannot be read refuses and the wipe is never reached" 3 0
-  STUB_KUBECTL_DOC="$d/doc.json" STUB_SWEEP=1 STUB_REPORT="$d/full.json" bw_case "before the wipe: a cloud whose headroom after the wipe is short refuses and the wipe is never reached" 1 0
+  STUB_KUBECTL_DOC="$d/doc.json" STUB_SWEEP=1 STUB_HEADROOM=3 bw_case "before the wipe: a cloud listing whose report cannot be read refuses and the wipe is never reached" 3 0
+  STUB_KUBECTL_DOC="$d/doc.json" STUB_SWEEP=1 STUB_HEADROOM=1 bw_case "before the wipe: a cloud whose headroom after the wipe is short refuses and the wipe is never reached" 1 0
   STUB_KUBECTL_DOC="$d/doc.json" STUB_SWEEP=1 STUB_PF=1 bw_case "before the wipe: a pre-flight check that fails refuses and the wipe is never reached" 1 0
   STUB_KUBECTL_DOC="$d/doc.json" STUB_SWEEP=1 BW_LIST="$d/certs-spent" bw_case "before the wipe: a certificate budget that is spent refuses and the wipe is never reached" 1 0
   STUB_KUBECTL_DOC="$d/doc.json" STUB_SWEEP=1 bw_case "before the wipe: the standing deployment follows this candidate, without stage_exit, refuses and the wipe is never reached" 1 0 "$x1"
@@ -1101,18 +1142,25 @@ self_test() {
   FLIGHT_DIR="$d/fl" case_ "keep_vars: a document not read now keeps the earlier copy" 0 "" keep_vars aa11
   PREV_ID=zz99 FLIGHT_DIR="$d/fl" REPO_ROOT="$d/root" HW_TFVARS="$d/other.json" case_ "preflight_run: no kept document of PREV_ID runs no check, on no other document" 1 "" preflight_run t1 omani.works '{}' "$d/pf.log"
   [ ! -e "$d/pf.log" ] && echo "ok   preflight_run: the pre-flight was not called" || { echo "FAIL preflight_run: $(cat "$d/pf.log")"; failed=1; }
-  # The report of a listing, as the fire reads it, and the headroom it gives.
-  case_ "report shape: a report the fire can read passes" 0 "" report_shape "$d/live.json"
-  case_ "report shape: a leftover count that is not the sum of the leftovers fails" 1 "" report_shape "$d/badcount.json"
-  jq -c '(.kinds[] | select(.kind == "volumes") | .leftovers) = null' "$d/clean.json" > "$d/null.json"
-  case_ "report shape: leftovers of null, not a list, fail" 1 "" report_shape "$d/null.json"
-  case_ "headroom: the live deployment's resources leave the headroom the fire's check 3 needs passes" 0 "" headroom "$d/live.json"
-  case_ "headroom: addresses beyond the bastion's after the wipe fail" 1 "" headroom "$d/full.json"
-  case_ "headroom: three addresses beyond the bastion's that PREFLIGHT_KEEP_EIPS does not keep fail" 1 "" headroom "$d/kept.json"
-  PREFLIGHT_KEEP_EIPS=192.0.2.10,198.51.100.7,203.0.113.5 case_ "headroom: the three addresses PREFLIGHT_KEEP_EIPS keeps pass" 0 "" headroom "$d/kept.json"
-  PREFLIGHT_KEEP_EIPS="192.0.2.10, 198.51.100.7,192.0.2.10" case_ "headroom: an address beyond the bastion's and the two PREFLIGHT_KEEP_EIPS keeps (one listed twice) fails" 1 "" headroom "$d/kept.json"
-  case_ "headroom: a report without addresses is not measured" 3 "" headroom "$d/noaddr.json"
-  PREFLIGHT_EVS_QUOTA=130 case_ "headroom: volumes beyond the quota less the headroom fail" 1 "" headroom "$d/live.json"
+  # A deployment on two clouds: one document per provider group, kept, listed, stored and brought back together.
+  { cat "$d/doc.json"; echo '{"deployment_id":"aa11","group":2}'; } > "$d/two.json"
+  rm -rf "$d/fl"; mkdir -p "$d/fl"
+  STUB_KUBECTL_DOC="$d/two.json" FLIGHT_DIR="$d/fl" case_ "keep_vars: the documents of two provider groups are kept" 0 "" keep_vars aa11
+  FLIGHT_DIR="$d/fl" REPO_ROOT="$d/root" STUB_REPORT="$d/clean.json" STUB_DOCS="$d/docs" case_ "sweep: the listing of two provider groups passes" 0 "" sweep aa11
+  [ "$(cat "$d/docs" 2>/dev/null)" = "aa11-vars.json aa11-vars.2.json" ] && echo "ok   sweep: the listing reads the document of every provider group" \
+    || { echo "FAIL sweep documents: $(cat "$d/docs" 2>&1)"; failed=1; }
+  PREV_ID=aa11 FLIGHT_DIR="$d/fl" FIRE_BODY="$d/body.json" KEY="$d/key1" case_ "store: the documents of two provider groups are sealed" 0 "" store "$d/st-two"
+  rm -rf "$d/fl"; mkdir -p "$d/fl"
+  PREV_ID=aa11 FLIGHT_DIR="$d/fl" KEY="$d/key1" case_ "resume-check: the stored flight of two provider groups passes" 0 "" resume_check "$d/st-two" 20261124T100000Z-2222222
+  [ "$(cat "$d/fl/aa11-vars.json" "$d/fl/aa11-vars.2.json" 2>/dev/null | jq -cs '[.[] | [.deployment_id, .group]]')" = '[["aa11",null],["aa11",2]]' ] \
+    && echo "ok   resume-check: the documents of both provider groups are back" || { echo "FAIL resume-check documents: $(ls "$d/fl")"; failed=1; }
+  mkdir -p "$d/tofu/aa11" "$d/tofu/aa11~r2"; cp "$d/doc.json" "$d/tofu/aa11/tofu.auto.tfvars.json"
+  echo '{"deployment_id":"aa11","group":3}' > "$d/tofu/aa11~r2/tofu.auto.tfvars.json"
+  STUB_KUBECTL_DOC="$d/tofu" FLIGHT_DIR="$d/fl" case_ "keep_vars: the documents of every provider group read now replace the earlier copies" 0 "" keep_vars aa11
+  rm -rf "$d/tofu/aa11~r2"
+  STUB_KUBECTL_DOC="$d/tofu" FLIGHT_DIR="$d/fl" case_ "keep_vars: a wipe took the workdir of one provider group" 0 "" keep_vars aa11
+  [ "$(cat "$d/fl/aa11-vars.json" "$d/fl/aa11-vars.2.json" 2>/dev/null | jq -cs '[.[] | [.deployment_id, .group]]')" = '[["aa11",null],["aa11",3]]' ] \
+    && echo "ok   keep_vars: fewer documents never replace the kept ones" || { echo "FAIL keep_vars earlier copies: $(ls "$d/fl")"; failed=1; }
   # The certificate budget of the body's FQDN (two regions, two certificates; five for one name set in seven days).
   RULES_NOW="$tin" case_ "certs: the standing deployment 8 days old leaves the budget passes" 0 "200 @certs-ok" certs "$d/body.json"
   RULES_NOW="$tin" case_ "certs: two installs inside the 7 days leave no room for two more certificates fails" 1 "200 @certs-spent" certs "$d/body.json"
@@ -1255,6 +1303,90 @@ self_test() {
     EVID_DIR="$d/ev5" case_ "cloudinit-log: ${c#* } is not measured" 3 "${c%% *} $f" cloudinit_log ff66
   done
   [ ! -e "$d/ev5" ] && echo "ok   cloudinit-log: an answer that is not measured keeps no file" || { echo "FAIL cloudinit-log kept a file: $(ls "$d/ev5")"; failed=1; }
+  # One log per node: the API names the nodes that sent a log in the header of its answer, and each log is kept under the
+  # name of its node; a node without a log is named in the record. Two regions of one install, each with one control plane.
+  local na=one-a-catalyst-t1-omani-works-cp1 nb=catalyst-t1-omani-works-two-b-cp1 two="$d/fl2"
+  printf 'first boot of region a\n' > "$d/logA"; printf 'first boot of region b\n' > "$d/logB"; cp "$d/logB" "$d/both"
+  printf 'HTTP/2 200\r\nx-catalyst-cloudinit-nodes: %s,%s\r\n\r\n' "$nb" "$na" > "$d/both.hdr"
+  cp "$d/logB" "$d/onlyb"; printf 'HTTP/2 200\r\nX-Catalyst-Cloudinit-Nodes: %s\r\n\r\n' "$nb" > "$d/onlyb.hdr"
+  cp "$d/logB" "$d/badname"; printf 'HTTP/2 200\r\nX-Catalyst-Cloudinit-Nodes: ../%s\r\n\r\n' "$nb" > "$d/badname.hdr"
+  rm -rf "$two"; mkdir -p "$two" "$d/logroot/infra/providers/ph" "$d/logroot/infra/providers/pw"
+  printf '%s\n' '  control_plane_count = var.ha_enabled ? 3 : 1' '    "${r.cloud_region}-${i}" => r' '  name         = "catalyst-x-${each.key}-cp1"' '        for i in range(r.worker_count) : {' > "$d/logroot/infra/providers/ph/main.tf"
+  printf '%s\n' '      for i in range(r.worker_count > 0 ? r.worker_count : 3) : {' > "$d/logroot/infra/providers/pw/main.tf"
+  local PREFLIGHT_PRODUCT_ROOT="$d/logroot"
+  echo '{"provider":"ph","ha_enabled":false,"regions":[{"code":"one-a","cloud_region":"one","worker_count":1},{"code":"two-b","cloud_region":"two","worker_count":0}]}' > "$two/cc33-vars.json"
+  has_line() { # has_line <name> <line> <file>
+    if grep -q -x -F -- "$2" "$3" 2>/dev/null; then echo "ok   $1"; else echo "FAIL $1: no line '$2' in: $(tr '\n' '|' < "$3" 2>&1)"; failed=1; fi
+  }
+  EVID_DIR="$d/n1" FLIGHT_DIR="$two" case_ "wipe: an install of two regions is wiped once the log of each node is kept" 0 "200 @both;200 @logB;200 @logA;202 @none" wipe cc33 t1.omani.works
+  if cmp -s "$d/n1/cc33-cloudinit-$na.log" "$d/logA" && cmp -s "$d/n1/cc33-cloudinit-$nb.log" "$d/logB" && [ -s "$d/n1/cc33-cloudinit.log" ] \
+      && grep -q -x -F "${API}/cc33/cloudinit-log?node=$na" "$d/plan.urls" && [ "$(tail -n 1 "$d/plan.urls")" = "${API}/cc33/wipe" ]; then
+    echo "ok   wipe: one file per node that sent a log, with the node's name, before the wipe is sent"
+  else echo "FAIL wipe per node: $(ls "$d/n1" 2>&1 | tr '\n' ' ')"; failed=1; fi
+  has_line "wipe: the record names the node whose log is kept" "$na: log kept, cc33-cloudinit-$na.log" "$d/n1/cc33-cloudinit-nodes.txt"
+  has_line "wipe: the record names the worker, which sends no log" "one-a-w1: no log of its own: a worker sends none" "$d/n1/cc33-cloudinit-nodes.txt"
+  [ "$(wc -l < "$d/n1/cc33-cloudinit-nodes.txt")" -eq 3 ] && echo "ok   wipe: the record names no control plane that sent its log as one without" || { echo "FAIL record: $(cat "$d/n1/cc33-cloudinit-nodes.txt")"; failed=1; }
+  for c in "502 none a gateway error" "404 none no log under its name" "200 empty an empty log"; do
+    f="${c#* }"; EVID_DIR="$d/n2" FLIGHT_DIR="$two" case_ "wipe: the log of a named node that is not measured (${f#* }) refuses" 1 "200 @both;200 @logB;${c%% *} @${f%% *};202 @none" wipe cc33 t1.omani.works
+    ! grep -q '/wipe$' "$d/plan.urls" && grep -q -F "node $na" "$d/out" && echo "ok   wipe: not sent, and the node is named" || { echo "FAIL wipe sent without a node's log: $(tr '\n' ' ' < "$d/out")"; failed=1; }
+  done
+  EVID_DIR="$d/n3" FLIGHT_DIR="$two" case_ "cloudinit-log: a region whose node sent no log does not stop it" 0 "200 @onlyb;200 @logB" cloudinit_log cc33
+  has_line "cloudinit-log: the record names the control plane without a log" "one-a-cp1: NO LOG of its own: the API holds none of this control plane" "$d/n3/cc33-cloudinit-nodes.txt"
+  EVID_DIR="$d/n4" FLIGHT_DIR="$two" case_ "cloudinit-log: the answer that the API holds none, with a variables document, passes" 0 "404 @nolog" cloudinit_log cc33
+  has_line "cloudinit-log: the record then names every requested control plane" "two-b-cp1: NO LOG of its own: the API holds none of this control plane" "$d/n4/cc33-cloudinit-nodes.txt"
+  EVID_DIR="$d/n5" case_ "cloudinit-log: a node name that is no file name is not measured" 3 "200 @badname;200 @logB" cloudinit_log cc33
+  if grep -q -x -F "CLOUD-INIT LOG NOT MEASURED cc33: the API names a node with characters outside a-z, 0-9 and -" "$d/out" && ! grep -q -F '?node=' "$d/plan.urls"; then
+    echo "ok   cloudinit-log: the bad node name is the reason given, and no log is asked for under it"
+  else echo "FAIL cloudinit-log bad node name: $(tr '\n' ' ' < "$d/out") $(tr '\n' ' ' < "$d/plan.urls")"; failed=1; fi
+  # A deployment on two clouds keeps one variables document per provider group: the record names the nodes of both.
+  mkdir -p "$d/fl3"; echo '{"provider":"ph","ha_enabled":false,"regions":[{"code":"one-a","cloud_region":"one","worker_count":1}]}' > "$d/fl3/cc33-vars.json"
+  echo '{"provider":"pw","ha_enabled":false,"regions":[{"code":"two-b","cloud_region":"two","worker_count":0}]}' > "$d/fl3/cc33-vars.2.json"
+  EVID_DIR="$d/n8" FLIGHT_DIR="$d/fl3" case_ "wipe: a deployment on two clouds is wiped once the logs are kept" 0 "404 @nolog;202 @none" wipe cc33 t1.omani.works
+  [ "$(grep -o '^[^:]*' "$d/n8/cc33-cloudinit-nodes.txt" | tr '\n' ' ')" = "one-a-cp1 one-a-w1 two-b-cp1 two-b-w1 two-b-w2 two-b-w3 " ] \
+    && echo "ok   wipe: the record names the nodes of the document of every provider group" || { echo "FAIL record of two provider groups: $(cat "$d/n8/cc33-cloudinit-nodes.txt")"; failed=1; }
+  EVID_DIR="$d/n9" FLIGHT_DIR="$d/fl3" case_ "cloudinit-log: a log of the second cloud counts for its own region" 0 "200 @onlyb;200 @logB" cloudinit_log cc33
+  [ "$(sed -n 's/: NO LOG of its own.*//p' "$d/n9/cc33-cloudinit-nodes.txt" | tr '\n' ' ')" = "one-a-cp1 " ] \
+    && echo "ok   cloudinit-log: only the control plane of the first cloud is named without a log" || { echo "FAIL record of the second cloud: $(cat "$d/n9/cc33-cloudinit-nodes.txt")"; failed=1; }
+  # High availability holds for the first region of each document, also when it is not the first document.
+  mkdir -p "$d/fl4"; echo '{"provider":"pw","ha_enabled":true,"regions":[{"code":"two-b","cloud_region":"two","worker_count":1}]}' > "$d/fl4/cc33-vars.json"
+  echo '{"provider":"ph","ha_enabled":true,"regions":[{"code":"one-a","cloud_region":"one","worker_count":1}]}' > "$d/fl4/cc33-vars.2.json"
+  EVID_DIR="$d/n10" FLIGHT_DIR="$d/fl4" case_ "cloudinit-log: two clouds with high availability pass" 0 "404 @nolog" cloudinit_log cc33
+  [ "$(grep -o '^[^:]*' "$d/n10/cc33-cloudinit-nodes.txt" | tr '\n' ' ')" = "two-b-cp1 two-b-w1 one-a-cp1 one-a-cp2 one-a-cp3 one-a-w1 " ] \
+    && echo "ok   cloudinit-log: the control planes of the second cloud are named, each by its number" || { echo "FAIL high availability of the second cloud: $(cat "$d/n10/cc33-cloudinit-nodes.txt")"; failed=1; }
+  # Which control plane has no log: a log counts for one region only, so it never hides the missing log of another.
+  lost_() { # lost_ <name> <control planes without a log> <regions> <provider> <ha> <nodes whose log is kept>
+    local lost; printf '{"provider":"%s","ha_enabled":%s,"regions":[%s]}\n' "$4" "$5" "$3" > "$d/lost.json"
+    lost="$(FLIGHT_DIR="$d/absent" cloudinit_record cc33 "$d/lost" "$d/lost.json" "$6" | sed -n 's/: NO LOG of its own.*//p' | tr '\n' ' ')"
+    if [ "$lost" = "$2" ]; then echo "ok   record: $1"; else echo "FAIL record: $1: without a log '$lost', want '$2'"; failed=1; fi
+  }
+  local ra='{"code":"one-a","cloud_region":"one"}' rb='{"code":"one-b","cloud_region":"one"}' fa='{"code":"ab","cloud_region":"ab1"}' fb='{"code":"ab-b","cloud_region":"ab1"}'
+  lost_ "two logs of region b do not hide region a in the same cloud region" "one-a-cp1 " "$ra,$rb" pw false "catalyst-t1-0a-one-b-cp1-aaa111 catalyst-t1-0a-one-b-cp1-bbb222"
+  lost_ "the log of ab-b is not one of ab" "ab-cp1 " "$fa,$fb" pw false "catalyst-t1-0a-ab-b-cp1-aaa111"
+  lost_ "the log of ab is not one of ab-b" "ab-b-cp1 " "$fa,$fb" pw false "catalyst-t1-0a-ab-cp1-aaa111"
+  lost_ "a name with only a cloud region that two regions share counts for none" "one-a-cp1 one-b-cp1 " "$ra,$rb" pw false "catalyst-t1-one-cp1"
+  lost_ "a name with only the cloud region of one region counts for it" "one-a-cp1 " "$ra,{\"code\":\"b\",\"cloud_region\":\"two\"}" pw false "catalyst-t1-two-cp1"
+  lost_ "a region code in the name of the install does not take the log" "two-b-cp1 " "$ra,{\"code\":\"two-b\",\"cloud_region\":\"two\"}" pw false "catalyst-two-b-0a-one-a-cp1-aaa111"
+  lost_ "the further region in the same cloud region does not hide the first" "ab1-cp1 " '{"code":"ab1","cloud_region":"ab1"},{"code":"ab1-dataplane","cloud_region":"ab1"}' ph false "catalyst-t1-ab1-1-cp1"
+  lost_ "a control plane made again does not hide another one of its region" "one-a-cp3 " "$ra" ph true "one-a-cp1-aaa111 one-a-cp1-bbb222 one-a-cp2-ccc333"
+  EVID_DIR="$d/n6" FLIGHT_DIR="$d/absent" FIRE_BODY="$two/cc33-vars.json" case_ "cloudinit-log: without a document of the deployment the logs are kept" 0 "200 @onlyb;200 @logB" cloudinit_log cc33
+  if grep -q -F "the nodes requested for cc33 are not known" "$d/out" && [ "$(cat "$d/n6/cc33-cloudinit-nodes.txt")" = "$nb: log kept, cc33-cloudinit-$nb.log" ]; then
+    echo "ok   cloudinit-log: it says that the requested nodes are not known, and never reads the body of the next install"
+  else echo "FAIL cloudinit-log unknown nodes: $(tr '\n' ' ' < "$d/out")"; failed=1; fi
+  # The install just fired: its request body names the nodes. High availability: three control planes in the first region.
+  echo '{"haEnabled":true,"regions":[{"provider":"ph","code":"one-a","cloudRegion":"one","workerCount":0},{"provider":"pw","code":"x","cloudRegion":"two-b","workerCount":0}]}' > "$d/body2.json"
+  EVID_DIR="$d/n7" FLIGHT_DIR="$d/absent" KEY="$d/key1" case_ "cloudinit-log: with a folder and the request body, the log of each node is stored sealed" 0 "200 @both;200 @logB;200 @logA" cloudinit_log cc33 "$d/n7s" "$d/body2.json"
+  if [ "$(ls "$d/n7s" | tr '\n' ' ')" = "$(printf '%s\n' cc33-cloudinit.log.sealed "cc33-cloudinit-$na.log.sealed" "cc33-cloudinit-$nb.log.sealed" cc33-cloudinit-nodes.txt | sort | tr '\n' ' ')" ] \
+      && [ ! -e "$d/n7" ] && KEY="$d/key1" unseal_file "$d/n7s/cc33-cloudinit-$na.log.sealed" "$d/n7.out" > /dev/null && cmp -s "$d/n7.out" "$d/logA"; then
+    echo "ok   cloudinit-log: one sealed file per node and the record, no clear copy, and the key opens the file of a node"
+  else echo "FAIL cloudinit-log sealed per node: $(ls "$d/n7s" "$d/n7" 2>&1 | tr '\n' ' ')"; failed=1; fi
+  [ "$(grep -o '^[^:]*' "$d/n7s/cc33-cloudinit-nodes.txt" | tr '\n' ' ')" = "$nb $na one-a-cp2 one-a-cp3 x-w1 x-w2 x-w3 " ] \
+    && echo "ok   cloudinit-log: the record names the two control planes of a region of three that sent no log, and the workers" || { echo "FAIL record of the request body: $(cat "$d/n7s/cc33-cloudinit-nodes.txt")"; failed=1; }
+  unset PREFLIGHT_PRODUCT_ROOT
+  # The modules of this tree say it in the words log_nodes reads: one of them makes three control planes with high
+  # availability and names its further regions by the cloud region, and one makes three workers when none is asked.
+  got="$(for f in "$REPO_ROOT"/infra/providers/*/main.tf; do f="${f%/main.tf}"; log_nodes "${f##*/}"; done | sort | uniq -c | awk '{print $2 "x" $1}' | tr '\n' ' ')"
+  case "$got" in *'{"ha":1,"w":3,"further":false}x1 '*'{"ha":3,"w":0,"further":true}x1 '*) echo "ok   record: the modules of this tree say the nodes the record counts" ;;
+    *) echo "FAIL record: the modules of this tree say $got"; failed=1 ;; esac
   # The canonical endpoints: every line of this script is read, and its only write calls are the canonical wipe and
   # create and the report of a decommission; the flight workflow makes no write call at all (its wipe and fire go
   # through this script). One added call of each form, in the middle of a copy of the script, turns the check red (the calls are put together here so that no
@@ -1263,6 +1395,12 @@ self_test() {
   if writes "${BASH_SOURCE[0]}" canon > "$d/writes" && [ -s "$wf" ] && writes "$wf" > "$d/writes-wf" && ! grep -q -E 'nodePort|NodePort' "$wf"; then
     echo "ok   canon: the only write calls are the canonical wipe and create and the report of a decommission, and the workflow makes none of its own"
   else echo "FAIL canon: $(cat "$d/writes" "$d/writes-wf" 2>&1 | tr '\n' ' ')"; failed=1; fi
+  # The two jobs that store cloud-init logs share the run directory: each uploads the folder of its own deployment only.
+  awk '/^          name: cloudinit-log-/ { sub(/.*cloudinit-log-/, ""); id = $0; getline; print ($0 == "          path: ${{ env.RUN }}/cilog/" id "/") ? "own" : "shared:" $0 }' "$wf" > "$d/wf-paths"
+  if [ "$(tr '\n' ' ' < "$d/wf-paths")" = "own own " ] && [ "$(grep -c 'sovereign-lifecycle.sh cloudinit-log ' "$wf")" = 2 ] \
+      && [ "$(grep -c -E 'sovereign-lifecycle.sh cloudinit-log "\$(PREV_ID|ID)" "\$RUN/cilog/\$\1"' "$wf")" = 2 ]; then
+    echo "ok   workflow: the artifact of a deployment holds the cloud-init logs of that deployment only"
+  else echo "FAIL workflow: a cloud-init artifact takes more than the folder of its deployment: $(tr '\n' ' ' < "$d/wf-paths")"; failed=1; fi
   mid=$(( $(wc -l < "${BASH_SOURCE[0]}") / 2 ))
   for pair in "a POST given with $X|curl -sk $X POST \"\${API}/x\"" "a PUT given with $X|  curl -s $X PUT \"\${API}/x\"" \
       "a PATCH given with $X|  code=\$(http -o /dev/null $X PATCH \"\${API}/x\")" "a DELETE given with $X|http -o /dev/null $X DELETE \"\${API}/\${id}\"" \
@@ -1325,30 +1463,20 @@ self_test() {
     || { echo "FAIL standing: $(cat "$d/out")"; failed=1; }
   [ "$(FIRE_REQUEST='{"qaTestEnabled":true,"x":"y"}' request_body t1 omani.works | jq -c '[.qaTestEnabled, .x, .sovereignFQDN]')" = '[true,"y","t1.omani.works"]' ] \
     && echo "ok   request body: the keys of FIRE_REQUEST replace and add keys" || { echo "FAIL request body"; failed=1; }
-  mkdir -p "$d/root/infra/providers/p1"
-  printf '%s\n' 'locals {' '  x = {' '      sovereign_region_key  = "px-${r.code}-rtz-prod"' '  }' '    for i in range(r.worker_count > 0 ? r.worker_count : 3) : {' '}' > "$d/root/infra/providers/p1/main.tf"
-  printf '%s\n' 'variable "p1_control_plane_count" {' '  type        = number' '  default     = 2' '}' > "$d/root/infra/providers/p1/variables.tf"
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra","workerCount":5},{"provider":"p1","cloudRegion":"rb","code":"cb","workerCount":0}]}\n' > "$d/nb.json"
   got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" nodes "$d/nb.json" 2>&1)"
-  [ "$got" = "px-ra-rtz-prod=7,px-cb-rtz-prod=5" ] && echo "ok   nodes: the region ids and the counts of the module of the product, from the body" || { echo "FAIL nodes: $got"; failed=1; }
+  [ "$got" = "px-ra-rtz-prod=7,px-cb-rtz-prod=5" ] && echo "ok   nodes: the region ids and the counts flight-sweep.sh reads from the body" || { echo "FAIL nodes: $got"; failed=1; }
   got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" providers "$d/nb.json" 2>&1)"
   [ "$got" = "px-ra-rtz-prod=p1,px-cb-rtz-prod=p1" ] && echo "ok   providers: the provider the body names, per region id of nodes" || { echo "FAIL providers: $got"; failed=1; }
   printf '{"regions":[{"provider":"p2","cloudRegion":"ra"}]}\n' > "$d/n2.json"
-  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a provider whose module names no region label is not measured" 3 "" nodes "$d/n2.json"
+  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body the program cannot measure is not measured" 3 "" nodes "$d/n2.json"
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra"},{"provider":"p2","cloudRegion":"rb"}]}\n' > "$d/n3.json"
-  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body with one region whose module does not say its nodes is not measured" 3 "" nodes "$d/n3.json"
+  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body with one region of a provider the program does not know is not measured" 3 "" nodes "$d/n3.json"
   PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "providers: a body whose region ids are not measured gives none" 3 "" providers "$d/n3.json"
-  # Two providers: each region counts as its own module makes it. p3 makes one control plane for each region with a size.
-  mkdir -p "$d/root/infra/providers/p3"; : > "$d/root/infra/providers/p3/variables.tf"
-  printf '%s\n' 'locals {' '  region_label   = { for r in var.regions : r.code => "py-${r.code}-rtz-prod" }' '  workers = merge([for r in var.regions : { for i in range(r.worker_count) : "w" => {' \
-    '    sovereign_region_key  = local.region_label[r.code]' '  control_plane_regions = { for code, r in local.region_by_code : code => r if r.control_plane_size != "" }' '}' \
-    'resource "px_instance" "cp" {' '  for_each = local.control_plane_regions' '}' > "$d/root/infra/providers/p3/main.tf"
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra","workerCount":5},{"provider":"p3","cloudRegion":"rb","controlPlaneSize":"c","workerCount":3},{"provider":"p3","cloudRegion":"rc","controlPlaneSize":"c"}]}\n' > "$d/n4.json"
   got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" nodes "$d/n4.json" 2>&1) $(PREFLIGHT_PRODUCT_ROOT="$d/root" providers "$d/n4.json" 2>&1)"
   [ "$got" = "px-ra-rtz-prod=7,py-rb-rtz-prod=4,py-rc-rtz-prod=1 px-ra-rtz-prod=p1,py-rb-rtz-prod=p3,py-rc-rtz-prod=p3" ] \
-    && echo "ok   nodes: the regions of a body on two providers count as their own modules make them" || { echo "FAIL nodes on two providers: $got"; failed=1; }
-  jq -c 'del(.regions[1].controlPlaneSize)' "$d/n4.json" > "$d/n5.json"
-  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a region without the control-plane size its module needs is not measured" 3 "" nodes "$d/n5.json"
+    && echo "ok   nodes: the regions of a body on two providers have the ids and the counts of their own provider" || { echo "FAIL nodes on two providers: $got"; failed=1; }
   # requested: the same values from the record of the deployment. The stand-in for kubectl gives STUB_KUBECTL_DOC.
   req_() { # req_ <name> <wanted exit> <wanted standard output, the two lines joined by a space> <wanted words on standard error>
     got="$(PATH="$d/bin:$PATH" PREFLIGHT_PRODUCT_ROOT="$d/root" STUB_KUBECTL_DOC="$d/rec.json" GATE_PARENT_KUBECONFIG="${PK-$d/ka}" requested "${ID-aa11}" 2> "$d/err")"; r=$?
@@ -1369,7 +1497,7 @@ self_test() {
   ID="../aa11" req_ "an id with a path in it is refused" 3 "nodes= providers=" "not of the form"
   PK="" NODES_REQUESTED="x=9" req_ "without access to the parent the value given by hand stays" 3 "nodes=x=9 providers=" "no kubeconfig of the parent"
   jq -c '{id: "aa11", request: .}' "$d/n3.json" > "$d/rec.json"
-  req_ "a provider the tooling does not know is named and gives no number" 3 "nodes= providers=" "the tooling does not know the provider p2"
+  req_ "a provider the tooling does not know is named and gives no number" 3 "nodes= providers=" 'unknown provider "p2"'
   echo '{"id":"aa11"}' > "$d/rec.json"; req_ "a record without a request is not measured" 3 "nodes= providers=" "no record with a request"
   rm -f "$d/rec.json"; req_ "a record that cannot be read is not measured" 3 "nodes= providers=" "no record with a request"
   # The gate workflow hands the suite what requested printed, and a value given at dispatch before it.
@@ -1378,24 +1506,6 @@ self_test() {
     && grep -q -F 'ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested || steps.requested.outputs.nodes }}' "$gate" \
     && grep -q -F 'ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested || steps.requested.outputs.providers }}' "$gate"; then
     echo "ok   requested: the gate workflow hands its values to the suite"; else echo "FAIL requested: the gate workflow does not hand its values to the suite"; failed=1; fi
-  # The modules of this tree: a body with one region of each that counts alone gives the same counts, joined.
-  local m one="" both="[]" mods=0
-  for m in "$REPO_ROOT"/infra/providers/*/main.tf; do
-    m="${m%/main.tf}"; m="${m##*/}"
-    jq -nc --arg p "$m" --arg r "r$mods" '{regions: [{provider: $p, cloudRegion: $r, controlPlaneSize: "c", workerCount: 3}]}' > "$d/n6.json"
-    got="$(PREFLIGHT_PRODUCT_ROOT="$REPO_ROOT" nodes "$d/n6.json" 2>/dev/null)" || continue
-    one="${one:+$one,}$got"; both="$(jq -c --argjson b "$both" '$b + .regions' "$d/n6.json")"; mods=$((mods + 1))
-  done
-  printf '{"regions":%s}\n' "$both" > "$d/n7.json"
-  got="$(PREFLIGHT_PRODUCT_ROOT="$REPO_ROOT" nodes "$d/n7.json" 2>&1)"
-  [ "$mods" -ge 2 ] && [ "$got" = "$one" ] && echo "ok   nodes: the $mods modules of this tree that count give one body its ids and counts" || { echo "FAIL nodes on the $mods modules of this tree: $got, want $one"; failed=1; }
-  # The body of the flight: the request the workflow gives (TRAIN_PROVISION_REQUEST, its one place) over the built body.
-  local r0 r1 req
-  req="$(awk '/^  TRAIN_PROVISION_REQUEST: [|]$/{f=1;next} f && /^    /{print;next} f{exit}' "${REPO_ROOT}/.github/workflows/release-flight.yaml" | jq -c --arg k "$k" '. + {sshPublicKey: $k}' 2>/dev/null)"
-  FIRE_REQUEST="${req:-x}" request_body t1 omani.works > "$d/real.json"; got="$(PREFLIGHT_PRODUCT_ROOT="$REPO_ROOT" nodes "$d/real.json" 2>&1)"
-  r0="$(jq -r '.regions[0].cloudRegion' "$d/real.json")"; r1="$(jq -r '.regions[1].cloudRegion' "$d/real.json")"
-  [[ "$got" =~ ^[a-z0-9]+-${r0}-rtz-prod=6,[a-z0-9]+-${r1}-rtz-prod=6$ ]] && [ "$(jq -c '[.regions[] | .workerCount]' "$d/real.json")" = '[5,5]' ] \
-    && echo "ok   nodes: the module of this tree gives each region of the body of the request of the workflow (5 workers) its id and 6 nodes" || { echo "FAIL nodes on this tree: $got"; failed=1; }
   [ "$(FIRE_REQUEST='{"regions":[{"workerCount":7},{"cloudRegion":"rx"}]}' request_body t1 omani.works | jq -c '[.regions[] | [.workerCount, .cloudRegion == "rx", (.provider | length > 0)]]')" = '[[7,false,true],[3,true,true]]' ] \
     && echo "ok   request body: each region of FIRE_REQUEST replaces or adds keys of the region at its place and keeps the others" || { echo "FAIL request body regions"; failed=1; }
   FIRE_REQUEST='{"regions":[5]}' case_ "request body: a region of FIRE_REQUEST that is no object is refused" 1 "" request_body t1 omani.works
@@ -1421,13 +1531,6 @@ self_test() {
   got="$(pf4b false)"
   grep -q -F "❌ 4b. catalyst-api on the pin of rc/20261118T120000Z-aff5232 (aff5232) but main pins '2019d4f' and its delivery Kustomization flux-system/catalyst-platform is NOT suspended (suspend='false')" <<<"$got" \
     && echo "ok   pre-flight 4b: read through the catalyst-api Pod, a delivery that is not suspended fails" || { echo "FAIL pre-flight 4b through the Pod, not suspended: $got"; failed=1; }
-  printf '{"leftoverCount":0,"kinds":[{"kind":"servers","used":1,"leftovers":[]},{"kind":"networks","used":2,"leftovers":["n1"]},{"kind":"volumes","used":38,"leftovers":[]},{"kind":"dns_records","asked":3,"leftovers":[]}]}\n' > "$d/report"
-  printf '  ✅ 3c. network headroom: 2/5 used (>=2 free)\n  ✅ 3d. volume headroom: 38/400 volumes used (>=100 free)\n  ❌ 3e. bucket headroom insufficient: used=99/100\n' > "$d/log"
-  got="$(preflight_value "$d/report" "$d/log" 2026-11-28T10:00:00Z)"
-  [ "$got" = '2026-11-28T10:00:00Z;servers=1/-/0,networks=2/5/1,volumes=38/400/0,dns_records=-/-/0' ] \
-    && echo "ok   preflight value: the report's counts, the limits of passed checks 3c and 3d, - for the rest" || { echo "FAIL preflight value: $got"; failed=1; }
-  echo '{}' > "$d/report"
-  preflight_value "$d/report" "$d/log" t > /dev/null 2>&1 && { echo "FAIL preflight value: a report without kinds gave a value"; failed=1; } || echo "ok   preflight value: a report without kinds gives none"
   rm -rf "$d"
   if [ "$failed" = 0 ]; then echo "self-test: every case passed"; else echo "self-test: a case failed"; fi
   return "$failed"
@@ -1463,7 +1566,7 @@ case "${1:-}" in
   *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | decommissioned <id> <fqdn> | capture <id> | sweep <id>"
      echo "          | standing | wipe-result <id> | wait-ready <id> | kubeconfig <id> a|b | kubeconfig-match <id> <a> <b> | --self-test"
      echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file> | requested <id>"
-     echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"
+     echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir> [<body file>]] | store <dir> | stored <id> <dir>"
      echo "          | resume-check <dir> <candidate id> | unseal <sealed file> <out file>
           | owner-env < <address>}"
      echo "  fire needs PREV_ID=<last wiped id> with a clean sweep; wipe ALWAYS captures first."; exit 2 ;;

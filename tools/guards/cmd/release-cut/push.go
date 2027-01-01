@@ -195,6 +195,13 @@ func judgeCommit(g gitRepo, c, signers string, merged func(string) (int, string,
 		}
 		return verdict{refused: "carries Candidate-Cut: but is not signed by the release writer"}, nil
 	}
+	joined, err := g.line("log", "-1", "--format=%(trailers:key="+joinTrailer+",valueonly)", c)
+	if err != nil {
+		return verdict{}, err
+	}
+	if joined != "" {
+		return judgeJoin(g, c, joined, signed, signers)
+	}
 	owned, changed, err := ownedChanges(g, c)
 	if err != nil {
 		return verdict{}, err
@@ -228,6 +235,33 @@ func judgeCommit(g gitRepo, c, signers string, merged func(string) (int, string,
 		return verdict{refused: "moves image pins of direct-pin manifests but is not signed by the release writer, and " + why}, nil
 	}
 	return verdict{refused: "changes release-owned lines (" + strings.Join(owned, "; ") + ") and is no signed cut, no signed move of direct pins and no merge of a pull request: " + why}, nil
+}
+
+// judgeJoin judges a commit that names the cut it joins to main (join.go): it is signed by the release
+// writer, and its second parent is that cut, signed too.
+func judgeJoin(g gitRepo, c, joined string, signed bool, signers string) (verdict, error) {
+	if !signed {
+		return verdict{refused: "carries " + joinTrailer + ": but is not signed by the release writer"}, nil
+	}
+	parents, err := g.line("log", "-1", "--format=%P", c)
+	if err != nil {
+		return verdict{}, err
+	}
+	if f := strings.Fields(parents); len(f) != 2 || f[1] != joined {
+		return verdict{refused: "carries " + joinTrailer + ": " + short(joined) + ", which is not its second parent"}, nil
+	}
+	cut, err := g.line("log", "-1", "--format=%(trailers:key=Candidate-Cut,valueonly)", joined)
+	if err != nil {
+		return verdict{}, err
+	}
+	good, err := signedByWriter(g, joined, signers)
+	if err != nil {
+		return verdict{}, err
+	}
+	if cut == "" || !good {
+		return verdict{refused: "joins " + short(joined) + ", which is no cut signed by the release writer"}, nil
+	}
+	return verdict{note: "joins the cut of " + cut + " to main, signed by the release writer"}, nil
 }
 
 // ownedChanges returns the release-owned lines the commit changes (owned) and every path it

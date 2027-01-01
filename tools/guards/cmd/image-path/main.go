@@ -5,7 +5,8 @@
 //	image-path probe        prov pre-flight item 7: walk every image along the
 //	                        path a node pulls it, with the credential a node is
 //	                        given: the manifest of the tag, the linux/amd64 child,
-//	                        then the config and EVERY layer by HEAD.
+//	                        then the config and EVERY layer by HEAD. A first-party
+//	                        index is walked for every platform it names.
 //	image-path origin-has   check 5 of scripts/check-train-coherent.sh: every
 //	                        first-party image is at the origin with the digest
 //	                        ghcr has, and the origin serves its config and layers.
@@ -75,11 +76,11 @@
 //	                        be missing. After the first such image of a run the
 //	                        others wait only -timeout for a blob, so a cache
 //	                        that never answers ends the run
-//	DAMAGED CACHE ENTRY     the origin serves the index but not its linux/amd64
-//	                        child. Only a registry-side repair helps (story
+//	DAMAGED CACHE ENTRY     the origin serves the index but not a child of it.
+//	                        Only a registry-side repair helps (story
 //	                        SOV-162); this command deletes nothing.
 //	MISSING AT THE ORIGIN   a first-party image (the hosted project, not a proxy
-//	                        project) whose tag, linux/amd64 child or blob the
+//	                        project) whose tag, child for a platform or blob the
 //	                        origin does not have: the project is written by a
 //	                        push, so the remedy is to publish it again.
 //	NOT AT THE ORIGIN       a proxy project answers no manifest for the tag.
@@ -100,7 +101,8 @@
 // that names <origin>/proxy-ghcr/openova-io/... itself, is at the
 // pull-through project, proxy-ghcr/openova-io/<name>. What a node pulls is the
 // linux/amd64 image
-// manifest: the child when the tag holds an index, else the manifest itself.
+// manifest: the child when the tag holds an index, else the manifest itself; and
+// on another machine the index's child for its platform, so every child is read.
 // It must be ghcr's and be served; and when ghcr's tag holds an index, the
 // origin's tag must hold that index, at ghcr's digest. The warm-up
 // (.github/workflows/warmup-bastion-harbor.yaml) copies with the cutover's harbor-prewarm's
@@ -133,7 +135,7 @@
 // origin-copy reads the same refs with the same flags and credentials and copies
 // from ghcr to the origin each image the origin lacks, with the skopeo on PATH.
 // It writes only where the origin has nothing under the tag, or has ghcr's own
-// image but not its linux/amd64 child, its config or a layer: an image already
+// image but not a child of its index, a config or a layer: an image already
 // there costs only reads, and a tag that carries another digest is left for
 // origin-has to name. After a copy the image is read again: skopeo skips a blob
 // the origin says it has, so one the origin only remembers is then read from
@@ -820,6 +822,28 @@ type walked struct {
 	config string
 	blobs  []string
 	sizes  map[string]int64 // the size each blob's descriptor gives (none for schema 1)
+	others []half           // the images of a first-party index for its other platforms
+}
+
+// half is the image an index names for one platform.
+type half struct{ platform, digest string }
+
+// others are the images the index names beside its linux/amd64 one, when repo is
+// first-party: those run on every platform they are published for. A Sovereign
+// runs the images of other projects on linux/amd64 only, so none is named for
+// them. unknown/unknown is a record of the build and no image.
+func (m manifest) others(repo, amd64 string) []half {
+	if _, ours := published(repo); !ours {
+		return nil
+	}
+	var l []half
+	for _, e := range m.Manifests {
+		p := e.Platform.OS + "/" + e.Platform.Arch
+		if e.Digest != amd64 && p != "unknown/unknown" {
+			l = append(l, half{p, e.Digest})
+		}
+	}
+	return l
 }
 
 func (c *client) manifests(base, repo, reference string) walked {
@@ -845,6 +869,7 @@ func (c *client) manifests(base, repo, reference string) walked {
 		if w.child == "" {
 			return walked{stage: "child", detail: "the index carries no linux/amd64 entry"}
 		}
+		w.others = m.others(repo, w.child)
 		r = c.do(http.MethodGet, fmt.Sprintf("%s/v2/%s/manifests/%s", base, repo, w.child), http.Header{"Accept": {accept}})
 		if r.err != nil {
 			return walked{stage: "child", child: w.child, detail: r.err.Error()}
@@ -974,58 +999,82 @@ func (c *client) uploadOnce(base, repo, digest, file string) reply {
 
 // lost is what a registry does not serve of an image whose manifest it serves.
 type lost struct {
-	blobs  int      // how many blobs the image has
-	config string   // its config, when it is absent or has other bytes
-	layers []string // its layers that are absent or have other bytes
+	blobs    int      // how many blobs its images have, one they share counted once
+	configs  []string // the configs that are absent or have other bytes
+	layers   []string // the layers that are absent or have other bytes
+	platform string   // of the first image that lacks one; "" for the linux/amd64 or only image
 }
 
-func (l lost) none() bool { return l.config == "" && len(l.layers) == 0 }
+func (l lost) none() bool { return len(l.configs) == 0 && len(l.layers) == 0 }
 
 func (l lost) String() string {
-	n, first := len(l.layers), ""
-	if l.config != "" {
-		n, first = n+1, "the config "+short(l.config)
+	n, first := len(l.configs)+len(l.layers), ""
+	if len(l.configs) > 0 {
+		first = "the config " + short(l.configs[0])
 	} else if n > 0 {
 		first = "layer " + short(l.layers[0])
+	}
+	if l.platform != "" {
+		first += " of its " + l.platform + " image"
 	}
 	return fmt.Sprintf("%d of its %d blobs, first %s", n, l.blobs, first)
 }
 
-// lacks says what the registry does not serve of the image manifest digest of
-// repo. The config and every layer are read whole and compared with their
+// lacks says what the registry does not serve of the images of p, for every
+// platform. A blob that an earlier image of p has too is read once.
+func (c *client) lacks(base, repo string, p pulled) (lost, error) {
+	var l lost
+	read := map[string]bool{}
+	for _, h := range append([]half{{digest: p.image}}, p.others...) {
+		whole := l.none()
+		err := c.lacksOf(base, repo, h.digest, read, &l)
+		if whole && !l.none() {
+			l.platform = h.platform
+		}
+		if err != nil {
+			return l, err
+		}
+	}
+	return l, nil
+}
+
+// lacksOf adds to l what the registry does not serve of the image manifest digest
+// of repo, but for the blobs in read, and adds its blobs there. The config and every layer are read whole and compared with their
 // digests: a HEAD can be answered from what the registry remembers of a blob its
 // storage has lost. A layer is asked for by HEAD first, as a node does, and one
 // that is absent there is lost without a read.
-func (c *client) lacks(base, repo, digest string) (lost, error) {
+func (c *client) lacksOf(base, repo, digest string, read map[string]bool, l *lost) error {
 	w := c.manifests(base, repo, digest)
 	if w.stage != "" {
-		return lost{}, fmt.Errorf("the manifest %s was served and now is not (http=%d %s)", short(digest), w.status, w.detail)
+		return fmt.Errorf("the manifest %s was served and now is not (http=%d %s)", short(digest), w.status, w.detail)
 	}
-	l := lost{blobs: len(w.blobs)}
-	layers := w.blobs
-	if w.config != "" {
+	layers := slices.DeleteFunc(slices.Clone(w.blobs), func(b string) bool { return read[b] })
+	l.blobs += len(layers)
+	for _, b := range layers {
+		read[b] = true
+	}
+	if w.config != "" && len(layers) > 0 && layers[0] == w.config {
 		layers = layers[1:]
 		r := c.doLimit(http.MethodGet, fmt.Sprintf("%s/v2/%s/blobs/%s", base, repo, w.config), http.Header{}, unkept)
 		switch {
 		case r.gone(w.config):
-			l.config = w.config
+			l.configs = append(l.configs, w.config)
 		case r.err != nil:
-			return lost{}, fmt.Errorf("the config %s: %w", short(w.config), r.err)
+			return fmt.Errorf("the config %s: %w", short(w.config), r.err)
 		case r.status != http.StatusOK:
-			return lost{}, fmt.Errorf("the config %s http=%d", short(w.config), r.status)
+			return fmt.Errorf("the config %s http=%d", short(w.config), r.status)
 		}
 	}
-	layers = slices.Clone(layers)
 	slices.Sort(layers)
 	layers = slices.Compact(layers)
 	absent, err := c.heads(base, repo, layers)
 	if err != nil {
-		return l, err
+		return err
 	}
 	layers = slices.DeleteFunc(layers, func(b string) bool { return slices.Contains(absent, b) })
 	hollow, err := c.taking(c.limit/3).unread(base, repo, layers)
-	l.layers = append(absent, hollow...)
-	return l, err
+	l.layers = append(append(l.layers, absent...), hollow...)
+	return err
 }
 
 // reader is the client that reads p at the origin: the login's, or, where the
@@ -1367,40 +1416,70 @@ type probeConfig struct {
 	unfilled *atomic.Bool
 }
 
-// probe walks one ref and returns its line: PASS, FAIL or SKIP first.
+// probe walks one ref and returns its line: PASS, FAIL or SKIP first. A
+// first-party index passes when its image for every platform does.
 func probe(c *client, cfg probeConfig, ref string) string {
+	line, others := probeImage(c, cfg, ref, half{platform: "linux/amd64"})
+	for _, h := range others {
+		if !strings.HasPrefix(line, "PASS ") {
+			break
+		}
+		next, _ := probeImage(c, cfg, ref, h)
+		if !strings.HasPrefix(next, "PASS ") {
+			return next
+		}
+		_, found, _ := strings.Cut(next, " child=")
+		line += " " + h.platform + " child=" + found
+	}
+	return line
+}
+
+// probeImage walks the image of ref for one platform. Without a digest it reads
+// the tag, takes the linux/amd64 or only image and returns the others.
+func probeImage(c *client, cfg probeConfig, ref string, of half) (string, []half) {
 	res := resolve(ref, cfg.mirrors)
 	switch res.kind {
 	case "skip":
-		return fmt.Sprintf("SKIP %s %s", ref, res.why)
+		return fmt.Sprintf("SKIP %s %s", ref, res.why), nil
 	case "fail":
-		return fmt.Sprintf("FAIL %s NO NODE PATH %s", ref, res.why)
+		return fmt.Sprintf("FAIL %s NO NODE PATH %s", ref, res.why), nil
 	}
 	project, _, _ := strings.Cut(res.repo, "/")
 	proxy := cfg.proxies[project]
 	where := fmt.Sprintf("%s/%s:%s", res.base, res.repo, res.ref)
-	w := c.manifests(res.base, res.repo, res.ref)
+	reference := res.ref
+	if of.digest != "" {
+		reference = of.digest
+		where += " (" + of.platform + ")"
+	}
+	w := c.manifests(res.base, res.repo, reference)
+	if of.digest != "" {
+		w.child = of.digest
+		if w.stage == "index" && w.status != http.StatusUnauthorized && w.status != http.StatusForbidden {
+			w.stage = "child"
+		}
+	}
 	switch {
 	case w.stage == "index" && (w.status == http.StatusUnauthorized || w.status == http.StatusForbidden) && !c.mayLogin(res.base):
-		return fmt.Sprintf("FAIL %s stage=index http=%d %s [%s refuses a read without a login; the node's login goes only to the parent's addresses]", ref, w.status, where, hostOf(res.base))
+		return fmt.Sprintf("FAIL %s stage=index http=%d %s [%s refuses a read without a login; the node's login goes only to the parent's addresses]", ref, w.status, where, hostOf(res.base)), nil
 	case w.stage == "index" && (w.status == http.StatusUnauthorized || w.status == http.StatusForbidden):
-		return fmt.Sprintf("FAIL %s CREDENTIAL REFUSED http=%d %s [the origin refuses the node's credential %s]", ref, w.status, where, cfg.user)
+		return fmt.Sprintf("FAIL %s CREDENTIAL REFUSED http=%d %s [the origin refuses the node's credential %s]", ref, w.status, where, cfg.user), nil
 	case w.stage == "index" && w.status == http.StatusNotFound && !proxy:
-		return fmt.Sprintf("FAIL %s MISSING AT THE ORIGIN %s [the hosted project %s has no such tag: push it there]", ref, where, project)
+		return fmt.Sprintf("FAIL %s MISSING AT THE ORIGIN %s [the hosted project %s has no such tag: push it there]", ref, where, project), nil
 	case w.stage == "index" && w.status == http.StatusNotFound:
-		return fmt.Sprintf("FAIL %s NOT AT THE ORIGIN %s [the proxy project %s answers no manifest for the tag]", ref, where, project)
+		return fmt.Sprintf("FAIL %s NOT AT THE ORIGIN %s [the proxy project %s answers no manifest for the tag]", ref, where, project), nil
 	case w.stage == "index":
-		return fmt.Sprintf("FAIL %s stage=index http=%d %s %s", ref, w.status, where, w.detail)
+		return fmt.Sprintf("FAIL %s stage=index http=%d %s %s", ref, w.status, where, w.detail), nil
 	case w.stage == "child" && w.status == http.StatusNotFound && !proxy:
 		// The hosted project is written by a push, not filled by a cache: an
 		// index there whose child is absent was published incompletely.
-		return fmt.Sprintf("FAIL %s MISSING AT THE ORIGIN %s [the hosted project %s serves the index, but its linux/amd64 child %s is absent: publish it again]",
-			ref, where, project, short(w.child))
+		return fmt.Sprintf("FAIL %s MISSING AT THE ORIGIN %s [the hosted project %s serves the index, but its %s child %s is absent: publish it again]",
+			ref, where, project, of.platform, short(w.child)), nil
 	case w.stage == "child" && w.status == http.StatusNotFound:
-		return fmt.Sprintf("FAIL %s DAMAGED CACHE ENTRY %s/%s [the index is served, its linux/amd64 child %s is unknown: a registry-side repair (story SOV-162); this check deletes nothing]",
-			ref, res.base, res.repo, short(w.child))
+		return fmt.Sprintf("FAIL %s DAMAGED CACHE ENTRY %s/%s [the index is served, its %s child %s is unknown: a registry-side repair (story SOV-162); this check deletes nothing]",
+			ref, res.base, res.repo, of.platform, short(w.child)), nil
 	case w.stage != "":
-		return fmt.Sprintf("FAIL %s stage=%s http=%d %s %s", ref, w.stage, w.status, where, w.detail)
+		return fmt.Sprintf("FAIL %s stage=%s http=%d %s %s", ref, w.stage, w.status, where, w.detail), nil
 	}
 	hold := cfg.fillWait
 	if cfg.unfilled.Load() {
@@ -1410,20 +1489,20 @@ func probe(c *client, cfg probeConfig, ref string) string {
 	missing := h.missing
 	if h.err != nil && (proxy || len(missing) == 0) {
 		if !unanswered(h.err) {
-			return fmt.Sprintf("FAIL %s stage=blob %s %v", ref, where, h.err)
+			return fmt.Sprintf("FAIL %s stage=blob %s %v", ref, where, h.err), nil
 		}
 		cfg.unfilled.Store(true)
-		return stillFilling(ref, where, h.waited, fmt.Sprintf("%d of %d blobs not read", h.unread, len(w.blobs)), missing, h.err)
+		return stillFilling(ref, where, h.waited, fmt.Sprintf("%d of %d blobs not read", h.unread, len(w.blobs)), missing, h.err), nil
 	}
 	pass := fmt.Sprintf("PASS %s -> %s child=%s blobs=%d", ref, where, short(orDash(w.child)), len(w.blobs))
 	if h.slowest > c.http.Timeout {
 		pass += fmt.Sprintf(" (was still filling: answered after %s)", h.slowest.Round(time.Second))
 	}
 	if len(missing) == 0 {
-		return pass
+		return pass, w.others
 	}
 	if !proxy {
-		return fmt.Sprintf("FAIL %s MISSING AT THE ORIGIN %s [%d of %d blobs of the hosted project are absent, first %s: publish it again]", ref, where, len(missing), len(w.blobs), short(missing[0]))
+		return fmt.Sprintf("FAIL %s MISSING AT THE ORIGIN %s [%d of %d blobs of the hosted project are absent, first %s: publish it again]", ref, where, len(missing), len(w.blobs), short(missing[0])), nil
 	}
 	// Not cached yet. Both fills start at once: the manifest is asked for once
 	// more (that starts the origin's own pull), and each missing blob within
@@ -1431,7 +1510,7 @@ func probe(c *client, cfg probeConfig, ref string) string {
 	// origin stores only on a GET). Then the blobs are read again until the
 	// bound has passed: the wait is for what the GET did not fill.
 	since := time.Now()
-	_ = c.manifests(res.base, res.repo, res.ref)
+	_ = c.manifests(res.base, res.repo, reference)
 	var o fillOutcome
 	if cfg.fill != nil {
 		o = cfg.fill.fill(res.repo, missing, w.sizes)
@@ -1440,22 +1519,22 @@ func probe(c *client, cfg probeConfig, ref string) string {
 	missing, after, err := c.reread(res.base, res.repo, missing, since, cfg.fillWait, cfg.fillEvery, o.fetched > 0)
 	if err != nil && unanswered(err) {
 		cfg.unfilled.Store(true)
-		return stillFilling(ref, where, time.Since(since), "read again after a 404", asked, err)
+		return stillFilling(ref, where, time.Since(since), "read again after a 404", asked, err), nil
 	}
 	if err != nil {
-		return fmt.Sprintf("FAIL %s stage=blob %s %v", ref, where, err)
+		return fmt.Sprintf("FAIL %s stage=blob %s %v", ref, where, err), nil
 	}
 	if cfg.fill != nil {
 		cfg.fill.settled(res.repo, after)
 	}
 	if len(missing) == 0 {
-		return fmt.Sprintf("%s (was not cached yet: %s)", pass, filledHow(asked, after, o))
+		return fmt.Sprintf("%s (was not cached yet: %s)", pass, filledHow(asked, after, o)), w.others
 	}
 	never := fmt.Sprintf("FAIL %s NEVER FILLED %s [%d blob(s) not cached yet and still missing after %s, first %s", ref, where, len(missing), cfg.fillWait, short(missing[0]))
 	if cfg.fill == nil {
-		return never + "]"
+		return never + "]", nil
 	}
-	return fmt.Sprintf("%s; %s]", never, o.note(missing, cfg.fillWait))
+	return fmt.Sprintf("%s; %s]", never, o.note(missing, cfg.fillWait)), nil
 }
 
 func orDash(s string) string {
@@ -1649,11 +1728,13 @@ func first(l []string, n int) []string {
 // pulled is what a node pulls for a tag. image is the digest of the image
 // manifest it runs: the linux/amd64 child when the tag holds an index, else
 // the manifest under the tag. index is the digest of that index ("" for a
-// single manifest). status is the registry's answer; inChild says that a
-// failed answer was the child's, noAmd64 that the index has no linux/amd64
-// entry.
+// single manifest), others are its images for other platforms. status is the
+// registry's answer; inChild says that a failed answer was the child's, which
+// failed names, noAmd64 that the index has no linux/amd64 entry.
 type pulled struct {
 	image, index     string
+	others           []half
+	failed           half
 	status           int
 	inChild, noAmd64 bool
 }
@@ -1669,7 +1750,7 @@ func manifestDigest(r reply) string {
 }
 
 // pull reads a tag the way a node does: the manifest under the tag and, when
-// that is an index, its linux/amd64 child by digest.
+// that is an index, its child for each platform by digest.
 func pull(c *client, base, repo, reference string) (pulled, error) {
 	get := func(ref string) reply {
 		return c.do(http.MethodGet, fmt.Sprintf("%s/v2/%s/manifests/%s", base, repo, ref), http.Header{"Accept": {accept}})
@@ -1699,11 +1780,15 @@ func pull(c *client, base, repo, reference string) (pulled, error) {
 		p.noAmd64 = true
 		return p, nil
 	}
-	if r = get(p.image); r.err != nil {
-		return pulled{}, r.err
-	}
-	if r.status != http.StatusOK {
-		p.status, p.inChild = r.status, true
+	p.others = m.others(repo, p.image)
+	for _, h := range append([]half{{"linux/amd64", p.image}}, p.others...) {
+		if r = get(h.digest); r.err != nil {
+			return pulled{}, r.err
+		}
+		if r.status != http.StatusOK {
+			p.status, p.inChild, p.failed = r.status, true, h
+			return p, nil
+		}
 	}
 	return p, nil
 }
@@ -1736,7 +1821,7 @@ func originHas(src, dst *client, ghcr, base, ref string) (string, int) {
 	case err != nil:
 		return fmt.Sprintf("CANNOT READ %s: ghcr: %v", ref, err), 2
 	case want.status == http.StatusNotFound && want.inChild:
-		return fmt.Sprintf("MISSING ON GHCR %s: the index names a linux/amd64 child %s that ghcr does not serve", ref, want.image), 1
+		return fmt.Sprintf("MISSING ON GHCR %s: the index names a %s child %s that ghcr does not serve", ref, want.failed.platform, want.failed.digest), 1
 	case want.status == http.StatusNotFound:
 		return fmt.Sprintf("MISSING ON GHCR %s: the commit pins a tag that was never published", ref), 1
 	case want.status != http.StatusOK:
@@ -1751,7 +1836,7 @@ func originHas(src, dst *client, ghcr, base, ref string) (string, int) {
 	case err != nil:
 		return fmt.Sprintf("CANNOT READ %s: the origin %s: %v", ref, base, err), 2
 	case got.status == http.StatusNotFound && got.inChild:
-		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s is an index whose linux/amd64 child %s is absent: publish it again", ref, at, got.image), 1
+		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s is an index whose %s child %s is absent: publish it again", ref, at, got.failed.platform, got.failed.digest), 1
 	case got.status == http.StatusNotFound:
 		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s is absent (ghcr has %s)", ref, at, want.image), 1
 	case got.status != http.StatusOK:
@@ -1767,12 +1852,16 @@ func originHas(src, dst *client, ghcr, base, ref string) (string, int) {
 		}
 		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s carries %s, ghcr has the index %s: one tag, two digests (warm the ref again)", ref, at, holds, want.index), 1
 	}
-	gone, err := dst.lacks(base, p.origin, got.image)
+	gone, err := dst.lacks(base, p.origin, got)
+	served := got.image
+	if gone.platform != "" {
+		served = got.index
+	}
 	switch {
 	case err != nil:
 		return fmt.Sprintf("CANNOT READ %s: the origin %s: %v", ref, base, err), 2
 	case !gone.none():
-		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s serves the manifest %s but not %s: copy it again", ref, at, got.image, gone), 1
+		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s serves the manifest %s but not %s: copy it again", ref, at, served, gone), 1
 	}
 	return fmt.Sprintf("PRESENT %s %s", ref, want.image), 0
 }

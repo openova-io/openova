@@ -26,6 +26,12 @@
 //	base-commit         the facts, the plain inputs and the pack's base Workspace
 //	                    (Observe only), committed to the region's root in Git
 //
+// The variables of the custody bundle may hold the cloud key or none. No
+// sub-step looks for a key there by its value: it puts the own key into the
+// variables that carry one, by their names (placeKey), and takes the key a
+// further cloud was created with, when its variables hold none, from the
+// Secret flux-system/cloud-credentials of that cloud's first region.
+//
 // Each sub-step writes pivot.<sub-step>: done and its facts into the cutover's
 // status ConfigMap in one patch, and a later run skips it while its check
 // holds. A failed run is run again as it is: every sub-step starts from what
@@ -68,8 +74,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
@@ -695,6 +699,11 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 			if err := p.bootFromRecord(ctx); err != nil {
 				return evidence, fmt.Errorf("read the bootstrap cloud key: %w", err)
 			}
+			if status[subKey(stepPlan)] != "done" {
+				if err := p.archiveKeys(ctx); err != nil {
+					return evidence, fmt.Errorf("read the cloud keys of the custody bundle: %w", err)
+				}
+			}
 		}
 		if status[subKey(s.name)] == "done" {
 			ok, why, err := s.holds(ctx)
@@ -1017,31 +1026,6 @@ func packObjectStorageFields(dir, provider string) (map[string]string, error) {
 		return nil, fmt.Errorf("the pack's main.tf takes one part of the object storage's key pair from the cloud key and not the other: %v", out)
 	}
 	return out, nil
-}
-
-// profileFields are the credential fields of the pack's profile.yaml.
-func profileFields(dir string) (map[string]bool, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "profile.yaml")) // #nosec G304 -- a file of the fetched tree
-	if err != nil {
-		return nil, fmt.Errorf("read the pack's profile.yaml: %w", err)
-	}
-	var prof struct {
-		Spec struct {
-			Credentials struct {
-				Fields []struct {
-					Key string `json:"key"`
-				} `json:"fields"`
-			} `json:"credentials"`
-		} `json:"spec"`
-	}
-	if err := yaml.Unmarshal(raw, &prof); err != nil {
-		return nil, fmt.Errorf("read the pack's profile.yaml: %w", err)
-	}
-	fields := map[string]bool{}
-	for _, f := range prof.Spec.Credentials.Fields {
-		fields[f.Key] = true
-	}
-	return fields, nil
 }
 
 // readCreds reads a credential into memory: with ref (namespace/name) the

@@ -388,6 +388,7 @@ func TestGateFailedReap_InfraGone_ReapsAsToday(t *testing.T) {
 	// Sibling wiped record — its bookkeeping reap must not touch the probe.
 	f.h.deployments.Store("cc5327wiped00001", &Deployment{
 		ID:         "cc5327wiped00001",
+		Request:    provisioner.Request{Provider: stubJanitorName, Region: "second-1", Credentials: map[string]string{"token": "t"}},
 		Status:     "wiped",
 		StartedAt:  time.Now().Add(-3 * time.Hour),
 		FinishedAt: time.Now().Add(-2 * time.Hour),
@@ -511,6 +512,9 @@ func TestJanitor_WipedRecordWithAStandingStateIsKept(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			id := "bb7087wiped00001"
 			f := makeFailedReapFixture(t, id, "wiped")
+			value, _ := f.h.deployments.Load(id)
+			// So long ago that a search nobody made keeps no record any more.
+			value.(*Deployment).FinishedAt = time.Now().Add(-31 * 24 * time.Hour)
 			write := func(dir, state string) {
 				if err := os.MkdirAll(filepath.Join(f.work, dir), 0o700); err != nil {
 					t.Fatal(err)
@@ -522,7 +526,6 @@ func TestJanitor_WipedRecordWithAStandingStateIsKept(t *testing.T) {
 			write(id, tc.first)
 			if tc.second != "" {
 				write(id+"~r1", tc.second)
-				value, _ := f.h.deployments.Load(id)
 				value.(*Deployment).Request.Regions = []provisioner.RegionSpec{{Provider: "huawei"}, {Provider: "aws"}}
 			}
 			f.runPass()

@@ -28,6 +28,9 @@ const offlineBundleJob = `{"spec":{"jobTemplate":{"spec":{"template":{
     "volumeMounts":[{"name":"tmp","mountPath":"/tmp"}]}],
   "volumes":[{"name":"tmp","emptyDir":{"sizeLimit":"8Gi"}}]}}}}}}`
 
+// offlineBundleSwitches is the CronJob's own list of the capabilities.
+const offlineBundleSwitches = `{"name":"RELEASE_CAPABILITIES","value":"SPEECH=false"},`
+
 const offlineBundleRelease = `{"data":{"RELEASE_RUNNING_VERSION":"1.2.3"}}`
 
 // offlineBundleFake answers the kubectl calls of the check.
@@ -127,10 +130,17 @@ func TestOfflineBundlePasses(t *testing.T) {
 // TestOfflineBundlePod pins the Pod: the template of release-sync, bundle-make
 // and bundle-load after its init containers, release-sync alone with no origin
 // registry and RELEASE_AUTO false, the bundle volume, and no shell.
+//
+// The run with the chain also has a CronJob that names the capabilities: the
+// region lacks the images of one that is off, so bundle-make and bundle-load
+// must both be told, and a CronJob that names none must pass no such flag.
 func TestOfflineBundlePod(t *testing.T) {
 	for _, chain := range []bool{false, true} {
 		f := newOfflineBundleFake()
+		envs := 2
 		if chain {
+			f.job = strings.Replace(f.job, `"env":[`, `"env":[`+offlineBundleSwitches, 1)
+			envs = 3
 			f.ca = "LS0tLS1CRUdJTg=="
 		}
 		if got := failedSteps(offlineBundleRun(t, f)); len(got) != 0 {
@@ -161,6 +171,9 @@ func TestOfflineBundlePod(t *testing.T) {
 			loadCA = []string{"--to-ca", "/var/run/release-sync/registry-chain/ca.crt"}
 		}
 		common := []string{"--auth-file", "/var/run/release-sync/registry/config.json", "--version", "1.2.3", "--release-path", "$(REGISTRY_PATH_RELEASE)"}
+		if chain {
+			common = append(common, "--capabilities", "$(RELEASE_CAPABILITIES)")
+		}
 		want := map[string][]string{
 			"bundle-make": append(append(append([]string{"bundle-make", "--from", "$(LOCAL_REGISTRY_HOST)"}, mkCA...), common...), "--output", "/var/run/offline-bundle/release.tar"),
 			"bundle-load": append(append([]string{"bundle-load", "--input", "/var/run/offline-bundle/release.tar", "--to", "$(LOCAL_REGISTRY_HOST)"}, loadCA...), common...),
@@ -187,7 +200,7 @@ func TestOfflineBundlePod(t *testing.T) {
 			for _, e := range c.Objects("env") {
 				env[e.Str("name")] = e.Str("value")
 			}
-			if env["TMPDIR"] != "/var/run/offline-bundle-tmp" || env["ORIGIN_REGISTRY_HOST"] != "harbor.example" || len(c.Objects("env")) != 2 {
+			if env["TMPDIR"] != "/var/run/offline-bundle-tmp" || env["ORIGIN_REGISTRY_HOST"] != "harbor.example" || len(c.Objects("env")) != envs {
 				t.Fatalf("%s env %v", c.Str("name"), c.Get("env"))
 			}
 		}
@@ -196,7 +209,7 @@ func TestOfflineBundlePod(t *testing.T) {
 		for _, e := range run.Objects("env") {
 			env[e.Str("name")] = e.Str("value")
 		}
-		if v, ok := env["ORIGIN_REGISTRY_HOST"]; !ok || v != "" || env["RELEASE_AUTO"] != "false" || env["TMPDIR"] != "/tmp" || len(run.Objects("env")) != 3 {
+		if v, ok := env["ORIGIN_REGISTRY_HOST"]; !ok || v != "" || env["RELEASE_AUTO"] != "false" || env["TMPDIR"] != "/tmp" || len(run.Objects("env")) != envs+1 {
 			t.Fatalf("release-sync env %v", run.Get("env"))
 		}
 		if len(run.Objects("volumeMounts")) != 1 || !reflect.DeepEqual(run.Get("args"), []any{"release-sync"}) {

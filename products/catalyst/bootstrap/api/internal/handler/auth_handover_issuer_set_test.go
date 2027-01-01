@@ -121,13 +121,13 @@ func TestAuthHandover_AcceptedIssuerSet_5614(t *testing.T) {
 			why:        "empty configured issuer is NOT a wildcard",
 		},
 		{
-			name: "5_attacker_issuer_on_cutover_sovereign_REJECTED",
+			name:   "5_attacker_issuer_on_cutover_sovereign_REJECTED",
 			setEnv: true, envIssuer: sovIssuer, tokenIss: attackerIssuer,
 			wantAccept: false,
 			why:        "a foreign issuer stays foreign after the widening",
 		},
 		{
-			name: "6_attacker_issuer_unconfigured_REJECTED",
+			name:   "6_attacker_issuer_unconfigured_REJECTED",
 			setEnv: false, tokenIss: attackerIssuer,
 			wantAccept: false,
 			why:        "the pre-existing negative must not regress",
@@ -142,7 +142,7 @@ func TestAuthHandover_AcceptedIssuerSet_5614(t *testing.T) {
 			why:        "a token with no iss claim must never authenticate",
 		},
 		{
-			name: "8_empty_token_issuer_unconfigured_REJECTED",
+			name:   "8_empty_token_issuer_unconfigured_REJECTED",
 			setEnv: false, tokenIss: "",
 			wantAccept: false,
 			why:        "same, on an unconfigured pod",

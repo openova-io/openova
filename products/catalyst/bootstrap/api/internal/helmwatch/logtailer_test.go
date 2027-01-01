@@ -126,13 +126,13 @@ func TestPumpLines_ContextCancelStopsScan(t *testing.T) {
 // helm-controller's log format shows up as a test diff.
 func TestLevelFromLogLine(t *testing.T) {
 	cases := map[string]string{
-		`level=info msg=hello`:                                "info",
-		`level=warn msg=slow`:                                 "warn",
-		`level=error msg=failed`:                              "error",
-		`{"level":"error","msg":"chart load failed"}`:         "error",
-		`{"level":"warn","msg":"retry"}`:                      "warn",
-		`{"level":"info","msg":"ok"}`:                         "info",
-		`some legacy plain line with no level`:                "info",
+		`level=info msg=hello`:                        "info",
+		`level=warn msg=slow`:                         "warn",
+		`level=error msg=failed`:                      "error",
+		`{"level":"error","msg":"chart load failed"}`: "error",
+		`{"level":"warn","msg":"retry"}`:              "warn",
+		`{"level":"info","msg":"ok"}`:                 "info",
+		`some legacy plain line with no level`:        "info",
 	}
 	for in, want := range cases {
 		got := levelFromLogLine(in)
@@ -141,4 +141,3 @@ func TestLevelFromLogLine(t *testing.T) {
 		}
 	}
 }
-

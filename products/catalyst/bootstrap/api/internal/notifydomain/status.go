@@ -17,6 +17,9 @@ import (
 // setup Job (platform/stalwart-sovereign, installed by slot 95).
 const MailSetupServiceAccount = "system:serviceaccount:platform:bp-stalwart-sovereign-setup"
 
+// StatusAudience is the audience of the token the setup Job shows this route.
+const StatusAudience = "catalyst-mail-records-status"
+
 // StatusRoute keeps the last outcome of the OwnPublisher and serves it to the
 // setup Job, which ends green only on state Published for the present version of
 // the records ConfigMap. It lives in memory: after a restart it is empty until
@@ -72,7 +75,7 @@ func (rt *StatusRoute) authenticate(w http.ResponseWriter, r *http.Request) bool
 		refuse(w, http.StatusServiceUnavailable, "no-cluster-client", "the caller's token cannot be reviewed: catalyst-api has no client of its cluster")
 		return false
 	}
-	user, err := sacaller.Validate(r.Context(), core, bearer)
+	user, err := sacaller.Validate(r.Context(), core, StatusAudience, bearer)
 	if err != nil {
 		refuse(w, http.StatusBadGateway, "token-review-failed", err.Error())
 		return false

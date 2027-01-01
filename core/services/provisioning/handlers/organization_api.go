@@ -26,6 +26,10 @@
 // adds the product's Application, DELETE .../applications/<product> removes
 // it. catalyst-api commits nothing when the Application is already there (or
 // already gone), so a product has one install however often it is asked for.
+// These calls and the deletion name the Organization by its slug and carry the
+// Organization's id as ?tenant=<id>; catalyst-api acts only when that is
+// the id the Organization was created with: a change of another one is 409, a
+// deletion finds the caller's own Organization "absent" and removes nothing.
 // A transient answer (transientChange) leaves the change's Job open and naks
 // the event, which comes again with backoff until catalyst-api commits it or
 // Day2GiveUpAfter has passed. This service writes no Git: the Applications of
@@ -54,8 +58,9 @@ const (
 	// DefaultCatalystAPIURL is the in-cluster address of catalyst-api.
 	DefaultCatalystAPIURL = "http://catalyst-api.catalyst-system.svc.cluster.local:8080"
 	// DefaultServiceAccountIdentityFile is the projected ServiceAccount token
-	// this service presents to catalyst-api.
-	DefaultServiceAccountIdentityFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	// this service presents to catalyst-api. The chart projects it with the
+	// audience catalyst-organizations, so it is good for that route alone.
+	DefaultServiceAccountIdentityFile = "/var/run/secrets/catalyst-api/token"
 	// internalOrganizationsPath is the route of catalyst-api.
 	internalOrganizationsPath = "/api/v1/internal/organizations"
 	// organizationAPITimeout bounds one call: catalyst-api waits for Flux to
@@ -104,11 +109,10 @@ func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) 
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		// Poison pill: ack it, and say so.
 		slog.Error("tenant.created consumer: malformed payload", "tenant_id", event.TenantID, "event_id", event.ID, "error", err)
-		h.publishEvent(ctx, "provision.org_create_failed", event.TenantID, map[string]string{
+		return h.publishEvent(ctx, "provision.org_create_failed", event.TenantID, map[string]string{
 			"event_id": event.ID,
 			"error":    fmt.Sprintf("malformed tenant.created payload: %v", err),
 		})
-		return nil
 	}
 	stale, err := h.staleOrder(ctx, data)
 	if err != nil {
@@ -118,6 +122,16 @@ func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) 
 		slog.Info("tenant.created consumer: an earlier launch of an order that was launched again — nothing to do",
 			"tenant_id", data.ID, "event_id", event.ID)
 		return nil
+	}
+	// The event also comes again while the broker refuses the answer. An
+	// Organization that was made, or refused, is not asked for a second time.
+	if refused, err := h.answered(ctx, "provision.org_create_failed"); err != nil || refused {
+		return err
+	}
+	if made, err := h.answered(ctx, "provision.org_created"); err != nil {
+		return err
+	} else if made {
+		return h.startLaunchedAgain(ctx, data, strings.TrimSpace(data.Slug))
 	}
 	return h.createOrganization(ctx, event.ID, data)
 }
@@ -165,7 +179,7 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 		if err := h.recordRefusedApplications(ctx, data, answer); err != nil {
 			return err
 		}
-		h.publishEvent(ctx, "provision.org_created", data.ID, map[string]string{
+		if err := h.publishEvent(ctx, "provision.org_created", data.ID, map[string]string{
 			"slug":          slug,
 			"tier":          body.Tier,
 			"plan_slug":     plan,
@@ -173,7 +187,9 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 			"order_id":      strings.TrimSpace(data.OrderID),
 			"parent_domain": parentDomain,
 			"sovereign":     h.SovereignFQDN,
-		})
+		}); err != nil {
+			return err
+		}
 		return h.startLaunchedAgain(ctx, data, slug)
 	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		return h.failOrgCreate(ctx, data, slug, fmt.Sprintf("catalyst-api refused the Organization (%d %v): %v", status, answer["error"], answer["detail"]))
@@ -202,6 +218,7 @@ const Day2GiveUpAfter = 6 * time.Hour
 // same request can succeed later, so the change stays open (transientChange).
 type changeError struct {
 	msg       string
+	code      string // catalyst-api's "error" code; "" when it gave none
 	transient bool
 }
 
@@ -217,22 +234,48 @@ func transientChange(err error) bool {
 	return errors.As(err, &ce) && ce.transient
 }
 
+// anotherRecord is catalyst-api's code (binding.AnotherRecord) of a refusal
+// because another record than the one the call names made the Organization.
+const anotherRecord = "organization-of-another-record"
+
+// ofAnotherRecord reports whether err is that refusal: nothing was changed.
+func ofAnotherRecord(err error) bool {
+	var ce *changeError
+	return errors.As(err, &ce) && ce.code == anotherRecord
+}
+
+// organizationPath is the internal path that acts on the Organization slug:
+// rest is what follows the slug, and id, the Organization's id in the tenant
+// service, goes along so catalyst-api can compare it. Without an id nothing is
+// asked: the error is final.
+func organizationPath(slug, id, rest string) (string, error) {
+	if strings.TrimSpace(id) == "" {
+		return "", &changeError{msg: fmt.Sprintf("the change of the Organization %s names no organization id; nothing was asked of catalyst-api", slug)}
+	}
+	return internalOrganizationsPath + "/" + url.PathEscape(slug) + rest + "?tenant=" + url.QueryEscape(id), nil
+}
+
 // changeApplication adds (op "install") or removes (op "uninstall") the
 // Application of the catalogue product in the Organization slug through
-// catalyst-api, with one call. nil: catalyst-api committed the change, or had
+// catalyst-api, with one call. id is the Organization's id in the tenant
+// service: catalyst-api refuses the change of an Organization another record
+// made (ofAnotherRecord). nil: catalyst-api committed the change, or had
 // nothing to commit (the Application was already there, or already gone).
 // Any other answer, or none, is a *changeError with catalyst-api's code and
 // sentence; transientChange tells whether it is final.
-func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, product string) error {
-	path := internalOrganizationsPath + "/" + url.PathEscape(slug) + "/applications"
-	method := http.MethodPost
+func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, id, product string) error {
+	method, rest := http.MethodPost, "/applications"
 	var body any = applicationRequest{Product: product}
 	switch op {
 	case "install":
 	case "uninstall":
-		method, path, body = http.MethodDelete, path+"/"+url.PathEscape(product), nil
+		method, rest, body = http.MethodDelete, rest+"/"+url.PathEscape(product), nil
 	default:
 		return fmt.Errorf("unknown Application change %q", op)
+	}
+	path, err := organizationPath(slug, id, rest)
+	if err != nil {
+		return err
 	}
 	status, answer, err := a.call(ctx, method, path, body)
 	return changeAnswer(fmt.Sprintf("%s %s in %s", op, product, slug), status, answer, err)
@@ -244,11 +287,14 @@ func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, produ
 // nil: nothing of the Organization stands any more (or it was already absent).
 // While something does the route answers 503, transient like every other 5xx,
 // so the event comes again and the name is not free before. The tenant id
-// keeps a repeat from removing a later Organization of the same name. Any
-// other answer, or none, is a *changeError classified like a day-2 change
-// (transientChange).
+// keeps a repeat from removing a later Organization of the same name: that one
+// is refused (ofAnotherRecord). Any other answer, or none, is a *changeError
+// classified like a day-2 change (transientChange).
 func (a *OrganizationAPI) deleteOrganization(ctx context.Context, slug, tenant string) error {
-	path := internalOrganizationsPath + "/" + url.PathEscape(slug) + "?tenant=" + url.QueryEscape(tenant)
+	path, err := organizationPath(slug, tenant, "")
+	if err != nil {
+		return err
+	}
 	status, answer, err := a.call(ctx, http.MethodDelete, path, nil)
 	return changeAnswer("delete the Organization "+slug, status, answer, err)
 }
@@ -267,8 +313,10 @@ func changeAnswer(what string, status int, answer map[string]any, err error) err
 		return nil
 	}
 	_, own := answer["error"]
+	code, _ := answer["error"].(string)
 	return &changeError{
-		msg: fmt.Sprintf("%s: catalyst-api answered %d %s", what, status, answerSentence(answer)),
+		msg:  fmt.Sprintf("%s: catalyst-api answered %d %s", what, status, answerSentence(answer)),
+		code: code,
 		transient: status >= 500 ||
 			((status == http.StatusNotFound || status == http.StatusMethodNotAllowed) && !own),
 	}
@@ -336,7 +384,8 @@ func installableProducts() []string {
 }
 
 // changeApplications asks catalyst-api for each product of the day-2 change
-// (day2Products), in order, and stops at the first error.
+// (day2Products), in order, and stops at the first error. Before each one it
+// looks whether the request is stillWanted: a call can take minutes.
 func (h *Handler) changeApplications(ctx context.Context, data appChangeData, op string) error {
 	products, err := day2Products(data, op)
 	if err != nil {
@@ -346,7 +395,10 @@ func (h *Handler) changeApplications(ctx context.Context, data appChangeData, op
 		return fmt.Errorf("%s %s in %s: the catalyst-api client is not configured", op, data.AppSlug, data.TenantSlug)
 	}
 	for _, p := range products {
-		if err := h.OrganizationAPI.changeApplication(ctx, op, data.TenantSlug, p); err != nil {
+		if err := h.stillWanted(ctx, data); err != nil {
+			return err
+		}
+		if err := h.OrganizationAPI.changeApplication(ctx, op, data.TenantSlug, data.TenantID, p); err != nil {
 			return err
 		}
 	}
@@ -472,17 +524,16 @@ func organizationCommerceBlock(data tenantCreatedPayload) (map[string]any, bool)
 
 // failOrgCreate records the refusal as the end of the launch, publishes
 // `provision.org_create_failed` and returns nil so the broker acks: the input
-// is refused and a new delivery cannot change that. Only a refusal that could
-// not be recorded is delivered again. The slug may be empty when the slug
+// is refused and a new delivery cannot change that. Only a refusal, or its
+// event, that could not be recorded is delivered again. The slug may be empty when the slug
 // itself was refused.
 func (h *Handler) failOrgCreate(ctx context.Context, data tenantCreatedPayload, slug, reason string) error {
 	slog.Error("tenant.created consumer: Organization create rejected", "tenant_id", data.ID, "slug", slug, "reason", reason)
 	if err := h.recordRefusal(ctx, data, slug, reason); err != nil {
 		return fmt.Errorf("record the refusal of Organization %s: %w", slug, err)
 	}
-	h.publishEvent(ctx, "provision.org_create_failed", data.ID, withLaunchRun(map[string]string{
+	return h.publishEvent(ctx, "provision.org_create_failed", data.ID, withLaunchRun(map[string]string{
 		"slug":   slug,
 		"reason": reason,
 	}, data.LaunchRun))
-	return nil
 }

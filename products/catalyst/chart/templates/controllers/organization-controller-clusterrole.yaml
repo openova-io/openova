@@ -110,6 +110,14 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gateways"]
     verbs: ["get", "list", "watch", "update", "patch"]
+  # NET-634: the firewall in front of the console Gateway answers only for the
+  # hosts it is given. The writer of the Organizations' listeners writes them
+  # into the firewall object (tenant_console_front.go). A move of the listeners
+  # behind the firewall waits by watching that object (tenant_console_move.go).
+  # tests/org-console-tls-rbac.sh fails without it.
+  - apiGroups: ["compose.openova.io"]
+    resources: ["webapplicationfirewalls"]
+    verbs: ["get", "list", "watch", "update"]
   # #4471/#4462: `delete` added — teardownTenantNetworking
   # (tenant_networking_teardown.go:122) DELETEs the per-Org wildcard
   # Certificate (org-wildcard-tls-<slug>-<pool>) in kube-system on Org
@@ -152,18 +160,11 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
-  # Slice F2 (#1098): per-Org Azure-SSO / Okta / generic-OIDC
-  # federation requires the controller to read the OIDC client secret
-  # from a K8s Secret referenced via spec.identity.federationConfig.clientSecretRef.
-  # The controller is configured to read these from a single namespace
-  # (default: catalyst-controllers — its own namespace) so this rule is
-  # cluster-wide-get-only by necessity (controller-runtime's Secret
-  # client cache is cluster-scoped). Plaintext secret values stay in
-  # memory only long enough to be PUT/POSTed onto Keycloak — never
-  # logged, never written to disk (Inviolable Principle #5).
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
+  # No rule for Secrets: the controller gets the few it reads by name, under
+  # the Roles of organization-controller-secrets-role.yaml and
+  # organization-controller-console-tls-secret-role.yaml, and its client keeps
+  # no cache of Secrets (organization/cmd/main.go managerOptions), so it never
+  # lists or watches them.
   # #3687 (fold #3669): the controller reads back the vCluster
   # HelmRelease it wrote into the per-Org Gitea repo + the per-Org
   # Namespace so status.vcluster.phase and the Ready condition derive
@@ -175,6 +176,22 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+  # CTL-830: the removal of an Organization waits until its agent workers, a
+  # WorkerPool in the agent platform's namespace, are gone. The agent platform
+  # (kit slot 86) grants the same read while it is installed; its definitions
+  # outlive it, and without this rule a removal after it was switched off could
+  # not tell whether the workers are gone. Read-only: Flux removes the pool.
+  - apiGroups: ["ate.dev"]
+    resources: ["workerpools"]
+    verbs: ["get", "list", "watch"]
+  # SVC-672: beside a second region the platform adds copies to the websites'
+  # databases, and the plan-storage quota is raised by their size. The
+  # controller watches the databases, so a new or a larger website raises the
+  # quota at once and not at the next look an hour later. Read-only, and no
+  # Secret of a database.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["list", "watch"]
   # #5395: the controller VERIFIES ITS OWN POSTCONDITIONS before reporting an
   # Organization Ready (provisioning_postconditions.go). Two of the artifacts it
   # authors into the per-Org repo land as plain core/v1 objects in the `<slug>`
@@ -222,8 +239,9 @@ rules:
   # CTL-130: the gitea-system-hook reconciler watches the Flux Receiver
   # flux-system/sovereign-gitea and keeps the Gitea system webhook at its
   # status.webhookPath (core/controllers/organization/internal/hooks). It
-  # reads the token from the Secret the Receiver names, under the secrets
-  # rule above. Read-only: the Receiver is applied by Flux from
+  # reads the token from the Secret the Receiver names, under the Role in
+  # flux-system of organization-controller-secrets-role.yaml. Read-only: the
+  # Receiver is applied by Flux from
   # clusters/_template/sovereign-region/base/receiver.yaml.
   - apiGroups: ["notification.toolkit.fluxcd.io"]
     resources: ["receivers"]

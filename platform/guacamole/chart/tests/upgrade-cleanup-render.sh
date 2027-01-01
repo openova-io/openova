@@ -17,7 +17,8 @@
 #   2. An upgrade (--is-upgrade) of the primary renders the Application and the
 #      cleanup: ServiceAccount, Role, RoleBinding and Job, all named
 #      guacamole-bp-guacamole-upgrade-cleanup in namespace guacamole, the
-#      wait for the recordings binding (Job and SecretProviderClass), and
+#      wait for the recordings binding (Job and SecretProviderClass; one more
+#      of each for the frame renderer's own binding, where it renders), and
 #      nothing else of its own (no ClusterRole, no ClusterRoleBinding).
 #   3. An upgrade of the mesh secondary renders the same cleanup and, since
 #      ACC-250, the controller too (every region runs its own); an earlier
@@ -180,5 +181,16 @@ same "managed-by of the wait and its Pod template" "$(yq '.metadata.labels["app.
 same "the token of the wait" "$(yq '.spec.template.spec.automountServiceAccountToken' "$TMP/wait.yaml")" "false"
 same "the timeout, the tries and the rollback of the upgrade in slot 52" "$(yq ea -o=json -I=0 '[select(.kind == "HelmRelease")] | .[0].spec | [.timeout // .upgrade.timeout, .upgrade.remediation, .rollback]' "$TMP/slot.yaml")" \
   '["15m",{"retries":-1},{"disableWait":true}]'
+
+# 9. With the frame renderer, the upgrade waits for its own binding too (SEC-637).
+FRAMES="binding-frames-e1-not-yet-written"
+render "$TMP/frames.yaml" --is-upgrade --set "access.frameRenderer.image.digest=$DIGEST"
+same "the waits of an upgrade with the renderer" "$(objects "$TMP/frames.yaml" | grep -F not-yet-written)" \
+  "$(want "Job guacamole/$WAIT" "SecretProviderClass guacamole/$WAIT" "Job guacamole/$FRAMES" "SecretProviderClass guacamole/$FRAMES")"
+same "the class of the renderer's wait, but for its name," \
+  "$(yq -o=json -I=0 "select(.kind == \"SecretProviderClass\" and .metadata.name == \"$FRAMES\") | .spec" "$TMP/frames.yaml")" \
+  "$(yq -o=json -I=0 'select(.kind == "SecretProviderClass" and .metadata.name == "access-frames") | .spec' "$TMP/frames.yaml")"
+same "the class the renderer's wait mounts" \
+  "$(yq "select(.kind == \"Job\" and .metadata.name == \"$FRAMES\") | .spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass" "$TMP/frames.yaml")" "$FRAMES"
 
 echo "All upgrade-cleanup render tests passed."

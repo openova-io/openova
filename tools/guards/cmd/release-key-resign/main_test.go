@@ -57,7 +57,7 @@ func TestListKeepsTheChartsAndImagesOfGhcrOpenova(t *testing.T) {
 		{"proxy-ghcr/openova-io/agenity", dg("5"), "image", []string{"0.1.0"}},
 		{"proxy-ghcr/openova-io/provider-z", dg("e"), "xpkg", nil},
 		{"proxy-xpkg/crossplane-contrib/provider-x", dg("6"), "xpkg", nil},
-		{"openova-io/tofu-providers/hashicorp/random", dg("7"), "tofu-provider", nil},
+		{"openova-io/tofu-providers-2/hashicorp/random", dg("7"), "tofu-provider", nil},
 	})
 	code, out, errw := call("list", "-release", file)
 	want := `{"include":[` +

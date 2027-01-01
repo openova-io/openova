@@ -138,7 +138,10 @@ version: 0.1.18
 # context) requests a test run of machines that waits for a person's approval.
 # 0.2.16 (SOV-719): the published signer key set is the only source of verify
 # keys, and the stdio server reads its file at every call.
-appVersion: "0.2.16"
+# 0.2.17: the update_application tool, for an agent token that is limited to a
+# project; create_application names that project, and such a token is offered
+# neither propose_change nor request_machine_test.
+appVersion: "0.2.17"
 keywords:
   - mcp
   - agent

@@ -16,7 +16,7 @@ import (
 )
 
 // mkOrderAt inserts an order and then back-dates its created_at, so a test can
-// place a row on either side of the lookback cutoff. CreateOrder always stamps
+// make an old one. CreateOrder always stamps
 // created_at server-side, which is correct for production and useless for
 // exercising a time window, hence the explicit UPDATE.
 func mkOrderAt(t *testing.T, s *Store, custID, tenantID, status string, age time.Duration) *Order {
@@ -56,11 +56,11 @@ func tenantIDsOf(orders []Order) map[string]int {
 // The CONTROLS all share the suspect property — every one of them is a real
 // row in the same `orders` table, inserted by the same CreateOrder, differing
 // from the subject in exactly ONE dimension. So a query that "returns orders"
-// cannot pass: it has to return the settled, tenant-bearing, recent ones and
+// cannot pass: it has to return the settled, tenant-bearing ones and
 // no others.
 //
 //	subject   — completed, has a tenant, recent            => MUST appear
-//	control A — completed, has a tenant, older than lookback => must NOT appear
+//	old       — completed, has a tenant, weeks old           => MUST appear: no age closes a paid order
 //	control B — pending (customer never paid), recent        => must NOT appear
 //	control C — completed but no tenant (no Org to launch)   => must NOT appear
 //
@@ -75,11 +75,11 @@ func TestListOrdersAwaitingLaunch_ReturnsSettledAndExcludesTheRest(t *testing.T)
 	cust := mkCustomer(t, s, "awaiting-launch")
 
 	subject := mkOrderAt(t, s, cust.ID, "tenant-subject", "completed", 0)
-	stale := mkOrderAt(t, s, cust.ID, "tenant-stale", "completed", 48*time.Hour)
+	stale := mkOrderAt(t, s, cust.ID, "tenant-stale", "completed", 21*24*time.Hour)
 	unpaid := mkOrderAt(t, s, cust.ID, "tenant-unpaid", "pending", 0)
 	orphan := mkOrderAt(t, s, cust.ID, "", "completed", 0)
 
-	got, err := s.ListOrdersAwaitingLaunch(ctx, 24*time.Hour, 100)
+	got, err := s.ListOrdersAwaitingLaunch(ctx, 100)
 	if err != nil {
 		t.Fatalf("ListOrdersAwaitingLaunch: %v", err)
 	}
@@ -88,43 +88,14 @@ func TestListOrdersAwaitingLaunch_ReturnsSettledAndExcludesTheRest(t *testing.T)
 	if byTenant["tenant-subject"] != 1 {
 		t.Errorf("settled recent order %s (tenant-subject) not returned: got %+v", subject.ID, byTenant)
 	}
-	if byTenant["tenant-stale"] != 0 {
-		t.Errorf("order %s older than the lookback was returned — the window does not filter", stale.ID)
+	if byTenant["tenant-stale"] != 1 {
+		t.Errorf("the paid order %s is three weeks old and is not offered any more", stale.ID)
 	}
 	if byTenant["tenant-unpaid"] != 0 {
 		t.Errorf("UNPAID order %s was returned — the sweep would launch an Organization the customer never paid for", unpaid.ID)
 	}
 	if byTenant[""] != 0 {
 		t.Errorf("order %s with no tenant was returned — the sweep would POST a malformed launch URL", orphan.ID)
-	}
-}
-
-// TestListOrdersAwaitingLaunch_LookbackIsHonoured pins that the window is a
-// real parameter and not a constant baked into the SQL: the SAME stale row that
-// is excluded at a 24h lookback must be INCLUDED at 72h. A query ignoring its
-// argument passes the test above and fails this one.
-func TestListOrdersAwaitingLaunch_LookbackIsHonoured(t *testing.T) {
-	s, _, cleanup := freshSchema(t)
-	defer cleanup()
-	ctx := context.Background()
-
-	cust := mkCustomer(t, s, "lookback-window")
-	mkOrderAt(t, s, cust.ID, "tenant-48h", "completed", 48*time.Hour)
-
-	narrow, err := s.ListOrdersAwaitingLaunch(ctx, 24*time.Hour, 100)
-	if err != nil {
-		t.Fatalf("narrow lookback: %v", err)
-	}
-	if n := tenantIDsOf(narrow)["tenant-48h"]; n != 0 {
-		t.Fatalf("48h-old order returned at a 24h lookback (got %d)", n)
-	}
-
-	wide, err := s.ListOrdersAwaitingLaunch(ctx, 72*time.Hour, 100)
-	if err != nil {
-		t.Fatalf("wide lookback: %v", err)
-	}
-	if n := tenantIDsOf(wide)["tenant-48h"]; n != 1 {
-		t.Fatalf("48h-old order NOT returned at a 72h lookback (got %d) — the lookback argument is ignored", n)
 	}
 }
 
@@ -141,7 +112,7 @@ func TestListOrdersAwaitingLaunch_LimitCapsTheBatch(t *testing.T) {
 		mkOrderAt(t, s, cust.ID, "tenant-batch-"+string(rune('a'+i)), "completed", 0)
 	}
 
-	got, err := s.ListOrdersAwaitingLaunch(ctx, 24*time.Hour, 2)
+	got, err := s.ListOrdersAwaitingLaunch(ctx, 2)
 	if err != nil {
 		t.Fatalf("ListOrdersAwaitingLaunch: %v", err)
 	}

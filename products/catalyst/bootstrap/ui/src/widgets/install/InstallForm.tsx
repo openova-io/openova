@@ -27,16 +27,18 @@
  */
 
 import { useMemo, useState } from 'react'
-import RJSFForm from '@rjsf/core'
+import RJSFForm, { getDefaultRegistry } from '@rjsf/core'
 import validator from '@rjsf/validator-ajv8'
 import type {
+  BaseInputTemplateProps,
+  ErrorListProps,
   RJSFSchema,
   RegistryWidgetsType,
   WidgetProps,
 } from '@rjsf/utils'
 
 import type { CatalogItem } from '@/lib/catalog.api'
-import { buildUiSchema, extractConfigSchema } from './installFormSchema'
+import { buildUiSchema, extractConfigSchema, plainErrors, visibleSchema } from './installFormSchema'
 import { MachineFlavorWidget, MachineImageWidget } from '@/pages/sovereign/cloud-list/virtual-machine/pickers'
 
 /* ── Custom widgets ──────────────────────────────────────────────── */
@@ -153,6 +155,33 @@ const installFormWidgets: RegistryWidgetsType = {
   MachineFlavorWidget,
 }
 
+const { BaseInputTemplate } = getDefaultRegistry().templates
+
+/** The library's input, which also says to a screen reader that it was refused. */
+function OrderInput(props: BaseInputTemplateProps) {
+  const refused = (props.rawErrors?.length ?? 0) > 0
+  return <BaseInputTemplate {...props} aria-invalid={refused ? true : undefined} />
+}
+
+/** What has to change before the order goes out, announced when it appears. */
+function RefusalList({ errors }: ErrorListProps) {
+  return (
+    <div
+      role="alert"
+      className="mb-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400"
+      data-testid="install-form-refusal"
+    >
+      <ul>
+        {errors.map((e) => (
+          <li key={`${e.property} ${e.stack}`}>{e.stack}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+const installFormTemplates = { BaseInputTemplate: OrderInput, ErrorListTemplate: RefusalList }
+
 /* ── Public component ────────────────────────────────────────────── */
 
 export interface InstallFormProps {
@@ -188,7 +217,7 @@ export function InstallForm({
   disabled,
   submitLabel = 'Install',
 }: InstallFormProps) {
-  const schema = useMemo(() => extractConfigSchema(blueprint), [blueprint])
+  const schema = useMemo(() => visibleSchema(extractConfigSchema(blueprint)), [blueprint])
   const uiSchema = useMemo(() => buildUiSchema(schema), [schema])
   const [formData, setFormData] = useState<Record<string, unknown> | undefined>(initialFormData)
 
@@ -232,6 +261,10 @@ export function InstallForm({
       uiSchema={uiSchema}
       validator={validator}
       widgets={installFormWidgets}
+      templates={installFormTemplates}
+      transformErrors={(errors) => plainErrors(schema, errors)}
+      noHtml5Validate
+      focusOnFirstError
       formData={formData}
       onChange={(e) => setFormData(e.formData as Record<string, unknown>)}
       onSubmit={(e) => onSubmit((e.formData ?? {}) as Record<string, unknown>)}

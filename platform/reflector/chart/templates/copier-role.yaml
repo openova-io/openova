@@ -1,0 +1,45 @@
+{{- /*
+The copier's rights (SOV-737). The vendored chart's own role gives every verb
+on every Secret and ConfigMap; it is switched off (reflector.rbac.enabled:
+false in values.yaml) and this one has its name, so an upgrade changes the role
+in place.
+
+The verbs are those the copier sends: it lists and watches its sources, and
+creates, reads, patches and deletes copies. No update, no deletecollection.
+`resourceNames` cannot narrow it: Kubernetes does not apply names to create,
+nor to a list or watch over all namespaces, and the names of the copies are
+known only while it runs. Which objects it may change is therefore held by
+copier-own-copies.yaml, which the API server judges for every write.
+*/ -}}
+{{- $r := .Subcharts.reflector }}
+{{- if $r.Values.rbac.enabled }}
+{{- fail "bp-reflector: reflector.rbac.enabled gives the copier every verb on every Secret; leave it false, templates/copier-role.yaml is its role" }}
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "reflector.fullname" $r }}
+  labels:
+    {{- include "reflector.labels" $r | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps", "secrets"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "reflector.fullname" $r }}
+  labels:
+    {{- include "reflector.labels" $r | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "reflector.fullname" $r }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "reflector.serviceAccountName" $r }}
+    namespace: {{ include "reflector.namespace" $r }}

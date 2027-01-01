@@ -36,7 +36,7 @@ func (s *twoStores) kv(w http.ResponseWriter, r *http.Request, token string, val
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		values[data] = in.Data
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"data":{"version":1}}`))
 	case isMeta && r.Method == http.MethodGet && values[meta] == nil:
 		http.Error(w, `{"errors":[]}`, http.StatusNotFound)
 	case isMeta && r.Method == http.MethodGet:
@@ -49,7 +49,9 @@ func (s *twoStores) kv(w http.ResponseWriter, r *http.Request, token string, val
 	}
 }
 
-func newTwoStores(t *testing.T) (*twoStores, *GitClientStore) {
+// newTwoStores returns the stores, the own one and the HTTP client of the peer's,
+// which knows the role alone.
+func newTwoStores(t *testing.T, role string) (*twoStores, *OpenBaoStore, *http.Client) {
 	t.Helper()
 	s := &twoStores{own: map[string]map[string]string{}, peer: map[string]map[string]string{}}
 	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +59,7 @@ func newTwoStores(t *testing.T) (*twoStores, *GitClientStore) {
 		switch r.URL.Path {
 		case "/v1/auth/kubernetes/login":
 			_, _ = w.Write([]byte(`{"auth":{"client_token":"own-token"}}`))
-		case "/v1/identity/oidc/token/openbao-peer-git-client":
+		case "/v1/identity/oidc/token/openbao-peer-" + role:
 			if r.Header.Get("X-Vault-Token") != "own-token" {
 				http.Error(w, `{}`, http.StatusForbidden)
 				return
@@ -76,7 +78,7 @@ func newTwoStores(t *testing.T) (*twoStores, *GitClientStore) {
 		}
 		var in struct{ Role, JWT string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		if in.Role != "git-client" || in.JWT != "signed-by-a" {
+		if in.Role != role || in.JWT != "signed-by-a" {
 			http.Error(w, `{}`, http.StatusForbidden)
 			return
 		}
@@ -93,7 +95,7 @@ func newTwoStores(t *testing.T) (*twoStores, *GitClientStore) {
 		r.URL.Host = to.Host
 		return http.DefaultTransport.RoundTrip(r)
 	})}
-	return s, NewGitClientStore(newTestStore(t, own.URL, Role), "region-a", hc)
+	return s, newTestStore(t, own.URL, Role), hc
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -108,7 +110,8 @@ func TestGitClientStore_EachRegionsValueLiesInItsOwnStore(t *testing.T) {
 	const path = "acme/sa/workspace/git-client-workspace/e1"
 	for region, isPeer := range map[string]bool{"": false, "region-a": false, "region-b": true} {
 		t.Run("region "+region, func(t *testing.T) {
-			s, store := newTwoStores(t)
+			s, own, hc := newTwoStores(t, GitClientPeerRole)
+			store := NewGitClientStore(own, "region-a", hc)
 			here, there := s.own, s.peer
 			if isPeer {
 				here, there = s.peer, s.own
@@ -146,7 +149,8 @@ func TestGitClientStore_EachRegionsValueLiesInItsOwnStore(t *testing.T) {
 // TestGitClientStore_NoNameLeavesItsPlace: a name that would address another
 // path sends no request at all.
 func TestGitClientStore_NoNameLeavesItsPlace(t *testing.T) {
-	s, store := newTwoStores(t)
+	s, own, hc := newTwoStores(t, GitClientPeerRole)
+	store := NewGitClientStore(own, "region-a", hc)
 	for _, ref := range []GitClientRef{
 		{"acme", "workspace", "../../other"}, {"acme/sa/x", "workspace", "a"}, {"acme", "", "a"}, {"acme", "*", "a"},
 	} {

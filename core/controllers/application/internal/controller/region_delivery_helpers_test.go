@@ -116,7 +116,8 @@ func fluxApplyRegion(t *testing.T, r *Reconciler, fg *fakeGitea, org, region str
 			t.Fatalf("parse: %v", err)
 		}
 		for _, o := range objs {
-			if o.GetKind() == "CiliumNetworkPolicy" {
+			switch o.GetKind() {
+			case "CiliumNetworkPolicy", "ExternalSecret", "ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding":
 				continue // this stand-in applies everything as a HelmRelease
 			}
 			labels := o.GetLabels()

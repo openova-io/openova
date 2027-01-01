@@ -94,8 +94,8 @@ func TestSetStatus_ARecordsOwnClaimOfAPaymentIsNoPayment(t *testing.T) {
 }
 
 // A record can lack the order that billing holds as paid. Billing is asked at
-// every launch again: what it holds as paid is launched, a record that was never
-// sold is launched as it is, and without its word nothing is.
+// every launch again: what it holds as paid is launched, and without its word
+// nothing is, also not a record that names no order.
 func TestSetStatus_AsksBillingAlsoWhereTheRecordNamesNoOrder(t *testing.T) {
 	for name, tc := range map[string]struct {
 		code        int
@@ -104,7 +104,7 @@ func TestSetStatus_AsksBillingAlsoWhereTheRecordNamesNoOrder(t *testing.T) {
 		plan, order string
 	}{
 		"paid":                  {http.StatusOK, paidPlanS, http.StatusOK, "s", "o-1"},
-		"never sold":            {http.StatusNotFound, `{"error":"no paid order"}`, http.StatusOK, "xl", ""},
+		"never settled":         {http.StatusNotFound, `{"error":"no paid order"}`, http.StatusConflict, "", ""},
 		"billing does not know": {http.StatusInternalServerError, "", http.StatusServiceUnavailable, "", ""},
 	} {
 		for _, from := range []string{statusFailed, statusProvisioning} {
@@ -160,7 +160,8 @@ func TestLaunchPaid_FinishesWithWhatWasPaid(t *testing.T) {
 }
 
 // What was paid for and does not run yet keeps its plan and its add-ons: the
-// change is refused in plain words and nothing of it is written.
+// change is refused in plain words and nothing of it is written. Once it runs,
+// a bought plan is changed by an order (org_update_fixed_fields_test.go).
 func TestUpdateOrganization_KeepsWhatWasPaidUntilItRuns(t *testing.T) {
 	plan := func(p string) orgUpdate { return orgUpdate{PlanID: &p} }
 	name := "Acme and Sons"
@@ -176,7 +177,6 @@ func TestUpdateOrganization_KeepsWhatWasPaidUntilItRuns(t *testing.T) {
 		{"add-ons", statusFailed, "o-1", orgUpdate{AddOns: []string{"addon.backup", "addon.more"}}, true},
 		{"the plan it has", statusFailed, "o-1", plan("xl"), false},
 		{"name", statusFailed, "o-1", orgUpdate{Name: &name}, false},
-		{"plan, running", statusActive, "o-1", plan("m"), false},
 		{"plan, not paid yet", statusPendingPayment, "", plan("m"), false},
 		{"plan, never ordered", statusFailed, "", plan("m"), false},
 	} {

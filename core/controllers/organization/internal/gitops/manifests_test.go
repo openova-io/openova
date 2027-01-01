@@ -242,9 +242,9 @@ func TestRender_ProvisioningRBACAndVclusterTargetNS_4991(t *testing.T) {
 		"kind: Role", "kind: RoleBinding", "name: provisioning-tenant",
 		"namespace: acme", "name: provisioning", "namespace: org-services",
 		"delete",
-		// The secrets rule is read only: the funnel writes no Secret through
-		// the API; tenant-<slug>-kubeconfig has one producer (region_local.go).
-		"    resources: [\"secrets\"]\n    verbs: [\"get\", \"list\", \"watch\"]\n",
+		// The secrets rule is one get of one name; secret_readers_test.go
+		// judges what the whole tree gives this account.
+		"    resources: [\"secrets\"]\n    resourceNames: [\"tenant-acme-kubeconfig\"]\n    verbs: [\"get\"]\n",
 	} {
 		if !strings.Contains(string(rbac), want) {
 			t.Errorf("provisioning-rbac.yaml missing %q\n%s", want, string(rbac))
@@ -386,8 +386,8 @@ func TestPlanQuota_CatalogSlugMapping(t *testing.T) {
 // quota, which equals the capped one. Every other file is the same for every
 // plan and mode. TestRender_PlanQuotaGolden checks all three.
 var planQuotaGoldenFiles = map[string][]string{
-	OverageModeCapped: {"vcluster/resourcequota.yaml", "vcluster/limitrange.yaml", "vcluster/platformquota.yaml", "vcluster/apps/" + appStorageQuotaDoc},
-	OverageModeGrow:   {"vcluster/resourcequota.yaml", "vcluster/limitrange.yaml", "vcluster/apps/" + appStorageQuotaDoc},
+	OverageModeCapped: {"vcluster/resourcequota.yaml", "vcluster/limitrange.yaml", "vcluster/platformquota.yaml", "vcluster/" + planStorageQuotaDoc, "vcluster/apps/" + appStorageQuotaDoc},
+	OverageModeGrow:   {"vcluster/resourcequota.yaml", "vcluster/limitrange.yaml", "vcluster/" + planStorageQuotaDoc, "vcluster/apps/" + appStorageQuotaDoc},
 }
 
 // planQuotaGolden is the text of the golden file of one render: each of files
@@ -412,7 +412,8 @@ func planQuotaGolden(t *testing.T, out map[string][]byte, files []string) []byte
 // capped and in grow mode byte for byte against testdata/plan-quota, written
 // from the render before the quota table was built from the default offer
 // (BSS-101); only the platform-quota figures were written again, when
-// bp-newapi and bp-openclaw left the platform stack (AIP-181). A missing
+// bp-newapi and bp-openclaw left the platform stack (AIP-181), and the storage
+// quotas when the namespace's storage was counted (SVC-672). A missing
 // golden file fails.
 func TestRender_PlanQuotaGolden(t *testing.T) {
 	t.Parallel()

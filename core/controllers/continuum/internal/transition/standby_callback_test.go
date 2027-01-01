@@ -29,7 +29,7 @@ func moveUntil(t *testing.T, w *world, g Group, to string, n int, p Policy) *Rec
 // longer follows by then holds the writes up for no longer than RegionLoss.
 func TestPlannedMove_CalledBack(t *testing.T) {
 	p := policy
-	p.GitWriterMoves, p.GitRegion = false, "a"
+	p.GitRegion = "a"
 	for _, at := range []int{1, 2} {
 		for _, follows := range []bool{true, false} {
 			t.Run(fmt.Sprintf("after commit %d, the peer follows %t", at, follows), func(t *testing.T) {
@@ -83,7 +83,7 @@ func TestPlannedMove_CalledBack(t *testing.T) {
 // says that the peer does not follow, the loss of its region ends the wait.
 func TestPlannedMove_CalledBackAndThePeersRegionLost(t *testing.T) {
 	p := policy
-	p.GitWriterMoves, p.GitRegion = false, "a"
+	p.GitRegion = "a"
 	for _, at := range []int{1, 2} {
 		t.Run(fmt.Sprintf("after commit %d", at), func(t *testing.T) {
 			w, g, key := standbyWorld(t, "a", "a", "b")
@@ -119,7 +119,7 @@ func TestPlannedMove_CalledBackAndThePeersRegionLost(t *testing.T) {
 // so.
 func TestPlannedMove_ThePeerNeverFollowsTheNewWriter(t *testing.T) {
 	p := policy
-	p.GitWriterMoves, p.GitRegion = false, "a"
+	p.GitRegion = "a"
 	for name, c := range map[string]struct {
 		s    *StandbyStream
 		lost bool
