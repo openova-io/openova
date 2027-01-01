@@ -10,6 +10,12 @@ type PendingOrder struct {
 	OrderID string `bson:"order_id" json:"order_id"`
 	// Bought is the purchase as it goes onto the record (Tenant.ApplyPurchase).
 	Bought Commerce `bson:"bought" json:"-"`
+	// AskedAt is when this try began: the answer to it names that time or a
+	// later one (events.ProvisionOrderEndedPayload).
+	AskedAt time.Time `bson:"asked_at,omitempty" json:"-"`
+	// Doubt is when the last try began that broke off on its way out: nobody
+	// knows whether provisioning got it.
+	Doubt *time.Time `bson:"doubt,omitempty" json:"-"`
 	// SentAt is when it last went to provisioning. nil: the first time has not
 	// ended, or nobody knows how.
 	SentAt *time.Time `bson:"sent_at,omitempty" json:"sent_at,omitempty"`
@@ -26,8 +32,10 @@ func (t *Tenant) OrderPending(orderID string) bool {
 }
 
 // OrderEnded writes what became of a pending order: failure is "" when the
-// Organization's file carries it. false: the record waits for no such outcome.
-func (t *Tenant) OrderEnded(orderID, failure string) bool {
+// Organization's file carries it. asked is the try it is the outcome of. false:
+// the record waits for no such outcome. A success counts whichever try it was; a
+// failure only for the newest one, because another may be on its way.
+func (t *Tenant) OrderEnded(orderID, failure string, asked time.Time) bool {
 	if !t.OrderPending(orderID) {
 		return false
 	}
@@ -36,6 +44,9 @@ func (t *Tenant) OrderEnded(orderID, failure string) bool {
 		t.ApplyPurchase(p.Bought)
 		t.PendingOrder = nil
 		return true
+	}
+	if asked.Before(p.AskedAt) {
+		return false
 	}
 	p.Ended, p.Failure = true, failure
 	t.PendingOrder = &p

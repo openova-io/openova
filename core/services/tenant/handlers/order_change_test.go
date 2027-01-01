@@ -226,7 +226,8 @@ func TestAChangeOrderIsDoneOnlyWhenItsEventsLeft(t *testing.T) {
 		if code, answer := offerOrder(t, h, ord2); code != http.StatusServiceUnavailable || answer["order_id"] != nil {
 			t.Fatalf("event %d is not taken: %d %v, want 503", n, code, answer)
 		}
-		if org := theOrg(t, db); org.PlanID != "s" || org.OrderID != "ord-1" || len(org.AppStates) > 0 || org.PendingOrder != nil ||
+		if org := theOrg(t, db); org.PlanID != "s" || org.OrderID != "ord-1" || len(org.AppStates) > 0 ||
+			org.PendingOrder == nil || org.PendingOrder.SentAt != nil ||
 			!reflect.DeepEqual(org.Apps, []string{"app-wp", "app-my"}) || !reflect.DeepEqual(org.AddOns, []string{"addon.backup"}) {
 			t.Fatalf("event %d is not taken, and the record says: %+v", n, org)
 		}
