@@ -237,8 +237,15 @@ func TestSweepOrphans_KnowsTheScalingGroups(t *testing.T) {
 			bucketStore := obsEndpointFor
 			serveFakeCloud(t, scaling)
 			obsEndpointFor = bucketStore
+			// Only a refused removal runs into the limit, so only that case
+			// keeps it short. Where the groups go, the first list and the
+			// removals alone take longer than 20ms on a busy machine.
+			limit := 10 * time.Second
+			if scaling.refuse {
+				limit = 20 * time.Millisecond
+			}
 			poll, wait := beforeDestroyPoll, purgeScalingWait
-			beforeDestroyPoll, purgeScalingWait = time.Millisecond, 20*time.Millisecond
+			beforeDestroyPoll, purgeScalingWait = time.Millisecond, limit
 			t.Cleanup(func() { beforeDestroyPoll, purgeScalingWait = poll, wait })
 
 			res, said, err := swept.sweep(t, !c.readOnly, installationA)
