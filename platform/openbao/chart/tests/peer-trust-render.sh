@@ -133,12 +133,6 @@ if mode == "peers":
             r = pl(f"auth/jwt-peer-{p}/role/openbao-peer-push")
             ok(r.get("bound_claims") == {"openova_region": p}, f"P2 jwt-peer-{p} role must bind openova_region={p}")
             ok(r.get("bound_audiences") == ["openbao-peer-push"] and r.get("token_policies") == [f"openbao-peer-push-{p}"] and r.get("claim_mappings") == {"openova_namespace": "openova_namespace"}, f"P2 jwt-peer-{p} role aud/policy/claim {r}")
-            pp = dict(re.findall(r'path "([^"]+)" \{\s*capabilities = \[([^\]]*)\]', pl(f"sys/policies/acl/openbao-peer-push-{p}").get("policy", "")))
-            me = "openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-%s).metadata.openova_namespace}}/*" % p
-            ok(set(pp) == {f"secret/data/{me}", f"secret/metadata/{me}"}, f"P3 the push policy for {p} must open the token's namespace only: {sorted(pp)}")
-            ok(all(sorted(re.findall(r"\w+", v)) == ["create", "read", "update"] for v in pp.values()), f"P3 the push policy for {p} grants {pp}")
-            order = [o[1] for o in man]
-            ok(order.index(f"sys/auth/jwt-peer-{p}") < order.index(f"sys/policies/acl/openbao-peer-push-{p}") < order.index(f"auth/jwt-peer-{p}/role/openbao-peer-push"), f"P4 {p}: mount, then the policy that names its accessor, then the role")
         pol = pl("sys/policies/acl/openbao-peer-push").get("policy", "")
         paths = dict(re.findall(r'path "([^"]+)" \{\s*capabilities = \[([^\]]*)\]', pol))
         ok(set(paths) == {"secret/data/openova/apps/*", "secret/metadata/openova/apps/*"}, f"P3 push policy paths {sorted(paths)}")
@@ -219,6 +213,20 @@ rbn() {  # $1 out, $2 self, $3 regions, $4 birthNamespaces (JSON list)
 }
 pl() { grep -E "^  $(printf '%s' "$2" | tr '/' '.' | sed 's/\./\\./g')\\.json: " "$1" | sed -n 1p | sed 's/^[^:]*: //' | jq -r . ; }
 man() { awk '/^  manifest: \|/ { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); if ($0 != "") print $2 }' "$1"; }
+# P3 and P4 per peer (SEC-640): the push policy opens the namespace the token
+# names in the apps prefix and nothing else, and it is written after the mount
+# whose accessor it names and before the role that names it.
+push_from() {  # $1 render, $2 peer
+  local me mount policy role
+  me="openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-$2).metadata.openova_namespace}}/*"
+  [ "$(pl "$1" "sys/policies/acl/openbao-peer-push-$2" | jq -r .policy)" = "$(printf 'path "secret/data/%s" {\n  capabilities = ["create", "update", "read"]\n}\npath "secret/metadata/%s" {\n  capabilities = ["create", "update", "read"]\n}' "$me" "$me")" ] || { echo "policy"; return; }
+  at() { man "$1" | grep -n -x -F "$2" | cut -d: -f1; }
+  mount="$(at "$1" "sys/auth/jwt-peer-$2")"; policy="$(at "$1" "sys/policies/acl/openbao-peer-push-$2")"; role="$(at "$1" "auth/jwt-peer-$2/role/openbao-peer-push")"
+  [ -n "$mount" ] && [ -n "$policy" ] && [ -n "$role" ] && [ "$mount" -lt "$policy" ] && [ "$policy" -lt "$role" ] || echo "order"
+}
+p3="$(push_from "$TMP/a.yaml" "$B")$(push_from "$TMP/b.yaml" "$A")$(push_from "$TMP/c3.yaml" "$A")$(push_from "$TMP/c3.yaml" "$B")"
+[ -z "$p3" ] && pass "P3 each peer's push policy opens the token's namespace only, after its mount and before its role" || { echo "  FAIL  P3 the push policy of a peer: $p3"; FAIL=1; }
+[ -n "$(push_from "$TMP/a.yaml" "$A")" ] && pass "P3 vacuity: A has no push policy for itself" || { echo "  FAIL  P3 (vacuous)"; FAIL=1; }
 rbn "$TMP/ba.yaml" "$A" "$REG2" '["acme","kube-x","acme"]'
 rbn "$TMP/bs.yaml" "$A" "$REG1" '["acme"]'
 p10=""
