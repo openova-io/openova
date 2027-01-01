@@ -25,11 +25,11 @@ Written by work package SEC-658.
 
 ## What a run finds in its folder
 
-Before its first command each run brings the folder to this form: it takes a key variable out of the variables file, removes a saved plan and encrypts every state. A key variable found there serves a run that is given none; a key of the request always wins over it. A folder in which this engine has run nothing is as its last run left it, and so is its archive.
+Before its first command each run brings the folder to this form: it takes a key variable out of the variables file, removes a saved plan and encrypts every state. A key variable found there serves a run that is given none; a key of the request always wins over it.
 
 ## Order of the releases
 
-A release with SEC-657 is installed first on every Sovereign that is still to be handed over. An older Sovereign looks for the key in the archive and its cutover stops without it. This order is written here and in `docs/RUNBOOKS.md` 12.6; no program enforces it.
+A release with SEC-657 is installed first on every Sovereign that is still to be handed over. The cutover of an older release stops with the archive that this release sends. This order is written here and in `docs/RUNBOOKS.md` 12.6; no program enforces it.
 
 There is no way back to an older release once an installation has run with this one: the older engine cannot read an encrypted state, so it can neither retry nor destroy that installation. Before the release goes onto a parent, a backup of the parent's secret store is made and its restore is tested. The hosts that run the flight, pre-flight and drill scripts export `TF_VAR_huawei_access_key`, `TF_VAR_huawei_secret_key` and `TF_VAR_hcloud_token`.
 

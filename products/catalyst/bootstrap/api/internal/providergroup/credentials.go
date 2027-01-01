@@ -41,8 +41,7 @@ func OpensNothing(key string) bool { return IsSetting(key) || key == "object_sto
 //
 // An installation whose record names an account of the parent (CLD-603) takes
 // the files of that account and never those of another, also not when it is no
-// longer mounted; its secrets come before the record and the variables file,
-// which may hold a key that the account has replaced since.
+// longer mounted; its secrets come before the record and the variables file.
 //
 // The keys are those of the cloud profile, the server-only keys, and every
 // key of the body or the record. No value is defaulted: the settings of the

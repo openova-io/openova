@@ -319,7 +319,7 @@ A workload reads the file in one of three ways: the program reads the path; the 
 1. The request that creates an installation gives the name in `cloudAccounts`, never a key. Only a sovereign-admin may give one. A name that is not mounted, or one beside a credential for the same cloud, is refused before anything is made.
 2. The name stays in the record. The check before the creation, the retry, the wipe, a wipe that goes on after a restart and the cleaner read the files of that account and never those of another.
 3. An account that is no longer mounted is not replaced by another one: what needs it is refused and names the missing file. Before a wipe the access is compared with the account in which the state says the installation was made, so a name that was given to another account later destroys nothing.
-4. No value of an account stands in a record, a log or an answer. The variables file in the installation's work folder holds it, as it does for the account without a name.
+4. No value of an account stands in a record, a log, an answer or a file of the work folder; each OpenTofu command gets it by its environment (ADR-0080).
 
 A record without a name belongs to the account without a name.
 
