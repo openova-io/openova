@@ -49,6 +49,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/planstorage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
@@ -584,6 +585,14 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 			writeApplicationInstallSoftError(w, routehosts.RefusalCode, http.StatusBadRequest, msg)
 			return
 		}
+		if body.Parameters != nil || body.Placement != nil {
+			next := cur.DeepCopy()
+			applicationUpdatePatch(next, body)
+			if no := planstorage.Check(r.Context(), client, planstorage.Edit(cur, next)); no != nil {
+				writeApplicationInstallSoftError(w, no.Code, no.Status, no.Detail)
+				return
+			}
+		}
 		moves, err := binding.PlanUpdate(r.Context(), client, ApplicationGVR(), cur, target)
 		if err != nil {
 			intent.WriteRefusal(w, err)
@@ -1074,6 +1083,10 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 	resp, status, perr := h.renderApplicationPreview(r, target)
 	if perr != nil {
 		writeJSON(w, status, perr)
+		return
+	}
+	if no := planstorage.Check(r.Context(), client, planstorage.Change{Namespace: cur.GetNamespace(), Blueprint: target.BlueprintRef.Name, Regions: len(target.Placement.Regions), Parameters: target.Parameters, Live: cur}); no != nil {
+		writeJSON(w, no.Status, no.Body())
 		return
 	}
 	// Endpoint-flavoured echo (qa-loop iter-7 Cluster-C, #1227): the

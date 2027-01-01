@@ -648,6 +648,13 @@ rules:
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters", "databases"]
     verbs: ["get", "list", "watch"]
+  # SVC-672 — an order of storage is compared with what the plan of the
+  # Organization has left before it is written (internal/planstorage): the
+  # one quota of an Organization's volumes, read by its name.
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    resourceNames: ["plan-storage"]
+    verbs: ["get"]
   # CMP-111 — rule B of the compliance model reads the backup objects from
   # the informer cache: the scheduled backups and backups of the database
   # operator and the schedules, backups and storage locations of the backup

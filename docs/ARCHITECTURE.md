@@ -651,12 +651,16 @@ scope, because Kubernetes counts storage only in a quota without one):
 the plan's disk, plus the volumes the platform runs there (the vCluster's,
 Keycloak's database, the agent workspace, and the agent runtime's database
 where it runs), plus the volumes of the website and mail server every
-Organization is given (on a pair the two further instances of the website's
-database too), each figure pinned to the chart that orders it
+Organization is given (on a pair also the further instances that the platform
+adds to the database of every website, at the size they have), each figure of a
+default pinned to the chart that orders it
 (`core/controllers/organization/internal/gitops/plan_storage.go`): 84Gi on S,
 109Gi on M. What is left for what the customer orders, a larger website
-included, is the disk the plan sells. A claim above it is refused; a volume
-that exists is never touched. An Application's claims are also capped **inside
+included, is the disk the plan sells. The sovereign-admin API compares the
+storage of a website's database with what is left before it writes an install
+or a change, and refuses one that does not fit with a sentence that names what
+is left (`products/catalyst/bootstrap/api/internal/planstorage`). A claim above
+the quota is refused; a volume that exists is never touched. An Application's claims are also capped **inside
 the vCluster**: the organization-controller renders a ResourceQuota
 `app-storage` into the apps tree (`vcluster/apps/storagequota.yaml`,
 applied through the apps Kustomization's kubeConfig into the namespace every

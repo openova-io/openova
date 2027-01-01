@@ -18,6 +18,10 @@ import (
 //   - what the customer orders: a larger website, another Application, a
 //     claim synced out of the vCluster.
 //
+// On a Sovereign of more than one region each website's database has further
+// copies that the platform adds (ADR-0054). They belong to the second kind at
+// the size they really have, for every website (Inputs.PlatformStandbys).
+//
 // plan-storage is therefore sized by the rule plan-quota and platform-quota
 // already follow for pods: the plan's disk as sold, plus the first two kinds
 // at the figure of the source that creates each volume. What is left for the
@@ -66,11 +70,32 @@ func platformStorage(in Inputs) resource.Quantity {
 // the given applications' volumes. text states the terms for the annotation.
 func planStorageHard(planDisk string, in Inputs) (hard, text string) {
 	platform := platformStorage(in)
-	given := volumesOf(includedStackIn(in.PairedRegions))
+	given := volumesOf(includedStack)
+	if in.PairedRegions {
+		given.Add(standbyStorage(in.PlatformStandbys))
+	}
 	sum := mustQuantity(planDisk)
 	sum.Add(platform)
 	sum.Add(given)
-	return sum.String(), fmt.Sprintf("plan=%s platform=%s given=%s", planDisk, platform.String(), given.String())
+	text = fmt.Sprintf("plan=%s platform=%s given=%s", planDisk, platform.String(), given.String())
+	if live := in.LivePlanStorageHard["requests.storage"]; in.PairedRegions && in.StandbysUnknown && live != "" {
+		if floor := mustQuantity(live); floor.Cmp(sum) > 0 {
+			return floor.String(), text + " held at the live figure"
+		}
+	}
+	return sum.String(), text
+}
+
+// standbyStorage is the room for the copies of the websites' databases that
+// the platform adds: what they hold, and never less than those of the one
+// website every Organization is given, which may not run yet.
+func standbyStorage(live resource.Quantity) resource.Quantity {
+	first := volumesOf(includedStackIn(true))
+	first.Sub(volumesOf(includedStack))
+	if live.Cmp(first) > 0 {
+		return live
+	}
+	return first
 }
 
 const planStorageQuotaTemplate = `# The storage of this Organization's namespace, counted against its plan: the

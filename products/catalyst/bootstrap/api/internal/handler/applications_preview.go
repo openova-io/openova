@@ -74,6 +74,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/render"
 	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/planstorage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 )
 
@@ -316,6 +317,15 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": routehosts.RefusalCode, "detail": msg})
 		return
 	}
+	client, err := h.sovereignDynamicClient(dep)
+	if err != nil {
+		writeUserAccessUnavailable(w, err)
+		return
+	}
+	if no := planstorage.Check(r.Context(), client, planstorage.Change{Namespace: orgNamespace(body.OrganizationRef), Blueprint: body.BlueprintRef.Name, Regions: len(body.Placement.Regions), Parameters: body.Parameters}); no != nil {
+		writeJSON(w, no.Status, no.Body())
+		return
+	}
 
 	// Render manifests for each region. Standby flag follows the
 	// active-hotstandby pattern: regions[0] is primary, the rest are
@@ -386,7 +396,6 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 		Warnings:    warnings,
 		Application: renderApplicationCRPreview(body),
 	})
-	_ = dep // kept for future per-Sovereign Gitea diff
 }
 
 // renderApplicationPreview is the shared core that runs the renderer

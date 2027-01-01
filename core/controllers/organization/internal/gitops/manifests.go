@@ -197,6 +197,15 @@ type Inputs struct {
 	// (agentPodModelProviderTemplate).
 	AgentPodModelProvider bool
 
+	// PlatformStandbys (SVC-672) is what the volumes of the database copies
+	// hold that the platform adds to this Organization's websites on a
+	// Sovereign of more than one region, read by the controller from the live
+	// databases. StandbysUnknown: it could not read them yet; plan-storage then
+	// never falls below LivePlanStorageHard, its hard cap on the cluster.
+	PlatformStandbys    resource.Quantity
+	StandbysUnknown     bool
+	LivePlanStorageHard map[string]string
+
 	// PairedRegions is true on a Sovereign of more than one region. The
 	// website's database then runs its local standbys (ADR-0054), and the
 	// plan-quota credits them (includedCreditIn).

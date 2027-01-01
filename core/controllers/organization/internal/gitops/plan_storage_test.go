@@ -47,6 +47,20 @@ func TestRender_NamespaceStorageIsCountedAgainstThePlan(t *testing.T) {
 		{"a pair runs two further instances of the website's database", "s", func(in *Inputs) {
 			in.PairedRegions = true
 		}, "104Gi", "plan=25Gi platform=28Gi given=51Gi"},
+		{"the copies of a larger website and of a second one are counted as they are", "s", func(in *Inputs) {
+			in.PairedRegions, in.PlatformStandbys = true, mustQuantity("60Gi")
+		}, "144Gi", "plan=25Gi platform=28Gi given=91Gi"},
+		{"copies not readable: never below the live figure", "s", func(in *Inputs) {
+			in.PairedRegions, in.StandbysUnknown = true, true
+			in.LivePlanStorageHard = map[string]string{"requests.storage": "144Gi"}
+		}, "144Gi", "plan=25Gi platform=28Gi given=51Gi held at the live figure"},
+		{"copies not readable, the plan grew above the live figure", "l", func(in *Inputs) {
+			in.PairedRegions, in.StandbysUnknown = true, true
+			in.LivePlanStorageHard = map[string]string{"requests.storage": "144Gi"}
+		}, "179Gi", "plan=100Gi platform=28Gi given=51Gi"},
+		{"one region has no copies", "s", func(in *Inputs) {
+			in.PlatformStandbys = mustQuantity("60Gi")
+		}, "84Gi", "plan=25Gi platform=28Gi given=31Gi"},
 		{"a release that still runs keeps the room of its volume", "s", func(in *Inputs) {
 			in.RetiringReleases = []string{newapiRelease}
 		}, "89Gi", "plan=25Gi platform=33Gi given=31Gi"},
@@ -201,5 +215,35 @@ func chartFile(t *testing.T, archive, name string) map[string]any {
 			t.Fatal(err)
 		}
 		return m
+	}
+}
+
+// The controller may read the databases only where it has copies to count.
+func TestPlatformScopeRole_ReadsDatabasesOnlyBesideASecondRegion(t *testing.T) {
+	t.Parallel()
+	for _, paired := range []bool{false, true} {
+		in := planStorageInputs("s")
+		in.PairedRegions = paired
+		out, err := Render(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		role, _, _ := strings.Cut(string(out["vcluster/"+platformScopeRBACDoc]), "\n---\n")
+		var d struct {
+			Rules []struct{ APIGroups, Resources, Verbs []string } `json:"rules"`
+		}
+		if err := yaml.Unmarshal([]byte(role), &d); err != nil {
+			t.Fatal(err)
+		}
+		if !paired {
+			if len(d.Rules) != 1 {
+				t.Errorf("one region: rules %+v, want the pods alone", d.Rules)
+			}
+			continue
+		}
+		if len(d.Rules) != 2 || !slices.Equal(d.Rules[1].APIGroups, []string{"postgresql.cnpg.io"}) ||
+			!slices.Equal(d.Rules[1].Resources, []string{"clusters"}) || !slices.Equal(d.Rules[1].Verbs, []string{"get", "list"}) {
+			t.Errorf("two regions: rules %+v, want to read the databases too", d.Rules)
+		}
 	}
 }

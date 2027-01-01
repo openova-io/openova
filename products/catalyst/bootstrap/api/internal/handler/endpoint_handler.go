@@ -65,6 +65,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/passthrough"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/planstorage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
 )
@@ -709,6 +710,12 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	rejection := instances.MapDecision(decision)
 	if rejection != nil && rejection.Code != admission.CodeNameCollision {
 		return nil, "", &refError{Status: rejection.StatusCode, Code: string(rejection.Code), Message: rejection.Message}
+	}
+
+	if rejection == nil { // a name in use orders nothing new
+		if no := planstorage.Check(ctx, client, planstorage.Change{Namespace: refs.Namespace, Blueprint: body.Blueprint, Regions: len(refs.Regions), Parameters: body.Values}); no != nil {
+			return nil, "", &refError{Status: no.Status, Code: no.Code, Field: "values", Message: no.Detail}
+		}
 	}
 
 	seed, err := body.Build(refs.Mode)

@@ -45,6 +45,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -869,6 +870,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	} else if credit.Pods > 0 {
 		r.Log.Info("classless platform credit on plan-quota", "org", org.Spec.Slug, "credit", credit.String())
 	}
+	// SVC-672 — the copies the platform adds to the websites' databases.
+	var standbys resource.Quantity
+	standbysKnown := true
+	var liveStorageHard map[string]string
+	if r.Regions.Len() > 1 {
+		standbys, standbysKnown, liveStorageHard, err = r.platformStandbyStorage(ctx, org.Spec.Slug)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("storage of the added database copies unknown, nothing written: %w", err)
+		}
+	}
 	if len(retiringLive) > 0 {
 		r.Log.Info("retiring releases still running; platform-quota keeps their rows", "org", org.Spec.Slug, "releases", retiringLive)
 	}
@@ -948,6 +959,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		AuthzListener:             authzListener,
 		AgentPodModelProvider:     org.Spec.AgentPodModelProvider,
 		PairedRegions:             r.Regions.Len() > 1,
+		PlatformStandbys:          standbys,
+		StandbysUnknown:           !standbysKnown,
+		LivePlanStorageHard:       liveStorageHard,
 		OpenBaoAddr:               r.OpenBaoAddr,
 		OpenBaoListenerStage:      r.OpenBaoListenerStage,
 	})
