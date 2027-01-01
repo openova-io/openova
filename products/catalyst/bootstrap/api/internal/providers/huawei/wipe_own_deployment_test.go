@@ -233,7 +233,11 @@ func (c *owCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case m == http.MethodDelete && len(seg) >= 2 && seg[len(seg)-2] == "os-keypairs":
 		c.touch(w, "keypair", last, call)
 	case m == http.MethodGet && strings.HasSuffix(p, "/v3/users"):
-		named("user", "users")
+		list := []map[string]any{}
+		for _, x := range c.alive("user") {
+			list = append(list, map[string]any{"id": x.id, "name": x.name})
+		}
+		bdAnswer(w, 200, map[string]any{"users": list, "links": map[string]any{"next": nil}})
 	case m == http.MethodDelete && len(seg) >= 3 && seg[len(seg)-3] == "v3" && seg[len(seg)-2] == "users":
 		c.touch(w, "user", last, call)
 	default:

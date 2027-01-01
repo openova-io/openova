@@ -761,14 +761,18 @@ export interface CheckoutRequest {
   // The customer's own order of this same purchase that he was shown and wants
   // one more beside. Without it billing refuses the purchase as already ordered.
   besides_order?: string;
-  // The total the page showed when the customer pressed. Billing takes the order
-  // only at it, else it refuses with the new quote (changedTotal in
+  // The quote the page showed when the customer pressed: its total, the currency
+  // of it, and the version of the offer it was priced from (the usage of a grow
+  // order is billed at that offer's rates). Billing takes the order only at
+  // them, else it refuses with the new quote (changedTotal in
   // lib/checkoutAttempt.ts).
   expected_total_baisa?: number;
+  expected_currency?: string;
+  expected_offer_version?: number;
 }
 
-/** What is bought, without the Organization it is bought for and the total agreed to. */
-export type PurchaseContent = Omit<CheckoutRequest, 'tenant_id' | 'promo_code' | 'expected_total_baisa'>;
+/** What is bought, without the Organization it is bought for and the price agreed to. */
+export type PurchaseContent = Omit<CheckoutRequest, 'tenant_id' | 'promo_code' | 'expected_total_baisa' | 'expected_currency' | 'expected_offer_version'>;
 
 /** A grow ceiling on the wire: each ≥ the package's allowance, ≤ its grow ceiling. */
 export interface GrowCeilingBody {
@@ -826,6 +830,8 @@ export interface QuoteLine {
 export interface QuoteResponse {
   currency: string;
   price_source: string;
+  /** Billing's quote names it; one read from the published document does not. */
+  offer_version?: number;
   package_sku?: string;
   plan_id?: string;
   plan_amount_baisa: number;

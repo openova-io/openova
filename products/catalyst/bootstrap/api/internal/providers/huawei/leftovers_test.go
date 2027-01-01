@@ -37,7 +37,7 @@ func cleanAnswers() map[string]string {
 		"/vpc/peerings":          `{"peerings":[]}`,
 		"/scaling_group":         `{"total_number":1,"scaling_groups":[{"scaling_group_id":"g1","scaling_group_name":"catalyst-t1-omani-works-0123abce-gpu-fd1b"}]}`,
 		"/scaling_configuration": `{"total_number":0,"scaling_configurations":[]}`,
-		"/v3/users":              `{"users":[{"name":"admin"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}]}`,
+		"/v3/users":              `{"users":[{"name":"admin"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}],"links":{"next":null}}`,
 		"/":                      buckets("catalyst-t1-omani-works-0123abce"),
 	}
 }
@@ -119,7 +119,7 @@ func TestListLeftoversNamesEveryKind(t *testing.T) {
 	a["/vpc/peerings"] = `{"peerings":[{"name":"` + lp + `-peer-1"}]}`
 	a["/scaling_group"] = `{"total_number":1,"scaling_groups":[{"scaling_group_id":"g1","scaling_group_name":"` + lp + `-gpu-fd1b"}]}`
 	a["/scaling_configuration"] = `{"total_number":1,"scaling_configurations":[{"scaling_configuration_id":"c1","scaling_configuration_name":"` + lp + `-gpu-0a1b2c"}]}`
-	a["/v3/users"] = `{"users":[{"name":"catalyst-0123abcd-ob-54ac6b0bf93"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}]}`
+	a["/v3/users"] = `{"users":[{"name":"catalyst-0123abcd-ob-54ac6b0bf93"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}],"links":{"next":null}}`
 	a["/"] = buckets(lp, "catalyst-t1-omani-works-0123abce")
 	fakeCloud(t, a)
 	r, err := New().ListLeftovers(context.Background(), leftoverSpec)
@@ -131,7 +131,7 @@ func TestListLeftoversNamesEveryKind(t *testing.T) {
 		got[k.Kind] = k.Leftovers
 	}
 	want := map[string][]string{
-		"servers": {lp + "-a-cp1-abc"}, "volumes": {lp + "-disk", "pvc-left"}, "addresses": {"10.0.0.1"},
+		"servers": {lp + "-a-cp1-abc"}, "volumes": {lp + "-disk", "pvc-left (names no deployment)"}, "addresses": {"10.0.0.1"},
 		"load_balancers": {lp + "-elb-primary"}, "nat_gateways": {lp + "-a-nat"}, "networks": {lp + "-a-vpc"},
 		"security_groups": {lp + "-a-sg"}, "keypairs": {lp + "-key"}, "peerings": {lp + "-peer-1"}, "buckets": {lp},
 		"iam_users": {"catalyst-0123abcd-ob-54ac6b0bf93"}, "scaling_groups": {lp + "-gpu-fd1b"}, "scaling_configurations": {lp + "-gpu-0a1b2c"},
@@ -179,6 +179,10 @@ func TestListLeftoversFailsClosed(t *testing.T) {
 		"a list cut short":           {"/cloudvolumes/detail", `{"count":3,"volumes":[{"name":"a"}]}`},
 		"the bucket listing fails":   {"/", "!500 "},
 		"the IAM user listing fails": {"/v3/users", `!403 {"users":[]}`},
+		"users without their links":  {"/v3/users", `{"users":[{"name":"admin"}]}`},
+		"users with empty links":     {"/v3/users", `{"users":[{"name":"admin"}],"links":null}`},
+		"users that repeat a page":   {"/v3/users", `{"users":[],"links":{"next":"https://iam.example.test/v3/users?marker=2"}}`},
+		"a next page without a text": {"/v3/users", `{"users":[],"links":{"next":7}}`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
