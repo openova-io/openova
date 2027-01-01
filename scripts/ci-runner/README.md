@@ -931,18 +931,6 @@ A head whose round is in flight at the deploy, or whose run folder is older, has
    `sh /opt/ownci/src/run-pr.sh <pull request>` on that machine: the whole run, without workflow names. A run by name
    does not record what the whole run skipped.
 
-For the release in which `ci-gate` judges the jobs selected for the head and reads `skipped.tsv`:
-
-A head whose round is in flight at the deploy, or whose run folder is older, has no `skipped.tsv`: its `ci-gate` ends
-`pending` (or `failure` when a check is red) and **nothing starts it again by itself**, as the poll counts it as run.
-
-1. Before the deploy, stop `ownci-poll.timer` and let the units `ownci-run-*` and `ownci-install-*` end on every machine;
-   then deploy and start the timer. No head is in flight then.
-2. When that was not done, note those units before the deploy (`systemctl list-units 'ownci-run-*' 'ownci-install-*'` on
-   every machine; the number after the word is the pull request). When a unit has ended and its head is still the pull request's, run
-   `sh /opt/ownci/src/run-pr.sh <pull request>` on that machine: the whole run, without workflow names. A run by name
-   does not record what the whole run skipped.
-
 For the release that makes `test-mesh-hermetic` and `registry-drain` install checks:
 
 1. **No run may be in flight.** Stop `ownci-poll.timer` and let every `ownci-run-*` and
