@@ -1,0 +1,66 @@
+{{- /*
+Renders nothing, and stops the render when a switch is on without what it needs:
+- everything that runs an image which is not ours pulls it through the registry of the installation,
+  unless its repository names a host;
+- the back office needs the sign-in realm of the staff. The chart falls back to no realm of its own.
+And when two entry points have one host: their routes would compete for it, and the back office could
+answer without its gate. And when the two lists of merchants differ, or when no rule keeps the way
+between wallet and the payment gateway to those two. And when claimLinks says that links may hold money,
+on a network where the escrow has no address or without one of the three services that move it. And when
+the network rules are on and the cluster does not serve cilium.io/v2: a sign-in needs the API of the
+cluster, and no other kind of rule opens it for the pods that ask it and for nobody else. And when payouts
+are on together with the main network: the record of each payout stands in the database offramp, the
+marks that show that this database lost one lie in the cache, which writes its file once a second, and
+this chart makes no backup of either. An install knows the kinds of its cluster. A render without one knows none, unless it is told (--api-versions
+apps/v1/Deployment), and contains every object: so whoever reads such a render sees all rules.
+*/ -}}
+{{- $_ := include "ping.claimLinks" . }}
+{{- $office := (include "ping.service" (dict "root" . "name" "back-office") | fromYaml).enabled }}
+{{- if not (include "ping.registry" .) }}
+{{- $on := list }}
+{{- $curl := not (include "ping.hosted" .Values.jobs.image) }}
+{{- if and $curl .Values.secretsBirth.enabled }}{{ $on = append $on "secretsBirth.enabled" }}{{ end }}
+{{- if and $curl .Values.functionTest.enabled }}{{ $on = append $on "functionTest.enabled" }}{{ end }}
+{{- if and $curl (include "ping.merchantTest" .) }}{{ $on = append $on "merchant.testShop" }}{{ end }}
+{{- if and $curl (include "ping.fenceTest" .) }}{{ $on = append $on "networkPolicy.testTarget" }}{{ end }}
+{{- if and $office (not (include "ping.hosted" .Values.gate.image)) }}{{ $on = append $on "services.back-office.enabled" }}{{ end }}
+{{- range $name, $job := .Values.jobs.items }}
+{{- if and $curl $job.enabled }}{{ $on = append $on (printf "jobs.items.%s.enabled" $name) }}{{ end }}
+{{- end }}
+{{- if $on }}
+{{- fail (printf "bp-ping: global.imageRegistry is empty, but needed for %s: name the registry address of the installation" (join ", " $on)) }}
+{{- end }}
+{{- end }}
+{{- if $office }}
+{{- $missing := list }}
+{{- range list "realm" "issuerURL" }}{{ if not (get $.Values.gate .) }}{{ $missing = append $missing (printf "gate.%s" .) }}{{ end }}{{ end }}
+{{- if $missing }}
+{{- fail (printf "bp-ping: services.back-office.enabled is on without %s: name the sign-in realm of the staff and its issuer, https://<host>/realms/<realm>" (join " and " $missing)) }}
+{{- end }}
+{{- end }}
+{{- if and (include "ping.service" (dict "root" . "name" "offramp") | fromYaml).enabled (eq (toString (include "ping.settings" . | fromJson).SOLANA_CLUSTER) "mainnet-beta") }}
+{{- fail "bp-ping: services.offramp.enabled cannot go with settings.SOLANA_CLUSTER mainnet-beta, whatever settings.VENDORS_LIVE says: the record that keeps a payout from being made twice lies in the database offramp, the marks that show that this database lost one lie in the cache, which writes to its volume once a second, and this chart makes no backup of either" }}
+{{- end }}
+{{- if include "ping.merchantOn" . }}
+{{- with include "ping.merchantsDiffer" . | fromJsonArray }}
+{{- fail (printf "bp-ping: the two lists of merchants differ: %s. Nobody can pay what stands in one of them alone, and the payment gateway accepts the first wallet of a shop for good, also of one that is off. One person writes each, and nobody copies: ask the merchant again what is right" (join "; " .)) }}
+{{- end }}
+{{- end }}
+{{- if include "ping.payments" . }}
+{{- if not (and .Values.networkPolicy.enabled .Values.networkPolicy.denyOthers) }}
+{{- fail "bp-ping: wallet.merchants needs networkPolicy.enabled and networkPolicy.denyOthers: no other rule keeps port 8081 of the payment gateway for wallet and opens the API of the cluster for these two alone" }}
+{{- end }}
+{{- end }}
+{{- if and .Values.networkPolicy.enabled (.Capabilities.APIVersions.Has "apps/v1/Deployment") (not (.Capabilities.APIVersions.Has "cilium.io/v2")) }}
+{{- fail "bp-ping: networkPolicy.enabled needs a cluster with cilium.io/v2: user and wallet check with the public keys of the cluster that auth calls, and no other rule opens its API for these two alone" }}
+{{- end }}
+{{- $taken := list }}
+{{- if include "ping.merchantOn" . }}{{ $taken = append $taken .Values.merchant.host }}{{ end }}
+{{- range $entry := list "app" "api" "site" "backOffice" }}
+{{- if or $office (ne $entry "backOffice") }}
+{{- range include "ping.hosts" (dict "root" $ "entry" $entry) | fromJsonArray }}
+{{- if has . $taken }}{{ fail (printf "bp-ping: hosts: %s stands for more than one entry point" .) }}{{ end }}
+{{- $taken = append $taken . }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -4,9 +4,11 @@
 # the status of Machines and of the three kinds of policy and window, and the
 # hardening and patch PolicyReports. It reads a MachineSource by
 # name, to see whether a complete enumeration followed a quarantine for a
-# changed identity. Jobs, Pods, the service accounts mr-<namespace> of the runs
-# over SSH and their egress policies it reaches only in the release namespace,
-# through a Role. It has no verb on Secrets.
+# changed identity. For the workers a sovereign-admin orders (MachineWorker) it
+# reads the Nodes, the Pods on them and the DaemonSets, marks and removes the
+# Node of a joined machine and evicts its Pods. Jobs, the service accounts
+# mr-<namespace> of the runs over SSH and their egress policies it reaches only
+# in the release namespace, through a Role. It has no verb on Secrets.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -57,13 +59,13 @@ rules:
     resources: [machineruns/status]
     verbs: [get, update, patch]
   - apiGroups: [machines.openova.io]
-    resources: [scanpolicies, hardeningbaselines, patchpolicies, maintenancewindows, testscopes]
+    resources: [scanpolicies, hardeningbaselines, patchpolicies, maintenancewindows, testscopes, machineworkers]
     verbs: [get, list, watch]
   - apiGroups: [machines.openova.io]
     resources: [machinesources]
     verbs: [get]
   - apiGroups: [machines.openova.io]
-    resources: [scanpolicies/status, patchpolicies/status, maintenancewindows/status, testscopes/status]
+    resources: [scanpolicies/status, patchpolicies/status, maintenancewindows/status, testscopes/status, machineworkers/status]
     verbs: [update, patch]
   - apiGroups: [wgpolicyk8s.io]
     resources: [policyreports]
@@ -77,6 +79,39 @@ rules:
   - apiGroups: [compose.openova.io]
     resources: [virtualmachinesnapshots]
     verbs: [get, list, create, delete]
+  # A MachineWorker: its finalizer holds it until the machine left.
+  - apiGroups: [machines.openova.io]
+    resources: [machineworkers]
+    verbs: [update]
+  # The Node of a joined machine: read back, marked with its taint and label, closed
+  # and deleted at a removal. The controller changes only the Node whose machine ID is
+  # the one it read over the pinned SSH session. It never makes one.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch, patch, delete]
+  # The workloads leave through the eviction API, which respects disruption budgets.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: [create]
+  # Which parts run on every node, which addresses the Services have, where the API
+  # server answers, and the registry the nodes of the Sovereign use.
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [list]
+  - apiGroups: [networking.k8s.io]
+    resources: [servicecidrs]
+    verbs: [list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    resourceNames: [kubernetes]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [sovereign-variables]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

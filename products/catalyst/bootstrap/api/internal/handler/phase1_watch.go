@@ -1437,15 +1437,13 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	//       ARCHITECTURAL FAULT — `finalStatus=="failed"` makes the
 	//       OutcomeReady terminal block below skip `fireHandover`, so
 	//       `HandoverFiredAt` stays nil and the ENTIRE post-handover
-	//       producer chain (spine Applications, state delivery, ClusterMesh)
+	//       producer chain (state delivery, ClusterMesh)
 	//       is permanently inert, with NO level-triggered heal
-	//       (`convergedLateLoop` + `shouldStartupSpineReconcile` both
-	//       gate on `HandoverFiredAt != nil`). A single-region-up
-	//       multi-region prov could never enroll even its degraded spine.
+	//       (`convergedLateLoop` gates on `HandoverFiredAt != nil`).
 	//       The honest, self-healing outcome is to STAY `ready`, fire the
-	//       handover for the converged primary, run the spine producer, and
-	//       record the standby absence as a NON-FATAL `SecondaryDegraded`
-	//       condition (the same surface-not-gate idiom #3611 uses for a
+	//       handover for the converged primary, and record the standby
+	//       absence as a NON-FATAL `SecondaryDegraded` condition
+	//       (the same surface-not-gate idiom #3611 uses for a
 	//       slow-but-present secondary) plus the `standby-region-absent`
 	//       Phase1Outcome so the operator console + logs stay honest.
 	//
@@ -1678,19 +1676,6 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// Deliver the installation document, the network registry (again, idempotent) and
 		// the infrastructure facts. Background: a failure logs, never fails the hand-over.
 		h.spawnPostHandoverHook(func() { h.runPostHandoverStateDelivery(dep) })
-
-		// #4212 Seam 3 (folds #3829): enroll the DR-capable bootstrap spine
-		// (openbao/keycloak/harbor/gitea) into the object model by stamping
-		// one idempotent Application CR per spine HelmRelease. Each enters
-		// the application-controller reconcile fan-out, which mints its
-		// Continuum DR contract — adopt-not-roll (the CR is additive; the
-		// upsertHostResource byte-equal short-circuit never re-renders the
-		// healthy spine pod). Background goroutine + internal retry budget:
-		// the spine HRs may still be reconciling at first OutcomeReady, so
-		// this must NOT block the terminate path. Failures log + emit SSE
-		// warn but never fail the handover (spine enrollment is a day-2
-		// object-model surface). See post_handover_spine_apps.go.
-		h.spawnPostHandoverHook(func() { h.runPostHandoverSpineApplications(dep) })
 
 		// The members of the load balancers follow the nodes from inside the
 		// Sovereign (cmd/cloud-controller); no hook here calls the cloud.

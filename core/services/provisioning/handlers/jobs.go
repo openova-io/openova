@@ -52,6 +52,7 @@ type jobStore interface {
 	ListJobsByTenant(ctx context.Context, tenantID string, limit int) ([]store.Job, error)
 	TakeAbandonedJob(ctx context.Context, before time.Time) (*store.Job, error)
 	JobsBesideAppRequest(ctx context.Context, tenantID string, request int64) ([]store.Job, error)
+	ForgetJobs(ctx context.Context, before time.Time, keep []string) (int64, error)
 }
 
 func (h *Handler) jobs() jobStore {
