@@ -109,7 +109,7 @@ func (p *realmPass) memberAccounts(ctx context.Context) (accounts map[string]kcU
 // linked again at the person's next sign-in. An application that knows people
 // by the account's id takes the new one for a new person, so an account is
 // removed only for a reason the roster or the address gives, and never because
-// its person's address changed (follow).
+// its person's address changed, on whichever side first (follow, leaves).
 //
 // Whoever left the roster goes first, but the last account goes only once
 // another owner has one: a roster that is wrong as a whole shuts nobody out.
@@ -129,8 +129,11 @@ func (p *realmPass) members(ctx context.Context) error {
 	}
 
 	var keep map[string]bool
+	leave := func(u kcUser) { p.remove(ctx, u, in) }
 	if p.marked {
-		keep = p.follow(ctx, want, accounts, in)
+		f := p.follow(ctx, want, accounts, in)
+		defer f.waits()
+		keep, leave = f.keep, func(u kcUser) { f.leaves(ctx, u, in) }
 		p.links(ctx, want, accounts, keep)
 	}
 	settled := map[string]bool{} // the addresses that need no new account
@@ -159,7 +162,9 @@ func (p *realmPass) members(ctx context.Context) error {
 	}
 	standing := len(stay)
 	if standing > 0 {
-		p.removeAll(ctx, left, in)
+		for _, u := range left {
+			leave(u)
+		}
 		left = nil
 	}
 	for _, email := range slices.Sorted(maps.Keys(want)) {
@@ -178,7 +183,9 @@ func (p *realmPass) members(ctx context.Context) error {
 	}
 	switch {
 	case standing > 0:
-		p.removeAll(ctx, left, in)
+		for _, u := range left {
+			leave(u)
+		}
 	case len(left) > 0:
 		p.refused = append(p.refused, fmt.Errorf("no owner has an account in the Organization's realm yet: "+
 			"%d of people who are no longer owners stay until one has", len(left)))
@@ -312,12 +319,6 @@ func (p *realmPass) remove(ctx context.Context, u kcUser, in map[string]map[stri
 		return false
 	}
 	return true
-}
-
-func (p *realmPass) removeAll(ctx context.Context, users []kcUser, in map[string]map[string]bool) {
-	for _, u := range users {
-		p.remove(ctx, u, in)
-	}
 }
 
 // place brings the account of one member into the group of its role alone. The

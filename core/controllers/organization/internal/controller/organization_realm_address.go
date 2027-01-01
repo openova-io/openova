@@ -7,7 +7,8 @@ package controller
 // whose an account is, whatever address either side has by then. So an account
 // made here goes with its person: it takes the address the person has at the
 // Sovereign as soon as the roster names that one and it is verified there. Until
-// then the account is set aside: switched off, without an address, named by its id
+// then, and also where only the roster has changed yet (leaves), the account is set
+// aside: switched off, without an address, named by its id
 // and with the mark setAsideAttribute. Whoever has the old address by then gets an
 // account of their own. Keycloak refuses an address also while another account has
 // it as its user name, so the user name goes with the address.
@@ -47,10 +48,10 @@ type follower struct {
 	doubted  map[string]bool   // the person's address is not verified
 }
 
-// follow returns the ids of the accounts that no later step of the pass may part
-// from their person or remove: those set aside, and those that could not be read
-// or moved. It changes accounts to what it wrote.
-func (p *realmPass) follow(ctx context.Context, want map[string]RealmMember, accounts map[string]kcUser, in map[string]map[string]bool) map[string]bool {
+// follow changes accounts to what it wrote. What it returns keeps the accounts
+// that no later step of the pass may part from their person or remove: those set
+// aside, and those that could not be read or moved.
+func (p *realmPass) follow(ctx context.Context, want map[string]RealmMember, accounts map[string]kcUser, in map[string]map[string]bool) *follower {
 	f := &follower{p, want, accounts, map[string]bool{}, map[string]bool{}, map[string]string{}, map[string]bool{}, map[string]bool{}}
 	ids := slices.Sorted(maps.Keys(accounts))
 	for _, id := range ids {
@@ -63,26 +64,66 @@ func (p *realmPass) follow(ctx context.Context, want map[string]RealmMember, acc
 			f.move(ctx, id, to, in)
 		}
 	}
-	unnamed, doubted := 0, 0
 	for _, id := range ids {
 		if u := accounts[id]; f.keep[id] && p.setAside(u) {
 			p.leaveGroups(ctx, u, "", in)
-			if f.doubted[id] {
-				doubted++
-			} else if !f.listed[id] {
-				unnamed++
-			}
 		}
 	}
-	if doubted > 0 {
-		p.waiting = append(p.waiting, fmt.Errorf("%d of the members' accounts are set aside and switched off, because the person's new address is not verified at the Sovereign: "+
-			"a sovereign-admin settles the address there; the accounts carry the attribute %s (runbook 2.13)", doubted, setAsideAttribute))
+	return f
+}
+
+// leaves takes the account of somebody whose address left the roster off the
+// Organization. While the roster has an address whose account nobody has signed in
+// to, or that has none yet, the two may be one person whose new address was
+// entered before it was changed at the Sovereign. Nothing tells that from one
+// person replaced by another, so the account is set aside and not removed. An
+// account nobody signed in to, or whose person is gone, has nothing to lose.
+//
+// The unused account counts as none, so that a pass that was cut, or could not
+// write, is made good by the next one.
+func (f *follower) leaves(ctx context.Context, u kcUser, in map[string]map[string]bool) {
+	used := map[string]bool{}
+	for id, a := range f.accounts {
+		if f.made(a) && !f.nobodys[id] {
+			used[a.address()] = true
+		}
 	}
-	if unnamed > 0 {
-		p.waiting = append(p.waiting, fmt.Errorf("%d of the members' accounts are set aside and switched off, because spec.owners does not name the address the person has at the Sovereign: "+
-			"bring the two together and the account goes on with its data, or, if the person left, a sovereign-admin removes it from the Organization's realm, where it carries the attribute %s (runbook 2.13)", unnamed, setAsideAttribute))
+	joined := false
+	for email := range f.roster {
+		joined = joined || !used[email]
 	}
-	return f.keep
+	if !joined || f.nobodys[u.ID] {
+		f.remove(ctx, u, in)
+		return
+	}
+	f.putAside(ctx, u)
+	f.leaveGroups(ctx, u, "", in)
+}
+
+// waits says how many accounts are set aside at the end of the pass, and why.
+func (f *follower) waits() {
+	unnamed, doubted := 0, 0
+	for id, u := range f.accounts {
+		switch {
+		case !f.keep[id] || !f.setAside(u):
+		case f.doubted[id]:
+			doubted++
+		case !f.listed[id]:
+			unnamed++
+		}
+	}
+	for _, kind := range []struct {
+		count      int
+		why, first string
+	}{
+		{doubted, "the address the person has at the Sovereign is not verified", "a sovereign-admin settles the address there and spec.owners names it"},
+		{unnamed, "spec.owners does not name the address the person has at the Sovereign", "bring the two together"},
+	} {
+		if kind.count > 0 {
+			f.waiting = append(f.waiting, fmt.Errorf("%d of the members' accounts are set aside and switched off, because %s: %s, and the account goes on with its data; "+
+				"or, if the person left, a sovereign-admin removes it from the Organization's realm, where it carries the attribute %s (runbook 2.13)", kind.count, kind.why, kind.first, setAsideAttribute))
+		}
+	}
 }
 
 // judge says what becomes of one account.
@@ -209,7 +250,7 @@ func (f *follower) edit(ctx context.Context, u kcUser) bool {
 	path := "/users/" + url.PathEscape(u.ID)
 	var account map[string]any
 	if err := f.get(ctx, path, &account); err != nil {
-		f.fails(u, err)
+		f.fails(f.accounts[u.ID], err)
 		return false
 	}
 	attributes, _ := account["attributes"].(map[string]any)
@@ -223,7 +264,7 @@ func (f *follower) edit(ctx context.Context, u kcUser) bool {
 	account["attributes"] = attributes
 	account["username"], account["email"], account["emailVerified"], account["enabled"] = u.Username, u.Email, u.EmailVerified, u.Enabled
 	if err := f.write(ctx, http.MethodPut, path, account); err != nil {
-		f.fails(u, err)
+		f.fails(f.accounts[u.ID], err)
 		return false
 	}
 	f.accounts[u.ID] = u

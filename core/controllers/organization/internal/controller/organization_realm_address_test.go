@@ -135,8 +135,43 @@ func TestAnAccountGoesWithItsPerson(t *testing.T) {
 		"set aside, then the old address is its person's again": {states: []state{
 			{map[string]string{now: "p1", old: "p2"}, on(old), map[string]string{"p1": "a <> off"}, true, ""},
 			{map[string]string{old: "p1"}, on(old), map[string]string{"p1": "a <" + old + "> admins"}, false, ""}}},
-		"the person left": {states: []state{
-			{map[string]string{now: "p1", second: "p2"}, on(second), map[string]string{}, false, ""}}},
+		// The roster changes first. The controller's groups' step has made a
+		// second person for the new address by then; a sovereign-admin removes
+		// that one and gives the address to the person.
+		"the roster is ahead": {states: []state{
+			{map[string]string{old: "p1", now: "p3"}, on(now), map[string]string{"p1": "a <> off"}, true, ""},
+			{p1now, on(now), map[string]string{"p1": "a <" + now + "> admins"}, false, ""}}},
+		"the roster is ahead, beside another owner": {second: second, states: []state{
+			{map[string]string{old: "p1", now: "p3", second: "p2"}, on(now, second), map[string]string{"p1": "a <> off", "p2": "b <" + second + "> admins"}, true, ""},
+			{map[string]string{now: "p1", second: "p2"}, on(now, second), map[string]string{"p1": "a <" + now + "> admins", "p2": "b <" + second + "> admins"}, false, ""}}},
+		"the roster is ahead and the new address not proven": {second: second, states: []state{
+			{map[string]string{old: "p1", second: "p2"}, append(on(second), RealmMember{Email: now, Group: realmGroupAdmins, Unproven: true}), map[string]string{"p1": "a <> off", "p2": "b <" + second + "> admins"}, true, ""},
+			{map[string]string{now: "p1", second: "p2"}, on(now, second), map[string]string{"p1": "a <" + now + "> admins", "p2": "b <" + second + "> admins"}, false, ""}}},
+		"the roster is ahead and goes back": {states: []state{
+			{map[string]string{old: "p1", now: "p3"}, on(now), map[string]string{"p1": "a <> off"}, true, ""},
+			{map[string]string{old: "p1", now: "p3"}, on(old), map[string]string{"p1": "a <" + old + "> admins"}, false, ""}}},
+		"the roster is ahead and somebody else gets the old address": {states: []state{
+			{map[string]string{old: "p1", now: "p3"}, on(now), map[string]string{"p1": "a <> off"}, true, ""},
+			{map[string]string{old: "p4", second: "p1", now: "p3"}, on(now, old), map[string]string{"p1": "a <> off"}, true, ""},
+			{map[string]string{old: "p4", second: "p1", now: "p3"}, on(now, old, second), map[string]string{"p1": "a <" + second + "> admins"}, false, ""}}},
+		"the roster gets the new address and loses the old one later": {states: []state{
+			{map[string]string{old: "p1", now: "p3"}, on(old, now), map[string]string{"p1": "a <" + old + "> admins"}, false, ""},
+			{map[string]string{old: "p1", now: "p3"}, on(now), map[string]string{"p1": "a <> off"}, true, ""},
+			{p1now, on(now), map[string]string{"p1": "a <" + now + "> admins"}, false, ""}}},
+		"both persons' addresses are ahead at once": {second: second, states: []state{
+			{map[string]string{old: "p1", second: "p2"}, on(now, "other@bank.example"), map[string]string{"p1": "a <> off", "p2": "b <> off"}, true, ""},
+			{map[string]string{now: "p2", "other@bank.example": "p1"}, on(now, "other@bank.example"), map[string]string{"p1": "a <other@bank.example> admins", "p2": "b <" + now + "> admins"}, false, ""}}},
+		// Somebody else came for the person. Nothing says so, and the account
+		// waits until a sovereign-admin removes it, or the person at the
+		// Sovereign.
+		"replaced by another person": {second: second, states: []state{
+			{map[string]string{old: "p1", now: "p3", second: "p2"}, on(now, second), map[string]string{"p1": "a <> off", "p2": "b <" + second + "> admins"}, true, ""},
+			{map[string]string{old: "p1", now: "p3", second: "p2"}, on(second), map[string]string{"p1": "a <> off", "p2": "b <" + second + "> admins"}, true, ""},
+			{map[string]string{now: "p3", second: "p2"}, on(second), map[string]string{"p2": "b <" + second + "> admins"}, false, ""}}},
+		"the person left": {second: second, states: []state{
+			{map[string]string{old: "p1", second: "p2"}, on(second), map[string]string{"p2": "b <" + second + "> admins"}, false, ""}}},
+		"the person left and has another address": {second: second, states: []state{
+			{map[string]string{now: "p1", second: "p2"}, on(second), map[string]string{"p2": "b <" + second + "> admins"}, false, ""}}},
 		"the address is on the roster and nobody proved it": {states: []state{
 			{p1now, []RealmMember{{Email: now, Unproven: true}}, map[string]string{"p1": "a <" + old + "> admins"}, false, ""}}},
 		"the Sovereign has not answered for the old one": {states: []state{
@@ -232,6 +267,32 @@ func TestAnAccountSetAsideComesBackAsItWas(t *testing.T) {
 				t.Errorf("%s: refused %v, waiting %v, come back %+v", name, refused, waiting, a)
 			}
 		}
+	}
+}
+
+// The roster is ahead and its one new owner gets no account yet: the account that
+// stands stays as it is, so that nobody is shut out. What cannot be set aside is
+// said and has no role any more. One that nobody signed in to goes.
+func TestTheRosterAheadShutsNobodyOut(t *testing.T) {
+	const old, now, second = "old@bank.example", "now@bank.example", "second@bank.example"
+	ahead := RealmMember{Email: now, Group: realmGroupAdmins}
+	s := &simRealm{people: map[string]string{old: "p1"}}
+	s.account("a", old, old, "admins", "p1")
+	err := s.pass(t, true, RealmMember{Email: now, Group: realmGroupAdmins, Unproven: true})
+	if got := s.whose()["p1"]; err == nil || !strings.Contains(err.Error(), "no owner has an account") || got != "a <"+old+"> admins" {
+		t.Errorf("no other owner yet: refused %v, the account is %s", err, got)
+	}
+
+	s = &simRealm{people: map[string]string{old: "p1", now: "p3"}, refuse: "PUT /users/a"}
+	s.account("a", old, old, "admins", "p1")
+	s.account("n", second, second, "admins", "")
+	if err = s.pass(t, true, ahead); err == nil || !strings.HasPrefix(err.Error(), old+": this person's account") || s.whose()["p1"] != "a <"+old+"> " || s.accounts["n"] != nil {
+		t.Errorf("not set aside: refused %v, the account is %q, the unused one %+v", err, s.whose()["p1"], s.accounts["n"])
+	}
+	// The new account stands since, and the next pass loses nothing either.
+	s.refuse = ""
+	if err = s.pass(t, true, ahead); err != nil || s.whose()["p1"] != "a <> off" {
+		t.Errorf("the next pass: refused %v, the account is %q", err, s.whose()["p1"])
 	}
 }
 
