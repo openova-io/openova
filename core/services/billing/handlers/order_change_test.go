@@ -385,6 +385,25 @@ func TestChangeOrder_OfADeletedOrganizationIsPaidBack(t *testing.T) {
 	}
 }
 
+// The change was in force when its Organization was deleted, and billing had not
+// heard of it: it is paid back. Set back, the Organization names that order, and
+// the customer can buy the next change; the one after it waits for that.
+func TestChangeOrder_OnePaidBackInForceHoldsNoOtherBack(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch = answers(http.StatusOK, `{"launched":false,"status":"active","change":"applying"}`)
+	id := s.ordered(s.post("key-1", toXL()))
+	s.set(func() { s.applied, s.launch = id, answers(http.StatusOK, `{"launched":false,"status":"deleted"}`) })
+	s.sweep()
+	s.wallet("deleted", store.OrderPaidBack, 100_000_000)
+
+	// The order the Organization was created with.
+	s.exec(`INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at, launch_state, same_purchase_judged)
+		SELECT customer_id, tenant_id, 'm', 0, 'completed', created_at - interval '1 hour', 'launched', true FROM orders`)
+	s.set(func() { s.launch = answers(http.StatusOK, `{"launched":false,"status":"active","change":"applying"}`) })
+	s.ordered(s.post("key-2", toXL()))
+	s.pending(s.post("key-3", toXL()))
+}
+
 // A change that gives nothing up is still a change; an order without one stays
 // what it was on every wire.
 func TestOrderChangeColumn(t *testing.T) {

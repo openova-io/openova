@@ -49,7 +49,10 @@ func refuseOrderTx(ctx context.Context, tx *sql.Tx, order *Order, key *CheckoutK
 //
 // An order whose pay-back began refuses too, whichever it is. One that is paid
 // back refuses for good, because its Organization was closed, unless it was a
-// change: that one was withdrawn and the Organization goes on.
+// change: that one was withdrawn and the Organization goes on. A change may be
+// in force and paid back all the same, when its Organization was deleted before
+// billing heard of it and was set back later. The record names it then, and it
+// counts as applied.
 func refusePendingOrderTx(ctx context.Context, tx *sql.Tx, tenantID, applied string) error {
 	var back string
 	err := tx.QueryRowContext(ctx,
@@ -66,8 +69,8 @@ func refusePendingOrderTx(ctx context.Context, tx *sql.Tx, tenantID, applied str
 	var recent bool
 	err = tx.QueryRowContext(ctx,
 		`SELECT id, created_at > now() - make_interval(secs => $2)
-		   FROM orders WHERE tenant_id = $1 AND status = 'completed'
-		  ORDER BY created_at DESC, id LIMIT 1`, tenantID, unnamedOrderWait.Seconds()).Scan(&newest, &recent)
+		   FROM orders WHERE tenant_id = $1 AND (status = 'completed' OR status = '`+OrderPaidBack+`' AND id::text = $3)
+		  ORDER BY created_at DESC, id LIMIT 1`, tenantID, unnamedOrderWait.Seconds(), applied).Scan(&newest, &recent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

@@ -411,7 +411,10 @@ func (h *Handler) applyChangeOrder(ctx context.Context, id string, launch launch
 	if err != nil {
 		return nil, fmt.Errorf("read the organization: %w", err)
 	}
-	if t == nil || t.Status == statusDeleted || hasOrder(t, bought) {
+	if t != nil && t.Status == statusDeleted {
+		return h.withdrawOfDeleted(ctx, id, bought.OrderID)
+	}
+	if t == nil || hasOrder(t, bought) {
 		return t, nil
 	}
 	if t.Status == statusPendingPayment {
@@ -433,10 +436,27 @@ func (h *Handler) applyChangeOrder(ctx context.Context, id string, launch launch
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("read the organization again: %w", err)
-	case t != nil && t.Status != statusDeleted && !hasOrder(t, bought) && !isOut(t, bought):
+	case t != nil && t.Status == statusDeleted:
+		return h.withdrawOfDeleted(ctx, id, bought.OrderID)
+	case t != nil && !hasOrder(t, bought) && !isOut(t, bought):
 		return nil, errChangeNotThere
 	}
 	return t, nil
+}
+
+// withdrawOfDeleted takes the order off the record of a deleted Organization and
+// returns that record. Billing pays the order back when it hears "deleted", and a
+// sovereign-admin may set the Organization back: the order must not come into
+// force then, nor hold the next one back. An error, also when it was set back
+// meanwhile: nothing is said, and billing offers the order again.
+func (h *Handler) withdrawOfDeleted(ctx context.Context, id, order string) (*store.Tenant, error) {
+	return h.organizations().Change(ctx, id, store.Change{Edit: func(t *store.Tenant) error {
+		if t.Status != statusDeleted {
+			return errChangeNotThere
+		}
+		t.WithdrawOrder(order)
+		return nil
+	}})
 }
 
 // isOut: the order is pending and went to provisioning.

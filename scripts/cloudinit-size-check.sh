@@ -162,7 +162,6 @@ fixture_cp_common() {
     harbor_robot_token                = "harborTESTrobotTESTtoken0001"
     model_upstream_key                = "modelTESTupstreamkey0001"
     handover_jwt_public_key           = "{\"kty\":\"RSA\",\"n\":\"test-modulus\",\"e\":\"AQAB\"}"
-    keycloak_client_secret_salt       = "keycloakTESTsalt0001"
     kubeconfig_bearer_token           = "kubeconfigTESTbearer0001"
     catalyst_api_url                  = "https://console.openova.io/sovereign"
     enable_unattended_upgrades        = true

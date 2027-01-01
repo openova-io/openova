@@ -1,0 +1,113 @@
+{{- /*
+The first calls of a shop, as a Pod of `helm test`: merchant.testShop names the shop it plays. It asks
+by the public name, so the route, the certificate, the gateway and the fence are part of the test, and
+it mounts the token of that shop from the path the shop itself mounts.
+
+No money moves: a step of the test network pays the payment, and the gateway for merchants renders for
+no other network. Each run leaves one played payment, refunded, and its events go to that shop.
+
+A line for each question says what was asked and the code of the answer; the last line holds them all.
+No answer is printed, and curl reads the token from the file, so it stands on no command line. The
+list takes only a period that ended a minute ago, hence the wait before the last question.
+*/ -}}
+{{- with include "ping.merchantTest" . }}
+{{- $shop := get $.Values.merchant.shops . }}
+{{- $token := include "ping.credential" (dict "root" $ "ref" (printf "shop-%s-token" .)) | fromJson }}
+{{- $args := dict "root" $ "component" "merchant-test" "files" (list (merge (dict "file" "token") $token)) }}
+{{- $price := dict "method" "ping" "currency" "USD" "listUnitMinor" 100 "unitMinor" 100 }}
+{{ include "ping.secretClass" $args }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $.Release.Name }}-merchant-test
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    {{- include "ping.podLabels" $args | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 300
+  serviceAccountName: {{ $.Release.Name | quote }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  {{- with $.Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- include "ping.podSecurity" (dict "user" $.Values.jobs.runAsUser "group" $.Values.jobs.runAsGroup) | nindent 4 }}
+  containers:
+    - name: merchant-test
+      image: {{ include "ping.proxied" (dict "root" $ "image" $.Values.jobs.image) | quote }}
+      imagePullPolicy: {{ $.Values.imagePullPolicy }}
+      env:
+        - name: PAY_URL
+          value: {{ printf "https://%s" $.Values.merchant.host | quote }}
+        - name: ORDER
+          value: {{ dict "merchantReference" "helm-test" "description" "Played payment of helm test" "quantity" 1 "prices" (list $price) "returnUrl" (printf "https://%s/" (first $shop.returnDomains)) | toJson | quote }}
+      command: [/bin/sh, -c]
+      args:
+        - |
+          set -u
+          said=''
+          fail() { echo "MERCHANT-TEST fail {{ $.Chart.Name }} $1"; sleep 2; exit 1; }
+          # ask <question> <code> <method> <path> [arguments of curl]: the answer stays in $body
+          ask() {
+            question=$1; want=$2; method=$3; path=$4; shift 4
+            answer=$(curl --silent --show-error --max-time 15 --write-out '%{http_code}' --request "$method" \
+              --header 'Content-Type: application/json' "$@" "$PAY_URL$path")
+            body=${answer%???}; code=${answer#"$body"}
+            echo "$question: $code"
+            why=$(field code)
+            [ "$code" = "$want" ] || fail "$question: $code${why:+ $why}, not $want"
+            said="$said, $question $code"
+          }
+          shop() { ask "$@" --variable token@/run/shop/token --expand-header {{ "'Authorization: Bearer {{token:trim}}'" }}; }
+          # The first value of that name in $body.
+          field() { printf '%s' "$body" | sed -n "s/^[^}]*\"$1\":\"\([A-Za-z0-9_:.-]*\)\".*/\1/p"; }
+          holds() { case "$body" in *"$1"*) ;; *) fail "$question: the answer does not hold $1" ;; esac; }
+          end=$(( $(date +%s) + 60 ))
+          until curl --silent --show-error --max-time 10 --output /dev/null "$PAY_URL/v1/payments"; do
+            [ "$(date +%s)" -lt "$end" ] || fail "no answer from $PAY_URL within 60 seconds"
+            sleep 3
+          done
+          read -r run < /proc/sys/kernel/random/uuid
+          key="Idempotency-Key: $run"
+          ask 'create without a token' 401 POST /v1/payments --header "$key" --data "$ORDER"
+          ask 'with a wrong token' 401 POST /v1/payments --header "$key" --data "$ORDER" --header 'Authorization: Bearer no-such-token'
+          shop 'create' 201 POST /v1/payments --header "$key" --data "$ORDER"
+          payment=$(field id); made=$(field createdAt)
+          [ -n "$payment" ] && [ -n "$made" ] || fail 'create: the answer holds no id or no time'
+          shop 'the same once more' 201 POST /v1/payments --header "$key" --data "$ORDER"
+          [ "$(field id)" = "$payment" ] || fail 'the same once more made a second payment'
+          shop 'its key for another order' 409 POST /v1/payments --header "$key" --data "${ORDER%?},\"buyerLabel\":\"another buyer\"}"
+          holds '"code":"idempotency_key_reused"'
+          shop 'play the payment' 200 POST "/v1/test/payments/$payment/steps" --data '{"step":"pay","method":"ping"}'
+          shop 'read it' 200 GET "/v1/payments/$payment"
+          holds "\"id\":\"$payment\""; holds '"status":"paid"'; holds '"simulated":true'
+          shop 'refund it' 202 POST "/v1/payments/$payment/refunds" --header "$key-refund" --data '{"merchantReference":"helm-test","quantity":1}'
+          refund=$(field id)
+          [ -n "$refund" ] || fail 'refund it: the answer holds no id'
+          shop 'play the refund' 200 POST "/v1/test/payments/$payment/steps" --data "{\"step\":\"succeed_refund\",\"refundId\":\"$refund\"}"
+          holds '"status":"succeeded"'
+          sleep 3
+          before=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          sleep 63
+          shop 'list it' 200 GET "/v1/payments?changedFrom=$made&changedBefore=$before"
+          holds "\"id\":\"$payment\""
+          echo "MERCHANT-TEST pass {{ $.Chart.Name }} ${said#, }"
+          sleep 2
+      resources:
+        {{- toYaml $.Values.jobs.resources | nindent 8 }}
+      securityContext:
+        {{- include "ping.containerSecurity" (dict "readOnly" true) | nindent 8 }}
+      volumeMounts:
+        - name: shop
+          mountPath: /run/shop
+          readOnly: true
+  volumes:
+    {{- include "ping.secretVolume" (merge (dict "volume" "shop") $args) | nindent 4 }}
+{{- end }}

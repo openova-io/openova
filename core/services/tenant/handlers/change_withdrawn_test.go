@@ -3,12 +3,15 @@ package handlers
 // change_withdrawn_test.go: a paid change is either in force or paid back.
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
@@ -125,6 +128,84 @@ func TestAChangeOfAnOrganizationThatIsGone(t *testing.T) {
 	if code, answer := send(h.Routes(), http.MethodPost, strings.Replace(withdrawOrd2, "t-1", "t-9", 1), ""); code != http.StatusNotFound || !strings.Contains(answer, "tenant not found") {
 		t.Errorf("no record: %d %s", code, answer)
 	}
+}
+
+// setTheStatus is the sovereign-admin's deletion of the Organization, or its return.
+func setTheStatus(t *testing.T, h *Handler, status string) {
+	t.Helper()
+	if _, err := h.organizations().Change(t.Context(), "t-1", store.Change{Edit: func(o *store.Tenant) error {
+		o.Status = status
+		return nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Billing pays a change back when an offer of it is answered "deleted". Set back,
+// the Organization never gets that change and takes the next one.
+func TestAChangeAnsweredDeletedIsWithdrawnForGood(t *testing.T) {
+	deleted := func(t *testing.T, h *Handler, db *fakeDatabase) {
+		t.Helper()
+		if code, answer := offerOrder(t, h, ord2); code != http.StatusOK || answer["status"] != statusDeleted || answer["order_id"] != nil {
+			t.Fatalf("the offer after the deletion: %d %v", code, answer)
+		}
+		if org := theOrg(t, db); org.PendingOrder != nil || org.Status != statusDeleted {
+			t.Errorf("the record when billing heard it: %+v", org)
+		}
+		setTheStatus(t, h, statusActive)
+	}
+	started := func(t *testing.T) (*Handler, *fakeDatabase) {
+		t.Helper()
+		h, db, _ := changeService(t, ownersOrg())
+		offered(t, h, "applying")
+		setTheStatus(t, h, statusDeleted)
+		deleted(t, h, db)
+		return h, db
+	}
+	next := strings.NewReplacer("ord-2", "ord-3", "11-02", "11-03").Replace(ord2)
+
+	t.Run("the next one is charged and applied", func(t *testing.T) {
+		h, db := started(t)
+		if code, answer := offerOrder(t, h, next); code != http.StatusOK || answer["change"] != "applying" {
+			t.Errorf("the next order: %d %v", code, answer)
+		}
+		orderEnds(t, h, "ord-3", "")
+		if org := theOrg(t, db); org.OrderID != "ord-3" {
+			t.Errorf("the record names %q, want ord-3", org.OrderID)
+		}
+	})
+	t.Run("a late success of it changes nothing", func(t *testing.T) {
+		h, db := started(t)
+		orderEnds(t, h, "ord-2", "")
+		if code, answer := offerOrder(t, h, ord2); code != http.StatusServiceUnavailable {
+			t.Errorf("offered late: %d %v", code, answer)
+		}
+		if org := theOrg(t, db); org.OrderID != "ord-1" || org.PlanID != "s" || org.PendingOrder != nil {
+			t.Errorf("record = %+v, want it without the change that was paid back", org)
+		}
+	})
+	t.Run("deleted while it is offered", func(t *testing.T) {
+		h, db, sent := changeService(t, ownersOrg())
+		h.Producer = &deletesMeanwhile{db, sent}
+		deleted(t, h, db)
+	})
+	t.Run("nothing is said when it is not written", func(t *testing.T) {
+		h, _, _ := changeService(t, on(statusActive, nil))
+		if written, err := h.withdrawOfDeleted(t.Context(), "t-1", "ord-2"); !errors.Is(err, errChangeNotThere) {
+			t.Errorf("set back meanwhile: %+v, %v", written, err)
+		}
+	})
+}
+
+// deletesMeanwhile: the Organization is deleted while the order is handed over.
+type deletesMeanwhile struct {
+	db *fakeDatabase
+	*recordingProducer
+}
+
+func (p *deletesMeanwhile) Publish(ctx context.Context, topic string, e *events.Event) error {
+	p.db.set("tenants", "t-1", "status", statusDeleted)
+	return p.recordingProducer.Publish(ctx, topic, e)
 }
 
 // The owner's own record says that his paid change is not in force yet: which
