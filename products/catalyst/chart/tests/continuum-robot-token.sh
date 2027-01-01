@@ -99,7 +99,8 @@ case "$*" in
   *"/version"*) printf 403 ;;
   *"/repos/gone/catalyst-tenant/collaborators/"*) printf '{"message":"not found"}\n404' ;;
   *"/collaborators/"*) printf '\n%s' "${GRANT:-204}" ;;
-  *"/admin/orgs?limit=50&page=1") printf '[{"id":1,"name":"acme","full_name":"A \\"name\\":\\"x\\" Corp","username":"acme"},{"id":2,"name":"gone","full_name":"","username":"gone"}]\n%s' "${ORGS:-200}" ;;
+  *"/admin/orgs?"*"page=${REPEATED:-none}") printf '[{"id":3,"name":"held-org","full_name":"Held","username":"held-org"}]\n200' ;;
+  *"/admin/orgs?"*"page=1") if [ -n "${NO_ORGS:-}" ]; then printf '[]\n200'; else printf '[{"id":1,"name":"acme","full_name":"A \\"name\\":\\"x\\" Corp","username":"acme"},{"id":2,"name":"gone","full_name":"","username":"gone"}]\n%s' "${ORGS:-200}"; fi ;;
   *"/admin/orgs?limit=50&page=2") printf '[{"id":3,"name":"held-org","full_name":"Held","username":"held-org"}]\n200' ;;
   *"/admin/orgs?"*) printf '[]\n200' ;;
   *"/users/gitea_admin/tokens"*) printf '{"sha1":"minted-admin"}' ;;
@@ -211,5 +212,12 @@ for refused in GRANT=422 GRANT=500 ORGS=500; do
   ! grep -qF '/tokens' "$tmp/args" || fail "$refused: a token is minted"
   ! robot_written || fail "$refused: the Job writes a token"
 done
+
+echo "[continuum-robot-token] Case 9: the list of Organizations ends at its empty page, also at once, and a server that repeats a page fails the Job"
+(export NO_ORGS=1; run fresh "" "" 201 404) || { cat "$tmp/out" >&2; fail "the Job fails on a Git server without an Organization"; }
+[ "$(granted)" = "openova/sovereign-regions " ] || fail "without an Organization the robot was given access to '$(granted)'"
+if (export REPEATED=3; run upgrade kept-admin "" 201 404); then fail "the Job succeeds on a list that repeats its page"; fi
+grep -qF 'FATAL: the Git server answers page 3' "$tmp/out" || { cat "$tmp/out" >&2; fail "the Job does not say that the list repeats its page"; }
+! robot_written || fail "the Job writes a token while the list does not end"
 
 echo "[continuum-robot-token] PASS"
