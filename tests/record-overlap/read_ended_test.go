@@ -102,6 +102,33 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 	}
 }
 
+// The order of a free name reads twice at least: before its record is written and
+// after it. Whichever read does not end, the customer is told to try again and no
+// record of his holds the name.
+func TestAnOrderWhoseReadDoesNotEndHoldsNoName(t *testing.T) {
+	db := newDatabase(t)
+	h := shop(t, store.New(client, db))
+	order := request{`{"slug":"acme","name":"Acme"}`, owner,
+		func(h *handlers.Handler) http.HandlerFunc { return h.CreateOrg }}
+	nth := 1
+	for ; ; nth++ {
+		answer, ended := order.whoseReadEnds(t, h, "", nth)
+		if !ended {
+			break
+		}
+		if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), "again") {
+			t.Errorf("the time ran out during read %d: answered %d %s, want 503 and to try again",
+				nth, answer.Code, strings.TrimSpace(answer.Body.String()))
+		}
+		if n, m := count(t, db, "tenants", bson.D{}), count(t, db, "members", bson.D{}); n != 0 || m != 0 {
+			t.Errorf("the time ran out during read %d: %d records and %d member rows are left, want none", nth, n, m)
+		}
+	}
+	if nth-1 < 2 {
+		t.Errorf("the time ran out during %d reads, want at least 2", nth-1)
+	}
+}
+
 // whoseReadEnds sends the request and lets its time run out while its nth read
 // is on the way. false: the request does not wait for that many reads.
 func (q request) whoseReadEnds(t *testing.T, h *handlers.Handler, id string, nth int) (*httptest.ResponseRecorder, bool) {

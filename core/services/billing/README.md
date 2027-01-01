@@ -325,7 +325,9 @@ request, the tenant service before an administrator launches one.
 `GET /billing/internal/organizations/{id}/paid` answers the organizations
 service alone: 200 `{"organization_id", "paid": true|false}`, and nothing else
 about the order. It asks before it gives the name of an order away that waited
-too long for its payment; without this answer it keeps the name. The caller is
+too long for its payment; without this answer it keeps the name. An order that is
+being paid back is `"paid": true` until the money is back, because its pay-back
+closes the record of the Organization first. The caller is
 judged as on the debit port below, by a TokenReview, with the audience
 `billing-internal` and the one account
 `system:serviceaccount:org-services:organizations`; no session token opens the
