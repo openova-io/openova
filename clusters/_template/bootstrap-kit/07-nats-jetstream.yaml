@@ -40,7 +40,7 @@ spec:
   test:
     enable: true
     ignoreFailures: true
-    # The function test waits for the stream add itself until 60 seconds before
+    # The function test waits for its stream and reader until 60 seconds before
     # its bound T, the install timeout below, stated once as
     # values.functionTest.timeoutSeconds (docs/RUNBOOKS.md section 4.5).
     timeout: 15m

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,17 @@ func base() (register, accounts, map[string]bool) {
 }
 
 func source(string) (string, error) { return `Group: "mail", Group: "second"`, nil }
+
+// A reader's name counts in single quotes too: a gate check is TypeScript.
+func TestTheNameOfAReaderInEitherQuotes(t *testing.T) {
+	reg, acc, used := base()
+	for text, ok := range map[string]bool{`const READER = 'mail'`: true, `Group: "mail"`: true, `'mailer' "mails" mail`: false} {
+		_, wrong := judge(reg, acc, func(string) (string, error) { return text, nil }, used)
+		if (len(wrong) == 0) != ok {
+			t.Errorf("source %q: %v, want accepted %t", text, wrong, ok)
+		}
+	}
+}
 
 func TestRightsComeFromTheRegister(t *testing.T) {
 	reg, acc, used := base()
@@ -235,5 +247,44 @@ func TestEveryConnectionSignsIn(t *testing.T) {
 	}
 	if found < 10 {
 		t.Errorf("found %d connections to the bus, want the services', the controllers' and catalyst-api's", found)
+	}
+}
+
+// Every check, test and script that runs the bus's own tool in the toolbox signs in.
+func TestEveryUseOfTheToolboxSignsIn(t *testing.T) {
+	root := "../../../.."
+	runs := regexp.MustCompile(`(?:deploy/|deployment/|pod/)nats[a-z-]*-box`)
+	found := 0
+	for _, top := range []string{"core", "products", "platform", "scripts", "tests", "tools", "clusters", "infra", ".github"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && d.Name() == "node_modules" {
+				return filepath.SkipDir
+			}
+			// A test's fake of the toolbox reads no bus.
+			if d.IsDir() || d.Type()&fs.ModeSymlink != 0 || strings.HasSuffix(p, "_test.go") {
+				return nil
+			}
+			text, err := os.ReadFile(p) // #nosec G304 G122 -- a file of this repository's tree
+			if err != nil {
+				return err
+			}
+			if !runs.Match(text) {
+				return nil
+			}
+			found++
+			if !strings.Contains(string(text), "NATS_SIGNIN_FILE") || !strings.Contains(string(text), `--inbox-prefix "_INBOX_$NATS_USER"`) {
+				t.Errorf("%s runs the tool of the bus without the account of the toolbox", p)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found < 2 {
+		t.Errorf("found %d users of the toolbox, want the two checks that read an event", found)
 	}
 }

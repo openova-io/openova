@@ -378,7 +378,7 @@ func judge(reg register, acc accounts, source func(string) (string, error), used
 				text, err := source(r.In)
 				if err != nil {
 					bad("account %s: %s: %v", a.Name, id, err)
-				} else if !strings.Contains(text, `"`+id+`"`) {
+				} else if !strings.Contains(text, `"`+id+`"`) && !strings.Contains(text, "'"+id+"'") {
 					bad("account %s: %s does not hold the name %q", a.Name, r.In, id)
 				}
 			}

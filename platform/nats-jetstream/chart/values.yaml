@@ -178,7 +178,22 @@ nats:
   # true`) is a separate workload whose base container template ships NO
   # resources. Set them via `natsBox.container.merge` so its single container
   # carries requests.
+  # Its service account reads the password of the account gate-check (contract
+  # C3): the checks of an installation run `nats` in this Pod to read the two
+  # events that account may read. The password is a mounted file; nothing in the
+  # Pod holds it in its environment.
   natsBox:
+    serviceAccount:
+      enabled: true
+      merge: { automountServiceAccountToken: false }
+    podTemplate:
+      merge:
+        spec: { automountServiceAccountToken: false }
+      patch:
+        - op: add
+          path: /spec/volumes/-
+          value:
+            $tplYaml: '{{ include "openova.bus.volume" (dict "account" "gate-check") | fromYamlArray | first | toYaml }}'
     container:
       # #4347 — route the nats-box image through the Harbor dockerhub proxy
       # (`harbor-proxy-pull` Enforce). `natsio/nats-box` is a namespaced
@@ -190,6 +205,15 @@ nats:
         # The subchart's own default, written here because the function test of
         # a product's instance reads it while the subchart is off.
         tag: 0.14.3
+      patch:
+        - op: add
+          path: /env
+          value:
+            $tplYaml: '{{ include "openova.bus.env" (dict "account" "gate-check") }}'
+        - op: add
+          path: /volumeMounts/-
+          value:
+            $tplYaml: '{{ include "openova.bus.volumeMount" (dict "account" "gate-check") | fromYamlArray | first | toYaml }}'
       merge:
         resources:
           requests: { cpu: 10m, memory: 32Mi }

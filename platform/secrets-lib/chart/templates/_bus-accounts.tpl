@@ -24,6 +24,7 @@ accounts:
   model-meter: {namespace: model-gateway, serviceAccount: model-meter, epoch: 1}
   chargeback: {namespace: chargeback, serviceAccount: chargeback, epoch: 1}
   falcosidekick: {namespace: falco, serviceAccount: falco-falcosidekick, epoch: 1}
+  gate-check: {namespace: nats-system, serviceAccount: nats-jetstream-box, epoch: 1}
   stream-controller: {namespace: nats-system, serviceAccount: jetstream-controller, epoch: 1}
   function-test: {namespace: nats-system, serviceAccount: nats-function-test, epoch: 1}
 {{- end -}}

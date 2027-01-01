@@ -1,7 +1,7 @@
 {{- /*
 The accounts of the platform's message bus (_bus.tpl, contract C3): their list
 in the server's configuration, their passwords in the secret store, and the
-mounts of the three workloads of this namespace.
+mounts of the workloads of this namespace.
 
 The birth Job of platform/secrets-lib writes each password once, in a place that
 the server's service account and the one workload of the account can read, and no
@@ -71,6 +71,9 @@ metadata:
 automountServiceAccountToken: false
 ---
 {{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "function-test") }}
+---
+# The toolbox holds the account of the gate's checks (values.yaml, nats.natsBox).
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "gate-check") }}
 ---
 # The login of the JetStream controller; the Stream object names it.
 apiVersion: jetstream.nats.io/v1beta2
