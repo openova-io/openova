@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-const folder = tree + "clusters/_template/bootstrap-secrets/"
+const folder = tree + "clusters/_template/"
 
 // rule is one rule of a Role or a ClusterRole.
 type rule struct {
@@ -242,7 +242,7 @@ func TestAnAccountThatCannotBeTakenAwayIsAFailure(t *testing.T) {
 
 // The name in the command, in the manifest and in Minimum is one.
 func TestTheStepIsNamedAfterTheVersionItBrings(t *testing.T) {
-	raw, err := os.ReadFile(folder + "flux-first.yaml")
+	raw, err := os.ReadFile(folder + "bootstrap-secrets/flux-first.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

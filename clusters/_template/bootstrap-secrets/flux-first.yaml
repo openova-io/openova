@@ -1,13 +1,13 @@
 # The installation's Flux moves before the kit (CTL-833).
 #
 # The kit uses fields that only Flux 2.8 declares, and an older Flux refuses the
-# whole kit for one of them, bp-flux included. The folder flux-first holds a Job
+# whole kit for one of them, bp-flux included. The folder ../flux-first holds a Job
 # that gives bp-flux the spec of the release and ends once the new controllers
 # run, and the account it does that with. This Kustomization applies it. The
 # Kustomization bootstrap-secrets waits for this one, and the kit for that.
 #
 # The account lives as long as the step (SEC-656). As its last act the Job sets
-# spec.components of this object to [moved]; the component flux-first/moved takes
+# spec.components of this object to [moved]; the component ../flux-first/moved takes
 # the Job and the account out of the folder, and Flux prunes them. So this file
 # never states spec.components: Flux would write its own value over the Job's.
 # The name carries the version the step brings (Minimum in
@@ -21,7 +21,7 @@ metadata:
 spec:
   interval: 5m
   retryInterval: 1m
-  path: ./clusters/_template/bootstrap-secrets/flux-first
+  path: ./clusters/_template/flux-first
   prune: true
   sourceRef:
     kind: OCIRepository
