@@ -23,8 +23,10 @@
 // repeat of the same order commits nothing new and answers "already-accepted"
 // with the first answer's result; another order for a taken name is told so
 // with 409, and so is the same order sent with another tenant id than the one
-// the file's label openova.io/tenant-id holds. A repeat also commits the
-// initial Applications the first call could not commit yet.
+// the file's label openova.io/tenant-id holds. A repeat is also a new launch of
+// the same Organization, by its openova.io/tenant-id, when one of the two names
+// no order. A repeat also commits the initial Applications the first call could
+// not commit yet.
 //
 // One thing of an accepted order may still change here: an owner address the
 // identity server refuses. The order's customer corrects it, the same order
@@ -386,6 +388,19 @@ func orderOf(obj *unstructured.Unstructured) string {
 	return "tenant " + obj.GetLabels()[tenantIDLabel]
 }
 
+// sameOrder: obj asks for the Organization that file holds. Every launch of an
+// Organization is an event of its own, so of two launches of one Organization
+// the event ids differ and say nothing; two different orders do.
+func sameOrder(file, obj *unstructured.Unstructured) bool {
+	if orderOf(file) == orderOf(obj) {
+		return true
+	}
+	held, _, _ := unstructured.NestedString(file.Object, "spec", "commerce", "orderID")
+	asked, _, _ := unstructured.NestedString(obj.Object, "spec", "commerce", "orderID")
+	tenant := obj.GetLabels()[tenantIDLabel]
+	return (held == "" || asked == "") && tenant != "" && file.GetLabels()[tenantIDLabel] == tenant
+}
+
 // accept commits the file of obj once per order. It returns the file as Git
 // holds it and the answer's Organization part; a refusal is written here.
 func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Deps, obj *unstructured.Unstructured) (*unstructured.Unstructured, Answer, bool) {
@@ -395,7 +410,7 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 	ans := Answer{Organization: slug, Order: order, Path: intent.OrganizationPath(d.FQDN, slug)}
 	for try := 0; try < 2; try++ {
 		file, _, err := intent.ReadOrganization(ctx, d, slug)
-		if err == nil && sameOrder(file, obj) && orgname.CheckAddress(ownerEmail(file)) != "" {
+		if err == nil && correctsOrder(file, obj) && orgname.CheckAddress(ownerEmail(file)) != "" {
 			corrected, changeID, err := correctOwner(ctx, d, obj)
 			if err != nil {
 				intent.WriteRefusal(w, err)
@@ -405,13 +420,14 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 			return corrected, ans, true
 		}
 		switch {
-		case err == nil && orderOf(file) != order:
+		case err == nil && !sameOrder(file, obj):
 			refuse(w, http.StatusConflict, "organization-taken", fmt.Sprintf("Organization %s exists, accepted for %s; %s is not accepted and nothing was committed", slug, orderOf(file), order))
 			return nil, ans, false
 		case err == nil && file.GetLabels()[tenantIDLabel] != obj.GetLabels()[tenantIDLabel]:
 			refuse(w, http.StatusConflict, "not-the-organization", fmt.Sprintf("Organization %s belongs to another id than the one this call names; %s is not accepted and nothing was committed", slug, order))
 			return nil, ans, false
 		case err == nil:
+			ans.Order = orderOf(file)
 			ans.Status, ans.ChangeID = "already-accepted", file.GetAnnotations()[intent.ChangeIDAnnotation]
 			return file, ans, true
 		case !errors.Is(err, gitwrite.ErrNotFound):
@@ -442,10 +458,10 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 	return nil, ans, false
 }
 
-// sameOrder tells whether file was accepted for the order of obj: both carry
-// the same tenant, and the same order. A corrected order comes in a new
+// correctsOrder tells whether obj may correct the owner's address in file: both
+// carry the same tenant, and the same order. A corrected order comes in a new
 // tenant.created event, so for an order known by its event the tenant is enough.
-func sameOrder(file, obj *unstructured.Unstructured) bool {
+func correctsOrder(file, obj *unstructured.Unstructured) bool {
 	tenant := obj.GetLabels()[tenantIDLabel]
 	return tenant != "" && file.GetLabels()[tenantIDLabel] == tenant &&
 		(orderOf(file) == orderOf(obj) || strings.HasPrefix(orderOf(file), "event "))

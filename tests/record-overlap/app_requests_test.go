@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,7 +30,8 @@ type appChanges struct {
 	org    string
 	slug   string // of paidApp in the catalog
 	h      *handlers.Handler
-	sent   []*events.Event // what the console's requests handed over
+	mu     sync.Mutex
+	sent   []*events.Event // what the services handed over
 	onSend func()          // runs in the middle of a hand-over
 }
 
@@ -37,6 +39,8 @@ func (a *appChanges) Publish(_ context.Context, _ string, e *events.Event) error
 	if a.onSend != nil {
 		a.onSend()
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.sent = append(a.sent, e)
 	return nil
 }
@@ -121,7 +125,7 @@ func (oneByOne) Close() {}
 
 func (a *appChanges) deliver(es ...*events.Event) {
 	a.t.Helper()
-	must(a.t, (&handlers.ConsumerHandler{Store: a.s}).Start(a.t.Context(), oneByOne(es)))
+	must(a.t, (&handlers.ConsumerHandler{Store: a.s, Producer: a}).Start(a.t.Context(), oneByOne(es)))
 }
 
 func (a *appChanges) want(when string, onRecord bool, state string) {

@@ -23,7 +23,7 @@ func copyOf(t *Tenant) (*Tenant, error) {
 }
 
 // appFields are what the record holds about its apps (app_requests.go).
-var appFields = []string{"apps", "app_states", "app_requests", "app_undos"}
+var appFields = []string{"apps", "app_states", "app_requests", "app_ended", "app_undos"}
 
 // changedFields is the update that makes the record before into after. It names
 // only the fields that differ, so a change leaves every other field alone, and
@@ -31,7 +31,7 @@ var appFields = []string{"apps", "app_states", "app_requests", "app_undos"}
 // plain $set of the whole record would leave the old value there. The subdomain
 // is always named: a stored one that is not the slug is read as the slug
 // (Tenant.UnmarshalBSON), so the difference does not show here. For the same
-// reason the four fields of an app are named together when a request was read as
+// reason the five fields of an app are named together when a request was read as
 // taken back: one of them alone would leave the others with the lost request.
 func changedFields(before, after *Tenant) bson.D {
 	set, unset := bson.D{}, bson.D{}

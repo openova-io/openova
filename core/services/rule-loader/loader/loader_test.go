@@ -483,8 +483,8 @@ func TestReadiness(t *testing.T) {
 
 // TestSyncLoadsTheObjectives: the platform's objectives, the files of
 // clusters/_template/sovereign-region/observability/, each become their ruler namespace with
-// every rule of the file, its absent alert included; so does the file of the
-// alerts on the databases' archives.
+// every rule of the file, its absent alert included; so do the files of the
+// alerts on the databases' archives and on the outbox.
 func TestSyncLoadsTheObjectives(t *testing.T) {
 	dir := "../../../../clusters/_template/sovereign-region/observability"
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
@@ -528,8 +528,11 @@ func TestSyncLoadsTheObjectives(t *testing.T) {
 			}
 		}
 		want := []string{"SLOErrorBudgetBurnFast", "SLOErrorBudgetBurnSlow", "SLOIndicatorAbsent"}
-		if o.Metadata.Name == "database-archive" {
+		switch o.Metadata.Name {
+		case "database-archive":
 			want = []string{"DatabaseArchiveFailing", "DatabaseArchiveWaiting"}
+		case "event-outbox":
+			want = []string{"EventOutboxStandsStill"}
 		}
 		if o.Metadata.Name == "audit-record-waiting" {
 			want = []string{"AuditRecordWaiting"}

@@ -42,37 +42,40 @@ func notYetAt(field string, at time.Time) bson.E {
 // state. Like the two methods after it, it returns false and changes nothing
 // when an event of the same or a later time was already applied to this
 // application, or when there is no such record.
-func (s *Store) ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
-	return s.applyAppEvent(ctx, tenantID, appID, at, bson.D{
+func (s *Store) ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error) {
+	return s.applyAppEvent(ctx, tenantID, appID, at, tell, bson.D{
 		{Key: "$addToSet", Value: bson.D{{Key: "apps", Value: appID}}},
 		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}, {Key: "app_undos." + appID, Value: ""}}},
 	})
 }
 
 // ApplyAppRemoved takes the application and its state off the record.
-func (s *Store) ApplyAppRemoved(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
-	return s.applyAppEvent(ctx, tenantID, appID, at, bson.D{
+func (s *Store) ApplyAppRemoved(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error) {
+	return s.applyAppEvent(ctx, tenantID, appID, at, tell, bson.D{
 		{Key: "$pull", Value: bson.D{{Key: "apps", Value: appID}}},
 		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}, {Key: "app_undos." + appID, Value: ""}}},
 	})
 }
 
 // ApplyAppFailed marks the application's state as failed.
-func (s *Store) ApplyAppFailed(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
-	return s.applyAppEvent(ctx, tenantID, appID, at, bson.D{
+func (s *Store) ApplyAppFailed(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error) {
+	return s.applyAppEvent(ctx, tenantID, appID, at, tell, bson.D{
 		{Key: "$set", Value: bson.D{{Key: "app_states." + appID, Value: "failed"}}},
 		{Key: "$unset", Value: bson.D{{Key: "app_undos." + appID, Value: ""}}},
 	})
 }
 
 // applyAppEvent runs one conditional change for one application: the change
-// itself and the event's time, or nothing.
-func (s *Store) applyAppEvent(ctx context.Context, tenantID, appID string, at time.Time, update bson.D) (bool, error) {
+// itself, the event's time and the results that are to be told, or nothing.
+func (s *Store) applyAppEvent(ctx context.Context, tenantID, appID string, at time.Time, tell []AppResult, update bson.D) (bool, error) {
 	o, err := s.LockOrganization(ctx, tenantID)
 	if err != nil {
 		return false, err
 	}
 	defer o.Release()
+	if len(tell) > 0 {
+		update = withField(update, "$push", "app_results", bson.D{{Key: "$each", Value: tell}})
+	}
 	at = eventTime(at)
 	field := appEventTimesField + "." + appID
 	applied, err := o.update(ctx, bson.D{{Key: "_id", Value: tenantID}, notYetAt(field, at)}, func(*Tenant) bson.D {

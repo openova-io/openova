@@ -211,6 +211,37 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-arsvp",
+    "slug": "arsvp",
+    "title": "ARSVP",
+    "summary": "Clean pages for the ARSVP reading extension, also where its own clean-up fails.",
+    "icon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect x='4' y='4' width='120' height='120' rx='28' fill='%230f1115'/%3E%3Cpath d='M64 26v12M64 90v12' stroke='%23e6e6e6' stroke-width='7' stroke-linecap='round'/%3E%3Crect x='38' y='55' width='64' height='18' rx='9' fill='%237aa7ff'/%3E%3Crect x='17' y='59' width='14' height='10' rx='5' fill='%237aa7ff'/%3E%3C/svg%3E",
+    "tagline": null,
+    "tags": [
+      "reading",
+      "accessibility",
+      "browser-extension"
+    ],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-axon"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-aws-cloud-controller",
     "slug": "aws-cloud-controller",
     "title": "AWS cloud controller",
@@ -4513,6 +4544,7 @@ export const TOPOLOGY_BY_ID: Readonly<Record<string, BlueprintTopology>> = Objec
 export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/agenity/blueprint.yaml",
   "platform/agents-service-management/blueprint.yaml",
+  "platform/arsvp/blueprint.yaml",
   "platform/aws-cloud-controller/blueprint.yaml",
   "platform/aws-ebs-csi/blueprint.yaml",
   "platform/axon/blueprint.yaml",

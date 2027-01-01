@@ -108,7 +108,10 @@ func (h *Handler) sendLaunch(ctx context.Context, t *store.Tenant) error {
 // launch has that workflow from billing's order.placed, which is not sent
 // again because it also mails the receipt.
 //
-// An error means tenant.created did not go out; nothing else was sent then.
+// An error means that not everything went out. The launch is announced again as a
+// whole then; what did go out is known by its order and its keys. The error is
+// errCartNotSent when tenant.created went out and an install of the cart did
+// not: the Organization is being made.
 func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run string) error {
 	if t == nil {
 		return nil
@@ -147,6 +150,7 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 	if run != "" {
 		payload.LaunchRun, payload.Apps = run, t.Apps
 	}
+	payload.AppRequest = t.LaunchAppRequest()
 	evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, payload)
 	if err != nil {
 		return fmt.Errorf("tenant.created for %s: %w", t.ID, err)
@@ -160,9 +164,14 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 	// Funnel cart-placement (#4360): render each deployable cart app into the
 	// per-Org gitops tree. Absent here, the customer's purchased apps never land
 	// (the vcluster/apps tree carried only networkpolicy.yaml).
-	h.dispatchFunnelCartInstall(ctx, t, run)
+	if err := h.dispatchFunnelCartInstall(ctx, t, run); err != nil {
+		return fmt.Errorf("%w for %s: %w", errCartNotSent, t.ID, err)
+	}
 	return nil
 }
+
+// errCartNotSent: the broker took tenant.created and not every install of the cart.
+var errCartNotSent = store.ErrCartNotSent
 
 // InternalLaunchTenant transitions a DEFERRED (pending_payment) Org to
 // provisioning and fires its launch — the settlement gate for #4956. It is
@@ -215,7 +224,12 @@ func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore
 	if err != nil {
 		slog.Error("internal launch: not launched, billing tries again",
 			"tenant_id", id, "order_id", launch.OrderID, "error", err)
-		respond.Error(w, http.StatusServiceUnavailable, "the Organization could not be launched, try again")
+		// Billing keeps `announced`: from then on the customer may have used the
+		// Organization, and no money goes back by itself.
+		respond.JSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":     "the Organization could not be launched, try again",
+			"announced": errors.Is(err, errCartNotSent),
+		})
 		return
 	}
 	if t != nil {

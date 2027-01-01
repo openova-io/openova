@@ -7,7 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
+
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
 // Billing's own part in the erasure of a customer (BSS-622). Billing answers
@@ -61,10 +62,16 @@ var erasureMentions = []erasureMention{
 	{"credit_ledger", "reason", false},
 	{"credit_ledger", "metadata", true},
 	{"customer_erasures", "requested_by", false},
+	{"order_pay_backs", "requested_by", false},
+	{"order_pay_backs", "reason", false},
 	{"event_outbox", "ce_subject", false},
 	{"event_outbox", "payload", true},
 	{"event_outbox", "last_error", false},
 }
+
+// erasurePaidOrder selects the orders d that were paid, also one whose payment
+// went back to the wallet since: both are the record of a purchase.
+const erasurePaidOrder = `d.status IN ('completed', '` + OrderPaidBack + `')`
 
 // erasureOrderAt is the date the keeping time of an order counts from: the
 // last entry of the credit account that names it, so the order of an
@@ -76,7 +83,7 @@ const erasureOrderAt = `GREATEST(d.created_at, (SELECT max(l.created_at) FROM cr
 // on: a paid one, or one the credit account names, whose Organization was not
 // reported deleted. It has no end day, however old it is.
 const erasureOrderRuns = `(NOT EXISTS (SELECT 1 FROM deleted_organizations g WHERE g.tenant_id = d.tenant_id)
-	AND (d.status = 'completed' OR EXISTS (SELECT 1 FROM credit_ledger l
+	AND (` + erasurePaidOrder + ` OR EXISTS (SELECT 1 FROM credit_ledger l
 		WHERE l.customer_id = d.customer_id AND lower(l.order_id) = d.id::text)))`
 
 // erasureCustomerRuns is true while customer $1 has such an order: the next
@@ -97,12 +104,12 @@ var erasureRecords = []struct {
 	what, table, at, only, runs, reason string
 	whole, optional                     bool
 }{
-	{what: "paid orders", table: "orders", at: erasureOrderAt, only: " AND d.status = 'completed'", runs: erasureOrderRuns, reason: erasureOrderReason},
+	{what: "paid orders", table: "orders", at: erasureOrderAt, only: " AND " + erasurePaidOrder, runs: erasureOrderRuns, reason: erasureOrderReason},
 	{what: "entries of the credit account", table: "credit_ledger", at: "d.created_at", runs: erasureCustomerRuns, reason: erasureLedgerReason, whole: true},
 	{what: "redeemed vouchers", table: "promo_redemptions", at: "d.created_at", runs: erasureCustomerRuns, reason: erasureLawReason + erasureEachReason},
 	{what: "invoices of the former card checkout", table: "invoices", at: "d.created_at", runs: "false", reason: erasureLawReason + erasureEachReason, optional: true},
 	{what: "subscriptions of the former card checkout", table: "subscriptions", at: "d.updated_at", runs: "false", reason: erasureLawReason + erasureEachReason, optional: true},
-	{what: erasureUnpaidOrders, table: "orders", at: erasureOrderAt, only: " AND d.status <> 'completed'", runs: erasureOrderRuns, reason: erasureUnpaidReason},
+	{what: erasureUnpaidOrders, table: "orders", at: erasureOrderAt, only: " AND NOT " + erasurePaidOrder, runs: erasureOrderRuns, reason: erasureUnpaidReason},
 }
 
 // EraseCustomer erases the person of a recorded erasure from billing's rows
@@ -152,13 +159,7 @@ func (s *Store) EraseCustomer(ctx context.Context, erasureID string) error {
 			return fmt.Errorf("store: erase: keep answer: %w", err)
 		}
 	}
-	eventID, err := newOutboxID(time.Now())
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO event_outbox (id, subject, payload) VALUES ($1, $2, $3)`,
-		eventID, ErasureAnsweredSubject, answer); err != nil {
+	if _, err := outbox.InsertTx(ctx, tx, ErasureAnsweredSubject, answer); err != nil {
 		return fmt.Errorf("store: erase: write outbox: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -219,7 +220,7 @@ func (e *ownErasure) personalFields(ctx context.Context) error {
 
 // mentions replaces the address in the records that stay by the pseudonym of
 // the erasure: what was done stays readable, not who did it. Who retired a
-// voucher or requested an erasure may be written as the user id instead.
+// voucher, requested an erasure or paid an order back may be written as the user id instead.
 func (e *ownErasure) mentions(ctx context.Context) error {
 	if _, err := e.tx.ExecContext(ctx, erasureTakesTheGate); err != nil {
 		return fmt.Errorf("store: erase: wait for the writers under way: %w", err)
@@ -231,6 +232,7 @@ func (e *ownErasure) mentions(ctx context.Context) error {
 	for _, query := range []string{
 		`UPDATE promo_codes SET revoked_by = $2 WHERE revoked_by = $1` + otherAccount,
 		`UPDATE customer_erasures SET requested_by = $2 WHERE requested_by = $1` + otherAccount,
+		`UPDATE order_pay_backs SET requested_by = $2 WHERE requested_by = $1` + otherAccount,
 	} {
 		if err := e.remove(ctx, what, query, e.userID, alias); err != nil {
 			return err

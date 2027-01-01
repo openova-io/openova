@@ -107,6 +107,20 @@ export function toggleApp(appId: string): CartState {
 }
 
 /**
+ * Drop the applications the catalog does not offer (any more) from the stored
+ * cart. No step shows such an entry, so the customer could not remove it, and
+ * the order that names it is refused.
+ */
+export function keepOfferedApps(offered: string[]): CartState {
+  const cart = readCart();
+  const apps = cart.apps.filter((id) => offered.includes(id));
+  if (offered.length === 0 || apps.length === cart.apps.length) return cart;
+  cart.apps = apps;
+  writeCart(cart);
+  return cart;
+}
+
+/**
  * #6971 — persist a package choice: the plan id (the sku's tail), the display
  * name and the offer package sku. Pass
  * `addons` to replace the add-on list in the same write — the step-1 table

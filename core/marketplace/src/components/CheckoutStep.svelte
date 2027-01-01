@@ -378,7 +378,7 @@
       pinResetCounter += 1;
       user = res.user;
     } catch (e: any) {
-      authError = e.message || 'Invalid code';
+      authError = e.message;
       // Clear the boxes so the user can retype without backspace-chasing.
       code = '';
       pinResetCounter += 1;

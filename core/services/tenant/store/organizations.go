@@ -59,9 +59,10 @@ type Organizations interface {
 	// ApplyAppReady, ApplyAppRemoved and ApplyAppFailed write down what an event
 	// of the time at says about an application. false: an event of the same or a
 	// later time was applied already, or there is no record; nothing was written.
-	ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time) (bool, error)
-	ApplyAppRemoved(ctx context.Context, tenantID, appID string, at time.Time) (bool, error)
-	ApplyAppFailed(ctx context.Context, tenantID, appID string, at time.Time) (bool, error)
+	// tell are the results to note in the same write (Tenant.AppResults).
+	ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error)
+	ApplyAppRemoved(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error)
+	ApplyAppFailed(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error)
 
 	// Launches is what a launch reads and writes; launches.go changes it.
 	Launches() LaunchRecords
@@ -230,16 +231,16 @@ func (o *documents) CorrectOwner(ctx context.Context, t *Tenant, address string,
 	return CorrectOwner(ctx, o.store, t, address, c, is, send)
 }
 
-func (o *documents) ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
-	return o.store.ApplyAppReady(ctx, tenantID, appID, at)
+func (o *documents) ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error) {
+	return o.store.ApplyAppReady(ctx, tenantID, appID, at, tell...)
 }
 
-func (o *documents) ApplyAppRemoved(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
-	return o.store.ApplyAppRemoved(ctx, tenantID, appID, at)
+func (o *documents) ApplyAppRemoved(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error) {
+	return o.store.ApplyAppRemoved(ctx, tenantID, appID, at, tell...)
 }
 
-func (o *documents) ApplyAppFailed(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
-	return o.store.ApplyAppFailed(ctx, tenantID, appID, at)
+func (o *documents) ApplyAppFailed(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error) {
+	return o.store.ApplyAppFailed(ctx, tenantID, appID, at, tell...)
 }
 
 func (o *documents) AddMember(ctx context.Context, m *Member) error {

@@ -32,7 +32,7 @@ func eraseKeeping(t *testing.T, s *Store, user string, months int) *ErasureRepor
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, months); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, user, "admin")
+	rep, err := s.RequestErasure(ctx, user, "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +533,7 @@ func TestErasureReport_AnAccountOpenedMeanwhileIsNamed(t *testing.T) {
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}

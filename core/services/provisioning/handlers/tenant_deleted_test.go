@@ -113,7 +113,7 @@ func TestTenantDeleted_TheControllersReportCancelsTheWaits(t *testing.T) {
 func TestTenantDeleted_RemovedOnlyAfterTheOrganizationIsDeleted(t *testing.T) {
 	a, api := sequenceClient(t, answer{http.StatusServiceUnavailable, `{"error":"organization-removing"}`}, answer{http.StatusOK, `{"status":"removed"}`})
 	pub := &recordingPublisher{}
-	h := &Handler{OrganizationAPI: a, Producer: pub, Provisions: &memProvisions{}}
+	h := &Handler{OrganizationAPI: a, Outbox: &memOutbox{}, Producer: pub, Provisions: &memProvisions{}}
 	ev := tenantDeletedEvent(t, time.Now())
 	if err := h.handleTenantDeleted(context.Background(), ev); err == nil {
 		t.Fatal("catalyst-api answered 503: handled, want an error so the event comes again")
@@ -146,7 +146,7 @@ func TestTenantDeleted_RefusedLeavesTheWaitsAlone(t *testing.T) {
 	} {
 		a, _ := sequenceClient(t, c.answer)
 		pub := &recordingPublisher{}
-		h := &Handler{OrganizationAPI: a, Producer: pub, Provisions: &memProvisions{}}
+		h := &Handler{OrganizationAPI: a, Outbox: &memOutbox{}, Producer: pub, Provisions: &memProvisions{}}
 		ctx, cancel := h.day2Cancels.Register(context.Background(), "acme", "org-a", "job-1")
 		if err := h.handleTenantDeleted(context.Background(), tenantDeletedEvent(t, time.Now())); err != nil {
 			t.Fatal(err)
@@ -182,7 +182,7 @@ func TestTenantDeleted_FailingStepKeepsTheRecord(t *testing.T) {
 	} {
 		a, _ := sequenceClient(t, c.answer)
 		pub := &recordingPublisher{}
-		h := &Handler{OrganizationAPI: a, Producer: pub, Provisions: &memProvisions{}}
+		h := &Handler{OrganizationAPI: a, Outbox: &memOutbox{}, Producer: pub, Provisions: &memProvisions{}}
 		err := h.handleTenantDeleted(context.Background(), tenantDeletedEvent(t, c.at))
 		if (err != nil) != c.wantErr {
 			t.Errorf("%s: error %v, want an error %v", c.name, err, c.wantErr)
@@ -201,7 +201,7 @@ func TestTenantDeleted_FailingStepKeepsTheRecord(t *testing.T) {
 		}
 	}
 	pub := &recordingPublisher{}
-	if err := (&Handler{Producer: pub, Provisions: &memProvisions{}}).handleTenantDeleted(context.Background(), tenantDeletedEvent(t, time.Now())); err == nil || removedEvents(pub) != 0 {
+	if err := (&Handler{Outbox: &memOutbox{}, Producer: pub, Provisions: &memProvisions{}}).handleTenantDeleted(context.Background(), tenantDeletedEvent(t, time.Now())); err == nil || removedEvents(pub) != 0 {
 		t.Errorf("no catalyst-api client: error %v and %d tenant_removed, want an error and none", err, removedEvents(pub))
 	}
 }
@@ -231,7 +231,7 @@ func TestTenantDeleted_TheIDAndTheSlugAreOneOrganization(t *testing.T) {
 	} {
 		a, api := sequenceClient(t, answer{http.StatusAccepted, `{}`})
 		pub := &recordingPublisher{}
-		h := &Handler{OrganizationAPI: a, Producer: pub, Provisions: c.launches}
+		h := &Handler{OrganizationAPI: a, Outbox: &memOutbox{}, Producer: pub, Provisions: c.launches}
 		if err := h.handleTenantDeleted(context.Background(), tenantDeletedEvent(t, time.Now())); (err != nil) != c.wantErr {
 			t.Errorf("%s: error %v, want an error %v", c.name, err, c.wantErr)
 		}
@@ -247,7 +247,7 @@ func TestTenantDeleted_TheIDAndTheSlugAreOneOrganization(t *testing.T) {
 func TestTenantDeleted_TheControllersEventRemovesNothing(t *testing.T) {
 	a, api := sequenceClient(t, answer{http.StatusAccepted, `{}`})
 	pub := &recordingPublisher{}
-	h := &Handler{OrganizationAPI: a, Producer: pub, Provisions: &memProvisions{}}
+	h := &Handler{OrganizationAPI: a, Outbox: &memOutbox{}, Producer: pub, Provisions: &memProvisions{}}
 	wait, cancel := h.day2Cancels.Register(context.Background(), "acme", "org-a", "job-1")
 	defer cancel()
 	ev, err := events.NewEvent("tenant.deleted", "organization-controller", "acme", tenantDeletedData{ID: "acme", Slug: "acme"})

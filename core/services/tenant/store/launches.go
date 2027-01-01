@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 )
@@ -51,6 +52,10 @@ func Launch(ctx context.Context, s LaunchWrites, id, from string, is LaunchStatu
 	return t, announceLaunch(ctx, s, t, back, send)
 }
 
+// ErrCartNotSent is what an Announce returns when the broker took tenant.created
+// and not every install of the cart: the launch is out and stays.
+var ErrCartNotSent = errors.New("not every application of the order was sent")
+
 // announceLaunch sends the events of the launch that is written on the record,
 // also when the caller has hung up meanwhile: nobody else knows of it.
 //
@@ -60,6 +65,11 @@ func Launch(ctx context.Context, s LaunchWrites, id, from string, is LaunchStatu
 // nobody working on it. A tenant that was at provisioning already gets failed:
 // nothing ends the launch that was just given up. When another process has taken
 // the announcement over meanwhile, the launch is its own and stays.
+//
+// When only installs of the cart were not taken (ErrCartNotSent), the
+// Organization is being made already and the launch stays. It is not noted as
+// announced either, so the next offer of the order announces all of it again
+// (FinishLaunch); what arrived the first time is known by its key and number.
 func announceLaunch(ctx context.Context, s LaunchWrites, t *Tenant, back string, send Announce) error {
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), announceTime)
 	defer cancel()
@@ -74,6 +84,11 @@ func announceLaunch(ctx context.Context, s LaunchWrites, t *Tenant, back string,
 			slog.Warn("launch: announced, but not noted", "tenant_id", t.ID, "error", err)
 		}
 		return nil
+	}
+	if errors.Is(notSent, ErrCartNotSent) {
+		slog.Error("launch: the Organization is announced, not all its applications are; the next offer of the order sends them",
+			"tenant_id", t.ID, "error", notSent)
+		return notSent
 	}
 	if _, err := s.TakeBackLaunch(noteCtx, t, back, "the launch could not be announced"); err != nil {
 		slog.Error("launch: not announced and not taken back; the next offer of the order announces it",

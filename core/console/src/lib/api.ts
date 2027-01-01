@@ -148,7 +148,7 @@ export const deleteOrg = (orgId: string) =>
   request<{ status: string }>(`/organizations/${orgId}`, { method: 'DELETE' });
 
 // Domains
-export const getDomains = (orgId: string) => request<Domain[]>(`/domain/list?tenant_id=${orgId}`);
+export const getDomains = (orgId: string) => request<Domain[]>(`/domain/domains/${encodeURIComponent(orgId)}`);
 
 // Billing
 // #85 — prefer `credit_baisa` from the new backend; fall back to the legacy
@@ -377,7 +377,7 @@ export interface Org {
   status_message?: string;
 }
 export interface Member { id: string; user_id: string; email: string; role: string; joined_at: string; }
-export interface Domain { id: string; domain: string; tld: string; subdomain: string; dns_status: string; }
+export interface Domain { id: string; type: 'subdomain' | 'byod'; domain: string; tld: string; subdomain: string; dns_status: string; }
 export interface CreditEntry {
   id: string;
   amount_baisa: number;

@@ -85,28 +85,28 @@ func TestReplacedRequest_ARemovalThatComesAgainAfterTheNextInstall(t *testing.T)
 }
 
 // The later request is for a dependency only: the app itself hears that its
-// install ended, also when nobody takes that at first.
+// install ended, also when the store does not keep that at first.
 func TestReplacedRequest_ADependencyWasRemovedSince(t *testing.T) {
 	r := newDay2Rig(t, busy, done)
-	deaf := &deafPublisher{}
-	r.h.Producer = deaf
+	away := &awayStore{outboxStore: r.h.Outbox}
+	r.h.Outbox = away
 	if err := r.ask("install", "agenity", 5, "wordpress"); err == nil {
 		t.Fatal("503: the install was acknowledged")
 	}
 	if err := r.ask("uninstall", "wordpress", 8); err != nil {
 		t.Fatal(err)
 	}
-	deaf.deaf.Store(true)
+	away.away.Store(true)
 	if err := r.ask("install", "agenity", 5, "wordpress"); err == nil {
-		t.Fatal("nobody took the end of the install, and it was acknowledged")
+		t.Fatal("nobody kept the end of the install, and it was acknowledged")
 	}
-	deaf.deaf.Store(false)
+	away.away.Store(false)
 	if err := r.ask("install", "agenity", 5, "wordpress"); err != nil {
 		t.Fatal(err)
 	}
 	r.wantCalls(t, http.MethodPost, http.MethodDelete)
 	r.wantReplaced(t, 5)
-	e := deaf.byType("provision.app_failed")
+	e := r.pub.byType("provision.app_failed")
 	if e == nil || requestOf(t, e) != 5 || !strings.Contains(string(e.Data), `"app_slug":"agenity"`) {
 		t.Fatalf("announced %v, want the end of request 5 for agenity", e)
 	}

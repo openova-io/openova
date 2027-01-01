@@ -20,7 +20,8 @@ type records interface {
 func (h *Handler) organizations() store.Organizations { return h.Store.Organizations(h.Producer) }
 
 // organizations are the Organizations. What this consumer changes has no
-// events: it writes down what provisioning reported.
+// events to hand over: it writes down what provisioning reported, and the result
+// of an app waits on the record and goes out from there (tellAppResults).
 func (c *ConsumerHandler) organizations() store.Organizations { return c.Store.Organizations(nil) }
 
 // over is the same handler, whose events go to out.

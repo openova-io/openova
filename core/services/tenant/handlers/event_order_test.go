@@ -69,7 +69,7 @@ func seedOrg(f *fakeDocStore, status string) {
 
 func consume(t *testing.T, s *store.Store, list ...*events.Event) {
 	t.Helper()
-	if err := (&ConsumerHandler{Store: s}).Start(t.Context(), feed(list)); err != nil {
+	if err := (&ConsumerHandler{Store: s, Producer: &recordingProducer{}}).Start(t.Context(), feed(list)); err != nil {
 		t.Fatalf("consume: %v", err)
 	}
 }
@@ -146,6 +146,34 @@ func TestLateAppEventKeepsTheNewerState(t *testing.T) {
 	}
 }
 
+// An outcome that names no request is told once too. While the broker is away
+// the result waits on the record, and the next delivery sends it.
+func TestAnOutcomeWithoutANumberIsToldOnce(t *testing.T) {
+	f, s := newFakeDocStore(t)
+	f.insert("tenants", map[string]any{"_id": lateOrg, "status": "active",
+		"apps": []any{lateApp}, "app_states": map[string]any{lateApp: "installing"}})
+	ready := appEvent("provision.app_ready", newerTime, lateApp)
+	if err := (&ConsumerHandler{Store: s, Producer: deadProducer{}}).Start(t.Context(), feed{ready}); err == nil {
+		t.Fatal("the result was not taken and the event is not delivered again")
+	}
+	if n := len(getOrg(t, s).AppResults); n != 1 {
+		t.Fatalf("%d results wait on the record, want 1", n)
+	}
+	broker := &recordingProducer{}
+	late := appEvent("provision.app_failed", olderTime, lateApp)
+	for _, e := range []*events.Event{ready, ready, late} {
+		if err := (&ConsumerHandler{Store: s, Producer: broker}).Start(t.Context(), feed{e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(broker.published) != 1 || broker.published[0].Type != "tenant.app_result.v1" {
+		t.Fatalf("told %d events, want the one result", len(broker.published))
+	}
+	if n := len(getOrg(t, s).AppResults); n != 0 {
+		t.Fatalf("%d results still wait on the record", n)
+	}
+}
+
 func TestAnApplicationInstalledAgainAfterItsRemovalIsListed(t *testing.T) {
 	f, s := newFakeDocStore(t)
 	seedOrg(f, "active")
@@ -172,7 +200,7 @@ func TestRedeliveryAfterAStoreErrorFinishesTheRest(t *testing.T) {
 		}
 	})
 	e := appEvent("provision.app_ready", newerTime, lateApp, "db-1")
-	if err := (&ConsumerHandler{Store: s}).Start(t.Context(), feed{e}); err == nil {
+	if err := (&ConsumerHandler{Store: s, Producer: &recordingProducer{}}).Start(t.Context(), feed{e}); err == nil {
 		t.Fatal("a store error must be returned, so that the event is redelivered")
 	}
 	if got := getOrg(t, s).Apps; !reflect.DeepEqual(got, []string{lateApp}) {
@@ -268,7 +296,9 @@ func TestOlderEventAtTheSameMomentAsTheNewer(t *testing.T) {
 			f, s := newFakeDocStore(t)
 			f.insert("tenants", map[string]any{"_id": lateOrg, "status": "provisioning", "apps": []any{lateApp}})
 			take := func(e *events.Event) func() error {
-				return func() error { return (&ConsumerHandler{Store: s}).Start(t.Context(), feed{e}) }
+				return func() error {
+					return (&ConsumerHandler{Store: s, Producer: &recordingProducer{}}).Start(t.Context(), feed{e})
+				}
 			}
 			if a, b := overlap(f, "update", take(tc.older), take(tc.newer)); a != nil || b != nil {
 				t.Fatalf("consume: %v, %v", a, b)
@@ -293,7 +323,7 @@ func TestRestoreAtTheSameMomentAsALateRemoval(t *testing.T) {
 				if typ == "tenant.deleted" {
 					return (&MembersCleanupConsumer{Store: s}).Start(t.Context(), gone)
 				}
-				return (&ConsumerHandler{Store: s}).Start(t.Context(), gone)
+				return (&ConsumerHandler{Store: s, Producer: &recordingProducer{}}).Start(t.Context(), gone)
 			}
 			restore := func() error {
 				_, err := s.UpdateTenant(t.Context(), lateOrg, func(org *store.Tenant) error {

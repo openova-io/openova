@@ -356,6 +356,10 @@ func change(doc, update map[string]any) error {
 		for path, v := range fields.(map[string]any) {
 			m, key := parent(doc, path)
 			list, _ := m[key].([]any)
+			if op == "$push" {
+				m[key] = append(slices.Clone(list), v.(map[string]any)["$each"].([]any)...)
+				continue
+			}
 			kept := []any{}
 			for _, e := range list {
 				if e != v {

@@ -29,6 +29,7 @@ func TestCorrectOwnerUpdate(t *testing.T) {
 	want := map[string]any{
 		"owner_email": address, "status": "provisioning", "launch_run": "1760000000001", "order_id": "o-1",
 		"announce_by": now.Add(AnnounceLimit), "announce_claim": int64(5), "updated_at": now,
+		"launch_request": int64(2), // what the launch before still reports is older
 	}
 	if !reflect.DeepEqual(set, want) {
 		t.Errorf("a launched order: %v, want a launch again with the address: %v", set, want)

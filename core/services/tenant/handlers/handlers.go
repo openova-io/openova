@@ -129,6 +129,9 @@ type Handler struct {
 	// it directly for day-2 install/uninstall so the pipeline works even
 	// when the event bus is unavailable.
 	ProvisioningURL string
+	// ProvisioningTokenFile is this service's projected token for the internal
+	// route of provisioning (applicationsReady). It is read at every call.
+	ProvisioningTokenFile string
 	// BillingURL is the internal base URL of billing, which alone knows whether
 	// an order is paid (paidOrder). Empty: billing inside the cluster.
 	BillingURL string
@@ -430,6 +433,11 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if refused := h.readCatalogNames(r.Context(), body.Apps).refuse(body.Apps, nil); refused != nil {
+		respond.Error(w, refused.status, refused.message)
+		return
+	}
+
 	// Check slug uniqueness.
 	available, err := h.organizations().CheckSlugAvailable(r.Context(), body.Slug)
 	if err != nil {
@@ -548,18 +556,20 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 // path Flux reconciles into the Org boundary once it is up). It is the funnel
 // analogue of the BSS door's Step-6 cart placement.
 //
-// Best-effort + non-fatal: a catalog miss, a non-deployable slug, or a publish
-// failure is logged loud but never fails Org creation (the shell is already
-// minted; the day-2 page can re-install). `sandbox`, the withdrawn product,
+// A catalog miss or a non-deployable slug is logged loud and skipped: sending it
+// again changes nothing. An install that the broker does not take comes back as
+// an error, after the others were sent, and the launch is announced again
+// (announceLaunch). `sandbox`, the withdrawn product,
 // is excluded (no Application template). When the Catalog client is unwired
 // (capacity was validated at checkout, the consumer resolves slugs itself) the
 // helper still dispatches the raw cart slugs so provisioning can render them.
 //
 // run marks a repeated launch (launchTenantRun): it makes the keys new.
-func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant, run string) {
+func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant, run string) error {
 	if t == nil || len(t.Apps) == 0 {
-		return
+		return nil
 	}
+	var notSent error
 
 	// Resolve the catalog so we can (a) filter to deployable apps and (b) map
 	// slug↔ID. When the Catalog is unwired we cannot filter, so we fall back to
@@ -640,17 +650,22 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 		// The cart install has no signed-in caller to forward, so it travels by
 		// the tenant.app_install_requested event alone (provisioning's HTTP
 		// change routes take the Organization from the caller's identity).
-		if evt, err := events.NewEvent("tenant.app_install_requested", "tenant-service", t.ID, payload); err == nil {
-			pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-				slog.Error("funnel cart-install: event publish failed",
-					"tenant_id", t.ID, "app", slug, "error", pubErr)
-			}
+		evt, err := events.NewEvent("tenant.app_install_requested", "tenant-service", t.ID, payload)
+		if err == nil {
+			pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			err = h.Producer.Publish(pubCtx, "org.tenant.events", evt)
 			cancel()
+		}
+		if err != nil {
+			slog.Error("funnel cart-install: event publish failed",
+				"tenant_id", t.ID, "app", slug, "error", err)
+			notSent = errors.Join(notSent, fmt.Errorf("install of %s: %w", slug, err))
+			continue
 		}
 		slog.Info("funnel cart-install: dispatched cart app",
 			"tenant_id", t.ID, "slug", t.Slug, "app", slug)
 	}
+	return notSent
 }
 
 // deriveTenantConsoleHost composes the per-Org customer console host:
@@ -798,7 +813,6 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		h.over(orgs.Events()).correctOwner(w, r, orgs, role, order, body)
 		return
 	}
-
 	var planID *string
 	if body.PlanID != nil {
 		t, err := h.organizations().GetTenant(r.Context(), id)
@@ -817,6 +831,7 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	body.catalog = h.readCatalogNames(r.Context(), body.Apps)
 	updateOrganization(w, r, h.changing(nil), id, body, planID)
 }
 
@@ -834,6 +849,9 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 			if body.Subdomain != nil && *body.Subdomain != t.Slug {
 				return errAddressIsSet
 			}
+			if refused := body.catalog.refuse(body.Apps, t.Apps); refused != nil {
+				return refused
+			}
 			if paidContentsChanged(t, body, planID) {
 				return errPaidContents
 			}
@@ -845,7 +863,10 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 		})
 	var name nameRefused
 	var fixed fixedField
+	var apps *appsRefused
 	switch {
+	case errors.As(refused, &apps):
+		respond.Error(w, apps.status, apps.message)
 	case errors.Is(refused, errAddressIsSet), errors.As(refused, &name), errors.As(refused, &fixed):
 		respond.Error(w, http.StatusBadRequest, refused.Error())
 	case refused != nil:
@@ -908,6 +929,8 @@ type orgUpdate struct {
 	// OwnerEmailProof is a session token of the corrected address: whoever
 	// sends it has read the code in that mailbox.
 	OwnerEmailProof *string `json:"owner_email_proof"`
+	// catalog judges Apps; UpdateOrg reads it before the record is changed.
+	catalog catalogNames
 }
 
 // fixedOrgField returns the sentence that refuses body when it changes a field
@@ -1313,7 +1336,9 @@ func ownedOrganizationsBody(owned []store.Tenant) map[string][]map[string]string
 // by billing: it enriches order.placed events with the subdomain that
 // store.Order doesn't carry (#105), and it asks before a checkout whether the
 // address can be made as sold (address_refusal, see addressRefusal) and whether
-// anything is to be paid at all (payment_refusal, see paymentRefusal). Its
+// anything is to be paid at all (payment_refusal, see paymentRefusal), and
+// whether the applications of the order (?app=, once for each) can be sold
+// (apps_refusal). Its
 // status tells billing whether an Organization it heard was deleted still is,
 // before a customer pays the same purchase again. Only these fields are
 // returned, which keeps the blast radius small even if the path were ever
@@ -1333,12 +1358,26 @@ func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusNotFound, "tenant not found")
 		return
 	}
+	h.answerAddress(w, r, t)
+}
+
+// answerAddress is InternalGetSubdomain for the record it read.
+func (h *Handler) answerAddress(w http.ResponseWriter, r *http.Request, t *store.Tenant) {
+	apps, appsRefusal := r.URL.Query()["app"], ""
+	if refused := h.readCatalogNames(r.Context(), apps).refuse(apps, t.Apps); refused != nil {
+		if refused.status == http.StatusBadGateway {
+			respond.Error(w, refused.status, refused.message)
+			return
+		}
+		appsRefusal = refused.message
+	}
 	respond.JSON(w, http.StatusOK, map[string]string{
 		"id":              t.ID,
 		"subdomain":       t.Slug,
 		"status":          t.Status,
 		"address_refusal": h.addressRefusal(t),
 		"payment_refusal": paymentRefusal(t),
+		"apps_refusal":    appsRefusal,
 	})
 }
 

@@ -44,10 +44,14 @@ type Tenant struct {
 	// its steady state (installed when the ID is in Apps; gone otherwise).
 	AppStates map[string]string `bson:"app_states,omitempty" json:"app_states,omitempty"`
 	// AppRequests is the number of the last install or uninstall per app, also
-	// of an app that is gone, and AppUndos what the app was before each one
-	// whose events are not taken yet (app_requests.go).
+	// of an app that is gone, AppEnded the number of the last one that has its
+	// outcome, and AppUndos what the app was before each one whose events are
+	// not taken yet. AppResults are the outcomes that are still to be told
+	// (app_requests.go).
 	AppRequests map[string]int64     `bson:"app_requests,omitempty" json:"-"`
+	AppEnded    map[string]int64     `bson:"app_ended,omitempty" json:"-"`
 	AppUndos    map[string][]AppUndo `bson:"app_undos,omitempty" json:"-"`
+	AppResults  []AppResult          `bson:"app_results,omitempty" json:"-"`
 	// AppConfigs carries per-instance configSchema values chosen by
 	// the customer on the marketplace AppDetail surface, keyed by app
 	// SLUG (e.g. "postgres" or "wordpress"). The inner map keys are
@@ -133,6 +137,9 @@ type Tenant struct {
 	// events of a launch carry it, so the end of an earlier launch does not
 	// judge a later one.
 	LaunchRun string `bson:"launch_run,omitempty" json:"-"`
+	// LaunchRequest is the number of the installs this launch asked for
+	// (LaunchAppRequest).
+	LaunchRequest int64 `bson:"launch_request,omitempty" json:"-"`
 	// AnnounceBy: the launch is written and its announcement is not out yet;
 	// it is due at this moment, by the clock of the process that wrote it
 	// (launch_announcement.go).
@@ -144,6 +151,9 @@ type Tenant struct {
 	// a payment: only billing knows whether the order is paid. The mark ends
 	// when a launch is announced, and with every other end of the order.
 	LaunchGivenUp bool `bson:"launch_given_up,omitempty" json:"launch_given_up,omitempty"`
+	// PaidBack: the customer has the money of this Organization's order back
+	// (or gets it), so it stays deleted: no status but deleted is written.
+	PaidBack bool `bson:"paid_back,omitempty" json:"paid_back,omitempty"`
 	// Version counts the changes of this record (organization_change.go).
 	Version int64 `bson:"version,omitempty" json:"-"`
 	// VersionKey is that version as a value the database holds once
@@ -468,7 +478,8 @@ func (o *LockedOrganization) LaunchTenant(ctx context.Context, id, from, to, run
 		if mark == "" && cur.LaunchGivenUp {
 			mark = NewLaunchRun(now)
 		}
-		return toAnnounce(withLaunchRun(launchUpdate(c, to, now), mark), cur, now)
+		update := withLaunchRequest(launchUpdate(c, to, now), c, cur)
+		return toAnnounce(withLaunchRun(update, mark), cur, now)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store: launch tenant %s (%s to %s): %w", id, from, to, err)

@@ -107,6 +107,10 @@ instance:
 
   monitoring:
     enablePodMonitor: false
+    # The databases of this instance that hold the outbox of a service
+    # (table event_outbox). The metrics exporter then also reports the age of
+    # the oldest event that has not left, for the alert EventOutboxStandsStill.
+    eventOutboxDatabases: []
 
 # ── Topology (multi-region BCP) ─────────────────────────────────────────
 # singleton          → one single-instance Cluster (no cross-region HA).

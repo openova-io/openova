@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +11,8 @@ import (
 	"time"
 
 	_ "github.com/lib/pq"
+
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
 // ---------------------------------------------------------------------------
@@ -99,6 +99,15 @@ type Order struct {
 	// Organization as
 	// spec.commerce.prepaidAmount; BSS credits it on the first statement.
 	PrepaidBaisa int64 `json:"prepaid_baisa,omitempty"`
+
+	// LaunchWaits: the order is paid, its launch was offered, and its
+	// Organization is not launched. Set by ListRecentOrders only.
+	LaunchWaits bool `json:"launch_waits,omitempty"`
+	// DeletedAfterLaunch: the order is paid and its Organization was deleted
+	// after its launch. No money moves by itself; a person decides.
+	DeletedAfterLaunch bool `json:"deleted_after_launch,omitempty"`
+	// PayingBack: its pay-back began and the money has not moved yet.
+	PayingBack bool `json:"paying_back,omitempty"`
 }
 
 // Overage modes an order carries.
@@ -379,29 +388,18 @@ func (s *Store) Migrate(ctx context.Context) error {
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			PRIMARY KEY (customer_id, code)
 		)`,
-		// The event outbox: an event is written in the transaction of the
-		// change it reports and published by the relay after the commit
-		// (handlers/outbox_relay.go). id is the event's identifier and the
-		// bus's de-duplication key, so a row published twice is kept once.
-		`CREATE TABLE IF NOT EXISTS event_outbox (
-			id TEXT PRIMARY KEY,
-			subject TEXT NOT NULL,
-			ce_subject TEXT NOT NULL DEFAULT '',
-			payload JSONB NOT NULL,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			published_at TIMESTAMPTZ,
-			attempts INT NOT NULL DEFAULT 0,
-			last_error TEXT NOT NULL DEFAULT ''
-		)`,
-		`CREATE INDEX IF NOT EXISTS event_outbox_due_idx
-		   ON event_outbox (created_at) WHERE published_at IS NULL`,
 		checkoutKeysTable,
 		deletedOrganizationsTable,
 		samePurchaseJudgedColumn,
 		refuseUnjudgedRepeat,
 	}
+	// The event outbox: an event is written in the transaction of the change it
+	// reports and published by the relay after the commit.
+	queries = append(queries, outbox.Statements()...)
+	queries = append(queries, payBackMigrations...) // the triggers of the erasure stand on its table
 	queries = append(queries, erasureMigrations...)
 	queries = append(queries, erasureEndedMigrations...)
+	queries = append(queries, awaitingLaunchMigrations...)
 
 	for _, q := range queries {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
@@ -528,7 +526,9 @@ func (s *Store) GetOrder(ctx context.Context, id string) (*Order, error) {
 	return &o, nil
 }
 
-// ListRecentOrders returns the most recent orders (limit 50).
+// ListRecentOrders returns the 50 most recent orders and, however old, every
+// paid one whose Organization still waits for its launch or was deleted after it,
+// or that is being paid back.
 //
 // #91 — LEFT JOINs promo_codes so callers see both the promo code used and
 // whether it has been soft-deleted, without a per-row extra query.
@@ -537,10 +537,13 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		`SELECT o.id, o.customer_id, o.tenant_id, o.plan_id, o.apps, o.addons, o.topology,
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
-		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version
+		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version,
+		        `+seenWaiting+`, `+seenEnded+`, `+payingBack+`
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
-		  ORDER BY o.created_at DESC LIMIT 50`,
+		  WHERE o.id IN (SELECT id FROM orders ORDER BY created_at DESC LIMIT 50)
+		     OR `+seenWaiting+` OR `+seenEnded+` OR `+payingBack+`
+		  ORDER BY o.created_at DESC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: list recent orders: %w", err)
@@ -558,7 +561,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 			&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 			&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion); err != nil {
+			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &o.LaunchWaits, &o.DeletedAfterLaunch, &o.PayingBack); err != nil {
 			return nil, fmt.Errorf("store: scan order: %w", err)
 		}
 		o.StripeSessionID = sessionID.String
@@ -575,31 +578,24 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 	return orders, rows.Err()
 }
 
-// ListOrdersAwaitingLaunch returns SETTLED orders that carry a tenant, newest
-// first, created within `lookback` of now.
+// ListOrdersAwaitingLaunch returns the open orders (awaiting_launch.go): paid,
+// with an Organization, and neither running nor (being) paid back. No age closes one.
 //
 // #6242. This is the durable record the settlement-launch reconciler sweeps.
 // The `orders` row is written inside the same transaction that spends the
 // customer's credit (CreditOnlyCheckout), so a row in `completed` is proof
-// the customer PAID. The launch that turns
-// that payment into a running Organization is a single fire-and-forget HTTP
-// call (handlers.go launchTenant), and losing it stranded the paid Org at
-// `pending_payment` with nothing to retry it.
+// the customer PAID.
 //
-// Deliberately NOT joined against tenant status: billing owns no tenant table,
-// and asking the tenant service per row would trade one lost call for N. The
-// launch endpoint is itself the authority — it CAS-transitions only from
-// `pending_payment` and answers `launched:false` for everything else — so
-// re-offering an already-launched order is a cheap no-op, and a row that
-// SHOULD launch can never be filtered out here by a stale second opinion.
+// Deliberately NOT joined against tenant status: billing owns no tenant table.
+// The launch endpoint is itself the authority: it launches only from
+// `pending_payment` and says for everything else what the Organization is.
 //
-// The lookback bounds the sweep: an order old enough that the customer has
-// given up is a support case, not something to silently provision weeks later.
-func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, lookback time.Duration, limit int) ([]Order, error) {
+// The orders not offered for the longest time come first, so that ones that
+// cannot be launched never keep the others out of a full batch.
+func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, limit int) ([]Order, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	cutoff := time.Now().Add(-lookback)
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT o.id, o.customer_id, o.tenant_id, o.plan_id, o.apps, o.addons, o.topology,
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
@@ -607,11 +603,8 @@ func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, lookback time.Dura
 		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
-		  WHERE o.status = 'completed'
-		    AND o.tenant_id IS NOT NULL
-		    AND o.tenant_id <> ''
-		    AND o.created_at >= $1
-		  ORDER BY o.created_at DESC LIMIT $2`, cutoff, limit,
+		  WHERE `+offered+`
+		  ORDER BY o.launch_tried_at ASC NULLS FIRST, o.created_at DESC LIMIT $1`, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: list orders awaiting launch: %w", err)
@@ -913,6 +906,11 @@ func (s *Store) RedeemPromoCode(ctx context.Context, customerID, code string) (i
 	}
 	defer tx.Rollback()
 
+	// The customer before the voucher, as CreditOnlyCheckout and the pay-back
+	// lock them.
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM customers WHERE id = $1 FOR UPDATE`, customerID); err != nil {
+		return 0, fmt.Errorf("store: redeem: lock customer: %w", err)
+	}
 	credit, err := redeemPromoTx(ctx, tx, customerID, code)
 	if err != nil {
 		return 0, err
@@ -1221,9 +1219,10 @@ func (s *Store) DebitWallet(ctx context.Context, orderID string, amountMicro int
 	}
 
 	// ON CONFLICT DO NOTHING gives no row when a row with this external_ref
-	// exists. The index it relies on is on external_ref alone. The one writer
-	// of external_ref in this service is DebitWallet, which looks the request
-	// up under the row lock above, so that row is another customer's:
+	// exists. The index it relies on is on external_ref alone. In this
+	// service DebitWallet writes it, which looks the request up under the row
+	// lock above, and pay_back.go with a prefix no engine request has, so
+	// that row is another customer's:
 	// ErrRequestIDInUse. A row of this customer's committed in the meantime
 	// by a writer outside this service is still answered as a duplicate.
 	// Either way this transaction writes nothing.
@@ -1390,8 +1389,8 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	// 1. Persist the order.
 	order.OverageMode = orderOverageMode(order.OverageMode)
 	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, same_purchase_judged)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, true)
+		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, same_purchase_judged, launch_state)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, true, 'waits')
 		 RETURNING id, created_at`,
 		order.CustomerID, order.TenantID, order.PlanID, order.Apps, order.Addons,
 		orderTopology(order.Topology), order.AmountOMR, order.AmountBaisa, order.Status,
@@ -1462,14 +1461,7 @@ type WalletCredited struct {
 }
 
 // OutboxEvent is one unpublished row of event_outbox.
-type OutboxEvent struct {
-	ID        string
-	Subject   string
-	CESubject string
-	Payload   json.RawMessage
-	CreatedAt time.Time
-	Attempts  int
-}
+type OutboxEvent = outbox.Event
 
 // insertWalletCreditedTx writes the wallet-credited event of a credit of
 // creditOMR whole OMR inside tx. No credit writes no event. A failed read of
@@ -1508,103 +1500,31 @@ func insertWalletCreditedTx(ctx context.Context, tx *sql.Tx, customerID string, 
 	if err != nil {
 		return fmt.Errorf("store: wallet credited: encode: %w", err)
 	}
-	id, err := newOutboxID(time.Now())
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO event_outbox (id, subject, payload) VALUES ($1, $2, $3)`,
-		id, WalletCreditedSubject, payload,
-	); err != nil {
+	if _, err := outbox.InsertTx(ctx, tx, WalletCreditedSubject, payload); err != nil {
 		return fmt.Errorf("store: wallet credited: write outbox: %w", err)
 	}
 	return nil
 }
 
-// crockford is the alphabet of the outbox identifier.
-const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-
-// newOutboxID returns a 26-character ULID: 48 bits of milliseconds since the
-// epoch, then 80 random bits, in Crockford base32, so identifiers sort by time.
-func newOutboxID(now time.Time) (string, error) {
-	ms := now.UnixMilli()
-	if ms < 0 {
-		return "", fmt.Errorf("store: outbox id: time %s is before the epoch", now)
-	}
-	var b [16]byte
-	binary.BigEndian.PutUint64(b[:8], uint64(ms)<<16)
-	if _, err := rand.Read(b[6:]); err != nil {
-		return "", fmt.Errorf("store: outbox id: %w", err)
-	}
-	return encodeULID(b), nil
-}
-
-// encodeULID writes the 128 bits of b as 26 base32 characters; the 130 bits
-// the characters hold start with two zero bits.
-func encodeULID(b [16]byte) string {
-	var out [26]byte
-	for i := range out {
-		v := 0
-		for j := 0; j < 5; j++ {
-			bit := i*5 + j - 2
-			v <<= 1
-			if bit >= 0 && b[bit/8]&(0x80>>(bit%8)) != 0 {
-				v |= 1
-			}
-		}
-		out[i] = crockford[v]
-	}
-	return string(out[:])
+// ExclusiveOutbox runs one pass of the relay while no other replica runs one.
+func (s *Store) ExclusiveOutbox(ctx context.Context, pass func(ctx context.Context, st outbox.Store) error) (bool, error) {
+	return outbox.NewTable(s.db).ExclusiveOutbox(ctx, pass)
 }
 
 // ListDueOutbox returns at most limit unpublished outbox rows, oldest first.
 func (s *Store) ListDueOutbox(ctx context.Context, limit int) ([]OutboxEvent, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, subject, ce_subject, payload, created_at, attempts
-		 FROM event_outbox WHERE published_at IS NULL
-		 ORDER BY created_at, id LIMIT $1`, limit,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list outbox: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []OutboxEvent
-	for rows.Next() {
-		var e OutboxEvent
-		var payload []byte
-		if err := rows.Scan(&e.ID, &e.Subject, &e.CESubject, &payload, &e.CreatedAt, &e.Attempts); err != nil {
-			return nil, fmt.Errorf("store: scan outbox: %w", err)
-		}
-		e.Payload = json.RawMessage(payload)
-		out = append(out, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: list outbox: %w", err)
-	}
-	return out, nil
+	return outbox.NewTable(s.db).ListDueOutbox(ctx, limit)
 }
 
 // MarkOutboxPublished records that the bus acknowledged the row.
 func (s *Store) MarkOutboxPublished(ctx context.Context, id string) error {
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE event_outbox SET published_at = now(), last_error = ''
-		 WHERE id = $1 AND published_at IS NULL`, id,
-	); err != nil {
-		return fmt.Errorf("store: mark outbox published: %w", err)
-	}
-	return nil
+	return outbox.NewTable(s.db).MarkOutboxPublished(ctx, id)
 }
 
 // RecordOutboxFailure counts a failed publication of the row and keeps the
 // reason; the row stays due.
 func (s *Store) RecordOutboxFailure(ctx context.Context, id, reason string) error {
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE event_outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1`,
-		id, reason,
-	); err != nil {
-		return fmt.Errorf("store: record outbox failure: %w", err)
-	}
-	return nil
+	return outbox.NewTable(s.db).RecordOutboxFailure(ctx, id, reason)
 }
 
 // ---------------------------------------------------------------------------

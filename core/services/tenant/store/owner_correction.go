@@ -31,7 +31,11 @@ func CorrectOwner(ctx context.Context, s CorrectionRecords, t *Tenant, address s
 	if err != nil || corrected == nil || run == "" {
 		return corrected, err
 	}
-	if err := announceLaunch(ctx, s, corrected, is.Failed, send); err != nil {
+	err = announceLaunch(ctx, s, corrected, is.Failed, send)
+	if errors.Is(err, ErrCartNotSent) {
+		return corrected, nil // the launch is out with the new address; the next offer sends the rest
+	}
+	if err != nil {
 		putAddressBack(ctx, s, corrected, t.OwnerEmail, is.Failed)
 		return nil, fmt.Errorf("%w: %w", ErrNotAnnounced, err)
 	}
@@ -100,6 +104,6 @@ func correctOwnerUpdate(cur *Tenant, address, to, run string, c Commerce, now ti
 	if run == "" {
 		return bson.D{{Key: "$set", Value: bson.D{{Key: "owner_email", Value: address}, {Key: "updated_at", Value: now}}}}
 	}
-	update := toAnnounce(withLaunchRun(launchUpdate(c, to, now), run), cur, now)
+	update := toAnnounce(withLaunchRun(withLaunchRequest(launchUpdate(c, to, now), c, cur), run), cur, now)
 	return withField(update, "$set", "owner_email", address)
 }

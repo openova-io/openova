@@ -241,7 +241,8 @@ opentelemetry-collector:
       # The metrics port of the platform's database instances on this node
       # (CNPG, 9187): the archiver's state, from which the rules of
       # clusters/_template/sovereign-region/observability/database-archive.yaml
-      # say that a database does not archive. The namespaces are the ones a kit
+      # say that a database does not archive, and the age of the oldest event of
+      # an outbox (event-outbox.yaml beside it). The namespaces are the ones a kit
       # slot installs a database in; the allow file of this namespace
       # (platform/network-policies) opens the port to the same list. The label
       # cluster is the name of the database Cluster.
