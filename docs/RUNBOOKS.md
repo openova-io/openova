@@ -2068,7 +2068,7 @@ kubectl -n harbor logs deployment/harbor-core --tail=50
 ```
 
 - The database or the session store is not reached: repair that. The core starts again by itself and finishes the change.
-- `Dirty database version N. Fix and force version.`, or a fault of the new version that you cannot repair: go back as below. Only when the running database still says `171` and `f` (the query of step 4, in its own Pod), nothing was changed: steps 1, 2, 7, 8 and 10 are enough.
+- `Dirty database version N. Fix and force version.`, or a fault of the new version that you cannot repair: go back as below. Only when the running database still says `171` and `f` (the query of step 4, in its own Pod), nothing was changed: steps 1, 2, 7, 8, the second block of step 9 and step 10 are enough (`DB` is the NAMESPACE of the record, step 3). Do not leave out that block: the next upgrade within 24 hours would use the old copy again.
 
 **What the way back costs.** All that the registry wrote down after the copy is lost: projects, robots, rules, and the record of each image pushed since. Push those images again. Everyone signs in again. An image that a garbage collection removed since is listed again but cannot be pulled. From step 5 to step 7 the registry answers nobody, and after the cutover it is the only source of images: steps 1 to 4 change nothing and run while the rest of it still answers.
 
