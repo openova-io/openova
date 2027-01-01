@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T18:15:04Z` |
+| Last refreshed | `2027-01-01T18:30:09Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -313,6 +313,7 @@ flowchart LR
 | 2027-01-01T17:39 | [#12050](https://github.com/openova-io/openova/pull/12050) | #7087 | feat(ping): an install package for Ping, payments between pe |
 | 2027-01-01T15:08 | [#12048](https://github.com/openova-io/openova/pull/12048) | #7087 | docs(plan): the Valkey catalog item carries its merge commit |
 | 2027-01-01T15:03 | [#12047](https://github.com/openova-io/openova/pull/12047) | #11978 | docs(plan): the three product catalog tickets may add their  |
+| 2027-01-01T18:29 | [#12045](https://github.com/openova-io/openova/pull/12045) | #7087 | test(continuum): the bound on lease commits never costs the  |
 | 2027-01-01T17:26 | [#12043](https://github.com/openova-io/openova/pull/12043) | #11554 | fix(organization): an Organization's Git access follows its  |
 | 2027-01-01T14:01 | [#12042](https://github.com/openova-io/openova/pull/12042) | #11932 | docs(plan): 11 tasks whose work is on main carry their merge |
 | 2027-01-01T14:16 | [#12041](https://github.com/openova-io/openova/pull/12041) | #7087 | fix(services): the failover controller writes Git with its o |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T23:39 | [#12013](https://github.com/openova-io/openova/pull/12013) | #7087 | test(aws): the object-storage key keeps its place on the way |
 | 2026-12-31T21:16 | [#12012](https://github.com/openova-io/openova/pull/12012) | #7087 | fix(ci-runner): ci-gate waits for every selected job, and a  |
 | 2027-01-01T10:52 | [#12006](https://github.com/openova-io/openova/pull/12006) | #7087 | fix(supply-chain): every platform of an image is signed, lis |
-| 2026-12-31T21:56 | [#12005](https://github.com/openova-io/openova/pull/12005) | #7087 | fix(acceptance): part two of the gate judges its aged checks |
 
 ---
 
