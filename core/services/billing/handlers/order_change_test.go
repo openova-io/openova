@@ -516,3 +516,32 @@ func TestChangeOrder_OneUnderWayIsNotPaidBack(t *testing.T) {
 	}
 	s.wallet("in force", "completed", 86_010_000)
 }
+
+// After the pay-back the customer can buy a change again. Until the money moved
+// he cannot: his balance would be short of it.
+func TestChangeOrder_AfterAPayBackTheNextOneIsTaken(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch, s.withdraw = changeFailed, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			withdraws(w, r)
+			return
+		}
+		answers(http.StatusInternalServerError, `{"error":"try again"}`)(w, r)
+	}
+	id := s.ordered(s.post("key-1", toXL()))
+	s.pending(s.post("key-2", toXL()))
+	if _, code, body := s.payBack(id); code != http.StatusAccepted {
+		t.Fatalf("begun: %d %s", code, body)
+	}
+	s.pending(s.post("key-3", toXL()))
+	s.wallet("begun", "completed", 86_010_000)
+
+	s.set(func() { s.launch, s.withdraw = nil, withdraws })
+	(&SettlementLaunchReconciler{Store: s.h.Store, Launcher: s.h, PayBacks: s.h}).Sweep(context.Background())
+	s.wallet("paid back", store.OrderPaidBack, 100_000_000)
+	next := s.ordered(s.post("key-4", toXL()))
+	if s.applied != next || next == id {
+		t.Errorf("applied %q, want the next order %q", s.applied, next)
+	}
+	s.wallet("ordered again", store.OrderPaidBack, 86_010_000)
+}

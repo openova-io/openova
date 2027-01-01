@@ -117,6 +117,15 @@ orders page of the sovereign-admin console).
   whether it and its data are deleted, when a launch was first taken, or why the
   order is not paid back. The request carries the name the sovereign-admin typed;
   billing compares it with the name of that moment (400 when it differs).
+- **An order that changes a running Organization deletes nothing.** The change is
+  withdrawn instead (`POST /tenant/internal/tenants/{id}/orders/{order}/withdraw`)
+  and the Organization goes on as it is, so no name is typed; the preview says
+  `change` and why the last try failed (`failed_for`). The organizations service
+  withdraws only a change that failed and that nothing may still bring into
+  force; while it is being tried the answer is 409, and the order stays paid and
+  is tried again. A withdrawn order is never applied, however late it is
+  offered, and the customer can order the next change. Applications that the
+  failed change already installed or removed stay that way.
 - **An Organization in use is kept.** A setup is marked failed when it does not
   end in its time, and an Application may come up later. So the organizations
   service asks the cluster, through the provisioning service, before the
@@ -154,8 +163,8 @@ orders page of the sovereign-admin console).
   that the organizations service refused leaves no row, only a line in the log.
 - **The customer** sees the returned payment in the credit account of the
   Organization console, and the order with the status `refunded`.
-- **Not paid back:** an order whose Organization was launched and ran, and one
-  whose ledger holds no full payment. What was charged for usage stays charged.
+- **Not paid back:** an order whose Organization was launched and ran, a change
+  that is in force, and an order whose ledger holds no full payment. What was charged for usage stays charged.
 
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
