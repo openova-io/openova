@@ -1931,8 +1931,9 @@ orgPostgres:
   # The Organizations' own database (decision record 0049): on the bundled
   # Cluster a CNPG `Database` of templates/org-services/organizations-database.yaml,
   # never an entry of cluster.additionalDatabases, which acts only when the
-  # Cluster is first created. The service rehearses the move of its records into
-  # it at each start and leaves nothing there (docs/RUNBOOKS.md 2.49).
+  # Cluster is first created. At each start the service reads there which store
+  # holds its records, and until they were moved it rehearses the move into it
+  # and leaves nothing there (docs/RUNBOOKS.md 2.49).
   organizationsDatabase: org_organizations
   # The role that owns that database and nothing else: the login of the
   # Organization service, which the server refuses at every other database.

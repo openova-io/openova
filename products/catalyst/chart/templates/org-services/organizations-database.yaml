@@ -1,8 +1,10 @@
 {{- /*
 The Organizations' own database on the bundled Cluster org-pg, and the login of
-the Organization service at it (decision record 0049, step 1). The service keeps
-its records in the document store; at each start it rehearses their move into
-this database in a transaction that it takes back (docs/RUNBOOKS.md 2.49).
+the Organization service at it (decision record 0049, step 1). At each
+start the service reads here which store holds its records: the document store,
+until a marker in this database says that they were moved. Without the marker it
+rehearses their move into this database in a transaction that it takes back
+(docs/RUNBOOKS.md 2.49).
 
 A CNPG `Database`, as in platform/postgres/chart/templates/database.yaml, and
 not an entry of orgPostgres.cluster.additionalDatabases: that list is SQL of
