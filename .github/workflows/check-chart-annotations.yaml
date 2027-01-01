@@ -104,16 +104,14 @@ jobs:
         with:
           version: v3.18.4
 
-      - name: Install yq (declared-deps parser)
+      - name: The yq of the job image is the pinned one (declared-deps parser)
         run: |
           # Same yq pin as the post-merge Blueprint Release workflow —
           # awk/grep on YAML is fragile and would let a subtly malformed
           # Chart.yaml slip past the guard. Keep the version in sync with
-          # .github/workflows/blueprint-release.yaml.
-          sudo wget -qO /usr/local/bin/yq \
-            https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
-          sudo chmod +x /usr/local/bin/yq
-          yq --version
+          # .github/workflows/blueprint-release.yaml. The job image holds it
+          # (scripts/ci-runner/versions.env); nothing is installed here.
+          yq --version | grep -wF 'v4.44.3'
 
       - name: Helm registry login (for OCI subchart resolution)
         # `helm dependency build` resolves `oci://ghcr.io/openova-io/bp-*`

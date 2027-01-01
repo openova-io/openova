@@ -65,6 +65,9 @@ func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([
 	if err != nil {
 		return nil, err
 	}
+	if d.kube, err = setK3s(*tree, vars); err != nil {
+		return nil, err
+	}
 	m, err := newMapper(vars[0]["REGISTRY_PROXY_PROJECTS_JSON"])
 	if err != nil {
 		return nil, err

@@ -53,6 +53,7 @@ sed -i 's/tag: "0a1b2c3"/tag: "abc1234"/' "${WORK_C}/values.yaml"
 export DEPLOY_BUMP_PATHS="values.yaml"
 export DEPLOY_BUMP_MESSAGE="deploy: update to abc1234"
 export DEPLOY_BUMP_SOURCE="${MAIN_SHA}"
+export GITHUB_WORKFLOW_REF="openova-io/openova/.github/workflows/build-app.yaml@refs/heads/main"
 export DEPLOY_BUMP_MAX_ATTEMPTS="5"
 export DEPLOY_BUMP_USER_NAME="wf-c"
 export DEPLOY_BUMP_USER_EMAIL="wf-c@test.local"
@@ -80,6 +81,10 @@ if ! grep -q '"site":"values.yaml"' <<<"${PINS}" || ! grep -q 'tag: \\"abc1234\\
 fi
 if ! grep -q "\"source\":\"${MAIN_SHA}\"" <<<"${PINS}"; then
   echo "TEST FAIL: the pin does not name the commit its image was built from (${MAIN_SHA}): ${PINS}" >&2
+  exit 1
+fi
+if ! grep -q "\"workflow\":\".github/workflows/build-app.yaml\"" <<<"${PINS}"; then
+  echo "TEST FAIL: the pin does not name the workflow that writes it: ${PINS}" >&2
   exit 1
 fi
 if [ "$(git -C "${WORK}/upstream.git" rev-parse main)" != "${MAIN_SHA}" ]; then

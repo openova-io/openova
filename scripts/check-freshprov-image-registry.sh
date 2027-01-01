@@ -259,11 +259,16 @@ fail() { echo "FAIL: $1" >&2; EXIT=1; }
 # registered repository registers the repositories the chart names (in a
 # private copy of the repository list) and builds once more.
 RENDER_STATUS_FILE="${RENDER_STATUS_FILE:-$(mktemp)}"
-# The cluster both renders describe (NET-310): the Kubernetes of a Sovereign (k3s
-# v1.35.10+k3s1, infra/providers/*/variables.tf; Helm 3.16 assumes v1.31, below the
-# kubeVersion of bp-gateway-api) and the seven kinds bp-cilium needs served at
-# gateway.networking.k8s.io/v1, which bp-gateway-api installs before it.
-RENDER_CLUSTER=(--kube-version v1.35.10 --api-versions "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy")
+# The cluster both renders describe (NET-310): the Kubernetes of a Sovereign, read from the
+# one place that names the K3s of a node (FND-649; Helm's own built-in version is no
+# Sovereign's), and the seven kinds bp-cilium needs served at gateway.networking.k8s.io/v1,
+# which bp-gateway-api installs before it.
+KUBE_VERSION="$(sed -n 's/^k3sVersion: \(v[0-9]*\.[0-9]*\.[0-9]*\)+k3s[0-9]*$/\1/p' infra/node-content/manifest.yaml 2>/dev/null || true)"
+if [ -z "$KUBE_VERSION" ]; then
+  echo "FAIL: infra/node-content/manifest.yaml names no k3sVersion such as v1.31.4+k3s1: no chart can be rendered" >&2
+  exit 2
+fi
+RENDER_CLUSTER=(--kube-version "$KUBE_VERSION" --api-versions "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy")
 render_status() { cat "$RENDER_STATUS_FILE" 2>/dev/null; }
 dep_build() { ( cd "$1" && HELM_DEP_TIMEOUT="${DEP_TIMEOUT:-120s}" "${SELF_ROOT}/scripts/helm-dep.sh" build >/dev/null 2>&1 ); }
 # add_dep_repos <dir>: one definition, shared with the release workflow's dependency build.

@@ -303,9 +303,13 @@ function OrderRow({ order }: { order: Order }) {
           <span
             className="orders-pill orders-pill-failed ml-2"
             data-testid={`bss-orders-launch-waits-${order.id}`}
-            title="This order is paid and its Organization is not launched yet. The launch is offered again every few minutes; if the Organization is deleted before any launch of it was taken, the payment goes back to the customer's credit."
+            title={
+              order.changeFailure
+                ? `This order is paid and changes an Organization that runs. The change is not in force: ${order.changeFailure}. It is tried again by itself. "Pay back" withdraws the change and returns the payment; the Organization stays as it is.`
+                : "This order is paid and its Organization is not launched yet. The launch is offered again every few minutes; if the Organization is deleted before any launch of it was taken, the payment goes back to the customer's credit."
+            }
           >
-            Paid, not launched
+            {order.changeFailure ? 'Paid, change not in force' : 'Paid, not launched'}
           </span>
         ) : null}
         {order.deletedAfterLaunch ? (

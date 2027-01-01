@@ -282,7 +282,7 @@ func (f *fixture) directPinned(t *testing.T, tag, source string) string {
 	t.Helper()
 	writeFile(t, f.work, kitSync, directManifest(tag))
 	var out, errb bytes.Buffer
-	if got := run([]string{"hold", "-repo", f.work, "-message", "deploy: sync " + tag + " [skip ci]", "-source", source, "--", kitSync}, &out, &errb); got != 0 {
+	if got := run([]string{"hold", "-workflow", testWorkflow, "-repo", f.work, "-message", "deploy: sync " + tag + " [skip ci]", "-source", source, "--", kitSync}, &out, &errb); got != 0 {
 		t.Fatalf("hold = %d\n%s", got, errb.String())
 	}
 	mustGit(t, f.work, "fetch", "--quiet", "origin", "main")

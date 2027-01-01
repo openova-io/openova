@@ -55,8 +55,8 @@ func TestOrgRoutes_AreMountedByTheTenantService(t *testing.T) {
 	if !ok {
 		t.Fatalf("handlers.Routes is a %T, want *http.ServeMux", h.Routes())
 	}
-	ask := func(path, authorization string) int {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
+	ask := func(method, path, authorization string) int {
+		req := httptest.NewRequest(method, path, nil)
 		if authorization != "" {
 			req.Header.Set("Authorization", authorization)
 		}
@@ -64,16 +64,19 @@ func TestOrgRoutes_AreMountedByTheTenantService(t *testing.T) {
 		served.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	for _, pattern := range []string{orgroutes.Members, orgroutes.Organization} {
+	for _, route := range [][2]string{
+		{http.MethodGet, orgroutes.Members}, {http.MethodGet, orgroutes.Organization}, {http.MethodPost, orgroutes.OrderCheck},
+	} {
+		method, pattern := route[0], route[1]
 		path := orgroutes.Path(pattern, "org-a")
-		if _, got := router.Handler(httptest.NewRequest(http.MethodGet, path, nil)); got != "GET "+pattern {
-			t.Errorf("GET %s matches the router's pattern %q, want %q", path, got, "GET "+pattern)
+		if _, got := router.Handler(httptest.NewRequest(method, path, nil)); got != method+" "+pattern {
+			t.Errorf("%s %s matches the router's pattern %q, want %q", method, path, got, method+" "+pattern)
 		}
-		if code := ask(path, ""); code != http.StatusUnauthorized {
-			t.Errorf("GET %s without a token answered %d, want 401 (mounted behind JWTAuth)", path, code)
+		if code := ask(method, path, ""); code != http.StatusUnauthorized {
+			t.Errorf("%s %s without a token answered %d, want 401 (mounted behind JWTAuth)", method, path, code)
 		}
-		if code := ask(path, bearer); code == http.StatusNotFound || code == http.StatusMethodNotAllowed || code == http.StatusUnauthorized {
-			t.Errorf("GET %s signed in answered %d, want it to reach the handler", path, code)
+		if code := ask(method, path, bearer); code == http.StatusNotFound || code == http.StatusMethodNotAllowed || code == http.StatusUnauthorized {
+			t.Errorf("%s %s signed in answered %d, want it to reach the handler", method, path, code)
 		}
 	}
 }

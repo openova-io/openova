@@ -1,0 +1,28 @@
+# The Ubuntu packages install-tools.sh adds to the base image, one per line, at the versions of
+# APT_SNAPSHOT (versions.env). job-tools fails when one is missing.
+# For the system Python: steps run the repository's scripts without setup-python.
+python3-yaml
+# The programs workflows installed with sudo apt-get.
+busybox
+dash
+nbdkit
+poppler-utils
+postgresql-client
+skopeo
+# Command-line tools of GitHub's machine that the base image leaves out and steps call.
+bc
+dnsutils
+gettext-base
+iproute2
+iputils-ping
+lsof
+netcat-openbsd
+parallel
+postgresql
+psmisc
+rsync
+shellcheck
+socat
+sqlite3
+tree
+xxd
