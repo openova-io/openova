@@ -172,13 +172,14 @@ func TestWipe_TheKeptAccessIsComparedAfterARestart(t *testing.T) {
 					t.Fatalf("the wipe answered %d: %s", w.Code, w.Body)
 				}
 			}
-			if c.ends == "failed" { // it did not begin, so it left no report
+			switch c.ends {
+			case "failed": // it did not begin, so it left no report
 				inAMinute(t, "the wipe stopped", func() bool {
 					dep.mu.Lock()
 					defer dep.mu.Unlock()
 					return dep.Status != "wiping" && !dep.wipeInFlight
 				})
-			} else if c.ends == "wiped" {
+			case "wiped":
 				waitForWipeDone(t, dep, 60*time.Second)
 			}
 			status, text := stateOf(dep)
