@@ -125,9 +125,10 @@ jq -r -L "$TMP" 'include "lib"; rules("allow-seaweedfs"; "in") | .rule | select(
   echo "app.kubernetes.io/name=openbao-backup $(ns openbao)"
   echo "app.kubernetes.io/name=openbao-restore-drill $(ns openbao)"
   echo "$(ns crossplane-system) pkg.crossplane.io/provider=provider-opentofu"
-  # The state of the infrastructure in that store: the cutover's step and the
-  # two runs that renew the cloud's key, and no other Pod of catalyst.
+  # The state of the infrastructure in that store: the cutover's two steps
+  # and the two runs that renew the cloud's key, and no other Pod of catalyst.
   echo "cutover.openova.io/step=ownership-pivot $(ns catalyst)"
+  echo "cutover.openova.io/step=parent-release $(ns catalyst)"
   echo "app.kubernetes.io/name=credential-rotation $(ns catalyst)"
   echo "app.kubernetes.io/name=cloud-key-replacement $(ns catalyst)"
   echo "app.kubernetes.io/name=access-controller $(ns guacamole)"

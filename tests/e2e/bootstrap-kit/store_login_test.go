@@ -533,7 +533,50 @@ func TestStorePurposes_EveryReaderReachesTheStore(t *testing.T) {
 	if pods != 3 {
 		t.Errorf("%d workloads of sovereign-ops in the infrastructure of the kit, want the two CronJobs and the Job on request", pods)
 	}
-	if !edges["catalyst/cutover.openova.io/step=ownership-pivot"] {
-		t.Error("no edge of a ring test takes the Pod of step ownership-pivot to the S3 gateway")
+	steps := spStateSteps(t, root)
+	for _, step := range steps {
+		if !edges["catalyst/cutover.openova.io/step="+step] {
+			t.Errorf("no edge of a ring test takes the Pod of step %s to the S3 gateway", step)
+		}
 	}
+	for _, known := range []string{"ownership-pivot", "parent-release"} {
+		if !slices.Contains(steps, known) {
+			t.Errorf("the steps of the cutover that open the state are %v, without %s: the search finds too little", steps, known)
+		}
+	}
+}
+
+// spStateSteps are the steps of the cutover that get the login of the state:
+// each file of its chart, the tests aside, that passes the flag to a command.
+func spStateSteps(t *testing.T, root string) []string {
+	t.Helper()
+	chart := filepath.Join(root, "platform", "self-sovereign-cutover", "chart")
+	name := regexp.MustCompile(`(?m)^  stepName: (\S+)$`)
+	var steps []string
+	err := filepath.WalkDir(chart, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path == filepath.Join(chart, "tests") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(b), "--bucket-credentials-secret") {
+			return err
+		}
+		m := name.FindAllStringSubmatch(string(b), -1)
+		if len(m) != 1 {
+			t.Errorf("%s passes --bucket-credentials-secret and names %d steps, want one: no edge can be asked for its Pod", path, len(m))
+			return nil
+		}
+		steps = append(steps, m[0][1])
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps
 }

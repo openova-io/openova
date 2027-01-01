@@ -14,9 +14,10 @@ namespace; the snapshot and the restore drill of OpenBao (slot 08,
 backup-snapshot.yaml and restore-drill.yaml, each by its label); and the
 provider pod of Crossplane, whose Workspaces keep their state there
 (clusters/_template/infrastructure/base/provider-config-cloud.yaml); and the
-three Pods of namespace catalyst that open the same state, each by its label:
-the cutover's step ownership-pivot (cutover.openova.io/step, createCutoverJob),
-which writes it there, and the runs credential-rotation and
+four Pods of namespace catalyst that open the same state, each by its label:
+the cutover's steps ownership-pivot, which writes it there, and parent-release,
+which reads it before the parent is asked to erase its copy
+(cutover.openova.io/step, createCutoverJob), and the runs credential-rotation and
 cloud-key-replacement (infrastructure/base/credential-rotation.yaml), which plan
 with it; the rule admits no other Pod of catalyst. Further,
 the CNPG backups of the QA fixtures in namespace
@@ -59,7 +60,7 @@ ingress:
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: cnpg, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: ops-records, cnpg.io/podRole: instance}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-backup}}, {matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-restore-drill}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system, pkg.crossplane.io/provider: provider-opentofu}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: ownership-pivot}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: credential-rotation}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: cloud-key-replacement}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-backup}}, {matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-restore-drill}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system, pkg.crossplane.io/provider: provider-opentofu}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: ownership-pivot}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: parent-release}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: credential-rotation}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: cloud-key-replacement}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-frame-renderer}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]

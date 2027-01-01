@@ -53,8 +53,9 @@ writes the cloud's values into the store of every region (SOV-420). The
 receiving side is the stores' own: allow/openbao.yaml admits the step of
 either region, peer-trust.yaml of bp-openbao admits it from a peer region.
 On 8333, the S3 gateway of this region's SeaweedFS, which holds the state of the
-infrastructure where the platform's object store is the kit's own: step
-ownership-pivot and the runs credential-rotation and cloud-key-replacement
+infrastructure where the platform's object store is the kit's own: the steps
+ownership-pivot and parent-release and the runs credential-rotation and
+cloud-key-replacement
 (clusters/_template/infrastructure/base/credential-rotation.yaml). The other
 flows of the two runs, to OpenBao and to the cloud's API, are not written here.
 The pods of step egress-block-test are selected by no rule for an outside
@@ -119,6 +120,8 @@ pods:
   {{- end }}
   - matchLabels: {cutover.openova.io/step: parent-release}
     egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
       - toEntities: [remote-node]
         toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: egress-block-test}

@@ -199,9 +199,11 @@ var n164Edges = []n164Edge{
 	{from: "ate-system/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "ops-records/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	// The state of the infrastructure in the same store: the step of the
-	// cutover that writes it there, and the two runs that renew the cloud's key
-	// and plan with it.
+	// cutover that writes it there, the step that reads it before the parent is
+	// asked to erase its copy, and the two runs that renew the cloud's key and
+	// plan with it.
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "seaweedfs", port: 8333},
+	{from: "catalyst/cutover.openova.io/step=parent-release", to: "seaweedfs", port: 8333},
 	{from: "catalyst/app.kubernetes.io/name=credential-rotation", to: "seaweedfs", port: 8333},
 	{from: "catalyst/app.kubernetes.io/name=cloud-key-replacement", to: "seaweedfs", port: 8333},
 	{from: "shared-data", to: "openbao", port: 8200},
