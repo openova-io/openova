@@ -6,8 +6,11 @@ package main
 // its images with theirs. The cut copies such a chart, as it is, to the name and the version an
 // installation pulls, and signs the chart and its images by the digests of the register. It reads
 // the register line by line, as the list of the products' images is read: this module takes no
-// YAML reader, so the form of the file is fixed and a line outside it is refused. A version is
-// published once: one the registry holds with another digest is never written over.
+// YAML reader, so the form of the file is fixed and a line outside it is refused. That the lines
+// are the entries a YAML reader finds, and no text inside a Blueprint, is judged by the release
+// builder (outsideForm in core/cmd/sovereign-ops/internal/releasebuild/external.go), a guard of
+// every cut. A version is published once: one the registry holds with another digest is never
+// written over.
 
 import (
 	"errors"

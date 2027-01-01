@@ -225,6 +225,54 @@ func TestExternalEntryWithoutDigestIsRefused(t *testing.T) {
 	}
 }
 
+// TestExternalEntriesAreTheLinesOfTheCut: the cut reads the register by its
+// lines (tools/guards/cmd/release-cut/external.go). An entry that the lines
+// show and YAML does not, or the other way round, is refused, and so is every
+// form of a line that the cut does not read.
+func TestExternalEntriesAreTheLinesOfTheCut(t *testing.T) {
+	edit := func(pairs ...string) string { return strings.NewReplacer(pairs...).Replace(exampleEntry()) }
+	hidden := func(eol string) string {
+		return strings.Join([]string{"  - repository: ghcr.io/openova-io/example-app/charts/bp-hidden", "    version: 1.0.0", "    digest: " + dg("9"), "    images: []", "    blueprint:"}, eol) + eol
+	}
+	const spec, notForm = "      spec:\n", " is not a line of the register's form: "
+	first := "  - repository: ghcr.io/openova-io/example-app/charts/bp-hidden"
+	// The text of TestTheBuilderJudgesTheLinesOfTheCut: YAML reads one entry, the lines hold two.
+	quoted := edit(spec, spec+"        note: \"a text\n"+hidden("\n")+"      its end\"\n")
+	// A carriage return ends a line for YAML alone: it reads two entries, the lines hold one.
+	returned := exampleEntry() + "      note: x\r" + hidden("\r") + "      metadata: {name: bp-hidden}\n"
+	for _, c := range []struct{ name, register, want string }{
+		{"an entry in a quoted text", quoted, externalRegister + ":16" + notForm + first},
+		{"an entry behind a carriage return", returned, "an entry is not written in the register's form, no line of its own is: " + first},
+		{"a quoted version", edit("version: 1.4.2", `version: "1.4.2"`), externalRegister + ":4" + notForm + `    version: "1.4.2"`},
+		{"a space behind a value", edit("version: 1.4.2", "version: 1.4.2 "), externalRegister + ":4" + notForm + "    version: 1.4.2 "},
+		{"the keys in another order", edit("    version: 1.4.2\n    digest: "+dg("e")+"\n", "    digest: "+dg("e")+"\n    version: 1.4.2\n"), externalRegister + ":4" + notForm + "    digest: "},
+		{"braces", edit("    images:\n      - repository: "+exampleServer+"\n        digest: "+dg("f")+"\n", "    images: [{repository: "+exampleServer+", digest: \""+dg("f")+"\"}]\n"), externalRegister + ":6" + notForm + "    images: [{"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, before := range []bool{true, false} {
+				_, asked, _, err := externalCase{register: c.register, chart: "1.4.2", image: exampleServer + ":1.4.2"}.build(t, before)
+				wantSaid(t, err, c.want)
+				if len(asked) != 0 {
+					t.Errorf("the registry was asked for %q", asked)
+				}
+			}
+		})
+	}
+	// Comments, blank lines and an entry without images are of the form.
+	second := strings.NewReplacer("bp-example", "bp-second", "    images:\n      - repository: "+exampleServer+"\n        digest: "+dg("f")+"\n", "    images: []\n").Replace(strings.SplitN(exampleEntry(), "entries:\n", 2)[1])
+	tree := t.TempDir()
+	p := filepath.Join(tree, filepath.FromSlash(externalRegister))
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("# a head\n\n"+edit(spec, "  # a comment\n\n"+spec)+"\n  # the second\n"+second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := externals(tree); err != nil || len(list) != 2 {
+		t.Errorf("got %d entries, %v; want 2", len(list), err)
+	}
+}
+
 // TestExternalImageOfAnotherDigestIsRefused: the images of ours that the chart
 // names and those of its entry are the same, with the same digests. An image of
 // another owner needs no entry (the fixture's chart names one).

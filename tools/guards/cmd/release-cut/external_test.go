@@ -212,6 +212,22 @@ func TestExternalEntryWithoutDigestFails(t *testing.T) {
 	}
 }
 
+// A quoted text over several lines inside a Blueprint can hold what the cut reads as an entry and
+// YAML does not. The release builder refuses it (TestExternalEntriesAreTheLinesOfTheCut there), so
+// it runs on the commit of every cut; TestTheCutJudgesAndSignsProductImages holds that the guards
+// run before the signature.
+func TestTheBuilderJudgesTheLinesOfTheCut(t *testing.T) {
+	hidden := "  - repository: ghcr.io/openova-io/example-app/charts/bp-hidden\n    version: 1.0.0\n    digest: " + wantC + "\n    images: []\n    blueprint:\n"
+	text := exampleHead + strings.Replace(exampleEntry, "      spec:\n", "      spec:\n        note: \"a text\n"+hidden+"      its end\"\n", 1)
+	if entries, err := readExternals(text); err != nil || len(entries) != 2 {
+		t.Errorf("the cut reads %d entries, %v; this test is of the text it reads as 2", len(entries), err)
+	}
+	build := "cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit \"$CUT_COMMIT\" --version 0.0.0 --before-publish \"$CUT_PUBLISHES\" >&2"
+	if guards := cutGuards(t); !contains(guards, build) {
+		t.Errorf("CUT_GUARDS does not run the release builder on the cut's commit: %q", guards)
+	}
+}
+
 // The images of an entry are signed once each from the register; the list of the products' images
 // does not name them, and one that both name is signed once.
 func TestExternalImagesAreSignedFromTheRegister(t *testing.T) {

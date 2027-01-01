@@ -131,7 +131,51 @@ func externals(tree string) ([]external, error) {
 	if len(wrong) > 0 {
 		return nil, errors.New(strings.Join(wrong, "\n"))
 	}
+	if err := outsideForm(string(raw), doc.Entries); err != nil {
+		return nil, err
+	}
 	return doc.Entries, nil
+}
+
+// outsideForm refuses a register whose lines are not those of entries, which a
+// YAML reader found in text. The cut has no YAML reader: it reads the lines and
+// skips what stands below blueprint:. So the lines it reads must be the entries
+// written in the fixed form, each line and no other. A quoted text over several
+// lines inside a Blueprint could otherwise hold an entry that the cut alone
+// sees, copies and signs. Every cut runs this build on its commit before it
+// publishes or signs.
+func outsideForm(text string, entries []external) error {
+	want := []string{"schema: " + externalSchema, "entries:"}
+	if len(entries) == 0 {
+		want[1] += " []"
+	}
+	for _, e := range entries {
+		want = append(want, "  - repository: "+e.Repository, "    version: "+e.Version, "    digest: "+e.Digest)
+		switch {
+		case len(e.Images) > 0:
+			want = append(want, "    images:")
+		case e.Images != nil:
+			want = append(want, "    images: []")
+		}
+		for _, i := range e.Images {
+			want = append(want, "      - repository: "+i.Repository, "        digest: "+i.Digest)
+		}
+		want = append(want, "    blueprint:")
+	}
+	below := false // the line before is blueprint: or stands below it
+	for i, l := range strings.Split(text, "\n") {
+		if t := strings.TrimSpace(l); t == "" || strings.HasPrefix(t, "#") || (below && strings.HasPrefix(l, "      ")) {
+			continue
+		}
+		if len(want) == 0 || l != want[0] {
+			return fmt.Errorf("%s:%d is not a line of the register's form: %s", externalRegister, i+1, l)
+		}
+		below, want = l == "    blueprint:", want[1:]
+	}
+	if len(want) > 0 {
+		return fmt.Errorf("%s: an entry is not written in the register's form, no line of its own is: %s", externalRegister, want[0])
+	}
+	return nil
 }
 
 // declaredTwice is the rule R8: a chart stands in one entry and in no folder of
